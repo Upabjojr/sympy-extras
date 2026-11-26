@@ -84,7 +84,7 @@ from sympy_extras.assumptions.facts import element
 from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import DefinedFunction
+from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.logic import Boolean, BooleanLike, BooleanTrue, and_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, Rational, oo, pi
@@ -698,6 +698,26 @@ def _sech_kernel() -> Kernel:
                   _positive_real(BETA), 1)
 
 
+def _shifted_root_kernel(a: Expr, sign: int) -> Kernel:
+    # (sqrt(1 + x) + 1)**a/sqrt(1 + x):
+    #     2**(a + 2 s) Gamma(s) Gamma(1 - a - 2 s) / Gamma(1 - a - s), 0 < Re s < (1 - Re a)/2
+    # (sqrt(1 + x) - 1)**a/sqrt(1 + x):
+    #     2**(a + 2 s) Gamma(a + s) Gamma(1 - a - 2 s) / Gamma(1 - s), -Re a < Re s < (1 - Re a)/2
+    # by x = sinh(2 v)**2, sqrt(1 + x) -+ 1 = 2 sinh(v)**2 or 2 cosh(v)**2: the
+    # integrals 2**(a + 2 s + 1) Integral(sinh(v)**(2 s + 2 a - 1) cosh(v)**(2 s - 1), (v, 0, oo))
+    # and the same with sinh and cosh exchanged in the power 2 a, which are
+    # Beta functions (Gradshteyn-Ryzhik 3.512.2). Both are positive for
+    # real a and s: SymPy's expected transform of the second carried a
+    # factor (-1)**(a + 1) (sympy/sympy#31275 V137)
+    if sign > 0:
+        return Kernel('(sqrt(1 + x) + 1)**a/sqrt(1 + x)',
+                      GammaQuotient(Integer(2)**a, [(2, 2)], [(0, 1), (1 - a, -2)], [(1 - a, -1)], 0, (1 - a) / 2),
+                      (a,), _positive_real(BETA))
+    return Kernel('(sqrt(1 + x) - 1)**a/sqrt(1 + x)',
+                  GammaQuotient(Integer(2)**a, [(2, 2)], [(a, 1), (1 - a, -2)], [(1, -1)], -a, (1 - a) / 2),
+                  (a,), _positive_real(BETA))
+
+
 #: the kernels without parameters, by the head of the expression they match
 KERNELS: dict[str, Kernel] = {k.name: k for k in [
     _exp_kernel(), _exp_minus_one_kernel(), _log1p_kernel(), _sin_kernel(), _sin_minus_x_kernel(),
@@ -1174,6 +1194,34 @@ def _erfc_exp(factors: list[Expr], x: Symbol) -> tuple[list[Expr], Optional[Matc
     return factors, None
 
 
+def _shifted_roots(factors: list[Expr], x: Symbol) -> tuple[list[Expr], Optional[Match]]:
+    """``(sqrt(n + m x^g) + c)**a / sqrt(n + m x^g)`` with ``c**2 = n``,
+    ``n > 0`` and ``c`` of a known sign taken out of the factors: with
+    ``k = Abs(c)`` it is ``k**(a - 1)`` times the kernel ``(sqrt(1 + u) +-
+    1)**a/sqrt(1 + u)`` of the table at ``u = (m/n) x^g``. The factors
+    left and the match (``None`` when there is none)."""
+    for i, factor in enumerate(factors):
+        if not isinstance(factor, Pow) or not isinstance(factor.base, Add) or len(factor.base.args) != 2 \
+                or factor.exp.has(x):
+            continue
+        terms = [as_expr(t) for t in factor.base.args]
+        for shift, root in ((terms[0], terms[1]), (terms[1], terms[0])):
+            if shift.has(x) or not isinstance(root, Pow) or root.exp != _HALF or not isinstance(root.base, Add):
+                continue
+            radicand = root.base
+            constant, rest = radicand.as_independent(x, as_Add=True)
+            inner = _positive_monomial(rest, x)
+            sign = 1 if shift.is_positive else -1 if shift.is_negative else 0
+            if inner is None or sign == 0 or constant.is_positive is not True or expand(shift**2 - constant) != 0:
+                continue
+            for j, other in enumerate(factors):
+                if j != i and isinstance(other, Pow) and other.base == radicand and other.exp == -_HALF:
+                    left = [f for k, f in enumerate(factors) if k not in (i, j)]
+                    return left, Match(_shifted_root_kernel(factor.exp, sign), inner[0] / constant, inner[1],
+                                       (sign * shift)**(factor.exp - 1))
+    return factors, None
+
+
 def decompose_integrand(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Optional[Product]:
     """``f`` split into a constant, a power of ``x``, a power of ``log(x)``
     and kernel factors; ``None`` when a factor is not recognised or there
@@ -1220,6 +1268,10 @@ def decompose_integrand(f: Expr, x: Symbol, cutoff: Optional[str] = None) -> Opt
         factors, found_erfc = _erfc_exp(factors, x)
         if found_erfc is not None:
             combined.append(found_erfc)
+    if cutoff is None and sum(isinstance(e, Pow) and e.has(x) for e in factors) >= 2:
+        factors, found_root = _shifted_roots(factors, x)
+        if found_root is not None:
+            combined.append(found_root)
     for e in factors:
         if not e.has(x):
             constant = constant * e

@@ -512,7 +512,9 @@ def _rational_relation(relation: Boolean) -> Boolean:
     expression = add(relation.lhs, mul(Integer(-1), relation.rhs))
     variables = sorted(expression.free_symbols, key=lambda s: s.name)
     constant, rest = expression.as_independent(*variables, as_Add=True)
-    if constant.is_rational is not False or not constant.is_real:
+    if isinstance(constant, Rational) or constant.free_symbols or not constant.is_real:
+        # (a constant not known to be irrational is approximated too: the
+        # sampler found no point under a > (tan(1/2)**2 - 1)/(tan(1/2)**2 + 1))
         return relation
     from sympy_extras.polys.polyerrors import PolynomialError
     from sympy_extras.polys.polytools import Poly

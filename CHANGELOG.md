@@ -152,6 +152,60 @@ remove public functions. Breaking changes are listed here when they happen.
   `(0, 2)` is `5 - sqrt(2) - sqrt(3)`, and `floor(3*sin(x))` over `(0, pi)`
   is `2*pi - 2*asin(1/3) - 2*asin(2/3)`. All three came back unevaluated
   before.
+- `sympy_extras.integrals.mellin`: the kernels `(sqrt(1 + x) + 1)**a/sqrt(1
+  + x)` and `(sqrt(1 + x) - 1)**a/sqrt(1 + x)` (sympy/sympy#31275 V137).
+  `mellin_transform((sqrt(x + b**2) - b)**a/sqrt(x + b**2), x, s)` for
+  `b > 0` is `2**(a + 2*s)*b**(a + 2*s - 1)*gamma(a + s)*gamma(1 - a -
+  2*s)/gamma(1 - s)` on the strip `-a < Re(s) < (1 - a)/2` (a Beta
+  integral by `x = b**2*sinh(2*v)**2`), real and positive where SymPy's
+  expected value had a factor `(-1)**(a + 1)`; it was `None`. The
+  companion with `+ b` has `gamma(s)` and `gamma(1 - a - s)` on `0 <
+  Re(s) < (1 - a)/2`.
+- `sympy_extras.integrals.residues.partial_period_integral` (and its
+  SymPy face), used by `definite_integral`: rational functions of
+  `sin(x)` and `cos(x)` with one real parameter over a part of a period
+  between numbers, in real forms with the cases of the parameter
+  (sympy-extras#53). With `t = tan(x/2)` (on the quarter periods of the
+  range when an end is at `pi` and a logarithm is left, or the range
+  leaves `[-pi, pi]`) the partial fractions have the parameter in one
+  denominator of degree at most two. The real line of the parameter is
+  cut at the zeros of its leading coefficient and discriminant, of its
+  values at the ends and of the denominators of the coefficients;
+  between two cuts one sample decides between the arctangent, the
+  logarithm of a positive quotient, and a pole in the range (no case:
+  the integral diverges). The cuts are cases of their own unless a
+  neighbour takes their value. `1/(a + cos(x))` over `(0, 1)` is
+  `2*atan((a - 1)*tan(1/2)/sqrt(a**2 - 1))/sqrt(a**2 - 1)` for `a > 1`
+  and `a < -1`, a logarithm for `-cos(1) < a < 1`, `tan(1/2)` at
+  `a = 1`, and has no case for `-1 <= a <= -cos(1)`. These came back
+  unevaluated. The sampler of `integrals.conditions` now also shrinks a
+  bound which is a number not known to be irrational.
+- `sympy_extras.integrals.residues.period_integral` with two or more
+  parameters: the places of the poles against the unit circle are proved
+  or split into cases, never read at one sample (sympy-extras#53). A
+  place read at a sample is kept only when the assumptions describe a
+  convex set of real parameters (linear relations), every crossing
+  polynomial (content, leading coefficients, discriminants of the form
+  in `tan(x/2)`, the ends of the denominator in `z`) is proved without a
+  zero there, by `ask` or by the decision procedure for polynomial
+  relations, each pole is a continuous function of the parameters, and
+  the quadrature agrees. Otherwise the signs of the linear factors of
+  the crossing polynomials split the parameters into convex cells; cells
+  with one value are joined across the hyperplane between them when the
+  value holds there, and the hyperplane is a case of its own otherwise.
+  `1/(c + d*cos(x))` under `c > 1` is `2*pi/sqrt(c**2 - d**2)` for
+  `c + d > 0` and `c - d > 0`, and without assumptions also
+  `-2*pi/sqrt(c**2 - d**2)` for `c + d < 0` and `c - d < 0`; the Poisson
+  kernel with two parameters has its two values.
+- `sympy_extras.integrals.definite`: polynomials in the variable and in
+  `floor`, `ceiling` and `frac` of one linear argument between real ends
+  which need not be numbers (sympy-extras#53). `floor(x)` over `(0, n)`
+  is `n*(n - 1)/2` for an integer `n`, and over `(0, a)` for a real `a`
+  it is `(2*a - floor(a) - 1)*floor(a)/2`; `floor(x + a)` over `(0, 1)`
+  is `a`. The value is `P(u(b)) - P(u(a))` with `P` built from the sum of
+  the integrals over the unit intervals, a polynomial whose recurrence is
+  checked exactly, so that it holds for ends of either sign and order.
+  These came back unevaluated before.
 
 - `sympy_extras.series.sequences`: native `RecursiveSeq` (a recurrence
   `y(n) = f(y(n - 1), ..., y(n - d))` with initial values, dummies
@@ -559,6 +613,16 @@ remove public functions. Breaking changes are listed here when they happen.
   `simplify=True` the relations are not simplified, SymPy's `deep`).
 
 ### Changed
+
+- `sympy_extras.integrals.definite`: `exp(-s*x)*g(x)` over `(0, oo)` goes
+  to the theorems on Meijer G-functions (under a sixteenth of the time
+  limit, checked numerically) before the antiderivatives and
+  differentiation under the integral sign (sympy/sympy#31275 V127, V133,
+  V134). The Laplace integrals of `log(t + a)`, `Shi(t)` and `Chi(t)`
+  spent the whole first half of the time limit on those methods before
+  the theorems, the last method, answered: 15, 19 and 21 s are now 1, 8
+  and 10 s, the values unchanged (what is left for `Shi` and `Chi` is
+  the quadrature of the numerical check).
 
 - `check_ode_solution` (`sympy_extras.solvers.ode` and its SymPy face)
   checks implicit solutions `Eq(F(x, y), G(x, y))` through their
@@ -3905,6 +3969,25 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `sympy_extras.integrals.residues.period_integral`: wrong conditions
+  with two parameters (sympy-extras#53). Under `c > 1`, `1/(c +
+  d*cos(x))` over a period was `2*pi/sqrt(c**2 - d**2)` for every real
+  `d`, and under `c > 0`, `-1 < d < 1`, `cos(x)/(c + d*cos(x))` had its
+  value for every such `c` and `d`: the poles were placed at one sample
+  and the value checked at two more, all with `Abs(d) < c`; for `Abs(d)
+  >= c` a pole is on the circle and the integral diverges. Under
+  assumptions which are not linear (`c**2 > d**2 + e**2`, `c**2 > d**2`)
+  a place which only a sample gives is no longer accepted: these come
+  back unevaluated.
+- `sympy_extras.integrals.residues`: the crossings of a denominator with
+  complex coefficients in `tan(x/2)` (sympy-extras#53). They were read
+  off a discriminant, which says nothing about the real zeros of such a
+  polynomial: `1/(c + 2*cos(x) + I*(sin(x) - 1/2))` has a pole on the
+  circle at `c = sqrt(3)`, and none was found. They are the zeros of the
+  resultant of the real and the imaginary part, and the values where a
+  complex radicand of a pole is real are cuts too. The sampler of the
+  locator handles irrational bounds (`c > sqrt(3)`).
 
 - `str` of a `polys.rings.PolyElement` whose coefficients print as sums
   (sympy/sympy#30844): the coefficients were not bracketed and the sign

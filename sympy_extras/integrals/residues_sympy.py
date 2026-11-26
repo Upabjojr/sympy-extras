@@ -48,7 +48,7 @@ from .conditions import ConditionalValue as CoreConditionalValue
 from .conditions_sympy import ConditionalValue
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
-           'fourier_integral', 'keyhole_integral', 'period_integral']
+           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral']
 
 
 def _core_symbol(s: Basic) -> CoreSymbol:
@@ -231,6 +231,24 @@ def period_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     """
     return _conditional(native.period_integral(core_expr(as_expr(f)), _core_symbol(x), core_expr(as_expr(a)),
                                                core_expr(as_expr(b)), core_assumptions(assumptions)))
+
+
+def partial_period_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                            assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """:func:`sympy_extras.integrals.residues.partial_period_integral` on
+    SymPy objects: ``Integral(f, (x, a, b))`` for a rational function of
+    ``sin(x)`` and ``cos(x)`` with one real parameter over a part of a
+    period, in a real form with the cases of the parameter.
+
+    >>> from sympy import symbols, cos
+    >>> from sympy_extras.integrals.residues_sympy import partial_period_integral
+    >>> x, a = symbols('x a')
+    >>> partial_period_integral(1/(a + cos(x)), x, 0, 1, a > 1)
+    ConditionalValue(2*atan((a - 1)*tan(1/2)/sqrt(a**2 - 1))/sqrt(a**2 - 1))
+    """
+    return _conditional(native.partial_period_integral(core_expr(as_expr(f)), _core_symbol(x),
+                                                       core_expr(as_expr(a)), core_expr(as_expr(b)),
+                                                       core_assumptions(assumptions)))
 
 
 def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,

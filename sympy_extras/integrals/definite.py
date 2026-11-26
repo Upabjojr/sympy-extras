@@ -462,7 +462,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     found = attempt(lambda: integrator.integrate(f, x, a, b, 0, False), budget, native=True)
     if found is not None and found.condition is true:
         return found
-    if parametric:
+    if parametric or (found is not None and integrator.cases_found):
         return found
     fallback = integrator._last(f, x, a, b)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
@@ -1180,6 +1180,10 @@ class _Integrator:
         self._zero_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
         #: the singularities of the integrands placed against the ranges seen
         self._singular_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
+        #: whether the value found is a case analysis in the parameters
+        #: which leaves nothing to another method (where it has no case
+        #: the integral diverges)
+        self.cases_found: bool = False
 
     def ask(self, query: Boolean) -> Optional[bool]:
         return ask(query, self.assumptions)
@@ -1266,6 +1270,15 @@ class _Integrator:
             found = self._transformations(f, x, a, b, depth)
             if found is not None:
                 return found
+        if not mapped and _has_trigonometric(f) and not _whole_periods(a, b):
+            # a rational function of sin and cos with a parameter over a
+            # part of a period: the cases of the parameter in real forms,
+            # before the range is cut at poles which move with it (the
+            # antiderivatives through tan(x/2) have complex logarithms,
+            # and 1/(a + cos(x)) over (0, 1) came back unevaluated)
+            found = self._partial_period(f, x, a, b, depth)
+            if found is not None:
+                return found
         singular, found = self._split_singularities(f, x, a, b, depth)
         if singular and depth == 0 and (self.finite_part or self.principal_value) \
                 and (found is None or found.value.has(oo, -oo, zoo)):
@@ -1331,6 +1344,14 @@ class _Integrator:
             strategies.remove(self._contours)
             strategies.insert(0, self._contours)
         strategies.append(self._split_powers)
+        if not mapped and depth == 0:
+            # exp(-s*x)*g(x) over (0, oo) by the theorems on Meijer
+            # G-functions before the antiderivatives and differentiation
+            # under the integral sign: for g = log(x + a), Shi(x), Chi(x)
+            # these spent the whole first half of the time limit, and the
+            # theorems, the last of the methods, then answered in a second
+            # (sympy/sympy#31275 V127, V133, V134)
+            strategies.append(self._laplace_theorems)
         # the antiderivative, bounded by a quarter of the time limit and
         # checked numerically, before the slow methods: 1/(cosh(n*t)**2 + 1)
         # over (0, 1) has one in a second, and differentiation under the
@@ -1368,15 +1389,93 @@ class _Integrator:
     def _split_integer_parts(self, f: Expr, x: Symbol, a: Expr, b: Expr,
                              depth: int) -> Optional[ConditionalValue]:
         """``floor``, ``ceiling`` and ``frac`` of real functions ``u`` of
-        ``x`` over a finite range with numeric ends: the range is cut at
+        ``x`` over a finite range. With numeric ends the range is cut at
         the points where ``u`` takes an integer value
         (:meth:`_integer_crossings`), and on each piece the integer part is
         the constant it takes at the midpoint (``floor(x)`` over ``(0,
-        7/2)`` is ``0 + 1 + 2 + 3/2``); ``None`` when there is no such
-        function or a crossing cannot be found."""
+        7/2)`` is ``0 + 1 + 2 + 3/2``); with an end or an argument which
+        has parameters, or where a crossing cannot be found, the polynomials
+        in the integer parts of a linear argument have a closed form
+        (:meth:`_polynomial_integer_parts`). ``None`` when there is no such
+        function or neither applies."""
         nodes = sorted((node for node in f.atoms(Floor, Ceiling, Frac) if node.has(x)), key=str)
-        if not nodes or a in (-oo, oo) or b in (-oo, oo) or not a.is_number or not b.is_number:
+        if not nodes or a in (-oo, oo) or b in (-oo, oo):
             return None
+        if a.is_number and b.is_number:
+            found = self._cut_integer_parts(f, x, a, b, depth, nodes)
+            if found is not None:
+                return found
+        return self._polynomial_integer_parts(f, x, a, b, nodes)
+
+    def _polynomial_integer_parts(self, f: Expr, x: Symbol, a: Expr, b: Expr,
+                                  nodes: Sequence[Basic]) -> Optional[ConditionalValue]:
+        """A polynomial in ``x`` and in ``floor``, ``ceiling`` and ``frac``
+        of one argument ``u = c*x + d`` (``c`` a rational number, ``d``
+        real) between real ends which need not be numbers: with ``t = u``
+        and ``k = floor(t)`` the integrand is a polynomial ``p(t, k)``,
+        ``ceiling`` being ``k + 1`` and ``frac`` ``t - k`` off the integers.
+        With ``A`` an antiderivative of ``p`` in ``t``, ``G(k) = A(k + 1, k) -
+        A(k, k)`` the integral over ``(k, k + 1)`` and ``S`` the polynomial
+        with ``S(0) = 0`` and ``S(m) - S(m - 1) = G(m - 1)`` (checked
+        exactly, so that it holds at every integer ``m``, the negative ones
+        too),
+
+            ``P(y) = S(floor(y)) + A(y, floor(y)) - A(floor(y), floor(y))``
+
+        is continuous with ``P' = p(y, floor(y))`` off the integers, and the
+        integral is ``P(u(b)) - P(u(a))`` whatever the order of the ends:
+        ``floor(x)`` over ``(0, n)`` is ``n*(n - 1)/2`` for an integer
+        ``n``. ``None`` when the integrand is not of this form."""
+        arguments = _distinct([as_expr(node.args[0]) for node in nodes])
+        if len(arguments) != 1:
+            return None
+        u = arguments[0]
+        linear = _coefficients(u, x)
+        if linear is None or len(linear) != 2 or not isinstance(linear[1], Rational):
+            return None
+        d, c = linear
+        if any(e.is_real is not True and self.ask(element(e, Reals)) is not True for e in (a, b, d)):
+            return None
+        t, k, m = _fresh('t', real=True), _fresh('k', integer=True), _fresh('m', integer=True)
+        piece = f
+        for node in nodes:
+            replacement: Expr = k
+            if isinstance(node, Ceiling):
+                replacement = k + 1
+            elif isinstance(node, Frac):
+                replacement = t - k
+            piece = _replaced(piece, as_expr(node), replacement)
+        piece = expand(_subs(piece, x, (t - d) / c) / c)
+        if piece.has(x) or not piece.is_polynomial(t, k):
+            return None
+        powers = _coefficients(piece, t)
+        if powers is None:
+            return None
+        antiderivative: Expr = add(*[coefficient * t**(j + 1) / (j + 1) for j, coefficient in enumerate(powers)])
+        step = expand(_subs(antiderivative, t, k + 1) - _subs(antiderivative, t, k))
+        from sympy_extras.concrete.summations import summation
+        total = expand(summation(step, (k, 0, m - 1)))
+        if not total.is_polynomial(m) or total.has(k) \
+                or _subs(total, m, S.Zero) != 0 \
+                or expand(total - _subs(total, m, m - 1) - _subs(step, k, m - 1)) != 0:
+            return None
+
+        def primitive(y: Expr) -> Expr:
+            level = floor(y)
+            inside = _subs(_subs(antiderivative, t, y), k, level) - _subs(_subs(antiderivative, t, level), k, level)
+            return _subs(total, m, level) + inside
+        value = factor_terms(expand(primitive(c * b + d) - primitive(c * a + d)))
+        if settings.numerical_checks:
+            # the integers which the argument can take at the samples of the
+            # parameters are the nodes of the quadrature
+            levels = [(Integer(j) - d) / c for j in range(-_MAX_LEVELS, _MAX_LEVELS + 1)]
+            if verify_numerically(value, f, x, a, b, self.assumptions, inside=levels) is False:
+                return None
+        return ConditionalValue(value)
+
+    def _cut_integer_parts(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int,
+                           nodes: Sequence[Basic]) -> Optional[ConditionalValue]:
+        """:meth:`_split_integer_parts` over a range with numeric ends."""
         points: list[Expr] = []
         for node in nodes:
             u = as_expr(node.args[0])
@@ -2277,6 +2376,13 @@ class _Integrator:
         from .residues import residue_integral
         return self._finish(residue_integral(f, x, a, b, self.assumptions))
 
+    def _partial_period(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .residues import partial_period_integral
+        found = self._finish(partial_period_integral(f, x, a, b, self.assumptions))
+        if found is not None and depth == 0:
+            self.cases_found = True
+        return found
+
     def _real_parts(self, condition: Boolean) -> Boolean:
         """SymPy's conditions with ``re(p)`` replaced by ``p`` and ``im(p)``
         by 0 for the parameters known to be real."""
@@ -3064,14 +3170,25 @@ class _Integrator:
                 return self._finish(found)
         return None
 
+    def _laplace_theorems(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """``exp(-s*x)*g(x)`` over ``(0, oo)`` by the theorems on Meijer
+        G-functions (the first route of :meth:`_last`), under a sixteenth
+        of the time limit and checked numerically like there; what they
+        do not find at once is left to the other methods, and to
+        :meth:`_last` with its own budget."""
+        if a != 0 or b != oo or not any(isinstance(node, Exp) and node.has(x) for node in f.atoms(Exp)):
+            return None
+        return self._last(f, x, a, b, depth, False, 16)
+
     def _last(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int = 0,
-              endpoints: bool = True) -> Optional[ConditionalValue]:
+              endpoints: bool = True, share: int = 4) -> Optional[ConditionalValue]:
         """The last of the methods, where SymPy's ``integrate`` was: the
         Meijer G-function theorems (:func:`.meijerint.meijerint_definite`)
         and an antiderivative evaluated at the endpoints, in SymPy's order
         (the theorems first over an infinite range), each under a quarter
-        of the time limit and checked numerically."""
-        budget = None if settings.timeout is None else settings.timeout / 4
+        of the time limit (the limit divided by ``share``) and checked
+        numerically."""
+        budget = None if settings.timeout is None else settings.timeout / share
         infinite = a in (oo, -oo) or b in (oo, -oo)
         routes: list[Callable[[Expr, Symbol, Expr, Expr], Optional[ConditionalValue]]] = \
             [self._meijer_value, self._endpoint_value] if endpoints else [self._meijer_value]
