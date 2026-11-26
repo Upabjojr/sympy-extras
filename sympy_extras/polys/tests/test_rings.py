@@ -11,7 +11,7 @@ from sympy.polys.rings import ring
 from sympy.testing.pytest import raises
 
 from sympy_extras.polys.domains import QQ, ZZ
-from sympy_extras.polys.rings import (PolyElement, PolyRing, grevlex, grlex, lex, monomial_div, monomial_divides,
+from sympy_extras.polys.rings import (PolyElement, PolyRing, T, grevlex, grlex, lex, monomial_div, monomial_divides,
                                       monomial_gcd, monomial_lcm, monomial_mul)
 from sympy_extras.polys.interop import ring_from_sympy, ring_to_sympy
 
@@ -108,3 +108,74 @@ def test_over_the_integers_and_printing() -> None:
     assert f.is_ground is False and R.from_int(3).is_ground is True
     assert list(f) == [((2, 0), 2), ((0, 1), -4), ((0, 0), 6)]
 
+
+
+def _printed_value_is_exact(f: PolyElement[T]) -> bool:
+    """The string of ``f``, read back as Python source, is ``f``."""
+    from sympy_extras import core
+    names: dict[str, object] = {'sqrt': core.sqrt, 'I': core.I}
+    for name in ('t', 'y', 'v', 's', 'x'):
+        names[name] = core.Symbol(name)
+    text = str(f)
+    assert '+ -' not in text and '--' not in text
+    value: object = eval(text, {'__builtins__': {}}, names)
+    assert isinstance(value, core.Expr)
+    return core.expand(value - f.ring.to_expr(f)) == core.Integer(0)
+
+
+def test_coefficients_which_are_sums_are_bracketed() -> None:
+    # sympy/sympy#30844 PolyElement str
+    from sympy_extras import core
+    from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+    from sympy_extras.polys.domains.expressiondomain import ExpressionDomain
+    from sympy_extras.polys.domains.fractionfield import FractionField
+    from sympy_extras.polys.domains.gaussiandomains import GaussianInteger, GaussianIntegerRing
+    from sympy_extras.polys.domains.polynomialring import PolynomialRing
+    t, u = core.Symbol('t'), core.Symbol('y')
+    K = PolynomialRing(ZZ, 't')
+    R = PolyRing(K, ['v'])
+    # 'v - t - 1' was printed for v + (1 - t): the sign of the leading
+    # coefficient was pulled out of the whole unbracketed coefficient.
+    f = R.gens[0] + R.term((0,), K.from_expr(1 - t))
+    assert str(f) == 'v + (1 - t)' and _printed_value_is_exact(f)
+    # 't + 1*v' was printed for (t + 1)*v.
+    f = R.term((1,), K.from_expr(t + 1))
+    assert str(f) == '(t + 1)*v' and _printed_value_is_exact(f)
+    # '-t*v - t + 1' was printed for -t*v - (t + 1).
+    f = R.term((1,), K.from_expr(-t)) + R.term((0,), K.from_expr(-t - 1))
+    assert str(f) == '-t*v - (t + 1)' and _printed_value_is_exact(f)
+    f = R.term((1,), K.from_expr(-t - 1)) + R.term((0,), K.from_expr(-t**2))
+    assert str(f) == '-(t + 1)*v - t**2' and _printed_value_is_exact(f)
+    # the same over the fraction field QQ(t)
+    F = FractionField(PolynomialRing(QQ, 't'))
+    Rf = PolyRing(F, ['v'])
+    g = (Rf.term((3,), F.from_expr((1 - t)/(t + 1))) + Rf.term((2,), F.from_expr(-1/(t + 1)))
+         + Rf.term((1,), F.from_expr(t + 1)) + Rf.term((0,), F.from_expr(-t - 1)))
+    assert str(g) == '(1 - t)/(t + 1)*v**3 - 1/(t + 1)*v**2 + (t + 1)*v - (t + 1)' and _printed_value_is_exact(g)
+    # '1 - sqrt(2)*s + -sqrt(2)' was printed over QQ(sqrt(2)): no bracket,
+    # and '+ -' because the domain has no order to read the sign from.
+    Ka = AlgebraicField([Fraction(1), Fraction(0), Fraction(-2)], core.sqrt(2))
+    Ra = PolyRing(Ka, ['s'])
+    h = Ra.term((1,), Ka.from_expr(1 - core.sqrt(2))) + Ra.term((0,), Ka.from_expr(-core.sqrt(2)))
+    assert str(h) == '(1 - sqrt(2))*s - sqrt(2)' and _printed_value_is_exact(h)
+    # 'y + 1*x + -y - 1' was printed over EX.
+    EX = ExpressionDomain()
+    Re = PolyRing(EX, ['x'])
+    k = Re.term((1,), EX.from_expr(u + 1)) + Re.term((0,), EX.from_expr(-u - 1))
+    assert str(k) == '(y + 1)*x - (y + 1)' and _printed_value_is_exact(k)
+    k = Re.term((2,), EX.from_expr(-(u + 1)/2)) + Re.term((1,), EX.from_expr(1/u)) + Re.term((0,), EX.from_expr(u**(-u)))
+    assert _printed_value_is_exact(k)
+    # 'GaussianInteger(1, 2)*x + GaussianInteger(0, -1)' was printed over
+    # ZZ_I: the raw repr of the coefficients.
+    Z = GaussianIntegerRing()
+    Rz = PolyRing(Z, ['x'])
+    p = Rz.term((1,), GaussianInteger(1, 2)) + Rz.term((0,), GaussianInteger(0, -1))
+    assert str(p) == '(1 + 2*I)*x - I' and _printed_value_is_exact(p)
+    p = (Rz.term((5,), GaussianInteger(-1, 1)) + Rz.term((4,), GaussianInteger(0, 1)) + Rz.term((3,), GaussianInteger(-1, 0))
+         + Rz.term((2,), GaussianInteger(-1, -1)))
+    assert str(p) == '-(1 - I)*x**5 + I*x**4 - x**3 - (1 + I)*x**2' and _printed_value_is_exact(p)
+    # the outputs over ZZ and QQ are what they were
+    Rq = PolyRing(QQ, ['x', 'y'])
+    X, Y = Rq.gens
+    q = -(X*X).mul_ground(Fraction(1, 2)) + Y.mul_ground(Fraction(3, 2)) - X*Y - Rq.one
+    assert str(q) == '-1/2*x**2 - x*y + 3/2*y - 1'

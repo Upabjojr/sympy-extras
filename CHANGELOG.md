@@ -3906,6 +3906,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `str` of a `polys.rings.PolyElement` whose coefficients print as sums
+  (sympy/sympy#30844): the coefficients were not bracketed and the sign
+  of their leading coefficient was pulled out of them, so that the string
+  was **another polynomial** (`v - t - 1` for `v + (1 - t)` over `ZZ[t]`,
+  `t + 1*v` for `(t + 1)*v`, `-t*v - t + 1` for `-t*v - (t + 1)`), and
+  `+ -` was printed over the domains without an order (`1 - sqrt(2)*s +
+  -sqrt(2)`, `y + 1*x + -y - 1` over `EX`). A coefficient which prints as
+  a sum is bracketed, a sign is pulled out when the coefficient or its
+  opposite prints without a leading sign. The elements of `ZZ_I` and
+  `QQ_I` print as `(1 + 2*I)*x - I`, no longer as
+  `GaussianInteger(1, 2)*x + GaussianInteger(0, -1)`. The strings over
+  `ZZ`, `QQ` and the finite fields are unchanged.
+
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
