@@ -168,3 +168,38 @@ def test_quadratic_roots_with_parameters_are_distributed() -> None:
     m = Symbol('m')
     found = solveset(Eq(2/(k + m)**2 - 2*cos(k*pi/2)/k**2, 0), m, Complexes)
     assert str(found) == '{-k - k/sqrt(cos(pi*k/2)), -k + k/sqrt(cos(pi*k/2))}'
+
+
+def test_systems_with_float_coefficients_keep_their_solutions() -> None:
+    # sympy/sympy#31275 V254: the float roots were substituted into the equations, the rounding error
+    # they leave refuted them, and solve_system([y**2 - 2.0, x], [x, y]) was []. A float is the rational
+    # number it stores: the exact system is solved and checked, the solutions are written with floats
+    import math
+
+    from sympy_extras.core import Float
+    from sympy_extras.core.evalf import to_complex
+    x, y = Symbol('x'), Symbol('y')
+
+    def values(system: list[Expr]) -> list[tuple[complex, complex]]:
+        solutions = solve_system(system, [x, y])
+        assert solutions is not None
+        assert all(isinstance(s[y], Float) for s in solutions)
+        return [(to_complex(s[x]), to_complex(s[y])) for s in solutions]
+
+    circle = [((x - 5)**2/250000 + (y - 5.0/10)**2/250000) - 1, x]
+    root = math.sqrt(249975)
+    found = values(circle)
+    assert len(found) == 2 and all(px == 0 for px, _ in found)
+    assert abs(found[0][1] - (0.5 - root)) < 1e-9 and abs(found[1][1] - (0.5 + root)) < 1e-9
+    found = values([y**2 - 2.0, x])
+    assert len(found) == 2 and all(px == 0 for px, _ in found)
+    assert abs(found[0][1] + math.sqrt(2)) < 1e-14 and abs(found[1][1] - math.sqrt(2)) < 1e-14
+    # (this one was found before the fix: its roots happened to pass)
+    found = values([y**2 - y - 2.5, x])
+    assert abs(found[0][1] - (0.5 - math.sqrt(11)/2)) < 1e-14 and abs(found[1][1] - (0.5 + math.sqrt(11)/2)) < 1e-14
+    # the precision of the floats of the system is the precision of the solutions
+    precise = solve_system([y**2 - Float('2.0', 30), x], [x, y])
+    assert precise is not None and len(precise) == 2
+    assert str(precise[1][y]).startswith('1.4142135623730950488016887242')
+    # an inconsistent system stays without solutions
+    assert solve_system([x**2 + 1.0, x - 1], [x]) == []

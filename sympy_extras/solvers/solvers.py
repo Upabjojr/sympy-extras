@@ -78,7 +78,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import Float, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -859,6 +859,25 @@ def _numerators(equations: Sequence[Expr]) -> list[Expr]:
     return result
 
 
+def _float_digits(equations: Sequence[Expr]) -> Optional[int]:
+    """The largest precision, in decimal digits, of the floats of the
+    equations, ``None`` without floats."""
+    digits: Optional[int] = None
+    for e in equations:
+        for atom in e.atoms(Float):
+            if isinstance(atom, Float) and (digits is None or atom.dps > digits):
+                digits = atom.dps
+    return digits
+
+
+def _without_floats(e: Expr) -> Expr:
+    """The expression with every float replaced by the rational number it
+    stores."""
+    rule: dict[Basic, Basic] = {atom: number_from_fraction(atom.as_fraction())
+                                for atom in e.atoms(Float) if isinstance(atom, Float)}
+    return _expr(e.xreplace(rule)) if rule else e
+
+
 def _nonzero_constant(e: Expr, unknowns: Sequence[Symbol]) -> bool:
     return not _unknowns_in(e, unknowns) and e != _ZERO
 
@@ -990,6 +1009,16 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
     >>> solve_system([x**2 + 1, x - 1], [x])
     []
     """
+    digits = _float_digits(equations)
+    if digits is not None:
+        # a float is the rational number it stores (the policy of the matrices): the exact system is
+        # solved and checked, the solutions are written with floats. A float root substituted into the
+        # equations leaves a rounding error, and every solution of [y**2 - 2.0, x] was refuted
+        # (sympy/sympy#31275 V254)
+        exact = solve_system([_without_floats(e) for e in equations], unknowns)
+        if exact is None:
+            return None
+        return [{u: v.evalf(digits) for u, v in s.items()} for s in exact]
     unknowns_ = list(unknowns)
     system = _numerators(equations)
     basis = _groebner(system, unknowns_)

@@ -3906,6 +3906,21 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `solvers.solvers.solve_system` and `assumptions.solve.solve` **lost
+  the solutions of equations with float coefficients** (sympy/sympy#31275
+  V254): `solve_system([y**2 - 2.0, x], [x, y])` was `[]`, `solve(Eq(y**2,
+  2.0), y)` was `EmptySet`, as was the circle `(x - 5)**2/250000 + (y -
+  0.5)**2/250000 = 1` cut by `x = 0`; `solve(Eq(y**3, 2.0), y)` had the
+  real root only. The float roots were substituted into the equations
+  and refuted by the rounding error they leave. As in the matrices, a
+  float is the rational number it stores: the exact equations are
+  solved and checked, and the numbers of the solutions are written as
+  floats of the largest precision of the floats given (`evalf`, so an
+  exact `0` stays `0` and `sqrt(a)` prints `a**0.5`). **Changed
+  results**: every call of the two functions with a float goes this
+  way, so `solve(y**2 - 2.0 > 0, y, domain=Reals)` has float endpoints
+  and `solve([Eq(x + y, 1.5), Eq(x - y, 0.5)], [x, y])` is `{(1.0,
+  0.5)}`.
 - `core.Subs` is **equal whatever its bound variable** (sympy/sympy#31275
   V238): `Subs(x**2, x, 1) == Subs(y**2, y, 1)`, as in SymPy. Every
   differentiation of an undefined function of a compound argument makes

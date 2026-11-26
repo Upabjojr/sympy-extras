@@ -201,3 +201,34 @@ def test_systems_by_factors_and_substitution() -> None:
     mixed = solve([Eq(y*(x - exp(y)), 0), Eq(x + y, 1)], [x, y])
     assert isinstance(mixed, Union) and point_set(Tuple(Integer(1), Integer(0))) in mixed.sets
     assert any(isinstance(s, ConditionSet) for s in mixed.sets)
+
+
+def test_equations_with_float_coefficients_keep_their_solutions() -> None:
+    # sympy/sympy#31275 V254: solve(y**2 = 2.0) and the system of the circle with x = 0 were EmptySet,
+    # the float roots refuted by their rounding error in the equation; y**3 = 2.0 had its real root
+    # only. The floats are the rational numbers they store, the solutions are written with floats
+    import math
+
+    from sympy_extras.core import And, Float
+    from sympy_extras.core.evalf import to_complex
+    x, y = Symbol('x'), Symbol('y')
+
+    def numbers(result: Basic) -> list[complex]:
+        assert isinstance(result, FiniteSet)
+        found = [to_complex(as_expr(e)) for e in result.args]
+        return sorted(found, key=lambda c: (c.real, c.imag))
+
+    found = numbers(solve(Eq(y**2 - 2.0, 0), y))
+    assert len(found) == 2 and abs(found[0] + math.sqrt(2)) < 1e-14 and abs(found[1] - math.sqrt(2)) < 1e-14
+    assert all(isinstance(e, Float) for e in solve(Eq(y**2, 2.5), y).args)
+    assert len(numbers(solve(Eq(y**3 - 2.0, 0), y))) == 3
+    assert numbers(solve(Eq(y**2 - 2.0, 0), y, y > 0.5)) == [found[1]]
+    circle = solve(And(Eq(((x - 5)**2/250000 + (y - 5.0/10)**2/250000) - 1, 0), Eq(x, 0)), [x, y])
+    assert isinstance(circle, PointSet) and len(circle.args) == 2
+    ys = sorted(to_complex(as_expr(as_expr_tuple(point)[1])).real for point in circle.args)
+    assert abs(ys[0] - (0.5 - math.sqrt(249975))) < 1e-9 and abs(ys[1] - (0.5 + math.sqrt(249975))) < 1e-9
+
+
+def as_expr_tuple(point: Basic) -> tuple[Basic, ...]:
+    assert isinstance(point, Tuple)
+    return point.args

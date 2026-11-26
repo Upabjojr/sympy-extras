@@ -56,7 +56,7 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Not, Or, and_, false, to_boolean,
     true)
 from sympy_extras.core.mod import Mod
-from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational
+from sympy_extras.core.numbers import Float, I, Integer, NegativeInfinity, Rational, number_from_fraction
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -1434,6 +1434,14 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         unknowns = list(symbols)
     if not unknowns:
         raise ValueError("no unknown to solve for")
+    digits = _float_digits(statements)
+    if digits is not None:
+        # a float is the rational number it stores (the policy of the matrices): the exact statements
+        # are solved, the numbers of the solutions are written as floats. The float roots were refuted
+        # by the rounding error they leave in the equation: y**2 = 2.0 had no solution
+        # (sympy/sympy#31275 V254)
+        exact = [to_boolean(_without_floats(s)) for s in statements]
+        return _as_set(_with_floats(solve(exact, unknowns, assumptions, domain, cases), digits))
     try:
         facts = _facts(assumptions, domain, all_symbols | set(unknowns))
     except ValueError:
@@ -1447,6 +1455,35 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         formula = normalize(and_(*statements))
         return _respecting_flags(_univariate(formula, x, facts, domain), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _float_digits(statements: Sequence[Boolean]) -> Optional[int]:
+    """The largest precision, in decimal digits, of the floats of the
+    statements, ``None`` without floats."""
+    digits: Optional[int] = None
+    for s in statements:
+        for atom in s.atoms(Float):
+            if isinstance(atom, Float) and (digits is None or atom.dps > digits):
+                digits = atom.dps
+    return digits
+
+
+def _without_floats(b: Basic) -> Basic:
+    """The node with every float replaced by the rational number it
+    stores."""
+    rule: dict[Basic, Basic] = {atom: number_from_fraction(atom.as_fraction())
+                                for atom in b.atoms(Float) if isinstance(atom, Float)}
+    return b.xreplace(rule) if rule else b
+
+
+def _with_floats(b: Basic, digits: int) -> Basic:
+    """The node with the numbers of its expressions as floats of
+    ``digits`` decimal digits (an exact zero and the exponents stay)."""
+    if isinstance(b, Expr):
+        return b.evalf(digits)
+    if not b.args:
+        return b
+    return b._rebuild(tuple(_with_floats(a, digits) for a in b.args))
 
 
 def _flags(x: Symbol) -> Boolean:
