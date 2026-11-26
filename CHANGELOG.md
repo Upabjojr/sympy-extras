@@ -3935,6 +3935,23 @@ remove public functions. Breaking changes are listed here when they happen.
     alternating harmonic series with an integer index was then
     divergent for `concrete.convergence.is_convergent` (`False`). An
     integer symbol stands for a real variable there.
+  - `gammasimp` and `combsimp` returned, once in some hundreds of random
+    quotients of binomials, factorials and gamma functions of integer
+    symbols, a result which is `1/(0*zoo)` (`nan`) at integer points
+    where the expression is finite: a polynomial factor of a denominator
+    beside the inverse of a gamma function at its pole (`gammasimp(1/(
+    factorial(n - k + 2)*factorial(k - n - 2)))` was `1/((k - n - 2)*
+    gamma(k - n)*gamma(n - k + 1))`, and the expression is 1 at `k = n +
+    2`). The roots of the polynomial factors of the denominators of a
+    result whose symbols are all integers are cases, the expression at
+    the root as it stands: `Piecewise((1, Eq(k, n + 2)), (..., True))`; a
+    root where the expression is not finite has none (`gamma(n)/gamma(n
+    + 1)` is `1/n`), and the expression is returned as it is when a root
+    is not a value of one symbol in the others. A seeded random search
+    (3000 expressions, compared at the integer points of a grid with
+    every function evaluated on its own) finds no difference left.
+    **Behaviour change**: such results have cases, for integer symbols
+    only (`generic=True` gives the result of before).
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
