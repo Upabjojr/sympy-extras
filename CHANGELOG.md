@@ -3906,6 +3906,22 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `solvers.solvers.solve_equation` returns **a root which holds for some
+  values of the parameters only as a case** (sympy/sympy#31275 V261):
+  `solve_equation(4*x*(1 - a*sqrt(x)), x)` was `[0, a**(-2)]`, and
+  `a**(-2)` is a root only where `a*sqrt(a**(-2)) = 1` (at `a = -1` the
+  left side is `8`); SymPy's `checksol` with `posify` keeps it. For an
+  equation with radicals of the unknown, a root with parameters is tried
+  at small values of the parameters (within their assumptions); when
+  one refutes it, the root is `Piecewise((root, Eq(residual, 0)), (nan,
+  True))`. **Changed results**: `solve_equation(sqrt(x) - a, x)` is
+  `[Piecewise((a**2, Eq(-a + sqrt(a**2), 0)), (nan, True))]`, no longer
+  `[a**2]` (it stays `[p**2]` for a positive `p`); the equations
+  without radicals keep the principal values of the inverse functions
+  (`exp(a)` for `log(x) = a`), and nothing changes with
+  `settings.numerical_checks` off. `solve_equation(f, x, cases=False)`
+  returns the candidates without their conditions, for a caller which
+  verifies what it makes of them (`solvers.charpit` does).
 - `evalf` (and `N`, `to_float`, `to_complex`) **raises its working
   precision when a sum cancels** (sympy/sympy#31275 V102), as SymPy's
   `evalf_add` does: it worked with 20 guard bits whatever the sum lost,

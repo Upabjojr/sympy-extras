@@ -268,7 +268,9 @@ def _solutions(expression: Expr, variable: Symbol) -> list[Expr]:
     if native is not None:
         return native
     from .solvers import solve_equation
-    return attempt(lambda: solve_equation(expression, variable), settings.timeout, native=True) or []
+    # (candidates: a root which holds under a condition on the parameters is tried as it is, the
+    # complete integral made of it is verified)
+    return attempt(lambda: solve_equation(expression, variable, cases=False), settings.timeout, native=True) or []
 
 
 def _polynomial_solutions(expression: Expr, variable: Symbol) -> Optional[list[Expr]]:
