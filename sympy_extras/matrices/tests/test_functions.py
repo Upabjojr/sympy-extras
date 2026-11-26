@@ -160,3 +160,36 @@ def test_powers_with_the_eigenvalue_zero() -> None:
         matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), Rational(1, 2))
     root = matrix_power(ExprMatrix.from_rows([[5, 4], [4, 5]]), Rational(1, 2))
     assert root == ExprMatrix.from_rows([[2, 1], [1, 2]])
+
+
+def test_functions_of_float_matrices() -> None:
+    # sympy/sympy#30900 M3-3, M3-5 (second pass): matrix_exp, matrix_power and matrix_function raised for every matrix
+    # of floats (a float was a kernel of the polynomial ring). They run on the rational numbers stored
+    from sympy_extras.core import Float
+    rows = [[0.5, 1.5], [0.25, 2.0]]
+    M = ExprMatrix.from_rows([[Float(v) for v in row] for row in rows])
+    assert _numeric_close(_sympy_matrix(matrix_exp(M)), mpmath.expm(mpmath.matrix(rows)))
+    assert _numeric_close(_sympy_matrix(matrix_power(M, 2)), mpmath.matrix(rows)**2)
+    assert _numeric_close(_sympy_matrix(matrix_power(M, -1)), mpmath.matrix(rows)**-1)
+    assert _numeric_close(_sympy_matrix(matrix_power(M, Rational(1, 2))), mpmath.sqrtm(mpmath.matrix(rows)))
+    shifted = mpmath.matrix(rows) + mpmath.eye(2)
+    assert _numeric_close(_sympy_matrix(matrix_function(M, 1/(x + 1), x)), shifted**-1)
+    assert all(isinstance(e, Float) for e in matrix_exp(M).entries)
+    # the structure is that of the matrix as stored: the Jordan block has t*exp(t), the rotation cos and sin
+    block = ExprMatrix.from_rows([[Float(1.0), Float(1.0)], [0, Float(1.0)]])
+    assert matrix_exp(block, t) == ExprMatrix.from_rows([[exp(t), t*exp(t)], [0, exp(t)]])
+    rotation = [[0.0, 1.0], [-1.0, 0.0]]
+    assert _numeric_close(_sympy_matrix(matrix_exp(ExprMatrix.from_rows([[Float(v) for v in row] for row in rotation]))),
+                          mpmath.expm(mpmath.matrix(rotation)))
+    # a matrix of floats which is singular as stored has no inverse (M1-3)
+    singular = ExprMatrix.from_rows([[Float(1.0), Float(2.0)], [Float(2.0), Float(4.0)]])
+    with pytest.raises(ValueError):
+        matrix_power(singular, -1)
+    with pytest.raises(ValueError):
+        matrix_function(singular, 1/x, x)
+
+
+def test_power_of_a_nilpotent_block_in_closed_form() -> None:
+    # sympy/sympy#30900 (review of matrix powers): [[0, 1], [0, 0]]**n had nan and zoo entries
+    assert matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), n) == ExprMatrix.from_rows(
+        [[Integer(0)**n, Integer(0)**(n - 1)*n], [0, Integer(0)**n]])

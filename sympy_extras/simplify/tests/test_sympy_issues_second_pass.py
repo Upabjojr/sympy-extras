@@ -186,3 +186,52 @@ def test_combsimp_at_the_points_a_random_search_found() -> None:
                     if given.is_finite is True and e.subs(second, lower).subs(first, upper) == given:
                         assert simplified.subs(first, upper).subs(second, lower) == given, (e, upper, lower)
     assert binomial(-4, 2) == 10 and combsimp(binomial(n - 5, 2*n)).subs(n, 1) == 10
+
+
+def test_generic_is_the_identity_of_meromorphic_functions() -> None:
+    # (fourth pass on sympy/sympy#31275 V225, sympy/sympy#14612) the algorithms on hypergeometric terms
+    # (zeilberger, creative, convergence, limit_seq, recurr) need the identity between meromorphic functions,
+    # which combsimp and gammasimp no longer give for integers of any sign: generic=True asks for it
+    from sympy_extras.functions import gamma
+    from sympy_extras.simplify.gammasimp import gammasimp
+    product, quotient = binomial(n, k)*factorial(k), binomial(n, k)/binomial(n - 1, k)
+    assert combsimp(product) == product and combsimp(quotient) == quotient
+    assert combsimp(product, generic=True) == factorial(n)/factorial(n - k)
+    assert gammasimp(product, generic=True) == gamma(n + 1)/gamma(n - k + 1)
+    for simplified in (combsimp(quotient, generic=True), gammasimp(quotient, generic=True)):
+        assert (simplified - n/(n - k)).cancel() == 0
+    assert gammasimp(binomial(2*n + 1, n)/binomial(2*n + 1, n + 1), generic=True) == 1
+    assert gammasimp(binomial(n, n - k), generic=True) == gamma(n + 1)/(gamma(k + 1)*gamma(n - k + 1))
+    # the generic forms are the expressions where both are finite and no binomial is at a point n < 0
+    for e in (product, quotient):
+        simplified = combsimp(e, generic=True)
+        for upper in range(1, 6):
+            for lower in range(0, upper):
+                assert simplified.subs(n, upper).subs(k, lower) == e.subs(n, upper).subs(k, lower), (e, upper, lower)
+
+
+def test_gamma_functions_of_a_numerator_count_as_factorials() -> None:
+    # (27088f2, fourth pass on sympy/sympy#31275 V225) the check of a result against the points where the
+    # expression is not finite knew the factorials of a numerator only, not its gamma functions: every expression
+    # with a gamma function of an integer in a numerator was returned as given (gamma(n)**2/gamma(2*n),
+    # binomial(n, 2)*gamma(n)), although it is not finite at the poles n <= 0 which made the result suspect
+    from sympy_extras.functions import gamma
+    from sympy_extras.simplify.gammasimp import gammasimp
+    central = gamma(n)**2/gamma(2*n)
+    assert central.subs(n, 0).is_finite is not True and central.subs(n, -2).is_finite is not True
+    assert gammasimp(central) != central and combsimp(central) == 2*factorial(n)*factorial(n - 1)/factorial(2*n)
+    assert gammasimp(binomial(n, 2)*gamma(n)) == (n - 1)*gamma(n + 1)/2
+    assert combsimp(binomial(n, 2)*gamma(n)) == (n - 1)*factorial(n)/2
+    assert gammasimp(binomial(n, k)*gamma(k + 1)*gamma(n - k + 1)) == gamma(n + 1)
+    assert combsimp(gamma(n + 1)/(gamma(k + 1)*gamma(n - k + 1))) == binomial(n, k)
+    cases = [central, binomial(n, 2)*gamma(n), binomial(n, k)*gamma(n + 1), binomial(n, k)*factorial(k)*gamma(n),
+             binomial(n - 1, k)*gamma(n), gamma(n + 2)/gamma(n)*binomial(n, k)/binomial(n - 1, k),
+             binomial(n, k)*gamma(n + 1)/binomial(n + 1, k), binomial(n, k)*gamma(k + 1)*gamma(n - k + 1)]
+    for e in cases:
+        for simplified in (combsimp(e), gammasimp(e)):
+            assert simplified != e, e
+            for upper in range(-4, 5):
+                for lower in range(-4, 5):
+                    given = e.subs(n, upper).subs(k, lower)
+                    if given.is_finite is True and e.subs(k, lower).subs(n, upper) == given:
+                        assert simplified.subs(n, upper).subs(k, lower) == given, (e, upper, lower)

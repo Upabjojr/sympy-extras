@@ -350,3 +350,28 @@ def test_floats_with_symbols_and_precision() -> None:
     assert isinstance(value, Float) and value.dps == 30
     assert str(value) == '-0.700000000000000000000000000000'
     assert approximate(Rational(1, 3)*x, 15) == Float(Rational(1, 3))*x
+
+
+def test_conjugate_transpose() -> None:
+    # sympy/sympy#30900 M2-2, M2-5: the function which pseudoinverse and singular_values use for matrices with I
+    # (they used the transpose); equations.adjoint is the same function
+    from sympy_extras.matrices.equations import adjoint
+    from sympy_extras.matrices.linalg import conjugate_transpose
+    M = ExprMatrix.from_rows([[1 + I, 2, 0], [0, -I, 3]])
+    expected = ExprMatrix.from_rows([[1 - I, 0], [2, I], [0, 3]])
+    assert conjugate_transpose(M) == expected and adjoint(M) == expected
+    assert conjugate_transpose(conjugate_transpose(M)) == M
+    real = ExprMatrix.from_rows([[1, 2], [3, 4]])
+    assert conjugate_transpose(real) == real.transpose()
+    # the Gram matrix of the conjugate transpose is Hermitian (that of the transpose is not)
+    gram = conjugate_transpose(M)*M
+    assert [e.expand() for e in conjugate_transpose(gram).entries] == [e.expand() for e in gram.entries]
+
+
+def test_rref_of_an_invertible_float_matrix() -> None:
+    # sympy/sympy#30900 M3-3 (second pass): the echelon form of a matrix of floats is written with floats, the
+    # pivots those of the numbers stored
+    echelon, pivots = rref(_floats([[0.5, 1.5], [0.25, 2.0]]))
+    assert pivots == (0, 1)
+    assert echelon == ExprMatrix.from_rows([[Float(1.0), 0], [0, Float(1.0)]])
+    assert isinstance(echelon[0, 0], Float) and isinstance(echelon[1, 1], Float)
