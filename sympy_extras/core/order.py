@@ -416,7 +416,13 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     """``Limit(ratio, s, point).doit(heuristics=False) != 0``, ``None``
     when the limit is not found."""
     from .limits import Limit
-    value = Limit(ratio, s, point).doit()
+    try:
+        value = Limit(ratio, s, point).doit()
+    except NotImplementedError:
+        # the sign of a symbolic exponent is not known (the limit of w**(3 - a) at 0): whether the
+        # order contains the term is not known, and the term is kept ((w**a*exp(w)).series(w, 0, 3)
+        # raised "Not sure of sign of 3 - a")
+        return None
     if isinstance(value, Limit):
         return None
     return not (isinstance(value, Integer) and value.p == 0)

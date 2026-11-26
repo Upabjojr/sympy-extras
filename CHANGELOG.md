@@ -3990,6 +3990,15 @@ remove public functions. Breaking changes are listed here when they happen.
     rational matrices too; a factor with symbols raises as before, and
     `Eigenspace.values()` (the radical forms), `matrix_function` and
     `matrix_exp` are as before.
+  - The series of a product with a power of a positive symbolic
+    exponent raised `NotImplementedError` ("Not sure of sign of 3 - a"):
+    `(w**a*exp(w)).series(w, 0, 3)`, `(w**a*(1 + w)).series(w, 0, 3)` and
+    the sum `w**a + exp(w)` (the limit which `Order.contains` asks
+    raises on the sign of the exponent). `Order.contains` answers `None`
+    there, and the terms whose exponent is not known to reach the order
+    are kept: `w**a + w**(a + 1) + w**(a + 2)/2 + O(w**3)`. A series whose
+    number of terms is symbolic (`exp(w)/w**a`) raises
+    `NotImplementedError` (a `TypeError` before).
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
