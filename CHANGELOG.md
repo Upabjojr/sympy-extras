@@ -3999,6 +3999,19 @@ remove public functions. Breaking changes are listed here when they happen.
     are kept: `w**a + w**(a + 1) + w**(a + 2)/2 + O(w**3)`. A series whose
     number of terms is symbolic (`exp(w)/w**a`) raises
     `NotImplementedError` (a `TypeError` before).
+  - `assumptions.refine.refine` ignored poles (sympy-extras#74, finding
+    5, which `ask` no longer does): `refine(im(1/x), element(x, Reals))`
+    and `refine(im(tan(x)), element(x, Reals))` were 0, and `1/x` is not
+    real at `x = 0`. The expression is evaluated with symbols carrying
+    the assumptions, where `0*x**(-2)` is 0: a result which has lost a
+    denominator of the expression that may vanish under the assumptions,
+    or a function with poles on the real line (`tan`, `cot`, `sec`,
+    `csc`, `coth`, `csch`), is not taken; a sum is then refined term by
+    term and another expression stays as it is. **Behaviour change**:
+    such expressions are returned unchanged unless the assumptions
+    exclude the poles (`refine(im(1/x), [element(x, Reals), x > 0])` is
+    0); a result which keeps the pole is taken as before (`re(1/x)` is
+    `1/x`).
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
