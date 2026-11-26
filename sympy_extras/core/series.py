@@ -114,6 +114,15 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         raise ValueError("Number of terms should be nonnegative")
     dir, cdir = _direction(x0, dir, cdir)
     if not _is_zero_number(x0) and x0.is_infinite is True:
+        from .numbers import Infinity
+        if isinstance(x0, Infinity) and n >= 1:
+            # a product of gamma functions: Stirling's series, the logarithms added before the exponential
+            # (the factors x**x and exp(-x) of the single functions have no power series: the series of
+            # gamma(2*n + 1)/(4**n*gamma(n + 1)**2) was O(exp(-2*n*log(2))), that of gamma(x) a PoleError)
+            from sympy_extras.series.stirling import stirling_series
+            stirling = stirling_series(e, x, n)
+            if stirling is not None:
+                return stirling
         try:
             s = series(e.subs(x, cdir / x), x, Integer(0), n, '+', None, Integer(1))
             return s.subs(x, cdir / x)
@@ -340,6 +349,12 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
     from .order import order
     from .containers import Tuple
     from sympy_extras.functions.elementary.exponential import Exp, exp, log
+    if n >= 1 and not hir:
+        # a product of gamma functions (binomial(2*n, n)/4**n, for which the mrv set is not computed)
+        from sympy_extras.series.stirling import stirling_series
+        stirling = stirling_series(e, x, n)
+        if stirling is not None:
+            return stirling
     if x.is_positive is None and x.is_negative is None:
         xpos = Dummy('x', positive=True)
         return aseries(e.subs(x, xpos), xpos, n, bound, hir).subs(xpos, x)

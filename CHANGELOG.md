@@ -4044,6 +4044,43 @@ remove public functions. Breaking changes are listed here when they happen.
     logarithm (`expint(1, -2*exp_polar(I*pi))`, whose numerical value
     drops the sheet) is not taken: the series stays. **Behaviour
     change**: values where there were `Limit` and `Subs` nodes.
+  - **Stirling's series** (#31275 V306), `sympy_extras.series.stirling`
+    (`stirling_series`, `stirling_expansion`, `stirling_limit`): the
+    asymptotic expansion at `+oo` of a product of powers of gamma
+    functions of `a*x + b` (`a > 0`; binomial coefficients, factorials,
+    rising and falling factorials and beta functions through them),
+    exponentials and powers of `x`. The logarithms are added before the
+    exponential is taken, so that the factors `x**(alpha*x)` and
+    `exp(beta*x)` of the single functions, which have no power series,
+    cancel where they do. `series` at `oo`, `aseries` and `limit` at `oo`
+    use it for products: `(binomial(2*n, n)/4**n).series(n, oo, 1)` and
+    `.aseries(n, 2)` raised `NotImplementedError('MRV set computation
+    for functions in several variables not implemented.')` and are
+    `1/(sqrt(pi)*sqrt(n)) + O(1/n, (n, oo))` and `-1/(8*sqrt(pi)*n**(3/2))
+    + 1/(sqrt(pi)*sqrt(n)) + O(n**(-2), (n, oo))`; **a wrong series**,
+    `(gamma(2*n + 1)/(4**n*gamma(n + 1)**2)).series(n, oo, 1)` was
+    `O(exp(-2*n*log(2)), (n, oo))` (SymPy 1.14 answers the same) and is
+    the former; `gamma(x).series(x, oo, 3)` raised `PoleError` and is
+    `sqrt(2)*sqrt(pi)*x**(x - 1/2)*(1 + 1/(12*x) + 1/(288*x**2) +
+    O(x**(-3), (x, oo)))*exp(-x)`, the order term relative to the factors
+    in front, as in the expansions of `Ei` and `erfc`;
+    `limit(sqrt(n)*binomial(2*n, n)/4**n, n, oo)` took 12 s (Gruntz's
+    algorithm on `exp(loggamma)`) and comes from the first term at once.
+    A sum with gamma functions is not such a product and is treated as
+    before (`(gamma(x + 1)/gamma(x) + 1).series(x, oo, 2)` raises
+    `PoleError`). **Behaviour change**: series where there were
+    exceptions; limits of products of gamma functions at `oo` come from
+    this rule first.
+  - `expint(1, x).series(x, oo)` (#31275 V307) raised `PoleError('Asymptotic
+    expansion of ChiNode around [oo] is not implemented.')`: the series
+    of `expint` of an integer order was that of its rewriting with `Shi -
+    Chi`, also where the argument goes to infinity and the class has its
+    expansion: `(1 - 1/x + 2/x**2 + O(x**(-3), (x, oo)))*exp(-x)/x`. **A
+    wrong series**: with an order which depends on the variable that
+    expansion does not hold (`expint(x, x).series(x, oo, 3)` was `((x +
+    1)/x + O(x**(-3), (x, oo)))*exp(-x)/x`, and the function is
+    `exp(-x)/(2*x)*(1 + ...)`; SymPy 1.14 answers the same): it is
+    refused (`NotImplementedError`).
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves

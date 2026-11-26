@@ -424,7 +424,9 @@ class Expint(DefinedFunction):
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
         from sympy_extras.core.order import order
         from sympy_extras.functions.combinatorial.factorials import rf
-        if isinstance(args0[1], Infinity):
+        if isinstance(args0[1], Infinity) and x not in self._args[0].free_symbols:
+            # (not SymPy's: an order which depends on x. The terms (nu)_k/z**k do not decrease when nu
+            # grows with z: expint(x, x) was (1 + 1/x + O(x**(-3)))*exp(-x)/x, and it is exp(-x)/(2*x)*(1 + ...))
             nu, z = self._args
             s = [MINUS_ONE**k * rf(nu, Integer(k)) / z**k for k in range(n)]
             return (exp(-z) / z) * add(*s, order(1 / z**n, x))

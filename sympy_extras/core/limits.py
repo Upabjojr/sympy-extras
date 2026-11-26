@@ -302,6 +302,13 @@ class Limit(Expr):
             return nan
         if e.has(nan, oo, -oo, zoo):
             return self
+        if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
+            # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
+            # exp(loggamma) took 12 s for sqrt(n)*binomial(2*n, n)/4**n
+            from sympy_extras.series.stirling import stirling_limit
+            stirling = stirling_limit(e, z)
+            if stirling is not None:
+                return stirling
         if isinstance(e, Order):
             return order(limit(e.expr, z, z0), *[Tuple(v, p) for v, p in zip(e.variables, e.point)])
         cdir: Expr = Integer(0)
@@ -411,6 +418,11 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _has_binomial(e: Expr) -> bool:
+    from sympy_extras.functions.combinatorial.factorials import Binomial
+    return e.has(Binomial)
 
 
 def _terminating_hypergeometric(e: Expr, z: Symbol) -> Expr:

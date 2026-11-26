@@ -1197,6 +1197,27 @@ function, as formulas in the index:
 
 ```
 
+### Stirling's series (`sympy_extras.series.stirling`)
+
+The asymptotic expansion at infinity of a product of gamma functions,
+binomial coefficients and factorials (the logarithms are added before
+the exponential is taken, so that `n**n` and `exp(n)` cancel where they
+do); `series` at `oo`, `aseries` and `limit` use it:
+
+```python
+>>> from sympy_extras.core import Symbol, oo, sqrt
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import binomial, gamma
+>>> n = Symbol('n')
+>>> (binomial(2*n, n)/4**n).series(n, oo, 2)
+-1/(8*sqrt(pi)*n**(3/2)) + 1/(sqrt(pi)*sqrt(n)) + O(n**(-2), (n, oo))
+>>> gamma(n).series(n, oo, 2)
+sqrt(2)*sqrt(pi)*n**(n - 1/2)*(1/(12*n) + 1 + O(n**(-2), (n, oo)))*exp(-n)
+>>> limit(sqrt(n)*binomial(2*n, n)/4**n, n, oo)
+1/sqrt(pi)
+
+```
+
 ### Printing: LaTeX and pretty printing (`sympy_extras.printing`)
 
 `latex` prints the native objects with the settings of SymPy's `latex`,

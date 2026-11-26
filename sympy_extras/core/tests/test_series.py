@@ -336,7 +336,10 @@ def test_special_function_series_rules() -> None:
     sp = sympy.Symbol('x', positive=True)
     op = expr_from_sympy(sp)
     assert isinstance(op, Symbol)
-    assert str(to_sympy(expr_from_sympy(S.expint(2, 1/sp)).series(op, 0, 3), evaluate=False)) == 'O(x**3)'
+    # (O(x**3) until the seventh pass, through the rewriting with Ei: the expansion of the class at an
+    # argument going to infinity since, exp(-z)/z*(1 - 2/z + 6/z**2 + ...) with z = 1/x)
+    assert str(to_sympy(expr_from_sympy(S.expint(2, 1/sp)).series(op, 0, 3), evaluate=False)) == \
+        'x*(1 - 2*x + 6*x**2 + O(x**3))*exp(-1/x)'
     for side, branch in ((1, 'I*pi'), (-1, '-I*pi')):
         ei = to_sympy(expr_from_sympy(S.Ei(S.exp_polar(side*S.I*S.pi)/sp)).series(op, 0, 3), evaluate=False)
         assert str(ei) == '-x*(1 - x + 2*x**2 + O(x**3))*exp(-1/x) ' + ('+ I*pi' if side == 1 else '- I*pi'), branch

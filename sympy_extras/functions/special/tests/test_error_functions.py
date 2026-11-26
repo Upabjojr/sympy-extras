@@ -84,3 +84,40 @@ def test_ei_of_a_polar_negative_argument_is_above_the_cut() -> None:
     assert value is not None and abs(complex(value) - complex(expected)) < 1e-12
     value = reliable_value(Ei(-Rational(7, 10)), 15)
     assert value is not None and abs(complex(value) - complex(sympy.Ei(-sympy.Rational(7, 10)).evalf(20))) < 1e-12
+
+
+def sympy_free(e: object) -> Expr:
+    assert isinstance(e, Expr)
+    return e
+
+
+def test_expint_at_infinity() -> None:
+    # sympy/sympy#31275 V307, seventh pass: expint(1, x).series(x, oo) raised PoleError('Asymptotic expansion
+    # of ChiNode around [oo] is not implemented.'): the series of expint with an integer order was that of
+    # its rewriting with Shi - Chi, also at an argument going to infinity, where the class has the
+    # expansion exp(-z)/z*sum((-1)**k*(nu)_k/z**k) (DLMF 8.20.2). SymPy 1.14 raises the same PoleError
+    import mpmath
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.order import Order
+    from sympy_extras.functions import exp, expint
+    x = Symbol('x')
+    assert expint(1, x).series(x, oo, 3) == exp(-x)/x*(1 - 1/x + 2/x**2 + Order(1/x**3, (x, oo)))
+    assert expint(3, x).series(x, oo, 3) == exp(-x)/x*(1 - 3/x + 12/x**2 + Order(1/x**3, (x, oo)))
+    assert expint(1, x).series(x, oo).has(Order(1/x**6, (x, oo)))
+    for nu in (1, 2, 3):
+        series = expint(nu, x).series(x, oo, 5)
+        without = sympy_free(series.replace(lambda node: isinstance(node, Order), lambda node: Integer(0)).subs(x, 40))
+        assert abs(complex(without.evalf(25))/complex(mpmath.expint(nu, 40)) - 1) < 1e-4, nu
+    assert limit(x*exp(x)*expint(1, x), x, oo) == 1 and limit(expint(1, x), x, oo) == 0
+    # at 0 as before
+    assert expint(2, x).series(x, 0, 2).removeO().subs(x, Rational(1, 100)).evalf(10) is not None
+    # an order which grows with the argument has not this expansion (expint(x, x) is exp(-x)/(2*x)*(1 + ...),
+    # and (1 + 1/x + O(x**(-3)))*exp(-x)/x was returned; SymPy 1.14 returns it): refused
+    refused = False
+    try:
+        found = expint(x, x).series(x, oo, 3)
+    except (NotImplementedError, ValueError):
+        refused = True
+    assert refused or found == expint(x, x)
+    with mpmath.workdps(30):
+        assert abs(50*mpmath.exp(50)*mpmath.expint(50, 50) - 0.5) < 0.01
