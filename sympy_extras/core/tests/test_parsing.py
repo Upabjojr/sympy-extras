@@ -251,3 +251,60 @@ def test_integral_with_one_bound_is_the_antiderivative_at_it() -> None:
                          ('Integral(x, (x, 1, 2, 3))', 'the limit (x, 1, 2, 3) of an integral')]:
         with pytest.raises(ParseUnsupported, match=reason.replace('(', r'\(').replace(')', r'\)')):
             parse(text)
+
+
+def test_boolean_formulas_are_read_natively() -> None:
+    # sympify('y ^ x') raised SympifyError in a process without the SymPy bridge, although Xor(y, x) prints
+    # 'y ^ x': the native parser read no Boolean formula at all (x & y, x > 1, And(x, y), true). They are
+    # read by parse_boolean, with Python's precedence, as SymPy's parse_expr reads them
+    from sympy_extras.core.logic import false, true
+    from sympy_extras.core.parsing import parse_boolean
+    from sympy_extras.interop import from_sympy
+    x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
+    assert parse_boolean('y ^ x') == Xor(y, x) and sstr(parse_boolean('y ^ x', evaluate=False)) == 'y ^ x'
+    assert parse_boolean('y ^ x', evaluate=False).args == (y, x)
+    texts = ['y ^ x', 'x & y', 'x | y', '~x', 'Xor(y, x)', 'x ^ y ^ z', 'x ^ y & z', 'x | y ^ z', '(x > 1) ^ (y > 2)',
+             '~x ^ y', 'And(x, y)', 'Or(x, y)', 'Not(x)', 'x > 1', '(x > 1) & (y > 2)', 'Eq(x, y)', 'Implies(x, y)',
+             'And(x > 1, y < 2)', '(x + 1)*2 > 3', '~(x & y) | z', 'x + 1 > y - 2', 'true & x', 'x & false',
+             'Ne(x, 1) | (x <= 3)', '((x > 1))', 'Equivalent(x, y)', 'f(x) > 0', 'Not(x > 1)', 'x & (y | z)',
+             '(x | y) & z', '2 > 1', 'Lt(x, 2)', 'x ^ x', '~~x', '-x < 2', 'x | y & z ^ w', '~x & ~y | (z ^ ~w)',
+             'Implies(x > 1, y | z)', 'Or(x, y, z > 2) & w', '(x + y)*(x - y) >= x**2', 'Eq(x**2, 4) | (x < -3)']
+    for text in texts:
+        expected = from_sympy(parse_expr(text))
+        try:
+            found: Basic = parse_boolean(text)
+        except ParseUnsupported:
+            # a formula which evaluates to an expression (true & x) is read as one
+            found = sympify(text)
+        assert found == expected, text
+    assert parse_boolean('True') == true and parse_boolean('x & false') == false
+    # the printed forms read back, natively
+    printed: list[Basic] = [Xor(y, x), And(Lt(x, y), Ne(x, 1)), Or(x, Xor(y, Not(x))), Implies(x, y), Eq(x, y),
+                            Not(And(x, y)), Or(And(x, y), z), And(Or(x, y), z), Xor(x, And(y, z)), Le(x + 1, 2*y)]
+    for e in printed:
+        assert parse_boolean(sstr(e)) == e, sstr(e)
+    # Python's precedence: a comparison binds less than a connective (SymPy refuses these too), no
+    # chain of comparisons, no arithmetic on a formula, numbers are no Booleans, and an expression is
+    # no formula
+    for text in ['x < y & z', 'x & y < z', '~x < y', '1 < x < 2', '(x > 1) + 1', '2 ^ 3', 'x | 1', 'x &', '~',
+                 '(x > 1', 'Gt(x)', 'x + 1', 'x >> y', 'x == y']:
+        with pytest.raises(ParseUnsupported):
+            parse_boolean(text)
+    # and the parser of the expressions is as before
+    assert parse('x**2') == x**2
+    with pytest.raises(ParseUnsupported):
+        parse('y ^ x')
+
+
+def test_sympify_reads_xor_without_the_bridge() -> None:
+    # the symptom: in a process where SymPy is not loaded, sympify('y ^ x') raised SympifyError
+    import subprocess
+    import sys
+    code = ("import sys\n"
+            "from sympy_extras.core import Symbol, Xor, sympify\n"
+            "found = sympify('y ^ x')\n"
+            "assert found == Xor(Symbol('y'), Symbol('x')), found\n"
+            "assert sympify('(x > 1) & ~b') == sympify('And(Not(b), Gt(x, 1))')\n"
+            "assert 'sympy' not in sys.modules\n")
+    done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr

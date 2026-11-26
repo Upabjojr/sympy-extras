@@ -19,6 +19,13 @@ integral, the antiderivative at ``a``, is ``Subs(Integral(f, x), x, a)``; a
 symbolic order of differentiation, a sum or a product without bounds
 (SymPy refuses them too) and a variable which is not a symbol are outside
 the grammar.
+Boolean formulas are read by :func:`parse_boolean`, which ``sympify`` asks
+when the text is no expression: the connectives ``~``, ``&``, ``^``,
+``|`` (``y ^ x`` is ``Xor(y, x)``, as it prints and as ``parse_expr``
+reads it; ``sympy.sympify`` reads the power there), one comparison
+``<``, ``<=``, ``>``, ``>=``, the constants ``true`` and ``false`` and the
+calls ``And``, ``Or``, ``Not``, ``Xor``, ``Implies``, ``Equivalent``,
+``Eq``, ``Ne``, ``Lt``, ``Le``, ``Gt``, ``Ge``.
 Anything else is :class:`ParseUnsupported`: ``sympify`` then asks the
 registered bridge, if any.
 
@@ -47,11 +54,12 @@ from typing import Callable, Optional, Union
 from ._foreign_names import SYMPY_CALLABLE_NAMES, SYMPY_CONSTANT_NAMES
 from .basic import Basic
 from .expr import Expr
+from .logic import Boolean
 # imported by sympify inside its function (the core is loaded by then)
 from .function import DefinedFunction
 from .symbol import Symbol
 
-__all__ = ['parse', 'ParseUnsupported']
+__all__ = ['parse', 'parse_boolean', 'ParseUnsupported']
 
 
 class ParseUnsupported(ValueError):
@@ -61,7 +69,7 @@ class ParseUnsupported(ValueError):
 _TOKEN = re.compile(r'\s*(?:(?P<number>\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+[eE][-+]?\d+|\d+)'
                     r'|(?P<name>[A-Za-z_][A-Za-z_0-9]*)'
                     r"""|(?P<string>'[^'\\]*'|"[^"\\]*")"""
-                    r'|(?P<op>\*\*|[-+*/(),=\[\]]))')
+                    r'|(?P<op>\*\*|<=|>=|[-+*/(),=\[\]<>&|^~]))')
 
 #: a token: its kind ('number', 'name', 'string', 'op', 'end') and its text
 Token = tuple[str, str]
@@ -470,3 +478,163 @@ def _classes_by_name() -> dict[str, type[DefinedFunction]]:
 def parse(text: str, evaluate: bool = True) -> Expr:
     """The expression of ``text`` (``ParseUnsupported`` outside the grammar)."""
     return _Parser(text, evaluate).parse()
+
+
+#: the constants and the calls of the Boolean formulas
+_TRUTH_NAMES = frozenset({'true', 'True', 'false', 'False'})
+_BOOLEAN_CALLS = frozenset({'And', 'Or', 'Not', 'Xor', 'Implies', 'Equivalent', 'Eq', 'Ne', 'Lt', 'Le', 'Gt', 'Ge'})
+_ARITHMETIC = frozenset({'+', '-', '*', '/', '**'})
+_COMPARISONS: dict[str, str] = {'<': 'Lt', '<=': 'Le', '>': 'Gt', '>=': 'Ge'}
+
+
+class _BooleanParser(_Parser):
+    """The Boolean formulas above the expressions, with Python's
+    precedence of the operators: one comparison ``<``, ``<=``, ``>``,
+    ``>=`` of two expressions, then ``|``, then ``^``, then ``&``, then
+    ``~``; a formula in parentheses, the constants ``true`` and
+    ``false`` and the calls ``And``, ``Or``, ``Not``, ``Xor``,
+    ``Implies``, ``Equivalent``, ``Eq``, ``Ne``, ``Lt``, ``Le``, ``Gt``,
+    ``Ge`` are operands. A symbol is a Boolean variable where an operator
+    asks for one."""
+
+    def formula(self) -> Boolean:
+        found = self.comparison()
+        if self.peek()[0] != 'end':
+            raise ParseUnsupported('unexpected %r in %r' % (self.peek()[1], self.text))
+        if not isinstance(found, Boolean):
+            # an expression alone is read by the parser of the expressions
+            raise ParseUnsupported('no Boolean formula in %r' % (self.text,))
+        return found
+
+    def connective(self, name: str, items: list[Basic]) -> Boolean:
+        from .logic import And, Not, Or, Xor, and_, not_, or_, to_boolean, xor
+        try:
+            operands = [to_boolean(item) for item in items]
+            if name == 'Not':
+                return not_(operands[0]) if self.evaluate else Not(operands[0])
+            if name == 'And':
+                return and_(*operands) if self.evaluate else And(*operands)
+            if name == 'Or':
+                return or_(*operands) if self.evaluate else Or(*operands)
+            return xor(*operands) if self.evaluate else Xor(*operands)
+        except (TypeError, ValueError) as error:
+            # what is no Boolean: 2 ^ 3 (SymPy refuses it too)
+            raise ParseUnsupported('%s in %r' % (error, self.text)) from None
+
+    def chain(self, op: str, name: str, operand: Callable[[], Basic]) -> Basic:
+        items = [operand()]
+        while self.peek() == ('op', op):
+            self.take()
+            items.append(operand())
+        return items[0] if len(items) == 1 else self.connective(name, items)
+
+    def disjunction(self) -> Basic:
+        return self.chain('|', 'Or', self.exclusive)
+
+    def exclusive(self) -> Basic:
+        return self.chain('^', 'Xor', self.conjunction)
+
+    def conjunction(self) -> Basic:
+        return self.chain('&', 'And', self.negation)
+
+    def negation(self) -> Basic:
+        if self.peek() == ('op', '~'):
+            self.take()
+            return self.connective('Not', [self.negation()])
+        return self.operand()
+
+    def comparison(self) -> Basic:
+        """A formula, or the comparison of two expressions: the
+        comparisons bind less than the connectives in Python (``x < y &
+        z`` compares ``x`` with ``y & z``, which SymPy refuses too), so
+        that a relation under a connective is in parentheses, as it is
+        printed."""
+        left = self.disjunction()
+        kind, op = self.peek()
+        if kind != 'op' or op not in _COMPARISONS:
+            return left
+        self.take()
+        right = self.disjunction()
+        if not isinstance(left, Expr) or not isinstance(right, Expr) or self.peek()[1] in _COMPARISONS:
+            # a formula compared, or a chain of comparisons
+            raise ParseUnsupported('a comparison in %r' % (self.text,))
+        return self.relation(_COMPARISONS[op], left, right)
+
+    def relation(self, name: str, left: Expr, right: Expr) -> Boolean:
+        from .relational import Eq, Ge, Gt, Le, Lt, Ne, eq, ge, gt, le, lt, ne
+        evaluating: dict[str, Callable[[Expr, Expr], Boolean]] = {'Eq': eq, 'Ne': ne, 'Lt': lt, 'Le': le, 'Gt': gt,
+                                                                  'Ge': ge}
+        classes: dict[str, Callable[[Expr, Expr], Boolean]] = {'Eq': Eq, 'Ne': Ne, 'Lt': Lt, 'Le': Le, 'Gt': Gt, 'Ge': Ge}
+        try:
+            return evaluating[name](left, right) if self.evaluate else classes[name](left, right)
+        except (TypeError, ValueError) as error:
+            # an order of numbers which are not real: I < 1
+            raise ParseUnsupported('%s in %r' % (error, self.text)) from None
+
+    def operand(self) -> Basic:
+        from .logic import false, true
+        kind, value = self.peek()
+        following = self.tokens[self.position + 1] if kind != 'end' else ('end', '')
+        if kind == 'name' and value in _TRUTH_NAMES and following != ('op', '('):
+            self.take()
+            return true if value in ('true', 'True') else false
+        if kind == 'name' and value in _BOOLEAN_CALLS and following == ('op', '('):
+            self.take()
+            self.take()
+            arguments: list[Basic] = []
+            if self.peek() != ('op', ')'):
+                arguments.append(self.comparison())
+                while self.peek() == ('op', ','):
+                    self.take()
+                    arguments.append(self.comparison())
+            self.expect(')')
+            return self.called(value, arguments)
+        if kind == 'op' and value == '(':
+            # a formula in parentheses; an expression in parentheses is a factor of a larger one
+            start = self.position
+            self.take()
+            inner: Optional[Basic] = None
+            try:
+                inner = self.comparison()
+                self.expect(')')
+            except ParseUnsupported:
+                inner = None
+            if isinstance(inner, Boolean):
+                if self.peek()[0] == 'op' and self.peek()[1] in _ARITHMETIC:
+                    raise ParseUnsupported('arithmetic on a formula in %r' % (self.text,))
+                return inner
+            self.position = start
+        return self.sum()
+
+    def called(self, name: str, arguments: list[Basic]) -> Boolean:
+        from .logic import Equivalent, Implies, equivalent, implies, to_boolean
+        if name in ('And', 'Or', 'Xor') or (name == 'Not' and len(arguments) == 1):
+            return self.connective(name, arguments)
+        if name in ('Eq', 'Ne', 'Lt', 'Le', 'Gt', 'Ge') and len(arguments) == 2:
+            left, right = arguments
+            if isinstance(left, Expr) and isinstance(right, Expr):
+                return self.relation(name, left, right)
+        try:
+            operands = [to_boolean(item) for item in arguments]
+            if name == 'Implies' and len(operands) == 2:
+                return implies(operands[0], operands[1]) if self.evaluate else Implies(operands[0], operands[1])
+            if name == 'Equivalent' and operands:
+                return equivalent(*operands) if self.evaluate else Equivalent(*operands)
+        except (TypeError, ValueError) as error:
+            raise ParseUnsupported('%s in %r' % (error, self.text)) from None
+        raise ParseUnsupported('%s(...) in %r' % (name, self.text))
+
+
+def parse_boolean(text: str, evaluate: bool = True) -> Boolean:
+    """The Boolean formula of ``text``: the connectives ``~``, ``&``,
+    ``^``, ``|`` as the printers write them, comparisons, the constants
+    and the calls of the connectives and of the relations
+    (``ParseUnsupported`` outside the grammar, and for an expression
+    which is no formula). ``^`` is the exclusive or, as SymPy's
+    ``parse_expr`` reads it (``sympy.sympify`` reads the power).
+
+    >>> from sympy_extras.core.parsing import parse_boolean
+    >>> parse_boolean('y ^ x'), parse_boolean('y ^ x', evaluate=False), parse_boolean('Implies(a, b & c)')
+    (x ^ y, y ^ x, Implies(a, b & c))
+    """
+    return _BooleanParser(text, evaluate).formula()

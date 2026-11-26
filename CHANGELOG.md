@@ -4012,6 +4012,20 @@ remove public functions. Breaking changes are listed here when they happen.
     exclude the poles (`refine(im(1/x), [element(x, Reals), x > 0])` is
     0); a result which keeps the pole is taken as before (`re(1/x)` is
     `1/x`).
+  - `sympify` read no Boolean formula in a process where the SymPy
+    bridge is not loaded: `sympify('y ^ x')` raised `SympifyError`,
+    although `Xor(y, x)` prints `y ^ x`, and so did `'x & y'`, `'x > 1'`,
+    `'And(x, y)'` and `'true'`. New: `core.parsing.parse_boolean`, which
+    `sympify` asks when the text is no expression: the connectives `~`,
+    `&`, `^`, `|` with Python's precedence, one comparison `<`, `<=`,
+    `>`, `>=` (which binds less than the connectives: a relation under a
+    connective is in parentheses, as it is printed), the constants
+    `true` and `false`, and the calls `And`, `Or`, `Not`, `Xor`,
+    `Implies`, `Equivalent`, `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`. `^` is
+    the exclusive or, as SymPy's `parse_expr` (the parser of the bridge)
+    reads it; `sympy.sympify` reads the power there. **Behaviour
+    change**: with the bridge loaded these formulas are read natively
+    too (the results are those of `parse_expr` on the formulas compared).
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:

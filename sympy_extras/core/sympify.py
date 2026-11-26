@@ -67,7 +67,7 @@ def sympify(a: SympifyLike) -> Basic:
     if isinstance(a, str):
         from .bridge import ForeignOperationUnavailable, bridge
         from .parameters import global_parameters
-        from .parsing import ParseUnsupported, parse
+        from .parsing import ParseUnsupported, parse, parse_boolean
         evaluate = global_parameters.evaluate
         try:
             if evaluate or not bridge().available():
@@ -76,6 +76,12 @@ def sympify(a: SympifyLike) -> Basic:
                 return parse(a, evaluate)
         except ParseUnsupported as unsupported:
             reason = str(unsupported)
+            try:
+                # no expression: a Boolean formula ('y ^ x', which Xor(y, x) prints, was not read
+                # without a bridge)
+                return parse_boolean(a, evaluate)
+            except ParseUnsupported:
+                pass
         else:
             reason = ''
         # outside the native grammar: the foreign system's parser, if any
