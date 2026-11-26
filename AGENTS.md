@@ -326,7 +326,8 @@ sympy_extras/
         tables.py            TABLE, TableEntry, lookup, table_integral: definite integrals by table lookup (Gradshteyn–Ryzhik)
                              with the conditions on the parameters (native: the native decide, powsimp and trigsimp)
         tables_sympy.py      the SymPy face of tables (the entries on SymPy objects, TableEntry.from_core), which definite uses
-        conditions.py        ConditionalValue: values with the conditions under which they hold; decide, sample_values,
+        conditions.py        ConditionalValue: values with the conditions under which they hold; decide, sample_values
+                             (candidates evaluated where the solver cannot decide), satisfiable_region,
                              numerically_equal, numerical_verdict (native: the native ask, find_instance, structure theorem)
         conditions_sympy.py  the SymPy face of conditions, which the integrators written on SymPy use (ConditionalValue
                              on SymPy objects; the translation of SymPy's symbol flags stays on SymPy)

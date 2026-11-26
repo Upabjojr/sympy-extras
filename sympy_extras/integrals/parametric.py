@@ -64,12 +64,12 @@ from abc import ABC, abstractmethod
 from typing import Final, Optional
 
 from sympy_extras._timeout import attempt
-from sympy_extras.assumptions.ask import Assumptions
+from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.limits import limit
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.limits import Limit
-from sympy_extras.core.logic import and_
+from sympy_extras.core.logic import Boolean, BooleanTrue, and_, true
 from sympy_extras.core.numbers import nan, oo, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.singleton import S
@@ -77,7 +77,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.settings import settings
 
-from .conditions import ConditionalValue
+from .conditions import ConditionalValue, _items
 from .laplace import has_integral
 
 __all__ = ['parametric_integral', 'candidate_parameters', 'ParametricIntegrator']
@@ -111,10 +111,11 @@ class ParametricIntegrator(ABC):
         ``None``."""
 
     @abstractmethod
-    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[bool]:
+    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, condition: Boolean = true) -> Optional[bool]:
         """Whether ``value`` agrees with a quadrature of ``Integral(f, (x,
-        a, b))`` at values of the parameters satisfying the assumptions:
-        ``False`` when it disagrees, ``None`` when nothing was checked."""
+        a, b))`` at values of the parameters satisfying the assumptions
+        and the ``condition`` under which the value holds: ``False`` when
+        it disagrees, ``None`` when nothing was checked."""
 
 
 def candidate_parameters(f: Expr, x: Symbol) -> list[Symbol]:
@@ -179,15 +180,21 @@ def parametric_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike, parameter:
         value = _anchor_value(f, x, a_, b_, p, anchor, integrator, assumptions, depth)
         if value is None:
             continue
-        shift = _difference(primitive, q, p, anchor, assumptions)
+        shift = _difference(primitive, q, p, anchor, assumptions, inner.condition)
         if shift is None:
             continue
         result = value.value + shift
         if result.has(nan, zoo, oo, -oo, Limit):
             continue
-        if settings.numerical_checks and integrator.verify(result, f, x, a_, b_) is False:
+        # checked where the value holds: under the assumptions alone the
+        # samples of the parameter may all fall outside the condition of
+        # the derivative (a > 0 for Abs(arg(-1/a)) < pi), and nothing was
+        # checked (the bug: log(t**2 - a) over (0, 1) with its constant
+        # fixed by the limit a -> 0 from the right, for a value under a < 0)
+        condition = and_(inner.condition, value.condition)
+        if settings.numerical_checks and integrator.verify(result, f, x, a_, b_, condition) is False:
             return None
-        return ConditionalValue(result, and_(inner.condition, value.condition))
+        return ConditionalValue(result, condition)
     return None
 
 
@@ -228,10 +235,19 @@ def _decays(f: Expr, x: Symbol, p: Symbol) -> bool:
 
 
 def _difference(primitive: Expr, q: Symbol, p: Symbol, anchor: Expr,
-                assumptions: Assumptions) -> Optional[Expr]:
-    """``primitive(p) - primitive(anchor)``, the latter as a limit."""
+                assumptions: Assumptions, condition: Boolean = true) -> Optional[Expr]:
+    """``primitive(p) - primitive(anchor)``, the latter as a limit, from
+    the side of the anchor on which the ``condition`` of the derivative
+    puts the parameter (from the left for a value which holds under
+    ``p < 0`` and the anchor 0: the primitive may have a cut there)."""
     at_p = primitive.subs(q, p)
-    at_anchor = attempt(lambda: limit(primitive, q, anchor, assumptions=assumptions), settings.timeout, native=True)
+    direction = '+'
+    if anchor != oo and not isinstance(condition, BooleanTrue):
+        under: list[Boolean] = [condition] + _items(assumptions)
+        if ask(p < anchor, under) is True:
+            direction = '-'
+    at_anchor = attempt(lambda: limit(primitive, q, anchor, direction, assumptions=assumptions), settings.timeout,
+                        native=True)
     if at_anchor is None or at_anchor.has(oo, -oo, zoo, nan, Limit):
         return None
     return at_p - at_anchor

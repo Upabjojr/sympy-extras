@@ -8,6 +8,7 @@ from typing import Optional
 
 from sympy_extras.core import S, Symbol, oo, pi
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.functions import atan, exp, log, sin
 from sympy_extras.integrals.conditions import ConditionalValue, numerically_equal
 from sympy_extras.integrals.parametric import ParametricIntegrator, candidate_parameters, parametric_integral
@@ -50,7 +51,7 @@ class _Table(ParametricIntegrator):
             return ConditionalValue(S.Zero)
         return None
 
-    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[bool]:
+    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, condition: Boolean = true) -> Optional[bool]:
         return None
 
 
