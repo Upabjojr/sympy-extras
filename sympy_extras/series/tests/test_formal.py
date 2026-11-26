@@ -535,3 +535,20 @@ def test_product_of_series_starting_at_one() -> None:
     assert _same(s.truncate(), x - x**2/2 - x**3/6 + 3*x**5/40 + O(x**6))
     t = _series(fps(log(1 + x))).product(_series(fps(sin(x))), x)
     assert _same(t.truncate(), x**2 - x**3/2 + x**4/6 - x**5/6 + O(x**6))
+
+
+def test_fps_of_asech_with_a_factor_and_of_a_scaled_argument() -> None:
+    # sympy/sympy#31275, V209 (the same integration step): fps(x*asech(x)) and fps(asech(sqrt(x))) were the
+    # series of asech(x), the shift by x and the scale of the argument lost after the logarithmic term
+    # (1.2*asech(1.2) is not real; at x = 1/10: 0.29932...)
+    import mpmath
+    from sympy_extras.core.evalf import to_complex
+    shifted = _truncated(fps(x*asech(x), x), 8)
+    assert _same(shifted, x*(log(2) - log(x)) - x**3/4 - 3*x**5/32 - 5*x**7/96 + O(x**8))
+    assert _same(_truncated(fps(x*acsch(x), x), 8), x*(log(2) - log(x)) + x**3/4 - 3*x**5/32 + 5*x**7/96 + O(x**8))
+    scaled = _truncated(fps(asech(sqrt(x)), x), 4)
+    assert _same(scaled, log(2) - log(sqrt(x)) - x/4 - 3*x**2/32 - 5*x**3/96 + O(x**4))
+    assert _same(_truncated(fps(asech(2*x), x), 6), -log(x) - x**2 - 3*x**4/2 + O(x**6))
+    point = Rational(1, 10)
+    assert abs(to_complex(shifted.removeO().subs(x, point)) - complex(mpmath.asech(0.1)/10)) < 1e-9
+    assert abs(to_complex(scaled.removeO().subs(x, point)) - complex(mpmath.asech(mpmath.sqrt(0.1)))) < 1e-4

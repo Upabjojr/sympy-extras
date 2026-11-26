@@ -211,3 +211,57 @@ def test_singularity_function_series_at_its_point() -> None:
     assert SingularityFunction(x, 0, 2).as_leading_term(x, cdir=-1) == 0
     assert SingularityFunction(x, 0, 0).as_leading_term(x) == 1 and SingularityFunction(-x, 0, 0).as_leading_term(x) == 0
     assert SingularityFunction(x, 0, 2).nseries(x) == x**2 and SingularityFunction(-x, 0, 1).nseries(x) == 0
+
+
+def test_second_hankel_rewrites_need_an_integer_order() -> None:
+    # sympy/sympy#31275 V91: the rules of hn2, as those of hn1, jn and yn, rest on Y(-nu - 1/2) =
+    # (-1)**nu*J(nu + 1/2): kept for a general order, applied (and right) for an integer one
+    from sympy_extras.functions import hn2
+    targets: list[type] = [SphericalJ, SphericalY, BesselJ, BesselY]
+    point = mpmath.mpf(17)/10
+    for target in targets:
+        assert hn2(nu, z).rewrite(target) == hn2(nu, z), target
+        assert yn(nu, z).rewrite(target) == yn(nu, z), target
+        rewritten = hn2(k, z).rewrite(target)
+        assert rewritten != hn2(k, z), target
+        for integer in (0, 1, 2, -3):
+            ours = _number(rewritten.subs(k, Integer(integer)).subs(z, Rational(17, 10)), 20)
+            order = integer + mpmath.mpf(1)/2
+            exact = mpmath.sqrt(mpmath.pi/(2*point))*(mpmath.besselj(order, point) - 1j*mpmath.bessely(order, point))
+            assert abs(ours - exact) < 1e-12, (target, integer)
+
+
+def test_ei_as_li_and_the_conjugate_of_li_for_arguments_of_no_assumption() -> None:
+    # sympy/sympy#31275 V95: li(exp(z)) = Ei(log(exp(z))) is Ei(z) for a real z only among those decided
+    r = Symbol('r', real=True)
+    p = Symbol('p', positive=True)
+    assert Ei(z).rewrite(LiNode) == Ei(z) and Ei(I*r).rewrite(LiNode) == Ei(I*r)
+    assert Ei(r).rewrite(LiNode).has(LiNode)
+    far = mpmath.mpc(1, 4)   # im(z) outside (-pi, pi]
+    assert abs(mpmath.ei(far) - mpmath.li(mpmath.exp(far))) > 1
+    # V97: conjugate(li(z)) is li(conjugate(z)) only for a z known to be off the cut (-oo, 0)
+    for argument in (z, r, -p):
+        assert conjugate(li(argument)).func is not LiNode, argument
+    assert conjugate(li(I*p)) == li(-I*p)
+    assert abs(mpmath.conj(mpmath.li(2j)) - mpmath.li(-2j)) < 1e-14
+
+
+def test_convergence_statement_of_a_series_which_may_end() -> None:
+    # sympy/sympy#31275 V104, V105: the statement follows the cases of the radius: true for a polynomial,
+    # false where a denominator divides by zero first, the unit disc where the parameters cancel
+    from sympy_extras.core.logic import Boolean, false, true
+    from sympy_extras.core.relational import lt
+    from sympy_extras.functions import Abs
+    one, two, three = Integer(1), Integer(2), Integer(3)
+    n = Symbol('n', integer=True, positive=True)
+    m = Symbol('m', integer=True)
+    statement = _series((one, 1 - n), (-m,), z).convergence_statement
+    assert isinstance(statement, Boolean)
+    disc = lt(Abs(z), one)
+    cases: list[tuple[dict[Symbol, Integer], Boolean]] = [
+        ({n: three, m: Integer(5)}, true), ({n: three, m: two}, disc), ({n: Integer(6), m: two}, false),
+        ({n: three, m: Integer(-2)}, true), ({n: one, m: Integer(0)}, disc), ({n: three, m: Integer(0)}, false)]
+    for values, expected in cases:
+        assert statement.subs(values) == expected, values
+    assert Hyper([one, two], [-one], z).convergence_statement is False
+    assert Hyper([-three, one], [-two], z).convergence_statement is False

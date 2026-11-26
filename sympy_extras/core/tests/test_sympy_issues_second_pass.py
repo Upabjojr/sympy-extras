@@ -168,3 +168,40 @@ def test_power_on_its_cut_from_a_side_the_parameters_decide() -> None:
 def test_sympify_error_for_what_no_parser_reads() -> None:
     # (without the bridge the message is "cannot parse"; with it SymPy's error is quoted)
     raises(SympifyError, lambda: sympify('Sum(x, x)'))
+
+
+def test_sympify_says_what_the_native_parser_refused_without_the_bridge() -> None:
+    # without the bridge the message was "cannot parse" alone: the reason of the native parser follows it,
+    # and the nodes of the native grammar are read (a subprocess: this file loads the bridge)
+    import subprocess
+    import sys
+    program = r'''
+import sys
+from sympy_extras.core import sympify, SympifyError
+for text in ['Sum(k, k)', 'Integral(x, (x, 1, 2, 3))', 'x if y else z']:
+    try:
+        sympify(text)
+    except SympifyError as error:
+        print(str(error))
+print(sympify('Integral(x**2,(x,0,1))'))
+print(sympify('Derivative(f(x), (x, n))'))
+print('SYMPY' if 'sympy' in sys.modules else 'FREE')
+'''
+    out = subprocess.run([sys.executable, '-c', program], capture_output=True, text=True, timeout=600)
+    assert out.returncode == 0, out.stderr
+    lines = out.stdout.strip().splitlines()
+    assert lines[-1] == 'FREE', out.stdout
+    assert lines[0].startswith("cannot parse 'Sum(k, k)': Sum requires values for lower and upper bounds")
+    assert lines[1].startswith("cannot parse 'Integral(x, (x, 1, 2, 3))': the limit (x, 1, 2, 3) of an integral")
+    assert lines[2].startswith("cannot parse 'x if y else z': ")
+    assert lines[3] == 'Integral(x**2, (x, 0, 1))' and lines[4] == 'Derivative(f(x), (x, n))'
+
+
+def test_is_evaluated_tells_the_nodes_the_function_returns() -> None:
+    # DefinedFunction.is_evaluated (what srepr prints the class for): Sin(0) and Sin(0.5) are not what
+    # sin returns, Sin(x) is
+    from sympy_extras.core import Float
+    assert Sin(Integer(0)).is_evaluated() is False and Sin(Float(0.5)).is_evaluated() is False
+    returned = sin(x)
+    assert Sin(x).is_evaluated() is True and isinstance(returned, Sin) and returned.is_evaluated() is True
+    assert Legendre(Integer(2), x).is_evaluated() is False and Legendre(a, x).is_evaluated() is True

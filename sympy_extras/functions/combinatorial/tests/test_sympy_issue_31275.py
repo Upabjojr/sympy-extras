@@ -45,3 +45,31 @@ def test_catalan_as_factorial_is_guarded() -> None:
         assert not isinstance(Catalan(m).rewrite(target), Piecewise) and Catalan(m).rewrite(target) != Catalan(m)
         # an order which is not an integer: the formula holds
         assert not isinstance(Catalan(x).rewrite(target), Piecewise)
+
+
+def test_factorial_powers_as_gamma_functions_for_an_order_which_is_not_an_integer() -> None:
+    # sympy/sympy#31275 V230: the reflected forms (-1)**k*gamma(1 - x)/gamma(1 - x - k) and
+    # (-1)**k*gamma(k - x)/gamma(-x) are rf(x, k), ff(x, k) at the integers k only; SymPy gives them
+    # for every k where x <= 0 (rf(-33/10, 1/2) = -2.596..., its form is not real there)
+    from sympy_extras.functions import gamma
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    y = Symbol('y')
+    assert RisingFactorial(x, y).rewrite(Gamma) == gamma(x + y)/gamma(x)
+    assert FallingFactorial(x, y).rewrite(Gamma) == gamma(x + 1)/gamma(x - y + 1)
+    assert RisingFactorial(neg, y).rewrite(Gamma, piecewise=False) == gamma(neg + y)/gamma(neg)
+    assert FallingFactorial(neg, y).rewrite(Gamma, piecewise=False) == gamma(neg + 1)/gamma(neg - y + 1)
+    at = {x: Rational(-33, 10), y: Rational(1, 2)}
+    for node, reference in ((RisingFactorial(x, y), mpmath.rf), (FallingFactorial(x, y), mpmath.ff)):
+        value = complex(node.rewrite(Gamma).subs(at).evalf(20))
+        assert abs(value - complex(reference(mpmath.mpf(-33)/10, mpmath.mpf(1)/2))) < 1e-12, node
+    reflected = mpmath.mpc(-1)**0.5*mpmath.gamma(4.3)/mpmath.gamma(3.8)
+    assert abs(reflected - mpmath.rf(-3.3, 0.5)) > 1
+    # at the integers both branches stay, and both are right
+    for node, reference in ((RisingFactorial(x, k), mpmath.rf), (FallingFactorial(x, k), mpmath.ff)):
+        rewritten = node.rewrite(Gamma)
+        assert isinstance(rewritten, Piecewise), node
+        for point in (Rational(-33, 10), Rational(7, 3)):
+            for order in (-2, 0, 3):
+                value = complex(rewritten.subs(x, point).subs(k, Integer(order)).evalf(20))
+                expected = complex(reference(mpmath.mpf(point.p)/point.q, order))
+                assert abs(value - expected) < 1e-12*max(1.0, abs(expected)), (node, point, order)

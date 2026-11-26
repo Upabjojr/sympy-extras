@@ -251,3 +251,20 @@ def test_integral_with_one_bound_is_the_antiderivative_at_it() -> None:
                          ('Integral(x, (x, 1, 2, 3))', 'the limit (x, 1, 2, 3) of an integral')]:
         with pytest.raises(ParseUnsupported, match=reason.replace('(', r'\(').replace(')', r'\)')):
             parse(text)
+
+
+def test_sympy_issue_30844_str_items_which_are_not_reproduced() -> None:
+    # the other items of the string printer in sympy/sympy#30844 (StrPrinter) do not occur here:
+    # noncommutative factors of an unevaluated product keep their order (SymPy: A*2/B for B**(-1)*A*2)
+    a, b = Symbol('A', commutative=False), Symbol('B', commutative=False)
+    text = sstr(Mul(Pow(b, Integer(-1)), a, Integer(2)))
+    assert text == '2*B**(-1)*A' and text.index('B') < text.index('A')
+    # a negative symbolic exponent in a denominator has no factor 1 (SymPy: 2/y**(1*x))
+    x, y = Symbol('x'), Symbol('y')
+    quotient = Mul(Pow(y, Mul(Integer(-1), x)), Integer(2))
+    assert sstr(quotient) == '2/y**x' and parse(sstr(quotient)) == 2/y**x
+    # an undefined function named as a class of numbers is a function (SymPy: AttributeError,
+    # 'Rational' object has no attribute 'p')
+    for name in ('Rational', 'Integer', 'Float'):
+        assert sstr(Function(name)(x) + 1) == '%s(x) + 1' % name
+        assert sstr(2*Function(name)(x)) == '2*%s(x)' % name

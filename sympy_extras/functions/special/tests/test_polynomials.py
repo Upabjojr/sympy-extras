@@ -96,6 +96,17 @@ def test_symbolic_order_at_infinity() -> None:
     assert ', -oo)' in str(laguerre(s, -oo)) and laguerre(Integer(0), oo) == 1
 
 
+def test_laguerre_of_a_negated_order_is_not_reflected_at_infinity() -> None:
+    # sympy/sympy#31275 (V108): laguerre(-s, x) is exp(x)*laguerre(s - 1, -x), a product without a value at
+    # x = oo, -oo (oo*0 or the oo of any order of SymPy's rule): the node is kept there
+    from sympy_extras.functions import Laguerre, exp
+    positive = Symbol('p', positive=True)
+    assert laguerre(-s, x) == exp(x)*laguerre(s - 1, -x)
+    for order in (-s, -positive):
+        for point in (oo, -oo):
+            assert laguerre(order, point) == Laguerre(order, point), (order, point)
+
+
 def test_gegenbauer_at_minus_one() -> None:
     # sympy/sympy#31275 (V107): the pole at x = -1 for re(a) > 1/2 is that of the noninteger orders;
     # C_n^a(-1) = (-1)**n*gamma(2*a + n)/(gamma(2*a)*n!) for the polynomials

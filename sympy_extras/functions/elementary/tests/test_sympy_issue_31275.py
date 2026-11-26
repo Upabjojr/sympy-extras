@@ -66,6 +66,10 @@ def test_atan2_on_the_negative_imaginary_axis() -> None:
     for b in (1, -3):
         far = mpmath.mpc(-mpmath.mpf(10)**25, 0)
         assert abs(-1j*mpmath.log((far + 1j*mpmath.mpc(0, b))/mpmath.sqrt(far**2 + mpmath.mpc(0, b)**2)) - mpmath.pi) < 1e-12
+    # ... for the symbols too: an imaginary y, a positive and a negative one
+    positive = Symbol('p', positive=True)
+    assert atan2(y, -oo) == pi and atan2(positive, -oo) == pi and atan2(-positive, -oo) == -pi
+    assert atan2(Symbol('r', real=True), -oo).func is Atan2
     rewritten = Atan2(Integer(0), y).rewrite(Atan)
     assert rewritten.subs(y, -2*I) == pi and rewritten.subs(y, 2*I) == 0
     generic = Atan2(u, x).rewrite(Atan)

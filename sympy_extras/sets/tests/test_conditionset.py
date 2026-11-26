@@ -102,3 +102,20 @@ def test_condition_set_substitution_condition_first() -> None:
     assert c.subs(b, 1) == finite_set(2) and c.subs(b, 3) == EmptySet
     # the bound symbol is not replaced by a value
     assert u.subs(x, 3) == u
+
+
+def test_union_of_an_open_interval_with_a_finite_set_with_a_symbol() -> None:
+    # sympy/sympy#31017 C4 (issue #25): SymPy's Union(Interval.open(-1, 1), FiniteSet(x, 1)) raises
+    # TypeError "did not evaluate to a bool: Eq(x, -1)", asking whether the symbol is the open end;
+    # the end which is an element closes the interval, the symbol stays an element
+    from sympy_extras.core import Rational
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.sets import union
+    u = union(interval(-1, 1, True, True), finite_set(x, 1))
+    assert u == union(finite_set(x), interval(-1, 1, True, False))
+    assert u.contains(Integer(1)) == true and u.contains(Rational(1, 2)) == true
+    assert u.contains(Integer(-1)) == Eq(x, Integer(-1)) and u.contains(Integer(3)) == Eq(x, Integer(3))
+    assert u.subs(x, 0) == interval(-1, 1, True, False)
+    both = union(union(interval(-1, 1, True, True), finite_set(x, Rational(1, 2), -1)),
+                 union(finite_set(1), interval(0, 2)))
+    assert both == union(finite_set(x), interval(-1, 2))
