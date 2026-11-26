@@ -3944,6 +3944,33 @@ remove public functions. Breaking changes are listed here when they happen.
     one, the next level otherwise. A function of exponentials and
     logarithms whose ratio test gives 1 is compared with the scale before
     Raabe's test. Both are `False` in under a second.
+  - `series.limitseq.limit_seq` (#31275 V214; all `None` before):
+    **Riemann sums of improper integrals**, `Sum(log(k/n)/n, (k, 1, n))`
+    is -1, `Sum(1/sqrt(k*(n - k)), (k, 1, n - 1))` is `pi`: under the
+    sufficient condition that the integrand is continuous on the interval
+    without the singular end(s), monotone next to such an end, and that
+    the points `k/n` keep a constant positive distance `c/n` from it (the
+    terms are then squeezed between integrals, and the first one tends to
+    0). **Sums of nearly equal terms**: a real summand which is monotone
+    in `k` (its derivative is of one sign by the assumptions) with
+    `f(upper)/f(lower)` tending to 1 has a sum which is `(upper - lower +
+    1)*f(lower)` times a sequence tending to 1, `Sum(1/sqrt(n**2 + k), (k,
+    1, n))` is 1. **A symbolic exponent**: the denominator of the theorem
+    of Stolz and Cesàro may have real symbols in its constants (a
+    function of a Hardy field at every value of them),
+    `Sum(k**a, (k, 1, n))/n**(a + 1)` is `1/(a + 1)` for a positive `a`
+    (and `1/b` for `a = b - 1`, `b` positive); with a real `a` of unknown
+    sign it stays `None`. **Cesàro means of trigonometric terms**: sums
+    of polynomials in sines and cosines of `alpha*k + beta` (`alpha` a
+    real number with `sin(alpha/2) != 0`) are written in closed form
+    (product to sum, Lagrange's identities) before the limit:
+    `Sum(cos(k), (k, 1, n))/n` is 0, `Sum(sin(k)**2, (k, 1, n))/n` is
+    1/2, `Sum(sin(k)**2, (k, 1, n))/sqrt(n)` is `oo`. **Behaviour
+    change**: limits where there was `None`; a bounded trigonometric sum
+    alone has the bounds of its closed form, which enclose its
+    accumulation points without being the tightest
+    (`Sum(sin(pi*k/3), (k, 1, n))` is `AccumBounds(-2, 2)`, the partial
+    sums lie in `[0, sqrt(3)]`).
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves

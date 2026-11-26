@@ -16,6 +16,7 @@ from sympy_extras._testing import untyped
 from typing import Callable
 
 from sympy_extras.core import E, EulerGamma, GoldenRatio, I, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import add
 from sympy_extras.concrete.expr_with_limits import sum_
@@ -246,11 +247,9 @@ def test_sympy_issue_31275_V214_sums_over_moving_ranges() -> None:
     # in an expression
     found = limit_seq(n*Sum(1/k, (k, n, 2*n))/(n + 1) + Sum(1/k**2, (k, 1, n)), n)
     assert found is not None and cancel(found - log(2) - pi**2/6) == 0
-    # not Riemann sums of a continuous function: a pole inside, a singularity at an end (the limit, -1, is
-    # that of an improper integral), a summand which is not c(n)*g(k/n)
+    # not a Riemann sum of a continuous function: a pole inside (a singularity at an end and a summand
+    # which is not c(n)*g(k/n), None in the sixth pass, are found since the seventh: see below)
     assert limit_seq(Sum(1/(k - n/2), (k, 1, n)), n) is None
-    assert limit_seq(Sum(log(k/n)/n, (k, 1, n)), n) is None
-    assert limit_seq(Sum(1/sqrt(n**2 + k), (k, 1, n)), n) is None
 
 
 def test_stolz_cesaro_with_sums_of_unknown_convergence() -> None:
@@ -288,3 +287,94 @@ def test_exp_log_functions_are_real() -> None:
     from sympy_extras.series.limitseq import _is_exp_log
     assert _is_exp_log(n/log(n + 1), n) and _is_exp_log(sqrt(n**2 - 5)*exp(-n), n) and _is_exp_log(1/(n - 7)**3, n)
     assert not _is_exp_log(log(-n), n) and not _is_exp_log(sqrt(3 - n), n) and not _is_exp_log(log(1/n - 1), n)
+
+
+def test_riemann_sums_of_improper_integrals() -> None:
+    # sympy/sympy#31275 V214, seventh pass: Sum(log(k/n)/n, (k, 1, n)) was None, the integrand log(x) not
+    # being continuous on [0, 1]. A function which is monotone next to a singular end, with the points
+    # k/n at a constant positive distance c/n from it, has Riemann sums which tend to the improper integral
+    from sympy_extras.concrete.expr_with_limits import Sum
+    assert limit_seq(Sum(log(k/n)/n, (k, 1, n)), n) == -1
+    assert abs(sum(math.log(j/20000) for j in range(1, 20001))/20000 + 1) < 1e-3
+    assert limit_seq(Sum(1/sqrt(k*n), (k, 1, n)), n) == 2
+    assert abs(sum(1/math.sqrt(j*40000) for j in range(1, 40001)) - 2) < 1e-2
+    # the singular end on the right, and both
+    assert limit_seq(Sum(log(1 - k/n)/n, (k, 1, n - 1)), n) == -1
+    assert limit_seq(Sum(1/sqrt(k*(n - k)), (k, 1, n - 1)), n) == pi
+    assert abs(sum(1/math.sqrt(j*(40000 - j)) for j in range(1, 40000)) - math.pi) < 2e-2
+    found = limit_seq(Sum(log(k/n)/n, (k, 1, 2*n)), n)
+    assert found is not None and abs(float(found) - (2*math.log(2) - 2)) < 1e-12
+    # not under the condition: a point of the sum at the singularity, an integral which diverges (the
+    # harmonic numbers over n**0 tend to oo by another rule), an integrand which oscillates at the end
+    assert limit_seq(Sum(log(k/n)/n, (k, 0, n)), n) is None
+    assert limit_seq(Sum(1/k, (k, 1, n)), n) == oo
+    assert limit_seq(Sum(sin(n/k)/n, (k, 1, n)), n) is None
+
+
+def test_sums_of_nearly_equal_terms() -> None:
+    # sympy/sympy#31275 V214, seventh pass: Sum(1/sqrt(n**2 + k), (k, 1, n)) was None (the summand is not
+    # c(n)*g(k/n)). A summand which is monotone in k, with f(upper)/f(lower) tending to 1, has a sum
+    # between n*f(lower) and n*f(upper)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    assert limit_seq(Sum(1/sqrt(n**2 + k), (k, 1, n)), n) == 1
+    assert abs(sum(1/math.sqrt(4000**2 + j) for j in range(1, 4001)) - 1) < 1e-3
+    assert limit_seq(Sum(1/(n + sqrt(k)), (k, 1, n)), n) == 1
+    assert limit_seq(Sum(1/(n**2 + k), (k, 1, n)), n) == 0
+    assert limit_seq(n*Sum(1/(n**2 + k), (k, 1, n)), n) == 1
+    assert limit_seq(Sum(exp(k/n**2)/n, (k, 1, n)), n) == 1
+    # the bounds differ (a Riemann sum, log(2)), the summand is not known to be monotone
+    assert limit_seq(Sum(1/(n + k), (k, 1, n)), n) == log(2)
+    assert limit_seq(Sum(1/(k - n/2 + Rational(1, 4))**2, (k, 1, n)), n) is None
+
+
+def test_power_sums_with_a_symbolic_exponent() -> None:
+    # sympy/sympy#31275 V214, seventh pass: Sum(k**a, (k, 1, n))/n**(a + 1) with a symbol a > -1 was None:
+    # n**(a + 1) was not taken for a function of a Hardy field (strictly monotone and unbounded for every
+    # a > -1), what the theorem of Stolz and Cesàro asks of the denominator
+    from sympy_extras.concrete.expr_with_limits import Sum
+    a, b, c = Symbol('a', positive=True), Symbol('b', positive=True), Symbol('c', real=True)
+    assert limit_seq(Sum(k**a, (k, 1, n))/n**(a + 1), n) == 1/(a + 1)
+    assert abs(sum(j**2.5 for j in range(1, 4001))/4000**3.5 - 1/3.5) < 1e-3
+    # a = b - 1 > -1
+    found = limit_seq(Sum(k**(b - 1), (k, 1, n))/n**b, n)
+    assert found is not None and cancel(found - 1/b) == 0
+    assert abs(sum(j**-0.5 for j in range(1, 40001))/40000**0.5 - 2) < 2e-2
+    # an exponent of unknown sign: the sum converges for c < -1, and the limit is another one
+    assert limit_seq(Sum(k**c, (k, 1, n))/n**(c + 1), n) is None
+
+
+def test_cesaro_means_of_trigonometric_sums() -> None:
+    # sympy/sympy#31275 V214, seventh pass: the means of bounded oscillating terms were None (AccumBounds
+    # before the sixth pass): the sums of sines and cosines of alpha*k + beta have closed forms
+    # (Lagrange's identities), bounded sequences
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.series.limitseq import _trigonometric_sum
+    assert limit_seq(Sum(cos(k), (k, 1, n))/n, n) == 0
+    assert limit_seq(Sum(sin(k)**2, (k, 1, n))/n, n) == Rational(1, 2)
+    assert limit_seq(Sum(sin(k)**2, (k, 1, n))/sqrt(n), n) == oo
+    assert limit_seq(Sum(sin(k)**2*cos(k)**2, (k, 1, n))/n, n) == Rational(1, 8)
+    assert abs(sum(math.sin(j)**2*math.cos(j)**2 for j in range(1, 20001))/20000 - 1/8) < 1e-3
+    assert limit_seq(Sum(sin(2*k + 1)*cos(k), (k, 1, n))/n, n) == 0
+    assert limit_seq(Sum(cos(k)**2, (k, n, 2*n))/n, n) == Rational(1, 2)
+    # cos(2*pi*k) is 1
+    assert limit_seq(Sum(cos(2*pi*k), (k, 1, n))/n, n) == 1
+    # the closed forms against the sums
+    for f, lower, upper in ((cos(k), 1, 9), (sin(3*k + 1), -2, 5), (sin(k)**2*cos(2*k - 1), 0, 7), (sin(k)**3, 3, 2)):
+        closed = _trigonometric_sum(f, k, Integer(lower), Integer(upper))
+        assert closed is not None
+        direct = sum(float(as_float(f, j)) for j in range(lower, upper + 1))
+        assert abs(float(closed) - direct) < 1e-12, f
+    # a frequency with a symbol (sin(alpha/2) may vanish): no closed form
+    assert _trigonometric_sum(cos(Symbol('c', real=True)*k), k, Integer(1), n) is None
+
+
+def as_float(f: Expr, j: int) -> Expr:
+    return as_expr(f.subs(k, j))
+
+
+def test_exp_log_functions_with_parameters() -> None:
+    # seventh pass: real symbols in the constants only when asked for
+    from sympy_extras.series.limitseq import _is_exp_log
+    a = Symbol('a', positive=True)
+    assert not _is_exp_log(n**(a + 1), n) and _is_exp_log(n**(a + 1), n, parameters=True)
+    assert not _is_exp_log(n**Symbol('z'), n, parameters=True)
