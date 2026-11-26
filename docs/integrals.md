@@ -265,6 +265,20 @@ ConditionalValue(2*pi/sqrt(-p**2 + q**2), p - q < 0)
 
 ```
 
+Over a part of a period, with one real parameter, the value is written
+in a real form with the cases of the parameter: the arctangent, the
+logarithm of a positive quotient, and no case where a pole lies in the
+range (the integral diverges there):
+
+```python
+>>> from sympy_extras.integrals.residues import partial_period_integral
+>>> partial_period_integral(1/(q + cos(t)), t, 0, 1, q > 1)
+ConditionalValue(2*atan((q - 1)*tan(1/2)/sqrt(q**2 - 1))/sqrt(q**2 - 1))
+>>> partial_period_integral(1/(q + cos(t)), t, 0, 1, (q > -1) & (q < 1)).condition
+(q < 1) & (q > -cos(1))
+
+```
+
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.

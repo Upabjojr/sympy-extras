@@ -49,6 +49,14 @@ under which the contour integral equals the real integral:
    the residues at the poles inside the circle ([Ahlfors]_, 4.5.3,
    example 2); over `(a, a + 2\\pi k)` it is `k` times that.
 
+5. **Rational functions of** `\\sin x` **and** `\\cos x` **with a parameter
+   over a part of a period** (:func:`partial_period_integral`): not a
+   residue computation, but the companion of the fourth family, with
+   `t = \\tan(x/2)`, partial fractions and the real forms of the
+   antiderivative of `(\\alpha t + \\beta)/(p t^2 + q t + r)` chosen by the
+   sign of the discriminant between the values of the parameter where a
+   zero of the denominator enters the range.
+
 The poles are the roots of the denominators (the native
 :func:`~sympy_extras.polys.polyroots.roots`, the irrational constants of
 the coefficients held by placeholders, since the typed polynomials have
@@ -131,7 +139,7 @@ from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, and
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        oo, pi)
-from sympy_extras.core.power import Pow, pow
+from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, gt, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -139,8 +147,10 @@ from sympy_extras.functions.combinatorial.factorials import factorial
 from sympy_extras.functions.elementary.complexes import Im, Re, abs_, arg, im, re
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, sin
+from sympy_extras.functions.elementary.integers import ceiling, floor
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
 from sympy_extras.polys.complexrootof import all_roots
+from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel, discriminant, factor, factor_list, gcd, resultant, sqf_list
@@ -148,10 +158,11 @@ from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
 from sympy_extras.simplify.simplify import simplify
+from sympy_extras.simplify.trigsimp import trigsimp
 from .conditions import ConditionalValue, plain_symbols, sample_values, with_symbol_facts
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
-           'fourier_integral', 'keyhole_integral', 'period_integral']
+           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral']
 
 #: the trigonometric functions (SymPy's ``TrigonometricFunction``)
 _TRIGONOMETRIC: Final[tuple[type, ...]] = (Sin, Cos, Tan, Cot, Sec, Csc)
@@ -1621,10 +1632,19 @@ def _interval_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assump
             if found is not None and isinstance(found.condition, BooleanTrue):
                 value = found.value
         pieces.append((lo, hi, value))
-    # neighbouring pieces with equal values joined: a cut joins the
-    # interval before it when the interval's value takes the cut's value
-    # there, an interval joins the segment before it when their values are
-    # equal (or the segment is a cut whose value the interval's takes)
+    return _joined_pieces(pieces, s, assumptions)
+
+
+def _joined_pieces(pieces: Sequence[tuple[Expr, Expr, Optional[Expr]]], s: Symbol,
+                   assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The cases of the parameter ``s`` from the pieces of its real line
+    in order, ``(lower end, upper end, value)``, a cut being a piece whose
+    ends are equal and the value ``None`` where there is none: the
+    neighbouring pieces with equal values are joined. A cut joins the
+    interval before it when the interval's value takes the cut's value
+    there, an interval joins the segment before it when their values are
+    equal (or the segment is a cut whose value the interval's takes).
+    ``None`` when no piece has a value."""
     joined: list[tuple[Expr, bool, Expr, bool, Expr]] = []
     adjacent = False
     for lo, hi, value in pieces:
@@ -1663,9 +1683,19 @@ def _interval_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assump
         if end != oo:
             bounds.append(s <= end if end_closed else lt(s, end))
         cases.append((value, and_(*bounds)))
-    if len(cases) == 1:
-        return ConditionalValue(cases[0][0], cases[0][1])
-    return ConditionalValue(piecewise(*cases), or_(*[c for _, c in cases]))
+    grouped: list[tuple[Expr, Boolean]] = []
+    for value, condition in cases:
+        for n, (other_value, other_condition) in enumerate(grouped):
+            if other_value == value:
+                # one case for the pieces with one value which are not
+                # neighbours
+                grouped[n] = (value, or_(other_condition, condition))
+                break
+        else:
+            grouped.append((value, condition))
+    if len(grouped) == 1:
+        return ConditionalValue(grouped[0][0], grouped[0][1])
+    return ConditionalValue(piecewise(*grouped), or_(*[c for _, c in grouped]))
 
 
 def _value_at(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumptions: Assumptions,
@@ -2029,6 +2059,557 @@ def _real_and_imaginary(c: Expr) -> Optional[tuple[Expr, Expr]]:
         else:
             imaginary = add(imaginary, mul(sign, coefficient))
     return expand(real), expand(imaginary)
+
+
+# ---------------------------------------------------------------------------
+# 5. Rational functions of sin and cos over a part of a period
+
+#: the most quarter periods a range is cut into
+_MAX_QUARTERS: Final = 4
+
+
+class _HalfAngleForm:
+    """The integrand of a piece of the range in ``t = tan(y/2)``, in
+    partial fractions: polynomial terms ``c*t**j``, the terms
+    ``c*t**j/(t**2 + 1)**m`` with ``j`` 0 or 1, and at most one fraction
+    ``(alpha*t + beta)/(p*t**2 + q*t + r)`` whose denominator has the
+    parameter; the ends in ``t`` (``-oo`` and ``oo`` at ``y = -pi`` and
+    ``y = pi``) and their arctangents, the halves of the ends in ``y``."""
+
+    def __init__(self, t: Symbol, lower: Expr, upper: Expr, lower_angle: Expr, upper_angle: Expr) -> None:
+        self.t: Final[Symbol] = t
+        self.lower: Final[Expr] = lower
+        self.upper: Final[Expr] = upper
+        self.lower_angle: Final[Expr] = lower_angle
+        self.upper_angle: Final[Expr] = upper_angle
+        self.polynomial: Final[list[tuple[Expr, int]]] = []
+        self.fixed: Final[list[tuple[Expr, int, int]]] = []
+        self.numerator: tuple[Expr, Expr] = (S.Zero, S.Zero)
+        self.denominator: Optional[tuple[Expr, Expr, Expr]] = None
+
+    def finite(self) -> bool:
+        return self.lower != S.NegativeInfinity and self.upper != oo
+
+    def decays(self) -> bool:
+        """Whether every term has an antiderivative with a limit at
+        infinity (no polynomial, no logarithm)."""
+        return not self.polynomial and self.numerator[0] == 0 \
+            and not any(j == 1 and m == 1 for _, j, m in self.fixed) \
+            and (self.denominator is None or self.denominator[0] != 0)
+
+
+def _half_tangent(angle: Expr) -> Expr:
+    if angle == pi:
+        return oo
+    if angle == mul(Integer(-1), pi):
+        return S.NegativeInfinity
+    return tan(mul(angle, S.Half))
+
+
+def _half_angle_form(e: Expr, y: Symbol, lower: Expr, upper: Expr) -> Optional[_HalfAngleForm]:
+    """The rational function ``e`` of ``sin(y)`` and ``cos(y)`` over
+    ``(lower, upper)``, a range inside ``[-pi, pi]``, as a
+    :class:`_HalfAngleForm` (``dy = 2 dt/(1 + t**2)`` included); ``None``
+    when its partial fractions are not of that form."""
+    t = _fresh('t', real=True)
+    square = add(Integer(1), pow(t, Integer(2)))
+    rule: dict[Basic, Basic] = {sin(y): mul(Integer(2), t, pow(square, Integer(-1))),
+                                cos(y): mul(add(Integer(1), mul(Integer(-1), pow(t, Integer(2)))),
+                                            pow(square, Integer(-1)))}
+    h = mul(_replace(e, rule), Integer(2), pow(square, Integer(-1)))
+    if h.has(y):
+        return None
+    try:
+        decomposed = attempt(lambda: apart(cancel(h), t), _budget(), native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if decomposed is None:
+        return None
+    form = _HalfAngleForm(t, _half_tangent(lower), _half_tangent(upper), mul(lower, S.Half), mul(upper, S.Half))
+    for term in Add.make_args(decomposed):
+        numerator, denominator = term.as_numer_denom()
+        constant, rest = denominator.as_independent(t, as_Add=False)
+        top, bottom = _coefficients(numerator, t), _coefficients(rest, t)
+        if top is None or bottom is None or not top or not bottom:
+            return None
+        degree = max(bottom)
+        scale = pow(mul(constant, bottom[degree]), Integer(-1))
+        if degree == 0:
+            form.polynomial.extend((mul(c, scale), j) for j, c in top.items())
+        elif degree % 2 == 0 and expand(add(rest, mul(Integer(-1), bottom[degree],
+                                                     pow(square, Integer(degree // 2))))) == 0:
+            if max(top) > 1:
+                return None
+            form.fixed.extend((mul(c, scale), j, degree // 2) for j, c in top.items())
+        elif degree <= 2 and max(top) <= 1 and form.denominator is None:
+            inverse = pow(constant, Integer(-1))
+            form.numerator = (mul(top.get(1, S.Zero), inverse), mul(top.get(0, S.Zero), inverse))
+            form.denominator = (bottom.get(2, S.Zero), bottom.get(1, S.Zero), bottom.get(0, S.Zero))
+        else:
+            return None
+    return form
+
+
+def _quarter_charts(g: Expr, x: Symbol, lower: Expr, upper: Expr) -> Optional[list[tuple[Expr, Expr, Expr]]]:
+    """The range cut at the multiples of ``pi/2`` inside it and each piece
+    moved onto a part of ``(0, pi/2)`` by ``x = y + j*pi/2``, which
+    permutes ``sin`` and ``cos`` with signs: the integrands in ``y`` (the
+    variable still ``x``) and the ends; ``None`` for more than
+    :data:`_MAX_QUARTERS` pieces."""
+    quarter = mul(pi, S.Half)
+    first = floor(mul(lower, pow(quarter, Integer(-1))))
+    last = ceiling(mul(upper, pow(quarter, Integer(-1))))
+    if not isinstance(first, Integer) or not isinstance(last, Integer) or not 0 < last.p - first.p <= _MAX_QUARTERS:
+        return None
+    sine, cosine = sin(x), cos(x)
+    turns: list[tuple[Expr, Expr]] = [(sine, cosine), (cosine, mul(Integer(-1), sine)),
+                                      (mul(Integer(-1), sine), mul(Integer(-1), cosine)),
+                                      (mul(Integer(-1), cosine), sine)]
+    charts: list[tuple[Expr, Expr, Expr]] = []
+    for j in range(first.p, last.p):
+        shift = mul(Integer(j), quarter)
+        lo = S.Zero if j > first.p else add(lower, mul(Integer(-1), shift))
+        hi = quarter if j < last.p - 1 else add(upper, mul(Integer(-1), shift))
+        rule: dict[Basic, Basic] = {sine: turns[j % 4][0], cosine: turns[j % 4][1]}
+        charts.append((_replace(g, rule), lo, hi))
+    return charts
+
+
+def _half_angle_forms(g: Expr, x: Symbol, lower: Expr, upper: Expr) -> Optional[list[_HalfAngleForm]]:
+    """The forms of the pieces of the range: one for a range inside
+    ``[-pi, pi]`` whose ends in ``tan(x/2)`` are finite, or infinite with
+    antiderivatives which have limits there (``1/(a + cos(x))`` over ``(0,
+    pi)``); the quarter periods otherwise, whose ends in ``t`` lie in
+    ``[0, 1]``."""
+    if add(lower, pi).is_nonnegative is True and add(pi, mul(Integer(-1), upper)).is_nonnegative is True:
+        whole = _half_angle_form(g, x, lower, upper)
+        if whole is not None and (whole.finite() or whole.decays()):
+            return [whole]
+    charts = _quarter_charts(g, x, lower, upper)
+    if charts is None:
+        return None
+    forms: list[_HalfAngleForm] = []
+    for integrand, lo, hi in charts:
+        form = _half_angle_form(integrand, x, lo, hi)
+        if form is None:
+            return None
+        forms.append(form)
+    return forms
+
+
+def _arctangent_power(m: int, t: Symbol) -> tuple[Expr, Expr]:
+    """``Integral(1/(t**2 + 1)**m, t)`` as a rational function of ``t``
+    which vanishes at infinity and a multiple of ``atan(t)``:
+    ``J(m + 1) = t/(2*m*(t**2 + 1)**m) + (2*m - 1)/(2*m)*J(m)``."""
+    rational: Expr = S.Zero
+    angle: Expr = S.One
+    square = add(Integer(1), pow(t, Integer(2)))
+    for k in range(1, m):
+        ratio = Rational(2 * k - 1, 2 * k)
+        rational = add(mul(t, pow(mul(Integer(2 * k), pow(square, Integer(k))), Integer(-1))), mul(ratio, rational))
+        angle = mul(ratio, angle)
+    return rational, angle
+
+
+def _sign_at(e: Expr, sample: dict[Basic, Basic]) -> Optional[int]:
+    """The sign of the real number ``e`` at the sample; ``None`` when it
+    is zero, not real or not computed reliably."""
+    value = reliable_value(_replace(e, sample), 30)
+    number = None if value is None else numeric_value(value, 120)
+    if number is None or abs(number.imag) > mpmath.mpf(10)**(-25) or abs(number.real) < mpmath.mpf(10)**(-25):
+        return None
+    return 1 if number.real > 0 else -1
+
+
+def _real_at(e: Expr, sample: dict[Basic, Basic]) -> Optional[mpmath.mpf]:
+    """The real number ``e`` at the sample (``inf`` and ``-inf`` kept)."""
+    if e == oo:
+        return mpmath.mpf('inf')
+    if e == S.NegativeInfinity:
+        return mpmath.mpf('-inf')
+    number = numeric_value(_replace(e, sample), 120)
+    if number is None or abs(number.imag) > mpmath.mpf(10)**(-25):
+        return None
+    return number.real
+
+
+def _fraction_value(form: _HalfAngleForm, sample: dict[Basic, Basic]) -> Optional[Expr]:
+    """``Integral((alpha*t + beta)/(p*t**2 + q*t + r), (t, T0, T1))`` in
+    its real form, for the values of the parameter with the signs which
+    ``p`` and the discriminant have at the sample; ``None`` when a zero of
+    the denominator lies in the closed range there (the integral
+    diverges), or the integral does not converge at an infinite end.
+
+    With ``Q = p*t**2 + q*t + r`` and ``D = q**2 - 4*p*r``, an
+    antiderivative is ``alpha/(2*p)*log(Abs(Q)) + (beta - alpha*q/(2*p))*H``
+    with ``H = 2*atan((2*p*t + q)/sqrt(-D))/sqrt(-D)`` for ``D < 0`` and
+    ``H = log(Abs((2*p*t + q - sqrt(D))/(2*p*t + q + sqrt(D))))/sqrt(D)``
+    for ``D > 0``. Without a zero of ``Q`` between the ends the quotients
+    of the values at the two ends are positive, so that no absolute value
+    is written."""
+    alpha, beta = form.numerator
+    if form.denominator is None:
+        return S.Zero
+    p, q, r = form.denominator
+    lower, upper = form.lower, form.upper
+    low, high = _real_at(lower, sample), _real_at(upper, sample)
+    if low is None or high is None:
+        return None
+    tolerance = mpmath.mpf(10)**(-20)
+
+    def outside(root: Expr) -> bool:
+        number = _real_at(root, sample)
+        return number is not None and (number < low - tolerance or number > high + tolerance)
+
+    def q_at(point: Expr) -> Expr:
+        return add(mul(p, pow(point, Integer(2))), mul(q, point), r)
+
+    if p == 0:
+        if q == 0 or not form.finite() or not outside(mul(Integer(-1), r, pow(q, Integer(-1)))):
+            return None
+        inverse = pow(q, Integer(-1))
+        return add(mul(alpha, inverse, add(upper, mul(Integer(-1), lower))),
+                   mul(add(beta, mul(Integer(-1), alpha, r, inverse)), inverse,
+                       log(mul(q_at(upper), pow(q_at(lower), Integer(-1))))))
+    discriminant_ = expand(add(pow(q, Integer(2)), mul(Integer(-4), p, r)))
+    sign, leading = _sign_at(discriminant_, sample), _sign_at(p, sample)
+    if sign is None or leading is None:
+        return None
+    half = pow(mul(Integer(2), p), Integer(-1))
+    logarithms: Expr = S.Zero
+    if alpha != 0:
+        if not form.finite():
+            return None
+        logarithms = mul(alpha, half, log(mul(q_at(upper), pow(q_at(lower), Integer(-1)))))
+    weight = add(beta, mul(Integer(-1), alpha, q, half))
+
+    def linear(point: Expr) -> Expr:
+        return add(mul(Integer(2), p, point), q)
+
+    if sign < 0:
+        width = sqrt(mul(Integer(-1), discriminant_))
+
+        def angle(point: Expr) -> Expr:
+            if point == oo:
+                return mul(Integer(leading), pi, S.Half)
+            if point == S.NegativeInfinity:
+                return mul(Integer(-leading), pi, S.Half)
+            return atan(mul(linear(point), pow(width, Integer(-1))))
+        return add(logarithms, mul(Integer(2), weight, pow(width, Integer(-1)),
+                                   add(angle(upper), mul(Integer(-1), angle(lower)))))
+    width = sqrt(discriminant_)
+    if not all(outside(mul(add(mul(Integer(-1), q), mul(Integer(k), width)), half)) for k in (1, -1)):
+        return None
+
+    def quotient(point: Expr) -> Expr:
+        return mul(add(linear(point), mul(Integer(-1), width)), pow(add(linear(point), width), Integer(-1)))
+    term: Expr
+    if form.finite():
+        term = log(mul(quotient(upper), pow(quotient(lower), Integer(-1))))
+    else:
+        # at an infinite end the quotient tends to 1
+        term = add(S.Zero if upper == oo else log(quotient(upper)),
+                   S.Zero if lower == S.NegativeInfinity else mul(Integer(-1), log(quotient(lower))))
+    return add(logarithms, mul(weight, pow(width, Integer(-1)), term))
+
+
+def _half_angle_value(form: _HalfAngleForm, sample: dict[Basic, Basic]) -> Optional[Expr]:
+    """The integral of the form over its range, for the values of the
+    parameter around the sample (see :func:`_fraction_value`); ``None``
+    when it diverges or is not found."""
+    t, lower, upper = form.t, form.lower, form.upper
+    if not form.finite() and not form.decays():
+        return None
+
+    def difference(antiderivative: Expr) -> Expr:
+        # (the rational antiderivatives vanish at infinity)
+        high = S.Zero if upper == oo else _replace(antiderivative, {t: upper})
+        low = S.Zero if lower == S.NegativeInfinity else _replace(antiderivative, {t: lower})
+        return add(high, mul(Integer(-1), low))
+
+    square = add(Integer(1), pow(t, Integer(2)))
+    total: list[Expr] = []
+    for c, j in form.polynomial:
+        total.append(mul(c, difference(mul(pow(t, Integer(j + 1)), Rational(1, j + 1)))))
+    for c, j, m in form.fixed:
+        if j == 1 and m == 1:
+            total.append(mul(c, S.Half, log(mul(add(Integer(1), pow(upper, Integer(2))),
+                                                pow(add(Integer(1), pow(lower, Integer(2))), Integer(-1))))))
+        elif j == 1:
+            total.append(mul(c, difference(mul(Rational(-1, 2 * (m - 1)), pow(square, Integer(1 - m))))))
+        else:
+            rational, angle = _arctangent_power(m, t)
+            total.append(mul(c, add(difference(rational),
+                                    mul(angle, add(form.upper_angle, mul(Integer(-1), form.lower_angle))))))
+    fraction = _fraction_value(form, sample)
+    if fraction is None:
+        return None
+    return add(*total, fraction)
+
+
+def _half_angle_guards(form: _HalfAngleForm) -> list[Expr]:
+    """Polynomials in the parameter between whose real zeros the form and
+    the shape of its integral stay the same: the denominators of the
+    coefficients, the leading coefficient and the discriminant of the
+    denominator with the parameter, and its values at the finite ends
+    (where one of its zeros enters the range)."""
+    coefficients = [c for c, _ in form.polynomial] + [c for c, _, _ in form.fixed] + list(form.numerator)
+    guards = [c.as_numer_denom()[1] for c in coefficients]
+    if form.denominator is not None:
+        p, q, r = form.denominator
+        guards.append(q if p == 0 else p)
+        if p != 0:
+            guards.append(add(pow(q, Integer(2)), mul(Integer(-4), p, r)))
+        for end in (form.lower, form.upper):
+            if end not in (oo, S.NegativeInfinity):
+                guards.append(add(mul(p, pow(end, Integer(2))), mul(q, end), r))
+    return guards
+
+
+def _real_roots(polynomial: Expr, s: Symbol) -> Optional[list[Expr]]:
+    """The real roots of a polynomial in ``s`` with real numbers as
+    coefficients (``tan(1/2)`` among them): of degree one or two by the
+    formulas, the sign of the discriminant evaluated; of a higher degree
+    with rational coefficients in radicals. ``None`` when they are not
+    found."""
+    coefficients = _coefficients(polynomial, s)
+    if coefficients is None or not coefficients or any(c.free_symbols for c in coefficients.values()):
+        return None
+    degree = max(coefficients)
+    if degree == 0:
+        return []
+    c0, c1 = coefficients.get(0, S.Zero), coefficients.get(1, S.Zero)
+    if degree == 1:
+        return [mul(Integer(-1), c0, pow(c1, Integer(-1)))]
+    if degree == 2:
+        half = pow(mul(Integer(2), coefficients[2]), Integer(-1))
+        inner = add(pow(c1, Integer(2)), mul(Integer(-4), coefficients[2], c0))
+        proved = reliable_value(inner, 30)
+        if proved == 0:
+            return [mul(Integer(-1), c1, half)]
+        relation = gt(inner, 0)
+        positive = _numerically(relation) if isinstance(relation, Relational) else isinstance(relation, BooleanTrue)
+        if positive is None:
+            return None
+        if not positive:
+            return []
+        return [mul(add(mul(Integer(-1), c1), mul(Integer(k), sqrt(inner))), half) for k in (-1, 1)]
+    try:
+        typed = Poly(expand(polynomial), s)
+        found = roots(typed)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if not isinstance(found, dict) or sum(found.values()) != typed.degree():
+        return None
+    real: list[Expr] = []
+    for root in found:
+        if root.is_extended_real is False:
+            continue
+        value = numeric_value(root, 120)
+        if value is None:
+            return None
+        if root.is_extended_real is not True and abs(value.imag) > mpmath.mpf(10)**(-30):
+            continue
+        if root.is_extended_real is not True and value.imag != 0:
+            return None
+        real.append(root)
+    return real
+
+
+def _pole_in_range(e: Expr, x: Symbol, lower: Expr, upper: Expr) -> Optional[bool]:
+    """Whether the rational function ``e`` of ``sin(x)`` and ``cos(x)``,
+    free of parameters, has a pole in the closed range (or within
+    ``1e-9`` of it in ``tan`` of the half angle, which errs on the side
+    of a pole); ``None`` when the zeros of a denominator are not found."""
+    charts = _quarter_charts(e, x, lower, upper)
+    if charts is None:
+        return None
+    t = _fresh('t', real=True)
+    square = add(Integer(1), pow(t, Integer(2)))
+    rule: dict[Basic, Basic] = {sin(x): mul(Integer(2), t, pow(square, Integer(-1))),
+                                cos(x): mul(add(Integer(1), mul(Integer(-1), pow(t, Integer(2)))),
+                                            pow(square, Integer(-1)))}
+    for integrand, lo, hi in charts:
+        try:
+            reduced = attempt(lambda: cancel(_replace(integrand, rule)), _budget(), native=True)
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+            return None
+        if reduced is None or reduced.has(x):
+            return None
+        coefficients = _coefficients(reduced.as_numer_denom()[1], t)
+        low, high = _real_at(_half_tangent(lo), {}), _real_at(_half_tangent(hi), {})
+        if coefficients is None or not coefficients or low is None or high is None:
+            return None
+        numbers: list[mpmath.mpc] = []
+        for degree in range(max(coefficients), -1, -1):
+            number = numeric_value(coefficients.get(degree, S.Zero), 120)
+            if number is None:
+                return None
+            numbers.append(number)
+        if len(numbers) == 1:
+            continue
+        try:
+            with mpmath.workdps(30):
+                zeros = mpmath.polyroots(numbers, maxsteps=200, extraprec=200)
+        except (mpmath.libmp.NoConvergence, ZeroDivisionError, ValueError):
+            return None
+        margin = mpmath.mpf(10)**(-9)
+        if any(abs(zero.imag) < margin and low - margin <= zero.real <= high + margin for zero in zeros):
+            return True
+    return False
+
+
+def _partial_value_at(e: Expr, x: Symbol, lower: Expr, upper: Expr, s: Symbol, point: Expr,
+                      assumptions: Assumptions) -> Optional[Expr]:
+    """The integral at ``s = point``, a value of the parameter where the
+    form of the integrand changes: by the definite driver on the integrand
+    without parameter, when it has no pole in the range and a quadrature
+    agrees; ``None`` otherwise (no case)."""
+    if ask(Eq(s, point), assumptions) is False:
+        return None
+    at_point = _replace(e, {s: point})
+    if _is_bad(at_point):
+        return None
+    if not at_point.has(x):
+        return mul(at_point, add(upper, mul(Integer(-1), lower)))
+    if _pole_in_range(at_point, x, lower, upper) is not False:
+        return None
+    from .definite import conditional_integral
+    budget = None if settings.timeout is None else settings.timeout / 4
+    found = attempt(lambda: conditional_integral(at_point, x, lower, upper), budget, native=True)
+    if found is None or not isinstance(found.condition, BooleanTrue) or _is_bad(found.value) \
+            or found.value.has(oo, S.NegativeInfinity) or found.value.free_symbols:
+        return None
+    if settings.numerical_checks and not _confirmed(found.value, at_point, x, lower, upper, None):
+        return None
+    return found.value
+
+
+def partial_period_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                            assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(f, (x, a, b))`` for a rational function of ``sin(x)`` and
+    ``cos(x)`` with one real parameter over a finite range between
+    numbers which is not a whole number of periods, in a real form, with
+    the cases of the parameter.
+
+    With ``t = tan(x/2)`` on a range inside ``[-pi, pi]`` (on the quarter
+    periods of the range otherwise, each moved onto ``(0, pi/2)``) the
+    integrand is a rational function of ``t``, whose partial fractions
+    have the parameter in one denominator ``Q`` of degree at most two.
+    The real line of the parameter is cut at the real zeros of the
+    leading coefficient and of the discriminant of ``Q``, of its values
+    at the ends of the range and of the denominators of the coefficients:
+    between two cuts the number of zeros of ``Q`` inside the range does
+    not change, so that one sample of the interval decides whether the
+    integral diverges (a pole in the range: no case) and which of the two
+    real forms of the antiderivative holds, the arctangent or the
+    logarithm of a positive quotient. The values at the cuts are computed
+    without the parameter, and are cases of their own unless a neighbour
+    takes them. Every case is compared with a quadrature at samples of
+    its interval.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import cos
+    >>> from sympy_extras.integrals.residues import partial_period_integral
+    >>> x, a = Symbol('x'), Symbol('a')
+    >>> partial_period_integral(1/(a + cos(x)), x, 0, 1, a > 1)
+    ConditionalValue(2*atan((a - 1)*tan(1/2)/sqrt(a**2 - 1))/sqrt(a**2 - 1))
+    """
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    parameters = _sorted_symbols(e.free_symbols - {x})
+    if len(parameters) != 1 or lower.free_symbols or upper.free_symbols or not e.has(*_TRIGONOMETRIC):
+        return None
+    if lower.is_extended_real is not True or upper.is_extended_real is not True \
+            or add(upper, mul(Integer(-1), lower)).is_positive is not True \
+            or lower.is_finite is not True or upper.is_finite is not True or _periods(lower, upper) is not None:
+        return None
+    s = parameters[0]
+    g = expand_trig(e.rewrite(Cos).rewrite(Sin))
+    for node in g.atoms(*_TRIGONOMETRIC):
+        if node.has(x) and not (isinstance(node, (Sin, Cos)) and node.args[0] == x):
+            return None
+    forms = _half_angle_forms(g, x, lower, upper)
+    if forms is None:
+        return None
+    cuts: list[tuple[mpmath.mpf, Expr]] = []
+    for form in forms:
+        for guard in _half_angle_guards(form):
+            product = expand(guard)
+            if not product.has(s):
+                if product == 0:
+                    return None
+                continue
+            found = _real_roots(product, s)
+            if found is None:
+                return None
+            for root in found:
+                number = numeric_value(root, 120)
+                if number is None:
+                    return None
+                if all(abs(number.real - other) > mpmath.mpf(10)**(-25) for other, _ in cuts):
+                    cuts.append((number.real, _simpler_number(root)))
+    cuts.sort(key=lambda item: item[0])
+    if len(cuts) > 2 * _MAX_CROSSINGS:
+        return None
+    rng = random.Random(str((e, lower, upper)))
+    pieces: list[tuple[Expr, Expr, Optional[Expr]]] = []
+    ends: list[Expr] = [S.NegativeInfinity] + [root for _, root in cuts] + [oo]
+    for i in range(len(ends) - 1):
+        lo, hi = ends[i], ends[i + 1]
+        if i > 0:
+            pieces.append((lo, lo, _partial_value_at(e, x, lower, upper, s, lo, assumptions)))
+        interval: list[Boolean] = [] if lo == S.NegativeInfinity else [gt(s, lo)]
+        interval += [] if hi == oo else [lt(s, hi)]
+        value: Optional[Expr] = None
+        if ask(and_(*interval), assumptions) is not False:
+            facts = _with_facts(assumptions, interval)
+            values = sample_values([s], facts, rng)
+            if values is not None:
+                sample: dict[Basic, Basic] = {symbol: number_ for symbol, number_ in values.items()}
+                parts = [_half_angle_value(form, sample) for form in forms]
+                total = add(*[part for part in parts if part is not None])
+                if all(part is not None for part in parts) and not _is_bad(total):
+                    total = _smaller(total)
+                    if not settings.numerical_checks or _confirmed(total, e, x, lower, upper, facts):
+                        value = total
+        pieces.append((lo, hi, value))
+    result = _joined_pieces(pieces, s, assumptions)
+    if result is not None and result.cases() is None and ask(result.condition, assumptions) is True:
+        return ConditionalValue(result.value)
+    return result
+
+
+def _smaller(value: Expr) -> Expr:
+    """The value simplified under an eighth of the time limit, when that
+    makes it smaller."""
+    budget = None if settings.timeout is None else settings.timeout / 8
+    simpler = attempt(lambda: simplify(value), budget, native=True)
+    if simpler is not None and not _is_bad(simpler) and _size(simpler) < _size(value):
+        return simpler
+    return value
+
+
+def _simpler_number(root: Expr) -> Expr:
+    """A cut written in a smaller form when ``simplify`` finds one which
+    is the same number (``(tan(1/2)**2 - 1)/(tan(1/2)**2 + 1)`` is
+    ``-cos(1)``)."""
+    rule: dict[Basic, Basic] = {}
+    for node in root.atoms(Tan, Cot):
+        if isinstance(node, Tan):
+            rule[node] = mul(sin(_expr(node.args[0])), pow(cos(_expr(node.args[0])), Integer(-1)))
+        elif isinstance(node, Cot):
+            rule[node] = mul(cos(_expr(node.args[0])), pow(sin(_expr(node.args[0])), Integer(-1)))
+    written = _replace(root, rule)
+    budget = None if settings.timeout is None else settings.timeout / 8
+    simpler = attempt(lambda: trigsimp(cancel(written)), budget, native=True)
+    if simpler is None or _is_bad(simpler) or _size(simpler) >= _size(root):
+        return root
+    # cancel and trigsimp are identities; the numbers compared all the same
+    difference = numeric_value(add(simpler, mul(Integer(-1), root)), 300)
+    return simpler if difference is not None and abs(difference) < mpmath.mpf(10)**(-60) else root
 
 
 # ---------------------------------------------------------------------------

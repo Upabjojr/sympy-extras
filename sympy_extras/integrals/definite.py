@@ -462,7 +462,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     found = attempt(lambda: integrator.integrate(f, x, a, b, 0, False), budget, native=True)
     if found is not None and found.condition is true:
         return found
-    if parametric:
+    if parametric or (found is not None and integrator.cases_found):
         return found
     fallback = integrator._last(f, x, a, b)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
@@ -1180,6 +1180,10 @@ class _Integrator:
         self._zero_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
         #: the singularities of the integrands placed against the ranges seen
         self._singular_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
+        #: whether the value found is a case analysis in the parameters
+        #: which leaves nothing to another method (where it has no case
+        #: the integral diverges)
+        self.cases_found: bool = False
 
     def ask(self, query: Boolean) -> Optional[bool]:
         return ask(query, self.assumptions)
@@ -1264,6 +1268,15 @@ class _Integrator:
             # range, before it is cut at singularities (Glasser's map has
             # poles inside)
             found = self._transformations(f, x, a, b, depth)
+            if found is not None:
+                return found
+        if not mapped and _has_trigonometric(f) and not _whole_periods(a, b):
+            # a rational function of sin and cos with a parameter over a
+            # part of a period: the cases of the parameter in real forms,
+            # before the range is cut at poles which move with it (the
+            # antiderivatives through tan(x/2) have complex logarithms,
+            # and 1/(a + cos(x)) over (0, 1) came back unevaluated)
+            found = self._partial_period(f, x, a, b, depth)
             if found is not None:
                 return found
         singular, found = self._split_singularities(f, x, a, b, depth)
@@ -2354,6 +2367,13 @@ class _Integrator:
     def _residues(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         from .residues import residue_integral
         return self._finish(residue_integral(f, x, a, b, self.assumptions))
+
+    def _partial_period(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        from .residues import partial_period_integral
+        found = self._finish(partial_period_integral(f, x, a, b, self.assumptions))
+        if found is not None and depth == 0:
+            self.cases_found = True
+        return found
 
     def _real_parts(self, condition: Boolean) -> Boolean:
         """SymPy's conditions with ``re(p)`` replaced by ``p`` and ``im(p)``

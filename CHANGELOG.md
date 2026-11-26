@@ -152,6 +152,25 @@ remove public functions. Breaking changes are listed here when they happen.
   `(0, 2)` is `5 - sqrt(2) - sqrt(3)`, and `floor(3*sin(x))` over `(0, pi)`
   is `2*pi - 2*asin(1/3) - 2*asin(2/3)`. All three came back unevaluated
   before.
+- `sympy_extras.integrals.residues.partial_period_integral` (and its
+  SymPy face), used by `definite_integral`: rational functions of
+  `sin(x)` and `cos(x)` with one real parameter over a part of a period
+  between numbers, in real forms with the cases of the parameter
+  (sympy-extras#53). With `t = tan(x/2)` (on the quarter periods of the
+  range when an end is at `pi` and a logarithm is left, or the range
+  leaves `[-pi, pi]`) the partial fractions have the parameter in one
+  denominator of degree at most two. The real line of the parameter is
+  cut at the zeros of its leading coefficient and discriminant, of its
+  values at the ends and of the denominators of the coefficients;
+  between two cuts one sample decides between the arctangent, the
+  logarithm of a positive quotient, and a pole in the range (no case:
+  the integral diverges). The cuts are cases of their own unless a
+  neighbour takes their value. `1/(a + cos(x))` over `(0, 1)` is
+  `2*atan((a - 1)*tan(1/2)/sqrt(a**2 - 1))/sqrt(a**2 - 1)` for `a > 1`
+  and `a < -1`, a logarithm for `-cos(1) < a < 1`, `tan(1/2)` at
+  `a = 1`, and has no case for `-1 <= a <= -cos(1)`. These came back
+  unevaluated. The sampler of `integrals.conditions` now also shrinks a
+  bound which is a number not known to be irrational.
 - `sympy_extras.integrals.residues.period_integral` with two or more
   parameters: the places of the poles against the unit circle are proved
   or split into cases, never read at one sample (sympy-extras#53). A

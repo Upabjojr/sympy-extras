@@ -14,12 +14,13 @@ from sympy_extras.core import I, Integer, Rational, S, Symbol, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import cos, exp, sin
+from sympy_extras.functions import cos, exp, sin, tan
 from sympy_extras.functions.elementary.integers import ceiling, floor, frac
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.integral import is_unevaluated
-from sympy_extras.integrals.residues import _crossings, _placement_proved, period_integral
+from sympy_extras.integrals.residues import (_crossings, _placement_proved, _pole_in_range, _real_roots,
+                                             partial_period_integral, period_integral)
 
 x, p = Symbol('x'), Symbol('p')
 a, b = Symbol('a', real=True), Symbol('b', real=True)
@@ -238,3 +239,98 @@ def test_crossings_of_a_denominator_with_complex_coefficients() -> None:
     found = period_integral(f, x, 0, 2 * pi, c > 2)
     expected = _period(lambda t: 1 / (3 + 2 * mpmath.cos(t) + 1j * (mpmath.sin(t) - 0.5)))
     assert _close(_at(found, {c: Integer(3)}), expected), found
+
+
+# -- rational functions of sin and cos with a parameter over a part of a period
+
+def _range(g: Callable[[mpmath.mpf], mpmath.mpf], lower: float, upper: float) -> complex:
+    """``Integral(g, (lower, upper))`` by quadrature on eight subranges."""
+    return complex(mpmath.quad(g, mpmath.linspace(lower, upper, 9)))
+
+
+def test_partial_ranges_with_a_parameter_above_one() -> None:
+    # #53
+    # 1/(a + cos(x)) over (0, 1) and (0, pi/2) under a > 1 came back
+    # unevaluated (the antiderivative through tan(x/2) has complex
+    # logarithms): the arctangent form, real on the range
+    f = 1 / (a + cos(x))
+    for upper, end in ((Integer(1), 1.0), (pi / 2, float(mpmath.pi / 2)), (pi, float(mpmath.pi))):
+        value = definite_integral(f, (x, 0, upper), a > 1)
+        assert not is_unevaluated(value) and not value.has(I), upper
+        for av in (Rational(11, 10), Integer(2), Integer(7)):
+            expected = _range(lambda t: 1 / (float(av) + mpmath.cos(t)), 0.0, end)
+            assert abs(_number(value, {a: av}) - expected) < 1e-8 * (1 + abs(expected)), (upper, av)
+    assert definite_integral(f, (x, 0, pi), a > 1) == pi / sqrt(a**2 - 1)
+
+
+def test_partial_range_cases_of_the_parameter() -> None:
+    # #53
+    # without assumptions: the arctangent for Abs(a) > 1, the logarithm of
+    # a positive quotient for -cos(1) < a < 1, where the pole acos(-a) is
+    # beyond the range, tan(1/2) at a = 1, and no case for -1 <= a <=
+    # -cos(1), where the pole is in the range and the integral diverges
+    f = 1 / (a + cos(x))
+    found = partial_period_integral(f, x, 0, 1)
+    assert found is not None and not found.value.has(I)
+    for av in (Integer(-3), Rational(-101, 100), Rational(-54, 100), Rational(-1, 2), Integer(0), Rational(99, 100),
+               Integer(1), Rational(101, 100), Integer(7)):
+        expected = _range(lambda t: 1 / (float(av) + mpmath.cos(t)), 0.0, 1.0)
+        assert _close(_at(found, {a: av}), expected), av
+    # -cos(1) = -0.5403...
+    for bad in (Integer(-1), Rational(-99, 100), Rational(-3, 4), Rational(-541, 1000), -cos(1)):
+        assert _at(found, {a: bad}) is None, bad
+    # under -1 < a < 1 the logarithmic case alone, with its condition
+    found = partial_period_integral(f, x, 0, 1, (a > -1) & (a < 1))
+    assert found is not None and found.cases() is None
+    assert found.condition.subs(a, Rational(-3, 4)) == S.false and found.condition.subs(a, Rational(-1, 2)) == S.true
+    # the pole always in the range: nothing
+    assert partial_period_integral(f, x, 0, pi, (a > -1) & (a < 1)) is None
+
+
+def test_partial_ranges_with_logarithms_and_quarter_periods() -> None:
+    # #53
+    # a numerator which leaves a logarithm; the range (0, pi), where
+    # tan(x/2) is infinite at the end, cut into quarter periods; a range
+    # beyond (-pi, pi)
+    f = sin(x) / (a + cos(x))
+    found = partial_period_integral(f, x, 0, pi)
+    assert found is not None
+    for av in (Integer(-3), Rational(-101, 100), Rational(11, 10), Integer(2)):
+        expected = mpmath.log((float(av) + 1) / (float(av) - 1))
+        assert _close(_at(found, {a: av}), complex(expected)), av
+    for bad in (Integer(-1), Integer(0), Rational(1, 2), Integer(1)):
+        assert _at(found, {a: bad}) is None
+    found = partial_period_integral(1 / (a + cos(x)), x, 3, 4, a > 1)
+    assert found is not None and found.condition == S.true
+    for av in (Rational(11, 10), Integer(2)):
+        expected = _range(lambda t: 1 / (float(av) + mpmath.cos(t)), 3.0, 4.0)
+        assert _close(_at(found, {a: av}), expected), av
+    # the parameter as a coefficient: the pole enters the range at
+    # a = -2/cos(1), and the value at the cut a = 2 is a case of its own
+    found = partial_period_integral(1 / (2 + a * cos(x)), x, 0, 1)
+    assert found is not None
+    for av in (Integer(-4), Rational(-3, 2), Integer(0), Rational(19, 10), Integer(2), Rational(21, 10), Integer(7)):
+        expected = _range(lambda t: 1 / (2 + float(av) * mpmath.cos(t)), 0.0, 1.0)
+        assert _close(_at(found, {a: av}), expected), av
+    for bad in (Integer(-3), Integer(-2), Rational(-37, 10)):
+        assert _at(found, {a: bad}) is None, bad
+
+
+def test_helpers_of_the_partial_ranges() -> None:
+    # #53
+    half = tan(Rational(1, 2))
+    # the cuts: real roots with tan(1/2) in the coefficients
+    assert _real_roots(a**2 - 1, a) == [Integer(-1), Integer(1)]
+    assert _real_roots(a**2 + half, a) == []
+    roots = _real_roots(a + (a - 1) * half**2 + 1, a)
+    assert roots is not None and len(roots) == 1
+    assert abs(_number(roots[0], {}) - complex(-mpmath.cos(1))) < 1e-30
+    # a pole in the closed range, at an end included
+    assert _pole_in_range(1 / (Rational(-1, 2) + cos(x)), x, Integer(0), Integer(2)) is True
+    assert _pole_in_range(1 / (Rational(-1, 2) + cos(x)), x, Integer(0), Integer(1)) is False
+    assert _pole_in_range(1 / (cos(x) - cos(1)), x, Integer(0), Integer(1)) is True
+    assert _pole_in_range(1 / (1 + cos(x)), x, Integer(0), Integer(1)) is False
+    # two parameters, a parameter in an end, whole periods: not this method
+    assert partial_period_integral(1 / (a + b * cos(x)), x, 0, 1) is None
+    assert partial_period_integral(1 / (a + cos(x)), x, 0, b) is None
+    assert partial_period_integral(1 / (a + cos(x)), x, 0, 2 * pi, a > 1) is None
