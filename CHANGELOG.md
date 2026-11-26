@@ -3919,6 +3919,11 @@ remove public functions. Breaking changes are listed here when they happen.
   `GaussianInteger(1, 2)*x + GaussianInteger(0, -1)`. The strings over
   `ZZ`, `QQ` and the finite fields are unchanged.
 
+- `srepr` of an `AlgebraicNumber` with an alias (sympy/sympy#30844): the
+  alias was dropped although it takes part in the equality, so that the
+  evaluation of the printed tree was another number. It is printed as
+  `alias=Symbol('a')`.
+
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):

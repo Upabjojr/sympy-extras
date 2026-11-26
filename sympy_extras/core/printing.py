@@ -276,7 +276,9 @@ def srepr(e: Basic) -> str:
     if isinstance(e, Dummy):
         return "Dummy(%r)" % e.name
     if isinstance(e, AlgebraicNumber):
-        return "AlgebraicNumber(%s, [%s])" % (srepr(e.root), ', '.join(srepr(c) for c in e.coeffs()))
+        # (the alias takes part in the equality: without it the printed tree was another number)
+        alias = '' if e.alias is None else ', alias=%s' % srepr(e.alias)
+        return "AlgebraicNumber(%s, [%s]%s)" % (srepr(e.root), ', '.join(srepr(c) for c in e.coeffs()), alias)
     if isinstance(e, Symbol):
         assumptions = ''.join(', %s=%r' % kv for kv in e.given_assumptions.items())
         return "Symbol(%r%s)" % (e.name, assumptions)
