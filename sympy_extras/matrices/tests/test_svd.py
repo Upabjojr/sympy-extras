@@ -129,7 +129,7 @@ def test_svd_of_matrices_with_symbols() -> None:
     # symbols are real (the convention of singular_values); done for the generic rank 1 and for two rows or two
     # columns, when the assumptions of the symbols keep the rank and the singular vectors from changing
     p, q = Symbol('p', positive=True), Symbol('q', positive=True)
-    r, z, a, b = Symbol('r', real=True), Symbol('z', nonzero=True), Symbol('a'), Symbol('b')
+    r, z, a = Symbol('r', real=True), Symbol('z', nonzero=True), Symbol('a')
     cases: list[tuple[ExprMatrix, int]] = [
         (ExprMatrix.from_rows([[z, 0], [0, 2]]), 2), (ExprMatrix.from_rows([[p, 1], [0, 1]]), 2),
         (ExprMatrix.from_rows([[p, q], [-q, 2*p]]), 2), (ExprMatrix.from_rows([[p, r], [-r, p]]), 2),
