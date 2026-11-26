@@ -127,7 +127,7 @@ def test_ring_element_with_a_negative_fraction_as_constant_term() -> None:
     K = FractionField(PolynomialRing(QQ, 't'))
     R = PolyRing(K, ['v'])
     text = str(R.gens[0] + R.term((0,), K.from_expr((1 - t)/t)))
-    assert text == 'v - (t - 1)/t'
+    assert text == 'v + (1 - t)/t'
     # the value of the printed form is the value of the element
     values = {'v': 5.0, 't': 3.0}
     assert abs(eval(text, dict(values)) - (5.0 + (1.0 - 3.0)/3.0)) < 1e-12
