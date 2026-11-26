@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 import mpmath
 
+from sympy_extras.assumptions.facts import element
 from sympy_extras.core import I, Integer, Rational, S, Symbol, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -19,6 +20,7 @@ from sympy_extras.functions.elementary.integers import ceiling, floor, frac
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.integral import is_unevaluated
+from sympy_extras.sets import Reals
 from sympy_extras.integrals.residues import (_crossings, _placement_proved, _pole_in_range, _real_roots,
                                              partial_period_integral, period_integral)
 
@@ -330,6 +332,14 @@ def test_helpers_of_the_partial_ranges() -> None:
     assert _pole_in_range(1 / (Rational(-1, 2) + cos(x)), x, Integer(0), Integer(1)) is False
     assert _pole_in_range(1 / (cos(x) - cos(1)), x, Integer(0), Integer(1)) is True
     assert _pole_in_range(1 / (1 + cos(x)), x, Integer(0), Integer(1)) is False
+    # no cut on the real line of the parameter: the value for its real
+    # values, said for a parameter not known to be real
+    found = partial_period_integral(1 / (p**2 + 2 + cos(x)), x, 0, 1)
+    assert found is not None and found.condition == element(p, Reals)
+    expected = _range(lambda t: 1 / (2.25 + mpmath.cos(t)), 0.0, 1.0)
+    assert _close(_at(found, {p: Rational(-1, 2)}), expected)
+    found = partial_period_integral(1 / (a**2 + 2 + cos(x)), x, 0, 1)
+    assert found is not None and found.condition == S.true
     # two parameters, a parameter in an end, whole periods: not this method
     assert partial_period_integral(1 / (a + b * cos(x)), x, 0, 1) is None
     assert partial_period_integral(1 / (a + cos(x)), x, 0, b) is None

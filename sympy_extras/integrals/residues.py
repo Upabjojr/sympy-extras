@@ -2577,7 +2577,13 @@ def partial_period_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
                         value = total
         pieces.append((lo, hi, value))
     result = _joined_pieces(pieces, s, assumptions)
-    if result is not None and result.cases() is None and ask(result.condition, assumptions) is True:
+    if result is None:
+        return None
+    if isinstance(result.condition, BooleanTrue) and not (s.is_extended_real or ask(element(s, Reals), assumptions)):
+        # no cut on the real line: the value holds for the real values of
+        # the parameter, which a condition on an interval would say
+        return result.with_condition(element(s, Reals))
+    if result.cases() is None and ask(result.condition, assumptions) is True:
         return ConditionalValue(result.value)
     return result
 
