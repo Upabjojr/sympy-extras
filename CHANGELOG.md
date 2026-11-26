@@ -3906,6 +3906,130 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017, #30902, #30900, #30844), on what the fourth pass left open:
+  - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
+    a sum without a closed form was not found (`None`), a limit which
+    stayed left with the dummy index of the algorithm
+    (`Limit(... + besseli(0, 2), _n, oo)` for `Sum(1/factorial(k)**2, (k,
+    0, n))`), and **a wrong limit** (SymPy's too): a quotient of two
+    convergent sums was the limit of the quotient of their terms (`oo`
+    for `Sum(1/(k**2*log(k + 1)), (k, 1, n))/Sum(1/(k**3 + k + 1), (k, 1,
+    n))`; SymPy's `limit_seq(Sum(1/k**2, (k, 1, n))/Sum(1/k**3, (k, 1,
+    n)), n)` is `oo`), the theorem of Stolz and Cesàro used without an
+    unbounded denominator. A sum `Sum(f(k), (k, a, u(n)))` which
+    converges (`concrete.convergence.is_convergent`) is a constant in the
+    limit, its closed form or the unevaluated `Sum(f(k), (k, a, oo))`:
+    the expression must be a quotient of polynomials in these constants
+    whose coefficients have finite limits (one infinite coefficient gives
+    the infinity of the sign of the sum); what depends on the speed of
+    convergence is found by the closed forms or not at all. Nothing else
+    is tried on an expression with a convergent sum, and the quotient of
+    the differences is not taken when the convergence of a sum is not
+    known. **Behaviour change**: limits which were `None` are found, and
+    some which were found by the quotient of the differences with a sum
+    whose convergence is not decided are `None`.
+  - `assumptions.analysis.sign_on` of a function of an **integer
+    symbol** took `(-1)**k`, real at every integer, for a continuous
+    function without zeros of the one sign of a sample point; the
+    alternating harmonic series with an integer index was then
+    divergent for `concrete.convergence.is_convergent` (`False`). An
+    integer symbol stands for a real variable there.
+  - `gammasimp` and `combsimp` returned, once in some hundreds of random
+    quotients of binomials, factorials and gamma functions of integer
+    symbols, a result which is `1/(0*zoo)` (`nan`) at integer points
+    where the expression is finite: a polynomial factor of a denominator
+    beside the inverse of a gamma function at its pole (`gammasimp(1/(
+    factorial(n - k + 2)*factorial(k - n - 2)))` was `1/((k - n - 2)*
+    gamma(k - n)*gamma(n - k + 1))`, and the expression is 1 at `k = n +
+    2`). The roots of the polynomial factors of the denominators of a
+    result whose symbols are all integers are cases, the expression at
+    the root as it stands: `Piecewise((1, Eq(k, n + 2)), (..., True))`; a
+    root where the expression is not finite has none (`gamma(n)/gamma(n
+    + 1)` is `1/n`), and the expression is returned as it is when a root
+    is not a value of one symbol in the others. A seeded random search
+    (3000 expressions, compared at the integer points of a grid with
+    every function evaluated on its own) finds no difference left.
+    **Behaviour change**: such results have cases, for integer symbols
+    only (`generic=True` gives the result of before).
+  - Limits of `hyper` with the variable in a parameter (#31017 C5)
+    which stayed unevaluated: an upper parameter tending to a
+    nonpositive integer `-j` together with a lower one tending to `-m`,
+    `j <= m` (`limit(hyper((1, x - 1), (x - 2,), 1/2), x, 0)` is 1: the
+    terms from `z**(m + 1)` on have the limit of `(a + j)/(b + m)` as a
+    factor); an argument tending to 0 with the lower parameter
+    (`hyper((1,), (x,), x)` tends to 2); a fixed argument off the circle
+    of convergence, where the function is analytic in its parameters
+    (`hyper((1, x), (2,), 2)` tends to 1); and parameters tending to
+    infinity, by the confluence of the terms when a convergent series
+    dominates them (`hyper((x,), (1,), 1/x)` tends to `besseli(0, 2)`,
+    `hyper((x,), (2*x,), 1)` to `exp(1/2)`, `hyper((1,), (x,), 1)` to 1
+    at infinity). The values are in closed form when `hyperexpand` has
+    one, so that a difference which cancels is seen to: the limit of
+    `(hyper((x - 2,), (3,), 1/2) - 11/16)/x` at 0 was `oo*sign(11/16 -
+    hyper((-2,), (3,), 1/2))`. The series of `hyper` in a parameter
+    raises `NotImplementedError` where the function is not known to be
+    analytic (the limit then stays), and the series of `hyper((x + 1,
+    1), (2,), 1/2)` was `nan` (a closed form with a removable
+    singularity under the derivative). **Behaviour change**: these
+    limits are values where they were `Limit` nodes.
+  - Matrices with `I`: `matrices.svd.svd` of a matrix of rational
+    numbers and `I` raised `NotImplementedError`. The eigenvectors of the
+    Hermitian Gram matrix are computed over `QQ(I)[t]/(f)` and made
+    orthogonal for the Hermitian product (the conjugate of an element is
+    the polynomial of the conjugate coefficients, the eigenvalue being
+    real): `M = U*S*V^*` with the conjugate transpose. And the
+    eigenvalues, `eigenvectors`, `diagonalize` and `jordan_form` of an
+    exact matrix whose characteristic polynomial has an irreducible
+    factor of degree 5 or more, over `QQ` or over `QQ(I)`, raised
+    `NotImplementedError` ("the roots are not expressed in radicals"):
+    the roots of a factor without symbols are its isolated roots
+    (`ComplexRootOf`; for a factor with `I` the roots of its norm which
+    are its own), as they were for a matrix of floats. **Behaviour
+    change**: these functions return root objects where they raised, for
+    rational matrices too; a factor with symbols raises as before, and
+    `Eigenspace.values()` (the radical forms), `matrix_function` and
+    `matrix_exp` are as before.
+  - The series of a product with a power of a positive symbolic
+    exponent raised `NotImplementedError` ("Not sure of sign of 3 - a"):
+    `(w**a*exp(w)).series(w, 0, 3)`, `(w**a*(1 + w)).series(w, 0, 3)` and
+    the sum `w**a + exp(w)` (the limit which `Order.contains` asks
+    raises on the sign of the exponent). A sum keeps the terms which
+    its order terms are not known to contain, so that the terms whose
+    exponent is not known to reach the order stay: `w**a + w**(a + 1) +
+    w**(a + 2)/2 + O(w**3)` (`Order.contains` itself raises as before:
+    Gruntz's algorithm refuses a leading term of unknown order by it). A
+    series whose
+    number of terms is symbolic (`exp(w)/w**a`) raises
+    `NotImplementedError` (a `TypeError` before).
+  - `assumptions.refine.refine` ignored poles (sympy-extras#74, finding
+    5, which `ask` no longer does): `refine(im(1/x), element(x, Reals))`
+    and `refine(im(tan(x)), element(x, Reals))` were 0, and `1/x` is not
+    real at `x = 0`. The expression is evaluated with symbols carrying
+    the assumptions, where `0*x**(-2)` is 0: a result which has lost a
+    denominator of the expression that may vanish under the assumptions,
+    or a function with poles on the real line (`tan`, `cot`, `sec`,
+    `csc`, `coth`, `csch`), is not taken; a sum is then refined term by
+    term and another expression stays as it is. **Behaviour change**:
+    such expressions are returned unchanged unless the assumptions
+    exclude the poles (`refine(im(1/x), [element(x, Reals), x > 0])` is
+    0); a result which keeps the pole is taken as before (`re(1/x)` is
+    `1/x`).
+  - `sympify` read no Boolean formula in a process where the SymPy
+    bridge is not loaded: `sympify('y ^ x')` raised `SympifyError`,
+    although `Xor(y, x)` prints `y ^ x`, and so did `'x & y'`, `'x > 1'`,
+    `'And(x, y)'` and `'true'`. New: `core.parsing.parse_boolean`, which
+    `sympify` asks when the text is no expression: the connectives `~`,
+    `&`, `^`, `|` with Python's precedence, one comparison `<`, `<=`,
+    `>`, `>=` (which binds less than the connectives: a relation under a
+    connective is in parentheses, as it is printed), the constants
+    `true` and `false`, and the calls `And`, `Or`, `Not`, `Xor`,
+    `Implies`, `Equivalent`, `Eq`, `Ne`, `Lt`, `Le`, `Gt`, `Ge`. `^` is
+    the exclusive or, as SymPy's `parse_expr` (the parser of the bridge)
+    reads it; `sympy.sympify` reads the power there. **Behaviour
+    change**: with the bridge loaded these formulas are read natively
+    too (the results are those of `parse_expr` on the formulas compared).
+
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
   - **A derivative of symbolic order**, `Derivative(f(x), (x, n))` and

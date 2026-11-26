@@ -518,3 +518,33 @@ def test_powers_with_a_positive_symbolic_exponent_are_kept() -> None:
     assert (w**a).series(w, 0, 3) == w**a
     assert (w**3 + 1).series(w, 0, 2) == 1 + order(w**2)
     assert exp(-1/w)._eval_nseries(w, 3, None, Integer(0)) == order(w**3)
+
+
+def test_products_with_a_positive_symbolic_exponent() -> None:
+    # (sympy/sympy#31017, the series of commit 98f9620) (w**a*exp(w)).series(w, 0, 3) raised
+    # NotImplementedError("Not sure of sign of 3 - a"): whether O(w**3) contains w**a was asked of a
+    # limit which raises on the sign of 3 - a. A sum keeps the terms which its order terms are not
+    # known to contain, as the powers do (Order.contains itself still raises: Gruntz's algorithm
+    # refuses log(n**a + n**b)/log(n) by it, test_exponentials_of_one_class_with_symbolic_ratio)
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.functions import exp, sin
+    w, a = Symbol('w', positive=True), Symbol('a', positive=True)
+    assert Order(w**3, w).contains(w**4) is True and Order(w**3, w).contains(w**2) is False
+    assert (w**a*exp(w)).series(w, 0, 3) == w**a + w**(a + 1) + w**(a + 2)/2 + order(w**3)
+    assert (w**a*(1 + w)).series(w, 0, 3) == w**a + w**(a + 1) + order(w**3)
+    assert (w**a + exp(w)).series(w, 0, 3) == 1 + w + w**2/2 + w**a + order(w**3)
+    assert (w**a*sin(w)).series(w, 0, 3) == w**(a + 1) + order(w**3)
+    assert (w**3*w**a*exp(w)).series(w, 0, 3) == order(w**3)
+    # numerically: the difference is O(w**3) for a > 0
+    series = (w**a*exp(w)).series(w, 0, 3).removeO()
+    for value in (Rational(1, 3), Rational(5, 2), Integer(4)):
+        point = Rational(1, 100)
+        difference = (w**a*exp(w) - series).subs({a: value, w: point}).evalf(20)
+        assert abs(complex(difference)) < 2*float(point)**3
+    # a negative power of unknown size has no number of terms: it says so
+    refused = False
+    try:
+        (exp(w)/w**a).series(w, 0, 3)
+    except NotImplementedError:
+        refused = True
+    assert refused

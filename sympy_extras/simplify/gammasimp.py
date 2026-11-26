@@ -34,6 +34,7 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, factors_of, to_expr
 from sympy_extras.core.function import Application, count_ops
+from sympy_extras.core.logic import Boolean, false
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational, nan, number_from_fraction, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow
@@ -482,7 +483,8 @@ def gammasimp(expr: ExprLike, generic: bool = False) -> Expr:
     # a binomial with an upper index which may be a negative integer is not the quotient of gamma functions
     # at every integer point (gammasimp(binomial(n, k)*factorial(k)) was gamma(n + 1)/gamma(n - k + 1), nan
     # for a negative integer n, where the product is n*(n - 1)*...*(n - k + 1))
-    return _checked_at_integer_points(given, found, _negative_upper_binomials(given), gammasimp, True)
+    checked = _checked_at_integer_points(given, found, _negative_upper_binomials(given), gammasimp, True)
+    return _checked_at_denominator_roots(given, found, checked)
 
 
 # PORTED FROM SYMPY: sympy/simplify/gammasimp.py:gammasimp
@@ -625,7 +627,8 @@ def combsimp(expr: ExprLike, generic: bool = False) -> Expr:
         return given
     checked = [b for b in risky if b not in conflicts]
     checked.extend(b for b in _negative_upper_binomials(found) if b not in risky)
-    return _checked_at_integer_points(given, found, checked, lambda term: combsimp(term, generic), not generic)
+    result = _checked_at_integer_points(given, found, checked, lambda term: combsimp(term, generic), not generic)
+    return result if generic else _checked_at_denominator_roots(given, found, result)
 
 
 def _checked_at_integer_points(given: Expr, found: Expr, checked: list[Expr], again: Callable[[Expr], Expr],
@@ -688,6 +691,92 @@ def _checked_at_integer_points(given: Expr, found: Expr, checked: list[Expr], ag
         # term by term: a binomial which stays as it is needs no proof
         return add(*[again(term) for term in given.args if isinstance(term, Expr)])
     return given
+
+
+def _checked_at_denominator_roots(given: Expr, found: Expr, result: Expr) -> Expr:
+    """``result`` when it is not ``found`` (the binomials gave cases, or
+    the expression stays); otherwise ``found`` with cases for the integer
+    points where a polynomial factor of one of its denominators is 0 and
+    ``given`` may be finite, ``given`` when they are not known.
+
+    The simplified form has removable singularities there: ``gammasimp(1/(
+    factorial(n - k + 2)*factorial(k - n - 2)))`` was ``1/((k - n - 2)*
+    gamma(k - n)*gamma(n - k + 1))``, ``1/(0*zoo)`` (``nan``) at ``k = n +
+    2``, where the expression is 1 (a random search over quotients of
+    binomials, factorials and gamma functions of integer symbols found
+    one such result in some hundreds). On the hyperplane of a root, an
+    equation ``s = ...`` for a symbol of coefficient 1 or -1, the case is
+    ``given`` there, as it stands; a hyperplane where ``given`` is not
+    finite has none."""
+    if result != found:
+        return result
+    cases = _denominator_cases(given, found)
+    if cases is None:
+        return given
+    if not cases:
+        return found
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    return piecewise(*cases, (found, True))
+
+
+def _denominator_cases(given: Expr, found: Expr) -> Optional[list[tuple[Expr, Boolean]]]:
+    """The cases of :func:`_checked_at_denominator_roots`, ``None`` when a
+    root is not a value of one symbol in the others. Only the factors
+    whose symbols are all integers are looked at (another symbol is
+    generic, as elsewhere)."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial
+    cases: list[tuple[Expr, Boolean]] = []
+    seen: list[Expr] = []
+    for term in Add.make_args(found):
+        for factor in Mul.make_args(term):
+            base, exponent = factor.as_base_exp()
+            if exponent.is_negative is not True or base in seen:
+                continue
+            if isinstance(base, (Binomial, Factorial, _gamma_types()[0])):
+                continue
+            symbols = sorted((x for x in base.free_symbols if isinstance(x, Symbol)), key=lambda x: x.name)
+            if not symbols or any(x.is_integer is not True for x in symbols) or base.is_zero is False:
+                continue
+            seen.append(base)
+            if base.is_polynomial(*symbols) is not True:
+                return None
+            solved: Optional[tuple[Symbol, Expr]] = None
+            rootless = False
+            for symbol in symbols:
+                constant = _expr(base.subs(symbol, Integer(0)))
+                slope = add(_expr(base.subs(symbol, Integer(1))), mul(Integer(-1), constant)).expand()
+                if add(base, mul(Integer(-1), add(mul(slope, symbol), constant))).expand() != 0:
+                    continue
+                if slope == 1 or slope == -1:
+                    solved = (symbol, mul(Integer(-1), slope, constant).expand())
+                    break
+                if len(symbols) == 1 and isinstance(slope, Rational) and isinstance(constant, Rational) and slope != 0:
+                    root = mul(Integer(-1), constant, _inv(slope))
+                    if isinstance(root, Integer):
+                        solved = (symbol, root)
+                        break
+                    rootless = True
+                    break
+            if rootless:
+                continue
+            if solved is None:
+                return None
+            symbol, value = solved
+            if isinstance(value, Integer):
+                low, high = _symbol_bounds(symbol)
+                if (low is not None and value.p < low) or (high is not None and value.p > high):
+                    continue
+            at = _expr(given.subs(symbol, value))
+            if at.has(zoo, nan, oo) or at.is_finite is False:
+                continue
+            if at == _expr(found.subs(symbol, value)):
+                continue
+            condition = eq(symbol, value)
+            if condition == false:
+                continue
+            cases.append((at, condition))
+    return cases
 
 
 def _numerators_finite(found: Expr, poles: list[Expr], factorials: list[Expr]) -> bool:

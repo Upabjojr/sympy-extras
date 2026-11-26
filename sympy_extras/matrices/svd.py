@@ -70,8 +70,9 @@ from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly
 
 from .dense import ExprMatrix
-from .linalg import approximate, approximate_matrix, conjugate_transpose, exact_matrix, float_precision, normal
-from .eigen import (_Field, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
+from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_transpose, exact_matrix, float_precision,
+                     normal)
+from .eigen import (_Field, _GaussianField, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
                     _shifted, eigenvalues)
 
 __all__ = ['singular_values', 'svd']
@@ -139,21 +140,25 @@ def _singular_values(M: ExprMatrix, numerical: bool) -> list[Expr]:
     return values
 
 
-def _orthogonal(F: QuotientField[T], vectors: Sequence[list[list[T]]]) -> list[tuple[list[list[T]], list[T]]]:
+def _orthogonal(field: _Field[T], F: QuotientField[T], vectors: Sequence[list[list[T]]]
+                ) -> list[tuple[list[list[T]], list[T]]]:
     """Gram-Schmidt without normalisation over ``F``: the orthogonal
-    vectors with their squared norms."""
+    vectors with their squared norms, for the Hermitian product
+    ``sum(conjugate(u_i)*v_i)``: the generator of ``F``, an eigenvalue of
+    a Hermitian matrix, is real, so that the conjugate of an element is
+    the polynomial of the conjugate coefficients."""
     def dot(u: Sequence[list[T]], v: Sequence[list[T]]) -> list[T]:
         total = F.zero
         for a, b in zip(u, v):
             if a and b:
-                total = F.add(total, F.mul(a, b))
+                total = F.add(total, F.mul(F.reduce([field.conjugate(c) for c in a]), b))
         return total
 
     done: list[tuple[list[list[T]], list[T]]] = []
     for vector in vectors:
         current = list(vector)
         for other, norm in done:
-            factor = F.mul(dot(current, other), F.invert(norm))
+            factor = F.mul(dot(other, current), F.invert(norm))
             if factor:
                 current = [F.sub(a, F.mul(factor, b)) for a, b in zip(current, other)]
         done.append((current, dot(current, current)))
@@ -182,6 +187,14 @@ def _real_roots(factor: Expr, unknown: Expr) -> list[Expr]:
     return list(found)
 
 
+def _is_gaussian(e: Expr) -> bool:
+    """Whether ``e`` is ``a + b*I`` with rational numbers."""
+    if e.free_symbols:
+        return False
+    re, im = e.as_real_imag()
+    return isinstance(re, Rational) and isinstance(im, Rational)
+
+
 def _singular_vectors(field: _Field[T], gram: ExprMatrix, numerical: bool = False) -> list[tuple[Expr, ExprMatrix]]:
     """``(lambda, v)``: the positive eigenvalues of the Gram matrix with
     orthonormal eigenvectors."""
@@ -193,7 +206,7 @@ def _singular_vectors(field: _Field[T], gram: ExprMatrix, numerical: bool = Fals
         if factor.subs(unknown, zero) == 0:
             continue
         F = _extension(field, factor, unknown)
-        orthogonal = _orthogonal(F, _field_nullspace(_shifted(field, F, gram)))
+        orthogonal = _orthogonal(field, F, _field_nullspace(_shifted(field, F, gram)))
         for value in (all_roots(factor, unknown, radicals=False) if numerical else _real_roots(factor, unknown)):
             for vector, norm in orthogonal:
                 column = _column(field, vector, unknown).subs(unknown, value)
@@ -207,7 +220,10 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     of rational numbers of rank ``r``: ``M = U * S * V.T`` with ``S`` the
     ``r`` by ``r`` diagonal matrix of the nonzero singular values in
     decreasing order, and ``U`` (``m`` by ``r``) and ``V`` (``n`` by
-    ``r``) with orthonormal columns.
+    ``r``) with orthonormal columns. For a matrix of rational numbers
+    and ``I``, ``M = U * S * V^*`` with the conjugate transpose
+    (:func:`~sympy_extras.matrices.linalg.conjugate_transpose`) and
+    columns orthonormal for the Hermitian product.
 
     ``NotImplementedError`` when the singular values are not expressed in
     radicals. A matrix of floats is decomposed exactly for the numbers
@@ -228,9 +244,19 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
 
 
 def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
-    if not all(isinstance(e, Rational) for e in M.entries):
-        raise NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers')
-    pairs = _singular_vectors(_RationalField(), _gram(M), numerical)
+    gram = _gram(M)
+    if all(isinstance(e, Rational) for e in M.entries):
+        pairs = _singular_vectors(_RationalField(), gram, numerical)
+    elif all(_is_gaussian(e) for e in M.entries):
+        # the eigenvectors of the Hermitian matrix M^* M over QQ(I)[t]/(f): its characteristic polynomial
+        # has rational coefficients and real roots, and a factor irreducible over QQ is irreducible over QQ(I)
+        lift = _complex_lift([ImaginaryUnit()])
+        if lift is None:
+            raise NotImplementedError('the singular value decomposition of %s' % (M,))
+        pairs = _singular_vectors(_GaussianField(lift), gram, numerical)
+    else:
+        raise NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers, '
+                                  'or rational numbers and I')
     pairs.sort(key=lambda pair: _size(pair[0]), reverse=True)
     r = len(pairs)
     zero: Expr = Integer(0)

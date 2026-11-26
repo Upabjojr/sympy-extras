@@ -133,3 +133,14 @@ def test_zero_of_a_harmonic_combination_at_an_end() -> None:
     assert _finite_zeros(f, x, Interval(0, 1, True, True)) == []
     assert _finite_zeros(f, x, Interval(0, 1)) == [Integer(1)]
     assert sign_on(f, x, Interval(0, 1, True, True)) == frozenset([-1])
+
+
+def test_sign_on_of_an_integer_symbol() -> None:
+    # found with sympy/sympy#31275 V214: (-1)**k, real at every integer k, counted as a continuous
+    # function without zeros and had the one sign of a sample point, frozenset({1}); the series of
+    # (-1)**k/k was then one of positive terms, divergent
+    k = Symbol('k', integer=True)
+    half_line = Interval(1, oo)
+    assert sign_on((-1)**k, k, half_line) is None
+    assert sign_on((-1)**k/k, k, half_line) is None
+    assert sign_on(1/k, k, half_line) == frozenset({1})

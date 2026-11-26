@@ -134,3 +134,38 @@ def test_singular_values_of_float_matrices() -> None:
             U, S, V = svd(F)
             product = U*S*V.transpose()
             assert all(abs(complex(product[i, j]) - data[i][j]) < 1e-10 for i in range(rows) for j in range(cols))
+
+
+def test_svd_of_matrices_with_the_imaginary_unit() -> None:
+    # sympy/sympy#31275 (matrices with I), fifth pass: svd of a matrix with I raised NotImplementedError
+    # (the eigenvectors of the Gram matrix were made orthogonal for the bilinear product). With the
+    # Hermitian product over QQ(I)[t]/(f): M = U*S*V^*, checked numerically with the conjugate transpose
+    from sympy_extras.matrices.linalg import conjugate_transpose
+
+    def numeric(M: ExprMatrix) -> mpmath.matrix:
+        return mpmath.matrix([[complex(M[i, j].evalf(30)) for j in range(M.cols)] for i in range(M.rows)])
+
+    rnd = random.Random(3)
+    matrices = [ExprMatrix.from_rows([[1, I], [0, 1]]), ExprMatrix.from_rows([[1, I], [I, 1]]),
+                ExprMatrix.from_rows([[1 + I, 2], [3, 4 - I], [0, I]]), ExprMatrix.from_rows([[1, I], [I, -1]]),
+                ExprMatrix.from_rows([[1, I, 0], [-I, 1, 0], [0, 0, 2]]), ExprMatrix.from_rows([[1, I, 0], [0, 1, I]])]
+    for _ in range(4):
+        rows, cols = rnd.randint(1, 3), rnd.randint(1, 3)
+        matrices.append(ExprMatrix(rows, cols, [rnd.randint(-2, 2) + I*rnd.randint(-2, 2) for _ in range(rows*cols)]))
+    for M in matrices:
+        U, S, V = svd(M)
+        a, u, s, v = numeric(M), numeric(U), numeric(S), numeric(V)
+        expected = [x for x in mpmath.svd_c(a, compute_uv=False) if x > 1e-12]
+        r = len(expected)
+        assert S.rows == S.cols == r and U.shape == (M.rows, r) and V.shape == (M.cols, r), M
+        assert all(abs(s[i, i] - expected[i]) < 1e-10 for i in range(r)), M
+        assert mpmath.norm(u*s*numeric(conjugate_transpose(V)) - a) < 1e-10, M
+        assert mpmath.norm(u.H*u - mpmath.eye(r)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(r)) < 1e-10, M
+        assert [S[i, i] for i in range(r)] == singular_values(M)[:r], M
+    # exactly, for a small one
+    M = ExprMatrix.from_rows([[0, I], [0, 0]])
+    U, S, V = svd(M)
+    assert U*S*conjugate_transpose(V) == M and S == ExprMatrix.from_rows([[1]])
+    # with a symbol it is not done
+    with pytest.raises(NotImplementedError):
+        svd(ExprMatrix.from_rows([[Symbol('a'), I], [0, 1]]))

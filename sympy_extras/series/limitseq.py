@@ -42,7 +42,7 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Optional
+from typing import Final, Optional
 
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import Add, add
@@ -60,6 +60,9 @@ from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin
 from sympy_extras.functions.special.gamma_functions import Gamma
+from sympy_extras._numeric import reliable_value
+from sympy_extras._timeout import attempt
+from sympy_extras.settings import settings
 
 __all__ = ['difference_delta', 'dominant', 'limit_seq']
 
@@ -181,9 +184,171 @@ def _dominant(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
 # PORTED FROM SYMPY: sympy/series/limitseq.py:_limit_inf
 def _limit_inf(expr: Expr, n: Symbol) -> Optional[Expr]:
     try:
-        return Limit(expr, n, Infinity()).doit(deep=False)
+        found = Limit(expr, n, Infinity()).doit(deep=False)
     except (NotImplementedError, PoleError):
         return None
+    # not SymPy's: a limit which stays is not found (it would leave with the dummy index of the caller)
+    return None if found.has(Limit) else found
+
+
+class _Sums:
+    """The sums of an expression by their convergence: ``expr`` with every
+    convergent ``Sum(f(k), (k, a, u(n)))`` (``u`` tending to infinity)
+    replaced by a dummy constant, ``values`` the infinite sums of the
+    dummies (their closed forms when there are), ``undecided`` whether a
+    sum is left whose convergence is not known."""
+
+    def __init__(self, expr: Expr, values: dict[Dummy, Expr], undecided: bool) -> None:
+        self.expr: Final[Expr] = expr
+        self.values: Final[dict[Dummy, Expr]] = values
+        self.undecided: Final[bool] = undecided
+
+
+def _split_sums(expr: Expr, n: Symbol) -> _Sums:
+    from sympy_extras.concrete.convergence import is_convergent
+    from sympy_extras.concrete.expr_with_limits import Sum
+    rules: dict[Basic, Basic] = {}
+    values: dict[Dummy, Expr] = {}
+    undecided = False
+    for node in sorted(expr.atoms(Sum), key=str):
+        if not isinstance(node, Sum):
+            continue
+        if not node.has(n):
+            continue
+        if len(node.limits) != 1:
+            undecided = True
+            continue
+        k, lower, upper = node.limits[0]
+        f = node.function
+        if lower.has(n) or f.has(n) or _has_sum(f) or not upper.has(n) or lower.is_integer is not True:
+            undecided = True
+            continue
+        if not isinstance(_limit_inf(upper, n), Infinity):
+            undecided = True
+            continue
+        verdict = attempt(lambda: is_convergent(f, k, None, lower), settings.timeout, native=True)
+        if verdict is None:
+            undecided = True
+            continue
+        if verdict is False:
+            continue
+        # the terms from the lower limit on: a sum of positive terms is positive
+        j = Dummy('j', integer=True, nonnegative=True)
+        shifted = as_expr(f.subs(k, lower + j))
+        if shifted.is_positive is True:
+            constant = Dummy('s', positive=True)
+        elif shifted.is_negative is True:
+            constant = Dummy('s', negative=True)
+        else:
+            constant = Dummy('s')
+        whole = Sum(f, (k, lower, Infinity()))
+        closed = attempt(lambda: whole.doit(), settings.timeout, native=True)
+        value: Expr = whole
+        if closed is not None and not _has_sum(closed) and not closed.has(Limit) and closed.is_finite is True:
+            value = closed
+        rules[node] = constant
+        values[constant] = value
+    if not rules:
+        return _Sums(expr, values, undecided)
+    replaced = as_expr(expr._xreplace_evaluated(rules))
+    return _Sums(replaced, values, undecided or _has_unreplaced(replaced, n))
+
+
+def _has_unreplaced(expr: Expr, n: Symbol) -> bool:
+    """Whether a sum with a replaced one inside is left."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    return any(any(isinstance(s, Dummy) and s.name == 's' for s in node.free_symbols) for node in expr.atoms(Sum))
+
+
+def _by_monomials(p: Expr, constants: list[Dummy], n: Symbol) -> Optional[dict[Expr, Expr]]:
+    """The polynomial ``p`` in the constants as its coefficients, functions
+    of ``n``, by monomial; ``None`` when it is not one."""
+    found: dict[Expr, Expr] = {}
+    for term in Add.make_args(p.expand()):
+        coefficient, monomial = term.as_independent(*constants, as_Add=False)
+        if monomial.has(n) or monomial.is_polynomial(*constants) is not True:
+            return None
+        found[monomial] = found.get(monomial, Integer(0)) + coefficient
+    return {m: c for m, c in found.items() if c != 0}
+
+
+def _constant_sign(e: Expr, values: dict[Dummy, Expr]) -> int:
+    """The sign (1, -1) of an expression in the constants which is not
+    zero at their values, 0 when it is not known."""
+    if e.is_positive is True:
+        return 1
+    if e.is_negative is True:
+        return -1
+    rules: dict[Basic, Basic] = {constant: value for constant, value in values.items()}
+    value = attempt(lambda: reliable_value(as_expr(e._xreplace_evaluated(rules)), 15), settings.timeout, native=True)
+    if value is None or value.is_real is not True:
+        return 0
+    return 1 if value.is_positive is True else -1 if value.is_negative is True else 0
+
+
+def _is_finite_limit(found: Optional[Expr], n: Symbol) -> bool:
+    return (found is not None and not isinstance(found, AccumBounds) and not found.has(n)
+            and found.is_number and found.is_finite is True)
+
+
+def _limit_with_constants(sums: _Sums, n: Symbol, trials: int, depth: int) -> Optional[Expr]:
+    """The limit of an expression whose convergent sums are replaced by
+    constants ``s`` (their partial sums are ``s + o(1)``), ``None`` when
+    it is not found.
+
+    The expression must be a quotient of polynomials in the constants
+    whose coefficients, functions of ``n``, have finite limits after
+    division by one coefficient of the denominator, the limit of the
+    denominator not zero at the infinite sums: the limit is then the
+    quotient of the limits (the limit of a sum, a product and a quotient
+    of convergent sequences). ``n*(Sum(1/k**2, (k, 1, n)) - pi**2/6)``,
+    whose limit -1 comes from the speed of convergence, has an infinite
+    coefficient and is not found. One term with an infinite coefficient
+    over one term is the infinity of the sign of the quotient of the
+    monomials.
+    """
+    constants = sorted(sums.values, key=lambda s: s.dummy_index)
+    values: dict[Basic, Basic] = {constant: value for constant, value in sums.values.items()}
+    numerator, denominator = sums.expr.as_numer_denom()
+    top = _by_monomials(numerator, constants, n)
+    bottom = _by_monomials(denominator, constants, n)
+    if top is None or bottom is None or not bottom:
+        return None
+    if not top:
+        return Integer(0)
+    normalisers: list[Expr] = []
+    for coefficient in bottom.values():
+        if coefficient not in normalisers:
+            normalisers.append(coefficient)
+    for normaliser in normalisers:
+        above: list[Expr] = []
+        below: list[Expr] = []
+        finite = True
+        for target, source in ((above, top), (below, bottom)):
+            for monomial, coefficient in source.items():
+                quotient = coefficient/normaliser
+                found = quotient if not quotient.has(n) else _limit_seq_of(quotient, n, trials, depth + 1)
+                if found is None or not _is_finite_limit(found, n):
+                    finite = False
+                    break
+                target.append(found*monomial)
+            if not finite:
+                break
+        if not finite:
+            continue
+        limit_below = add(*below)
+        if limit_below.is_zero is not False and _constant_sign(limit_below, sums.values) == 0:
+            continue
+        return as_expr((add(*above)/limit_below)._xreplace_evaluated(values))
+    if len(top) == 1 and len(bottom) == 1:
+        (m1, c1), = top.items()
+        (m2, c2), = bottom.items()
+        found = _limit_seq_of(c1/c2, n, trials, depth + 1)
+        if isinstance(found, (Infinity, NegativeInfinity)):
+            sign = _constant_sign(m1, sums.values)*_constant_sign(m2, sums.values)
+            if sign != 0:
+                return found if sign > 0 else -found
+    return None
 
 
 def _asymptotic_factors(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
@@ -340,10 +505,20 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
             result = _limit_inf(closed, n)
             if result is not None:
                 return result
+        # and the convergent sums are constants in the limit. The quotient of the differences
+        # below is the limit only when the denominator is unbounded (Stolz and Cesàro): on a quotient
+        # of convergent sums it gave the limit of the quotient of their terms (oo for
+        # Sum(1/k**2)/Sum(1/k**3); SymPy's too), so that nothing else is tried on them
+        sums = _split_sums(expr, n)
+        if sums.values:
+            return None if sums.undecided else _limit_with_constants(sums, n, trials, depth)
         # and a sum which is the only one, a factor, against the rest
         result = _stolz_cesaro(expr, n)
         if result is not None:
             return result
+        if sums.undecided:
+            # a sum which may converge
+            return None
     for _ in range(trials):
         if not _has_sum(expr):
             result = _limit_inf(expr, n)

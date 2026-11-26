@@ -155,7 +155,8 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
                 if newn != ngot:
                     predicted = ceiling((Integer(n) - ngot) * Integer(more) / (newn - ngot))
                     if not isinstance(predicted, Integer):
-                        raise TypeError("the number of terms is not an integer: %s" % (predicted,))
+                        # (a symbolic exponent: exp(w)/w**a; a TypeError before)
+                        raise NotImplementedError("the number of terms is not an integer: %s" % (predicted,))
                     ndo = n + predicted.p
                     s1 = e._eval_nseries(x, ndo, logx, cdir)
                     while _less(_getn_or_raise(s1), Integer(n)):

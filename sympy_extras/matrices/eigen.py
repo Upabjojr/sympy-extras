@@ -17,7 +17,12 @@ are known for every matrix (:func:`eigenspaces`,
 :func:`is_diagonalizable`). The eigenvalues themselves are written out
 (:func:`eigenvalues`, :func:`eigenvectors`, :func:`diagonalize`) when the
 roots of the factors are found in radicals
-(:func:`sympy_extras.polys.polyroots.roots`).
+(:func:`sympy_extras.polys.polyroots.roots`); the roots of a factor
+without symbols which is not solved in radicals (an irreducible factor of
+degree 5 or more over $\mathbb{Q}$ or $\mathbb{Q}(i)$) are its isolated
+roots (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`; for a
+factor with ``I`` in its coefficients, the roots of its norm which are
+its own).
 
 The Jordan form is found in the same way (:func:`jordan_chains`,
 :func:`jordan_form`): over $K[\lambda]/(f)$ the kernels of the powers of
@@ -699,6 +704,8 @@ def _jordan_form(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix
     blocks: list[tuple[Expr, list[ExprMatrix]]] = []
     for group in jordan_chains(M, _fresh_symbol(M)):
         found = _isolated_roots(group.factor, group.symbol) if numerical else _roots_in_radicals(group.factor, group.symbol)
+        if found is None and group.factor.free_symbols == {group.symbol}:
+            found = _isolated_roots(group.factor, group.symbol)
         if found is None:
             raise NotImplementedError('the roots of %s are not expressed in radicals: see jordan_chains' % (group.factor,))
         for value in found:
@@ -730,6 +737,9 @@ def _explicit(M: ExprMatrix, numerical: bool = False) -> list[tuple[Expr, Eigens
     pairs: list[tuple[Expr, Eigenspace]] = []
     for space in eigenspaces(M, _fresh_symbol(M)):
         values = space.isolated_values() if numerical else space.values()
+        if values is None and space.factor.free_symbols == {space.symbol}:
+            # a factor of numbers which is not solved in radicals: its isolated roots
+            values = space.isolated_values()
         if values is None:
             raise NotImplementedError('the roots of %s are not expressed in radicals: see eigenspaces' % (space.factor,))
         pairs.extend((value, space) for value in values)
@@ -741,9 +751,10 @@ def _explicit(M: ExprMatrix, numerical: bool = False) -> list[tuple[Expr, Eigens
 
 
 def eigenvalues(M: ExprMatrix) -> dict[Expr, int]:
-    """The eigenvalues with their algebraic multiplicities;
-    ``NotImplementedError`` when some are not expressed in radicals (see
-    :func:`eigenspaces`).
+    """The eigenvalues with their algebraic multiplicities: in radicals,
+    or as isolated roots for a factor of numbers which has no radical
+    form; ``NotImplementedError`` when the roots of a factor with symbols
+    are not expressed in radicals (see :func:`eigenspaces`).
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.matrices import ExprMatrix

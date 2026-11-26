@@ -37,6 +37,7 @@ from typing import Callable, Final, Optional, Union
 
 from sympy_extras.core.assume import AppliedPredicate
 from sympy_extras.core.assumptions import is_consistent
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.ask import Q
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, as_expr
@@ -55,7 +56,8 @@ from sympy_extras.functions.elementary.exponential import Log, log
 from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
 from sympy_extras.functions.elementary.miscellaneous import Max, Min, max_, min_
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-from sympy_extras.functions.elementary.trigonometric import Acos, Asin, atan
+from sympy_extras.functions.elementary.hyperbolic import Coth, Csch
+from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Cot, Csc, Sec, Tan, atan
 from sympy_extras.functions.special.gamma_functions import Gamma, LogGamma
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.sets.fancysets import Integers, Rationals
@@ -93,6 +95,9 @@ _KNOWN: dict[str, Callable[[Expr], Optional[bool]]] = {
 }
 
 _MAX_PASSES = 4
+
+#: the functions with poles at real arguments
+_POLES: tuple[type[Expr], ...] = (Tan, Cot, Sec, Csc, Coth, Csch)
 
 
 def _size(expr: Basic) -> int:
@@ -520,8 +525,7 @@ class _Refiner:
             expr = expr.replace(lambda e: isinstance(e, cls), lambda e: handler(self, e))
         return expr
 
-    def refine_expr(self, expr: Basic) -> Basic:
-        """Refine a non-Boolean expression to a fixpoint."""
+    def _passes(self, expr: Basic) -> Basic:
         for _ in range(_MAX_PASSES):
             new = self._handlers_pass(expr)
             new = self.core_refine(new)
@@ -529,6 +533,62 @@ class _Refiner:
                 break
             expr = new
         return expr
+
+    def refine_expr(self, expr: Basic) -> Basic:
+        """Refine a non-Boolean expression to a fixpoint.
+
+        A result which has lost a pole of the expression is not taken
+        (:meth:`_lost_pole`): a sum is then refined term by term, and
+        another expression stays as it is."""
+        result = self._passes(expr)
+        if result == expr or not isinstance(expr, Expr) or not isinstance(result, Expr):
+            return result
+        if not self._lost_pole(expr, result):
+            return result
+        if isinstance(expr, Add):
+            return add(*[as_expr(self.refine_expr(term)) for term in expr.args])
+        return expr
+
+    def _pole_factors(self, e: Expr, refined: bool) -> Optional[list[Expr]]:
+        """The factors of the denominators of ``e`` (the bases of its
+        negative powers; refined first unless ``refined``) which are not
+        known to be nonzero under the facts, and the functions with poles
+        on the real line; ``None`` when there is nothing of the kind to
+        look at."""
+        found: list[Expr] = []
+        for node in preorder_traversal(e):
+            if isinstance(node, _POLES) and node.free_symbols:
+                at = node if refined else as_expr(self._passes(node))
+                if at not in found:
+                    found.append(at)
+            if not isinstance(node, Pow) or node.exp.is_negative is not True or not node.base.free_symbols:
+                continue
+            base = node.base if refined else as_expr(self._passes(node.base))
+            factored = self.polynomial_factors(base)
+            factors = [base] if factored is None else [g for g, _ in factored[1]]
+            for factor in factors:
+                if not factor.free_symbols or factor in found or -factor in found:
+                    continue
+                if refined or not self.true(ne(factor, 0)):
+                    found.append(factor)
+        return found
+
+    def _lost_pole(self, expr: Expr, result: Expr) -> bool:
+        """Whether a denominator of ``expr`` which may vanish under the
+        facts, or a function with poles, is no longer in ``result``.
+
+        The abstraction evaluates with symbols which are real, where the
+        core takes ``0*x**(-2)`` for 0: ``im(1/x)``, which the core writes
+        ``-im(x)/(re(x)**2 + im(x)**2)``, was refined to 0 for a real
+        ``x``, and ``1/x`` is not real at ``x = 0`` (sympy-extras#74,
+        finding 5; ``ask`` knows it since)."""
+        before = self._pole_factors(expr, False)
+        if not before:
+            return False
+        after = self._pole_factors(result, True)
+        kept = [] if after is None else after
+        # (a factor inside a denominator of the result is kept: 1/Abs(x) for sqrt(x**(-2)))
+        return any(not any(k == factor or k == -factor or k.has(factor) for k in kept) for factor in before)
 
     def refine_boolean(self, formula: Boolean) -> Boolean:
         """Replace the atoms of a Boolean formula which are decided by the

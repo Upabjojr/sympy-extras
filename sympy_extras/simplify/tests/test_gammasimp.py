@@ -82,3 +82,44 @@ def test_rising_factorial_of_a_general_k_has_no_reflected_branch() -> None:
     # at an integer k the two branches stay
     j = Symbol('j', integer=True)
     assert RisingFactorial(z, j).rewrite(Gamma).has(Piecewise) and FallingFactorial(z, j).rewrite(Gamma).has(Piecewise)
+
+
+def test_removable_singularities_at_integer_points_are_cases() -> None:
+    # sympy/sympy#31275 (combsimp/gammasimp at integer points), fifth pass: a seeded random search over
+    # quotients of binomials, factorials and gamma functions of integer symbols (seeds 139, 532, 1196,
+    # 1204 of 1500) found results which are 1/(0*zoo) = nan where the expression is finite: a polynomial
+    # factor of a denominator beside the inverse of a gamma function at its pole,
+    # 1/((k - n - 2)*gamma(k - n)*gamma(n - k + 1)) at k = n + 2
+    from sympy_extras.core import Integer, Symbol, nan, oo, zoo
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.functions import binomial, factorial, gamma
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    from sympy_extras.simplify.gammasimp import combsimp, gammasimp
+    n, k = Symbol('n', integer=True), Symbol('k', integer=True)
+
+    def value(e: Expr, N: int, K: int) -> Expr:
+        at = e.subs({n: Integer(N), k: Integer(K)})
+        return at.doit() if isinstance(at, Piecewise) else at
+
+    cases = [1/(factorial(n - k + 2)*factorial(k - n - 2)), binomial(0, -n - 2)*factorial(n - k + 2),
+             binomial(2, -k - n - 2)/factorial(k + n + 2), binomial(2, n - k - 2)*gamma(n + 1)*gamma(2*n - k - 1)]
+    for e in cases:
+        for simplified in (gammasimp(e), combsimp(e)):
+            assert simplified != e
+            compared = 0
+            for N in range(-4, 5):
+                for K in range(-4, 5):
+                    expected = value(e, N, K)
+                    if expected.has(zoo, nan, oo) or expected.is_finite is not True:
+                        continue
+                    compared += 1
+                    assert value(simplified, N, K) == expected, (e, simplified, N, K)
+            assert compared > 5
+    first = gammasimp(cases[0])
+    assert isinstance(first, Piecewise) and first.subs(k, n + 2) == 1
+    # a root where the expression is not finite is no case, nor one of a symbol which is not an integer
+    x = Symbol('x')
+    assert gammasimp(gamma(n)/gamma(n + 1)) == 1/n and gammasimp(gamma(n + k)/gamma(n + k + 2)) == 1/((n + k)*(n + k + 1))
+    assert not gammasimp(1/(gamma(1 + x)*gamma(1 - x))).has(Piecewise)
+    # the identity of meromorphic functions is as before
+    assert not gammasimp(cases[0], generic=True).has(Piecewise)

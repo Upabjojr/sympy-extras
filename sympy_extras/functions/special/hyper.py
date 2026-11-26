@@ -53,7 +53,7 @@ from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import Boolean
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NegativeInfinity, Rational, oo
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NegativeInfinity, Rational, nan, oo, zoo
 from sympy_extras.core.sorting import ClassKey, default_sort_key
 from sympy_extras.core.symbol import Symbol
 
@@ -75,6 +75,11 @@ def _parameters(p: Parameters) -> tuple[Expr, ...]:
 
 def _ordered(p: Sequence[Expr]) -> tuple[Expr, ...]:
     return tuple(sorted(p, key=default_sort_key))
+
+
+def Limit_() -> type:
+    from sympy_extras.core.limits import Limit
+    return Limit
 
 
 def _depends(parameters: Sequence[Expr], s: Symbol) -> bool:
@@ -170,12 +175,19 @@ class Hyper(Expr):
         from sympy_extras.simplify.hyperexpand import hyperexpand
         arg = self.argument
         x0 = limit(arg, x, Integer(0))
+        if _depends(self.ap + self.bq, x) and not self._analytic_in_parameters(x, x0):
+            # not SymPy's: the expansion by the derivatives at x = 0 is that of a function analytic there,
+            # and the function at x = 0 is not its limit at a pole of a lower parameter
+            raise NotImplementedError('hyper has no series at these parameters')
         if not (arg == x and x0 == 0):
             generic = _generic_function_nseries(self, x, n, logx)
             if generic is None:
                 ap, bq = self.ap, self.bq
                 generic = _asymptotic_nseries('hyper', ap + bq, arg, lambda w: Hyper(ap, bq, w), x, n, logx)
-            return hyperexpand(generic)
+            expanded = hyperexpand(generic)
+            # a closed form in a parameter with a removable singularity at x = 0 ((2**(xi + 1) - 2)/xi
+            # in the derivatives of hyper((x + 1, 1), (2,), 1/2), whose series was nan) is not taken
+            return generic if _depends(self.ap + self.bq, x) and expanded.has(nan, zoo) else expanded
         terms: list[Expr] = []
         for i in range(n):
             num = mul(*[rf(a, Integer(i)) for a in self.ap])
@@ -201,7 +213,12 @@ class Hyper(Expr):
             # which is infinite at 0, nor with a lower one tending to a
             # nonpositive integer (hyper([1], [x], x) tends to 2)
             if _depends(self.ap + self.bq, x) and not self._continuous_parameters(x):
-                raise NotImplementedError('hyper has no _eval_as_leading_term routine for these parameters')
+                value = self._pole_in_a_lower_parameter(x, x0, logx, cdir)
+                if value is None:
+                    value = self._confluent_value(x, cdir)
+                if value is None:
+                    raise NotImplementedError('hyper has no _eval_as_leading_term routine for these parameters')
+                return value
             return Integer(1)
         if _depends(self.ap + self.bq, x):
             # not SymPy's (it raises AttributeError, sympy/sympy#31017 C5): the
@@ -210,6 +227,8 @@ class Hyper(Expr):
             value = self._value_at_parameters(x, x0)
             if value is None:
                 value = self._pole_in_a_lower_parameter(x, x0, logx, cdir)
+            if value is None:
+                value = self._confluent_value(x, cdir)
             if value is None:
                 raise NotImplementedError('hyper has no _eval_as_leading_term routine for these parameters')
             return value
@@ -265,27 +284,133 @@ class Hyper(Expr):
         m = -pole.p
         truncating = [(a, given) for a, given in zip(ap0, self.ap)
                       if isinstance(a, Integer) and a.p <= 0 and -a.p <= m]
-        if truncating:
-            if any(x in given.free_symbols for _, given in truncating):
-                return None     # 0/0 in the terms
-            degree = min(-a.p for a, _ in truncating)
+        fixed = [-a.p for a, given in truncating if x not in given.free_symbols]
+        if fixed:
+            # a polynomial whose terms have no pole (the terms beyond the degree are 0 for every x)
+            degree = min(fixed)
             terms = [div(mul(*[rf(a, Integer(k)) for a in ap0], z0**k),
                          mul(*[rf(b, Integer(k)) for b in bq0], factorial(Integer(k)))) for k in range(degree + 1)]
             value = add(*terms)
             return None if value.is_zero is True else value
         if len(ap0) > len(bq0) + 1 or (len(ap0) == len(bq0) + 1 and (ONE - abs_(z0)).is_positive is not True):
             return None
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions.elementary.complexes import re
+        from sympy_extras.simplify.hyperexpand import hyperexpand
         shift = Integer(m + 1)
         others = [b for i, b in enumerate(bq0) if i != index]
-        numerator = mul(Integer(-1)**m, *[rf(a, shift) for a in ap0], z0**shift)
+        # the terms from z**(m + 1) on: (a)_k = (a + j)*(-1)**j*j!*(k - j - 1)!*(1 + O(a + j)) for an upper
+        # parameter a(x) which tends to -j, j <= m, so that with the factor (a + j) taken out it counts as
+        # (-1)**j*j!*(m - j)! in the coefficient and as m + 1 - j in the shifted function
+        coefficient: list[Expr] = [Integer(-1)**m]
+        moving: list[Expr] = [self.argument**shift]
+        for a, given in zip(ap0, self.ap):
+            if isinstance(a, Integer) and a.p <= 0 and -a.p <= m:
+                j = -a.p
+                coefficient.append(mul(Integer(-1)**j, factorial(Integer(j)), factorial(Integer(m - j))))
+                moving.append(add(given, Integer(j)))
+            else:
+                coefficient.append(rf(a, shift))
         denominator = mul(factorial(Integer(m)), factorial(shift), *[rf(c, shift) for c in others])
-        from sympy_extras.simplify.hyperexpand import hyperexpand
         # in closed form when it has one: its sign is the sign of an infinite limit
-        residue = mul(div(numerator, denominator), hyperexpand(
+        residue = mul(div(mul(*coefficient), denominator), hyperexpand(
             hyper([add(a, shift) for a in ap0], [add(c, shift) for c in others] + [Integer(m + 2)], z0)))
+        quotient = div(mul(*moving), add(self.bq[index], Integer(m)))
+        if not truncating and x not in self.argument.free_symbols:
+            if residue.is_zero is True:
+                return None
+            return mul(residue, div(z0**shift, add(self.bq[index], Integer(m)).as_leading_term(x, logx=logx, cdir=cdir)))
+        # the terms up to z**m at the limits (those beyond a degree -a are 0 there), and the limit of the rest
+        head = add(*[div(mul(*[rf(a, Integer(k)) for a in ap0], z0**k),
+                         mul(*[rf(b, Integer(k)) for b in bq0], factorial(Integer(k)))) for k in range(m + 1)])
+        try:
+            at = limit(quotient, x, Integer(0), '-' if re(cdir).is_negative is True else '+')
+        except (NotImplementedError, ValueError):
+            return None
+        if x in at.free_symbols or at.has(Limit_()):
+            return None
+        if at.is_finite is True:
+            value = add(head, mul(residue, at))
+            return None if value.is_zero is True else value
         if residue.is_zero is True:
             return None
-        return div(residue, add(self.bq[index], Integer(m)).as_leading_term(x, logx=logx, cdir=cdir))
+        return mul(residue, quotient.as_leading_term(x, logx=logx, cdir=cdir))
+
+    def _confluent_value(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
+        """The limit at ``x = 0`` when parameters tend to ``+oo`` (the
+        confluence of hypergeometric functions): with the upper parameters
+        ``A`` and the lower ones ``B`` which do, the term ``k`` of the
+        series tends to that of the function of the other parameters at
+        ``w = lim z*prod(A)/prod(B)``, as ``(A)_k/A**k`` and ``(B)_k/B**k``
+        tend to 1. The terms are dominated (``(A)_k <= A**k*k!`` for ``A
+        >= 1``, ``(B)_k >= B**k``) by those of a series with one more
+        upper parameter for every ``A``, which converges when it has no
+        more upper than lower parameters, or one more and ``|w| < 1``:
+        ``hyper((x,), (1,), 1/x)`` tends to ``hyper((), (1,), 1) =
+        besseli(0, 2)`` at infinity, ``hyper((1,), (x,), 1)`` to 1. The
+        function must be its series near the limit (``p <= q``, or ``p =
+        q + 1`` with ``|lim z| < 1``, or ``z = 1`` and no ``A``). ``None``
+        when the rule does not apply, or for the value zero."""
+        from sympy_extras.core.limits import limit
+        from sympy_extras.functions.elementary.complexes import abs_, re
+        direction = '-' if re(cdir).is_negative is True else '+'
+
+        def at_zero(e: Expr) -> Optional[Expr]:
+            try:
+                found = limit(e, x, Integer(0), direction)
+            except (NotImplementedError, ValueError):
+                return None
+            return None if x in found.free_symbols or found.has(Limit_()) else found
+
+        upper: list[Expr] = []
+        lower: list[Expr] = []
+        growth: list[Expr] = [self.argument]
+        infinite_upper = infinite_lower = 0
+        for given in self.ap:
+            value = at_zero(given)
+            if value is None:
+                return None
+            if isinstance(value, Infinity):
+                infinite_upper += 1
+                growth.append(given)
+            elif value.is_finite is True:
+                upper.append(value)
+            else:
+                return None
+        for given in self.bq:
+            value = at_zero(given)
+            if value is None:
+                return None
+            if isinstance(value, Infinity):
+                infinite_lower += 1
+                growth.append(div(ONE, given))
+            elif value.is_finite is True and (value.is_integer is False or value.is_positive is True):
+                lower.append(value)
+            else:
+                return None
+        if infinite_upper + infinite_lower == 0:
+            return None
+        p, q = len(self.ap), len(self.bq)
+        if p > q + 1:
+            return None
+        if p == q + 1:
+            z0 = at_zero(self.argument)
+            if z0 is None or z0.is_finite is not True:
+                return None
+            inside = (ONE - abs_(z0)).is_positive is True
+            if not inside and not (self.argument == ONE and infinite_upper == 0):
+                return None
+        w = at_zero(mul(*growth))
+        if w is None or w.is_finite is not True:
+            return None
+        excess = len(upper) + infinite_upper - len(lower)
+        if excess > 1 or (excess == 1 and (ONE - abs_(w)).is_positive is not True):
+            return None
+        if w.is_zero is True or any(a.is_zero is True for a in upper):
+            return ONE
+        from sympy_extras.simplify.hyperexpand import hyperexpand
+        value = hyperexpand(hyper(upper, lower, w))
+        return None if value.is_zero is True else value
 
     def _value_at_parameters(self, x: Symbol, z0: Expr) -> Optional[Expr]:
         """The function at ``x = 0`` when it is continuous there in its
@@ -294,24 +419,40 @@ class Hyper(Expr):
         ``p = q + 1`` with ``|z0| < 1`` or ``z0 = 1`` and
         ``re(sum(bq) - sum(ap)) > 0``; ``None`` otherwise or for the value
         zero (which is no leading term)."""
+        from sympy_extras.simplify.hyperexpand import hyperexpand
+        ap0 = [a.subs(x, Integer(0)) for a in self.ap]
+        bq0 = [b.subs(x, Integer(0)) for b in self.bq]
+        if not self._analytic_in_parameters(x, z0):
+            return None
+        if any(a.is_zero is True for a in ap0):
+            return ONE
+        # in closed form when it has one, so that a difference which cancels is seen to (the limit of
+        # (hyper((x - 2,), (3,), 1/2) - 11/16)/x was oo*sign(11/16 - hyper((-2,), (3,), 1/2)))
+        value = hyperexpand(hyper(ap0, bq0, z0))
+        return None if value.is_zero is True else value
+
+    def _analytic_in_parameters(self, x: Symbol, z0: Expr) -> bool:
+        """Whether the function is known to be continuous at ``x = 0`` in
+        its parameters and its argument (of the value ``z0``), see
+        :meth:`_value_at_parameters`."""
         from sympy_extras.functions.elementary.complexes import abs_, re
         ap0 = [a.subs(x, Integer(0)) for a in self.ap]
         bq0 = [b.subs(x, Integer(0)) for b in self.bq]
         if x in z0.free_symbols or not all(c.is_finite is True for c in ap0 + bq0 + [z0]):
-            return None
+            return False
         if any(not (b.is_integer is False or b.is_positive is True) for b in bq0):
-            return None
+            return False
         if len(ap0) > len(bq0) + 1:
-            return None
+            return False
         if len(ap0) == len(bq0) + 1:
             inside = (ONE - abs_(z0)).is_positive is True
             gauss = z0 == ONE and re(add(*bq0) - add(*ap0)).is_positive is True
-            if not (inside or gauss):
-                return None
-        if any(a.is_zero is True for a in ap0):
-            return ONE
-        value = hyper(ap0, bq0, z0)
-        return None if value.is_zero is True else value
+            # the continuation is analytic in the parameters at a fixed argument which is not 1
+            # (hyper((1, x - 3), (2,), 2) tends to the polynomial of x = 0)
+            fixed = x not in self.argument.free_symbols and sub(z0, ONE).is_zero is False
+            if not (inside or gauss or fixed):
+                return False
+        return True
 
     @property
     def ap(self) -> tuple[Expr, ...]:

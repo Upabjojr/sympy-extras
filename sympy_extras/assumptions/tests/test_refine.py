@@ -363,3 +363,34 @@ def test_simplifications_which_are_proved() -> None:
     assert simplify_(log(u**2), u > 0) == 2 * log(u) and simplify_(log(u**2)) == log(u**2)
     assert simplify_(sqrt(5 + 2 * sqrt(6)) - sqrt(2) - sqrt(3)) == 0
     assert simplify_(log(3 + 2 * sqrt(2)) - 2 * log(1 + sqrt(2))) == 0
+
+
+def test_refine_keeps_the_poles() -> None:
+    # sympy-extras#74, finding 5 (ask was fixed, refine was not): refine(im(1/x), element(x, Reals)) was 0,
+    # and 1/x is not real at x = 0 (zoo); im(1/x) is -im(x)/(re(x)**2 + im(x)**2), which the abstraction
+    # evaluated with a real symbol, 0*x**(-2) = 0. The same for im(tan(x)) at the zeros of cos(x)
+    from sympy import tan
+    from sympy_extras.core import Symbol as NativeSymbol
+    from sympy_extras.assumptions.facts import element as native_element
+    from sympy_extras.assumptions.refine import refine as native_refine
+    from sympy_extras.functions import im as native_im, tan as native_tan, re as native_re
+    from sympy_extras.functions.elementary.complexes import Im
+    from sympy_extras.sets import Reals
+    real = element(x, S.Reals)
+    assert refine(im(1/x), real) == im(1/x)
+    assert refine(im(tan(x)), real) == im(tan(x))
+    assert refine(im(1/x) + im(x) + Abs(y), [real, y > 0]) == im(1/x) + y
+    # where the denominator is known not to vanish the value is taken
+    assert refine(im(1/x), [real, x > 0]) == 0 and refine(im(1/x), [real, Ne(x, 0)]) == 0
+    assert refine(im(1/(x**2 + 1)), real) == 0 and refine(im(x**2), real) == 0
+    # a result which keeps the pole is taken
+    assert refine(re(1/x), real) == 1/x and refine(conjugate(1/x), real) == 1/x
+    assert refine(sqrt(1/x**2), real) == 1/Abs(x) and refine(x/Abs(x), x > 0) == 1
+    # natively, the unevaluated node too
+    u = NativeSymbol('x')
+    native_real = native_element(u, Reals)
+    assert native_refine(native_im(1/u), native_real) == native_im(1/u)
+    assert native_refine(Im(1/u), native_real) == Im(1/u)
+    assert native_refine(native_im(native_tan(u)), native_real) == native_im(native_tan(u))
+    assert native_refine(native_re(1/u), native_real) == 1/u
+    assert native_refine(native_im(1/u), [native_real, u > 0]) == 0

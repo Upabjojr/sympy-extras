@@ -415,6 +415,17 @@ def add(*args: ExprLike) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/core/add.py:Add.flatten (the order terms)
+def _absorbs(o: Order, term: Expr) -> bool:
+    """Whether the order term is known to contain ``term``: not when the
+    limit which decides it depends on the sign of a symbolic exponent
+    (``O(w**3)`` and ``w**a``: the term is kept, and ``(w**a*exp(w)).series(w,
+    0, 3)`` no longer raises "Not sure of sign of 3 - a")."""
+    try:
+        return o.contains(term) is True
+    except NotImplementedError:
+        return False
+
+
 def _with_orders(stack: list[Expr]) -> Expr:
     """A sum with ``Order`` terms: the order terms contained in others
     dropped, then the terms contained in an order term (``x + O(x)`` is
@@ -449,7 +460,7 @@ def _with_orders(stack: list[Expr]) -> Expr:
             coeff = t
         else:
             newseq.append(t)
-    newseq2: list[Expr] = [t for t in newseq if not any(o.contains(t) for o in order_factors)]
+    newseq2: list[Expr] = [t for t in newseq if not any(_absorbs(o, t) for o in order_factors)]
     terms: list[Expr] = newseq2 + list(order_factors)
     for o in order_factors:
         if o.contains(coeff):
