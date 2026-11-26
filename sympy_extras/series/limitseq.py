@@ -220,6 +220,16 @@ def _split_sums(expr: Expr, n: Symbol) -> _Sums:
             continue
         k, lower, upper = node.limits[0]
         f = node.function
+        if (lower.has(n) or f.has(n)) and not _has_sum(f):
+            # not SymPy's: a sum over a range which moves with n
+            moving = _moving_sum(f, k, lower, upper, n)
+            if moving is None:
+                undecided = True
+                continue
+            limit_value = Dummy('s')
+            rules[node] = moving.factor*limit_value
+            values[limit_value] = moving.value
+            continue
         if lower.has(n) or f.has(n) or _has_sum(f) or not upper.has(n) or lower.is_integer is not True:
             undecided = True
             continue
@@ -252,6 +262,133 @@ def _split_sums(expr: Expr, n: Symbol) -> _Sums:
         return _Sums(expr, values, undecided)
     replaced = as_expr(expr._xreplace_evaluated(rules))
     return _Sums(replaced, values, undecided or _has_unreplaced(replaced, n))
+
+
+class _MovingSum:
+    """A sum over a range which moves with ``n`` as ``factor`` (a function
+    of ``n``) times a sequence with the finite limit ``value``."""
+
+    def __init__(self, factor: Expr, value: Expr) -> None:
+        self.factor: Final[Expr] = factor
+        self.value: Final[Expr] = value
+
+
+def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+    """``Sum(f, (k, lower, upper))`` whose summand or lower limit has
+    ``n``, as a factor times a convergent sequence; ``None`` when it is
+    not found.
+
+    The terms of a convergent series between two limits which tend to
+    infinity tend to 0 (Cauchy's criterion): ``Sum(1/k**2, (k, n, 2*n))``.
+
+    A Riemann sum: when ``n*f(n*x, n)`` is ``c(n)*g(x)``, the sum is
+    ``c(n)`` times ``sum(g(k/n)/n)``; with ``lower/n`` and ``upper/n``
+    tending to the numbers ``a <= b`` and ``g`` continuous on a
+    neighbourhood of ``[a, b]`` (on ``[a, b]`` when every ``k/n`` lies in
+    it), this tends to the integral of ``g`` over ``[a, b]``:
+    ``Sum(1/k, (k, n, 2*n))`` and ``Sum(1/(n + k), (k, 1, n))`` tend to
+    ``log(2)``.
+    """
+    from sympy_extras.concrete.convergence import is_convergent
+    if k == n or k in lower.free_symbols or k in upper.free_symbols:
+        return None
+    if not f.has(n) and isinstance(_limit_inf(lower, n), Infinity) and isinstance(_limit_inf(upper, n), Infinity):
+        if attempt(lambda: is_convergent(f, k, None, 1), settings.timeout, native=True) is True:
+            return _MovingSum(Integer(1), Integer(0))
+    return _riemann_sum(f, k, lower, upper, n)
+
+
+def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+    """The Riemann sum of :func:`_moving_sum`."""
+    from sympy_extras.assumptions.analysis import _continuous_on
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    from sympy_extras.sets.sets import interval
+    a = _limit_inf(lower/n, n)
+    b = _limit_inf(upper/n, n)
+    if a is None or b is None or not _is_real_number(a) or not _is_real_number(b) or (b - a).is_nonnegative is not True:
+        return None
+    x = Dummy('x', real=True)
+    scaled = n*as_expr(f.subs(k, n*x))
+    candidates: list[Expr] = [scaled, scaled.factor(), scaled.simplify()]
+    for candidate in candidates:
+        factor, g = candidate.as_independent(x, as_Add=False)
+        if not g.has(n):
+            break
+    else:
+        return None
+    if g.free_symbols - {x}:
+        return None
+    # the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
+    inside = True
+    for margin in (lower - a*n, b*n - upper):
+        distance = margin.expand()
+        if distance.has(n) or distance.is_nonnegative is not True:
+            inside = False
+    margin_ = Integer(0) if inside else Rational(1, 1000)
+    domain = interval(a - margin_, b + margin_)
+    if attempt(lambda: _continuous_on(g, x, domain), settings.timeout, native=True) is not True:
+        return None
+    if a == b:
+        return _MovingSum(factor, Integer(0))
+    value = attempt(lambda: definite_integral(g, (x, a, b)), settings.timeout, native=True)
+    if value is None or is_unevaluated(value) or value.has(x) or not value.is_number or value.is_finite is not True:
+        return None
+    return _MovingSum(factor, value)
+
+
+def _is_real_number(e: Expr) -> bool:
+    return bool(e.is_number) and e.is_real is True and not e.free_symbols
+
+
+def _positive_sum(node: Expr, n: Symbol) -> Optional[bool]:
+    """For ``Sum(f(k), (k, a, u(n)))`` of positive terms with ``u``
+    growing by a positive integer at each step (the sum is positive and
+    strictly increasing): whether it is known to be unbounded; ``None``
+    for another sum."""
+    from sympy_extras.concrete.convergence import is_convergent
+    from sympy_extras.concrete.expr_with_limits import Sum
+    if not isinstance(node, Sum) or len(node.limits) != 1:
+        return None
+    k, lower, upper = node.limits[0]
+    f = node.function
+    if k == n or lower.has(n) or f.has(n) or _has_sum(f) or lower.is_integer is not True:
+        return None
+    step = (as_expr(upper.subs(n, n + 1)) - upper).expand()
+    if not isinstance(step, Integer) or step.p <= 0:
+        return None
+    j = Dummy('j', integer=True, nonnegative=True)
+    if as_expr(f.subs(k, lower + j)).is_positive is not True:
+        return None
+    return attempt(lambda: is_convergent(f, k, None, lower), settings.timeout, native=True) is False
+
+
+def _monotone_unbounded(den: Expr, n: Symbol) -> bool:
+    """Whether ``den`` is known to be strictly monotone from some point on
+    and unbounded, what the theorem of Stolz and Cesàro asks of the
+    denominator: a function of exponentials and logarithms which tends to
+    an infinity (:func:`_is_exp_log`), times sums of positive terms
+    (:func:`_positive_sum`); without the former, a constant which is not
+    zero times such sums, one of them divergent."""
+    plain: list[Expr] = []
+    unbounded = False
+    for factor in Mul.make_args(den):
+        if not _has_sum(factor):
+            plain.append(factor)
+            continue
+        base, exponent = factor.as_base_exp()
+        if not isinstance(exponent, Integer) or exponent.p <= 0:
+            return False
+        verdict = _positive_sum(base, n)
+        if verdict is None:
+            return False
+        unbounded = unbounded or verdict
+    rest = mul(*plain)
+    if not rest.has(n):
+        return unbounded and not rest.free_symbols and rest.is_real is True and rest.is_zero is False
+    if not _is_exp_log(rest, n):
+        return False
+    return isinstance(_limit_inf(rest, n), (Infinity, NegativeInfinity))
 
 
 def _has_unreplaced(expr: Expr, n: Symbol) -> bool:
@@ -415,12 +552,27 @@ def _is_exp_log(e: Expr, n: Symbol) -> bool:
         return all(isinstance(a, Expr) and _is_exp_log(a, n) for a in e.args)
     if isinstance(e, Pow):
         if not e.exp.has(n):
-            return e.exp.is_real is True and not e.exp.free_symbols and _is_exp_log(e.base, n)
+            if not (e.exp.is_real is True and not e.exp.free_symbols and _is_exp_log(e.base, n)):
+                return False
+            return isinstance(e.exp, Integer) or _tends_to_positive(e.base, n)
         return not e.base.has(n) and e.base.is_positive is True and not e.base.free_symbols and _is_exp_log(e.exp, n)
-    if isinstance(e, (Exp, Log)):
+    if isinstance(e, Exp):
         argument = e.args[0]
         return isinstance(argument, Expr) and _is_exp_log(argument, n)
+    if isinstance(e, Log):
+        # a real logarithm: log(-n) is not one
+        argument = e.args[0]
+        return isinstance(argument, Expr) and _is_exp_log(argument, n) and _tends_to_positive(argument, n)
     return False
+
+
+def _tends_to_positive(e: Expr, n: Symbol) -> bool:
+    """Whether the limit of ``e`` is a positive number or ``oo``: a
+    function of a Hardy field is then positive from some point on."""
+    found = _limit_inf(e, n)
+    if found is None:
+        return False
+    return isinstance(found, Infinity) or (found.is_number and found.is_positive is True)
 
 
 def _stolz_cesaro(expr: Expr, n: Symbol) -> Optional[Expr]:
@@ -474,7 +626,8 @@ def _stolz_cesaro(expr: Expr, n: Symbol) -> Optional[Expr]:
         return None
     quotient = as_expr(f.subs(k, n + 1))/(as_expr(b.subs(n, n + 1)) - b)
     found = _limit_inf(quotient, n)
-    if found is None or isinstance(found, Limit) or found.has(n) or isinstance(found, AccumBounds):
+    if found is None or isinstance(found, Limit) or found.has(n) or found.has(AccumBounds):
+        # bounds of the quotient are no limit (oo*sign(AccumBounds(0, 2)) for Sum(sin(k)**2, (k, 1, n))/sqrt(n))
         return None
     if power == 1:
         return found
@@ -516,14 +669,16 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
         result = _stolz_cesaro(expr, n)
         if result is not None:
             return result
-        if sums.undecided:
-            # a sum which may converge
-            return None
+    # the quotient of the differences of an expression with sums is its limit when the denominator
+    # is strictly monotone and unbounded and the quotient has a limit (Stolz and Cesàro): the former is
+    # established first (a sum may converge), and bounds of the quotient are not taken for the latter
+    # (Sum(sin(k)**2, (k, 1, n))/n, whose limit is 1/2, has the differences sin(n + 1)**2)
+    differenced = False
     for _ in range(trials):
         if not _has_sum(expr):
             result = _limit_inf(expr, n)
             if result is not None:
-                return result
+                return None if differenced and result.has(AccumBounds) else result
 
         num, den = expr.as_numer_denom()
         if not den.has(n) or not num.has(n):
@@ -532,13 +687,17 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
                 return result
             return None
 
+        if _has_sum(expr):
+            if not _monotone_unbounded(den, n):
+                return None
+            differenced = True
         num, den = difference_delta(num.expand(), n), difference_delta(den.expand(), n)
         expr = (num/den).gammasimp(generic=True)
 
         if not _has_sum(expr):
             result = _limit_inf(expr, n)
             if result is not None:
-                return result
+                return None if differenced and result.has(AccumBounds) else result
 
         num, den = expr.as_numer_denom()
 

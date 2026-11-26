@@ -33,6 +33,14 @@ roots of its exactly isolated roots, written as floats, and a singular
 value which is zero for the numbers stored is the exact ``0`` (never a
 rounding error such as ``9.8e-16*I``).
 
+A matrix with symbols (taken to be real) has no decomposition of one
+shape: the rank changes with their values, and so do the singular vectors
+where two singular values meet. :func:`svd` decomposes the matrices of
+generic rank 1 (``M = x y^*``: a row which is not zero gives ``y``) and
+those with two rows or two columns (the eigenvectors ``(q, \lambda - p)``
+of the Gram matrix ``[[p, q], [\bar q, r]]``), when the assumptions of
+the symbols exclude these changes.
+
 Examples
 ========
 
@@ -60,18 +68,24 @@ from __future__ import annotations
 
 from typing import Sequence, TypeVar
 
+from sympy_extras.core.add import add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import ImaginaryUnit, Integer, Rational, number_from_fraction, pi
 from sympy_extras.core.power import sqrt
+from sympy_extras.core.relational import ne
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions import acos, cos
 from sympy_extras.polys.domains.quotientfield import QuotientField
 from sympy_extras.polys.complexrootof import all_roots
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly
+from sympy_extras._timeout import attempt
+from sympy_extras.settings import settings
 
 from .dense import ExprMatrix
-from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_transpose, exact_matrix, float_precision,
-                     normal)
+from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_transpose, det, exact_matrix, float_precision,
+                     normal, rank)
 from .eigen import (_Field, _GaussianField, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
                     _shifted, eigenvalues)
 
@@ -165,7 +179,7 @@ def _orthogonal(field: _Field[T], F: QuotientField[T], vectors: Sequence[list[li
     return done
 
 
-def _real_roots(factor: Expr, unknown: Expr) -> list[Expr]:
+def _real_roots(factor: Expr, unknown: Symbol) -> list[Expr]:
     """The roots of an irreducible factor of the characteristic
     polynomial of a symmetric matrix of rational numbers, which are real:
     a cubic in the trigonometric form of Viete (the radical form goes
@@ -183,7 +197,8 @@ def _real_roots(factor: Expr, unknown: Expr) -> list[Expr]:
         return [shift + radius*cos(angle - 2*pi*k/3) for k in range(3)]
     found = roots(factor, unknown)
     if not isinstance(found, dict) or sum(found.values()) != polynomial.degree():
-        raise NotImplementedError('the roots of %s are not expressed in radicals' % (factor,))
+        # no radical form (an unsolvable quintic): the isolated roots, as eigenvalues gives them
+        return all_roots(factor, unknown, radicals=False)
     return list(found)
 
 
@@ -225,10 +240,25 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     (:func:`~sympy_extras.matrices.linalg.conjugate_transpose`) and
     columns orthonormal for the Hermitian product.
 
-    ``NotImplementedError`` when the singular values are not expressed in
-    radicals. A matrix of floats is decomposed exactly for the numbers
-    stored (singular values of any degree) and the three matrices are
-    written with floats.
+    Singular values which are not expressed in radicals are written with
+    the isolated roots of their polynomial
+    (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`). A matrix
+    of floats is decomposed exactly for the numbers stored (singular
+    values of any degree) and the three matrices are written with floats.
+
+    A matrix with symbols, taken to be real, is decomposed when its
+    generic rank is 1 or when it has two rows or two columns, provided the
+    assumptions of the symbols keep the rank (the shape of the compact
+    decomposition) and the singular vectors from changing; the singular
+    values are then not ordered. ``NotImplementedError`` otherwise, with
+    the quantity which may vanish.
+
+    >>> from sympy_extras.core import Symbol
+    >>> p = Symbol('p', positive=True)
+    >>> svd(ExprMatrix.from_rows([[p, 0], [0, 2]]))
+    (ExprMatrix([[1, 0], [0, 1]]), ExprMatrix([[p, 0], [0, 2]]), ExprMatrix([[1, 0], [0, 1]]))
+    >>> svd(ExprMatrix.from_rows([[p, 2*p]]))
+    (ExprMatrix([[1]]), ExprMatrix([[sqrt(5)*p]]), ExprMatrix([[sqrt(5)/5], [2*sqrt(5)/5]]))
 
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.svd import svd
@@ -254,9 +284,11 @@ def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMa
         if lift is None:
             raise NotImplementedError('the singular value decomposition of %s' % (M,))
         pairs = _singular_vectors(_GaussianField(lift), gram, numerical)
+    elif any(e.free_symbols for e in M.entries):
+        return _symbolic_svd(M)
     else:
         raise NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers, '
-                                  'or rational numbers and I')
+                                  'rational numbers and I, or expressions with symbols')
     pairs.sort(key=lambda pair: _size(pair[0]), reverse=True)
     r = len(pairs)
     zero: Expr = Integer(0)
@@ -265,4 +297,102 @@ def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMa
     U = ExprMatrix(M.rows, r, [left[j][i, 0] for i in range(M.rows) for j in range(r)])
     V = ExprMatrix(M.cols, r, [pairs[j][1][i, 0] for i in range(M.cols) for j in range(r)])
     S = ExprMatrix(r, r, [sigma[i] if i == j else zero for i in range(r) for j in range(r)])
+    return U, S, V
+
+
+def _nonzero(e: Expr) -> bool:
+    """Whether ``e`` is known not to vanish for real values of its symbols
+    within their assumptions: by the core, then by the decision procedure
+    of :func:`sympy_extras.assumptions.ask.ask` (``p**2 - p + 1``)."""
+    from sympy_extras.assumptions.ask import ask
+    if e.is_zero is not None:
+        return e.is_zero is False
+    real: dict[Basic, Basic] = {s: Dummy(s.name, real=True) for s in e.free_symbols
+                                if isinstance(s, Symbol) and s.is_real is None}
+    question = ne(e.xreplace(real), 0)
+    return attempt(lambda: ask(question), settings.timeout, native=True) is True
+
+
+def _symbolic_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """The compact decomposition of a matrix with symbols, taken to be
+    real: of generic rank 1, or with two rows or two columns. The rank
+    must be the same for all the values of the symbols (the shape of the
+    decomposition is the rank): what must not vanish is asked of the
+    assumptions of the symbols, ``NotImplementedError`` otherwise."""
+    if M.cols > M.rows:
+        V, S, U = _symbolic_svd(conjugate_transpose(M))
+        return U, S, V
+    generic = rank(M)
+    if generic == 1:
+        return _rank_one_svd(M)
+    if generic == 2 and M.cols == 2:
+        return _two_column_svd(M)
+    raise NotImplementedError('the singular value decomposition of a matrix with symbols of rank %d with %d rows and %d columns '
+                              '(done: rank 1, two rows, two columns)' % (generic, M.rows, M.cols))
+
+
+def _rank_one_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """``M = x*y^*`` of rank 1: a row ``r`` of ``M`` which is not zero is
+    a multiple of ``y^*``, so that ``V = r^*/|r|``, the singular value is
+    the Frobenius norm of ``M`` and ``U = M*V/sigma``."""
+    for i in range(M.rows):
+        if any(_nonzero(M[i, j]) for j in range(M.cols)):
+            break
+    else:
+        raise NotImplementedError('the singular value decomposition of a matrix of rank 1 needs an entry which is known not to '
+                                  'vanish (a symbol declared positive or nonzero): the matrix may be zero, of rank 0, in %s'
+                                  % (M,))
+    row = ExprMatrix(1, M.cols, [M[i, j] for j in range(M.cols)])
+    star = conjugate_transpose(row)
+    length = sqrt(normal((row*star)[0, 0]))
+    gram = _gram(M)
+    sigma = sqrt(normal(add(*[gram[j, j] for j in range(gram.rows)])))
+    V = star / length
+    U = (M*V) / sigma
+    return U.applyfunc(normal), ExprMatrix(1, 1, [sigma]), V.applyfunc(normal)
+
+
+def _two_column_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """Two columns, rank 2: the Gram matrix ``[[p, q], [conjugate(q),
+    r]]`` has the eigenvalues ``(p + r +- sqrt((p - r)**2 + 4*|q|**2))/2``
+    with the eigenvectors ``(q, lambda - p)``, which are not zero and
+    orthogonal when ``q`` is not zero; for ``q = 0`` they are the unit
+    vectors. ``q`` must be zero identically or known not to vanish, and
+    so must the determinant ``p*r - |q|**2``."""
+    gram = _gram(M).applyfunc(normal)
+    p, q, q_, r = gram[0, 0], gram[0, 1], gram[1, 0], gram[1, 1]
+    zero: Expr = Integer(0)
+    one: Expr = Integer(1)
+    values: list[Expr]
+    vectors: list[ExprMatrix]
+    if q == 0:
+        for value in (p, r):
+            if not _nonzero(value):
+                raise NotImplementedError('the singular value %s is not known not to vanish (declare the symbols positive or '
+                                          'nonzero): the rank, the shape of the compact decomposition, depends on it'
+                                          % (sqrt(value),))
+        values = [p, r]
+        vectors = [ExprMatrix(2, 1, [one, zero]), ExprMatrix(2, 1, [zero, one])]
+        if (r - p).is_positive is True:
+            values.reverse()
+            vectors.reverse()
+    else:
+        if not _nonzero(q):
+            raise NotImplementedError('the singular vectors change where %s vanishes, which is not known not to happen '
+                                      '(declare the symbols positive or nonzero)' % (q,))
+        determinant = normal(p*r - q*q_)
+        if not (M.rows == 2 and _nonzero(det(M))) and not _nonzero(determinant.factor()):
+            raise NotImplementedError('the matrix is not known to have rank 2 for all the values of the symbols: %s may '
+                                      'vanish' % (determinant.factor(),))
+        discriminant = sqrt(normal((p - r)**2 + 4*q*q_))
+        values = [(p + r + discriminant)/2, (p + r - discriminant)/2]
+        vectors = []
+        for value in values:
+            length = sqrt(q*q_ + (value - p)**2)
+            vectors.append(ExprMatrix(2, 1, [q/length, (value - p)/length]))
+    sigma = [sqrt(value) for value in values]
+    left = [(M*vector) / s for vector, s in zip(vectors, sigma)]
+    U = ExprMatrix(M.rows, 2, [left[j][i, 0] for i in range(M.rows) for j in range(2)])
+    V = ExprMatrix(2, 2, [vectors[j][i, 0] for i in range(2) for j in range(2)])
+    S = ExprMatrix(2, 2, [sigma[0], zero, zero, sigma[1]])
     return U, S, V

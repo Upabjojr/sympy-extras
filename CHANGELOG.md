@@ -3929,6 +3929,107 @@ remove public functions. Breaking changes are listed here when they happen.
   'Fraction' object is not iterable`, while `latex` printed it. It is
   the rational number, `1/2`; `Printable` includes `Fraction`.
 
+
+- A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017), on what the fifth pass left open:
+  - `series.limitseq.limit_seq` with **sums over a range which moves
+    with `n`** (#31275 V214; `None` before): the terms of a convergent
+    series between two limits which tend to infinity tend to 0
+    (`Sum(1/k**2, (k, n, 2*n))`), and a Riemann sum, `n*f(n*x, n) =
+    c(n)*g(x)` with `g` continuous on a neighbourhood of the limits `[a,
+    b]` of `lower/n` and `upper/n` (on `[a, b]` when every `k/n` lies in
+    it), is `c(n)` times a sequence which tends to the integral of `g`:
+    `Sum(1/k, (k, n, 2*n))` and `Sum(1/(n + k), (k, 1, n))` tend to
+    `log(2)`, `Sum(n/(n**2 + k**2), (k, 1, n))` to `pi/4`, `Sum(1/sqrt(k),
+    (k, n, 4*n))/sqrt(n)` to 2. An expression with **a sum whose
+    convergence is not decided** (a sum of sums, a summand which is not
+    of one sign) was `None` since the fifth pass: the quotient of the
+    differences is taken again, when the denominator is known to be
+    strictly monotone and unbounded (a function of exponentials and
+    logarithms which tends to an infinity, times sums of positive terms;
+    or a divergent sum of positive terms), as the theorem of Stolz and
+    Cesàro asks: `Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/(n*log(n))` tends
+    to 1. Bounds of the quotient of the differences are no longer taken
+    for the limit: `Sum(cos(k), (k, 1, n))/n` was `AccumBounds(-1, 1)`
+    (the limit is 0) and `Sum(sin(k)**2, (k, 1, n))/sqrt(n)` was
+    `oo*sign(AccumBounds(0, 2))`; both are `None`. `log(-n)` and
+    `sqrt(3 - n)` were taken for real functions of exponentials and
+    logarithms (monotone from some point on). **Behaviour change**:
+    limits which were `None` are found; the two above are `None`.
+  - `concrete.convergence.is_convergent(1/(k*log(k + 1)), k)` was `None`
+    after 12 s: the monotonicity of the terms went through four
+    cylindrical decompositions, and the integral test met an integral
+    which is not elementary. A function of exponentials and logarithms
+    which tends to 0 is monotone from some point on (a Hardy field), and
+    the terms are compared with Bertrand's series: divergence when
+    `term*k*log(k)` has a limit which is not zero, absolute convergence
+    when `term*k*log(k)**2` has a finite one. It is `False` in under a
+    second. (`1/(k*log(k + 1)*log(log(k + 2)))` is still `None`, after
+    the time limit of the heuristic integrator.)
+  - `matrices.svd.svd` of **a matrix with symbols** (taken to be real,
+    as in `singular_values`) raised `NotImplementedError`. It is done for
+    the generic rank 1 (`M = x*y^*`: a row which is not zero gives `y`,
+    the singular value is the Frobenius norm) and for two rows or two
+    columns (the eigenvectors `(q, lambda - p)` of the Gram matrix `[[p,
+    q], [conjugate(q), r]]`), when the assumptions of the symbols keep
+    the rank and the singular vectors from changing: an entry of the
+    row, `q` (unless it is 0 identically) and the determinant must be
+    known not to vanish, by the core or by `assumptions.ask.ask`
+    (`p**2 - p + 1`). Otherwise `NotImplementedError` names the quantity
+    which may vanish; the rank is the shape of the compact
+    decomposition, so that there are no cases. **Singular values without
+    a radical form** (the roots of an unsolvable quintic) raised
+    `NotImplementedError` in `singular_values` and `svd`: they are
+    written with the isolated roots (`ComplexRootOf`) which
+    `eigenvalues` returns, the singular vectors as polynomials in them.
+    Matrices of floats with `I` were right and are now tested.
+    **Behaviour change**: results where there were
+    `NotImplementedError`s.
+  - Limits of `hyper` (#31017 C5): **a wrong limit**, `limit((hyper((x -
+    2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x, x, 0)` was `oo*sign(11/16
+    - hyper((-2,), (3,), 1/2))` (the constant is the polynomial value
+    11/16, the difference cancels and the limit is finite): a limit
+    writes the hypergeometric functions with an upper parameter which is
+    a nonpositive integer, and parameters free of the variable, as their
+    polynomials first (`Hyper.terminating_value`). Parameters tending to
+    infinity: an upper one with a lower one of its own which is larger
+    (`(A)_k/(B)_k <= 1`) counts for no upper parameter in the dominating
+    series, `hyper((x,), (x + 1,), 1)` tends to `E` and `hyper((x, 1), (x +
+    1,), 1/2)` to 2; and where `z*prod(A)/prod(B)` tends to 0 the
+    function has the expansion of its first terms (the term `k` is of the
+    order `k`), so that differences which cancel are found: `x*(hyper((1,),
+    (x,), 1) - 1)` tends to 1, `x*(x*(hyper((2,), (x,), 3) - 1) - 6)` to
+    27. With a limit of the terms which is not 0 the expansion is not
+    known and the limit stays (`x*(hyper((x,), (x + 1,), 1) - E)`).
+    **Behaviour change**: values where there were `Limit` nodes.
+  - `(w**b*exp(w)).series(w, 0, 3)` with **an unconstrained symbol `b`**
+    raised `NotImplementedError('Not sure of sign of b')`, from the
+    comparison of the order terms `O(w**3)` and `O(w**(b + 3))` of the
+    product (SymPy answers `O(w**3)`, wrong for `b <= 2`). Neither is
+    known to contain the other: a sum keeps both, with the terms neither
+    is known to contain, and `series` returns them, `w**b + w**(b + 1) +
+    w**(b + 2)/2 + O(w**3) + O(w**(b + 3), w)`. The remainder is
+    `O(w**(b + 3))` whatever `b` is (`O(w**3)` alone would be wrong for a
+    negative `b`), and for an exponent known to be positive the result
+    is as before, with `O(w**3)`. `Order.contains` itself still raises
+    (Gruntz's algorithm refuses `log(n**a + n**b)/log(n)` by it).
+  - `gammasimp` and `combsimp`: a result which already had cases from
+    the check of the binomials did not get the cases of the roots of the
+    denominators of its last branch. `gammasimp(binomial(p, q)/(binomial(p
+    - 1, q)*factorial(n - k + 2)*factorial(k - n - 2)))` (`p`, `q`
+    nonnegative integers) was `Piecewise((..., Eq(p, 0)), (p/((p - q)*(k -
+    n - 2)*gamma(k - n)*gamma(n - k + 1)), True))`, `1/(0*zoo)` at `k = n
+    + 2`, where the expression is `binomial(p, q)/binomial(p - 1, q)`.
+    The roots are cases after those of the binomials. **Behaviour
+    change**: `combsimp(binomial(p, q)/binomial(p - 1, q))` has the case
+    `(1/binomial(q - 1, q), Eq(p, q))` before its last branch `p/(p -
+    q)` (the expression at the root as it stands: it is not finite for
+    `q >= 1`, which is not seen). A seeded random search (3200 quotients
+    of binomials, factorials and gamma functions of two integer symbols,
+    1500 with one of them nonnegative; `gammasimp` and `combsimp`
+    against the expression on a grid of integer points, every function
+    evaluated on its own so that `0*zoo` is not taken for 0) finds no
+    difference.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):

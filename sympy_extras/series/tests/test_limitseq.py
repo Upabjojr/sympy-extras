@@ -16,7 +16,7 @@ from sympy_extras._testing import untyped
 from typing import Callable
 
 from sympy_extras.core import E, EulerGamma, GoldenRatio, I, Integer, Rational, Symbol, oo, pi, sqrt
-from sympy_extras.core.accumbounds import accum_bounds
+from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import add
 from sympy_extras.concrete.expr_with_limits import sum_
 from sympy_extras.functions import binomial, cos, exp, factorial, fibonacci, gamma, log, sin, subfactorial
@@ -219,4 +219,72 @@ def test_sympy_issue_31275_V214_convergent_sums() -> None:
     # the speed of convergence decides: by the closed form, or not found
     assert limit_seq(n*(Sum(1/k**2, (k, 1, n)) - pi**2/6), n) == -1
     assert limit_seq(n*(Sum(f, (k, 1, n)) - Sum(f, (k, 1, n + 1))), n) is None
-    assert limit_seq(Sum(f, (k, n, 2*n)), n) is None
+    # (sixth pass) the terms of a convergent series between two limits which tend to infinity: None before
+    assert limit_seq(Sum(f, (k, n, 2*n)), n) == 0
+
+
+def test_sympy_issue_31275_V214_sums_over_moving_ranges() -> None:
+    # sympy/sympy#31275 V214, sixth pass: a sum whose two limits, or whose summand, depend on n was None.
+    # Cauchy's criterion for a convergent series; a Riemann sum for n*f(n*x, n) = c(n)*g(x) with g continuous
+    from sympy_extras.concrete.expr_with_limits import Sum
+    assert limit_seq(Sum(1/k, (k, n, 2*n)), n) == log(2)
+    assert abs(sum(1/j for j in range(4000, 8001)) - math.log(2)) < 1e-3
+    assert limit_seq(Sum(1/k**2, (k, n, 2*n)), n) == 0
+    assert limit_seq(Sum((-1)**k/k, (k, n, 2*n)), n) == 0
+    assert limit_seq(Sum(1/(n + k), (k, 1, n)), n) == log(2)
+    assert limit_seq(Sum(1/k, (k, n + 1, 3*n)), n) == log(3)
+    assert limit_seq(Sum(n/(n**2 + k**2), (k, 1, n)), n) == pi/4
+    assert abs(sum(4000/(4000**2 + j**2) for j in range(1, 4001)) - math.pi/4) < 1e-3
+    assert limit_seq(Sum(k/(n**2 + k**2), (k, 1, n)), n) == log(2)/2
+    assert limit_seq(Sum(exp(k/n), (k, 0, n))/n, n) == E - 1
+    # a factor in n comes out of the sum: sum(1/sqrt(k), k = n..4*n) is sqrt(n) times a Riemann sum of 1/sqrt(x)
+    assert limit_seq(Sum(1/sqrt(k), (k, n, 4*n))/sqrt(n), n) == 2
+    assert abs(sum(1/math.sqrt(j) for j in range(4000, 16001))/math.sqrt(4000) - 2) < 1e-3
+    # the points k/n in [0, 1]: sqrt is continuous there, not on a neighbourhood
+    assert limit_seq(Sum(sqrt(k/n)/n, (k, 1, n)), n) == Rational(2, 3)
+    assert limit_seq(Sum(sqrt(k/n)/n, (k, 1, n + 5)), n) is None
+    # in an expression
+    found = limit_seq(n*Sum(1/k, (k, n, 2*n))/(n + 1) + Sum(1/k**2, (k, 1, n)), n)
+    assert found is not None and cancel(found - log(2) - pi**2/6) == 0
+    # not Riemann sums of a continuous function: a pole inside, a singularity at an end (the limit, -1, is
+    # that of an improper integral), a summand which is not c(n)*g(k/n)
+    assert limit_seq(Sum(1/(k - n/2), (k, 1, n)), n) is None
+    assert limit_seq(Sum(log(k/n)/n, (k, 1, n)), n) is None
+    assert limit_seq(Sum(1/sqrt(n**2 + k), (k, 1, n)), n) is None
+
+
+def test_stolz_cesaro_with_sums_of_unknown_convergence() -> None:
+    # sympy/sympy#31275 V214, sixth pass: an expression with a sum whose convergence is not decided (a sum
+    # of sums, a summand which is not of one sign) was None since the fifth pass. The quotient of the
+    # differences is the limit when the denominator is strictly monotone and unbounded: n*log(n), n, a
+    # divergent sum of positive terms
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import atan
+    j = Symbol('j', integer=True)
+    assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/(n*log(n)), n) == 1
+    assert limit_seq(Sum(1/j, (j, 1, k), (k, 1, n))/(n*log(n)), n) == 1
+    total, harmonic_ = 0.0, 0.0
+    for i in range(1, 20001):
+        harmonic_ += 1/i
+        total += harmonic_
+    assert abs(total/(20000*math.log(20000)) - 1) < 0.05
+    assert limit_seq(Sum(Sum(1/j**2, (j, 1, k)), (k, 1, n))/n, n) == pi**2/6
+    assert limit_seq(Sum(atan(k), (k, 1, n))/n, n) == pi/2
+    assert limit_seq(Sum(1/(k + sin(k)), (k, 1, n))/Sum(1/k, (k, 1, n)), n) == 1
+    # the denominator is not known to be monotone and unbounded: a convergent sum (the quotient of the
+    # terms, oo, is not the limit), a factor which oscillates
+    f = 1/(k**2*log(k + 1))
+    assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/Sum(f, (k, 1, n))/n**2, n) is None
+    assert limit_seq(Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/((2 + cos(n))*n*log(n)), n) is None
+    # bounds of the quotient of the differences are not the limit: the mean of sin(k)**2 is 1/2, that of
+    # cos(k) is 0 (AccumBounds(-1, 1) before), and oo*sign(AccumBounds(0, 2)) was returned for the third
+    for e in (Sum(sin(k)**2, (k, 1, n))/n, Sum(cos(k), (k, 1, n))/n, Sum(sin(k)**2, (k, 1, n))/sqrt(n)):
+        found = limit_seq(e, n)
+        assert found is None or not found.has(AccumBounds), e
+
+
+def test_exp_log_functions_are_real() -> None:
+    # sixth pass: log(-n) and sqrt(-n) were taken for functions of a Hardy field (monotone from some point on)
+    from sympy_extras.series.limitseq import _is_exp_log
+    assert _is_exp_log(n/log(n + 1), n) and _is_exp_log(sqrt(n**2 - 5)*exp(-n), n) and _is_exp_log(1/(n - 7)**3, n)
+    assert not _is_exp_log(log(-n), n) and not _is_exp_log(sqrt(3 - n), n) and not _is_exp_log(log(1/n - 1), n)

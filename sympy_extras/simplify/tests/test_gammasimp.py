@@ -123,3 +123,56 @@ def test_removable_singularities_at_integer_points_are_cases() -> None:
     assert not gammasimp(1/(gamma(1 + x)*gamma(1 - x))).has(Piecewise)
     # the identity of meromorphic functions is as before
     assert not gammasimp(cases[0], generic=True).has(Piecewise)
+
+
+def test_removable_singularities_after_the_cases_of_the_binomials() -> None:
+    # sympy/sympy#31275 (combsimp/gammasimp at integer points), sixth pass: a result which already had cases from
+    # the check of the binomials did not get the cases of the roots of the denominators of its last branch.
+    # gammasimp(binomial(p, q)/(binomial(p - 1, q)*factorial(n - k + 2)*factorial(k - n - 2))) was
+    # Piecewise((..., Eq(p, 0)), (p/((p - q)*(k - n - 2)*gamma(k - n)*gamma(n - k + 1)), True)), 1/(0*zoo) at
+    # k = n + 2, where the expression is binomial(p, q)/binomial(p - 1, q)
+    from sympy_extras.core import Integer, Rational, Symbol, nan, oo, zoo
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.expr import Expr, as_expr
+    from sympy_extras.core.function import Application
+    from sympy_extras.core.logic import false, true
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions import binomial, factorial
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    from sympy_extras.simplify.gammasimp import combsimp, gammasimp
+    n, k = Symbol('n', integer=True), Symbol('k', integer=True)
+    p, q = Symbol('p', integer=True, nonnegative=True), Symbol('q', integer=True, nonnegative=True)
+
+    def value(e: Expr, point: dict[Basic, Basic]) -> Expr:
+        # every function evaluated on its own: 0*factorial(-4) is nan, not 0
+        if isinstance(e, Piecewise):
+            for pair in e.args:
+                condition = pair.cond.subs(point)
+                if condition == true:
+                    return value(pair.expr, point)
+                assert condition == false
+            return nan
+        rules: dict[Basic, Basic] = {f: f.subs(point) for f in e.atoms(Application)}
+        return as_expr(as_expr(e._xreplace_evaluated(rules)).subs(point))
+
+    e = binomial(p, q)/binomial(p - 1, q)/(factorial(n - k + 2)*factorial(k - n - 2))
+    for simplified in (gammasimp(e), combsimp(e)):
+        assert isinstance(simplified, Piecewise) and len(simplified.args) == 4
+        assert simplified.subs(k, n + 2).subs(p, 5).subs(q, 2) == Rational(5, 3)
+        compared = 0
+        for P in range(3):
+            for Q in range(3):
+                for N in (-2, 0, 1):
+                    for K in range(-1, 4):
+                        point: dict[Basic, Basic] = {p: Integer(P), q: Integer(Q), n: Integer(N), k: Integer(K)}
+                        expected = value(e, point)
+                        if expected.has(zoo, nan, oo) or expected.is_finite is not True:
+                            continue
+                        compared += 1
+                        assert value(simplified, point) == expected, (simplified, P, Q, N, K)
+        assert compared > 20
+    # the root p = q of the last branch p/(p - q) of the cases of the binomials alone: the expression there, as it
+    # stands (it is not finite for q >= 1, which is not seen; p = q = 0 is the first case)
+    alone = combsimp(binomial(p, q)/binomial(p - 1, q))
+    assert isinstance(alone, Piecewise) and [pair.cond for pair in alone.args] == [eq(p, 0), eq(p, q), true]
+    assert alone.args[-1].expr == p/(p - q) and alone.subs(p, 0).subs(q, 0) == 1

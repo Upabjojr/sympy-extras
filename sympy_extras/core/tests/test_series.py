@@ -548,3 +548,40 @@ def test_products_with_a_positive_symbolic_exponent() -> None:
     except NotImplementedError:
         refused = True
     assert refused
+
+
+def test_products_with_a_symbolic_exponent_of_unknown_sign() -> None:
+    # sympy/sympy#31017 (the series with a symbolic exponent), sixth pass: (w**b*exp(w)).series(w, 0, 3) with
+    # an unconstrained symbol b raised NotImplementedError("Not sure of sign of b"), from the comparison of
+    # the order terms O(w**3) and O(w**(b + 3)) of the product. Neither is known to contain the other: both
+    # are kept, with the terms neither is known to contain (SymPy 1.14 answers O(w**3), wrong for b <= 2)
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.add import Add
+    from sympy_extras.functions import exp, log, sin
+    w, b, r, x = Symbol('w', positive=True), Symbol('b'), Symbol('r', real=True), Symbol('x')
+    both = order(w**3) + order(w**(b + 3), w)
+    assert isinstance(both, Add) and len(both.args) == 2
+    assert (w**b*exp(w)).series(w, 0, 3) == w**b + w**(b + 1) + w**(b + 2)/2 + both
+    assert (w**r*exp(w)).series(w, 0, 3) == w**r + w**(r + 1) + w**(r + 2)/2 + order(w**3) + order(w**(r + 3), w)
+    assert (x**b*exp(x)).series(x, 0, 3) == x**b + x**(b + 1) + x**(b + 2)/2 + order(x**3) + order(x**(b + 3), x)
+    assert (w**b*sin(w)).series(w, 0, 3) == w**(b + 1) + both
+    assert (w**3*w**b*exp(w)).series(w, 0, 3) == both
+    assert (w**b*exp(w)*log(w)).series(w, 0, 2).removeO() == w**b*log(w) + w**(b + 1)*log(w)
+    # the remainder is O(w**(b + 3)) whatever b is: O(w**3) alone would be wrong for a negative b
+    series = (w**b*exp(w)).series(w, 0, 3).removeO()
+    for value in (Rational(-5, 2), Integer(-1), Rational(1, 3), Integer(4)):
+        point = Rational(1, 100)
+        difference = (w**b*exp(w) - series).subs({b: value, w: point}).evalf(20)
+        bound = float(point)**(float(value) + 3)
+        assert bound/12 < abs(complex(difference)) < bound/2, value
+    # a positive exponent as before: one order term
+    a = Symbol('a', positive=True)
+    assert (w**a*exp(w)).series(w, 0, 3) == w**a + w**(a + 1) + w**(a + 2)/2 + order(w**3)
+    # what cannot be expanded says so
+    for e in (exp(w**b), exp(w)/w**a):
+        refused = False
+        try:
+            e.series(w, 0, 3)
+        except NotImplementedError:
+            refused = True
+        assert refused, e

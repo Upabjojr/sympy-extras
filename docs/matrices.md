@@ -350,9 +350,26 @@ True
 eigenvalues of the conjugate transpose times the matrix). `svd` takes
 rational numbers and `I` (`M = U*S*V^*` with the conjugate transpose,
 `linalg.conjugate_transpose`: the eigenvectors of the Hermitian Gram
-matrix are made orthogonal for the Hermitian product); it raises
-`NotImplementedError` for symbols and when the singular values are not
-expressed in radicals.
+matrix are made orthogonal for the Hermitian product). Singular values
+which are not expressed in radicals are written with the isolated roots
+of their polynomial (`ComplexRootOf`), as `eigenvalues` does.
+
+With symbols (taken to be real) there is no decomposition of one shape:
+the rank changes with their values, and so do the singular vectors
+where two singular values meet. `svd` decomposes the matrices of generic
+rank 1 and those with two rows or two columns, when the assumptions of
+the symbols exclude these changes, and raises `NotImplementedError`
+with the quantity which may vanish otherwise:
+
+```python
+>>> p = Symbol('p', positive=True)
+>>> ExprMatrix.from_rows([[p, 2*p], [2*p, 4*p]]).svd()
+(ExprMatrix([[sqrt(5)/5], [2*sqrt(5)/5]]), ExprMatrix([[5*p]]), ExprMatrix([[sqrt(5)/5], [2*sqrt(5)/5]]))
+>>> ExprMatrix.from_rows([[p, 0], [0, 2]]).svd()[1]
+ExprMatrix([[p, 0], [0, 2]])
+
+```
+
 An $m \times n$ matrix has $\min(m, n)$ singular values (zeros included):
 those of a matrix and of its transpose are the same list.
 

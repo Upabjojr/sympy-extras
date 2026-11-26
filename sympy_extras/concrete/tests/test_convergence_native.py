@@ -107,3 +107,18 @@ def test_alternating_series_of_an_integer_index() -> None:
     assert is_convergent((-1)**k/log(k + 1), k) is True
     assert is_convergent((-1)**k, k) is False
     assert is_convergent(1/k, k) is False
+
+
+def test_bertrand_series_by_limit_comparison() -> None:
+    # sympy/sympy#31275 V214, sixth pass: is_convergent(1/(k*log(k + 1)), k) was None after 12 s (the
+    # monotonicity through four cylindrical decompositions, then an integral which is not elementary).
+    # A function of exponentials and logarithms is monotone from some point on, and the terms are
+    # compared with 1/(k*log(k)**p)
+    from sympy_extras.core import Symbol
+    from sympy_extras.functions import log, sqrt
+    from sympy_extras.concrete.convergence import is_convergent
+    k = Symbol('k')
+    assert is_convergent(1/(k*log(k + 1)), k) is False
+    assert is_convergent(1/(k*sqrt(log(k + 1))), k) is False
+    assert is_convergent(1/(k*log(k + 1)**2), k) is True
+    assert is_convergent((-1)**k/log(k + 1), k) is True

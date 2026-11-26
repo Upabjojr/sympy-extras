@@ -81,10 +81,98 @@ def test_singular_values() -> None:
     assert set(singular_values(ExprMatrix.from_rows([[a, 0], [0, 2]]))) == {Integer(2), sqrt(a**2)}
     with pytest.raises(NotImplementedError):
         svd(ExprMatrix.from_rows([[a, 0], [0, 2]]))
-    # five distinct singular values whose squares are the roots of an unsolvable quintic
-    hard = ExprMatrix.from_rows([[1, 1, 0, 0, 0], [0, 1, 1, 0, 0], [0, 0, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 0, 0, 2]])
-    with pytest.raises(NotImplementedError):
-        svd(hard)
+
+
+def test_singular_values_without_a_radical_form() -> None:
+    # sympy/sympy#31275 (matrices), sixth pass: five distinct singular values whose squares are the roots of an
+    # unsolvable quintic. singular_values and svd raised NotImplementedError; they are written with the isolated
+    # roots which eigenvalues returns
+    from sympy_extras.matrices.linalg import conjugate_transpose
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    for corner in (Integer(1), I):
+        hard = ExprMatrix.from_rows([[1, corner, 0, 0, 0], [0, 1, 1, 0, 0], [0, 0, 1, 1, 0], [0, 0, 0, 1, 1], [1, 0, 0, 0, 2]])
+        values = singular_values(hard)
+        assert len(values) == 5 and all(v.has(ComplexRootOf) for v in values)
+        a = mpmath.matrix([[complex(hard[i, j]) for j in range(5)] for i in range(5)])
+        expected = mpmath.svd_c(a, compute_uv=False)
+        assert all(abs(complex(v.evalf(30)) - complex(e)) < 1e-12 for v, e in zip(values, expected))
+        U, S, V = svd(hard)
+        assert [S[i, i] for i in range(5)] == values
+        u, s, v = (mpmath.matrix([[complex(X[i, j].evalf(30)) for j in range(5)] for i in range(5)]) for X in (U, S, V))
+        assert mpmath.norm(u*s*v.H - a) < 1e-10 and mpmath.norm(u.H*u - mpmath.eye(5)) < 1e-10
+        assert mpmath.norm(v.H*v - mpmath.eye(5)) < 1e-10
+        assert conjugate_transpose(V).shape == (5, 5)
+
+
+def _symbolic_check(M: ExprMatrix, values: dict[Symbol, Rational], rank: int) -> None:
+    from sympy_extras.core.basic import Basic
+    rules: dict[Basic, Basic] = {symbol: value for symbol, value in values.items()}
+
+    def numeric(X: ExprMatrix) -> mpmath.matrix:
+        return mpmath.matrix([[complex(X[i, j].subs(rules).evalf(30)) for j in range(X.cols)] for i in range(X.rows)])
+
+    U, S, V = svd(M)
+    assert S.shape == (rank, rank) and U.shape == (M.rows, rank) and V.shape == (M.cols, rank), M
+    a, u, s, v = numeric(M), numeric(U), numeric(S), numeric(V)
+    expected = sorted((x for x in mpmath.svd_c(a, compute_uv=False) if x > 1e-12), reverse=True)
+    found = sorted((s[i, i].real for i in range(rank)), reverse=True)
+    assert len(expected) == rank and all(abs(x - y) < 1e-10 for x, y in zip(found, expected)), M
+    assert all(abs(s[i, j]) < 1e-12 for i in range(rank) for j in range(rank) if i != j), M
+    assert mpmath.norm(u*s*v.H - a) < 1e-10, M
+    assert mpmath.norm(u.H*u - mpmath.eye(rank)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(rank)) < 1e-10, M
+
+
+def test_svd_of_matrices_with_symbols() -> None:
+    # sympy/sympy#31275 (matrices), sixth pass: svd of a matrix with symbols raised NotImplementedError. The
+    # symbols are real (the convention of singular_values); done for the generic rank 1 and for two rows or two
+    # columns, when the assumptions of the symbols keep the rank and the singular vectors from changing
+    p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+    r, z, a, b = Symbol('r', real=True), Symbol('z', nonzero=True), Symbol('a'), Symbol('b')
+    cases: list[tuple[ExprMatrix, int]] = [
+        (ExprMatrix.from_rows([[z, 0], [0, 2]]), 2), (ExprMatrix.from_rows([[p, 1], [0, 1]]), 2),
+        (ExprMatrix.from_rows([[p, q], [-q, 2*p]]), 2), (ExprMatrix.from_rows([[p, r], [-r, p]]), 2),
+        (ExprMatrix.from_rows([[p, 1], [0, 1], [1, 1]]), 2), (ExprMatrix.from_rows([[p, 0, 1], [1, 1, 1]]), 2),
+        (ExprMatrix.from_rows([[p, I], [0, 1]]), 2),
+        (ExprMatrix.from_rows([[p, 2*p], [2*p, 4*p]]), 1), (ExprMatrix.from_rows([[a, z, r], [2*a, 2*z, 2*r], [0, 0, 0]]), 1),
+        (ExprMatrix.from_rows([[r], [p]]), 1), (ExprMatrix.from_rows([[r, p, 1]]), 1),
+        (ExprMatrix.from_rows([[p, I*p], [2, 2*I]]), 1)]
+    for values in ({p: Rational(3, 7), q: Rational(5, 3), r: Rational(-2, 5), a: Rational(1, 3), z: Rational(-3, 4)},
+                   {p: Rational(9, 2), q: Rational(1, 8), r: Integer(0), a: Integer(0), z: Integer(5)}):
+        for M, rank in cases:
+            _symbolic_check(M, values, rank)
+    U, S, V = svd(ExprMatrix.from_rows([[p, 2*p], [2*p, 4*p]]))
+    assert S == ExprMatrix.from_rows([[5*p]]) and U == V == ExprMatrix.from_rows([[1/sqrt(Integer(5))], [2/sqrt(Integer(5))]])
+    # the rank or the singular vectors may change with the symbols: a = 0, r = 0 (the Gram matrix is diagonal
+    # there), a = b = 0; and what is not done
+    for M in (ExprMatrix.from_rows([[a, 0], [0, 2]]), ExprMatrix.from_rows([[r, 1], [0, 1]]),
+              ExprMatrix.from_rows([[a, b], [2*a, 2*b]]), ExprMatrix.from_rows([[a, I], [0, 1]]),
+              ExprMatrix.from_rows([[p, 1, 0], [0, 1, 0], [0, 0, 1]])):
+        with pytest.raises(NotImplementedError):
+            svd(M)
+
+
+def test_svd_of_float_matrices_with_the_imaginary_unit() -> None:
+    # sympy/sympy#31275 (matrices), sixth pass: floats and I together (they were right: this pins them)
+    rng = random.Random(5)
+    for rows, cols in ((2, 2), (3, 2), (2, 3), (3, 3)):
+        data = [[complex(rng.uniform(-1, 1), rng.uniform(-1, 1)) for _ in range(cols)] for _ in range(rows)]
+        if rows == 3 and cols == 3:
+            data[2] = [2*x for x in data[0]]
+        F = ExprMatrix.from_rows([[Float(v.real) + Float(v.imag)*I for v in row] for row in data])
+        a = mpmath.matrix(data)
+        expected = mpmath.svd_c(a, compute_uv=False)
+        values = singular_values(F)
+        assert len(values) == min(rows, cols)
+        assert all(abs(complex(v) - complex(e)) < 1e-12 for v, e in zip(values, expected))
+        U, S, V = svd(F)
+        rank = S.rows
+        assert rank == (2 if rows == 3 and cols == 3 else min(rows, cols))
+        u, s, v = (mpmath.matrix([[complex(X[i, j]) for j in range(X.cols)] for i in range(X.rows)]) for X in (U, S, V))
+        assert mpmath.norm(u*s*v.H - a) < 1e-10 and mpmath.norm(u.H*u - mpmath.eye(rank)) < 1e-10
+        assert mpmath.norm(v.H*v - mpmath.eye(rank)) < 1e-10
+    # a rank 1 matrix of floats and I: the zero singular value is the exact 0
+    M = ExprMatrix.from_rows([[Float(1.0)*I, Float(2.0)], [Float(2.0)*I, Float(4.0)]])
+    assert singular_values(M) == [Float(5.0), Integer(0)]
 
 
 def test_singular_values_are_ordered_numerically() -> None:

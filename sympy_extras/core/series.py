@@ -131,6 +131,9 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         return rv.subs(xpos, x)
     s1 = e._eval_nseries(x, n, logx, cdir)
     o: Optional[Expr] = s1.getO()
+    from .add import Add
+    if isinstance(o, Add):
+        return _with_incomparable_orders(e, s1, x, n, logx, cdir)
     if o is not None and not _is_zero_number(o):
         # make sure that the order asked for is returned
         ngot = s1.getn()
@@ -185,6 +188,46 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         return collect(s1, x) + rest
     except NotImplementedError:
         return s1 + rest
+
+
+def _with_incomparable_orders(e: Expr, s1: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """The series when the expansion has several order terms, none known
+    to contain the others: ``w**b*exp(w)`` with a symbol ``b`` of unknown
+    sign is ``w**b + w**(b + 1) + w**(b + 2)/2 + O(w**(b + 3))``, and
+    whether ``O(w**3)``, the order asked for, contains this remainder
+    depends on the sign of ``b``. Both order terms are returned with the
+    terms which neither is known to contain (their sum is the smaller
+    order whatever ``b`` is; for a positive exponent it is ``O(w**3)``).
+    The expansion is taken further while an order term is known to be
+    larger than the one asked for."""
+    from .add import Add
+    from .order import Order, order
+    from .power import pow
+    target = order(pow(x, Integer(n)), x)
+    for more in range(9):
+        if more:
+            s1 = e._eval_nseries(x, n + more, logx, cdir)
+        o = s1.getO()
+        parts = [part for part in Add.make_args(o) if isinstance(part, Order)] if o is not None else []
+        if not any(_known_larger(target, part) for part in parts):
+            break
+    else:
+        raise NotImplementedError('not sure of order of %s' % (s1,))
+    if not isinstance(target, Order):
+        return s1
+    return s1 + target
+
+
+def _known_larger(target: Expr, part: Expr) -> bool:
+    """Whether the order term ``part`` is known not to be contained in
+    ``target``."""
+    from .order import Order
+    if not isinstance(target, Order):
+        return False
+    try:
+        return target.contains(part) is False
+    except NotImplementedError:
+        return False
 
 
 def _getn_or_raise(s: Expr) -> Expr:
