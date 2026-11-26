@@ -176,18 +176,19 @@ def _parse_term(e: Expr) -> ParsedTerm:
     return sexpr, rat_expo, sym_expo, deriv
 
 
-def _make_expression(terms: Sequence[ParsedTerm]) -> Expr:
-    product: list[Expr] = []
-    for term, rat, sym, deriv in terms:
-        if deriv is not None:
-            var, order = deriv
-            for _ in range(int(_as_int(order))):
-                term = Derivative(term, var)
-        if sym is None:
-            product.append(term if isinstance(rat, Integer) and rat.p == 1 else pow(term, rat))
-        else:
-            product.append(pow(term, mul(rat, sym)))
-    return mul(*product)
+def _rebuilt(parsed: ParsedTerm, source: Expr) -> Expr:
+    # (not SymPy's make_expression, which writes the parsed term back as term**rat: the parsed form of
+    # exp(a/4) is (exp(a), 1/4), and exp(a)**(1/4) is another function of a complex a, sympy/sympy#31275;
+    # only a derivative is rebuilt, as the chain of first derivatives the patterns are parsed to)
+    term, rat, sym, deriv = parsed
+    if deriv is None:
+        return source
+    var, order = deriv
+    for _ in range(int(_as_int(order))):
+        term = Derivative(term, var)
+    if sym is None:
+        return term if isinstance(rat, Integer) and rat.p == 1 else pow(term, rat)
+    return pow(term, mul(rat, sym))
 
 
 def _as_int(e: Expr) -> int:
@@ -201,13 +202,15 @@ def _matches(e: Expr, pattern: Expr) -> bool:
 
 
 def _parse_expression(terms: list[Optional[ParsedTerm]], pattern: Expr, exact: bool
-                      ) -> Optional[tuple[list[ParsedTerm], list[ParsedTerm], Optional[Expr], bool]]:
+                      ) -> Optional[tuple[list[int], list[int], Optional[Expr], bool]]:
+    # (the positions in terms of the terms left over and of the terms matched, where SymPy returns the
+    # parsed terms: the caller writes them back from their sources)
     pattern_args = factors_of(pattern)
     if len([t for t in terms if t is not None]) < len(pattern_args):
         return None
     parsed_pattern = [_parse_term(elem) for elem in pattern_args]
     pending = list(terms)
-    elems: list[ParsedTerm] = []
+    elems: list[int] = []
     common_expo: Optional[Expr] = None
     has_deriv = False
     for elem, e_rat, e_sym, e_ord in parsed_pattern:
@@ -231,12 +234,12 @@ def _parse_expression(terms: list[Optional[ParsedTerm]], pattern: Expr, exact: b
                 else:
                     if e_rat != t_rat or e_ord != t_ord:
                         continue
-                elems.append(current)
+                elems.append(j)
                 pending[j] = None
                 break
         else:
             return None
-    return [t for t in pending if t is not None], elems, common_expo, has_deriv
+    return [j for j, t in enumerate(pending) if t is not None], elems, common_expo, has_deriv
 
 
 def _symbols(syms: Symbols) -> list[Expr]:
@@ -312,26 +315,24 @@ def _collect(e: Expr, syms: list[Expr], func: Optional[Transform], evaluate: boo
     for product in summa:
         c, nc = _commutative_parts(product)
         args = [_as_expr(a) for a in ordered(c)] + nc
-        terms: list[Optional[ParsedTerm]] = [_parse_term(i) for i in args]
+        parsed: list[ParsedTerm] = [_parse_term(i) for i in args]
         small_first = True
         for symbol in syms:
             if isinstance(symbol, Derivative) and small_first:
-                terms = list(reversed(terms))
+                parsed = list(reversed(parsed))
+                args = list(reversed(args))
                 small_first = not small_first
+            terms: list[Optional[ParsedTerm]] = list(parsed)
             result = _parse_expression(terms, symbol, bool(exact))
             if result is not None:
                 if symbol.is_commutative is False:
                     raise AttributeError('Can not collect noncommutative symbol')
-                rest_terms, elems, _, has_deriv = result
+                rest, elems, _, has_deriv = result
                 if not has_deriv:
-                    margs: list[Expr] = []
-                    for elem in elems:
-                        expo = elem[1] if elem[2] is None else mul(elem[1], elem[2])
-                        margs.append(pow(elem[0], expo))
-                    index = mul(*margs)
+                    index = mul(*[args[j] for j in elems])
                 else:
-                    index = _make_expression(elems)
-                remaining = expand_power_base(_make_expression(rest_terms), deep=False)
+                    index = mul(*[_rebuilt(parsed[j], args[j]) for j in elems])
+                remaining = expand_power_base(mul(*[_rebuilt(parsed[j], args[j]) for j in rest]), deep=False)
                 index = expand_power_base(index, deep=False)
                 collected.setdefault(index, []).append(remaining)
                 break

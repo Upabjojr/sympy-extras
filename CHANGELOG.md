@@ -3906,6 +3906,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `simplify.radsimp.collect` (and `series`, `residue`, which end with it)
+  wrote **`exp(a/4)` as `exp(a)**(1/4)`** in the terms it did not collect
+  (sympy/sympy#31275 V217; SymPy 1.14 does too): `exp(z + a/4).series(z,
+  0, 2)` was `exp(a/4) + z*exp(a)**(1/4) + O(z**2)` and the residue of
+  `exp(z)/(z - I*pi*a/4)**3` at `I*pi*a/4` was `exp(I*pi*a)**(1/4)/2`,
+  of the wrong sign at `a = 5`. The terms are written back as they were
+  given (only derivatives are rebuilt), so `collect(x*exp(a/4) +
+  y*exp(a/4), [exp(a), x])` keeps `exp(a/4)` as well.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
