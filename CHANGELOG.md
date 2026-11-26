@@ -3942,6 +3942,25 @@ remove public functions. Breaking changes are listed here when they happen.
     when `term*k*log(k)**2` has a finite one. It is `False` in under a
     second. (`1/(k*log(k + 1)*log(log(k + 2)))` is still `None`, after
     the time limit of the heuristic integrator.)
+  - `matrices.svd.svd` of **a matrix with symbols** (taken to be real,
+    as in `singular_values`) raised `NotImplementedError`. It is done for
+    the generic rank 1 (`M = x*y^*`: a row which is not zero gives `y`,
+    the singular value is the Frobenius norm) and for two rows or two
+    columns (the eigenvectors `(q, lambda - p)` of the Gram matrix `[[p,
+    q], [conjugate(q), r]]`), when the assumptions of the symbols keep
+    the rank and the singular vectors from changing: an entry of the
+    row, `q` (unless it is 0 identically) and the determinant must be
+    known not to vanish, by the core or by `assumptions.ask.ask`
+    (`p**2 - p + 1`). Otherwise `NotImplementedError` names the quantity
+    which may vanish; the rank is the shape of the compact
+    decomposition, so that there are no cases. **Singular values without
+    a radical form** (the roots of an unsolvable quintic) raised
+    `NotImplementedError` in `singular_values` and `svd`: they are
+    written with the isolated roots (`ComplexRootOf`) which
+    `eigenvalues` returns, the singular vectors as polynomials in them.
+    Matrices of floats with `I` were right and are now tested.
+    **Behaviour change**: results where there were
+    `NotImplementedError`s.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
