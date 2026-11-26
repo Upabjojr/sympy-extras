@@ -79,8 +79,10 @@ def test_singular_values() -> None:
     assert singular_values(ExprMatrix.from_rows([[1, I, 0]])) == [sqrt(Integer(2))]
     a = Symbol('a')
     assert set(singular_values(ExprMatrix.from_rows([[a, 0], [0, 2]]))) == {Integer(2), sqrt(a**2)}
+    # (svd of this matrix raised NotImplementedError until the seventh pass: a = 0 is a case now, see
+    # test_svd_with_cases_at_the_values_of_lower_rank; three rows are not done)
     with pytest.raises(NotImplementedError):
-        svd(ExprMatrix.from_rows([[a, 0], [0, 2]]))
+        svd(ExprMatrix.from_rows([[a, 0], [0, 2], [0, 0]]))
 
 
 def test_singular_values_without_a_radical_form() -> None:
@@ -142,13 +144,76 @@ def test_svd_of_matrices_with_symbols() -> None:
             _symbolic_check(M, values, rank)
     U, S, V = svd(ExprMatrix.from_rows([[p, 2*p], [2*p, 4*p]]))
     assert S == ExprMatrix.from_rows([[5*p]]) and U == V == ExprMatrix.from_rows([[1/sqrt(Integer(5))], [2/sqrt(Integer(5))]])
-    # the rank or the singular vectors may change with the symbols: a = 0, r = 0 (the Gram matrix is diagonal
-    # there), a = b = 0; and what is not done
-    for M in (ExprMatrix.from_rows([[a, 0], [0, 2]]), ExprMatrix.from_rows([[r, 1], [0, 1]]),
-              ExprMatrix.from_rows([[a, b], [2*a, 2*b]]), ExprMatrix.from_rows([[a, I], [0, 1]]),
-              ExprMatrix.from_rows([[p, 1, 0], [0, 1, 0], [0, 0, 1]])):
+    # the singular vectors may change with the symbols: r = 0 (the Gram matrix is diagonal there); and what
+    # is not done (the changes of the rank at a = 0, a = b = 0 are cases since the seventh pass, see below)
+    for M in (ExprMatrix.from_rows([[r, 1], [0, 1]]), ExprMatrix.from_rows([[a, I], [0, 1]]),
+              ExprMatrix.from_rows([[p, 1, 0], [0, 1, 0], [0, 0, 1]]), ExprMatrix.from_rows([[a, 0], [0, 2], [0, 0]])):
         with pytest.raises(NotImplementedError):
             svd(M)
+
+
+def _check_with_cases(M: ExprMatrix, values: dict[Symbol, Rational], size: int) -> None:
+    """The decomposition of the generic shape at a point: the product, the orthonormal columns, and the
+    diagonal against the largest singular values (zeros included at a point of lower rank)."""
+    from sympy_extras.core.basic import Basic
+    rules: dict[Basic, Basic] = {symbol: value for symbol, value in values.items()}
+
+    def numeric(X: ExprMatrix) -> mpmath.matrix:
+        return mpmath.matrix([[complex(X[i, j].subs(rules).evalf(30)) for j in range(X.cols)] for i in range(X.rows)])
+
+    U, S, V = svd(M)
+    assert S.shape == (size, size) and U.shape == (M.rows, size) and V.shape == (M.cols, size), M
+    a, u, s, v = numeric(M), numeric(U), numeric(S), numeric(V)
+    expected = sorted(mpmath.svd_c(a, compute_uv=False), reverse=True)[:size]
+    found = sorted((s[i, i].real for i in range(size)), reverse=True)
+    assert all(abs(x - y) < 1e-10 for x, y in zip(found, expected)), (M, values)
+    assert all(abs(s[i, j]) < 1e-12 for i in range(size) for j in range(size) if i != j), M
+    assert mpmath.norm(u*s*v.H - a) < 1e-10, (M, values)
+    assert mpmath.norm(u.H*u - mpmath.eye(size)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(size)) < 1e-10, (M, values)
+
+
+def test_svd_with_cases_at_the_values_of_lower_rank() -> None:
+    # sympy/sympy#31275 (matrices), seventh pass: svd([[a, 0], [0, 2]]) and svd([[a, b], [2*a, 2*b]]) with
+    # plain symbols raised NotImplementedError (the rank is lower at a = 0, at a = b = 0). The rule of the
+    # repository: the generic answer with the isolated values as cases. The shape is that of the generic
+    # rank, S has a zero there, and the columns of U and V which M*v/sigma does not give are cases
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    a, b, c = Symbol('a'), Symbol('b'), Symbol('c')
+    p = Symbol('p', positive=True)
+    half, third, zero = Rational(1, 2), Rational(-1, 3), Integer(0)
+    cases: list[tuple[ExprMatrix, int]] = [
+        (ExprMatrix.from_rows([[a, 0], [0, 2]]), 2), (ExprMatrix.from_rows([[a, b], [2*a, 2*b]]), 1),
+        (ExprMatrix.from_rows([[a, 0], [0, b]]), 2), (ExprMatrix.from_rows([[0, a], [b, 0]]), 2),
+        (ExprMatrix.from_rows([[a, a*b], [c, c*b]]), 1), (ExprMatrix.from_rows([[a, b, 0]]), 1),
+        (ExprMatrix.from_rows([[a], [b], [c]]), 1), (ExprMatrix.from_rows([[I*a, 0], [0, b]]), 2),
+        # the determinant p - 1 vanishes at p = 1
+        (ExprMatrix.from_rows([[p, 1], [1, 1]]), 2), (ExprMatrix.from_rows([[p, 2], [p, 2*p]]), 2)]
+    points: list[dict[Symbol, Rational]] = [
+        {a: half, b: third, c: Integer(2), p: Integer(3)}, {a: zero, b: third, c: Integer(2), p: Integer(1)},
+        {a: half, b: zero, c: zero, p: Integer(1)}, {a: zero, b: zero, c: Integer(-1), p: half},
+        {a: zero, b: third, c: zero, p: Integer(1)}, {a: zero, b: zero, c: zero, p: Integer(1)}]
+    for M, size in cases:
+        for values in points:
+            _check_with_cases(M, values, size)
+    U, S, V = svd(ExprMatrix.from_rows([[a, 0], [0, 2]]))
+    assert S == ExprMatrix.from_rows([[sqrt(a**2), 0], [0, 2]]) and V == ExprMatrix.from_rows([[1, 0], [0, 1]])
+    assert isinstance(U[0, 0], Piecewise) and U[0, 0].subs(a, 0) == 1 and U[0, 0].subs(a, -3) == -1
+    U, S, V = svd(ExprMatrix.from_rows([[a, b], [2*a, 2*b]]))
+    assert U == ExprMatrix.from_rows([[1/sqrt(Integer(5))], [2/sqrt(Integer(5))]]) and S[0, 0] == sqrt(Integer(5))*sqrt(a**2 + b**2)
+    # no cases where the assumptions exclude them, as before
+    assert not any(isinstance(e, Piecewise) for X in svd(ExprMatrix.from_rows([[p, 0], [0, 2]])) for e in X.entries)
+
+
+def test_order_of_symbolic_singular_values() -> None:
+    # seventh pass: the singular values of a matrix with symbols are in decreasing order when the order is
+    # decided for all the values of the symbols (p + 3 > p; p**2 + 1 >= 2*p is decided by ask, not by the core)
+    p = Symbol('p', positive=True)
+    for M in (ExprMatrix.from_rows([[p, 0], [0, p + 3]]), ExprMatrix.from_rows([[p + 3, 0], [0, p]]),
+              ExprMatrix.from_rows([[2*p, 0], [0, p**2 + 2]]), ExprMatrix.from_rows([[p, 1], [0, 1]])):
+        U, S, V = svd(M)
+        for value in (Rational(1, 3), Integer(1), Integer(7)):
+            assert complex(S[0, 0].subs(p, value).evalf(20)).real >= complex(S[1, 1].subs(p, value).evalf(20)).real, M
+        _symbolic_check(M, {p: Rational(5, 2)}, 2)
 
 
 def test_svd_of_float_matrices_with_the_imaginary_unit() -> None:

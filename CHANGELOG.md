@@ -3971,6 +3971,26 @@ remove public functions. Breaking changes are listed here when they happen.
     accumulation points without being the tightest
     (`Sum(sin(pi*k/3), (k, 1, n))` is `AccumBounds(-2, 2)`, the partial
     sums lie in `[0, sqrt(3)]`).
+  - `matrices.svd.svd` of a matrix with symbols whose **rank is lower at
+    isolated values** raised `NotImplementedError` (`[[a, 0], [0, 2]]` at
+    `a = 0`, `[[a, b], [2*a, 2*b]]` at `a = b = 0`, plain symbols). The
+    decomposition has the shape of the generic rank, the formulas of the
+    singular values hold at those values (`sqrt(a**2)`, 0 there), and the
+    columns of `U` and `V` which `M*v/sigma` does not give are cases of
+    `Piecewise` entries, the isolated values first: for the generic rank
+    1 the next row which is not zero, then unit vectors for the zero
+    matrix; for a 2 by 2 matrix (or two rows, two columns after the
+    transposition, both square) the vector orthogonal to the other
+    column. `U[0, 0]` of the first is `Piecewise((1, Eq(a, 0)),
+    (a/sqrt(a**2), True))`; `U` of the second is constant and `V` has the
+    case `a = b = 0`. The singular values of a diagonal Gram matrix are
+    in decreasing order when `assumptions.ask.ask` decides the order.
+    Still `NotImplementedError`: singular vectors which change where the
+    off-diagonal entry of the Gram matrix vanishes (`[[r, 1], [0, 1]]`),
+    a singular value which may vanish with two columns and three or more
+    rows, generic ranks above 2. **Behaviour change**: results with
+    cases where there were `NotImplementedError`s; they are not compact
+    at the isolated values.
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves

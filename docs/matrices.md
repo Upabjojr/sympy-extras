@@ -354,12 +354,19 @@ matrix are made orthogonal for the Hermitian product). Singular values
 which are not expressed in radicals are written with the isolated roots
 of their polynomial (`ComplexRootOf`), as `eigenvalues` does.
 
-With symbols (taken to be real) there is no decomposition of one shape:
-the rank changes with their values, and so do the singular vectors
-where two singular values meet. `svd` decomposes the matrices of generic
-rank 1 and those with two rows or two columns, when the assumptions of
-the symbols exclude these changes, and raises `NotImplementedError`
-with the quantity which may vanish otherwise:
+With symbols (taken to be real) there is no compact decomposition of
+one shape: the rank changes with their values, and so do the singular
+vectors where two singular values meet. `svd` decomposes the matrices of
+generic rank 1 and those with two rows or two columns, in the shape of
+the generic rank. At the isolated values of the symbols where the rank
+is lower, the singular value is 0 and the entries of `U` and `V` have
+`Piecewise` cases which keep their columns orthonormal (the
+decomposition is not compact there); the singular values are in
+decreasing order when the order is decided for all the values of the
+symbols. Where the singular vectors change (the off-diagonal entry of
+the Gram matrix may vanish), and for the vanishing singular values of a
+matrix with more than two rows and columns, `NotImplementedError` names
+the quantity:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -367,6 +374,12 @@ with the quantity which may vanish otherwise:
 (ExprMatrix([[sqrt(5)/5], [2*sqrt(5)/5]]), ExprMatrix([[5*p]]), ExprMatrix([[sqrt(5)/5], [2*sqrt(5)/5]]))
 >>> ExprMatrix.from_rows([[p, 0], [0, 2]]).svd()[1]
 ExprMatrix([[p, 0], [0, 2]])
+>>> a, b = Symbol('a'), Symbol('b')
+>>> U, S, V = ExprMatrix.from_rows([[a, 0], [0, 2]]).svd()
+>>> U[0, 0], S
+(Piecewise((1, Eq(a, 0)), (a/sqrt(a**2), True)), ExprMatrix([[sqrt(a**2), 0], [0, 2]]))
+>>> ExprMatrix.from_rows([[a, b], [2*a, 2*b]]).svd()[2]
+ExprMatrix([[Piecewise((1, Eq(a, 0) & Eq(b, 0)), (a/sqrt(a**2 + b**2), True))], [Piecewise((0, Eq(a, 0) & Eq(b, 0)), (b/sqrt(a**2 + b**2), True))]])
 
 ```
 
