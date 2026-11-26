@@ -3989,6 +3989,23 @@ remove public functions. Breaking changes are listed here when they happen.
     negative `b`), and for an exponent known to be positive the result
     is as before, with `O(w**3)`. `Order.contains` itself still raises
     (Gruntz's algorithm refuses `log(n**a + n**b)/log(n)` by it).
+  - `gammasimp` and `combsimp`: a result which already had cases from
+    the check of the binomials did not get the cases of the roots of the
+    denominators of its last branch. `gammasimp(binomial(p, q)/(binomial(p
+    - 1, q)*factorial(n - k + 2)*factorial(k - n - 2)))` (`p`, `q`
+    nonnegative integers) was `Piecewise((..., Eq(p, 0)), (p/((p - q)*(k -
+    n - 2)*gamma(k - n)*gamma(n - k + 1)), True))`, `1/(0*zoo)` at `k = n
+    + 2`, where the expression is `binomial(p, q)/binomial(p - 1, q)`.
+    The roots are cases after those of the binomials. **Behaviour
+    change**: `combsimp(binomial(p, q)/binomial(p - 1, q))` has the case
+    `(1/binomial(q - 1, q), Eq(p, q))` before its last branch `p/(p -
+    q)` (the expression at the root as it stands: it is not finite for
+    `q >= 1`, which is not seen). A seeded random search (3200 quotients
+    of binomials, factorials and gamma functions of two integer symbols,
+    1500 with one of them nonnegative; `gammasimp` and `combsimp`
+    against the expression on a grid of integer points, every function
+    evaluated on its own so that `0*zoo` is not taken for 0) finds no
+    difference.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):

@@ -34,7 +34,7 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, factors_of, to_expr
 from sympy_extras.core.function import Application, count_ops
-from sympy_extras.core.logic import Boolean, false
+from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, Rational, nan, number_from_fraction, oo, pi, zoo
 from sympy_extras.core.power import Pow, pow
@@ -592,7 +592,7 @@ def combsimp(expr: ExprLike, generic: bool = False) -> Expr:
     (binomial(n, k)*factorial(k), factorial(n)/factorial(-k + n))
     >>> p, q = Symbol('p', integer=True, nonnegative=True), Symbol('q', integer=True, nonnegative=True)
     >>> combsimp(binomial(p, q)*factorial(q)), combsimp(binomial(p, q)/binomial(p - 1, q))
-    (factorial(p)/factorial(p - q), Piecewise((binomial(0, q)/binomial(-1, q), Eq(p, 0)), (p/(p - q), True)))
+    (factorial(p)/factorial(p - q), Piecewise((binomial(0, q)/binomial(-1, q), Eq(p, 0)), (1/binomial(q - 1, q), Eq(p, q)), (p/(p - q), True)))
     """
     given = to_expr(expr)
     # binomial(n, k) is 0 for a negative integer k, whatever n: for an upper
@@ -694,9 +694,10 @@ def _checked_at_integer_points(given: Expr, found: Expr, checked: list[Expr], ag
 
 
 def _checked_at_denominator_roots(given: Expr, found: Expr, result: Expr) -> Expr:
-    """``result`` when it is not ``found`` (the binomials gave cases, or
-    the expression stays); otherwise ``found`` with cases for the integer
-    points where a polynomial factor of one of its denominators is 0 and
+    """``result`` when it is neither ``found`` nor cases with ``found`` as
+    their last branch (the expression stays); otherwise ``found`` (after
+    the cases which the binomials gave) with cases for the integer points
+    where a polynomial factor of one of its denominators is 0 and
     ``given`` may be finite, ``given`` when they are not known.
 
     The simplified form has removable singularities there: ``gammasimp(1/(
@@ -708,15 +709,24 @@ def _checked_at_denominator_roots(given: Expr, found: Expr, result: Expr) -> Exp
     equation ``s = ...`` for a symbol of coefficient 1 or -1, the case is
     ``given`` there, as it stands; a hyperplane where ``given`` is not
     finite has none."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    earlier: list[tuple[Expr, Boolean]] = []
     if result != found:
-        return result
+        # the cases of the binomials: their last branch is found, with the same roots
+        if not isinstance(result, Piecewise):
+            return result
+        pairs = [(pair.expr, pair.cond) for pair in result.args]
+        if not pairs or pairs[-1] != (found, true):
+            return result
+        earlier = pairs[:-1]
     cases = _denominator_cases(given, found)
     if cases is None:
         return given
+    conditions = [condition for _, condition in earlier]
+    cases = [(value, condition) for value, condition in cases if condition not in conditions]
     if not cases:
-        return found
-    from sympy_extras.functions.elementary.piecewise import piecewise
-    return piecewise(*cases, (found, True))
+        return result
+    return piecewise(*earlier, *cases, (found, True))
 
 
 def _denominator_cases(given: Expr, found: Expr) -> Optional[list[tuple[Expr, Boolean]]]:
