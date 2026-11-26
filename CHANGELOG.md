@@ -3973,6 +3973,23 @@ remove public functions. Breaking changes are listed here when they happen.
     1), (2,), 1/2)` was `nan` (a closed form with a removable
     singularity under the derivative). **Behaviour change**: these
     limits are values where they were `Limit` nodes.
+  - Matrices with `I`: `matrices.svd.svd` of a matrix of rational
+    numbers and `I` raised `NotImplementedError`. The eigenvectors of the
+    Hermitian Gram matrix are computed over `QQ(I)[t]/(f)` and made
+    orthogonal for the Hermitian product (the conjugate of an element is
+    the polynomial of the conjugate coefficients, the eigenvalue being
+    real): `M = U*S*V^*` with the conjugate transpose. And the
+    eigenvalues, `eigenvectors`, `diagonalize` and `jordan_form` of an
+    exact matrix whose characteristic polynomial has an irreducible
+    factor of degree 5 or more, over `QQ` or over `QQ(I)`, raised
+    `NotImplementedError` ("the roots are not expressed in radicals"):
+    the roots of a factor without symbols are its isolated roots
+    (`ComplexRootOf`; for a factor with `I` the roots of its norm which
+    are its own), as they were for a matrix of floats. **Behaviour
+    change**: these functions return root objects where they raised, for
+    rational matrices too; a factor with symbols raises as before, and
+    `Eigenspace.values()` (the radical forms), `matrix_function` and
+    `matrix_exp` are as before.
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:

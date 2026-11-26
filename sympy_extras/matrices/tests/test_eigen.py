@@ -134,8 +134,11 @@ def test_unsolvable_factor() -> None:
     [space] = eigenspaces(companion, x)
     assert space.factor == x**5 - x - 1 and space.values() is None and space.geometric_multiplicity == 1
     assert is_diagonalizable(companion)
+    # (NotImplementedError before the fifth pass on sympy/sympy#31275: the isolated roots now,
+    # test_eigenvalues_as_isolated_roots; a factor with a symbol has none)
+    assert len(eigenvalues(companion)) == 5
     with pytest.raises(NotImplementedError):
-        eigenvalues(companion)
+        eigenvalues(ExprMatrix.from_rows([[0, 0, 0, 0, a], [1, 0, 0, 0, 1], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]]))
     _check_spaces(companion)
     zero: Expr = Integer(0)
     assert eigenspaces(ExprMatrix(0, 0, []), x) == [] and eigenvalues(ExprMatrix.from_rows([[Rational(1, 2)]])) == {Rational(1, 2): 1}
@@ -227,7 +230,7 @@ def test_jordan_form_irrational_and_parameters() -> None:
     companion = ExprMatrix.from_rows([[0, 0, 0, 0, 1], [1, 0, 0, 0, 1], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]])
     assert [g.block_sizes for g in jordan_chains(companion, x)] == [[1]]
     with pytest.raises(NotImplementedError):
-        jordan_form(companion)
+        jordan_form(ExprMatrix.from_rows([[0, 0, 0, 0, a], [1, 0, 0, 0, 1], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]]))
 
 
 def test_imaginary_unit() -> None:
@@ -387,7 +390,43 @@ def test_gaussian_matrices_with_cubic_and_quartic_factors() -> None:
     shifted = mpmath.matrix([[complex(cubic[i, j]) + (5 if i == j else 0) for j in range(3)] for i in range(3)])
     value = mpmath.matrix([[complex(inverse_of_shift[i, j].evalf(30)) for j in range(3)] for i in range(3)])
     assert mpmath.norm(value*shifted - mpmath.eye(3)) < 1e-10
-    # a factor of degree 5 has no such formulas, as over the rational numbers
+    # a factor of degree 5 has no such formulas, as over the rational numbers: its isolated roots
+    # (test_eigenvalues_as_isolated_roots)
     quintic = ExprMatrix.from_rows([[0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0], [0, 0, 0, 0, 1], [I, 1, 0, 0, 2]])
-    with pytest.raises(NotImplementedError):
-        eigenvalues(quintic)
+    assert len(eigenvalues(quintic)) == 5
+
+
+def test_eigenvalues_as_isolated_roots() -> None:
+    # sympy/sympy#31275 (matrices with I), fifth pass: the eigenvalues, eigenvectors, diagonalize and
+    # jordan_form of an exact matrix whose characteristic polynomial has an irreducible factor of degree 5
+    # or more, over QQ or over QQ(I), raised NotImplementedError ("the roots are not expressed in
+    # radicals"): they are the isolated roots of the factor (for a factor with I, the roots of its norm
+    # which are its own), as for a matrix of floats
+    import mpmath
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    rational = ExprMatrix.from_rows([[0, 0, 0, 0, 1], [1, 0, 0, 0, 1], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]])
+    gaussian = ExprMatrix.from_rows([[0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0], [0, 0, 0, 0, 1], [I, 1, 0, 0, 2]])
+    # a rational eigenvalue beside a quintic factor with I
+    mixed = ExprMatrix.from_rows([[3, 0, 0, 0, 0, 0]] + [[0] + [gaussian[i, j] for j in range(5)] for i in range(5)])
+    for M in (rational, gaussian, mixed):
+        n = M.rows
+        A = mpmath.matrix([[complex(M[i, j]) for j in range(n)] for i in range(n)])
+        expected = [complex(v) for v in mpmath.eig(A)[0]]
+        values = eigenvalues(M)
+        assert len(values) == n and all(multiplicity == 1 for multiplicity in values.values())
+        assert sum(1 for value in values if isinstance(value, ComplexRootOf)) == 5
+        for w in expected:
+            assert min(abs(complex(value.evalf(30)) - w) for value in values) < 1e-10
+        for value, multiplicity, vectors in eigenvectors(M):
+            assert multiplicity == 1 and len(vectors) == 1
+            column = mpmath.matrix([complex(vectors[0][i, 0].evalf(30)) for i in range(n)])
+            assert mpmath.norm(A*column - complex(value.evalf(30))*column) < 1e-9*mpmath.norm(column)
+        found = diagonalize(M)
+        assert found is not None
+        for P, D in (found, jordan_form(M)):
+            Pn = mpmath.matrix([[complex(P[i, j].evalf(30)) for j in range(n)] for i in range(n)])
+            Dn = mpmath.matrix([[complex(D[i, j].evalf(30)) for j in range(n)] for i in range(n)])
+            assert mpmath.norm(Pn*Dn - A*Pn) < 1e-9 and abs(mpmath.det(Pn)) > 1e-8
+    # the roots in radicals are not replaced
+    from sympy_extras.core import sqrt
+    assert eigenvalues(ExprMatrix.from_rows([[0, 2], [1, 0]])) == {-sqrt(Integer(2)): 1, sqrt(Integer(2)): 1}

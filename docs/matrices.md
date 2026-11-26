@@ -347,8 +347,11 @@ True
 ```
 
 `singular_values` also accepts symbols (taken to be real) and `I` (the
-eigenvalues of the conjugate transpose times the matrix); `svd` raises
-`NotImplementedError` for them and when the singular values are not
+eigenvalues of the conjugate transpose times the matrix). `svd` takes
+rational numbers and `I` (`M = U*S*V^*` with the conjugate transpose,
+`linalg.conjugate_transpose`: the eigenvectors of the Hermitian Gram
+matrix are made orthogonal for the Hermitian product); it raises
+`NotImplementedError` for symbols and when the singular values are not
 expressed in radicals.
 An $m \times n$ matrix has $\min(m, n)$ singular values (zeros included):
 those of a matrix and of its transpose are the same list.
@@ -704,8 +707,10 @@ no eigenvalue computed.
 
 * eigenvalues when square roots remain in the coefficients of the
   characteristic polynomial, or with other kernels (`sin(t)`): the
-  factorisation over the field they generate is needed; eigenvalues as
-  `RootOf` objects when a factor is not solved in radicals;
+  factorisation over the field they generate is needed; the eigenvalues
+  of a factor with symbols which is not solved in radicals (a factor of
+  numbers has its isolated roots, `ComplexRootOf`; `matrix_function` and
+  `matrix_exp` still ask for radicals);
 * the singular value decomposition with parameters and the full (square
   `U`, `V`) decomposition;
 * a Smith form
