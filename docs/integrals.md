@@ -252,6 +252,19 @@ Piecewise((-2*pi/sqrt(q**2 - 1), q < -1), (2*pi/sqrt(q**2 - 1), q > 1), (0, True
 
 ```
 
+With two or more parameters the places of the poles are proved, or the
+parameters are split by the signs of the linear factors of the
+polynomials which vanish where a pole can cross the circle (the cells
+are convex, so a place read at one point of a cell holds on all of it);
+a place which only a sample gives is never kept:
+
+```python
+>>> p = Symbol('p')
+>>> period_integral(1/(q + p*cos(t)), t, 0, 2*pi, [q > 1, p > 0])
+ConditionalValue(2*pi/sqrt(-p**2 + q**2), p - q < 0)
+
+```
+
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.

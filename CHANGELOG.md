@@ -152,6 +152,23 @@ remove public functions. Breaking changes are listed here when they happen.
   `(0, 2)` is `5 - sqrt(2) - sqrt(3)`, and `floor(3*sin(x))` over `(0, pi)`
   is `2*pi - 2*asin(1/3) - 2*asin(2/3)`. All three came back unevaluated
   before.
+- `sympy_extras.integrals.residues.period_integral` with two or more
+  parameters: the places of the poles against the unit circle are proved
+  or split into cases, never read at one sample (sympy-extras#53). A
+  place read at a sample is kept only when the assumptions describe a
+  convex set of real parameters (linear relations), every crossing
+  polynomial (content, leading coefficients, discriminants of the form
+  in `tan(x/2)`, the ends of the denominator in `z`) is proved without a
+  zero there, by `ask` or by the decision procedure for polynomial
+  relations, each pole is a continuous function of the parameters, and
+  the quadrature agrees. Otherwise the signs of the linear factors of
+  the crossing polynomials split the parameters into convex cells; cells
+  with one value are joined across the hyperplane between them when the
+  value holds there, and the hyperplane is a case of its own otherwise.
+  `1/(c + d*cos(x))` under `c > 1` is `2*pi/sqrt(c**2 - d**2)` for
+  `c + d > 0` and `c - d > 0`, and without assumptions also
+  `-2*pi/sqrt(c**2 - d**2)` for `c + d < 0` and `c - d < 0`; the Poisson
+  kernel with two parameters has its two values.
 - `sympy_extras.integrals.definite`: polynomials in the variable and in
   `floor`, `ceiling` and `frac` of one linear argument between real ends
   which need not be numbers (sympy-extras#53). `floor(x)` over `(0, n)`
@@ -3914,6 +3931,25 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `sympy_extras.integrals.residues.period_integral`: wrong conditions
+  with two parameters (sympy-extras#53). Under `c > 1`, `1/(c +
+  d*cos(x))` over a period was `2*pi/sqrt(c**2 - d**2)` for every real
+  `d`, and under `c > 0`, `-1 < d < 1`, `cos(x)/(c + d*cos(x))` had its
+  value for every such `c` and `d`: the poles were placed at one sample
+  and the value checked at two more, all with `Abs(d) < c`; for `Abs(d)
+  >= c` a pole is on the circle and the integral diverges. Under
+  assumptions which are not linear (`c**2 > d**2 + e**2`, `c**2 > d**2`)
+  a place which only a sample gives is no longer accepted: these come
+  back unevaluated.
+- `sympy_extras.integrals.residues`: the crossings of a denominator with
+  complex coefficients in `tan(x/2)` (sympy-extras#53). They were read
+  off a discriminant, which says nothing about the real zeros of such a
+  polynomial: `1/(c + 2*cos(x) + I*(sin(x) - 1/2))` has a pole on the
+  circle at `c = sqrt(3)`, and none was found. They are the zeros of the
+  resultant of the real and the imaginary part, and the values where a
+  complex radicand of a pole is real are cuts too. The sampler of the
+  locator handles irrational bounds (`c > sqrt(3)`).
 
 - `str` of a `polys.rings.PolyElement` whose coefficients print as sums
   (sympy/sympy#30844): the coefficients were not bracketed and the sign

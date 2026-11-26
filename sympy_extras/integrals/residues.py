@@ -60,7 +60,12 @@ makes the function give up, except that, with the numerical checks of
 the settings on, the position may be read at a sample of the parameters
 satisfying the assumptions and the value is then verified numerically
 (by mpmath's rules of :mod:`.recognize`, or the validated quadrature of
-:mod:`.validated`). The residues at simple poles are `P(z_k)/Q'(z_k)`,
+:mod:`.validated`). In the integrals over a period a place read at a
+sample is kept only where no pole can cross the circle: with one
+parameter between the real roots of the crossing polynomials, with
+several on a convex set of the parameters where these polynomials are
+proved without a zero and the poles are continuous functions (the cases
+of the signs of their linear factors otherwise). The residues at simple poles are `P(z_k)/Q'(z_k)`,
 at multiple poles the derivative formula, the pole divided out of `Q`
 by synthetic division; the branch of the logarithm is kept as a symbol
 `L` with the derivation `d/dz + (1/z) d/dL` so that the derivatives are
@@ -115,14 +120,14 @@ from sympy_extras._numeric import reliable_complex, reliable_value
 from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_limit
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import Facts, element
-from sympy_extras.assumptions.sat import find_instance
+from sympy_extras.assumptions.sat import find_instance, satisfiable
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Application, count_ops, expand, expand_trig
 from sympy_extras.core.limits import Limit, limit
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        oo, pi)
@@ -138,12 +143,12 @@ from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, 
 from sympy_extras.polys.complexrootof import all_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, cancel, discriminant, factor, gcd, sqf_list
+from sympy_extras.polys.polytools import Poly, cancel, discriminant, factor, factor_list, gcd, resultant, sqf_list
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
 from sympy_extras.simplify.simplify import simplify
-from .conditions import ConditionalValue, sample_values
+from .conditions import ConditionalValue, plain_symbols, sample_values, with_symbol_facts
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
            'fourier_integral', 'keyhole_integral', 'period_integral']
@@ -645,8 +650,15 @@ class _Locator:
             return None
         witnesses = find_instance(formula, [plain[s] for s in wanted])
         if not witnesses:
-            self._no_sample = True
-            return None
+            # irrational bounds (c > sqrt(3), an interval between two
+            # crossings) are beyond the solver: the sampler of the checks
+            # shrinks the region to rational bounds
+            shrunk = sample_values(wanted, self.assumptions, random.Random(0))
+            if shrunk is None:
+                self._no_sample = True
+                return None
+            self._sample = shrunk
+            return self._sample
         self._sample = {s: witnesses[0].get(plain[s], Rational(3, 2)) for s in wanted}
         return self._sample
 
@@ -1261,7 +1273,7 @@ def period_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     k = _periods(lower, upper)
     if k is None or not e.has(*_TRIGONOMETRIC):
         return None
-    return _period_cases(e, x, lower, upper, k, assumptions, 2)
+    return _period_cases(e, x, lower, upper, k, assumptions, _SPLITS)
 
 
 def _period_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumptions: Assumptions,
@@ -1282,7 +1294,302 @@ def _period_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumpti
     parameters = _sorted_symbols(e.free_symbols - {x})
     if len(parameters) == 1 and parameters[0] in undecided:
         return _interval_cases(e, x, lower, upper, k, assumptions, parameters[0])
+    if len(parameters) >= 2 and splits == _SPLITS:
+        return _guard_cases(e, x, lower, upper, k, assumptions, parameters)
     return None
+
+
+#: the parameters split by their signs by :func:`period_integral`
+_SPLITS: Final = 2
+
+#: the most linear factors of the crossing polynomials whose signs are
+#: enumerated by :func:`_guard_cases` (two cells each)
+_MAX_GUARD_FACTORS: Final = 4
+
+
+def _guard_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumptions: Assumptions,
+                 parameters: Sequence[Symbol]) -> Optional[ConditionalValue]:
+    """The integral with two or more parameters in the cases of the signs
+    of the linear factors of the crossing polynomials
+    (:func:`_crossing_guards`) which the assumptions leave open: under
+    linear assumptions every cell of these signs is convex, and in a cell
+    where every crossing polynomial is proved of one sign the poles keep
+    their places (:func:`_placement_proved`), so that the value found
+    there holds on the whole cell. Two cells which differ by the sign of
+    one factor are joined when their values agree and are the value on
+    the hyperplane between them (``1/(c + d*cos(x))`` under ``c > 1`` is
+    ``2*pi/sqrt(c**2 - d**2)`` for ``c - d > 0`` and ``c + d > 0``, the
+    cases ``d > 0``, ``d < 0`` and ``d = 0`` joined); otherwise the
+    hyperplane is a case of its own (``d = 0`` for ``cos(x)/(c +
+    d*cos(x))``, where the value of the cells is not defined). The cells without a
+    value (a pole on the circle, a sign which is not proved) get no case.
+    ``None`` when there is nothing to split or no cell has a value."""
+    if not _convex_region(assumptions):
+        return None
+    guards = _crossing_guards(e, x, parameters)
+    if guards is None:
+        return None
+    factors: list[Expr] = []
+    for alternatives in guards:
+        for polynomial in alternatives:
+            for base in _factors(polynomial):
+                if not base.free_symbols or not _linear(base, parameters) \
+                        or any(base == g or expand(add(base, g)) == 0 for g in factors):
+                    continue
+                if not _nonzero(base, assumptions):
+                    factors.append(base)
+    if not factors or len(factors) > _MAX_GUARD_FACTORS:
+        return None
+    cells: list[tuple[list[int], Expr]] = []
+    for signs in itertools.product((1, -1), repeat=len(factors)):
+        facts = _sign_facts(factors, signs)
+        if not _feasible(facts, assumptions):
+            continue
+        found, _ = _period_value(e, x, lower, upper, k, _with_facts(assumptions, facts))
+        if found is not None and isinstance(found.condition, BooleanTrue):
+            cells.append((list(signs), found.value))
+    if not cells:
+        return None
+    # the hyperplanes between two cells with values: one case with them
+    # when the three values agree, a case of its own otherwise
+    planes: list[tuple[Expr, Boolean]] = []
+    tried: set[tuple[int, tuple[int, ...]]] = set()
+    joined = True
+    while joined:
+        joined = False
+        for i, j in itertools.combinations(range(len(cells)), 2):
+            differing = [n for n in range(len(factors)) if cells[i][0][n] != cells[j][0][n]]
+            if len(differing) != 1 or cells[i][0][differing[0]] == 0 or cells[j][0][differing[0]] == 0:
+                continue
+            n = differing[0]
+            common = list(cells[i][0])
+            common[n] = 0
+            if (n, tuple(common)) in tried:
+                continue
+            tried.add((n, tuple(common)))
+            plane = _plane_value(e, x, lower, upper, k, assumptions, parameters, factors, common, n)
+            if plane is None:
+                continue
+            value, rule, there = plane
+            facts = _sign_facts(factors, common)
+            at_plane = _replace(cells[i][1], rule)
+            if _same(cells[i][1], cells[j][1], _with_facts(assumptions, facts)) and not _is_bad(at_plane) \
+                    and _same(at_plane, value, there):
+                cells[i] = (common, cells[i][1])
+                del cells[j]
+                joined = True
+                break
+            on_plane: Boolean = Eq(factors[n], 0)
+            planes.append((value, and_(on_plane, *_independent(facts, _with_facts(assumptions, [on_plane])))))
+    cases: list[tuple[Expr, Boolean]] = []
+    for signs_, value in cells:
+        facts = _independent(_sign_facts(factors, signs_), assumptions)
+        # a parameter which no remaining fact makes real is said to be
+        for s in parameters:
+            if not (s.is_extended_real or ask(element(s, Reals), _with_facts(assumptions, facts))):
+                facts.append(element(s, Reals))
+        cases.append((value, and_(*facts)))
+    grouped: list[tuple[Expr, Boolean]] = []
+    for value, condition in cases + planes:
+        for n, (other_value, other_condition) in enumerate(grouped):
+            if other_value == value:
+                # one case for the cells with one value
+                grouped[n] = (value, or_(other_condition, condition))
+                break
+        else:
+            grouped.append((value, condition))
+    if len(grouped) == 1:
+        return ConditionalValue(grouped[0][0], grouped[0][1])
+    return ConditionalValue(piecewise(*grouped), or_(*[c for _, c in grouped]))
+
+
+def _independent(facts: Sequence[Boolean], assumptions: Assumptions) -> list[Boolean]:
+    """The facts without those which the others imply under the
+    assumptions."""
+    kept = list(facts)
+    for fact in facts:
+        others = [other for other in kept if other is not fact]
+        if ask(fact, _with_facts(assumptions, others)) is True:
+            kept = others
+    return kept
+
+
+def _sign_facts(factors: Sequence[Expr], signs: Sequence[int]) -> list[Boolean]:
+    """``g > 0`` or ``g < 0`` for the factors with the sign ``1`` or ``-1``
+    (``0``: no statement)."""
+    return [gt(g, 0) if sign > 0 else lt(g, 0) for g, sign in zip(factors, signs) if sign != 0]
+
+
+def _plane_value(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumptions: Assumptions,
+                 parameters: Sequence[Symbol], factors: Sequence[Expr], common: Sequence[int],
+                 n: int) -> Optional[tuple[Expr, dict[Basic, Basic], list[Boolean]]]:
+    """The integral on the hyperplane ``factors[n] = 0`` under the signs
+    ``common`` of the other factors: its value, the rule which puts a
+    point on the hyperplane (a parameter solved for) and the assumptions
+    there; ``None`` when no value is found."""
+    g = expand(factors[n])
+    for s in parameters:
+        coefficient = g.coeff(s)
+        if coefficient == 0:
+            continue
+        rule: dict[Basic, Basic] = {s: mul(Integer(-1), add(g, mul(Integer(-1), coefficient, s)),
+                                           pow(coefficient, Integer(-1)))}
+        on_plane = _replace(e, rule)
+        there = [_replace_boolean(item, rule) for item in _with_facts(assumptions, _sign_facts(factors, common))]
+        if _is_bad(on_plane) or ask(and_(*there)) is False:
+            return None
+        if not on_plane.has(x):
+            return mul(on_plane, add(upper, mul(Integer(-1), lower))), rule, there
+        found, _ = _period_value(on_plane, x, lower, upper, k, there)
+        if found is None or not isinstance(found.condition, BooleanTrue):
+            return None
+        return found.value, rule, there
+    return None
+
+
+def _factors(polynomial: Expr) -> list[Expr]:
+    """The irreducible factors of a polynomial in the parameters (itself
+    when it cannot be factored)."""
+    try:
+        return [base for base, _ in factor_list(polynomial)[1]]
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return [polynomial]
+
+
+def _linear(e: Expr, symbols: Sequence[Symbol]) -> bool:
+    """Whether ``e`` is a polynomial of degree at most one in the symbols
+    with real numbers as coefficients."""
+    if not symbols:
+        return False
+    for term in Add.make_args(expand(e)):
+        constant, rest = term.as_independent(*symbols, as_Add=False)
+        if constant.free_symbols or constant.is_extended_real is not True:
+            return False
+        if rest != 1 and not isinstance(rest, Symbol):
+            return False
+    return True
+
+
+def _convex_region(assumptions: Assumptions) -> bool:
+    """Whether the assumptions are a conjunction of linear equations and
+    inequalities between real numbers (and statements that a symbol is
+    real): the set where they hold is then convex, hence connected."""
+    pending = _with_facts(assumptions, [])
+    while pending:
+        item = pending.pop()
+        if isinstance(item, BooleanTrue):
+            continue
+        if isinstance(item, And):
+            pending.extend(to_boolean(part) for part in item.args)
+            continue
+        symbols = _sorted_symbols(item.free_symbols)
+        if len(symbols) == 1 and item == element(symbols[0], Reals):
+            continue
+        if not isinstance(item, (Gt, Ge, Lt, Le, Eq)):
+            return False
+        lhs, rhs = item.args[0], item.args[1]
+        if not isinstance(lhs, Expr) or not isinstance(rhs, Expr) \
+                or not _linear(add(lhs, mul(Integer(-1), rhs)), symbols):
+            return False
+    return True
+
+
+def _real_parameter(s: Symbol, assumptions: Assumptions) -> bool:
+    """Whether the parameter ranges over the reals, or over a half-line,
+    as far as its own flags go (not over the integers, nor the reals
+    without 0), and is real under the assumptions."""
+    if s.is_integer is True or s.is_rational is True or s.is_irrational is True:
+        return False
+    if s.is_nonzero is True and not (s.is_positive is True or s.is_negative is True):
+        return False
+    return s.is_extended_real is True or ask(element(s, Reals), assumptions) is True
+
+
+def _nonzero(polynomial: Expr, assumptions: Assumptions) -> bool:
+    """Whether every factor of the real polynomial in the parameters is
+    proved positive, negative or without a real zero under the
+    assumptions."""
+    stated = set(_with_facts(assumptions, []))
+    for base in _factors(polynomial):
+        if not base.free_symbols:
+            if base.is_zero is not False:
+                return False
+            continue
+        opposite = expand(mul(Integer(-1), base))
+        if any(fact in stated for fact in (gt(base, 0), lt(base, 0), gt(opposite, 0), lt(opposite, 0))):
+            # the sign is one of the assumptions (the cell of a case)
+            continue
+        if ask(gt(base, 0), assumptions) is True or ask(lt(base, 0), assumptions) is True:
+            continue
+        # beyond ask (c**2 - d**2 - e**2 under c > d + e, d > 0, e > 0):
+        # no real zero where the assumptions hold, by the decision
+        # procedure for polynomial relations
+        if _feasible([Eq(base, 0)], assumptions):
+            return False
+    return True
+
+
+def _feasible(facts: Sequence[Boolean], assumptions: Assumptions) -> bool:
+    """``False`` when the facts are proved to hold nowhere under the
+    assumptions (by the decision procedure for polynomial relations, the
+    flags of the symbols given to it as statements)."""
+    formula = and_(*facts)
+    symbols = _sorted_symbols(formula.free_symbols | and_(*_with_facts(assumptions, [])).free_symbols)
+    plain = plain_symbols(symbols)
+    rule: dict[Basic, Basic] = {s: v for s, v in plain.items()}
+    return satisfiable(_replace_boolean(formula, rule), with_symbol_facts(assumptions, symbols, plain)) is not False
+
+
+def _continuous(e: Expr, assumptions: Assumptions, real: bool = False) -> bool:
+    """Whether the expression in the real parameters (a pole in radicals)
+    is proved a continuous function of them where the assumptions hold
+    (with ``real``, a real-valued one): sums, products and integer powers
+    of such functions, the bases of the negative powers proved nonzero,
+    and the roots of real-valued ones, which are continuous at every real
+    value of the radicand (``sqrt(r)`` is ``I*sqrt(-r)`` for ``r < 0`` and
+    both tend to 0 at ``r = 0``). A root of a complex radicand jumps where
+    the radicand crosses the negative real axis, and two poles exchange
+    their expressions there: not continuous."""
+    if not e.free_symbols:
+        return not _is_bad(e) and (not real or e.is_extended_real is True)
+    if isinstance(e, Symbol):
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(part, Expr) and _continuous(part, assumptions, real) for part in e.args)
+    if isinstance(e, Pow) and isinstance(e.exp, Rational):
+        if e.exp.p < 0:
+            # a denominator: its real or its imaginary part never zero
+            parts = _real_and_imaginary(e.base)
+            if parts is None or not any(part != 0 and _nonzero(part, assumptions) for part in parts):
+                return False
+        if isinstance(e.exp, Integer):
+            return _continuous(e.base, assumptions, real)
+        if not _continuous(e.base, assumptions, True):
+            return False
+        return not real or ask(e.base >= 0, assumptions) is True
+    return False
+
+
+def _placement_proved(e: Expr, x: Symbol, found: Sequence[_Pole], parameters: Sequence[Symbol],
+                      assumptions: Assumptions) -> bool:
+    """Whether the places of the poles against the unit circle, read at
+    one sample of the parameters, are proved for every value of the
+    parameters satisfying the assumptions: the assumptions describe a
+    convex set of real parameters, each pole is a continuous function of
+    them there (:func:`_continuous`), and no pole meets the circle, every
+    crossing polynomial (:func:`_crossing_guards`) being of one sign. A
+    continuous function on a connected set which never takes a value of
+    modulus 1 stays on one side of the circle."""
+    if not _convex_region(assumptions) or not all(_real_parameter(s, assumptions) for s in parameters):
+        return False
+    guards = _crossing_guards(e, x, parameters)
+    if guards is None:
+        return False
+
+    def proved() -> bool:
+        return all(any(_nonzero(polynomial, assumptions) for polynomial in alternatives) for alternatives in guards) \
+            and all(_continuous(pole.point, assumptions) for pole in found)
+    return attempt(proved, settings.timeout, native=True) is True
 
 
 def _interval_cases(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int, assumptions: Assumptions,
@@ -1523,8 +1830,23 @@ def _period_value(e: Expr, x: Symbol, lower: Expr, upper: Expr, k: int,
         for c in crossings:
             if ask(gt(s, c), assumptions) is None and ask(lt(s, c), assumptions) is None:
                 return None, [s]
+    proved = locator.sampled and len(parameters) > 1
+    if proved and not _placement_proved(e, x, found, parameters, assumptions):
+        # with two or more parameters the places read at a sample are
+        # kept only when they are proved for the whole set of the
+        # assumptions (the bug: 1/(c + d*cos(x)) under c > 1 was
+        # 2*pi/sqrt(c**2 - d**2) for every real d, the poles placed at one
+        # sample with d < c and the value checked at two more; for
+        # Abs(d) >= c a pole is on the circle and the integral diverges)
+        return None, list(parameters)
     value = mul(Integer(2), pi, I, Integer(k), total)
-    return _checked(ConditionalValue(_tidy(value, assumptions)), e, x, lower, upper, assumptions, locator), []
+    result = ConditionalValue(_tidy(value, assumptions))
+    if proved:
+        # and the value must agree with a quadrature (not only not
+        # disagree): a pole on the circle at the sample which a rounding
+        # error placed diverges, and nothing is then checked
+        return (result if _confirmed(result.value, e, x, lower, upper, assumptions) else None), []
+    return _checked(result, e, x, lower, upper, assumptions, locator), []
 
 
 #: the most values of a parameter at which a pole may cross the unit
@@ -1536,55 +1858,20 @@ def _crossings(e: Expr, x: Symbol, s: Symbol) -> Optional[list[Expr]]:
     """The real values of the parameter ``s`` (the only one) at which a
     pole in ``z = exp(I*x)`` of the rational function ``e`` of ``sin(x)``
     and ``cos(x)`` may meet the unit circle, sorted; ``None`` when they are
-    not found in radicals. A pole on the circle is a real zero ``x`` of the
-    denominator, a real zero ``t`` of its form in ``t = tan(x/2)`` (or
-    ``x = pi``, a fall of its degree); the real zeros of a square-free
-    polynomial with real coefficients appear and disappear where two of
-    them meet or one goes to infinity: at the real roots of the content,
-    of the leading coefficients and of the discriminants of the
-    square-free factors of the denominator in ``t`` (a superset of the
-    crossings)."""
-    g = expand_trig(e.rewrite(Cos).rewrite(Sin))
-    t = _fresh('t', real=True)
-    square = add(Integer(1), pow(t, Integer(2)))
-    rule: dict[Basic, Basic] = {sin(x): mul(Integer(2), t, pow(square, Integer(-1))),
-                                cos(x): mul(add(Integer(1), mul(Integer(-1), pow(t, Integer(2)))),
-                                            pow(square, Integer(-1)))}
-    substituted = _replace(g, rule)
-    if substituted.has(x) or substituted.free_symbols - {t, s}:
+    not found in radicals: the real roots of the crossing polynomials
+    (:func:`_crossing_guards`, a superset of the crossings)."""
+    guards = _crossing_guards(e, x, [s])
+    if guards is None:
         return None
-    reduced = attempt(lambda: cancel(substituted), _budget(), native=True)
-    if reduced is None:
-        return None
-    denominator = reduced.as_numer_denom()[1]
-    factors: list[Expr] = []
-    try:
-        content, parts = sqf_list(denominator, t)
-        factors.append(content)
-        for part, _ in parts:
-            polynomial = Poly(part, t)
-            factors.append(polynomial.LC())
-            if polynomial.degree() >= 2:
-                factors.append(discriminant(part, t))
-    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
-        return None
-    # and where a pole in z goes to 0 or to infinity (the pole 1/r of the
-    # Poisson kernel at r = 0), from the coefficients in z, whose real
-    # roots are those of their real and imaginary parts
-    fraction = _period_fraction(e, x, _fresh('z'))
-    if fraction is None:
-        return None
-    for coefficient in (fraction.denominator.coefficients[0], fraction.denominator.coefficients[-1]):
-        components = _real_and_imaginary(coefficient, s)
-        if components is None:
-            return None
-        factors.extend(components)
     points: list[tuple[float, Expr]] = []
-    for factor_ in factors:
-        product = expand(factor_)
-        if product == 0 or not product.has(s):
-            continue
+    for alternatives in guards:
+        product = alternatives[0]
         try:
+            for other in alternatives[1:]:
+                # the common real roots
+                product = gcd(product, other, s)
+            if not product.has(s):
+                continue
             polynomial = Poly(product, s)
             found = roots(polynomial)
         except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
@@ -1610,18 +1897,125 @@ def _crossings(e: Expr, x: Symbol, s: Symbol) -> Optional[list[Expr]]:
     return [root for _, root in sorted(points, key=lambda item: item[0])]
 
 
-def _real_and_imaginary(c: Expr, s: Symbol) -> Optional[list[Expr]]:
-    """Polynomials in ``s`` whose common real roots are the real roots of
-    the polynomial ``c`` with Gaussian rational coefficients: its real and
-    imaginary parts for real ``s`` (``I`` written as a symbol ``w`` and
-    reduced by ``w**2 = -1``), their greatest common divisor when both are
-    nonzero; ``None`` when ``c`` is not such a polynomial."""
+def _crossing_guards(e: Expr, x: Symbol, parameters: Sequence[Symbol]) -> Optional[list[list[Expr]]]:
+    """The crossing polynomials of the rational function ``e`` of
+    ``sin(x)`` and ``cos(x)``: lists of real polynomials in the real
+    ``parameters`` such that a pole in ``z = exp(I*x)`` can meet the unit
+    circle, or leave to infinity, only at values of the parameters where
+    every polynomial of one of the lists vanishes. ``None`` when they are
+    not found.
+
+    A pole on the circle is a real zero ``x`` of the denominator, a real
+    zero ``t`` of its form ``D`` in ``t = tan(x/2)`` (or ``x = pi``, a fall
+    of its degree). When ``D`` has real coefficients, the real zeros of a
+    square-free polynomial appear and disappear where two of them meet or
+    one goes to infinity: at the zeros of the content, of the leading
+    coefficients and of the discriminants of the square-free factors of
+    ``D``. When it has complex ones, ``D = u + I*v``, a real zero is a
+    common zero of ``u`` and ``v``, where their resultant vanishes (the
+    discriminant says nothing about it: ``1/(a + 2*cos(x) + I*(sin(x) -
+    1/2))`` has a pole on the circle at ``a = sqrt(3)`` only), and the
+    degree falls where the two top coefficients do. To these are added the
+    first and the last coefficient of the denominator in ``z``, where a
+    pole goes to infinity or to 0 (the pole ``1/r`` of the Poisson kernel
+    at ``r = 0``), and the imaginary parts of the complex radicands of the
+    poles, where two poles may exchange their expressions."""
+    g = expand_trig(e.rewrite(Cos).rewrite(Sin))
+    t = _fresh('t', real=True)
+    square = add(Integer(1), pow(t, Integer(2)))
+    rule: dict[Basic, Basic] = {sin(x): mul(Integer(2), t, pow(square, Integer(-1))),
+                                cos(x): mul(add(Integer(1), mul(Integer(-1), pow(t, Integer(2)))),
+                                            pow(square, Integer(-1)))}
+    substituted = _replace(g, rule)
+    if substituted.has(x) or substituted.free_symbols - ({t} | set(parameters)):
+        return None
+    reduced = attempt(lambda: cancel(substituted), _budget(), native=True)
+    if reduced is None:
+        return None
+    parts = _real_and_imaginary(reduced.as_numer_denom()[1])
+    if parts is None:
+        return None
+    u, v = parts
+    guards: list[list[Expr]] = []
+    try:
+        if u != 0 and v != 0:
+            if u.has(t) and v.has(t):
+                common = resultant(u, v, t)
+                if common == 0:
+                    return None
+                guards.append([common])
+            else:
+                guards.append([part for part in (u, v) if not part.has(t)])
+            first, second = Poly(u, t), Poly(v, t)
+            top = max(first.degree(), second.degree())
+            if top > 0:
+                guards.append([polynomial.LC() for polynomial in (first, second) if polynomial.degree() == top])
+        else:
+            content, factors = sqf_list(add(u, v), t)
+            guards.append([content])
+            for part, _ in factors:
+                polynomial = Poly(part, t)
+                guards.append([polynomial.LC()])
+                if polynomial.degree() >= 2:
+                    guards.append([discriminant(part, t)])
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    fraction = _period_fraction(e, x, _fresh('z'))
+    if fraction is None:
+        return None
+    for coefficient in (fraction.denominator.coefficients[0], fraction.denominator.coefficients[-1]):
+        components = _real_and_imaginary(coefficient)
+        if components is None:
+            return None
+        if components[0] != 0 or components[1] != 0:
+            # (identically zero: a pole which stays at 0)
+            guards.append(list(components))
+    # and where two poles may exchange their expressions in radicals: a
+    # root jumps where its radicand crosses the negative real axis, hence
+    # where the imaginary part of a complex radicand vanishes (a real
+    # radicand has continuous roots)
+    found = poles(fraction.denominator)
+    if found is None:
+        return None
+    for pole in found:
+        for node in pole.point.atoms(Pow):
+            if not isinstance(node, Pow) or isinstance(node.exp, Integer) or not node.base.free_symbols:
+                continue
+            components = _real_and_imaginary(node.base)
+            if components is None or not components[1].free_symbols \
+                    or (components[0].free_symbols | components[1].free_symbols) - set(parameters):
+                # a real radicand, one which is never real, or a nested
+                # one, which is not analysed (with two or more parameters
+                # _continuous refuses it)
+                continue
+            guards.append([components[1]])
+    cleaned: list[list[Expr]] = []
+    for alternatives in guards:
+        polynomials = [expand(polynomial) for polynomial in alternatives]
+        polynomials = [polynomial for polynomial in polynomials if polynomial != 0]
+        if any(polynomial.free_symbols - set(parameters) for polynomial in polynomials):
+            return None
+        if any(not polynomial.free_symbols for polynomial in polynomials):
+            # a nonzero constant: never zero
+            continue
+        if not polynomials:
+            # identically zero: a pole on the circle for every value
+            return None
+        cleaned.append(polynomials)
+    return cleaned
+
+
+def _real_and_imaginary(c: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The real and the imaginary part, for real values of the symbols, of
+    a polynomial with Gaussian rational coefficients (``I`` written as a
+    symbol ``w`` and reduced by ``w**2 = -1``); ``None`` when ``c`` is not
+    such a polynomial."""
     w = _fresh('w')
     written = expand(_replace(c, {I: w}))
-    if written.free_symbols - {s, w}:
+    if written.has(I):
         return None
     if not written.has(w):
-        return [written]
+        return written, S.Zero
     try:
         coefficients = Poly(written, w).all_coeffs()
     except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
@@ -1634,16 +2028,7 @@ def _real_and_imaginary(c: Expr, s: Symbol) -> Optional[list[Expr]]:
             real = add(real, mul(sign, coefficient))
         else:
             imaginary = add(imaginary, mul(sign, coefficient))
-    real, imaginary = expand(real), expand(imaginary)
-    if real == 0 or imaginary == 0:
-        return [add(real, imaginary)]
-    if not real.has(s) or not imaginary.has(s):
-        # a nonzero constant part: no real root
-        return []
-    try:
-        return [gcd(real, imaginary, s)]
-    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
-        return None
+    return expand(real), expand(imaginary)
 
 
 # ---------------------------------------------------------------------------
@@ -1721,6 +2106,16 @@ def _checked(result: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr,
     if verdict is False:
         return None
     return result
+
+
+def _confirmed(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
+    """Whether a quadrature at samples of the parameters agrees with the
+    value (``False`` also when nothing could be checked)."""
+    verdict = _verified(value, f, x, a, b, assumptions)
+    if verdict is None:
+        from .definite import verify_numerically
+        verdict = verify_numerically(value, f, x, a, b, assumptions)
+    return verdict is True
 
 
 def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
