@@ -4014,6 +4014,36 @@ remove public functions. Breaking changes are listed here when they happen.
     **Behaviour change**: expressions and series where there were
     exceptions; `1/(1 - w**b)` is no longer expanded for a positive
     symbol `b`.
+  - Limits of `hyper` (#31017 C5) which stayed `Limit` nodes. **The
+    expansion when `z*prod(A)/prod(B)` tends to `w != 0`** (`A`, `B` the
+    parameters tending to infinity, the others constant): the term `k`
+    is the term of the limiting series times a factor whose expansion
+    has coefficients which are polynomials in `k` (the sums of powers of
+    Faulhaber, from `log((P)_k/P**k)`), and `sum(k**j*T_k)` is `(w*d/dw)**j`
+    of the limiting function: `hyper((x,), (x + 1,), 1) = E*(1 - 1/x +
+    2/x**2 - ...)`, so that `x*(hyper((x,), (x + 1,), 1) - E)` tends to
+    `-E`, `hyper((x,), (x + 1,), 1) - hyper((x,), (x + 2,), 1)` to 0 (times
+    `x`: `E`), `x*(hyper((x,), (2*x,), 1) - exp(1/2))` to `exp(1/2)/16`.
+    **More dominated series**: an upper parameter with a lower one which
+    differs from it by a real number of either sign (`(A)_k/(B)_k` is
+    bounded by a power of `k`), `hyper((x,), (x - 1,), 1)` tends to `E`;
+    a finite upper parameter with a lower one tending to infinity,
+    `hyper((1, 1), (x,), 1/2)` tends to 1. At `+oo` the limit is taken
+    again with a positive variable when Gruntz's algorithm has no `mrv`
+    set for the function: `sqrt(x)*(hyper((1,), (sqrt(x),), 1) - 1)` tends
+    to 1. **The derivative in an upper parameter at a nonpositive
+    integer** `-m`, where the function is a polynomial:
+    `limit((hyper((x - 2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x, x, 0)`
+    was `Subs(Derivative(hyper((xi - 2,), (3,), 1/2), xi), xi, 0)`. The
+    derivative of `(a)_k` is a finite sum of differences of harmonic
+    numbers for `k <= m` and `(-1)**m*m!*(k - m - 1)!` beyond, a
+    hypergeometric series at fixed parameters (not a finite sum: `hyper((1,
+    1), (4, 6), 1/2)/1440` here), written in closed form when it has
+    one: `-9*exp(1/2)/8 - 11*EulerGamma/16 + 11*Ei(1/2)/16 + 11*log(2)/16
+    + 307/192` (0.136126...). A closed form on another sheet of the
+    logarithm (`expint(1, -2*exp_polar(I*pi))`, whose numerical value
+    drops the sheet) is not taken: the series stays. **Behaviour
+    change**: values where there were `Limit` and `Subs` nodes.
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves

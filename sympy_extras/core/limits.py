@@ -401,6 +401,13 @@ class Limit(Expr):
             # meijerg) which has no leading term there: Gruntz's algorithm
             # has no mrv set for it, and the limit is not found (it raised)
             if _variable_in_parameters(e, z) or _unbounded_hypergeometric(e, z, z0, dir):
+                if isinstance(z0, Infinity) and z.is_positive is not True and _variable_in_parameters(e, z):
+                    # at +oo the variable is positive: sqrt(1/z)*sqrt(z), the coefficient of the leading
+                    # term of sqrt(x)*(hyper((1,), (sqrt(x),), 1) - 1), is 1 for a positive symbol only
+                    positive = Dummy(z.name, positive=True)
+                    retried = Limit(as_expr(e.subs(z, positive)), positive, z0, dir).doit(deep=False)
+                    if not retried.has(positive):
+                        return retried
                 return self
             raise
         return r
