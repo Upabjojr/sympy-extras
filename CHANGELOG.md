@@ -152,6 +152,15 @@ remove public functions. Breaking changes are listed here when they happen.
   `(0, 2)` is `5 - sqrt(2) - sqrt(3)`, and `floor(3*sin(x))` over `(0, pi)`
   is `2*pi - 2*asin(1/3) - 2*asin(2/3)`. All three came back unevaluated
   before.
+- `sympy_extras.integrals.definite`: polynomials in the variable and in
+  `floor`, `ceiling` and `frac` of one linear argument between real ends
+  which need not be numbers (sympy-extras#53). `floor(x)` over `(0, n)`
+  is `n*(n - 1)/2` for an integer `n`, and over `(0, a)` for a real `a`
+  it is `(2*a - floor(a) - 1)*floor(a)/2`; `floor(x + a)` over `(0, 1)`
+  is `a`. The value is `P(u(b)) - P(u(a))` with `P` built from the sum of
+  the integrals over the unit intervals, a polynomial whose recurrence is
+  checked exactly, so that it holds for ends of either sign and order.
+  These came back unevaluated before.
 
 - `sympy_extras.series.sequences`: native `RecursiveSeq` (a recurrence
   `y(n) = f(y(n - 1), ..., y(n - d))` with initial values, dummies

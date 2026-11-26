@@ -255,6 +255,20 @@ Piecewise((-2*pi/sqrt(q**2 - 1), q < -1), (2*pi/sqrt(q**2 - 1), q > 1), (0, True
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.
+A polynomial in the integer parts of one linear argument has a
+closed form between symbolic real ends too:
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import floor
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> u, n, r = Symbol('u'), Symbol('n', integer=True, positive=True), Symbol('r', real=True)
+>>> definite_integral(floor(u), (u, 0, n))
+n*(n - 1)/2
+>>> definite_integral(floor(u), (u, 0, r))
+(2*r - floor(r) - 1)*floor(r)/2
+
+```
 
 ## The other methods
 
