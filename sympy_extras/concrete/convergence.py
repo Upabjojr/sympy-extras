@@ -505,6 +505,11 @@ def _decreasing_to_zero(b: Expr, ctx: _Context) -> Condition:
             return false
         if not v.is_zero:
             return None
+        if not _parameters(b, ctx_.n) and _in_hardy_field(b, ctx_.n):
+            # a function of exponentials and logarithms is monotone from some point on: with the limit
+            # 0 its absolute value decreases (the sign is the caller's). The differences below went
+            # through four cylindrical decompositions for 1/(k*log(k + 1)), 12 s, to no avail
+            return true
         difference = _replaced(b, {ctx_.n: ctx_.n + 1}) - b
         if ctx_.eventually(le(difference, 0)):
             return true
@@ -513,6 +518,41 @@ def _decreasing_to_zero(b: Expr, ctx: _Context) -> Condition:
             return true
         return None
     return _by_cases(value, ctx, verdict)
+
+
+def _in_hardy_field(b: Expr, n: Symbol) -> bool:
+    """Whether ``b`` is a real function of exponentials and logarithms of
+    ``n`` (:func:`sympy_extras.series.limitseq._is_exp_log`): it has a
+    constant sign and is monotone from some point on."""
+    from sympy_extras.series.limitseq import _is_exp_log
+    return _is_exp_log(b, n)
+
+
+def _logarithmic_comparison(term: Expr, ctx: _Context) -> Condition:
+    """The limit comparison with Bertrand's series ``1/(n*log(n)**p)`` for
+    terms without parameters: divergence when ``term*n*log(n)`` has a
+    limit which is not zero (finite and real, or an infinity: the terms
+    have a constant sign from some point on and are at least a multiple of
+    ``1/(n*log(n))``), absolute convergence when ``term*n*log(n)**2`` has
+    a finite limit. ``1/(n*log(n + 1))`` has no elementary integral, and
+    the integral test did not decide it."""
+    if _parameters(term, ctx.n):
+        return None
+    slow = _limit(term*ctx.n*log(ctx.n), ctx)
+    if slow is None or isinstance(slow, (Piecewise, AccumBounds, NaN)):
+        return None
+    if _is_infinite(slow):
+        return false
+    if slow.is_number and slow.is_finite is True and slow.is_real is True and slow.is_zero is False:
+        return false
+    if slow.is_zero is not True:
+        return None
+    fast = _limit(term*ctx.n*log(ctx.n)**2, ctx)
+    if fast is None or isinstance(fast, (Piecewise, AccumBounds, NaN)):
+        return None
+    if fast.is_number and fast.is_finite is True:
+        return true
+    return None
 
 
 def _integral_test(term: Expr, ctx: _Context) -> Condition:
@@ -822,6 +862,9 @@ def _last_resort(term: Expr, ctx: _Context) -> Condition:
     dirichlet = _dirichlet_test(term, ctx)
     if dirichlet is not None:
         return dirichlet
+    logarithmic = _logarithmic_comparison(term, ctx)
+    if logarithmic is not None:
+        return logarithmic
     integral = _integral_test(term, ctx)
     if integral is not None:
         return integral

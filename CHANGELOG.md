@@ -3906,6 +3906,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017), on what the fifth pass left open:
+  - `series.limitseq.limit_seq` with **sums over a range which moves
+    with `n`** (#31275 V214; `None` before): the terms of a convergent
+    series between two limits which tend to infinity tend to 0
+    (`Sum(1/k**2, (k, n, 2*n))`), and a Riemann sum, `n*f(n*x, n) =
+    c(n)*g(x)` with `g` continuous on a neighbourhood of the limits `[a,
+    b]` of `lower/n` and `upper/n` (on `[a, b]` when every `k/n` lies in
+    it), is `c(n)` times a sequence which tends to the integral of `g`:
+    `Sum(1/k, (k, n, 2*n))` and `Sum(1/(n + k), (k, 1, n))` tend to
+    `log(2)`, `Sum(n/(n**2 + k**2), (k, 1, n))` to `pi/4`, `Sum(1/sqrt(k),
+    (k, n, 4*n))/sqrt(n)` to 2. An expression with **a sum whose
+    convergence is not decided** (a sum of sums, a summand which is not
+    of one sign) was `None` since the fifth pass: the quotient of the
+    differences is taken again, when the denominator is known to be
+    strictly monotone and unbounded (a function of exponentials and
+    logarithms which tends to an infinity, times sums of positive terms;
+    or a divergent sum of positive terms), as the theorem of Stolz and
+    Cesàro asks: `Sum(Sum(1/j, (j, 1, k)), (k, 1, n))/(n*log(n))` tends
+    to 1. Bounds of the quotient of the differences are no longer taken
+    for the limit: `Sum(cos(k), (k, 1, n))/n` was `AccumBounds(-1, 1)`
+    (the limit is 0) and `Sum(sin(k)**2, (k, 1, n))/sqrt(n)` was
+    `oo*sign(AccumBounds(0, 2))`; both are `None`. `log(-n)` and
+    `sqrt(3 - n)` were taken for real functions of exponentials and
+    logarithms (monotone from some point on). **Behaviour change**:
+    limits which were `None` are found; the two above are `None`.
+  - `concrete.convergence.is_convergent(1/(k*log(k + 1)), k)` was `None`
+    after 12 s: the monotonicity of the terms went through four
+    cylindrical decompositions, and the integral test met an integral
+    which is not elementary. A function of exponentials and logarithms
+    which tends to 0 is monotone from some point on (a Hardy field), and
+    the terms are compared with Bertrand's series: divergence when
+    `term*k*log(k)` has a limit which is not zero, absolute convergence
+    when `term*k*log(k)**2` has a finite one. It is `False` in under a
+    second. (`1/(k*log(k + 1)*log(log(k + 2)))` is still `None`, after
+    the time limit of the heuristic integrator.)
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
