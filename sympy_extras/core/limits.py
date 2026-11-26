@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Final, Optional, Union
 
 from .basic import Basic, NodePrinter
-from .coreerrors import PoleError
+from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
 from .kind import Kind, NumberKind
 from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, zoo
@@ -383,7 +383,7 @@ class Limit(Expr):
                     if _is_number(cdir, -1):
                         return -oo * sign(coeff) * Integer(-1)**(Integer(1) + ex)
                     return zoo
-                raise NotImplementedError("Not sure of sign of %s" % (ex,))
+                raise UnknownSignError("Not sure of sign of %s" % (ex,))
 
         if z0.is_extended_nonnegative is True:
             e = as_expr(e.rewrite(Factorial, Gamma))

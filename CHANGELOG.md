@@ -3991,6 +3991,29 @@ remove public functions. Breaking changes are listed here when they happen.
     rows, generic ranks above 2. **Behaviour change**: results with
     cases where there were `NotImplementedError`s; they are not compact
     at the isolated values.
+  - Series whose shape **depends on a symbol** (#31017):
+    `exp(w**b).series(w, 0, 3)` with an unconstrained `b` raised
+    `NotImplementedError('Not sure of sign of b')`. It is `1 + w**b +
+    ...` for a positive `b`, with a number of terms which grows as `b`
+    decreases, and has an essential singularity for a negative one: no
+    expansion holds for all `b`, and `series` returns the expression
+    itself, without an order term (which is exact, as for `exp(1/w)`).
+    The limit raises `core.coreerrors.UnknownSignError`, a
+    `NotImplementedError` (Gruntz's algorithm and `limit` refuse by it as
+    before), which `series` alone turns into this. With a positive `b`,
+    `exp(w**b)` raised `TypeError('the order 3/b is not a number')`, and
+    **a wrong series**: `(1/(1 - w**b)).series(w, 0, 3)` was `1 +
+    O(w**3)` (the binomial series stopped where the sign of `b - 3` was
+    not known; at `b = 1` the series is `1 + w + w**2 + O(w**3)`); both
+    come back as they are. `(exp(w)/w**a).series(w, 0, 3)` with a
+    positive `a` raised `NotImplementedError` (the number of terms below
+    `O(w**3)` is `3 + a`): it is `w**(-a) + w**(1 - a) + w**(2 - a)/2 +
+    O(w**(3 - a), w)`, the expansion to the order it reaches, a true
+    statement of a lower order than the one asked for (with an
+    unconstrained `a` it has both order terms since the sixth pass).
+    **Behaviour change**: expressions and series where there were
+    exceptions; `1/(1 - w**b)` is no longer expanded for a positive
+    symbol `b`.
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves
