@@ -213,3 +213,19 @@ def test_python_floats_which_are_not_finite() -> None:
     # the infinity and the nan of the core, as in SymPy
     assert pretty(float('inf'), use_unicode=True) == '∞' and pretty(float('-inf'), use_unicode=True) == '-∞'
     assert pretty(float('inf')) == 'oo' and pretty(float('nan')) == 'nan' and pretty(1.5) == '1.5'
+
+
+def test_python_fractions_are_printed() -> None:
+    # sympy/sympy#30844 pretty of fractions.Fraction: pretty(Fraction(1, 2)) and pretty([Fraction(1, 2)]) raised
+    # TypeError("'Fraction' object is not iterable") (the Fraction was taken for a sequence), while latex prints it
+    from fractions import Fraction
+    from sympy_extras.printing.latex import latex
+    for unicode in (False, True):
+        assert pretty(Fraction(1, 2), use_unicode=unicode) == pretty(Rational(1, 2), use_unicode=unicode) == '1/2'
+        assert pretty(Fraction(-3, 1), use_unicode=unicode) == '-3'
+        assert pretty([Fraction(1, 2), Fraction(-3, 4)], use_unicode=unicode) == \
+            pretty([Rational(1, 2), Rational(-3, 4)], use_unicode=unicode)
+        assert pretty((Fraction(1, 2),), use_unicode=unicode) == pretty((Rational(1, 2),), use_unicode=unicode)
+        assert pretty({Fraction(1, 2): {Fraction(2, 3)}}, use_unicode=unicode) == \
+            pretty({Rational(1, 2): {Rational(2, 3)}}, use_unicode=unicode)
+    assert latex(Fraction(1, 2)) == latex(Rational(1, 2))

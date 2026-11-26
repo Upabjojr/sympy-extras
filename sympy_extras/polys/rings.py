@@ -163,6 +163,30 @@ def _accumulate(terms: dict[Monomial, T], monomial: Monomial, c: T, K: Domain[T]
         terms[monomial] = c
 
 
+def _is_sum_text(text: str) -> bool:
+    """Whether the printed coefficient ``text`` is a sum or a difference
+    at its top level (outside every bracket), so that it needs brackets
+    as a factor or after a sign: ``t + 1``, ``1 - sqrt(2)``; not ``-t``,
+    ``2*t**2``, ``1/2``, ``sin(t + 1)`` or ``1e-05``."""
+    depth = 0
+    for i, ch in enumerate(text):
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        elif ch in '+-' and depth == 0:
+            before = text[:i].rstrip()
+            if not before:
+                continue
+            last = before[-1]
+            if not (last.isalnum() or last in ')]}_.'):
+                continue  # a sign: ``2*-t``, ``t**-1``
+            if text[i - 1] in 'eE' and i >= 2 and (text[i - 2].isdigit() or text[i - 2] == '.'):
+                continue  # the exponent of a float
+            return True
+    return False
+
+
 class PolyElement(Generic[T]):
     """A sparse polynomial: ``terms`` maps exponent tuples to nonzero
     coefficients of the ring's domain."""
@@ -184,13 +208,24 @@ class PolyElement(Generic[T]):
         parts: list[str] = []
         for i, m in enumerate(self.monomials()):
             c = self.terms[m]
-            negative = K.is_ordered and K.is_negative(c)
-            magnitude = K.neg(c) if negative else c
+            # The sign is read from the printed coefficient, never from the
+            # order of the domain: ``1 - t`` of ZZ[t] is negative there (its
+            # leading coefficient is), yet ``- t - 1`` is another polynomial.
+            text = K.to_str(c)
+            negative = False
+            magnitude = c
+            if text.startswith('-'):
+                opposite = K.neg(c)
+                opposite_text = K.to_str(opposite)
+                if not opposite_text.startswith('-'):
+                    negative, magnitude, text = True, opposite, opposite_text
             factors = ['%s**%d' % (name, e) if e > 1 else name for name, e in zip(self.ring.names, m) if e]
             if factors and K.is_one(magnitude):
                 body = '*'.join(factors)
             else:
-                body = '*'.join([K.to_str(magnitude)] + factors)
+                if text.startswith('-') or _is_sum_text(text):
+                    text = '(%s)' % text
+                body = '*'.join([text] + factors)
             if i == 0:
                 parts.append(('-' if negative else '') + body)
             else:

@@ -248,6 +248,9 @@ class GaussianIntegerRing(Domain[GaussianInteger]):
             return GaussianInteger(a.x.numerator, a.y.numerator)
         return self.from_expr(K.to_expr(a))
 
+    def to_str(self, a: GaussianInteger) -> str:
+        return str(self.to_expr(a))
+
     def to_expr(self, a: GaussianInteger) -> Expr:
         from sympy_extras.core.numbers import Integer
         return _gaussian_expr(Integer(a.x), Integer(a.y))
@@ -359,6 +362,9 @@ class GaussianRationalField(Domain[GaussianRational]):
         if isinstance(a, GaussianInteger):
             return GaussianRational(Fraction(a.x), Fraction(a.y))
         return self.from_expr(K.to_expr(a))
+
+    def to_str(self, a: GaussianRational) -> str:
+        return str(self.to_expr(a))
 
     def to_expr(self, a: GaussianRational) -> Expr:
         from sympy_extras.core.numbers import number_from_fraction

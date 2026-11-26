@@ -26,9 +26,11 @@ References
 from __future__ import annotations
 
 import sys
+from fractions import Fraction
 from typing import AbstractSet, Mapping, Optional, Sequence, Union
 
 from ...core.basic import Basic, TextSink
+from ...core.numbers import number_from_fraction
 from ...core.sorting import default_sort_key
 from ...core.sympify import sympify
 from ...matrices.dense import ExprMatrix
@@ -51,7 +53,7 @@ RULES: PrettyRules = rule_table(CORE_RULES + CALCULUS_RULES + FUNCTION_RULES + S
 
 #: what can be pretty printed: a node, a matrix, a polynomial, and the
 #: Python numbers, strings and containers of them
-Printable = Union[Basic, ExprMatrix, Poly, bool, int, float, str, None, Sequence['Printable'],
+Printable = Union[Basic, ExprMatrix, Poly, bool, int, float, Fraction, str, None, Sequence['Printable'],
                   Mapping['Printable', 'Printable'], AbstractSet['Printable']]
 
 
@@ -147,6 +149,9 @@ def _printable(p: PrettyPrinter, obj: Printable, context: PrettyContext) -> Pret
             # (the infinity sign and nan of the nodes, as SymPy; these printed as Python's inf and nan)
             return p.rule(sympify(obj), context)
         return p.opaque(repr(obj))
+    if isinstance(obj, Fraction):
+        # (as the LaTeX printer: the rational number; a Fraction fell through to the sequences)
+        return p.rule(number_from_fraction(obj), context)
     if isinstance(obj, str):
         # (as SymPy: a string is printed as it is)
         return PrettyResult(Picture.text(obj), Binding.ATOM if obj.isalnum() else Binding.LOWEST)

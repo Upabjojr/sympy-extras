@@ -1152,6 +1152,25 @@ def test_srepr_keeps_exclusions_and_function_assumptions() -> None:
     assert f(x) != Function('f')(x)
 
 
+def test_srepr_keeps_the_alias_of_an_algebraic_number() -> None:
+    # sympy/sympy#30844 srepr of AlgebraicNumber: the alias was dropped,
+    # 'AlgebraicNumber(Pow(Integer(2), Rational(1, 2)), [Integer(1), Integer(2)])', yet it takes part in ==, so
+    # that the evaluation of the srepr was another object
+    from sympy_extras.core import AlgebraicNumber, Pow, Rational
+    namespace = {'AlgebraicNumber': AlgebraicNumber, 'Pow': Pow, 'Integer': Integer, 'Rational': Rational,
+                 'Symbol': Symbol}
+    plain = AlgebraicNumber(sqrt(2), [1, 2])
+    for alias in ('a', Symbol('a', real=True)):
+        aliased = AlgebraicNumber(sqrt(2), [1, 2], alias=alias)
+        assert aliased != plain and aliased.func(*aliased.args) == aliased
+        rebuilt: object = eval(srepr(aliased), namespace)
+        assert isinstance(rebuilt, AlgebraicNumber)
+        assert rebuilt == aliased and rebuilt.alias == aliased.alias and rebuilt != plain
+    # (without an alias the srepr is what it was)
+    assert srepr(plain) == 'AlgebraicNumber(Pow(Integer(2), Rational(1, 2)), [Integer(1), Integer(2)])'
+    assert eval(srepr(plain), namespace) == plain
+
+
 def test_subs_does_not_capture_a_bound_variable_of_subs() -> None:
     # sympy/sympy#31275, V59: Subs(x, y, 2) does not depend on y, it is x;
     # SymPy's Subs(x, y, 2).subs(x, y) is Subs(y, y, 2), which is 2

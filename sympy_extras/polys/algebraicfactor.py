@@ -36,7 +36,7 @@ Examples
 >>> f = x*x - y*y.mul_ground(K.from_int(2))                       # x**2 - 2*y**2
 >>> lc, factors = ext_factor_list(f)
 >>> lc, sorted(str(g) for g, k in factors)
-([Fraction(1, 1)], ['x + -sqrt(2)*y', 'x + sqrt(2)*y'])
+([Fraction(1, 1)], ['x + sqrt(2)*y', 'x - sqrt(2)*y'])
 
 References
 ==========
