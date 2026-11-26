@@ -117,6 +117,22 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "TribonacciConstantType" | "TribonacciConstant" => Basic::tribonacci_constant(),
         "ImaginaryUnit" => Basic::imaginary_unit(),
         "Symbol" => Symbol::new(&ob.getattr("name")?.extract::<String>()?, &given_assumptions(ob)?).0,
+        "WildFunction" => {
+            let given = ob.getattr("nargs")?;
+            let nargs: Option<Vec<usize>> = if given.is_none() {
+                None
+            } else {
+                let mut n: Vec<usize> = Vec::new();
+                for k in given.try_iter()? {
+                    n.push(k?.extract()?);
+                }
+                Some(n)
+            };
+            let name: String = ob.getattr("name")?.extract()?;
+            Basic::atom(Head::WildFunction(std::sync::Arc::new(
+                sympy_extras_core::core::basic::WildFunctionData::new(&name, nargs),
+            )))
+        }
         "Wild" => {
             if ob.getattr("properties")?.len()? > 0 {
                 return Err(PyTypeError::new_err("the properties of a wild are not converted"));
@@ -487,6 +503,13 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
                 object
             }
         },
+        Head::WildFunction(w) => {
+            let kwargs: Bound<'py, PyDict> = PyDict::new(py);
+            if let Some(n) = &w.nargs {
+                kwargs.set_item("nargs", PyList::new(py, n)?)?;
+            }
+            class("function", "WildFunction")?.call((w.name.clone(),), Some(&kwargs))?
+        }
         Head::Wild(data) => {
             if !data.properties.is_empty() {
                 return Err(PyTypeError::new_err("the properties of a wild are not converted"));

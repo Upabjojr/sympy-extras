@@ -7,8 +7,8 @@
 //! nothing is, unless `exact`); a power matches a non-power as a first
 //! power; a sum or product with a single lone wild matches by solving.
 //! Structural matches are searched before solved ones. Python's
-//! generators are callbacks returning whether to stop. `WildFunction` is
-//! not ported.
+//! generators are callbacks returning whether to stop. A `WildFunction`
+//! matches an applied function with an accepted number of arguments.
 
 #![allow(clippy::type_complexity)]
 
@@ -47,7 +47,7 @@ fn accepts(w: &Basic, value: &Basic) -> bool {
 }
 
 fn has_wild(pattern: &Basic) -> bool {
-    is_wild(pattern) || pattern.args().iter().any(has_wild)
+    is_wild(pattern) || matches!(pattern.head(), Head::WildFunction(_)) || pattern.args().iter().any(has_wild)
 }
 
 fn is_expr(b: &Basic) -> bool {
@@ -88,6 +88,18 @@ fn matches(expr: &Basic, pattern: &Basic, b: &Bindings, exact: bool, solve: bool
             }
         } else if accepts(pattern, expr) {
             return k(with(b, pattern, expr));
+        }
+        return Ok(false);
+    }
+    if let Head::WildFunction(w) = pattern.head() {
+        if matches!(expr.head(), Head::Function(_) | Head::Undefined(_)) && w.accepts(expr.args().len()) {
+            if let Some(value) = bound(b, pattern) {
+                if value == expr {
+                    return k(b.clone());
+                }
+            } else {
+                return k(with(b, pattern, expr));
+            }
         }
         return Ok(false);
     }

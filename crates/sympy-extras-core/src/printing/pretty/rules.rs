@@ -107,6 +107,7 @@ pub fn rule(p: &PrettyPrinter, e: &Basic, ctx: &PrettyContext) -> PolyResult<Opt
         Head::ImaginaryUnit => p.atom(&s.atom("ImaginaryUnit", "I")),
         Head::Symbol(d) | Head::Dummy(d, _) => p.atom(&s.symbol(&d.name)),
         Head::Wild(w) => p.atom(&format!("{}_", s.symbol(&w.symbol.name))),
+        Head::WildFunction(w) => p.atom(&format!("{}_", w.name)),
         Head::BooleanTrue | Head::BooleanFalse => p.atom(&crate::core::printing::sstr(e)),
         Head::Add => add_rule(p, e, ctx)?,
         Head::Mul => mul_rule(p, e, ctx)?,

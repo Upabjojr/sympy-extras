@@ -3,8 +3,8 @@
 //! [`Function::Frac`]: their evaluation (numbers, number symbols decided
 //! numerically at 340 and 680 bits, the bounds from the signs of a real
 //! argument, the integral, numerical and symbolic terms of a sum apart,
-//! imaginary parts), facts and values. `frac` of an infinity is an
-//! `AccumBounds`, not ported.
+//! imaginary parts), facts and values; `frac` of an infinity is
+//! `AccumBounds(0, 1)`.
 
 use crate::core::add::add;
 use crate::core::assumptions::{facts_of, is_number, FactList, Facts, Predicate};

@@ -639,7 +639,10 @@ pub fn is_number(e: &Basic) -> bool {
     // an undefined function, a derivative, and a node with a Tuple argument
     // (not an expression: Subs) are not numbers
     if e.is_symbol()
-        || matches!(e.head(), Head::Undefined(_) | Head::Derivative | Head::Tuple)
+        || matches!(
+            e.head(),
+            Head::Undefined(_) | Head::WildFunction(_) | Head::Derivative | Head::Tuple
+        )
         || crate::sets::sets::is_set(e)
         || matches!(
             e.head(),

@@ -529,6 +529,10 @@ fn rule(p: &LatexPrinter, e: &Basic, ctx: &Ctx) -> R {
         Head::ImaginaryUnit => Ok(atom(&p.imaginary_unit)),
         Head::Symbol(d) | Head::Dummy(d, _) => Ok(symbol(&d.name)),
         Head::Wild(w) => Ok(symbol(&w.symbol.name)),
+        Head::WildFunction(w) => Ok(atom(&format!(
+            r"\operatorname{{{}\_}}",
+            crate::printing::latex_names::escape_text(&w.name)
+        ))),
         Head::BooleanTrue => Ok(atom(r"\text{True}")),
         Head::BooleanFalse => Ok(atom(r"\text{False}")),
         Head::Add => add_rule(p, e, ctx),

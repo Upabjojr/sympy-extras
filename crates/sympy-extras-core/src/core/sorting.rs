@@ -136,6 +136,7 @@ pub fn class_key(e: &Basic) -> ClassKey {
         Head::Symbol(_) => (2, 0, "Symbol".to_string()),
         Head::Dummy(..) => (2, 0, "Dummy".to_string()),
         Head::Wild(_) => (2, 0, "Wild".to_string()),
+        Head::WildFunction(_) => (2, 0, "WildFunction".to_string()),
         Head::Add => (3, 1, name),
         Head::Mul => (3, 0, name),
         Head::Pow => (3, 2, name),
