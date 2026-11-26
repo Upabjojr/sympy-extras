@@ -154,10 +154,58 @@ def test_limit_of_hyper_fifth_pass() -> None:
         assert close(found, mpmath.hyp2f1(1, big, 2, 1/(2*big)))
         assert limit(hyper([1], [x**2], x), x, oo) == 1
     # not found: no dominating series (the limit of the argument on the circle of convergence or
-    # outside), a difference which cancels (the series in a parameter is not known there)
-    for e in [hyper([1], [x], x), hyper([x], [x + 1], 1), hyper([1, x], [2], half), x*(hyper([1], [x], 1) - 1)]:
+    # outside); hyper([x], [x + 1], 1) and the difference which cancels x*(hyper([1], [x], 1) - 1), which
+    # were in this list, are found since the sixth pass (test_limit_of_hyper_sixth_pass)
+    for e in [hyper([1], [x], x), hyper([1, x], [2], half)]:
         assert isinstance(limit(e, x, oo), Limit), e
     assert isinstance(limit((hyper([1, x - 1], [x - 2], half) - 1)/x, x, 0), Limit)
+
+
+def test_limit_of_hyper_sixth_pass() -> None:
+    # sympy/sympy#31017 C5, sixth pass: the limits which stayed unevaluated, each against mpmath
+    from sympy_extras.core import E, oo
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.functions import exp
+    from sympy_extras.functions.special.hyper import Hyper
+    half = Rational(1, 2)
+    big = mpmath.mpf(10)**6
+    # an upper parameter with a lower one which is larger, both tending to infinity: (A)_k/(B)_k <= 1
+    assert limit(hyper([x], [x + 1], 1), x, oo) == E
+    assert abs(mpmath.hyp1f1(big, big + 1, 1) - mpmath.e) < 1e-5
+    assert limit(hyper([x, 1], [x + 1], half), x, oo) == 2
+    assert abs(mpmath.hyp2f1(big, 1, big + 1, 0.5) - 2) < 1e-5
+    assert limit(hyper([x, x], [x + 1, x + 2], 3), x, oo) == exp(3)
+    assert abs(mpmath.hyper([big, big], [big + 1, big + 2], 3) - mpmath.exp(3)) < 1e-3
+    # not with the lower parameter smaller, nor without a dominating series (it diverges at 1)
+    for e in [hyper([x], [x - 1], 1), hyper([x, 1], [x + 1], 1), hyper([x, x], [x + 1], half)]:
+        assert isinstance(limit(e, x, oo), Limit), e
+    # differences which cancel: when z*prod(A)/prod(B) tends to 0, the term k of the series is of the order
+    # k, and the function has the expansion of its first terms, 1 + 1/x + 1/(x*(x + 1)) + ...
+    assert limit(x*(hyper([1], [x], 1) - 1), x, oo) == 1
+    assert abs(big*(mpmath.hyp1f1(1, big, 1) - 1) - 1) < 1e-5
+    assert limit(x**2*(hyper([1], [x], 1) - 1 - 1/x), x, oo) == 1
+    assert limit(x*(hyper([2], [x], 3) - 1), x, oo) == 6
+    assert limit(x*(x*(hyper([2], [x], 3) - 1) - 6), x, oo) == 27
+    with mpmath.workdps(40):
+        assert abs(big*(big*(mpmath.hyp1f1(2, big, 3) - 1) - 6) - 27) < 1e-3
+    assert limit(x*(hyper([x], [x**2], 1) - 1), x, oo) == 1
+    assert limit(x**2*(hyper([1], [x**2], 1) - 1), x, oo) == 1
+    # with a limit which is not 0 the expansion is not known: not found
+    assert isinstance(limit(x*(hyper([x], [x + 1], 1) - E), x, oo), Limit)
+    # a constant which is a polynomial, hyper((-2,), (3,), 1/2) = 11/16, in a difference which cancels:
+    # oo*sign(11/16 - hyper((-2,), (3,), 1/2)) before, and the limit is finite (0.13612...)
+    assert Hyper([-2], [3], half).terminating_value() == Rational(11, 16)
+    assert Hyper([-2], [-1], half).terminating_value() is None and Hyper([2], [3], half).terminating_value() is None
+    for direction in ('+', '-'):
+        for constant in (hyper([-2], [3], half), Hyper([-2], [3], half)):
+            found = limit((hyper([x - 2], [3], half) - constant)/x, x, 0, direction)
+            assert found.is_infinite is not True and not found.has(oo) and not found.has(Limit), found
+    tiny = mpmath.mpf(10)**-10
+    with mpmath.workdps(40):
+        slope = (mpmath.hyp1f1(tiny - 2, 3, 0.5) - mpmath.mpf(11)/16)/tiny
+    assert abs(slope - 0.136126) < 1e-5
+    assert limit(hyper([-2], [3], half) - Rational(11, 16) + x, x, 0) == 0
+    assert limit(hyper([-2], [3], x)/x**2, x, oo) == Rational(1, 12)
 
 
 def test_series_of_hyper_in_a_parameter() -> None:

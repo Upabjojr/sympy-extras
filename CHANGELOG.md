@@ -3961,6 +3961,23 @@ remove public functions. Breaking changes are listed here when they happen.
     Matrices of floats with `I` were right and are now tested.
     **Behaviour change**: results where there were
     `NotImplementedError`s.
+  - Limits of `hyper` (#31017 C5): **a wrong limit**, `limit((hyper((x -
+    2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x, x, 0)` was `oo*sign(11/16
+    - hyper((-2,), (3,), 1/2))` (the constant is the polynomial value
+    11/16, the difference cancels and the limit is finite): a limit
+    writes the hypergeometric functions with an upper parameter which is
+    a nonpositive integer, and parameters free of the variable, as their
+    polynomials first (`Hyper.terminating_value`). Parameters tending to
+    infinity: an upper one with a lower one of its own which is larger
+    (`(A)_k/(B)_k <= 1`) counts for no upper parameter in the dominating
+    series, `hyper((x,), (x + 1,), 1)` tends to `E` and `hyper((x, 1), (x +
+    1,), 1/2)` to 2; and where `z*prod(A)/prod(B)` tends to 0 the
+    function has the expansion of its first terms (the term `k` is of the
+    order `k`), so that differences which cancel are found: `x*(hyper((1,),
+    (x,), 1) - 1)` tends to 1, `x*(x*(hyper((2,), (x,), 3) - 1) - 6)` to
+    27. With a limit of the terms which is not 0 the expansion is not
+    known and the limit stays (`x*(hyper((x,), (x + 1,), 1) - E)`).
+    **Behaviour change**: values where there were `Limit` nodes.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):

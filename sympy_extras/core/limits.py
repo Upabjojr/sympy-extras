@@ -293,6 +293,7 @@ class Limit(Expr):
         if deep:
             e = e.doit()
             z0 = z0.doit()
+        e = _terminating_hypergeometric(e, z)
         if e == z:
             return z0
         if not e.has(z):
@@ -403,6 +404,24 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _terminating_hypergeometric(e: Expr, z: Symbol) -> Expr:
+    """``e`` with the hypergeometric functions which are polynomials (an
+    upper parameter is a nonpositive integer) and whose parameters do not
+    depend on ``z`` written as these polynomials.
+
+    The limit of ``(hyper((x - 2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x``
+    at 0 was ``oo*sign(11/16 - hyper((-2,), (3,), 1/2))``: the constant
+    is 11/16, and a difference which cancels was not seen to."""
+    from sympy_extras.functions.special.hyper import Hyper
+    rules: dict[Basic, Basic] = {}
+    for h in e.atoms(Hyper):
+        if isinstance(h, Hyper) and not any(a.has(z) for a in h.ap + h.bq):
+            value = h.terminating_value()
+            if value is not None:
+                rules[h] = value
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
 def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
