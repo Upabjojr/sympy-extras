@@ -3906,6 +3906,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `core.Subs` is **equal whatever its bound variable** (sympy/sympy#31275
+  V238): `Subs(x**2, x, 1) == Subs(y**2, y, 1)`, as in SymPy. Every
+  differentiation of an undefined function of a compound argument makes
+  a `Subs` with a new dummy, so `F(u/x).diff(u) == F(u/x).diff(u)` was
+  `False`, their difference was not `0`, and
+  `solvers.lie.check_symmetry` refused the scaling symmetry of `f' =
+  F(f/x)` and the symmetries of the other equations with an arbitrary
+  function of the issue. The hash, the equality and the `compare` order
+  of a `Subs` use its expression in canonical variables (`_0`, `_1`,
+  ... with the assumptions of the variables); the node keeps and prints
+  the variables it was given.
 - `simplify.radsimp.collect` (and `series`, `residue`, which end with it)
   wrote **`exp(a/4)` as `exp(a)**(1/4)`** in the terms it did not collect
   (sympy/sympy#31275 V217; SymPy 1.14 does too): `exp(z + a/4).series(z,

@@ -242,3 +242,22 @@ def test_all_branches_of_an_equation_not_polynomial_in_the_derivative() -> None:
             pass
         else:
             raise AssertionError("expected NotImplementedError")
+
+
+def test_symmetries_of_equations_with_an_undefined_function_of_a_compound_argument() -> None:
+    # sympy/sympy#31275 V238: the derivative of F(f/x) is a Subs with a dummy of its own at every
+    # differentiation, two of them were not equal, the determining condition did not cancel and
+    # check_symmetry answered False for the scaling of the homogeneous equation f' = F(f/x)
+    from sympy_extras.functions import atan, tan
+    x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+    f = Function('f')(x)
+    F = Function('F')
+    jets = JetSpace([f])
+    U = jets.u[0]
+    assert check_symmetry(f.diff(x) - F(f/x), f, Symmetry(jets, [x], [U]))
+    assert check_symmetry(f.diff(x) - x**(a - 1)*f**(1 - b)*F(x**a/a + f**b/b), f,
+                          Symmetry(jets, [x*x**(-a)], [-U*U**(-b)]))
+    assert check_symmetry(f.diff(x) + tan(F(x**2 + f**2) + atan(x/f)), f, Symmetry(jets, [-U], [x]))
+    # no symmetries
+    assert not check_symmetry(f.diff(x) - F(f/x), f, Symmetry(jets, [x], [U**2]))
+    assert not check_symmetry(f.diff(x) + tan(F(x**2 + f**2) + atan(x/f)), f, Symmetry(jets, [U], [x]))

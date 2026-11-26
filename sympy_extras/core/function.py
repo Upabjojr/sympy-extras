@@ -50,7 +50,7 @@ from .kind import Kind, UndefinedKind
 from .mul import Mul, mul, neg
 from .numbers import Exp1, Float, Integer, Number, NumberSymbol, Rational
 from .power import Pow, pow
-from .sorting import ClassKey
+from .sorting import ClassKey, CompareItem
 from .symbol import Dummy, Symbol
 
 __all__ = ['FunctionClass', 'Application', 'UndefinedFunction', 'AppliedUndef', 'Function',
@@ -1132,7 +1132,7 @@ class Subs(Expr):
     2*Subs(Derivative(f(_xi_1), _xi_1), _xi_1, 2*x)
     """
 
-    __slots__ = ('_expr', '_variables', '_point')
+    __slots__ = ('_expr', '_variables', '_point', '_canonical')
 
     def __init__(self, expr: ExprLike, variables: Union[Symbol, Sequence[Symbol], Tuple],
                  point: Union[ExprLike, Sequence[ExprLike], Tuple]) -> None:
@@ -1153,11 +1153,23 @@ class Subs(Expr):
             raise ValueError("Subs needs as many points as variables")
         self._variables: Final[tuple[Symbol, ...]] = names
         self._point: Final[tuple[Expr, ...]] = values
+        self._canonical: Final[Expr] = _canonical_body(self._expr, names)
         Basic.__init__(self)
 
     @property
     def args(self) -> tuple[Basic, ...]:
         return (self._expr, Tuple(*self._variables), Tuple(*self._point))
+
+    # PORTED FROM SYMPY: sympy/core/function.py:Subs._hashable_content
+    def _hashable_content(self) -> tuple[Basic, ...]:
+        """The expression in canonical bound variables and the point: the
+        name of a bound variable is not part of the value, so that
+        ``Subs(f(x), x, 1) == Subs(f(y), y, 1)`` and the two derivatives
+        ``F(u/x).diff(u)``, each with its own dummy, are equal."""
+        return (self._canonical, Tuple(*self._point))
+
+    def _compare_content(self) -> tuple[CompareItem, ...]:
+        return tuple(a.compare_key() for a in self._hashable_content())
 
     # PORTED FROM SYMPY: sympy/core/function.py:Subs._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -1275,6 +1287,21 @@ class Subs(Expr):
         return 'Subs(%s, (%s), (%s))' % (printer.doprint(self._expr),
                                          ', '.join(printer.doprint(v) for v in self._variables),
                                          ', '.join(printer.doprint(p) for p in self._point))
+
+
+def _canonical_body(expr: Expr, variables: tuple[Symbol, ...]) -> Expr:
+    """``expr`` with the bound ``variables`` renamed ``_0``, ``_1``, ...
+    by their position (with their assumptions; more underscores when the
+    expression has another symbol of such a name)."""
+    taken = {s.name for s in expr.atoms(Symbol) if isinstance(s, Symbol) and s not in variables}
+    prefix = '_'
+    while any(prefix + str(i) in taken for i in range(len(variables))):
+        prefix += '_'
+    renaming: dict[Basic, Basic] = {}
+    for i, v in enumerate(variables):
+        if v not in renaming:
+            renaming[v] = Symbol(prefix + str(i), **dict(v._given))
+    return as_expr(expr.xreplace(renaming))
 
 
 def _substituted(expr: Expr, variables: tuple[Symbol, ...], point: tuple[Expr, ...]) -> Expr:
