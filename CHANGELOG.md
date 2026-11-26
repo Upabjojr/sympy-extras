@@ -3906,6 +3906,9 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `harmonic(oo, m)` is `oo` for a negative order `m` (it was `nan`, as
+  in SymPy: sympy/sympy#31275 V73): `harmonic(oo, -1)`, `harmonic(oo,
+  Rational(-1, 2))`, `harmonic(oo, Dummy(negative=True))`.
 - `solvers.solvers.solve_system` and `assumptions.solve.solve` **lost
   the solutions of equations with float coefficients** (sympy/sympy#31275
   V254): `solve_system([y**2 - 2.0, x], [x, y])` was `[]`, `solve(Eq(y**2,

@@ -242,8 +242,8 @@ class Harmonic(DefinedFunction):
         if m.is_zero:
             return n
         if isinstance(n, Infinity):
-            if m.is_negative:
-                return nan
+            # (SymPy: nan for a negative order; the sum of k**(-m) to infinity is oo for every real
+            # m <= 1, negative or not: sympy/sympy#31275 V73)
             if le(m, Integer(1)) == true:
                 return oo
             if gt(m, Integer(1)) == true:
