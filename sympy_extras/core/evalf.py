@@ -12,7 +12,7 @@ A complex value is ``re + im*I`` with two floats.
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Optional
+from typing import Final, Optional, Sequence
 
 import mpmath
 
@@ -25,6 +25,36 @@ from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float,
 __all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_fraction', 'PrecisionExhausted']
 
 _GUARD_BITS = 20
+
+
+class _Cancellation:
+    """The largest number of leading bits which a sum has lost by
+    cancellation in the evaluations since :func:`evalf` reset it (the
+    working precision itself for a sum which is exactly zero)."""
+
+    def __init__(self) -> None:
+        self.bits: int = 0
+
+
+_CANCELLATION: Final[_Cancellation] = _Cancellation()
+
+
+def _exponent(x: mpmath.mpf) -> int:
+    return int(mpmath.frexp(x)[1])
+
+
+def _record_cancellation(parts: Sequence[mpmath.mpc], total: mpmath.mpc, prec: int) -> None:
+    """Record the bits which the sum ``total`` of ``parts`` has lost, in
+    its real and in its imaginary part."""
+    for part_of in (mpmath.re, mpmath.im):
+        terms = [part_of(p) for p in parts]
+        terms = [t for t in terms if t != 0 and mpmath.isfinite(t)]
+        value = part_of(total)
+        if len(terms) < 2 or not mpmath.isfinite(value):
+            continue
+        lost = prec if value == 0 else max(_exponent(t) for t in terms) - _exponent(value)
+        if lost > _CANCELLATION.bits:
+            _CANCELLATION.bits = lost
 
 
 def mpf_to_fraction(x: mpmath.mpf) -> Fraction:
@@ -79,8 +109,11 @@ def numeric_value(e: Expr, prec: int) -> Optional[mpmath.mpc]:
             if any(p is None for p in parts):
                 return None
             result = mpmath.mpc(0) if isinstance(e, Add) else mpmath.mpc(1)
-            for p in parts:
+            known = [p for p in parts if p is not None]
+            for p in known:
                 result = result + p if isinstance(e, Add) else result * p
+            if isinstance(e, Add):
+                _record_cancellation(known, result, prec)
             return result
         if isinstance(e, Pow):
             b, x = numeric_value(e.base, prec), numeric_value(e.exp, prec)
@@ -132,6 +165,32 @@ def _from_mpc(z: mpmath.mpc, prec: int) -> Expr:
     return add(real, imaginary)
 
 
+def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
+    """The value of a numerical expression right to ``prec`` bits,
+    ``None`` as :func:`numeric_value`.
+
+    A sum which cancels has lost its leading bits: the working precision
+    is raised by the bits lost until the bits asked are there, as SymPy's
+    ``evalf_add`` does (``lowergamma(77/2, 6)``, a difference of two
+    numbers equal to 18 digits, had 5 right digits of 15: sympy/sympy#31275
+    V102). A sum which is zero at the working precision is tried once
+    more, at the largest precision."""
+    outer = _CANCELLATION.bits
+    working = prec + _GUARD_BITS
+    limit = working + max(4*prec, 256)
+    lost = 0
+    value: Optional[mpmath.mpc] = None
+    for _ in range(4):
+        _CANCELLATION.bits = 0
+        value = numeric_value(e, working)
+        lost = _CANCELLATION.bits
+        if value is None or lost <= working - prec - _GUARD_BITS//2 or working >= limit:
+            break
+        working = limit if lost >= working else min(limit, working + lost)
+    _CANCELLATION.bits = max(outer, lost)
+    return value
+
+
 def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
     """``e`` evaluated numerically to ``n`` digits.
 
@@ -157,7 +216,7 @@ def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
     if e.is_Number and e == 0:
         return e  # SymPy keeps an exact zero
     prec = dps_to_prec(n)
-    value = numeric_value(e, prec + _GUARD_BITS)
+    value = _value_to(e, prec)
     if value is not None:
         return _from_mpc(value, prec)
     return _evalf_inside(e, n)
@@ -243,7 +302,7 @@ def N(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
 
 def to_float(e: Expr) -> float:
     """``float(e)`` for a real numerical expression."""
-    value = numeric_value(e, 53 + _GUARD_BITS)
+    value = _value_to(e, 53)
     if value is None:
         raise TypeError("cannot convert %s to a float" % (e,))
     if mpmath.im(value) != 0:
@@ -253,7 +312,7 @@ def to_float(e: Expr) -> float:
 
 def to_complex(e: Expr) -> complex:
     """``complex(e)`` for a numerical expression."""
-    value = numeric_value(e, 53 + _GUARD_BITS)
+    value = _value_to(e, 53)
     if value is None:
         raise TypeError("cannot convert %s to a complex number" % (e,))
     return complex(float(mpmath.re(value)), float(mpmath.im(value)))

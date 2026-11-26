@@ -3906,6 +3906,20 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `evalf` (and `N`, `to_float`, `to_complex`) **raises its working
+  precision when a sum cancels** (sympy/sympy#31275 V102), as SymPy's
+  `evalf_add` does: it worked with 20 guard bits whatever the sum lost,
+  so `lowergamma(Rational(77, 2), 6).evalf()`, whose closed form is a
+  difference of two numbers equal to 18 digits, was
+  `6.90074195764270e+25` (it is `6.89938241458468e+25`), `exp(pi*sqrt(163))
+  - 262537412640768744` was `0.000915527343750000` (it is
+  `-7.49927402801814e-13`), and `sqrt(10**40 + 1) - 10**20` was `0.0`.
+  The evaluation of a sum records the leading bits lost and the value
+  is computed again with as many more, up to `max(4*prec, 256)` bits
+  more. **Changed results**: a sum which is exactly zero without being
+  known to be evaluates to a smaller number than before (`1e-98` rather
+  than `1e-21` at 15 digits), or to `0`. `numeric_value` itself is
+  unchanged.
 - `harmonic(oo, m)` is `oo` for a negative order `m` (it was `nan`, as
   in SymPy: sympy/sympy#31275 V73): `harmonic(oo, -1)`, `harmonic(oo,
   Rational(-1, 2))`, `harmonic(oo, Dummy(negative=True))`.

@@ -1166,6 +1166,31 @@ def test_subs_does_not_capture_a_bound_variable_of_subs() -> None:
     assert Subs(z + y, y, x).subs(x, y) == Subs(z + y, y, y)
 
 
+def test_evalf_of_a_sum_which_cancels_has_the_digits_asked() -> None:
+    # sympy/sympy#31275 V102: evalf worked with 20 guard bits whatever the sum lost by cancellation:
+    # exp(pi*sqrt(163)) - 262537412640768744 was 0.000915527343750000 (it is -7.49927402801814e-13),
+    # sqrt(10**40 + 1) - 10**20 and sin(10**-20) - 10**-20 were 0.0. The working precision is raised
+    # by the bits lost, as SymPy's evalf_add does
+    import mpmath
+    from sympy_extras.functions import exp, sin
+    small = Rational(1, 10**20)
+    cases = [(exp(pi*sqrt(163)) - 262537412640768744, lambda: mpmath.exp(mpmath.pi*mpmath.sqrt(163)) - 262537412640768744),
+             (sqrt(10**40 + 1) - 10**20, lambda: mpmath.sqrt(mpmath.mpf(10)**40 + 1) - mpmath.mpf(10)**20),
+             (sin(small) - small, lambda: mpmath.sin(mpmath.mpf(10)**-20) - mpmath.mpf(10)**-20),
+             (pi*I + exp(50) - exp(50)*(1 + small), lambda: mpmath.mpc(-mpmath.exp(50)/mpmath.mpf(10)**20, mpmath.pi))]
+    for e, value in cases:
+        for digits in (15, 30):
+            found = e.evalf(digits)
+            with mpmath.workdps(200):
+                expected = value()
+                re, im = found.as_real_imag()
+                got = mpmath.mpc(mpmath.mpf(str(re)), mpmath.mpf(str(im)))
+                assert abs(got - expected) <= abs(expected)*mpmath.mpf(10)**(2 - digits), (e, digits)
+    # a sum which is exactly zero is not known to be: a number below any digit asked, or 0
+    hidden = (sqrt(2) + 1)**2 - 3 - 2*sqrt(2)
+    assert abs(hidden.evalf()) < Rational(1, 10**60)
+
+
 def test_subs_is_equal_whatever_its_bound_variable() -> None:
     # sympy/sympy#31275 V238: every differentiation of F(u/x) makes Subs(Derivative(F(xi), xi), xi, u/x)
     # with a new dummy xi, and two of them were different nodes: F(u/x).diff(u) != F(u/x).diff(u), their
