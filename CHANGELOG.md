@@ -3994,9 +3994,12 @@ remove public functions. Breaking changes are listed here when they happen.
     exponent raised `NotImplementedError` ("Not sure of sign of 3 - a"):
     `(w**a*exp(w)).series(w, 0, 3)`, `(w**a*(1 + w)).series(w, 0, 3)` and
     the sum `w**a + exp(w)` (the limit which `Order.contains` asks
-    raises on the sign of the exponent). `Order.contains` answers `None`
-    there, and the terms whose exponent is not known to reach the order
-    are kept: `w**a + w**(a + 1) + w**(a + 2)/2 + O(w**3)`. A series whose
+    raises on the sign of the exponent). A sum keeps the terms which
+    its order terms are not known to contain, so that the terms whose
+    exponent is not known to reach the order stay: `w**a + w**(a + 1) +
+    w**(a + 2)/2 + O(w**3)` (`Order.contains` itself raises as before:
+    Gruntz's algorithm refuses a leading term of unknown order by it). A
+    series whose
     number of terms is symbolic (`exp(w)/w**a`) raises
     `NotImplementedError` (a `TypeError` before).
   - `assumptions.refine.refine` ignored poles (sympy-extras#74, finding

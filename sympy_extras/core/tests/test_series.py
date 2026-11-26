@@ -523,12 +523,13 @@ def test_powers_with_a_positive_symbolic_exponent_are_kept() -> None:
 def test_products_with_a_positive_symbolic_exponent() -> None:
     # (sympy/sympy#31017, the series of commit 98f9620) (w**a*exp(w)).series(w, 0, 3) raised
     # NotImplementedError("Not sure of sign of 3 - a"): whether O(w**3) contains w**a was asked of a
-    # limit which raises on the sign of 3 - a. It is not known (None), and the terms whose exponent is
-    # not known to reach the order are kept, as in the sums and the powers
+    # limit which raises on the sign of 3 - a. A sum keeps the terms which its order terms are not
+    # known to contain, as the powers do (Order.contains itself still raises: Gruntz's algorithm
+    # refuses log(n**a + n**b)/log(n) by it, test_exponentials_of_one_class_with_symbolic_ratio)
     from sympy_extras.core import Integer, Rational
     from sympy_extras.functions import exp, sin
     w, a = Symbol('w', positive=True), Symbol('a', positive=True)
-    assert Order(w**3, w).contains(w**a) is None and Order(w**3, w).contains(w**4) is True
+    assert Order(w**3, w).contains(w**4) is True and Order(w**3, w).contains(w**2) is False
     assert (w**a*exp(w)).series(w, 0, 3) == w**a + w**(a + 1) + w**(a + 2)/2 + order(w**3)
     assert (w**a*(1 + w)).series(w, 0, 3) == w**a + w**(a + 1) + order(w**3)
     assert (w**a + exp(w)).series(w, 0, 3) == 1 + w + w**2/2 + w**a + order(w**3)
