@@ -4030,6 +4030,74 @@ remove public functions. Breaking changes are listed here when they happen.
     against the expression on a grid of integer points, every function
     evaluated on its own so that `0*zoo` is not taken for 0) finds no
     difference.
+
+- `solvers.solvers.solve_equation` returns **a root which holds for some
+  values of the parameters only as a case** (sympy/sympy#31275 V261):
+  `solve_equation(4*x*(1 - a*sqrt(x)), x)` was `[0, a**(-2)]`, and
+  `a**(-2)` is a root only where `a*sqrt(a**(-2)) = 1` (at `a = -1` the
+  left side is `8`); SymPy's `checksol` with `posify` keeps it. For an
+  equation with radicals of the unknown, a root with parameters is tried
+  at small values of the parameters (within their assumptions); when
+  one refutes it, the root is `Piecewise((root, Eq(residual, 0)), (nan,
+  True))`. **Changed results**: `solve_equation(sqrt(x) - a, x)` is
+  `[Piecewise((a**2, Eq(-a + sqrt(a**2), 0)), (nan, True))]`, no longer
+  `[a**2]` (it stays `[p**2]` for a positive `p`); the equations
+  without radicals keep the principal values of the inverse functions
+  (`exp(a)` for `log(x) = a`), and nothing changes with
+  `settings.numerical_checks` off. `solve_equation(f, x, cases=False)`
+  returns the candidates without their conditions, for a caller which
+  verifies what it makes of them (`solvers.charpit` does).
+- `evalf` (and `N`, `to_float`, `to_complex`) **raises its working
+  precision when a sum cancels** (sympy/sympy#31275 V102), as SymPy's
+  `evalf_add` does: it worked with 20 guard bits whatever the sum lost,
+  so `lowergamma(Rational(77, 2), 6).evalf()`, whose closed form is a
+  difference of two numbers equal to 18 digits, was
+  `6.90074195764270e+25` (it is `6.89938241458468e+25`), `exp(pi*sqrt(163))
+  - 262537412640768744` was `0.000915527343750000` (it is
+  `-7.49927402801814e-13`), and `sqrt(10**40 + 1) - 10**20` was `0.0`.
+  The evaluation of a sum records the leading bits lost and the value
+  is computed again with as many more, up to `max(4*prec, 256)` bits
+  more. **Changed results**: a sum which is exactly zero without being
+  known to be evaluates to a smaller number than before (`1e-98` rather
+  than `1e-21` at 15 digits), or to `0`. `numeric_value` itself is
+  unchanged.
+- `harmonic(oo, m)` is `oo` for a negative order `m` (it was `nan`, as
+  in SymPy: sympy/sympy#31275 V73): `harmonic(oo, -1)`, `harmonic(oo,
+  Rational(-1, 2))`, `harmonic(oo, Dummy(negative=True))`.
+- `solvers.solvers.solve_system` and `assumptions.solve.solve` **lost
+  the solutions of equations with float coefficients** (sympy/sympy#31275
+  V254): `solve_system([y**2 - 2.0, x], [x, y])` was `[]`, `solve(Eq(y**2,
+  2.0), y)` was `EmptySet`, as was the circle `(x - 5)**2/250000 + (y -
+  0.5)**2/250000 = 1` cut by `x = 0`; `solve(Eq(y**3, 2.0), y)` had the
+  real root only. The float roots were substituted into the equations
+  and refuted by the rounding error they leave. As in the matrices, a
+  float is the rational number it stores: the exact equations are
+  solved and checked, and the numbers of the solutions are written as
+  floats of the largest precision of the floats given (`evalf`, so an
+  exact `0` stays `0` and `sqrt(a)` prints `a**0.5`). **Changed
+  results**: every call of the two functions with a float goes this
+  way, so `solve(y**2 - 2.0 > 0, y, domain=Reals)` has float endpoints
+  and `solve([Eq(x + y, 1.5), Eq(x - y, 0.5)], [x, y])` is `{(1.0,
+  0.5)}`.
+- `core.Subs` is **equal whatever its bound variable** (sympy/sympy#31275
+  V238): `Subs(x**2, x, 1) == Subs(y**2, y, 1)`, as in SymPy. Every
+  differentiation of an undefined function of a compound argument makes
+  a `Subs` with a new dummy, so `F(u/x).diff(u) == F(u/x).diff(u)` was
+  `False`, their difference was not `0`, and
+  `solvers.lie.check_symmetry` refused the scaling symmetry of `f' =
+  F(f/x)` and the symmetries of the other equations with an arbitrary
+  function of the issue. The hash, the equality and the `compare` order
+  of a `Subs` use its expression in canonical variables (`_0`, `_1`,
+  ... with the assumptions of the variables); the node keeps and prints
+  the variables it was given.
+- `simplify.radsimp.collect` (and `series`, `residue`, which end with it)
+  wrote **`exp(a/4)` as `exp(a)**(1/4)`** in the terms it did not collect
+  (sympy/sympy#31275 V217; SymPy 1.14 does too): `exp(z + a/4).series(z,
+  0, 2)` was `exp(a/4) + z*exp(a)**(1/4) + O(z**2)` and the residue of
+  `exp(z)/(z - I*pi*a/4)**3` at `I*pi*a/4` was `exp(I*pi*a)**(1/4)/2`,
+  of the wrong sign at `a = 5`. The terms are written back as they were
+  given (only derivatives are rebuilt), so `collect(x*exp(a/4) +
+  y*exp(a/4), [exp(a), x])` keeps `exp(a/4)` as well.
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):

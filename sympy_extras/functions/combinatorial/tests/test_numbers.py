@@ -37,6 +37,10 @@ def test_values_match_sympy() -> None:
     for a, b in itertools.product(integers[4:] + [oo, n], [Integer(2), Integer(0), Integer(-1), Integer(-2), Integer(1),
                                                             Rational(1, 2), Integer(3), k]):
         sa, sb = sympy_value(a), sympy_value(b)
+        if a == oo and b.is_negative is True:
+            # SymPy's harmonic(oo, -1) is nan, the sum is oo (sympy/sympy#31275 V73):
+            # test_harmonic_at_infinity_of_a_negative_order_is_infinite
+            continue
         if not same(harmonic(a, b), sympy.harmonic(sa, sb)):
             different.append((str(harmonic(a, b)), str(sympy.harmonic(sa, sb))))
     for degree in range(0, 7):
@@ -95,3 +99,16 @@ def test_euler_bell_genocchi_partition_match_sympy() -> None:
             got = node._ask(name)
             if got is not None:
                 assert got == getattr(s, 'is_' + name), (node, name)
+
+
+def test_harmonic_at_infinity_of_a_negative_order_is_infinite() -> None:
+    # sympy/sympy#31275 V73: harmonic(oo, m) was nan for a negative m (SymPy's rule); the sum of k**(-m)
+    # over the positive integers diverges to oo for every real m <= 1
+    from sympy_extras.core import Dummy, pi
+    assert harmonic(oo, Integer(-1)) == oo
+    assert harmonic(oo, Rational(-1, 2)) == oo
+    assert harmonic(oo, Dummy(negative=True)) == oo
+    assert harmonic(oo, Integer(0)) == oo and harmonic(oo, Integer(1)) == oo and harmonic(oo, Rational(1, 2)) == oo
+    assert harmonic(oo, Integer(2)) == pi**2/6
+    # an order of unknown sign stays
+    assert harmonic(oo, Symbol('m')).has(Symbol('m'))

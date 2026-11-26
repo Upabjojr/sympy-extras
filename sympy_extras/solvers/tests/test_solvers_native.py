@@ -4,9 +4,9 @@ substitution, and the expected sets are those of SymPy's ``solve`` (SymPy
 1.14) or hand computations."""
 from __future__ import annotations
 
-from sympy_extras.core import Dummy, Function, I, Rational, Symbol, pi, sqrt
+from sympy_extras.core import Dummy, Eq, Function, I, Rational, Symbol, nan, pi, sqrt
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import asin, atan, cos, exp, log, sin
+from sympy_extras.functions import Piecewise, asin, atan, cos, exp, log, sin
 from sympy_extras.functions.elementary.exponential import LambertW
 from sympy_extras.solvers.bivariate import solve_lambert
 from sympy_extras.solvers.solvers import checksol, invert, solve_equation, solve_system, zero_truth
@@ -57,7 +57,9 @@ def test_generators() -> None:
 
 def test_radicals() -> None:
     assert solve_equation(sqrt(x) + 1, x) == []
-    assert solve_equation(2*sqrt(x) - a, x) == [a**2/4]
+    # (a**2/4 is a root where sqrt(a**2) = a only, sympy/sympy#31275 V261: a case, not SymPy's [a**2/4])
+    assert solve_equation(2*sqrt(x) - a, x) == [Piecewise((a**2/4, Eq(-a + sqrt(a**2), 0)), (nan, True))]
+    assert solve_equation(2*sqrt(x) - Symbol('p', positive=True), x) == [Symbol('p', positive=True)**2/4]
     # x - sqrt(x**2 - 1) eliminates to a nonzero constant: no solution
     assert solve_equation(x - sqrt(x**2 - 1), x) == []
     # a radical of a rational base (charpit): SymPy's solve gives the three
@@ -168,3 +170,80 @@ def test_quadratic_roots_with_parameters_are_distributed() -> None:
     m = Symbol('m')
     found = solveset(Eq(2/(k + m)**2 - 2*cos(k*pi/2)/k**2, 0), m, Complexes)
     assert str(found) == '{-k - k/sqrt(cos(pi*k/2)), -k + k/sqrt(cos(pi*k/2))}'
+
+
+def test_systems_with_float_coefficients_keep_their_solutions() -> None:
+    # sympy/sympy#31275 V254: the float roots were substituted into the equations, the rounding error
+    # they leave refuted them, and solve_system([y**2 - 2.0, x], [x, y]) was []. A float is the rational
+    # number it stores: the exact system is solved and checked, the solutions are written with floats
+    import math
+
+    from sympy_extras.core import Float
+    from sympy_extras.core.evalf import to_complex
+    x, y = Symbol('x'), Symbol('y')
+
+    def values(system: list[Expr]) -> list[tuple[complex, complex]]:
+        solutions = solve_system(system, [x, y])
+        assert solutions is not None
+        assert all(isinstance(s[y], Float) for s in solutions)
+        return [(to_complex(s[x]), to_complex(s[y])) for s in solutions]
+
+    circle = [((x - 5)**2/250000 + (y - 5.0/10)**2/250000) - 1, x]
+    root = math.sqrt(249975)
+    found = values(circle)
+    assert len(found) == 2 and all(px == 0 for px, _ in found)
+    assert abs(found[0][1] - (0.5 - root)) < 1e-9 and abs(found[1][1] - (0.5 + root)) < 1e-9
+    found = values([y**2 - 2.0, x])
+    assert len(found) == 2 and all(px == 0 for px, _ in found)
+    assert abs(found[0][1] + math.sqrt(2)) < 1e-14 and abs(found[1][1] - math.sqrt(2)) < 1e-14
+    # (this one was found before the fix: its roots happened to pass)
+    found = values([y**2 - y - 2.5, x])
+    assert abs(found[0][1] - (0.5 - math.sqrt(11)/2)) < 1e-14 and abs(found[1][1] - (0.5 + math.sqrt(11)/2)) < 1e-14
+    # the precision of the floats of the system is the precision of the solutions
+    precise = solve_system([y**2 - Float('2.0', 30), x], [x, y])
+    assert precise is not None and len(precise) == 2
+    assert str(precise[1][y]).startswith('1.4142135623730950488016887242')
+    # an inconsistent system stays without solutions
+    assert solve_system([x**2 + 1.0, x - 1], [x]) == []
+
+
+def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
+    # sympy/sympy#31275 V261: solve_equation(4*x*(1 - a*sqrt(x)), x) was [0, a**(-2)], and a**(-2) is a
+    # root only where a*sqrt(a**(-2)) = 1 (not at a = -1: 4*(1 + 1) = 8). A root which values of the
+    # parameters refute is the case Piecewise((root, Eq(residual, 0)), (nan, True))
+    from sympy_extras.core import Integer, as_expr
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair
+    p = Symbol('p', positive=True)
+    f = 4*x*(1 - a*sqrt(x))
+    found = solve_equation(f, x)
+    assert found is not None and len(found) == 2 and found[0] == 0
+    case = found[1]
+    assert isinstance(case, Piecewise) and case != a**(-2)
+    # at a = 2 the case is the root 1/4, at a = -1 it is no number: f(1) = 8
+    assert case.subs(a, Integer(2)) == Rational(1, 4) and f.subs({x: Rational(1, 4), a: Integer(2)}) == 0
+    assert case.subs(a, Integer(-1)) == nan and f.subs({x: Integer(1), a: Integer(-1)}) == 8
+    # the condition holds exactly where the root solves the equation (with complex values the condition
+    # stays an unevaluated Eq of numbers: its two sides are compared numerically here)
+    for g in (f, sqrt(x) - a, a*sqrt(x) - b, x - sqrt(a*x), 1/sqrt(x) - a, sqrt(x - 1) - a*x):
+        roots = solve_equation(g, x)
+        assert roots is not None and any(isinstance(r, Piecewise) for r in roots), g
+        for r in roots:
+            if not isinstance(r, Piecewise):
+                continue
+            pair = r.args[0]
+            assert isinstance(pair, ExprCondPair) and isinstance(pair.cond, Eq)
+            for values in ({a: Integer(2), b: Integer(3)}, {a: Integer(-2), b: Integer(3)}, {a: -I, b: 1 + I},
+                           {a: 1 + I, b: Rational(-1, 3)}, {a: Rational(1, 3), b: -2 - I}):
+                claimed = abs(to_complex(as_expr(pair.cond.lhs - pair.cond.rhs).subs(values))) < 1e-12
+                solves = abs(to_complex(g.subs(x, pair.expr).subs(values))) < 1e-12
+                assert claimed == solves, (g, r, values)
+    # the candidates without their conditions, for a caller which verifies its results
+    assert solve_equation(f, x, cases=False) == [0, a**(-2)]
+    # a root which holds for every value of the parameters stays as it is: the assumptions decide,
+    # the roots of polynomials are not cases, nor the principal values of the inverse functions
+    assert solve_equation(4*x*(1 - p*sqrt(x)), x) == [0, p**(-2)]
+    assert solve_equation(sqrt(x) - sqrt(a), x) == [a]
+    assert solve_equation(x**2 - a, x) == [-sqrt(a), sqrt(a)]
+    assert solve_equation(log(x) - a, x) == [exp(a)]
+    assert solve_equation(sqrt(x) + p, x) == []

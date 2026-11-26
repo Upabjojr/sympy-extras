@@ -72,3 +72,27 @@ def test_branch_factors_of_polar_arguments_match_sympy() -> None:
             for x in points:
                 got = str(to_sympy(ours(expr_from_sympy(s), expr_from_sympy(x)), evaluate=False))
                 assert got == str(theirs(s, x)), (theirs.__name__, s, x)
+
+
+def test_values_of_the_closed_forms_at_half_integers_keep_their_digits() -> None:
+    # sympy/sympy#31275 V102: lowergamma(77/2, 6) is C*sqrt(pi)*(erf(sqrt(6)) - K*sqrt(6)*exp(-6)/sqrt(pi)),
+    # a difference of two numbers equal to 18 digits; evalf did not raise its working precision and gave
+    # 6.90074195764270e+25 (5 right digits), and 68993824145846799463176852.9389 for 30 digits
+    import mpmath
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import LowerGamma
+    h = Rational(77, 2)
+    with mpmath.workdps(50):
+        s = mpmath.mpf(77)/2
+        lower = mpmath.gammainc(s, 0, 6)
+        upper = mpmath.gammainc(s, 6, mpmath.inf)
+        upper_negative = mpmath.gammainc(-s, 6, mpmath.inf)
+        lower_negative = mpmath.gamma(-s) - upper_negative
+        expected = [(lowergamma(h, 6), lower), (uppergamma(h, 6), upper), (uppergamma(-h, 6), upper_negative),
+                    (lowergamma(-h, 6), lower_negative), (LowerGamma(h, Integer(6)), lower)]
+        for e, value in expected:
+            for digits in (15, 30):
+                found = e.evalf(digits)
+                with mpmath.workdps(digits + 10):
+                    assert abs(mpmath.mpf(str(found)) - value) <= abs(value)*mpmath.mpf(10)**(2 - digits), (e, digits)
+    assert abs(to_complex(lowergamma(h, 6)) - 6.89938241458468e+25) < 1e12

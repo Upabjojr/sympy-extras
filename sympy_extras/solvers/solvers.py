@@ -30,6 +30,14 @@ zero (by the assumptions with the symbols positive, as ``checksol`` with
 ``posify``, and by reliable numerical values when it is a number); a
 candidate which cannot be decided is kept.
 
+A root with parameters of an equation with radicals of the unknown is
+tried at small values of the parameters, within their assumptions: when
+one of them refutes it, the root holds under a condition and is returned
+as the case ``Piecewise((root, Eq(residual, 0)), (nan, True))``
+(``solve_equation(sqrt(x) - a, x)`` is ``a**2`` where ``sqrt(a**2) = a``;
+SymPy's ``solve`` gives ``a**2``). No such case is made without the
+numerical checks of the settings, nor for an equation without radicals.
+
 :func:`solve_system` solves a system of equations for some unknowns by
 substitution (the method of SymPy's ``nonlinsolve`` for the systems which
 are not linear): an equation polynomial in an unknown is solved for it,
@@ -78,7 +86,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import Float, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -786,14 +794,19 @@ def _solve(f: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
     return result
 
 
-def solve_equation(f: Expr, x: Symbol) -> Optional[list[Expr]]:
+def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` for ``x`` (SymPy's ``solve(f, x)``), in
     the order of :func:`~sympy_extras.core.sorting.default_sort_key`;
     ``None`` when no method applies (see the module).
 
     Two solutions or fewer are simplified, as SymPy's ``solve`` does; the
     solutions contradicting the assumptions of ``x`` (an integer ``x``)
-    are dropped, as with SymPy's ``check_assumptions``.
+    are dropped, as with SymPy's ``check_assumptions``. A root of an
+    equation with radicals which holds for some values of the parameters
+    only is a ``Piecewise`` with its condition (see the module); with
+    ``cases=False`` it is returned as SymPy's ``solve`` returns it,
+    without its condition: a candidate, for a caller which verifies what
+    it makes of the roots (the complete integrals of ``charpit``).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import exp
@@ -803,6 +816,9 @@ def solve_equation(f: Expr, x: Symbol) -> Optional[list[Expr]]:
     [0, log(2)]
     >>> solve_equation(x**3 - 1, x)
     [1, -1/2 - sqrt(3)*I/2, -1/2 + sqrt(3)*I/2]
+    >>> from sympy_extras.core import sqrt
+    >>> solve_equation(sqrt(x) - a, x)
+    [Piecewise((a**2, Eq(-a + sqrt(a**2), 0)), (nan, True))]
     """
     from sympy_extras.core.assumptions import check_assumptions
     found = _solve(f, x, 0)
@@ -811,7 +827,88 @@ def solve_equation(f: Expr, x: Symbol) -> Optional[list[Expr]]:
     if len(found) <= 2:
         found = _distinct([_simplified(v) for v in found])
     found = [v for v in found if check_assumptions(v, x) is not False]
+    if cases:
+        found = _distinct([w for w in [_under_its_condition(f, x, v) for v in found] if w is not None])
     return sorted(found, key=default_sort_key)
+
+
+def _parameter_samples(parameters: Sequence[Symbol]) -> list[dict[Basic, Basic]]:
+    """Values of the parameters at which a root is tried: small numbers
+    in every direction of the plane, within the assumptions of each
+    parameter (none for a parameter which admits no value of the pool)."""
+    from sympy_extras.core.assumptions import check_assumptions
+    from sympy_extras.core.numbers import I
+    pool: list[Expr] = [Rational(1, 2), Rational(-1, 2), I/2, -I/2, Rational(1, 3) + I/4, Rational(-1, 3) + I/4,
+                        Rational(-1, 4) - I/3, Rational(1, 4) - I/3, _ONE, -_ONE, Integer(2), Integer(-2),
+                        Rational(2, 3), Rational(-3, 4)]
+    allowed: list[list[Expr]] = []
+    for q in parameters:
+        values = [v for v in pool if check_assumptions(v, q) is True]
+        if not values:
+            return []
+        allowed.append(values)
+    samples: list[dict[Basic, Basic]] = []
+    for k in range(max(len(values) for values in allowed)):
+        # (the parameters go through their values at different steps, not to be equal in every sample)
+        sample: dict[Basic, Basic] = {q: values[(k*(j + 1) + 3*j) % len(values)]
+                                      for j, (q, values) in enumerate(zip(parameters, allowed))}
+        if sample not in samples:
+            samples.append(sample)
+    return samples
+
+
+def _has_radical_of(f: Expr, x: Symbol) -> bool:
+    """Whether ``x`` occurs in ``f`` under a root (a power with an
+    exponent which is a rational number and no integer)."""
+    for power in f.atoms(Pow):
+        if isinstance(power, Pow) and power.base.has(x) and isinstance(power.exp, Rational) and power.exp.q != 1:
+            return True
+    return False
+
+
+def _under_its_condition(f: Expr, x: Symbol, v: Expr) -> Optional[Expr]:
+    """A root with parameters of an equation with radicals of ``x`` which
+    is a root for some values of the parameters only, as the case
+    ``Piecewise((v, Eq(residual, 0)), (nan, True))``; the root itself
+    when no value of the parameters tried refutes it, ``None`` when its
+    condition is false.
+
+    Removing a radical is no equivalence: ``a**(-2)`` solves ``1 -
+    a*sqrt(x) = 0`` where ``a*sqrt(a**(-2)) = 1`` only, and SymPy's
+    ``checksol`` with ``posify`` keeps it for every ``a``
+    (sympy/sympy#31275 V261). The equations without radicals are not
+    looked at: their roots are the principal values of the inverse
+    functions, as the module says."""
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.core.relational import eq
+    from sympy_extras.core.logic import BooleanFalse, BooleanTrue
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    if not settings.numerical_checks or not v.free_symbols or v.has(Piecewise) or not _has_radical_of(f, x):
+        return v
+    try:
+        residual = _subs(f, x, v)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return v
+    if x in residual.free_symbols or zero_truth(residual) is True:
+        return v
+    parameters = sorted(residual.free_symbols, key=default_sort_key)
+    refuted = False
+    for sample in _parameter_samples(parameters):
+        try:
+            value = _expr(residual.subs(sample))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if value.is_number and value.is_finite is not False and _numeric_truth(value) is False:
+            refuted = True
+            break
+    if not refuted:
+        return v
+    condition = eq(residual, _ZERO)
+    if isinstance(condition, BooleanFalse):
+        return None
+    if isinstance(condition, BooleanTrue):
+        return v
+    return Piecewise((v, condition), (nan, True))
 
 
 # ---------------------------------------------------------------------------
@@ -857,6 +954,25 @@ def _numerators(equations: Sequence[Expr]) -> list[Expr]:
         if n != _ZERO and n not in result:
             result.append(n)
     return result
+
+
+def _float_digits(equations: Sequence[Expr]) -> Optional[int]:
+    """The largest precision, in decimal digits, of the floats of the
+    equations, ``None`` without floats."""
+    digits: Optional[int] = None
+    for e in equations:
+        for atom in e.atoms(Float):
+            if isinstance(atom, Float) and (digits is None or atom.dps > digits):
+                digits = atom.dps
+    return digits
+
+
+def _without_floats(e: Expr) -> Expr:
+    """The expression with every float replaced by the rational number it
+    stores."""
+    rule: dict[Basic, Basic] = {atom: number_from_fraction(atom.as_fraction())
+                                for atom in e.atoms(Float) if isinstance(atom, Float)}
+    return _expr(e.xreplace(rule)) if rule else e
 
 
 def _nonzero_constant(e: Expr, unknowns: Sequence[Symbol]) -> bool:
@@ -990,6 +1106,16 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
     >>> solve_system([x**2 + 1, x - 1], [x])
     []
     """
+    digits = _float_digits(equations)
+    if digits is not None:
+        # a float is the rational number it stores (the policy of the matrices): the exact system is
+        # solved and checked, the solutions are written with floats. A float root substituted into the
+        # equations leaves a rounding error, and every solution of [y**2 - 2.0, x] was refuted
+        # (sympy/sympy#31275 V254)
+        exact = solve_system([_without_floats(e) for e in equations], unknowns)
+        if exact is None:
+            return None
+        return [{u: v.evalf(digits) for u, v in s.items()} for s in exact]
     unknowns_ = list(unknowns)
     system = _numerators(equations)
     basis = _groebner(system, unknowns_)

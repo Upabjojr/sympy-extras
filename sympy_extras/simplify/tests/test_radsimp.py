@@ -99,3 +99,29 @@ def test_radsimp_of_a_power_three_halves() -> None:
         for values in ({x: Integer(3), y: Integer(-2)}, {x: Integer(5), y: Integer(7)}):
             left, right = to_complex(f.subs(values)), to_complex(simpler.subs(values))
             assert abs(left - right) < 1e-12, (f, simpler)
+
+
+def test_collect_keeps_the_exponentials_it_does_not_collect() -> None:
+    # sympy/sympy#31275 V217: collect parsed exp(a/4) to (exp(a), 1/4) and wrote the terms it had not
+    # collected back as exp(a)**(1/4), another function of a complex a (SymPy 1.14 too); series() ends
+    # with collect, so exp(z + a/4).series(z, 0, 2) was exp(a/4) + z*exp(a)**(1/4) + O(z**2) and the
+    # residue of exp(z)/(z - I*pi*a/4)**3 was exp(I*pi*a)**(1/4)/2, of the wrong sign at a = 5
+    import cmath
+
+    from sympy_extras.core import I, Integer, Pow, Rational, pi
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.series.residues import residue
+    z, a, u, v = Symbol('z'), Symbol('a'), Symbol('u'), Symbol('v')
+    wrong = Pow(exp(a), Rational(1, 4))
+    assert collect(z*exp(a/4) + z*a, z) == z*(a + exp(a/4))
+    assert collect_dict(u*exp(a/4)*z + v*exp(a/4)*z**2, z) == {z: u*exp(a/4), z**2: v*exp(a/4)}
+    # the terms which are collected keep their form too
+    assert not collect(u*z*exp(a/4) + v*z*exp(a/4), [exp(a), z]).has(wrong)
+    # a power of an exponential which is given stays what it is
+    assert collect(z*wrong + z*a, z) == z*(a + wrong)
+    series = exp(z + a/4).series(z, 0, 2)
+    assert series.removeO() == exp(a/4) + z*exp(a/4)
+    assert not exp(z + I*pi*a/4).series(z, 0, 3).has(Pow(exp(I*pi*a), Rational(1, 4)))
+    r = residue(exp(z)/(z - pi*I/4*a)**3, z, I*pi*a/4)
+    assert r == exp(I*pi*a/4)/2
+    assert abs(to_complex(r.subs(a, Integer(5))) - cmath.exp(5j*cmath.pi/4)/2) < 1e-12

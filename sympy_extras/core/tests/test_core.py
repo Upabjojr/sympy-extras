@@ -1185,6 +1185,59 @@ def test_subs_does_not_capture_a_bound_variable_of_subs() -> None:
     assert Subs(z + y, y, x).subs(x, y) == Subs(z + y, y, y)
 
 
+def test_evalf_of_a_sum_which_cancels_has_the_digits_asked() -> None:
+    # sympy/sympy#31275 V102: evalf worked with 20 guard bits whatever the sum lost by cancellation:
+    # exp(pi*sqrt(163)) - 262537412640768744 was 0.000915527343750000 (it is -7.49927402801814e-13),
+    # sqrt(10**40 + 1) - 10**20 and sin(10**-20) - 10**-20 were 0.0. The working precision is raised
+    # by the bits lost, as SymPy's evalf_add does
+    import mpmath
+    from sympy_extras.functions import exp, sin
+    small = Rational(1, 10**20)
+    cases = [(exp(pi*sqrt(163)) - 262537412640768744, lambda: mpmath.exp(mpmath.pi*mpmath.sqrt(163)) - 262537412640768744),
+             (sqrt(10**40 + 1) - 10**20, lambda: mpmath.sqrt(mpmath.mpf(10)**40 + 1) - mpmath.mpf(10)**20),
+             (sin(small) - small, lambda: mpmath.sin(mpmath.mpf(10)**-20) - mpmath.mpf(10)**-20),
+             (pi*I + exp(50) - exp(50)*(1 + small), lambda: mpmath.mpc(-mpmath.exp(50)/mpmath.mpf(10)**20, mpmath.pi))]
+    for e, value in cases:
+        for digits in (15, 30):
+            found = e.evalf(digits)
+            with mpmath.workdps(200):
+                expected = value()
+                re, im = found.as_real_imag()
+                got = mpmath.mpc(mpmath.mpf(str(re)), mpmath.mpf(str(im)))
+                assert abs(got - expected) <= abs(expected)*mpmath.mpf(10)**(2 - digits), (e, digits)
+    # a sum which is exactly zero is not known to be: a number below any digit asked, or 0
+    hidden = (sqrt(2) + 1)**2 - 3 - 2*sqrt(2)
+    assert abs(hidden.evalf()) < Rational(1, 10**60)
+
+
+def test_subs_is_equal_whatever_its_bound_variable() -> None:
+    # sympy/sympy#31275 V238: every differentiation of F(u/x) makes Subs(Derivative(F(xi), xi), xi, u/x)
+    # with a new dummy xi, and two of them were different nodes: F(u/x).diff(u) != F(u/x).diff(u), their
+    # difference was not 0. The bound variable is not part of the value (SymPy: canonical variables)
+    import pickle
+    from sympy_extras.core import Subs
+    x, y, u = Symbol('x'), Symbol('y'), Symbol('u')
+    F = Function('F')
+    d1, d2 = F(u/x).diff(u), F(u/x).diff(u)
+    assert d1 == d2 and hash(d1) == hash(d2) and d1 - d2 == 0 and len({d1, d2}) == 1
+    assert d1.compare(d2) == 0
+    assert F(u/x).diff(u, 2) == F(u/x).diff(u).diff(u)
+    assert Subs(x**2, x, 1) == Subs(y**2, y, 1) and hash(Subs(x**2, x, 1)) == hash(Subs(y**2, y, 1))
+    assert Subs(F(x, y), (x, y), (1, 2)) == Subs(F(y, x), (y, x), (1, 2))
+    # what differs stays different: the point, the role of the variables, a free symbol, the assumptions
+    assert Subs(x**2, x, 1) != Subs(y**2, y, 2)
+    assert Subs(x*y, x, 1) != Subs(x*y, y, 1)
+    assert Subs(F(x, y), (x, y), (1, 2)) != Subs(F(x, y), (y, x), (1, 2))
+    free = Symbol('_0')
+    assert Subs(x + free, x, 1) != Subs(free + free, free, 1) and Subs(x + free, x, 1) == Subs(y + free, y, 1)
+    assert Subs(F(Dummy('p', positive=True)**2), x, 1) != Subs(F(Dummy('p')**2), x, 1)
+    assert Subs(F(Symbol('p', positive=True)), Symbol('p', positive=True), 1) != Subs(F(x), x, 1)
+    # the node keeps the variable it was given
+    assert Subs(x**2, x, 1).variables == (x,) and Subs(x**2, x, 1).args[0] == x**2
+    copy = pickle.loads(pickle.dumps(d1))
+    assert copy == d1 and hash(copy) == hash(d1)
+
+
 def test_wrapped_atoms_of_sympy_keep_their_data() -> None:
     # an object of SymPy without arguments was rebuilt from them: Str('A'), the name of a MatrixSymbol, as Str(),
     # so that from_sympy(MatrixSymbol('A', 2, 2)).args raised TypeError("Str.__new__() missing 1 required positional
