@@ -180,6 +180,27 @@ def test_all_branches_of_an_equation_nonlinear_in_the_derivative() -> None:
     assert [(X.xi, X.eta) for X in symmetries(cubic, y, 2)] == [((x,), (-3*Y/2,))]
 
 
+def test_invariance_conditions_of_issues_71_and_72() -> None:
+    # issue #72: the invariance condition is the remainder of pr X(F) modulo F in y', not pr X(F) at
+    # one root: it vanishes for the scaling and not for the symmetries of the branch y' = 1
+    jets = JetSpace([y])
+    Y = jets.u[0]
+    eq = y*y.diff(x)**2 - (y - x)*y.diff(x) - x
+    assert infinitesimal_condition(eq, y, Symmetry(jets, [x], [Y])) == [Integer(0)]
+    for xi, eta in [(Integer(0), Integer(1)), (Integer(1), Integer(0))]:
+        condition = infinitesimal_condition(eq, y, Symmetry(jets, [xi], [eta]))
+        assert len(condition) == 1 and condition[0] != 0
+    # issue #71: the unevaluated Derivative(u**2*u_x, x) in the condition, the determining system
+    # and its Janet basis (u -> u + c had the condition 0; the algebra has dimension 4)
+    diffusion = JetSpace([u])
+    div = u.diff(t) - Derivative(u**2*u.diff(x), x)
+    shift = infinitesimal_condition(div, u, Symmetry(diffusion, [0, 0], [1]))
+    assert len(shift) == 1 and shift[0] != 0
+    assert infinitesimal_condition(div, u, Symmetry(diffusion, [x, 0], [diffusion.u[0]])) == [Integer(0)]
+    assert symmetry_janet_basis(div, u).dimension == 4
+    assert len(determining_system(div, u)[0]) == len(determining_system(expand(div.doit()), u)[0])
+
+
 def test_all_branches_of_an_equation_not_polynomial_in_the_derivative() -> None:
     # issue #72: an equation which is not polynomial in y' was solved for
     # its first root, and the symmetries of that branch came out (all nine

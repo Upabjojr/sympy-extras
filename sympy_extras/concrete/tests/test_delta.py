@@ -88,3 +88,23 @@ def test_delta_sum_asks_for_a_solution_on_the_lattice_of_the_index() -> None:
     p, w = Symbol('p', integer=True), Symbol('w', integer=True)
     halves = deltasummation(KroneckerDelta(p, 2*w), (w, Integer(0), Integer(5)))
     assert halves.subs(p, 3) == 0 and halves.subs(p, 4) == 1 and halves.subs(p, 12) == 0
+
+
+def test_nested_delta_sum_asks_for_an_integer_in_the_range() -> None:
+    # sympy/sympy#31275, V47, line 648 of SymPy's test: its
+    # Sum(Sum(KroneckerDelta(k, m), (m, 1, 3)), (n, 1, 3)).doit() is
+    # 3*Piecewise((1, (1 <= k) & (k <= 3)), (0, True)), which is 3 at k = 3/2
+    from sympy_extras.core import Integer, Rational, oo as inf
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import KroneckerDelta
+    u, v, m = Symbol('u'), Symbol('v'), Symbol('m')
+    inner = Sum(KroneckerDelta(v, m), (m, Integer(1), Integer(3)))
+    for nested in (Sum(inner, (u, Integer(1), Integer(3))).doit(),
+                   summation(summation(KroneckerDelta(v, m), (m, Integer(1), Integer(3))), (u, Integer(1), Integer(3)))):
+        for value in (1, 2, 3):
+            assert nested.subs(v, value) == 3
+        for point in (Rational(1, 2), Rational(3, 2), Integer(0), Integer(4)):
+            assert nested.subs(v, point) == 0
+    # line 643: the plain sum through Sum.doit
+    plain = Sum(KroneckerDelta(u, v), (u, -inf, inf)).doit()
+    assert plain.subs(v, Rational(1, 2)) == 0 and plain.subs(v, -5) == 1

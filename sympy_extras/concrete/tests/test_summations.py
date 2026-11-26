@@ -239,6 +239,11 @@ def test_reversed_infinite_sums_follow_karr_convention() -> None:
     assert summation(Rat(1, 2)**t, (t, inf, Integer(-1))) == -2
     assert summation(1/t, (t, inf, Integer(0))) == -inf
     assert summation(Integer(-1)**t/(2*t + 1), (t, inf, Integer(-1))) == -pi/4
+    # line 151 of SymPy's test, which pins sin(c): minus the sine series
+    from sympy_extras.functions import sin as sin_
+    sine_terms = Integer(-1)**t*c**(2*t + 1)/factorial_(2*t + 1)
+    assert summation(sine_terms, (t, inf, Integer(-1))) == -sin_(c)
+    assert Sum(sine_terms, (t, inf, Integer(-1))).doit() == -sin_(c)
     reversed_zeta = summation(1/t**s, (t, inf, Integer(0)))
     assert isinstance(reversed_zeta, NativePiecewise) and reversed_zeta.args[0].expr == -zeta(s)
     assert eval_sum_residue(1/(t**2 + 1), (t, inf, Integer(-1))) == -Rat(1, 2) - pi/(2*tanh(pi))

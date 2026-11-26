@@ -130,6 +130,14 @@ def test_issue_74_native() -> None:
     # z**2 is 2*re(z)*im(z) > pi, that of log(exp(z**2)) is in (-pi, pi]
     assert ask(Eq(log(exp(z**2)), z**2), A) is False
     assert ask(Q.real(z), A) is False and ask(Eq(im(z), 0), A) is False
+    # the facts themselves, for each of the five functions: no variable under them is made real
+    # (z = 2*I has arg(z) > 1, z = -I has im(conjugate(z)) > 0), the ones outside are
+    from sympy_extras.functions import arg, conjugate
+    for hidden in (A, arg(z) > 1, im(conjugate(z)) > 0, abs_(z) < 1):
+        assert Facts(hidden).real == set(), hidden
+        assert ask(Q.real(z), hidden) is not True, hidden
+    assert Facts(x + abs_(z) > 0).real == {x}
+    assert ask(Q.real(x), x + abs_(z) > 0) is True and ask(Q.real(z), x + abs_(z) > 0) is None
     assert ask(Q.real(z), abs_(z) < 1) is None
     assert ask(Q.real(x), x*y > 0) is True                # x appears algebraically
     # (2) p | ~p with a membership

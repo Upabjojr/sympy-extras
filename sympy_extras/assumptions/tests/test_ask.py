@@ -240,6 +240,7 @@ def test_issue_74() -> None:
     # None before, while ask(Eq(im(z), 0), A) was False
     assert ask(Q.real(z), A) is False and ask(Eq(im(z), 0), A) is False
     assert ask(element(x, S.Reals) | ~element(x, S.Reals)) is True
+    assert ask(element(x, S.Integers) | ~element(x, S.Integers)) is True
     assert ask(Eq(x, 0) | Eq(y, 0), Eq(x*y, 0)) is True
     assert ask(element(x, S.Reals), Eq(x*y, 0)) is None
     X = MatrixSymbol('X', 2, 2)
@@ -248,6 +249,7 @@ def test_issue_74() -> None:
     assert ask(Q.gt(X, 3) & Q.lt(X, 2)) is None
     xe = Symbol('xe', extended_real=True)
     assert ask(element(1/x, S.Reals), element(x, S.Reals)) is None
+    assert ask(element(x**-2, S.Reals), element(x, S.Reals)) is None
     assert ask(element(tan(x), S.Reals), element(x, S.Reals)) is None
     assert ask(element(Abs(1/x), S.Reals), element(x, S.Reals)) is None
     assert ask(element(xe, S.Reals)) is None

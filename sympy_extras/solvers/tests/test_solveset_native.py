@@ -37,6 +37,15 @@ def test_real_inequalities() -> None:
     assert isinstance(found, Interval) and found.left_open and found.right_open
 
 
+def test_negative_powers_of_a_root_exclude_the_zero_of_the_radicand() -> None:
+    # sympy/sympy#31275, V252: [0, 1) and [0, oo) before, the cleared relation holding at x = 0 where
+    # 1/sqrt(x) and 1/x**(1/3) are not defined (through solveset; solve_transcendental has its own test)
+    assert solveset(1/sqrt(x) > 1, x, Reals) == interval(0, 1, True, True)
+    assert solveset(sqrt(x) + 1/x**Rational(1, 3) > 1, x, Reals) == interval(0, oo, True, True)
+    # a root which is not in a denominator keeps its endpoint
+    assert solveset(sqrt(x) < 1, x, Reals) == interval(0, 1, False, True)
+
+
 def test_unsolved_relations_are_condition_sets() -> None:
     assert isinstance(solveset(Eq(x, cos(x)), x, Reals), ConditionSet)
     assert isinstance(solveset(x**2/4 - cos(x) >= 0, x, Reals), ConditionSet)

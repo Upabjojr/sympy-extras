@@ -46,6 +46,14 @@ def test_real_unknowns_and_domains() -> None:
     assert isinstance(found, Union) and all(isinstance(piece, type(interval(0, 1))) for piece in found.args)
 
 
+def test_sympy_issue_31275_V252_negative_powers_of_a_root() -> None:
+    # [0, 1) and [0, oo) before: 1/sqrt(x) and 1/x**(1/3) are not defined at x = 0, which the relation
+    # with the denominators cleared included (the solver itself is tested in test_transcendental_native.py)
+    assert solve(1/sqrt(x) > 1, x, domain=Reals) == interval(0, 1, True, True)
+    from sympy_extras.core import oo
+    assert solve(sqrt(x) + 1/x**Rational(1, 3) > 1, x, domain=Reals) == interval(0, oo, True, True)
+
+
 def test_systems() -> None:
     found = solve([x**2 + y**2 - 1, x - y], [x, y], x > 0)
     assert isinstance(found, PointSet) and found == point_set(Tuple(sqrt(2)/2, sqrt(2)/2))
