@@ -397,6 +397,10 @@ fn has_pattern(e: &Basic, p: Function) -> bool {
 /// `e` with its nodes (the applications of `patterns`, all when empty)
 /// rewritten in terms of `target`, SymPy's name of it (`rewrite`).
 pub fn rewrite(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHints) -> PolyResult<Basic> {
+    if target == "tractable" || target == "intractable" {
+        // the rewrites of the limit algorithm, whole tree (SymPy's deep=True)
+        return crate::core::limits::rewrite_tractable(e, target == "intractable");
+    }
     if !PORTED_TARGETS.contains(&target)
         && !crate::functions::special::rewrites_bessel::TARGETS.contains(&target)
         && !crate::functions::special::rewrites_polynomials::TARGETS.contains(&target)
