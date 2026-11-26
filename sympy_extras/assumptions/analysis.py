@@ -58,7 +58,7 @@ from sympy_extras.core.numbers import (Float, I, ImaginaryUnit, Infinity, Intege
     number_from_fraction, oo)
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Asech, Asinh, Atanh, Cosh, Coth, Csch, Sech,
@@ -835,6 +835,12 @@ def sign_on(f: Expr, x: Symbol, domain: Set, depth: int = 1) -> Optional[Signs]:
     if not f.has(x):
         s = certified_sign(f)
         return None if s is None else frozenset([s])
+    if x.is_integer is True:
+        # the signs between the zeros are those of a continuous function of a real variable: an
+        # integer symbol stands for a real one here ((-1)**x for an integer x, real at every
+        # integer, had the one sign of its value at a sample point)
+        real = Dummy(x.name, real=True)
+        return sign_on(as_expr(f._xreplace_evaluated({x: real})), real, domain, depth)
     continuous = attempt(lambda: _continuous_on(f, x, domain), settings.timeout, native=True)
     if continuous is not True:
         return None

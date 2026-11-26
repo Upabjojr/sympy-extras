@@ -186,3 +186,37 @@ def test_stolz_cesaro_on_a_sum_against_the_other_factors() -> None:
         assert abs(math.log(size)*partial/size - first) < 2e-3 and abs(math.log(size)*weighted/size**2 - second) < 2e-3
     # a factor which is not known to be monotone is not taken for b
     assert limit_seq((2 + cos(m))*Sum(1/log(k + 1), (k, 1, m))*log(m)/m, m) is None
+
+
+def test_sympy_issue_31275_V214_convergent_sums() -> None:
+    # sympy/sympy#31275 V214, fifth pass: a convergent sum without a closed form was not found (None),
+    # and a quotient of two of them was oo, the limit of the quotient of their terms (Stolz and Cesàro
+    # without an unbounded denominator; SymPy's limit_seq(Sum(1/k**2, (k, 1, n))/Sum(1/k**3, (k, 1, n)), n)
+    # is oo too)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import besseli, zeta
+    f = 1/(k**2*log(k + 1))
+    g = 1/(k**3 + k + 1)
+    whole, other = Sum(f, (k, 1, oo)), Sum(g, (k, 1, oo))
+    assert limit_seq(Sum(f, (k, 1, n)), n) == whole
+    assert limit_seq(Sum(f, (k, 1, 2*n)), n) == whole
+    assert limit_seq(Sum(f, (k, 1, n))/Sum(g, (k, 1, n)), n) == whole/other
+    partial = sum(1/(j**2*math.log(j + 1)) for j in range(1, 2000))/sum(1/(j**3 + j + 1) for j in range(1, 2000))
+    assert abs(float((whole/other).evalf(15)) - partial) < 1e-3
+    assert limit_seq(Sum(1/k**2, (k, 1, n))/Sum(1/k**3, (k, 1, n)), n) == pi**2/(6*zeta(3))
+    assert limit_seq(Sum(f, (k, 1, n))**2 + 1/n, n) == whole**2
+    assert limit_seq(Sum(f, (k, 1, n))/n, n) == 0
+    # an infinite factor has the sign of the sum
+    assert limit_seq(n*Sum(f, (k, 1, n)), n) == oo
+    assert limit_seq(n**2*Sum(-f, (k, 1, n))/(n + 1), n) == -oo
+    assert limit_seq(Sum(1/k, (k, 1, n))/Sum(f, (k, 1, n)), n) == oo
+    assert limit_seq(Sum(1/k, (k, 1, n))*Sum(f, (k, 1, n))/log(n), n) == whole
+    assert limit_seq(Sum(sin(k)/k**2, (k, 1, n)), n) == Sum(sin(k)/k**2, (k, 1, oo))
+    assert limit_seq(Sum((-1)**k/k, (k, 1, n)), n) == -log(2)
+    # the limit which stayed left with the dummy index: Limit(... + besseli(0, 2), _n, oo)
+    # (SymPy raises AttributeError: 'TupleArg' object has no attribute 'as_independent')
+    assert limit_seq(Sum(1/factorial(k)**2, (k, 0, n)), n) == besseli(0, 2)
+    # the speed of convergence decides: by the closed form, or not found
+    assert limit_seq(n*(Sum(1/k**2, (k, 1, n)) - pi**2/6), n) == -1
+    assert limit_seq(n*(Sum(f, (k, 1, n)) - Sum(f, (k, 1, n + 1))), n) is None
+    assert limit_seq(Sum(f, (k, n, 2*n)), n) is None

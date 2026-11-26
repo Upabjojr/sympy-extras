@@ -3906,6 +3906,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017, #30902, #30900, #30844), on what the fourth pass left open:
+  - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
+    a sum without a closed form was not found (`None`), a limit which
+    stayed left with the dummy index of the algorithm
+    (`Limit(... + besseli(0, 2), _n, oo)` for `Sum(1/factorial(k)**2, (k,
+    0, n))`), and **a wrong limit** (SymPy's too): a quotient of two
+    convergent sums was the limit of the quotient of their terms (`oo`
+    for `Sum(1/(k**2*log(k + 1)), (k, 1, n))/Sum(1/(k**3 + k + 1), (k, 1,
+    n))`; SymPy's `limit_seq(Sum(1/k**2, (k, 1, n))/Sum(1/k**3, (k, 1,
+    n)), n)` is `oo`), the theorem of Stolz and Cesàro used without an
+    unbounded denominator. A sum `Sum(f(k), (k, a, u(n)))` which
+    converges (`concrete.convergence.is_convergent`) is a constant in the
+    limit, its closed form or the unevaluated `Sum(f(k), (k, a, oo))`:
+    the expression must be a quotient of polynomials in these constants
+    whose coefficients have finite limits (one infinite coefficient gives
+    the infinity of the sign of the sum); what depends on the speed of
+    convergence is found by the closed forms or not at all. Nothing else
+    is tried on an expression with a convergent sum, and the quotient of
+    the differences is not taken when the convergence of a sum is not
+    known. **Behaviour change**: limits which were `None` are found, and
+    some which were found by the quotient of the differences with a sum
+    whose convergence is not decided are `None`.
+  - `assumptions.analysis.sign_on` of a function of an **integer
+    symbol** took `(-1)**k`, real at every integer, for a continuous
+    function without zeros of the one sign of a sample point; the
+    alternating harmonic series with an integer index was then
+    divergent for `concrete.convergence.is_convergent` (`False`). An
+    integer symbol stands for a real variable there.
+
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
   - **A derivative of symbolic order**, `Derivative(f(x), (x, n))` and

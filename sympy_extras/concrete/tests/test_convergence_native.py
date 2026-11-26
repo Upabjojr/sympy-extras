@@ -97,3 +97,13 @@ def test_rewrite_as_factorial() -> None:
     # sign of a term
     assert binomial(2*n, n).rewrite(Factorial) == factorial(2*n)/factorial(n)**2
     assert gamma(n + 1).rewrite(Factorial) == factorial(n)
+
+
+def test_alternating_series_of_an_integer_index() -> None:
+    # found with sympy/sympy#31275 V214: with an integer symbol as index the alternating harmonic
+    # series was divergent (False), its terms taken for positive ones (sign_on of (-1)**k)
+    k = Symbol('k', integer=True)
+    assert is_convergent((-1)**k/k, k) is True
+    assert is_convergent((-1)**k/log(k + 1), k) is True
+    assert is_convergent((-1)**k, k) is False
+    assert is_convergent(1/k, k) is False
