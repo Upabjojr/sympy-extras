@@ -3924,6 +3924,11 @@ remove public functions. Breaking changes are listed here when they happen.
   evaluation of the printed tree was another number. It is printed as
   `alias=Symbol('a')`.
 
+- `pretty` of a `fractions.Fraction` and of containers of them
+  (sympy/sympy#30844): `pretty(Fraction(1, 2))` raised `TypeError:
+  'Fraction' object is not iterable`, while `latex` printed it. It is
+  the rational number, `1/2`; `Printable` includes `Fraction`.
+
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
