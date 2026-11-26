@@ -1344,6 +1344,14 @@ class _Integrator:
             strategies.remove(self._contours)
             strategies.insert(0, self._contours)
         strategies.append(self._split_powers)
+        if not mapped and depth == 0:
+            # exp(-s*x)*g(x) over (0, oo) by the theorems on Meijer
+            # G-functions before the antiderivatives and differentiation
+            # under the integral sign: for g = log(x + a), Shi(x), Chi(x)
+            # these spent the whole first half of the time limit, and the
+            # theorems, the last of the methods, then answered in a second
+            # (sympy/sympy#31275 V127, V133, V134)
+            strategies.append(self._laplace_theorems)
         # the antiderivative, bounded by a quarter of the time limit and
         # checked numerically, before the slow methods: 1/(cosh(n*t)**2 + 1)
         # over (0, 1) has one in a second, and differentiation under the
@@ -3162,14 +3170,25 @@ class _Integrator:
                 return self._finish(found)
         return None
 
+    def _laplace_theorems(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """``exp(-s*x)*g(x)`` over ``(0, oo)`` by the theorems on Meijer
+        G-functions (the first route of :meth:`_last`), under a sixteenth
+        of the time limit and checked numerically like there; what they
+        do not find at once is left to the other methods, and to
+        :meth:`_last` with its own budget."""
+        if a != 0 or b != oo or not any(isinstance(node, Exp) and node.has(x) for node in f.atoms(Exp)):
+            return None
+        return self._last(f, x, a, b, depth, False, 16)
+
     def _last(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int = 0,
-              endpoints: bool = True) -> Optional[ConditionalValue]:
+              endpoints: bool = True, share: int = 4) -> Optional[ConditionalValue]:
         """The last of the methods, where SymPy's ``integrate`` was: the
         Meijer G-function theorems (:func:`.meijerint.meijerint_definite`)
         and an antiderivative evaluated at the endpoints, in SymPy's order
         (the theorems first over an infinite range), each under a quarter
-        of the time limit and checked numerically."""
-        budget = None if settings.timeout is None else settings.timeout / 4
+        of the time limit (the limit divided by ``share``) and checked
+        numerically."""
+        budget = None if settings.timeout is None else settings.timeout / share
         infinite = a in (oo, -oo) or b in (oo, -oo)
         routes: list[Callable[[Expr, Symbol, Expr, Expr], Optional[ConditionalValue]]] = \
             [self._meijer_value, self._endpoint_value] if endpoints else [self._meijer_value]

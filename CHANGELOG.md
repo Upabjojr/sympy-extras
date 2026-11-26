@@ -152,6 +152,15 @@ remove public functions. Breaking changes are listed here when they happen.
   `(0, 2)` is `5 - sqrt(2) - sqrt(3)`, and `floor(3*sin(x))` over `(0, pi)`
   is `2*pi - 2*asin(1/3) - 2*asin(2/3)`. All three came back unevaluated
   before.
+- `sympy_extras.integrals.mellin`: the kernels `(sqrt(1 + x) + 1)**a/sqrt(1
+  + x)` and `(sqrt(1 + x) - 1)**a/sqrt(1 + x)` (sympy/sympy#31275 V137).
+  `mellin_transform((sqrt(x + b**2) - b)**a/sqrt(x + b**2), x, s)` for
+  `b > 0` is `2**(a + 2*s)*b**(a + 2*s - 1)*gamma(a + s)*gamma(1 - a -
+  2*s)/gamma(1 - s)` on the strip `-a < Re(s) < (1 - a)/2` (a Beta
+  integral by `x = b**2*sinh(2*v)**2`), real and positive where SymPy's
+  expected value had a factor `(-1)**(a + 1)`; it was `None`. The
+  companion with `+ b` has `gamma(s)` and `gamma(1 - a - s)` on `0 <
+  Re(s) < (1 - a)/2`.
 - `sympy_extras.integrals.residues.partial_period_integral` (and its
   SymPy face), used by `definite_integral`: rational functions of
   `sin(x)` and `cos(x)` with one real parameter over a part of a period
@@ -604,6 +613,16 @@ remove public functions. Breaking changes are listed here when they happen.
   `simplify=True` the relations are not simplified, SymPy's `deep`).
 
 ### Changed
+
+- `sympy_extras.integrals.definite`: `exp(-s*x)*g(x)` over `(0, oo)` goes
+  to the theorems on Meijer G-functions (under a sixteenth of the time
+  limit, checked numerically) before the antiderivatives and
+  differentiation under the integral sign (sympy/sympy#31275 V127, V133,
+  V134). The Laplace integrals of `log(t + a)`, `Shi(t)` and `Chi(t)`
+  spent the whole first half of the time limit on those methods before
+  the theorems, the last method, answered: 15, 19 and 21 s are now 1, 8
+  and 10 s, the values unchanged (what is left for `Shi` and `Chi` is
+  the quadrature of the numerical check).
 
 - `check_ode_solution` (`sympy_extras.solvers.ode` and its SymPy face)
   checks implicit solutions `Eq(F(x, y), G(x, y))` through their

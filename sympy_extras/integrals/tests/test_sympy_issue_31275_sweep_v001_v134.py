@@ -1,4 +1,4 @@
-"""Regression tests for the findings V83, V117-V132 of sympy/sympy#31275
+"""Regression tests for the findings V83, V117-V134 of sympy/sympy#31275
 in the integrals: the antiderivatives, the definite integrals and the
 Laplace transforms whose expected values in SymPy's tests are wrong, each
 checked here against mpmath's quadrature at sample values of the
@@ -11,16 +11,17 @@ import mpmath
 
 from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.concrete.summations import summation
-from sympy_extras.core import Float, I, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core import Float, I, Integer, Rational, S, Symbol, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import DiracDelta, Piecewise, besselj, cos, exp, sin
-from sympy_extras.integrals.definite import definite_integral
+from sympy_extras.functions import Chi, DiracDelta, Piecewise, Shi, besselj, cos, exp, log, sin
+from sympy_extras.integrals.definite import _Integrator, definite_integral
 from sympy_extras.integrals.indefinite import indefinite_integral
 from sympy_extras.integrals.integral import Integral, is_unevaluated
 from sympy_extras.integrals.laplace import transform
 from sympy_extras.integrals.meijerint import meijerint_inversion
+from sympy_extras.settings import configure
 
 x, t = Symbol('x'), Symbol('t')
 s, a, b = Symbol('s', positive=True), Symbol('a', positive=True), Symbol('b', positive=True)
@@ -258,3 +259,37 @@ def test_inverse_laplace_transforms_with_roots_of_the_variable() -> None:
         lambda p: 3/(root(p) + a0)**4)
     found = meijerint_inversion(1/(sqrt(s) + sqrt(a))**2, s, t)
     assert found is not None and meijerint_inversion(3/(sqrt(s) + a)**4, s, t) is not None
+
+
+def test_laplace_integrals_by_the_theorems_before_the_slow_methods() -> None:
+    # sympy/sympy#31275 V127, V133, V134
+    # the Laplace integrals of log(t + a), Shi(t) and Chi(t) were right but
+    # took 15 to 21 s: the antiderivatives and differentiation under the
+    # integral sign spent the first half of the time limit before the
+    # theorems on Meijer G-functions, the last of the methods, answered in
+    # a second. The theorems are now tried before them
+    integrator = _Integrator(None)
+    found = integrator._laplace_theorems(log(t + a)*exp(-s*t), t, Integer(0), oo, 0)
+    assert found is not None and found.condition == S.true
+    # V127: (log(a) - exp(a*s)*Ei(-a*s))/s, not SymPy's (s*log(a) - exp(s/a)*Ei(-s/a))/s**2
+    expected = float((mpmath.log(A0) - mpmath.exp(A0*S0)*mpmath.ei(-A0*S0))/S0)
+    assert abs(_number(found.value, VALUES) - expected) < 1e-12
+    assert abs(expected - _laplace(lambda u: mpmath.log(u + A0))) < 1e-10
+    assert transform(log(t + a), t, s) == found.value
+    # V133, V134: the values acoth(s)/s and -log(s**2 - 1)/(2*s), and the
+    # abscissa of convergence 1 (Shi(t) and Chi(t) grow like exp(t)/(2*t)),
+    # where SymPy's tests had -oo and s**2 > 1; the quadrature of the
+    # numerical check is what is left of the time (4 s each): not here
+    with configure(numerical_checks=False):
+        shi = integrator._laplace_theorems(Shi(t)*exp(-s*t), t, Integer(0), oo, 0)
+        chi = integrator._laplace_theorems(Chi(t)*exp(-s*t), t, Integer(0), oo, 0)
+    assert shi is not None and chi is not None
+    for at in (2, 3):
+        point: dict[Basic, Basic] = {s: Integer(at)}
+        assert abs(_number(shi.value, point) - float(mpmath.acoth(at)/at)) < 1e-12
+        assert abs(_number(chi.value, point) + float(mpmath.log(at**2 - 1)/(2*at))) < 1e-12
+    for found in (shi, chi):
+        assert found.condition.subs(s, 2) == S.true and found.condition.subs(s, Rational(1, 2)) == S.false
+    # not for a range which is not (0, oo), nor without an exponential
+    assert integrator._laplace_theorems(log(t + a)*exp(-s*t), t, Integer(0), Integer(1), 0) is None
+    assert integrator._laplace_theorems(1/(t**2 + a), t, Integer(0), oo, 0) is None
