@@ -100,14 +100,75 @@ def test_limit_of_hyper_at_a_pole_of_a_lower_parameter() -> None:
     with mpmath.workdps(40):
         assert abs(mpmath.hyp1f1(-1, -1 + tiny, 0.5) - 1.5) < 1e-8
     # what is not of these kinds is not found, and it does not raise: the argument outside the circle of
-    # convergence, an upper parameter tending to a nonpositive integer too, an argument tending to 0
-    # with the lower parameter (hyper([1], [x], x) tends to 2: its leading term was 1)
-    for e in [hyper([1, 1], [x], 2), hyper([x], [2*x], half), hyper([1], [x], x), hyper([1/x], [1], x)]:
+    # convergence (the cases with an upper parameter tending to a nonpositive integer too, an argument
+    # tending to 0 with the lower parameter and parameters tending to infinity, which were in this list,
+    # are found since the fifth pass: test_limit_of_hyper_fifth_pass)
+    for e in [hyper([1, 1], [x], 2)]:
         assert isinstance(limit(e, x, 0), Limit), e
-    for e in [hyper([1], [x], x), hyper([1/x], [1], x)]:
-        try:
-            e.as_leading_term(x)
-        except NotImplementedError:
-            continue
-        raise AssertionError(e)
     assert abs(mpmath.hyp1f1(1, tiny, tiny) - 2) < 1e-8
+
+
+def test_limit_of_hyper_fifth_pass() -> None:
+    # sympy/sympy#31017 C5, fifth pass: the limits with the variable in a parameter which stayed
+    # unevaluated, each against mpmath near the point
+    from sympy_extras.core import oo
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.functions import besseli, exp
+    half = Rational(1, 2)
+    tiny = mpmath.mpf(10)**-10
+    big = mpmath.mpf(10)**10
+
+    def close(value: Expr, numeric: mpmath.mpf, tolerance: float = 1e-7) -> bool:
+        return not value.has(x) and abs(complex(value.evalf(20)) - complex(numeric)) < tolerance
+
+    with mpmath.workdps(40):
+        # an upper parameter tending to -j and a lower one to -m, j <= m: the terms from z**(m + 1) on
+        # have the limit of (a + j)/(b + m) as a factor
+        assert limit(hyper([1, x - 1], [x - 2], half), x, 0) == 1
+        assert abs(mpmath.hyp2f1(1, tiny - 1, tiny - 2, 0.5) - 1) < 1e-7
+        found = limit(hyper([x], [2*x], half), x, 0)
+        assert close(found, mpmath.hyp1f1(tiny, 2*tiny, 0.5))
+        found = limit(hyper([x], [2*x], 1), x, 0)
+        assert found == half + exp(1)/2 and close(found, mpmath.hyp1f1(tiny, 2*tiny, 1))
+        assert limit(hyper([x**2 - 1], [x - 1], half), x, 0) == Rational(3, 2)
+        assert abs(mpmath.hyp1f1(tiny**2 - 1, tiny - 1, 0.5) - 1.5) < 1e-7
+        assert limit(hyper([x - 1], [x**2 - 1], half), x, 0) == oo
+        assert mpmath.hyp1f1(tiny - 1, tiny**2 - 1, 0.5) > 10**8
+        # an argument tending to 0 with the lower parameter
+        assert limit(hyper([1], [x], x), x, 0) == 2 and limit(hyper([1, 1], [2, x], x), x, 0) == Rational(3, 2)
+        assert abs(mpmath.hyper([1, 1], [2, tiny], tiny) - 1.5) < 1e-7
+        assert limit(hyper([1], [x**2], x), x, 0) == oo and limit(hyper([1], [x], x**2), x, 0) == 1
+        # analytic in the parameters at a fixed argument off the circle of convergence
+        assert limit(hyper([1, x], [2], 2), x, 0) == 1
+        assert abs(mpmath.hyp2f1(1, tiny, 2, 2) - 1) < 1e-7
+        assert limit(hyper([1, x - 2], [2], 3), x, 0) == 1 and abs(mpmath.hyp2f1(1, tiny - 2, 2, 3) - 1) < 1e-7
+        # parameters tending to infinity (confluence): the terms tend to those of the function of the other
+        # parameters at lim z*prod(A)/prod(B)
+        assert limit(hyper([1], [x], 1), x, oo) == 1 and abs(mpmath.hyp1f1(1, big, 1) - 1) < 1e-7
+        assert limit(hyper([x], [1], 1/x), x, oo) == besseli(0, 2)
+        assert abs(mpmath.hyp1f1(big, 1, 1/big) - mpmath.besseli(0, 2)) < 1e-7
+        assert limit(hyper([1/x], [2], x), x, 0) == besseli(1, 2)
+        assert limit(hyper([x], [2*x], 1), x, oo) == exp(half)
+        assert abs(mpmath.hyp1f1(big, 2*big, 1) - mpmath.exp(0.5)) < 1e-7
+        found = limit(hyper([1, x], [2], 1/(2*x)), x, oo)
+        assert close(found, mpmath.hyp2f1(1, big, 2, 1/(2*big)))
+        assert limit(hyper([1], [x**2], x), x, oo) == 1
+    # not found: no dominating series (the limit of the argument on the circle of convergence or
+    # outside), a difference which cancels (the series in a parameter is not known there)
+    for e in [hyper([1], [x], x), hyper([x], [x + 1], 1), hyper([1, x], [2], half), x*(hyper([1], [x], 1) - 1)]:
+        assert isinstance(limit(e, x, oo), Limit), e
+    assert isinstance(limit((hyper([1, x - 1], [x - 2], half) - 1)/x, x, 0), Limit)
+
+
+def test_series_of_hyper_in_a_parameter() -> None:
+    # found with sympy/sympy#31017 C5: the series was nan (hyperexpand wrote the function under the
+    # derivative as (2**(xi + 1) - 2)/xi, and Subs evaluated it at xi = 0)
+    from sympy_extras.core import nan
+    from sympy_extras.functions import log
+    half = Rational(1, 2)
+    series = hyper([x + 1, 1], [2], half).series(x, 0, 2)
+    assert not series.has(nan) and abs(complex(series.removeO().subs(x, 0).evalf(20)) - 2*mpmath.log(2)) < 1e-15
+    assert hyper([x, 1], [2], half).series(x, 0, 2).removeO() == 1 + x*(1 - log(2))
+    # the limit of a difference which cancels: oo*sign(11/16 - hyper((-2,), (3,), 1/2)) before
+    found = limit((hyper([x - 2], [3], half) - Rational(11, 16))/x, x, 0)
+    assert found.is_infinite is not True and not found.has(nan)

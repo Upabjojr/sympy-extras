@@ -3952,6 +3952,27 @@ remove public functions. Breaking changes are listed here when they happen.
     every function evaluated on its own) finds no difference left.
     **Behaviour change**: such results have cases, for integer symbols
     only (`generic=True` gives the result of before).
+  - Limits of `hyper` with the variable in a parameter (#31017 C5)
+    which stayed unevaluated: an upper parameter tending to a
+    nonpositive integer `-j` together with a lower one tending to `-m`,
+    `j <= m` (`limit(hyper((1, x - 1), (x - 2,), 1/2), x, 0)` is 1: the
+    terms from `z**(m + 1)` on have the limit of `(a + j)/(b + m)` as a
+    factor); an argument tending to 0 with the lower parameter
+    (`hyper((1,), (x,), x)` tends to 2); a fixed argument off the circle
+    of convergence, where the function is analytic in its parameters
+    (`hyper((1, x), (2,), 2)` tends to 1); and parameters tending to
+    infinity, by the confluence of the terms when a convergent series
+    dominates them (`hyper((x,), (1,), 1/x)` tends to `besseli(0, 2)`,
+    `hyper((x,), (2*x,), 1)` to `exp(1/2)`, `hyper((1,), (x,), 1)` to 1
+    at infinity). The values are in closed form when `hyperexpand` has
+    one, so that a difference which cancels is seen to: the limit of
+    `(hyper((x - 2,), (3,), 1/2) - 11/16)/x` at 0 was `oo*sign(11/16 -
+    hyper((-2,), (3,), 1/2))`. The series of `hyper` in a parameter
+    raises `NotImplementedError` where the function is not known to be
+    analytic (the limit then stays), and the series of `hyper((x + 1,
+    1), (2,), 1/2)` was `nan` (a closed form with a removable
+    singularity under the derivative). **Behaviour change**: these
+    limits are values where they were `Limit` nodes.
 
 - A fourth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the earlier passes left open:
