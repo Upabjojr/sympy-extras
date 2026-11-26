@@ -3930,6 +3930,20 @@ remove public functions. Breaking changes are listed here when they happen.
   the rational number, `1/2`; `Printable` includes `Fraction`.
 
 
+- A seventh pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017), on what the sixth pass left open:
+  - `concrete.convergence.is_convergent(1/(k*log(k + 1)*log(log(k + 2))),
+    k)` was `None` after 33 s (the time limit of the heuristic integrator
+    on an integral which is not elementary), and `-3/(k*log(2*k + 1))`
+    took 6.9 s in the limits of Raabe's and Bertrand's tests. The limit
+    comparison with Bertrand's series is now one with **the scale of the
+    iterated logarithms**, `P_j = k*log(k)*...*log_j(k)` for `j` up to 3
+    (`sum 1/P_j` diverges, `sum 1/(P_j*log_j(k))` converges, by Cauchy's
+    condensation test): divergence when `term*P_j` has a limit which is
+    not zero, absolute convergence when `term*P_j*log_j(k)` has a finite
+    one, the next level otherwise. A function of exponentials and
+    logarithms whose ratio test gives 1 is compared with the scale before
+    Raabe's test. Both are `False` in under a second.
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves
