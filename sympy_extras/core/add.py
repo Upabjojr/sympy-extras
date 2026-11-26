@@ -445,9 +445,9 @@ def _with_orders(stack: list[Expr]) -> Expr:
         if isinstance(o, Order):
             if o.expr.is_zero is True:
                 continue
-            if any(o1.contains(o) for o1 in order_factors):
+            if any(_absorbs(o1, o) for o1 in order_factors):
                 continue
-            order_factors = [o] + [o1 for o1 in order_factors if not o.contains(o1)]
+            order_factors = [o] + [o1 for o1 in order_factors if not _absorbs(o, o1)]
         else:
             others.append(o)
     rest = add(*others)
@@ -463,7 +463,7 @@ def _with_orders(stack: list[Expr]) -> Expr:
     newseq2: list[Expr] = [t for t in newseq if not any(_absorbs(o, t) for o in order_factors)]
     terms: list[Expr] = newseq2 + list(order_factors)
     for o in order_factors:
-        if o.contains(coeff):
+        if _absorbs(o, coeff):
             coeff = Integer(0)
             break
     terms.sort(key=compare_key)

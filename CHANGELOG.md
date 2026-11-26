@@ -3978,6 +3978,17 @@ remove public functions. Breaking changes are listed here when they happen.
     27. With a limit of the terms which is not 0 the expansion is not
     known and the limit stays (`x*(hyper((x,), (x + 1,), 1) - E)`).
     **Behaviour change**: values where there were `Limit` nodes.
+  - `(w**b*exp(w)).series(w, 0, 3)` with **an unconstrained symbol `b`**
+    raised `NotImplementedError('Not sure of sign of b')`, from the
+    comparison of the order terms `O(w**3)` and `O(w**(b + 3))` of the
+    product (SymPy answers `O(w**3)`, wrong for `b <= 2`). Neither is
+    known to contain the other: a sum keeps both, with the terms neither
+    is known to contain, and `series` returns them, `w**b + w**(b + 1) +
+    w**(b + 2)/2 + O(w**3) + O(w**(b + 3), w)`. The remainder is
+    `O(w**(b + 3))` whatever `b` is (`O(w**3)` alone would be wrong for a
+    negative `b`), and for an exponent known to be positive the result
+    is as before, with `O(w**3)`. `Order.contains` itself still raises
+    (Gruntz's algorithm refuses `log(n**a + n**b)/log(n)` by it).
 - A fifth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017, #30902, #30900, #30844), on what the fourth pass left open:
   - `series.limitseq.limit_seq` with **convergent sums** (#31275 V214):
