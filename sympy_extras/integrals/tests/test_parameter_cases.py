@@ -14,7 +14,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import true
 from sympy_extras.core.relational import eq
 from sympy_extras.functions import Piecewise, exp, log
-from sympy_extras.integrals.definite import _parameter_cases, _quadrature, definite_integral
+from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _pole_guard, _quadrature,
+                                             definite_integral)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
 
@@ -245,6 +246,24 @@ def test_cases_under_assumptions() -> None:
     assert _parameter_cases(1 / (t**2 - a - b), t, Integer(0), Integer(1), None) is None
     assert _parameter_cases(1 / (t**2 - c), t, Integer(0), Integer(1), None) is None
     assert _parameter_cases(1 / (t**2 + 1), t, Integer(0), a, None) is None
+
+
+def test_exact_pole_guard() -> None:
+    # #53: complete cases in a real parameter
+    # the guard of Integral(1/(x**2 - a*x + 1), (x, 0, 1)) was (re(a/2 -
+    # sqrt(a**2 - 4)/2) > 1) | (re(...) < 0) | Ne(im(...), 0) for each of
+    # the two poles, on the evidence of one sample: it is a < 2, each cell
+    # of the line of the parameter decided at its sample
+    f = 1 / (x**2 - a * x + 1)
+    integrator = _Integrator(None)
+    key = (f, Integer(0), Integer(1))
+    integrator._singular_points[key] = [a / 2 - sqrt(a**2 - 4) / 2, a / 2 + sqrt(a**2 - 4) / 2]
+    integrator._singular_cache[key] = None
+    assert _pole_guard(integrator, f, x, Integer(0), Integer(1), None) == (a < 2)
+    line = _parameter_cases(f, x, Integer(0), Integer(1), None)
+    assert line is not None
+    line.classify()
+    assert [state.divergent for state in line.states] == [False, False, False, True, True]
 
 
 def test_quadrature_at_an_integrable_singularity() -> None:

@@ -4012,6 +4012,16 @@ remove public functions. Breaking changes are listed here when they happen.
   the points inside a half-line are nodes too, and with integrable
   singularities at the nodes the two subdivisions of the tanh-sinh rule
   decide alone.
+- `sympy_extras.integrals.definite`: the **pole guard is exact and
+  written on the parameter** (sympy-extras#53). The condition which
+  keeps an unplaced pole out of the range was `(re(a/2 - sqrt(a**2 -
+  4)/2) > 1) | (re(a/2 - sqrt(a**2 - 4)/2) < 0) | Ne(im(a/2 - sqrt(a**2
+  - 4)/2), 0)` for each root of `x**2 - a*x + 1`, excluded on the
+  evidence of one sample. With one real parameter and polynomial
+  singularities it is now the union of the cells of the line of the
+  parameter in which the integral does not diverge, each decided at its
+  sample: `a < 2`. The raw form is kept for several parameters, or
+  singularities which are not zeros of polynomials.
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`

@@ -494,7 +494,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
             return completed
     found = generic()
     parametric = integrator._parametric_points(f, x, a, b)
-    guard = _pole_guard(integrator, f, x, a, b, assumptions)
+    guard = _pole_guard(integrator, f, x, a, b, assumptions, line)
     found = _guarded(found, guard, assumptions)
     if found is not None and _refuted(found, f, x, a, b, assumptions):
         found = None
@@ -518,7 +518,8 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     return found
 
 
-def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Boolean:
+def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                line: Optional[_ParameterCases] = None) -> Boolean:
     """The condition on the parameters which keeps out of ``[a, b]`` the
     singularities of ``f`` which could not be placed against the range,
     not being real for all real parameters (the zeros ``a/2 +-
@@ -532,7 +533,15 @@ def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, a
     For each point a sample of the parameters is looked for at which it
     is real and in the range; when the integrand grows like a pole there,
     the values of the parameters which put the point in the range are
-    excluded. ``true`` when there is nothing to exclude."""
+    excluded. ``true`` when there is nothing to exclude.
+
+    With one real parameter and singularities which are zeros of
+    polynomials (the ``line`` of the parameter, computed here when it is
+    not given) the condition is exact and written on the parameter: the
+    cells of the line in which the integral does not diverge, each
+    decided at a sample (``a < 2`` for the example, where the raw
+    condition is ``(re(a/2 - sqrt(a**2 - 4)/2) > 1) | ... | Ne(im(...),
+    0)`` and rested on one sample)."""
     if not settings.numerical_checks or not ((f.free_symbols | a.free_symbols | b.free_symbols) - {x}):
         return true
     if integrator._singular_placement(f, x, a, b) is not None:
@@ -540,6 +549,11 @@ def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, a
     points = integrator._singular_points.get((f, a, b))
     if points is None:
         return true
+    if line is None:
+        line = _parameter_cases(f, x, a, b, assumptions)
+    exact = None if line is None else line.guard()
+    if exact is not None:
+        return exact
     parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
     rng = random.Random(str((f, a, b, 'poles')))
     excluded: list[Boolean] = []
@@ -775,6 +789,18 @@ class _ParameterCases:
                 if end in (oo, -oo) and _decays_slowly(g, self.x, direction):
                     divergent = True
             state.divergent = divergent
+
+    def guard(self) -> Optional[Boolean]:
+        """The cells in which the integral does not diverge, as a
+        condition on the parameter; ``None`` when a cell is not
+        classified."""
+        self.classify()
+        if any(state.divergent is None for state in self.states):
+            return None
+        kept = [state.index for state in self.states if state.divergent is False]
+        if len(kept) == len(self.states):
+            return true
+        return self._condition(kept)
 
     def _condition(self, indices: Sequence[int]) -> Boolean:
         """The union of the cells as a condition on the parameter, within
