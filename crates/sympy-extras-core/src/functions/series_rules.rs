@@ -736,6 +736,31 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
                 &Basic::zero(),
             )?))
         }
+        "BesselIs" | "BesselKs" => {
+            // PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli._eval_nseries
+            // (and _besselk's): with an order which tends to 0 the series of
+            // exp(-z)*besseli(nu, z) (exp(z)*besselk(nu, z)), otherwise the
+            // generic one of an application
+            let nu: Basic = arg(f, 0);
+            if !yes(&limit0(&nu, x)?, Predicate::zero) {
+                return Ok(None);
+            }
+            let (z, besself, sign) = if f.class_name() == "BesselIs" {
+                (arg(f, 1), Function::BesselI, -1)
+            } else {
+                (arg(f, 1), Function::BesselK, 1)
+            };
+            let value: Basic = crate::functions::apply_function(besself, &[nu, z.clone()])?;
+            let weight: Basic = crate::functions::elementary::exponential::exp(&m2(&int(sign), &z)?)?;
+            let rewritten: Basic = m2(&weight, &value)?;
+            Ok(Some(crate::core::series::eval_nseries(
+                &rewritten,
+                x,
+                n,
+                logx,
+                &Basic::zero(),
+            )?))
+        }
         "LiNode" => li_rule(f, x, n, logx, cdir),
         "OffsetLiNode" => offset_li_rule(f, x, n, logx),
         "SingularityFunctionNode" => singularity_rule(f, x, n, logx, cdir),

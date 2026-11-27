@@ -1537,6 +1537,8 @@ fn taylor_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
 /// falls back, the generic expansion follows as in Python.
 const SERIES_RULES: &[&str] = &[
     "Eis",
+    "BesselIs",
+    "BesselKs",
     "LambertW",
     "Abs",
     "Sign",
