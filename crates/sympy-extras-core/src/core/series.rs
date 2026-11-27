@@ -347,8 +347,6 @@ const OWN_NSERIES: &[&str] = &[
     "Sinh",
     "Tan",
     "Tanh",
-    "AiryAi",
-    "AiryBi",
 ];
 
 /// The classes whose expansion is SymPy's generic one by derivatives or
@@ -1721,6 +1719,35 @@ pub fn taylor_term(f: &Basic, n: i64, a: &Basic, previous: Option<&Basic>) -> R 
         }
         Head::Function(g) if super::series_trig::is_trig(*g) => super::series_trig::taylor_term(*g, n, a),
         Head::Function(g) if super::series_inverse::is_inverse(*g) => super::series_inverse::taylor_term(*g, n, a),
+        Head::Function(g @ (Function::AiryAi | Function::AiryBi)) => {
+            // the closed forms of airyai.taylor_term and airybi.taylor_term
+            // (SymPy's recurrence on the previous terms needs two of them)
+            use crate::functions::combinatorial::factorials::factorial;
+            use crate::functions::elementary::trigonometric::sin;
+            use crate::functions::special::gamma_functions::gamma;
+            if n < 0 {
+                return Ok(Basic::zero());
+            }
+            let k: Basic = int(n);
+            let third = |p: i64| Basic::from_rational(crate::numbers::rat(p, 3));
+            let ai: bool = *g == Function::AiryAi;
+            let scale: Basic = pow(
+                &int(3),
+                &Basic::from_rational(crate::numbers::rat(if ai { 2 } else { 1 }, if ai { 3 } else { 6 })),
+            )?;
+            let mut wave: Basic = sin(&mul(&[third(2), Basic::pi(), add(&[k.clone(), Basic::one()])?])?)?;
+            if !ai {
+                wave = crate::functions::elementary::complexes::abs_(&wave)?;
+            }
+            let shifted: Basic = mul(&[add(&[k.clone(), Basic::one()])?, third(1)])?;
+            mul(&[
+                pow(&mul(&[scale, Basic::pi()])?, &Basic::negative_one())?,
+                gamma(&shifted)?,
+                wave,
+                pow(&factorial(&k)?, &Basic::negative_one())?,
+                pow(&mul(&[pow(&int(3), &third(1))?, a.clone()])?, &k)?,
+            ])
+        }
         Head::Function(_) if OWN_NSERIES.contains(&class_name(f).as_str()) => {
             Err(not_ported(&format!("the Taylor terms of {}", f.class_name())))
         }

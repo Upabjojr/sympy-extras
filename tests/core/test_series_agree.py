@@ -196,3 +196,13 @@ def test_stirling_series(i: int) -> None:
     e = STIRLING[i]
     for n in (1, 2, 3):
         agree(lambda: e.series(_np, oo, n), lambda: call('series', e, _np, oo, Integer(n), Symbol('+')))
+
+
+def test_airy_series() -> None:
+    """The series of airyai and airybi from the closed forms of their
+    Taylor terms (they raised not ported: the classes were taken for ones
+    with a series of their own)."""
+    from sympy_extras.functions import airyai, airybi
+    for e in [airyai(x), airybi(x), airyai(2*x), airybi(x**2), airyai(x)*airybi(x), airyai(x + x**2)]:
+        for n in (1, 3, 6):
+            agree(lambda: e.series(x, 0, n, '+'), lambda: call('series', e, x, Integer(0), Integer(n), Symbol('+')))
