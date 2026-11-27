@@ -641,7 +641,8 @@ def _solveset_first_of_many(equation: Expr, d: Symbol) -> Optional[Expr]:
         # SymPy's solveset inverts): the native solve's solutions
         from sympy_extras.solvers.solvers import solve_equation
         try:
-            found = solve_equation(equation, d)
+            # (the principal value, as SymPy's solve gives it: a point for a limit, no case)
+            found = solve_equation(equation, d, cases=False)
         except (NotImplementedError, ValueError, TypeError, ZeroDivisionError):
             found = None
         if found is not None and len(found) == 1:

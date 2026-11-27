@@ -478,7 +478,10 @@ sympy_extras/
                              solvers/solveset)
         solvers.py           solve_equation, solve_system, invert, checksol: SymPy's solve of one equation in one unknown
                              (roots, one generator, radicals of one base, _tsolve) and of polynomial systems (Groebner
-                             basis, substitution) (native, PORTED FROM SYMPY solvers/solvers)
+                             basis, substitution); a root which holds under a condition on the parameters (the
+                             unknown under log, an inverse function, a radical, a symbolic power, Abs) is a Piecewise
+                             case with its condition, cases=False gives the candidates (native, PORTED FROM SYMPY
+                             solvers/solvers; the conditions are original)
         bivariate.py         solve_lambert: the Lambert W forms of SymPy's _solve_lambert (native, PORTED FROM SYMPY
                              solvers/bivariate)
         inequalities.py      solve_inequality: a relational solved for one variable (native, the rational case by

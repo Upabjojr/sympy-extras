@@ -292,7 +292,8 @@ def _dirac_piecewise(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) ->
 def _single_root(e: Expr, x: Symbol) -> Expr:
     """SymPy's ``solve(e, x)[0]``."""
     from sympy_extras.solvers.solvers import solve_equation
-    roots = solve_equation(e, x)
+    # (SymPy's solve: the candidate, without a condition on the parameters)
+    roots = solve_equation(e, x, cases=False)
     if not roots:
         raise IndexError('list index out of range')
     return roots[0]

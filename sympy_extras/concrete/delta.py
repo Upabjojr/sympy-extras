@@ -84,7 +84,9 @@ def _solve(e: Expr, v: Symbol) -> list[Expr]:
     if listed is not None:
         return listed
     from sympy_extras.solvers.solvers import solve_equation
-    found = solve_equation(e, v)
+    # (as SymPy's solve: the values of the index without the conditions on the parameters, which the
+    # deltas of the result state)
+    found = solve_equation(e, v, cases=False)
     if found is None:
         raise NotImplementedError('no native method solves %s = 0 for %s' % (e, v))
     return found

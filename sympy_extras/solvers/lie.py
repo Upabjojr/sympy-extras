@@ -496,7 +496,9 @@ def _solve_for(eq: Expr, s: Symbol) -> list[Expr]:
     from sympy_extras._timeout import attempt
     from sympy_extras.settings import settings
     from .solvers import solve_equation
-    return attempt(lambda: solve_equation(eq, s), settings.timeout, native=True) or []
+    # (candidates, as SymPy's solve gives them: the branches of the equation solved for a jet variable,
+    # without the conditions on the other variables under which each is the given branch)
+    return attempt(lambda: solve_equation(eq, s, cases=False), settings.timeout, native=True) or []
 
 
 def _degree_in(eq: Expr, s: Symbol) -> int:

@@ -154,7 +154,9 @@ def _lambert(eq: Expr, x: Symbol) -> list[Expr]:
     if X1 != X2:
         return []
     u = Dummy('rhs')
-    inverses = solve_equation(X1 - u, x)
+    # (candidates: the roots made of them are those of the calling solve_equation, which gives them
+    # their conditions)
+    inverses = solve_equation(X1 - u, x, cases=False)
     if inverses is None:
         return []
     # the branches k = 0 and k = -1 of W are the only ones which may be

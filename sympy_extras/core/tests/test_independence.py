@@ -2933,9 +2933,10 @@ from sympy_extras.solvers.abel import particular_solution
 from sympy_extras.solvers.charpit import complete_integral
 assert 'sympy' not in sys.modules
 x, y, a, C1, C2 = symbols('x y a C1 C2')
-assert str(solve_equation(log(y) - C1*x - C2, y)) == '[exp(C1*x + C2)]'
+assert str(solve_equation(log(y) - C1*x - C2, y, cases=False)) == '[exp(C1*x + C2)]'
 # (a root where sqrt(a**2) = a only: a case since sympy/sympy#31275 V261, the check loads no SymPy)
-assert str(solve_equation(2*sqrt(x) - a, x)) == '[Piecewise((a**2/4, Eq(-a + sqrt(a**2), 0)), (nan, True))]'
+assert str(solve_equation(2*sqrt(x) - a, x)) == \
+    '[Piecewise((a**2/4, Eq(a, 0) | ((arg(a) <= pi/2) & (-pi/2 < arg(a)))), (nan, True))]'
 assert str(solve_equation(2*sqrt(x) - a, x, cases=False)) == '[a**2/4]'
 assert str(solve_system([x*y - 1, x - y], [x, y])) == '[{x: -1, y: -1}, {x: 1, y: 1}]'
 assert str(solve_transcendental(Eq(x, exp(x) - 2), x)) == '{-2 - LambertW(-exp(-2)), -2 - LambertW(-exp(-2), -1)}'
