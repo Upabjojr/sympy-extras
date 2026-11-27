@@ -176,3 +176,21 @@ def test_invert_numbers(rust: Any) -> None:
     for f, g in cases:
         assert compare(rc, "invert", lambda: pt.invert(f, g), [f, g], []), (f, g)
 
+
+def test_cancel_over_rr_and_cc(rust: Any) -> None:
+    """cancel without generators of float coefficients: over RR
+    (_joint_rings_real, _cancel_real: the gcd over QQ of the floats made
+    rational, the cofactors rounded back) and CC (_joint_rings_complex,
+    _cancel_complex: the gcd over QQ_I), as the Python does."""
+    from sympy_extras.core import Float, I, Symbol
+    from sympy_extras.polys import polytools as pt
+    rc = load("sympy_extras_rs.core")
+    x, y = Symbol('x'), Symbol('y')
+    cases: list[Any] = [
+        (x**2 - Float(1.0))/(x - 1), (Float(2.5)*x**2 + Float(5.0)*x)/(x**2 + 2*x),
+        (Float(0.1)*x + Float(0.2))/(Float(0.3)*x + Float(0.6)), (x*y + Float(1.5)*y)/(y**2),
+        (x**2 + Float(1.0))/(x + Float(1.0)*I), ((Float(1.5) + I)*x**2 + (Float(1.5) + I)*x)/(x**2 - 1),
+        Float(2.0)/x/(x + 1),
+    ]
+    for e in cases:
+        assert compare(rc, "cancel", lambda: pt.cancel(e), [e], []), e

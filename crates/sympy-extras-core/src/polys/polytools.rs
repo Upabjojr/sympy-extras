@@ -3048,7 +3048,9 @@ pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
         Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
             let (ggens, greps) = match joint_rings_gaussian(&[p.clone(), q.clone()], true) {
                 Ok(r) => r,
-                Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return cancel_ex(&p, &q, &factored),
+                Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
+                    return cancel_inexact_or_ex(&p, &q, &factored)
+                }
                 Err(e) => return Err(e),
             };
             if ggens.is_empty() {
@@ -3647,6 +3649,385 @@ fn gaussian_expr_of(f: &GaussianTerms, gens: &[Basic]) -> PolyResult<Basic> {
         parts.push(core_mul(&factors)?);
     }
     core_add(&parts)
+}
+
+// ---------------------------------------------------------------------
+// the inexact domains RR and CC in cancel (the floats as their exact
+// binary values)
+
+type RealTerms = BTreeMap<Monomial, Rat>;
+type ComplexPair = (Rat, Rat);
+type ComplexTerms = BTreeMap<Monomial, ComplexPair>;
+
+/// The rational of a float (its exact value) with the denominator at most
+/// `max_denom`: the closer of the two last convergents of the continued
+/// fraction (SymPy's `RealField.to_rational`, `real_to_rational`).
+pub(crate) fn real_to_rational(value: &Rat, max_denom: &Int, limit: bool) -> Rat {
+    let (p, q) = (numer(value), denom(value));
+    if !limit || q <= *max_denom {
+        return value.clone();
+    }
+    let (mut p0, mut q0, mut p1, mut q1) = (Int::ZERO, Int::ONE, Int::ONE, Int::ZERO);
+    let (mut n, mut d) = (p, q);
+    loop {
+        let a: Int = div_floor(&n, &d);
+        let q2: Int = &q0 + &a * &q1;
+        if q2 > *max_denom {
+            break;
+        }
+        let p2: Int = &p0 + &a * &p1;
+        p0 = std::mem::replace(&mut p1, p2);
+        q0 = std::mem::replace(&mut q1, q2);
+        let r: Int = &n - &a * &d;
+        n = std::mem::replace(&mut d, r);
+    }
+    let k: Int = div_floor(&(max_denom - &q0), &q1);
+    let bound1: Rat = rat_from_parts(&p0 + &k * &p1, &q0 + &k * &q1);
+    let bound2: Rat = rat_from_parts(p1, q1);
+    if bound2.is_zero() || bound1.is_zero() {
+        return value.clone();
+    }
+    let distance = |b: &Rat| -> Rat {
+        let d: Rat = b - value;
+        if rat_is_negative(&d) {
+            -d
+        } else {
+            d
+        }
+    };
+    if distance(&bound2) <= distance(&bound1) {
+        bound2
+    } else {
+        bound1
+    }
+}
+
+/// The exact value of a float or a rational and the precision of the
+/// float (0 for a rational); `None` for any other number
+/// (`_float_or_rational`).
+fn float_or_rational(e: &Basic) -> Option<(Rat, u32)> {
+    match e.head() {
+        Head::Float { value, prec } => Some((value.clone(), *prec)),
+        _ => e.as_rational().map(|v| (v.clone(), 0)),
+    }
+}
+
+fn coercion_failed(message: String) -> PolyError {
+    polys_error(PolysErrorKind::CoercionFailed, message)
+}
+
+/// `_joint_rings` over SymPy's `RR` (some coefficients are floats): the
+/// coefficients summed, at the largest precision of the floats; with that
+/// precision (`_joint_rings_real`).
+fn joint_rings_real(exprs: &[Basic], expand: bool) -> PolyResult<(Vec<Basic>, Vec<RealTerms>, u32)> {
+    let round = crate::core::float::round_to_prec;
+    let (decomposed, gens) = decompose_without_gens_many(exprs, expand)?;
+    let mut prec: u32 = 0;
+    let mut sums: Vec<Vec<(Monomial, Rat)>> = Vec::new();
+    for terms in decomposed {
+        let mut summed: Vec<(Monomial, Rat)> = Vec::new();
+        for (m, cs) in terms {
+            let c: Basic = core_add(&cs)?;
+            let Some((value, p)) = float_or_rational(&c) else {
+                return Err(coercion_failed(format!(
+                    "the domain of {} (CC, EX) is not ported yet",
+                    c
+                )));
+            };
+            prec = prec.max(p);
+            summed.push((m, value));
+        }
+        sums.push(summed);
+    }
+    if prec == 0 {
+        return Err(coercion_failed("no float coefficient".to_string()));
+    }
+    let result: Vec<RealTerms> = sums
+        .into_iter()
+        .map(|summed| {
+            summed
+                .into_iter()
+                .map(|(m, c)| (m, round(&c, prec)))
+                .filter(|(_, c)| !c.is_zero())
+                .collect()
+        })
+        .collect();
+    Ok((gens, result, prec))
+}
+
+/// `f/g` over `RR` (`_cancel_real`, SymPy's `PolyElement.cancel` and
+/// `cofactors`): a term divides out its monomial gcd with the floats kept
+/// (`RR.gcd` is 1); otherwise the cofactors of the monic gcd over `QQ`
+/// (the floats made rational by `RealField.to_rational`) rounded back; the
+/// leading coefficient of the denominator positive.
+fn cancel_real(f: &RealTerms, g: &RealTerms, n: usize, prec: u32) -> PolyResult<(RealTerms, RealTerms)> {
+    let round = crate::core::float::round_to_prec;
+    if f.is_empty() {
+        let mut one: RealTerms = RealTerms::new();
+        one.insert(vec![0; n], Rat::ONE);
+        return Ok((RealTerms::new(), one));
+    }
+    let (mut big_p, mut big_q): (RealTerms, RealTerms) = if f.len() == 1 || g.len() == 1 {
+        let (term, other) = if f.len() == 1 { (f, g) } else { (g, f) };
+        let (mt, ct) = term.iter().next().expect("one term");
+        let mut common: Monomial = mt.clone();
+        for m in other.keys() {
+            for (c, b) in common.iter_mut().zip(m) {
+                *c = (*c).min(*b);
+            }
+        }
+        let shift = |m: &Monomial| -> Monomial { m.iter().zip(&common).map(|(a, b)| a - b).collect() };
+        let reduced_term: RealTerms = [(shift(mt), ct.clone())].into_iter().collect();
+        let reduced_other: RealTerms = other.iter().map(|(m, c)| (shift(m), c.clone())).collect();
+        if f.len() == 1 {
+            (reduced_term, reduced_other)
+        } else {
+            (reduced_other, reduced_term)
+        }
+    } else {
+        let max_denom: Int = (Int::ONE << prec as usize) / Int::from(200u8);
+        let max_denom: Int = if max_denom < Int::from(99u8) {
+            Int::from(99u8)
+        } else {
+            max_denom
+        };
+        let rational = |h: &RealTerms| -> RealTerms {
+            h.iter()
+                .map(|(m, c)| (m.clone(), real_to_rational(c, &max_denom, true)))
+                .collect()
+        };
+        let (fq, gq) = (rational(f), rational(g));
+        let denominators = |h: &RealTerms| -> Int {
+            let mut d: Int = Int::ONE;
+            for c in h.values() {
+                d = lcm(&d, &denom(c));
+            }
+            d
+        };
+        let (cf, cg) = (denominators(&fq), denominators(&gq));
+        let ring: SparsePolynomialRing<IntegerRing> = SparsePolynomialRing::sympy(ZZ, internal_names(n, 0));
+        let integral = |h: &RealTerms, c: &Int| -> PolyElement<IntegerRing> {
+            let terms: Terms<Int> = h
+                .iter()
+                .filter(|(_, v)| !v.is_zero())
+                .map(|(m, v)| (m.clone(), numer(&(v * Rat::from(c.clone())))))
+                .collect();
+            ring.ring.from_dict(terms)
+        };
+        let (big_f, big_g) = (integral(&fq, &cf), integral(&gq, &cg));
+        let h: PolyElement<IntegerRing> = Domain::gcd(&ring, &big_f, &big_g);
+        let lc: Rat = Rat::from(h.terms.iter().next_back().expect("a nonzero gcd").1.clone());
+        let cofactor = |big: &PolyElement<IntegerRing>, c: &Int| -> PolyResult<RealTerms> {
+            let mut out: RealTerms = RealTerms::new();
+            for (m, v) in &big.exquo(&h)?.terms {
+                out.insert(
+                    m.clone(),
+                    round(&(Rat::from(v.clone()) * &lc / Rat::from(c.clone())), prec),
+                );
+            }
+            Ok(out)
+        };
+        (cofactor(&big_f, &cf)?, cofactor(&big_g, &cg)?)
+    };
+    if let Some((_, lead)) = big_q.iter().next_back() {
+        if rat_is_negative(lead) {
+            big_p = big_p.into_iter().map(|(m, c)| (m, -c)).collect();
+            big_q = big_q.into_iter().map(|(m, c)| (m, -c)).collect();
+        }
+    }
+    Ok((big_p, big_q))
+}
+
+/// The polynomial with float coefficients of the precision (SymPy's
+/// `RR.to_sympy`, `_real_expr_of`).
+fn real_expr_of(f: &RealTerms, gens: &[Basic], prec: u32) -> PolyResult<Basic> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for (m, c) in f.iter().rev() {
+        let mut factors: Vec<Basic> = vec![Basic::float(c, prec)];
+        for (g, k) in gens.iter().zip(m) {
+            if *k != 0 {
+                factors.push(core_pow(g, &Basic::int(i64::from(*k)))?);
+            }
+        }
+        parts.push(core_mul(&factors)?);
+    }
+    if parts.is_empty() {
+        return Ok(Basic::float(&Rat::ZERO, prec));
+    }
+    core_add(&parts)
+}
+
+/// `_joint_rings` over SymPy's `CC` (coefficients `a + b*I` with float or
+/// rational parts, some float): the parts at the largest precision of the
+/// floats; with that precision (`_joint_rings_complex`).
+fn joint_rings_complex(exprs: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<ComplexTerms>, u32)> {
+    let round = crate::core::float::round_to_prec;
+    let (decomposed, gens) = decompose_without_gens_many(exprs, true)?;
+    let mut prec: u32 = 0;
+    let mut sums: Vec<Vec<(Monomial, ComplexPair)>> = Vec::new();
+    for terms in decomposed {
+        let mut summed: Vec<(Monomial, ComplexPair)> = Vec::new();
+        for (m, cs) in terms {
+            let c: Basic = core_add(&cs)?;
+            let failed = || coercion_failed(format!("the domain of {} (EX) is not ported yet", c));
+            let Ok((re, im)) = super::domains::gaussiandomains::gaussian_parts(&c) else {
+                return Err(failed());
+            };
+            let (Some((vre, pre)), Some((vim, pim))) = (float_or_rational(&re), float_or_rational(&im)) else {
+                return Err(failed());
+            };
+            prec = prec.max(pre).max(pim);
+            summed.push((m, (vre, vim)));
+        }
+        sums.push(summed);
+    }
+    if prec == 0 {
+        return Err(coercion_failed("no float coefficient".to_string()));
+    }
+    let result: Vec<ComplexTerms> = sums
+        .into_iter()
+        .map(|summed| {
+            summed
+                .into_iter()
+                .map(|(m, (a, b))| (m, (round(&a, prec), round(&b, prec))))
+                .filter(|(_, (a, b))| !a.is_zero() || !b.is_zero())
+                .collect()
+        })
+        .collect();
+    Ok((gens, result, prec))
+}
+
+/// `f/g` over `CC` (`_cancel_complex`): a term divides out its monomial
+/// gcd with the floats kept (`CC.gcd` is 1); otherwise the gcd over the
+/// exact `QQ_I` (each part rounded to a 53-bit float and made rational by
+/// `RealField.to_rational`), the cofactors of the monic gcd rounded back.
+/// No sign is changed (the canonical unit of `CC` is 1).
+fn cancel_complex(f: &ComplexTerms, g: &ComplexTerms, n: usize, prec: u32) -> PolyResult<(ComplexTerms, ComplexTerms)> {
+    use super::domains::domain::ConvertFrom;
+    let round = crate::core::float::round_to_prec;
+    if f.is_empty() {
+        let mut one: ComplexTerms = ComplexTerms::new();
+        one.insert(vec![0; n], (Rat::ONE, Rat::ZERO));
+        return Ok((ComplexTerms::new(), one));
+    }
+    if f.len() == 1 || g.len() == 1 {
+        let (term, other) = if f.len() == 1 { (f, g) } else { (g, f) };
+        let (mt, ct) = term.iter().next().expect("one term");
+        let mut common: Monomial = mt.clone();
+        for m in other.keys() {
+            for (c, b) in common.iter_mut().zip(m) {
+                *c = (*c).min(*b);
+            }
+        }
+        let shift = |m: &Monomial| -> Monomial { m.iter().zip(&common).map(|(a, b)| a - b).collect() };
+        let reduced_term: ComplexTerms = [(shift(mt), ct.clone())].into_iter().collect();
+        let reduced_other: ComplexTerms = other.iter().map(|(m, c)| (shift(m), c.clone())).collect();
+        return Ok(if f.len() == 1 {
+            (reduced_term, reduced_other)
+        } else {
+            (reduced_other, reduced_term)
+        });
+    }
+    let max_denom: Int = (Int::ONE << 53usize) / Int::from(200u8);
+    let exact = |c: &ComplexPair| -> GaussianRational {
+        GaussianRational::new(
+            real_to_rational(&round(&c.0, 53), &max_denom, true),
+            real_to_rational(&round(&c.1, 53), &max_denom, true),
+        )
+    };
+    let ring: SparsePolynomialRing<super::domains::gaussiandomains::GaussianIntegerRing> =
+        SparsePolynomialRing::new(ZZ_I, internal_names(n, 0));
+    let cleared = |h: &ComplexTerms| -> PolyResult<(
+        GaussianRational,
+        PolyElement<super::domains::gaussiandomains::GaussianIntegerRing>,
+    )> {
+        let values: Vec<(Monomial, GaussianRational)> = h.iter().map(|(m, c)| (m.clone(), exact(c))).collect();
+        let mut common: GaussianInteger = ZZ_I.one();
+        for (_, c) in &values {
+            common = ZZ_I.lcm(&common, &ZZ_I.denom_of(c));
+        }
+        let k: GaussianRational = QQ_I.convert(&common, &ZZ_I)?;
+        let mut terms: Terms<GaussianInteger> = Terms::new();
+        for (m, c) in &values {
+            let v: GaussianInteger = ZZ_I.convert(&QQ_I.mul(c, &k), &QQ_I)?;
+            if !v.is_zero() {
+                terms.insert(m.clone(), v);
+            }
+        }
+        Ok((k, ring.ring.from_dict(terms)))
+    };
+    let (cf, big_f) = cleared(f)?;
+    let (cg, big_g) = cleared(g)?;
+    let h = Domain::gcd(&ring, &big_f, &big_g);
+    let lc: GaussianRational = QQ_I.convert(h.terms.iter().next_back().expect("a nonzero gcd").1, &ZZ_I)?;
+    let cofactor = |big: &PolyElement<super::domains::gaussiandomains::GaussianIntegerRing>,
+                    c: &GaussianRational|
+     -> PolyResult<ComplexTerms> {
+        let mut found: ComplexTerms = ComplexTerms::new();
+        for (m, v) in &big.exquo(&h)?.terms {
+            let value: GaussianRational = QQ_I.exquo(&QQ_I.mul(&QQ_I.convert(v, &ZZ_I)?, &lc), c)?;
+            found.insert(m.clone(), (round(&value.x, prec), round(&value.y, prec)));
+        }
+        Ok(found)
+    };
+    Ok((cofactor(&big_f, &cf)?, cofactor(&big_g, &cg)?))
+}
+
+/// The polynomial with complex float coefficients of the precision
+/// (SymPy's `CC.to_sympy`: `Float(re) + I*Float(im)`, `_complex_expr_of`).
+fn complex_expr_of(f: &ComplexTerms, gens: &[Basic], prec: u32) -> PolyResult<Basic> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for (m, (re, im)) in f.iter().rev() {
+        let value: Basic = core_add(&[
+            Basic::float(re, prec),
+            core_mul(&[Basic::imaginary_unit(), Basic::float(im, prec)])?,
+        ])?;
+        let mut factors: Vec<Basic> = vec![value];
+        for (g, k) in gens.iter().zip(m) {
+            if *k != 0 {
+                factors.push(core_pow(g, &Basic::int(i64::from(*k)))?);
+            }
+        }
+        parts.push(core_mul(&factors)?);
+    }
+    if parts.is_empty() {
+        return Ok(Basic::float(&Rat::ZERO, prec));
+    }
+    core_add(&parts)
+}
+
+/// The cancellation over `RR`, else `CC`, else `EX`, of the coefficients
+/// which are neither in `ZZ`/`QQ` nor Gaussian (`_cancel_expanded` after
+/// `_joint_rings_gaussian`, `_cancel_complex_or_ex`).
+fn cancel_inexact_or_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
+    match joint_rings_real(&[p.clone(), q.clone()], true) {
+        Ok((gens, reps, prec)) => {
+            if gens.is_empty() {
+                return expand_default(factored);
+            }
+            let (rp, rq) = cancel_real(&reps[0], &reps[1], gens.len(), prec)?;
+            return core_mul(&[
+                real_expr_of(&rp, &gens, prec)?,
+                core_pow(&real_expr_of(&rq, &gens, prec)?, &Basic::negative_one())?,
+            ]);
+        }
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {}
+        Err(e) => return Err(e),
+    }
+    match joint_rings_complex(&[p.clone(), q.clone()]) {
+        Ok((gens, reps, prec)) => {
+            if gens.is_empty() {
+                return expand_default(factored);
+            }
+            let (cp, cq) = cancel_complex(&reps[0], &reps[1], gens.len(), prec)?;
+            core_mul(&[
+                complex_expr_of(&cp, &gens, prec)?,
+                core_pow(&complex_expr_of(&cq, &gens, prec)?, &Basic::negative_one())?,
+            ])
+        }
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => cancel_ex(p, q, factored),
+        Err(e) => Err(e),
+    }
 }
 
 // -- the factorisation over ZZ_I and QQ_I
