@@ -2156,8 +2156,9 @@ fn poly_report<'py>(
 
 /// The functions of `polytools` on expressions and `signsimp`:
 /// `polytools_call(name, args, gens)`. Floats pass only where the port
-/// takes them as the Python does: `invert` (`_invert_numbers`) and
-/// `cancel` (`_cancel_gens_ex` with generators; `RR`, `CC` without).
+/// takes them as the Python does: `invert` (`_invert_numbers`), `cancel`
+/// (`_cancel_gens_ex` with generators; `RR`, `CC` without) and `factor`
+/// (`_real_factor_list`).
 #[pyfunction]
 fn polytools_call<'py>(
     py: Python<'py>,
@@ -2165,7 +2166,7 @@ fn polytools_call<'py>(
     args: Vec<Bound<'py, PyAny>>,
     gens: Vec<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    if name == "invert" || name == "cancel" {
+    if name == "invert" || name == "cancel" || name == "factor" {
         return with_floats(|| polytools_call_inner(py, name, args, gens));
     }
     polytools_call_inner(py, name, args, gens)

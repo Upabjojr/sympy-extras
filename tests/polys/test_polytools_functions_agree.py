@@ -194,3 +194,20 @@ def test_cancel_over_rr_and_cc(rust: Any) -> None:
     ]
     for e in cases:
         assert compare(rc, "cancel", lambda: pt.cancel(e), [e], []), e
+
+
+def test_factor_over_rr_and_infinities(rust: Any) -> None:
+    """factor of float coefficients over RR (_real_factor_list: the
+    factorisation over QQ of the floats made rational, each factor divided
+    by its largest coefficient) and of the infinite ones (zoo, oo as
+    generators, _infinite_factor_list), where it raised not ported."""
+    from sympy_extras.core import Float, Symbol, oo, zoo
+    from sympy_extras.polys import polytools as pt
+    rc = load("sympy_extras_rs.core")
+    x, y = Symbol('x'), Symbol('y')
+    cases: list[Any] = [
+        x**2 - Float(1.0), Float(2.5)*x**2 + Float(5.0)*x, x**3*y - Float(4.0)*x*y,
+        Float(0.5)*x**2 + x + Float(0.5), zoo*x**2 + zoo*x, x**2 + oo*x, (x**2 - 1)*zoo,
+    ]
+    for e in cases:
+        assert compare(rc, "factor", lambda: pt.factor(e), [e], []), e

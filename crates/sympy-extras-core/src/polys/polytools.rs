@@ -3324,20 +3324,25 @@ fn symbolic_factor_list(expr: &Basic, gens: &[Basic], method: FactorMethod) -> P
                     return Err(polys_error(PolysErrorKind::CoercionFailed, message));
                 }
                 // Gaussian coefficients: SymPy's factorisation over ZZ_I and
-                // QQ_I through QQ<I> (the real and infinite domains wait)
-                match gaussian_factor_list(&base) {
-                    Ok((c, gaussian)) => (
-                        c,
-                        gaussian
-                            .into_iter()
-                            .map(|(g, k)| (FactorBase::Expr(g), Basic::int(k as i64)))
-                            .collect(),
-                    ),
-                    Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
-                        return Err(crate::error::not_ported("the factorisation over RR or EX"));
-                    }
+                // QQ_I through QQ<I>; float coefficients over RR; else CC or
+                // EX, with the infinities as generators
+                let listed: (Basic, Vec<(Basic, usize)>) = match gaussian_factor_list(&base) {
+                    Ok(found) => found,
+                    Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => match real_factor_list(&base) {
+                        Ok(found) => found,
+                        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => infinite_factor_list(&base, gens)?,
+                        Err(e) => return Err(e),
+                    },
                     Err(e) => return Err(e),
-                }
+                };
+                (
+                    listed.0,
+                    listed
+                        .1
+                        .into_iter()
+                        .map(|(g, k)| (FactorBase::Expr(g), Basic::int(k as i64)))
+                        .collect(),
+                )
             }
             Err(e) => return Err(e),
             Ok(p) => {
@@ -3527,12 +3532,152 @@ pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResu
     if crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative) {
         return Err(crate::error::not_ported("factor_nc"));
     }
-    match symbolic_factor(e, gens, fraction, FactorMethod::Factor) {
-        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
-            Err(crate::error::not_ported("factor over EX, ZZ_I, QQ_I or RR"))
+    symbolic_factor(e, gens, fraction, FactorMethod::Factor)
+}
+
+/// The factorisation over `RR` (`_real_factor_list`): the floats made
+/// rational (`RealField.to_rational`), the polynomial factored over `QQ`,
+/// each factor divided by its largest coefficient in absolute value (moved
+/// into the coefficient), the factors and the coefficient rounded back to
+/// floats; the powers of the generators dividing every term are the
+/// factors `1.0*x`.
+#[allow(clippy::type_complexity)]
+fn real_factor_list(base: &Basic) -> PolyResult<(Basic, Vec<(Basic, usize)>)> {
+    let round = crate::core::float::round_to_prec;
+    let (gens, reps, prec) = joint_rings_real(std::slice::from_ref(base), true)?;
+    let rep: &RealTerms = &reps[0];
+    let n: usize = gens.len();
+    // dmp_terms_gcd
+    let j: Vec<u32> = if rep.is_empty() {
+        vec![0; n]
+    } else {
+        (0..n).map(|i| rep.keys().map(|m| m[i]).min().unwrap_or(0)).collect()
+    };
+    let max_denom: Int = (Int::ONE << prec as usize) / Int::from(200u8);
+    let max_denom: Int = if max_denom < Int::from(99u8) {
+        Int::from(99u8)
+    } else {
+        max_denom
+    };
+    let monomial = |m: &[u32]| -> PolyResult<Vec<Basic>> {
+        let mut factors: Vec<Basic> = Vec::new();
+        for (g, k) in gens.iter().zip(m) {
+            if *k != 0 {
+                factors.push(core_pow(g, &Basic::int(i64::from(*k)))?);
+            }
         }
-        r => r,
+        Ok(factors)
+    };
+    let mut terms: Vec<Basic> = Vec::new();
+    for (m, c) in rep {
+        let shifted: Vec<u32> = m.iter().zip(&j).map(|(a, b)| a - b).collect();
+        let mut factors: Vec<Basic> = vec![Basic::from_rational(real_to_rational(c, &max_denom, true))];
+        factors.extend(monomial(&shifted)?);
+        terms.push(core_mul(&factors)?);
     }
+    let exact: Basic = core_add(&terms)?;
+    let mut coefficient: Rat = Rat::ONE;
+    let mut factors: Vec<(RealTerms, usize)> = Vec::new();
+    if gens.iter().any(|g| exact.has(g)) {
+        let (c, poly_factors) = Poly::new(&exact, &gens)?.factor_list()?;
+        let Some(c) = c.as_rational() else {
+            return Err(coercion_failed(format!("the coefficient {} is not rational", c)));
+        };
+        coefficient = c.clone();
+        for (g, k) in poly_factors {
+            let mut values: RealTerms = RealTerms::new();
+            for (m, value) in g.terms()? {
+                let Some(v) = value.as_rational() else {
+                    return Err(coercion_failed(format!("the coefficient {} is not rational", value)));
+                };
+                values.insert(m, v.clone());
+            }
+            // dmp_max_norm: the factor divided by it, moved into the coefficient
+            let max_norm: Rat = values
+                .values()
+                .map(|v| if rat_is_negative(v) { -v.clone() } else { v.clone() })
+                .max()
+                .unwrap_or(Rat::ONE);
+            factors.push((
+                values
+                    .iter()
+                    .map(|(m, v)| (m.clone(), round(&(v / &max_norm), prec)))
+                    .collect(),
+                k,
+            ));
+            for _ in 0..k {
+                coefficient *= max_norm.clone();
+            }
+        }
+    } else if let Some(c) = exact.as_rational() {
+        coefficient = c.clone();
+    }
+    for i in (0..n).rev() {
+        if j[i] != 0 {
+            let unit: Monomial = (0..n).map(|t| u32::from(t == i)).collect();
+            factors.insert(0, ([(unit, Rat::ONE)].into_iter().collect(), j[i] as usize));
+        }
+    }
+    let expr_of = |values: &RealTerms| -> PolyResult<Basic> {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (m, c) in values {
+            let mut items: Vec<Basic> = vec![Basic::float(c, prec)];
+            items.extend(monomial(m)?);
+            parts.push(core_mul(&items)?);
+        }
+        core_add(&parts)
+    };
+    let mut found: Vec<(Basic, usize)> = Vec::new();
+    for (values, k) in &factors {
+        found.push((expr_of(values)?, *k));
+    }
+    Ok((Basic::float(&round(&coefficient, prec), prec), found))
+}
+
+/// The factors of a polynomial over `CC` or `EX` (`_infinite_factor_list`):
+/// with `zoo`, `oo` or `nan` among the coefficients those are generators of
+/// the coefficient domain for SymPy, factored as symbols and put back;
+/// otherwise SymPy keeps the polynomial as it is.
+#[allow(clippy::type_complexity, clippy::mutable_key_type)]
+fn infinite_factor_list(base: &Basic, gens: &[Basic]) -> PolyResult<(Basic, Vec<(Basic, usize)>)> {
+    let expanded: Basic = expand_default(base)?;
+    let mut infinities: Vec<Basic> = Vec::new();
+    for a in expanded.preorder() {
+        if a.is_number_class()
+            && crate::core::expr::is(&a, crate::core::assumptions::Predicate::finite) != Some(true)
+            && !infinities.contains(&a)
+        {
+            infinities.push(a);
+        }
+    }
+    let unchanged = || -> (Basic, Vec<(Basic, usize)>) { (Basic::one(), vec![(expanded.clone(), 1)]) };
+    if infinities.is_empty() {
+        return Ok(unchanged());
+    }
+    let mut forward: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for a in infinities {
+        let d: Basic = crate::core::symbol::Dummy::new("g", &[]).0;
+        forward.insert(a.clone(), d.clone());
+        back.insert(d, a);
+    }
+    let replaced: Basic = crate::core::function::xreplace_evaluated(&expanded, &forward)?;
+    let (c, factors) = match symbolic_factor_list(&replaced, gens, FactorMethod::Factor) {
+        Ok(found) => found,
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return Ok(unchanged()),
+        Err(e) => return Err(e),
+    };
+    let mut found: Vec<(Basic, usize)> = Vec::new();
+    for (g, k) in factors {
+        let Some(k) = k.as_rational().filter(|v| denom(v) == Int::ONE) else {
+            return Ok(unchanged());
+        };
+        let Ok(k) = usize::try_from(numer(k)) else {
+            return Ok(unchanged());
+        };
+        found.push((crate::core::function::xreplace_evaluated(&g.expr()?, &back)?, k));
+    }
+    Ok((crate::core::function::xreplace_evaluated(&c, &back)?, found))
 }
 
 /// The square-free factorisation of an expression (`sqf`).
