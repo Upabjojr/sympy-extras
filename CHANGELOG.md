@@ -3970,6 +3970,48 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.integrals`: the **cases of a real parameter are
+  complete** (sympy-extras#53). `definite_integral(1/(t**2 - a), (t, 0,
+  1))` with a real `a` gave the value for `a < 0` and left the integral
+  unevaluated for `a > 1`, where it converges
+  (`-atanh(1/sqrt(a))/sqrt(a)`); so did `1/(t**2 - a)` over `(0, 2)` and
+  `(1, oo)`, `t/(t**2 - a)`, `1/(t**2 - a)**2`, `1/sqrt(t**2 - a)`,
+  `log(t**2 - a)`, `1/(a*t - 1)`, `1/(t**2 + a)` for `a < -1`,
+  `1/(t**3 - a)` and `1/(t**4 - a)`. With one real parameter in an
+  integrand built from polynomials by rational powers and logarithms,
+  over a range with rational or infinite ends, the line of the parameter
+  is now cut where a singularity of the integrand enters or leaves the
+  range, where two of them meet or one goes to infinity, and at the
+  bounds of the assumptions (the new module
+  `sympy_extras.integrals.parameterline`: the real roots in the
+  parameter of the values at the ends, the discriminants, the leading
+  coefficients and the resultants of the polynomials whose zeros are the
+  singularities). Between two cuts the singularities keep their position
+  against the range, so that one sample of a cell decides in all of it
+  whether the integral diverges (a singular point of the closed range at
+  which the integrand grows like a pole, an infinite end at which it
+  decays no faster than `1/x`). Each cell in which it converges is
+  integrated under its own condition: by the antiderivative in a
+  positive symbol on a half-line (`a = -s` for `a < 0`, which gives the
+  real form `atan(1/sqrt(-a))/sqrt(-a)`), cut at the integrable
+  singularities inside the range, then by the values of the other cells,
+  by the antiderivative in the parameter under the relations of the
+  cell, and by the methods on the whole line; every value is compared with the quadrature
+  at five samples of its cell (three must confirm it, none refute it). A
+  cut gets the value of a neighbouring cell when it is defined and right
+  there (the interval is then closed), or the integral at the cut as a
+  case of its own (`Eq(a, 0)`), and no case where the integral diverges:
+  `Piecewise((atan(1/sqrt(-a))/sqrt(-a), a < 0), ((log(a - sqrt(a)) -
+  log(a + sqrt(a)))/(2*sqrt(a)), a > 1), (Integral(...), True))`. The
+  methods on the whole line run only when a cell is left without a
+  value, and the cases take at most half of the time limit before
+  them. For the checks, the nodes of the quadrature are kept at the
+  working precision (`definite._mpf` rounded them to the precision of
+  the session: `sqrt(2)/2` was 5e-17 off the singularity the range is
+  cut at, and the quadrature of `1/sqrt(x**2 - 1/2)` was not trusted),
+  the points inside a half-line are nodes too, and with integrable
+  singularities at the nodes the two subdivisions of the tanh-sinh rule
+  decide alone.
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`
