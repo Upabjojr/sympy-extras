@@ -160,7 +160,8 @@ from sympy_extras.simplify.simplify import nsimplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
 from .antiderivative import singularities
-from .conditions import ConditionalValue, _items, decide, plain_symbols, sample_values, with_symbol_facts
+from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
+                         with_symbol_facts)
 from .integral import Integral, is_unevaluated
 from .marichev import checked_tidy, mellin_integrate, tidy
 from .mellin import mellin_transform, monomial
@@ -460,11 +461,15 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     parametric = integrator._parametric_points(f, x, a, b)
     budget = None if settings.timeout is None else settings.timeout / (1 if parametric else 2)
     found = attempt(lambda: integrator.integrate(f, x, a, b, 0, False), budget, native=True)
+    guard = _pole_guard(integrator, f, x, a, b, assumptions)
+    found = _guarded(found, guard, assumptions)
+    if found is not None and _refuted(found, f, x, a, b, assumptions):
+        found = None
     if found is not None and found.condition is true:
         return found
     if parametric or (found is not None and integrator.cases_found):
         return found
-    fallback = integrator._last(f, x, a, b)
+    fallback = _guarded(integrator._last(f, x, a, b), guard, assumptions)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
             and not _holds_outside(fallback.value, found.condition, f, x, a, b, assumptions):
         # an unconditional answer of SymPy against a condition of the
@@ -478,6 +483,87 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     if fallback is not None and (found is None or fallback.condition is true):
         return fallback
     return found
+
+
+def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Boolean:
+    """The condition on the parameters which keeps out of ``[a, b]`` the
+    singularities of ``f`` which could not be placed against the range,
+    not being real for all real parameters (the zeros ``a/2 +-
+    sqrt(a**2 - 4)/2`` of ``x**2 - a*x + 1``): such a point is neither
+    placed nor a case of the parameters, the methods run on the whole
+    range, and their values are checked at samples which need not fall
+    where the point is inside (the bug: ``Integral(1/(x**2 - a*x + 1),
+    (x, 0, 1))`` was ``(-log(a + sqrt(a**2 - 4)) + log(2) + I*pi)
+    /sqrt(a**2 - 4)`` for every real ``a``, a finite complex value for
+    ``a > 2``, where a pole lies in the range and the integral diverges).
+    For each point a sample of the parameters is looked for at which it
+    is real and in the range; when the integrand grows like a pole there,
+    the values of the parameters which put the point in the range are
+    excluded. ``true`` when there is nothing to exclude."""
+    if not settings.numerical_checks or not ((f.free_symbols | a.free_symbols | b.free_symbols) - {x}):
+        return true
+    if integrator._singular_placement(f, x, a, b) is not None:
+        return true
+    points = integrator._singular_points.get((f, a, b))
+    if points is None:
+        return true
+    parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+    rng = random.Random(str((f, a, b, 'poles')))
+    excluded: list[Boolean] = []
+    for point in points:
+        if not point.free_symbols or point.has(x) or point.is_extended_real is True or point.is_real is False:
+            continue
+        # (the nodes, not their values: im of a root of a parameter is
+        # written with atan2)
+        inside: list[Boolean] = [eq(Im(point), 0)]
+        outside: list[Boolean] = [ne(Im(point), 0)]
+        if a != -oo:
+            inside.append(Re(point) >= a)
+            outside.append(Re(point) < a)
+        if b != oo:
+            inside.append(Re(point) <= b)
+            outside.append(Re(point) > b)
+        values = _sample_values(parameters, _with(assumptions, inside), rng)
+        if values is None:
+            continue
+        g, at = _xr(f, values), _xr(point, values)
+        if g.has(nan, zoo) or at.free_symbols or at.is_real is not True:
+            continue
+        if _grows_like_a_pole(g, x, at, '+') or _grows_like_a_pole(g, x, at, '-'):
+            excluded.append(or_(*outside))
+    return and_(*excluded)
+
+
+def _guarded(found: Optional[ConditionalValue], guard: Boolean, assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """A finite value under the condition of :func:`_pole_guard` as well;
+    ``None`` when the assumptions refute it."""
+    if found is None or guard is true or found.value.has(oo, zoo, nan):
+        return found
+    condition = decide(and_(found.condition, guard), assumptions)
+    return None if condition is None else ConditionalValue(found.value, condition)
+
+
+def _refuted(found: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
+    """Whether a value of the methods of the package which holds under a
+    condition, or has cases in the parameters, disagrees with the
+    quadrature at samples of the parameters under its condition, each
+    case in its own region (:func:`verify_numerically`, under a quarter
+    of the time limit; a case which no sample is found for counts). The
+    methods are proofs and their plain values are not checked, but the
+    conditions and the cases come from analytic continuations in which a
+    branch is easily lost (the bug: ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)``
+    for ``Integral(1/(t**2 - a), (t, 0, 1))`` with ``-1 < a < 0``, a
+    negative value of a positive integral, was returned unchecked)."""
+    if not settings.numerical_checks or f.has(DiracDelta):
+        return False
+    if found.condition is true and not found.value.has(Piecewise):
+        return False
+    if not ((f.free_symbols | a.free_symbols | b.free_symbols) - {x}):
+        return False
+    under = _with(assumptions, [found.condition])
+    budget = None if settings.timeout is None else settings.timeout / 4
+    verdict = attempt(lambda: verify_numerically(found.value, f, x, a, b, under), budget, native=True)
+    return verdict is False
 
 
 def _assumption_items(assumptions: Assumptions) -> list[Boolean]:
@@ -992,6 +1078,12 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
     ``None`` when nothing could be checked. The points ``inside`` the
     range (singularities, kinks) subdivide it for the quadrature.
 
+    Every branch of a ``Piecewise`` value is checked at a sample of its
+    own region. A branch giving a value in a region which no sample is
+    found in, and which is not proved empty, is not verified: the answer
+    is ``False`` then, a wrong value being worse than an unevaluated
+    integral.
+
     >>> from sympy_extras.core import symbols, oo, pi, Integer
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras.integrals.definite import verify_numerically
@@ -1030,10 +1122,19 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
     # 2*log(y) for y <= 0)
     # (a sample on the boundary of the region, where the branch may not
     # be evaluated, gives way to another)
-    for region in _branch_regions(value, parameters):
+    for region, branch in _branches(value, parameters):
         for _ in range(_BRANCH_SAMPLES):
             values = _sample_values(parameters, _with(assumptions, [region]), rng)
             if values is None:
+                # no sample of the region of a branch which gives a value:
+                # unless the region is empty the branch is not verified,
+                # and a wrong answer is worse than an unevaluated integral
+                # (the bug: the branch -(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)
+                # of Integral(1/(t**2 - a), (t, 0, 1)) for -1 < a < 0 under
+                # Abs(arg(-1/a)) < pi, which no sample was found for)
+                if _gives_a_value(branch) \
+                        and satisfiable_region(parameters, _with(assumptions, [region])) is not False:
+                    return False
                 break
             expected = _quadrature(_xr(f, values), x, _xr(a, values), _xr(b, values),
                                    [_xr(p, values) for p in inside])
@@ -1126,21 +1227,33 @@ def _branch_regions(value: Expr, parameters: Sequence[Symbol]) -> list[Boolean]:
     >>> _branch_regions(Piecewise(((y**2 - 1)/log(y), (y > 0) & ne(y, 1)), (Integer(2), True)), [y])
     [(y > 0) & Ne(y, 1), ~((y > 0) & Ne(y, 1))]
     """
+    return [region for region, _ in _branches(value, parameters)]
+
+
+def _branches(value: Expr, parameters: Sequence[Symbol]) -> list[tuple[Boolean, Expr]]:
+    """The regions of :func:`_branch_regions` with the values of their
+    branches."""
     if not value.has(Piecewise):
         return []
     folded = piecewise_fold(value)
     if not isinstance(folded, Piecewise):
         return []
-    regions: list[Boolean] = []
+    branches: list[tuple[Boolean, Expr]] = []
     earlier: list[Boolean] = []
-    for _, condition in _pairs(folded)[:_BRANCHES_CHECKED]:
+    for branch, condition in _pairs(folded)[:_BRANCHES_CHECKED]:
         region = and_(condition, *[not_(c) for c in earlier])
         # (a branch at isolated values, Eq(y, 1), has no region to sample:
         # its points are checked apart)
         if region.free_symbols & set(parameters) and not _isolated(condition):
-            regions.append(region)
+            branches.append((region, branch))
         earlier.append(condition)
-    return regions
+    return branches
+
+
+def _gives_a_value(branch: Expr) -> bool:
+    """Whether the branch of a value claims something to check: not an
+    unevaluated integral, nor ``nan`` or an infinity (a divergence)."""
+    return not branch.has(Integral, nan, zoo, oo)
 
 
 def _isolated(condition: Boolean) -> bool:
@@ -1180,6 +1293,8 @@ class _Integrator:
         self._zero_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
         #: the singularities of the integrands placed against the ranges seen
         self._singular_cache: Final[dict[tuple[Expr, Expr, Expr], Optional[_Placement]]] = {}
+        #: the singularities themselves, before they are placed
+        self._singular_points: Final[dict[tuple[Expr, Expr, Expr], Optional[list[Expr]]]] = {}
         #: whether the value found is a case analysis in the parameters
         #: which leaves nothing to another method (where it has no case
         #: the integral diverges)
@@ -1643,6 +1758,7 @@ class _Integrator:
         key = (f, a, b)
         if key not in self._singular_cache:
             found = attempt(lambda: _singular_points(f, x, a, b), settings.timeout, native=True)
+            self._singular_points[key] = found
             self._singular_cache[key] = None if found is None else self._place(found, a, b)
         return self._singular_cache[key]
 
@@ -3347,8 +3463,8 @@ class DefiniteIntegrator(ParametricIntegrator):
     def integrate(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         return self._integrator.integrate(f, x, a, b, depth, True)
 
-    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[bool]:
-        return verify_numerically(value, f, x, a, b, self.assumptions)
+    def verify(self, value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr, condition: Boolean = true) -> Optional[bool]:
+        return verify_numerically(value, f, x, a, b, _with(self.assumptions, [condition]))
 
 
 def definite_integrator(assumptions: Assumptions) -> DefiniteIntegrator:

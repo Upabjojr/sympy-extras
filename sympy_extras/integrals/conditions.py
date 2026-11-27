@@ -53,7 +53,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Or, and_, false, or_,
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import (ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational,
+from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        number_from_fraction, pi)
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Relational, ge, gt, le, lt, ne
@@ -65,7 +65,7 @@ from sympy_extras.sets.sets import Reals
 
 __all__ = ['ConditionalValue', 'decide', 'combine', 'real_form', 'numerically_equal', 'numerical_verdict',
            'positive', 'canonical', 'symbol_facts', 'with_symbol_facts', 'plain_symbols', 'sample_values',
-           'Cases']
+           'satisfiable_region', 'Cases']
 
 #: the ``(value, condition)`` pairs of a value which is a Piecewise of cases
 Cases = list[tuple[Expr, Boolean]]
@@ -443,7 +443,14 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
     """Values of the symbols satisfying the assumptions and their flags:
     an instance found by the SAT solver, moved off the boundary at random
     when the moved point still satisfies them, or random values when
-    there is nothing to satisfy; ``None`` when there is no instance.
+    there is nothing to satisfy; ``None`` when there is no instance. When
+    the solver cannot decide the statements (``Abs(arg(-1/a)) < pi``),
+    candidates drawn from the numbers in them are tried, and one at which
+    every statement evaluates to true is returned (the bug: no sample was
+    found under the condition of a value of the Marichev method, which
+    was then accepted unchecked, the wrong branch
+    ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`` of ``Integral(1/(t**2 - a),
+    (t, 0, 1))`` for ``-1 < a < 0``).
 
     >>> import random
     >>> from sympy_extras.core import symbols
@@ -451,6 +458,11 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
     >>> a, b = symbols('a b')
     >>> point = sample_values([a, b], [a > 1, b < a], random.Random(1))
     >>> point is not None and point[a] > 1 and point[b] < point[a]
+    True
+    >>> from sympy_extras.core import pi
+    >>> from sympy_extras.functions import Abs, arg
+    >>> point = sample_values([a], [a < 0, Abs(arg(-1/a)) < pi], random.Random(1))
+    >>> point is not None and point[a] < 0
     True
     """
     if not symbols:
@@ -460,18 +472,13 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
     facts = Facts(with_symbol_facts(assumptions, symbols, plain), symbols=variables)
     if isinstance(facts.formula, BooleanTrue):
         return {s: _random_value(rng) for s in symbols}
-    instances = find_instance(facts.formula, variables)
+    instances = _instances(symbols, assumptions, plain, facts)
+    if instances is None:
+        # statements beyond the solver (Abs(arg(-1/a)) < pi, re(s) > 0):
+        # candidates at which every statement evaluates to true
+        return _evaluated_instance(symbols, assumptions, plain, rng)
     if not instances:
-        # irrational bounds (x > -sqrt(2)/2, a cell of a region) are beyond
-        # the solver: the same region shrunk to rational bounds
-        given = _items(assumptions)
-        rationalised = [_rational_relation(a) for a in given]
-        if rationalised == given:
-            return None
-        facts = Facts(with_symbol_facts(rationalised, symbols, plain), symbols=variables)
-        instances = find_instance(facts.formula, variables)
-        if not instances:
-            return None
+        return None
     witness = instances[0]
     values: dict[Symbol, Expr] = {}
     for s in symbols:
@@ -490,6 +497,138 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
             if isinstance(instance, Boolean) and ask(instance) is True:
                 return moved
     return values
+
+
+def _instances(symbols: Sequence[Symbol], assumptions: Assumptions, plain: dict[Symbol, Symbol],
+               facts: Facts) -> Optional[list[dict[Symbol, Expr]]]:
+    """The instances of the facts the solver finds: none when there is
+    provably none, ``None`` when it cannot decide."""
+    variables = [plain.get(s, s) for s in symbols]
+    instances = find_instance(facts.formula, variables)
+    if instances:
+        return instances
+    # irrational bounds (x > -sqrt(2)/2, a cell of a region) are beyond
+    # the solver: the same region shrunk to rational bounds
+    given = _items(assumptions)
+    rationalised = [_rational_relation(a) for a in given]
+    if rationalised == given:
+        return instances
+    shrunk = find_instance(Facts(with_symbol_facts(rationalised, symbols, plain), symbols=variables).formula,
+                           variables)
+    if shrunk:
+        return shrunk
+    # (no point in the shrunk region says nothing of the region itself)
+    return None if instances is None or shrunk is None else instances
+
+
+def satisfiable_region(symbols: Sequence[Symbol], assumptions: Assumptions) -> Optional[bool]:
+    """Whether some values of the symbols satisfy the assumptions and
+    their flags: ``False`` when the solver proves that none does,
+    or one of the statements is refuted by the others (:func:`ask`),
+    ``None`` when it cannot decide. :func:`sample_values` gives no values
+    in both cases, and only the first excuses a check at a sample.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import cos
+    >>> from sympy_extras.integrals.conditions import satisfiable_region
+    >>> a = symbols('a')
+    >>> satisfiable_region([a], [a > 1, a < 0]), satisfiable_region([a], [a > 1]), satisfiable_region([a], [cos(a) > 2])
+    (False, True, None)
+    >>> from sympy_extras.functions import Abs
+    >>> satisfiable_region([a], [a**2/Abs(a) < 1, a > 2])
+    False
+    """
+    if not symbols:
+        return True
+    plain = plain_symbols(symbols)
+    variables = [plain.get(s, s) for s in symbols]
+    facts = Facts(with_symbol_facts(assumptions, symbols, plain), symbols=variables)
+    if isinstance(facts.formula, BooleanTrue):
+        return True
+    if isinstance(facts.formula, BooleanFalse):
+        return False
+    instances = _instances(symbols, assumptions, plain, facts)
+    if instances is not None:
+        return bool(instances)
+    # beyond the solver: a statement which the others refute
+    # (s**2/Abs(k**2) <= 1 under k > 0 and s > k)
+    statements = _items(assumptions)
+    for i, statement in enumerate(statements):
+        if _refuted_by(statement, statements[:i] + statements[i + 1:]):
+            return False
+    return None
+
+
+def _refuted_by(statement: Boolean, others: list[Boolean]) -> bool:
+    return attempt(lambda: ask(statement, others), _EXACT_SECONDS, native=True) is False
+
+
+#: the candidates tried by :func:`_evaluated_instance`
+_CANDIDATES: Final = 60
+
+
+def _holds_at(statement: Boolean, rule: dict[Basic, Basic]) -> bool:
+    """Whether the statement evaluates to true at the point."""
+    try:
+        instance = statement._xreplace_evaluated(rule)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return False
+    if isinstance(instance, BooleanTrue):
+        return True
+    if isinstance(instance, BooleanFalse) or not isinstance(instance, Boolean) or instance.free_symbols:
+        return False
+    return ask(instance) is True
+
+
+def _breakpoints(statements: Sequence[Boolean]) -> list[Fraction]:
+    """The rational numbers written in the statements, their opposites
+    and inverses (``Abs(-a/8) > 1`` has its boundary at 8 and -8), with
+    -1, 0 and 1, in increasing order: the boundaries of the regions the
+    statements describe are most often among them."""
+    found: set[Fraction] = {Fraction(-1), Fraction(0), Fraction(1)}
+    for statement in statements:
+        for number in statement.atoms(Rational):
+            if isinstance(number, Rational) and 0 < abs(number.p) <= 10**6 and number.q <= 10**6:
+                written = Fraction(number.p, number.q)
+                found.update((written, -written, 1 / written, -1 / written))
+    return sorted(found)[:32]
+
+
+def _candidate(breakpoints: Sequence[Fraction], integer: bool, rng: random.Random) -> Fraction:
+    """A number between two consecutive breakpoints, or beyond the last
+    on either side; an integer near them for an integer symbol."""
+    low, high = breakpoints[0], breakpoints[-1]
+    if integer:
+        return Fraction(rng.randint(int(low) - 4, int(high) + 4))
+    cell = rng.randint(0, len(breakpoints))
+    if cell == 0:
+        return low - Fraction(rng.randint(1, 24), 8)
+    if cell == len(breakpoints):
+        return high + Fraction(rng.randint(1, 24), 8)
+    left, right = breakpoints[cell - 1], breakpoints[cell]
+    return left + (right - left) * Fraction(rng.randint(1, 7), 8)
+
+
+def _evaluated_instance(symbols: Sequence[Symbol], assumptions: Assumptions, plain: dict[Symbol, Symbol],
+                        rng: random.Random) -> Optional[dict[Symbol, Expr]]:
+    """Values of the symbols at which every assumption and every fact of
+    the flags evaluates to true, among ``_CANDIDATES`` random candidates
+    drawn from the cells which the numbers in the statements cut the line
+    into (in the second half of them complex values for the symbols not
+    known to be real); ``None`` when none is found, which proves nothing."""
+    statements = with_symbol_facts(assumptions, symbols, plain)
+    breakpoints = _breakpoints(statements)
+    for attempt_ in range(_CANDIDATES):
+        values: dict[Symbol, Expr] = {}
+        for s in symbols:
+            value: Expr = number_from_fraction(_candidate(breakpoints, s.is_integer is True, rng))
+            if attempt_ >= _CANDIDATES // 2 and s.is_extended_real is None and rng.random() < 0.5:
+                value = add(value, mul(number_from_fraction(_candidate(breakpoints, False, rng)), I))
+            values[s] = value
+        rule: dict[Basic, Basic] = {plain.get(s, s): v for s, v in values.items()}
+        if all(_holds_at(statement, rule) for statement in statements):
+            return values
+    return None
 
 
 def _rational_relation(relation: Boolean) -> Boolean:

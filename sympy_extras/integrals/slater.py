@@ -92,7 +92,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import le, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs, abs_, arg as arg_, im, re
+from sympy_extras.functions.elementary.complexes import Abs, PolarLift, abs_, arg as arg_, im, re
 from sympy_extras.functions.elementary.exponential import ExpPolar, exp
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.special.gamma_functions import gamma, lowergamma
@@ -100,7 +100,7 @@ from sympy_extras.functions.special.hyper import Hyper, MeijerG as MeijerGFuncti
 from sympy_extras.settings import settings
 from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.simplify import simplify
-from .conditions import ConditionalValue, numerically_equal, sample_values
+from .conditions import ConditionalValue, _items, numerically_equal, sample_values
 from .mellin import GammaFactor, GammaQuotient
 
 __all__ = ['MeijerG', 'mellin_barnes', 'slater_expansion', 'expand_meijerg', 'line_conditions']
@@ -321,7 +321,7 @@ def _logarithmic_case(g: MeijerG, coincident: list[int]) -> Optional[Expr]:
     if value is not None and not (_has_infinity(value) or value.has(Limit)):
         return value
     try:
-        direct = _hyperexpand(g.as_expr())
+        direct = _expand_function(g)
     except ValueError:
         return None
     if direct.has(MeijerGFunction, Hyper) or _has_infinity(direct):
@@ -340,6 +340,51 @@ def _hyperexpand(e: Expr) -> Expr:
     if result.has(Hyper):
         result = _incomplete_gamma_forms(result)
     return result
+
+
+def _principal_as_written(z: Expr) -> bool:
+    """Whether the argument on the Riemann surface of the logarithm which
+    ``hyperexpand`` gives ``z`` is its principal one for every value of
+    the parameters: at most one factor which is not positive, and that
+    one not a power (but an inverse). Every factor is lifted by itself,
+    so ``-a`` is ``exp_polar(I*pi)*a`` of argument ``2*pi`` for a
+    negative ``a``, and ``a**2`` has that argument too; an argument
+    written with polar numbers says its sheet itself."""
+    if z.has(ExpPolar, PolarLift):
+        return True
+    unknown = 0
+    for factor in Mul.make_args(z):
+        if factor.is_positive:
+            continue
+        if isinstance(factor, Pow):
+            if factor.base.is_positive and factor.exp.is_extended_real:
+                continue
+            if factor.exp != -1:
+                return False
+        unknown += 1
+    return unknown <= 1
+
+
+def _expand_function(g: MeijerG) -> Expr:
+    """``hyperexpand`` of the G-function (without its prefactor), on the
+    principal sheet of its argument: an argument whose lift is not the
+    principal one for every value of the parameters is a symbol while
+    the function is expanded, and put back in the result, whose
+    functions take their principal values (the bug: the G-function of
+    ``Integral(1/(t**2 - a), (t, 0, 1))`` at ``-a`` was expanded on the
+    sheet ``arg(-a) = 2*pi`` for ``-1 < a < 0``, and the integral came out
+    ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)``, negative)."""
+    if _principal_as_written(g.z):
+        return _hyperexpand(g.as_expr())
+    w = Dummy('w')
+    expanded = _hyperexpand(meijerg(list(g.an), list(g.ap), list(g.bm), list(g.bq), w))
+    if expanded.has(MeijerGFunction):
+        # not expanded: the function as it is written, for the callers
+        return g.as_expr()
+    # (the polar numbers hyperexpand leaves in sums, 1 - exp_polar(5*I*pi/3)
+    # /w**(1/3), are their projections, and have no value otherwise)
+    from .marichev import projected_sums
+    return projected_sums(_xreplace(expanded, {w: g.z}))
 
 
 def _incomplete_gamma_forms(e: Expr) -> Expr:
@@ -451,13 +496,21 @@ def _expand_meijerg(g: MeijerG, assumptions: Assumptions) -> Optional[Conditiona
                 # of exp(-s*t)*erf(sqrt(t)) has b's differing by an integer):
                 # the expansion of the G-function, one formula on both sides
                 try:
-                    expanded = _hyperexpand(g.as_expr())
+                    expanded = _expand_function(g)
                 except ValueError:
                     return None
                 if expanded.has(MeijerGFunction, Hyper):
                     return None
                 return ConditionalValue(g.prefactor * expanded)
             small, large = _hyperexpand(small), _hyperexpand(large)
+            if not _principal_as_written(g.z) and _same_on_both_sides(small, large, g.z, assumptions):
+                # the expansion of the function at a symbol and the series
+                # in 1/z, which agree on the principal sheet on both
+                # sides of the circle: one formula, the series' one unless
+                # the other is real as written
+                principal: list[Boolean] = [abs_(arg_(g.z)) < pi] + _items(assumptions)
+                choice = _real_choice(small, large, principal)
+                return ConditionalValue(g.prefactor * (large if choice is None else choice))
             if _same(small, large, assumptions):
                 # one formula on both sides of |z| = 1, hence on it as well:
                 # the one real as written at a sample of the parameters (the
@@ -472,7 +525,7 @@ def _expand_meijerg(g: MeijerG, assumptions: Assumptions) -> Optional[Conditiona
                                     or_(abs_(g.z) > 1, abs_(g.z) < 1))
     if series is None:
         try:
-            expanded = _hyperexpand(g.as_expr())
+            expanded = _expand_function(g)
         except ValueError:
             # meijerg refuses a_j - b_k a positive integer
             return None
@@ -580,6 +633,22 @@ def _same(a: Expr, b: Expr, assumptions: Assumptions) -> bool:
     if difference is not None and difference == 0:
         return True
     return numerically_equal(a, b, assumptions)
+
+
+def _same_on_both_sides(small: Expr, large: Expr, z: Expr, assumptions: Assumptions) -> bool:
+    """Whether the expansions for ``|z| < 1`` and for ``|z| > 1`` agree
+    numerically on both sides of the circle, off the cut of the
+    G-function (``|arg z| < pi``): samples of the parameters under the
+    assumptions alone may all lie where ``z`` is negative, or on one
+    side."""
+    if small.has(Hyper) or large.has(Hyper):
+        return False
+    from .marichev import projected_sums
+    small, large = projected_sums(small), projected_sums(large)
+    principal: list[Boolean] = [abs_(arg_(z)) < pi] + _items(assumptions)
+    inside: list[Boolean] = [abs_(z) < 1]
+    outside: list[Boolean] = [abs_(z) > 1]
+    return numerically_equal(small, large, inside + principal) and numerically_equal(small, large, outside + principal)
 
 
 def line_conditions(g: MeijerG, lower: Expr, upper: Expr) -> Optional[Boolean]:
