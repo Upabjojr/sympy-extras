@@ -202,3 +202,70 @@ def test_float_expand_diff_subs_agree(rust: Any, seed: int) -> None:
             compared += 1
             assert shape(got) == shape(expected) and str(got) == str(expected), (e, got, expected)
     assert compared >= 20, compared
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_float_exact_functions_agree(rust: Any, seed: int) -> None:
+    """as_numer_denom, fraction, as_real_imag, together, factor_terms,
+    gcd_terms, as_content_primitive, re, im, conjugate, sign, Abs, floor,
+    ceiling and frac of random expressions with floats, against the
+    Python core; the functions Python evaluates numerically (sign of a
+    complex float) raise NotImplementedError in Rust."""
+    from sympy_extras.core.exprtools import factor_terms, gcd_terms
+    from sympy_extras.functions import ceiling, conjugate, floor, frac, im, re, sign
+    from sympy_extras.functions.elementary.complexes import abs_
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    rc = load("sympy_extras_rs.core")
+    rng = random.Random(stable_seed("float exact functions", seed))
+    pool = atoms() + [random_float(rng) for _ in range(6)]
+    exprs: list[Any] = []
+    for _ in range(30):
+        name, arity = rng.choice(operations())
+        args = [rng.choice(pool) for _ in range(arity)]
+        if name == "pow":
+            args[1] = rng.choice(atoms()[:8])
+        try:
+            e = python_function(name)(*args)
+        except (ZeroDivisionError, ValueError, TypeError, ArithmeticError, NotImplementedError):
+            continue
+        if e.count_ops() < 25:
+            pool.append(e)
+            exprs.append(e)
+
+    def same(a: Any, b: Any) -> bool:
+        if isinstance(a, (tuple, list)) and isinstance(b, (tuple, list)):
+            return len(a) == len(b) and all(same(x, y) for x, y in zip(a, b))
+        return bool(shape(a) == shape(b) and str(a) == str(b))
+    compared = 0
+    for e in exprs:
+        if not any(getattr(a, 'is_Float', False) for a in e.atoms()):
+            continue
+        checks: list[tuple[Any, Any]] = [
+            (lambda: rc.as_numer_denom(e), lambda: e.as_numer_denom()), (lambda: rc.fraction(e), lambda: fraction(e)),
+            (lambda: rc.as_real_imag(e), lambda: e.as_real_imag()), (lambda: rc.together(e, False, True), lambda: together(e)),
+            (lambda: rc.factor_terms(e), lambda: factor_terms(e)), (lambda: rc.gcd_terms(e), lambda: gcd_terms(e)),
+            (lambda: rc.as_content_primitive(e), lambda: e.as_content_primitive())]
+        for name, f in (('re', re), ('im', im), ('conjugate', conjugate), ('sign', sign), ('abs_', abs_),
+                        ('floor', floor), ('ceiling', ceiling), ('frac', frac)):
+            checks.append((lambda name=name: getattr(rc, name)(e), lambda f=f: f(e)))
+        for got_f, expected_f in checks:
+            expected = expected_f()
+            try:
+                got = got_f()
+            except NotImplementedError:
+                continue
+            compared += 1
+            assert same(got, expected), (e, got, expected)
+    assert compared >= 50, compared
+
+
+def test_abs_noncommutative_negated_sum(rust: Any) -> None:
+    """Abs(-1 - c) with c noncommutative: a stack overflow in the Rust port
+    before the negation distributed (SymPy 1.14 recurses forever)."""
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.functions.elementary.complexes import abs_
+    rc = load("sympy_extras_rs.core")
+    c, p = Symbol('c', commutative=False), Symbol('p', positive=True)
+    for e in (-(Integer(1) + c), -2*c - 3, -3*p - 2*(1 + c)):
+        assert str(rc.abs_(e)) == str(abs_(e))

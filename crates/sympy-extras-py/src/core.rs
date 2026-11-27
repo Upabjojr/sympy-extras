@@ -1133,18 +1133,22 @@ fn pair<'py>(py: Python<'py>, value: PyResult<(Basic, Basic)>) -> PyResult<Bound
 
 #[pyfunction]
 fn as_numer_denom<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        rust_core::expr::as_numer_denom(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            rust_core::expr::as_numer_denom(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
 fn fraction<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        sympy_extras_core::simplify::radsimp::fraction(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            sympy_extras_core::simplify::radsimp::fraction(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
@@ -1178,11 +1182,21 @@ macro_rules! unary {
     };
 }
 
-unary!(re, complexes::re);
-unary!(im, complexes::im);
-unary!(conjugate, complexes::conjugate);
-unary!(sign, complexes::sign);
-unary!(abs_, complexes::abs_);
+/// A unary function whose argument may hold floats (`with_floats`).
+macro_rules! unary_float {
+    ($name:ident, $path:path) => {
+        #[pyfunction]
+        fn $name<'py>(py: Python<'py>, x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+            with_floats(|| to_python(py, &$path(&from_python(x)?).map_err(crate::convert::err)?))
+        }
+    };
+}
+
+unary_float!(re, complexes::re);
+unary_float!(im, complexes::im);
+unary_float!(conjugate, complexes::conjugate);
+unary_float!(sign, complexes::sign);
+unary_float!(abs_, complexes::abs_);
 unary!(sin, trigonometric::sin);
 unary!(cos, trigonometric::cos);
 unary!(tan, trigonometric::tan);
@@ -1204,7 +1218,7 @@ unary!(acot, sympy_extras_core::functions::elementary::inverse::acot);
 unary!(asec, sympy_extras_core::functions::elementary::inverse::asec);
 unary!(acsc, sympy_extras_core::functions::elementary::inverse::acsc);
 unary!(asinh, sympy_extras_core::functions::elementary::inverse::asinh);
-unary!(floor, sympy_extras_core::functions::elementary::integers::floor);
+unary_float!(floor, sympy_extras_core::functions::elementary::integers::floor);
 
 /// `dirac_delta(x, k)` (`k` omitted: one argument).
 #[pyfunction]
@@ -1233,8 +1247,8 @@ fn heaviside<'py>(
         .map_err(crate::convert::err)?;
     to_python(py, &value)
 }
-unary!(ceiling, sympy_extras_core::functions::elementary::integers::ceiling);
-unary!(frac, sympy_extras_core::functions::elementary::integers::frac);
+unary_float!(ceiling, sympy_extras_core::functions::elementary::integers::ceiling);
+unary_float!(frac, sympy_extras_core::functions::elementary::integers::frac);
 unary!(acosh, sympy_extras_core::functions::elementary::inverse::acosh);
 unary!(atanh, sympy_extras_core::functions::elementary::inverse::atanh);
 unary!(acoth, sympy_extras_core::functions::elementary::inverse::acoth);
@@ -1249,10 +1263,12 @@ unary!(csch, hyperbolic::csch);
 
 #[pyfunction]
 fn as_real_imag<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        complexes::real_imag_parts(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            complexes::real_imag_parts(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 fn terms_to_py<'py, K: crate::convert::Bridge>(
@@ -1367,8 +1383,10 @@ fn gcd_terms<'py>(
     clear: bool,
     fraction: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let value = rust_core::exprtools::gcd_terms(&from_python(e)?, isprimitive, clear, fraction);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = rust_core::exprtools::gcd_terms(&from_python(e)?, isprimitive, clear, fraction);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 #[pyfunction]
@@ -1381,8 +1399,10 @@ fn factor_terms<'py>(
     fraction: bool,
     sign: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let value = rust_core::exprtools::factor_terms(&from_python(e)?, radical, clear, fraction, sign);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = rust_core::exprtools::factor_terms(&from_python(e)?, radical, clear, fraction, sign);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 #[pyfunction]
@@ -1393,10 +1413,12 @@ fn as_content_primitive<'py>(
     radical: bool,
     clear: bool,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        rust_core::exprtools::as_content_primitive(&from_python(e)?, radical, clear).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            rust_core::exprtools::as_content_primitive(&from_python(e)?, radical, clear).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
@@ -1408,8 +1430,10 @@ fn decompose_power<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<(Bou
 #[pyfunction]
 #[pyo3(signature = (e, deep=false, fraction=true))]
 fn together<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool, fraction: bool) -> PyResult<Bound<'py, PyAny>> {
-    let value = sympy_extras_core::polys::rationaltools::together(&from_python(e)?, deep, fraction);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = sympy_extras_core::polys::rationaltools::together(&from_python(e)?, deep, fraction);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 /// `diff(e, *spec)`: symbols, a symbol and a count, or `(symbol, n)`.
@@ -1997,7 +2021,12 @@ fn expand<'py>(
         trig,
         func,
     };
-    with_floats(|| to_python(py, &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?))
+    with_floats(|| {
+        to_python(
+            py,
+            &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?,
+        )
+    })
 }
 
 /// The operations of `Poly(e, *gens)` and `Poly(other, *gens)` as

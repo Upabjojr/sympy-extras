@@ -213,6 +213,47 @@ pub fn refuse_floats(x: &crate::core::basic::Basic, function: &str) -> PolyResul
     Ok(())
 }
 
+/// Whether a function of `e` is evaluated numerically in Python: a float,
+/// or a pure complex number `a + b*I` with numbers `a`, `b` of which one
+/// is a float (`Function._should_evalf`, `_float_precision > 0`).
+pub fn should_evalf(e: &crate::core::basic::Basic) -> bool {
+    use crate::core::basic::{Basic, Head};
+    if e.is_float() {
+        return true;
+    }
+    if !e.is_add() {
+        return false;
+    }
+    let mut real: Option<Basic> = None;
+    let mut imaginary: Option<Basic> = None;
+    for term in e.args() {
+        if term.is_number_node() && real.is_none() {
+            real = Some(term.clone());
+        } else if matches!(term.head(), Head::ImaginaryUnit) && imaginary.is_none() {
+            imaginary = Some(Basic::one());
+        } else if term.is_mul()
+            && term.args().len() == 2
+            && term.args()[0].is_number_node()
+            && matches!(term.args()[1].head(), Head::ImaginaryUnit)
+            && imaginary.is_none()
+        {
+            imaginary = Some(term.args()[0].clone());
+        } else {
+            return false;
+        }
+    }
+    match (real, imaginary) {
+        (Some(r), Some(i)) => r.is_float() || i.is_float(),
+        _ => false,
+    }
+}
+
+/// A function of floats which Python evaluates with mpmath, an error
+/// rather than the unevaluated node.
+pub fn refuse_evalf(f: &str) -> crate::error::PolyError {
+    not_ported(&format!("{} of floats (evalf)", f))
+}
+
 /// The string form of a float: its decimal digits at its precision
 /// (`str(Float)`); beyond the ported exponents, the exact value.
 pub fn float_str(value: &Rat, prec: u32) -> String {

@@ -971,6 +971,15 @@ pub(crate) fn solve_inner(f: &Basic, x: &Basic, depth: usize) -> O {
 /// two or fewer simplified; those contradicting the assumptions of `x`
 /// dropped; `None` when no method applies (`solve_equation`).
 pub fn solve_equation(f: &Basic, x: &Basic) -> O {
+    solve_equation_cases(f, x, true)
+}
+
+/// `solve_equation(f, x, cases)`: with `cases`, a root of an equation with
+/// radicals of `x` which holds for some values of the parameters only is
+/// `Piecewise((root, Eq(residual, 0)), (nan, True))`; without, it is
+/// returned as SymPy's `solve` returns it (a candidate, for a caller which
+/// verifies what it makes of the roots: `charpit`).
+pub fn solve_equation_cases(f: &Basic, x: &Basic, cases: bool) -> O {
     let Some(mut found) = solve_inner(f, x, 0)? else {
         return Ok(None);
     };
@@ -981,8 +990,144 @@ pub fn solve_equation(f: &Basic, x: &Basic) -> O {
         .into_iter()
         .filter(|v| crate::core::assumptions::check_against(v, x) != Some(false))
         .collect();
+    if cases {
+        let mut conditioned: Vec<Basic> = Vec::new();
+        for v in &kept {
+            if let Some(w) = under_its_condition(f, x, v)? {
+                conditioned.push(w);
+            }
+        }
+        kept = distinct(conditioned);
+    }
     kept.sort_by_cached_key(sort_key);
     Ok(Some(kept))
+}
+
+/// Values of the parameters at which a root is tried: small numbers in
+/// every direction of the plane, within the assumptions of each parameter
+/// (none for a parameter which admits no value of the pool)
+/// (`_parameter_samples`).
+fn parameter_samples(parameters: &[Basic]) -> PolyResult<Vec<Vec<(Basic, Basic)>>> {
+    let i: Basic = Basic::imaginary_unit();
+    let r = |p: i64, q: i64| Basic::from_rational(rat(p, q));
+    let pool: Vec<Basic> = vec![
+        r(1, 2),
+        r(-1, 2),
+        crate::core::mul::mul(&[r(1, 2), i.clone()])?,
+        crate::core::mul::mul(&[r(-1, 2), i.clone()])?,
+        crate::core::add::add(&[r(1, 3), crate::core::mul::mul(&[r(1, 4), i.clone()])?])?,
+        crate::core::add::add(&[r(-1, 3), crate::core::mul::mul(&[r(1, 4), i.clone()])?])?,
+        crate::core::add::add(&[r(-1, 4), crate::core::mul::mul(&[r(-1, 3), i.clone()])?])?,
+        crate::core::add::add(&[r(1, 4), crate::core::mul::mul(&[r(-1, 3), i.clone()])?])?,
+        Basic::one(),
+        Basic::negative_one(),
+        Basic::int(2),
+        Basic::int(-2),
+        r(2, 3),
+        r(-3, 4),
+    ];
+    let mut allowed: Vec<Vec<Basic>> = Vec::new();
+    for q in parameters {
+        let values: Vec<Basic> = pool
+            .iter()
+            .filter(|v| crate::core::assumptions::check_against(v, q) == Some(true))
+            .cloned()
+            .collect();
+        if values.is_empty() {
+            return Ok(Vec::new());
+        }
+        allowed.push(values);
+    }
+    let mut samples: Vec<Vec<(Basic, Basic)>> = Vec::new();
+    let longest: usize = allowed.iter().map(|v| v.len()).max().unwrap_or(0);
+    for k in 0..longest {
+        // (the parameters go through their values at different steps, not to be equal in every sample)
+        let sample: Vec<(Basic, Basic)> = parameters
+            .iter()
+            .zip(&allowed)
+            .enumerate()
+            .map(|(j, (q, values))| (q.clone(), values[(k * (j + 1) + 3 * j) % values.len()].clone()))
+            .collect();
+        if !samples.contains(&sample) {
+            samples.push(sample);
+        }
+    }
+    Ok(samples)
+}
+
+/// Whether `x` occurs in `f` under a root (a power with an exponent which
+/// is a rational number and no integer) (`_has_radical_of`).
+fn has_radical_of(f: &Basic, x: &Basic) -> bool {
+    f.preorder()
+        .iter()
+        .any(|p| p.is_pow() && p.args()[0].has(x) && p.args()[1].as_rational().is_some_and(|v| !v.is_int()))
+}
+
+fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(crate::error::PolyError::Type(_))
+        | Err(crate::error::PolyError::Value(_))
+        | Err(crate::error::PolyError::ZeroDivision(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A root with parameters of an equation with radicals of `x` which is a
+/// root for some values of the parameters only, as the case
+/// `Piecewise((v, Eq(residual, 0)), (nan, True))`; the root itself when no
+/// value of the parameters tried refutes it, `None` when its condition is
+/// false (`_under_its_condition`; removing a radical is no equivalence).
+fn under_its_condition(f: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<Basic>> {
+    let has_piecewise: bool = v.preorder().iter().any(|e| matches!(e.head(), Head::Piecewise));
+    if !crate::settings::settings().numerical_checks
+        || v.free_symbols().is_empty()
+        || has_piecewise
+        || !has_radical_of(f, x)
+    {
+        return Ok(Some(v.clone()));
+    }
+    let Some(residual) = caught(subs(f, x, v))? else {
+        return Ok(Some(v.clone()));
+    };
+    if residual.free_symbols().contains(x) || zero_truth(&residual)? == Some(true) {
+        return Ok(Some(v.clone()));
+    }
+    let mut parameters: Vec<Basic> = residual.free_symbols().into_iter().collect();
+    parameters.sort_by_cached_key(sort_key);
+    let mut refuted: bool = false;
+    for sample in parameter_samples(&parameters)? {
+        let Some(value) = caught(crate::core::subs::subs_mapping(&residual, &sample))? else {
+            continue;
+        };
+        if crate::core::assumptions::is_number(&value)
+            && is(&value, Predicate::finite) != Some(false)
+            && numeric_truth(&value) == Some(false)
+        {
+            refuted = true;
+            break;
+        }
+    }
+    if !refuted {
+        return Ok(Some(v.clone()));
+    }
+    let condition: Basic = crate::core::relational::eq(&residual, &Basic::zero())?;
+    match condition.head() {
+        Head::BooleanFalse => Ok(None),
+        Head::BooleanTrue => Ok(Some(v.clone())),
+        // the class Piecewise of the Python, unevaluated (the evaluating
+        // function would rewrite the condition)
+        _ => {
+            use crate::functions::elementary::piecewise::checked_pair;
+            Ok(Some(Basic::new(
+                Head::Piecewise,
+                vec![
+                    checked_pair(v, &condition)?,
+                    checked_pair(&Basic::nan(), &crate::core::logic::true_())?,
+                ],
+            )))
+        }
+    }
 }
 
 // -- systems

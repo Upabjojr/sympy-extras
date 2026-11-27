@@ -531,9 +531,13 @@ class Abs(DefinedFunction):
             return ONE
         if isinstance(arg, Conjugate):
             return abs_(arg.args[0])
-        # SymPy: signsimp; here only Abs(-z) = Abs(z)
+        # SymPy: signsimp; here only Abs(-z) = Abs(z). The negation
+        # distributes over a sum (Add.__neg__): -1 times a sum with a
+        # noncommutative term stays a product whose minus sign can be
+        # extracted again, so that SymPy's Abs(-1 - c) never ends
+        # (RecursionError in SymPy 1.14)
         if arg.could_extract_minus_sign():
-            return abs_(mul(MINUS_ONE, arg))
+            return abs_(neg(arg))
         n, d = arg.as_numer_denom()
         if d.free_symbols and not n.free_symbols:
             return mul(abs_(n), pow(abs_(d), MINUS_ONE))

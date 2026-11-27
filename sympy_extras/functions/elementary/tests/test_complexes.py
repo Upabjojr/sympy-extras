@@ -104,3 +104,13 @@ def test_adjoint_and_transpose_of_noncommutative_match_sympy() -> None:
         assert str(to_sympy(ours.adjoint(), evaluate=False)) == str(sympy.adjoint(e)), e
         assert str(to_sympy(ours.transpose(), evaluate=False)) == str(sympy.transpose(e)), e
         assert ours.is_commutative == e.is_commutative, e
+
+
+def test_abs_noncommutative_negated_sum() -> None:
+    # SymPy 1.14 recurses forever: -1 times the sum stays a product whose
+    # minus sign is extracted again (Upabjojr/sympy-extras#25)
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.functions.elementary.complexes import abs_
+    c = Symbol('c', commutative=False)
+    assert str(abs_(-(Integer(1) + c))) == 'Abs(1 + c)'
+    assert str(abs_(-2*c - 3)) == 'Abs(3 + 2*c)'
