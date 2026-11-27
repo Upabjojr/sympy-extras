@@ -15,8 +15,8 @@ from sympy_extras.core.logic import and_, or_, true
 from sympy_extras.core.relational import eq
 from sympy_extras.functions import Piecewise, atan, exp, log
 from sympy_extras.integrals.conditions import ConditionalValue
-from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _pole_guard, _quadrature, _refuted,
-                                             definite_integral, verify_numerically)
+from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _parametric_polynomial_zeros, _pole_guard,
+                                             _quadrature, _refuted, definite_integral, verify_numerically)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
 
@@ -265,6 +265,18 @@ def test_exact_pole_guard() -> None:
     assert line is not None
     line.classify()
     assert [state.divergent for state in line.states] == [False, False, False, True, True]
+
+
+def test_zeros_of_a_parametric_polynomial() -> None:
+    # #53: complete cases in a real parameter
+    # the zeros of x**2 - a*x + 1 took the solver 5 s under the bounds of
+    # the range (a ConditionSet) and 3 s without them
+    found = _parametric_polynomial_zeros(x**2 - a * x + 1, x)
+    assert found is not None and len(found) == 2
+    for root in found:
+        assert (root**2 - a * root + 1).subs(a, 3).expand() == 0
+    assert _parametric_polynomial_zeros(x**2 - 2, x) is None
+    assert _parametric_polynomial_zeros(exp(x) - a, x) is None
 
 
 def test_quadrature_at_an_integrable_singularity() -> None:

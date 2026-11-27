@@ -4036,6 +4036,24 @@ remove public functions. Breaking changes are listed here when they happen.
   value each agree with the quadrature at a sample of their own region,
   when the samples under the assumptions alone fall in the unevaluated
   branch (sympy-extras#53).
+- `sympy_extras.integrals.definite`: **avoidable costs of the
+  singularities** (sympy-extras#53). The zeros of a polynomial with
+  parameters in its coefficients were asked from the solver under the
+  bounds of the range first, which only answers a `ConditionSet` on
+  them, after seconds spent on their position (9 s for `x**2 - a*x + 1`
+  on `(0, 1)`: 5 s under the bounds, 3 s without them): they are now
+  taken on the whole line at once, by the formulas for a linear or
+  quadratic polynomial with a numeric leading coefficient
+  (`_parametric_polynomial_zeros`). The numerical checks of the last
+  method (the Meijer G-function theorems and the antiderivative at the
+  endpoints) run under the budget of their route: the number of a
+  G-function at a sample of the parameter took 150 s for `log(a*t**2 +
+  1)/(t + 1)**2` over `(0, oo)`, five times the time limit.
+  `1/(t**3 - a)`, `1/(t**4 - a)` and `log(t**2 - a)` over `(0, 2)`,
+  which came back evaluated or not depending on the load of the machine
+  (the methods on the whole line took 9 to 28 s of a limit of 30 s), are
+  settled by the cases of the parameter in 3 to 6 s.
+
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`

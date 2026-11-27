@@ -4020,7 +4020,13 @@ class _Integrator:
             if settings.numerical_checks and not f.has(DiracDelta):
                 if found.value.has(oo, -oo):
                     continue
-                if verify_numerically(found.value, f, x, a, b, self.assumptions) is not True:
+                value_found = found.value
+                # (under the budget of the route: the number of a Meijer
+                # G-function at a sample of the parameter took 150 s for
+                # log(a*t**2 + 1)/(t + 1)**2 over (0, oo), five times the
+                # time limit)
+                if attempt(lambda: verify_numerically(value_found, f, x, a, b, self.assumptions), budget,
+                           native=True) is not True:
                     # an answer which the quadrature cannot confirm is not
                     # kept: the branch cuts of the antiderivatives and the
                     # conditions of the theorems make such answers wrong
@@ -4029,7 +4035,8 @@ class _Integrator:
                     continue
             tidied = tidy(found.value, self.assumptions)
             if tidied != found.value and settings.numerical_checks and not f.has(DiracDelta) \
-                    and verify_numerically(tidied, f, x, a, b, self.assumptions) is False:
+                    and attempt(lambda: verify_numerically(tidied, f, x, a, b, self.assumptions), budget,
+                                native=True) is False:
                 # the simplification is checked too: it turned the
                 # log(-exp_polar(I*pi)) of an answer for u**3*exp(-u)*log(u)
                 # over (1, oo) into 2*I*pi
@@ -4291,7 +4298,8 @@ def _singular_points(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr
     def zeros(u: Expr) -> Optional[list[Expr]]:
         # the zeros of sin(w*x + c) and cos(w*x + c) on a numeric range
         # enumerated: the native signs of the solver spent seconds on them
-        return _trigonometric_zeros(u, x, a, b)
+        found = _trigonometric_zeros(u, x, a, b)
+        return _parametric_polynomial_zeros(u, x) if found is None else found
 
     found = singularities(f, x, bounds, zeros)
     if found is None:
@@ -4300,6 +4308,40 @@ def _singular_points(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[list[Expr
             return None
         found = [p for p in found if not _complex_for_real_parameters(p)]
     return _distinct([_real_odd_roots(p) for p in found])
+
+
+def _parametric_polynomial_zeros(u: Expr, x: Symbol) -> Optional[list[Expr]]:
+    """The zeros of a polynomial ``u`` in ``x`` with parameters in its
+    coefficients which can be real, on the whole line: by the formulas
+    for a linear or quadratic one with a numeric leading coefficient,
+    by the solver without the bounds of the range otherwise; ``None``
+    when ``u`` is not such a polynomial or its zeros are not listed.
+    Under the bounds the solver only answers a ``ConditionSet`` on them
+    for such zeros, after seconds spent on their position against the
+    range (9 s for ``x**2 - a*x + 1`` on ``(0, 1)``, 5 s under the
+    bounds and 3 s without them), which :meth:`_Integrator._place`
+    decides afterwards anyway."""
+    if not u.free_symbols - {x} or not u.has(x):
+        return None
+    coefficients = _coefficients(u, x)
+    if coefficients is None:
+        return None
+    points: Optional[list[Expr]] = None
+    if len(coefficients) in (2, 3) and isinstance(coefficients[-1], Rational):
+        try:
+            p = Poly(u, x)
+            points = roots_linear(p) if len(coefficients) == 2 else roots_quadratic(p)
+        except (BasePolynomialError, ValueError, TypeError):
+            points = None
+    if points is None:
+        try:
+            found = attempt(lambda: solve(u, x, None, domain=Reals), settings.timeout, native=True)
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(found, FiniteSet):
+            return None
+        points = [as_expr(point) for point in found.args]
+    return [point for point in points if not _complex_for_real_parameters(point)]
 
 
 def _complex_for_real_parameters(p: Expr) -> bool:
