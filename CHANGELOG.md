@@ -3970,6 +3970,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.assumptions.solve`: **complex roots against real
+  bounds**. `solve(x**3 - a, x, [x > 0, x < 1], domain=Reals)` with a
+  positive `a` raised `TypeError: invalid comparison of non-real
+  -a**(1/3)/2 - sqrt(3)*I*a**(1/3)/2` (so did `x**4 - a` and `x**3 +
+  a`): the complex roots were substituted in the bounds, and the core,
+  which knows that they are not real, refuses the comparison as SymPy
+  does. An inequality which cannot be written at a candidate does not
+  hold there, and when real solutions are wanted the candidates are
+  first looked at with the signs the assumptions give to the parameters
+  (flags of the symbols or statements, `a > 0`): those which are not
+  real for any value are dropped, those which are real in a form which
+  does not show it are written by their real part. The answer is
+  `ConditionSet(x, (x > 0) & (x < 1), {a**(1/3)})`, the form of the
+  conditional answers of `solve` (with `cases=True`: `ConditionSet(x, a
+  < 1, ...)`); `solve(x**3 + a, x, domain=Reals)` is `{-a**(1/3)}` (it
+  was the three cube roots written with `(-1)**(1/3)`, two of them not
+  real), `solve(x**4 - a, x, domain=Reals)` is `{-a**(1/4), a**(1/4)}`.
+  With a parameter of unknown sign nothing is compared and the
+  candidates stay in the `ConditionSet`, as before.
 - `sympy_extras.core`: a product of `zoo`, accumulation bounds and a
   third factor **recursed without end** (`zoo*atan(zoo)*sqrt(3)`,
   `mul(zoo, AccumBounds(-1, 1), x)`: `RecursionError`; it was met by
