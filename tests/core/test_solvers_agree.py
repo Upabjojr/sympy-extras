@@ -35,7 +35,7 @@ def _rust_list(r: Any) -> Any:
 
 
 def _equations() -> list[tuple[Any, Any]]:
-    from sympy_extras.core import Function, Integer, Rational, Symbol, sqrt
+    from sympy_extras.core import Function, I, Integer, Rational, Symbol, sqrt
     from sympy_extras.functions import atan, cos, exp, log, sin, tan
     x, y, a, b, C1, C2 = Symbol('x'), Symbol('y'), Symbol('a'), Symbol('b'), Symbol('C1'), Symbol('C2')
     p, v, u, m = Symbol('p'), Symbol('v'), Symbol('u'), Symbol('m')
@@ -49,7 +49,10 @@ def _equations() -> list[tuple[Any, Any]]:
             (-2*u/(3*sqrt(1/(u*a))) - a*y - b - x, u), (5*sqrt(x)/3 + 3 + 1/(3*(x - 1)), x), (sin(x) - Rational(3, 2), x),
             (cos(2*x) - Rational(1, 3), x), (x*exp(x) - 1, x), (x - exp(x) + 2, x), ((-1)**k/(4*k**3) - 1/(4*(k + m)**3), m),
             (x**2 - 4, n), (2**x - 8, x), (tan(x) - 1, x), (x**5 - x - 1, x), (x**2 + x + 1, x), (exp(x) + exp(-x) - 4, x),
-            (log(x) + log(x - 1), x), (x**4 - 1, x), (a*x**2 + b*x + 1, x), (x*log(x) - 1, x)]
+            (log(x) + log(x - 1), x), (x**4 - 1, x), (a*x**2 + b*x + 1, x), (x*log(x) - 1, x),
+            # Gaussian coefficients: the typed Poly has no ZZ_I (the Python one neither), ex_roots finds them
+            (-4*x**3 + I, x), (-2*x + I, x), (x**2 + I*x + 1, x), (x**4 - I, x), ((1 + 2*I)*x - 3, x),
+            (x**2 - 2*I*x - 1, x), (I*x**3 + 8, x)]
 
 
 @pytest.mark.parametrize("index", range(len(_equations())))

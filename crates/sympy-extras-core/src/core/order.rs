@@ -840,7 +840,9 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
             }
         }
     }
-    Err(not_ported(&format!("not sure of order of {}", o)))
+    // Python's NotImplementedError, which its callers catch (no part of
+    // the port is missing here)
+    Err(PolyError::NotImplemented(format!("not sure of order of {}", o)))
 }
 
 fn rat_abs(r: &Rat) -> Rat {

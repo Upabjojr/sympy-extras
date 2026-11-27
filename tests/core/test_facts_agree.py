@@ -67,3 +67,19 @@ def test_facts(rust: Any, index: int) -> None:
             return [str(F.formula), [str(c) for c in F.conjuncts], str(F.predicates), sorted(str(s) for s in F.real),
                     sorted(str(s) for s in F.integer), str(F.polynomial)]
         assert outcome(got) == outcome(expected), (f, domain)
+
+
+def test_sums_of_imaginary_terms(rust: Any) -> None:
+    """A sum of imaginary terms is imaginary (so nonzero) only when the sum
+    of the terms times I is known not to vanish: -I + 4*w with w = I/4 in
+    radicals is zero, and the Rust facts said nonzero, which dropped two
+    roots of -4*x**3 + I in assumptions.solve (SymPy's
+    Add._eval_is_imaginary)."""
+    from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.assumptions import facts_of
+    rc = load("sympy_extras_rs.core")
+    y = Symbol('y', positive=True)
+    w = (2**Rational(1, 3)*sqrt(3)/4 + 2**Rational(1, 3)*I/4)**3
+    for e in [-I + 4*w, I + 4*w, 2*I + I*y, I*y - I, I*sqrt(2) - I*sqrt(3), -I*(1 + sqrt(2)) + I,
+              (sqrt(2)*I + I)**3 + I, Integer(3)*I - 2*I*y]:
+        assert rc.facts(e) == dict(facts_of(e)), e
