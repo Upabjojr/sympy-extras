@@ -9,7 +9,7 @@ from typing import Callable
 
 import pytest
 
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import limit
@@ -119,6 +119,25 @@ def test_pole_series(i: int) -> None:
     e, k = POLE_SERIES[i]
     py = outcome(lambda: e.series(x, oo, k))
     rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, oo, Integer(k), Symbol('+')]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
+
+
+def _special_series() -> list[tuple[Expr, Expr, int]]:
+    from sympy_extras.functions import Ci, Ei, Si, expint, fresnelc, fresnels
+    return [(Si(x), oo, 4), (Ci(x), oo, 4), (Ci(x), -oo, 3), (Ei(x), oo, 4), (Ei(x), -oo, 3), (expint(2, x), oo, 4),
+            (expint(Rational(1, 2), x), oo, 3), (fresnels(x), oo, 6), (fresnelc(x), oo, 6), (fresnels(x), -oo, 5),
+            (Si(2*x), oo, 3), (Ci(x)*x, oo, 3), (exp(-x)*Ei(x), oo, 4), (Si(x) - pi/2, oo, 5)]
+
+
+@pytest.mark.parametrize('i', range(14))
+def test_special_function_series(i: int) -> None:
+    """The asymptotic series of Si, Ci, Ei, expint, fresnels and fresnelc
+    (their _eval_aseries raised not ported)."""
+    e, point, k = _special_series()[i]
+    py = outcome(lambda: e.series(x, point, k))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, point, Integer(k), Symbol('+')]))
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs, e
