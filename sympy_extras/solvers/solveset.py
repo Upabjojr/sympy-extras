@@ -31,6 +31,11 @@ of SymPy's ``_solveset`` which the callers of this package meet:
   :func:`~sympy_extras.solvers.solvers.solve_equation` with the
   candidates which provably fail dropped.
 
+A root which ``solve_equation`` gives under a condition on the
+parameters (``exp(a)`` for ``log(x) = a``, a root where ``-pi < im(a) <=
+pi`` only) is not listed: the equation is left unsolved, as a
+``ConditionSet``.
+
 The module imports no SymPy. It is a port of parts of SymPy's
 ``sympy/solvers/solveset.py``.
 
@@ -77,6 +82,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Relational
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
+from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets.fancysets import ComplexesClass, Integers, image_set
 from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, finite_set, intersection,
@@ -365,11 +371,13 @@ def _without_periodic(f: Expr, x: Symbol) -> bool:
 def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     """The real solutions of ``f = 0`` from the candidates of
     :func:`~sympy_extras.solvers.solvers.solve_equation`: the real ones
-    which do not provably fail; ``None`` when it has no method, or a
-    candidate cannot be decided."""
+    which do not provably fail; ``None`` when it has no method, a
+    candidate cannot be decided, or a root holds under a condition on
+    the parameters (a case of ``solve_equation``: the equation is left
+    unsolved rather than given a root which is none for some values)."""
     from .solvers import checksol, solve_equation
     found = attempt(lambda: solve_equation(f, x), settings.timeout, native=True)
-    if found is None:
+    if found is None or any(isinstance(v, Piecewise) for v in found):
         return None
     kept: list[Expr] = []
     for v in found:
@@ -523,7 +531,9 @@ def _periodic(f: Expr, x: Symbol) -> Optional[Set]:
         else:
             target = value + n*period
             found = attempt(lambda: solve_equation(u - target, x), settings.timeout, native=True)
-            if found is None:
+            if found is None or any(isinstance(v, Piecewise) for v in found):
+                # (a root of u(x) = v + n*period under a condition on the parameters and n is no image
+                # of the integers, sympy/sympy#31275 V261: unsolved)
                 return None
             expressions = found
         for expression in expressions:
@@ -631,7 +641,8 @@ def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
         return family
     if _algebraic(f, x):
         candidates = attempt(lambda: solve_equation(f, x), settings.timeout, native=True)
-        if candidates is None:
+        if candidates is None or any(isinstance(v, Piecewise) for v in candidates):
+            # (a root under a condition on the parameters: unsolved)
             return None
         kept_: list[Expr] = []
         for v in candidates:

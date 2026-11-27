@@ -273,7 +273,9 @@ def _solve(e: Expr, v: Symbol) -> list[Expr]:
     """The solutions of ``e = 0`` for ``v`` by the native port of SymPy's
     ``solve`` under the time limit of the settings (none when it gives up)."""
     from .solvers import solve_equation
-    return attempt(lambda: solve_equation(e, v), settings.timeout, native=True) or []
+    # (candidates, as SymPy's solve gives them, without the conditions under which an explicit
+    # solution is the given branch of the implicit one: every branch solves the equation)
+    return attempt(lambda: solve_equation(e, v, cases=False), settings.timeout, native=True) or []
 
 
 def _particular(solution: Basic) -> Optional[Expr]:

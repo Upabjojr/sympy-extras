@@ -145,7 +145,9 @@ def _solve(e: Expr, v: Symbol, timeout: Optional[float]) -> list[Expr]:
     """The solutions of ``e = 0`` for ``v`` by the native port of SymPy's
     ``solve`` within the time limit (none when it gives up)."""
     from .solvers import solve_equation
-    return attempt(lambda: solve_equation(e, v), timeout, native=True) or []
+    # (candidates, without the conditions on the constants and the variable under which an explicit
+    # solution is the given branch of the implicit one: every branch solves the equation)
+    return attempt(lambda: solve_equation(e, v, cases=False), timeout, native=True) or []
 
 
 def _integral(e: Expr, v: Symbol, timeout: Optional[float]) -> Optional[Expr]:
@@ -457,7 +459,8 @@ def _solved_for(e: Expr, target: Expr, timeout: Optional[float]) -> Optional[lis
     ``solve`` within the time limit, ``None`` when it gives up."""
     from .solvers import solve_equation
     d = Dummy('f')
-    found = attempt(lambda: solve_equation(_replaced(e, {target: d}), d), timeout, native=True)
+    # (candidates, as above)
+    found = attempt(lambda: solve_equation(_replaced(e, {target: d}), d, cases=False), timeout, native=True)
     return None if found is None else [value.subs(d, target) for value in found]
 
 

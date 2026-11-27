@@ -142,7 +142,9 @@ def _solve(e: Expr, v: Symbol, timeout: Optional[float]) -> list[Expr]:
         if isinstance(b, Expr) and not b.has(v):
             return [-b/a]
     from .solvers import solve_equation
-    found = attempt(lambda: solve_equation(e, v), timeout, native=True)
+    # (candidates without the conditions under which an explicit solution is the given branch of the
+    # implicit one: every branch solves the equation)
+    found = attempt(lambda: solve_equation(e, v, cases=False), timeout, native=True)
     return found if found is not None else []
 
 

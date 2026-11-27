@@ -4,10 +4,12 @@ substitution, and the expected sets are those of SymPy's ``solve`` (SymPy
 1.14) or hand computations."""
 from __future__ import annotations
 
-from sympy_extras.core import Dummy, Eq, Function, I, Rational, Symbol, nan, pi, sqrt
+from sympy_extras.core import Dummy, Eq, Function, I, Integer, Rational, Symbol, and_, eq, nan, or_, pi, sqrt
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import Piecewise, asin, atan, cos, exp, log, sin
+from sympy_extras.core.logic import BooleanFalse, BooleanTrue
+from sympy_extras.functions import Piecewise, arg, asin, atan, cos, exp, im, log, sin
 from sympy_extras.functions.elementary.exponential import LambertW
+from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.solvers.bivariate import solve_lambert
 from sympy_extras.solvers.solvers import checksol, invert, solve_equation, solve_system, zero_truth
 
@@ -48,17 +50,27 @@ def test_rational_functions_drop_the_poles() -> None:
 
 
 def test_generators() -> None:
-    assert solve_equation(log(y) - C1*x - C2, y) == [exp(C1*x + C2)]
+    # (exp(C1*x + C2) solves log(y) = C1*x + C2 where -pi < im(C1*x + C2) <= pi, sympy/sympy#31275 V261,
+    # conditional roots: a case for complex symbols, the root for real ones and for the candidates of
+    # cases=False, which the solvers of differential equations ask for)
+    assert solve_equation(log(y) - C1*x - C2, y, cases=False) == [exp(C1*x + C2)]
+    real = {s: Symbol(s.name, real=True) for s in (C1, x, C2)}
+    assert solve_equation((log(y) - C1*x - C2).subs(real), y) == [exp(C1*x + C2).subs(real)]
+    strip = and_(-pi < im(C1*x + C2), im(C1*x + C2) <= pi)
+    assert solve_equation(log(y) - C1*x - C2, y) == [Piecewise((exp(C1*x + C2), strip), (nan, True))]
     assert solve_equation(exp(2*x) - 3*exp(x) + 2, x) == [0, log(2)]
     _checked(x**Rational(2, 3) - 4, x, 1)
-    # the arctangent inverted: SymPy's solve of a Riccati solution for y
+    # the arctangent inverted: SymPy's solve of a Riccati solution for y (a root in the range of the
+    # arctangent: the case is the root at the values of the check)
     _checked(-C1 + log(x) - 2*sqrt(3)*atan(2*sqrt(3)*x*y/3 + sqrt(3)/3)/3, y, 1)
 
 
 def test_radicals() -> None:
     assert solve_equation(sqrt(x) + 1, x) == []
-    # (a**2/4 is a root where sqrt(a**2) = a only, sympy/sympy#31275 V261: a case, not SymPy's [a**2/4])
-    assert solve_equation(2*sqrt(x) - a, x) == [Piecewise((a**2/4, Eq(-a + sqrt(a**2), 0)), (nan, True))]
+    # (a**2/4 is a root where sqrt(a**2) = a only, sympy/sympy#31275 V261: a case, not SymPy's [a**2/4];
+    # its condition is written on a, no longer as Eq(-a + sqrt(a**2), 0))
+    half_plane = or_(eq(a, 0), and_(-pi/2 < arg(a), arg(a) <= pi/2))
+    assert solve_equation(2*sqrt(x) - a, x) == [Piecewise((a**2/4, half_plane), (nan, True))]
     assert solve_equation(2*sqrt(x) - Symbol('p', positive=True), x) == [Symbol('p', positive=True)**2/4]
     # x - sqrt(x**2 - 1) eliminates to a nonzero constant: no solution
     assert solve_equation(x - sqrt(x**2 - 1), x) == []
@@ -71,10 +83,22 @@ def test_radicals() -> None:
     assert found is not None and len(found) == 3
     values: dict[Symbol, Expr] = {a: Rational(7, 5), b: Rational(9, 5), x: Rational(11, 5), y: Rational(13, 5)}
     assert any(_residual_is_small(e, u, value, values) for value in found)
-    # with the opposite sign the real root is provably extraneous (checksol
-    # with positive symbols), the two complex ones are kept as by SymPy
-    other = solve_equation(-2*u/(3*sqrt(1/(u*a))) - a*y - b - x, u)
+    # with the opposite sign the real root is provably extraneous for positive
+    # values of the symbols (checksol with positive symbols): the candidates
+    # are the two complex ones, as SymPy's
+    opposite = -2*u/(3*sqrt(1/(u*a))) - a*y - b - x
+    other = solve_equation(opposite, u, cases=False)
     assert other is not None and len(other) == 2
+    # (the real root holds for other values of the parameters, at a = -1, b = 2, x = -1, y = 1: it is
+    # a case too since the conditional roots of sympy/sympy#31275 V261, where the roots which positive
+    # symbols refute are no longer dropped; it is none at the positive values)
+    cases = solve_equation(opposite, u)
+    assert cases is not None and len(cases) == 3 and all(isinstance(r, Piecewise) for r in cases)
+    real_root = cases[0].args[0]
+    assert isinstance(real_root, ExprCondPair) and real_root.expr not in other
+    assert cases[0].subs(values) == nan
+    elsewhere: dict[Symbol, Expr] = {a: Integer(-1), b: Integer(2), x: Integer(-1), y: Integer(1)}
+    assert _residual_is_small(opposite, u, real_root.expr, elsewhere)
 
 
 def test_cardano_candidates_are_checked_at_their_exact_roots() -> None:
@@ -211,9 +235,8 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
     # sympy/sympy#31275 V261: solve_equation(4*x*(1 - a*sqrt(x)), x) was [0, a**(-2)], and a**(-2) is a
     # root only where a*sqrt(a**(-2)) = 1 (not at a = -1: 4*(1 + 1) = 8). A root which values of the
     # parameters refute is the case Piecewise((root, Eq(residual, 0)), (nan, True))
-    from sympy_extras.core import Integer, as_expr
+    from sympy_extras.core import as_expr
     from sympy_extras.core.evalf import to_complex
-    from sympy_extras.functions.elementary.piecewise import ExprCondPair
     p = Symbol('p', positive=True)
     f = 4*x*(1 - a*sqrt(x))
     found = solve_equation(f, x)
@@ -223,8 +246,8 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
     # at a = 2 the case is the root 1/4, at a = -1 it is no number: f(1) = 8
     assert case.subs(a, Integer(2)) == Rational(1, 4) and f.subs({x: Rational(1, 4), a: Integer(2)}) == 0
     assert case.subs(a, Integer(-1)) == nan and f.subs({x: Integer(1), a: Integer(-1)}) == 8
-    # the condition holds exactly where the root solves the equation (with complex values the condition
-    # stays an unevaluated Eq of numbers: its two sides are compared numerically here)
+    # the condition holds exactly where the root solves the equation (a condition which stays an
+    # unevaluated Eq of numbers has its two sides compared numerically here)
     for g in (f, sqrt(x) - a, a*sqrt(x) - b, x - sqrt(a*x), 1/sqrt(x) - a, sqrt(x - 1) - a*x):
         roots = solve_equation(g, x)
         assert roots is not None and any(isinstance(r, Piecewise) for r in roots), g
@@ -232,10 +255,15 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
             if not isinstance(r, Piecewise):
                 continue
             pair = r.args[0]
-            assert isinstance(pair, ExprCondPair) and isinstance(pair.cond, Eq)
+            assert isinstance(pair, ExprCondPair)
             for values in ({a: Integer(2), b: Integer(3)}, {a: Integer(-2), b: Integer(3)}, {a: -I, b: 1 + I},
                            {a: 1 + I, b: Rational(-1, 3)}, {a: Rational(1, 3), b: -2 - I}):
-                claimed = abs(to_complex(as_expr(pair.cond.lhs - pair.cond.rhs).subs(values))) < 1e-12
+                held = pair.cond.subs(values)
+                if isinstance(held, Eq):
+                    claimed = abs(to_complex(as_expr(held.lhs - held.rhs))) < 1e-12
+                else:
+                    assert isinstance(held, (BooleanTrue, BooleanFalse)), (g, r, values)
+                    claimed = isinstance(held, BooleanTrue)
                 solves = abs(to_complex(g.subs(x, pair.expr).subs(values))) < 1e-12
                 assert claimed == solves, (g, r, values)
     # the candidates without their conditions, for a caller which verifies its results
@@ -245,5 +273,8 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
     assert solve_equation(4*x*(1 - p*sqrt(x)), x) == [0, p**(-2)]
     assert solve_equation(sqrt(x) - sqrt(a), x) == [a]
     assert solve_equation(x**2 - a, x) == [-sqrt(a), sqrt(a)]
-    assert solve_equation(log(x) - a, x) == [exp(a)]
+    # (the principal value of an inverse function is a case too since the conditional roots of
+    # sympy/sympy#31275 V261: exp(a) solves log(x) = a for -pi < im(a) <= pi; see test_conditional_roots)
+    assert solve_equation(log(x) - a, x, cases=False) == [exp(a)]
+    assert solve_equation(log(x) - Symbol('r', real=True), x) == [exp(Symbol('r', real=True))]
     assert solve_equation(sqrt(x) + p, x) == []

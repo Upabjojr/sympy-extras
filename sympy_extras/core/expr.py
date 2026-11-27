@@ -2407,7 +2407,8 @@ def _surds_zero_test(diff: Expr) -> Optional[bool]:
         if not isinstance(equation, Expr) or d not in equation.free_symbols:
             continue
         try:
-            solutions = solve_equation(equation, d)
+            # (candidates, as SymPy's solve gives them: the surd is looked for among them)
+            solutions = solve_equation(equation, d, cases=False)
         except (NotImplementedError, ValueError, TypeError, ZeroDivisionError):
             continue
         if not solutions:

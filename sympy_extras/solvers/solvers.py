@@ -30,13 +30,50 @@ zero (by the assumptions with the symbols positive, as ``checksol`` with
 ``posify``, and by reliable numerical values when it is a number); a
 candidate which cannot be decided is kept.
 
-A root with parameters of an equation with radicals of the unknown is
-tried at small values of the parameters, within their assumptions: when
-one of them refutes it, the root holds under a condition and is returned
-as the case ``Piecewise((root, Eq(residual, 0)), (nan, True))``
-(``solve_equation(sqrt(x) - a, x)`` is ``a**2`` where ``sqrt(a**2) = a``;
-SymPy's ``solve`` gives ``a**2``). No such case is made without the
-numerical checks of the settings, nor for an equation without radicals.
+A root with parameters which holds for some values of the parameters
+only is returned as the case ``Piecewise((root, condition), (nan,
+True))``. Inverting a logarithm, an inverse trigonometric or hyperbolic
+function, Lambert's function, an absolute value or a power with an
+exponent which is no integer is no equivalence: ``exp(a)`` solves
+``log(x) = a`` where ``-pi < im(a) <= pi``, ``tan(a)`` solves ``atan(x) =
+a`` in the range of the arctangent, ``a**2`` solves ``sqrt(x) = a``
+where ``sqrt(a**2) = a`` (``a`` is zero or ``-pi/2 < arg(a) <= pi/2``;
+``a >= 0`` for a real ``a``). SymPy's ``solve`` gives these roots without
+their conditions. For an equation with one of these functions of the
+unknown:
+
+* the condition is derived exactly from the residual, where it has the
+  form of an inverse function applied to its function (``log(exp(u))``,
+  ``asin(sin(u))``, ``sqrt(u**2)``, ``Abs(u)``): the principal range of
+  the inverse function, in a natural form (``a >= 0``) or, where none is
+  written here, as the statement itself (``Eq((a**(1/b))**b, a)``); it
+  is dropped when the assumptions on the symbols prove it (``exp(r)``
+  for a real ``r``). This needs no numerical check. The condition is
+  sufficient, and the exact one for a single inverse function; with
+  several nested ones, the root may hold at more values;
+* with the numerical checks of the settings, the condition is compared
+  with the residual at sample values of the parameters, real and
+  complex (and replaced by ``Eq(residual, 0)`` when they differ), and a
+  root for which no condition is derived is tried at them: when one
+  refutes it, its condition is ``Eq(residual, 0)``. **Without the
+  numerical checks (``settings.numerical_checks``) such a root is
+  returned without a condition**, as SymPy's ``solve`` returns it, and
+  so is, with them, a root which no sample refutes: the samples are
+  twenty values, not a proof.
+
+A candidate which ``checksol`` refutes with the symbols made positive
+(SymPy's ``posify``) may be a root for other values: ``a**2`` solves
+``sqrt(x) + a = 0`` at ``a = -1``, and SymPy's ``solve`` gives no root.
+Such a candidate is returned as a case too, when its condition is
+derived exactly (``a`` is zero or ``-pi/2 < arg(-a) <= pi/2``; ``r <= 0``
+for a real ``r``) or, for the statement ``Eq(residual, 0)``, when a
+sample value satisfies it.
+
+The equations without these functions of the unknown (polynomials and
+rational functions of ``x``, of ``exp(x)``, of a trigonometric or
+hyperbolic function) are not looked at: their roots hold wherever they
+are defined. A root which is not defined at isolated values of the
+parameters (``log(b)/log(a)`` at ``a = 1``) gets no case here.
 
 :func:`solve_system` solves a system of equations for some unknowns by
 substitution (the method of SymPy's ``nonlinsolve`` for the systems which
@@ -57,7 +94,7 @@ Examples
 >>> x, y, a = symbols('x y a')
 >>> solve_equation(x**2 - a, x)
 [-sqrt(a), sqrt(a)]
->>> solve_equation(log(y) - a*x - 1, y)
+>>> solve_equation(log(y) - a*x - 1, y, cases=False)
 [exp(a*x + 1)]
 >>> solve_equation(sqrt(x) + 1, x)
 []
@@ -85,9 +122,11 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, expand
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
+from sympy_extras.core.relational import eq
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
@@ -135,21 +174,23 @@ def _numeric_truth(value: Expr) -> Optional[bool]:
 
 
 # PORTED FROM SYMPY: sympy/solvers/solvers.py:checksol
-def checksol(f: Expr, x: Symbol, v: Expr) -> Optional[bool]:
+def checksol(f: Expr, x: Symbol, v: Expr, positive: bool = True) -> Optional[bool]:
     """Whether ``x = v`` solves ``f = 0``: ``True`` when the residual is
     zero, ``False`` when it is provably not (by the assumptions with the
     symbols made positive, or by a reliable value for a number),
-    ``None`` when this is not decided."""
+    ``None`` when this is not decided. Without ``positive`` the symbols
+    keep their assumptions: ``False`` then holds for every value of the
+    parameters."""
     try:
         value = _subs(f, x, v)
     except (TypeError, ValueError, ZeroDivisionError):
         return None
     if x in value.free_symbols:
         return None
-    return zero_truth(value)
+    return zero_truth(value, positive)
 
 
-def zero_truth(value: Expr) -> Optional[bool]:
+def zero_truth(value: Expr, positive: bool = True) -> Optional[bool]:
     """Whether an expression is zero: ``True`` when it is, structurally
     or after ``cancel``, ``False`` when it is provably not (see
     :func:`checksol`), ``None`` when this is not decided."""
@@ -169,10 +210,12 @@ def zero_truth(value: Expr) -> Optional[bool]:
         cancelled = None
     if cancelled is not None and cancelled == _ZERO:
         return True
+    if not positive:
+        return False if value.is_zero is False else None
     # as checksol with posify: a residual which is not zero for positive
     # values of the symbols refutes the candidate
-    positive, _ = posify(value)
-    if positive.is_zero is False:
+    made_positive, _ = posify(value)
+    if made_positive.is_zero is False:
         return False
     return None
 
@@ -431,7 +474,7 @@ def _exponent_in(g: Expr, base: Expr, q: int) -> Optional[int]:
     return None
 
 
-def _by_generator(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
+def _by_generator(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     """The solutions when the numerator is a polynomial (or a rational
     function) in one generator ``t = g(x)``: the roots in ``t``, then the
     equations ``g(x) = t``."""
@@ -476,12 +519,12 @@ def _by_generator(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]
         replaced = _subs(numerator, generator, t)
         if replaced.has(x):
             return None
-    values = _solve(replaced, t, depth + 1)
+    values = _solve(replaced, t, depth + 1, keep)
     if values is None:
         return None
     result: list[Expr] = []
     for value in values:
-        found = _solve(generator - value, x, depth + 1)
+        found = _solve(generator - value, x, depth + 1, keep)
         if found is None:
             return None
         result.extend(found)
@@ -492,7 +535,7 @@ def _by_generator(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]
 # radicals
 
 # PORTED FROM SYMPY: sympy/solvers/solvers.py:unrad (one radical base)
-def _unrad(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
+def _unrad(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     """The candidates when ``x`` occurs in polynomials and in rational
     powers of one base ``b = n/d`` rational in ``x``: the numerator is a
     polynomial ``P(r)`` in ``r = b**(1/q)`` with coefficients polynomial in
@@ -547,7 +590,7 @@ def _unrad(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
     if not eliminated.has(x):
         # a nonzero constant: no solution (x - sqrt(x**2 - 1) = 0)
         return [] if eliminated != _ZERO else None
-    candidates = _solve(eliminated, x, depth + 1)
+    candidates = _solve(eliminated, x, depth + 1, keep)
     if candidates is None or eliminated.free_symbols != {x}:
         return candidates
     return _checked_by_roots(numerator, x, candidates, eliminated)
@@ -609,7 +652,7 @@ def _square_eliminated(polynomial: Expr, t: Symbol, n: Expr, d: Expr) -> Optiona
 # the transcendental equations
 
 # PORTED FROM SYMPY: sympy/solvers/solvers.py:_tsolve
-def _tsolve(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
+def _tsolve(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     from sympy_extras.polys.polytools import factor
     from sympy_extras.simplify.powsimp import powdenest
     from sympy_extras.simplify.simplify import logcombine
@@ -619,36 +662,36 @@ def _tsolve(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
     if isinstance(lhs, Add):
         factored = attempt(lambda: factor(powdenest(lhs - rhs)), settings.timeout, native=True)
         if isinstance(factored, Mul) and sum(1 for m in factored.args if m.has(x)) > 1:
-            return _solve(factored, x, depth + 1)
+            return _solve(factored, x, depth + 1, keep)
         if rhs != _ZERO:
             combined = logcombine(lhs, force=True)
             if combined.count(Log) != lhs.count(Log):
                 if isinstance(combined, Log):
-                    return _solve(_expr(combined.args[0]) - exp(rhs), x, depth + 1)
-                return _solve(combined - rhs, x, depth + 1)
+                    return _solve(_expr(combined.args[0]) - exp(rhs), x, depth + 1, keep)
+                return _solve(combined - rhs, x, depth + 1, keep)
     elif isinstance(lhs, Pow):
         base, e = lhs.base, lhs.exp
         if isinstance(base, Expr) and isinstance(e, Expr):
             if isinstance(e, Integer) and e.p >= 2 and rhs != _ZERO and not rhs.has(x):
                 # base**n = r: base is one of the n-th roots of r
-                return _nth_roots(base, rhs, int(e.p), x, depth)
+                return _nth_roots(base, rhs, int(e.p), x, depth, keep)
             if isinstance(e, Integer) and lhs - rhs != numerator:
-                return _solve(lhs - rhs, x, depth + 1)
+                return _solve(lhs - rhs, x, depth + 1, keep)
             if rhs == _ZERO and e.has(x) and base.has(x):
-                found = _solve(base, x, depth + 1)
+                found = _solve(base, x, depth + 1, keep)
                 if found is None:
                     return None
                 return [s for s in found if _subs(e, x, s) != _ZERO]
             if base.has(x) and e.has(x):
-                return _solve(e*log(base) - log(rhs), x, depth + 1)
+                return _solve(e*log(base) - log(rhs), x, depth + 1, keep)
     elif isinstance(lhs, (Exp, Log)) or (isinstance(lhs, LambertW) and len(lhs.args) == 1):
-        return _solve(lhs - rhs, x, depth + 1)
+        return _solve(lhs - rhs, x, depth + 1, keep)
     inverses = _multi_inverses(lhs, rhs)
     if inverses is not None:
         argument = _expr(lhs.args[0])
         result: list[Expr] = []
         for value in inverses:
-            found = _solve(argument - value, x, depth + 1)
+            found = _solve(argument - value, x, depth + 1, keep)
             if found is None:
                 return None
             result.extend(found)
@@ -660,9 +703,14 @@ def _tsolve(numerator: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
 # PORTED FROM SYMPY: sympy/solvers/solvers.py:multi_inverses
 def _multi_inverses(f: Expr, r: Expr) -> Optional[list[Expr]]:
     """The two values of the argument of ``sin(u) = r`` (``asin(r)``,
-    ``pi - asin(r)``) and of ``cos(u) = r`` (``acos(r)``, ``2*pi - acos(r)``)."""
+    ``pi - asin(r)``) and of ``cos(u) = r`` (``acos(r)``, ``2*pi - acos(r)``);
+    those of ``Abs(u) = r`` for a real ``u`` (``r`` and ``-r``, which are
+    solutions where ``r >= 0``: see :func:`_under_its_condition`)."""
     from sympy_extras.core.numbers import pi
     from sympy_extras.functions.elementary import trigonometric as t
+    from sympy_extras.functions.elementary.complexes import Abs
+    if isinstance(f, Abs) and _expr(f.args[0]).is_real is True:
+        return [r, -r]
     if isinstance(f, t.Sin) and len(f.args) == 1:
         return [t.asin(r), pi - t.asin(r)]
     if isinstance(f, t.Cos) and len(f.args) == 1:
@@ -670,7 +718,7 @@ def _multi_inverses(f: Expr, r: Expr) -> Optional[list[Expr]]:
     return None
 
 
-def _nth_roots(base: Expr, r: Expr, n: int, x: Symbol, depth: int) -> Optional[list[Expr]]:
+def _nth_roots(base: Expr, r: Expr, n: int, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     """The solutions of ``base**n = r``: ``base = r**(1/n)*w`` for the
     ``n``-th roots of unity ``w``."""
     from sympy_extras.polys.polyroots import roots
@@ -691,7 +739,7 @@ def _nth_roots(base: Expr, r: Expr, n: int, x: Symbol, depth: int) -> Optional[l
             # assumptions seconds to decide at each solution
             result.append((principal*u - offset)/slope if slope != _ONE else principal*u - offset)
             continue
-        found = _solve(base - principal*u, x, depth + 1)
+        found = _solve(base - principal*u, x, depth + 1, keep)
         if found is None:
             return None
         result.extend(found)
@@ -731,9 +779,13 @@ def _simplified(v: Expr) -> Expr:
     return found if found is not None else v
 
 
-def _solve(f: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
+def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` (``None``: no method), unchecked except
-    for the denominators."""
+    for the denominators. With ``keep``, a candidate with parameters is
+    dropped only when its residual is not zero whatever the parameters:
+    one which positive values of the symbols refute (the check of
+    ``checksol`` with ``posify``) may hold for other values, and stays
+    for its condition (``a**2`` for ``sqrt(x) + a = 0``)."""
     if depth > _MAX_DEPTH:
         return None
     if not f.has(x):
@@ -751,7 +803,7 @@ def _solve(f: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
             if isinstance(factor_, Pow) and isinstance(factor_.exp, Expr) and factor_.exp.is_negative is True \
                     and not factor_.exp.has(x):
                 continue   # a denominator: no root
-            solved = _solve(factor_, x, depth + 1)
+            solved = _solve(factor_, x, depth + 1, keep)
             if solved is None:
                 return None
             found.extend(solved)
@@ -775,11 +827,11 @@ def _solve(f: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
                                        degree)
         checked = candidates is None
     if candidates is None:
-        candidates = _by_generator(numerator, x, depth)
+        candidates = _by_generator(numerator, x, depth, keep)
     if candidates is None:
-        candidates = _unrad(numerator, x, depth)
+        candidates = _unrad(numerator, x, depth, keep)
     if candidates is None:
-        candidates = _tsolve(numerator, x, depth)
+        candidates = _tsolve(numerator, x, depth, keep)
     if candidates is None:
         return None
     result: list[Expr] = []
@@ -788,7 +840,7 @@ def _solve(f: Expr, x: Symbol, depth: int) -> Optional[list[Expr]]:
             continue
         if _zeroes_denominator(denominator, x, v):
             continue
-        if checked and checksol(numerator, x, v) is False:
+        if checked and checksol(numerator, x, v, positive=not (keep and bool(v.free_symbols))) is False:
             continue
         result.append(v)
     return result
@@ -801,12 +853,18 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr
 
     Two solutions or fewer are simplified, as SymPy's ``solve`` does; the
     solutions contradicting the assumptions of ``x`` (an integer ``x``)
-    are dropped, as with SymPy's ``check_assumptions``. A root of an
-    equation with radicals which holds for some values of the parameters
-    only is a ``Piecewise`` with its condition (see the module); with
-    ``cases=False`` it is returned as SymPy's ``solve`` returns it,
-    without its condition: a candidate, for a caller which verifies what
-    it makes of the roots (the complete integrals of ``charpit``).
+    are dropped, as with SymPy's ``check_assumptions``. A root which
+    holds for some values of the parameters only (the unknown under a
+    logarithm, an inverse function, a radical, a symbolic power, an
+    absolute value) is a ``Piecewise`` with its condition, derived
+    exactly where it can be and found by the numerical checks of the
+    settings otherwise (see the module: without them, or when no sample
+    refutes it, a root whose condition is not derived comes without
+    one); with ``cases=False`` every root is returned as SymPy's
+    ``solve`` returns it, without its condition: a candidate, for a
+    caller which verifies what it makes of the roots (the complete
+    integrals of ``charpit``) or wants every branch (the explicit
+    solutions of a differential equation).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import exp
@@ -818,29 +876,57 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr
     [1, -1/2 - sqrt(3)*I/2, -1/2 + sqrt(3)*I/2]
     >>> from sympy_extras.core import sqrt
     >>> solve_equation(sqrt(x) - a, x)
-    [Piecewise((a**2, Eq(-a + sqrt(a**2), 0)), (nan, True))]
+    [Piecewise((a**2, Eq(a, 0) | ((arg(a) <= pi/2) & (-pi/2 < arg(a)))), (nan, True))]
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.functions import log
+    >>> r = Symbol('r', real=True)
+    >>> solve_equation(sqrt(x) - r, x), solve_equation(log(x) - r, x)
+    ([Piecewise((r**2, r >= 0), (nan, True))], [exp(r)])
+    >>> solve_equation(log(x) - a, x)
+    [Piecewise((exp(a), (im(a) <= pi) & (-pi < im(a))), (nan, True))]
+    >>> solve_equation(log(x) - a, x, cases=False)
+    [exp(a)]
     """
     from sympy_extras.core.assumptions import check_assumptions
-    found = _solve(f, x, 0)
-    if found is None:
+    solved = _solve(f, x, 0)
+    if solved is None:
         return None
+    found = solved
     if len(found) <= 2:
         found = _distinct([_simplified(v) for v in found])
     found = [v for v in found if check_assumptions(v, x) is not False]
     if cases:
+        candidates = found
         found = _distinct([w for w in [_under_its_condition(f, x, v) for v in found] if w is not None])
+        if f.free_symbols - {x} and _has_branch_of(f, x):
+            # the candidates which positive values of the symbols refute, and which hold for other values
+            # of the parameters: sqrt(x) + a = 0 had no root, and a**2 is one at a = -1
+            kept = _solve(f, x, 0, True)
+            if kept is not None:
+                kept = [v for v in kept if v not in solved]
+                if len(kept) <= 2:
+                    kept = _distinct([_simplified(v) for v in kept])
+                for v in kept:
+                    if v in candidates or not v.free_symbols or check_assumptions(v, x) is False:
+                        continue
+                    recovered = _under_its_condition(f, x, v, True)
+                    if recovered is not None and recovered not in found:
+                        found.append(recovered)
     return sorted(found, key=default_sort_key)
 
 
 def _parameter_samples(parameters: Sequence[Symbol]) -> list[dict[Basic, Basic]]:
-    """Values of the parameters at which a root is tried: small numbers
-    in every direction of the plane, within the assumptions of each
-    parameter (none for a parameter which admits no value of the pool)."""
+    """Values of the parameters at which a root is tried: numbers in
+    every direction of the plane, small ones and some beyond the
+    principal ranges of the inverse functions (``pi`` in size), within
+    the assumptions of each parameter (none for a parameter which admits
+    no value of the pool)."""
     from sympy_extras.core.assumptions import check_assumptions
     from sympy_extras.core.numbers import I
     pool: list[Expr] = [Rational(1, 2), Rational(-1, 2), I/2, -I/2, Rational(1, 3) + I/4, Rational(-1, 3) + I/4,
                         Rational(-1, 4) - I/3, Rational(1, 4) - I/3, _ONE, -_ONE, Integer(2), Integer(-2),
-                        Rational(2, 3), Rational(-3, 4)]
+                        Rational(2, 3), Rational(-3, 4), Integer(4), Integer(-5), 4*I, -5*I, -3 + 5*I,
+                        Rational(7, 2) - 4*I]
     allowed: list[list[Expr]] = []
     for q in parameters:
         values = [v for v in pool if check_assumptions(v, q) is True]
@@ -848,67 +934,426 @@ def _parameter_samples(parameters: Sequence[Symbol]) -> list[dict[Basic, Basic]]
             return []
         allowed.append(values)
     samples: list[dict[Basic, Basic]] = []
+    steps = [1, 3, 7, 11, 13, 17]
     for k in range(max(len(values) for values in allowed)):
         # (the parameters go through their values at different steps, not to be equal in every sample)
-        sample: dict[Basic, Basic] = {q: values[(k*(j + 1) + 3*j) % len(values)]
+        sample: dict[Basic, Basic] = {q: values[(k*steps[j % len(steps)] + 3*j) % len(values)]
                                       for j, (q, values) in enumerate(zip(parameters, allowed))}
         if sample not in samples:
             samples.append(sample)
     return samples
 
 
-def _has_radical_of(f: Expr, x: Symbol) -> bool:
-    """Whether ``x`` occurs in ``f`` under a root (a power with an
-    exponent which is a rational number and no integer)."""
+def _inverse_pairs() -> list[tuple[type[Expr], type[Expr], str]]:
+    """The inverse trigonometric and hyperbolic functions, each with the
+    function it inverts and its name."""
+    from sympy_extras.functions.elementary import hyperbolic as h
+    from sympy_extras.functions.elementary import trigonometric as t
+    return [
+        (t.Asin, t.Sin, 'asin'), (t.Acos, t.Cos, 'acos'), (t.Atan, t.Tan, 'atan'), (t.Acot, t.Cot, 'acot'),
+        (t.Asec, t.Sec, 'asec'), (t.Acsc, t.Csc, 'acsc'), (h.Asinh, h.Sinh, 'asinh'), (h.Acosh, h.Cosh, 'acosh'),
+        (h.Atanh, h.Tanh, 'atanh'), (h.Acoth, h.Coth, 'acoth'), (h.Asech, h.Sech, 'asech'),
+        (h.Acsch, h.Csch, 'acsch')]
+
+
+def _inverted_function(node: Basic) -> Optional[tuple[type[Expr], str]]:
+    """For an inverse trigonometric or hyperbolic function, the class of
+    the function it inverts and its name."""
+    for outer, inner, name in _inverse_pairs():
+        if isinstance(node, outer):
+            return inner, name
+    return None
+
+
+def _has_branch_of(f: Expr, x: Symbol) -> bool:
+    """Whether ``x`` occurs in ``f`` under a function whose inversion is
+    no equivalence: a logarithm, an inverse trigonometric or hyperbolic
+    function, Lambert's function, an absolute value, or a power with an
+    exponent which is no integer. The roots of the other equations
+    (polynomials and rational functions of ``x``, of ``exp``, of a
+    trigonometric or hyperbolic function) hold for every value of the
+    parameters at which they are defined."""
+    from sympy_extras.functions.elementary.complexes import Abs
     for power in f.atoms(Pow):
-        if isinstance(power, Pow) and power.base.has(x) and isinstance(power.exp, Rational) and power.exp.q != 1:
+        if isinstance(power, Pow) and power.base.has(x) and not isinstance(power.exp, Integer):
+            return True
+    for node in f.atoms(Application):
+        if node.has(x) and (isinstance(node, (Log, LambertW, Abs)) or _inverted_function(node) is not None):
             return True
     return False
 
 
-def _under_its_condition(f: Expr, x: Symbol, v: Expr) -> Optional[Expr]:
-    """A root with parameters of an equation with radicals of ``x`` which
-    is a root for some values of the parameters only, as the case
-    ``Piecewise((v, Eq(residual, 0)), (nan, True))``; the root itself
-    when no value of the parameters tried refutes it, ``None`` when its
-    condition is false.
+def _part(u: Expr, imaginary: bool) -> Expr:
+    """``re(u)`` or ``im(u)``, left unevaluated when its expansion goes
+    through the polar form of ``u``."""
+    from sympy_extras.functions.elementary.complexes import Abs, Atan2, Im, Re, im, re
+    expanded = im(u) if imaginary else re(u)
+    if expanded.has(Atan2) or expanded.has(Abs):
+        return Im(u) if imaginary else Re(u)
+    return expanded
 
-    Removing a radical is no equivalence: ``a**(-2)`` solves ``1 -
-    a*sqrt(x) = 0`` where ``a*sqrt(a**(-2)) = 1`` only, and SymPy's
-    ``checksol`` with ``posify`` keeps it for every ``a``
-    (sympy/sympy#31275 V261). The equations without radicals are not
-    looked at: their roots are the principal values of the inverse
-    functions, as the module says."""
+
+def _principal_range(name: str, u: Expr) -> Optional[Boolean]:
+    """The condition on ``u`` of ``inverse(function(u)) = u`` for the
+    inverse function ``name``: the principal range of the inverse
+    function, with the part of its border which belongs to it. ``None``
+    for a range which is not written here (those of ``acot``, ``asec``,
+    ``acsc``, ``acoth``, ``asech`` and ``acsch`` off the real line)."""
+    from sympy_extras.core.numbers import pi
+    half = pi/2
+    if u.is_real is True:
+        if name in ('asinh', 'atanh', 'acoth', 'acsch'):
+            return true
+        if name in ('asin', 'acsc'):
+            return and_(-half <= u, u <= half)
+        if name in ('acos', 'asec'):
+            return and_(u >= _ZERO, u <= pi)
+        if name == 'atan':
+            return and_(-half < u, u < half)
+        if name == 'acot':
+            return and_(-half < u, u <= half)
+        if name in ('acosh', 'asech'):
+            return _nonnegative(u)
+        return None
+    r, j = _part(u, False), _part(u, True)
+    if name == 'asin':
+        return or_(and_(-half < r, r < half), and_(eq(r, half), j <= _ZERO), and_(eq(r, -half), j >= _ZERO))
+    if name == 'acos':
+        return or_(and_(_ZERO < r, r < pi), and_(eq(r, _ZERO), j >= _ZERO), and_(eq(r, pi), j <= _ZERO))
+    if name == 'atan':
+        return or_(and_(-half < r, r < half), and_(eq(r, half), j > _ZERO), and_(eq(r, -half), j < _ZERO))
+    if name == 'asinh':
+        return or_(and_(-half < j, j < half), and_(eq(j, half), r >= _ZERO), and_(eq(j, -half), r <= _ZERO))
+    if name == 'acosh':
+        return or_(and_(r > _ZERO, -pi < j, j <= pi), and_(eq(r, _ZERO), j >= _ZERO, j <= pi))
+    if name == 'atanh':
+        return or_(and_(-half < j, j < half), and_(eq(j, half), r < _ZERO), and_(eq(j, -half), r > _ZERO))
+    return None
+
+
+def _nonnegative(u: Expr) -> Boolean:
+    """``u >= 0`` for a real ``u``, written on what a rational factor
+    multiplies and on the base of a reciprocal (``s > 0`` for ``2/s``)."""
+    c, rest = u.as_coeff_Mul()
+    negative = c.is_negative is True
+    if isinstance(rest, Pow) and isinstance(rest.exp, Integer) and rest.exp.p < 0 and rest.exp.p % 2 == 1 \
+            and isinstance(rest.base, Expr):
+        return rest.base < _ZERO if negative else rest.base > _ZERO
+    return rest <= _ZERO if negative else rest >= _ZERO
+
+
+def _principal_sector(u: Expr, m: int) -> Boolean:
+    """The condition on ``u`` of ``(u**m)**(1/m) = u``: ``u`` is zero or
+    ``-pi/m < arg(u) <= pi/m`` (``u >= 0`` for a real ``u``), written on
+    what a positive factor multiplies and on the base of a reciprocal."""
+    from sympy_extras.core.numbers import pi
+    from sympy_extras.functions.elementary.complexes import arg
+    if u.is_real is True:
+        return _nonnegative(u)
+    c, rest = u.as_coeff_Mul()
+    bound = pi/m
+    if isinstance(rest, Pow) and rest.exp == Integer(-1) and isinstance(rest.base, Expr):
+        # c/s is not zero, and its argument is the opposite of that of s/c off the negative numbers
+        s = rest.base if c.is_positive is True else -rest.base
+        return and_(-bound <= arg(s), arg(s) < bound)
+    if c.is_positive is True:
+        u = rest
+    return or_(eq(rest, _ZERO), and_(-bound < arg(u), arg(u) <= bound))
+
+
+def _structural_root(base: Expr, m: int) -> Optional[Expr]:
+    """``u`` with ``base = u**m`` read on the form of ``base``: a power
+    with an exponent which ``m`` divides, a rational number which is an
+    ``m``-th power, a product of them."""
+    if isinstance(base, Pow) and isinstance(base.exp, Integer) and base.exp.p % m == 0 \
+            and isinstance(base.base, Expr):
+        return pow(base.base, Integer(base.exp.p//m))
+    if isinstance(base, Rational):
+        if base.is_positive is True:
+            root = pow(base, Rational(1, m))
+            return root if isinstance(root, Rational) else None
+        if base.is_negative is True and m % 2 == 1:
+            root = pow(-base, Rational(1, m))
+            return -root if isinstance(root, Rational) else None
+        return None
+    if isinstance(base, Mul):
+        roots: list[Expr] = []
+        for factor_ in base.args:
+            root_ = _structural_root(_expr(factor_), m)
+            if root_ is None:
+                return None
+            roots.append(root_)
+        return mul(*roots)
+    return None
+
+
+def _lambert_argument(argument: Expr) -> Optional[Expr]:
+    """``u`` with ``argument = u*exp(u)``."""
+    if not isinstance(argument, Mul):
+        return None
+    for m in argument.args:
+        if isinstance(m, Exp):
+            u = _expr(m.args[0])
+            if argument/m == u:
+                return u
+    return None
+
+
+#: a value which a node ``g(h(u))`` takes, with the condition under which it takes it
+Collapse = tuple[Expr, Boolean]
+
+
+def _collapses(node: Expr) -> list[Collapse]:
+    """The values of an inverse function applied to its function, each
+    with the condition under which the node has this value:
+    ``log(exp(u))`` is ``u`` for ``-pi < im(u) <= pi``, ``asin(sin(u))``
+    is ``u`` in the range of the arcsine, ``sqrt(u**2)`` is ``u`` or
+    ``-u``, ``Abs(u)`` is ``u`` or ``-u``; none for another node. A
+    condition which is not written in a natural form is the statement
+    itself, ``Eq(node, u)`` (``(u**(1/p))**p = u``)."""
+    from sympy_extras.functions.elementary.complexes import Abs
+    if isinstance(node, Log) and len(node.args) == 1:
+        inner = node.args[0]
+        if isinstance(inner, Exp):
+            u = _expr(inner.args[0])
+            if isinstance(u, Log) or (isinstance(u, LambertW) and len(u.args) == 1):
+                # (the values of the logarithm and of the principal branch of W are in the strip)
+                return [(u, true)]
+            from sympy_extras.core.numbers import pi
+            j = _part(u, True)
+            return [(u, and_(-pi < j, j <= pi))]
+        return []
+    if len(node.args) == 1:
+        # a function of its inverse function is the argument, wherever it is defined
+        argument = node.args[0]
+        for outer, function, _ in _inverse_pairs():
+            if isinstance(node, function) and isinstance(argument, outer) and len(argument.args) == 1:
+                return [(_expr(argument.args[0]), true)]
+    if isinstance(node, LambertW):
+        if len(node.args) != 1:
+            return []
+        u_ = _lambert_argument(_expr(node.args[0]))
+        if u_ is None:
+            return []
+        return [(u_, u_ >= -_ONE if u_.is_real is True else eq(node, u_))]
+    if isinstance(node, Abs):
+        u = _expr(node.args[0])
+        if u.is_real is True:
+            return [(u, u >= _ZERO), (-u, u <= _ZERO)]
+        r, j = _part(u, False), _part(u, True)
+        return [(u, and_(eq(j, _ZERO), r >= _ZERO)), (-u, and_(eq(j, _ZERO), r <= _ZERO))]
+    inverted = _inverted_function(node)
+    if inverted is not None:
+        if len(node.args) != 1:
+            return []
+        inside = node.args[0]
+        if isinstance(inside, inverted[0]) and len(inside.args) == 1:
+            u = _expr(inside.args[0])
+            written = _principal_range(inverted[1], u)
+            values_: list[Collapse] = [(u, written if written is not None else eq(node, u))]
+            if inverted[1] in ('acos', 'asec', 'acosh', 'asech'):
+                # an even function: its inverse gives -u where -u is in the range
+                opposite = _principal_range(inverted[1], -u)
+                values_.append((-u, opposite if opposite is not None else eq(node, -u)))
+            return values_
+        if isinstance(inside, Add):
+            # the argument written as the function it is: atan(sqrt(3)*(-sqrt(3)*tan(u) - 1)/3 + sqrt(3)/3)
+            expanded = expand(inside)
+            if expanded != inside and not isinstance(expanded, Add):
+                return [(_expr(node._xreplace_evaluated({inside: expanded})), true)]
+        return []
+    if isinstance(node, Pow) and isinstance(node.base, Expr) and isinstance(node.exp, Expr):
+        base, e = node.base, node.exp
+        if isinstance(e, Integer):
+            return []
+        if isinstance(e, Rational):
+            m = int(e.q)
+            root = _structural_root(base, m)
+            if root is None:
+                return []
+            values: list[Collapse] = [(pow(root, Integer(e.p)), _principal_sector(root, m))]
+            if m % 2 == 0:
+                values.append((pow(-root, Integer(e.p)), _principal_sector(-root, m)))
+            return values
+        if isinstance(base, Pow) and isinstance(base.base, Expr) and isinstance(base.exp, Expr):
+            # (u**q)**(k/q) is u**k for an integer k where (u**q)**(1/q) is u
+            k = base.exp*e
+            if isinstance(k, Integer) and k != _ZERO:
+                return [(pow(base.base, k), eq(pow(base, _ONE/base.exp), base.base))]
+        exponent = e*log(base)
+        if isinstance(exponent, Log) and e.has(Log):
+            # b**(log(z)/log(b)) is z
+            return [(_expr(exponent.args[0]), true)]
+    return []
+
+
+def _innermost_collapse(e: Basic) -> Optional[tuple[Expr, list[Collapse]]]:
+    """The first node of ``e``, the arguments before the node, which
+    :func:`_collapses` gives values for, with them."""
+    for a in e.args:
+        found = _innermost_collapse(a)
+        if found is not None:
+            return found
+    if isinstance(e, Expr):
+        values = _collapses(e)
+        if values:
+            return e, values
+    return None
+
+
+def _zero_condition(residual: Expr, depth: int = 0) -> Optional[Boolean]:
+    """A condition on the parameters under which ``residual`` is zero,
+    derived exactly: the inverse functions applied to their functions
+    are replaced by their values (:func:`_collapses`), innermost first,
+    and the conditions of the replacements which leave a zero are
+    gathered. ``None`` when no replacement leaves a zero; ``true`` when
+    the assumptions prove the conditions.
+
+    The condition is sufficient. It is the exact one for a single
+    inverse function; with several of them the residual may also vanish
+    where an inner function is off its range and an outer one undoes it,
+    which the caller looks for at sample values."""
+    if residual == _ZERO:
+        return true
+    if depth > 6:
+        return None
+    found = _innermost_collapse(residual)
+    if found is None:
+        return true if zero_truth(residual) is True else None
+    node, values = found
+    alternatives: list[Boolean] = []
+    for value, condition in values:
+        if isinstance(condition, BooleanFalse):
+            continue
+        try:
+            replaced = _expr(residual._xreplace_evaluated({node: value}))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        rest = _zero_condition(replaced, depth + 1)
+        if rest is None or isinstance(rest, BooleanFalse):
+            continue
+        alternatives.append(and_(condition, rest))
+    if not alternatives:
+        return None
+    return or_(*alternatives)
+
+
+def _agrees(condition: Boolean, residual: Expr, samples: list[dict[Basic, Basic]]) -> bool:
+    """Whether no sample value of the parameters tells the condition
+    from the vanishing of the residual (reliable values; a sample at
+    which either is not decided tells nothing)."""
+    for sample in samples:
+        try:
+            holds = condition.subs(sample)
+            value = _expr(residual.subs(sample))
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if not isinstance(holds, (BooleanTrue, BooleanFalse)) or not value.is_number or value.is_finite is False:
+            continue
+        vanishes = _numeric_truth(value)
+        if vanishes is not None and vanishes != isinstance(holds, BooleanTrue):
+            return False
+    return True
+
+
+def _strict_where_undefined(condition: Boolean, v: Expr) -> Boolean:
+    """The condition with ``s >= 0`` and ``s <= 0`` made strict for a
+    symbol ``s`` at whose zero the root ``v`` is not defined (``r > 0``
+    for the root ``r**(-2)``: at ``r = 0`` there is none)."""
     from sympy_extras.core.numbers import nan
-    from sympy_extras.core.relational import eq
-    from sympy_extras.core.logic import BooleanFalse, BooleanTrue
+    from sympy_extras.core.relational import Ge, Le, Relational
+    rule: dict[Basic, Basic] = {}
+    for relation in condition.atoms(Relational):
+        if not isinstance(relation, (Ge, Le)) or relation.rhs != _ZERO or not isinstance(relation.lhs, Symbol):
+            continue
+        try:
+            at_zero = _subs(v, relation.lhs, _ZERO)
+        except (TypeError, ValueError, ZeroDivisionError):
+            continue
+        if at_zero.is_finite is False or at_zero == nan:
+            rule[relation] = relation.lhs > _ZERO if isinstance(relation, Ge) else relation.lhs < _ZERO
+    if not rule:
+        return condition
+    return to_boolean(condition._xreplace_evaluated(rule))
+
+
+def _residual_statement(residual: Expr) -> Boolean:
+    """``Eq(residual, 0)`` without the denominator and the rational
+    factor of the residual."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator = fraction(together(residual))[0]
+    c, rest = numerator.as_coeff_Mul()
+    return eq(rest if c != _ZERO and rest.free_symbols else numerator, _ZERO)
+
+
+def _under_its_condition(f: Expr, x: Symbol, v: Expr, recovered: bool = False) -> Optional[Expr]:
+    """A root with parameters which is a root for some values of the
+    parameters only, as the case ``Piecewise((v, condition), (nan,
+    True))``; the root itself when it holds for every value (or nothing
+    tells that it does not), ``None`` when its condition is false.
+    ``recovered`` is for a candidate which positive values of the
+    symbols refute: it is returned as a case only (``None`` otherwise),
+    with a condition which is derived exactly or, for the statement
+    ``Eq(residual, 0)``, which a sample value satisfies.
+
+    Inverting ``log``, an inverse trigonometric or hyperbolic function,
+    Lambert's function, an absolute value or a power with an exponent
+    which is no integer is no equivalence: ``exp(a)`` solves ``log(x) =
+    a`` where ``log(exp(a)) = a`` only, ``a**(-2)`` solves ``1 -
+    a*sqrt(x) = 0`` where ``a*sqrt(a**(-2)) = 1`` only, and SymPy's
+    ``checksol`` with ``posify`` keeps them for every ``a``
+    (sympy/sympy#31275 V261). The equations without these functions of
+    the unknown are not looked at (:func:`_has_branch_of`).
+
+    The condition is derived exactly from the residual
+    (:func:`_zero_condition`), whatever the settings; with the numerical
+    checks of the settings it is compared with the residual at sample
+    values of the parameters, and a residual for which no condition is
+    derived is tried at them: when one refutes the root, the condition
+    is ``Eq(residual, 0)``."""
+    from sympy_extras.core.numbers import nan
     from sympy_extras.functions.elementary.piecewise import Piecewise
-    if not settings.numerical_checks or not v.free_symbols or v.has(Piecewise) or not _has_radical_of(f, x):
-        return v
+    unconditional = None if recovered else v
+    if not v.free_symbols or v.has(Piecewise) or not _has_branch_of(f, x):
+        return unconditional
     try:
         residual = _subs(f, x, v)
     except (TypeError, ValueError, ZeroDivisionError):
-        return v
+        return unconditional
     if x in residual.free_symbols or zero_truth(residual) is True:
-        return v
-    parameters = sorted(residual.free_symbols, key=default_sort_key)
-    refuted = False
-    for sample in _parameter_samples(parameters):
+        return unconditional
+    condition = _zero_condition(residual)
+    if isinstance(condition, BooleanTrue):
+        return unconditional
+    samples = _parameter_samples(sorted(residual.free_symbols, key=default_sort_key)) \
+        if settings.numerical_checks else []
+    if condition is not None and not isinstance(condition, BooleanFalse) and _agrees(condition, residual, samples):
+        return Piecewise((v, _strict_where_undefined(condition, v)), (nan, True))
+    # (a condition which the samples do not agree with: the root holds at more values than the condition
+    # derived tells, and the residual states them)
+    refuted = condition is not None and not isinstance(condition, BooleanFalse)
+    satisfied = False
+    for sample in samples:
         try:
             value = _expr(residual.subs(sample))
         except (TypeError, ValueError, ZeroDivisionError):
             continue
-        if value.is_number and value.is_finite is not False and _numeric_truth(value) is False:
-            refuted = True
-            break
+        if not value.is_number or value.is_finite is False:
+            continue
+        vanishes = _numeric_truth(value)
+        refuted = refuted or vanishes is False
+        satisfied = satisfied or vanishes is True
     if not refuted:
-        return v
-    condition = eq(residual, _ZERO)
-    if isinstance(condition, BooleanFalse):
+        return unconditional
+    if recovered and not satisfied:
         return None
-    if isinstance(condition, BooleanTrue):
-        return v
-    return Piecewise((v, condition), (nan, True))
+    statement = _residual_statement(residual)
+    if isinstance(statement, BooleanFalse):
+        return None
+    if isinstance(statement, BooleanTrue):
+        return unconditional
+    return Piecewise((v, statement), (nan, True))
 
 
 # ---------------------------------------------------------------------------

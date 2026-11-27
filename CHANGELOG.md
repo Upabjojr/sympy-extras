@@ -4269,18 +4269,71 @@ remove public functions. Breaking changes are listed here when they happen.
   values of the parameters only as a case** (sympy/sympy#31275 V261):
   `solve_equation(4*x*(1 - a*sqrt(x)), x)` was `[0, a**(-2)]`, and
   `a**(-2)` is a root only where `a*sqrt(a**(-2)) = 1` (at `a = -1` the
-  left side is `8`); SymPy's `checksol` with `posify` keeps it. For an
-  equation with radicals of the unknown, a root with parameters is tried
-  at small values of the parameters (within their assumptions); when
-  one refutes it, the root is `Piecewise((root, Eq(residual, 0)), (nan,
-  True))`. **Changed results**: `solve_equation(sqrt(x) - a, x)` is
-  `[Piecewise((a**2, Eq(-a + sqrt(a**2), 0)), (nan, True))]`, no longer
-  `[a**2]` (it stays `[p**2]` for a positive `p`); the equations
-  without radicals keep the principal values of the inverse functions
-  (`exp(a)` for `log(x) = a`), and nothing changes with
-  `settings.numerical_checks` off. `solve_equation(f, x, cases=False)`
-  returns the candidates without their conditions, for a caller which
-  verifies what it makes of them (`solvers.charpit` does).
+  left side is `8`); SymPy's `checksol` with `posify` keeps it. The root
+  is `Piecewise((root, condition), (nan, True))`.
+  `solve_equation(f, x, cases=False)` returns the candidates without
+  their conditions, for a caller which verifies what it makes of them
+  (`solvers.charpit` does) or wants every branch.
+- The **conditional roots of `solve_equation` beyond the radicals**
+  (sympy/sympy#31275 V261, follow-up). A seeded search over equations
+  in one unknown with one or two parameters (compositions of `log`,
+  `exp`, the trigonometric and hyperbolic functions and their inverses,
+  `Abs`, `LambertW`, rational and symbolic powers; 217 equations, each
+  root substituted back at 7 real and 7 complex values of the
+  parameters) found 89 roots returned for every value of the
+  parameters which are no roots at some: all of an equation with the
+  unknown under a logarithm, an inverse trigonometric or hyperbolic
+  function, Lambert's function or a power with an exponent which is no
+  integer. For these equations:
+  - the condition is **derived exactly from the residual**, an inverse
+    function applied to its function replaced by its value in the
+    principal range: `log(x) = a` gives `exp(a)` where `-pi < im(a) <=
+    pi`, `atan(x) = a` gives `tan(a)` in the range of the arctangent
+    (`-pi/2 < r < pi/2` for a real `r`), `asin`, `acos`, `asinh`,
+    `acosh`, `atanh` their ranges with the parts of the borders which
+    belong to them, `acot`, `asec`, `acsc`, `asech` theirs on the real
+    line, `LambertW(x) = r` gives `r*exp(r)` where `r >= -1`,
+    `sqrt(x) = a` gives `a**2` where `a` is zero or `-pi/2 < arg(a) <=
+    pi/2` (`a >= 0` for a real `a`), `x**b = a` gives `a**(1/b)` where
+    `Eq((a**(1/b))**b, a)` (a statement where no natural form is
+    written). The condition is dropped when the assumptions on the
+    symbols prove it (`exp(r)` for a real `r`, `a**(1/n)` for an integer
+    `n`), and **does not depend on `settings.numerical_checks`**;
+  - with the numerical checks, the condition is compared with the
+    residual at twenty real and complex values of the parameters (the
+    statement `Eq(residual, 0)` replaces it when a root holds at more
+    values than the ranges tell), and a root for which none is derived
+    (`log(x) + log(x - 1) = a`, solved through the logarithm of the
+    product) gets the condition `Eq(residual, 0)` when a value refutes
+    it. Without the numerical checks, or when no value refutes it, such
+    a root comes without a condition, as before: the module says so.
+  - **`Abs(u) = r` is solved for a real `u`** (it had no method): the
+    roots of `u = r` and `u = -r` where `r >= 0`.
+  - a candidate which `checksol` refutes **with the symbols made
+    positive** (SymPy's `posify`) is no longer dropped when it holds for
+    other values: `solve_equation(sqrt(x) + a, x)` was `[]` (and
+    `solveset`, `assumptions.solve.solve` gave `EmptySet`), and `a**2` is
+    the root at `a = -1`. It is `[Piecewise((a**2, Eq(a, 0) | ((arg(-a)
+    <= pi/2) & (-pi/2 < arg(-a)))), (nan, True))]`, `[Piecewise((r**2, r
+    <= 0), (nan, True))]` for a real `r`, still `[]` for a positive one,
+    and the sets are `ConditionSet`s.
+  **Changed results**: `solve_equation(log(x) - a, x)` is
+  `[Piecewise((exp(a), (im(a) <= pi) & (-pi < im(a))), (nan, True))]`,
+  no longer `[exp(a)]` (it stays `[exp(r)]` for a real `r`), and so for
+  the other inverse functions; the condition of `solve_equation(sqrt(x)
+  - a, x)` is `Eq(a, 0) | ((arg(a) <= pi/2) & (-pi/2 < arg(a)))`, no
+  longer `Eq(-a + sqrt(a**2), 0)`, and that of `4*x*(1 - a*sqrt(x))` is
+  `(-pi/2 <= arg(a)) & (arg(a) < pi/2)` (`r > 0` for a real `r`), no
+  longer `Eq(4*(-a*sqrt(a**(-2)) + 1)/a**2, 0)`: the cases are the root
+  or `nan` when complex numbers are substituted for the parameters. The
+  solvers of differential equations, the sums of deltas, `Order` and
+  the rewriting of `SingularityFunction` ask for the candidates
+  (`cases=False`), as before the cases. `solvers.solveset.solveset`
+  leaves an equation unsolved (a `ConditionSet`) when a root holds
+  under a condition: `solveset(Eq(sinh(x**b), a), x, Complexes)` was
+  the images of the integers under `(asinh(a) + 2*n*I*pi)**(1/b)`,
+  which are no solutions at `b = 1/3`, `a = -3`, and `sin(sqrt(x)) = 0`
+  over the complex numbers, whose images held `nan`, is unsolved too.
 - `evalf` (and `N`, `to_float`, `to_complex`) **raises its working
   precision when a sum cancels** (sympy/sympy#31275 V102), as SymPy's
   `evalf_add` does: it worked with 20 guard bits whatever the sum lost,

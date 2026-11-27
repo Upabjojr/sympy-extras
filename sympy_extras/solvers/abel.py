@@ -324,6 +324,7 @@ def _xi_candidates(invariants: AbelInvariants, reference: AbelInvariants, x: Sym
     else:
         from .solvers import solve_equation
         polynomial = common.as_expr()
+        # (a polynomial: its roots have no conditions)
         found = attempt(lambda: solve_equation(polynomial, xi_symbol), settings.timeout, native=True) or []
         candidates.extend(c for c in found if not (c.free_symbols - {x}))
     return candidates
