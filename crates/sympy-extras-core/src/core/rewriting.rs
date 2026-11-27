@@ -306,8 +306,13 @@ fn catalan_as_factorial(node: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResu
     Ok(Some(for_nonnegative(mul(&[factorial(&two_n)?, inv(&den)?])?, n, node)?))
 }
 
-fn subfactorial_as_factorial(_: &Basic, _: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
-    Err(not_ported("subfactorial rewritten as factorial (a summation)"))
+// PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:subfactorial._eval_rewrite_as_factorial
+fn subfactorial_as_factorial(_: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
+    let arg: &Basic = &a[0];
+    let i: Basic = crate::core::symbol::Dummy::new("i", &[]).0;
+    let term: Basic = mul(&[pow(&minus_one(), &i)?, pow(&factorial(&i)?, &minus_one())?])?;
+    let sum: Basic = crate::concrete::summations::summation(&term, &(i, int(0), arg.clone()))?;
+    Ok(Some(mul(&[factorial(arg)?, sum])?))
 }
 
 fn rising_as_falling(_: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
@@ -397,6 +402,10 @@ fn has_pattern(e: &Basic, p: Function) -> bool {
 /// `e` with its nodes (the applications of `patterns`, all when empty)
 /// rewritten in terms of `target`, SymPy's name of it (`rewrite`).
 pub fn rewrite(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHints) -> PolyResult<Basic> {
+    if target == "tractable" || target == "intractable" {
+        // the rewrites of the limit algorithm, whole tree (SymPy's deep=True)
+        return crate::core::limits::rewrite_tractable(e, target == "intractable");
+    }
     if !PORTED_TARGETS.contains(&target)
         && !crate::functions::special::rewrites_bessel::TARGETS.contains(&target)
         && !crate::functions::special::rewrites_polynomials::TARGETS.contains(&target)

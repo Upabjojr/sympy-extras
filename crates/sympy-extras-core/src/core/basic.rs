@@ -53,6 +53,9 @@ pub enum Head {
     /// A dummy with its index: equal only to itself.
     Dummy(Arc<SymbolData>, u64),
     Wild(Arc<WildData>),
+    /// `WildFunction(name, nargs)`: a pattern matching any applied function
+    /// (with one of the numbers of arguments, `None` for any).
+    WildFunction(Arc<WildFunctionData>),
     Add,
     Mul,
     Pow,
@@ -946,6 +949,36 @@ impl Function {
     }
 }
 
+/// The data of a `WildFunction`: its name and the accepted numbers of
+/// arguments (`None`: any).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct WildFunctionData {
+    pub name: String,
+    pub nargs: Option<Vec<usize>>,
+}
+
+impl WildFunctionData {
+    pub fn new(name: &str, nargs: Option<Vec<usize>>) -> WildFunctionData {
+        let nargs: Option<Vec<usize>> = nargs.map(|mut n| {
+            n.sort_unstable();
+            n.dedup();
+            n
+        });
+        WildFunctionData {
+            name: name.to_string(),
+            nargs,
+        }
+    }
+
+    /// Whether an application with `count` arguments may be matched (`accepts`).
+    pub fn accepts(&self, count: usize) -> bool {
+        match &self.nargs {
+            None => true,
+            Some(n) => n.contains(&count),
+        }
+    }
+}
+
 impl Head {
     /// The name of the Python class (`type(e).__name__`).
     pub fn class_name(&self) -> &'static str {
@@ -957,6 +990,7 @@ impl Head {
                 integer_class: false, ..
             } => "Rational",
             Head::Float { .. } => "Float",
+            Head::WildFunction(_) => "WildFunction",
             Head::Infinity => "Infinity",
             Head::NegativeInfinity => "NegativeInfinity",
             Head::ComplexInfinity => "ComplexInfinity",
@@ -1146,6 +1180,7 @@ impl Head {
             (Head::Symbol(a), Head::Symbol(b)) => a.name == b.name && a.assumptions == b.assumptions,
             (Head::Dummy(a, i), Head::Dummy(b, j)) => i == j && a.name == b.name,
             (Head::Wild(a), Head::Wild(b)) => a.same(b),
+            (Head::WildFunction(a), Head::WildFunction(b)) => a == b,
             (Head::Function(a), Head::Function(b)) => a == b,
             (Head::Undefined(a), Head::Undefined(b)) => a == b,
             (Head::Relational(a), Head::Relational(b)) => a == b,
@@ -1171,6 +1206,7 @@ impl Head {
                 s.name.hash(state);
                 index.hash(state);
             }
+            Head::WildFunction(w) => w.hash(state),
             Head::Wild(w) => {
                 w.symbol.name.hash(state);
                 w.symbol.assumptions.hash(state);
@@ -1633,6 +1669,7 @@ impl fmt::Display for Basic {
             Head::NegativeInfinity => write!(f, "-oo"),
             Head::ComplexInfinity => write!(f, "zoo"),
             Head::NaN => write!(f, "nan"),
+            Head::WildFunction(w) => write!(f, "{}_", w.name),
             Head::Float { value, prec } => write!(f, "{}", super::float::float_str(value, *prec)),
             Head::Pi => write!(f, "pi"),
             Head::Exp1 => write!(f, "E"),
