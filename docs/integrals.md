@@ -252,9 +252,50 @@ Piecewise((-2*pi/sqrt(q**2 - 1), q < -1), (2*pi/sqrt(q**2 - 1), q > 1), (0, True
 
 ```
 
+With two or more parameters the places of the poles are proved, or the
+parameters are split by the signs of the linear factors of the
+polynomials which vanish where a pole can cross the circle (the cells
+are convex, so a place read at one point of a cell holds on all of it);
+a place which only a sample gives is never kept:
+
+```python
+>>> p = Symbol('p')
+>>> period_integral(1/(q + p*cos(t)), t, 0, 2*pi, [q > 1, p > 0])
+ConditionalValue(2*pi/sqrt(-p**2 + q**2), p - q < 0)
+
+```
+
+Over a part of a period, with one real parameter, the value is written
+in a real form with the cases of the parameter: the arctangent, the
+logarithm of a positive quotient, and no case where a pole lies in the
+range (the integral diverges there):
+
+```python
+>>> from sympy_extras.integrals.residues import partial_period_integral
+>>> partial_period_integral(1/(q + cos(t)), t, 0, 1, q > 1)
+ConditionalValue(2*atan((q - 1)*tan(1/2)/sqrt(q**2 - 1))/sqrt(q**2 - 1))
+>>> partial_period_integral(1/(q + cos(t)), t, 0, 1, (q > -1) & (q < 1)).condition
+(q < 1) & (q > -cos(1))
+
+```
+
 `floor`, `ceiling` and `frac` of a function of the variable are
 integrated piece by piece between the points where their argument takes
 an integer value.
+A polynomial in the integer parts of one linear argument has a
+closed form between symbolic real ends too:
+
+```python
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.functions import floor
+>>> from sympy_extras.integrals.definite import definite_integral
+>>> u, n, r = Symbol('u'), Symbol('n', integer=True, positive=True), Symbol('r', real=True)
+>>> definite_integral(floor(u), (u, 0, n))
+n*(n - 1)/2
+>>> definite_integral(floor(u), (u, 0, r))
+(2*r - floor(r) - 1)*floor(r)/2
+
+```
 
 ## The other methods
 

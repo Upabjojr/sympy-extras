@@ -288,5 +288,6 @@ def test_integer_parts_over_numeric_ranges() -> None:
     value = definite_integral(frac(x)**2 * exp(x), (x, 0, 2))
     expected = mpmath.quad(lambda t: (t - mpmath.floor(t))**2 * mpmath.exp(t), [0, 1, 2])
     assert abs(_number(value) - complex(expected)) < 1e-12
-    # a symbolic endpoint is not cut
-    assert is_unevaluated(definite_integral(floor(x), (x, 0, a)))
+    # a symbolic endpoint is not cut: only the polynomials in the integer
+    # parts have a closed form there (test_definite_issue_53.py)
+    assert is_unevaluated(definite_integral(exp(floor(x)), (x, 0, a)))
