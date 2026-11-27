@@ -47,10 +47,10 @@ from typing import Callable, Final, Optional, Sequence, Union
 
 import mpmath
 
-from sympy_extras.core.add import add, sub
+from sympy_extras.core.add import Add, add, sub
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.logic import Boolean
 from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NegativeInfinity, Rational, nan, oo, zoo
@@ -150,11 +150,112 @@ class _Confluence:
     ``+oo`` (:meth:`Hyper._confluence`): the limits of the other upper and
     lower parameters, ``growth = z*prod(A)/prod(B)`` and its limit ``w``."""
 
-    def __init__(self, upper: list[Expr], lower: list[Expr], growth: Expr, w: Expr) -> None:
+    def __init__(self, upper: list[Expr], lower: list[Expr], growth: Expr, w: Expr,
+                 infinite_upper: list[Expr], infinite_lower: list[Expr]) -> None:
         self.upper: Final[list[Expr]] = upper
         self.lower: Final[list[Expr]] = lower
         self.growth: Final[Expr] = growth
         self.w: Final[Expr] = w
+        #: the parameters ``A`` and ``B`` as given
+        self.infinite_upper: Final[list[Expr]] = infinite_upper
+        self.infinite_lower: Final[list[Expr]] = infinite_lower
+
+
+def _has_polar(e: Expr) -> bool:
+    """Whether ``e`` has numbers of the Riemann surface of the logarithm."""
+    from sympy_extras.functions.elementary.complexes import PolarLift
+    from sympy_extras.functions.elementary.exponential import ExpPolar
+    return e.has(ExpPolar, PolarLift)
+
+
+def _parameter_derivative(node: Hyper, s: Symbol, point: Expr) -> Optional[Expr]:
+    """The derivative of ``hyper(ap, bq, z)`` in ``s`` at ``s = point``
+    when only one upper parameter ``a(s)`` depends on ``s`` and it is a
+    nonpositive integer ``-m`` at the point (the function is a polynomial
+    there), ``None`` otherwise.
+
+    With ``F = sum((a)_k*C_k)``, ``C_k = prod((a_i)_k)*z**k/(prod((b)_k)*k!)``
+    over the other parameters: the derivative of ``(a)_k = prod(a + i, i
+    < k)`` at ``a = -m`` is ``(-m)_k*sum(1/(i - m), i < k)`` for ``k <=
+    m`` (differences of harmonic numbers) and, for ``k > m``, the product
+    without its factor ``a + m``, ``(-1)**m*m!*(k - m - 1)!``. The first
+    are a finite sum, the second the series
+
+    ``(-1)**m*m!*C_(m+1)*hyper([1, 1] + [a_i + m + 1], [m + 2] + [b + m + 1], z)``
+
+    which is written in closed form when it has one. It has the
+    convergence of the function: asked are ``p <= q``, or ``p = q + 1``
+    with ``|z| < 1``, and lower parameters which are not nonpositive
+    integers."""
+    from sympy_extras.functions.combinatorial.factorials import factorial, rf
+    from sympy_extras.functions.elementary.complexes import abs_
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    z = node.argument
+    if s in z.free_symbols or any(s in b.free_symbols for b in node.bq):
+        return None
+    moving = [a for a in node.ap if s in a.free_symbols]
+    if len(moving) != 1:
+        return None
+    others = list(node.ap)
+    others.remove(moving[0])
+    at = moving[0].subs(s, point)
+    slope = as_expr(moving[0].diff(s).subs(s, point))
+    if not isinstance(at, Integer) or at.p > 0 or at.p < -64 or slope.is_finite is not True:
+        return None
+    if any(not (b.is_integer is False or b.is_positive is True) for b in node.bq):
+        return None
+    p, q = len(node.ap), len(node.bq)
+    # (another upper parameter which is a nonpositive integer: polynomials in z)
+    terminating = any(isinstance(a, Integer) and a.p <= 0 for a in others)
+    if not terminating and (p > q + 1 or (p == q + 1 and (ONE - abs_(z)).is_positive is not True)):
+        return None
+    m = -at.p
+
+    def term(k: int) -> Expr:
+        """``C_k``."""
+        return div(mul(*[rf(a, Integer(k)) for a in others], z**k),
+                   mul(*[rf(b, Integer(k)) for b in node.bq], factorial(Integer(k))))
+
+    total: list[Expr] = []
+    for k in range(1, m + 1):
+        harmonic = add(*[Rational(1, i - m) for i in range(k)])
+        total.append(mul(rf(at, Integer(k)), harmonic, term(k)))
+    shift = Integer(m + 1)
+    if term(m + 1).is_zero is True:
+        # the other parameter ends the series at a degree which is at most m
+        value = mul(slope, add(*total))
+        return None if value.has(nan, zoo, oo) else value
+    tail = hyper([ONE, ONE] + [add(a, shift) for a in others], [Integer(m + 2)] + [add(b, shift) for b in node.bq], z)
+    closed = hyperexpand(tail)
+    if not _has_polar(closed):
+        # (a closed form on another sheet, expint(1, -2*exp_polar(I*pi)) at z = -2, is right with the
+        # I*pi terms beside it and evaluates wrongly: the series is kept)
+        tail = closed
+    total.append(mul(Integer(-1)**m, factorial(Integer(m)), term(m + 1), tail))
+    value = mul(slope, add(*total))
+    return None if value.has(nan, zoo, oo) else value
+
+
+def _with_parameter_derivatives(e: Expr) -> Expr:
+    """``e`` with the first derivatives of hypergeometric functions in a
+    parameter at a point, ``Subs(Derivative(hyper(...), xi), xi, x0)``,
+    evaluated where :func:`_parameter_derivative` does: the limit of
+    ``(hyper((x - 2,), (3,), 1/2) - 11/16)/x`` at 0 was this unevaluated
+    node."""
+    from sympy_extras.core.function import Derivative, Subs
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Subs):
+        if not isinstance(node, Subs) or len(node.variables) != 1:
+            continue
+        inner = node.expr
+        if not isinstance(inner, Derivative) or not isinstance(inner.expr, Hyper):
+            continue
+        if inner.variable_orders != ((node.variables[0], ONE),):
+            continue
+        value = _parameter_derivative(inner.expr, node.variables[0], node.point[0])
+        if value is not None:
+            rules[node] = value
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
 # PORTED FROM SYMPY: sympy/functions/special/hyper.py:hyper
@@ -199,10 +300,24 @@ class Hyper(Expr):
             if generic is None:
                 ap, bq = self.ap, self.bq
                 generic = _asymptotic_nseries('hyper', ap + bq, arg, lambda w: Hyper(ap, bq, w), x, n, logx)
+            evaluated = _with_parameter_derivatives(generic)
+            with_derivatives = evaluated != generic
+            generic = evaluated
             expanded = hyperexpand(generic)
             # a closed form in a parameter with a removable singularity at x = 0 ((2**(xi + 1) - 2)/xi
             # in the derivatives of hyper((x + 1, 1), (2,), 1/2), whose series was nan) is not taken
-            return generic if _depends(self.ap + self.bq, x) and expanded.has(nan, zoo) else expanded
+            if _depends(self.ap + self.bq, x) and expanded.has(nan, zoo):
+                return generic
+            if with_derivatives and _has_polar(expanded) and not _has_polar(generic):
+                # function by function, without those whose closed form is on another sheet
+                rules: dict[Basic, Basic] = {}
+                for h in generic.atoms(Hyper):
+                    if isinstance(h, Hyper):
+                        closed = hyperexpand(h)
+                        if not _has_polar(closed):
+                            rules[h] = closed
+                return as_expr(generic._xreplace_evaluated(rules)) if rules else generic
+            return expanded
         terms: list[Expr] = []
         for i in range(n):
             num = mul(*[rf(a, Integer(i)) for a in self.ap])
@@ -363,11 +478,16 @@ class Hyper(Expr):
         when it has no more upper than lower parameters, or one more and
         ``|w| < 1``: ``hyper((x,), (1,), 1/x)`` tends to ``hyper((), (1,),
         1) = besseli(0, 2)`` at infinity, ``hyper((1,), (x,), 1)`` to 1.
-        An ``A`` with a ``B`` of its own which is not smaller from some
-        point on (``B - A`` tends to a positive number or to ``+oo``) is
-        dominated with it, ``(A)_k/(B)_k <= 1``, and counts for no upper
-        parameter: ``hyper((x,), (x + 1,), 1)`` tends to ``hyper((), (),
-        1) = E``. The function must be its series near the limit (``p <=
+        An ``A`` with a ``B`` of its own for which ``B - A`` tends to a
+        real number ``-d`` or to ``+oo`` is dominated with it, ``(A)_k/(B)_k
+        = prod(1 + (A - B)/(B + i)) <= (e*k)**max(d, 0)`` for ``B >= 1``
+        (a power of ``k``, which keeps a series of these kinds
+        convergent), and counts for no upper parameter: ``hyper((x,), (x
+        + 1,), 1)`` and ``hyper((x,), (x - 1,), 1)`` tend to ``hyper((),
+        (), 1) = E``. So does a finite upper parameter ``a`` with a ``B``
+        which is left, ``|(a)_k|/(B)_k <= 1`` from ``B >= |a|`` on:
+        ``hyper((1, 1), (x,), 1/2)`` tends to 1. The function must be its
+        series near the limit (``p <=
         q``, or ``p = q + 1`` with ``|lim z| < 1``, or ``z = 1`` and no
         ``A``). ``None`` when the rule does not apply."""
         from sympy_extras.core.limits import limit
@@ -429,12 +549,15 @@ class Hyper(Expr):
             for a in infinite_upper:
                 for b in free:
                     gap = at_zero(sub(b, a))
-                    if gap is not None and (isinstance(gap, Infinity) or (gap.is_finite is True and gap.is_positive is True)):
+                    if gap is not None and (isinstance(gap, Infinity) or (gap.is_finite is True and gap.is_real is True)):
                         free.remove(b)
                         break
                 else:
                     unpaired += 1
-            excess = len(upper) + unpaired - len(lower)
+            # and the finite ones with those which are left
+            spared = min(len(free), len(upper))
+            free = free[spared:]
+            excess = len(upper) - spared + unpaired - len(lower)
             if unpaired or excess > 1:
                 return None
             bound = at_zero(mul(self.argument, *[div(ONE, b) for b in free]))
@@ -442,7 +565,7 @@ class Hyper(Expr):
                 return None
             if excess == 1 and (ONE - abs_(bound)).is_positive is not True:
                 return None
-        return _Confluence(upper, lower, growth, w)
+        return _Confluence(upper, lower, growth, w, infinite_upper, infinite_lower)
 
     def _confluent_value(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
         """The limit at ``x = 0`` when parameters tend to ``+oo``
@@ -467,10 +590,21 @@ class Hyper(Expr):
         + 1/x + 1/(x*(x + 1)) + ...`` at infinity. ``None`` when this
         does not apply."""
         from sympy_extras.core.order import order
+        from sympy_extras.core.symbol import Dummy
         from sympy_extras.functions.combinatorial.factorials import factorial
+        if x.is_positive is not True and cdir == ONE:
+            # from the right the variable is positive: sqrt(1/x), the parameter of hyper((1,), (sqrt(x),), 1)
+            # at infinity, has no leading term for a variable which is not known to be
+            positive = Dummy(x.name, positive=True)
+            node = Hyper([as_expr(a.subs(x, positive)) for a in self.ap], [as_expr(b.subs(x, positive)) for b in self.bq],
+                         as_expr(self.argument.subs(x, positive)))
+            found = node._confluent_nseries(positive, n, logx, cdir)
+            return None if found is None else as_expr(found.subs(positive, x))
         data = self._confluence(x, cdir)
-        if data is None or data.w.is_zero is not True:
+        if data is None:
             return None
+        if data.w.is_zero is not True:
+            return self._confluent_expansion(data, x, n, logx, cdir)
         try:
             _, rho = data.growth.leadterm(x, cdir=cdir)
         except (ValueError, NotImplementedError):
@@ -487,6 +621,80 @@ class Hyper(Expr):
             term = div(mul(top, self.argument**k), mul(bottom, factorial(Integer(k))))
             terms.append(term._eval_nseries(x, n, logx, cdir) if x in term.free_symbols else term)
         return add(*terms) + order(x**n, x)
+
+    def _confluent_expansion(self, data: _Confluence, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+        """The expansion at ``x = 0`` when parameters tend to ``+oo`` and
+        ``z*prod(A)/prod(B)`` of :meth:`_confluence` tends to a number
+        ``w`` which is not 0, the other parameters being constants. The
+        term ``k`` of the series is the term ``T_k`` of ``F(w) =
+        hyper(upper, lower, w)`` times
+
+        ``G_k = (z*prod(A)/(prod(B)*w))**k * prod((A)_k/A**k) / prod((B)_k/B**k)``
+
+        which tends to 1, and ``log((P)_k/P**k) = sum(log(1 + i/P), i <
+        k) = sum((-1)**(m+1)/(m*P**m)*S_m(k), m >= 1)`` with the sums of
+        powers ``S_m(k) = sum(i**m, i < k)``, polynomials in ``k``
+        (Faulhaber). So ``G_k`` has an expansion in powers of ``x`` whose
+        coefficients are polynomials in ``k``, and ``sum(k**j*T_k) =
+        (w*d/dw)**j F(w)``: the function is
+
+        ``sum(c_j(x)*(w*d/dw)**j F(w))``
+
+        up to ``O(x**n)``. (The expansion of ``G_k`` holds uniformly for
+        ``k**2*x**rho <= 1`` with a remainder ``O(k**(2*n)*x**n)``, and
+        the terms beyond are smaller than every power of ``x``: the
+        series of :meth:`_confluence` are dominated by ``sum(k**d*r**k)``
+        or by ``sum(k**d/k!)``.) ``hyper((x,), (x + 1,), 1)`` is ``E*(1 -
+        1/x + 2/x**2 - ...)`` at infinity (the Bell numbers). ``None``
+        when this does not apply."""
+        from sympy_extras.core.order import order
+        from sympy_extras.core.symbol import Dummy
+        from sympy_extras.functions.elementary.exponential import exp, log
+        from sympy_extras.functions.special.zeta_functions import bernoulli_polynomial
+        from sympy_extras.simplify.hyperexpand import hyperexpand
+        moving = data.infinite_upper + data.infinite_lower
+        if any(x in given.free_symbols for given in self.ap + self.bq if given not in moving):
+            return None
+        if data.w.is_finite is not True or data.w.is_zero is not False or x in data.w.free_symbols:
+            return None
+        k = Dummy('k', positive=True)
+        exponent: Expr = k*log(data.growth/data.w)
+        for sign, parameters in ((1, data.infinite_upper), (-1, data.infinite_lower)):
+            for parameter in parameters:
+                try:
+                    _, rho = div(ONE, parameter).leadterm(x, cdir=cdir)
+                except (ValueError, NotImplementedError):
+                    return None
+                if not isinstance(rho, Rational) or rho.p <= 0:
+                    return None
+                count = -((-n*rho.q)//rho.p)
+                if count > 16:
+                    return None
+                for m in range(1, count + 1):
+                    powers = (bernoulli_polynomial(m + 1, k) - bernoulli_polynomial(m + 1, Integer(0)))/(m + 1)
+                    exponent = exponent + sign*Integer(-1)**(m + 1)*powers/(m*parameter**m)
+        try:
+            series = exp(exponent)._eval_nseries(x, n, logx, cdir)
+        except (ValueError, NotImplementedError):
+            return None
+        v = Dummy('v')
+        limiting = hyperexpand(hyper(data.upper, data.lower, v))
+        derivatives: list[Expr] = []
+        total: list[Expr] = []
+        for term in Add.make_args(series.removeO().expand()):
+            coefficient, power = term.as_independent(k, as_Add=False)
+            base, degree = power.as_base_exp()
+            if power == ONE:
+                degree = Integer(0)
+            elif base != k or not isinstance(degree, Integer) or degree.p < 0:
+                return None
+            while len(derivatives) <= degree.p:
+                derivatives.append(limiting if not derivatives else v*derivatives[-1].diff(v))
+            value = as_expr(derivatives[degree.p].subs(v, data.w))
+            if value.has(nan, zoo, oo) or value.is_finite is False:
+                return None
+            total.append(coefficient*value)
+        return add(*total) + order(x**n, x)
 
     def terminating_value(self) -> Optional[Expr]:
         """The polynomial which the function is when an upper parameter is

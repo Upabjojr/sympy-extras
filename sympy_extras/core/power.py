@@ -331,7 +331,16 @@ class Pow(Expr):
         k = 1
         terms: dict[Expr, Expr] = {Integer(0): Integer(1)}
         tk = gterms
-        while add(mul(Integer(k), d), mul(Integer(-1), maxpow)).is_negative is True:
+        while True:
+            beyond = add(mul(Integer(k), d), mul(Integer(-1), maxpow))
+            if beyond.is_negative is not True:
+                if beyond.is_nonnegative is not True:
+                    # not SymPy's: the order d of g has a symbol (1/(1 - w**b) for a positive b), and
+                    # how many terms g**k lie below the order asked for depends on its value. The loop
+                    # stopped here, and the series was 1 + O(w**3), wrong for b < 3
+                    from .coreerrors import UnknownSignError
+                    raise UnknownSignError("Not sure of sign of %s" % (beyond,))
+                break
             coeff = mul(ff(e, Integer(k)), pow(factorial(Integer(k)), Integer(-1)))
             for ex in tk:
                 terms[ex] = add(terms.get(ex, Integer(0)), mul(coeff, tk[ex]))

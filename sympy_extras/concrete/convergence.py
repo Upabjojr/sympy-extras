@@ -528,30 +528,48 @@ def _in_hardy_field(b: Expr, n: Symbol) -> bool:
     return _is_exp_log(b, n)
 
 
+#: how many iterated logarithms the comparison scale has: ``n*log(n)*log(log(n))*log(log(log(n)))``
+_LOGARITHMIC_LEVELS = 3
+
+
 def _logarithmic_comparison(term: Expr, ctx: _Context) -> Condition:
-    """The limit comparison with Bertrand's series ``1/(n*log(n)**p)`` for
-    terms without parameters: divergence when ``term*n*log(n)`` has a
-    limit which is not zero (finite and real, or an infinity: the terms
-    have a constant sign from some point on and are at least a multiple of
-    ``1/(n*log(n))``), absolute convergence when ``term*n*log(n)**2`` has
-    a finite limit. ``1/(n*log(n + 1))`` has no elementary integral, and
-    the integral test did not decide it."""
+    """The limit comparison with the scale of the iterated logarithms
+    (Bertrand's series and those of Abel and Dini) for terms without
+    parameters. With ``P_j = n*log(n)*...*log_j(n)`` (``log_j`` the
+    logarithm iterated ``j`` times), ``sum 1/P_j`` diverges and ``sum
+    1/(P_j*log_j(n))`` converges (Cauchy's condensation test, ``j`` times
+    over, reduces them to the harmonic series and to ``sum 1/n**2``).
+    Hence, at the first level ``j`` where one applies: divergence when
+    ``term*P_j`` has a limit which is not zero (finite and real, or an
+    infinity: the terms have a constant sign from some point on and are
+    at least a multiple of ``1/P_j``), absolute convergence when
+    ``term*P_j*log_j(n)`` has a finite limit; when the former is 0 and
+    the latter infinite, the next level. ``1/(n*log(n + 1))`` and
+    ``1/(n*log(n + 1)*log(log(n + 2)))`` have no elementary integrals,
+    and the integral test did not decide them."""
     if _parameters(term, ctx.n):
         return None
-    slow = _limit(term*ctx.n*log(ctx.n), ctx)
-    if slow is None or isinstance(slow, (Piecewise, AccumBounds, NaN)):
-        return None
-    if _is_infinite(slow):
-        return false
-    if slow.is_number and slow.is_finite is True and slow.is_real is True and slow.is_zero is False:
-        return false
-    if slow.is_zero is not True:
-        return None
-    fast = _limit(term*ctx.n*log(ctx.n)**2, ctx)
-    if fast is None or isinstance(fast, (Piecewise, AccumBounds, NaN)):
-        return None
-    if fast.is_number and fast.is_finite is True:
-        return true
+    scale: Expr = ctx.n
+    iterated: Expr = ctx.n
+    for _ in range(_LOGARITHMIC_LEVELS):
+        iterated = log(iterated)
+        scale = scale*iterated
+        slow = _limit(term*scale, ctx)
+        if slow is None or isinstance(slow, (Piecewise, AccumBounds, NaN)):
+            return None
+        if _is_infinite(slow):
+            return false
+        if slow.is_number and slow.is_finite is True and slow.is_real is True and slow.is_zero is False:
+            return false
+        if slow.is_zero is not True:
+            return None
+        fast = _limit(term*scale*iterated, ctx)
+        if fast is None or isinstance(fast, (Piecewise, AccumBounds, NaN)):
+            return None
+        if fast.is_number and fast.is_finite is True:
+            return true
+        if not _is_infinite(fast):
+            return None
     return None
 
 
@@ -598,9 +616,17 @@ def _ratio_test(term: Expr, ctx: _Context) -> Condition:
     if r is None:
         return _root_test(term, ctx)
 
+    def boundary(ctx_: _Context) -> Condition:
+        # a function of exponentials and logarithms against the scale of the iterated logarithms
+        # first: the limits of Raabe's and Bertrand's tests took 6.5 s on -3/(k*log(2*k + 1))
+        if not _parameters(term, ctx_.n) and _in_hardy_field(term, ctx_.n):
+            logarithmic = _logarithmic_comparison(term, ctx_)
+            if logarithmic is not None:
+                return logarithmic
+        return _raabe_test(term, ctx_)
+
     def verdict(value: Expr, ctx_: _Context) -> Condition:
-        return _compare_with_one(value, ctx_, above=false, below=true,
-                                 boundary=lambda c: _raabe_test(term, c), term=term)
+        return _compare_with_one(value, ctx_, above=false, below=true, boundary=boundary, term=term)
     return _by_cases(r, ctx, verdict)
 
 

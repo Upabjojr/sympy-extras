@@ -24,7 +24,7 @@ from __future__ import annotations
 from typing import Final, Optional, Union
 
 from .basic import Basic, NodePrinter
-from .coreerrors import PoleError
+from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
 from .kind import Kind, NumberKind
 from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, zoo
@@ -302,6 +302,13 @@ class Limit(Expr):
             return nan
         if e.has(nan, oo, -oo, zoo):
             return self
+        if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
+            # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
+            # exp(loggamma) took 12 s for sqrt(n)*binomial(2*n, n)/4**n
+            from sympy_extras.series.stirling import stirling_limit
+            stirling = stirling_limit(e, z)
+            if stirling is not None:
+                return stirling
         if isinstance(e, Order):
             return order(limit(e.expr, z, z0), *[Tuple(v, p) for v, p in zip(e.variables, e.point)])
         cdir: Expr = Integer(0)
@@ -383,7 +390,7 @@ class Limit(Expr):
                     if _is_number(cdir, -1):
                         return -oo * sign(coeff) * Integer(-1)**(Integer(1) + ex)
                     return zoo
-                raise NotImplementedError("Not sure of sign of %s" % (ex,))
+                raise UnknownSignError("Not sure of sign of %s" % (ex,))
 
         if z0.is_extended_nonnegative is True:
             e = as_expr(e.rewrite(Factorial, Gamma))
@@ -401,9 +408,21 @@ class Limit(Expr):
             # meijerg) which has no leading term there: Gruntz's algorithm
             # has no mrv set for it, and the limit is not found (it raised)
             if _variable_in_parameters(e, z) or _unbounded_hypergeometric(e, z, z0, dir):
+                if isinstance(z0, Infinity) and z.is_positive is not True and _variable_in_parameters(e, z):
+                    # at +oo the variable is positive: sqrt(1/z)*sqrt(z), the coefficient of the leading
+                    # term of sqrt(x)*(hyper((1,), (sqrt(x),), 1) - 1), is 1 for a positive symbol only
+                    positive = Dummy(z.name, positive=True)
+                    retried = Limit(as_expr(e.subs(z, positive)), positive, z0, dir).doit(deep=False)
+                    if not retried.has(positive):
+                        return retried
                 return self
             raise
         return r
+
+
+def _has_binomial(e: Expr) -> bool:
+    from sympy_extras.functions.combinatorial.factorials import Binomial
+    return e.has(Binomial)
 
 
 def _terminating_hypergeometric(e: Expr, z: Symbol) -> Expr:

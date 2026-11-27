@@ -8,7 +8,7 @@ from typing import Callable
 
 import mpmath
 
-from sympy_extras.core import Rational, Symbol
+from sympy_extras.core import Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import limit
 from sympy_extras.functions import chebyshevt, chebyshevu, gegenbauer, hermite, hyper, jacobi, legendre
@@ -176,8 +176,9 @@ def test_limit_of_hyper_sixth_pass() -> None:
     assert abs(mpmath.hyp2f1(big, 1, big + 1, 0.5) - 2) < 1e-5
     assert limit(hyper([x, x], [x + 1, x + 2], 3), x, oo) == exp(3)
     assert abs(mpmath.hyper([big, big], [big + 1, big + 2], 3) - mpmath.exp(3)) < 1e-3
-    # not with the lower parameter smaller, nor without a dominating series (it diverges at 1)
-    for e in [hyper([x], [x - 1], 1), hyper([x, 1], [x + 1], 1), hyper([x, x], [x + 1], half)]:
+    # not without a dominating series (it diverges at 1; hyper([x], [x - 1], 1), with the lower parameter
+    # smaller, was in this list until the seventh pass)
+    for e in [hyper([x, 1], [x + 1], 1), hyper([x, x], [x + 1], half)]:
         assert isinstance(limit(e, x, oo), Limit), e
     # differences which cancel: when z*prod(A)/prod(B) tends to 0, the term k of the series is of the order
     # k, and the function has the expansion of its first terms, 1 + 1/x + 1/(x*(x + 1)) + ...
@@ -190,8 +191,8 @@ def test_limit_of_hyper_sixth_pass() -> None:
         assert abs(big*(big*(mpmath.hyp1f1(2, big, 3) - 1) - 6) - 27) < 1e-3
     assert limit(x*(hyper([x], [x**2], 1) - 1), x, oo) == 1
     assert limit(x**2*(hyper([1], [x**2], 1) - 1), x, oo) == 1
-    # with a limit which is not 0 the expansion is not known: not found
-    assert isinstance(limit(x*(hyper([x], [x + 1], 1) - E), x, oo), Limit)
+    # (with a limit which is not 0 the expansion was not known until the seventh pass:
+    # test_limit_of_hyper_seventh_pass)
     # a constant which is a polynomial, hyper((-2,), (3,), 1/2) = 11/16, in a difference which cancels:
     # oo*sign(11/16 - hyper((-2,), (3,), 1/2)) before, and the limit is finite (0.13612...)
     assert Hyper([-2], [3], half).terminating_value() == Rational(11, 16)
@@ -220,3 +221,75 @@ def test_series_of_hyper_in_a_parameter() -> None:
     # the limit of a difference which cancels: oo*sign(11/16 - hyper((-2,), (3,), 1/2)) before
     found = limit((hyper([x - 2], [3], half) - Rational(11, 16))/x, x, 0)
     assert found.is_infinite is not True and not found.has(nan)
+
+
+def test_limit_of_hyper_seventh_pass() -> None:
+    # sympy/sympy#31017 C5, seventh pass: the limits which the sixth pass left unevaluated (Limit nodes),
+    # each against mpmath
+    from sympy_extras.core import E, oo, sqrt
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.functions import exp
+    half = Rational(1, 2)
+    big = mpmath.mpf(10)**5
+    # the expansion when z*prod(A)/prod(B) tends to w != 0: the term k is the term of the limiting series
+    # times a factor with an expansion whose coefficients are polynomials in k, and sum(k**j*T_k) is
+    # (w*d/dw)**j of the limiting function. hyper((x,), (x + 1,), 1) = E*(1 - 1/x + 2/x**2 - ...)
+    assert limit(x*(hyper([x], [x + 1], 1) - E), x, oo) == -E
+    assert limit(x**2*(hyper([x], [x + 1], 1) - E + E/x), x, oo) == 2*E
+    assert limit(hyper([x], [x + 1], 1) - hyper([x], [x + 2], 1), x, oo) == 0
+    assert limit(x*(hyper([x], [x + 1], 1) - hyper([x], [x + 2], 1)), x, oo) == E
+    assert limit(x*(hyper([x, 1], [x + 1], half) - 2), x, oo) == -2
+    assert limit(x*(hyper([x], [2*x], 1) - exp(half)), x, oo) == exp(half)/16
+    with mpmath.workdps(40):
+        assert abs(big*(mpmath.hyp1f1(big, big + 1, 1) - mpmath.e) + mpmath.e) < 1e-3
+        assert abs(big**2*(mpmath.hyp1f1(big, big + 1, 1) - mpmath.e + mpmath.e/big) - 2*mpmath.e) < 1e-3
+        assert abs(big*(mpmath.hyp1f1(big, big + 1, 1) - mpmath.hyp1f1(big, big + 2, 1)) - mpmath.e) < 1e-3
+        assert abs(big*(mpmath.hyp2f1(big, 1, big + 1, 0.5) - 2) + 2) < 1e-3
+        assert abs(big*(mpmath.hyp1f1(big, 2*big, 1) - mpmath.exp(0.5)) - mpmath.exp(0.5)/16) < 1e-3
+    # an upper parameter with a lower one which differs from it by a number, of either sign: (A)_k/(B)_k is
+    # bounded by a power of k; a finite upper parameter with a lower one tending to infinity: (a)_k/(B)_k <= 1
+    assert limit(hyper([x], [x - 1], 1), x, oo) == E
+    assert limit(hyper([x, x], [x - 1, x + 3], 1), x, oo) == E
+    assert limit(hyper([1, 1], [x], half), x, oo) == 1
+    assert limit(x*(hyper([1, 1], [x], half) - 1), x, oo) == half
+    assert limit(hyper([1, 2, 3], [x, x], half), x, oo) == 1
+    assert abs(mpmath.hyp1f1(big, big - 1, 1) - mpmath.e) < 1e-3 and abs(mpmath.hyp2f1(1, 1, big, 0.5) - 1) < 1e-3
+    assert abs(big*(mpmath.hyp2f1(1, 1, big, 0.5) - 1) - 0.5) < 1e-3
+    # at +oo the variable is positive: sqrt(1/z)*sqrt(z) in the leading term
+    assert limit(sqrt(x)*(hyper([1], [sqrt(x)], 1) - 1), x, oo) == 1
+    assert abs(mpmath.sqrt(big)*(mpmath.hyp1f1(1, mpmath.sqrt(big), 1) - 1) - 1) < 1e-2
+    # still not found: z*prod(A)/prod(B) tends to infinity
+    assert isinstance(limit(hyper([x], [sqrt(x)], 1), x, oo), Limit)
+
+
+def test_parameter_derivative_of_a_terminating_hyper() -> None:
+    # sympy/sympy#31017 C5, seventh pass: limit((hyper((x - 2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x, x, 0)
+    # was the unevaluated Subs(Derivative(hyper((xi - 2,), (3,), 1/2), xi), xi, 0). The derivative of (a)_k at
+    # a = -m is a finite sum of differences of harmonic numbers for k <= m, and (-1)**m*m!*(k - m - 1)! beyond:
+    # a finite sum and one hypergeometric series at fixed parameters, in closed form when it has one
+    from sympy_extras.core.function import Derivative, Subs
+    from sympy_extras.functions.special.hyper import Hyper, _parameter_derivative
+    half = Rational(1, 2)
+    xi = Symbol('xi')
+    cases: list[tuple[Hyper, Callable[[mpmath.mpf], mpmath.mpf]]] = [
+        (Hyper([xi - 2], [3], half), lambda a: mpmath.hyp1f1(a - 2, 3, 0.5)),
+        (Hyper([xi - 1], [3], half), lambda a: mpmath.hyp1f1(a - 1, 3, 0.5)),
+        (Hyper([xi], [3], half), lambda a: mpmath.hyp1f1(a, 3, 0.5)),
+        (Hyper([3*xi - 3, half], [Rational(5, 2), 2], -2), lambda a: mpmath.hyp2f2(3*a - 3, 0.5, 2.5, 2, -2)),
+        (Hyper([-xi - 1, 2], [Rational(1, 3)], Rational(1, 3)),
+         lambda a: mpmath.hyp2f1(-a - 1, 2, mpmath.mpf(1)/3, mpmath.mpf(1)/3)),
+        (Hyper([xi - 3, -1], [5], 4), lambda a: mpmath.hyp2f1(a - 3, -1, 5, 4))]
+    for node, function in cases:
+        value = _parameter_derivative(node, xi, Integer(0))
+        assert value is not None and not value.has(Subs, Derivative) and not value.free_symbols, node
+        with mpmath.workdps(30):
+            expected = mpmath.diff(function, 0)
+        numeric = complex(value.evalf(20))
+        assert abs(numeric - complex(expected)) < 1e-10, (node, value)
+        found = limit((hyper(node.ap, node.bq, node.argument).subs(xi, x) - node.subs(xi, 0))/x, x, 0)
+        assert not found.has(Subs, Derivative) and abs(complex(found.evalf(20)) - complex(expected)) < 1e-10, node
+    # not of this kind: the parameter is not a nonpositive integer at the point, a lower parameter moves,
+    # the series diverges
+    assert _parameter_derivative(Hyper([xi + half], [3], half), xi, Integer(0)) is None
+    assert _parameter_derivative(Hyper([-2], [xi + 3], half), xi, Integer(0)) is None
+    assert _parameter_derivative(Hyper([xi - 2, 1], [3], 2), xi, Integer(0)) is None

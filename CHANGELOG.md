@@ -3930,6 +3930,157 @@ remove public functions. Breaking changes are listed here when they happen.
   the rational number, `1/2`; `Printable` includes `Fraction`.
 
 
+- A seventh pass over the defects reported against SymPy (sympy/sympy#31275,
+  #31017), on what the sixth pass left open:
+  - `concrete.convergence.is_convergent(1/(k*log(k + 1)*log(log(k + 2))),
+    k)` was `None` after 33 s (the time limit of the heuristic integrator
+    on an integral which is not elementary), and `-3/(k*log(2*k + 1))`
+    took 6.9 s in the limits of Raabe's and Bertrand's tests. The limit
+    comparison with Bertrand's series is now one with **the scale of the
+    iterated logarithms**, `P_j = k*log(k)*...*log_j(k)` for `j` up to 3
+    (`sum 1/P_j` diverges, `sum 1/(P_j*log_j(k))` converges, by Cauchy's
+    condensation test): divergence when `term*P_j` has a limit which is
+    not zero, absolute convergence when `term*P_j*log_j(k)` has a finite
+    one, the next level otherwise. A function of exponentials and
+    logarithms whose ratio test gives 1 is compared with the scale before
+    Raabe's test. Both are `False` in under a second.
+  - `series.limitseq.limit_seq` (#31275 V214; all `None` before):
+    **Riemann sums of improper integrals**, `Sum(log(k/n)/n, (k, 1, n))`
+    is -1, `Sum(1/sqrt(k*(n - k)), (k, 1, n - 1))` is `pi`: under the
+    sufficient condition that the integrand is continuous on the interval
+    without the singular end(s), monotone next to such an end, and that
+    the points `k/n` keep a constant positive distance `c/n` from it (the
+    terms are then squeezed between integrals, and the first one tends to
+    0). **Sums of nearly equal terms**: a real summand which is monotone
+    in `k` (its derivative is of one sign by the assumptions) with
+    `f(upper)/f(lower)` tending to 1 has a sum which is `(upper - lower +
+    1)*f(lower)` times a sequence tending to 1, `Sum(1/sqrt(n**2 + k), (k,
+    1, n))` is 1. **A symbolic exponent**: the denominator of the theorem
+    of Stolz and Cesàro may have real symbols in its constants (a
+    function of a Hardy field at every value of them),
+    `Sum(k**a, (k, 1, n))/n**(a + 1)` is `1/(a + 1)` for a positive `a`
+    (and `1/b` for `a = b - 1`, `b` positive); with a real `a` of unknown
+    sign it stays `None`. **Cesàro means of trigonometric terms**: sums
+    of polynomials in sines and cosines of `alpha*k + beta` (`alpha` a
+    real number with `sin(alpha/2) != 0`) are written in closed form
+    (product to sum, Lagrange's identities) before the limit:
+    `Sum(cos(k), (k, 1, n))/n` is 0, `Sum(sin(k)**2, (k, 1, n))/n` is
+    1/2, `Sum(sin(k)**2, (k, 1, n))/sqrt(n)` is `oo`. **Behaviour
+    change**: limits where there was `None`; a bounded trigonometric sum
+    alone has the bounds of its closed form, which enclose its
+    accumulation points without being the tightest
+    (`Sum(sin(pi*k/3), (k, 1, n))` is `AccumBounds(-2, 2)`, the partial
+    sums lie in `[0, sqrt(3)]`).
+  - `matrices.svd.svd` of a matrix with symbols whose **rank is lower at
+    isolated values** raised `NotImplementedError` (`[[a, 0], [0, 2]]` at
+    `a = 0`, `[[a, b], [2*a, 2*b]]` at `a = b = 0`, plain symbols). The
+    decomposition has the shape of the generic rank, the formulas of the
+    singular values hold at those values (`sqrt(a**2)`, 0 there), and the
+    columns of `U` and `V` which `M*v/sigma` does not give are cases of
+    `Piecewise` entries, the isolated values first: for the generic rank
+    1 the next row which is not zero, then unit vectors for the zero
+    matrix; for a 2 by 2 matrix (or two rows, two columns after the
+    transposition, both square) the vector orthogonal to the other
+    column. `U[0, 0]` of the first is `Piecewise((1, Eq(a, 0)),
+    (a/sqrt(a**2), True))`; `U` of the second is constant and `V` has the
+    case `a = b = 0`. The singular values of a diagonal Gram matrix are
+    in decreasing order when `assumptions.ask.ask` decides the order.
+    Still `NotImplementedError`: singular vectors which change where the
+    off-diagonal entry of the Gram matrix vanishes (`[[r, 1], [0, 1]]`),
+    a singular value which may vanish with two columns and three or more
+    rows, generic ranks above 2. **Behaviour change**: results with
+    cases where there were `NotImplementedError`s; they are not compact
+    at the isolated values.
+  - Series whose shape **depends on a symbol** (#31017):
+    `exp(w**b).series(w, 0, 3)` with an unconstrained `b` raised
+    `NotImplementedError('Not sure of sign of b')`. It is `1 + w**b +
+    ...` for a positive `b`, with a number of terms which grows as `b`
+    decreases, and has an essential singularity for a negative one: no
+    expansion holds for all `b`, and `series` returns the expression
+    itself, without an order term (which is exact, as for `exp(1/w)`).
+    The limit raises `core.coreerrors.UnknownSignError`, a
+    `NotImplementedError` (Gruntz's algorithm and `limit` refuse by it as
+    before), which `series` alone turns into this. With a positive `b`,
+    `exp(w**b)` raised `TypeError('the order 3/b is not a number')`, and
+    **a wrong series**: `(1/(1 - w**b)).series(w, 0, 3)` was `1 +
+    O(w**3)` (the binomial series stopped where the sign of `b - 3` was
+    not known; at `b = 1` the series is `1 + w + w**2 + O(w**3)`); both
+    come back as they are. `(exp(w)/w**a).series(w, 0, 3)` with a
+    positive `a` raised `NotImplementedError` (the number of terms below
+    `O(w**3)` is `3 + a`): it is `w**(-a) + w**(1 - a) + w**(2 - a)/2 +
+    O(w**(3 - a), w)`, the expansion to the order it reaches, a true
+    statement of a lower order than the one asked for (with an
+    unconstrained `a` it has both order terms since the sixth pass).
+    **Behaviour change**: expressions and series where there were
+    exceptions; `1/(1 - w**b)` is no longer expanded for a positive
+    symbol `b`.
+  - Limits of `hyper` (#31017 C5) which stayed `Limit` nodes. **The
+    expansion when `z*prod(A)/prod(B)` tends to `w != 0`** (`A`, `B` the
+    parameters tending to infinity, the others constant): the term `k`
+    is the term of the limiting series times a factor whose expansion
+    has coefficients which are polynomials in `k` (the sums of powers of
+    Faulhaber, from `log((P)_k/P**k)`), and `sum(k**j*T_k)` is `(w*d/dw)**j`
+    of the limiting function: `hyper((x,), (x + 1,), 1) = E*(1 - 1/x +
+    2/x**2 - ...)`, so that `x*(hyper((x,), (x + 1,), 1) - E)` tends to
+    `-E`, `hyper((x,), (x + 1,), 1) - hyper((x,), (x + 2,), 1)` to 0 (times
+    `x`: `E`), `x*(hyper((x,), (2*x,), 1) - exp(1/2))` to `exp(1/2)/16`.
+    **More dominated series**: an upper parameter with a lower one which
+    differs from it by a real number of either sign (`(A)_k/(B)_k` is
+    bounded by a power of `k`), `hyper((x,), (x - 1,), 1)` tends to `E`;
+    a finite upper parameter with a lower one tending to infinity,
+    `hyper((1, 1), (x,), 1/2)` tends to 1. At `+oo` the limit is taken
+    again with a positive variable when Gruntz's algorithm has no `mrv`
+    set for the function: `sqrt(x)*(hyper((1,), (sqrt(x),), 1) - 1)` tends
+    to 1. **The derivative in an upper parameter at a nonpositive
+    integer** `-m`, where the function is a polynomial:
+    `limit((hyper((x - 2,), (3,), 1/2) - hyper((-2,), (3,), 1/2))/x, x, 0)`
+    was `Subs(Derivative(hyper((xi - 2,), (3,), 1/2), xi), xi, 0)`. The
+    derivative of `(a)_k` is a finite sum of differences of harmonic
+    numbers for `k <= m` and `(-1)**m*m!*(k - m - 1)!` beyond, a
+    hypergeometric series at fixed parameters (not a finite sum: `hyper((1,
+    1), (4, 6), 1/2)/1440` here), written in closed form when it has
+    one: `-9*exp(1/2)/8 - 11*EulerGamma/16 + 11*Ei(1/2)/16 + 11*log(2)/16
+    + 307/192` (0.136126...). A closed form on another sheet of the
+    logarithm (`expint(1, -2*exp_polar(I*pi))`, whose numerical value
+    drops the sheet) is not taken: the series stays. **Behaviour
+    change**: values where there were `Limit` and `Subs` nodes.
+  - **Stirling's series** (#31275 V306), `sympy_extras.series.stirling`
+    (`stirling_series`, `stirling_expansion`, `stirling_limit`): the
+    asymptotic expansion at `+oo` of a product of powers of gamma
+    functions of `a*x + b` (`a > 0`; binomial coefficients, factorials,
+    rising and falling factorials and beta functions through them),
+    exponentials and powers of `x`. The logarithms are added before the
+    exponential is taken, so that the factors `x**(alpha*x)` and
+    `exp(beta*x)` of the single functions, which have no power series,
+    cancel where they do. `series` at `oo`, `aseries` and `limit` at `oo`
+    use it for products: `(binomial(2*n, n)/4**n).series(n, oo, 1)` and
+    `.aseries(n, 2)` raised `NotImplementedError('MRV set computation
+    for functions in several variables not implemented.')` and are
+    `1/(sqrt(pi)*sqrt(n)) + O(1/n, (n, oo))` and `-1/(8*sqrt(pi)*n**(3/2))
+    + 1/(sqrt(pi)*sqrt(n)) + O(n**(-2), (n, oo))`; **a wrong series**,
+    `(gamma(2*n + 1)/(4**n*gamma(n + 1)**2)).series(n, oo, 1)` was
+    `O(exp(-2*n*log(2)), (n, oo))` (SymPy 1.14 answers the same) and is
+    the former; `gamma(x).series(x, oo, 3)` raised `PoleError` and is
+    `sqrt(2)*sqrt(pi)*x**(x - 1/2)*(1 + 1/(12*x) + 1/(288*x**2) +
+    O(x**(-3), (x, oo)))*exp(-x)`, the order term relative to the factors
+    in front, as in the expansions of `Ei` and `erfc`;
+    `limit(sqrt(n)*binomial(2*n, n)/4**n, n, oo)` took 12 s (Gruntz's
+    algorithm on `exp(loggamma)`) and comes from the first term at once.
+    A sum with gamma functions is not such a product and is treated as
+    before (`(gamma(x + 1)/gamma(x) + 1).series(x, oo, 2)` raises
+    `PoleError`). **Behaviour change**: series where there were
+    exceptions; limits of products of gamma functions at `oo` come from
+    this rule first.
+  - `expint(1, x).series(x, oo)` (#31275 V307) raised `PoleError('Asymptotic
+    expansion of ChiNode around [oo] is not implemented.')`: the series
+    of `expint` of an integer order was that of its rewriting with `Shi -
+    Chi`, also where the argument goes to infinity and the class has its
+    expansion: `(1 - 1/x + 2/x**2 + O(x**(-3), (x, oo)))*exp(-x)/x`. **A
+    wrong series**: with an order which depends on the variable that
+    expansion does not hold (`expint(x, x).series(x, oo, 3)` was `((x +
+    1)/x + O(x**(-3), (x, oo)))*exp(-x)/x`, and the function is
+    `exp(-x)/(2*x)*(1 + ...)`; SymPy 1.14 answers the same): it is
+    refused (`NotImplementedError`).
 - A sixth pass over the defects reported against SymPy (sympy/sympy#31275,
   #31017), on what the fifth pass left open:
   - `series.limitseq.limit_seq` with **sums over a range which moves

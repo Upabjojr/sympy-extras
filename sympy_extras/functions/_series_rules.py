@@ -178,6 +178,11 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
     from sympy_extras.functions.elementary.exponential import exp, exp_polar
     from sympy_extras.functions.special.error_functions import Chi, Ei, Shi
     nu, z = _arg(f), _arg(f, 1)
+    if _limit0(z, x).is_infinite is True:
+        # not SymPy's: at an argument going to an infinity the expansion of the class, exp(-z)/z*sum((-1)**k
+        # *(nu)_k/z**k); the rewriting below ends in Chi, which has none (PoleError for
+        # expint(1, x).series(x, oo), sympy/sympy#31275 V307)
+        return _generic(f, x, n, logx)
     if not nu.has(x):
         if nu == 1:
             # expint._eval_rewrite_as_Si

@@ -1,7 +1,7 @@
 """The exceptions of the core."""
 from __future__ import annotations
 
-__all__ = ['BaseCoreError', 'NonCommutativeExpression', 'PoleError', 'PrecisionExhausted']
+__all__ = ['BaseCoreError', 'NonCommutativeExpression', 'PoleError', 'PrecisionExhausted', 'UnknownSignError']
 
 
 class BaseCoreError(Exception):
@@ -18,3 +18,9 @@ class PoleError(BaseCoreError):
 
 class PrecisionExhausted(ArithmeticError):
     """A numerical evaluation could not reach the precision asked for."""
+
+
+class UnknownSignError(NotImplementedError):
+    """A limit or an expansion depends on the sign of an expression with
+    symbols which their assumptions do not decide (``w**b`` at ``w = 0``
+    for a symbol ``b``)."""

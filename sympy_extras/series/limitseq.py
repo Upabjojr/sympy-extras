@@ -58,7 +58,7 @@ from sympy_extras.functions.combinatorial.factorials import Factorial, Subfactor
 from sympy_extras.functions.combinatorial.numbers import Fibonacci
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin, cos, sin
 from sympy_extras.functions.special.gamma_functions import Gamma
 from sympy_extras._numeric import reliable_value
 from sympy_extras._timeout import attempt
@@ -295,7 +295,41 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     if not f.has(n) and isinstance(_limit_inf(lower, n), Infinity) and isinstance(_limit_inf(upper, n), Infinity):
         if attempt(lambda: is_convergent(f, k, None, 1), settings.timeout, native=True) is True:
             return _MovingSum(Integer(1), Integer(0))
-    return _riemann_sum(f, k, lower, upper, n)
+    found = _riemann_sum(f, k, lower, upper, n)
+    if found is None:
+        found = _squeezed_sum(f, k, lower, upper, n)
+    return found
+
+
+def _squeezed_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+    """A sum of terms which are equal up to a relative error which
+    vanishes uniformly: when the summand is real and monotone in ``k``
+    (the derivative in a real variable is of one sign, by the assumptions)
+    the sum of the ``N = upper - lower + 1`` terms lies between ``N*f(lower)``
+    and ``N*f(upper)``; when ``f(upper)/f(lower)`` tends to 1 (the terms
+    are then of one sign from some point on) it is ``N*f(lower)`` times a
+    sequence which tends to 1: ``Sum(1/sqrt(n**2 + k), (k, 1, n))`` is
+    ``n/sqrt(n**2 + 1)`` times such a sequence. ``None`` otherwise."""
+    count = (upper - lower + 1).expand()
+    many = _limit_inf(count, n)
+    if many is None or not (isinstance(many, Infinity) or (many.is_number and many.is_positive is True)):
+        return None
+    if lower.is_real is not True or upper.is_real is not True:
+        return None
+    x = Dummy('x', positive=True) if lower.is_positive is True else Dummy('x', real=True)
+    fx = as_expr(f.subs(k, x))
+    if fx.is_real is not True:
+        return None
+    derivative = fx.diff(x)
+    candidates: list[Expr] = [derivative, derivative.together(), derivative.factor()]
+    if not any(d.is_nonnegative is True or d.is_nonpositive is True for d in candidates):
+        return None
+    first = as_expr(f.subs(k, lower))
+    last = as_expr(f.subs(k, upper))
+    ratio = _limit_inf(last/first, n)
+    if ratio is None or ratio != 1:
+        return None
+    return _MovingSum(count*first, Integer(1))
 
 
 def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
@@ -328,13 +362,61 @@ def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opt
     margin_ = Integer(0) if inside else Rational(1, 1000)
     domain = interval(a - margin_, b + margin_)
     if attempt(lambda: _continuous_on(g, x, domain), settings.timeout, native=True) is not True:
-        return None
+        if not _improper_riemann_sum(g, x, a, b, lower - a*n, b*n - upper):
+            return None
     if a == b:
         return _MovingSum(factor, Integer(0))
     value = attempt(lambda: definite_integral(g, (x, a, b)), settings.timeout, native=True)
     if value is None or is_unevaluated(value) or value.has(x) or not value.is_number or value.is_finite is not True:
         return None
     return _MovingSum(factor, value)
+
+
+def _improper_riemann_sum(g: Expr, x: Dummy, a: Expr, b: Expr, below: Expr, above: Expr) -> bool:
+    """Whether the sums of ``g(k/n)/n`` over the points ``k/n`` from ``a +
+    below/n`` to ``b - above/n`` tend to the improper integral of ``g``
+    over ``(a, b)``, when that converges, by this sufficient condition:
+    ``g`` is continuous on the interval without one end or both; the
+    points keep the constant distance ``below/n`` (``above/n``), a
+    positive number over ``n``, from an end which is left out, and stay
+    inside at the other one; and ``g`` is monotone next to an end which
+    is left out.
+
+    Away from the ends the sums are Riemann sums of a continuous
+    function. Next to the end ``a``, for a decreasing ``g`` (bounded
+    below there, and positive after the subtraction of a constant), the
+    terms after the first lie under the integral of ``g`` over the step
+    before them and over the one over the step after them, and the first
+    term ``g(a + c/n)/n`` tends to 0, because ``t*g(a + t)`` does for a
+    monotone integrable ``g`` (``t*g(a + t)/2`` is at most the integral
+    over ``(a + t/2, a + t)``): ``Sum(log(k/n)/n, (k, 1, n))`` tends to
+    -1. The sums of ``1/k`` from 1 to ``n`` over ``n``... are not of this
+    kind (the integral of ``1/x`` diverges, which the caller sees)."""
+    from sympy_extras.assumptions.analysis import _continuous_on, sign_on
+    from sympy_extras.sets.sets import interval
+    step = Rational(1, 1000)
+    if (b - a - 2*step).is_positive is not True:
+        return False
+    margins: list[Expr] = [below.expand(), above.expand()]
+    if any(m.has(x) or not _is_real_number(m) or m.is_nonnegative is not True for m in margins):
+        return False
+    derivative = g.diff(x)
+    for open_a, open_b in ((True, False), (False, True), (True, True)):
+        if (open_a and margins[0].is_positive is not True) or (open_b and margins[1].is_positive is not True):
+            continue
+        domain = interval(a, b, open_a, open_b)
+        if attempt(lambda: _continuous_on(g, x, domain), settings.timeout, native=True) is not True:
+            continue
+        monotone = True
+        ends = ([interval(a, a + step, True, False)] if open_a else []) + \
+            ([interval(b - step, b, False, True)] if open_b else [])
+        for end in ends:
+            signs = attempt(lambda: sign_on(derivative, x, end), settings.timeout, native=True)
+            if signs is None or (1 in signs and -1 in signs):
+                monotone = False
+        if monotone:
+            return True
+    return False
 
 
 def _is_real_number(e: Expr) -> bool:
@@ -537,32 +619,96 @@ def _asymptotic_factors(expr: Expr, n: Symbol, depth: int) -> Optional[Expr]:
     return None
 
 
-def _is_exp_log(e: Expr, n: Symbol) -> bool:
+def _trigonometric_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr) -> Optional[Expr]:
+    """The closed form of ``Sum(f, (k, lower, upper))`` (integer limits,
+    ``lower <= upper + 1``) for a polynomial ``f`` in sines and cosines of
+    ``alpha*k + beta`` with real numbers ``alpha``: the products are
+    written as sums (``TR8``), and with ``N = upper - lower + 1`` terms
+
+    ``sum(cos(alpha*k + beta)) = sin(alpha*N/2)*cos(alpha*(lower + upper)/2 + beta)/sin(alpha/2)``
+
+    and the same with ``sin`` in the place of ``cos`` (Lagrange's
+    identities: the real and the imaginary part of a geometric sum),
+    where ``sin(alpha/2)`` is not zero. ``None`` when ``f`` is not of
+    this form."""
+    from sympy_extras.simplify.fu import TR8
+    count = upper - lower + 1
+    total: list[Expr] = []
+    for term in Add.make_args(TR8(f).expand()):
+        coefficient, wave = term.as_independent(k, as_Add=False)
+        if wave == 1:
+            total.append(coefficient*count)
+            continue
+        if not isinstance(wave, (Sin, Cos)):
+            return None
+        argument = as_expr(wave.args[0])
+        alpha = argument.diff(k)
+        beta = as_expr(argument.subs(k, 0))
+        if alpha.free_symbols or alpha.is_real is not True or k in beta.free_symbols:
+            return None
+        if (argument - alpha*k - beta).expand() != 0:
+            return None
+        half = sin(alpha/2)
+        if half.is_zero is not False:
+            return None
+        middle = alpha*(lower + upper)/2 + beta
+        phase = sin(middle) if isinstance(wave, Sin) else cos(middle)
+        total.append(coefficient*sin(alpha*count/2)*phase/half)
+    return add(*total)
+
+
+def _with_trigonometric_sums(expr: Expr) -> Expr:
+    """``expr`` with the sums of :func:`_trigonometric_sum` in closed
+    form: the summation has none for ``Sum(cos(k), (k, 1, n))``, a bounded
+    sequence, and the differences of ``Sum(sin(k)**2, (k, 1, n))/n`` have
+    no limit although the sequence has one (a Cesàro mean)."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    rules: dict[Basic, Basic] = {}
+    for node in expr.atoms(Sum):
+        if not isinstance(node, Sum) or len(node.limits) != 1 or not node.function.has(Sin, Cos):
+            continue
+        k, lower, upper = node.limits[0]
+        if lower.is_integer is not True or upper.is_integer is not True or lower.has(k) or upper.has(k):
+            continue
+        if (upper - lower + 1).is_nonnegative is not True:
+            continue
+        closed = _trigonometric_sum(node.function, k, lower, upper)
+        if closed is not None:
+            rules[node] = closed
+    return as_expr(expr._xreplace_evaluated(rules)) if rules else expr
+
+
+def _is_exp_log(e: Expr, n: Symbol, parameters: bool = False) -> bool:
     """Whether ``e`` is built from ``n`` and constants by sums, products,
     powers with a constant exponent or a constant positive base,
     exponentials and logarithms: such functions form a Hardy field (every
     one of them, and its difference ``e(n + 1) - e(n)``, has a constant
-    sign from some point on)."""
+    sign from some point on). With ``parameters`` the constants may have
+    symbols known to be real: the function is one of the field at every
+    value of them, and the point depends on the value."""
     from sympy_extras.functions.elementary.exponential import Exp, Log
     if not e.has(n):
-        return not e.free_symbols and e.is_real is True
+        return (parameters or not e.free_symbols) and e.is_real is True
     if e == n:
         return True
     if isinstance(e, (Add, Mul)):
-        return all(isinstance(a, Expr) and _is_exp_log(a, n) for a in e.args)
+        return all(isinstance(a, Expr) and _is_exp_log(a, n, parameters) for a in e.args)
     if isinstance(e, Pow):
         if not e.exp.has(n):
-            if not (e.exp.is_real is True and not e.exp.free_symbols and _is_exp_log(e.base, n)):
+            if not (e.exp.is_real is True and (parameters or not e.exp.free_symbols)
+                    and _is_exp_log(e.base, n, parameters)):
                 return False
             return isinstance(e.exp, Integer) or _tends_to_positive(e.base, n)
-        return not e.base.has(n) and e.base.is_positive is True and not e.base.free_symbols and _is_exp_log(e.exp, n)
+        return (not e.base.has(n) and e.base.is_positive is True and (parameters or not e.base.free_symbols)
+                and _is_exp_log(e.exp, n, parameters))
     if isinstance(e, Exp):
         argument = e.args[0]
-        return isinstance(argument, Expr) and _is_exp_log(argument, n)
+        return isinstance(argument, Expr) and _is_exp_log(argument, n, parameters)
     if isinstance(e, Log):
         # a real logarithm: log(-n) is not one
         argument = e.args[0]
-        return isinstance(argument, Expr) and _is_exp_log(argument, n) and _tends_to_positive(argument, n)
+        return (isinstance(argument, Expr) and _is_exp_log(argument, n, parameters)
+                and _tends_to_positive(argument, n))
     return False
 
 
@@ -572,7 +718,7 @@ def _tends_to_positive(e: Expr, n: Symbol) -> bool:
     found = _limit_inf(e, n)
     if found is None:
         return False
-    return isinstance(found, Infinity) or (found.is_number and found.is_positive is True)
+    return isinstance(found, Infinity) or (not found.has(n) and found.is_positive is True)
 
 
 def _stolz_cesaro(expr: Expr, n: Symbol) -> Optional[Expr]:
@@ -616,7 +762,9 @@ def _stolz_cesaro(expr: Expr, n: Symbol) -> Optional[Expr]:
     rest = mul(*others)
     plain = power == 1 or power == -1
     b = rest**(-1/power)
-    if not _is_exp_log(b, n):
+    # with real parameters in the constants (Sum(k**a, (k, 1, n))/n**(a + 1) for a symbol a > -1): the
+    # limits below are found under their assumptions or not at all
+    if not _is_exp_log(b, n, parameters=True):
         return None
     at_infinity = _limit_inf(b, n)
     if not isinstance(at_infinity, (Infinity, NegativeInfinity)):
@@ -653,7 +801,7 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
             if result is not None:
                 return result
         # and the sums with a closed form
-        closed = expr.doit()
+        closed = _with_trigonometric_sums(expr).doit()
         if not _has_sum(closed):
             result = _limit_inf(closed, n)
             if result is not None:

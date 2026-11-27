@@ -574,6 +574,11 @@ def _ceiling_int(e: Expr) -> int:
     from sympy_extras.functions.elementary.integers import ceiling
     c = ceiling(e)
     if not isinstance(c, Integer):
+        if e.free_symbols:
+            # the number of terms of exp(w**b) to O(w**3) is 3/b for a positive symbol b: there is
+            # no expansion with a number of terms which holds for all its values (a TypeError before)
+            from .coreerrors import UnknownSignError
+            raise UnknownSignError("the number of terms depends on the symbols of %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
 

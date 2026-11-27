@@ -336,7 +336,10 @@ def test_special_function_series_rules() -> None:
     sp = sympy.Symbol('x', positive=True)
     op = expr_from_sympy(sp)
     assert isinstance(op, Symbol)
-    assert str(to_sympy(expr_from_sympy(S.expint(2, 1/sp)).series(op, 0, 3), evaluate=False)) == 'O(x**3)'
+    # (O(x**3) until the seventh pass, through the rewriting with Ei: the expansion of the class at an
+    # argument going to infinity since, exp(-z)/z*(1 - 2/z + 6/z**2 + ...) with z = 1/x)
+    assert str(to_sympy(expr_from_sympy(S.expint(2, 1/sp)).series(op, 0, 3), evaluate=False)) == \
+        'x*(1 - 2*x + 6*x**2 + O(x**3))*exp(-1/x)'
     for side, branch in ((1, 'I*pi'), (-1, '-I*pi')):
         ei = to_sympy(expr_from_sympy(S.Ei(S.exp_polar(side*S.I*S.pi)/sp)).series(op, 0, 3), evaluate=False)
         assert str(ei) == '-x*(1 - x + 2*x**2 + O(x**3))*exp(-1/x) ' + ('+ I*pi' if side == 1 else '- I*pi'), branch
@@ -541,13 +544,9 @@ def test_products_with_a_positive_symbolic_exponent() -> None:
         point = Rational(1, 100)
         difference = (w**a*exp(w) - series).subs({a: value, w: point}).evalf(20)
         assert abs(complex(difference)) < 2*float(point)**3
-    # a negative power of unknown size has no number of terms: it says so
-    refused = False
-    try:
-        (exp(w)/w**a).series(w, 0, 3)
-    except NotImplementedError:
-        refused = True
-    assert refused
+    # a negative power of unknown size has no number of terms below O(w**3) (NotImplementedError until
+    # the seventh pass): the expansion to the order it reaches, test_expansions_which_depend_on_a_symbol
+    assert (exp(w)/w**a).series(w, 0, 3).getO() == order(w**(3 - a), w)
 
 
 def test_products_with_a_symbolic_exponent_of_unknown_sign() -> None:
@@ -577,11 +576,49 @@ def test_products_with_a_symbolic_exponent_of_unknown_sign() -> None:
     # a positive exponent as before: one order term
     a = Symbol('a', positive=True)
     assert (w**a*exp(w)).series(w, 0, 3) == w**a + w**(a + 1) + w**(a + 2)/2 + order(w**3)
-    # what cannot be expanded says so
-    for e in (exp(w**b), exp(w)/w**a):
-        refused = False
-        try:
-            e.series(w, 0, 3)
-        except NotImplementedError:
-            refused = True
-        assert refused, e
+    # (exp(w**b) and exp(w)/w**a raised NotImplementedError until the seventh pass:
+    # test_expansions_which_depend_on_a_symbol)
+
+
+def test_expansions_which_depend_on_a_symbol() -> None:
+    # sympy/sympy#31017 (the series with a symbolic exponent), seventh pass. exp(w**b).series(w, 0, 3) with
+    # an unconstrained b raised NotImplementedError('Not sure of sign of b'): it is 1 + w**b + ... for b > 0,
+    # with a number of terms which grows as b decreases, and has an essential singularity for b < 0. No
+    # expansion holds for all b: the expression itself comes back, without an order term (as exp(1/w) does)
+    from sympy_extras.core import Integer, Rational, sqrt
+    from sympy_extras.core.coreerrors import UnknownSignError
+    from sympy_extras.functions import cos, exp, log, sin
+    w, b, x = Symbol('w', positive=True), Symbol('b'), Symbol('x')
+    for e in (exp(w**b), sin(w**b), exp(w + 2*w**b), log(1 + w**b), w + cos(w**b), exp(x**b)):
+        assert e.series(next(iter(e.free_symbols - {b})), 0, 3) == e, e
+    # with a positive b the number of terms is 3/b: a TypeError('the order 3/b is not a number') before
+    a = Symbol('a', positive=True)
+    assert exp(w**a).series(w, 0, 3) == exp(w**a)
+    # a wrong series: 1/(1 - w**a) was 1 + O(w**3) (the binomial series stopped where the sign of a - 3
+    # was not known), wrong for a < 3: at a = 1 it is 1 + w + w**2 + O(w**3). SymPy 1.14 answers
+    # 1 + O(w**3) for exp(w**a)
+    assert (1/(1 - w**a)).series(w, 0, 3) == 1/(1 - w**a)
+    assert sqrt(1 + w**a).series(w, 0, 2) == sqrt(1 + w**a)
+    # exponents which are numbers as before
+    assert exp(w**2).series(w, 0, 3) == 1 + w**2 + order(w**3)
+    assert (1/(1 - w**2)).series(w, 0, 3) == 1 + w**2 + order(w**3)
+    # exp(w)/w**a: the terms below O(w**3) are those up to w**(k - a) with k < 3 + a. For a positive a
+    # (NotImplementedError before) the expansion stops at the order it reaches, O(w**(3 - a)), which
+    # contains O(w**3); for an unconstrained one both order terms, as for the products
+    found = (exp(w)/w**a).series(w, 0, 3)
+    assert found == w**(-a) + w**(1 - a) + w**(2 - a)/2 + order(w**(3 - a), w)
+    series = found.removeO()
+    for value in (Rational(1, 3), Rational(5, 2), Integer(4)):
+        point = Rational(1, 100)
+        difference = (exp(w)/w**a - series).subs({a: value, w: point}).evalf(20)
+        bound = float(point)**(3 - float(value))
+        assert bound/12 < abs(complex(difference)) < bound/2, value
+    assert (exp(w)/w**b).series(w, 0, 3) == w**(-b) + w**(1 - b) + w**(2 - b)/2 + order(w**3) + order(w**(3 - b), w)
+    # the limits and Gruntz's algorithm still refuse by an exception, a NotImplementedError
+    assert issubclass(UnknownSignError, NotImplementedError)
+    refused = False
+    try:
+        (w**b).limit(w, 0)
+    except UnknownSignError:
+        refused = True
+    assert refused

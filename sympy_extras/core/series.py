@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
-from .coreerrors import PoleError
+from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr
 from .numbers import Integer
 from .symbol import Dummy, Symbol
@@ -114,6 +114,15 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         raise ValueError("Number of terms should be nonnegative")
     dir, cdir = _direction(x0, dir, cdir)
     if not _is_zero_number(x0) and x0.is_infinite is True:
+        from .numbers import Infinity
+        if isinstance(x0, Infinity) and n >= 1:
+            # a product of gamma functions: Stirling's series, the logarithms added before the exponential
+            # (the factors x**x and exp(-x) of the single functions have no power series: the series of
+            # gamma(2*n + 1)/(4**n*gamma(n + 1)**2) was O(exp(-2*n*log(2))), that of gamma(x) a PoleError)
+            from sympy_extras.series.stirling import stirling_series
+            stirling = stirling_series(e, x, n)
+            if stirling is not None:
+                return stirling
         try:
             s = series(e.subs(x, cdir / x), x, Integer(0), n, '+', None, Integer(1))
             return s.subs(x, cdir / x)
@@ -129,7 +138,14 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         xpos = Dummy('x', positive=True)
         rv = series(e.subs(x, xpos), xpos, x0, n, dir, logx, cdir)
         return rv.subs(xpos, x)
-    s1 = e._eval_nseries(x, n, logx, cdir)
+    try:
+        s1 = e._eval_nseries(x, n, logx, cdir)
+    except UnknownSignError:
+        # exp(w**b) with a symbol b of unknown sign: 1 + w**b + ... for a positive b (with a number of
+        # terms which grows as b decreases), an essential singularity for a negative one. There is no
+        # expansion which holds for all b: the expression itself, without an order term (which is exact,
+        # as for exp(1/w)), instead of NotImplementedError('Not sure of sign of b')
+        return e
     o: Optional[Expr] = s1.getO()
     from .add import Add
     if isinstance(o, Add):
@@ -150,6 +166,7 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
             # more terms until the order changes, then the number of terms
             # predicted
             from sympy_extras.functions.elementary.integers import ceiling
+            first = s1
             for more in range(1, 9):
                 s1 = e._eval_nseries(x, n + more, logx, cdir)
                 newn = s1.getn()
@@ -158,8 +175,11 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
                 if newn != ngot:
                     predicted = ceiling((Integer(n) - ngot) * Integer(more) / (newn - ngot))
                     if not isinstance(predicted, Integer):
-                        # (a symbolic exponent: exp(w)/w**a; a TypeError before)
-                        raise NotImplementedError("the number of terms is not an integer: %s" % (predicted,))
+                        # a symbolic exponent, exp(w)/w**b for a positive b: how many terms lie below
+                        # O(w**n) depends on b. The expansion to the order it reached, O(w**(n - b)),
+                        # which is a true statement of a lower order than the one asked for (a
+                        # TypeError, then NotImplementedError before)
+                        return first
                     ndo = n + predicted.p
                     s1 = e._eval_nseries(x, ndo, logx, cdir)
                     while _less(_getn_or_raise(s1), Integer(n)):
@@ -329,6 +349,12 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
     from .order import order
     from .containers import Tuple
     from sympy_extras.functions.elementary.exponential import Exp, exp, log
+    if n >= 1 and not hir:
+        # a product of gamma functions (binomial(2*n, n)/4**n, for which the mrv set is not computed)
+        from sympy_extras.series.stirling import stirling_series
+        stirling = stirling_series(e, x, n)
+        if stirling is not None:
+            return stirling
     if x.is_positive is None and x.is_negative is None:
         xpos = Dummy('x', positive=True)
         return aseries(e.subs(x, xpos), xpos, n, bound, hir).subs(xpos, x)
