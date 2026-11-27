@@ -11,7 +11,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function};
 use crate::core::expr::{is, is_true};
 use crate::core::rewriting::{rewrite, RewriteHints, Rule};
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::numbers::rat;
 
 use super::bessel::bessel;
@@ -582,15 +582,32 @@ fn airybiprime_hyper(_e: &Basic, args: &[Basic], _h: &RewriteHints) -> O {
 
 // -- the spherical harmonics
 
-fn ynm_polynomial(e: &Basic, _args: &[Basic], _h: &RewriteHints) -> O {
+fn ynm_expanded(e: &Basic) -> PolyResult<Basic> {
     let expanded: Basic = crate::functions::expand_func::ynm_rule(e)?.unwrap_or_else(|| e.clone());
     let mut hints = crate::core::function::Hints::DEFAULT;
     hints.func = true;
-    Ok(Some(crate::core::function::expand_with(&expanded, true, hints)?))
+    crate::core::function::expand_with(&expanded, true, hints)
 }
 
-fn ynm_trig(_e: &Basic, _args: &[Basic], _h: &RewriteHints) -> O {
-    Err(not_ported("Ynm rewritten as cos or sin (simplify)"))
+fn ynm_polynomial(e: &Basic, _args: &[Basic], _h: &RewriteHints) -> O {
+    Ok(Some(ynm_expanded(e)?))
+}
+
+// PORTED FROM SYMPY: sympy/functions/special/spherical_harmonics.py:Ynm._eval_rewrite_as_cos
+// (and _eval_rewrite_as_sin, the same)
+#[allow(clippy::mutable_key_type)]
+pub(crate) fn ynm_trig(e: &Basic, _args: &[Basic], _h: &RewriteHints) -> O {
+    use crate::simplify::simplify::{simplify, Options};
+    let theta: &Basic = &e.args()[2];
+    let term: Basic = simplify(&ynm_expanded(e)?, &Options::default())?;
+    let sine: Basic = crate::functions::elementary::trigonometric::sin(theta)?;
+    let cases: std::collections::HashMap<Basic, Basic> =
+        [(crate::functions::elementary::complexes::abs_(&sine)?, sine)]
+            .into_iter()
+            .collect();
+    let replaced: Basic = term.xreplace(&cases);
+    let trig: Basic = crate::simplify::trigsimp::trigsimp(&replaced, crate::simplify::trigsimp::Method::Matching)?;
+    Ok(Some(simplify(&trig, &Options::default())?))
 }
 
 // ---------------------------------------------------------------------

@@ -15,7 +15,13 @@ use super::series::{as_leading_term, is_order};
 use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is};
 use crate::core::symbol::Dummy;
-use crate::error::{not_ported, value_error, PolyError, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
+
+/// SymPy's `NotImplementedError` of the orders it does not support (the
+/// Python raises it too: not a gap of the port).
+fn unsupported(message: &str) -> PolyError {
+    PolyError::NotImplemented(message.to_string())
+}
 use crate::numbers::*;
 
 type R = PolyResult<Basic>;
@@ -199,7 +205,7 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
             match new_vp.iter().find(|(k, _)| k == v) {
                 Some((_, q)) => {
                     if p != q {
-                        return Err(not_ported("Mixing Order at different points is not supported."));
+                        return Err(unsupported("Mixing Order at different points is not supported."));
                     }
                 }
                 None => new_vp.push((v.clone(), p.clone())),
@@ -218,7 +224,7 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
     }
     if !variables.is_empty() {
         if point.iter().any(|p| *p != point[0]) {
-            return Err(not_ported(
+            return Err(unsupported(
                 "Multivariable orders at different points are not supported.",
             ));
         }
@@ -958,13 +964,13 @@ fn as_expr_variables(
     };
     let point: Vec<Basic> = limits.iter().map(|(_, p)| p.clone()).collect();
     if !order_symbols.iter().all(|(_, p)| *p == order_symbols[0].1) && !point.iter().all(|p| *p == point[0]) {
-        return Err(not_ported(&format!(
+        return Err(unsupported(&format!(
             "Order at points other than 0 or oo not supported, got {:?} as a point.",
             point
         )));
     }
     if !order_symbols.is_empty() && !point.is_empty() && order_symbols[0].1 != point[0] {
-        return Err(not_ported("Multiplying Order at different points is not supported."));
+        return Err(unsupported("Multiplying Order at different points is not supported."));
     }
     let mut merged: Vec<(Basic, Basic)> = order_symbols.clone();
     for (s, p) in limits {

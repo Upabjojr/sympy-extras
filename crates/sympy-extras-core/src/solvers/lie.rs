@@ -17,7 +17,7 @@ use std::sync::Arc;
 use crate::core::basic::{Basic, Head, UndefinedFunction};
 use crate::core::expr::{factors_of, terms_of};
 use crate::core::symbol::{Dummy, Symbol};
-use crate::error::{not_ported, value_error, PolyError, PolyResult};
+use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::*;
 use crate::polys::domains::Domain;
 
@@ -1264,8 +1264,8 @@ pub fn determining_system(
             continue;
         }
         let Some(cs) = polynomial_terms(&c, &gens)? else {
-            return Err(not_ported(
-                "the invariance condition is not polynomial in the derivatives",
+            return Err(crate::error::PolyError::NotImplemented(
+                "the invariance condition is not polynomial in the derivatives".to_string(),
             ));
         };
         system.extend(cs.into_iter().map(|(_, v)| v));

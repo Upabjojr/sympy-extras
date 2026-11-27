@@ -2697,6 +2697,99 @@ fn modular_inverse(a: &Int, m: &Int) -> PolyResult<Basic> {
     Ok(Basic::integer(r))
 }
 
+/// SymPy's `invert` of two numbers which are not both rational, in the
+/// domain `construct_domain` gives them (`_invert_numbers`): over `ZZ_I`
+/// the extended Euclidean algorithm (`s % b` when the gcd is 1); over
+/// `QQ_I` no inverse (`Field.gcdex`: the gcd is never 1 for an element
+/// which is not a Gaussian integer); over `RR` `(1/a) % b` at the largest
+/// precision (mpmath's division rounded, its remainder exact and rounded:
+/// `mpf_mod`); over `CC` the `TypeError` of `mpc % mpc`. An infinity or
+/// `nan` is a generator for SymPy (the inverse modulo a constant is 0).
+fn invert_numbers(a: &Basic, b: &Basic) -> PolyResult<Basic> {
+    use crate::polys::domains::domain::Domain;
+    use crate::polys::domains::gaussiandomains::{
+        gaussian_parts, GaussianInteger, GaussianIntegerRing, GaussianRationalField,
+    };
+    let mut infinite: Vec<Basic> = Vec::new();
+    for n in [a, b] {
+        if crate::core::expr::is(n, crate::core::assumptions::Predicate::finite) != Some(true) && !infinite.contains(n)
+        {
+            infinite.push(n.clone());
+        }
+    }
+    if !infinite.is_empty() {
+        let mut forward: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+        let mut back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+        for n in infinite {
+            let d: Basic = crate::core::symbol::Dummy::new("g", &[]).0;
+            forward.insert(n.clone(), d.clone());
+            back.insert(d, n);
+        }
+        let found: Basic = invert(
+            &crate::core::function::xreplace_evaluated(a, &forward)?,
+            &crate::core::function::xreplace_evaluated(b, &forward)?,
+        )?;
+        return crate::core::function::xreplace_evaluated(&found, &back);
+    }
+    let qq_i = GaussianRationalField;
+    match (qq_i.from_expr(a), qq_i.from_expr(b)) {
+        (Ok(ga), Ok(gb)) => {
+            let integral = |r: &Rat| denom(r) == Int::ONE;
+            if [&ga.x, &ga.y, &gb.x, &gb.y].into_iter().all(integral) {
+                let zz_i = GaussianIntegerRing;
+                let za = GaussianInteger::new(numer(&ga.x), numer(&ga.y));
+                let zb = GaussianInteger::new(numer(&gb.x), numer(&gb.y));
+                let (inverse, _, h) = zz_i.gcdex(&za, &zb)?;
+                if h != zz_i.one() {
+                    return Err(not_invertible());
+                }
+                return zz_i.to_expr(&zz_i.rem(&inverse, &zb)?);
+            }
+            return Err(not_invertible());
+        }
+        (Err(PolyError::Value(_)), _) | (_, Err(PolyError::Value(_))) => {}
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    }
+    let float_or_rational = |n: &Basic| -> Option<(Rat, u32)> {
+        match n.head() {
+            Head::Float { value, prec } => Some((value.clone(), *prec)),
+            _ => n.as_rational().map(|v| (v.clone(), 0)),
+        }
+    };
+    let mut values: Vec<(Rat, u32)> = Vec::new();
+    for n in [a, b] {
+        let Some(v) = float_or_rational(n) else {
+            let unsupported = || PolyError::NotImplemented(format!("the domain of {} is not supported", n));
+            let Ok((re, im)) = gaussian_parts(n) else {
+                return Err(unsupported());
+            };
+            if float_or_rational(&re).is_none() || float_or_rational(&im).is_none() {
+                return Err(unsupported());
+            }
+            return Err(PolyError::Type(
+                "unsupported operand type(s) for %: 'mpc' and 'mpc'".to_string(),
+            ));
+        };
+        values.push(v);
+    }
+    let prec: u32 = values.iter().map(|(_, p)| *p).max().unwrap_or(0);
+    let round = crate::core::float::round_to_prec;
+    let (fa, fb) = (round(&values[0].0, prec), round(&values[1].0, prec));
+    if fb.is_zero() {
+        return Err(PolyError::ZeroDivision("integer modulo by zero".to_string()));
+    }
+    let result: Rat = if fa.is_zero() {
+        Rat::ZERO
+    } else {
+        // mpf_mod: the exact remainder (the sign of the divisor) rounded
+        let inverse: Rat = round(&(Rat::ONE / fa), prec);
+        let ratio: Rat = inverse.clone() / fb.clone();
+        let quotient: Rat = Rat::from(div_floor(&numer(&ratio), &denom(&ratio)));
+        round(&(inverse - quotient * fb), prec)
+    };
+    Ok(Basic::float(&result, prec))
+}
+
 /// The inverse of `f` modulo `g` (`invert`): of two integers the modular
 /// inverse, of univariate polynomials over `QQ` the polynomial `s` with
 /// `s*f = 1 (mod g)`; `NotInvertible` when they are not coprime.
@@ -2720,9 +2813,7 @@ pub fn invert(f: &Basic, g: &Basic) -> PolyResult<Basic> {
     }
     if gens.is_empty() {
         let (Some(a), Some(b)) = (f.as_rational(), g.as_rational()) else {
-            return Err(crate::error::not_ported(
-                "invert of numbers in ZZ_I, QQ_I, RR, CC or EX",
-            ));
+            return invert_numbers(f, g);
         };
         if a.is_int() && b.is_int() {
             return modular_inverse(&numer(a), &numer(b));
@@ -2791,8 +2882,24 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
     if gens.is_empty() {
         return expand_default(factored);
     }
-    let n: usize = gens.len();
-    let (f, g) = (&reps[0], &reps[1]);
+    match cancel_ex_reps(&reps[0], &reps[1], gens.len())? {
+        Some((big_p, big_q)) => core_mul(&[
+            ex_expr_of(&big_p, &gens)?,
+            core_pow(&ex_expr_of(&big_q, &gens)?, &Basic::negative_one())?,
+        ]),
+        None => core_mul(&[p.clone(), core_pow(q, &Basic::negative_one())?]),
+    }
+}
+
+/// `f/g` over `EX` (`_cancel_ex`, SymPy's `PolyElement.cancel`), `None`
+/// when a division fails (a zero `EX` does not detect, `oo - oo`).
+fn cancel_ex_reps(
+    f: &BTreeMap<Monomial, Basic>,
+    g: &BTreeMap<Monomial, Basic>,
+    n: usize,
+) -> PolyResult<Option<(BTreeMap<Monomial, Basic>, BTreeMap<Monomial, Basic>)>> {
+    use crate::polys::domains::domain::Domain;
+    use crate::polys::domains::expressiondomain::EX;
     let (mut big_p, mut big_q): (BTreeMap<Monomial, Basic>, BTreeMap<Monomial, Basic>) = if f.is_empty() {
         let mut one: BTreeMap<Monomial, Basic> = BTreeMap::new();
         one.insert(vec![0; n], Basic::one());
@@ -2842,7 +2949,7 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
         let (qf, qg) = match quotients {
             Ok(v) => v,
             // a zero EX does not detect (oo - oo): nothing is cancelled
-            Err(PolyError::Polys(..)) => return core_mul(&[p.clone(), core_pow(q, &Basic::negative_one())?]),
+            Err(PolyError::Polys(..)) => return Ok(None),
             Err(e) => return Err(e),
         };
         let sparse = |d: &[Basic]| -> BTreeMap<Monomial, Basic> {
@@ -2859,7 +2966,13 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
             .chain(g.values())
             .all(|c| crate::core::expr::is(c, crate::core::assumptions::Predicate::finite) == Some(true))
     {
-        return Err(crate::error::not_ported("cancel over EX in several generators"));
+        // the gcd of the sparse ring over EX
+        use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
+        let ring: SparsePolynomialRing<crate::polys::domains::expressiondomain::ExpressionDomain> =
+            SparsePolynomialRing::new(EX, internal_names(n, 0));
+        let (big_f, big_g) = (ring.ring.from_dict(f.clone()), ring.ring.from_dict(g.clone()));
+        let h = ring.gcd(&big_f, &big_g);
+        (big_f.exquo(&h)?.terms, big_g.exquo(&h)?.terms)
     } else {
         (f.clone(), g.clone())
     };
@@ -2869,25 +2982,56 @@ fn cancel_ex(p: &Basic, q: &Basic, factored: &Basic) -> PolyResult<Basic> {
             big_q = big_q.iter().map(|(m, c)| (m.clone(), EX.neg(c))).collect();
         }
     }
-    let expr_of = |h: &BTreeMap<Monomial, Basic>| -> PolyResult<Basic> {
-        let mut parts: Vec<Basic> = Vec::new();
-        for (m, c) in h.iter().rev() {
-            let mut factors: Vec<Basic> = vec![c.clone()];
-            for (g, k) in gens.iter().zip(m) {
-                if *k != 0 {
-                    factors.push(core_pow(g, &Basic::int(*k as i64))?);
-                }
+    Ok(Some((big_p, big_q)))
+}
+
+/// The expression of a polynomial over `EX` in `gens` (`_ex_expr_of`).
+fn ex_expr_of(h: &BTreeMap<Monomial, Basic>, gens: &[Basic]) -> PolyResult<Basic> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for (m, c) in h.iter().rev() {
+        let mut factors: Vec<Basic> = vec![c.clone()];
+        for (g, k) in gens.iter().zip(m) {
+            if *k != 0 {
+                factors.push(core_pow(g, &Basic::int(*k as i64))?);
             }
-            parts.push(core_mul(&factors)?);
         }
-        core_add(&parts)
+        parts.push(core_mul(&factors)?);
+    }
+    core_add(&parts)
+}
+
+/// `cancel(p/q, *gens)` with the coefficients (everything which is not a
+/// power of a generator) taken as elements of `EX`, where SymPy takes the
+/// polynomial ring of the composite domain (`_cancel_gens_ex`).
+fn cancel_gens_ex(p: &Basic, q: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
+    use crate::polys::domains::domain::Domain;
+    use crate::polys::domains::expressiondomain::{ex_normal, EX};
+    let ex_rep = |h: &Basic| -> PolyResult<BTreeMap<Monomial, Basic>> {
+        let mut rep: BTreeMap<Monomial, Basic> = BTreeMap::new();
+        for (m, cs) in decompose_with_gens(h, gens)? {
+            let c: Basic = ex_normal(&core_add(&cs)?)?;
+            if !EX.is_zero(&c) {
+                rep.insert(m, c);
+            }
+        }
+        Ok(rep)
     };
-    core_mul(&[expr_of(&big_p)?, core_pow(&expr_of(&big_q)?, &Basic::negative_one())?])
+    let (fp, fq) = (ex_rep(p)?, ex_rep(q)?);
+    if fq.is_empty() {
+        return Err(PolyError::ZeroDivision(format!("cancel of {}/0", p)));
+    }
+    match cancel_ex_reps(&fp, &fq, gens.len())? {
+        Some((big_p, big_q)) => core_mul(&[
+            ex_expr_of(&big_p, gens)?,
+            core_pow(&ex_expr_of(&big_q, gens)?, &Basic::negative_one())?,
+        ]),
+        None => core_mul(&[p.clone(), core_pow(q, &Basic::negative_one())?]),
+    }
 }
 
 /// A rational function in lowest terms `P/Q` (`cancel`), the generators
 /// every non-numeric factor, or `gens` with the other factors in the
-/// coefficients; the domains `ZZ_I`, `RR` and `EX` are `NotImplemented`.
+/// coefficients.
 pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     let e: Basic = crate::simplify::signsimp::signsimp(f, true)?;
     if e.is_number_class() || crate::core::expr::is_false(&e, crate::core::assumptions::Predicate::commutative) {
@@ -2931,9 +3075,9 @@ pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
 fn cancel_with_gens(p: &Basic, q: &Basic, factored: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     let (joint, reps) = match joint_rings(&[p.clone(), q.clone()], true) {
         Ok(r) => r,
-        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {
-            return Err(crate::error::not_ported("cancel with generators over ZZ_I, RR or EX"))
-        }
+        // a domain which is not ZZ[params] or QQ[params] (ZZ_I[y], RR[y],
+        // EX): the polynomials in gens over EX
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => return cancel_gens_ex(p, q, gens),
         Err(e) => return Err(e),
     };
     let mut joint_symbols: Vec<Basic> = Vec::new();
@@ -2944,9 +3088,9 @@ fn cancel_with_gens(p: &Basic, q: &Basic, factored: &Basic, gens: &[Basic]) -> P
         .iter()
         .any(|g| !joint.contains(g) && g.free_symbols().iter().any(|s| joint_symbols.contains(s)))
     {
-        return Err(crate::error::not_ported(
-            "cancel by a generator which is not one of the factors",
-        ));
+        // a generator which is not one of the factors: the other factors
+        // are coefficients, over EX
+        return cancel_gens_ex(p, q, gens);
     }
     if joint.is_empty() {
         return expand_default(factored);

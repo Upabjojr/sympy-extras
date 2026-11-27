@@ -206,3 +206,19 @@ def test_airy_series() -> None:
     for e in [airyai(x), airybi(x), airyai(2*x), airybi(x**2), airyai(x)*airybi(x), airyai(x + x**2)]:
         for n in (1, 3, 6):
             agree(lambda: e.series(x, 0, n, '+'), lambda: call('series', e, x, Integer(0), Integer(n), Symbol('+')))
+
+
+def test_unsupported_orders() -> None:
+    """The orders SymPy does not support raise its NotImplementedError in
+    the Rust port too, not a not-ported one (which the agree tests skip)."""
+    cases: list[tuple[Callable[[], object], Callable[[], object]]] = [
+        (lambda: order(x*y, (x, 0), (y, oo)), lambda: call('order', x*y, Tuple(Tuple(x, Integer(0)), Tuple(y, oo)))),
+        (lambda: order(x)*order(x, (x, oo)), lambda: call('mul', Tuple(order(x), order(x, (x, oo))))),
+    ]
+    for python, rust in cases:
+        with pytest.raises(NotImplementedError) as expected:
+            python()
+        with pytest.raises(NotImplementedError) as got:
+            rust()
+        assert 'not ported' not in str(got.value), got.value
+        assert str(expected.value) in str(got.value), (expected.value, got.value)

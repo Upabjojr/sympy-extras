@@ -264,6 +264,10 @@ impl SparseGround for AlgebraicField {}
 /// `gaussianfactor` (the subresultant gcd).
 impl SparseGround for GaussianIntegerRing {}
 
+/// The generic hooks: `SparsePolynomialRing(EX, ...)` of `_cancel_ex` in
+/// several generators (the subresultant gcd, `EX.gcd` is 1).
+impl SparseGround for super::expressiondomain::ExpressionDomain {}
+
 /// Whether the coefficients are rational (`_real`).
 fn gaussian_real(f: &PolyElement<GaussianRationalField>) -> bool {
     f.terms.values().all(|c| c.y == Rat::ZERO)

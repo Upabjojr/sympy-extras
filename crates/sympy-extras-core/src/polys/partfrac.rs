@@ -145,7 +145,9 @@ pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
         if c != *e {
             return apart(&c, x, full);
         }
-        return Err(not_ported("multivariate partial fraction decomposition"));
+        return Err(crate::error::PolyError::NotImplemented(
+            "multivariate partial fraction decomposition".to_string(),
+        ));
     }
     let (common, p, q) = Poly::new(&numer, &gens)?.cancel(&Poly::new(&denom, &gens)?)?;
     let (polynomial, p) = p.div(&q)?;

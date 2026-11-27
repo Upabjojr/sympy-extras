@@ -183,7 +183,9 @@ fn gaussian_expr(x: crate::core::Basic, y: crate::core::Basic) -> crate::error::
 }
 
 /// `(x, y)` of `x + y*I` (`_gaussian_parts`); `Value` otherwise.
-fn gaussian_parts(e: &crate::core::Basic) -> crate::error::PolyResult<(crate::core::Basic, crate::core::Basic)> {
+pub(crate) fn gaussian_parts(
+    e: &crate::core::Basic,
+) -> crate::error::PolyResult<(crate::core::Basic, crate::core::Basic)> {
     use crate::core::expr::{as_coeff_add, as_coeff_mul};
     use crate::core::Basic;
     let (r, b) = as_coeff_add(e);

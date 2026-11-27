@@ -131,3 +131,48 @@ def test_gaussian_cancel(rust: Any, seed: int) -> None:
         e = mul(gaussian_polynomial(variables), common, pow(mul(gaussian_polynomial(variables), common), Integer(-1)))
         compared += compare(rc, "cancel", lambda: pt.cancel(e), [e], [])
     assert compared >= 2
+
+
+def test_cancel_with_gens_over_ex(rust: Any) -> None:
+    """cancel(f, *gens) where the coefficients are not in ZZ[params] or
+    QQ[params] (ZZ_I, RR, EX), and by a generator which is not one of the
+    factors: the polynomials in gens over EX (_cancel_gens_ex), which
+    test_systems_agree's Euler system needed."""
+    from sympy_extras.core import Float, I, Symbol, sqrt
+    from sympy_extras.functions import exp, sin
+    from sympy_extras.polys import polytools as pt
+    rc = load("sympy_extras_rs.core")
+    x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
+    cases: list[tuple[Any, list[Any]]] = [
+        ((x**2 - 1)*I*y/((x - 1)*I), [x]),
+        ((x**2 + I*x)/(x**2 - 1)/x, [x]),
+        ((x**2*y + Float(2.5)*x*y)/(x*y), [x]),
+        ((sqrt(2)*x + x**2)/(x*sin(y) + x), [x]),
+        ((x**2 + 2*x*sin(y) + sin(y)**2)/(x + sin(y)), [x]),
+        ((exp(x)*x + x)/x, [exp(x)]),
+        (x**I/(x**(2*I) + x**I), [x]),
+        # in several generators: the gcd of the sparse ring over EX
+        ((x**2 - y**2)*I/((x - y)*I*sin(z)), [x, y]),
+        ((x**2*y + I*x*y**2)/(x*y + I*y**2), [x, y]),
+        ((x**2 - y**2)/(x + y)*Float(1.5), [x, y]),
+    ]
+    for e, gens in cases:
+        assert compare(rc, "cancel", lambda: pt.cancel(e, *gens), [e], gens), (e, gens)
+
+
+def test_invert_numbers(rust: Any) -> None:
+    """invert of two numbers which are not both rational, in their domain
+    (_invert_numbers): ZZ_I by the extended Euclidean algorithm, no inverse
+    over QQ_I, (1/a) % b over RR (mpmath's rounding), the TypeError of CC,
+    an infinity as a generator."""
+    from sympy_extras.core import Float, I, Integer, Rational, oo
+    from sympy_extras.polys import polytools as pt
+    rc = load("sympy_extras_rs.core")
+    cases: list[tuple[Any, Any]] = [
+        (2 + I, 3 + 2*I), (2 + 2*I, Integer(4)), (Rational(1, 2) + I, Integer(3)), (Float(2.5), Float(3.0)),
+        (Float(0.3), Integer(2)), (Float(-7.25), Float(1.5)), (Float(1.0) + I, Integer(3)), (oo, Integer(3)),
+        (Integer(3), oo), (Float(0.0), Float(2.0)), (Float(2.0), Float(0.0)), (I, Integer(5)),
+    ]
+    for f, g in cases:
+        assert compare(rc, "invert", lambda: pt.invert(f, g), [f, g], []), (f, g)
+

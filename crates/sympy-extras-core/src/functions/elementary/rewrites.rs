@@ -22,7 +22,7 @@ use crate::core::function::rebuild_evaluated;
 use crate::core::mul::{div, mul, neg};
 use crate::core::power::pow;
 use crate::core::rewriting::{rewrite, RewriteHints, Rule};
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::functions::apply_function;
 use crate::functions::elementary::exponential::{exp, log};
 use crate::functions::elementary::trigonometric::{cos, sin};
@@ -855,10 +855,6 @@ fn atan2_log(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     Ok(Some(mul(&[neg(&i())?, log(&quotient)?])?))
 }
 
-fn ynm_not_ported(_: &Basic, _: &[Basic], _: &RewriteHints) -> Out {
-    Err(not_ported("Ynm rewritten as cos or sin (simplify, trigsimp)"))
-}
-
 /// The rule of the node for one of the ported targets.
 pub fn rule_for(e: &Basic, target: &str) -> Option<Rule> {
     use Function as F;
@@ -910,7 +906,7 @@ pub fn rule_for(e: &Basic, target: &str) -> Option<Rule> {
             ("sin", F::Exp) => exp_sin,
             ("sin", F::Sinh) => sinh_sin,
             ("sin", F::Csch) => csch_sin,
-            ("cos" | "sin", F::Ynm) => ynm_not_ported,
+            ("cos" | "sin", F::Ynm) => crate::functions::special::rewrites_bessel::ynm_trig,
             ("log", F::Asin) => asin_log,
             ("log", F::Acos) => acos_log,
             ("log", F::Atan) => atan_log,

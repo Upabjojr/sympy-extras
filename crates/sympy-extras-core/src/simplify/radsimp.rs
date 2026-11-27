@@ -663,14 +663,18 @@ fn parse_derivative(d: &Basic) -> PolyResult<(Basic, (Basic, Basic))> {
         if *s == sym {
             order += 1;
         } else {
-            return Err(crate::error::not_ported("Improve MV Derivative support in collect"));
+            return Err(crate::error::PolyError::NotImplemented(
+                "Improve MV Derivative support in collect".to_string(),
+            ));
         }
     }
     while is_counted_derivative(&e) {
         let inner: Vec<Basic> = derivative_variables(&e);
         let s0: Basic = inner[0].clone();
         if inner.iter().any(|s| *s != s0) {
-            return Err(crate::error::not_ported("Improve MV Derivative support in collect"));
+            return Err(crate::error::PolyError::NotImplemented(
+                "Improve MV Derivative support in collect".to_string(),
+            ));
         }
         if s0 == sym {
             order += inner.len();
