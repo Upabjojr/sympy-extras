@@ -802,20 +802,46 @@ def _is_bounds(t: Basic) -> bool:
 # PORTED FROM SYMPY: sympy/core/mul.py:Mul.flatten (the AccumBounds coefficient)
 def _with_bounds(factors: list[Expr]) -> Expr:
     """A product with accumulation bounds: the numbers and the bounds make
-    the coefficient (``2*AccumBounds(-1, 1)`` is ``AccumBounds(-2, 2)``)."""
+    the coefficient (``2*AccumBounds(-1, 1)`` is ``AccumBounds(-2, 2)``).
+
+    A coefficient which is not real (``zoo``) does not scale the bounds:
+    it absorbs the other factors as it does without the bounds and the
+    product stays, ``zoo*AccumBounds(-1, 1)*sqrt(3)`` is
+    ``zoo*AccumBounds(-1, 1)`` (the bounds may hold 0, where ``zoo*0`` is
+    ``nan``, so that ``zoo`` alone would say too much); ``nan`` absorbs
+    the bounds too."""
     from .accumbounds import AccumBounds, ab_mul
-    coeff: Expr = Integer(1)
+    number: Number = Integer(1)
+    bounds: Optional[AccumBounds] = None
     others: list[Expr] = []
     for o in _flattened(factors):
         if isinstance(o, Number):
-            if isinstance(coeff, Number):
-                coeff = coeff.number_mul(o)
-            elif isinstance(coeff, AccumBounds):
-                coeff = ab_mul(coeff, o)
+            number = number.number_mul(o)
         elif isinstance(o, AccumBounds):
-            coeff = ab_mul(o, coeff)
+            if bounds is None:
+                bounds = o
+                continue
+            product = ab_mul(bounds, o)
+            bounds = None
+            if isinstance(product, AccumBounds):
+                bounds = product
+            elif isinstance(product, Number):
+                number = number.number_mul(product)
+            else:
+                others.append(product)
         else:
             others.append(o)
+    if bounds is None:
+        return mul(number, *others)
+    if number.is_extended_real is not True:
+        # zoo or nan: the bounds are not scaled (the product of the two
+        # was handed back to mul as a number, which opened it again
+        # without end)
+        outside = mul(number, *others)
+        if isinstance(outside, NaN):
+            return outside
+        return Mul(bounds, *(list(outside.args) if isinstance(outside, Mul) else [outside]))
+    coeff = ab_mul(bounds, number)
     rest = mul(*others)
     if not isinstance(coeff, AccumBounds):
         return mul(coeff, rest)

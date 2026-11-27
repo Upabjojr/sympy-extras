@@ -3970,6 +3970,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.core`: a product of `zoo`, accumulation bounds and a
+  third factor **recursed without end** (`zoo*atan(zoo)*sqrt(3)`,
+  `mul(zoo, AccumBounds(-1, 1), x)`: `RecursionError`; it was met by
+  `.subs(a, 0)` on the cases of `definite_integral(1/(t**3 - a), (t, 0,
+  1))`). The product of `zoo` and the bounds was handed back to `mul` as
+  the coefficient, which opened it again. A coefficient which is not
+  real no longer enters the bounds: `zoo` absorbs the other factors as
+  it does without them and the product with the bounds stays
+  (`zoo*AccumBounds(-1, 1)*sqrt(3)` and `zoo*AccumBounds(-1, 1)*2` are
+  `zoo*AccumBounds(-1, 1)`, in every order of the factors; SymPy answers
+  `zoo`, `zoo*AccumBounds(-1, 1)` or `zoo*AccumBounds(-sqrt(3),
+  sqrt(3))` according to the order, and `zoo` says too much when the
+  bounds hold 0), `nan` absorbs the bounds (`AccumBounds(-1, 1)*nan`
+  was the unevaluated product), `zoo*AccumBounds(-1, 1)*0` is `nan`
+  (the 0 was dropped), two bounds under `zoo` combine, and
+  `mul(x, AccumBounds(0, 1), oo)` is `x*AccumBounds(0, oo)` in every
+  order (`x*oo*AccumBounds(0, 1)` kept `oo*x` apart).
 - `sympy_extras.integrals`: the **cases of a real parameter are
   complete** (sympy-extras#53). `definite_integral(1/(t**2 - a), (t, 0,
   1))` with a real `a` gave the value for `a < 0` and left the integral

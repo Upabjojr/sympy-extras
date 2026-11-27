@@ -334,3 +334,31 @@ def test_value_branches_verified_in_their_regions() -> None:
     # answer open
     thin = and_(a > 5, or_(a < 6, a > 7))
     assert verify_numerically(Piecewise((unevaluated, thin), (unevaluated, true)), f, x, zero, one) is None
+
+
+def test_cases_substituted_at_a_pole_of_a_branch() -> None:
+    # .subs(a, 0) on the cases of the integral of 1/(t**3 - a) raised
+    # RecursionError: the branch a < 0 has zoo*atan(zoo)*sqrt(3) at a = 0,
+    # a product of zoo and accumulation bounds which the core opened
+    # without end; the integral diverges there and stays unevaluated
+    result = definite_integral(1/(t**3 - a), (t, 0, 1))
+    assert isinstance(result, Piecewise)
+    assert result.subs(a, 0) == Integral(t**(-3), t, Integer(0), Integer(1))
+    # every branch, whatever the order in which subs meets the conditions,
+    # and the branch a < 0 with its terms apart (the form which recursed:
+    # the one above, on a common denominator, did not)
+    for pair in result.args:
+        assert isinstance(pair.expr.subs(a, 0), Expr)
+    c = (-a)**Rational(1, 3)
+    arctangent = sqrt(3)*atan(sqrt(3)*(1 - 2/c)/3)/(3*c**2)
+    apart = log(c + 1)/(3*c**2) - log(c**2 - c + 1)/(6*c**2) - arctangent + sqrt(3)*pi/(18*c**2)
+    at_point = mpmath.mpf(-3)
+    value = numeric_value(apart.subs(a, -3), 80)
+    assert value is not None and abs(value - mpmath.quad(lambda u: 1/(u**3 - at_point), [0, 1])) < 1e-12
+    unevaluated = Integral(1/(t**3 - a), t, Integer(0), Integer(1))
+    assert not arctangent.subs(a, 0).has(a)
+    assert Piecewise((apart, a < 0), (unevaluated, true)).subs(a, 0) == unevaluated.subs(a, 0)
+    assert not apart.subs(a, 0).is_finite
+    want = mpmath.quad(lambda u: 1/(u**3 + 1), [0, 1])
+    found = numeric_value(result.subs(a, -1), 80)
+    assert found is not None and abs(found - want) < mpmath.mpf(10)**(-12)

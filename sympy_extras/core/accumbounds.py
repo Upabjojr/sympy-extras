@@ -282,7 +282,7 @@ def _is_zero(e: Expr) -> bool:
 
 # PORTED FROM SYMPY: AccumulationBounds.__mul__
 def ab_mul(self: AccumBounds, other: Expr) -> Expr:
-    from .mul import Mul
+    from .mul import mul
     from .order import Order
     if _is_moo(self.min) and _is_oo(self.max):
         return self
@@ -319,7 +319,9 @@ def ab_mul(self: AccumBounds, other: Expr) -> Expr:
             return accum_bounds(self.max * other, self.min * other)
     if isinstance(other, Order):
         return other
-    return Mul(self, other)
+    # the product of the core: zoo and the products holding it keep the
+    # bounds as a factor, nan absorbs them
+    return mul(self, other)
 
 
 # PORTED FROM SYMPY: AccumulationBounds.__truediv__
