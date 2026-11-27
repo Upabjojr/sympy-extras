@@ -15,6 +15,7 @@ repository).
 | `logic_random.py` | random Boolean combinations of polynomial relations in one or two real variables with random assumptions | `simplify`, `refine`, `ask`, `satisfiable` against evaluation at random points satisfying the assumptions; for one variable the CAD decides the equivalence of the simplified formula |
 | `fuzz.py` | random inputs for one part of the package at a time (`convergence`, `parametric-convergence`, `sums`, `isolation`, `solve`, `ask`, `limits`, `thue`, `ode`, `darboux`, `refine`) | every answer against an oracle which shares no code with it: partial sums with mpmath, brute force enumeration, sign changes on a grid, sampling of the solution set, `checkodesol`, SymPy on a parameter-free instance of a parametric answer, or the known first integral a field was built from |
 | `definite_integrals` (in [sympy-extras-benchmarks](https://github.com/Upabjojr/sympy-extras-benchmarks)) | the definite integrals of Maxima's test suite (`rtestint`, `rtest_integrate`, Wester, the Laplace transforms of `rtest_laplace` and `specint`), of REDUCE's DEFINT tests, of FriCAS's `mapleok` collection and of holpy's worked problems: 1141 integrals with the facts of each source | `definite_integral` with `--extras` (SymPy's `integrate` without it) against numerical quadrature at random values of the parameters, and Mathematica's `NIntegrate` (`--wolfram`) where the quadrature is not trusted |
+| `parameter_cases.py` | a seeded family of 102 rational, logarithmic and radical kernels with one real parameter (`1/(t**2 - a)`, `log(t**2 - a)`, `1/sqrt(t**3 - a)`, ...) over `(0, 1)`, `(0, 2)`, `(1, oo)`, `(0, oo)`; the first thirteen are the integrals of sympy-extras#53 | `definite_integral` with a real parameter, its result evaluated at twenty values of the parameter on both sides of every boundary of the cases, against mpmath's quadrature cut at the singularities; the divergence at each value is decided by mpmath alone (growth like a pole at a real zero in the closed range, decay no faster than `1/t` at infinity); a finite value where the integral diverges, or one which differs from the quadrature, is reported as WRONG |
 | `qf_nra.py` | SMT-LIB `QF_NRA`, Meti-Tarski family (7713 problems with `:status`, cloned sparsely from the `dreal/benchmarks` mirror on GitHub) | `satisfiable` against the status (models re-evaluated); `simplify` and `refine` over the reals against the status and random points |
 
 ## Results (SymPy 1.14, one core, 15 s per step)
@@ -181,3 +182,26 @@ only when the quadrature confirms it, which moves such cases to
 (issue #25) and is refused by the commit after the run. By dataset
 (`definite_integral` / `integrate`): Maxima 401 / 362 correct, REDUCE
 67 / 72, FriCAS 55 / 43, holpy 218 / 205.
+
+## Cases of a real parameter (`parameter_cases.py`)
+
+`python benchmarks/parameter_cases.py` (six workers with `--chunk K 6`,
+`SYMPY_EXTRAS_TIME_SCALE=2` on a loaded machine): 102 integrals at 20
+values of the parameter each, before and after the cases of a real
+parameter were completed on its line (sympy-extras#53,
+`sympy_extras.integrals.parameterline`):
+
+| | integrals complete and right at every value | values right | no finite value where divergent | missing (convergent, unevaluated) | wrong | quadrature not trusted | time (sum, median) |
+|---|---|---|---|---|---|---|---|
+| before (b0f9fad) | 47 | 583 | 838 | 614 | 0 | 5 | 2864 s, 20.1 s |
+| after | 83 | 934 | 838 | 263 | 0 | 5 | 2349 s, 7.6 s |
+
+The thirteen integrals of the issue are complete (`1/(t**2 - a)` over
+`(0, 1)`: 8 values right and 7 missing before, 15 right after, in 1.3 s
+for 16 s). What is missing after: `log(P)/(t + 1)**2` for most
+polynomials `P`, the elliptic `1/sqrt(t**3 - a)` and `1/sqrt(t**4 - a)`
+over `(1, oo)`, `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)`,
+`1/((t**3 - a)*(t + 1))` and `1/((t**4 - a)*(t + 1))`,
+`1/(t**2 - a*t + 1)**2` over `(1, oo)`, `sqrt(P)/(t + 2)**3` in the
+cells where the radicand changes sign inside the range, and the value 0
+of `log(a*t**2 + 1)` over `(1, oo)` at `a = 0`.

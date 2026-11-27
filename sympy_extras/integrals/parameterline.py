@@ -1,0 +1,449 @@
+"""The line of a real parameter cut where an integral changes its nature.
+
+``Integral(f, (x, a, b))`` with one real parameter ``p`` in an integrand
+built from polynomials by rational powers and logarithms, over a range
+with numeric ends, is one analytic function of ``p`` on each interval in
+which the singularities of ``f`` keep their position against the range.
+The singularities are zeros in ``x`` of polynomials ``P(x, p)``, and
+their position changes only at the real roots in ``p`` of
+
+- ``P(a, p)`` and ``P(b, p)``: a zero crosses a finite end;
+- the discriminant of ``P`` in ``x``: two zeros meet, on the real line
+  or leaving it;
+- the leading coefficient of ``P`` in ``x``: a zero goes to infinity,
+  and the order of growth at an infinite end changes;
+- the resultant in ``x`` of two of the polynomials: zeros of different
+  factors meet (a zero of the numerator on a pole).
+
+These roots are the *cuts* (:func:`parameter_line`): between two
+consecutive cuts the number and the order of the singularities inside
+the range and the convergence at its ends are those of any one sample,
+so that one sample of an interval decides the divergence in all of it,
+exactly. The line is the list of the *cells*, the open intervals and
+the cuts in turn, each with rational samples (:class:`Cell`).
+
+The module computes on the typed polynomials only: nothing is
+integrated here (:mod:`.definite` evaluates the integral in each cell).
+
+Examples
+========
+
+>>> from sympy_extras.core import symbols, Integer
+>>> from sympy_extras.integrals.parameterline import parameter_line
+>>> x, a = symbols('x a')
+>>> line = parameter_line(1/(x**2 - a*x + 1), x, Integer(0), Integer(1), a, [])
+>>> line.cuts
+[-2, 2]
+>>> [cell.condition(a) for cell in line.cells]
+[a < -2, Eq(a, -2), (a > -2) & (a < 2), Eq(a, 2), a > 2]
+
+References
+==========
+
+.. [1] G. E. Collins, Quantifier elimination for real closed fields by
+       cylindrical algebraic decomposition, LNCS 33 (1975): the
+       projection (discriminants, resultants, leading coefficients)
+       which keeps the roots delineable.
+"""
+from __future__ import annotations
+
+from fractions import Fraction
+from typing import Final, Optional, Sequence, Union
+
+import mpmath
+
+from sympy_extras.core.add import Add
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.logic import Boolean, and_, or_, true
+from sympy_extras.core.mul import Mul
+from sympy_extras.core.numbers import Integer, Rational, oo
+from sympy_extras.core.power import Pow
+from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt
+from sympy_extras.core.singleton import S
+from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions.elementary.exponential import Log
+from sympy_extras.polys.complexrootof import real_roots
+from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.polys.polytools import Poly
+
+__all__ = ['Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'merged_condition']
+
+#: the cuts beyond which the line is not built
+_MAX_CUTS: Final = 12
+
+#: the degree in the parameter beyond which a polynomial of cuts is not solved
+_MAX_DEGREE: Final = 24
+
+
+def _rational(q: Fraction) -> Rational:
+    return Rational(q.numerator, q.denominator)
+
+
+class Cell:
+    """A cell of the line of a parameter: the open interval between the
+    cuts ``lower`` and ``upper`` (``None`` for an infinite side), with
+    rational ``samples`` inside, or the cut ``point`` itself.
+
+    >>> from sympy_extras.core import symbols, Integer
+    >>> from sympy_extras.integrals.parameterline import parameter_line
+    >>> x, a = symbols('x a')
+    >>> cell = parameter_line(1/(x**2 - a), x, Integer(0), Integer(1), a, []).cells[2]
+    >>> cell.condition(a), cell.samples
+    ((a > 0) & (a < 1), [1/2, 1/4, 3/4, 1/12, 11/12])
+    """
+
+    __slots__ = ('lower', 'upper', 'point', 'samples')
+
+    def __init__(self, lower: Optional[Expr], upper: Optional[Expr], point: Optional[Expr],
+                 samples: list[Rational]) -> None:
+        self.lower: Final[Optional[Expr]] = lower
+        self.upper: Final[Optional[Expr]] = upper
+        self.point: Final[Optional[Expr]] = point
+        self.samples: Final[list[Rational]] = samples
+
+    def __repr__(self) -> str:
+        if self.point is not None:
+            return 'Cell(%s)' % (self.point,)
+        lower = '-oo' if self.lower is None else str(self.lower)
+        return 'Cell(%s, %s)' % (lower, 'oo' if self.upper is None else self.upper)
+
+    def condition(self, p: Symbol) -> Boolean:
+        """The cell as a condition on the parameter."""
+        if self.point is not None:
+            return eq(p, self.point)
+        parts: list[Boolean] = []
+        if self.lower is not None:
+            parts.append(gt(p, self.lower))
+        if self.upper is not None:
+            parts.append(lt(p, self.upper))
+        return and_(*parts)
+
+    def value(self) -> Expr:
+        """A value of the parameter in the cell: the cut, or the first sample."""
+        return self.point if self.point is not None else self.samples[0]
+
+
+class ParameterLine:
+    """The cuts of the line of the ``parameter`` in their order, its
+    ``cells`` (the intervals and the cuts in turn, ``2*len(cuts) + 1`` of
+    them) and the ``polynomials`` in the variable and the parameter whose
+    zeros are the singularities of the integrand."""
+
+    __slots__ = ('parameter', 'cuts', 'cells', 'polynomials')
+
+    def __init__(self, parameter: Symbol, cuts: list[Expr], cells: list[Cell], polynomials: list[Expr]) -> None:
+        self.parameter: Final[Symbol] = parameter
+        self.cuts: Final[list[Expr]] = cuts
+        self.cells: Final[list[Cell]] = cells
+        self.polynomials: Final[list[Expr]] = polynomials
+
+    def __repr__(self) -> str:
+        return 'ParameterLine(%s, %s)' % (self.parameter, self.cuts)
+
+
+def singular_polynomials(f: Expr, x: Symbol) -> Optional[tuple[list[Expr], list[Expr]]]:
+    """The polynomials in ``x`` from which ``f`` is built by sums,
+    products, rational powers and logarithms: those whose zeros can be
+    singularities of ``f`` (the bases of the powers which are not
+    positive integers, the arguments of the logarithms) and the others;
+    ``None`` when ``f`` is built otherwise (a function of ``x`` which is
+    neither, a power whose exponent is not a rational number).
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.functions import log, exp
+    >>> from sympy_extras.integrals.parameterline import singular_polynomials
+    >>> x, a = symbols('x a')
+    >>> singular_polynomials(x*log(x**2 - a)/sqrt(a*x + 1), x)
+    ([a*x + 1, -a + x**2], [x])
+    >>> singular_polynomials(exp(-a*x)/x, x) is None
+    True
+    """
+    singular: list[Expr] = []
+    regular: list[Expr] = []
+
+    def walk(e: Expr, critical: bool) -> bool:
+        if not e.has(x):
+            return True
+        if e.is_polynomial(x):
+            target = singular if critical else regular
+            if e not in target:
+                target.append(e)
+            return True
+        if isinstance(e, (Add, Mul)):
+            return all(walk(as_expr(part), critical) for part in e.args)
+        if isinstance(e, Pow):
+            if not isinstance(e.exp, Rational):
+                return False
+            return walk(e.base, critical or not (isinstance(e.exp, Integer) and e.exp.p > 0))
+        if isinstance(e, Log):
+            return walk(as_expr(e.args[0]), True)
+        return False
+
+    if not walk(f, False):
+        return None
+    return singular, [u for u in regular if u not in singular]
+
+
+def _univariate(e: Expr, p: Symbol) -> Optional[Poly]:
+    """``e`` as a polynomial in ``p`` with rational coefficients, when it
+    is one and not zero."""
+    if e.free_symbols - {p}:
+        return None
+    try:
+        poly = Poly(e, p, domain='QQ')
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    return None if poly.is_zero else poly
+
+
+def _factors(u: Expr, x: Symbol, p: Symbol) -> Optional[list[Poly]]:
+    """The irreducible factors of ``u`` over the rationals, as polynomials
+    in ``x`` and ``p``; ``None`` when ``u`` is not such a polynomial."""
+    if u.free_symbols - {x, p}:
+        return None
+    try:
+        _, factors = Poly(u, x, p, domain='QQ').factor_list()
+    except (BasePolynomialError, ValueError, TypeError):
+        return None
+    return [factor for factor, _ in factors]
+
+
+def _expression(value: Union[Poly, Expr]) -> Expr:
+    """A discriminant or a resultant, which the typed polynomials give
+    as a polynomial in the other generators or as an expression."""
+    return value.as_expr() if isinstance(value, Poly) else value
+
+
+def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optional[tuple[list[Expr], list[Expr]]]:
+    """The expressions in ``p`` whose real roots are the cuts, and the
+    irreducible polynomials in ``x`` and ``p`` whose zeros can be
+    singularities of ``f``; ``None`` when ``f`` is not built from
+    polynomials with rational coefficients (:func:`singular_polynomials`)."""
+    parts = singular_polynomials(f, x)
+    if parts is None:
+        return None
+    infinite = a == -oo or b == oo
+    critical: list[Poly] = []
+    others: list[Poly] = []
+    for group, target in ((parts[0], critical), (parts[1], others)):
+        for u in group:
+            factors = _factors(u, x, p)
+            if factors is None:
+                return None
+            target.extend(factor for factor in factors if factor not in target)
+    others = [factor for factor in others if factor not in critical]
+    cuts: list[Expr] = []
+    in_x: list[Poly] = []
+    for factor in critical + others:
+        e = factor.as_expr()
+        if not e.has(x):
+            # a factor in the parameter alone: the polynomial vanishes
+            # identically at its roots (singular ones only: a numerator
+            # which vanishes changes nothing)
+            if factor in critical:
+                cuts.append(e)
+            continue
+        try:
+            poly = Poly(e, x)
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
+        in_x.append(poly)
+        if not e.has(p):
+            continue
+        singular = factor in critical
+        if singular:
+            for end in (a, b):
+                if end != oo and end != -oo:
+                    cuts.append(e.subs(x, end))
+            if poly.degree() >= 2:
+                cuts.append(_expression(poly.discriminant()))
+        if singular or infinite:
+            cuts.append(poly.LC())
+    for i, first in enumerate(in_x):
+        for second in in_x[i + 1:]:
+            if first.as_expr().has(p) or second.as_expr().has(p):
+                cuts.append(_expression(first.resultant(second)))
+    return cuts, [factor.as_expr() for factor in critical if factor.as_expr().has(x)]
+
+
+def _statement_polynomials(statements: Sequence[Boolean], p: Symbol) -> Optional[list[Expr]]:
+    """The differences of the sides of the relations on ``p`` among the
+    statements (the assumptions), whose roots bound the regions where
+    they hold; ``None`` when a statement on ``p`` is not a polynomial
+    relation."""
+    found: list[Expr] = []
+    for statement in statements:
+        if not statement.has(p):
+            continue
+        for atom in statement.atoms(Relational):
+            if not isinstance(atom, Relational) or not atom.has(p):
+                continue
+            difference = atom.lhs - atom.rhs
+            if _univariate(difference, p) is None:
+                return None
+            found.append(difference)
+        rest: Basic = statement.replace(lambda node: isinstance(node, Relational), lambda node: true)
+        if rest.has(p):
+            # (an element(p, S) and the like: not a region of this line)
+            return None
+    return found
+
+
+def _float(e: Expr) -> Optional[Fraction]:
+    with mpmath.workdps(40):
+        value = numeric_value(e, mpmath.mp.prec)
+        if value is None or abs(mpmath.im(value)) > mpmath.mpf(10)**(-30):
+            return None
+        scaled = mpmath.floor(mpmath.re(value) * mpmath.mpf(10)**30)
+        return Fraction(int(scaled), 10**30)
+
+
+def _simplest_between(low: Fraction, high: Fraction) -> Fraction:
+    """The fraction of the smallest denominator in ``[low, high]``."""
+    denominator = 1
+    while True:
+        numerator = -((-low.numerator * denominator) // low.denominator)
+        if Fraction(numerator, denominator) <= high:
+            return Fraction(numerator, denominator)
+        denominator += 1
+
+
+def _samples(lower: Optional[Fraction], upper: Optional[Fraction]) -> list[Rational]:
+    """Five rational samples of the open interval, simple ones: three
+    well inside it, and one towards each of its ends."""
+    if lower is None and upper is None:
+        return [Rational(1, 2), Integer(-3), Integer(7), Rational(-1, 8), Integer(-101)]
+    if lower is None and upper is not None:
+        return [Rational(-sample.p, sample.q) for sample in _half_line(-upper)]
+    if upper is None and lower is not None:
+        return _half_line(lower)
+    assert lower is not None and upper is not None
+    width = upper - lower
+    found: list[Rational] = []
+    for k in (8, 4, 12, 1, 15):
+        centre = lower + width * k / 16
+        sample = _rational(_simplest_between(centre - width / 40, centre + width / 40))
+        if sample not in found:
+            found.append(sample)
+    return found
+
+
+def _half_line(lower: Fraction) -> list[Rational]:
+    """The samples of the half-line above ``lower``."""
+    bottom = lower.numerator // lower.denominator
+    if lower == bottom:
+        near, close = Fraction(2 * bottom + 3, 2), Fraction(8 * bottom + 1, 8)
+        return [Integer(bottom + 2), _rational(near), Integer(bottom + 11), _rational(close), Integer(bottom + 101)]
+    near = _simplest_between(lower + Fraction(1, 4), lower + 1)
+    close = _simplest_between(lower + Fraction(1, 16), lower + Fraction(1, 8))
+    return [_rational(near), Integer(bottom + 3), Integer(bottom + 11), _rational(close), Integer(bottom + 101)]
+
+
+def parameter_line(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol,
+                   statements: Sequence[Boolean]) -> Optional[ParameterLine]:
+    """The line of the real parameter ``p`` of ``Integral(f, (x, a, b))``
+    cut where a singularity of ``f`` enters or leaves the range ``(a,
+    b)`` (numbers or infinities), where two of them meet or one goes to
+    infinity, and at the bounds of the polynomial ``statements`` on ``p``
+    (the assumptions, so that each holds in the whole of a cell or
+    nowhere in it); ``None`` when ``f`` is not built from polynomials in
+    ``x`` and ``p`` with rational coefficients by rational powers and
+    logarithms, when a statement on ``p`` is not polynomial, or when
+    there are more cuts than a case analysis can use.
+
+    >>> from sympy_extras.core import symbols, Integer, oo
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.parameterline import parameter_line
+    >>> x, a = symbols('x a')
+    >>> parameter_line(log(x**2 - a), x, Integer(0), Integer(2), a, []).cuts
+    [0, 4]
+    >>> parameter_line(1/(x**3 - a), x, Integer(1), oo, a, [a > -2]).cuts
+    [-2, 0, 1]
+    >>> parameter_line(x**a, x, Integer(0), Integer(1), a, []) is None
+    True
+    """
+    if (a.free_symbols | b.free_symbols) or not f.has(p) or f.free_symbols - {x, p}:
+        return None
+    for end in (a, b):
+        if end != oo and end != -oo and not isinstance(end, Rational):
+            return None
+    found = _cut_polynomials(f, x, a, b, p)
+    bounds = _statement_polynomials(statements, p)
+    if found is None or bounds is None:
+        return None
+    product: Optional[Poly] = None
+    for e in found[0] + bounds:
+        if not e.has(p):
+            continue
+        poly = _univariate(e, p)
+        if poly is None:
+            return None
+        product = poly if product is None else product * poly
+    cuts: list[Expr] = []
+    if product is not None:
+        if product.degree() > _MAX_DEGREE:
+            return None
+        try:
+            cuts = real_roots(product.as_expr(), p)
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            return None
+        cuts = [c for i, c in enumerate(cuts) if c not in cuts[:i]]
+    if len(cuts) > _MAX_CUTS:
+        return None
+    numbers: list[Fraction] = []
+    for c in cuts:
+        number = Fraction(c.p, c.q) if isinstance(c, Rational) else _float(c)
+        if number is None or (numbers and number - numbers[-1] < Fraction(1, 10**9)):
+            return None
+        numbers.append(number)
+    cells: list[Cell] = []
+    for i in range(len(cuts) + 1):
+        lower = cuts[i - 1] if i > 0 else None
+        upper = cuts[i] if i < len(cuts) else None
+        cells.append(Cell(lower, upper, None, _samples(numbers[i - 1] if i > 0 else None,
+                                                       numbers[i] if i < len(cuts) else None)))
+        if upper is not None:
+            cells.append(Cell(None, None, upper, []))
+    return ParameterLine(p, cuts, cells, found[1])
+
+
+def merged_condition(line: ParameterLine, chosen: Sequence[int], parameter: Optional[Symbol] = None) -> Boolean:
+    """The union of the cells of the line with the indices ``chosen`` as
+    a condition on the parameter (written on the symbol ``parameter``
+    when it is given), the neighbouring cells joined: an interval with
+    its ends when they are chosen, the whole line ``true``.
+
+    >>> from sympy_extras.core import symbols, Integer
+    >>> from sympy_extras.integrals.parameterline import merged_condition, parameter_line
+    >>> x, a = symbols('x a')
+    >>> line = parameter_line(1/(x**2 - a*x + 1), x, Integer(0), Integer(1), a, [])
+    >>> merged_condition(line, [0, 1, 2]), merged_condition(line, [1, 2, 4]), merged_condition(line, [1])
+    (a < 2, (a > 2) | ((a >= -2) & (a < 2)), Eq(a, -2))
+    """
+    p = line.parameter if parameter is None else parameter
+    indices = sorted(set(chosen))
+    runs: list[tuple[int, int]] = []
+    for i in indices:
+        if runs and runs[-1][1] == i - 1:
+            runs[-1] = (runs[-1][0], i)
+        else:
+            runs.append((i, i))
+    parts: list[Boolean] = []
+    for first, last in runs:
+        if first == last and line.cells[first].point is not None:
+            parts.append(line.cells[first].condition(p))
+            continue
+        bounds: list[Boolean] = []
+        start, end = line.cells[first], line.cells[last]
+        if start.point is not None:
+            bounds.append(ge(p, start.point))
+        elif start.lower is not None:
+            bounds.append(gt(p, start.lower))
+        if end.point is not None:
+            bounds.append(le(p, end.point))
+        elif end.upper is not None:
+            bounds.append(lt(p, end.upper))
+        parts.append(and_(*bounds))
+    return or_(*parts) if parts else S.false

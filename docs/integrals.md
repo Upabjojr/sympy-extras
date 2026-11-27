@@ -189,6 +189,34 @@ Piecewise((-log(-c) + log(1 - c), (c > 1) | (c < 0)), (Integral(1/(-c + x), (x, 
 
 ```
 
+With one real parameter in an integrand built from polynomials by
+rational powers and logarithms, over a range with rational or infinite
+ends, the cases are complete on the line of the parameter
+(`sympy_extras.integrals.parameterline`). The singularities are zeros
+of polynomials in the variable and the parameter, and their position
+against the range changes only at the real roots in the parameter of
+the values of these polynomials at the ends, of their discriminants and
+leading coefficients and of their resultants: the *cuts* of the line.
+Between two cuts one sample decides, in all of the cell, whether the
+integral diverges (a singular point of the closed range at which the
+integrand grows like a pole, an infinite end at which it decays no
+faster than `1/x`). Each cell in which it converges is integrated under
+its own condition (the antiderivative in a positive symbol on a
+half-line, cut at the integrable singularities inside the range; the
+values of the other cells; the methods on the whole line), every value
+is compared with the quadrature at five samples of its cell, and a cut
+gets the value of a neighbouring cell when it holds there, or a case of
+its own; there is no case where the integral diverges.
+
+```python
+>>> r = symbols('r', real=True)
+>>> definite_integral(1/(r*x - 1), (x, 0, 1))
+Piecewise((log(1 - r)/r, (r < 0) | ((r > 0) & (r < 1))), (-1, Eq(r, 0)), (Integral(1/(r*x - 1), (x, 0, 1)), True))
+>>> definite_integral(1/(x**2 - r), (x, 0, 1))
+Piecewise((atan(1/sqrt(-r))/sqrt(-r), r < 0), ((log(sqrt(r) - 1) - log(sqrt(r) + 1))/(2*sqrt(r)), r > 1), (Integral(1/(-r + x**2), (x, 0, 1)), True))
+
+```
+
 The isolated values of the parameters at which the value found is
 undefined get cases of their own, before the generic one
 (`sympy_extras._special_values`): the zeros of the denominators, of the
