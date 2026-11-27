@@ -291,6 +291,7 @@ const OWN_LEADING_TERM: &[&str] = &[
 /// The function classes with a series rule of their own (the rules of
 /// `functions/_series_rules.py` and the `_eval_nseries` methods).
 const OWN_NSERIES: &[&str] = &[
+    "Sinc",
     "Abs",
     "Arg",
     "BesselI",
@@ -592,6 +593,9 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         }
         Head::Hyper => hyper_leading_term(e, x, logx, cdir),
         Head::MeijerG => meijerg_leading_term(e, x, logx, cdir),
+        // Expr._eval_as_leading_term, which Sum, Product and Integral keep:
+        // the node itself
+        Head::Sum | Head::Product | Head::Integral => Ok(e.clone()),
         _ if e.is_atom() => Ok(e.clone()),
         _ => Err(not_ported(&format!("the leading term of {}", e.class_name()))),
     }
@@ -1535,6 +1539,7 @@ fn taylor_series(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
 /// falls back, the generic expansion follows as in Python.
 const SERIES_RULES: &[&str] = &[
     "Eis",
+    "Sinc",
     "BesselIs",
     "BesselKs",
     "LambertW",

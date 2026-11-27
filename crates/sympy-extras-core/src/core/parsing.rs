@@ -34,6 +34,7 @@ const FUNCTIONS: &[(Function, &str)] = &[
     (Function::Cot, "cot"),
     (Function::Sec, "sec"),
     (Function::Csc, "csc"),
+    (Function::Sinc, "sinc"),
     (Function::Sinh, "sinh"),
     (Function::Cosh, "cosh"),
     (Function::Tanh, "tanh"),

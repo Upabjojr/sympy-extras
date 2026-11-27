@@ -534,7 +534,8 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 | super::basic::Function::Tan
                 | super::basic::Function::Cot
                 | super::basic::Function::Sec
-                | super::basic::Function::Csc => {
+                | super::basic::Function::Csc
+                | super::basic::Function::Sinc => {
                     use super::basic::Function as F;
                     if parts(&v).1.repr().exponent() > 40 {
                         return None;
@@ -548,6 +549,14 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                     let c: Complex = &(&a + &b) / &two;
                     match f {
                         F::Sin => s,
+                        // sinc: 1 at 0, sin(x)/x elsewhere
+                        F::Sinc => {
+                            if is_zero(&v) {
+                                complex_real(real_int(&Int::ONE, wp), wp)
+                            } else {
+                                &s / &v
+                            }
+                        }
                         F::Cos => c,
                         F::Tan | F::Sec => {
                             if is_zero(&c) {

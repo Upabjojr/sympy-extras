@@ -1229,6 +1229,13 @@ pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
             "MRV set computation for derivatives not implemented yet.".to_string(),
         ));
     }
+    if matches!(e.head(), Head::Sum | Head::Product | Head::Integral) {
+        // neither an Application nor a Function in Python: SymPy's last case
+        return Err(PolyError::NotImplemented(format!(
+            "Don't know how to calculate the mrv of '{}'",
+            e
+        )));
+    }
     Err(not_ported(&format!("the mrv of {}", e)))
 }
 

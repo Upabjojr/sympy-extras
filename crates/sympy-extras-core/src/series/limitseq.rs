@@ -158,6 +158,9 @@ fn dominant_at(expr: &Basic, n: &Basic, depth: usize) -> OptR {
 
 fn limit_inf(expr: &Basic, n: &Basic) -> OptR {
     match crate::core::limits::limit(expr, n, &Basic::oo(), "+") {
+        // not SymPy's: a limit which stays is not found (it would leave with
+        // the dummy index of the caller)
+        Ok(v) if has_limit(&v) => Ok(None),
         Ok(v) => Ok(Some(v)),
         Err(PolyError::Pole(_)) => Ok(None),
         Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(None),
@@ -528,6 +531,532 @@ fn stolz_cesaro(expr: &Basic, n: &Basic) -> OptR {
     Ok(None)
 }
 
+fn has_limit(e: &Basic) -> bool {
+    e.preorder().iter().any(|p| matches!(p.head(), Head::Limit))
+}
+
+fn expanded(e: &Basic) -> R {
+    crate::core::function::expand_default(e)
+}
+
+fn budget() -> Option<f64> {
+    crate::settings::settings().timeout
+}
+
+fn convergent(f: &Basic, k: &Basic, lower: &Basic) -> PolyResult<Option<bool>> {
+    Ok(crate::timeout::attempt_within(budget(), || {
+        crate::concrete::convergence::is_convergent(f, k, &[], lower)
+    })?
+    .flatten())
+}
+
+/// The sums of an expression by their convergence (`_Sums`): `expr` with
+/// every convergent `Sum(f(k), (k, a, u(n)))` (`u` tending to infinity)
+/// replaced by a dummy constant, `values` the infinite sums of the dummies
+/// (their closed forms when there are), `undecided` whether a sum is left
+/// whose convergence is not known.
+struct Sums {
+    expr: Basic,
+    values: Vec<(Basic, Basic)>,
+    undecided: bool,
+}
+
+/// A sum over a range which moves with `n` as `factor` (a function of `n`)
+/// times a sequence with the finite limit `value` (`_MovingSum`).
+struct MovingSum {
+    factor: Basic,
+    value: Basic,
+}
+
+fn sum_atoms(e: &Basic) -> Vec<Basic> {
+    let mut found: Vec<Basic> = Vec::new();
+    for p in e.preorder() {
+        if matches!(p.head(), Head::Sum) && !found.contains(&p) {
+            found.push(p);
+        }
+    }
+    found
+}
+
+/// `_split_sums`.
+fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    let mut undecided: bool = false;
+    let mut nodes: Vec<Basic> = sum_atoms(expr);
+    nodes.sort_by_cached_key(|node| node.to_string());
+    for node in nodes {
+        if !node.has(n) {
+            continue;
+        }
+        let lims = crate::concrete::expr_with_limits::limits(&node);
+        if lims.len() != 1 {
+            undecided = true;
+            continue;
+        }
+        let (k, lower, upper) = lims[0].clone();
+        let f: Basic = node.args()[0].clone();
+        if (lower.has(n) || f.has(n)) && !has_sum(&f) {
+            // not SymPy's: a sum over a range which moves with n
+            let Some(moving) = moving_sum(&f, &k, &lower, &upper, n)? else {
+                undecided = true;
+                continue;
+            };
+            let limit_value: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
+            rules.insert(node.clone(), m2(&moving.factor, &limit_value)?);
+            values.push((limit_value, moving.value));
+            continue;
+        }
+        if lower.has(n) || f.has(n) || has_sum(&f) || !upper.has(n) || is(&lower, Predicate::integer) != Some(true) {
+            undecided = true;
+            continue;
+        }
+        if !limit_inf(&upper, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity)) {
+            undecided = true;
+            continue;
+        }
+        let verdict: Option<bool> = convergent(&f, &k, &lower)?;
+        match verdict {
+            None => {
+                undecided = true;
+                continue;
+            }
+            Some(false) => continue,
+            Some(true) => {}
+        }
+        // the terms from the lower limit on: a sum of positive terms is positive
+        let j: Basic =
+            crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+        let shifted: Basic = subs(&f, &k, &a2(&lower, &j)?)?;
+        let constant: Basic = if is(&shifted, Predicate::positive) == Some(true) {
+            crate::core::symbol::Dummy::new("s", &[(Predicate::positive, true)]).0
+        } else if is(&shifted, Predicate::negative) == Some(true) {
+            crate::core::symbol::Dummy::new("s", &[(Predicate::negative, true)]).0
+        } else {
+            crate::core::symbol::Dummy::new("s", &[]).0
+        };
+        let limits: Basic = Basic::new(Head::Tuple, vec![k.clone(), lower.clone(), Basic::oo()]);
+        let whole: Basic = crate::concrete::expr_with_limits::sum_(&f, &[limits])?;
+        let closed: Option<Basic> = crate::timeout::attempt_within(budget(), || crate::core::function::doit(&whole))?;
+        let mut value: Basic = whole.clone();
+        if let Some(c) = closed {
+            if !has_sum(&c) && !has_limit(&c) && is(&c, Predicate::finite) == Some(true) {
+                value = c;
+            }
+        }
+        rules.insert(node.clone(), constant.clone());
+        values.push((constant, value));
+    }
+    if rules.is_empty() {
+        return Ok(Sums {
+            expr: expr.clone(),
+            values,
+            undecided,
+        });
+    }
+    let replaced: Basic = crate::core::function::xreplace_evaluated(expr, &rules)?;
+    let unreplaced: bool = has_unreplaced(&replaced);
+    Ok(Sums {
+        expr: replaced,
+        values,
+        undecided: undecided || unreplaced,
+    })
+}
+
+/// `Sum(f, (k, lower, upper))` whose summand or lower limit has `n`, as a
+/// factor times a convergent sequence; `None` when it is not found
+/// (`_moving_sum`). The terms of a convergent series between two limits
+/// which tend to infinity tend to 0 (Cauchy's criterion); a Riemann sum
+/// tends to an integral (`riemann_sum`); a sum of nearly equal terms is
+/// their number times one of them (`squeezed_sum`).
+fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
+    if k == n || lower.free_symbols().contains(k) || upper.free_symbols().contains(k) {
+        return Ok(None);
+    }
+    let infinite =
+        |e: &Basic| -> PolyResult<bool> { Ok(limit_inf(e, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity))) };
+    if !f.has(n) && infinite(lower)? && infinite(upper)? && convergent(f, k, &Basic::one())? == Some(true) {
+        return Ok(Some(MovingSum {
+            factor: Basic::one(),
+            value: Basic::zero(),
+        }));
+    }
+    if let Some(found) = riemann_sum(f, k, lower, upper, n)? {
+        return Ok(Some(found));
+    }
+    squeezed_sum(f, k, lower, upper, n)
+}
+
+/// A sum of terms which are equal up to a relative error which vanishes
+/// uniformly (`_squeezed_sum`): for a real summand monotone in `k`, the sum
+/// of the `N = upper - lower + 1` terms lies between `N*f(lower)` and
+/// `N*f(upper)`; when `f(upper)/f(lower)` tends to 1 it is `N*f(lower)`
+/// times a sequence which tends to 1.
+fn squeezed_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
+    let count: Basic = expanded(&a2(&s2(upper, lower)?, &Basic::one())?)?;
+    let Some(many) = limit_inf(&count, n)? else {
+        return Ok(None);
+    };
+    if !(matches!(many.head(), Head::Infinity)
+        || (crate::core::assumptions::is_number(&many) && is(&many, Predicate::positive) == Some(true)))
+    {
+        return Ok(None);
+    }
+    if is(lower, Predicate::real) != Some(true) || is(upper, Predicate::real) != Some(true) {
+        return Ok(None);
+    }
+    let x: Basic = if is(lower, Predicate::positive) == Some(true) {
+        crate::core::symbol::Dummy::new("x", &[(Predicate::positive, true)]).0
+    } else {
+        crate::core::symbol::Dummy::new("x", &[(Predicate::real, true)]).0
+    };
+    let fx: Basic = subs(f, k, &x)?;
+    if is(&fx, Predicate::real) != Some(true) {
+        return Ok(None);
+    }
+    let derivative: Basic = crate::core::function::diff(&fx, &[(x.clone(), 1)])?;
+    let signed = |d: &Basic| is(d, Predicate::nonnegative) == Some(true) || is(d, Predicate::nonpositive) == Some(true);
+    let mut monotone: bool = signed(&derivative);
+    if !monotone {
+        let together: Basic = crate::polys::rationaltools::together(&derivative, false, true)?;
+        monotone = signed(&together);
+    }
+    if !monotone {
+        let factored: Basic = crate::polys::polytools::factor(&derivative, &[], false, true)?;
+        monotone = signed(&factored);
+    }
+    if !monotone {
+        return Ok(None);
+    }
+    let first: Basic = subs(f, k, lower)?;
+    let last: Basic = subs(f, k, upper)?;
+    let ratio: Option<Basic> = limit_inf(&d2(&last, &first)?, n)?;
+    if ratio != Some(Basic::one()) {
+        return Ok(None);
+    }
+    Ok(Some(MovingSum {
+        factor: m2(&count, &first)?,
+        value: Basic::one(),
+    }))
+}
+
+fn is_real_number(e: &Basic) -> bool {
+    crate::core::assumptions::is_number(e) && is(e, Predicate::real) == Some(true) && e.free_symbols().is_empty()
+}
+
+/// The Riemann sum of `moving_sum` (`_riemann_sum`): when `n*f(n*x, n)` is
+/// `c(n)*g(x)`, the sum is `c(n)` times `sum(g(k/n)/n)`, which tends to the
+/// integral of `g` over `[a, b]` for `lower/n` and `upper/n` tending to
+/// `a <= b` and `g` continuous on a neighbourhood of `[a, b]` (on `[a, b]`
+/// when every `k/n` lies in it).
+fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
+    let (Some(a), Some(b)) = (limit_inf(&d2(lower, n)?, n)?, limit_inf(&d2(upper, n)?, n)?) else {
+        return Ok(None);
+    };
+    if !is_real_number(&a) || !is_real_number(&b) || is(&s2(&b, &a)?, Predicate::nonnegative) != Some(true) {
+        return Ok(None);
+    }
+    let x: Basic = crate::core::symbol::Dummy::new("x", &[(Predicate::real, true)]).0;
+    let scaled: Basic = m2(n, &subs(f, k, &m2(n, &x)?)?)?;
+    let mut split: Option<(Basic, Basic)> = None;
+    for attempt_number in 0..3 {
+        let candidate: Basic = match attempt_number {
+            0 => scaled.clone(),
+            1 => crate::polys::polytools::factor(&scaled, &[], false, true)?,
+            _ => crate::simplify::simplify::simplify(&scaled, &crate::simplify::simplify::Options::default())?,
+        };
+        let (factor, g) = crate::core::expr::as_independent(&candidate, &x, false)?;
+        if !g.has(n) {
+            split = Some((factor, g));
+            break;
+        }
+    }
+    let Some((factor, g)) = split else {
+        return Ok(None);
+    };
+    if g.free_symbols().iter().any(|s| *s != x) {
+        return Ok(None);
+    }
+    // the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
+    let below: Basic = s2(lower, &m2(&a, n)?)?;
+    let above: Basic = s2(&m2(&b, n)?, upper)?;
+    let mut inside: bool = true;
+    for margin in [&below, &above] {
+        let distance: Basic = expanded(margin)?;
+        if distance.has(n) || is(&distance, Predicate::nonnegative) != Some(true) {
+            inside = false;
+        }
+    }
+    let margin: Basic = if inside {
+        Basic::zero()
+    } else {
+        Basic::from_rational(crate::numbers::rat(1, 1000))
+    };
+    let domain: Basic = crate::sets::sets::interval(&s2(&a, &margin)?, &a2(&b, &margin)?, false, false)?;
+    let continuous: Option<bool> = crate::timeout::attempt_within(budget(), || {
+        crate::assumptions::analysis::continuous_on(&g, &x, &domain)
+    })?;
+    if continuous != Some(true) && !improper_riemann_sum(&g, &x, &a, &b, &below, &above)? {
+        return Ok(None);
+    }
+    if a == b {
+        return Ok(Some(MovingSum {
+            factor,
+            value: Basic::zero(),
+        }));
+    }
+    let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
+        crate::integrals::definite::definite_integral(
+            &g,
+            &x,
+            &a,
+            &b,
+            &[],
+            &crate::integrals::definite::Options::default(),
+        )
+    })?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if crate::integrals::definite::is_unevaluated(&value)
+        || value.has(&x)
+        || !crate::core::assumptions::is_number(&value)
+        || is(&value, Predicate::finite) != Some(true)
+    {
+        return Ok(None);
+    }
+    Ok(Some(MovingSum { factor, value }))
+}
+
+/// Whether the sums of `g(k/n)/n` over the points `k/n` from `a + below/n`
+/// to `b - above/n` tend to the improper integral of `g` over `(a, b)`
+/// (`_improper_riemann_sum`): `g` is continuous on the interval without
+/// one end or both, the points keep a positive distance over `n` from an
+/// end which is left out, and `g` is monotone next to it.
+fn improper_riemann_sum(g: &Basic, x: &Basic, a: &Basic, b: &Basic, below: &Basic, above: &Basic) -> PolyResult<bool> {
+    let step: Basic = Basic::from_rational(crate::numbers::rat(1, 1000));
+    let width: Basic = s2(&s2(b, a)?, &m2(&Basic::int(2), &step)?)?;
+    if is(&width, Predicate::positive) != Some(true) {
+        return Ok(false);
+    }
+    let margins: [Basic; 2] = [expanded(below)?, expanded(above)?];
+    if margins
+        .iter()
+        .any(|m| m.has(x) || !is_real_number(m) || is(m, Predicate::nonnegative) != Some(true))
+    {
+        return Ok(false);
+    }
+    let derivative: Basic = crate::core::function::diff(g, &[(x.clone(), 1)])?;
+    for (open_a, open_b) in [(true, false), (false, true), (true, true)] {
+        if (open_a && is(&margins[0], Predicate::positive) != Some(true))
+            || (open_b && is(&margins[1], Predicate::positive) != Some(true))
+        {
+            continue;
+        }
+        let domain: Basic = crate::sets::sets::interval(a, b, open_a, open_b)?;
+        let continuous: Option<bool> =
+            crate::timeout::attempt_within(budget(), || crate::assumptions::analysis::continuous_on(g, x, &domain))?;
+        if continuous != Some(true) {
+            continue;
+        }
+        let mut ends: Vec<Basic> = Vec::new();
+        if open_a {
+            ends.push(crate::sets::sets::interval(a, &a2(a, &step)?, true, false)?);
+        }
+        if open_b {
+            ends.push(crate::sets::sets::interval(&s2(b, &step)?, b, false, true)?);
+        }
+        let mut monotone: bool = true;
+        for end in &ends {
+            let signs = crate::timeout::attempt_within(budget(), || {
+                crate::assumptions::analysis::sign_on(&derivative, x, end, 1)
+            })?
+            .flatten();
+            match signs {
+                None => monotone = false,
+                Some(s) if s.contains(&1) && s.contains(&-1) => monotone = false,
+                Some(_) => {}
+            }
+        }
+        if monotone {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether a sum with a replaced one inside is left (`_has_unreplaced`).
+fn has_unreplaced(expr: &Basic) -> bool {
+    sum_atoms(expr).iter().any(|node| {
+        node.free_symbols()
+            .iter()
+            .any(|s| matches!(s.head(), Head::Dummy(d, _) if d.name == "s"))
+    })
+}
+
+/// The polynomial `p` in the constants as its coefficients, functions of
+/// `n`, by monomial; `None` when it is not one (`_by_monomials`).
+fn by_monomials(p: &Basic, constants: &[Basic], n: &Basic) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for term in crate::core::expr::terms_of(&expanded(p)?) {
+        let has_constant = |e: &Basic| constants.iter().any(|c| e.has(c));
+        let (coefficient, monomial): (Basic, Basic) = if term.is_mul() {
+            let (dependent, independent): (Vec<Basic>, Vec<Basic>) = crate::core::expr::factors_of(&term)
+                .into_iter()
+                .partition(|f| has_constant(f));
+            (crate::core::mul::mul(&independent)?, crate::core::mul::mul(&dependent)?)
+        } else if has_constant(&term) {
+            (Basic::one(), term.clone())
+        } else {
+            (term.clone(), Basic::one())
+        };
+        if monomial.has(n) || !is_monomial_in(&monomial, constants)? {
+            return Ok(None);
+        }
+        match found.iter_mut().find(|(m, _)| *m == monomial) {
+            Some(entry) => entry.1 = a2(&entry.1, &coefficient)?,
+            None => found.push((monomial, coefficient)),
+        }
+    }
+    Ok(Some(found.into_iter().filter(|(_, c)| *c != Basic::zero()).collect()))
+}
+
+/// Whether a product of factors with the constants is a monomial in them.
+fn is_monomial_in(monomial: &Basic, constants: &[Basic]) -> PolyResult<bool> {
+    for factor in crate::core::expr::factors_of(monomial) {
+        if factor == Basic::one() {
+            continue;
+        }
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        if !constants.contains(&base)
+            || !exponent.is_integer_value()
+            || is(&exponent, Predicate::positive) != Some(true)
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The sign (1, -1) of an expression in the constants which is not zero at
+/// their values, 0 when it is not known (`_constant_sign`).
+fn constant_sign(e: &Basic, values: &[(Basic, Basic)]) -> PolyResult<i32> {
+    if is(e, Predicate::positive) == Some(true) {
+        return Ok(1);
+    }
+    if is(e, Predicate::negative) == Some(true) {
+        return Ok(-1);
+    }
+    let rules: std::collections::HashMap<Basic, Basic> = values.iter().cloned().collect();
+    let value = crate::timeout::attempt_within(budget(), || {
+        let at: Basic = crate::core::function::xreplace_evaluated(e, &rules)?;
+        Ok(crate::numeric::reliable_value(&at, 15, &[]))
+    })?
+    .flatten();
+    let Some(value) = value else {
+        return Ok(0);
+    };
+    let (re, im) = crate::core::evalf::parts(&value);
+    let zero = crate::core::evalf::Real::ZERO;
+    if im != zero {
+        return Ok(0);
+    }
+    Ok(if re > zero {
+        1
+    } else if re < zero {
+        -1
+    } else {
+        0
+    })
+}
+
+fn is_finite_limit(found: &Option<Basic>, n: &Basic) -> bool {
+    match found {
+        None => false,
+        Some(f) => {
+            !matches!(f.head(), Head::AccumBounds)
+                && !f.has(n)
+                && crate::core::assumptions::is_number(f)
+                && is(f, Predicate::finite) == Some(true)
+        }
+    }
+}
+
+/// The limit of an expression whose convergent sums are replaced by
+/// constants `s` (their partial sums are `s + o(1)`), `None` when it is not
+/// found (`_limit_with_constants`): a quotient of polynomials in the
+/// constants whose coefficients have finite limits after division by one
+/// coefficient of the denominator, the limit of the denominator not zero,
+/// is the quotient of the limits; one term with an infinite coefficient
+/// over one term is the infinity of the sign of the quotient of the
+/// monomials.
+fn limit_with_constants(sums: &Sums, n: &Basic, trials: usize, depth: usize) -> OptR {
+    let mut sorted: Vec<(Basic, Basic)> = sums.values.clone();
+    sorted.sort_by_key(|(c, _)| match c.head() {
+        Head::Dummy(_, index) => *index,
+        _ => 0,
+    });
+    let constants: Vec<Basic> = sorted.iter().map(|(c, _)| c.clone()).collect();
+    let rules: std::collections::HashMap<Basic, Basic> = sums.values.iter().cloned().collect();
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&sums.expr)?;
+    let (Some(top), Some(bottom)) = (
+        by_monomials(&numerator, &constants, n)?,
+        by_monomials(&denominator, &constants, n)?,
+    ) else {
+        return Ok(None);
+    };
+    if bottom.is_empty() {
+        return Ok(None);
+    }
+    if top.is_empty() {
+        return Ok(Some(Basic::zero()));
+    }
+    let mut normalisers: Vec<Basic> = Vec::new();
+    for (_, coefficient) in &bottom {
+        if !normalisers.contains(coefficient) {
+            normalisers.push(coefficient.clone());
+        }
+    }
+    'normalisers: for normaliser in &normalisers {
+        let mut parts: [Vec<Basic>; 2] = [Vec::new(), Vec::new()];
+        for (target, source) in parts.iter_mut().zip([&top, &bottom]) {
+            for (monomial, coefficient) in source {
+                let quotient: Basic = d2(coefficient, normaliser)?;
+                let found: Option<Basic> = if !quotient.has(n) {
+                    Some(quotient)
+                } else {
+                    limit_seq_of(&quotient, Some(n), trials, depth + 1)?
+                };
+                if !is_finite_limit(&found, n) {
+                    continue 'normalisers;
+                }
+                target.push(m2(&found.expect("finite"), monomial)?);
+            }
+        }
+        let [above, below] = parts;
+        let limit_below: Basic = crate::core::add::add(&below)?;
+        if is(&limit_below, Predicate::zero) != Some(false) && constant_sign(&limit_below, &sums.values)? == 0 {
+            continue;
+        }
+        let quotient: Basic = d2(&crate::core::add::add(&above)?, &limit_below)?;
+        return Ok(Some(crate::core::function::xreplace_evaluated(&quotient, &rules)?));
+    }
+    if top.len() == 1 && bottom.len() == 1 {
+        let (m1, c1) = &top[0];
+        let (m2_, c2) = &bottom[0];
+        let found: Option<Basic> = limit_seq_of(&d2(c1, c2)?, Some(n), trials, depth + 1)?;
+        if let Some(f) = found {
+            if matches!(f.head(), Head::Infinity | Head::NegativeInfinity) {
+                let sign: i32 = constant_sign(m1, &sums.values)? * constant_sign(m2_, &sums.values)?;
+                if sign != 0 {
+                    return Ok(Some(if sign > 0 { f } else { crate::core::mul::neg(&f)? }));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
     let mut expr: Basic = expr.clone();
     if has_sum(&expr) {
@@ -545,6 +1074,19 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
             if let Some(result) = limit_inf(&closed, n)? {
                 return Ok(Some(result));
             }
+        }
+        // and the convergent sums are constants in the limit. The quotient of
+        // the differences below is the limit only when the denominator is
+        // unbounded (Stolz and Cesaro): on a quotient of convergent sums it
+        // gave the limit of the quotient of their terms, so that nothing
+        // else is tried on them
+        let sums: Sums = split_sums(&expr, n)?;
+        if !sums.values.is_empty() {
+            return if sums.undecided {
+                Ok(None)
+            } else {
+                limit_with_constants(&sums, n, trials, depth)
+            };
         }
         // and a sum which is the only one, a factor, against the rest
         if let Some(result) = stolz_cesaro(&expr, n)? {

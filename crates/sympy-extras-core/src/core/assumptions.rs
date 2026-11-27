@@ -1381,6 +1381,7 @@ fn function_facts(e: &Basic, f: super::basic::Function) -> FactList {
         | super::basic::Function::Csc => {
             crate::functions::elementary::trigonometric::trigonometric_facts(f, &e.args()[0])
         }
+        super::basic::Function::Sinc => crate::functions::elementary::trigonometric::sinc_facts(&e.args()[0]),
         super::basic::Function::Sinh
         | super::basic::Function::Cosh
         | super::basic::Function::Tanh

@@ -5,8 +5,7 @@
 //! and the SymPy name of the target; a rule returns `None` where SymPy
 //! leaves the node. The rules of `erfc`, `erfi`, `erf2` and the Fresnel
 //! integrals into `erf`, of `Li` and `Ei` into `li` are in
-//! `rewrites_bessel.rs`. Not ported: `Si` into `Integral` and `sinc`
-//! (no `sinc` in the core).
+//! `rewrites_bessel.rs`.
 
 // PORTED FROM SYMPY: sympy/functions/special/error_functions.py, gamma_functions.py, zeta_functions.py,
 // beta_functions.py, elliptic_integrals.py, hyper.py, bessel.py (marcumq) (SymPy 1.14, BSD license; the
@@ -602,10 +601,11 @@ fn trig_ei(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
 fn trig_uppergamma(e: &Basic, a: &[Basic], h: &RewriteHints) -> O {
     Ok(Some(rw(&expint_form(e, &a[0])?, "uppergamma", h)?))
 }
-fn si_integral(_e: &Basic, _a: &[Basic], _h: &RewriteHints) -> O {
-    Err(crate::error::not_ported(
-        "Si as an Integral of sinc (no sinc in the core)",
-    ))
+fn si_integral(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
+    let z: &Basic = &a[0];
+    let t: Basic = named_dummy("t", std::slice::from_ref(z));
+    let f: Basic = crate::functions::elementary::trigonometric::sinc(&t)?;
+    Ok(Some(integral(&f, &t, &zero(), z)?))
 }
 fn ci_integral(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     let z: &Basic = &a[0];
@@ -1040,7 +1040,7 @@ pub fn rule_for(f: Function, target: &str) -> Option<Rule> {
         (F::Si | F::Ci | F::Shi | F::Chi, "Ei") => trig_ei,
         (F::Si | F::Ci | F::Shi | F::Chi, "uppergamma") => trig_uppergamma,
         (F::Si | F::Ci | F::Shi | F::Chi, "expint") => trig_expint,
-        (F::Si, "Integral") => si_integral,
+        (F::Si, "Integral") | (F::Si, "sinc") => si_integral,
         (F::Ci, "Integral") => ci_integral,
         (F::LowerGamma, "uppergamma") => lower_upper,
         (F::LowerGamma, "expint") => lower_expint,

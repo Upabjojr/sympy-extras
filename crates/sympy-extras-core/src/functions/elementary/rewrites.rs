@@ -389,6 +389,33 @@ fn sin_csc(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     Ok(Some(one_over(&f1(Function::Csc, &args[0])?)?))
 }
 
+/// `x*sinc(x)` (`sin._eval_rewrite_as_sinc`).
+fn sin_sinc(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
+    Ok(Some(crate::core::mul::mul(&[
+        args[0].clone(),
+        super::trigonometric::sinc(&args[0])?,
+    ])?))
+}
+
+/// `Piecewise((sin(x)/x, Ne(x, 0)), (1, True))` (`sinc._eval_rewrite_as_sin`).
+fn sinc_sin(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
+    let a: &Basic = &args[0];
+    let quotient: Basic = div(&super::trigonometric::sin(a)?, a)?;
+    let condition: Basic = crate::core::relational::ne(a, &Basic::zero())?;
+    Ok(Some(crate::functions::elementary::piecewise::piecewise(&[
+        (quotient, condition),
+        (Basic::one(), crate::core::logic::true_()),
+    ])?))
+}
+
+/// `jn(0, x)` (`sinc._eval_rewrite_as_jn`).
+fn sinc_jn(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
+    Ok(Some(crate::functions::apply_function(
+        Function::SphericalJ,
+        &[Basic::zero(), args[0].clone()],
+    )?))
+}
+
 fn sin_sec(_: &Basic, args: &[Basic], _: &RewriteHints) -> Out {
     Ok(Some(one_over(&raw(Function::Sec, sub(&args[0], &half_pi()?)?))?))
 }
@@ -683,6 +710,9 @@ fn trig_rule_for(e: &Basic, target: &str) -> Option<Rule> {
         ("cot", F::Sin) => sin_cot,
         ("csc", F::Sin) => sin_csc,
         ("sec", F::Sin) => sin_sec,
+        ("sinc", F::Sin) => sin_sinc,
+        ("sin", F::Sinc) => sinc_sin,
+        ("jn", F::Sinc) => sinc_jn,
         ("tan", F::Cos) => cos_tan,
         ("sincos", F::Cos) => cos_sincos,
         ("cot", F::Cos) => cos_cot,

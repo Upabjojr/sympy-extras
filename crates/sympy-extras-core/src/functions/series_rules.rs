@@ -714,6 +714,13 @@ fn bessel_k(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
 pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     match f.class_name() {
         "LambertW" => lambertw(f, x, n, logx),
+        "Sinc" => {
+            // PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sinc._eval_nseries
+            // (SymPy rebinds x to the argument and expands in it: fixed, in x)
+            let a: Basic = arg(f, 0);
+            let quotient: Basic = d2(&crate::functions::elementary::trigonometric::sin(&a)?, &a)?;
+            Ok(Some(ns0(&quotient, x, n, logx)?))
+        }
         "Abs" => abs_rule(f, x, n, logx),
         "Sign" => sign_rule(f, x, cdir),
         "Arg" => arg_rule(f, x, n, logx, cdir),

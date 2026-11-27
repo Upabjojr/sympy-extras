@@ -792,12 +792,22 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
             t2_4.clone(),
             sqrt_pi.clone(),
         ),
+        // Section 8.4.6 (sinc function)
+        (
+            crate::functions::elementary::trigonometric::sinc(&t)?,
+            [
+                vec![],
+                vec![],
+                vec![zero()],
+                vec![Basic::from_rational(crate::numbers::rat(-1, 2))],
+            ],
+            t2_4.clone(),
+            crate::core::mul::div(&sqrt_pi, &Basic::int(2))?,
+        ),
     ];
     for (formula, l, arg, fac) in simple {
         add(&mut table, &mut push, formula, l, &arg, fac, true_(), Hint::Always)?;
     }
-    // Section 8.4.6 (sinc): no head in the Rust core
-
     // Section 8.5.5
     let log_t: Basic = log(&t)?;
     let log_t_n: Basic = p2(&log_t, n)?;

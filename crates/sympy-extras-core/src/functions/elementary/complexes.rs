@@ -194,6 +194,7 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::RisingFactorial
         | Function::FallingFactorial
         | Function::Subfactorial
+        | Function::Sinc
         | Function::Factorial2
         | Function::PolyGamma
         | Function::SingularityFunction
@@ -609,6 +610,7 @@ fn function_real_imag(
         | Function::RisingFactorial
         | Function::FallingFactorial
         | Function::Subfactorial
+        | Function::Sinc
         | Function::Factorial2
         | Function::Gamma
         | Function::LogGamma

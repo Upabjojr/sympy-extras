@@ -79,6 +79,44 @@ pub fn csc(x: &Basic) -> PolyResult<Basic> {
     apply(Function::Csc, x)
 }
 
+/// `sinc(x) = sin(x)/x` (`1` at `0`), evaluated (`sinc`).
+pub fn sinc(x: &Basic) -> PolyResult<Basic> {
+    apply(Function::Sinc, x)
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sinc.eval
+// (through sympy_extras/functions/elementary/trigonometric.py:Sinc)
+fn sinc_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::assumptions::Predicate;
+    use crate::core::expr::is;
+    if is(arg, Predicate::zero) == Some(true) {
+        return Ok(Some(Basic::one()));
+    }
+    if matches!(arg.head(), Head::Infinity | Head::NegativeInfinity) {
+        return Ok(Some(Basic::zero()));
+    }
+    if matches!(arg.head(), Head::NaN | Head::ComplexInfinity) {
+        return Ok(Some(Basic::nan()));
+    }
+    if could_extract_minus_sign(arg) {
+        return Ok(Some(sinc(&mul(&[Basic::negative_one(), arg.clone()])?)?));
+    }
+    if let Some(coefficient) = pi_coeff(arg)? {
+        if is(&coefficient, Predicate::integer) == Some(true) {
+            if is(arg, Predicate::zero) == Some(false) {
+                return Ok(Some(Basic::zero()));
+            }
+        } else if is(&mul(&[Basic::int(2), coefficient.clone()])?, Predicate::integer) == Some(true) {
+            let exponent: Basic = crate::core::add::sub(&coefficient, &Basic::half())?;
+            return Ok(Some(mul(&[
+                crate::core::power::pow(&Basic::negative_one(), &exponent)?,
+                crate::core::power::pow(arg, &Basic::negative_one())?,
+            ])?));
+        }
+    }
+    Ok(None)
+}
+
 /// `.eval` of one of the functions of this module.
 pub fn eval(f: Function, x: &Basic) -> PolyResult<Option<Basic>> {
     match f {
@@ -88,6 +126,7 @@ pub fn eval(f: Function, x: &Basic) -> PolyResult<Option<Basic>> {
         Function::Cot => cot_eval(x),
         Function::Sec => reciprocal_eval(Function::Sec, Function::Cos, true, x),
         Function::Csc => reciprocal_eval(Function::Csc, Function::Sin, false, x),
+        Function::Sinc => sinc_eval(x),
         _ => unreachable!("not a trigonometric function"),
     }
 }
@@ -744,6 +783,33 @@ fn trig_facts(arg: &Basic) -> FactList {
 }
 
 /// The facts of a node of this module (`_eval_facts`).
+/// The facts of `sinc(a)` (`Sinc._eval_facts`): real and finite for a real
+/// or an imaginary argument, zero at the nonzero multiples of `pi`, at
+/// infinity, and not zero at a number plus a multiple of `pi`.
+pub fn sinc_facts(a: &Basic) -> FactList {
+    let mut facts: FactList = FactList::new();
+    facts.set(commutative, true);
+    let af = facts_of(a);
+    let yes = |p: Predicate| af.get(&p) == Some(&true);
+    if yes(extended_real) || yes(imaginary) {
+        facts.update(&[(real, true), (finite, true)]);
+    }
+    if yes(infinite) {
+        facts.set(zero, true);
+    } else if let Ok((rest, multiple)) = peeloff_pi(a) {
+        let rest_zero: bool = facts_of(&rest).get(&zero) == Some(&true);
+        let integral: bool = multiple.is_int();
+        if rest_zero {
+            if integral {
+                facts.set(zero, multiple != Rat::from(0));
+            }
+        } else if rest.is_number_class() && integral {
+            facts.set(zero, false);
+        }
+    }
+    facts
+}
+
 pub fn trigonometric_facts(f: Function, arg: &Basic) -> FactList {
     let mut facts: FactList = trig_facts(arg);
     let a = facts_of(arg);

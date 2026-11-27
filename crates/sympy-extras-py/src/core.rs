@@ -268,6 +268,7 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "Cot" => Basic::new(Head::Function(Function::Cot), args()?),
         "Sec" => Basic::new(Head::Function(Function::Sec), args()?),
         "Csc" => Basic::new(Head::Function(Function::Csc), args()?),
+        "Sinc" => Basic::new(Head::Function(Function::Sinc), args()?),
         "Sinh" => Basic::new(Head::Function(Function::Sinh), args()?),
         "Arg" => Basic::new(Head::Function(Function::Arg), args()?),
         "ExpPolar" => Basic::new(Head::Function(Function::ExpPolar), args()?),
@@ -752,9 +753,13 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
             }
             let module: &str = match f {
                 Function::Exp | Function::Log | Function::LambertW | Function::ExpPolar => "exponential",
-                Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc => {
-                    "trigonometric"
-                }
+                Function::Sin
+                | Function::Cos
+                | Function::Tan
+                | Function::Cot
+                | Function::Sec
+                | Function::Csc
+                | Function::Sinc => "trigonometric",
                 Function::Max | Function::Min => "miscellaneous",
                 Function::Floor | Function::Ceiling | Function::Frac => "integers",
                 Function::Catalan

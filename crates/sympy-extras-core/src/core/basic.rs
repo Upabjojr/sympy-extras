@@ -291,6 +291,7 @@ pub enum Function {
     Cot,
     Sec,
     Csc,
+    Sinc,
     Sinh,
     Cosh,
     Tanh,
@@ -467,6 +468,7 @@ impl Function {
             Function::Cot => "cot",
             Function::Sec => "sec",
             Function::Csc => "csc",
+            Function::Sinc => "sinc",
             Function::Sinh => "sinh",
             Function::Cosh => "cosh",
             Function::Tanh => "tanh",
@@ -638,6 +640,7 @@ impl Function {
             Function::Cot => "Cot",
             Function::Sec => "Sec",
             Function::Csc => "Csc",
+            Function::Sinc => "Sinc",
             Function::Sinh => "Sinh",
             Function::Cosh => "Cosh",
             Function::Tanh => "Tanh",
@@ -932,7 +935,13 @@ impl Function {
             Function::Cosh => 31,
             Function::Tanh => 32,
             Function::Coth => 33,
-            Function::Sign | Function::Abs | Function::Sec | Function::Csc | Function::Sech | Function::Csch => 10000,
+            Function::Sign
+            | Function::Abs
+            | Function::Sec
+            | Function::Csc
+            | Function::Sinc
+            | Function::Sech
+            | Function::Csch => 10000,
             Function::Asin
             | Function::Acos
             | Function::Atan

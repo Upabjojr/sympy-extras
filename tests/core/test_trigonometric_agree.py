@@ -100,3 +100,42 @@ def test_trigonometric_agrees(rust: Any, seed: int) -> None:
                 if x.count_ops() < 40:
                     pool.append(x)
     assert compared >= 15, (compared, skipped)
+
+
+def test_sinc(rust: Any) -> None:
+    """sinc, a head of the Rust core: its values (through subs, which
+    evaluates), facts, derivative, numerical value, series and rewrites
+    against the Python Sinc."""
+    from sympy_extras.core import I, Integer, Rational, Symbol, Tuple, oo, pi, zoo, nan
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.function import diff
+    from sympy_extras.functions import sinc
+    rc = load("sympy_extras_rs.core")
+    y = Symbol('y')
+    x, r, n = Symbol('x'), Symbol('r', real=True), Symbol('n', integer=True)
+    points = [Integer(0), oo, -oo, zoo, nan, pi, 2*pi, -pi, pi/2, 3*pi/2, -pi/2, 5*pi/2, pi/3, Integer(2), -x, x,
+              r, I*r, n*pi, x + pi, Rational(1, 2), I]
+    for a in points:
+        expected = sinc(a)
+        got = rc.logic_call('series', [Symbol('subs'), sinc(y), y, a])
+        assert repr(got) == repr(expected), a
+        if convertible(expected):
+            assert rc.facts(expected) == dict(facts_of(expected)), a
+    for e in [sinc(x), sinc(2*x), sinc(x**2)]:
+        assert repr(rc.diff(e, (x, 1))) == repr(diff(e, x)), e
+    from .test_bridge_agree import close
+    from .test_factorials_agree import finite
+    for v in [Rational(1, 3), Integer(5), I, Rational(-7, 2)]:
+        for prec in (53, 120):
+            vr, ve = rc.numeric_value(rc.roundtrip(sinc(v)), prec), finite(numeric_value(sinc(v), prec + 200))
+            assert (vr is None) == (ve is None), v
+            if ve is not None:
+                assert close(vr, ve, prec), (v, prec)
+    for e, k in [(sinc(x), 6), (sinc(2*x), 4), (sinc(x)**2, 5)]:
+        got = rc.logic_call('series', [Symbol('series'), e, x, Integer(0), Integer(k), Symbol('+')])
+        assert str(got) == str(e.series(x, 0, k)), e
+    from sympy_extras.functions import sin
+    for e, target in [(sinc(x), 'sin'), (sinc(x), 'jn'), (sin(x), 'sinc')]:
+        got = rc.logic_call('rewrite', [e, Symbol(target), Integer(1)])
+        assert str(got) == str(e.rewrite(target)), (e, target)
