@@ -1150,19 +1150,23 @@ fn fraction<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, 
 #[pyfunction]
 #[pyo3(signature = (e, deep=true))]
 fn expand_mul<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool) -> PyResult<Bound<'py, PyAny>> {
-    to_python(
-        py,
-        &rust_core::function::expand_mul(&from_python(e)?, deep).map_err(crate::convert::err)?,
-    )
+    with_floats(|| {
+        to_python(
+            py,
+            &rust_core::function::expand_mul(&from_python(e)?, deep).map_err(crate::convert::err)?,
+        )
+    })
 }
 
 #[pyfunction]
 #[pyo3(signature = (e, deep=true))]
 fn expand_multinomial<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool) -> PyResult<Bound<'py, PyAny>> {
-    to_python(
-        py,
-        &rust_core::function::expand_multinomial(&from_python(e)?, deep).map_err(crate::convert::err)?,
-    )
+    with_floats(|| {
+        to_python(
+            py,
+            &rust_core::function::expand_multinomial(&from_python(e)?, deep).map_err(crate::convert::err)?,
+        )
+    })
 }
 
 macro_rules! unary {
@@ -1411,6 +1415,10 @@ fn together<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool, fraction: b
 /// `diff(e, *spec)`: symbols, a symbol and a count, or `(symbol, n)`.
 #[pyfunction(signature = (e, *spec))]
 fn diff<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, spec: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
+    with_floats(|| diff_inner(py, e, spec))
+}
+
+fn diff_inner<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, spec: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
     let mut counts: Vec<(Basic, u64)> = Vec::new();
     for item in spec.iter() {
         if let Ok(n) = item.extract::<u64>() {
@@ -1433,6 +1441,10 @@ fn diff<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, spec: &Bound<'py, PyTuple>)
 /// `e.subs(old, new)`, `e.subs([(old, new), ...])` or `e.subs({old: new})`.
 #[pyfunction(signature = (e, *args))]
 fn subs<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
+    with_floats(|| subs_inner(py, e, args))
+}
+
+fn subs_inner<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, args: &Bound<'py, PyTuple>) -> PyResult<Bound<'py, PyAny>> {
     use sympy_extras_core::core::subs as s;
     let expr: Basic = from_python(e)?;
     let result = if args.len() == 2 {
@@ -1985,10 +1997,7 @@ fn expand<'py>(
         trig,
         func,
     };
-    to_python(
-        py,
-        &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?,
-    )
+    with_floats(|| to_python(py, &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?))
 }
 
 /// The operations of `Poly(e, *gens)` and `Poly(other, *gens)` as

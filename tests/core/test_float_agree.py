@@ -157,3 +157,48 @@ def test_float_printing_agrees(rust: Any, seed: int) -> None:
 def Integer_(n: int) -> Any:
     from sympy_extras.core.numbers import Integer
     return Integer(n)
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_float_expand_diff_subs_agree(rust: Any, seed: int) -> None:
+    """expand (and expand_mul, expand_multinomial), diff and subs of
+    random expressions with floats, against the Python core."""
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.core.function import diff, expand, expand_mul, expand_multinomial
+    rc = load("sympy_extras_rs.core")
+    rng = random.Random(stable_seed("float ops", seed))
+    x, y = Symbol('x'), Symbol('y')
+    pool = atoms() + [random_float(rng) for _ in range(6)]
+    exprs: list[Any] = []
+    for _ in range(30):
+        name, arity = rng.choice(operations())
+        args = [rng.choice(pool) for _ in range(arity)]
+        if name == "pow":
+            args[1] = rng.choice(atoms()[:8])
+        try:
+            e = python_function(name)(*args)
+        except (ZeroDivisionError, ValueError, TypeError, ArithmeticError, NotImplementedError):
+            continue
+        if e.count_ops() < 25:
+            pool.append(e)
+            exprs.append(e)
+    compared = 0
+    for e in exprs:
+        if not any(getattr(a, 'is_Float', False) for a in e.atoms()):
+            continue
+        f = random_float(rng)
+        checks: list[tuple[Any, Any]] = [
+            (lambda: rc.expand(e), lambda: expand(e)), (lambda: rc.expand_mul(e), lambda: expand_mul(e)),
+            (lambda: rc.expand_multinomial(e), lambda: expand_multinomial(e)),
+            (lambda: rc.diff(e, (x, 1)), lambda: diff(e, x)), (lambda: rc.diff(e, (y, 1)), lambda: diff(e, y)),
+            (lambda: rc.subs(e, x, f), lambda: e.subs(x, f)), (lambda: rc.subs(e, x, y + f), lambda: e.subs(x, y + f)),
+            (lambda: rc.subs(e, y, Integer(2)), lambda: e.subs(y, Integer(2)))]
+        for got_f, expected_f in checks:
+            expected = expected_f()
+            try:
+                got = got_f()
+            except NotImplementedError:
+                continue
+            compared += 1
+            assert shape(got) == shape(expected) and str(got) == str(expected), (e, got, expected)
+    assert compared >= 20, compared
