@@ -991,6 +991,52 @@ fn sech_kernel() -> PolyResult<Kernel> {
     Ok(kernel("1/cosh(x)", q, vec![], positive_real(beta())?, 1))
 }
 
+/// `(sqrt(1 + x) + 1)**a/sqrt(1 + x)` (`sign` 1) and `(sqrt(1 + x) -
+/// 1)**a/sqrt(1 + x)` (`sign` -1), by `x = sinh(2*v)**2`: Beta functions
+/// (Gradshteyn-Ryzhik 3.512.2), both positive for real `a` and `s`
+/// (`_shifted_root_kernel`; SymPy's expected transform of the second
+/// carried a factor `(-1)**(a + 1)`).
+fn shifted_root_kernel(a: &Basic, sign: i64) -> PolyResult<Kernel> {
+    let one_minus_a: Basic = s2(&int(1), a)?;
+    let upper: Basic = d2(&one_minus_a, &int(2))?;
+    if sign > 0 {
+        let q = GammaQuotient::new(
+            pw(&int(2), a)?,
+            vec![p(int(2), int(2))],
+            vec![p(int(0), int(1)), p(one_minus_a.clone(), int(-2))],
+            vec![p(one_minus_a, int(-1))],
+            int(0),
+            upper,
+            boolean(true),
+            int(1),
+        )?;
+        return Ok(kernel(
+            "(sqrt(1 + x) + 1)**a/sqrt(1 + x)",
+            q,
+            vec![a.clone()],
+            positive_real(beta())?,
+            0,
+        ));
+    }
+    let q = GammaQuotient::new(
+        pw(&int(2), a)?,
+        vec![p(int(2), int(2))],
+        vec![p(a.clone(), int(1)), p(one_minus_a, int(-2))],
+        vec![p(int(1), int(-1))],
+        neg(a)?,
+        upper,
+        boolean(true),
+        int(1),
+    )?;
+    Ok(kernel(
+        "(sqrt(1 + x) - 1)**a/sqrt(1 + x)",
+        q,
+        vec![a.clone()],
+        positive_real(beta())?,
+        0,
+    ))
+}
+
 /// The kernel of a name in the table (`KERNELS[name]`).
 pub fn named_kernel(name: &str) -> PolyResult<Kernel> {
     match name {
@@ -1583,6 +1629,64 @@ fn bessel_products(factors: Vec<Basic>, x: &Basic) -> PolyResult<(Vec<Basic>, Op
     Ok((factors, None))
 }
 
+/// `(sqrt(n + m*x**g) + c)**a/sqrt(n + m*x**g)` with `c**2 = n`, `n > 0`
+/// and `c` of a known sign taken out of the factors: `Abs(c)**(a - 1)`
+/// times the kernel of [`shifted_root_kernel`] at `u = (m/n)*x**g`
+/// (`_shifted_roots`).
+fn shifted_roots(factors: Vec<Basic>, x: &Basic) -> PolyResult<(Vec<Basic>, Option<Match>)> {
+    let minus_half: Basic = neg(&half())?;
+    for (i, factor) in factors.iter().enumerate() {
+        if !factor.is_pow()
+            || !factor.args()[0].is_add()
+            || factor.args()[0].args().len() != 2
+            || factor.args()[1].has(x)
+        {
+            continue;
+        }
+        let terms: &[Basic] = factor.args()[0].args();
+        for (shift, root) in [(&terms[0], &terms[1]), (&terms[1], &terms[0])] {
+            if shift.has(x) || !root.is_pow() || root.args()[1] != half() || !root.args()[0].is_add() {
+                continue;
+            }
+            let radicand: &Basic = &root.args()[0];
+            let (constant, rest) = crate::core::expr::as_independent(radicand, x, true)?;
+            let inner: Option<(Basic, Basic)> = positive_monomial(&rest, x)?;
+            let sign: i64 = if is(shift, Predicate::positive) == Some(true) {
+                1
+            } else if is(shift, Predicate::negative) == Some(true) {
+                -1
+            } else {
+                0
+            };
+            let Some(inner) = inner else {
+                continue;
+            };
+            if sign == 0
+                || is(&constant, Predicate::positive) != Some(true)
+                || crate::core::function::expand_default(&s2(&pw(shift, &int(2))?, &constant)?)? != int(0)
+            {
+                continue;
+            }
+            for (j, other) in factors.iter().enumerate() {
+                if j != i && other.is_pow() && other.args()[0] == *radicand && other.args()[1] == minus_half {
+                    let left: Vec<Basic> = factors
+                        .iter()
+                        .enumerate()
+                        .filter(|(k, _)| *k != i && *k != j)
+                        .map(|(_, f)| f.clone())
+                        .collect();
+                    let exponent: &Basic = &factor.args()[1];
+                    let mut found: Match =
+                        matched(shifted_root_kernel(exponent, sign)?, d2(&inner.0, &constant)?, inner.1);
+                    found.constant = pw(&m2(&int(sign), shift)?, &s2(exponent, &int(1))?)?;
+                    return Ok((left, Some(found)));
+                }
+            }
+        }
+    }
+    Ok((factors, None))
+}
+
 fn erfc_exp(factors: Vec<Basic>, x: &Basic) -> PolyResult<(Vec<Basic>, Option<Match>)> {
     for (i, f) in factors.iter().enumerate() {
         if func(f) == Some(Function::Erfc) && f.args().len() == 1 {
@@ -1659,6 +1763,11 @@ pub fn decompose_integrand(f: &Basic, x: &Basic, cutoff: Option<&str>) -> PolyRe
     }
     if factors.iter().any(|e| func(e) == Some(Function::Erfc)) {
         let (rest, found) = erfc_exp(factors, x)?;
+        factors = rest;
+        combined.extend(found);
+    }
+    if cutoff.is_none() && factors.iter().filter(|e| e.is_pow() && e.has(x)).count() >= 2 {
+        let (rest, found) = shifted_roots(factors, x)?;
         factors = rest;
         combined.extend(found);
     }

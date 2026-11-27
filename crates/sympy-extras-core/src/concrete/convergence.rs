@@ -683,6 +683,11 @@ fn decreasing_to_zero(b: &Basic, ctx: &Context) -> C {
             None => return Ok(None),
             Some(true) => {}
         }
+        if parameters(b, &c.n).is_empty() && crate::series::limitseq::is_exp_log(b, &c.n, false)? {
+            // a function of exponentials and logarithms is monotone from
+            // some point on: with the limit 0 its absolute value decreases
+            return Ok(Some(true_()));
+        }
         let difference: Basic = sub(&replaced(b, &[(c.n.clone(), add(&[c.n.clone(), int(1)])?)])?, b)?;
         if c.eventually(&rel(RelOp::Le, &difference, &Basic::zero())?)? == Some(true) {
             return Ok(Some(true_()));
@@ -752,17 +757,76 @@ fn ratio_test(term: &Basic, ctx: &Context) -> C {
     let Some(r) = limit(&ratio(term, ctx, false)?, ctx, false)? else {
         return root_test(term, ctx);
     };
+    let boundary = |c2: &Context| -> C {
+        // a function of exponentials and logarithms against the scale of
+        // the iterated logarithms first
+        if parameters(term, &c2.n).is_empty() && crate::series::limitseq::is_exp_log(term, &c2.n, false)? {
+            if let Some(found) = logarithmic_comparison(term, c2)? {
+                return Ok(Some(found));
+            }
+        }
+        raabe_test(term, c2)
+    };
     let verdict = |value: &Basic, c: &Context| -> C {
-        compare_with_one(
-            value,
-            c,
-            Some(false_()),
-            Some(true_()),
-            &|c2: &Context| raabe_test(term, c2),
-            term,
-        )
+        compare_with_one(value, c, Some(false_()), Some(true_()), &boundary, term)
     };
     by_cases(&r, ctx, &verdict)
+}
+
+/// How many iterated logarithms the comparison scale has
+/// (`_LOGARITHMIC_LEVELS`).
+const LOGARITHMIC_LEVELS: usize = 3;
+
+/// The limit comparison with the scale of the iterated logarithms
+/// (Bertrand's series and those of Abel and Dini) for terms without
+/// parameters: with `P_j = n*log(n)*...*log_j(n)`, divergence when
+/// `term*P_j` has a limit which is not zero, absolute convergence when
+/// `term*P_j*log_j(n)` has a finite limit, the next level when the former
+/// is 0 and the latter infinite (`_logarithmic_comparison`).
+fn logarithmic_comparison(term: &Basic, ctx: &Context) -> C {
+    if !parameters(term, &ctx.n).is_empty() {
+        return Ok(None);
+    }
+    let unusable = |v: &Basic| matches!(v.head(), Head::Piecewise | Head::AccumBounds | Head::NaN);
+    let infinite = |v: &Basic| matches!(v.head(), Head::Infinity | Head::NegativeInfinity);
+    let mut scale: Basic = ctx.n.clone();
+    let mut iterated: Basic = ctx.n.clone();
+    for _ in 0..LOGARITHMIC_LEVELS {
+        iterated = crate::functions::elementary::exponential::log(&iterated)?;
+        scale = mul(&[scale, iterated.clone()])?;
+        let Some(slow) = limit(&mul(&[term.clone(), scale.clone()])?, ctx, true)? else {
+            return Ok(None);
+        };
+        if unusable(&slow) {
+            return Ok(None);
+        }
+        if infinite(&slow) {
+            return Ok(Some(false_()));
+        }
+        if crate::core::assumptions::is_number(&slow)
+            && is(&slow, Predicate::finite) == Some(true)
+            && is(&slow, Predicate::real) == Some(true)
+            && is(&slow, Predicate::zero) == Some(false)
+        {
+            return Ok(Some(false_()));
+        }
+        if is(&slow, Predicate::zero) != Some(true) {
+            return Ok(None);
+        }
+        let Some(fast) = limit(&mul(&[term.clone(), scale.clone(), iterated.clone()])?, ctx, true)? else {
+            return Ok(None);
+        };
+        if unusable(&fast) {
+            return Ok(None);
+        }
+        if crate::core::assumptions::is_number(&fast) && is(&fast, Predicate::finite) == Some(true) {
+            return Ok(Some(true_()));
+        }
+        if !infinite(&fast) {
+            return Ok(None);
+        }
+    }
+    Ok(None)
 }
 
 fn root_test(term: &Basic, ctx: &Context) -> C {
@@ -1117,6 +1181,9 @@ fn last_resort(term: &Basic, ctx: &Context) -> C {
         }
     }
     if let Some(found) = dirichlet_test(term, ctx)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = logarithmic_comparison(term, ctx)? {
         return Ok(Some(found));
     }
     if let Some(found) = integral_test(term, ctx)? {

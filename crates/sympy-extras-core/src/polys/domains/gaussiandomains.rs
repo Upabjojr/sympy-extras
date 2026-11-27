@@ -358,7 +358,10 @@ impl Domain for GaussianIntegerRing {
     }
 
     fn to_str(&self, a: &GaussianInteger) -> String {
-        a.to_string()
+        match self.to_expr(a) {
+            Ok(e) => e.to_string(),
+            Err(_) => a.to_string(),
+        }
     }
 }
 
@@ -530,7 +533,10 @@ impl Domain for GaussianRationalField {
     }
 
     fn to_str(&self, a: &GaussianRational) -> String {
-        a.to_string()
+        match self.to_expr(a) {
+            Ok(e) => e.to_string(),
+            Err(_) => a.to_string(),
+        }
     }
 }
 

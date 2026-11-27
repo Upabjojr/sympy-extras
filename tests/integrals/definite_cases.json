@@ -1390,5 +1390,71 @@
 "(t, 0, 1)",
 "None",
 []
+],
+[
+"floor(x)",
+"(x, 0, Symbol('n', integer=True, positive=True))",
+"None",
+[]
+],
+[
+"floor(x)",
+"(x, 0, Symbol('a', real=True))",
+"Symbol('a', real=True) > 0",
+[]
+],
+[
+"floor(x)",
+"(x, 0, p)",
+"p > 0",
+[]
+],
+[
+"floor(x)",
+"(x, 0, p)",
+"None",
+[]
+],
+[
+"frac(x)",
+"(x, 0, Symbol('a', real=True))",
+"Symbol('a', real=True) > 0",
+[]
+],
+[
+"floor(x)*frac(x)**2",
+"(x, -Symbol('n', integer=True, positive=True), Symbol('n', integer=True, positive=True))",
+"None",
+[]
+],
+[
+"x*ceiling(2*x + 1)",
+"(x, Symbol('a', real=True), Symbol('b', real=True))",
+"None",
+[]
+],
+[
+"floor(-x/3 + 1)**2",
+"(x, 0, Symbol('a', real=True))",
+"None",
+[]
+],
+[
+"exp(-s*x)*log(x + 1)",
+"(x, 0, oo)",
+"s > 0",
+[]
+],
+[
+"exp(-s*x)*Shi(x)",
+"(x, 0, oo)",
+"s > 1",
+[]
+],
+[
+"exp(-s*x)*Chi(x)",
+"(x, 0, oo)",
+"s > 1",
+[]
 ]
 ]

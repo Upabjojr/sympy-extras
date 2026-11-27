@@ -964,7 +964,46 @@ fn is_zero_value(z: &Complex) -> bool {
 }
 
 /// mpmath's `ei(z) = EulerGamma + (log(z) - log(1/z))/2 + sum z**k/(k*k!)`.
+/// Whether the real argument is large enough for the asymptotic series
+/// of `Ei` to reach `wp` bits: its smallest term is about `exp(-|x|)`.
+fn asymptotic_ei_applies(z: &Complex, wp: usize) -> bool {
+    parts(z).1 == Real::ZERO && modulus(z) > 0.7 * wp as f64 + 40.0
+}
+
+/// `Ei(x)` of a large real `x` by its asymptotic series `exp(x)/x *
+/// sum(k!/x**k)`, summed to its smallest term (that of `E1(-x)` for a
+/// negative `x`, `Ei(-y) = -E1(y)`), as mpmath does beyond the series: the
+/// power series needs `e*|x|` terms at a precision growing with `|x|`
+/// (`Shi(10**8)` never finished).
+fn ei_asymptotic(z: &Complex, wp: usize) -> Option<Complex> {
+    // mpmath's exponents are unbounded, dashu's are machine words: exp(x)
+    // has no representation beyond them (no panic)
+    if modulus(z) > 1e15 {
+        return None;
+    }
+    let w: usize = wp + 20;
+    let x: Complex = raise(z, w);
+    let mut term: Complex = c_int(1, w);
+    let mut total: Complex = c_int(1, w);
+    let mut previous: f64 = 1.0;
+    let mut k: i64 = 1;
+    loop {
+        term = &(&term * &c_int(k, w)) / &x;
+        let size: f64 = modulus(&term);
+        if size == 0.0 || size > previous || size.log2() < -((w + 10) as f64) || k > 1_000_000 {
+            break;
+        }
+        total = &total + &term;
+        previous = size;
+        k += 1;
+    }
+    Some(&(&x.exp() / &x) * &total)
+}
+
 fn ei_value(z: &Complex, wp: usize) -> Option<Complex> {
+    if !is_zero_value(z) && asymptotic_ei_applies(z, wp) {
+        return ei_asymptotic(z, wp);
+    }
     if is_zero_value(z) || modulus(z) > 2000.0 {
         return None;
     }
@@ -1021,6 +1060,20 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
         Function::Ei => {
             let v: Complex = ei_value(z, wp)?;
             return Some(finish(&v, prec, real));
+        }
+        Function::Shi if asymptotic_ei_applies(z, wp) => {
+            // Shi(x) = (Ei(x) - Ei(-x))/2 for a real x
+            let v: Complex = &(&ei_asymptotic(z, wp)? - &ei_asymptotic(&(-z), wp)?) / &c_int(2, wp);
+            return Some(finish(&v, prec, true));
+        }
+        Function::Chi if asymptotic_ei_applies(z, wp) => {
+            // Chi(x) = (Ei(x) + Ei(-x))/2 for x > 0, and Chi(-x) = Chi(x) + I*pi
+            let size: Complex = if positive { z.clone() } else { -z };
+            let mut v: Complex = &(&ei_asymptotic(&size, wp)? + &ei_asymptotic(&(-&size), wp)?) / &c_int(2, wp);
+            if !positive {
+                v = &v + &complex(real_int(&Int::ZERO, wp), Real::pi(wp));
+            }
+            return Some(finish(&v, prec, positive));
         }
         Function::Si | Function::Shi => {
             let w: usize = wp + bits_for(z, 1.0);

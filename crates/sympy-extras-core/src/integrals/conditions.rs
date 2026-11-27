@@ -543,7 +543,12 @@ fn rational_relation(rel: &Basic) -> R {
     let mut variables: Vec<Basic> = expression.free_symbols().into_iter().collect();
     variables.sort_by_key(|s| s.to_string());
     let (constant, rest) = independent_terms(&expression, &variables)?;
-    if is(&constant, Predicate::rational) != Some(false) || is(&constant, Predicate::real) != Some(true) {
+    if constant.is_rational_class()
+        || !constant.free_symbols().is_empty()
+        || is(&constant, Predicate::real) != Some(true)
+    {
+        // (a constant not known to be irrational is approximated too: the
+        // sampler found no point under a > (tan(1/2)**2 - 1)/(tan(1/2)**2 + 1))
         return Ok(rel.clone());
     }
     match crate::polys::polytools::Poly::new(&rest, &variables) {

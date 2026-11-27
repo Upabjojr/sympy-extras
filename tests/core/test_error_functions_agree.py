@@ -90,3 +90,25 @@ def test_values(rust: Any) -> None:
             for prec in (30, 53, 200):
                 ve, vr = finite(numeric_value(e, prec + 200)), rc.numeric_value(rc.roundtrip(e), prec)
                 assert close(vr, ve, prec), (e, prec)
+
+
+def test_hyperbolic_integrals_at_large_arguments(rust: Any) -> None:
+    """``Shi``, ``Chi`` and ``Ei`` of large real arguments by the asymptotic
+    series of ``Ei``: the power series took 5 s at 10**5 and never finished
+    at 10**8, which hung the quadrature of ``exp(-s*x)*Shi(x)`` over
+    ``(0, oo)``; ``Ei`` beyond 2000 had no value."""
+    import time
+
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.error_functions import Chi, Ei, Shi
+    rc = load("sympy_extras_rs.core")
+    start = time.time()
+    for v in [Integer(100), Integer(150), Integer(3000), Integer(-3000), Integer(-150), Integer(10)**5]:
+        for e in [Shi(v), Chi(v), Ei(v)]:
+            for prec in (53, 120):
+                ve, vr = finite(numeric_value(e, prec + 200)), rc.numeric_value(rc.roundtrip(e), prec)
+                assert (ve is None) == (vr is None), (e, prec)
+                if ve is not None:
+                    assert close(vr, ve, prec), (e, prec)
+    assert time.time() - start < 30

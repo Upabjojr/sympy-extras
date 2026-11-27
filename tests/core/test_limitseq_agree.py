@@ -129,3 +129,31 @@ def test_agrees(case: tuple[str, ...]) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+def _sum_cases() -> list[Basic]:
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import atan, cos, log, sin, sqrt
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    a = Symbol('a', real=True)
+    return [
+        Sum(sin(k)**2, (k, 1, n))/n, Sum(cos(k), (k, 1, n))/n, Sum(sin(k)**2, (k, 1, n))/sqrt(n),
+        Sum(cos(k), (k, 1, n)), Sum(sin(2*k + 1), (k, 1, n))/n, Sum(atan(k), (k, 1, n))/n,
+        Sum(1/k, (k, 1, n))/log(n), Sum(k**2, (k, 1, n))/n**3, Sum(k**a, (k, 1, n))/n**(a + 1),
+        Sum(1/k, (k, 1, n)), Sum(k, (k, 1, n))/(n**2*(2 + cos(n))),
+    ]
+
+
+@pytest.mark.parametrize('i', range(11))
+def test_sums_agree(i: int) -> None:
+    """The sums of the Python work merged from integration22: the sums of
+    sines and cosines in closed form, the denominator of Stolz and Cesaro
+    strictly monotone and unbounded, real parameters in the constants."""
+    e = _sum_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e

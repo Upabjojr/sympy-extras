@@ -750,6 +750,16 @@ fn rat_abs(r: &Rat) -> Rat {
 
 /// A sum with order terms (`Add.flatten`, `_with_orders`): the order
 /// terms contained in others dropped, then the terms contained in an
+/// Whether the order term is known to contain `term`: not when the limit
+/// which decides it depends on the sign of a symbolic exponent (`O(w**3)`
+/// and `w**a`: the term is kept) (`_absorbs`).
+fn absorbs(o: &Basic, term: &Basic) -> PolyResult<bool> {
+    match contains(o, term) {
+        Ok(found) => Ok(found == Some(true)),
+        Err(PolyError::NotImplemented(message)) if !message.starts_with("not ported") => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 /// order term.
 pub fn sum_with_orders(stack: &[Basic]) -> R {
     let mut flat: Vec<Basic> = Vec::new();
@@ -769,7 +779,7 @@ pub fn sum_with_orders(stack: &[Basic]) -> R {
             }
             let mut inside: bool = false;
             for o1 in &order_factors {
-                if contains(o1, &o)? == Some(true) {
+                if absorbs(o1, &o)? {
                     inside = true;
                     break;
                 }
@@ -779,7 +789,7 @@ pub fn sum_with_orders(stack: &[Basic]) -> R {
             }
             let mut kept: Vec<Basic> = vec![o.clone()];
             for o1 in &order_factors {
-                if contains(&o, o1)? != Some(true) {
+                if !absorbs(&o, o1)? {
                     kept.push(o1.clone());
                 }
             }
@@ -810,7 +820,7 @@ pub fn sum_with_orders(stack: &[Basic]) -> R {
     for t in newseq {
         let mut inside: bool = false;
         for o in &order_factors {
-            if contains(o, &t)? == Some(true) {
+            if absorbs(o, &t)? {
                 inside = true;
                 break;
             }
@@ -821,7 +831,7 @@ pub fn sum_with_orders(stack: &[Basic]) -> R {
     }
     terms.extend(order_factors.iter().cloned());
     for o in &order_factors {
-        if contains(o, &coeff)? == Some(true) {
+        if absorbs(o, &coeff)? {
             coeff = Basic::zero();
             break;
         }

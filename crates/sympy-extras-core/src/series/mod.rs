@@ -8,3 +8,4 @@ pub mod limitseq;
 pub mod residues;
 pub mod sequences;
 pub mod series_class;
+pub mod stirling;

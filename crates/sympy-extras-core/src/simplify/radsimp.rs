@@ -736,32 +736,39 @@ fn parse_term(e: &Basic) -> PolyResult<ParsedTerm> {
     Ok((sexpr, rat_expo, sym_expo, deriv))
 }
 
-fn make_expression(terms: &[ParsedTerm]) -> PolyResult<Basic> {
-    let mut product: Vec<Basic> = Vec::new();
-    for (term, rat, sym, deriv) in terms {
-        let mut term: Basic = term.clone();
-        if let Some((var, order)) = deriv {
-            let Some(n) = order.as_rational().filter(|_| is_integer_class(order)).map(numer) else {
-                return Err(crate::error::PolyError::Type("an integer is expected".to_string()));
-            };
-            let n: usize = usize::try_from(&n).unwrap_or(0);
-            for _ in 0..n {
-                term = crate::core::function::derivative_node(&term, &[(var.clone(), 1)]);
-            }
-        }
-        match sym {
-            None => product.push(if is_one(rat) { term } else { pow(&term, rat)? }),
-            Some(s) => product.push(pow(&term, &mul(&[rat.clone(), s.clone()])?)?),
-        }
+/// The factor `source` parsed as `parsed`, written back (`_rebuilt`; not
+/// SymPy's make_expression, which writes the parsed term back as
+/// `term**rat`: the parsed form of `exp(a/4)` is `(exp(a), 1/4)`, and
+/// `exp(a)**(1/4)` is another function of a complex `a`; only a derivative
+/// is rebuilt, as the chain of first derivatives the patterns are parsed
+/// to).
+fn rebuilt(parsed: &ParsedTerm, source: &Basic) -> PolyResult<Basic> {
+    let (term, rat, sym, deriv) = parsed;
+    let Some((var, order)) = deriv else {
+        return Ok(source.clone());
+    };
+    let Some(n) = order.as_rational().filter(|_| is_integer_class(order)).map(numer) else {
+        return Err(crate::error::PolyError::Type("an integer is expected".to_string()));
+    };
+    let n: usize = usize::try_from(&n).unwrap_or(0);
+    let mut term: Basic = term.clone();
+    for _ in 0..n {
+        term = crate::core::function::derivative_node(&term, &[(var.clone(), 1)]);
     }
-    mul(&product)
+    match sym {
+        None => Ok(if is_one(rat) { term } else { pow(&term, rat)? }),
+        Some(s) => pow(&term, &mul(&[rat.clone(), s.clone()])?),
+    }
 }
 
 fn matches_pattern(e: &Basic, pattern: &Basic) -> PolyResult<bool> {
     Ok(crate::core::matching::match_pattern(e, pattern, &[], false)?.is_some())
 }
 
-type Parsed = (Vec<ParsedTerm>, Vec<ParsedTerm>, Option<Basic>, bool);
+// (the positions in terms of the terms left over and of the terms matched,
+// where SymPy returns the parsed terms: the caller writes them back from
+// their sources)
+type Parsed = (Vec<usize>, Vec<usize>, Option<Basic>, bool);
 
 fn parse_expression(terms: &[Option<ParsedTerm>], pattern: &Basic, exact: bool) -> PolyResult<Option<Parsed>> {
     let pattern_args: Vec<Basic> = factors_of(pattern);
@@ -770,7 +777,7 @@ fn parse_expression(terms: &[Option<ParsedTerm>], pattern: &Basic, exact: bool) 
     }
     let parsed_pattern: Vec<ParsedTerm> = pattern_args.iter().map(parse_term).collect::<PolyResult<_>>()?;
     let mut pending: Vec<Option<ParsedTerm>> = terms.to_vec();
-    let mut elems: Vec<ParsedTerm> = Vec::new();
+    let mut elems: Vec<usize> = Vec::new();
     let mut common_expo: Option<Basic> = None;
     let mut has_deriv: bool = false;
     for (elem, e_rat, e_sym, e_ord) in &parsed_pattern {
@@ -800,7 +807,7 @@ fn parse_expression(terms: &[Option<ParsedTerm>], pattern: &Basic, exact: bool) 
                 } else if e_rat != t_rat || e_ord != t_ord {
                     continue;
                 }
-                elems.push(current);
+                elems.push(j);
                 pending[j] = None;
                 matched = true;
                 break;
@@ -811,7 +818,12 @@ fn parse_expression(terms: &[Option<ParsedTerm>], pattern: &Basic, exact: bool) 
         }
     }
     Ok(Some((
-        pending.into_iter().flatten().collect(),
+        pending
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.is_some())
+            .map(|(j, _)| j)
+            .collect(),
         elems,
         common_expo,
         has_deriv,
@@ -1008,19 +1020,17 @@ fn collect_inner(
             .collect();
         let mut args: Vec<Basic> = crate::core::sorting::ordered(c);
         args.extend(nc);
-        let mut terms: Vec<Option<ParsedTerm>> = args
-            .iter()
-            .map(|i| parse_term(i).map(Some))
-            .collect::<PolyResult<_>>()?;
+        let mut parsed: Vec<ParsedTerm> = args.iter().map(parse_term).collect::<PolyResult<_>>()?;
         let mut small_first: bool = true;
         let mut placed: bool = false;
         for symbol in &syms {
             if is_derivative(symbol) && small_first {
-                terms.reverse();
+                parsed.reverse();
+                args.reverse();
                 small_first = !small_first;
             }
-            let Some((rest_terms, elems, _, has_deriv)) = parse_expression(&terms, symbol, exact.unwrap_or(false))?
-            else {
+            let terms: Vec<Option<ParsedTerm>> = parsed.iter().cloned().map(Some).collect();
+            let Some((rest, elems, _, has_deriv)) = parse_expression(&terms, symbol, exact.unwrap_or(false))? else {
                 continue;
             };
             if is_false(symbol, Predicate::commutative) {
@@ -1029,19 +1039,17 @@ fn collect_inner(
                 ));
             }
             let index: Basic = if !has_deriv {
-                let mut margs: Vec<Basic> = Vec::new();
-                for elem in &elems {
-                    let expo: Basic = match &elem.2 {
-                        None => elem.1.clone(),
-                        Some(s) => mul(&[elem.1.clone(), s.clone()])?,
-                    };
-                    margs.push(pow(&elem.0, &expo)?);
-                }
-                mul(&margs)?
+                mul(&elems.iter().map(|j| args[*j].clone()).collect::<Vec<Basic>>())?
             } else {
-                make_expression(&elems)?
+                mul(&elems
+                    .iter()
+                    .map(|j| rebuilt(&parsed[*j], &args[*j]))
+                    .collect::<PolyResult<Vec<Basic>>>()?)?
             };
-            let remaining: Basic = expand_power_base(&make_expression(&rest_terms)?)?;
+            let remaining: Basic = expand_power_base(&mul(&rest
+                .iter()
+                .map(|j| rebuilt(&parsed[*j], &args[*j]))
+                .collect::<PolyResult<Vec<Basic>>>()?)?)?;
             let index: Basic = expand_power_base(&index)?;
             match collected.iter().position(|(k, _)| *k == index) {
                 Some(p) => collected[p].1.push(remaining),

@@ -250,6 +250,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         e = crate::core::function::doit(&e)?;
         z0 = crate::core::function::doit(&z0)?;
     }
+    e = terminating_hypergeometric(&e, &z)?;
     if e == z {
         return Ok(z0);
     }
@@ -261,6 +262,21 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
     }
     if has_infinities(&e) {
         return Ok(node.clone());
+    }
+    if matches!(z0.head(), Head::Infinity)
+        && e.preorder().iter().any(|n| {
+            matches!(
+                n.head(),
+                Head::Function(Function::Gamma | Function::Factorial | Function::Binomial)
+            )
+        })
+    {
+        // a product of gamma functions by the first term of Stirling's
+        // series: Gruntz's algorithm on exp(loggamma) took 12 s for
+        // sqrt(n)*binomial(2*n, n)/4**n
+        if let Some(stirling) = crate::series::stirling::stirling_limit(&e, &z)? {
+            return Ok(stirling);
+        }
     }
     if is_order(&e) {
         let (expr, limits) = crate::core::order::parts(&e);
@@ -375,7 +391,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                     }
                     return Ok(Basic::zoo());
                 }
-                return Err(PolyError::NotImplemented(format!("Not sure of sign of {}", ex)));
+                return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", ex)));
             }
         }
     }
@@ -407,10 +423,47 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
             if !m.starts_with(crate::error::NOT_PORTED_PREFIX)
                 && (variable_in_parameters(&e, &z) || unbounded_hypergeometric(&e, &z, &z0, &dir)?) =>
         {
+            if matches!(z0.head(), Head::Infinity)
+                && is(&z, Predicate::positive) != Some(true)
+                && variable_in_parameters(&e, &z)
+            {
+                // at +oo the variable is positive: sqrt(1/z)*sqrt(z), the
+                // coefficient of the leading term of sqrt(x)*(hyper((1,),
+                // (sqrt(x),), 1) - 1), is 1 for a positive symbol only
+                let name: String = match z.head() {
+                    Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+                    _ => z.to_string(),
+                };
+                let positive: Basic = Dummy::new(&name, &[(Predicate::positive, true)]).0;
+                let moved: Basic = crate::core::subs::subs(&e, &z, &positive)?;
+                let retried: Basic = doit(&limit_node(&moved, &positive, &z0, &dir)?, false)?;
+                if !retried.has(&positive) {
+                    return Ok(retried);
+                }
+            }
             Ok(node.clone())
         }
         Err(err) => Err(err),
     }
+}
+
+/// `e` with the hypergeometric functions which are polynomials (an upper
+/// parameter is a nonpositive integer) and whose parameters do not depend
+/// on `z` written as these polynomials (`_terminating_hypergeometric`).
+fn terminating_hypergeometric(e: &Basic, z: &Basic) -> R {
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for h in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
+        if h.args()[0].has(z) || h.args()[1].has(z) {
+            continue;
+        }
+        if let Some(value) = crate::functions::special::hyper::terminating_value(&h)? {
+            rules.insert(h, value);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
 }
 
 /// Whether a function of `e` has `z` in an argument which is not an

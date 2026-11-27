@@ -160,3 +160,39 @@ def test_lseries(i: int) -> None:
     for x0, d in [(0, '+'), (1, '+'), (0, '-')]:
         agree(lambda: tuple(islice(e.lseries(x, x0, d), 5)),
               lambda: tuple(call('lseries', e, x, Integer(x0), Symbol(d), Integer(5)).args))
+
+
+# the Python work merged from integration22: an exponent with a symbol of
+# unknown sign (UnknownSignError: the expression itself, the incomparable
+# orders, the order reached), and Stirling's series of products of gamma
+# functions at infinity
+from sympy_extras.functions import binomial, factorial, gamma  # noqa: E402
+
+_w, _b = Symbol('w'), Symbol('b')
+_bp = Symbol('bp', positive=True)
+_np = Symbol('np')
+
+SYMBOLIC_EXPONENTS: list[Basic] = [
+    exp(_w**_b), _w**_b*exp(_w), 1/(1 - _w**_bp), exp(_w)/_w**_bp, exp(_w**_bp), _w**_b + _w,
+]
+
+
+@pytest.mark.parametrize('i', range(len(SYMBOLIC_EXPONENTS)))
+def test_series_symbolic_exponents(i: int) -> None:
+    e = SYMBOLIC_EXPONENTS[i]
+    for n in (1, 3):
+        agree(lambda: e.series(_w, 0, n, '+'), lambda: call('series', e, _w, Integer(0), Integer(n), Symbol('+')))
+
+
+STIRLING: list[Basic] = [
+    binomial(2*_np, _np)/4**_np, gamma(_np), gamma(_np + 1)/(_np*gamma(_np - 1)), factorial(_np),
+    gamma(_np + 1)/gamma(_np), gamma(2*_np)/gamma(_np)**2, gamma(_np + Rational(1, 2))/gamma(_np),
+    sqrt(_np)*binomial(2*_np, _np)/4**_np, gamma(_np)/3**_np, factorial(2*_np)/(factorial(_np)**2*4**_np),
+]
+
+
+@pytest.mark.parametrize('i', range(len(STIRLING)))
+def test_stirling_series(i: int) -> None:
+    e = STIRLING[i]
+    for n in (1, 2, 3):
+        agree(lambda: e.series(_np, oo, n), lambda: call('series', e, _np, oo, Integer(n), Symbol('+')))

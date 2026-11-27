@@ -102,6 +102,14 @@ CASES: list[tuple[str, str, str]] = [
     ('x**k/(x + 3)', 'x', 'None'),
     ('x*besselk(0, x)**2', 'x', 'None'),
     ('x*exp(-x)', 'x', "'upper'"),
+    # the shifted roots of the Python work merged from integration22
+    ('(sqrt(1 + x) + 1)**a/sqrt(1 + x)', 'x', 'None'),
+    ('(sqrt(1 + x) - 1)**a/sqrt(1 + x)', 'x', 'None'),
+    ('x**2*(sqrt(4 + x**2) + 2)**3/sqrt(4 + x**2)', 'x', 'None'),
+    ('(sqrt(9 + 2*x) - 3)**(1/2)/sqrt(9 + 2*x)', 'x', 'None'),
+    ('(sqrt(1 + x) + 1)**a/sqrt(1 + x)', 'x', 's'),
+    ('(sqrt(1 + x) - 1)**a/sqrt(1 + x)', 'x', 's'),
+    ('x*(sqrt(4 + x) + 2)**(-3)/sqrt(4 + x)', 'x', 's'),
 ]
 
 

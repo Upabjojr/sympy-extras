@@ -161,6 +161,15 @@ pub fn ceiling_int(e: &Basic) -> PolyResult<i64> {
         Some(r) if c.is_integer_value() => {
             i64::try_from(&numer(r)).map_err(|_| value_error("an order too large".to_string()))
         }
+        _ if !e.free_symbols().is_empty() => {
+            // the number of terms of exp(w**b) to O(w**3) is 3/b for a
+            // positive symbol b: no expansion with a number of terms holds
+            // for all its values (UnknownSignError)
+            Err(crate::error::unknown_sign(format!(
+                "the number of terms depends on the symbols of {}",
+                e
+            )))
+        }
         _ => Err(PolyError::Type(format!("the order {} is not a number", e))),
     }
 }
@@ -777,16 +786,41 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
     }
     let x0: Basic = crate::core::limits::limit(arg, x, &zero, "+")?;
     if !(arg == x && x0 == zero) {
+        use crate::functions::special::hyper::{has_polar, with_parameter_derivatives};
+        use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
         let generic: Basic = match node_generic_nseries(e, x, n, logx)? {
             Some(g) => g,
             None => asymptotic_node_nseries(e, x, n, logx)?,
         };
-        return crate::simplify::hyperexpand::hyperexpand(
-            &generic,
-            false,
-            crate::simplify::hyperexpand::Rewrite::Default,
-            None,
-        );
+        let evaluated: Basic = with_parameter_derivatives(&generic)?;
+        let with_derivatives: bool = evaluated != generic;
+        let generic: Basic = evaluated;
+        let expanded: Basic = hyperexpand(&generic, false, Rewrite::Default, None)?;
+        let depends: bool = e.args()[0].has(x) || e.args()[1].has(x);
+        let undefined: bool = expanded
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity));
+        if depends && undefined {
+            // a closed form in a parameter with a removable singularity
+            return Ok(generic);
+        }
+        if with_derivatives && has_polar(&expanded) && !has_polar(&generic) {
+            // function by function, without those whose closed form is on
+            // another sheet
+            let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+            for h in generic.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
+                let closed: Basic = hyperexpand(&h, false, Rewrite::Default, None)?;
+                if !has_polar(&closed) {
+                    rules.insert(h, closed);
+                }
+            }
+            if rules.is_empty() {
+                return Ok(generic);
+            }
+            return crate::core::function::xreplace_evaluated(&generic, &rules);
+        }
+        return Ok(expanded);
     }
     use crate::functions::combinatorial::factorials::{factorial, rf};
     let mut terms: Vec<Basic> = Vec::new();
@@ -2382,7 +2416,17 @@ fn pow_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
     let mut k: i64 = 1;
     let mut terms: Vec<(Basic, Basic)> = vec![(Basic::zero(), Basic::one())];
     let mut tk: Vec<(Basic, Basic)> = gterms.clone();
-    while yes(&sub(&mul(&[int(k), d.clone()])?, &maxpow)?, Predicate::negative) {
+    loop {
+        let beyond: Basic = sub(&mul(&[int(k), d.clone()])?, &maxpow)?;
+        if !yes(&beyond, Predicate::negative) {
+            if !yes(&beyond, Predicate::nonnegative) {
+                // not SymPy's: the order d of g has a symbol (1/(1 - w**b)
+                // for a positive b), and how many terms g**k lie below the
+                // order asked for depends on its value (UnknownSignError)
+                return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", beyond)));
+            }
+            break;
+        }
         let coeff: Basic = div(
             &crate::functions::combinatorial::factorials::ff(&ex, &int(k))?,
             &crate::functions::combinatorial::factorials::factorial(&int(k))?,
@@ -2466,6 +2510,65 @@ fn direction(x0: &Basic, dir: &str, cdir: &Basic) -> PolyResult<(String, Basic)>
 
 /// The series of `e` at `x = x0` up to `O((x - x0)**n, (x, x0))`
 /// (`series`; `x` the only free symbol when `None`).
+/// The series when the expansion has several order terms, none known to
+/// contain the others (`w**b*exp(w)` with a symbol `b` of unknown sign):
+/// both order terms with the terms which neither is known to contain, the
+/// expansion taken further while an order term is known to be larger than
+/// the one asked for (`_with_incomparable_orders`).
+fn with_incomparable_orders(e: &Basic, first: Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let target: Basic = order_at_zero(&pow(x, &int(n))?, x)?;
+    let mut s1: Basic = first;
+    let mut settled: bool = false;
+    for more in 0..9 {
+        if more > 0 {
+            s1 = eval_nseries(e, x, n + more, logx, cdir)?;
+        }
+        let parts: Vec<Basic> = match get_o(&s1)? {
+            Some(o) => args_of_add(&o).into_iter().filter(is_order).collect(),
+            None => Vec::new(),
+        };
+        let mut larger: bool = false;
+        for part in &parts {
+            if known_larger(&target, part)? {
+                larger = true;
+                break;
+            }
+        }
+        if !larger {
+            settled = true;
+            break;
+        }
+    }
+    if !settled {
+        return Err(not_implemented(&format!("not sure of order of {}", s1)));
+    }
+    if !is_order(&target) {
+        return Ok(s1);
+    }
+    add(&[s1, target])
+}
+
+/// Whether the order term `part` is known not to be contained in `target`
+/// (`_known_larger`).
+fn known_larger(target: &Basic, part: &Basic) -> PolyResult<bool> {
+    if !is_order(target) {
+        return Ok(false);
+    }
+    match crate::core::order::contains(target, part) {
+        Ok(found) => Ok(found == Some(false)),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+fn args_of_add(e: &Basic) -> Vec<Basic> {
+    if e.is_add() {
+        e.args().to_vec()
+    } else {
+        vec![e.clone()]
+    }
+}
+
 pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx: Option<&Basic>, cdir: &Basic) -> R {
     let x: Basic = match x {
         Some(v) => v.clone(),
@@ -2488,6 +2591,13 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     }
     let (dir, cdir) = direction(x0, dir, cdir)?;
     if !is_zero_number(x0) && yes(x0, Predicate::infinite) {
+        if matches!(x0.head(), Head::Infinity) && n >= 1 {
+            // a product of gamma functions: Stirling's series, the
+            // logarithms added before the exponential
+            if let Some(stirling) = crate::series::stirling::stirling_series(e, &x, n)? {
+                return Ok(stirling);
+            }
+        }
         let moved: Basic = subs(e, &x, &div(&cdir, &x)?)?;
         return match series(&moved, Some(&x), &Basic::zero(), n, "+", None, &Basic::one()) {
             Ok(s) => subs(&s, &x, &div(&cdir, &x)?),
@@ -2508,8 +2618,17 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         let rv: Basic = series(&subs(e, &x, &xpos)?, Some(&xpos), x0, n, "+", logx, &cdir)?;
         return subs(&rv, &xpos, &x);
     }
-    let mut s1: Basic = eval_nseries(e, &x, n, logx, &cdir)?;
+    let mut s1: Basic = match eval_nseries(e, &x, n, logx, &cdir) {
+        Ok(s) => s,
+        // exp(w**b) with a symbol b of unknown sign: no expansion holds for
+        // all b; the expression itself, without an order term
+        Err(err) if crate::error::is_unknown_sign(&err) => return Ok(e.clone()),
+        Err(err) => return Err(err),
+    };
     let mut o: Option<Basic> = get_o(&s1)?;
+    if o.as_ref().is_some_and(|v| v.is_add()) {
+        return with_incomparable_orders(e, s1, &x, n, logx, &cdir);
+    }
     if o.as_ref().is_some_and(|v| !is_zero_number(v)) {
         let ngot: Basic = match getn(&s1)? {
             Some(v) => v,
@@ -2529,6 +2648,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
             }
         } else if less(&ngot, &int(n))? {
             let mut done: bool = false;
+            let first: Basic = s1.clone();
             for more in 1..9 {
                 s1 = eval_nseries(e, &x, n + more, logx, &cdir)?;
                 let newn: Basic = match getn(&s1)? {
@@ -2541,10 +2661,10 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
                         &sub(&newn, &ngot)?,
                     )?)?;
                     let Some(p) = predicted.as_rational().filter(|_| predicted.is_integer_value()) else {
-                        return Err(PolyError::Type(format!(
-                            "the number of terms is not an integer: {}",
-                            predicted
-                        )));
+                        // a symbolic exponent, exp(w)/w**b for a positive b:
+                        // the expansion to the order it reached, a true
+                        // statement of a lower order than the one asked for
+                        return Ok(first);
                     };
                     let mut ndo: i64 =
                         n + i64::try_from(&numer(p)).map_err(|_| value_error("too many terms".to_string()))?;

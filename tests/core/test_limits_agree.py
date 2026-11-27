@@ -64,3 +64,25 @@ def test_two_sided() -> None:
         r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+-')]))
         if r != 'SKIP':
             assert r == outcome(lambda: limit(e, x, 0, '+-'))
+
+
+# the Python work merged from integration22: products of gamma functions at
+# infinity by Stirling's series, hypergeometric polynomials written out,
+# and a variable in the parameters taken positive at +oo
+from sympy_extras.functions import binomial, factorial, gamma, hyper  # noqa: E402
+
+LATER_CASES: list[tuple[Basic, Basic]] = [
+    (sqrt(x)*binomial(2*x, x)/4**x, oo), (gamma(x)/3**x, oo), (binomial(2*x, x)/4**x, oo),
+    (gamma(x + 1)/(x*gamma(x)), oo), (factorial(x)/x**x, oo), (gamma(2*x)/gamma(x)**2, oo),
+    (-gamma(x)*2**x, oo), (gamma(x + Rational(1, 2))/(sqrt(x)*gamma(x)), oo),
+    ((hyper((x - 2,), (3,), Rational(1, 2)) - hyper((-2,), (3,), Rational(1, 2)))/x, Integer(0)),
+    (hyper((-3,), (2,), x), Integer(1)), (x*hyper((-2,), (Rational(1, 2),), Rational(1, 3)), oo),
+]
+
+
+@pytest.mark.parametrize('i', range(len(LATER_CASES)))
+def test_later_limit(i: int) -> None:
+    e, p = LATER_CASES[i]
+    r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol('+')]))
+    if r != 'SKIP':
+        assert r == outcome(lambda: limit(e, x, p, '+')), (e, p)

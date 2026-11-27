@@ -67,5 +67,10 @@
 ["sum_convergence", "((-1)**n - 1)/n**2", "n", "None", "1"],
 ["sum_convergence", "(sin(n) + 3)/(n**2 + 1)", "n", "None", "1"],
 ["sum_convergence", "sin(n)*cos(n**2)/n**2", "n", "None", "1"],
-["sum_convergence", "cos(n*x)/n**2", "n", "None", "1"]
+["sum_convergence", "cos(n*x)/n**2", "n", "None", "1"],
+["sum_convergence", "1/(n*log(n + 1))", "n", "None", "1"],
+["sum_convergence", "1/(n*log(n + 1)*log(log(n + 2)))", "n", "None", "1"],
+["sum_convergence", "-3/(n*log(2*n + 1))", "n", "None", "1"],
+["sum_convergence", "1/(n*log(n)*log(log(n))**2)", "n", "None", "3"],
+["sum_convergence", "(-1)**n/log(n + 1)", "n", "None", "1"]
 ]

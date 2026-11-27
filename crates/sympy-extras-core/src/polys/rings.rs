@@ -309,6 +309,40 @@ impl<K: Domain> PartialEq for PolyElement<K> {
     }
 }
 
+/// Whether the printed coefficient `text` is a sum or a difference at its
+/// top level (outside every bracket), so that it needs brackets as a factor
+/// or after a sign: `t + 1`, `1 - sqrt(2)`; not `-t`, `2*t**2`, `1/2`,
+/// `sin(t + 1)` or `1e-05` (`_is_sum_text`).
+fn is_sum_text(text: &str) -> bool {
+    let chars: Vec<char> = text.chars().collect();
+    let mut depth: i64 = 0;
+    for (i, ch) in chars.iter().enumerate() {
+        match ch {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth -= 1,
+            '+' | '-' if depth == 0 => {
+                let before: String = chars[..i].iter().collect();
+                let trimmed: &str = before.trim_end();
+                let Some(last) = trimmed.chars().last() else {
+                    continue;
+                };
+                if !(last.is_alphanumeric() || ")]}_.".contains(last)) {
+                    continue; // a sign: `2*-t`, `t**-1`
+                }
+                if i >= 2
+                    && (chars[i - 1] == 'e' || chars[i - 1] == 'E')
+                    && (chars[i - 2].is_ascii_digit() || chars[i - 2] == '.')
+                {
+                    continue; // the exponent of a float
+                }
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
 impl<K: Domain> fmt::Display for PolyElement<K> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.terms.is_empty() {
@@ -317,8 +351,22 @@ impl<K: Domain> fmt::Display for PolyElement<K> {
         let k: &K = &self.ring.domain;
         for (i, m) in self.monomials().iter().enumerate() {
             let c: &K::Elem = &self.terms[m];
-            let negative: bool = k.is_ordered() && k.is_negative(c);
-            let magnitude: K::Elem = if negative { k.neg(c) } else { c.clone() };
+            // The sign is read from the printed coefficient, never from
+            // the order of the domain: `1 - t` of ZZ[t] is negative there
+            // (its leading coefficient is), yet `- t - 1` is another
+            // polynomial.
+            let mut text: String = k.to_str(c);
+            let mut negative: bool = false;
+            let mut magnitude: K::Elem = c.clone();
+            if text.starts_with('-') {
+                let opposite: K::Elem = k.neg(c);
+                let opposite_text: String = k.to_str(&opposite);
+                if !opposite_text.starts_with('-') {
+                    negative = true;
+                    magnitude = opposite;
+                    text = opposite_text;
+                }
+            }
             let factors: Vec<String> = self
                 .ring
                 .names
@@ -336,7 +384,10 @@ impl<K: Domain> fmt::Display for PolyElement<K> {
             let body: String = if !factors.is_empty() && k.is_one(&magnitude) {
                 factors.join("*")
             } else {
-                let mut parts: Vec<String> = vec![k.to_str(&magnitude)];
+                if text.starts_with('-') || is_sum_text(&text) {
+                    text = format!("({})", text);
+                }
+                let mut parts: Vec<String> = vec![text];
                 parts.extend(factors);
                 parts.join("*")
             };
@@ -715,6 +766,45 @@ mod tests {
             (q[0].to_string(), rem.to_string()),
             ("x".to_string(), "2*x".to_string())
         );
+    }
+
+    #[test]
+    fn signs_read_from_the_printed_coefficients() {
+        // the Python work merged from integration22: a coefficient which is
+        // a sum is bracketed, a negative one gives the sign of the term
+        use crate::polys::domains::gaussiandomains::{GaussianRational, QQ_I};
+        let r = PolyRing::new(QQ_I, names(&["x", "y"]), MonomialOrder::Lex).unwrap();
+        let g = r.gens();
+        let (x, y) = (&g[0], &g[1]);
+        let e = |a: (i64, i64), b: (i64, i64)| GaussianRational::new(rat(a.0, a.1), rat(b.0, b.1));
+        let cases = [
+            (
+                x.mul_ground(&e((1, 1), (2, 1)))
+                    .sub(&y.mul_ground(&e((0, 1), (1, 1))))
+                    .sub(&r.one()),
+                "(1 + 2*I)*x - I*y - 1",
+            ),
+            (y.mul_ground(&e((-1, 1), (-1, 1))).add(x), "x - (1 + I)*y"),
+            (
+                x.mul_ground(&e((-1, 1), (2, 1)))
+                    .add(&y.mul_ground(&e((-3, 1), (0, 1)))),
+                "-(1 - 2*I)*x - 3*y",
+            ),
+            (
+                x.mul_ground(&e((0, 1), (-1, 1)))
+                    .add(&r.one().mul_ground(&e((2, 1), (-1, 1)))),
+                "-I*x + (2 - I)",
+            ),
+            (
+                x.mul_ground(&e((1, 2), (0, 1))).sub(&y.mul_ground(&e((-1, 3), (1, 2)))),
+                "1/2*x + (1/3 - I/2)*y",
+            ),
+        ];
+        for (f, expected) in cases {
+            assert_eq!(f.to_string(), expected);
+        }
+        assert!(is_sum_text("t + 1") && is_sum_text("1 - sqrt(2)"));
+        assert!(!is_sum_text("-t") && !is_sum_text("2*t**2") && !is_sum_text("sin(t + 1)") && !is_sum_text("1e-05"));
     }
 
     #[test]

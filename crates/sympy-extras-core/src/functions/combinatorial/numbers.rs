@@ -328,9 +328,8 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(n.clone());
     }
     if matches!(n.head(), Head::Infinity) {
-        if is_true(&m, Predicate::negative) {
-            return Ok(Basic::nan());
-        }
+        // (SymPy: nan for a negative order; the sum of k**(-m) to infinity
+        // is oo for every real m <= 1, negative or not)
         if truth(&le(&m, &Basic::one())?) == Some(true) {
             return Ok(Basic::oo());
         }

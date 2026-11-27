@@ -272,6 +272,11 @@ fn integral(f: Function, z: &Basic) -> R {
 
 fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
     let (nu, z) = (arg(f, 0), arg(f, 1));
+    if is(&limit0(&z, x)?, Predicate::infinite) == Some(true) {
+        // not SymPy's: at an argument going to an infinity the expansion
+        // of the class; the rewriting below ends in Chi, which has none
+        return generic(f, x, n, logx);
+    }
     if !nu.has(x) {
         if nu == int(1) {
             return Ok(Some(ns0(
