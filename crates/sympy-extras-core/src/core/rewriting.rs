@@ -306,8 +306,13 @@ fn catalan_as_factorial(node: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResu
     Ok(Some(for_nonnegative(mul(&[factorial(&two_n)?, inv(&den)?])?, n, node)?))
 }
 
-fn subfactorial_as_factorial(_: &Basic, _: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
-    Err(not_ported("subfactorial rewritten as factorial (a summation)"))
+// PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:subfactorial._eval_rewrite_as_factorial
+fn subfactorial_as_factorial(_: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
+    let arg: &Basic = &a[0];
+    let i: Basic = crate::core::symbol::Dummy::new("i", &[]).0;
+    let term: Basic = mul(&[pow(&minus_one(), &i)?, pow(&factorial(&i)?, &minus_one())?])?;
+    let sum: Basic = crate::concrete::summations::summation(&term, &(i, int(0), arg.clone()))?;
+    Ok(Some(mul(&[factorial(arg)?, sum])?))
 }
 
 fn rising_as_falling(_: &Basic, a: &[Basic], _: &RewriteHints) -> PolyResult<Option<Basic>> {
