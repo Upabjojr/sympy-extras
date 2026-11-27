@@ -2172,6 +2172,9 @@ pub struct Integrator {
     factored_cache: RefCell<HashMap<Basic, Option<Factored>>>,
     zero_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
     singular_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
+    /// whether the value found is a case analysis in the parameters which
+    /// leaves nothing to another method (`cases_found`)
+    cases_found: std::cell::Cell<bool>,
 }
 
 impl Integrator {
@@ -2191,6 +2194,7 @@ impl Integrator {
             regularize,
             cases,
             factored_cache: RefCell::new(HashMap::new()),
+            cases_found: std::cell::Cell::new(false),
             zero_cache: RefCell::new(HashMap::new()),
             singular_cache: RefCell::new(HashMap::new()),
         }
@@ -3435,6 +3439,20 @@ impl Integrator {
             return Ok(None);
         }
         self.finish(crate::integrals::periodic::mean_value_integral(f, x, a, b)?)
+    }
+
+    fn partial_period(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
+        let found = self.finish(crate::integrals::residues::partial_period_integral(
+            f,
+            x,
+            a,
+            b,
+            &self.assumptions,
+        )?)?;
+        if found.is_some() && depth == 0 {
+            self.cases_found.set(true);
+        }
+        Ok(found)
     }
 
     fn residues(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
@@ -4682,6 +4700,14 @@ impl Integrator {
                 return Ok(Some(found));
             }
         }
+        if !mapped && has_trigonometric(&f) && !whole_periods(a, b)? {
+            // a rational function of sin and cos with a parameter over a
+            // part of a period: the cases of the parameter in real forms,
+            // before the range is cut at poles which move with it
+            if let Some(found) = self.partial_period(&f, x, a, b, depth)? {
+                return Ok(Some(found));
+            }
+        }
         let (singular, found) = self.split_singularities(&f, x, a, b, depth)?;
         if singular
             && depth == 0
@@ -5288,7 +5314,7 @@ pub fn conditional_integral(
             return Ok(Some(found.clone()));
         }
     }
-    if parametric {
+    if parametric || (found.is_some() && integrator.cases_found.get()) {
         return Ok(found);
     }
     let fallback: Option<ConditionalValue> = integrator.last(&f, x, &a, &b, 0)?;

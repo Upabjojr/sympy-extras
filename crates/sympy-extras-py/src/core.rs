@@ -7395,6 +7395,9 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
                 "fourier_integral" => value(rs::fourier_integral(&a[1], &a[2], assumptions, half).map_err(e)?),
                 "keyhole_integral" => value(rs::keyhole_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "period_integral" => value(rs::period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
+                "partial_period_integral" => {
+                    value(rs::partial_period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
                 _ => value(rs::residue_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
             }
         }
