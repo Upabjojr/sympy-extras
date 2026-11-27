@@ -286,7 +286,8 @@ fn contains_rule(s: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         _ if super::fancysets::is_named_set(s) => super::fancysets::named_contains(s, x),
         // SymPy solves the equation of the image: not ported
         Head::ImageSet => None,
-        _ => return Err(not_ported("_contains of this set")),
+        // Set._contains: the Python raises it too
+        _ => return Err(PolyError::NotImplemented(format!("{}._contains", s.class_name()))),
     })
 }
 
@@ -406,7 +407,8 @@ pub fn as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
         }
         Head::Complement => and_(&[as_relational(&s.args()[0], x)?, not_(&as_relational(&s.args()[1], x)?)]),
         Head::ConditionSet => super::conditionset::condition_set_as_relational(s, x)?,
-        _ => return Err(not_ported("as_relational of this set")),
+        // Set.as_relational: the Python raises it too
+        _ => return Err(PolyError::NotImplemented(format!("{}.as_relational", s.class_name()))),
     })
 }
 

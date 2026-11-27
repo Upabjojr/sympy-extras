@@ -17,7 +17,7 @@ use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::core::printing::could_extract_minus_sign;
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::functions::elementary::trigonometric::{cos, sin};
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
@@ -93,7 +93,7 @@ pub fn mathieu_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basi
     if v.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(v.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The conjugate (`MathieuBase._eval_conjugate`): of every argument.

@@ -1072,6 +1072,19 @@ pub fn derivative_counts(e: &Basic) -> Vec<(Basic, u64)> {
 }
 
 /// The unevaluated `Subs(expr, variables, point)`.
+/// The derivative in the argument number `argindex` (from 1) of a
+/// function without its own rule, when that argument is not a symbol
+/// found in no other argument: `Subs(Derivative(f(xi), xi), (xi,), (a,))`
+/// with a fresh dummy `xi_<argindex>` (`DefinedFunction.fdiff`).
+pub fn subs_fdiff(e: &Basic, argindex: usize) -> Basic {
+    let index: usize = argindex - 1;
+    let xi: Basic = crate::core::symbol::Dummy::new(&format!("xi_{}", argindex), &[]).0;
+    let mut args: Vec<Basic> = e.args().to_vec();
+    let a: Basic = std::mem::replace(&mut args[index], xi.clone());
+    let rebuilt: Basic = Basic::new(e.head().clone(), args);
+    subs_node(&derivative_node(&rebuilt, &[(xi.clone(), 1)]), vec![xi], vec![a])
+}
+
 pub fn subs_node(expr: &Basic, variables: Vec<Basic>, point: Vec<Basic>) -> Basic {
     Basic::new(Head::Subs, vec![expr.clone(), tuple(variables), tuple(point)])
 }

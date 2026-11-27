@@ -579,7 +579,7 @@ fn generic_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     if a.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(a.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The derivative in the argument `argindex` (from 1, `fdiff`).

@@ -836,7 +836,7 @@ pub fn integral_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Bas
             if a.is_symbol() && !z.free_symbols().contains(a) {
                 return Ok(crate::core::function::derivative_node(e, &[(a.clone(), 1)]));
             }
-            Err(crate::error::not_ported("a derivative as a Subs"))
+            Ok(crate::core::function::subs_fdiff(e, argindex))
         }
         Function::Ei => div(&exp(z)?, z),
         Function::Si => div(&sin(z)?, z),

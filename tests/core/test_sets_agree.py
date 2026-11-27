@@ -100,3 +100,20 @@ def test_singletons(rust: Any) -> None:
         assert tree(rc.roundtrip(e)) == tree(e)
         assert repr(rc.roundtrip(e)) == repr(e)
     assert rc.logic_call('interval', [-oo, oo]) == s.Reals
+
+
+def test_base_set_errors(rust: Any) -> None:
+    """Set._contains and Set.as_relational, which the classes without a
+    method of their own raise in the Python: SymPy's NotImplementedError in
+    the Rust port too, not a not-ported one (which the agree tests skip)."""
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.sets.sets import FiniteSet, ProductSet, interval
+    rc = load("sympy_extras_rs.core")
+    x = Symbol('x')
+    p = ProductSet(interval(Integer(0), Integer(1)), FiniteSet(Integer(2)))
+    with pytest.raises(NotImplementedError) as expected:
+        p.as_relational(x)
+    with pytest.raises(NotImplementedError) as got:
+        rc.logic_call('as_relational', [p, x])
+    assert 'not ported' not in str(got.value), got.value
+    assert str(expected.value) in str(got.value), (expected.value, got.value)

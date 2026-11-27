@@ -19,7 +19,7 @@ use crate::core::expr::{is, is_true};
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
-use crate::error::{not_ported, value_error, PolyResult};
+use crate::error::{value_error, PolyResult};
 use crate::functions::elementary::complexes::im;
 
 fn node(args: Vec<Basic>) -> Basic {
@@ -98,7 +98,7 @@ pub fn singularity_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     if v.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(v.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The facts (`_eval_facts`).
