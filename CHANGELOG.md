@@ -3970,6 +3970,74 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
+  continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
+  (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`
+  for `-1 < a < 0`: −4.0689 at `a = -1/4`, where the integral of a
+  positive function is `atan(1/sqrt(-a))/sqrt(-a)` = 2.2143. The same
+  over `(0, 2)` (negative for `-4 < a < 0`) and `(1, oo)` (negative for
+  `a < -1`), and `t/(t**2 - a)` over `(0, 1)` and `(0, 2)` came out with
+  an imaginary part `I*pi`. The cause is in `slater`: the logarithmic
+  case of Slater's theorem leaves the G-function to `hyperexpand`, which
+  lifts every factor of the argument to the Riemann surface of the
+  logarithm by itself, so that `-a` is `exp_polar(I*pi)*a`, of argument
+  `2*pi` for a negative `a`, and the function was expanded on the wrong
+  sheet (SymPy's `hyperexpand(meijerg([1], [1, 3/2], [1/2, 1, 1], [],
+  -a))` gives the same). An argument whose lift is not its principal
+  argument for every value of the parameters (more than one factor which
+  is not positive, or a power of one) is now a symbol while the function
+  is expanded and put back afterwards, the polar numbers left in sums
+  projected (`slater._expand_function`); the expansions on the two sides
+  of `|z| = 1` are compared on the principal sheet on both sides
+  (`slater._same_on_both_sides`) and are one formula when they agree:
+  the values above are now `sqrt(-1/a)*atan(sqrt(-1/a))` and
+  `(log(1 - a) - log(-a))/2` under `a < 0`.
+- `sympy_extras.integrals`: **the check which let it through**
+  (sympy-extras#53). `conditions.sample_values` found no values under a
+  condition the solver cannot decide (`Abs(arg(-1/a)) < pi`, the
+  condition of every value of the Marichev method with a real
+  parameter): candidates drawn from the cells which the numbers written
+  in the statements (their opposites and inverses) cut the line into are
+  now tried, complex ones too for the symbols not known to be real, and
+  one at which every statement evaluates to true is returned
+  (`conditions.satisfiable_region` tells a region proved empty from one
+  the solver cannot decide). `definite.verify_numerically` answers
+  `False`, no longer `None`, for a `Piecewise` value with a branch which
+  gives a value in a region no sample is found in, unless the region is
+  proved empty: such a branch is not verified, and a wrong answer is
+  worse than an unevaluated integral. The values of the methods of the
+  package which hold under a condition or have cases in the parameters
+  are now checked against the quadrature under their condition, each
+  case in its own region, before they are returned
+  (`definite._refuted`, a quarter of the time limit); they were not
+  checked at all, the methods being proofs.
+- `sympy_extras.integrals.parametric`: the constant of differentiation
+  under the integral sign **under the condition of the derivative**
+  (sympy-extras#53). `log(t**2 - a)` over `(0, 1)` for a real `a`: the
+  derivative holds under `a < 0`, the constant was fixed by the limit
+  `a -> 0` from the right, across the cut of the primitive, and the
+  value, off by `log(-a)`, was checked at samples `a > 0` only, where it
+  does not hold (it was dropped later for another reason, so that the
+  integral came back unevaluated). The limit at the anchor is now taken
+  from the side on which the condition puts the parameter, and the check
+  samples under the condition (`ParametricIntegrator.verify` takes it):
+  the integral is `-2*a*sqrt(-1/a)*atan(sqrt(-1/a)) - log(-a)/2 +
+  log(a*(a - 1))/2 + log(1 - a)/2 - 2` for `a < 0`.
+- `sympy_extras.integrals.definite`: **no finite value where a pole
+  which could not be placed lies in the range** (sympy-extras#53).
+  `definite_integral(1/(x**2 - a*x + 1), (x, 0, 1))` (and over `(0, oo)`)
+  with a real `a` was `(-log(a + sqrt(a**2 - 4)) + log(2) + I*pi)
+  /sqrt(a**2 - 4)` for every `a`: −0.43 + 1.40 i at `a = 3`, where the
+  pole `(3 - sqrt(5))/2` is in the range and the integral diverges. The
+  poles `a/2 ± sqrt(a**2 - 4)/2`, real for some `a` only, are neither
+  placed against the range nor cases of the parameter, and the value of
+  the methods was checked at samples which did not put one inside. For
+  each such point a sample of the parameters is now looked for at which
+  it is real and in the range, and when the integrand grows like a pole
+  there, the value holds only where the point is outside
+  (`definite._pole_guard`: the condition `(re(p) < a) | (re(p) > b) |
+  Ne(im(p), 0)` for each point `p`), the unevaluated integral being the
+  other branch.
 - `sympy_extras.integrals.residues.period_integral`: wrong conditions
   with two parameters (sympy-extras#53). Under `c > 1`, `1/(c +
   d*cos(x))` over a period was `2*pi/sqrt(c**2 - d**2)` for every real
