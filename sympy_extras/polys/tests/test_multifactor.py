@@ -140,14 +140,14 @@ def test_irreducible_with_huge_coefficients_is_fast() -> None:
     # issue #25: Wang's algorithm looked for the prime above the Mignotte
     # bound (hundreds of digits) before recognising an irreducible
     # polynomial: minutes for coefficients of 800 digits
-    import time
+    from sympy_extras._timeout import clock
     from sympy_extras.polys.rings import PolyElement
     R = PolyRing(ZZ, ['z', 'w'])
     d = 800
     p = PolyElement({(1, 3): 10**d + 1, (0, 2): 10**(d - 1) + 7, (1, 0): 3, (0, 0): 1}, R)
-    start = time.time()
+    start = clock()
     content, factors = zz_factor(p)
-    assert time.time() - start < 5
+    assert clock() - start < 5
     assert content == 1 and factors == [(p, 1)]
     # a reducible one still lifts modulo the prime (smaller coefficients)
     f = PolyElement({(1, 1): 10**100 + 1, (0, 0): 3}, R)

@@ -2,7 +2,7 @@
 expressions of the core; ``test_numeric.py`` tests the SymPy face."""
 from __future__ import annotations
 
-import time
+from sympy_extras._timeout import clock
 
 from sympy_extras._numeric import reliable_complex, reliable_form, reliable_value
 from sympy_extras.core import Integer, Rational, I, Symbol, pi, sqrt
@@ -86,17 +86,17 @@ def test_extreme_magnitudes_are_cheap() -> None:
     # the bug: mpmath converts the denominator of 1e-1737200, an integer of
     # 5.8 million bits, in about a minute; the floats are now built from
     # their mantissa and exponent
-    start = time.perf_counter()
+    start = clock()
     value = reliable_value(exp(-1000000 * x**2 - 50), 30, {x: Integer(2)})
     assert str(value) == '2.27857274099872593085040751845e-1737200'
-    assert time.perf_counter() - start < 10
+    assert clock() - start < 10
 
 
 def test_a_value_which_is_zero_is_not_refined_forever() -> None:
     # x*gamma(x) - gamma(x + 1) is zero: the evaluations at doubling
     # precisions never agree, and stop at four times the precision (the
     # first version doubled four times: gamma at 2400 bits, 1.4 s)
-    start = time.perf_counter()
+    start = clock()
     value = reliable_complex(x * gamma(x) - gamma(x + 1), 40, {x: Rational(-7, 50)})
     assert value is not None and abs(value) < 1e-40
-    assert time.perf_counter() - start < 1.0
+    assert clock() - start < 1.0

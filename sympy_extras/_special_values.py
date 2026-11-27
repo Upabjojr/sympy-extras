@@ -116,10 +116,9 @@ Piecewise((2, Eq(y, 1)), ((y**2 - 1)/log(y), True))
 """
 from __future__ import annotations
 
-import time
 from typing import Callable, Optional, Sequence
 
-from sympy_extras._timeout import attempt, remaining_time
+from sympy_extras._timeout import attempt, clock, remaining_time
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.core.add import Add, add
@@ -175,7 +174,7 @@ class _Deadline:
     the time limits), or no end for ``None``."""
 
     def __init__(self, seconds: Optional[float]) -> None:
-        self.end: Optional[float] = None if seconds is None else time.monotonic() + seconds * settings.time_scale
+        self.end: Optional[float] = None if seconds is None else clock() + seconds * settings.time_scale
 
     def left(self, cap: Optional[float] = None) -> Optional[float]:
         """The seconds left, at most ``cap``; ``None`` for no limit at all
@@ -185,7 +184,7 @@ class _Deadline:
         instead)."""
         if self.end is None:
             return cap
-        left = (self.end - time.monotonic()) / settings.time_scale
+        left = (self.end - clock()) / settings.time_scale
         return left if cap is None else min(cap, left)
 
     def up(self) -> bool:

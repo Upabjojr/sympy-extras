@@ -3970,6 +3970,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **The answers no longer depend on the load of the machine**: the time
+  limits are in the seconds of `sympy_extras._timeout.clock`, the wall
+  clock less the time the thread was kept waiting for a processor by
+  the other processes (on Linux, the run delay of
+  `/proc/self/schedstat`; elsewhere the wall clock, as before). The
+  case `a > 1` of `definite_integral(1/(t**2 - a), (t, 0, 1))` is
+  `(log(sqrt(a) - 1) - log(sqrt(a) + 1))/(2*sqrt(a))`, as a doctest of
+  `docs/integrals.md` has it, but with twenty-five busy processes for
+  each processor it came out as `(-log(sqrt(a) + 1) + log(Abs(sqrt(a) -
+  1)))/(2*sqrt(a))` in every run: the steps which decide the form (the
+  candidates of a cell of the line of the parameter, `refine` and the
+  other simplifications of `tidy`, the limits of a few seconds inside
+  `ask`) take a thirtieth of their limits on a free machine and ran out
+  of them. With a shorter time more forms appear (the value of the
+  case `a < 0` for both cases, `-atanh(1/sqrt(a))/sqrt(a)` from the
+  methods on the whole line). Now a computation which is kept waiting
+  lasts longer by that and finds what it finds on a free machine; a
+  computation which sleeps is not waiting for a processor, and its
+  limit stays that of the wall clock. `time_limit`, `attempt` and
+  `remaining_time` use the clock, and so do the budgets kept by hand
+  (the cases of a parameter in `integrals.definite`, the special values
+  of `_special_values`, the validated quadrature). **Behaviour change**:
+  on a loaded machine a limit of `n` seconds may last longer than `n`
+  seconds of the wall clock. `sympy_extras._testing.simulated_load`
+  makes the clock of a loaded machine for the tests.
 - `sympy_extras.assumptions.solve`: **complex roots against real
   bounds**. `solve(x**3 - a, x, [x > 0, x < 1], domain=Reals)` with a
   positive `a` raised `TypeError: invalid comparison of non-real

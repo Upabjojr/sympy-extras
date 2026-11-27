@@ -81,14 +81,13 @@ from __future__ import annotations
 
 import heapq
 import math
-import time
 from fractions import Fraction
 from typing import Callable, Final, Optional, TypeGuard
 
 import mpmath
 from mpmath.ctx_iv import ivmpf
 
-from sympy_extras._timeout import attempt
+from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.assumptions.intervals import evaluate
 from sympy_extras.core.add import Add, add
@@ -147,7 +146,7 @@ def _budget() -> Optional[float]:
 
 
 def _out_of_time() -> bool:
-    return _deadline is not None and time.monotonic() > _deadline
+    return _deadline is not None and clock() > _deadline
 
 
 def _finite(value: Optional[ivmpf]) -> TypeGuard[ivmpf]:
@@ -1362,7 +1361,7 @@ def validated_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, digits:
     try:
         _iv.dps = digits + 10
         if settings.timeout is not None and _deadline is None:
-            _deadline = time.monotonic() + settings.timeout
+            _deadline = clock() + settings.timeout
         result = _enclosed(f_, x, a_, b_, tolerance)
         if result is None:
             return None

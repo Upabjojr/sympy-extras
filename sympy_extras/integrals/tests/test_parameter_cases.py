@@ -362,3 +362,34 @@ def test_cases_substituted_at_a_pole_of_a_branch() -> None:
     want = mpmath.quad(lambda u: 1/(u**3 + 1), [0, 1])
     found = numeric_value(result.subs(a, -1), 80)
     assert found is not None and abs(found - want) < mpmath.mpf(10)**(-12)
+
+
+def test_cases_do_not_depend_on_the_load_of_the_machine() -> None:
+    # the case a > 1 of the integral of 1/(t**2 - a) over (0, 1) came out
+    # as (log(sqrt(a) - 1) - log(sqrt(a) + 1))/(2*sqrt(a)) on a free
+    # machine and as (-log(sqrt(a) + 1) + log(Abs(sqrt(a) - 1)))/(2*sqrt(a))
+    # (or with the value of a < 0, or of the methods on the whole line) on
+    # a loaded one: the steps which decide the form (the candidates of a
+    # cell, the simplifications of the last step) ran out of their time
+    # limits, which were those of the wall clock. With forty processes
+    # for each processor and the limits divided by forty the time is that
+    # of a free machine, and the answer must be too
+    from sympy_extras._testing import simulated_load
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.functions import Abs
+    from sympy_extras.settings import configure, settings
+    f = 1/(t**2 - a)
+    clear_cache()
+    # (the limits a fortieth of the unscaled ones, whatever the scale of
+    # the session: without the fix the form with Abs on the machine where
+    # this was written)
+    load = 40*settings.time_scale
+    with simulated_load(load), configure(time_scale=settings.time_scale/load):
+        loaded = definite_integral(f, (t, 0, 1))
+    clear_cache()
+    free = definite_integral(f, (t, 0, 1))
+    assert loaded == free
+    assert isinstance(free, Piecewise) and not free.has(Abs)
+    conditions = [pair.cond for pair in free.args]
+    assert conditions == [a < 0, a > 1, true]
+    assert verify_numerically(free, f, t, Integer(0), Integer(1)) is True

@@ -5,6 +5,19 @@ The limit is enforced with the ``SIGALRM`` interval timer, so it only works
 in the main thread on POSIX systems; elsewhere the computation runs without
 a limit.
 
+The seconds of a limit are those of :func:`clock`: the time of the wall
+clock less the time the thread was kept waiting for a processor by the
+other processes of the machine (on Linux, where the scheduler says it;
+elsewhere the wall clock). A step which takes a quarter of a second of
+its limit of seven on a free machine took the whole limit on a machine
+with thirty processes for each processor, and the answer changed with
+the load (the bug: the form of a case of ``definite_integral(1/(x**2 -
+r), (x, 0, 1))``, which a simplification under a limit decides, differed
+from a run to the next); a computation which sleeps is not waiting for
+a processor, and its limit is that of the wall clock. The timer is the
+wall clock's: when it fires before the time of :func:`clock` is up, it
+is set again for what is left.
+
 With ``native=True`` (:func:`time_limit`, :func:`attempt`) a limit does
 not load SymPy: the tables of SymPy which a limit may leave half built
 are not prepared, for the code written on the core
@@ -17,6 +30,7 @@ SymPy's tables (:func:`prepare_sympy`) imports it when a limit without
 from __future__ import annotations
 
 import contextlib
+import os
 import signal
 import sys
 import threading
@@ -25,13 +39,69 @@ from contextlib import contextmanager
 from types import FrameType
 from typing import Callable, Iterator, Optional, TypeVar
 
-__all__ = ['TimeLimitExceeded', 'Deadline', 'time_limit', 'attempt', 'remaining_time', 'prepare_sympy']
+__all__ = ['TimeLimitExceeded', 'Deadline', 'time_limit', 'attempt', 'remaining_time', 'prepare_sympy', 'clock']
 
 T = TypeVar('T')
 
 
+class _Waiting:
+    """The source of the time the main thread was kept waiting for a
+    processor: the second field of ``/proc/self/schedstat`` (the
+    nanoseconds spent runnable on a run queue, which a thread asleep is
+    not), read from a descriptor opened once in each process. ``source``
+    replaces it in the tests."""
+
+    pid = -1
+    descriptor = -1
+    #: the last value given, and the one a process started from: a child
+    #: goes on from the value of its parent (the limits running across a
+    #: fork are instants of the same clock)
+    last = 0.0
+    base = 0.0
+    source: Optional[Callable[[], float]] = None
+
+
+def _waited() -> float:
+    """The seconds the main thread has waited for a processor since it
+    started; ``0.0`` where the system does not say (the last value read
+    when it stops saying)."""
+    if _Waiting.source is not None:
+        return _Waiting.source()
+    pid = os.getpid()
+    if _Waiting.pid != pid:
+        # (a child process has the descriptor of its parent's file)
+        _Waiting.pid = pid
+        _Waiting.base = _Waiting.last
+        try:
+            _Waiting.descriptor = os.open('/proc/self/schedstat', os.O_RDONLY)
+        except OSError:
+            _Waiting.descriptor = -1
+    if _Waiting.descriptor < 0:
+        return _Waiting.last
+    try:
+        _Waiting.last = _Waiting.base + int(os.pread(_Waiting.descriptor, 96, 0).split()[1]) / 1e9
+    except (OSError, ValueError, IndexError):
+        _Waiting.descriptor = -1
+    return _Waiting.last
+
+
+def clock() -> float:
+    """The clock of the time limits, in seconds: ``time.monotonic()``
+    less the time this thread was kept waiting for a processor, so that
+    a computation gets the same time on a loaded machine as on a free
+    one. The code which keeps a budget of its own measures it with this
+    clock, like the limits.
+
+    >>> from sympy_extras._timeout import clock
+    >>> started = clock()
+    >>> clock() >= started
+    True
+    """
+    return time.monotonic() - _waited()
+
+
 class Deadline:
-    """One running :func:`time_limit`: the instant (of ``time.monotonic``)
+    """One running :func:`time_limit`: the instant (of :func:`clock`)
     at which it expires. The limits running form a stack, innermost last,
     whose instants do not increase towards the inside (an inner limit is
     cut to the one enclosing it)."""
@@ -101,7 +171,7 @@ class _Bookkeeping:
 
 
 def _raise_if_expired() -> None:
-    expired = _outermost_expired(time.monotonic())
+    expired = _outermost_expired(clock())
     if expired is not None:
         raise TimeLimitExceeded(expired)
 
@@ -126,8 +196,9 @@ def _expire(signum: int, frame: Optional[FrameType]) -> None:
         return
     _raise_if_expired()
     if _running:
-        # early (the timer and the clock disagree by a hair): again
-        signal.setitimer(signal.ITIMER_REAL, max(_running[-1].end - time.monotonic(), 1e-4))
+        # early (the timer and the clock disagree by a hair, or by the
+        # time the thread waited for a processor): again
+        signal.setitimer(signal.ITIMER_REAL, max(_running[-1].end - clock(), 1e-4))
 
 
 @contextmanager
@@ -144,7 +215,9 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
     owner lets through. A limit entered after an enclosing one has
     expired (its exception swallowed on the way) raises that expiry at
     once. The seconds are multiplied by ``settings.time_scale``, which a
-    slower machine sets to get the answers of a faster one. With
+    slower machine sets to get the answers of a faster one, and they are
+    those of :func:`clock`: the time the thread waits for a processor on
+    a loaded machine is not counted. With
     ``native`` the body is code written on the core, which does not
     integrate with SymPy: the tables of SymPy are not prepared (nor
     SymPy imported).
@@ -176,7 +249,8 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
     if not native:
         prepare_sympy()
     _Bookkeeping.busy = True
-    started = time.monotonic()
+    started = clock()
+    wall_started = time.monotonic()
     # a timer set by other code, around the first limit: honoured
     foreign = 0.0 if _running else float(signal.getitimer(signal.ITIMER_REAL)[0])
     end = started + seconds
@@ -194,7 +268,7 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
         # when it is shorter than its own entry, expires in the body,
         # once the owner holds its Deadline (raised here, the expiry was
         # nobody's: attempt let it through instead of returning None)
-        expired = _outermost_expired(time.monotonic())
+        expired = _outermost_expired(clock())
         if expired is not None and expired is not deadline:
             raise TimeLimitExceeded(expired)
         yield deadline
@@ -205,14 +279,15 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
             # with any limit inside it left behind by an interrupted exit
             del _running[_running.index(deadline):]
         signal.signal(signal.SIGALRM, previous)
-        now = time.monotonic()
+        now = clock()
         if _running:
             # not when it has expired: raised below, and a timer firing
             # after would raise it again in the handler of its owner
             if _outermost_expired(now) is None:
                 signal.setitimer(signal.ITIMER_REAL, max(_running[-1].end - now, 1e-4))
         elif foreign > 0:
-            signal.setitimer(signal.ITIMER_REAL, max(foreign - (now - started), 1e-3))
+            # (the timer of other code is the wall clock's)
+            signal.setitimer(signal.ITIMER_REAL, max(foreign - (time.monotonic() - wall_started), 1e-3))
         _Bookkeeping.busy = False
         # an enclosing limit which expired meanwhile: to its owner now,
         # not from a timer firing at a random point of the code after
@@ -239,7 +314,7 @@ def remaining_time() -> Optional[float]:
     if _running:
         # from the deadline, the timer being off once it has expired: a
         # little rather than nothing, which would read as no limit
-        left = max(_running[-1].end - time.monotonic(), 1e-6)
+        left = max(_running[-1].end - clock(), 1e-6)
     else:
         left = float(signal.getitimer(signal.ITIMER_REAL)[0])
         if left <= 0:

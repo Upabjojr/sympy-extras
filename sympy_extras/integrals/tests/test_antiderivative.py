@@ -144,11 +144,11 @@ def test_logarithms_of_real_arguments_are_taken_of_their_absolute_values() -> No
 def test_a_logarithm_times_a_polynomial_exponential_by_parts() -> None:
     # u**3*exp(-u)*log(u): G*log(u) - Integral(G/u), the last an
     # exponential integral (integrate took six seconds)
-    import time
+    from sympy_extras._timeout import clock
     from sympy import Ei
-    started = time.monotonic()
+    started = clock()
     F = antiderivative(x**3 * exp(-x) * log(x), x)
-    assert F is not None and F.has(Ei) and time.monotonic() - started < 5
+    assert F is not None and F.has(Ei) and clock() - started < 5
     assert abs((F.diff(x) - x**3 * exp(-x) * log(x)).subs(x, Rational(3, 2)).evalf(20)) < 1e-15
 
 

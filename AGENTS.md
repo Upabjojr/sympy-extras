@@ -159,7 +159,9 @@ sympy_extras/
                              factors the native solver does not reduce by the native solvers.solveset)
     _special_values_sympy.py the SymPy face of _special_values (used by integrals/definite, indefinite, concrete/karr_sympy;
                              not the solvers/_special_values_sympy of the ODE cases)
-    _timeout.py              attempt, time_limit, remaining_time, prepare_sympy: time limits (no SymPy imported; SymPy's
+    _timeout.py              attempt, time_limit, remaining_time, prepare_sympy, clock: time limits, in the seconds of
+                             clock() (the wall clock less the time waited for a processor, so that the answers do not
+                             depend on the load of the machine; budgets kept by hand use clock() too) (no SymPy imported; SymPy's
                              tables prepared lazily by limits without native=True, so native code passes native=True:
                              test_independence checks every limit of the native modules)
     _typing.py               the type aliases which need no SymPy (Dup, Dmp, Monomial, Sign, Truth, Weights, ...)

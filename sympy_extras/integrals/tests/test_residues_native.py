@@ -6,7 +6,7 @@ synthetic division, the branch of the logarithm), and the agreement with
 the SymPy face."""
 from __future__ import annotations
 
-import time
+from sympy_extras._timeout import clock
 from typing import Callable, Optional
 
 import mpmath
@@ -263,8 +263,8 @@ def test_an_enclosing_limit_is_not_a_slow_question() -> None:
     # being slow, marking every later question slow and going on without
     # the answer; the expiry goes to the owner of the enclosing limit
     def slow(q: Boolean, assumptions: Assumptions) -> Optional[bool]:
-        started = time.monotonic()
-        while time.monotonic() - started < 5:
+        started = clock()
+        while clock() - started < 5:
             pass
         return None
 

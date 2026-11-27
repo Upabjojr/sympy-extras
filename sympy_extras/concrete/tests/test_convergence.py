@@ -129,12 +129,12 @@ def test_oscillating_factors_bounded_by_a_rational_majorant() -> None:
     # the ratio and root tests find no limit, and the fallbacks took about
     # 2.6 s to leave it undecided, which pushed the integral past its time
     # limit under load.  Bounding |(-1)**k - 1| by 2 decides it at once.
-    import time
+    from sympy_extras._timeout import clock
     from sympy import Abs, cos, sin, sqrt
     from sympy.abc import n, x
-    start = time.perf_counter()
+    start = clock()
     assert sum_convergence(Abs((-1)**n - 1)/(4*n**3), n) is true
-    assert time.perf_counter() - start < 1
+    assert clock() - start < 1
     assert sum_convergence(((-1)**n - 1)/n**2, n) is true
     assert sum_convergence((sin(n) + 3)/(n**2 + 1), n) is true
     assert sum_convergence(cos(n**2)*sin(n)/(n*sqrt(n)*sqrt(n)), n) is true

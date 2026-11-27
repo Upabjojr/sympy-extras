@@ -110,7 +110,6 @@ import cmath
 import itertools
 import math
 import random
-import time
 from fractions import Fraction
 from itertools import product
 from math import gcd, lcm
@@ -121,7 +120,7 @@ import mpmath
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
                                           point_assumptions, with_special_values)
-from sympy_extras._timeout import attempt
+from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.sat import satisfiable
@@ -688,7 +687,7 @@ class _ParameterCases:
         self.assumptions: Final[Assumptions] = assumptions
         self.states: Final[list[_CellState]] = [_CellState(i, line.cells[i]) for i in admissible]
         self._classified: bool = False
-        self._start: Final[float] = time.monotonic()
+        self._start: Final[float] = clock()
         #: the time of the methods on the whole line, which is not that of the cases
         self._elsewhere: float = 0.0
         #: the antiderivative of the integrand, once it was looked for
@@ -706,7 +705,7 @@ class _ParameterCases:
         return max(min(settings.timeout / share, self._left(settings.timeout)), 0.0)
 
     def _left(self, timeout: float) -> float:
-        return timeout / 2 - (time.monotonic() - self._start - self._elsewhere) / settings.time_scale
+        return timeout / 2 - (clock() - self._start - self._elsewhere) / settings.time_scale
 
     def _spent(self) -> bool:
         budget = self._budget(1)
@@ -918,9 +917,9 @@ class _ParameterCases:
         if self._slow:
             return None
         budget = self._budget(8)
-        start = time.monotonic()
+        start = clock()
         F = self._attempt(lambda: antiderivative(g, self.x, None))
-        if F is None and budget is not None and (time.monotonic() - start) / settings.time_scale > 0.8 * budget:
+        if F is None and budget is not None and (clock() - start) / settings.time_scale > 0.8 * budget:
             self._slow = True
         return _usable_antiderivative(F, g)
 
@@ -1030,9 +1029,9 @@ class _ParameterCases:
                 break
             self._settle(state, self._interval_candidates(state))
         if any(state.value is None for state in intervals):
-            before = time.monotonic()
+            before = clock()
             found = generic()
-            self._elsewhere += time.monotonic() - before
+            self._elsewhere += clock() - before
             if settings.timeout is not None and self._left(settings.timeout) < settings.timeout / 4:
                 # (a quarter of the limit to check its values in the cells,
                 # and for the cuts)

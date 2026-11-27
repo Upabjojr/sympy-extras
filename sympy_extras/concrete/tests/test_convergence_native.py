@@ -130,16 +130,16 @@ def test_iterated_logarithm_scale() -> None:
     # and -3/(k*log(2*k + 1)) took 6.9 s in the limits of Raabe's and Bertrand's tests. The terms are
     # compared with 1/(k*log(k)*...*log_j(k)**p), which Cauchy's condensation test decides: divergent
     # for p = 1, convergent for p = 2
-    import time
+    from sympy_extras._timeout import clock
     from sympy_extras.core import Symbol
     from sympy_extras.functions import log
     from sympy_extras.concrete.convergence import is_convergent
     from sympy_extras.settings import settings
     k = Symbol('k')
-    start = time.time()
+    start = clock()
     assert is_convergent(1/(k*log(k + 1)*log(log(k + 2))), k) is False
     assert is_convergent(-3/(k*log(2*k + 1)), k) is False
-    assert time.time() - start < 5*settings.time_scale
+    assert clock() - start < 5*settings.time_scale
     assert is_convergent(1/(k*log(k + 1)*log(log(k + 2))**2), k) is True
     assert is_convergent(1/(k*log(k + 1)*sqrt(log(log(k + 2)))), k) is False
     assert is_convergent(1/(k*log(k + 1)*log(log(k + 2))*log(log(log(k + 20)))), k) is False

@@ -248,15 +248,15 @@ def test_bessel_k_forms_cancel_the_sine_of_the_order() -> None:
 def test_the_logarithmic_case_takes_the_expansion_before_the_limit() -> None:
     # the Parseval integrand of expint(1, a*t)*exp(-(s - a)*t) is a
     # logarithmic case; the perturbation and the limit took a minute
-    import time
+    from sympy_extras._timeout import clock
     from sympy import expint, log
     from sympy_extras.integrals.definite_sympy import definite_integral
     s, a, t = symbols('s a t', positive=True)
-    started = time.monotonic()
+    started = clock()
     value = mellin_integrate(expint(1, a * t) * exp(-(s - a) * t), t, [s > a])
     assert value is not None and simplify(value.value - log(s / a) / (s - a)) == 0
     from sympy_extras.settings import settings
-    assert time.monotonic() - started < 20 * settings.time_scale
+    assert clock() - started < 20 * settings.time_scale
     # Maxima's specint 118, Mathematica: log(s)/(s - a)
     found = definite_integral((log(a) + expint(1, a * t)) * exp(a * t) * exp(-s * t), (t, 0, oo), s > a)
     assert simplify(found - log(s) / (s - a)) == 0

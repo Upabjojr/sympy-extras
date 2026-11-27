@@ -3,7 +3,7 @@ closed form (:mod:`sympy_extras._special_values`, on the objects of the
 core); the values with a case are checked at their points."""
 from __future__ import annotations
 
-import time
+from sympy_extras._timeout import clock
 from typing import Optional
 
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points, point_assumptions,
@@ -161,13 +161,13 @@ def test_the_special_values_have_a_budget_of_their_own() -> None:
             pass
 
     with configure(timeout=10):
-        started = time.monotonic()
+        started = clock()
         assert with_special_values(generic, [y], None, endless) == generic
-        assert time.monotonic() - started < 5*settings.time_scale
+        assert clock() - started < 5*settings.time_scale
     with time_limit(4, native=True):
-        started = time.monotonic()
+        started = clock()
         assert with_special_values(generic, [y], None, endless, budget=100) == generic
-        assert time.monotonic() - started < 3*settings.time_scale
+        assert clock() - started < 3*settings.time_scale
 
 
 def test_degenerate_points_are_candidates_of_their_own() -> None:
