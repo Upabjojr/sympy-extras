@@ -496,7 +496,13 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     parametric = integrator._parametric_points(f, x, a, b)
     guard = _pole_guard(integrator, f, x, a, b, assumptions, line)
     found = _guarded(found, guard, assumptions)
-    if found is not None and _refuted(found, f, x, a, b, assumptions):
+    if found is not None and _refuted(found, f, x, a, b, assumptions, integrator.continued):
+        # (a refuted value of the whole line: the cells of the line of the
+        # parameter by the antiderivative, when there is a line)
+        if line is not None and len(line.admissible) == 1 and found.condition is true:
+            completed = line.complete(lambda: None)
+            if completed is not None:
+                return completed
         found = None
     if found is not None and found.condition is true:
         return found
@@ -590,7 +596,8 @@ def _guarded(found: Optional[ConditionalValue], guard: Boolean, assumptions: Ass
     return None if condition is None else ConditionalValue(found.value, condition)
 
 
-def _refuted(found: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> bool:
+def _refuted(found: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+             continued: bool = False) -> bool:
     """Whether a value of the methods of the package which holds under a
     condition, or has cases in the parameters, disagrees with the
     quadrature at samples of the parameters under its condition, each
@@ -600,15 +607,23 @@ def _refuted(found: ConditionalValue, f: Expr, x: Symbol, a: Expr, b: Expr, assu
     conditions and the cases come from analytic continuations in which a
     branch is easily lost (the bug: ``-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)``
     for ``Integral(1/(t**2 - a), (t, 0, 1))`` with ``-1 < a < 0``, a
-    negative value of a positive integral, was returned unchecked)."""
+    negative value of a positive integral, was returned unchecked).
+
+    A plain value is checked as well when it was ``continued`` in the
+    parameters (the Marichev–Adamchik method, Slater's theorem, a Mellin
+    transform at a point: the continuation which loses a branch under a
+    condition loses it without one too), at samples of the parameters
+    under the assumptions and under an eighth of the time limit; a value
+    which cannot be checked there is kept."""
     if not settings.numerical_checks or f.has(DiracDelta):
         return False
-    if found.condition is true and not found.value.has(Piecewise):
+    plain = found.condition is true and not found.value.has(Piecewise)
+    if plain and (not continued or found.value.has(oo, -oo, zoo, nan)):
         return False
     if not ((f.free_symbols | a.free_symbols | b.free_symbols) - {x}):
         return False
     under = _with(assumptions, [found.condition])
-    budget = None if settings.timeout is None else settings.timeout / 4
+    budget = None if settings.timeout is None else settings.timeout / (8 if plain else 4)
     verdict = attempt(lambda: verify_numerically(found.value, f, x, a, b, under), budget, native=True)
     return verdict is False
 
@@ -1938,6 +1953,11 @@ class _Integrator:
         #: which leaves nothing to another method (where it has no case
         #: the integral diverges)
         self.cases_found: bool = False
+        #: whether a value came from an analytic continuation in the
+        #: parameters (the Marichev–Adamchik method and Slater's theorem,
+        #: a Mellin transform taken at a point): such a value is checked
+        #: numerically even when it holds without a condition
+        self.continued: bool = False
 
     def ask(self, query: Boolean) -> Optional[bool]:
         return ask(query, self.assumptions)
@@ -2960,6 +2980,7 @@ class _Integrator:
         for candidate in _forms(g, t, self.assumptions):
             found = mellin_integrate(candidate, t, self.assumptions, cutoff, self.regularize)
             if found is not None:
+                self.continued = True
                 return found
         return None
 
@@ -3050,6 +3071,7 @@ class _Integrator:
             parts.append(lower < 1)
         if upper != oo:
             parts.append(upper > 1)
+        self.continued = True
         return ConditionalValue(value, and_(*parts, found.condition))
 
     def _exponential_substitution(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
@@ -3673,6 +3695,7 @@ class _Integrator:
             for candidate in _forms(_subs(term, x, t), t, self.assumptions):
                 found = mellin_integrate(candidate, t, self.assumptions, None, True)
                 if found is not None:
+                    self.continued = True
                     break
             if found is None:
                 total = None
@@ -3723,6 +3746,7 @@ class _Integrator:
         value = attempt(lambda: limit(expanded, s, S.One), budget, native=True)
         if value is None or value.has(oo, -oo, zoo, nan, Limit) or value.has(s):
             return None
+        self.continued = True
         return ConditionalValue(value, condition)
 
     def _logarithmic_substitution(self, f: Expr, x: Symbol, a: Expr, b: Expr,

@@ -4022,6 +4022,15 @@ remove public functions. Breaking changes are listed here when they happen.
   parameter in which the integral does not diverge, each decided at its
   sample: `a < 2`. The raw form is kept for several parameters, or
   singularities which are not zeros of polynomials.
+- `sympy_extras.integrals.definite`: **plain values of the continuation
+  methods are checked** (sympy-extras#53). `_refuted` checked the values
+  with a condition or cases only; a value of the Marichev–Adamchik
+  method, of Slater's theorem or of a Mellin transform taken at a point
+  which holds without a condition is now compared with the quadrature at
+  samples of the parameters under the assumptions as well (an eighth of
+  the time limit; a value which cannot be checked is kept). A refuted
+  value is replaced by the cells of the line of the parameter when there
+  is one, and is not returned otherwise.
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`

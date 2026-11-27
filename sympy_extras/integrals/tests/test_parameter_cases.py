@@ -8,13 +8,14 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
-from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
+from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import true
 from sympy_extras.core.relational import eq
-from sympy_extras.functions import Piecewise, exp, log
-from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _pole_guard, _quadrature,
+from sympy_extras.functions import Piecewise, atan, exp, log
+from sympy_extras.integrals.conditions import ConditionalValue
+from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _pole_guard, _quadrature, _refuted,
                                              definite_integral)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
@@ -285,5 +286,19 @@ def test_quadrature_at_an_integrable_singularity() -> None:
         reference = complex(mpmath.quad(lambda u: 1 / ((u + 1) * mpmath.sqrt(u**2 - 2)),
                                         [1, mpmath.sqrt(2), 3, 10, 100, mpmath.inf]))
     assert abs(found - reference) < 1e-7
+
+
+def test_unconditional_continued_value_is_checked() -> None:
+    # #53: complete cases in a real parameter
+    # a plain value of a continuation method was not checked: the wrong
+    # branch without a condition passed
+    f = 1 / (x**2 + a**2 + 1)
+    right = atan(1 / sqrt(a**2 + 1)) / sqrt(a**2 + 1)
+    wrong = (atan(1 / sqrt(a**2 + 1)) - pi) / sqrt(a**2 + 1)
+    zero, one = Integer(0), Integer(1)
+    assert _refuted(ConditionalValue(wrong), f, x, zero, one, None, True)
+    assert not _refuted(ConditionalValue(right), f, x, zero, one, None, True)
+    # (the values of the other methods are proofs)
+    assert not _refuted(ConditionalValue(wrong), f, x, zero, one, None)
 
 
