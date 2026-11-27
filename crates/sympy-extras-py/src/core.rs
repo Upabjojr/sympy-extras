@@ -3384,6 +3384,12 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
                 "mul" => sympy_extras_core::core::mul::mul(a[1].args()).map_err(e)?,
                 "pow" => sympy_extras_core::core::power::pow(&a[1], &a[2]).map_err(e)?,
                 "dir" => sr::dir(&a[1], &a[2], &a[3]).map_err(e)?,
+                "aseries" => {
+                    // aseries(e, x, n, bound, Symbol(hir))
+                    let n: i64 = a[3].to_string().parse().unwrap_or(6);
+                    let bound: i64 = a[4].to_string().parse().unwrap_or(0);
+                    sr::aseries(&a[1], &a[2], n, bound, a[5].to_string() == "True").map_err(e)?
+                }
                 "limit" => sympy_extras_core::core::limits::limit(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?,
                 "residue" => sympy_extras_core::series::residues::residue(&a[1], &a[2], &a[3]).map_err(e)?,
                 "gruntz" => {

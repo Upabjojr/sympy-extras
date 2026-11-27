@@ -999,7 +999,7 @@ fn compare(a: &Basic, b: &Basic, x: &Basic) -> PolyResult<char> {
 /// dummies (insertion order), and the rewrites of the dummies
 /// (`SubsSet`).
 #[derive(Clone, Debug, Default)]
-struct SubsSet {
+pub(crate) struct SubsSet {
     items: Vec<(Basic, Basic)>,
     rewrites: Vec<(Basic, Basic)>,
 }
@@ -1019,7 +1019,7 @@ impl SubsSet {
             None => self.items.push((key, var)),
         }
     }
-    fn contains(&self, key: &Basic) -> bool {
+    pub(crate) fn contains(&self, key: &Basic) -> bool {
         self.items.iter().any(|(k, _)| k == key)
     }
     fn set_rewrite(&mut self, var: Basic, r: Basic) {
@@ -1094,7 +1094,7 @@ fn as_two_terms(e: &Basic) -> (Basic, Basic) {
 
 /// The mrv set of `e` and `e` with its elements replaced by their
 /// dummies (`mrv`).
-fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
+pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
     let e: Basic = crate::simplify::powsimp::powsimp(
         e,
         true,
@@ -1501,7 +1501,7 @@ fn heights(omega: &[(Basic, Basic)], rewrites: &SubsSet) -> Vec<(Basic, i64)> {
 
 /// `e` rewritten in terms of the most rapidly varying `wsym`, with the
 /// value of `log(wsym)` (`rewrite`).
-fn rewrite(e: &Basic, omega_set: &SubsSet, x: &Basic, wsym: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(crate) fn rewrite(e: &Basic, omega_set: &SubsSet, x: &Basic, wsym: &Basic) -> PolyResult<(Basic, Basic)> {
     if omega_set.is_empty() {
         return Err(value_error("Length cannot be 0".to_string()));
     }

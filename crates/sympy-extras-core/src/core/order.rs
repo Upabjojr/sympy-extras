@@ -667,9 +667,112 @@ fn solve_for(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(Some(first.clone()));
         }
     }
-    Err(not_ported(
-        "the substitution of an order variable moving the point (solveset)",
-    ))
+    let Some(solutions) = solutions_over_complexes(equation, d)? else {
+        return Ok(None);
+    };
+    if let Some(found) = solveset_first(&solutions) {
+        return Ok(found);
+    }
+    // several solutions: the first of the native finite set (ordered as
+    // SymPy's FiniteSet); nothing for the other sets (a ConditionSet, a
+    // union of images), as SymPy's Order finds none
+    solveset_first_of_many(&solutions, equation, d)
+}
+
+/// The native `solveset(Eq(equation, 0), d, Complexes)`, `None` where it
+/// raises NotImplementedError, ValueError or TypeError (a "not ported"
+/// error goes through).
+fn solutions_over_complexes(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
+    let relation: Basic = crate::core::relational::eq(equation, &Basic::zero())?;
+    match crate::solvers::solveset::solveset(&relation, d, &Basic::atom(Head::Complexes)) {
+        Ok(found) => Ok(Some(found)),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(None),
+        Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn elements_of_complement(solutions: &Basic) -> Option<Vec<Basic>> {
+    let (kept, removed) = (&solutions.args()[0], &solutions.args()[1]);
+    if !matches!(kept.head(), Head::FiniteSet) || !matches!(removed.head(), Head::FiniteSet) {
+        return None;
+    }
+    Some(
+        kept.args()
+            .iter()
+            .filter(|a| !removed.args().contains(a))
+            .cloned()
+            .collect(),
+    )
+}
+
+/// `Some(s)` with `s` the first solution as SymPy's `Order` takes it: the
+/// element of a finite set (only when it is alone), the elements of a
+/// complement of finite sets, the value at `n = 0` of an image of the
+/// integers; `None` when the set is not of these kinds
+/// (`_solveset_first`).
+fn solveset_first(solutions: &Basic) -> Option<Option<Basic>> {
+    match solutions.head() {
+        Head::EmptySet => Some(None),
+        Head::Complement => {
+            let left: Vec<Basic> = elements_of_complement(solutions)?;
+            if left.len() > 1 {
+                return None;
+            }
+            Some(left.first().filter(|e| !crate::sets::sets::is_set(e)).cloned())
+        }
+        Head::FiniteSet => {
+            if solutions.args().len() > 1 {
+                return None;
+            }
+            match solutions.args().first() {
+                None => Some(None),
+                Some(only) if !crate::sets::sets::is_set(only) => Some(Some(only.clone())),
+                Some(_) => None,
+            }
+        }
+        Head::ImageSet => {
+            let (variables, image) = (&solutions.args()[0], &solutions.args()[1]);
+            let bases: &[Basic] = &solutions.args()[2..];
+            if variables.args().len() != 1 || bases.len() != 1 || !matches!(bases[0].head(), Head::Integers) {
+                return None;
+            }
+            if matches!(image.head(), Head::Tuple) {
+                return None;
+            }
+            crate::core::subs::subs(image, &variables.args()[0], &Basic::zero())
+                .ok()
+                .map(Some)
+        }
+        _ => None,
+    }
+}
+
+/// The first element of a finite set (or a complement of finite sets) of
+/// several elements, in the order of SymPy's `FiniteSet`; the only
+/// solution of the native `solve` for a `ConditionSet`; `None` for any
+/// other set (`_solveset_first_of_many`).
+fn solveset_first_of_many(solutions: &Basic, equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
+    let elements: Vec<Basic> = match solutions.head() {
+        Head::Complement => elements_of_complement(solutions).unwrap_or_default(),
+        Head::FiniteSet => solutions.args().to_vec(),
+        Head::ConditionSet => {
+            // what the native solveset leaves unsolved: the native solve's
+            // solutions
+            let found = match crate::solvers::solvers::solve_equation(equation, d) {
+                Ok(found) => found,
+                Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => None,
+                Err(PolyError::Value(_)) | Err(PolyError::Type(_)) | Err(PolyError::ZeroDivision(_)) => None,
+                Err(e) => return Err(e),
+            };
+            match found {
+                Some(found) if found.len() == 1 => found,
+                _ => Vec::new(),
+            }
+        }
+        _ => Vec::new(),
+    };
+    Ok(elements.into_iter().next().filter(|e| !crate::sets::sets::is_set(e)))
 }
 
 // -- order terms in sums, products and powers

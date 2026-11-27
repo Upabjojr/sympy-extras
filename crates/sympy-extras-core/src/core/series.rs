@@ -2569,6 +2569,132 @@ fn args_of_add(e: &Basic) -> Vec<Basic> {
     }
 }
 
+/// `int` of the exponent of `k` in the term, SymPy's sort key
+/// (`_int_exponent`).
+fn int_exponent(t: &Basic, k: &Basic) -> PolyResult<i64> {
+    let (_, exponent) = crate::solvers::solvers::as_coeff_exponent(t, k)?;
+    let Some(r) = exponent.as_rational() else {
+        return Err(PolyError::Type(format!("the exponent {} is not a number", exponent)));
+    };
+    // Python's int(p / q) truncates towards zero, as the integer division
+    let p: i64 = i64::try_from(&numer(r)).map_err(|_| value_error("an exponent too large".to_string()))?;
+    let q: i64 =
+        i64::try_from(&crate::numbers::denom(r)).map_err(|_| value_error("an exponent too large".to_string()))?;
+    Ok(p / q)
+}
+
+/// The asymptotic series of `e` as `x` goes to `oo`, in terms of the most
+/// rapidly varying subexpressions (Gruntz's mrv sets), the coefficients
+/// expanded recursively (`bound` levels for the exponentials of the mrv
+/// set); with `hir` the hierarchical series (`aseries`).
+pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
+    use crate::functions::elementary::exponential::{exp, log};
+    if n >= 1 && !hir {
+        // a product of gamma functions (binomial(2*n, n)/4**n, for which
+        // the mrv set is not computed)
+        if let Some(stirling) = crate::series::stirling::stirling_series(e, x, n)? {
+            return Ok(stirling);
+        }
+    }
+    if is(x, Predicate::positive).is_none() && is(x, Predicate::negative).is_none() {
+        let name: String = match x.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => x.to_string(),
+        };
+        let xpos: Basic = positive_dummy(&name);
+        let s: Basic = aseries(&subs(e, x, &xpos)?, &xpos, n, bound, hir)?;
+        return subs(&s, &xpos, x);
+    }
+    let (om, exps) = match crate::core::limits::mrv(e, x) {
+        Ok(found) => found,
+        Err(PolyError::Pole(_)) => return Ok(e.clone()),
+        Err(err) => return Err(err),
+    };
+    let infinity_order =
+        |x: &Basic| -> R { crate::core::order::order(&pow(x, &int(-n))?, &[(x.clone(), Basic::oo())]) };
+    // one level up, x replaced by exp(x), the series of f(exp(x)) taken
+    // and moved back with x replaced by log(x)
+    if om.contains(x) {
+        let up: Basic = aseries(&subs(e, x, &exp(x)?)?, x, n, bound, hir)?;
+        let s: Basic = subs(&up, x, &log(x)?)?;
+        if get_o(&s)?.is_some() {
+            return add(&[s, infinity_order(x)?]);
+        }
+        return Ok(s);
+    }
+    let k: Basic = positive_dummy("k");
+    // e rewritten in terms of omega
+    let (mut func, mut logw) = crate::core::limits::rewrite(&exps, &om, x, &k)?;
+    if om.contains(e) {
+        if bound <= 0 {
+            return Ok(e.clone());
+        }
+        let exponent: Basic = e.args()[0].clone();
+        let mut s: Basic = aseries(&exponent, x, n, bound, false)?;
+        if !s.args().is_empty() {
+            let removed: Vec<Basic> = s.args().iter().map(remove_o).collect::<PolyResult<Vec<Basic>>>()?;
+            s = crate::core::function::rebuild_evaluated(&s, removed)?;
+        }
+        let inverse: Basic = div(&Basic::one(), x)?;
+        let res: Basic = match as_leading_term(&subs(&s, x, &inverse)?, std::slice::from_ref(x), None, &Basic::zero())
+            .and_then(|lead| subs(&lead, x, &inverse))
+            .and_then(|lead| exp(&lead))
+        {
+            Ok(r) => r,
+            Err(PolyError::Pole(_)) => e.clone(),
+            Err(err) => return Err(err),
+        };
+        if !res.is_function(Function::Exp) {
+            return Err(PolyError::Type(format!("an exponential is expected, got {}", res)));
+        }
+        func = div(&exp(&sub(&exponent, &res.args()[0])?)?, &k)?;
+        logw = log(&div(&Basic::one(), &res)?)?;
+    }
+    let s: Basic = series(&func, Some(&k), &Basic::zero(), n, "+", None, &Basic::one())?;
+    let s: Basic = crate::core::function::expand_mul(&s, true)?;
+    let w: Basic = exp(&logw)?;
+    // the hierarchical series
+    if hir {
+        return subs(&s, &k, &w);
+    }
+    let o: Option<Basic> = get_o(&s)?;
+    let removed: Basic = remove_o(&s)?;
+    let mut terms: Vec<Basic> = if removed.is_add() {
+        removed.args().to_vec()
+    } else {
+        vec![removed]
+    };
+    let mut keyed: Vec<(i64, Basic)> = Vec::new();
+    for t in terms.drain(..) {
+        keyed.push((int_exponent(&t, &k)?, t));
+    }
+    // (a stable sort, as Python's sorted)
+    keyed.sort_by_key(|(key, _)| *key);
+    let mut result: Basic = Basic::zero();
+    let mut has_ord: bool = false;
+    // the coefficients expanded recursively in their own mrv sets
+    for (_, t) in keyed {
+        let (coeff, expo) = crate::solvers::solvers::as_coeff_exponent(&t, &k)?;
+        if coeff.has(x) {
+            let snew: Basic = aseries(&coeff, x, n, bound - 1, false)?;
+            let ordered: bool = get_o(&snew)?.is_some();
+            if has_ord && ordered {
+                break;
+            }
+            if ordered {
+                has_ord = true;
+            }
+            result = add(&[result, mul(&[snew, pow(&k, &expo)?])?])?;
+        } else {
+            result = add(&[result, t])?;
+        }
+    }
+    match o {
+        Some(o) if !has_ord => subs(&add(&[result, o])?, &k, &w),
+        _ => subs(&result, &k, &w),
+    }
+}
+
 pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx: Option<&Basic>, cdir: &Basic) -> R {
     let x: Basic = match x {
         Some(v) => v.clone(),
@@ -2601,7 +2727,11 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         let moved: Basic = subs(e, &x, &div(&cdir, &x)?)?;
         return match series(&moved, Some(&x), &Basic::zero(), n, "+", None, &Basic::one()) {
             Ok(s) => subs(&s, &x, &div(&cdir, &x)?),
-            Err(PolyError::Pole(_)) => Err(not_ported("the asymptotic series (aseries)")),
+            Err(PolyError::Pole(_)) => {
+                let turned: Basic = subs(e, &x, &mul(&[cdir.clone(), x.clone()])?)?;
+                let s: Basic = aseries(&turned, &x, n, 0, false)?;
+                subs(&s, &x, &mul(&[cdir.clone(), x.clone()])?)
+            }
             Err(err) => Err(err),
         };
     }

@@ -83,3 +83,42 @@ def test_series(i: int) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+#: (expression, n, bound, hir) of Expr.aseries (core/series.py:aseries)
+ASERIES: list[tuple[Expr, int, int, bool]] = [
+    (exp(1 / x + exp(-x**2)), 3, 0, False), (exp(x) / (1 + exp(x)), 3, 0, False), (1 / (1 + exp(x)), 3, 0, False),
+    (x * exp(-x), 2, 0, False), (exp(-x) * (x**2 + 1) / x, 3, 0, False), (log(exp(x) + x), 3, 0, False),
+    (exp(exp(x) / (1 - 1 / x)), 3, 1, False), (exp(exp(x) / (1 - 1 / x)), 3, 0, False),
+    (exp(x + exp(-x)), 3, 1, False), (1 / (exp(x) - 1), 4, 0, False), (exp(2 * x) / (exp(x) + 1)**2, 3, 0, False),
+    (exp(1 / x + exp(-x**2)), 3, 0, True), (log(1 + exp(-x)), 3, 0, False), (x**2 * exp(-x) + exp(-2 * x), 3, 0, False),
+    (sqrt(exp(x) + 1), 3, 0, False), (exp(-x) / x, 2, 0, False), (gamma(x), 3, 0, False),
+]
+
+
+@pytest.mark.parametrize('i', range(len(ASERIES)))
+def test_aseries(i: int) -> None:
+    e, k, bound, hir = ASERIES[i]
+    py = outcome(lambda: e.aseries(x, k, bound, hir))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('aseries'), e, x, Integer(k), Integer(bound),
+                                                  Symbol(str(hir))]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
+
+
+#: series at oo through a pole of the expansion at 0 of e(1/x), Python's
+#: fallback to aseries
+POLE_SERIES: list[tuple[Expr, int]] = [
+    (exp(x) / (1 + exp(x)), 3), (1 / (1 + exp(x)), 2), (exp(-x) * x, 2), (log(exp(x) + 1), 3),
+]
+
+
+@pytest.mark.parametrize('i', range(len(POLE_SERIES)))
+def test_pole_series(i: int) -> None:
+    e, k = POLE_SERIES[i]
+    py = outcome(lambda: e.series(x, oo, k))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, oo, Integer(k), Symbol('+')]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
