@@ -1736,7 +1736,10 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
     own region. A branch giving a value in a region which no sample is
     found in, and which is not proved empty, is not verified: the answer
     is ``False`` then, a wrong value being worse than an unevaluated
-    integral.
+    integral. When the samples under the assumptions alone fall in a
+    branch which claims nothing (the unevaluated integral of the other
+    values of the parameters), the answer is ``True`` once every branch
+    which gives a value agrees at a sample of its own region.
 
     >>> from sympy_extras.core import symbols, oo, pi, Integer
     >>> from sympy_extras.functions import exp
@@ -1750,9 +1753,12 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
     parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
     rng = random.Random(str((f, a, b)))
     verdict: Optional[bool] = None
+    cases = _branches(value, parameters)
     for _ in range(samples if parameters else 1):
         values = _sample_values(parameters, assumptions, rng)
         if values is None:
+            if cases:
+                break
             return None
         expected = _quadrature(_xr(f, values), x, _xr(a, values), _xr(b, values), [_xr(p, values) for p in inside])
         if expected is None:
@@ -1764,6 +1770,11 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
         # value of Maxima's specint 174 at an integer sample of the order)
         agrees = _agrees(value, expected, values)
         if agrees is None:
+            if cases:
+                # the sample falls in a branch which claims nothing (the
+                # unevaluated integral): the branches which give a value
+                # are checked below, each in its own region
+                break
             return None
         if not agrees:
             return False
@@ -1776,7 +1787,11 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
     # 2*log(y) for y <= 0)
     # (a sample on the boundary of the region, where the branch may not
     # be evaluated, gives way to another)
-    for region, branch in _branches(value, parameters):
+    confirmed = 0
+    unconfirmed = 0
+    for region, branch in cases:
+        claims = _gives_a_value(branch)
+        settled = not claims
         for _ in range(_BRANCH_SAMPLES):
             values = _sample_values(parameters, _with(assumptions, [region]), rng)
             if values is None:
@@ -1786,9 +1801,10 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
                 # (the bug: the branch -(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)
                 # of Integral(1/(t**2 - a), (t, 0, 1)) for -1 < a < 0 under
                 # Abs(arg(-1/a)) < pi, which no sample was found for)
-                if _gives_a_value(branch) \
-                        and satisfiable_region(parameters, _with(assumptions, [region])) is not False:
+                if claims and satisfiable_region(parameters, _with(assumptions, [region])) is not False:
                     return False
+                # (an empty region: nothing to confirm)
+                settled = True
                 break
             expected = _quadrature(_xr(f, values), x, _xr(a, values), _xr(b, values),
                                    [_xr(p, values) for p in inside])
@@ -1796,7 +1812,18 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
             if agrees is False:
                 return False
             if agrees is True:
+                if claims:
+                    confirmed += 1
+                settled = True
                 break
+        if not settled:
+            unconfirmed += 1
+    if verdict is None and confirmed and not unconfirmed and _every_branch_listed(value):
+        # every branch which gives a value agrees at a sample of its own
+        # region, where the samples under the assumptions alone fell in
+        # the unevaluated branch and checked nothing (None for a value
+        # right in each of its cases)
+        verdict = True
     # the isolated values of the parameters, Eq(y, 1): no sample of a
     # region falls on them, and the value there is checked with the point
     # substituted into the value and the integral (the cases of isolated
@@ -1902,6 +1929,13 @@ def _branches(value: Expr, parameters: Sequence[Symbol]) -> list[tuple[Boolean, 
             branches.append((region, branch))
         earlier.append(condition)
     return branches
+
+
+def _every_branch_listed(value: Expr) -> bool:
+    """Whether :func:`_branches` lists every branch of the value with a
+    region (no more of them than are checked)."""
+    folded = piecewise_fold(value)
+    return isinstance(folded, Piecewise) and len(_pairs(folded)) <= _BRANCHES_CHECKED
 
 
 def _gives_a_value(branch: Expr) -> bool:

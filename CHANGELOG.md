@@ -4031,6 +4031,11 @@ remove public functions. Breaking changes are listed here when they happen.
   the time limit; a value which cannot be checked is kept). A refuted
   value is replaced by the cells of the line of the parameter when there
   is one, and is not returned otherwise.
+- `sympy_extras.integrals.definite.verify_numerically` answers `True`,
+  no longer `None`, for a `Piecewise` value whose branches which give a
+  value each agree with the quadrature at a sample of their own region,
+  when the samples under the assumptions alone fall in the unevaluated
+  branch (sympy-extras#53).
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`

@@ -11,12 +11,12 @@ import mpmath
 from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import true
+from sympy_extras.core.logic import and_, or_, true
 from sympy_extras.core.relational import eq
 from sympy_extras.functions import Piecewise, atan, exp, log
 from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _pole_guard, _quadrature, _refuted,
-                                             definite_integral)
+                                             definite_integral, verify_numerically)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
 
@@ -302,3 +302,23 @@ def test_unconditional_continued_value_is_checked() -> None:
     assert not _refuted(ConditionalValue(wrong), f, x, zero, one, None)
 
 
+def test_value_branches_verified_in_their_regions() -> None:
+    # #53: complete cases in a real parameter
+    # verify_numerically gave None when the samples under the assumptions
+    # fell in the unevaluated branch, although every branch which gives a
+    # value agrees in its own region
+    f = 1 / (x**2 - a)
+    zero, one = Integer(0), Integer(1)
+    unevaluated = Integral(f, x, zero, one)
+    right = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0), (unevaluated, true))
+    assert verify_numerically(right, f, x, zero, one) is True
+    both = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0),
+                     ((log(a - sqrt(a)) - log(a + sqrt(a))) / (2 * sqrt(a)), a > 1), (unevaluated, true))
+    assert verify_numerically(both, f, x, zero, one) is True
+    wrong = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0),
+                      ((log(a - sqrt(a)) + log(a + sqrt(a))) / (2 * sqrt(a)), a > 1), (unevaluated, true))
+    assert verify_numerically(wrong, f, x, zero, one) is False
+    # a branch which gives a value and could not be confirmed leaves the
+    # answer open
+    thin = and_(a > 5, or_(a < 6, a > 7))
+    assert verify_numerically(Piecewise((unevaluated, thin), (unevaluated, true)), f, x, zero, one) is None
