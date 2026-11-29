@@ -203,6 +203,17 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     found = _error_function_by_parts(f, x)
     if found is not None:
         return found
+    if not late:
+        # log(P)*R with a rational antiderivative of R, by parts onto a
+        # rational integrand, the parameters of P kept (the bug:
+        # log(t**2 + a)/(t + 1)**2 had no antiderivative within the time
+        # of the step, the rational integrator taking five seconds on
+        # 2*t/((t**2 + a)*(t + 1)), and the integral over (0, oo) came
+        # back unevaluated)
+        from .logarithmic import logarithm_times_rational
+        found = logarithm_times_rational(f, x)
+        if found is not None:
+            return found
     # the exact typed methods of indefinite integration in their order
     # (the tables, the trigonometric integrator, the Risch port, Trager's
     # algorithm, SymPy's integrate last), every candidate checked by

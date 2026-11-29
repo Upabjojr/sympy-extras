@@ -4261,6 +4261,98 @@ remove public functions. Breaking changes are listed here when they happen.
   (the 0 was dropped), two bounds under `zoo` combine, and
   `mul(x, AccumBounds(0, 1), oo)` is `x*AccumBounds(0, oo)` in every
   order (`x*oo*AccumBounds(0, 1)` kept `oo*x` apart).
+- `sympy_extras.integrals`: the **cases of several real parameters**
+  (sympy-extras#53). `definite_integral(1/(a*t + b), (t, 0, 1))` with
+  real `a` and `b` was `log((a + b)/b)/a` for every `a` and `b` (`I*pi`
+  at `a = 1`, `b = -1/2`, where the pole `1/2` is in the range and the
+  integral diverges), `1/(a*t + b)**2` over `(0, oo)` was `1/(a*b)`
+  everywhere (−1 at `a = 1`, `b = -1`, divergent), `1/sqrt(a*t + b)`
+  and `sqrt(a*t + b)` over `(0, 1)` had the conjugates of their values
+  for `a < 0 < b < -a`, and `1/(t**2 + a*t + b)` over `(0, oo)` and
+  `1/(t**2 - a*t + b)` over `(0, 1)` came back unevaluated.
+  With two or three real parameters in an integrand built from
+  polynomials by rational powers and logarithms, over a range with
+  rational or infinite ends, the space of the parameters is now cut by
+  the polynomials which cut the line of one parameter (the values at the
+  ends, the discriminants, the leading coefficients, the resultants: the
+  new module `sympy_extras.integrals.parameterspace`), by a cylindrical
+  algebraic decomposition (`polys.cad`) which is sign-invariant for
+  their irreducible factors. The cells of full dimension with the same
+  signs form a region, written by these signs (`(b > 0) & (a + b > 0)`);
+  the integral is classified at the rational sample of every cell of a
+  region, and when the samples of a region disagree (the two roots of
+  `t**2 + a*t + b` with `b > 0` and `a**2 > 4*b` are both positive or
+  both negative) the derivatives of the singular polynomials at the
+  finite ends are added to the walls (Thom's lemma). Each convergent
+  region is integrated in the forms of its sample and checked against
+  the quadrature at the sample of every one of its cells and at other
+  points of the region, and a value which holds in other regions as
+  well is their one value; the condition of a union of regions is
+  simplified against the sign vectors of all the cells, those of the
+  walls included (`Ne(F, 0)` for two regions on both sides of a wall, a
+  relation left out when the others imply it, the cells which the
+  assumptions refute not counted), the walls on which a parameter is a
+  polynomial in the others are integrals with one parameter less
+  (`Eq(a, 0)`, `Eq(b, a**2/4)`), and a value which is defined and agrees
+  with the quadrature on a wall between two of its regions is not split
+  there (`2*(-sqrt(b) + sqrt(a + b))/a` under `Ne(a, 0)` alone for
+  `1/sqrt(a*t + b)`):
+  `Piecewise((1/b, Eq(a, 0)), ((-log(b/a) + log((a + b)/a))/a, ((b > 0)
+  & Ne(a, 0) & (a + b > 0)) | ((b < 0) & Ne(a, 0) & (a + b < 0))),
+  (Integral(...), True))`. **Behaviour change**: for such an integrand a
+  value of the methods on the whole space is a candidate in each region
+  and is returned only where the quadrature confirms it; when no region
+  confirms a value the integral comes back unevaluated.
+- `sympy_extras.integrals`: **`log(P(t))*R(t)` by parts**
+  (sympy-extras#53). `log(a*t**2 + 1)/(t + 1)**2`, `log(t**2 - a*t +
+  1)/(t + 1)**2`, `log(t**2 + a)/(t + 1)**3` and `log(t**2 + a*t +
+  a)/(t + 1)**2` over `(0, oo)` came back unevaluated in some or all of
+  the cells of the parameter: the general rational integrator took five
+  seconds on `2*t/((t**2 + a)*(t + 1))`, more than the step is given,
+  and wrote forms whose limits were not found. The new module
+  `sympy_extras.integrals.logarithmic` integrates a logarithm of a
+  polynomial times a rational function with a rational antiderivative
+  by parts onto a rational integrand, the parameters kept
+  (`logarithm_times_rational`, `rational_antiderivative`: linear and
+  quadratic factors and binomials, in 0.1 s), in the forms of a cell of
+  the parameters when a sample of it is given (an arctangent or two
+  logarithms by the sign of the discriminant there), and takes the
+  limits of such sums structurally (`limit_at_infinity`: the
+  coefficients of `log(x)` cancel and the constants are left;
+  `limit_at_point`: logarithms which cancel at a zero of their
+  polynomials inside the range). The cells of one parameter and the
+  regions of several try these first:
+  `definite_integral(log(a*t**2 + 1)/(t + 1)**2, (t, 0, oo))` is
+  `(pi*sqrt(a) + a*log(a))/(a + 1)` for `a > 0`.
+- `sympy_extras.integrals`: **elliptic kernels** (sympy-extras#53).
+  `t*elliptic_k(t)`, `elliptic_e(t)/sqrt(1 - t)` over `(0, 1)` and
+  `elliptic_k(a*t)` came back unevaluated: the new module
+  `sympy_extras.integrals.elliptickernels` integrates `p(x)*K(c*x) +
+  q(x)*E(c*x)` with polynomials `p` and `q` by the antiderivative
+  `A*K + B*E` found by undetermined coefficients (Byrd–Friedman 610,
+  611; `10/9` for the first), and `x**(alpha - 1)*(1 - x)**(beta - 1)`
+  times `K(x)` or `E(x)` over `(0, 1)` by the series of the kernel
+  against the beta density, kept when the series at one has a closed
+  form which agrees with the quadrature (`pi**2/4` for the second).
+  `1/sqrt((1 - t**2)*(1 - a*t**2))` over `(0, 1)` with a real `a` came
+  back unevaluated, the roots having no order on the whole line: the
+  cells of the parameter now try Legendre's reduction under their own
+  relations (`elliptic_k(a)` for `0 < a < 1`, `elliptic_k(a/(a -
+  1))/sqrt(1 - a)` for `a <= 0`). `1/sqrt(t**3 - a)` and `1/sqrt(t**4 -
+  a)` over `(1, oo)` came back as `2*hyper((1/6, 1/2), (7/6,),
+  a*exp_polar(2*I*pi))` under `Abs(arg(a) + pi) < pi` when the cells of
+  the parameter had no time left: that value of the continuation
+  methods agrees with the quadrature for `0 < a < 1` only, and takes
+  four seconds to check in a cell. The candidates written on the Riemann
+  surface of the logarithm are now tried on the principal sheet first
+  in each cell (`2*hyper((1/6, 1/2), (7/6,), a)`, which holds in every
+  cell and is checked in a tenth of a second; `sqrt(pi)*gamma(1/6)
+  /(3*gamma(2/3))` at `a = 1`). A function of
+  `cos(x)` alone under a square root over `(0, phi)` with `phi <= pi`
+  is reduced at the half angle, under the condition which makes the
+  radicand positive when the assumptions do not settle it:
+  `1/sqrt(a - cos(t))` over `(0, pi)` is `2*elliptic_k(-2/(a -
+  1))/sqrt(a - 1)` for `a > 1`.
 - `sympy_extras.integrals`: the **cases of a real parameter are
   complete** (sympy-extras#53). `definite_integral(1/(t**2 - a), (t, 0,
   1))` with a real `a` gave the value for `a < 0` and left the integral

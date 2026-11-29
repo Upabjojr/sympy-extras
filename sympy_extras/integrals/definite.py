@@ -143,8 +143,8 @@ from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq,
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Abs, Im, Re, Sign, abs_, sign
-from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
+from sympy_extras.functions.elementary.complexes import Abs, Im, PolarLift, Re, Sign, abs_, sign
+from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
 from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac, floor
@@ -153,6 +153,7 @@ from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise,
 from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin, cos,
                                                              sin, tan)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
+from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
@@ -166,7 +167,7 @@ from sympy_extras.polys.polytools import Poly, cancel, factor
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.polys.roots import radical_form
 from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Integers, Intersection, Interval, Reals, Set, Union
-from sympy_extras.settings import settings
+from sympy_extras.settings import configure, settings
 from sympy_extras.simplify.fu import TR8, TR9
 from sympy_extras.simplify.powsimp import powdenest
 from sympy_extras.simplify.simplify import nsimplify
@@ -179,6 +180,7 @@ from .integral import Integral, is_unevaluated
 from .marichev import checked_tidy, mellin_integrate, tidy
 from .mellin import mellin_transform, monomial
 from .parameterline import Cell, ParameterLine, merged_condition, parameter_line
+from .parameterspace import ParameterSpace, Region, parameter_space
 from .parametric import ParametricIntegrator
 
 __all__ = ['definite_integral', 'conditional_integral', 'verify_numerically', 'Limits', 'DefiniteIntegrator',
@@ -491,6 +493,16 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         completed = line.complete(generic)
         if completed is not None:
             return completed
+    # several real parameters: the integral region by region of their
+    # space, cut by the same polynomials (the bug: 1/(a*t + b) over (0, 1)
+    # was log((a + b)/b)/a for every real a and b, a finite complex value
+    # where the pole -b/a lies in the range and the integral diverges); a
+    # value of the methods on the whole space which no region confirms is
+    # not returned
+    regions = None if line is not None or principal_value or finite_part or regularize \
+        else _parameter_regions(f, x, a, b, assumptions)
+    if regions is not None and settings.numerical_checks:
+        return regions.complete(generic)
     found = generic()
     parametric = integrator._parametric_points(f, x, a, b)
     guard = _pole_guard(integrator, f, x, a, b, assumptions, line)
@@ -665,7 +677,42 @@ class _CellState:
         return found
 
 
-class _ParameterCases:
+class _Timed:
+    """The time of a case analysis on the parameters: a ``part`` of the
+    time limit of the settings, the time of the methods run on the whole
+    space (``_elsewhere``) not counted."""
+
+    def __init__(self, part: float) -> None:
+        self._part: Final[float] = part
+        self._start: Final[float] = clock()
+        #: the time of the methods on the whole line, which is not that of the cases
+        self._elsewhere: float = 0.0
+
+    def _budget(self, share: int) -> Optional[float]:
+        """A share of the time limit for one step, within what is left of
+        the part of it which the cases may take; ``0`` when it is spent."""
+        if settings.timeout is None:
+            return None
+        return max(min(settings.timeout / share, self._left(settings.timeout)), 0.0)
+
+    def _left(self, timeout: float) -> float:
+        return timeout * self._part - (clock() - self._start - self._elsewhere) / settings.time_scale
+
+    def _spent(self) -> bool:
+        budget = self._budget(1)
+        return budget is not None and budget <= 0
+
+    def _attempt(self, compute: Callable[[], _T], share: int = 8) -> Optional[_T]:
+        """One step under an eighth of the time limit (the limit divided
+        by ``share``), within the time of the cases; ``None`` when that
+        is spent."""
+        budget = self._budget(share)
+        if budget is not None and budget <= 0:
+            return None
+        return attempt(compute, budget, native=True)
+
+
+class _ParameterCases(_Timed):
     """``Integral(f, (x, a, b))`` on the line of its one real parameter
     ``p`` (:mod:`.parameterline`; the line is that of ``q``, the plain
     symbol the statements on a flagged ``p`` are written on): the cells
@@ -687,38 +734,12 @@ class _ParameterCases:
         self.assumptions: Final[Assumptions] = assumptions
         self.states: Final[list[_CellState]] = [_CellState(i, line.cells[i]) for i in admissible]
         self._classified: bool = False
-        self._start: Final[float] = clock()
-        #: the time of the methods on the whole line, which is not that of the cases
-        self._elsewhere: float = 0.0
+        # (the cases take at most half of the time limit)
+        _Timed.__init__(self, 0.5)
         #: the antiderivative of the integrand, once it was looked for
         self._shared: Final[list[Optional[Expr]]] = []
         #: whether an antiderivative was not found within the time of a step
         self._slow: bool = False
-
-    # -- the time ------------------------------------------------------------
-
-    def _budget(self, share: int) -> Optional[float]:
-        """A share of the time limit for one step, within what is left of
-        the half of it which the cases may take; ``0`` when it is spent."""
-        if settings.timeout is None:
-            return None
-        return max(min(settings.timeout / share, self._left(settings.timeout)), 0.0)
-
-    def _left(self, timeout: float) -> float:
-        return timeout / 2 - (clock() - self._start - self._elsewhere) / settings.time_scale
-
-    def _spent(self) -> bool:
-        budget = self._budget(1)
-        return budget is not None and budget <= 0
-
-    def _attempt(self, compute: Callable[[], _T], share: int = 8) -> Optional[_T]:
-        """One step under an eighth of the time limit (the limit divided
-        by ``share``), within the time of the cases; ``None`` when that
-        is spent."""
-        budget = self._budget(share)
-        if budget is not None and budget <= 0:
-            return None
-        return attempt(compute, budget, native=True)
 
     # -- the singularities at a value of the parameter -------------------------
 
@@ -748,26 +769,7 @@ class _ParameterCases:
             if found is None:
                 return None
             points = found
-        lo, hi = _mpf(self.a), _mpf(self.b)
-        if lo is None or hi is None:
-            return None
-        closed: list[Expr] = []
-        inside: list[Expr] = []
-        for r in points:
-            if r.free_symbols or r.is_real is not True:
-                if r.free_symbols or r.is_real is None:
-                    return None
-                continue
-            if r == self.a or r == self.b:
-                closed.append(r)
-                continue
-            number = _mpf(r)
-            if number is None:
-                return None
-            if lo < number < hi:
-                closed.append(r)
-                inside.append(r)
-        return closed, inside
+        return _points_in_range(points, self.a, self.b)
 
     def _inside(self, state: _CellState, v: Expr) -> Optional[list[Expr]]:
         if v not in state.inside:
@@ -933,8 +935,21 @@ class _ParameterCases:
                 self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions), 4), self.f))
         return self._shared[0]
 
+    def _has_half_powers(self) -> bool:
+        return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2
+                   for node in self.f.atoms(Pow))
+
+    def _sampled_antiderivative(self, sample: Expr) -> Optional[Expr]:
+        """The antiderivative of ``log(P)*R`` by parts
+        (:func:`.logarithmic.logarithm_times_rational`) in the forms of
+        the cell of the ``sample``: the signs of the discriminants, which
+        are constant in a cell, are read there."""
+        from .logarithmic import logarithm_times_rational
+        return logarithm_times_rational(self.f, self.x, {self.p: sample})
+
     def _limit_values(self, F: Optional[Expr], under: Assumptions,
-                      inside: Optional[list[tuple[Expr, int]]]) -> Iterator[Expr]:
+                      inside: Optional[list[tuple[Expr, int]]],
+                      sample: Optional[Mapping[Symbol, Expr]] = None) -> Iterator[Expr]:
         """The candidates of the antiderivative ``F`` under the
         assumptions of a cell: its one-sided limits at the ends and at
         the singular points ``inside`` the range, with real logarithms
@@ -950,7 +965,7 @@ class _ParameterCases:
             forms.append(F)
         bounds = [(self.a, 0)] + inside + [(self.b, 0)]
         for form in forms:
-            total = self._attempt(lambda: _between(form, self.x, bounds, under))
+            total = self._attempt(lambda: _between(form, self.x, bounds, under, sample))
             if total is not None:
                 yield total
 
@@ -964,6 +979,31 @@ class _ParameterCases:
         sample = state.cell.samples[0]
         located = self._inside(state, sample)
         expected = None if located is None else len(located)
+        if expected is not None:
+            # a logarithm of a polynomial times a rational function, by
+            # parts in the forms of this cell, the singular points inside
+            # the range by the formulas (the bug: the bounded cells of
+            # log(t**2 - a*t + 1)/(t + 1)**2 over (0, oo), which have no
+            # positive symbol, were left without a value)
+            here: dict[Symbol, Expr] = {self.p: sample}
+            sampled = self._attempt(lambda: self._sampled_antiderivative(sample))
+            zeros = None if sampled is None else _formula_zeros(
+                [_xr(polynomial, {self.q: self.p}) for polynomial in self.line.polynomials], self.x)
+            quick = None if zeros is None else _placed_inside(zeros, here, self.a, self.b, expected)
+            if quick is not None:
+                yield from self._limit_values(sampled, _with(self.assumptions, [state.cell.condition(self.p)]),
+                                              quick, here)
+        if expected is not None and self._has_half_powers():
+            # a square root of a cubic or a quartic whose roots the
+            # relations of the cell order: Legendre's elliptic integrals
+            # (the bug: 1/sqrt((1 - t**2)*(1 - a*t**2)) over (0, 1), which
+            # is elliptic_k(a) for 0 < a < 1, came back unevaluated, the
+            # roots having no order on the whole line of the parameter)
+            from .elliptic import elliptic_integral
+            within = _with(self.assumptions, [state.cell.condition(self.p)])
+            reduced = self._attempt(lambda: elliptic_integral(self.f, self.x, self.a, self.b, within), 4)
+            if reduced is not None and reduced.condition is true:
+                yield reduced.value
         substitution = self._substitution(state.cell)
         if substitution is not None:
             s, forward, backward = substitution
@@ -1036,7 +1076,7 @@ class _ParameterCases:
                 # (a quarter of the limit to check its values in the cells,
                 # and for the cuts)
                 self._elsewhere += (settings.timeout / 4 - self._left(settings.timeout)) * settings.time_scale
-            branches = [] if found is None else _value_branches(found.value)
+            branches = [] if found is None else _with_principal_forms(_value_branches(found.value))
             for state in intervals:
                 if state.value is None:
                     self._settle(state, iter(branches + self._known_values(state)))
@@ -1077,6 +1117,109 @@ class _ParameterCases:
                                 or_(*[condition for _, condition in pairs]))
 
 
+def _formula_zeros(polynomials: Sequence[Expr], x: Symbol) -> Optional[list[Expr]]:
+    """The zeros in ``x`` of polynomials of degree at most two with
+    parameters in their coefficients, by the formulas; ``None`` when one
+    has a higher degree."""
+    points: list[Expr] = []
+    for u in polynomials:
+        if not u.has(x):
+            continue
+        try:
+            poly = Poly(u, x)
+            if poly.degree() == 1:
+                points.extend(roots_linear(poly))
+            elif poly.degree() == 2:
+                points.extend(roots_quadratic(poly))
+            else:
+                return None
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            return None
+    return points
+
+
+def _placed_inside(found: Sequence[Expr], values: Mapping[Symbol, Expr], a: Expr, b: Expr,
+                   expected: int) -> Optional[list[tuple[Expr, int]]]:
+    """Those of the points (expressions in the parameters) which are
+    real and strictly inside the range at the sample ``values`` of the
+    parameters, in their order there, each with its sign; ``None`` when
+    a point has no number, or they are not the ``expected`` number of
+    them."""
+    lo, hi = _mpf(a), _mpf(b)
+    if lo is None or hi is None:
+        return None
+    placed: list[tuple[mpmath.mpf, Expr]] = []
+    for point in found:
+        with mpmath.workdps(20):
+            number = numeric_value(_xr(point, values), mpmath.mp.prec)
+        if number is None:
+            return None
+        if abs(mpmath.im(number)) > mpmath.mpf('1e-12'):
+            continue
+        real = mpmath.mpf(mpmath.re(number))
+        if lo < real < hi and all(abs(real - other) > mpmath.mpf('1e-12') for other, _ in placed):
+            placed.append((real, point))
+    if len(placed) != expected:
+        return None
+    return [(point, int(mpmath.sign(real))) for real, point in sorted(placed, key=lambda item: item[0])]
+
+
+def _with_principal_forms(branches: Sequence[Expr]) -> list[Expr]:
+    """The candidates with, before each which is written on the Riemann
+    surface of the logarithm, its projection to the principal sheet
+    (``exp_polar(z)`` as ``exp(z)``, ``polar_lift(z)`` as ``z``): a
+    value of the continuation methods such as ``2*hyper((1/6, 1/2),
+    (7/6,), a*exp_polar(2*I*pi))`` for ``Integral(1/sqrt(t**3 - a), (t,
+    1, oo))`` agrees with the quadrature for ``0 < a < 1`` only, on the
+    sheet its number is taken on, and its projection ``2*hyper((1/6,
+    1/2), (7/6,), a)`` in every cell (the quadrature of the cell
+    decides)."""
+    found: list[Expr] = []
+    for branch in branches:
+        if branch.has(ExpPolar, PolarLift):
+            rule: dict[Basic, Basic] = {}
+            for node in branch.atoms(ExpPolar, PolarLift):
+                argument = node.args[0]
+                if isinstance(argument, Expr):
+                    rule[node] = exp(argument) if isinstance(node, ExpPolar) else argument
+            try:
+                principal: Optional[Expr] = as_expr(branch._xreplace_evaluated(rule))
+            except (ValueError, TypeError, NotImplementedError, ZeroDivisionError):
+                principal = None
+            if principal is not None and principal not in found \
+                    and not principal.has(ExpPolar, PolarLift, nan, zoo):
+                found.append(principal)
+        if branch not in found:
+            found.append(branch)
+    return found
+
+
+def _points_in_range(points: Sequence[Expr], a: Expr, b: Expr) -> Optional[tuple[list[Expr], list[Expr]]]:
+    """Those of the points (numbers) which are real and lie in the
+    closed range ``[a, b]``, and those strictly inside it; ``None`` when
+    a point cannot be placed."""
+    lo, hi = _mpf(a), _mpf(b)
+    if lo is None or hi is None:
+        return None
+    closed: list[Expr] = []
+    inside: list[Expr] = []
+    for r in points:
+        if r.free_symbols or r.is_real is not True:
+            if r.free_symbols or r.is_real is None:
+                return None
+            continue
+        if r == a or r == b:
+            closed.append(r)
+            continue
+        number = _mpf(r)
+        if number is None:
+            return None
+        if lo < number < hi:
+            closed.append(r)
+            inside.append(r)
+    return closed, inside
+
+
 def _parameter_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[_ParameterCases]:
     """The line of the one real parameter of ``Integral(f, (x, a, b))``
     with the cells which the assumptions (and the flags of the symbol)
@@ -1111,6 +1254,548 @@ def _parameter_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpti
     return _ParameterCases(f, x, a, b, p, q, line, admissible, assumptions)
 
 
+# ---------------------------------------------------------------------------
+# The cases of several real parameters
+
+#: the walls of the space of the parameters on which the integral is computed
+_MAX_WALLS: Final = 4
+
+#: the most real parameters whose space is decomposed
+_MAX_PARAMETERS: Final = 3
+
+
+class _RegionState:
+    """What is known of the integral in one region of the space of the
+    parameters: whether it diverges there (``None`` when the samples do
+    not agree, or that is not known), and at each sample of the region
+    the singular points strictly inside the range, whether there are any
+    in the closed range and the quadrature; the value found."""
+
+    __slots__ = ('index', 'region', 'divergent', 'inside', 'singular', 'expected', 'value')
+
+    def __init__(self, index: int, region: Region) -> None:
+        self.index: Final[int] = index
+        self.region: Final[Region] = region
+        self.divergent: Optional[bool] = None
+        self.inside: Final[dict[int, list[Expr]]] = {}
+        self.singular: Final[dict[int, bool]] = {}
+        self.expected: Final[dict[int, Optional[complex]]] = {}
+        self.value: Optional[Expr] = None
+
+
+class _ParameterRegions(_Timed):
+    """``Integral(f, (x, a, b))`` on the space of its several real
+    parameters (:mod:`.parameterspace`; the space is that of the plain
+    symbols which the statements on the flagged parameters are written
+    on, ``back`` maps them to the parameters): the regions which the
+    assumptions admit, each classified at the samples of its cells (a
+    region whose samples disagree is left out), integrated in the forms
+    of its samples and checked against the quadrature at every sample.
+    The walls on which a parameter is a polynomial in the others are
+    integrals with one parameter less."""
+
+    def __init__(self, f: Expr, x: Symbol, a: Expr, b: Expr, back: dict[Symbol, Symbol], space: ParameterSpace,
+                 assumptions: Assumptions) -> None:
+        _Timed.__init__(self, 1.0)
+        self.f: Final[Expr] = f
+        self.x: Final[Symbol] = x
+        self.a: Final[Expr] = a
+        self.b: Final[Expr] = b
+        self.back: Final[dict[Symbol, Symbol]] = back
+        self.space: Final[ParameterSpace] = space
+        self.assumptions: Final[Assumptions] = assumptions
+        self.parameters: Final[list[Symbol]] = [back.get(q, q) for q in space.parameters]
+        self.states: Final[list[_RegionState]] = [_RegionState(i, region) for i, region in enumerate(space.regions)]
+        self._classified: bool = False
+        #: the antiderivative by the general methods, once it was looked for
+        self._shared: Final[list[Optional[Expr]]] = []
+
+    def _values(self, sample: Mapping[Symbol, Expr]) -> dict[Symbol, Expr]:
+        """The sample on the parameters of the integrand."""
+        return {self.back.get(q, q): v for q, v in sample.items()}
+
+    def _on_parameters(self, condition: Boolean) -> Boolean:
+        rule: dict[Symbol, Expr] = {}
+        for q, p in self.back.items():
+            rule[q] = p
+        return _xr_boolean(condition, rule) if rule else condition
+
+    def _locate(self, state: _RegionState, i: int) -> bool:
+        """The singular points of the integrand at the ``i``-th sample
+        of the region; whether they are found."""
+        if i in state.inside:
+            return True
+        points: list[Expr] = []
+        for polynomial in self.space.polynomials:
+            u = _xr(polynomial, state.region.samples[i])
+            if not u.has(self.x):
+                if u == 0:
+                    return False
+                continue
+            try:
+                roots = real_roots(u, self.x)
+            except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+                return False
+            points.extend(r for r in roots if r not in points)
+        located = _points_in_range(points, self.a, self.b)
+        if located is None:
+            return False
+        state.inside[i] = located[1]
+        state.singular[i] = bool(located[0])
+        return True
+
+    def _diverges_at(self, state: _RegionState, i: int) -> Optional[bool]:
+        """Whether the integral diverges at the ``i``-th sample of the
+        region (as on the line of one parameter: a singular point of the
+        closed range at which the integrand grows like a pole, an
+        infinite end at which it decays no faster than ``1/x``)."""
+        g = _xr(self.f, self._values(state.region.samples[i]))
+        if g.has(nan, zoo) or not self._locate(state, i):
+            return None
+        closed = list(state.inside[i])
+        if state.singular[i]:
+            for end in (self.a, self.b):
+                if end not in (oo, -oo) and end not in closed:
+                    closed.append(end)
+        for r in closed:
+            if (r != self.b and _grows_like_a_pole(g, self.x, r, '+', True)) \
+                    or (r != self.a and _grows_like_a_pole(g, self.x, r, '-', True)):
+                return True
+        for end, direction in ((self.a, -1), (self.b, 1)):
+            if end in (oo, -oo) and _decays_slowly(g, self.x, direction):
+                return True
+        return False
+
+    def classify(self) -> None:
+        """Whether the integral diverges in each region: at the samples
+        of all its cells, which must agree."""
+        if self._classified:
+            return
+        self._classified = True
+        for state in self.states:
+            verdicts = [self._diverges_at(state, i) for i in range(len(state.region.samples))]
+            if all(verdict is False for verdict in verdicts):
+                state.divergent = False
+            elif all(verdict is True for verdict in verdicts):
+                state.divergent = True
+
+    # -- the check of a value in a region ---------------------------------------
+
+    def agrees(self, state: _RegionState, value: Expr) -> bool:
+        """Whether ``value`` agrees with the quadrature at the samples of
+        the region: at the sample of every cell of the region, and at
+        none of the others it differs; under half of the time limit (the
+        quadratures of a region are computed once)."""
+        if value.free_symbols - set(self.parameters) or value.has(Integral, nan, zoo, oo):
+            return False
+        return self._attempt(lambda: self._confirmed(state, value), 2) is True
+
+    def _confirmed(self, state: _RegionState, value: Expr) -> bool:
+        confirmed = 0
+        for i, sample in enumerate(state.region.samples):
+            values = self._values(sample)
+            if i not in state.expected:
+                state.expected[i] = _quadrature(_xr(self.f, values), self.x, self.a, self.b, state.inside[i],
+                                                state.singular[i]) if self._locate(state, i) else None
+            expected = state.expected[i]
+            verdict: Optional[bool] = None
+            if expected is not None:
+                try:
+                    verdict = _agrees(value, expected, values)
+                except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
+                    verdict = None
+            if verdict is False or (verdict is None and i < state.region.cells):
+                return False
+            if verdict:
+                confirmed += 1
+        return confirmed >= min(_CELL_AGREEMENTS, len(state.region.samples))
+
+    # -- the value in a region ---------------------------------------------------
+
+    def _antiderivative(self, values: Mapping[Symbol, Expr]) -> Optional[Expr]:
+        """An antiderivative of the integrand in the forms of the region
+        of the sample ``values`` (:mod:`.logarithmic`: the signs of the
+        discriminants, constant in a region, are read at the sample), or
+        the antiderivative of the general methods."""
+        from .antiderivative import antiderivative
+        from .logarithmic import logarithm_times_rational, rational_antiderivative
+        if self.f.is_rational_function(self.x):
+            F = rational_antiderivative(self.f, self.x, sample=values)
+        else:
+            F = logarithm_times_rational(self.f, self.x, values)
+        if F is None:
+            if not self._shared:
+                self._shared.append(antiderivative(self.f, self.x, self.assumptions))
+            F = self._shared[0]
+        return _usable_antiderivative(F, self.f)
+
+    def _symbolic_inside(self, under: Assumptions, values: Mapping[Symbol, Expr],
+                         expected: int) -> Optional[list[tuple[Expr, int]]]:
+        """The singular points of the integrand strictly inside the range
+        as expressions in the parameters, in their order, placed by
+        their values at the sample (their position is the same in the
+        whole region), each with its sign there; ``None`` when they are
+        not found, or are not the ``expected`` number of them."""
+        if expected == 0:
+            return []
+        rule: dict[Symbol, Expr] = {}
+        for q, p in self.back.items():
+            rule[q] = p
+        zeros = _formula_zeros([_xr(polynomial, rule) for polynomial in self.space.polynomials], self.x)
+        if zeros is not None:
+            quick = _placed_inside(zeros, values, self.a, self.b, expected)
+            if quick is not None:
+                return quick
+        found = self._attempt(lambda: singularities(self.f, self.x, under))
+        if found is None:
+            return None
+        return _placed_inside(found, values, self.a, self.b, expected)
+
+    def _candidates(self, state: _RegionState) -> Iterator[Expr]:
+        """The candidates for the value in a region: the antiderivative
+        in the forms of the region between the ends and the singular
+        points inside the range, with real logarithms and as it is; then
+        the values of the other regions."""
+        from .antiderivative import real_logarithms
+        values = self._values(state.region.samples[0])
+        F = self._attempt(lambda: self._antiderivative(values), 4)
+        if F is not None:
+            under = _with(self.assumptions, [self._on_parameters(self.space.condition([state.index]))])
+            inside = self._symbolic_inside(under, values, len(state.inside[0]))
+            if inside is not None:
+                forms = [real_logarithms(F, self.x)]
+                if F not in forms:
+                    forms.append(F)
+                bounds = [(self.a, 0)] + inside + [(self.b, 0)]
+                for form in forms:
+                    total = self._attempt(lambda: _between(form, self.x, bounds, under, values))
+                    if total is not None:
+                        yield total
+        yield from self._known_values(state)
+
+    def _known_values(self, but: _RegionState) -> list[Expr]:
+        found: list[Expr] = []
+        for state in self.states:
+            if state is not but and state.value is not None and state.value not in found:
+                found.append(state.value)
+        return found
+
+    def _settle(self, state: _RegionState, candidates: Iterator[Expr]) -> bool:
+        for candidate in candidates:
+            if self.agrees(state, candidate):
+                state.value = candidate
+                return True
+            if self._spent():
+                break
+        return False
+
+    def _continued(self) -> tuple[list[tuple[int, ...]], list[tuple[Symbol, Expr]]]:
+        """The cells of the walls onto which the value of the two
+        regions they separate continues: the value is the same on both
+        sides, and at points of the wall cell (the samples of the two
+        regions moved onto the wall, two at least) it is defined and
+        agrees with the quadrature. Their sign vectors, and the walls
+        all of whose cells are of this kind (the integral on them needs
+        no computation of its own). ``pi/(2*a*b*(a + b))`` for
+        ``1/((t**2 + a**2)*(t**2 + b**2))`` over ``(0, oo)`` holds on
+        ``a = b`` too; ``log((a + b)/b)/a`` for ``1/(a*t + b)`` has no
+        value on ``a = 0``."""
+        by_signs = {state.region.signs: state for state in self.states}
+        verified: list[tuple[int, ...]] = []
+        covered: list[tuple[Symbol, Expr]] = []
+        for wall in self.space.linear_walls():
+            position = self.space.wall_position(wall)
+            if position is None:
+                continue
+            cells = [signs for signs in self.space.realised
+                     if signs[position] == 0 and all(sign != 0 for i, sign in enumerate(signs) if i != position)]
+            every = bool(cells)
+            for signs in cells:
+                sides = [by_signs.get(signs[:position] + (side,) + signs[position + 1:]) for side in (1, -1)]
+                above, below = sides
+                if above is None or below is None or above.value is None or above.value != below.value:
+                    every = False
+                    continue
+                value, samples = above.value, above.region.samples + below.region.samples
+                # (an eighth of the time limit for each cell of a wall,
+                # whatever is left of the time of the regions)
+                if attempt(lambda: self._holds_on(wall, signs, value, samples),
+                           None if settings.timeout is None else settings.timeout / 8, native=True) is not True:
+                    every = False
+                    continue
+                verified.append(signs)
+            if every:
+                covered.append(wall)
+        return verified, covered
+
+    def _holds_on(self, wall: tuple[Symbol, Expr], signs: tuple[int, ...], value: Expr,
+                  samples: Sequence[Mapping[Symbol, Expr]]) -> bool:
+        q, g = wall
+        confirmed = 0
+        seen: list[dict[Symbol, Expr]] = []
+        for sample in samples:
+            moved: dict[Symbol, Expr] = dict(sample)
+            moved[q] = _xr(g, sample)
+            if moved in seen or any(not isinstance(v, Rational) for v in moved.values()):
+                continue
+            seen.append(moved)
+            at = tuple((v.p > 0) - (v.p < 0) for v in (_xr(factor_, moved) for factor_ in self.space.factors)
+                       if isinstance(v, Rational))
+            if at != signs:
+                continue
+            values = self._values(moved)
+            points: list[Expr] = []
+            g_at = _xr(self.f, values)
+            if g_at.has(nan, zoo):
+                return False
+            try:
+                for polynomial in self.space.polynomials:
+                    u = _xr(polynomial, moved)
+                    if u.has(self.x):
+                        points.extend(r for r in real_roots(u, self.x) if r not in points)
+                    elif u == 0:
+                        return False
+            except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+                return False
+            located = _points_in_range(points, self.a, self.b)
+            if located is None:
+                return False
+            expected = _quadrature(g_at, self.x, self.a, self.b, located[1], bool(located[0]))
+            if expected is None:
+                return False
+            try:
+                verdict = _agrees(value, expected, values)
+            except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
+                verdict = None
+            if verdict is not True:
+                return False
+            confirmed += 1
+            if confirmed >= _CELL_AGREEMENTS:
+                break
+        return confirmed >= 2
+
+    def _unify(self, states: Sequence[_RegionState]) -> None:
+        """One value for the regions in which the value of another
+        region holds as well, the value of the most regions first (the
+        quadratures are known): the antiderivative with real logarithms
+        is found first where the integrand is real, and the one with
+        the logarithms as they are, which holds there too, where it is
+        complex; the cases of one value are one case."""
+        values: list[Expr] = []
+        for state in states:
+            if state.value is not None and state.value not in values:
+                values.append(state.value)
+        if len(values) < 2:
+            return
+        values.sort(key=lambda value: -sum(1 for state in states if state.value == value))
+        for value in values:
+            for state in states:
+                if state.value is None or state.value == value or self._spent() \
+                        or not any(other.value == value for other in states):
+                    continue
+                at = self._values(state.region.samples[0])
+                if _real_form(state.value, at) and not _real_form(value, at):
+                    # (an arctangent is not given up for logarithms at
+                    # complex numbers which hold as well)
+                    continue
+                if self.agrees(state, value):
+                    state.value = value
+
+    def _walls(self, valued: set[tuple[int, ...]],
+               covered: Sequence[tuple[Symbol, Expr]]) -> list[tuple[Expr, Boolean]]:
+        """The integral on the walls on which a parameter is a
+        polynomial in the others, each with its condition: the integral
+        with that parameter replaced, which has one parameter less,
+        under a quarter of the time limit each. The walls between two
+        regions with a value (the sign vectors ``valued``) come first,
+        ``_MAX_WALLS`` of them are computed: on a wall of a region in
+        which the integral diverges it mostly diverges too."""
+        found: list[tuple[Expr, Boolean]] = []
+        timeout = settings.timeout
+
+        def between_values(wall: tuple[Symbol, Expr]) -> int:
+            position = self.space.wall_position(wall)
+            if position is not None:
+                for signs in valued:
+                    if signs[:position] + (-signs[position],) + signs[position + 1:] in valued:
+                        return 0
+            return 1
+
+        walls = [wall for wall in self.space.linear_walls() if wall not in covered]
+        for q, g in sorted(walls, key=between_values)[:_MAX_WALLS]:
+            p = self.back.get(q, q)
+            at = _xr(g, {other: self.back.get(other, other) for other in self.space.parameters})
+            rule: dict[Symbol, Expr] = {p: at}
+            try:
+                h = _xr(self.f, rule)
+                under: list[Boolean] = [_xr_boolean(statement, rule) for statement in _items(self.assumptions)]
+            except (ZeroDivisionError, ValueError, TypeError):
+                continue
+            if h.has(nan, zoo, oo, -oo) or any(statement is false for statement in under):
+                continue
+            value = attempt(lambda: _on_the_wall(h, self.x, self.a, self.b,
+                                                 [statement for statement in under if statement is not true]),
+                            None if timeout is None else timeout / 2, native=True)
+            if value is None or value.condition is false:
+                continue
+            # the cases of the wall are cases of the space, in their order
+            # (a branch which gives no value keeps the points of its
+            # condition from the branches after it)
+            blocked: list[Boolean] = []
+            if not isinstance(value.value, Piecewise):
+                if _gives_a_value(value.value) and not value.value.has(-oo):
+                    found.append((value.value, and_(eq(p, at), value.condition)))
+                continue
+            whole = value.condition
+            disjuncts = list(whole.args) if isinstance(whole, Or) else [whole]
+            for branch, condition in _pairs(value.value):
+                if not _gives_a_value(branch) or branch.has(-oo, Piecewise):
+                    blocked.append(condition)
+                    continue
+                parts: list[Boolean] = [eq(p, at), condition]
+                if condition not in disjuncts:
+                    # (the condition of the whole value, unless the branch
+                    # is one of its cases)
+                    parts.append(whole)
+                parts.extend(not_(c) for c in blocked)
+                found.append((branch, and_(*parts)))
+        return found
+
+    def complete(self, generic: Callable[[], Optional[ConditionalValue]]) -> Optional[ConditionalValue]:
+        """The cases of the parameters: a value in every region where
+        one is found and confirmed, none where the integral diverges or
+        the samples of a region disagree, and the values on the walls;
+        ``None`` when no region has a value. The values of the methods
+        on the whole space (``generic``, run only when a region is left
+        without a value) are candidates in every region."""
+        if not settings.numerical_checks:
+            return None
+        self.classify()
+        convergent = [state for state in self.states if state.divergent is False]
+        if not convergent:
+            return None
+        for state in convergent:
+            if self._spent():
+                break
+            self._settle(state, self._candidates(state))
+        if any(state.value is None for state in convergent):
+            before = clock()
+            found = generic()
+            self._elsewhere += clock() - before
+            if settings.timeout is not None and self._left(settings.timeout) < settings.timeout / 4:
+                # (a quarter of the limit to check its values in the regions)
+                self._elsewhere += (settings.timeout / 4 - self._left(settings.timeout)) * settings.time_scale
+            branches = [] if found is None else _with_principal_forms(_value_branches(found.value))
+            for state in convergent:
+                if state.value is None:
+                    self._settle(state, iter(branches + self._known_values(state)))
+        self._unify(convergent)
+        groups: list[tuple[Expr, list[int]]] = []
+        for state in convergent:
+            if state.value is None:
+                continue
+            for value, indices in groups:
+                if value == state.value:
+                    indices.append(state.index)
+                    break
+            else:
+                groups.append((state.value, [state.index]))
+        if not groups:
+            return None
+        verified, covered = self._continued()
+        pairs = self._walls({self.states[i].region.signs for _, indices in groups for i in indices}, covered)
+        for value, indices in groups:
+            chosen = {self.states[i].region.signs for i in indices}
+            # (the cells of the walls between two regions of this value)
+            between = [signs for signs in verified
+                       if any(sum(1 for u, v in zip(signs, other) if u != v) == 1 for other in chosen)]
+            pairs.append((value, self._on_parameters(self.space.condition(indices, between))))
+        if len(pairs) == 1:
+            return ConditionalValue(pairs[0][0], pairs[0][1])
+        return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
+                                or_(*[condition for _, condition in pairs]))
+
+
+def _real_form(value: Expr, values: Mapping[Symbol, Expr]) -> bool:
+    """Whether every root and every logarithm of the value is taken at
+    a positive number at the sample ``values`` of the parameters."""
+    for node in value.atoms(Pow, Log):
+        if isinstance(node, Pow):
+            if not isinstance(node.exp, Rational) or node.exp.q == 1:
+                continue
+            inner = node.base
+        else:
+            inner = as_expr(node.args[0])
+        with mpmath.workdps(20):
+            number = numeric_value(_xr(inner, values), mpmath.mp.prec)
+        if number is None or abs(mpmath.im(number)) > mpmath.mpf('1e-12') or mpmath.re(number) <= 0:
+            return False
+    return True
+
+
+def _on_the_wall(h: Expr, x: Symbol, a: Expr, b: Expr, assumptions: list[Boolean]) -> Optional[ConditionalValue]:
+    """The integral on a wall of the space of the parameters, under a
+    quarter of the time limit of the settings."""
+    if settings.timeout is None:
+        return conditional_integral(h, x, a, b, assumptions)
+    with configure(timeout=settings.timeout / 4):
+        return conditional_integral(h, x, a, b, assumptions)
+
+
+def _parameter_regions(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[_ParameterRegions]:
+    """The space of the several real parameters of ``Integral(f, (x, a,
+    b))`` with the regions which the assumptions (and the flags of the
+    symbols) admit; ``None`` when there are not two or three parameters,
+    one is not known real, or the space cannot be decomposed
+    (:func:`.parameterspace.parameter_space`), within an eighth of the
+    time limit."""
+    parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+    if not 2 <= len(parameters) <= _MAX_PARAMETERS or not f.has(x) or a.free_symbols or b.free_symbols:
+        return None
+    for p in parameters:
+        if p.is_extended_real is not True and ask(element(p, Reals), assumptions) is not True:
+            return None
+    plain = plain_symbols(parameters)
+    forward: dict[Symbol, Expr] = {}
+    back: dict[Symbol, Symbol] = {}
+    for p in parameters:
+        if p in plain:
+            forward[p] = plain[p]
+            back[plain[p]] = p
+    real = [element(plain.get(p, p), Reals) for p in parameters]
+    statements = [statement for statement in with_symbol_facts(assumptions, parameters, plain)
+                  if statement not in real]
+    on_plain = [plain.get(p, p) for p in parameters]
+    g = _xr(f, forward) if forward else f
+
+    def decomposed(refine: bool) -> Optional[ParameterSpace]:
+        try:
+            return parameter_space(g, x, a, b, on_plain, statements, refine)
+        except (BasePolynomialError, ValueError, TypeError, ZeroDivisionError, NotImplementedError):
+            return None
+
+    budget = None if settings.timeout is None else settings.timeout / 8
+    space = attempt(lambda: decomposed(False), budget, native=True)
+    if space is None or len(space.regions) < 2:
+        # (one region: the assumptions settle the position of every
+        # singularity, and the methods on the whole space hold in it)
+        return None
+    regions = _ParameterRegions(f, x, a, b, back, space, assumptions)
+    if not settings.numerical_checks:
+        return regions
+    regions.classify()
+    if any(state.divergent is None for state in regions.states):
+        # the samples of a region disagree: the singularities lie on
+        # different sides of the range in its parts, which the signs of
+        # the derivatives at the ends separate (1/(t**2 + a*t + b) over
+        # (0, oo) with b > 0 and a**2 > 4*b converges for a > 0 only)
+        refined = attempt(lambda: decomposed(True), budget, native=True)
+        if refined is not None:
+            regions = _ParameterRegions(f, x, a, b, back, refined, assumptions)
+            regions.classify()
+    return regions
+
+
 def _usable_antiderivative(F: Optional[Expr], g: Expr) -> Optional[Expr]:
     """``F`` when it is an antiderivative in closed form, without cases
     of its own."""
@@ -1119,22 +1804,24 @@ def _usable_antiderivative(F: Optional[Expr], g: Expr) -> Optional[Expr]:
     return F
 
 
-def _between(F: Expr, x: Symbol, bounds: Sequence[tuple[Expr, int]], assumptions: Assumptions) -> Optional[Expr]:
+def _between(F: Expr, x: Symbol, bounds: Sequence[tuple[Expr, int]], assumptions: Assumptions,
+             sample: Optional[Mapping[Symbol, Expr]] = None) -> Optional[Expr]:
     """The sum of the differences of the one-sided limits of ``F`` over
     the pieces between the ``bounds`` (each with its sign, for a point
     which is not a number); ``None`` when a limit is infinite or not
     found."""
     total: Expr = S.Zero
     for (lower, below), (upper, above) in zip(bounds[:-1], bounds[1:]):
-        right = _limit_at(F, x, upper, above, '-', assumptions)
-        left = _limit_at(F, x, lower, below, '+', assumptions)
+        right = _limit_at(F, x, upper, above, '-', assumptions, sample)
+        left = _limit_at(F, x, lower, below, '+', assumptions, sample)
         if right is None or left is None or right.has(oo, -oo) or left.has(oo, -oo):
             return None
         total = total + (right - left)
     return None if total.has(nan, zoo, oo, -oo) else total
 
 
-def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assumptions: Assumptions) -> Optional[Expr]:
+def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assumptions: Assumptions,
+              sample: Optional[Mapping[Symbol, Expr]] = None) -> Optional[Expr]:
     """The one-sided limit of ``F`` at ``point``
     (:func:`.antiderivative.one_sided_limit`); at a symbolic point of
     the sign ``sign_`` where that gives nothing, the limit along ``x =
@@ -1155,6 +1842,25 @@ def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assum
             at = nan
         if not at.has(nan, zoo, oo, -oo):
             return at
+    if point == oo:
+        # a sum of logarithms and arctangents with rational coefficients,
+        # as the antiderivative of a rational function or of log(P)*R: the
+        # coefficients of log(x) cancel and the constants are left, with
+        # the parameters as they are (the limit under the assumptions of a
+        # cell did not find them: log(a*t**2 + 1)/(t + 1)**2 over (0, oo)
+        # had no value for a > 0); the signs it depends on are read at
+        # the sample of the cell
+        from .logarithmic import limit_at_infinity
+        structural = limit_at_infinity(F, x, sample)
+        if structural is not None and not structural.has(nan, zoo, oo, -oo):
+            return structural
+    if sample is not None and point not in (oo, -oo):
+        # logarithms which cancel at a zero of their polynomials: at a
+        # singular point inside the range (sqrt(a) for log(t**2 - a)*R)
+        from .logarithmic import limit_at_point
+        structural = limit_at_point(F, x, point, direction, sample)
+        if structural is not None and not structural.has(nan, zoo, oo, -oo):
+            return structural
     value = one_sided_limit(F, x, point, direction, assumptions)
     if value is not None or point.is_number or sign_ == 0:
         return value
@@ -2117,7 +2823,7 @@ class _Integrator:
         if found is not None:
             return found
         strategies: list[Callable[[Expr, Symbol, Expr, Expr, int], Optional[ConditionalValue]]] = [
-            self._table, self._table_termwise, self._dirichlet, self._radicals,
+            self._table, self._table_termwise, self._elliptic_kernel, self._dirichlet, self._radicals,
             self._quick_antiderivative, self._canonical,
             self._regularized_termwise,
             self._mean_value, self._elliptic, self._trigonometric]
@@ -3884,6 +4590,21 @@ class _Integrator:
                 return None
             total = total.add(found.scaled(constant))
         return self._finish(total)
+
+    def _elliptic_kernel(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """The complete elliptic integrals ``K`` and ``E`` as kernels
+        (:mod:`.elliptickernels`): times a polynomial over a finite
+        range by the antiderivative ``A*K + B*E``, times powers of ``x``
+        and ``1 - x`` over ``(0, 1)`` by the series at one (the bug:
+        ``t*elliptic_k(t)`` and ``elliptic_e(t)/sqrt(1 - t)`` over ``(0,
+        1)`` came back unevaluated)."""
+        if not f.has(EllipticK, EllipticE):
+            return None
+        from .elliptickernels import beta_weight_integral, kernel_integral
+        value = kernel_integral(f, x, a, b)
+        if value is None:
+            value = beta_weight_integral(f, x, a, b)
+        return None if value is None else self._finish(ConditionalValue(value))
 
     def _elliptic(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         """Square roots of cubics and quartics reduced to Legendre's

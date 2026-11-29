@@ -153,7 +153,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.logic import Boolean, to_boolean
+from sympy_extras.core.logic import Boolean, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow, sqrt
@@ -2384,7 +2384,30 @@ def _at_arcsine(f: Expr, x: Symbol, s: Symbol) -> Expr:
 
 def _trigonometric(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[ConditionalValue]:
     """``Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)`` over ``(0, phi)`` through
-    ``s = sin(x)**2``."""
+    ``s = sin(x)**2``; a function of ``cos(x)`` alone over ``(0, phi)``
+    with ``phi <= pi`` at the half angle, ``cos(x) = 1 - 2*sin(x/2)**2``
+    (``1/sqrt(a - cos(x))`` over ``(0, pi)`` is ``2*K(-2/(a - 1))/sqrt(a
+    - 1)`` for ``a > 1``)."""
+    found = _trigonometric_squares(f, x, a, b, assumptions)
+    if found is not None or a != 0:
+        return found
+    cosine = Cos(x)
+    if not f.has(cosine) or _ask(b > 0, assumptions) is not True or _ask(b <= pi, assumptions) is not True:
+        return None
+    u = _fresh('u', real=True)
+    rule: dict[Basic, Basic] = {cosine: 1 - 2 * Sin(u)**2}
+    g = _expr(f._xreplace_evaluated(rule))
+    if g.has(x):
+        return None
+    return _trigonometric_squares(2 * g, u, a, b / 2, assumptions)
+
+
+def _trigonometric_squares(f: Expr, x: Symbol, a: Expr, b: Expr,
+                           assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)`` over ``(0, phi)`` with
+    ``phi <= pi/2``. When the sign of the constant term ``alpha`` of the
+    radicand ``alpha*(1 - m*s)`` is not known and its symbols are real,
+    the value holds under the condition ``alpha > 0``."""
     if a != 0 or _ask(b > 0, assumptions) is not True or _ask(b <= pi / 2, assumptions) is not True:
         return None
     s = _fresh('s', positive=True)
@@ -2402,8 +2425,14 @@ def _trigonometric(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumption
     if radical is None or exponent is None:
         return None
     alpha = _expr(radical.subs(s, 0))
-    if _ask(alpha > 0, assumptions) is not True:
-        return None
+    condition: Boolean = true
+    positive = _ask(alpha > 0, assumptions)
+    if positive is not True:
+        if positive is False or not alpha.free_symbols \
+                or any(symbol.is_extended_real is not True for symbol in alpha.free_symbols):
+            return None
+        condition = to_boolean(alpha > 0)
+        assumptions = _with_facts(assumptions, [condition])
     m = cancel(-(radical - alpha) / (alpha * s))
     if m.has(s):
         return None
@@ -2416,4 +2445,4 @@ def _trigonometric(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumption
         Q = Q * sqrt(alpha) * (1 - m * s)
     upper: Expr = Integer(1) if b == pi / 2 else sin(b)**2
     value = legendre_reduction(Reduction(Q, m, s, Integer(0), upper), assumptions)
-    return None if value is None else ConditionalValue(value)
+    return None if value is None else ConditionalValue(value, condition)
