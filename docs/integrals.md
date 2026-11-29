@@ -217,6 +217,37 @@ Piecewise((atan(1/sqrt(-r))/sqrt(-r), r < 0), ((log(sqrt(r) - 1) - log(sqrt(r) +
 
 ```
 
+With two or three real parameters the same polynomials cut the space of
+the parameters (`sympy_extras.integrals.parameterspace`): a cylindrical
+algebraic decomposition which is sign-invariant for their irreducible
+factors gives the cells, those of full dimension with the same signs
+form a *region*, written by these signs, and the integral is classified
+at the rational sample of every cell of a region (when the samples of a
+region disagree, the derivatives of the singular polynomials at the
+finite ends are added to the walls, which separates its parts). Each
+convergent region is integrated in the forms of its sample and checked
+against the quadrature at the sample of every one of its cells; the
+walls on which a parameter is a polynomial in the others are integrals
+with one parameter less, and a value which holds on a wall between two
+regions is not split there. A value of the methods on the whole space
+is returned only in the regions where the quadrature confirms it.
+
+```python
+>>> u, v = symbols('u v', real=True)
+>>> definite_integral(1/(u*x + v)**2, (x, 0, oo))
+Piecewise((1/(u*v), ((u > 0) & (v > 0)) | ((u < 0) & (v < 0))), (Integral((u*x + v)**(-2), (x, 0, oo)), True))
+
+```
+
+A logarithm of a polynomial times a rational function with a rational
+antiderivative is integrated by parts onto a rational integrand, the
+parameters kept (`sympy_extras.integrals.logarithmic`), in the forms of
+the cell of the parameters (an arctangent or two logarithms by the sign
+of a discriminant at the sample of the cell), and the limits of these
+antiderivatives are taken term by term, the logarithms cancelling:
+`log(r*x**2 + 1)/(x + 1)**2` over `(0, oo)` is `(pi*sqrt(r) +
+r*log(r))/(r + 1)` for `r > 0`.
+
 The isolated values of the parameters at which the value found is
 undefined get cases of their own, before the generic one
 (`sympy_extras._special_values`): the zeros of the denominators, of the
@@ -435,7 +466,22 @@ The driver tries, after the Mellin method and the residues:
   quartic (`x**4 + x - 1`) are built from its `CRootOf` roots, the
   algebraic numbers travelling as dummies decided numerically. The
   module is native, on the core; `sympy_extras.integrals.elliptic_sympy`
-  is its face on SymPy objects, which `definite` uses.
+  is its face on SymPy objects, which `definite` uses. A function of
+  `cos(x)` alone under a square root is reduced at the half angle
+  (`1/sqrt(a - cos(x))` over `(0, pi)` is `2*elliptic_k(-2/(a -
+  1))/sqrt(a - 1)` for `a > 1`), and with a real parameter the cells of
+  its line try the reduction under their own relations
+  (`1/sqrt((1 - x**2)*(1 - a*x**2))` over `(0, 1)` is `elliptic_k(a)`
+  for `0 < a < 1`).
+- **Elliptic kernels** (`sympy_extras.integrals.elliptickernels`):
+  `p(x)*elliptic_k(c*x) + q(x)*elliptic_e(c*x)` with polynomials `p` and
+  `q` over a finite range, from the antiderivative `A*K + B*E` with
+  polynomials `A` and `B` found by undetermined coefficients
+  (Byrd–Friedman 610, 611: `x*elliptic_k(x)` over `(0, 1)` is `10/9`),
+  and `x**(alpha - 1)*(1 - x)**(beta - 1)` times `K(x)` or `E(x)` over
+  `(0, 1)` by the hypergeometric series of the kernel against the beta
+  density, kept when the series at one has a closed form which agrees
+  with the quadrature (`elliptic_e(x)/sqrt(1 - x)` is `pi**2/4`).
 - **Substitutions of the definite driver**: `u = q(x)**(1/n)` for the
   radical `q(x)**(k/n)` of the integrand, `q` a polynomial of degree at
   most two, nonnegative and monotone on the range (`z*sqrt(sqrt(z**2 - 1) +

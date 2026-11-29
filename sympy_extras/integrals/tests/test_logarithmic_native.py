@@ -1,0 +1,196 @@
+"""Regression tests of sympy-extras#53: ``log(P(t))*R(t)`` with a rational
+antiderivative of ``R`` by parts onto a rational integrand
+(:mod:`sympy_extras.integrals.logarithmic`), the limits of its
+antiderivatives, and the definite integrals with a real parameter which
+came back unevaluated. Every value is compared with mpmath's quadrature
+on both sides of every boundary of its cases."""
+from __future__ import annotations
+
+from typing import Callable, Optional, Sequence
+
+import mpmath
+
+from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import diff
+from sympy_extras.functions import Piecewise, atan, log
+from sympy_extras.integrals.antiderivative import antiderivative
+from sympy_extras.integrals.definite import definite_integral
+from sympy_extras.integrals.integral import Integral
+from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
+                                                rational_antiderivative)
+
+t = Symbol('t')
+x = Symbol('x')
+a = Symbol('a', real=True)
+b = Symbol('b', real=True)
+s = Symbol('s', positive=True)
+
+_Kernel = Callable[[mpmath.mpf, mpmath.mpf], mpmath.mpc]
+
+
+def _float(point: Rational) -> mpmath.mpf:
+    return mpmath.mpf(point.p) / point.q
+
+
+def _number(e: Expr) -> complex:
+    value = numeric_value(e, 100)
+    assert value is not None, e
+    return complex(value)
+
+
+def _value_at(value: Expr, point: Rational) -> Optional[complex]:
+    """The number the value gives at ``a = point``; ``None`` where it is
+    the unevaluated integral or an infinity."""
+    at = value.subs(a, point)
+    assert not isinstance(at, Piecewise), (value, point)
+    if at.has(Integral, oo, -oo):
+        return None
+    return _number(at)
+
+
+def _check(value: Expr, g: _Kernel, ends: tuple[float, float], finite: Sequence[Rational],
+           singular: Optional[Callable[[mpmath.mpf], Sequence[mpmath.mpf]]] = None) -> None:
+    """``value`` against the quadrature of ``g(t, a)`` at the points
+    (cut at the ``singular`` points of the range)."""
+    for point in finite:
+        c = _float(point)
+        nodes = [mpmath.mpf(ends[0]), mpmath.mpf(ends[1])]
+        if singular is not None:
+            inside = sorted(r for r in singular(c) if nodes[0] < r < nodes[1])
+            nodes[1:1] = inside
+        if nodes[-1] == mpmath.inf:
+            nodes[-1:] = [nodes[-2] + 10, mpmath.inf]
+        expected = complex(mpmath.quad(lambda u: g(u, c), nodes))
+        found = _value_at(value, point)
+        assert found is not None, (value, point)
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (value, point, found, expected)
+
+
+def _points(*numbers: tuple[int, int]) -> list[Rational]:
+    return [Rational(p, q) for p, q in numbers]
+
+
+def _is_antiderivative(F: Expr, f: Expr) -> None:
+    difference = diff(F, t) - f
+    for values in ({t: Rational(7, 3), a: Rational(5, 7), b: Rational(11, 3), s: Rational(3, 5)},
+                   {t: Rational(1, 3), a: Rational(-5, 7), b: Rational(-1, 3), s: Rational(13, 5)}):
+        assert abs(_number(difference.subs(values))) < 1e-25, (F, f, values)
+
+
+def test_logarithm_by_parts() -> None:
+    # #53: log(P)*R by parts onto a rational integrand
+    for f in (log(t**2 + s) / (t + 1)**2, log(t**2 - s) / (t + 1)**2, log(t**2 + a) / (t + 1)**2,
+              log(a * t**2 + 1) / (t + 1)**2, log(t**3 - a) / (t + 1)**2, log(t**2 - a * t + 1) / (t + 1)**2,
+              log(t**2 + a * t + b) / (t + 1)**3, log(t**4 + 1) / (t + 1)**2, log(t**2 - a**2) / (t + 1)**2,
+              log(t**2 + a) / t**2, log(t**3 + s) * t**2, log((t + a)**2 * (t**2 + 1)) / (t - 2)**2):
+        F = logarithm_times_rational(f, t)
+        assert F is not None, f
+        _is_antiderivative(F, f)
+        # the forms of a cell of the parameters are antiderivatives as well
+        for sample in ({a: Rational(-3, 2), b: Rational(1, 5)}, {a: Rational(5, 2), b: Rational(3)}):
+            F = logarithm_times_rational(f, t, sample)
+            assert F is not None, f
+            _is_antiderivative(F, f)
+    # R with a residue (a dilogarithm), a logarithm of something else
+    assert logarithm_times_rational(log(t) / (t + 1), t) is None
+    assert logarithm_times_rational(log(t**2 + 1) / (t**2 + 4), t) is None
+    assert logarithm_times_rational(log(sqrt(t) + 1) / t**2, t) is None
+    # the general driver finds it at once (it had no antiderivative
+    # within the time of its step)
+    F = antiderivative(log(t**2 + s) / (t + 1)**2, t, None)
+    assert F is not None
+    _is_antiderivative(F, log(t**2 + s) / (t + 1)**2)
+
+
+def test_rational_antiderivative_forms() -> None:
+    # #53: the forms of a quadratic factor follow the sign of its discriminant
+    assert rational_antiderivative(1 / (t**2 + s), t) == atan(t / sqrt(s)) / sqrt(s)
+    real = rational_antiderivative(1 / (t**2 - s), t)
+    assert real is not None and not real.has(atan(t)) and real.has(log(t - sqrt(s)))
+    _is_antiderivative(real, 1 / (t**2 - s))
+    # read at a sample of the parameter when it is not known
+    below = rational_antiderivative(1 / (t**2 + a), t, sample={a: Integer(-2)})
+    above = rational_antiderivative(1 / (t**2 + a), t, sample={a: Integer(2)})
+    assert below is not None and above is not None and above == atan(t / sqrt(a)) / sqrt(a)
+    assert below.has(log(t - sqrt(-a)))
+    for F in (below, above):
+        _is_antiderivative(F, 1 / (t**2 + a))
+    # a binomial by the logarithms at its roots
+    cubic = rational_antiderivative(1 / (t**3 - a), t, sample={a: Integer(-2)})
+    assert cubic is not None
+    _is_antiderivative(cubic, 1 / (t**3 - a))
+    assert rational_antiderivative(1 / (t + a), t, logarithms=False) is None
+    assert rational_antiderivative(1 / (t**3 + t + a), t) is None
+    assert rational_antiderivative(sqrt(t), t) is None
+
+
+def test_structural_limits() -> None:
+    # #53: the limits of the antiderivatives, the logarithms cancelling
+    F = logarithm_times_rational(log(a * t**2 + 1) / (t + 1)**2, t, {a: Integer(3)})
+    assert F is not None
+    limit = limit_at_infinity(F, t, {a: Integer(3)})
+    assert limit is not None
+    far = _number(F.subs({t: Integer(10)**40, a: Integer(3)}))
+    assert abs(_number(limit.subs(a, 3)) - far) < 1e-30
+    # no finite limit, another shape
+    assert limit_at_infinity(log(t + 1), t) is None
+    assert limit_at_infinity(t * log(t**2 + 1) - t * log(t**2), t) is None
+    assert limit_at_infinity(sqrt(t), t) is None
+    assert limit_at_infinity(log(s * t**2 + 1) / 2 - log(t + 1) + atan(t / s) - log(t) / t, t) == log(s) / 2 + pi / 2
+    # at a zero of the polynomial of a logarithm, from both sides
+    G = t * log(t**2 - a) - sqrt(a) * log(t - sqrt(a))
+    sample = {a: Rational(1, 2)}
+    for direction, step in (('+', 1), ('-', -1)):
+        found = limit_at_point(G, t, sqrt(a), direction, sample)
+        assert found is not None
+        with mpmath.workdps(80):
+            root = mpmath.sqrt(mpmath.mpf(1) / 2)
+            u = root + step * mpmath.mpf(10)**(-30)
+            near = complex(u * mpmath.log(u**2 - mpmath.mpf(1) / 2) - root * mpmath.log(u - root))
+        assert abs(_number(found.subs(a, Rational(1, 2))) - near) < 1e-25
+    # a pole at the point: no finite limit
+    assert limit_at_point(log(t - 1) / (t - 1), t, Integer(1), '+', {}) is None
+
+
+def test_log_quadratic_over_the_half_line() -> None:
+    # #53: Integral(log(a*t**2 + 1)/(t + 1)**2, (t, 0, oo)) came back
+    # unevaluated for a > 0; it is (pi*sqrt(a) + a*log(a))/(a + 1) there,
+    # and complex for a < 0, where the argument of the logarithm changes
+    # its sign at 1/sqrt(-a)
+    value = definite_integral(log(a * t**2 + 1) / (t + 1)**2, (t, 0, oo))
+    _check(value, lambda u, c: mpmath.log(c * u * u + 1) / (u + 1)**2, (0, mpmath.inf),
+           _points((1, 4), (1, 1), (3, 1), (17, 1), (0, 1), (-1, 4), (-1, 1), (-3, 1)),
+           lambda c: [1 / mpmath.sqrt(-c)] if c < 0 else [])
+    found = _value_at(value, Integer(4))
+    assert found is not None and abs(found - (2 * mpmath.pi + 4 * mpmath.log(4)) / 5) < 1e-12
+
+
+def test_log_quadratic_with_a_linear_term() -> None:
+    # #53: Integral(log(t**2 - a*t + 1)/(t + 1)**2, (t, 0, oo)) had no
+    # value in the bounded cell -2 < a < 2 (no positive symbol there)
+    value = definite_integral(log(t**2 - a * t + 1) / (t + 1)**2, (t, 0, oo))
+
+    def zeros(c: mpmath.mpf) -> list[mpmath.mpf]:
+        if c * c <= 4:
+            return []
+        root = mpmath.sqrt(c * c - 4)
+        return [(c - root) / 2, (c + root) / 2]
+
+    _check(value, lambda u, c: mpmath.log(u * u - c * u + 1) / (u + 1)**2, (0, mpmath.inf),
+           _points((-5, 1), (-21, 10), (-19, 10), (-1, 1), (0, 1), (1, 1), (19, 10), (21, 10), (3, 1)), zeros)
+
+
+def test_log_of_a_quadratic_in_the_parameter() -> None:
+    # #53: Integral(log(t**2 + a*t + a)/(t + 1)**2, (t, 0, oo)) came back unevaluated
+    value = definite_integral(log(t**2 + a * t + a) / (t + 1)**2, (t, 0, oo))
+
+    def zeros(c: mpmath.mpf) -> list[mpmath.mpf]:
+        if c * c - 4 * c <= 0:
+            return []
+        root = mpmath.sqrt(c * c - 4 * c)
+        return [(-c - root) / 2, (-c + root) / 2]
+
+    _check(value, lambda u, c: mpmath.log(u * u + c * u + c) / (u + 1)**2, (0, mpmath.inf),
+           _points((-3, 1), (-1, 2), (1, 2), (2, 1), (39, 10), (41, 10), (7, 1)), zeros)

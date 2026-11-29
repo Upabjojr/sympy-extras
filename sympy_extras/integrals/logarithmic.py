@@ -1,0 +1,561 @@
+"""Antiderivatives of a logarithm of a polynomial times a rational function.
+
+``log(P(x))*R(x)`` with a polynomial ``P`` and a rational function ``R``
+whose antiderivative ``S`` is rational (``R`` has no residues: ``1/(x +
+1)**2``, ``x**2``, ``1/x**3 + 1``) is integrated by parts:
+
+.. math::
+
+    \\int \\log(P)\\,R\\,dx = S \\log(P) - \\int \\frac{S\\,P'}{P}\\,dx,
+
+and the last integrand is rational. The parameters in the coefficients
+of ``P`` are kept: the partial fractions are taken over the field of the
+coefficients, a quadratic denominator ``A*x**2 + B*x + C`` is integrated
+by the formula with ``atan((2*A*x + B)/sqrt(4*A*C - B**2))`` (with the
+real logarithm instead when ``4*A*C - B**2`` is known to be negative),
+which is one analytic function of the parameters, and a binomial
+``A*x**n + C`` by the logarithms at its roots. The value of a definite
+integral is the difference of the limits of the result, case by case
+on the parameters (:mod:`.definite` checks each against the
+quadrature): the module gives the antiderivative only, in a second where
+the general rational integrator takes five on ``2*t/((t**2 + a)*(t +
+1))`` and answers in forms whose limits are not found.
+
+The module is native: it works on the core and the typed polynomials,
+and SymPy is not imported.
+
+Examples
+========
+
+>>> from sympy_extras.core import symbols
+>>> from sympy_extras.functions import log
+>>> from sympy_extras.integrals.logarithmic import logarithm_times_rational
+>>> x = symbols('x')
+>>> s = symbols('s', positive=True)
+>>> logarithm_times_rational(log(x**2 + s)/(x + 1)**2, x)
+2*sqrt(s)*atan(x/sqrt(s))/(s + 1) - log(s + x**2)/(x + 1) + log(s + x**2)/(s + 1) - 2*log(x + 1)/(s + 1)
+
+References
+==========
+
+.. [GR] I. S. Gradshteyn, I. M. Ryzhik, *Table of Integrals, Series, and
+   Products*, 7th ed., 2.103 (the quadratic denominators), 2.728 (the
+   logarithm by parts).
+.. [Bronstein] M. Bronstein, *Symbolic Integration I*, 2nd ed.,
+   Springer, 2005, chapter 2 (partial fractions, the logarithmic part).
+"""
+from __future__ import annotations
+
+from typing import Mapping, Optional
+
+import mpmath
+
+from sympy_extras.core.add import Add
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import diff, expand
+from sympy_extras.core.mul import Mul
+from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
+from sympy_extras.core.power import Pow, sqrt
+from sympy_extras.core.singleton import S
+from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.complexes import Abs, abs_
+from sympy_extras.functions.elementary.exponential import Log, exp, log
+from sympy_extras.functions.elementary.trigonometric import Atan, atan
+from sympy_extras.polys.partfrac import apart
+from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.polys.polytools import Poly, cancel, factor_list
+
+__all__ = ['logarithm_times_rational', 'rational_antiderivative', 'limit_at_infinity', 'limit_at_point']
+
+#: the degree of a binomial denominator beyond which its roots are not written
+_MAX_BINOMIAL: int = 6
+
+#: values of the parameters at which the signs the forms depend on are read
+Sample = Optional[Mapping[Symbol, Expr]]
+
+
+def _sign(e: Expr, sample: Sample) -> Optional[int]:
+    """The sign of the real number ``e``: known from its assumptions, or
+    read at the ``sample`` of the parameters (the caller's cell of the
+    space of the parameters, in which the sign is constant); ``None``
+    when it is neither, or ``e`` is not real there."""
+    if e.is_positive is True:
+        return 1
+    if e.is_negative is True:
+        return -1
+    if sample is None:
+        return None
+    at = e.xreplace(dict(sample))
+    if not isinstance(at, Expr) or at.free_symbols:
+        return None
+    with mpmath.workdps(30):
+        number = numeric_value(at, mpmath.mp.prec)
+        if number is None or abs(mpmath.im(number)) > mpmath.mpf(10)**(-20) * (1 + abs(number)):
+            return None
+        real = mpmath.re(number)
+        if abs(real) < mpmath.mpf(10)**(-20):
+            return None
+        return 1 if real > 0 else -1
+
+
+def _poly(e: Expr, x: Symbol) -> Optional[Poly]:
+    if not e.is_polynomial(x):
+        return None
+    try:
+        return Poly(e, x)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+
+
+def _split(term: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, int]]:
+    """A term of a partial fraction decomposition as ``(N, D, k)`` for
+    ``N/D**k`` with ``D`` a polynomial in ``x`` which is not a power
+    (``D = 1`` and ``k = 0`` for a polynomial term)."""
+    numerator, denominator = term.as_numer_denom()
+    if not denominator.has(x):
+        return term, S.One, 0
+    constant: Expr = S.One
+    base: Optional[Expr] = None
+    power = 0
+    for factor in Mul.make_args(denominator):
+        if not factor.has(x):
+            constant = constant * factor
+            continue
+        if base is not None:
+            return None
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p > 0:
+            base, power = factor.base, int(factor.exp.p)
+        else:
+            base, power = factor, 1
+    if base is None or not base.is_polynomial(x) or not numerator.is_polynomial(x):
+        return None
+    return numerator / constant, base, power
+
+
+def _terms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, int]]]:
+    """The partial fractions of the rational function ``f`` in ``x``."""
+    try:
+        decomposed = apart(f, x)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
+        return None
+    found: list[tuple[Expr, Expr, int]] = []
+    for term in Add.make_args(decomposed):
+        split = _split(term, x)
+        if split is None:
+            return None
+        found.append(split)
+    return found
+
+
+def _polynomial_primitive(numerator: Expr, x: Symbol) -> Optional[Expr]:
+    p = _poly(numerator, x)
+    if p is None:
+        return None
+    total: Expr = S.Zero
+    for (n,), c in p.terms():
+        total = total + c * x**(n + 1) / (n + 1)
+    return total
+
+
+def _quadratic(B: Expr, C: Expr, a: Expr, b: Expr, c: Expr, x: Symbol, sample: Sample) -> Expr:
+    """``Integral((B*x + C)/(a*x**2 + b*x + c), x)``."""
+    D = a * x**2 + b * x + c
+    rest = cancel(C - B * b / (2 * a))
+    total = B / (2 * a) * log(D)
+    if rest == 0:
+        return total
+    delta = cancel(4 * a * c - b**2)
+    if _sign(delta, sample) == -1:
+        # two real roots: the logarithms at them
+        r = sqrt(-delta)
+        return total + rest / r * (log(x + (b - r) / (2 * a)) - log(x + (b + r) / (2 * a)))
+    r = sqrt(delta)
+    return total + 2 * rest / r * atan((2 * a * x + b) / r)
+
+
+def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
+    """The roots of ``a*x**n + c``: ``(-c/a)**(1/n)`` times the roots of
+    unity, the positive root first when ``-c/a`` is positive, and on the
+    rays of the odd multiples of ``pi/n`` when it is negative."""
+    q = cancel(-c / a)
+    if _sign(q, sample) == -1:
+        rho = (-q)**Rational(1, n)
+        return [rho * exp(I * pi * Rational(2 * j + 1, n)) for j in range(n)]
+    rho = q**Rational(1, n)
+    return [rho * exp(2 * I * pi * Rational(j, n)) for j in range(n)]
+
+
+def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optional[Expr]:
+    """``Integral(N/D, x)`` for a polynomial ``D`` of degree at least
+    one which is not a power and ``N`` of a lower degree."""
+    d = _poly(D, x)
+    p = _poly(numerator, x)
+    if d is None or p is None:
+        return None
+    coefficients = d.all_coeffs()
+    n = d.degree()
+    if n == 1:
+        a, b = coefficients
+        return numerator / a * log(D if a.is_number else x + b / a)
+    if n == 2:
+        B, C = p.nth(1), p.nth(0)
+        a, b, c = coefficients
+        return _quadratic(B, C, a, b, c, x, sample)
+    if n <= _MAX_BINOMIAL and all(c == 0 for c in coefficients[1:-1]):
+        derivative = diff(D, x)
+        total: Expr = S.Zero
+        for r in _binomial_roots(n, coefficients[0], coefficients[-1], sample):
+            residue = numerator.subs(x, r) / derivative.subs(x, r)
+            total = total + residue * log(x - r)
+        return total
+    return None
+
+
+def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample: Sample = None) -> Optional[Expr]:
+    """An antiderivative of the rational function ``f`` of ``x`` whose
+    denominator has, over the field of its coefficients, factors which
+    are linear, quadratic or binomials ``A*x**n + C``, the parameters in
+    the coefficients kept; ``None`` for another denominator, or when
+    ``logarithms`` is ``False`` and the antiderivative is not rational.
+    The form of a quadratic factor (an arctangent, or two logarithms
+    when its discriminant is positive) and the rays of the roots of a
+    binomial follow the signs known from the assumptions of the symbols,
+    or read at the ``sample`` of the parameters when one is given: the
+    result is then written for the cell of the sample.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.integrals.logarithmic import rational_antiderivative
+    >>> x, a = symbols('x a')
+    >>> rational_antiderivative(1/(x**2 + a), x)
+    atan(x/sqrt(a))/sqrt(a)
+    >>> rational_antiderivative(1/(x + a)**2 + x, x, logarithms=False)
+    x**2/2 - 1/(a + x)
+    >>> rational_antiderivative(1/(x + a), x, logarithms=False) is None
+    True
+    """
+    if not f.is_rational_function(x):
+        return None
+    terms = _terms(f, x)
+    if terms is None:
+        return None
+    total: Expr = S.Zero
+    for numerator, D, k in terms:
+        if k == 0:
+            piece = _polynomial_primitive(numerator, x)
+        elif k == 1:
+            piece = _logarithmic(numerator, D, x, sample) if logarithms else None
+        else:
+            d = _poly(D, x)
+            if d is None or d.degree() != 1 or numerator.has(x):
+                return None
+            piece = numerator * D**(1 - k) / ((1 - k) * d.nth(1))
+        if piece is None:
+            return None
+        total = total + piece
+    return total
+
+
+def _squarefree_parts(P: Expr, x: Symbol) -> Optional[list[tuple[Expr, int]]]:
+    """The factors of the polynomial ``P`` which contain ``x``, each
+    with its multiplicity."""
+    try:
+        _, factors = factor_list(P, x)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+    return [(factor, int(m)) for factor, m in factors if factor.has(x)]
+
+
+def logarithm_times_rational(f: Expr, x: Symbol, sample: Sample = None) -> Optional[Expr]:
+    """An antiderivative of ``f = c*log(P(x))*R(x)`` by parts, for a
+    polynomial ``P`` and a rational function ``R`` with a rational
+    antiderivative; ``None`` for another shape, or when the rational
+    integral left has a denominator :func:`rational_antiderivative`
+    does not handle (the ``sample`` of the parameters is passed to it).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.logarithmic import logarithm_times_rational
+    >>> x = symbols('x')
+    >>> logarithm_times_rational(log(x**2 + 1)/x**2, x)
+    2*atan(x) - log(x**2 + 1)/x
+    >>> logarithm_times_rational(log(x)/(x + 1), x) is None
+    True
+    """
+    logarithms = [factor for factor in Mul.make_args(f) if isinstance(factor, Log) and factor.has(x)]
+    if len(logarithms) != 1:
+        return None
+    node = logarithms[0]
+    P = node.args[0]
+    if not isinstance(P, Expr) or not P.is_polynomial(x):
+        return None
+    R = cancel(f / node)
+    if R.has(Log) or not R.is_rational_function(x) or not R.has(x):
+        return None
+    primitive = rational_antiderivative(R, x, logarithms=False)
+    if primitive is None:
+        return None
+    parts = _squarefree_parts(expand(P), x)
+    if not parts:
+        return None
+    total: Expr = primitive * node
+    for factor, m in parts:
+        quotient = cancel(m * primitive * diff(factor, x) / factor)
+        piece = rational_antiderivative(quotient, x, sample=sample)
+        if piece is None:
+            return None
+        total = total - piece
+    return total
+
+
+def _distributed(term: Expr, x: Symbol) -> list[Expr]:
+    """The term as a list of products without a sum of logarithms or
+    arctangents of ``x`` among their factors."""
+    factors = Mul.make_args(term)
+    for i, factor in enumerate(factors):
+        if isinstance(factor, Add) and factor.has(x) and factor.has(Log, Atan):
+            rest = Mul(*(factors[:i] + factors[i + 1:]))
+            found: list[Expr] = []
+            for part in factor.args:
+                if isinstance(part, Expr):
+                    found.extend(_distributed(rest * part, x))
+            return found
+    return [term]
+
+
+def _coefficients(e: Expr, x: Symbol) -> Optional[dict[int, Expr]]:
+    """The coefficients of the polynomial ``e`` in ``x`` by their
+    degrees, any expressions free of ``x`` (the square roots of the
+    parameters among them, which the typed polynomials do not take);
+    ``None`` when ``e`` is not a polynomial in ``x``."""
+    if not e.is_polynomial(x):
+        return None
+    coefficients: dict[int, Expr] = {}
+    for term in Add.make_args(expand(e)):
+        c, power = term.as_independent(x, as_Add=False)
+        if power == 1:
+            n = 0
+        elif power == x:
+            n = 1
+        elif isinstance(power, Pow) and power.base == x and isinstance(power.exp, Integer) and power.exp.p > 0:
+            n = int(power.exp.p)
+        else:
+            return None
+        coefficients[n] = coefficients.get(n, S.Zero) + c
+    return coefficients
+
+
+def _leading(e: Expr, x: Symbol) -> Optional[tuple[Expr, int]]:
+    """The leading coefficient and the degree of the polynomial ``e`` in
+    ``x``; ``None`` when ``e`` is not a polynomial in ``x``, or is zero."""
+    coefficients = _coefficients(e, x)
+    if coefficients is None:
+        return None
+    for n in sorted(coefficients, reverse=True):
+        if coefficients[n] != 0:
+            return coefficients[n], n
+    return None
+
+
+def _vanishes(e: Expr, sample: Sample) -> Optional[bool]:
+    """Whether ``e`` is zero: at the ``sample`` of the parameters, to
+    twenty digits, when one is given; as an expression otherwise."""
+    if e == 0:
+        return True
+    if sample is None:
+        return cancel(e) == 0
+    at = e.xreplace(dict(sample))
+    if not isinstance(at, Expr) or at.free_symbols or at.has(nan, zoo, oo, -oo):
+        return None
+    with mpmath.workdps(30):
+        number = numeric_value(at, mpmath.mp.prec)
+        if number is None:
+            return None
+        return bool(abs(number) < mpmath.mpf(10)**(-20))
+
+
+def _deflated(D: Expr, x: Symbol, point: Expr) -> Optional[Expr]:
+    """``D/(x - point)`` at ``x = point`` for a polynomial ``D`` in ``x``
+    which vanishes there: the value of the quotient of Horner's scheme,
+    which is the derivative of ``D`` at the point."""
+    coefficients = _coefficients(D, x)
+    if coefficients is None:
+        return None
+    total: Expr = S.Zero
+    for n, c in coefficients.items():
+        if n >= 1:
+            total = total + n * c * point**(n - 1)
+    return total
+
+
+def _growth(R: Expr, x: Symbol) -> Optional[tuple[Expr, int]]:
+    """``(c, n)`` for a rational function ``R ~ c*x**n`` at infinity."""
+    numerator, denominator = R.as_numer_denom()
+    p, q = _leading(numerator, x), _leading(denominator, x)
+    if p is None or q is None:
+        return None
+    return p[0] / q[0], p[1] - q[1]
+
+
+def _generic_sign(z: Expr, sample: Sample) -> Optional[int]:
+    """The sign of ``z`` when it is known, or is once its square roots
+    are taken positive (their generic values); ``None`` otherwise."""
+    known = _sign(z, sample)
+    if known is not None or sample is not None:
+        return known
+    radicals = [node for node in z.atoms(Pow) if isinstance(node, Pow) and node.exp == Rational(1, 2)]
+    if not radicals:
+        return None
+    rule: dict[Basic, Basic] = {}
+    for r in radicals:
+        rule[r] = Dummy('r', positive=True)
+    positive = z.xreplace(rule)
+    if not isinstance(positive, Expr):
+        return None
+    if positive.is_positive is True:
+        return 1
+    if positive.is_negative is True:
+        return -1
+    return None
+
+
+def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Expr]:
+    """The limit at ``oo`` of a sum of rational functions of ``x`` times
+    at most one logarithm of a polynomial (or of its absolute value) or
+    one arctangent of a polynomial of degree one, such as the
+    antiderivatives of this module, with parameters in the coefficients:
+    ``log(D) = n*log(x) + log(A) + o(1)`` for ``D`` of degree ``n`` and
+    leading coefficient ``A``, the coefficients of ``log(x)`` must cancel
+    and the constants are summed. ``None`` when the limit is not finite
+    or ``F`` is of another shape. The limit of ``atan(z*x + w)`` is
+    ``pi/2`` times the sign of ``z``: read at the ``sample`` of the
+    parameters when one is given, and otherwise with the square roots
+    taken positive, the generic value: the result is a candidate for the
+    callers, which check it against the quadrature.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log, atan
+    >>> from sympy_extras.integrals.logarithmic import limit_at_infinity
+    >>> x = symbols('x')
+    >>> s = symbols('s', positive=True)
+    >>> limit_at_infinity(log(s*x**2 + 1)/2 - log(x + 1) + atan(x/s) - log(x)/x, x)
+    log(s)/2 + pi/2
+    >>> limit_at_infinity(log(x + 1), x) is None
+    True
+    """
+    constant: Expr = S.Zero
+    logarithmic: Expr = S.Zero
+    for outer in Add.make_args(F):
+        for term in _distributed(outer, x):
+            if not term.has(x):
+                constant = constant + term
+                continue
+            special = [factor for factor in Mul.make_args(term) if isinstance(factor, (Log, Atan)) and factor.has(x)]
+            if len(special) > 1:
+                return None
+            R = term / special[0] if special else term
+            if R.has(Log, Atan) and R.has(x) and not R.is_rational_function(x):
+                return None
+            if not R.is_rational_function(x):
+                return None
+            growth = _growth(R, x)
+            if growth is None:
+                return None
+            c, n = growth
+            if n > 0:
+                return None
+            if not special:
+                if n == 0:
+                    constant = constant + c
+                continue
+            node = special[0]
+            argument = node.args[0]
+            if not isinstance(argument, Expr):
+                return None
+            if isinstance(node, Log):
+                absolute = isinstance(argument, Abs)
+                inner = argument.args[0] if absolute else argument
+                top = _leading(inner, x) if isinstance(inner, Expr) else None
+                if top is None or top[1] < 1:
+                    return None
+                if n == 0:
+                    logarithmic = logarithmic + c * top[1]
+                    constant = constant + c * log(abs_(top[0]) if absolute else top[0])
+                continue
+            top = _leading(argument, x)
+            if top is None or top[1] != 1:
+                return None
+            if n == 0:
+                z = top[0]
+                sign = _generic_sign(z, sample)
+                constant = constant + c * pi / 2 * (z / sqrt(z**2) if sign is None else sign)
+    if _vanishes(logarithmic, sample) is not True:
+        return None
+    return constant
+
+
+def limit_at_point(F: Expr, x: Symbol, point: Expr, direction: str, sample: Sample = None) -> Optional[Expr]:
+    """The limit at the finite ``point`` from above (``direction``
+    ``'+'``) or below (``'-'``) of a sum of rational functions of ``x``
+    times at most one logarithm of a polynomial (or of its absolute
+    value) or one arctangent, such as the antiderivatives of this
+    module, where logarithms of polynomials with a simple zero at the
+    point cancel: on the side of the limit ``log(D) = log(h) +
+    log(+-D'(point)) + o(1)`` with ``h = |x - point|``, the positive
+    factor taken out of the logarithm, the coefficients of ``log(h)``
+    must cancel and the constants are summed. The zeros are recognised
+    at the ``sample`` of the parameters when one is given (the point is
+    then an expression in them, ``sqrt(a)`` for ``log(x**2 - a)``).
+    ``None`` when the limit is not finite or ``F`` is of another shape.
+
+    >>> from sympy_extras.core import symbols, sqrt, Rational
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.logarithmic import limit_at_point
+    >>> x, a = symbols('x a')
+    >>> F = x*log(x**2 - a) - sqrt(a)*log(x - sqrt(a))
+    >>> limit_at_point(F, x, sqrt(a), '+', {a: Rational(1, 2)})
+    sqrt(a)*log(2*sqrt(a))
+    >>> limit_at_point(F, x, sqrt(a), '-', {a: Rational(1, 2)})
+    sqrt(a)*log(-2*sqrt(a)) - I*pi*sqrt(a)
+    """
+    if direction not in ('+', '-'):
+        raise ValueError("the direction is '+' or '-'")
+    constant: Expr = S.Zero
+    logarithmic: Expr = S.Zero
+    for outer in Add.make_args(F):
+        for term in _distributed(outer, x):
+            if not term.has(x):
+                constant = constant + term
+                continue
+            special = [factor for factor in Mul.make_args(term) if isinstance(factor, Log) and factor.has(x)]
+            if len(special) == 1:
+                node = special[0]
+                argument = node.args[0]
+                absolute = isinstance(argument, Abs)
+                inner = argument.args[0] if absolute else argument
+                if isinstance(inner, Expr) and inner.is_polynomial(x) and _vanishes(inner.subs(x, point), sample):
+                    R = term / node
+                    slope = _deflated(inner, x, point)
+                    if slope is None or not R.is_rational_function(x) or _vanishes(slope, sample) is not False:
+                        return None
+                    try:
+                        r = R.subs(x, point)
+                    except (ZeroDivisionError, ValueError, TypeError):
+                        return None
+                    if r.has(nan, zoo, oo, -oo):
+                        return None
+                    side = slope if direction == '+' else -slope
+                    logarithmic = logarithmic + r
+                    constant = constant + r * log(abs_(side) if absolute else side)
+                    continue
+            try:
+                value = term.subs(x, point)
+            except (ZeroDivisionError, ValueError, TypeError):
+                return None
+            if value.has(nan, zoo, oo, -oo):
+                return None
+            constant = constant + value
+    if _vanishes(logarithmic, sample) is not True:
+        return None
+    return constant
