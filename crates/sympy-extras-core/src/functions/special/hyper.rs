@@ -334,19 +334,209 @@ pub(crate) fn value_at_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResul
         let inside: bool = is(&sub(&Basic::one(), &abs_(z0)?)?, Predicate::positive) == Some(true);
         let gauss: bool =
             *z0 == Basic::one() && is(&re(&sub(&add(&bq0)?, &add(&ap0)?)?)?, Predicate::positive) == Some(true);
-        if !(inside || gauss) {
+        // the continuation is analytic in the parameters at a fixed
+        // argument which is not 1 (hyper((1, x - 3), (2,), 2) tends to the
+        // polynomial of x = 0)
+        let fixed: bool = !e.args()[2].has(x) && is(&sub(z0, &Basic::one())?, Predicate::zero) == Some(false);
+        if !(inside || gauss || fixed) {
             return Ok(None);
         }
     }
     if ap0.iter().any(|a| is(a, Predicate::zero) == Some(true)) {
         return Ok(Some(Basic::one()));
     }
-    let value: Basic = hyper(&ap0, &bq0, z0)?;
+    // in closed form when it has one, so that a difference which cancels is
+    // seen to (the limit of (hyper((x - 2,), (3,), 1/2) - 11/16)/x)
+    let value: Basic = crate::simplify::hyperexpand::hyperexpand(
+        &hyper(&ap0, &bq0, z0)?,
+        false,
+        crate::simplify::hyperexpand::Rewrite::Default,
+        None,
+    )?;
     Ok(if is(&value, Predicate::zero) == Some(true) {
         None
     } else {
         Some(value)
     })
+}
+
+/// Whether `e` has numbers of the Riemann surface of the logarithm
+/// (`_has_polar`).
+pub fn has_polar(e: &Basic) -> bool {
+    e.preorder()
+        .iter()
+        .any(|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift))
+}
+
+/// The derivative of `hyper(ap, bq, z)` in `s` at `s = point` when only one
+/// upper parameter `a(s)` depends on `s` and it is a nonpositive integer
+/// `-m` at the point: the derivatives of `(a)_k` at `a = -m`, a finite sum
+/// for `k <= m` and the series `(-1)**m*m!*C_(m+1)*hyper([1, 1] + [a_i + m
+/// + 1], [m + 2] + [b + m + 1], z)` beyond, in closed form when it has one
+/// (`_parameter_derivative`). `None` otherwise.
+fn parameter_derivative(node: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::is;
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    let (ap, bq, z) = (hyper_ap(node), hyper_bq(node), &node.args()[2]);
+    if z.has(s) || bq.iter().any(|b| b.has(s)) {
+        return Ok(None);
+    }
+    let moving: Vec<&Basic> = ap.iter().filter(|a| a.has(s)).collect();
+    if moving.len() != 1 {
+        return Ok(None);
+    }
+    let mut others: Vec<Basic> = ap.to_vec();
+    let position: usize = others
+        .iter()
+        .position(|a| a == moving[0])
+        .expect("the moving parameter");
+    others.remove(position);
+    let at: Basic = crate::core::subs::subs(moving[0], s, point)?;
+    let slope: Basic = crate::core::subs::subs(&crate::core::function::diff(moving[0], &[(s.clone(), 1)])?, s, point)?;
+    let Some(at_value) = integer_of(&at).and_then(|v| i64::try_from(&v).ok()) else {
+        return Ok(None);
+    };
+    if !(-64..=0).contains(&at_value) || is(&slope, Predicate::finite) != Some(true) {
+        return Ok(None);
+    }
+    if bq
+        .iter()
+        .any(|b| !(is(b, Predicate::integer) == Some(false) || is(b, Predicate::positive) == Some(true)))
+    {
+        return Ok(None);
+    }
+    let (p, q) = (ap.len(), bq.len());
+    // another upper parameter which is a nonpositive integer: polynomials in z
+    let terminating: bool = others.iter().any(|a| integer_of(a).is_some_and(|v| v <= Int::from(0)));
+    if !terminating {
+        let inside: bool = is(
+            &sub(&int(1), &crate::functions::elementary::complexes::abs_(z)?)?,
+            Predicate::positive,
+        ) == Some(true);
+        if p > q + 1 || (p == q + 1 && !inside) {
+            return Ok(None);
+        }
+    }
+    let m: i64 = -at_value;
+    let term = |k: i64| -> PolyResult<Basic> {
+        let kk: Basic = int(k);
+        let mut top: Vec<Basic> = others.iter().map(|a| rf(a, &kk)).collect::<PolyResult<Vec<Basic>>>()?;
+        top.push(crate::core::power::pow(z, &kk)?);
+        let mut bottom: Vec<Basic> = bq.iter().map(|b| rf(b, &kk)).collect::<PolyResult<Vec<Basic>>>()?;
+        bottom.push(factorial(&kk)?);
+        div(&mul(&top)?, &mul(&bottom)?)
+    };
+    let bad = |v: &Basic| {
+        v.preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity | Head::Infinity))
+    };
+    let mut total: Vec<Basic> = Vec::new();
+    for k in 1..=m {
+        let mut harmonic: Vec<Basic> = Vec::new();
+        for i in 0..k {
+            harmonic.push(Basic::from_rational(crate::numbers::rat(1, i - m)));
+        }
+        total.push(mul(&[rf(&at, &int(k))?, add(&harmonic)?, term(k)?])?);
+    }
+    let shift: Basic = int(m + 1);
+    if is(&term(m + 1)?, Predicate::zero) == Some(true) {
+        // the other parameter ends the series at a degree which is at most m
+        let value: Basic = mul(&[slope, add(&total)?])?;
+        return Ok(if bad(&value) { None } else { Some(value) });
+    }
+    let mut upper: Vec<Basic> = vec![int(1), int(1)];
+    for a in &others {
+        upper.push(add(&[a.clone(), shift.clone()])?);
+    }
+    let mut lower: Vec<Basic> = vec![int(m + 2)];
+    for b in bq {
+        lower.push(add(&[b.clone(), shift.clone()])?);
+    }
+    let mut tail: Basic = hyper(&upper, &lower, z)?;
+    let closed: Basic =
+        crate::simplify::hyperexpand::hyperexpand(&tail, false, crate::simplify::hyperexpand::Rewrite::Default, None)?;
+    if !has_polar(&closed) {
+        // (a closed form on another sheet evaluates wrongly: the series is kept)
+        tail = closed;
+    }
+    let sign: Basic = if m % 2 == 0 { int(1) } else { int(-1) };
+    total.push(mul(&[sign, factorial(&int(m))?, term(m + 1)?, tail])?);
+    let value: Basic = mul(&[slope, add(&total)?])?;
+    Ok(if bad(&value) { None } else { Some(value) })
+}
+
+/// `e` with the first derivatives of hypergeometric functions in a
+/// parameter at a point, `Subs(Derivative(hyper(...), xi), xi, x0)`,
+/// evaluated where [`parameter_derivative`] does
+/// (`_with_parameter_derivatives`).
+#[allow(clippy::mutable_key_type)]
+pub fn with_parameter_derivatives(e: &Basic) -> PolyResult<Basic> {
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Subs))) {
+        let (inner, variables, point) = (&node.args()[0], &node.args()[1], &node.args()[2]);
+        if variables.args().len() != 1 || !matches!(inner.head(), Head::Derivative) {
+            continue;
+        }
+        if !matches!(inner.args()[0].head(), Head::Hyper) || inner.args().len() != 2 {
+            continue;
+        }
+        let variable: &Basic = &variables.args()[0];
+        let order: &Basic = &inner.args()[1];
+        if order.args().len() != 2 || order.args()[0] != *variable || order.args()[1] != int(1) {
+            continue;
+        }
+        if let Some(value) = parameter_derivative(&inner.args()[0], variable, &point.args()[0])? {
+            rules.insert(node.clone(), value);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// The polynomial which the function is when an upper parameter is a
+/// nonpositive integer `-j` (the terms beyond `z**j` are 0) and no lower
+/// parameter is, or may be, a nonpositive integer; `None` otherwise
+/// (`Hyper.terminating_value`).
+pub fn terminating_value(e: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::combinatorial::factorials::factorial;
+    let (ap, bq, z) = (hyper_ap(e), hyper_bq(e), &e.args()[2]);
+    let degree: Option<i64> = ap
+        .iter()
+        .filter_map(|a| integer_of(a).filter(|v| *v <= Int::from(0)))
+        .filter_map(|v| i64::try_from(&(-v)).ok())
+        .min();
+    let Some(degree) = degree.filter(|d| *d <= 64) else {
+        return Ok(None);
+    };
+    if bq.iter().any(|b| {
+        !(crate::core::expr::is(b, Predicate::integer) == Some(false)
+            || crate::core::expr::is(b, Predicate::positive) == Some(true))
+    }) {
+        return Ok(None);
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..=degree {
+        let mut top: Vec<Basic> = Vec::new();
+        for a in ap {
+            for i in 0..k {
+                top.push(add(&[a.clone(), int(i)])?);
+            }
+        }
+        let mut bottom: Vec<Basic> = Vec::new();
+        for b in bq {
+            for i in 0..k {
+                bottom.push(add(&[b.clone(), int(i)])?);
+            }
+        }
+        terms.push(div(
+            &mul(&[mul(&top)?, crate::core::power::pow(z, &int(k))?])?,
+            &mul(&[mul(&bottom)?, factorial(&int(k))?])?,
+        )?);
+    }
+    Ok(Some(add(&terms)?))
 }
 
 pub fn hyper_derivative_in_argument(e: &Basic) -> PolyResult<Basic> {

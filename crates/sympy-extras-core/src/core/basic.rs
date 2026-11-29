@@ -291,6 +291,7 @@ pub enum Function {
     Cot,
     Sec,
     Csc,
+    Sinc,
     Sinh,
     Cosh,
     Tanh,
@@ -467,6 +468,7 @@ impl Function {
             Function::Cot => "cot",
             Function::Sec => "sec",
             Function::Csc => "csc",
+            Function::Sinc => "sinc",
             Function::Sinh => "sinh",
             Function::Cosh => "cosh",
             Function::Tanh => "tanh",
@@ -638,6 +640,7 @@ impl Function {
             Function::Cot => "Cot",
             Function::Sec => "Sec",
             Function::Csc => "Csc",
+            Function::Sinc => "Sinc",
             Function::Sinh => "Sinh",
             Function::Cosh => "Cosh",
             Function::Tanh => "Tanh",
@@ -932,7 +935,13 @@ impl Function {
             Function::Cosh => 31,
             Function::Tanh => 32,
             Function::Coth => 33,
-            Function::Sign | Function::Abs | Function::Sec | Function::Csc | Function::Sech | Function::Csch => 10000,
+            Function::Sign
+            | Function::Abs
+            | Function::Sec
+            | Function::Csc
+            | Function::Sinc
+            | Function::Sech
+            | Function::Csch => 10000,
             Function::Asin
             | Function::Acos
             | Function::Atan
@@ -1250,6 +1259,47 @@ pub struct Node {
 #[derive(Clone)]
 pub struct Basic(Arc<Node>);
 
+/// The expression of `Subs(expr, Tuple(variables), Tuple(points))` with the
+/// bound variables renamed `_0`, `_1`, ... by their position (with their
+/// given assumptions; more underscores when the expression has another
+/// symbol of such a name), and the points (`_canonical_body`,
+/// `Subs._hashable_content`): `Subs(f(x), x, 1) == Subs(f(y), y, 1)`.
+fn subs_canonical(args: &[Basic]) -> (Basic, Basic) {
+    let (expr, variables) = (&args[0], args[1].args());
+    let given = |v: &Basic| -> Vec<(crate::core::assumptions::Predicate, bool)> {
+        match v.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.given.clone(),
+            Head::Wild(w) => w.symbol.given.clone(),
+            _ => Vec::new(),
+        }
+    };
+    let name = |v: &Basic| -> Option<String> {
+        match v.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => Some(d.name.clone()),
+            Head::Wild(w) => Some(w.symbol.name.clone()),
+            _ => None,
+        }
+    };
+    let taken: std::collections::HashSet<String> = expr
+        .preorder()
+        .iter()
+        .filter(|s| s.is_symbol() && !variables.contains(s))
+        .filter_map(name)
+        .collect();
+    let mut prefix: String = "_".to_string();
+    while (0..variables.len()).any(|i| taken.contains(&format!("{}{}", prefix, i))) {
+        prefix.push('_');
+    }
+    let mut renaming: HashMap<Basic, Basic> = HashMap::new();
+    for (i, v) in variables.iter().enumerate() {
+        if !renaming.contains_key(v) {
+            let renamed: Basic = crate::core::Symbol::new(&format!("{}{}", prefix, i), &given(v)).0;
+            renaming.insert(v.clone(), renamed);
+        }
+    }
+    (expr.xreplace(&renaming), args[2].clone())
+}
+
 impl Basic {
     /// The node of `head` with `args`, unevaluated.
     pub fn new(head: Head, args: Vec<Basic>) -> Basic {
@@ -1264,6 +1314,11 @@ impl Basic {
             if let Some(k) = args.get(1) {
                 k.0.hash.hash(&mut hasher);
             }
+        } else if matches!(head, Head::Subs) && args.len() == 3 {
+            // the bound variables are renamed by position (Subs._hashable_content)
+            let (body, point) = subs_canonical(&args);
+            body.0.hash.hash(&mut hasher);
+            point.0.hash.hash(&mut hasher);
         } else if head.args_are_a_set() {
             // And, Or, Xor, Equivalent: equal for the same set of arguments
             let mut hashes: Vec<u64> = args.iter().map(|a| a.0.hash).collect();
@@ -1441,6 +1496,13 @@ impl Basic {
                 content.push(CompareItem::Int(Int::from(*index)));
                 content
             }
+            Head::Subs if self.0.args.len() == 3 => {
+                let (body, point) = subs_canonical(&self.0.args);
+                vec![
+                    CompareItem::Key(body.compare_key().clone()),
+                    CompareItem::Key(point.compare_key().clone()),
+                ]
+            }
             Head::Wild(w) => {
                 // SymPy adds the exclusions and the properties
                 let mut content: Vec<CompareItem> = w.symbol.compare_content();
@@ -1603,6 +1665,10 @@ impl PartialEq for Basic {
         }
         if let (Head::ComplexRootOf(a), Head::ComplexRootOf(b)) = (&self.0.head, &other.0.head) {
             return a.coefficients == b.coefficients && self.0.args[1] == other.0.args[1];
+        }
+        if matches!(self.0.head, Head::Subs) && self.0.args.len() == 3 && other.0.args.len() == 3 {
+            // the name of a bound variable is not part of the value
+            return subs_canonical(&self.0.args) == subs_canonical(&other.0.args);
         }
         if self.0.head.args_are_a_set() {
             let unique = |args: &[Basic]| -> Vec<Basic> {

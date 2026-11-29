@@ -360,19 +360,111 @@ pub fn inversecombine(e: &Basic) -> PolyResult<Basic> {
     crate::core::traversal::bottom_up(e, &f, false)
 }
 
+// PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_rewrite_as_KroneckerDelta
+/// A condition as a product of Kronecker deltas: `Eq(a, b)` as
+/// `KroneckerDelta(a, b)`, `Ne` as one minus it, `And` the product, `Or`
+/// one minus the product of the complements, `Not` the product of the
+/// complements; `None` for another condition (SymPy's
+/// `UnrecognizedCondition`).
+fn condition_as_delta(cond: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::basic::RelOp;
+    use crate::functions::special::tensor_functions::kronecker_delta;
+    let one: Basic = Basic::one();
+    match cond.head() {
+        Head::Relational(RelOp::Eq) => Ok(Some(kronecker_delta(&cond.args()[0], &cond.args()[1])?)),
+        Head::Relational(RelOp::Ne) => Ok(Some(crate::core::add::sub(
+            &one,
+            &kronecker_delta(&cond.args()[0], &cond.args()[1])?,
+        )?)),
+        Head::And | Head::Or | Head::Not => {
+            let mut parts: Vec<Basic> = Vec::new();
+            for c in cond.args() {
+                if !crate::core::logic::is_boolean(c) {
+                    return Ok(None);
+                }
+                let Some(k) = condition_as_delta(c)? else {
+                    return Ok(None);
+                };
+                parts.push(k);
+            }
+            if matches!(cond.head(), Head::And) {
+                return Ok(Some(mul(&parts)?));
+            }
+            let complements: Vec<Basic> = parts
+                .iter()
+                .map(|k| crate::core::add::sub(&one, k))
+                .collect::<PolyResult<_>>()?;
+            let product: Basic = mul(&complements)?;
+            Ok(Some(if matches!(cond.head(), Head::Or) {
+                crate::core::add::sub(&one, &product)?
+            } else {
+                product
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `Piecewise._eval_rewrite_as_KroneckerDelta`: the pieces whose
+/// conditions are equalities, inequalities and their `And`, `Or`, `Not` as
+/// `k*value + (1 - k)*rest` from the last one, the first `True` piece the
+/// rest; `None` when a condition is of another kind or no piece is `True`.
+pub fn piecewise_as_kronecker_delta(e: &Basic) -> PolyResult<Option<Basic>> {
+    let mut conditions: Vec<(Basic, Basic)> = Vec::new();
+    let mut true_value: Option<Basic> = None;
+    for pair in e.args() {
+        if !matches!(pair.head(), Head::ExprCondPair) {
+            return Ok(None);
+        }
+        let (value, cond) = (&pair.args()[0], &pair.args()[1]);
+        match cond.head() {
+            Head::And | Head::Or | Head::Not => conditions.push((value.clone(), cond.clone())),
+            Head::Relational(crate::core::basic::RelOp::Eq | crate::core::basic::RelOp::Ne) => {
+                conditions.push((value.clone(), cond.clone()))
+            }
+            Head::BooleanTrue => {
+                if true_value.is_none() {
+                    true_value = Some(value.clone());
+                }
+            }
+            _ => return Ok(None),
+        }
+    }
+    let Some(mut result) = true_value else {
+        return Ok(None);
+    };
+    for (value, cond) in conditions.iter().rev() {
+        let Some(k) = condition_as_delta(cond)? else {
+            return Ok(None);
+        };
+        result = crate::core::add::add(&[
+            mul(&[k.clone(), value.clone()])?,
+            mul(&[crate::core::add::sub(&Basic::one(), &k)?, result])?,
+        ])?;
+    }
+    Ok(Some(result))
+}
+
 /// Products of Kronecker deltas which cannot both be 1 set to 0
-/// (`kroneckersimp`); with a `Piecewise`, its rewriting as Kronecker
-/// deltas is not ported.
+/// (`kroneckersimp`), a `Piecewise` rewritten as Kronecker deltas first.
 pub fn kroneckersimp(e: &Basic) -> PolyResult<Basic> {
     let is_delta = |n: &Basic| n.is_function(Function::KroneckerDelta);
     if !e.preorder().iter().any(is_delta) {
         return Ok(e.clone());
     }
+    let mut e: Basic = e.clone();
     if e.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise)) {
-        return Err(crate::error::not_ported(
-            "kroneckersimp of a Piecewise (rewrite as KroneckerDelta)",
-        ));
+        let rewrite = |n: &Basic| -> PolyResult<Basic> {
+            if matches!(n.head(), Head::Piecewise) {
+                if let Some(found) = piecewise_as_kronecker_delta(n)? {
+                    return Ok(found);
+                }
+            }
+            Ok(n.clone())
+        };
+        e = crate::core::traversal::bottom_up(&e, &rewrite, false)?;
     }
+    let e: &Basic = &e;
     let truth = |a: &Basic, b: &Basic| -> PolyResult<Option<bool>> {
         Ok(match crate::core::relational::eq(a, b)?.head() {
             Head::BooleanTrue => Some(true),

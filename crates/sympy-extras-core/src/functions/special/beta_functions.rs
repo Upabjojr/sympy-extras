@@ -14,7 +14,7 @@ use crate::core::expr::{is, is_true};
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -111,7 +111,7 @@ pub fn beta_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> 
                 if v.is_symbol() && !elsewhere {
                     return Ok(crate::core::function::derivative_node(e, &[(v.clone(), 1)]));
                 }
-                return Err(not_ported("a derivative as a Subs"));
+                return Ok(crate::core::function::subs_fdiff(e, argindex));
             }
             let x: &Basic = &args[argindex - 1];
             let mut value: Basic = mul(&[pow(&sub(&one, x)?, &sub(b, &one)?)?, pow(x, &sub(a, &one)?)?])?;

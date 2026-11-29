@@ -949,6 +949,20 @@ pub fn sign_on(f: &Basic, x: &Basic, domain: &Basic, depth: usize) -> PolyResult
     if !f.has(x) {
         return Ok(certified_sign(f)?.map(|s| signs_of(&[s])));
     }
+    if yes(x, Predicate::integer) {
+        // the signs between the zeros are those of a continuous function of
+        // a real variable: an integer symbol stands for a real one here
+        // ((-1)**x for an integer x, real at every integer, had the one sign
+        // of its value at a sample point)
+        let name: String = match x.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => "x".to_string(),
+        };
+        let real: Basic = crate::core::symbol::Dummy::new(&name, &[(Predicate::real, true)]).0;
+        let rule: std::collections::HashMap<Basic, Basic> = [(x.clone(), real.clone())].into_iter().collect();
+        let g: Basic = crate::core::function::xreplace_evaluated(f, &rule)?;
+        return sign_on(&g, &real, domain, depth);
+    }
     let continuous: Option<bool> =
         crate::timeout::attempt_within(crate::settings::settings().timeout, || continuous_on(f, x, domain))?;
     if continuous != Some(true) {

@@ -129,3 +129,68 @@ def test_agrees(case: tuple[str, ...]) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+def _sum_cases() -> list[Basic]:
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import atan, cos, log, sin, sqrt
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    a = Symbol('a', real=True)
+    return [
+        Sum(sin(k)**2, (k, 1, n))/n, Sum(cos(k), (k, 1, n))/n, Sum(sin(k)**2, (k, 1, n))/sqrt(n),
+        Sum(cos(k), (k, 1, n)), Sum(sin(2*k + 1), (k, 1, n))/n, Sum(atan(k), (k, 1, n))/n,
+        Sum(1/k, (k, 1, n))/log(n), Sum(k**2, (k, 1, n))/n**3, Sum(k**a, (k, 1, n))/n**(a + 1),
+        Sum(1/k, (k, 1, n)), Sum(k, (k, 1, n))/(n**2*(2 + cos(n))),
+    ]
+
+
+@pytest.mark.parametrize('i', range(11))
+def test_sums_agree(i: int) -> None:
+    """The sums of the Python work merged from integration22: the sums of
+    sines and cosines in closed form, the denominator of Stolz and Cesaro
+    strictly monotone and unbounded, real parameters in the constants."""
+    e = _sum_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
+
+
+def _convergent_sum_cases() -> list[Basic]:
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import exp, factorial, log, sin, sqrt
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    f = 1/(k**2*log(k + 1))
+    g = 1/(k**3 + k + 1)
+    return [
+        # convergent sums as constants
+        Sum(f, (k, 1, n)), Sum(f, (k, 1, 2*n)), Sum(f, (k, 1, n))/Sum(g, (k, 1, n)),
+        Sum(1/k**2, (k, 1, n))/Sum(1/k**3, (k, 1, n)), Sum(f, (k, 1, n))**2 + 1/n, Sum(f, (k, 1, n))/n,
+        n*Sum(f, (k, 1, n)), n**2*Sum(-f, (k, 1, n))/(n + 1), Sum(1/k, (k, 1, n))/Sum(f, (k, 1, n)),
+        Sum(sin(k)/k**2, (k, 1, n)), Sum((-1)**k/k, (k, 1, n)), Sum(1/factorial(k)**2, (k, 0, n)),
+        n*(Sum(1/k**2, (k, 1, n)) - Sum(1/k**2, (k, 1, n + 1))),
+        # sums over moving ranges: Cauchy, Riemann, squeezed
+        Sum(f, (k, n, 2*n)), Sum(1/k, (k, n, 2*n)), Sum(1/k**2, (k, n, 2*n)), Sum((-1)**k/k, (k, n, 2*n)),
+        Sum(1/(n + k), (k, 1, n)), Sum(1/k, (k, n + 1, 3*n)), Sum(n/(n**2 + k**2), (k, 1, n)),
+        Sum(k/(n**2 + k**2), (k, 1, n)), Sum(exp(k/n), (k, 0, n))/n, Sum(1/sqrt(k), (k, n, 4*n))/sqrt(n),
+        Sum(sqrt(k/n)/n, (k, 1, n)), Sum(sqrt(k/n)/n, (k, 1, n + 5)), Sum(1/(k - n/2), (k, 1, n)),
+        Sum(log(k/n)/n, (k, 1, n)), Sum(1/sqrt(k*n), (k, 1, n)), Sum(log(1 - k/n)/n, (k, 1, n - 1)),
+        Sum(1/sqrt(k*(n - k)), (k, 1, n - 1)), Sum(log(k/n)/n, (k, 0, n)), Sum(sin(n/k)/n, (k, 1, n)),
+        Sum(1/sqrt(n**2 + k), (k, 1, n)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(33))
+def test_convergent_sums_agree(i: int) -> None:
+    """_split_sums: the convergent sums as constants (_limit_with_constants),
+    the sums over ranges which move with n (Cauchy's criterion, Riemann sums,
+    improper Riemann sums, sums of nearly equal terms)."""
+    e = _convergent_sum_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert py == rs, e

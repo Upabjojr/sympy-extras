@@ -2172,6 +2172,9 @@ pub struct Integrator {
     factored_cache: RefCell<HashMap<Basic, Option<Factored>>>,
     zero_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
     singular_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
+    /// whether the value found is a case analysis in the parameters which
+    /// leaves nothing to another method (`cases_found`)
+    cases_found: std::cell::Cell<bool>,
 }
 
 impl Integrator {
@@ -2191,6 +2194,7 @@ impl Integrator {
             regularize,
             cases,
             factored_cache: RefCell::new(HashMap::new()),
+            cases_found: std::cell::Cell::new(false),
             zero_cache: RefCell::new(HashMap::new()),
             singular_cache: RefCell::new(HashMap::new()),
         }
@@ -3437,6 +3441,20 @@ impl Integrator {
         self.finish(crate::integrals::periodic::mean_value_integral(f, x, a, b)?)
     }
 
+    fn partial_period(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
+        let found = self.finish(crate::integrals::residues::partial_period_integral(
+            f,
+            x,
+            a,
+            b,
+            &self.assumptions,
+        )?)?;
+        if found.is_some() && depth == 0 {
+            self.cases_found.set(true);
+        }
+        Ok(found)
+    }
+
     fn residues(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
         self.finish(crate::integrals::residues::residue_integral(
             f,
@@ -4436,11 +4454,22 @@ impl Integrator {
     /// endpoints, each under a quarter of the time limit and checked
     /// numerically (`_last`).
     pub fn last(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
-        self.last_routes(f, x, a, b, true)
+        self.last_routes(f, x, a, b, true, 4.0)
     }
 
-    fn last_routes(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, endpoints: bool) -> OptCV {
-        let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
+    /// `exp(-s*x)*g(x)` over `(0, oo)` by the theorems on Meijer
+    /// G-functions (the first route of `last`), under a sixteenth of the
+    /// time limit (`_laplace_theorems`).
+    fn laplace_theorems(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
+        let exponential = |n: &Basic| n.is_function(Function::Exp) && n.has(x);
+        if *a != Basic::zero() || *b != oo() || f.atoms(Some(&exponential)).is_empty() {
+            return Ok(None);
+        }
+        self.last_routes(f, x, a, b, false, 16.0)
+    }
+
+    fn last_routes(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, endpoints: bool, share: f64) -> OptCV {
+        let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / share);
         let infinite_range: bool = infinite(a) || infinite(b);
         let mut routes: Vec<u8> = if endpoints { vec![0, 1] } else { vec![0] };
         if !infinite_range {
@@ -4682,6 +4711,14 @@ impl Integrator {
                 return Ok(Some(found));
             }
         }
+        if !mapped && has_trigonometric(&f) && !whole_periods(a, b)? {
+            // a rational function of sin and cos with a parameter over a
+            // part of a period: the cases of the parameter in real forms,
+            // before the range is cut at poles which move with it
+            if let Some(found) = self.partial_period(&f, x, a, b, depth)? {
+                return Ok(Some(found));
+            }
+        }
         let (singular, found) = self.split_singularities(&f, x, a, b, depth)?;
         if singular
             && depth == 0
@@ -4747,6 +4784,7 @@ impl Integrator {
             Contours,
             Algebraic,
             SplitPowers,
+            LaplaceTheorems,
             Antiderivative,
             Holonomic,
             Laplace,
@@ -4790,6 +4828,12 @@ impl Integrator {
             strategies.insert(0, S::Contours);
         }
         strategies.push(S::SplitPowers);
+        if !mapped && depth == 0 {
+            // exp(-s*x)*g(x) over (0, oo) by the theorems on Meijer
+            // G-functions before the antiderivatives (g = log(x + a), Shi,
+            // Chi spent the first half of the time limit otherwise)
+            strategies.push(S::LaplaceTheorems);
+        }
         strategies.push(S::Antiderivative);
         if !mapped {
             strategies.extend([S::Holonomic, S::Laplace, S::Parametric, S::Series, S::Dfinite]);
@@ -4821,6 +4865,7 @@ impl Integrator {
                 S::Contours => self.contours(&f, x, a, b, depth),
                 S::Algebraic => self.algebraic_method(&f, x, a, b, depth),
                 S::SplitPowers => self.split_powers(&f, x, a, b, depth),
+                S::LaplaceTheorems => self.laplace_theorems(&f, x, a, b, depth),
                 S::Antiderivative => self.antiderivative_method(&f, x, a, b, depth, false, None),
                 S::Holonomic => self.holonomic(&f, x, a, b, depth),
                 S::Laplace => self.laplace(&f, x, a, b, depth),
@@ -4860,9 +4905,132 @@ impl Integrator {
                 && n.has(x)
         };
         let nodes: Vec<Basic> = sorted_by_str(f.atoms(Some(&integer_part)));
-        if nodes.is_empty() || infinite(a) || infinite(b) || !is_number(a) || !is_number(b) {
+        if nodes.is_empty() || infinite(a) || infinite(b) {
             return Ok(None);
         }
+        if is_number(a) && is_number(b) {
+            if let Some(found) = self.cut_integer_parts(f, x, a, b, depth, &nodes)? {
+                return Ok(Some(found));
+            }
+        }
+        self.polynomial_integer_parts(f, x, a, b, &nodes)
+    }
+
+    /// A polynomial in `x` and in `floor`, `ceiling` and `frac` of one
+    /// argument `u = c*x + d` (`c` a rational number, `d` real) between
+    /// real ends: with `t = u`, `k = floor(t)`, `A` an antiderivative of
+    /// `p(t, k)` in `t` and `S` the polynomial with `S(0) = 0` and `S(m) -
+    /// S(m - 1) = A(m, m - 1) - A(m - 1, m - 1)`, `P(y) = S(floor(y)) +
+    /// A(y, floor(y)) - A(floor(y), floor(y))` and the integral is
+    /// `(P(u(b)) - P(u(a)))` (`_polynomial_integer_parts`).
+    fn polynomial_integer_parts(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, nodes: &[Basic]) -> OptCV {
+        use crate::core::add::{add, sub};
+        use crate::core::mul::{div, mul};
+        use crate::core::power::pow;
+        use crate::functions::elementary::integers::floor;
+        let arguments: Vec<Basic> = distinct(&nodes.iter().map(|n| n.args()[0].clone()).collect::<Vec<Basic>>());
+        if arguments.len() != 1 {
+            return Ok(None);
+        }
+        let u: &Basic = &arguments[0];
+        let Some(linear) = coefficients(u, x)? else {
+            return Ok(None);
+        };
+        if linear.len() != 2 || !linear[1].is_rational_class() {
+            return Ok(None);
+        }
+        let (d, c) = (linear[0].clone(), linear[1].clone());
+        for e in [a, b, &d] {
+            if is(e, Predicate::real) != Some(true)
+                && self.ask(&crate::assumptions::facts::element(e, &Basic::atom(Head::Reals))?)? != Some(true)
+            {
+                return Ok(None);
+            }
+        }
+        let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+        let k: Basic = crate::core::symbol::Dummy::new("k", &[(Predicate::integer, true)]).0;
+        let m: Basic = crate::core::symbol::Dummy::new("m", &[(Predicate::integer, true)]).0;
+        let one: Basic = Basic::one();
+        let mut piece: Basic = f.clone();
+        for node in nodes {
+            let replacement: Basic = if node.is_function(Function::Ceiling) {
+                add(&[k.clone(), one.clone()])?
+            } else if node.is_function(Function::Frac) {
+                sub(&t, &k)?
+            } else {
+                k.clone()
+            };
+            piece = replaced_node(&piece, node, &replacement)?;
+        }
+        piece = expand(&div(&subs(&piece, x, &div(&sub(&t, &d)?, &c)?)?, &c)?)?;
+        let polynomial = |e: &Basic, symbols: &[Basic]| {
+            crate::core::expr::polynomial_like(e, symbols, crate::core::expr::PolynomialKind::Polynomial) == Some(true)
+        };
+        if piece.has(x) || !polynomial(&piece, &[t.clone(), k.clone()]) {
+            return Ok(None);
+        }
+        let Some(powers) = coefficients(&piece, &t)? else {
+            return Ok(None);
+        };
+        let mut terms: Vec<Basic> = Vec::new();
+        for (j, coefficient) in powers.iter().enumerate() {
+            let j1: Basic = int(j as i64 + 1);
+            terms.push(div(&mul(&[coefficient.clone(), pow(&t, &j1)?])?, &j1)?);
+        }
+        let antiderivative: Basic = add(&terms)?;
+        let step: Basic = expand(&sub(
+            &subs(&antiderivative, &t, &add(&[k.clone(), one.clone()])?)?,
+            &subs(&antiderivative, &t, &k)?,
+        )?)?;
+        let limit: crate::concrete::karr::Limit = (k.clone(), Basic::zero(), sub(&m, &one)?);
+        let total: Basic = expand(&crate::concrete::summations::summation(&step, &limit)?)?;
+        let previous: Basic = subs(&total, &m, &sub(&m, &one)?)?;
+        if !polynomial(&total, std::slice::from_ref(&m))
+            || total.has(&k)
+            || subs(&total, &m, &Basic::zero())? != Basic::zero()
+            || expand(&sub(&sub(&total, &previous)?, &subs(&step, &k, &sub(&m, &one)?)?)?)? != Basic::zero()
+        {
+            return Ok(None);
+        }
+        let primitive = |y: &Basic| -> R {
+            let level: Basic = floor(y)?;
+            let inside: Basic = sub(
+                &subs(&subs(&antiderivative, &t, y)?, &k, &level)?,
+                &subs(&subs(&antiderivative, &t, &level)?, &k, &level)?,
+            )?;
+            add(&[subs(&total, &m, &level)?, inside])
+        };
+        let upper: Basic = add(&[mul(&[c.clone(), b.clone()])?, d.clone()])?;
+        let lower: Basic = add(&[mul(&[c.clone(), a.clone()])?, d.clone()])?;
+        let value: Basic = crate::core::exprtools::factor_terms(
+            &expand(&sub(&primitive(&upper)?, &primitive(&lower)?)?)?,
+            false,
+            false,
+            false,
+            true,
+        )?;
+        if crate::settings::settings().numerical_checks {
+            // the integers which the argument can take at the samples of
+            // the parameters are the nodes of the quadrature
+            let mut levels: Vec<Basic> = Vec::new();
+            for j in -MAX_LEVELS..=MAX_LEVELS {
+                levels.push(div(&sub(&int(j), &d)?, &c)?);
+            }
+            if verify_numerically(&value, f, x, a, b, &self.assumptions, 2, &levels)? == Some(false) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(ConditionalValue::new(value, true_b())))
+    }
+
+    /// `split_integer_parts` over a range with numeric ends
+    /// (`_cut_integer_parts`).
+    fn cut_integer_parts(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize, nodes: &[Basic]) -> OptCV {
+        let integer_part = |n: &Basic| {
+            (n.is_function(Function::Floor) || n.is_function(Function::Ceiling) || n.is_function(Function::Frac))
+                && n.has(x)
+        };
+        let nodes: Vec<Basic> = nodes.to_vec();
         let mut points: Vec<Basic> = Vec::new();
         for node in &nodes {
             let u: &Basic = &node.args()[0];
@@ -5288,7 +5456,7 @@ pub fn conditional_integral(
             return Ok(Some(found.clone()));
         }
     }
-    if parametric {
+    if parametric || (found.is_some() && integrator.cases_found.get()) {
         return Ok(found);
     }
     let fallback: Option<ConditionalValue> = integrator.last(&f, x, &a, &b, 0)?;

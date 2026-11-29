@@ -268,6 +268,7 @@ pub fn from_python(ob: &Bound<'_, PyAny>) -> PyResult<Basic> {
         "Cot" => Basic::new(Head::Function(Function::Cot), args()?),
         "Sec" => Basic::new(Head::Function(Function::Sec), args()?),
         "Csc" => Basic::new(Head::Function(Function::Csc), args()?),
+        "Sinc" => Basic::new(Head::Function(Function::Sinc), args()?),
         "Sinh" => Basic::new(Head::Function(Function::Sinh), args()?),
         "Arg" => Basic::new(Head::Function(Function::Arg), args()?),
         "ExpPolar" => Basic::new(Head::Function(Function::ExpPolar), args()?),
@@ -752,9 +753,13 @@ pub fn to_python<'py>(py: Python<'py>, e: &Basic) -> PyResult<Bound<'py, PyAny>>
             }
             let module: &str = match f {
                 Function::Exp | Function::Log | Function::LambertW | Function::ExpPolar => "exponential",
-                Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc => {
-                    "trigonometric"
-                }
+                Function::Sin
+                | Function::Cos
+                | Function::Tan
+                | Function::Cot
+                | Function::Sec
+                | Function::Csc
+                | Function::Sinc => "trigonometric",
                 Function::Max | Function::Min => "miscellaneous",
                 Function::Floor | Function::Ceiling | Function::Frac => "integers",
                 Function::Catalan
@@ -1133,18 +1138,22 @@ fn pair<'py>(py: Python<'py>, value: PyResult<(Basic, Basic)>) -> PyResult<Bound
 
 #[pyfunction]
 fn as_numer_denom<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        rust_core::expr::as_numer_denom(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            rust_core::expr::as_numer_denom(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
 fn fraction<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        sympy_extras_core::simplify::radsimp::fraction(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            sympy_extras_core::simplify::radsimp::fraction(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
@@ -1178,11 +1187,21 @@ macro_rules! unary {
     };
 }
 
-unary!(re, complexes::re);
-unary!(im, complexes::im);
-unary!(conjugate, complexes::conjugate);
-unary!(sign, complexes::sign);
-unary!(abs_, complexes::abs_);
+/// A unary function whose argument may hold floats (`with_floats`).
+macro_rules! unary_float {
+    ($name:ident, $path:path) => {
+        #[pyfunction]
+        fn $name<'py>(py: Python<'py>, x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
+            with_floats(|| to_python(py, &$path(&from_python(x)?).map_err(crate::convert::err)?))
+        }
+    };
+}
+
+unary_float!(re, complexes::re);
+unary_float!(im, complexes::im);
+unary_float!(conjugate, complexes::conjugate);
+unary_float!(sign, complexes::sign);
+unary_float!(abs_, complexes::abs_);
 unary!(sin, trigonometric::sin);
 unary!(cos, trigonometric::cos);
 unary!(tan, trigonometric::tan);
@@ -1204,7 +1223,7 @@ unary!(acot, sympy_extras_core::functions::elementary::inverse::acot);
 unary!(asec, sympy_extras_core::functions::elementary::inverse::asec);
 unary!(acsc, sympy_extras_core::functions::elementary::inverse::acsc);
 unary!(asinh, sympy_extras_core::functions::elementary::inverse::asinh);
-unary!(floor, sympy_extras_core::functions::elementary::integers::floor);
+unary_float!(floor, sympy_extras_core::functions::elementary::integers::floor);
 
 /// `dirac_delta(x, k)` (`k` omitted: one argument).
 #[pyfunction]
@@ -1233,8 +1252,8 @@ fn heaviside<'py>(
         .map_err(crate::convert::err)?;
     to_python(py, &value)
 }
-unary!(ceiling, sympy_extras_core::functions::elementary::integers::ceiling);
-unary!(frac, sympy_extras_core::functions::elementary::integers::frac);
+unary_float!(ceiling, sympy_extras_core::functions::elementary::integers::ceiling);
+unary_float!(frac, sympy_extras_core::functions::elementary::integers::frac);
 unary!(acosh, sympy_extras_core::functions::elementary::inverse::acosh);
 unary!(atanh, sympy_extras_core::functions::elementary::inverse::atanh);
 unary!(acoth, sympy_extras_core::functions::elementary::inverse::acoth);
@@ -1249,10 +1268,12 @@ unary!(csch, hyperbolic::csch);
 
 #[pyfunction]
 fn as_real_imag<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        complexes::real_imag_parts(&from_python(e)?).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            complexes::real_imag_parts(&from_python(e)?).map_err(crate::convert::err),
+        )
+    })
 }
 
 fn terms_to_py<'py, K: crate::convert::Bridge>(
@@ -1367,8 +1388,10 @@ fn gcd_terms<'py>(
     clear: bool,
     fraction: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let value = rust_core::exprtools::gcd_terms(&from_python(e)?, isprimitive, clear, fraction);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = rust_core::exprtools::gcd_terms(&from_python(e)?, isprimitive, clear, fraction);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 #[pyfunction]
@@ -1381,8 +1404,10 @@ fn factor_terms<'py>(
     fraction: bool,
     sign: bool,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let value = rust_core::exprtools::factor_terms(&from_python(e)?, radical, clear, fraction, sign);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = rust_core::exprtools::factor_terms(&from_python(e)?, radical, clear, fraction, sign);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 #[pyfunction]
@@ -1393,10 +1418,12 @@ fn as_content_primitive<'py>(
     radical: bool,
     clear: bool,
 ) -> PyResult<Bound<'py, PyTuple>> {
-    pair(
-        py,
-        rust_core::exprtools::as_content_primitive(&from_python(e)?, radical, clear).map_err(crate::convert::err),
-    )
+    with_floats(|| {
+        pair(
+            py,
+            rust_core::exprtools::as_content_primitive(&from_python(e)?, radical, clear).map_err(crate::convert::err),
+        )
+    })
 }
 
 #[pyfunction]
@@ -1408,8 +1435,10 @@ fn decompose_power<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<(Bou
 #[pyfunction]
 #[pyo3(signature = (e, deep=false, fraction=true))]
 fn together<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool, fraction: bool) -> PyResult<Bound<'py, PyAny>> {
-    let value = sympy_extras_core::polys::rationaltools::together(&from_python(e)?, deep, fraction);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = sympy_extras_core::polys::rationaltools::together(&from_python(e)?, deep, fraction);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 /// `diff(e, *spec)`: symbols, a symbol and a count, or `(symbol, n)`.
@@ -1997,7 +2026,12 @@ fn expand<'py>(
         trig,
         func,
     };
-    with_floats(|| to_python(py, &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?))
+    with_floats(|| {
+        to_python(
+            py,
+            &expand_with(&from_python(e)?, deep, hints).map_err(crate::convert::err)?,
+        )
+    })
 }
 
 /// The operations of `Poly(e, *gens)` and `Poly(other, *gens)` as
@@ -2121,9 +2155,24 @@ fn poly_report<'py>(
 }
 
 /// The functions of `polytools` on expressions and `signsimp`:
-/// `polytools_call(name, args, gens)`.
+/// `polytools_call(name, args, gens)`. Floats pass only where the port
+/// takes them as the Python does: `invert` (`_invert_numbers`), `cancel`
+/// (`_cancel_gens_ex` with generators; `RR`, `CC` without) and `factor`
+/// (`_real_factor_list`).
 #[pyfunction]
 fn polytools_call<'py>(
+    py: Python<'py>,
+    name: &str,
+    args: Vec<Bound<'py, PyAny>>,
+    gens: Vec<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    if name == "invert" || name == "cancel" || name == "factor" {
+        return with_floats(|| polytools_call_inner(py, name, args, gens));
+    }
+    polytools_call_inner(py, name, args, gens)
+}
+
+fn polytools_call_inner<'py>(
     py: Python<'py>,
     name: &str,
     args: Vec<Bound<'py, PyAny>>,
@@ -3355,6 +3404,12 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
                 "mul" => sympy_extras_core::core::mul::mul(a[1].args()).map_err(e)?,
                 "pow" => sympy_extras_core::core::power::pow(&a[1], &a[2]).map_err(e)?,
                 "dir" => sr::dir(&a[1], &a[2], &a[3]).map_err(e)?,
+                "aseries" => {
+                    // aseries(e, x, n, bound, Symbol(hir))
+                    let n: i64 = a[3].to_string().parse().unwrap_or(6);
+                    let bound: i64 = a[4].to_string().parse().unwrap_or(0);
+                    sr::aseries(&a[1], &a[2], n, bound, a[5].to_string() == "True").map_err(e)?
+                }
                 "limit" => sympy_extras_core::core::limits::limit(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?,
                 "residue" => sympy_extras_core::series::residues::residue(&a[1], &a[2], &a[3]).map_err(e)?,
                 "gruntz" => {
@@ -7366,6 +7421,9 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
                 "fourier_integral" => value(rs::fourier_integral(&a[1], &a[2], assumptions, half).map_err(e)?),
                 "keyhole_integral" => value(rs::keyhole_integral(&a[1], &a[2], assumptions).map_err(e)?),
                 "period_integral" => value(rs::period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
+                "partial_period_integral" => {
+                    value(rs::partial_period_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?)
+                }
                 _ => value(rs::residue_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
             }
         }

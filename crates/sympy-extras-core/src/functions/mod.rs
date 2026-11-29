@@ -32,6 +32,11 @@ pub fn fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> {
         Function::Cot => add(&[minus.clone(), mul(&[minus, square(e)?])?]),
         Function::Sec => mul(&[t::tan(x)?, e.clone()]),
         Function::Csc => mul(&[minus, t::cot(x)?, e.clone()]),
+        // cos(x)/x - sin(x)/x**2
+        Function::Sinc => add(&[
+            mul(&[t::cos(x)?, pow(x, &minus)?])?,
+            mul(&[minus.clone(), t::sin(x)?, pow(x, &Basic::int(-2))?])?,
+        ]),
         Function::Sinh => h::cosh(x),
         Function::Cosh => h::sinh(x),
         Function::Tanh => add(&[Basic::one(), mul(&[minus, square(e)?])?]),
@@ -365,6 +370,7 @@ pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::Cot => t::cot(x),
         Function::Sec => t::sec(x),
         Function::Csc => t::csc(x),
+        Function::Sinc => t::sinc(x),
         Function::Sinh => h::sinh(x),
         Function::Cosh => h::cosh(x),
         Function::Tanh => h::tanh(x),

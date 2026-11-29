@@ -34,7 +34,7 @@ def _nodes() -> list[Any]:
             nodes.append(f(a))
     from sympy_extras.functions.special.spherical_harmonics import Ynm
     theta, phi = Symbol('theta'), Symbol('phi')
-    for nn, m in [(1, 0), (2, 1), (2, -1), (3, 2)]:
+    for nn, m in [(1, 0), (2, 1), (2, -1), (3, 2), (0, 0), (1, 1), (2, -2)]:
         nodes.append(Ynm(Integer(nn), Integer(m), theta, phi))
     return nodes
 
@@ -60,8 +60,8 @@ def test_rewrite(rust: Any, index: int) -> None:
         assert got == expected, (e, name, got, expected)
 
 
-#: the rules the Rust port does not have: Ynm into cos and sin (simplify)
-NOT_PORTED = {('YnmNode', 'cos'), ('YnmNode', 'sin')}
+#: the rules the Rust port does not have (Ynm into cos and sin is ported)
+NOT_PORTED: set[tuple[str, str]] = set()
 
 
 def _not_ported(e: Any, target: str) -> bool:

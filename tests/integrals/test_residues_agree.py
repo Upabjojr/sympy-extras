@@ -95,6 +95,8 @@ def _python(name: str, f: Any, x: Any, a: Any, b: Any, assumptions: list[Any], h
         return _out(residues.keyhole_integral(f, x, given))
     if name == 'period_integral':
         return _out(residues.period_integral(f, x, a, b, given))
+    if name == 'partial_period_integral':
+        return _out(residues.partial_period_integral(f, x, a, b, given))
     return _out(residues.residue_integral(f, x, a, b, given))
 
 

@@ -9,7 +9,7 @@ from typing import Callable
 
 import pytest
 
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import limit
@@ -83,3 +83,61 @@ def test_series(i: int) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+#: (expression, n, bound, hir) of Expr.aseries (core/series.py:aseries)
+ASERIES: list[tuple[Expr, int, int, bool]] = [
+    (exp(1 / x + exp(-x**2)), 3, 0, False), (exp(x) / (1 + exp(x)), 3, 0, False), (1 / (1 + exp(x)), 3, 0, False),
+    (x * exp(-x), 2, 0, False), (exp(-x) * (x**2 + 1) / x, 3, 0, False), (log(exp(x) + x), 3, 0, False),
+    (exp(exp(x) / (1 - 1 / x)), 3, 1, False), (exp(exp(x) / (1 - 1 / x)), 3, 0, False),
+    (exp(x + exp(-x)), 3, 1, False), (1 / (exp(x) - 1), 4, 0, False), (exp(2 * x) / (exp(x) + 1)**2, 3, 0, False),
+    (exp(1 / x + exp(-x**2)), 3, 0, True), (log(1 + exp(-x)), 3, 0, False), (x**2 * exp(-x) + exp(-2 * x), 3, 0, False),
+    (sqrt(exp(x) + 1), 3, 0, False), (exp(-x) / x, 2, 0, False), (gamma(x), 3, 0, False),
+]
+
+
+@pytest.mark.parametrize('i', range(len(ASERIES)))
+def test_aseries(i: int) -> None:
+    e, k, bound, hir = ASERIES[i]
+    py = outcome(lambda: e.aseries(x, k, bound, hir))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('aseries'), e, x, Integer(k), Integer(bound),
+                                                  Symbol(str(hir))]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
+
+
+#: series at oo through a pole of the expansion at 0 of e(1/x), Python's
+#: fallback to aseries
+POLE_SERIES: list[tuple[Expr, int]] = [
+    (exp(x) / (1 + exp(x)), 3), (1 / (1 + exp(x)), 2), (exp(-x) * x, 2), (log(exp(x) + 1), 3),
+]
+
+
+@pytest.mark.parametrize('i', range(len(POLE_SERIES)))
+def test_pole_series(i: int) -> None:
+    e, k = POLE_SERIES[i]
+    py = outcome(lambda: e.series(x, oo, k))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, oo, Integer(k), Symbol('+')]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e
+
+
+def _special_series() -> list[tuple[Expr, Expr, int]]:
+    from sympy_extras.functions import Ci, Ei, Si, expint, fresnelc, fresnels
+    return [(Si(x), oo, 4), (Ci(x), oo, 4), (Ci(x), -oo, 3), (Ei(x), oo, 4), (Ei(x), -oo, 3), (expint(2, x), oo, 4),
+            (expint(Rational(1, 2), x), oo, 3), (fresnels(x), oo, 6), (fresnelc(x), oo, 6), (fresnels(x), -oo, 5),
+            (Si(2*x), oo, 3), (Ci(x)*x, oo, 3), (exp(-x)*Ei(x), oo, 4), (Si(x) - pi/2, oo, 5)]
+
+
+@pytest.mark.parametrize('i', range(14))
+def test_special_function_series(i: int) -> None:
+    """The asymptotic series of Si, Ci, Ei, expint, fresnels and fresnelc
+    (their _eval_aseries raised not ported)."""
+    e, point, k = _special_series()[i]
+    py = outcome(lambda: e.series(x, point, k))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, point, Integer(k), Symbol('+')]))
+    if rs == 'SKIP':
+        pytest.skip('not ported')
+    assert py == rs, e

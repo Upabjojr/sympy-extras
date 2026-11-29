@@ -324,7 +324,7 @@ impl Polynomial {
         let mut terms: Vec<Terms> = vec![Vec::new(); n + 1];
         for (monomial, c) in poly.terms()? {
             let Some(value) = c.as_rational().filter(|_| c.is_rational_class()) else {
-                return Err(not_ported(&format!(
+                return Err(crate::error::PolyError::NotImplemented(format!(
                     "the chain has a coefficient which is not rational: {}",
                     c
                 )));
@@ -473,7 +473,7 @@ fn rational_coefficients(e: &Basic, v: &Basic) -> PolyResult<Vec<Rat>> {
     let mut coefficients: Vec<Rat> = Vec::new();
     for c in Poly::new(e, std::slice::from_ref(v))?.all_coeffs()? {
         let Some(value) = c.as_rational().filter(|_| c.is_rational_class()) else {
-            return Err(not_ported(&format!(
+            return Err(crate::error::PolyError::NotImplemented(format!(
                 "a polynomial in {} alone is expected, got {}",
                 v, e
             )));

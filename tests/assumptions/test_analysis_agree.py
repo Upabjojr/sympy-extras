@@ -85,6 +85,16 @@ def test_sign_on_continuity_zeros() -> None:
             assert got == ('None' if z is None else str(tuple(z))), (f, d)
 
 
+def test_sign_on_integer_symbol() -> None:
+    """An integer symbol stands for a real one in sign_on (bad9845):
+    (-1)**k for an integer k took the one sign of its value at a sample."""
+    from sympy_extras.functions import sin
+    k = Symbol('k', integer=True)
+    for f, d in [((-1)**k, interval(Integer(1), Integer(3))), (k**2 - 2, Reals), (sin(k), interval(Integer(0), pi)),
+                 (1/k, interval(Integer(1), oo))]:
+        assert call('sign_on', f, k, d) == _signs(an.sign_on(f, k, d)), (f, d)
+
+
 def test_decide_box_multivariate() -> None:
     from sympy_extras.core import Eq
     from sympy_extras.functions import cos, exp, log, sin

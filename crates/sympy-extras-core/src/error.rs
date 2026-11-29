@@ -92,7 +92,7 @@ impl fmt::Display for PolyError {
             PolyError::Recursion(message) => write!(f, "{}", message),
             PolyError::Index(message) => write!(f, "{}", message),
             PolyError::Pole(message) => write!(f, "{}", message),
-            PolyError::NotImplemented(message) => write!(f, "{}", message),
+            PolyError::NotImplemented(message) => write!(f, "{}", without_marker(message)),
             PolyError::TimeLimit(message) => write!(f, "{}", message),
         }
     }
@@ -118,6 +118,27 @@ pub fn arithmetic_error(message: String) -> PolyError {
 /// `NotImplementedError(message)`: a part of the Python core not ported yet.
 /// The beginning of the messages of [`not_ported`].
 pub const NOT_PORTED_PREFIX: &str = "not ported";
+
+/// The marker of an `UnknownSignError` (a `NotImplementedError` of the
+/// Python core: a limit or an expansion depends on the sign of an
+/// expression with symbols which their assumptions do not decide), left
+/// out of the printed message.
+pub const UNKNOWN_SIGN_MARKER: &str = "\u{1}unknown sign\u{1}";
+
+/// An `UnknownSignError`.
+pub fn unknown_sign(message: String) -> PolyError {
+    PolyError::NotImplemented(format!("{}{}", UNKNOWN_SIGN_MARKER, message))
+}
+
+/// Whether the error is an `UnknownSignError`.
+pub fn is_unknown_sign(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if m.starts_with(UNKNOWN_SIGN_MARKER))
+}
+
+/// The message of a `NotImplementedError` as Python prints it.
+pub fn without_marker(message: &str) -> &str {
+    message.strip_prefix(UNKNOWN_SIGN_MARKER).unwrap_or(message)
+}
 
 pub fn not_ported(message: &str) -> PolyError {
     PolyError::NotImplemented(format!("not ported to the Rust core yet: {}", message))

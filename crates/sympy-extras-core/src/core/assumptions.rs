@@ -765,7 +765,18 @@ pub fn add_facts(args: &[Basic]) -> FactList {
     let imaginary_terms: Vec<&&Facts> = sub.iter().filter(|s| yes(s, imaginary)).collect();
     if !imaginary_terms.is_empty() && sub.iter().all(|s| yes(s, real) || yes(s, imaginary)) {
         if imaginary_terms.len() == sub.len() {
-            facts.set(imaginary, true);
+            // imaginary terms may cancel (2**(1/3)*I - (2**(1/3)*(sqrt(3) +
+            // I)/2)**3*...): the sum is imaginary only when the sum of the
+            // real numbers term*I is known not to vanish (SymPy's
+            // Add._eval_is_imaginary)
+            let turned: Option<Basic> = args
+                .iter()
+                .map(|a| crate::core::mul::mul(&[a.clone(), Basic::imaginary_unit()]).ok())
+                .collect::<Option<Vec<Basic>>>()
+                .and_then(|terms| crate::core::add::add(&terms).ok());
+            if turned.is_some_and(|t| no(facts_of(&t), zero)) {
+                facts.set(imaginary, true);
+            }
         } else if imaginary_terms.len() == 1 && no(imaginary_terms[0], zero) {
             facts.update(&[(real, false), (zero, false), (extended_real, false)]);
             if sub.iter().all(|s| yes(s, finite)) {
@@ -1370,6 +1381,7 @@ fn function_facts(e: &Basic, f: super::basic::Function) -> FactList {
         | super::basic::Function::Csc => {
             crate::functions::elementary::trigonometric::trigonometric_facts(f, &e.args()[0])
         }
+        super::basic::Function::Sinc => crate::functions::elementary::trigonometric::sinc_facts(&e.args()[0]),
         super::basic::Function::Sinh
         | super::basic::Function::Cosh
         | super::basic::Function::Tanh

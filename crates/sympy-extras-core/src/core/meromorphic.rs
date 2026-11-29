@@ -35,7 +35,9 @@ fn singularities(f: Function) -> PolyResult<Singularities> {
     let zoo: Basic = Basic::atom(Head::ComplexInfinity);
     let int = |n: i64| Basic::integer(n.into());
     Ok(match f {
-        F::Exp | F::Sin | F::Cos | F::Tan | F::Cot | F::Sec | F::Csc | F::Gamma => Singularities::Points(vec![zoo]),
+        F::Exp | F::Sin | F::Cos | F::Tan | F::Cot | F::Sec | F::Csc | F::Sinc | F::Gamma => {
+            Singularities::Points(vec![zoo])
+        }
         F::Log => Singularities::Points(vec![int(0), zoo]),
         F::Asin | F::Acos | F::Asec | F::Acsc => Singularities::Points(vec![int(1), int(-1), int(0), zoo]),
         F::Atan | F::Acot => {

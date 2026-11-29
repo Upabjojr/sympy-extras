@@ -44,7 +44,7 @@ impl Default for RewriteHints {
 pub type Rule = fn(&Basic, &[Basic], &RewriteHints) -> PolyResult<Option<Basic>>;
 
 /// The targets whose rules are ported.
-const PORTED_TARGETS: [&str; 34] = [
+const PORTED_TARGETS: [&str; 35] = [
     "gamma",
     "factorial",
     "binomial",
@@ -59,6 +59,7 @@ const PORTED_TARGETS: [&str; 34] = [
     "sec",
     "csc",
     "sincos",
+    "sinc",
     "sinh",
     "cosh",
     "tanh",

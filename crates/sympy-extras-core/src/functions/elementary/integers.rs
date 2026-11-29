@@ -33,7 +33,8 @@ fn node(f: Function, arg: &Basic) -> Basic {
 
 /// `e` as an integer when it is an integral number (`_integer_value`).
 fn integer_value(e: &Basic) -> Option<Int> {
-    let v: &Rat = e.as_rational()?;
+    // a float too (SymPy's int_valued)
+    let v: &Rat = e.exact_value()?;
     if denom(v) == Int::ONE {
         Some(numer(v))
     } else {
@@ -120,8 +121,9 @@ fn round_number(arg: &Basic, direction: i32) -> PolyResult<Option<Basic>> {
         Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity => return Ok(Some(arg.clone())),
         _ => {}
     }
-    if let Some(v) = arg.as_rational() {
-        // divmod: the quotient rounded down (the denominator is positive)
+    if let Some(v) = arg.exact_value() {
+        // divmod: the quotient rounded down (the denominator is positive);
+        // a float by its exact value (Float.floor, Float.ceiling)
         let (p, q) = (numer(v), denom(v));
         let (mut quotient, remainder) = (&p / &q, &p % &q);
         if remainder != Int::ZERO && p < Int::ZERO {
@@ -330,10 +332,15 @@ pub fn rounding(f: Function, arg: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, arg));
     }
-    match f {
-        Function::Frac => frac_eval(arg),
-        _ => round_eval(f, arg),
+    let value: Basic = match f {
+        Function::Frac => frac_eval(arg)?,
+        _ => round_eval(f, arg)?,
+    };
+    // a function of floats left unevaluated is evaluated numerically in Python
+    if crate::core::float::should_evalf(arg) && value.is_function(f) {
+        return Err(crate::core::float::refuse_evalf(f.name()));
     }
+    Ok(value)
 }
 
 /// `floor(x)`, evaluated.

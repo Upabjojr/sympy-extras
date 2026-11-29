@@ -84,11 +84,193 @@ pub fn aseries_rule(f: &Basic, n: i64, args0: &[Basic], x: &Basic, logx: Option<
         Function::Erfi => erfi_aseries(f, n, args0, x)?,
         Function::Eis => eis_aseries(f, n, args0, x, logx)?,
         Function::Atan | Function::Acot => atan_acot_aseries(f, *g == Function::Acot, n, args0, x, logx)?,
+        Function::Si | Function::Ci => trigonometric_integral_aseries(f, *g == Function::Si, n, args0, x)?,
+        Function::Expint => expint_aseries(f, n, args0, x)?,
+        Function::Ei => ei_aseries(f, n, args0, x)?,
+        Function::FresnelS | Function::FresnelC => fresnel_aseries(f, *g == Function::FresnelS, n, args0, x)?,
         Function::BesselI | Function::BesselK | Function::BesselIs | Function::BesselKs => {
             bessel_aseries(f, *g, n, args0, x)?
         }
         _ => return Ok(None),
     }))
+}
+
+/// The asymptotic series of `Si(z)` at `+oo` and of `Ci(z)` at `+oo` and
+/// `-oo`: `pi/2 - cos(z)*P - sin(z)*Q` and `sin(z)*P - cos(z)*Q` (`+ I*pi`
+/// at `-oo`) with `P = sum((-1)**k*(2k)!/z**(2k + 1))`, `Q =
+/// sum((-1)**k*(2k + 1)!/z**(2k + 2))` (`Si._eval_aseries`,
+/// `Ci._eval_aseries`).
+fn trigonometric_integral_aseries(f: &Basic, is_si: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let point: &Basic = &args0[0];
+    let applies: bool = if is_si {
+        is_oo(point)
+    } else {
+        matches!(point.head(), Head::Infinity | Head::NegativeInfinity)
+    };
+    if !applies {
+        return Err(default(f, args0));
+    }
+    let z: &Basic = &f.args()[0];
+    let o: Basic = order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?;
+    let mut p: Vec<Basic> = Vec::new();
+    for k in 0..(n / 2 + 1) {
+        p.push(d2(
+            &m2(&pw(&int(-1), &int(k))?, &factorial_of(2 * k)?)?,
+            &pw(z, &int(2 * k + 1))?,
+        )?);
+    }
+    let mut q: Vec<Basic> = Vec::new();
+    for k in 0..(n / 2) {
+        q.push(d2(
+            &m2(&pw(&int(-1), &int(k))?, &factorial_of(2 * k + 1)?)?,
+            &pw(z, &int(2 * (k + 1)))?,
+        )?);
+    }
+    p.push(o.clone());
+    q.push(o);
+    let (pp, qq) = (crate::core::add::add(&p)?, crate::core::add::add(&q)?);
+    if is_si {
+        let half_pi: Basic = d2(&Basic::pi(), &int(2))?;
+        return s2(&s2(&half_pi, &m2(&cos(z)?, &pp)?)?, &m2(&sin(z)?, &qq)?);
+    }
+    let mut result: Basic = s2(&m2(&sin(z)?, &pp)?, &m2(&cos(z)?, &qq)?)?;
+    if matches!(point.head(), Head::NegativeInfinity) {
+        result = a2(&result, &m2(&Basic::imaginary_unit(), &Basic::pi())?)?;
+    }
+    Ok(result)
+}
+
+/// The asymptotic series of `fresnels(z)` and `fresnelc(z)` at `oo` and
+/// `-oo`: `+-1/2` plus odd powers of the argument times `sin` and `cos` of
+/// its square, SymPy's expansion of `S1(z) = S(z*sqrt(2/pi))` rescaled
+/// (`fresnels._eval_aseries`, `fresnelc._eval_aseries`).
+fn fresnel_aseries(f: &Basic, is_s: bool, n: i64, args0: &[Basic], x: &Basic) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let point: &Basic = &args0[0];
+    if !matches!(point.head(), Head::Infinity | Head::NegativeInfinity) {
+        return Err(default(f, args0));
+    }
+    let z: &Basic = &f.args()[0];
+    let two: Basic = int(2);
+    let mut p: Vec<Basic> = Vec::new();
+    for k in 0..n {
+        if 4 * k + 3 >= n {
+            continue;
+        }
+        let top: Basic = m2(&pw(&int(-1), &int(k))?, &factorial_of(4 * k + 1)?)?;
+        let bottom: Basic = crate::core::mul::mul(&[
+            pw(&two, &int(2 * k + 2))?,
+            pw(z, &int(4 * k + 3))?,
+            pw(&two, &int(2 * k))?,
+            factorial_of(2 * k)?,
+        ])?;
+        p.push(d2(&top, &bottom)?);
+    }
+    let mut q: Vec<Basic> = vec![d2(&int(1), &m2(&two, z)?)?];
+    for k in 1..n {
+        if 4 * k + 1 >= n {
+            continue;
+        }
+        let top: Basic = m2(&pw(&int(-1), &int(k))?, &factorial_of(4 * k - 1)?)?;
+        let bottom: Basic = crate::core::mul::mul(&[
+            pw(&two, &int(2 * k + 1))?,
+            pw(z, &int(4 * k + 1))?,
+            pw(&two, &int(2 * k - 1))?,
+            factorial_of(2 * k - 1)?,
+        ])?;
+        q.push(d2(&top, &bottom)?);
+    }
+    let scale: Basic = pw(&d2(&two, &Basic::pi())?, &Basic::half())?;
+    let sign: i64 = if is_s { -1 } else { 1 };
+    let p: Vec<Basic> = p
+        .iter()
+        .map(|t| m2(&m2(&int(-1), &scale)?, t))
+        .collect::<PolyResult<_>>()?;
+    let q: Vec<Basic> = q
+        .iter()
+        .map(|t| m2(&m2(&int(sign), &scale)?, t))
+        .collect::<PolyResult<_>>()?;
+    let square: Basic = pw(z, &two)?;
+    let (integrand, cointegrand): (Basic, Basic) = if is_s {
+        (sin(&square)?, cos(&square)?)
+    } else {
+        (cos(&square)?, sin(&square)?)
+    };
+    let series: Basic = a2(
+        &m2(&integrand, &crate::core::add::add(&p)?)?,
+        &m2(&cointegrand, &crate::core::add::add(&q)?)?,
+    )?;
+    let s_value: Basic = if is_oo(point) { int(1) } else { int(-1) };
+    let moved: Basic = crate::core::subs::subs(&series, x, &m2(&scale, x)?)?;
+    crate::core::add::add(&[
+        m2(&s_value, &Basic::half())?,
+        moved,
+        order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?,
+    ])
+}
+
+/// `exp(z)/z*(sum(k!/z**k) + O(z**(-n)))`.
+fn ei_terms(z: &Basic, n: i64, x: &Basic) -> R {
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..n {
+        terms.push(d2(&factorial_of(k)?, &pw(z, &int(k))?)?);
+    }
+    terms.push(order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?);
+    m2(&d2(&exp(z)?, z)?, &crate::core::add::add(&terms)?)
+}
+
+/// The asymptotic series of `Ei(z)` at an infinity (`Ei._eval_aseries`).
+/// SymPy's series forgets the branch of a polar argument: `Ei(q*exp_polar(+-I*pi))`
+/// with `q -> +oo` is `Ei(-q) +- I*pi`, the principal value just above
+/// (below) the cut.
+fn ei_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
+    use crate::functions::elementary::polar::{exp_polar, polar_lift, unpolarify};
+    if !matches!(args0[0].head(), Head::Infinity | Head::NegativeInfinity) {
+        return Err(default(f, args0));
+    }
+    let z: &Basic = &f.args()[0];
+    let polar = |e: &Basic| {
+        e.preorder()
+            .iter()
+            .any(|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift))
+    };
+    if polar(z) {
+        if matches!(args0[0].head(), Head::NegativeInfinity) {
+            let minus_i_pi: Basic = crate::core::mul::mul(&[int(-1), Basic::imaginary_unit(), Basic::pi()])?;
+            for (side, branch) in [(int(1), polar_lift(&int(-1))?), (int(-1), exp_polar(&minus_i_pi)?)] {
+                let q: Basic = d2(z, &branch)?;
+                if !polar(&q) {
+                    let zp: Basic = unpolarify(z, false)?;
+                    let jump: Basic = crate::core::mul::mul(&[side, Basic::imaginary_unit(), Basic::pi()])?;
+                    return a2(&jump, &ei_terms(&zp, n, x)?);
+                }
+            }
+        }
+        return Err(pole_error(&format!(
+            "Asymptotic expansion of Ei of the polar number {} is not implemented.",
+            z
+        )));
+    }
+    ei_terms(z, n, x)
+}
+
+/// The asymptotic series of `expint(nu, z)` at `+oo` for an order free of
+/// `x`: `exp(-z)/z*(sum((-1)**k*rf(nu, k)/z**k) + O(z**(-n)))`
+/// (`expint._eval_aseries`; not SymPy's: an order which depends on x, whose
+/// terms do not decrease).
+fn expint_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
+    let (nu, z) = (&f.args()[0], &f.args()[1]);
+    if !is_oo(&args0[1]) || nu.has(x) {
+        return Err(default(f, args0));
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..n {
+        let rising: Basic = crate::functions::combinatorial::factorials::rf(nu, &int(k))?;
+        terms.push(d2(&m2(&pw(&int(-1), &int(k))?, &rising)?, &pw(z, &int(k))?)?);
+    }
+    terms.push(order_in(&pw(&pw(z, &int(n))?, &int(-1))?, x)?);
+    m2(&d2(&exp(&m2(&int(-1), z)?)?, z)?, &crate::core::add::add(&terms)?)
 }
 
 fn factorial2_of(k: i64) -> R {

@@ -75,3 +75,16 @@ def test_numbers(rust: Any, seed: int) -> None:
                 assert (ve is None) == (vr is None), (e, prec)
                 if ve is not None:
                     assert close(vr, ve, prec), (e, prec)
+
+
+def test_harmonic_at_infinity(rust: Any) -> None:
+    """``harmonic(oo, m)`` is ``oo`` for every real ``m <= 1``, negative or
+    not (the Python work merged from integration22; SymPy: nan)."""
+    from sympy_extras.core import Integer, Rational, Symbol, oo
+    from sympy_extras.functions.combinatorial import numbers as nb
+    rc = load("sympy_extras_rs.core")
+    for m in (Integer(-3), Rational(-1, 2), Integer(0), Integer(1), Integer(2), Rational(5, 2),
+              Symbol('m', negative=True), Symbol('m', positive=True)):
+        got = outcome(lambda: rc.logic_call('harmonic', [oo, m]))
+        if got != 'SKIP':
+            assert got == outcome(lambda: nb.harmonic(oo, m)), m

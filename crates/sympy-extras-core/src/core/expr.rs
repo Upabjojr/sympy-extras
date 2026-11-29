@@ -195,8 +195,9 @@ pub fn coeff(e: &Basic, x: &Basic) -> PolyResult<Basic> {
 }
 
 /// The value of a rational number (`exact_value`; `None` for the others).
+/// The exact value of a rational or a float (`Number.exact_value`).
 fn exact_value(e: &Basic) -> Option<&Rat> {
-    e.as_rational()
+    e.exact_value()
 }
 
 /// `gcd` of two fractions: the gcd of the numerators over the lcm of the
@@ -219,6 +220,10 @@ pub fn primitive(e: &Basic) -> PolyResult<(Basic, Basic)> {
     let mut g: Rat = Rat::ZERO;
     for a in e.args() {
         let (c, _) = as_coeff_mul(a);
+        // a float coefficient: no rational content (Add.primitive)
+        if c.is_float() {
+            return Ok((Basic::one(), e.clone()));
+        }
         let Some(v) = exact_value(&c) else {
             return Ok((Basic::one(), e.clone()));
         };

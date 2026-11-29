@@ -889,8 +889,17 @@ impl Locator {
         let variables: Vec<Basic> = wanted.iter().map(|s| plain[s].clone()).collect();
         let witnesses = crate::assumptions::sat::find_instance(&formula, &variables, Some(&reals()), &[], 1)?;
         let Some(first) = witnesses.and_then(|w| w.into_iter().next()) else {
-            self.no_sample = true;
-            return Ok(None);
+            // irrational bounds (c > sqrt(3), an interval between two
+            // crossings) are beyond the solver: the sampler of the checks
+            // shrinks the region to rational bounds
+            let mut rng = crate::random::PyRandom::from_int(&crate::numbers::Int::from(0));
+            let shrunk = crate::integrals::conditions::sample_values(&wanted, &self.assumptions, &mut rng)?;
+            let Some(shrunk) = shrunk else {
+                self.no_sample = true;
+                return Ok(None);
+            };
+            self.sample = Some(shrunk.clone());
+            return Ok(Some(shrunk));
         };
         let mut sample: Vec<(Basic, Basic)> = Vec::new();
         for s in &wanted {
@@ -1680,7 +1689,468 @@ fn period_cases(
     if parameters.len() == 1 && undecided.contains(&parameters[0]) {
         return interval_cases(e, x, lower, upper, k, assumptions, &parameters[0]);
     }
+    if parameters.len() >= 2 && splits == SPLITS {
+        return guard_cases(e, x, lower, upper, k, assumptions, &parameters);
+    }
     Ok(None)
+}
+
+/// The parameters split by their signs by `period_integral` (`_SPLITS`).
+const SPLITS: usize = 2;
+
+/// The most linear factors of the crossing polynomials whose signs are
+/// enumerated by `guard_cases` (`_MAX_GUARD_FACTORS`).
+const MAX_GUARD_FACTORS: usize = 4;
+
+fn unevaluated_eq(a: &Basic, b: &Basic) -> Basic {
+    Basic::new(Head::Relational(RelOp::Eq), vec![a.clone(), b.clone()])
+}
+
+/// The integral with two or more parameters in the cases of the signs of
+/// the linear factors of the crossing polynomials which the assumptions
+/// leave open; neighbouring cells with one value joined across their
+/// hyperplane when the value holds there, the hyperplane a case of its own
+/// otherwise (`_guard_cases`).
+fn guard_cases(
+    e: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    k: i64,
+    assumptions: &[Basic],
+    parameters: &[Basic],
+) -> OptCV {
+    if !convex_region(assumptions)? {
+        return Ok(None);
+    }
+    let Some(guards) = crossing_guards(e, x, parameters)? else {
+        return Ok(None);
+    };
+    let mut factors: Vec<Basic> = Vec::new();
+    for alternatives in &guards {
+        for polynomial in alternatives {
+            for base in factors_of_polynomial(polynomial)? {
+                if base.free_symbols().is_empty() || !linear(&base, parameters)? {
+                    continue;
+                }
+                let mut repeated: bool = false;
+                for g in &factors {
+                    if base == *g || expand(&add(&[base.clone(), g.clone()])?)? == Basic::zero() {
+                        repeated = true;
+                        break;
+                    }
+                }
+                if repeated {
+                    continue;
+                }
+                if !nonzero_polynomial(&base, assumptions)? {
+                    factors.push(base);
+                }
+            }
+        }
+    }
+    if factors.is_empty() || factors.len() > MAX_GUARD_FACTORS {
+        return Ok(None);
+    }
+    let mut cells: Vec<(Vec<i64>, Basic)> = Vec::new();
+    for mask in 0..(1usize << factors.len()) {
+        // itertools.product((1, -1), repeat=n): the first factor varies slowest
+        let signs: Vec<i64> = (0..factors.len())
+            .map(|i| {
+                if mask >> (factors.len() - 1 - i) & 1 == 0 {
+                    1
+                } else {
+                    -1
+                }
+            })
+            .collect();
+        let facts: Vec<Basic> = sign_facts(&factors, &signs)?;
+        if !feasible(&facts, assumptions)? {
+            continue;
+        }
+        let (found, _) = period_value(e, x, lower, upper, k, &with_facts(assumptions, &facts))?;
+        if let Some(found) = found {
+            if is_true(&found.condition) {
+                cells.push((signs, found.value));
+            }
+        }
+    }
+    if cells.is_empty() {
+        return Ok(None);
+    }
+    // the hyperplanes between two cells with values: one case with them
+    // when the three values agree, a case of its own otherwise
+    let mut planes: Vec<(Basic, Basic)> = Vec::new();
+    let mut tried: BTreeSet<(usize, Vec<i64>)> = BTreeSet::new();
+    let mut joined: bool = true;
+    while joined {
+        joined = false;
+        'pairs: for i in 0..cells.len() {
+            for j in (i + 1)..cells.len() {
+                let differing: Vec<usize> = (0..factors.len()).filter(|&n| cells[i].0[n] != cells[j].0[n]).collect();
+                if differing.len() != 1 || cells[i].0[differing[0]] == 0 || cells[j].0[differing[0]] == 0 {
+                    continue;
+                }
+                let n: usize = differing[0];
+                let mut common: Vec<i64> = cells[i].0.clone();
+                common[n] = 0;
+                if !tried.insert((n, common.clone())) {
+                    continue;
+                }
+                let Some((value, rule, there)) =
+                    plane_value(e, x, lower, upper, k, assumptions, parameters, &factors, &common, n)?
+                else {
+                    continue;
+                };
+                let facts: Vec<Basic> = sign_facts(&factors, &common)?;
+                let at_plane: Basic = replace(&cells[i].1, &rule)?;
+                if same(&cells[i].1, &cells[j].1, &with_facts(assumptions, &facts))?
+                    && !is_bad(&at_plane)
+                    && same(&at_plane, &value, &there)?
+                {
+                    let kept: Basic = cells[i].1.clone();
+                    cells[i] = (common, kept);
+                    cells.remove(j);
+                    joined = true;
+                    break 'pairs;
+                }
+                let on_plane: Basic = unevaluated_eq(&factors[n], &Basic::zero());
+                let mut condition: Vec<Basic> = vec![on_plane.clone()];
+                condition.extend(independent(
+                    &facts,
+                    &with_facts(assumptions, std::slice::from_ref(&on_plane)),
+                )?);
+                planes.push((value, and_(&condition)));
+            }
+        }
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for (signs, value) in &cells {
+        let mut facts: Vec<Basic> = independent(&sign_facts(&factors, signs)?, assumptions)?;
+        // a parameter which no remaining fact makes real is said to be
+        for p in parameters {
+            if is(p, Predicate::extended_real) != Some(true)
+                && ask(&element(p, &reals())?, &with_facts(assumptions, &facts))? != Some(true)
+            {
+                facts.push(element(p, &reals())?);
+            }
+        }
+        cases.push((value.clone(), and_(&facts)));
+    }
+    cases.extend(planes);
+    grouped_cases(cases)
+}
+
+/// The facts without those which the others imply under the assumptions
+/// (`_independent`).
+fn independent(facts: &[Basic], assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut kept: Vec<Basic> = facts.to_vec();
+    for fact in facts {
+        let others: Vec<Basic> = kept.iter().filter(|other| !other.ptr_eq(fact)).cloned().collect();
+        if ask(fact, &with_facts(assumptions, &others))? == Some(true) {
+            kept = others;
+        }
+    }
+    Ok(kept)
+}
+
+/// `g > 0` or `g < 0` for the factors with the sign `1` or `-1` (`0`: no
+/// statement) (`_sign_facts`).
+fn sign_facts(factors: &[Basic], signs: &[i64]) -> PolyResult<Vec<Basic>> {
+    let mut facts: Vec<Basic> = Vec::new();
+    for (g, sign) in factors.iter().zip(signs) {
+        if *sign > 0 {
+            facts.push(gt(g, &Basic::zero())?);
+        } else if *sign < 0 {
+            facts.push(lt(g, &Basic::zero())?);
+        }
+    }
+    Ok(facts)
+}
+
+type PlaneValue = (Basic, HashMap<Basic, Basic>, Vec<Basic>);
+
+/// The integral on the hyperplane `factors[n] = 0` under the signs
+/// `common` of the other factors: its value, the rule which puts a point
+/// on the hyperplane and the assumptions there (`_plane_value`).
+#[allow(clippy::too_many_arguments)]
+fn plane_value(
+    e: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    k: i64,
+    assumptions: &[Basic],
+    parameters: &[Basic],
+    factors: &[Basic],
+    common: &[i64],
+    n: usize,
+) -> PolyResult<Option<PlaneValue>> {
+    let g: Basic = expand(&factors[n])?;
+    for p in parameters {
+        let coefficient: Basic = crate::core::expr::coeff(&g, p)?;
+        if coefficient == Basic::zero() {
+            continue;
+        }
+        let rest: Basic = add(&[g.clone(), mul(&[int(-1), coefficient.clone(), p.clone()])?])?;
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        rule.insert(p.clone(), mul(&[int(-1), rest, pow(&coefficient, &int(-1))?])?);
+        let on_plane: Basic = replace(e, &rule)?;
+        let mut there: Vec<Basic> = Vec::new();
+        for item in with_facts(assumptions, &sign_facts(factors, common)?) {
+            there.push(replace(&item, &rule)?);
+        }
+        if is_bad(&on_plane) || ask(&and_(&there), &[])? == Some(false) {
+            return Ok(None);
+        }
+        if !on_plane.has(x) {
+            let value: Basic = mul(&[on_plane, add(&[upper.clone(), mul(&[int(-1), lower.clone()])?])?])?;
+            return Ok(Some((value, rule, there)));
+        }
+        let (found, _) = period_value(&on_plane, x, lower, upper, k, &there)?;
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        if !is_true(&found.condition) {
+            return Ok(None);
+        }
+        return Ok(Some((found.value, rule, there)));
+    }
+    Ok(None)
+}
+
+/// The irreducible factors of a polynomial in the parameters (itself when
+/// it cannot be factored) (`_factors`).
+fn factors_of_polynomial(polynomial: &Basic) -> PolyResult<Vec<Basic>> {
+    match crate::polys::polytools::factor_list(polynomial, &[]) {
+        Ok((_, parts)) => Ok(parts.into_iter().map(|(base, _)| base).collect()),
+        Err(e) if polynomial_failure(&e) || matches!(e, PolyError::NotImplemented(_)) => Ok(vec![polynomial.clone()]),
+        Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => Ok(vec![polynomial.clone()]),
+        Err(e) => Err(e),
+    }
+}
+
+/// Whether `e` is a polynomial of degree at most one in the symbols with
+/// real numbers as coefficients (`_linear`).
+fn linear(e: &Basic, symbols: &[Basic]) -> PolyResult<bool> {
+    if symbols.is_empty() {
+        return Ok(false);
+    }
+    let expanded: Basic = expand(e)?;
+    for term in args_of(&expanded, true) {
+        // as_independent(*symbols, as_Add=False)
+        let (constant, rest): (Basic, Basic) = if term.is_mul() {
+            let (free, bound): (Vec<Basic>, Vec<Basic>) = term
+                .args()
+                .iter()
+                .cloned()
+                .partition(|f| !symbols.iter().any(|s| f.has(s)));
+            (mul(&free)?, mul(&bound)?)
+        } else if symbols.iter().any(|s| term.has(s)) {
+            (Basic::one(), term.clone())
+        } else {
+            (term.clone(), Basic::one())
+        };
+        if !constant.free_symbols().is_empty() || is(&constant, Predicate::extended_real) != Some(true) {
+            return Ok(false);
+        }
+        if rest != Basic::one() && !matches!(rest.head(), Head::Symbol(_) | Head::Dummy(..)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the assumptions are a conjunction of linear equations and
+/// inequalities between real numbers (and statements that a symbol is
+/// real): the set where they hold is then convex (`_convex_region`).
+fn convex_region(assumptions: &[Basic]) -> PolyResult<bool> {
+    let mut pending: Vec<Basic> = with_facts(assumptions, &[]);
+    while let Some(item) = pending.pop() {
+        if is_true(&item) {
+            continue;
+        }
+        if matches!(item.head(), Head::And) {
+            pending.extend(item.args().iter().cloned());
+            continue;
+        }
+        let symbols: Vec<Basic> = sorted_symbols(&item.free_symbols());
+        if symbols.len() == 1 && item == element(&symbols[0], &reals())? {
+            continue;
+        }
+        if !matches!(
+            item.head(),
+            Head::Relational(RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le | RelOp::Eq)
+        ) {
+            return Ok(false);
+        }
+        let (lhs, rhs) = (&item.args()[0], &item.args()[1]);
+        if !linear(&add(&[lhs.clone(), mul(&[int(-1), rhs.clone()])?])?, &symbols)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the parameter ranges over the reals, or over a half-line, as
+/// far as its own flags go, and is real under the assumptions
+/// (`_real_parameter`).
+fn real_parameter(s: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    if is(s, Predicate::integer) == Some(true)
+        || is(s, Predicate::rational) == Some(true)
+        || is(s, Predicate::irrational) == Some(true)
+    {
+        return Ok(false);
+    }
+    if is(s, Predicate::nonzero) == Some(true)
+        && !(is(s, Predicate::positive) == Some(true) || is(s, Predicate::negative) == Some(true))
+    {
+        return Ok(false);
+    }
+    Ok(is(s, Predicate::extended_real) == Some(true) || ask(&element(s, &reals())?, assumptions)? == Some(true))
+}
+
+/// Whether every factor of the real polynomial in the parameters is proved
+/// positive, negative or without a real zero under the assumptions
+/// (`_nonzero`).
+fn nonzero_polynomial(polynomial: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    let stated: Vec<Basic> = with_facts(assumptions, &[]);
+    for base in factors_of_polynomial(polynomial)? {
+        if base.free_symbols().is_empty() {
+            if is(&base, Predicate::zero) != Some(false) {
+                return Ok(false);
+            }
+            continue;
+        }
+        let opposite: Basic = expand(&mul(&[int(-1), base.clone()])?)?;
+        let zero: Basic = Basic::zero();
+        let candidates: Vec<Basic> = vec![
+            gt(&base, &zero)?,
+            lt(&base, &zero)?,
+            gt(&opposite, &zero)?,
+            lt(&opposite, &zero)?,
+        ];
+        if candidates.iter().any(|fact| stated.contains(fact)) {
+            // the sign is one of the assumptions (the cell of a case)
+            continue;
+        }
+        if ask(&gt(&base, &zero)?, assumptions)? == Some(true) || ask(&lt(&base, &zero)?, assumptions)? == Some(true) {
+            continue;
+        }
+        // beyond ask: no real zero where the assumptions hold, by the
+        // decision procedure for polynomial relations
+        if feasible(&[unevaluated_eq(&base, &zero)], assumptions)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `false` when the facts are proved to hold nowhere under the
+/// assumptions (`_feasible`).
+fn feasible(facts: &[Basic], assumptions: &[Basic]) -> PolyResult<bool> {
+    let formula: Basic = and_(facts);
+    let mut all: BTreeSet<Basic> = formula.free_symbols();
+    all.extend(and_(&with_facts(assumptions, &[])).free_symbols());
+    let symbols: Vec<Basic> = sorted_symbols(&all);
+    let plain: Vec<(Basic, Basic)> = crate::integrals::conditions::plain_symbols(&symbols);
+    let rule: HashMap<Basic, Basic> = plain.iter().cloned().collect();
+    let given: Vec<Basic> = crate::integrals::conditions::with_symbol_facts(assumptions, &symbols, &plain)?;
+    let verdict = crate::assumptions::sat::satisfiable(&replace(&formula, &rule)?, &given, None)?;
+    Ok(!matches!(verdict, crate::assumptions::sat::Sat::Unsatisfiable))
+}
+
+/// Whether the expression in the real parameters (a pole in radicals) is
+/// proved a continuous function of them where the assumptions hold (with
+/// `real`, a real-valued one) (`_continuous`).
+fn continuous(e: &Basic, assumptions: &[Basic], real: bool) -> PolyResult<bool> {
+    if e.free_symbols().is_empty() {
+        return Ok(!is_bad(e) && (!real || is(e, Predicate::extended_real) == Some(true)));
+    }
+    if matches!(e.head(), Head::Symbol(_) | Head::Dummy(..)) {
+        return Ok(true);
+    }
+    if e.is_add() || e.is_mul() {
+        for part in e.args() {
+            if !continuous(part, assumptions, real)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if e.is_pow() {
+        let (base, exponent) = (&e.args()[0], &e.args()[1]);
+        if let Some(q) = exponent.as_rational() {
+            if crate::numbers::rat_is_negative(q) {
+                // a denominator: its real or its imaginary part never zero
+                let Some((re_part, im_part)) = real_and_imaginary(base)? else {
+                    return Ok(false);
+                };
+                let mut either: bool = false;
+                for part in [&re_part, &im_part] {
+                    if *part != Basic::zero() && nonzero_polynomial(part, assumptions)? {
+                        either = true;
+                        break;
+                    }
+                }
+                if !either {
+                    return Ok(false);
+                }
+            }
+            if exponent.is_integer_value() {
+                return continuous(base, assumptions, real);
+            }
+            if !continuous(base, assumptions, true)? {
+                return Ok(false);
+            }
+            return Ok(!real || ask(&ge(base, &Basic::zero())?, assumptions)? == Some(true));
+        }
+    }
+    Ok(false)
+}
+
+/// Whether the places of the poles against the unit circle, read at one
+/// sample of the parameters, are proved for every value satisfying the
+/// assumptions (`_placement_proved`).
+fn placement_proved(
+    e: &Basic,
+    x: &Basic,
+    found: &[Pole],
+    parameters: &[Basic],
+    assumptions: &[Basic],
+) -> PolyResult<bool> {
+    if !convex_region(assumptions)? {
+        return Ok(false);
+    }
+    for p in parameters {
+        if !real_parameter(p, assumptions)? {
+            return Ok(false);
+        }
+    }
+    let Some(guards) = crossing_guards(e, x, parameters)? else {
+        return Ok(false);
+    };
+    let proved = within(budget(), || {
+        for alternatives in &guards {
+            let mut any: bool = false;
+            for polynomial in alternatives {
+                if nonzero_polynomial(polynomial, assumptions)? {
+                    any = true;
+                    break;
+                }
+            }
+            if !any {
+                return Ok(false);
+            }
+        }
+        for pole in found {
+            if !continuous(&pole.point, assumptions, false)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })?;
+    Ok(proved == Some(true))
 }
 
 /// A piece of the real line of the parameter: `(lower end, upper end,
@@ -1733,6 +2203,15 @@ fn interval_cases(
         }
         pieces.push((lo.clone(), hi.clone(), value));
     }
+    joined_pieces(&pieces, s, assumptions)
+}
+
+/// The cases of the parameter `s` from the pieces of its real line in
+/// order, a cut being a piece whose ends are equal and the value `None`
+/// where there is none: the neighbouring pieces with equal values joined,
+/// the pieces with one value one case (`_joined_pieces`).
+fn joined_pieces(pieces: &[Piece], s: &Basic, assumptions: &[Basic]) -> OptCV {
+    let pieces: Vec<Piece> = pieces.to_vec();
     // (start, start closed, end, end closed, value)
     let mut joined: Vec<(Basic, bool, Basic, bool, Basic)> = Vec::new();
     let mut adjacent: bool = false;
@@ -1790,13 +2269,30 @@ fn interval_cases(
         }
         cases.push((value, and_(&bounds)));
     }
-    if cases.len() == 1 {
-        let (value, condition) = cases.remove(0);
+    grouped_cases(cases)
+}
+
+/// One case for the pieces with one value which are not neighbours, the
+/// cases in their order; a `Piecewise` of them unless there is one
+/// (the end of `_joined_pieces` and of `_guard_cases`).
+fn grouped_cases(cases: Vec<(Basic, Basic)>) -> OptCV {
+    let mut grouped: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in cases {
+        match grouped.iter().position(|(other, _)| *other == value) {
+            Some(n) => {
+                let joined: Basic = or_(&[grouped[n].1.clone(), condition]);
+                grouped[n].1 = joined;
+            }
+            None => grouped.push((value, condition)),
+        }
+    }
+    if grouped.len() == 1 {
+        let (value, condition) = grouped.remove(0);
         return Ok(Some(ConditionalValue::new(value, condition)));
     }
-    let conditions: Vec<Basic> = cases.iter().map(|(_, c)| c.clone()).collect();
+    let conditions: Vec<Basic> = grouped.iter().map(|(_, c)| c.clone()).collect();
     Ok(Some(ConditionalValue::new(
-        crate::functions::elementary::piecewise::piecewise(&cases)?,
+        crate::functions::elementary::piecewise::piecewise(&grouped)?,
         or_(&conditions),
     )))
 }
@@ -2041,89 +2537,56 @@ fn period_value(
             }
         }
     }
+    let proved: bool = locator.sampled && parameters.len() > 1;
+    if proved && !placement_proved(e, x, &found, &parameters, assumptions)? {
+        // with two or more parameters the places read at a sample are kept
+        // only when they are proved for the whole set of the assumptions
+        // (1/(c + d*cos(x)) under c > 1 was 2*pi/sqrt(c**2 - d**2) for
+        // every real d; for Abs(d) >= c a pole is on the circle)
+        return Ok((None, parameters));
+    }
     let value: Basic = mul(&[int(2), pi(), i_unit(), int(k), total])?;
-    let result = checked(
-        ConditionalValue::new(tidy(&value, assumptions)?, true_()),
-        e,
-        x,
-        lower,
-        upper,
-        assumptions,
-        &locator,
-    )?;
+    let result: ConditionalValue = ConditionalValue::new(tidy(&value, assumptions)?, true_());
+    if proved {
+        // and the value must agree with a quadrature (not only not
+        // disagree): a pole on the circle at the sample which a rounding
+        // error placed diverges, and nothing is then checked
+        let kept: bool = confirmed(&result.value, e, x, lower, upper, assumptions)?;
+        return Ok((if kept { Some(result) } else { None }, Vec::new()));
+    }
+    let result = checked(result, e, x, lower, upper, assumptions, &locator)?;
     Ok((result, Vec::new()))
 }
 
 /// The real values of the only parameter `s` at which a pole in `z =
 /// exp(I*x)` may meet the unit circle, sorted; `None` when they are not
-/// found in radicals (`_crossings`).
+/// found in radicals: the real roots of the crossing polynomials
+/// (`crossing_guards`, a superset of the crossings) (`_crossings`).
 fn crossings(e: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Vec<Basic>>> {
-    let Some(g) = trigonometric_form(e, x)? else {
+    let Some(guards) = crossing_guards(e, x, std::slice::from_ref(s))? else {
         return Ok(None);
     };
-    let t: Basic = fresh("t", true);
-    let square: Basic = add(&[int(1), pow(&t, &int(2))?])?;
-    let rule = sin_cos_rule(
-        x,
-        mul(&[int(2), t.clone(), inverse(&square)?])?,
-        mul(&[sub(&int(1), &pow(&t, &int(2))?)?, inverse(&square)?])?,
-    )?;
-    let substituted: Basic = replace(&g, &rule)?;
-    let mut free: BTreeSet<Basic> = substituted.free_symbols();
-    free.remove(&t);
-    free.remove(s);
-    if substituted.has(x) || !free.is_empty() {
-        return Ok(None);
-    }
-    let Some(reduced) = within(budget(), || cancel(&substituted))? else {
-        return Ok(None);
-    };
-    let denominator: Basic = numer_denom(&reduced)?.1;
-    let mut factors: Vec<Basic> = Vec::new();
-    let gathered: PolyResult<()> = (|| {
-        let (content, parts) = crate::polys::polytools::sqf_list(&denominator, std::slice::from_ref(&t))?;
-        factors.push(content);
-        for (part, _) in parts {
-            let polynomial = crate::polys::polytools::Poly::new(&part, std::slice::from_ref(&t))?;
-            factors.push(polynomial.LC()?);
-            if polynomial.degree(0)? >= 2 {
-                factors.push(crate::polys::polytools::discriminant_expr(
-                    &part,
-                    std::slice::from_ref(&t),
-                )?);
-            }
-        }
-        Ok(())
-    })();
-    if caught(gathered)?.is_none() {
-        return Ok(None);
-    }
-    // and where a pole in z goes to 0 or to infinity, from the
-    // coefficients in z
-    let Some(fraction) = period_fraction(e, x, &fresh("z", false))? else {
-        return Ok(None);
-    };
-    let coefficients: &[Basic] = &fraction.denominator.coefficients;
-    for coefficient in [&coefficients[0], &coefficients[coefficients.len() - 1]] {
-        let Some(components) = real_and_imaginary(coefficient, s)? else {
-            return Ok(None);
-        };
-        factors.extend(components);
-    }
     let mut points: Vec<(f64, Basic)> = Vec::new();
-    for factor in &factors {
-        let product: Basic = expand(factor)?;
-        if product == Basic::zero() || !product.has(s) {
-            continue;
-        }
+    for alternatives in &guards {
         let found = caught((|| {
+            let mut product: Basic = alternatives[0].clone();
+            for other in &alternatives[1..] {
+                // the common real roots
+                product = crate::polys::polytools::gcd_expr(&product, other, std::slice::from_ref(s))?;
+            }
+            if !product.has(s) {
+                return Ok(None);
+            }
             let polynomial = crate::polys::polytools::Poly::new(&product, std::slice::from_ref(s))?;
             let degree: i64 = polynomial.degree(0)?;
             let found = crate::polys::polyroots::roots(&product, std::slice::from_ref(s), true, true, None)?;
-            Ok((degree, found))
+            Ok(Some((degree, found)))
         })())?;
-        let Some((degree, found)) = found else {
+        let Some(found) = found else {
             return Ok(None);
+        };
+        let Some((degree, found)) = found else {
+            continue;
         };
         if found.iter().map(|(_, m)| *m as i64).sum::<i64>() != degree {
             return Ok(None);
@@ -2159,20 +2622,154 @@ fn crossings(e: &Basic, x: &Basic, s: &Basic) -> PolyResult<Option<Vec<Basic>>> 
     Ok(Some(points.into_iter().map(|(_, r)| r).collect()))
 }
 
-/// Polynomials in `s` whose common real roots are the real roots of the
-/// polynomial `c` with Gaussian rational coefficients
-/// (`_real_and_imaginary`).
-fn real_and_imaginary(c: &Basic, s: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+/// The crossing polynomials of the rational function `e` of `sin(x)` and
+/// `cos(x)`: lists of real polynomials in the real `parameters` such that
+/// a pole in `z = exp(I*x)` can meet the unit circle, or leave to
+/// infinity, only where every polynomial of one of the lists vanishes;
+/// `None` when they are not found (`_crossing_guards`).
+fn crossing_guards(e: &Basic, x: &Basic, parameters: &[Basic]) -> PolyResult<Option<Vec<Vec<Basic>>>> {
+    let Some(g) = trigonometric_form(e, x)? else {
+        return Ok(None);
+    };
+    let t: Basic = fresh("t", true);
+    let square: Basic = add(&[int(1), pow(&t, &int(2))?])?;
+    let rule = sin_cos_rule(
+        x,
+        mul(&[int(2), t.clone(), inverse(&square)?])?,
+        mul(&[sub(&int(1), &pow(&t, &int(2))?)?, inverse(&square)?])?,
+    )?;
+    let substituted: Basic = replace(&g, &rule)?;
+    let mut free: BTreeSet<Basic> = substituted.free_symbols();
+    free.remove(&t);
+    for p in parameters {
+        free.remove(p);
+    }
+    if substituted.has(x) || !free.is_empty() {
+        return Ok(None);
+    }
+    let Some(reduced) = within(budget(), || cancel(&substituted))? else {
+        return Ok(None);
+    };
+    let Some((u, v)) = real_and_imaginary(&numer_denom(&reduced)?.1)? else {
+        return Ok(None);
+    };
+    let zero: Basic = Basic::zero();
+    let mut guards: Vec<Vec<Basic>> = Vec::new();
+    let ts = std::slice::from_ref(&t);
+    let gathered: PolyResult<Option<()>> = (|| {
+        use crate::polys::polytools::Poly;
+        if u != zero && v != zero {
+            if u.has(&t) && v.has(&t) {
+                let common: Basic = crate::polys::polytools::resultant_expr(&u, &v, ts)?;
+                if common == zero {
+                    return Ok(None);
+                }
+                guards.push(vec![common]);
+            } else {
+                guards.push([&u, &v].iter().filter(|p| !p.has(&t)).map(|p| (*p).clone()).collect());
+            }
+            let (first, second) = (Poly::new(&u, ts)?, Poly::new(&v, ts)?);
+            let top: i64 = first.degree(0)?.max(second.degree(0)?);
+            if top > 0 {
+                let mut leading: Vec<Basic> = Vec::new();
+                for polynomial in [&first, &second] {
+                    if polynomial.degree(0)? == top {
+                        leading.push(polynomial.LC()?);
+                    }
+                }
+                guards.push(leading);
+            }
+        } else {
+            let (content, factors) = crate::polys::polytools::sqf_list(&add(&[u.clone(), v.clone()])?, ts)?;
+            guards.push(vec![content]);
+            for (part, _) in factors {
+                let polynomial = Poly::new(&part, ts)?;
+                guards.push(vec![polynomial.LC()?]);
+                if polynomial.degree(0)? >= 2 {
+                    guards.push(vec![crate::polys::polytools::discriminant_expr(&part, ts)?]);
+                }
+            }
+        }
+        Ok(Some(()))
+    })();
+    match caught(gathered)? {
+        Some(Some(())) => {}
+        _ => return Ok(None),
+    }
+    let Some(fraction) = period_fraction(e, x, &fresh("z", false))? else {
+        return Ok(None);
+    };
+    let coefficients: &[Basic] = &fraction.denominator.coefficients;
+    for coefficient in [&coefficients[0], &coefficients[coefficients.len() - 1]] {
+        let Some((re_part, im_part)) = real_and_imaginary(coefficient)? else {
+            return Ok(None);
+        };
+        if re_part != zero || im_part != zero {
+            // (identically zero: a pole which stays at 0)
+            guards.push(vec![re_part, im_part]);
+        }
+    }
+    // and where two poles may exchange their expressions in radicals: a
+    // root jumps where its radicand crosses the negative real axis, hence
+    // where the imaginary part of a complex radicand vanishes
+    let Some(found) = poles(&fraction.denominator)? else {
+        return Ok(None);
+    };
+    let parameter_set: BTreeSet<Basic> = parameters.iter().cloned().collect();
+    for p in &found {
+        for node in atoms_pow(&p.point) {
+            if node.args()[1].is_integer_value() || node.args()[0].free_symbols().is_empty() {
+                continue;
+            }
+            let Some((re_part, im_part)) = real_and_imaginary(&node.args()[0])? else {
+                continue;
+            };
+            let mut symbols: BTreeSet<Basic> = re_part.free_symbols();
+            symbols.extend(im_part.free_symbols());
+            if im_part.free_symbols().is_empty() || !symbols.is_subset(&parameter_set) {
+                // a real radicand, one which is never real, or a nested one
+                continue;
+            }
+            guards.push(vec![im_part]);
+        }
+    }
+    let mut cleaned: Vec<Vec<Basic>> = Vec::new();
+    for alternatives in guards {
+        let mut polynomials: Vec<Basic> = Vec::new();
+        for polynomial in &alternatives {
+            let expanded: Basic = expand(polynomial)?;
+            if expanded != zero {
+                polynomials.push(expanded);
+            }
+        }
+        if polynomials.iter().any(|p| !p.free_symbols().is_subset(&parameter_set)) {
+            return Ok(None);
+        }
+        if polynomials.iter().any(|p| p.free_symbols().is_empty()) {
+            // a nonzero constant: never zero
+            continue;
+        }
+        if polynomials.is_empty() {
+            // identically zero: a pole on the circle for every value
+            return Ok(None);
+        }
+        cleaned.push(polynomials);
+    }
+    Ok(Some(cleaned))
+}
+
+/// The real and the imaginary part, for real values of the symbols, of a
+/// polynomial with Gaussian rational coefficients (`I` written as a
+/// symbol `w` and reduced by `w**2 = -1`); `None` when `c` is not such a
+/// polynomial (`_real_and_imaginary`).
+fn real_and_imaginary(c: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     let w: Basic = fresh("w", false);
     let written: Basic = expand(&replace1(c, &i_unit(), &w)?)?;
-    let mut free: BTreeSet<Basic> = written.free_symbols();
-    free.remove(s);
-    free.remove(&w);
-    if !free.is_empty() {
+    if written.has(&i_unit()) {
         return Ok(None);
     }
     if !written.has(&w) {
-        return Ok(Some(vec![written]));
+        return Ok(Some((written, Basic::zero())));
     }
     let Some(coefficients) =
         caught(crate::polys::polytools::Poly::new(&written, std::slice::from_ref(&w)).and_then(|p| p.all_coeffs()))?
@@ -2190,21 +2787,926 @@ fn real_and_imaginary(c: &Basic, s: &Basic) -> PolyResult<Option<Vec<Basic>>> {
             imaginary.push(term);
         }
     }
-    let real: Basic = expand(&add(&real)?)?;
-    let imaginary: Basic = expand(&add(&imaginary)?)?;
-    if real == Basic::zero() || imaginary == Basic::zero() {
-        return Ok(Some(vec![add(&[real, imaginary])?]));
+    Ok(Some((expand(&add(&real)?)?, expand(&add(&imaginary)?)?)))
+}
+
+// ---------------------------------------------------------------------------
+// 5. Rational functions of sin and cos over a part of a period
+
+// PORTED FROM SYMPY: none; through sympy_extras/integrals/residues.py
+// (partial_period_integral and its helpers, original)
+
+/// The most quarter periods into which the range of
+/// `partial_period_integral` is cut (`_MAX_QUARTERS`).
+const MAX_QUARTERS: i64 = 4;
+
+/// The integrand of a piece of the range in `t = tan(y/2)`, in partial
+/// fractions: polynomial terms `c*t**j`, the terms `c*t**j/(t**2 + 1)**m`
+/// with `j` 0 or 1, and at most one fraction
+/// `(alpha*t + beta)/(p*t**2 + q*t + r)` whose denominator has the
+/// parameter; the ends in `t` and the halves of the ends in `y`
+/// (`_HalfAngleForm`).
+struct HalfAngleForm {
+    t: Basic,
+    lower: Basic,
+    upper: Basic,
+    lower_angle: Basic,
+    upper_angle: Basic,
+    polynomial: Vec<(Basic, usize)>,
+    fixed: Vec<(Basic, usize, usize)>,
+    numerator: (Basic, Basic),
+    denominator: Option<(Basic, Basic, Basic)>,
+}
+
+impl HalfAngleForm {
+    fn finite(&self) -> bool {
+        self.lower != neg_oo() && self.upper != oo()
     }
-    if !real.has(s) || !imaginary.has(s) {
-        // a nonzero constant part: no real root
+
+    /// Whether every term has an antiderivative with a limit at infinity.
+    fn decays(&self) -> bool {
+        self.polynomial.is_empty()
+            && self.numerator.0 == Basic::zero()
+            && !self.fixed.iter().any(|(_, j, m)| *j == 1 && *m == 1)
+            && self.denominator.as_ref().is_none_or_nonzero()
+    }
+}
+
+trait NoneOrNonzero {
+    fn is_none_or_nonzero(&self) -> bool;
+}
+
+impl NoneOrNonzero for Option<&(Basic, Basic, Basic)> {
+    fn is_none_or_nonzero(&self) -> bool {
+        match self {
+            None => true,
+            Some((p, _, _)) => *p != Basic::zero(),
+        }
+    }
+}
+
+fn half() -> Basic {
+    Basic::half()
+}
+
+fn square_root(e: &Basic) -> R {
+    pow(e, &half())
+}
+
+fn coefficient_at(cs: &[(usize, Basic)], degree: usize) -> Basic {
+    cs.iter()
+        .find(|(d, _)| *d == degree)
+        .map(|(_, c)| c.clone())
+        .unwrap_or_else(Basic::zero)
+}
+
+fn half_tangent(angle: &Basic) -> R {
+    if *angle == pi() {
+        return Ok(oo());
+    }
+    if *angle == neg(&pi())? {
+        return Ok(neg_oo());
+    }
+    crate::functions::elementary::trigonometric::tan(&mul(&[angle.clone(), half()])?)
+}
+
+fn half_angle_rule(y: &Basic, t: &Basic) -> PolyResult<HashMap<Basic, Basic>> {
+    let square: Basic = add(&[int(1), pow(t, &int(2))?])?;
+    sin_cos_rule(
+        y,
+        mul(&[int(2), t.clone(), inverse(&square)?])?,
+        mul(&[sub(&int(1), &pow(t, &int(2))?)?, inverse(&square)?])?,
+    )
+}
+
+/// The rational function `e` of `sin(y)` and `cos(y)` over `(lower,
+/// upper)`, a range inside `[-pi, pi]`, as a `HalfAngleForm` (`dy = 2
+/// dt/(1 + t**2)` included); `None` when its partial fractions are not of
+/// that form (`_half_angle_form`).
+fn half_angle_form(e: &Basic, y: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<Option<HalfAngleForm>> {
+    let t: Basic = fresh("t", true);
+    let square: Basic = add(&[int(1), pow(&t, &int(2))?])?;
+    let rule = half_angle_rule(y, &t)?;
+    let h: Basic = mul(&[replace(e, &rule)?, int(2), inverse(&square)?])?;
+    if h.has(y) {
+        return Ok(None);
+    }
+    let decomposed = match caught(within(budget(), || {
+        crate::polys::partfrac::apart(&cancel(&h)?, Some(&t), false)
+    })) {
+        Ok(Some(Some(d))) => d,
+        Ok(_) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut form = HalfAngleForm {
+        t: t.clone(),
+        lower: half_tangent(lower)?,
+        upper: half_tangent(upper)?,
+        lower_angle: mul(&[lower.clone(), half()])?,
+        upper_angle: mul(&[upper.clone(), half()])?,
+        polynomial: Vec::new(),
+        fixed: Vec::new(),
+        numerator: (Basic::zero(), Basic::zero()),
+        denominator: None,
+    };
+    for term in args_of(&decomposed, true) {
+        let (numerator, denominator) = numer_denom(&term)?;
+        let (constant, rest) = crate::core::expr::as_independent(&denominator, &t, false)?;
+        let (Some(top), Some(bottom)) = (coefficients(&numerator, &t)?, coefficients(&rest, &t)?) else {
+            return Ok(None);
+        };
+        if top.is_empty() || bottom.is_empty() {
+            return Ok(None);
+        }
+        let degree: usize = bottom.iter().map(|(d, _)| *d).max().unwrap_or(0);
+        let top_degree: usize = top.iter().map(|(d, _)| *d).max().unwrap_or(0);
+        let scale: Basic = inverse(&mul(&[constant.clone(), coefficient_at(&bottom, degree)])?)?;
+        if degree == 0 {
+            for (j, c) in &top {
+                form.polynomial.push((mul(&[c.clone(), scale.clone()])?, *j));
+            }
+        } else if degree % 2 == 0
+            && expand(&add(&[
+                rest.clone(),
+                mul(&[
+                    int(-1),
+                    coefficient_at(&bottom, degree),
+                    pow(&square, &int((degree / 2) as i64))?,
+                ])?,
+            ])?)?
+                == Basic::zero()
+        {
+            if top_degree > 1 {
+                return Ok(None);
+            }
+            for (j, c) in &top {
+                form.fixed.push((mul(&[c.clone(), scale.clone()])?, *j, degree / 2));
+            }
+        } else if degree <= 2 && top_degree <= 1 && form.denominator.is_none() {
+            let inv: Basic = inverse(&constant)?;
+            form.numerator = (
+                mul(&[coefficient_at(&top, 1), inv.clone()])?,
+                mul(&[coefficient_at(&top, 0), inv])?,
+            );
+            form.denominator = Some((
+                coefficient_at(&bottom, 2),
+                coefficient_at(&bottom, 1),
+                coefficient_at(&bottom, 0),
+            ));
+        } else {
+            return Ok(None);
+        }
+    }
+    Ok(Some(form))
+}
+
+type Chart = (Basic, Basic, Basic);
+
+/// The range cut at the multiples of `pi/2` inside it and each piece moved
+/// onto a part of `(0, pi/2)` by `x = y + j*pi/2`; `None` for more than
+/// `MAX_QUARTERS` pieces (`_quarter_charts`).
+fn quarter_charts(g: &Basic, x: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<Option<Vec<Chart>>> {
+    use crate::functions::elementary::integers::{ceiling, floor};
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let quarter: Basic = mul(&[pi(), half()])?;
+    let first = integer_of(&floor(&mul(&[lower.clone(), inverse(&quarter)?])?)?);
+    let last = integer_of(&ceiling(&mul(&[upper.clone(), inverse(&quarter)?])?)?);
+    let (Some(first), Some(last)) = (first, last) else {
+        return Ok(None);
+    };
+    if !(0 < last - first && last - first <= MAX_QUARTERS) {
+        return Ok(None);
+    }
+    let (sine, cosine) = (sin(x)?, cos(x)?);
+    let turns: Vec<(Basic, Basic)> = vec![
+        (sine.clone(), cosine.clone()),
+        (cosine.clone(), neg(&sine)?),
+        (neg(&sine)?, neg(&cosine)?),
+        (neg(&cosine)?, sine.clone()),
+    ];
+    let mut charts: Vec<Chart> = Vec::new();
+    for j in first..last {
+        let shift: Basic = mul(&[int(j), quarter.clone()])?;
+        let lo: Basic = if j > first { Basic::zero() } else { sub(lower, &shift)? };
+        let hi: Basic = if j < last - 1 {
+            quarter.clone()
+        } else {
+            sub(upper, &shift)?
+        };
+        let turn = &turns[j.rem_euclid(4) as usize];
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        rule.insert(sine.clone(), turn.0.clone());
+        rule.insert(cosine.clone(), turn.1.clone());
+        charts.push((replace(g, &rule)?, lo, hi));
+    }
+    Ok(Some(charts))
+}
+
+/// The forms of the pieces of the range (`_half_angle_forms`).
+fn half_angle_forms(g: &Basic, x: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<Option<Vec<HalfAngleForm>>> {
+    if is(&add(&[lower.clone(), pi()])?, Predicate::nonnegative) == Some(true)
+        && is(&sub(&pi(), upper)?, Predicate::nonnegative) == Some(true)
+    {
+        if let Some(whole) = half_angle_form(g, x, lower, upper)? {
+            if whole.finite() || whole.decays() {
+                return Ok(Some(vec![whole]));
+            }
+        }
+    }
+    let Some(charts) = quarter_charts(g, x, lower, upper)? else {
+        return Ok(None);
+    };
+    let mut forms: Vec<HalfAngleForm> = Vec::new();
+    for (integrand, lo, hi) in &charts {
+        let Some(form) = half_angle_form(integrand, x, lo, hi)? else {
+            return Ok(None);
+        };
+        forms.push(form);
+    }
+    Ok(Some(forms))
+}
+
+/// `Integral(1/(t**2 + 1)**m, t)` as a rational function of `t` which
+/// vanishes at infinity and a multiple of `atan(t)` (`_arctangent_power`).
+fn arctangent_power(m: usize, t: &Basic) -> PolyResult<(Basic, Basic)> {
+    let mut rational: Basic = Basic::zero();
+    let mut angle: Basic = Basic::one();
+    let square: Basic = add(&[int(1), pow(t, &int(2))?])?;
+    for k in 1..m {
+        let ratio: Basic = Basic::rational(int_of(2 * k as i64 - 1), int_of(2 * k as i64))?;
+        rational = add(&[
+            mul(&[
+                t.clone(),
+                inverse(&mul(&[int(2 * k as i64), pow(&square, &int(k as i64))?])?)?,
+            ])?,
+            mul(&[ratio.clone(), rational])?,
+        ])?;
+        angle = mul(&[ratio, angle])?;
+    }
+    Ok((rational, angle))
+}
+
+fn int_of(n: i64) -> crate::numbers::Int {
+    crate::numbers::Int::from(n)
+}
+
+/// The sign of the real number `e` at the sample; `None` when it is zero,
+/// not real or not computed reliably (`_sign_at`).
+fn sign_at(e: &Basic, sample: &[(Basic, Basic)]) -> PolyResult<Option<i64>> {
+    let rule: HashMap<Basic, Basic> = sample.iter().cloned().collect();
+    let Some(value) = crate::numeric::reliable_value(&replace(e, &rule)?, 30, &[]) else {
+        return Ok(None);
+    };
+    let (re_part, im_part) = crate::core::evalf::parts(&value);
+    let (r, i) = (re_part.to_f64().value(), im_part.to_f64().value());
+    if i.abs() > 1e-25 || r.abs() < 1e-25 {
+        return Ok(None);
+    }
+    Ok(Some(if r > 0.0 { 1 } else { -1 }))
+}
+
+/// The real number `e` at the sample, the infinities kept (`_real_at`).
+fn real_at(e: &Basic, sample: &[(Basic, Basic)]) -> PolyResult<Option<f64>> {
+    if *e == oo() {
+        return Ok(Some(f64::INFINITY));
+    }
+    if *e == neg_oo() {
+        return Ok(Some(f64::NEG_INFINITY));
+    }
+    let rule: HashMap<Basic, Basic> = sample.iter().cloned().collect();
+    let Some(number) = crate::core::evalf::numeric_value(&replace(e, &rule)?, 120) else {
+        return Ok(None);
+    };
+    let (re_part, im_part) = crate::core::evalf::parts(&number);
+    if im_part.to_f64().value().abs() > 1e-25 {
+        return Ok(None);
+    }
+    Ok(Some(re_part.to_f64().value()))
+}
+
+/// `Integral((alpha*t + beta)/(p*t**2 + q*t + r), (t, T0, T1))` in its
+/// real form, for the values of the parameter with the signs which `p`
+/// and the discriminant have at the sample; `None` when a zero of the
+/// denominator lies in the closed range there or the integral does not
+/// converge at an infinite end (`_fraction_value`).
+fn fraction_value(form: &HalfAngleForm, sample: &[(Basic, Basic)]) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::exponential::log;
+    use crate::functions::elementary::inverse::atan;
+    let (alpha, beta) = (&form.numerator.0, &form.numerator.1);
+    let Some((p, q, r)) = &form.denominator else {
+        return Ok(Some(Basic::zero()));
+    };
+    let (lower, upper) = (&form.lower, &form.upper);
+    let (Some(low), Some(high)) = (real_at(lower, sample)?, real_at(upper, sample)?) else {
+        return Ok(None);
+    };
+    let tolerance: f64 = 1e-20;
+    let outside = |root: &Basic| -> PolyResult<bool> {
+        Ok(match real_at(root, sample)? {
+            Some(number) => number < low - tolerance || number > high + tolerance,
+            None => false,
+        })
+    };
+    let q_at = |point: &Basic| -> R {
+        add(&[
+            mul(&[p.clone(), pow(point, &int(2))?])?,
+            mul(&[q.clone(), point.clone()])?,
+            r.clone(),
+        ])
+    };
+    let zero: Basic = Basic::zero();
+    if *p == zero {
+        if *q == zero || !form.finite() || !outside(&mul(&[int(-1), r.clone(), inverse(q)?])?)? {
+            return Ok(None);
+        }
+        let inv: Basic = inverse(q)?;
+        return Ok(Some(add(&[
+            mul(&[alpha.clone(), inv.clone(), sub(upper, lower)?])?,
+            mul(&[
+                add(&[beta.clone(), mul(&[int(-1), alpha.clone(), r.clone(), inv.clone()])?])?,
+                inv,
+                log(&mul(&[q_at(upper)?, inverse(&q_at(lower)?)?])?)?,
+            ])?,
+        ])?));
+    }
+    let discriminant: Basic = expand(&add(&[pow(q, &int(2))?, mul(&[int(-4), p.clone(), r.clone()])?])?)?;
+    let (Some(sign), Some(leading)) = (sign_at(&discriminant, sample)?, sign_at(p, sample)?) else {
+        return Ok(None);
+    };
+    let halved: Basic = inverse(&mul(&[int(2), p.clone()])?)?;
+    let mut logarithms: Basic = zero.clone();
+    if *alpha != zero {
+        if !form.finite() {
+            return Ok(None);
+        }
+        logarithms = mul(&[
+            alpha.clone(),
+            halved.clone(),
+            log(&mul(&[q_at(upper)?, inverse(&q_at(lower)?)?])?)?,
+        ])?;
+    }
+    let weight: Basic = add(&[beta.clone(), mul(&[int(-1), alpha.clone(), q.clone(), halved.clone()])?])?;
+    let linear_at = |point: &Basic| -> R { add(&[mul(&[int(2), p.clone(), point.clone()])?, q.clone()]) };
+    if sign < 0 {
+        let width: Basic = square_root(&mul(&[int(-1), discriminant.clone()])?)?;
+        let angle = |point: &Basic| -> R {
+            if *point == oo() {
+                return mul(&[int(leading), pi(), half()]);
+            }
+            if *point == neg_oo() {
+                return mul(&[int(-leading), pi(), half()]);
+            }
+            atan(&mul(&[linear_at(point)?, inverse(&width)?])?)
+        };
+        return Ok(Some(add(&[
+            logarithms,
+            mul(&[int(2), weight, inverse(&width)?, sub(&angle(upper)?, &angle(lower)?)?])?,
+        ])?));
+    }
+    let width: Basic = square_root(&discriminant)?;
+    for k in [1i64, -1] {
+        let root: Basic = mul(&[add(&[neg(q)?, mul(&[int(k), width.clone()])?])?, halved.clone()])?;
+        if !outside(&root)? {
+            return Ok(None);
+        }
+    }
+    let quotient = |point: &Basic| -> R {
+        mul(&[
+            sub(&linear_at(point)?, &width)?,
+            inverse(&add(&[linear_at(point)?, width.clone()])?)?,
+        ])
+    };
+    let term: Basic = if form.finite() {
+        log(&mul(&[quotient(upper)?, inverse(&quotient(lower)?)?])?)?
+    } else {
+        // at an infinite end the quotient tends to 1
+        add(&[
+            if *upper == oo() {
+                zero.clone()
+            } else {
+                log(&quotient(upper)?)?
+            },
+            if *lower == neg_oo() {
+                zero.clone()
+            } else {
+                neg(&log(&quotient(lower)?)?)?
+            },
+        ])?
+    };
+    Ok(Some(add(&[logarithms, mul(&[weight, inverse(&width)?, term])?])?))
+}
+
+/// The integral of the form over its range, for the values of the
+/// parameter around the sample; `None` when it diverges or is not found
+/// (`_half_angle_value`).
+fn half_angle_value(form: &HalfAngleForm, sample: &[(Basic, Basic)]) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::exponential::log;
+    let (t, lower, upper) = (&form.t, &form.lower, &form.upper);
+    if !form.finite() && !form.decays() {
+        return Ok(None);
+    }
+    let difference = |antiderivative: &Basic| -> R {
+        // (the rational antiderivatives vanish at infinity)
+        let high: Basic = if *upper == oo() {
+            Basic::zero()
+        } else {
+            replace1(antiderivative, t, upper)?
+        };
+        let low: Basic = if *lower == neg_oo() {
+            Basic::zero()
+        } else {
+            replace1(antiderivative, t, lower)?
+        };
+        sub(&high, &low)
+    };
+    let square: Basic = add(&[int(1), pow(t, &int(2))?])?;
+    let mut total: Vec<Basic> = Vec::new();
+    for (c, j) in &form.polynomial {
+        let antiderivative: Basic = mul(&[
+            pow(t, &int(*j as i64 + 1))?,
+            Basic::rational(int_of(1), int_of(*j as i64 + 1))?,
+        ])?;
+        total.push(mul(&[c.clone(), difference(&antiderivative)?])?);
+    }
+    for (c, j, m) in &form.fixed {
+        if *j == 1 && *m == 1 {
+            total.push(mul(&[
+                c.clone(),
+                half(),
+                log(&mul(&[
+                    add(&[int(1), pow(upper, &int(2))?])?,
+                    inverse(&add(&[int(1), pow(lower, &int(2))?])?)?,
+                ])?)?,
+            ])?);
+        } else if *j == 1 {
+            let antiderivative: Basic = mul(&[
+                Basic::rational(int_of(-1), int_of(2 * (*m as i64 - 1)))?,
+                pow(&square, &int(1 - *m as i64))?,
+            ])?;
+            total.push(mul(&[c.clone(), difference(&antiderivative)?])?);
+        } else {
+            let (rational, angle) = arctangent_power(*m, t)?;
+            total.push(mul(&[
+                c.clone(),
+                add(&[
+                    difference(&rational)?,
+                    mul(&[angle, sub(&form.upper_angle, &form.lower_angle)?])?,
+                ])?,
+            ])?);
+        }
+    }
+    let Some(fraction) = fraction_value(form, sample)? else {
+        return Ok(None);
+    };
+    total.push(fraction);
+    Ok(Some(add(&total)?))
+}
+
+/// Polynomials in the parameter between whose real zeros the form and the
+/// shape of its integral stay the same (`_half_angle_guards`).
+fn half_angle_guards(form: &HalfAngleForm) -> PolyResult<Vec<Basic>> {
+    let mut coefficients: Vec<Basic> = form.polynomial.iter().map(|(c, _)| c.clone()).collect();
+    coefficients.extend(form.fixed.iter().map(|(c, _, _)| c.clone()));
+    coefficients.push(form.numerator.0.clone());
+    coefficients.push(form.numerator.1.clone());
+    let mut guards: Vec<Basic> = Vec::new();
+    for c in &coefficients {
+        guards.push(numer_denom(c)?.1);
+    }
+    if let Some((p, q, r)) = &form.denominator {
+        guards.push(if *p == Basic::zero() { q.clone() } else { p.clone() });
+        if *p != Basic::zero() {
+            guards.push(add(&[pow(q, &int(2))?, mul(&[int(-4), p.clone(), r.clone()])?])?);
+        }
+        for end in [&form.lower, &form.upper] {
+            if *end != oo() && *end != neg_oo() {
+                guards.push(add(&[
+                    mul(&[p.clone(), pow(end, &int(2))?])?,
+                    mul(&[q.clone(), end.clone()])?,
+                    r.clone(),
+                ])?);
+            }
+        }
+    }
+    Ok(guards)
+}
+
+/// The real roots of a polynomial in `s` with real numbers as
+/// coefficients; `None` when they are not found (`_real_roots`).
+fn real_roots_of(polynomial: &Basic, s: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let Some(cs) = coefficients(polynomial, s)? else {
+        return Ok(None);
+    };
+    if cs.is_empty() || cs.iter().any(|(_, c)| !c.free_symbols().is_empty()) {
+        return Ok(None);
+    }
+    let degree: usize = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    if degree == 0 {
         return Ok(Some(Vec::new()));
     }
-    Ok(caught(crate::polys::polytools::gcd_expr(
-        &real,
-        &imaginary,
-        std::slice::from_ref(s),
-    ))?
-    .map(|g| vec![g]))
+    let (c0, c1) = (coefficient_at(&cs, 0), coefficient_at(&cs, 1));
+    if degree == 1 {
+        return Ok(Some(vec![mul(&[int(-1), c0, inverse(&c1)?])?]));
+    }
+    if degree == 2 {
+        let c2: Basic = coefficient_at(&cs, 2);
+        let halved: Basic = inverse(&mul(&[int(2), c2.clone()])?)?;
+        let inner: Basic = add(&[pow(&c1, &int(2))?, mul(&[int(-4), c2, c0])?])?;
+        if let Some(proved) = crate::numeric::reliable_value(&inner, 30, &[]) {
+            let (re_part, im_part) = crate::core::evalf::parts(&proved);
+            if re_part.repr().significand().is_zero() && im_part.repr().significand().is_zero() {
+                return Ok(Some(vec![mul(&[int(-1), c1, halved])?]));
+            }
+        }
+        let relation: Basic = gt(&inner, &Basic::zero())?;
+        let positive: Option<bool> = if matches!(relation.head(), Head::Relational(_)) {
+            numerically(&relation)?
+        } else {
+            Some(is_true(&relation))
+        };
+        let Some(positive) = positive else {
+            return Ok(None);
+        };
+        if !positive {
+            return Ok(Some(Vec::new()));
+        }
+        let mut found: Vec<Basic> = Vec::new();
+        for k in [-1i64, 1] {
+            found.push(mul(&[
+                add(&[neg(&c1)?, mul(&[int(k), square_root(&inner)?])?])?,
+                halved.clone(),
+            ])?);
+        }
+        return Ok(Some(found));
+    }
+    let expanded: Basic = expand(polynomial)?;
+    let found = caught((|| {
+        let typed = crate::polys::polytools::Poly::new(&expanded, std::slice::from_ref(s))?;
+        let degree: i64 = typed.degree(0)?;
+        let found = crate::polys::polyroots::roots(&expanded, std::slice::from_ref(s), true, true, None)?;
+        Ok((degree, found))
+    })())?;
+    let Some((degree, found)) = found else {
+        return Ok(None);
+    };
+    if found.iter().map(|(_, m)| *m as i64).sum::<i64>() != degree {
+        return Ok(None);
+    }
+    let mut real: Vec<Basic> = Vec::new();
+    for (root, _) in found.iter() {
+        let known: Option<bool> = is(root, Predicate::extended_real);
+        if known == Some(false) {
+            continue;
+        }
+        let Some(value) = crate::core::evalf::numeric_value(root, 120) else {
+            return Ok(None);
+        };
+        let (_, im_part) = crate::core::evalf::parts(&value);
+        if known != Some(true) {
+            if im_part.to_f64().value().abs() > 1e-30 {
+                continue;
+            }
+            if !im_part.repr().significand().is_zero() {
+                return Ok(None);
+            }
+        }
+        real.push(root.clone());
+    }
+    Ok(Some(real))
+}
+
+/// The roots of the polynomial with the complex coefficients (the highest
+/// degree first), by the Durand-Kerner iteration and Newton steps
+/// (mpmath's `polyroots` in the Python); `None` without convergence.
+fn complex_roots(coefficients: &[(f64, f64)]) -> Option<Vec<(f64, f64)>> {
+    type C = (f64, f64);
+    let mul_c = |a: C, b: C| -> C { (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0) };
+    let div_c = |a: C, b: C| -> Option<C> {
+        let d: f64 = b.0 * b.0 + b.1 * b.1;
+        if d == 0.0 {
+            return None;
+        }
+        Some(((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d))
+    };
+    let lead: C = coefficients[0];
+    let monic: Vec<C> = coefficients
+        .iter()
+        .map(|c| div_c(*c, lead))
+        .collect::<Option<Vec<C>>>()?;
+    let n: usize = monic.len() - 1;
+    let eval = |z: C| -> C {
+        let mut v: C = (0.0, 0.0);
+        for c in &monic {
+            v = mul_c(v, z);
+            v = (v.0 + c.0, v.1 + c.1);
+        }
+        v
+    };
+    let mut roots: Vec<C> = (0..n)
+        .map(|k| {
+            let angle: f64 = 0.4 + 2.0 * std::f64::consts::PI * k as f64 / n as f64;
+            (0.9 * angle.cos(), 0.9 * angle.sin())
+        })
+        .collect();
+    for _ in 0..500 {
+        let mut moved: f64 = 0.0;
+        for i in 0..n {
+            let mut denominator: C = (1.0, 0.0);
+            for j in 0..n {
+                if i != j {
+                    denominator = mul_c(denominator, (roots[i].0 - roots[j].0, roots[i].1 - roots[j].1));
+                }
+            }
+            let step: C = div_c(eval(roots[i]), denominator)?;
+            roots[i] = (roots[i].0 - step.0, roots[i].1 - step.1);
+            moved = moved.max(step.0.hypot(step.1));
+        }
+        if moved < 1e-15 {
+            return Some(roots);
+        }
+    }
+    None
+}
+
+/// Whether the rational function `e` of `sin(x)` and `cos(x)`, free of
+/// parameters, has a pole in the closed range (or within `1e-9` of it in
+/// `tan` of the half angle); `None` when the zeros of a denominator are
+/// not found (`_pole_in_range`).
+fn pole_in_range(e: &Basic, x: &Basic, lower: &Basic, upper: &Basic) -> PolyResult<Option<bool>> {
+    let Some(charts) = quarter_charts(e, x, lower, upper)? else {
+        return Ok(None);
+    };
+    let t: Basic = fresh("t", true);
+    let rule = half_angle_rule(x, &t)?;
+    for (integrand, lo, hi) in &charts {
+        let reduced = match caught(within(budget(), || cancel(&replace(integrand, &rule)?))) {
+            Ok(Some(Some(r))) => r,
+            Ok(_) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if reduced.has(x) {
+            return Ok(None);
+        }
+        let cs = coefficients(&numer_denom(&reduced)?.1, &t)?;
+        let (low, high) = (real_at(&half_tangent(lo)?, &[])?, real_at(&half_tangent(hi)?, &[])?);
+        let (Some(cs), Some(low), Some(high)) = (cs, low, high) else {
+            return Ok(None);
+        };
+        if cs.is_empty() {
+            return Ok(None);
+        }
+        let top: usize = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+        let mut numbers: Vec<(f64, f64)> = Vec::new();
+        for degree in (0..=top).rev() {
+            let Some(number) = crate::core::evalf::numeric_value(&coefficient_at(&cs, degree), 120) else {
+                return Ok(None);
+            };
+            let (re_part, im_part) = crate::core::evalf::parts(&number);
+            numbers.push((re_part.to_f64().value(), im_part.to_f64().value()));
+        }
+        if numbers.len() == 1 {
+            continue;
+        }
+        let Some(zeros) = complex_roots(&numbers) else {
+            return Ok(None);
+        };
+        let margin: f64 = 1e-9;
+        if zeros
+            .iter()
+            .any(|z| z.1.abs() < margin && low - margin <= z.0 && z.0 <= high + margin)
+        {
+            return Ok(Some(true));
+        }
+    }
+    Ok(Some(false))
+}
+
+/// The integral at `s = point`, a value of the parameter where the form of
+/// the integrand changes: by the definite driver on the integrand without
+/// parameter, when it has no pole in the range and a quadrature agrees;
+/// `None` otherwise (`_partial_value_at`).
+#[allow(clippy::too_many_arguments)]
+fn partial_value_at(
+    e: &Basic,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    s: &Basic,
+    point: &Basic,
+    assumptions: &[Basic],
+) -> OptBasic {
+    if ask(&unevaluated_eq(s, point), assumptions)? == Some(false) {
+        return Ok(None);
+    }
+    let at_point: Basic = replace1(e, s, point)?;
+    if is_bad(&at_point) {
+        return Ok(None);
+    }
+    if !at_point.has(x) {
+        return Ok(Some(mul(&[at_point, sub(upper, lower)?])?));
+    }
+    if pole_in_range(&at_point, x, lower, upper)? != Some(false) {
+        return Ok(None);
+    }
+    let quarter: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
+    let found = within(quarter, || {
+        crate::integrals::definite::conditional_integral(&at_point, x, lower, upper, &[], false, false, false)
+    })?
+    .flatten();
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if !is_true(&found.condition)
+        || is_bad(&found.value)
+        || found.value.has(&oo())
+        || found.value.has(&neg_oo())
+        || !found.value.free_symbols().is_empty()
+    {
+        return Ok(None);
+    }
+    if crate::settings::settings().numerical_checks && !confirmed(&found.value, &at_point, x, lower, upper, &[])? {
+        return Ok(None);
+    }
+    Ok(Some(found.value))
+}
+
+type OptBasic = PolyResult<Option<Basic>>;
+
+/// `Integral(f, (x, a, b))` for a rational function of `sin(x)` and
+/// `cos(x)` with one real parameter over a finite range between numbers
+/// which is not a whole number of periods, in a real form, with the cases
+/// of the parameter (`partial_period_integral`).
+pub fn partial_period_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> OptCV {
+    let (e, lower, upper) = (f, a, b);
+    let parameters: Vec<Basic> = sorted_symbols(&without(e.free_symbols(), x));
+    if parameters.len() != 1
+        || !lower.free_symbols().is_empty()
+        || !upper.free_symbols().is_empty()
+        || !has_function(e, &TRIGONOMETRIC)
+    {
+        return Ok(None);
+    }
+    if is(lower, Predicate::extended_real) != Some(true)
+        || is(upper, Predicate::extended_real) != Some(true)
+        || is(&sub(upper, lower)?, Predicate::positive) != Some(true)
+        || is(lower, Predicate::finite) != Some(true)
+        || is(upper, Predicate::finite) != Some(true)
+        || crate::integrals::definite::periods(lower, upper)?.is_some()
+    {
+        return Ok(None);
+    }
+    let s: &Basic = &parameters[0];
+    let Some(g) = trigonometric_form(e, x)? else {
+        return Ok(None);
+    };
+    for node in g.atoms(Some(
+        &|n: &Basic| matches!(n.head(), Head::Function(f) if TRIGONOMETRIC.contains(f)),
+    )) {
+        let plain: bool = matches!(node.head(), Head::Function(Function::Sin | Function::Cos)) && node.args()[0] == *x;
+        if node.has(x) && !plain {
+            return Ok(None);
+        }
+    }
+    let Some(forms) = half_angle_forms(&g, x, lower, upper)? else {
+        return Ok(None);
+    };
+    let mut cuts: Vec<(f64, Basic)> = Vec::new();
+    for form in &forms {
+        for guard in half_angle_guards(form)? {
+            let product: Basic = expand(&guard)?;
+            if !product.has(s) {
+                if product == Basic::zero() {
+                    return Ok(None);
+                }
+                continue;
+            }
+            let Some(found) = real_roots_of(&product, s)? else {
+                return Ok(None);
+            };
+            for root in found {
+                let Some(number) = crate::core::evalf::numeric_value(&root, 120) else {
+                    return Ok(None);
+                };
+                let real: f64 = crate::core::evalf::parts(&number).0.to_f64().value();
+                if cuts.iter().all(|(other, _)| (real - other).abs() > 1e-25) {
+                    cuts.push((real, simpler_number(&root)?));
+                }
+            }
+        }
+    }
+    cuts.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    if cuts.len() > 2 * MAX_CROSSINGS {
+        return Ok(None);
+    }
+    let mut rng: PyRandom = PyRandom::from_string(&format!("({}, {}, {})", e, lower, upper));
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut ends: Vec<Basic> = vec![neg_oo()];
+    ends.extend(cuts.iter().map(|(_, root)| root.clone()));
+    ends.push(oo());
+    for i in 0..ends.len() - 1 {
+        let (lo, hi) = (&ends[i], &ends[i + 1]);
+        if i > 0 {
+            pieces.push((
+                lo.clone(),
+                lo.clone(),
+                partial_value_at(e, x, lower, upper, s, lo, assumptions)?,
+            ));
+        }
+        let mut interval: Vec<Basic> = Vec::new();
+        if *lo != neg_oo() {
+            interval.push(gt(s, lo)?);
+        }
+        if *hi != oo() {
+            interval.push(lt(s, hi)?);
+        }
+        let mut value: Option<Basic> = None;
+        if ask(&and_(&interval), assumptions)? != Some(false) {
+            let facts: Vec<Basic> = with_facts(assumptions, &interval);
+            if let Some(sample) =
+                crate::integrals::conditions::sample_values(std::slice::from_ref(s), &facts, &mut rng)?
+            {
+                let mut parts: Vec<Basic> = Vec::new();
+                let mut complete: bool = true;
+                for form in &forms {
+                    match half_angle_value(form, &sample)? {
+                        Some(part) => parts.push(part),
+                        None => complete = false,
+                    }
+                }
+                let total: Basic = add(&parts)?;
+                if complete && !is_bad(&total) {
+                    let total: Basic = smaller(&total)?;
+                    if !crate::settings::settings().numerical_checks || confirmed(&total, e, x, lower, upper, &facts)? {
+                        value = Some(total);
+                    }
+                }
+            }
+        }
+        pieces.push((lo.clone(), hi.clone(), value));
+    }
+    let Some(result) = joined_pieces(&pieces, s, assumptions)? else {
+        return Ok(None);
+    };
+    if is_true(&result.condition)
+        && !(is(s, Predicate::extended_real) == Some(true) || ask(&element(s, &reals())?, assumptions)? == Some(true))
+    {
+        // no cut on the real line: the value holds for the real values of
+        // the parameter, which a condition on an interval would say
+        return Ok(Some(result.with_condition(&element(s, &reals())?)));
+    }
+    if result.cases().is_none() && ask(&result.condition, assumptions)? == Some(true) {
+        return Ok(Some(ConditionalValue::new(result.value, true_())));
+    }
+    Ok(Some(result))
+}
+
+/// The value simplified under an eighth of the time limit, when that makes
+/// it smaller (`_smaller`).
+fn smaller(value: &Basic) -> R {
+    let simpler = within(eighth(), || simplify(value))?;
+    if let Some(simpler) = simpler {
+        if !is_bad(&simpler) && size(&simpler)? < size(value)? {
+            return Ok(simpler);
+        }
+    }
+    Ok(value.clone())
+}
+
+/// A cut written in a smaller form when `trigsimp` finds one which is the
+/// same number (`_simpler_number`).
+fn simpler_number(root: &Basic) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in root.atoms(Some(&|n: &Basic| {
+        n.is_function(Function::Tan) || n.is_function(Function::Cot)
+    })) {
+        let argument: &Basic = &node.args()[0];
+        let written: Basic = if node.is_function(Function::Tan) {
+            mul(&[sin(argument)?, inverse(&cos(argument)?)?])?
+        } else {
+            mul(&[cos(argument)?, inverse(&sin(argument)?)?])?
+        };
+        rule.insert(node.clone(), written);
+    }
+    let written: Basic = replace(root, &rule)?;
+    let simpler = within(eighth(), || {
+        crate::simplify::trigsimp::trigsimp(&cancel(&written)?, crate::simplify::trigsimp::Method::Matching)
+    })?;
+    let Some(simpler) = simpler else {
+        return Ok(root.clone());
+    };
+    if is_bad(&simpler) || size(&simpler)? >= size(root)? {
+        return Ok(root.clone());
+    }
+    // cancel and trigsimp are identities; the numbers compared all the same
+    let close: bool = match crate::core::evalf::numeric_value(&sub(&simpler, root)?, 300) {
+        Some(difference) => {
+            let (re_part, im_part) = crate::core::evalf::parts(&difference);
+            re_part.to_f64().value().hypot(im_part.to_f64().value()) < 1e-60
+        }
+        None => false,
+    };
+    Ok(if close { simpler } else { root.clone() })
 }
 
 // ---------------------------------------------------------------------------
@@ -2299,6 +3801,16 @@ fn checked(
         return Ok(None);
     }
     Ok(Some(result))
+}
+
+/// Whether a quadrature at samples of the parameters agrees with the
+/// value (`false` also when nothing could be checked) (`_confirmed`).
+fn confirmed(value: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    let mut verdict: Option<bool> = verified(value, f, x, a, b, assumptions)?;
+    if verdict.is_none() {
+        verdict = crate::integrals::definite::verify_numerically(value, f, x, a, b, assumptions, 2, &[])?;
+    }
+    Ok(verdict == Some(true))
 }
 
 /// `Integral(f, (x, a, b))` by the residue theorem when `f` is one of the

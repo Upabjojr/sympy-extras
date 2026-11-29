@@ -368,7 +368,7 @@ pub fn combinatorial_derivative(f: Function, e: &Basic, argindex: usize) -> Poly
             if a.is_symbol() && !elsewhere {
                 return Ok(crate::core::function::derivative_node(e, &[(a.clone(), 1)]));
             }
-            Err(not_ported("the derivative of a factorial as a Subs"))
+            Ok(crate::core::function::subs_fdiff(e, argindex))
         }
     }
 }

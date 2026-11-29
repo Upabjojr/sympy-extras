@@ -473,7 +473,7 @@ pub fn orthogonal_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<B
     if v.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(v.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The conjugate (`_eval_conjugate`): `f(n, conjugate(x))`, the

@@ -320,7 +320,7 @@ fn solutions(expression: &Basic, variable: &Basic) -> PolyResult<Vec<Basic>> {
         return Ok(native);
     }
     Ok(crate::timeout::attempt_within(timeout(), || {
-        crate::solvers::solvers::solve_equation(expression, variable)
+        crate::solvers::solvers::solve_equation_cases(expression, variable, false)
     })?
     .flatten()
     .unwrap_or_default())

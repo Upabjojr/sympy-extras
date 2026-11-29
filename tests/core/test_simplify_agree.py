@@ -139,3 +139,24 @@ def test_helpers(rust: Any) -> None:
         assert _outcome(lambda: _call('kroneckersimp', e)) == _outcome(lambda: kroneckersimp(e)), e
     for e in [Abs(x + 1)/Abs(x**2 - 1), Abs(x)*Abs(y)*x, Abs(x)**2*Abs(y)**-1, Abs(x)*y, 1/Abs(x)]:
         assert _outcome(lambda: _call('collect_abs', e)) == _outcome(lambda: collect_abs(e)), e
+
+
+def test_kroneckersimp_piecewise(rust: Any) -> None:
+    """kroneckersimp of an expression with a Piecewise: the Piecewise
+    rewritten as Kronecker deltas first (Piecewise._eval_rewrite_as_
+    KroneckerDelta: Eq, Ne, And, Or, Not), where it raised not ported; a
+    condition of another kind leaves it."""
+    from sympy_extras.core import Eq, Integer, Ne, Symbol
+    from sympy_extras.core.logic import And, Not, Or
+    from sympy_extras.functions import KroneckerDelta, Piecewise
+    from sympy_extras.simplify.simplify import kroneckersimp
+    i, j = Symbol('i'), Symbol('j')
+    K = KroneckerDelta
+    for e in [K(Integer(0), i)*Piecewise((1, Eq(i, 1)), (2, True)), K(i, j)*Piecewise((i, Ne(i, 0)), (0, True)),
+              K(Integer(0), i)*Piecewise((1, And(Eq(i, 1), Eq(j, 2))), (3, True)),
+              K(Integer(0), i)*Piecewise((1, Or(Eq(i, 1), Eq(j, 2))), (3, True)),
+              K(Integer(0), i)*Piecewise((1, Not(Eq(i, 1))), (3, True)),
+              K(Integer(0), i)*Piecewise((1, i > 0), (3, True))]:
+        expected = _outcome(lambda: kroneckersimp(e))
+        assert expected[0] == 'ok', e
+        assert _outcome(lambda: _call('kroneckersimp', e)) == expected, e

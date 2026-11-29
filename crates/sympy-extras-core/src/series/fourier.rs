@@ -315,10 +315,27 @@ pub trait FourierBase: SeriesBase {
         add(&terms)
     }
 
-    /// The sigma-approximation of order `n` (`sigma_approximation`): needs
-    /// `sinc`, which the Rust core has not.
-    fn sigma_approximation(&self, _n: usize) -> R {
-        Err(not_ported("sinc (FourierSeries.sigma_approximation)"))
+    /// The sigma-approximation of order `n` (`sigma_approximation`): the
+    /// terms of degree below `n` multiplied by Lanczos' factors `sinc(pi*k/n)`.
+    fn sigma_approximation(&self, n: usize) -> R {
+        let bound: Option<i64> = self.length_bound()?;
+        let count: i64 = match bound {
+            Some(b) => b.min(n as i64),
+            None => n as i64,
+        };
+        let mut terms: Vec<Basic> = Vec::new();
+        for i in 0..count {
+            let t: Basic = self.item(i)?;
+            if is_zero(&t) {
+                continue;
+            }
+            let factor: Basic = crate::functions::elementary::trigonometric::sinc(&crate::core::mul::mul(&[
+                Basic::pi(),
+                Basic::from_rational(crate::numbers::rat(i, n as i64)),
+            ])?)?;
+            terms.push(crate::core::mul::mul(&[factor, t])?);
+        }
+        add(&terms)
     }
 
     /// The first nonzero term (`_eval_as_leading_term`).

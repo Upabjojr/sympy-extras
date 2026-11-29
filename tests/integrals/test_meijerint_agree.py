@@ -195,8 +195,6 @@ def rust_call(case: tuple[str, ...]) -> object:
 
 @pytest.mark.parametrize('case', CASES, ids=[' '.join(c)[:80] for c in CASES])
 def test_agree(case: tuple[str, ...]) -> None:
-    if any('sinc' in a for a in case):
-        pytest.skip('sinc has no head in the Rust core')
     rust = outcome(lambda: rust_call(case))
     if rust == 'SKIP':
         pytest.skip('not ported')

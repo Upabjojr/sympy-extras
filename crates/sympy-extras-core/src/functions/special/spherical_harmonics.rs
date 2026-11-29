@@ -22,7 +22,7 @@ use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::core::printing::could_extract_minus_sign;
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::functions::elementary::exponential::exp;
 use crate::numbers::{Int, Rat};
 
@@ -131,7 +131,7 @@ pub fn spherical_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Ba
     if v.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(v.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The conjugate (`_eval_conjugate`) of `Ynm` (`Znm` has the default

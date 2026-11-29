@@ -328,9 +328,8 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(n.clone());
     }
     if matches!(n.head(), Head::Infinity) {
-        if is_true(&m, Predicate::negative) {
-            return Ok(Basic::nan());
-        }
+        // (SymPy: nan for a negative order; the sum of k**(-m) to infinity
+        // is oo for every real m <= 1, negative or not)
         if truth(&le(&m, &Basic::one())?) == Some(true) {
             return Ok(Basic::oo());
         }
@@ -580,7 +579,7 @@ fn generic_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
     if a.is_symbol() && !elsewhere {
         return Ok(crate::core::function::derivative_node(e, &[(a.clone(), 1)]));
     }
-    Err(not_ported("a derivative as a Subs"))
+    Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
 /// The derivative in the argument `argindex` (from 1, `fdiff`).

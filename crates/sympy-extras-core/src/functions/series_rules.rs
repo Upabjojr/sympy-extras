@@ -272,6 +272,11 @@ fn integral(f: Function, z: &Basic) -> R {
 
 fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
     let (nu, z) = (arg(f, 0), arg(f, 1));
+    if is(&limit0(&z, x)?, Predicate::infinite) == Some(true) {
+        // not SymPy's: at an argument going to an infinity the expansion
+        // of the class; the rewriting below ends in Chi, which has none
+        return generic(f, x, n, logx);
+    }
     if !nu.has(x) {
         if nu == int(1) {
             return Ok(Some(ns0(
@@ -709,6 +714,13 @@ fn bessel_k(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
 pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     match f.class_name() {
         "LambertW" => lambertw(f, x, n, logx),
+        "Sinc" => {
+            // PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sinc._eval_nseries
+            // (SymPy rebinds x to the argument and expands in it: fixed, in x)
+            let a: Basic = arg(f, 0);
+            let quotient: Basic = d2(&crate::functions::elementary::trigonometric::sin(&a)?, &a)?;
+            Ok(Some(ns0(&quotient, x, n, logx)?))
+        }
         "Abs" => abs_rule(f, x, n, logx),
         "Sign" => sign_rule(f, x, cdir),
         "Arg" => arg_rule(f, x, n, logx, cdir),
@@ -723,6 +735,31 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
                 return Ok(None);
             }
             let rewritten: Basic = crate::functions::special::error_functions::helper_intractable(Function::Eis, &z)?;
+            Ok(Some(crate::core::series::eval_nseries(
+                &rewritten,
+                x,
+                n,
+                logx,
+                &Basic::zero(),
+            )?))
+        }
+        "BesselIs" | "BesselKs" => {
+            // PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli._eval_nseries
+            // (and _besselk's): with an order which tends to 0 the series of
+            // exp(-z)*besseli(nu, z) (exp(z)*besselk(nu, z)), otherwise the
+            // generic one of an application
+            let nu: Basic = arg(f, 0);
+            if !yes(&limit0(&nu, x)?, Predicate::zero) {
+                return Ok(None);
+            }
+            let (z, besself, sign) = if f.class_name() == "BesselIs" {
+                (arg(f, 1), Function::BesselI, -1)
+            } else {
+                (arg(f, 1), Function::BesselK, 1)
+            };
+            let value: Basic = crate::functions::apply_function(besself, &[nu, z.clone()])?;
+            let weight: Basic = crate::functions::elementary::exponential::exp(&m2(&int(sign), &z)?)?;
+            let rewritten: Basic = m2(&weight, &value)?;
             Ok(Some(crate::core::series::eval_nseries(
                 &rewritten,
                 x,

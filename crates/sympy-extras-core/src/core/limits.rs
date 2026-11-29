@@ -250,6 +250,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         e = crate::core::function::doit(&e)?;
         z0 = crate::core::function::doit(&z0)?;
     }
+    e = terminating_hypergeometric(&e, &z)?;
     if e == z {
         return Ok(z0);
     }
@@ -261,6 +262,21 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
     }
     if has_infinities(&e) {
         return Ok(node.clone());
+    }
+    if matches!(z0.head(), Head::Infinity)
+        && e.preorder().iter().any(|n| {
+            matches!(
+                n.head(),
+                Head::Function(Function::Gamma | Function::Factorial | Function::Binomial)
+            )
+        })
+    {
+        // a product of gamma functions by the first term of Stirling's
+        // series: Gruntz's algorithm on exp(loggamma) took 12 s for
+        // sqrt(n)*binomial(2*n, n)/4**n
+        if let Some(stirling) = crate::series::stirling::stirling_limit(&e, &z)? {
+            return Ok(stirling);
+        }
     }
     if is_order(&e) {
         let (expr, limits) = crate::core::order::parts(&e);
@@ -375,7 +391,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                     }
                     return Ok(Basic::zoo());
                 }
-                return Err(PolyError::NotImplemented(format!("Not sure of sign of {}", ex)));
+                return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", ex)));
             }
         }
     }
@@ -407,10 +423,47 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
             if !m.starts_with(crate::error::NOT_PORTED_PREFIX)
                 && (variable_in_parameters(&e, &z) || unbounded_hypergeometric(&e, &z, &z0, &dir)?) =>
         {
+            if matches!(z0.head(), Head::Infinity)
+                && is(&z, Predicate::positive) != Some(true)
+                && variable_in_parameters(&e, &z)
+            {
+                // at +oo the variable is positive: sqrt(1/z)*sqrt(z), the
+                // coefficient of the leading term of sqrt(x)*(hyper((1,),
+                // (sqrt(x),), 1) - 1), is 1 for a positive symbol only
+                let name: String = match z.head() {
+                    Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+                    _ => z.to_string(),
+                };
+                let positive: Basic = Dummy::new(&name, &[(Predicate::positive, true)]).0;
+                let moved: Basic = crate::core::subs::subs(&e, &z, &positive)?;
+                let retried: Basic = doit(&limit_node(&moved, &positive, &z0, &dir)?, false)?;
+                if !retried.has(&positive) {
+                    return Ok(retried);
+                }
+            }
             Ok(node.clone())
         }
         Err(err) => Err(err),
     }
+}
+
+/// `e` with the hypergeometric functions which are polynomials (an upper
+/// parameter is a nonpositive integer) and whose parameters do not depend
+/// on `z` written as these polynomials (`_terminating_hypergeometric`).
+fn terminating_hypergeometric(e: &Basic, z: &Basic) -> R {
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for h in e.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper))) {
+        if h.args()[0].has(z) || h.args()[1].has(z) {
+            continue;
+        }
+        if let Some(value) = crate::functions::special::hyper::terminating_value(&h)? {
+            rules.insert(h, value);
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
 }
 
 /// Whether a function of `e` has `z` in an argument which is not an
@@ -946,7 +999,7 @@ fn compare(a: &Basic, b: &Basic, x: &Basic) -> PolyResult<char> {
 /// dummies (insertion order), and the rewrites of the dummies
 /// (`SubsSet`).
 #[derive(Clone, Debug, Default)]
-struct SubsSet {
+pub(crate) struct SubsSet {
     items: Vec<(Basic, Basic)>,
     rewrites: Vec<(Basic, Basic)>,
 }
@@ -966,7 +1019,7 @@ impl SubsSet {
             None => self.items.push((key, var)),
         }
     }
-    fn contains(&self, key: &Basic) -> bool {
+    pub(crate) fn contains(&self, key: &Basic) -> bool {
         self.items.iter().any(|(k, _)| k == key)
     }
     fn set_rewrite(&mut self, var: Basic, r: Basic) {
@@ -1041,7 +1094,7 @@ fn as_two_terms(e: &Basic) -> (Basic, Basic) {
 
 /// The mrv set of `e` and `e` with its elements replaced by their
 /// dummies (`mrv`).
-fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
+pub(crate) fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
     let e: Basic = crate::simplify::powsimp::powsimp(
         e,
         true,
@@ -1175,6 +1228,13 @@ fn mrv(e: &Basic, x: &Basic) -> PolyResult<(SubsSet, Basic)> {
         return Err(PolyError::NotImplemented(
             "MRV set computation for derivatives not implemented yet.".to_string(),
         ));
+    }
+    if matches!(e.head(), Head::Sum | Head::Product | Head::Integral) {
+        // neither an Application nor a Function in Python: SymPy's last case
+        return Err(PolyError::NotImplemented(format!(
+            "Don't know how to calculate the mrv of '{}'",
+            e
+        )));
     }
     Err(not_ported(&format!("the mrv of {}", e)))
 }
@@ -1448,7 +1508,7 @@ fn heights(omega: &[(Basic, Basic)], rewrites: &SubsSet) -> Vec<(Basic, i64)> {
 
 /// `e` rewritten in terms of the most rapidly varying `wsym`, with the
 /// value of `log(wsym)` (`rewrite`).
-fn rewrite(e: &Basic, omega_set: &SubsSet, x: &Basic, wsym: &Basic) -> PolyResult<(Basic, Basic)> {
+pub(crate) fn rewrite(e: &Basic, omega_set: &SubsSet, x: &Basic, wsym: &Basic) -> PolyResult<(Basic, Basic)> {
     if omega_set.is_empty() {
         return Err(value_error("Length cannot be 0".to_string()));
     }

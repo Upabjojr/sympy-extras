@@ -87,3 +87,19 @@ def test_undefined_functions(rust: Any) -> None:
             got, expected = rc.diff(e, *spec), diff(e, *spec)
             assert shape(got) == shape(expected) and rc.sstr(got) == str(expected), (e, spec)
             assert rc.facts(got) == dict(facts_of(expected)), (e, spec)
+
+
+def test_derivative_as_subs(rust: Any) -> None:
+    """DefinedFunction.fdiff in an argument which is not a symbol found in
+    no other argument: Subs(Derivative(f(xi), xi), (xi,), (a,)) in the Rust
+    port too (subs_fdiff), where it raised not ported, for the functions
+    of zeta_functions, polynomials, error_functions (expint), factorials,
+    numbers, beta_functions, singularity_functions, spherical_harmonics."""
+    from sympy_extras.core import Symbol
+    from sympy_extras.core.function import diff
+    from sympy_extras.functions import binomial, expint, hermite, zeta
+    rc = load("sympy_extras_rs.core")
+    x, y = Symbol('x'), Symbol('y')
+    for e in [zeta(x**2, y), hermite(x, x), expint(x**2, y), binomial(x**2, y), zeta(x, x)]:
+        got, expected = rc.diff(e, (x, 1)), diff(e, x)
+        assert shape(got) == shape(expected) and rc.sstr(got) == str(expected), (e, got, expected)

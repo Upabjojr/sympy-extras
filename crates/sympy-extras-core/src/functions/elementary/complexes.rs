@@ -62,6 +62,9 @@ fn apply(f: Function, x: &Basic, rule: fn(&Basic) -> PolyResult<Option<Basic>>) 
         if let Some(value) = rule(x)? {
             return Ok(value);
         }
+        if crate::core::float::should_evalf(x) {
+            return Err(crate::core::float::refuse_evalf(f.name()));
+        }
     }
     Ok(node(f, x.clone()))
 }
@@ -191,6 +194,7 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::RisingFactorial
         | Function::FallingFactorial
         | Function::Subfactorial
+        | Function::Sinc
         | Function::Factorial2
         | Function::PolyGamma
         | Function::SingularityFunction
@@ -606,6 +610,7 @@ fn function_real_imag(
         | Function::RisingFactorial
         | Function::FallingFactorial
         | Function::Subfactorial
+        | Function::Sinc
         | Function::Factorial2
         | Function::Gamma
         | Function::LogGamma
@@ -988,7 +993,10 @@ pub fn abs_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(Some(abs_(&arg.args()[0])?));
     }
     if could_extract_minus_sign(arg) {
-        return Ok(Some(abs_(&mul(&[minus_one(), arg.clone()])?)?));
+        // the negation distributes over a sum (Add.__neg__): -1 times a sum
+        // with a noncommutative term stays a product whose minus sign can be
+        // extracted again (SymPy's Abs(-1 - c) never ends)
+        return Ok(Some(abs_(&neg(arg)?)?));
     }
     let (n, d) = as_numer_denom(arg)?;
     if !d.free_symbols().is_empty() && n.free_symbols().is_empty() {
