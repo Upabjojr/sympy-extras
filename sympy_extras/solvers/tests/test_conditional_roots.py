@@ -13,7 +13,8 @@ from sympy_extras._numeric import reliable_complex
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, I, Integer, Rational, Symbol, and_, eq, nan, or_, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or
 from sympy_extras.functions import (Abs, Piecewise, acos, acosh, acot, arg, asec, asin, asinh, atan, atanh, cosh,
                                     exp, im, log, sin, sinh, tan, tanh)
 from sympy_extras.functions.elementary.exponential import LambertW
@@ -22,7 +23,7 @@ from sympy_extras.sets import Complexes, Reals
 from sympy_extras.sets.conditionset import ConditionSet
 from sympy_extras.sets.sets import EmptySet, finite_set
 from sympy_extras.settings import configure
-from sympy_extras.solvers.solvers import solve_equation
+from sympy_extras.solvers.solvers import _forced_value, _strict_where_undefined, _zero_condition, solve_equation
 from sympy_extras.solvers.solveset import solveset
 
 x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
@@ -61,13 +62,23 @@ def _small(e: Expr, values: Values) -> Optional[bool]:
 def _holds(condition: Boolean, values: Values) -> Optional[bool]:
     """The condition at the values: decided by the substitution, or, for
     a statement ``Eq`` between numbers which stays, by their values."""
-    found = condition.subs(values)
+    return _truth(condition.subs(values))
+
+
+def _truth(found: Basic) -> Optional[bool]:
     if isinstance(found, BooleanTrue):
         return True
     if isinstance(found, BooleanFalse):
         return False
     if isinstance(found, Eq):
         return _small(as_expr(found.lhs - found.rhs), {})
+    if isinstance(found, (And, Or)):
+        # (a condition which is not proved to be the exact one comes with the statement of the residual)
+        parts = [_truth(part) for part in found.args]
+        decisive = isinstance(found, Or)
+        if any(part is decisive for part in parts):
+            return decisive
+        return None if any(part is None for part in parts) else not decisive
     return None
 
 
@@ -147,8 +158,10 @@ def test_inverse_hyperbolic_functions() -> None:
     assert solve_equation(atanh(x) - r, x) == [tanh(r)]
     assert solve_equation(acosh(x) - r, x) == [Piecewise((cosh(r), r >= 0), (nan, True))]
     assert solve_equation(acosh(x) - p, x) == [cosh(p)]
-    # nested: the inner arcsine must be in its range (the outer hyperbolic cosine undoes no branch)
-    _check(cosh(asinh(x))/a - 1, x, [a], _REAL + _COMPLEX, True)
+    # nested: the inner arcsine must be in its range (the outer hyperbolic cosine undoes no branch; this
+    # is not proved, the hyperbolic cosine taking each value twice, and the statement of the residual
+    # stands beside the range)
+    _check(cosh(asinh(x))/a - 1, x, [a], _REAL + _COMPLEX, True, collapses=False)
 
 
 def test_radicals() -> None:
@@ -215,23 +228,98 @@ def test_lambert_function() -> None:
 def test_compositions() -> None:
     _check(asin(log(x)) - a, x, [a], _REAL + _COMPLEX[:2], True)
     _check(log(atan(x)) - a, x, [a], _REAL + _COMPLEX, True)
-    _check(b*b**log(x) - a, x, [a, b], _REAL + _COMPLEX, True)
+    # (the power b**w takes each value at many w: the strip of the logarithm is sufficient, and the
+    # statement of the residual stands beside it)
+    _check(b*b**log(x) - a, x, [a, b], _REAL + _COMPLEX, True, collapses=False)
     # the root holds at more values than the ranges of the nested functions tell (the square undoes a
     # sign): the statement of the residual
     _check(tanh(x**r)**2 - s, x, [s, r], _REAL, True, collapses=False)
 
 
-def test_the_exact_conditions_need_no_numerical_check() -> None:
-    # the conditions derived from the residual do not depend on settings.numerical_checks; a root whose
-    # condition is found by the samples only comes without it when the checks are off, as documented
+def test_no_condition_depends_on_the_numerical_checks() -> None:
+    # the conditions are derived from the residual, and nothing is decided at sample values of the
+    # parameters: the roots are the same with settings.numerical_checks off (the two roots of
+    # log(x) + log(x - 1) = a came without their condition then, as a root which no sample refuted did)
     equations: list[Expr] = [log(x) - a, atan(x) - a, acosh(x) - r, sqrt(x) - a, 4*x*(1 - a*sqrt(x)), x**b - a,
-                             LambertW(x) - r, log(x) - r]
+                             LambertW(x) - r, log(x) - r, log(x) + log(x - 1) - a, x**x - a, sqrt(x) + a,
+                             tanh(x**r)**2 - s]
     expected = [solve_equation(f, x) for f in equations]
     with configure(numerical_checks=False):
         assert [solve_equation(f, x) for f in equations] == expected
-        assert solve_equation(log(x) + log(x - 1) - a, x) == solve_equation(log(x) + log(x - 1) - a, x, cases=False)
     found = solve_equation(log(x) + log(x - 1) - a, x)
     assert found is not None and all(isinstance(root, Piecewise) for root in found)
+
+
+def test_the_exact_conditions_are_proved() -> None:
+    # a condition was taken for the exact one when twenty sample values of the parameters agreed with it.
+    # It is proved to be for one inverse function which the residual is an injective function of (the
+    # residual vanishes only where log(exp(a)) is a), and where the values replaced are all the values
+    # of the node (sqrt(a**2) is a or -a): these come without the statement of the residual
+    for f in (log(x) - a, log(a*x) - b, asin(x) - a, acos(x) + a, atanh(x) - a, sqrt(x) - a, sqrt(x) + a,
+              a*sqrt(x) - b, x**Rational(1, 3) - a, LambertW(x) - r, asin(log(x)) - a, log(atan(x)) - a,
+              a*x**b - 1):
+        roots = solve_equation(f, x)
+        assert roots is not None and roots, f
+        for root in roots:
+            value, condition = _split(root)
+            assert condition is not None, (f, root)
+            derived = _zero_condition(as_expr(f.subs(x, value)), 0, value)
+            assert derived is not None and derived[1], (f, root)
+            assert condition == _strict_where_undefined(derived[0], value), (f, root)
+    # where it is not proved (log(x)**2 = a: the square undoes a sign, and exp(-sqrt(a)) is a root at
+    # a = -pi**2, off the strip -pi < im(-sqrt(a)) <= pi), the statement of the residual is an alternative:
+    # the case said nan there
+    roots = solve_equation(log(x)**2 - a, x)
+    assert roots is not None and len(roots) == 2
+    at_point = [root.subs(a, -pi**2) for root in roots]
+    assert at_point == [Integer(-1), Integer(-1)], at_point
+    for root in roots:
+        value, condition = _split(root)
+        derived = _zero_condition(as_expr(log(value)**2 - a), 0, value)
+        assert derived is not None and not derived[1] and isinstance(condition, Or), root
+        # (the strip is still what decides at ordinary values)
+        assert root.subs(a, Integer(4)) == value.subs(a, Integer(4))
+
+
+def test_forced_value() -> None:
+    # the value which the vanishing of a residual forces on a node: through the operations which a
+    # function undoes only
+    w = Symbol('w')
+    assert _forced_value(w - a, w) == a
+    assert _forced_value(asin(log(w)) - a, w) == exp(sin(a))
+    assert _forced_value(2/sqrt(w) - a, w) == 4/a**2
+    # a factor with parameters is divided by where the other side is not zero
+    assert _forced_value(a*w - 1, w) == 1/a
+    assert _forced_value(a*w - b, w) is None
+    # no value is forced through a square, a sine or an exponential, nor on a node which occurs twice
+    for residual in (w**2 - a, sin(w) - a, exp(w) - a, cosh(w)/a - 1, w + log(w) - a):
+        assert _forced_value(residual, w) is None, residual
+
+
+def test_roots_proved_for_every_value() -> None:
+    # exp(LambertW(log(a))) for x**x = a and exp(LambertW(a)) for x*log(x) = a came without a condition
+    # because no sample refuted them; they are proved now (log(exp(W)) is W, exp(W)**e is exp(W*e) and
+    # W(z)*exp(W(z)) is z), with the numerical checks on or off
+    for checks in (True, False):
+        with configure(numerical_checks=checks):
+            assert solve_equation(x**x - a, x) == [exp(LambertW(log(a)))]
+            assert solve_equation(x*log(x) - a, x) == [exp(LambertW(a))]
+
+
+def test_no_candidate_is_dropped_by_samples() -> None:
+    # solve_equation(sqrt(x**(1/3) + x) + (x - y)**(1/5), y) was []: the candidate x + (x**(1/3) + x)**(5/2),
+    # which positive values refute, was dropped because no sample value of x made it a root; it is the
+    # root y = 0 at x = 0. It is a case under the statement of its residual
+    y = Symbol('y')
+    f = sqrt(x**Rational(1, 3) + x) + (x - y)**Rational(1, 5)
+    roots = solve_equation(f, y)
+    assert roots is not None and len(roots) == 1
+    value, condition = _split(roots[0])
+    assert value == x + (x**Rational(1, 3) + x)**Rational(5, 2) and condition is not None
+    assert roots[0].subs(x, Integer(0)) == 0 and f.subs(y, Integer(0)).subs(x, Integer(0)) == 0
+    # (no root at x = 1: the residual there is sqrt(2) + (-2**(5/2))**(1/5), which is not zero)
+    assert _small(as_expr(f.subs(y, value).subs(x, Integer(1))), {}) is False
+    assert _truth(condition.subs(x, Integer(1))) is False
 
 
 def test_roots_which_positive_parameters_refute() -> None:

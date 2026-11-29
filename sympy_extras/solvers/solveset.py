@@ -36,6 +36,14 @@ parameters (``exp(a)`` for ``log(x) = a``, a root where ``-pi < im(a) <=
 pi`` only) is not listed: the equation is left unsolved, as a
 ``ConditionSet``.
 
+Over the reals the functions are the real ones (the logarithm of a
+positive number, the root of a nonnegative one), and a value which they
+are inverted at must be real: with a parameter which is not known to
+be, the solutions come under the condition that it is,
+``ConditionSet(x, Eq(im(a), 0), {exp(a)})`` for ``log(x) = a`` (it was
+``Intersection({exp(a)}, Interval.open(0, oo))``, which is ``{1}`` at
+``a = 2*I*pi``).
+
 The module imports no SymPy. It is a port of parts of SymPy's
 ``sympy/solvers/solveset.py``.
 

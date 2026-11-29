@@ -351,13 +351,13 @@ def _low_degree(f: Expr, x: Symbol) -> bool:
 def _holds_at(formula: Boolean, values: dict[Basic, Basic], facts: Facts) -> Truth:
     """Whether the formula holds at the values, under the facts about the
     remaining symbols."""
-    instance = _instance(formula, values)
+    instance = _instance(formula, values, facts)
     if instance is None:
         return None
     return _evaluate(instance, facts)
 
 
-def _instance(formula: Boolean, values: dict[Basic, Basic]) -> Optional[Boolean]:
+def _instance(formula: Boolean, values: dict[Basic, Basic], facts: Optional[Facts] = None) -> Optional[Boolean]:
     """The formula at the values, in normal form. A value which is known
     not to be real makes an inequality an error of the core (``I > 0``:
     ``TypeError``, as in SymPy): an inequality among the conjuncts which
@@ -365,6 +365,7 @@ def _instance(formula: Boolean, values: dict[Basic, Basic]) -> Optional[Boolean]
     is false (the bug: the complex cube roots of a positive ``a`` against
     ``x > 0`` raised the error out of ``solve``); ``None`` when the
     inequality is deeper in the formula."""
+    values = _with_real_memberships(formula, values, facts)
     try:
         return normalize(to_boolean(formula._xreplace_evaluated(values)))
     except TypeError:
@@ -378,6 +379,80 @@ def _instance(formula: Boolean, values: dict[Basic, Basic]) -> Optional[Boolean]
                 return false
             return None
     return normalize(and_(*parts))
+
+
+def _with_real_memberships(formula: Boolean, values: dict[Basic, Basic], facts: Optional[Facts]) -> dict[Basic, Basic]:
+    """The substitution with the memberships ``Contains(x, Reals)`` of
+    the formula at the values added to it: ``true`` or ``false`` where
+    the core knows, the exact condition for the value to be real where
+    one is written (:func:`_real_condition`: ``a >= 0`` for ``sqrt(a)``),
+    the membership of the value otherwise. Substituted as any other
+    atom, the membership of ``sqrt(a)`` was written ``(-oo < sqrt(a)) &
+    (sqrt(a) < oo)``, which the normal form took for true: every
+    candidate with parameters counted as a real number, and
+    ``solve(Eq(x**2, a), x, domain=Reals)`` was ``{-sqrt(a), sqrt(a)}``
+    whatever the sign of ``a``."""
+    rule: dict[Basic, Basic] = {}
+    for atom in formula.atoms(Contains):
+        if not isinstance(atom, Contains) or not isinstance(atom.args[1], RealsClass):
+            continue
+        element = atom.args[0]._xreplace_evaluated(values)
+        if element == atom.args[0] or not isinstance(element, Expr):
+            continue
+        if element.is_real is True:
+            rule[atom] = true
+        elif element.is_extended_real is False:
+            rule[atom] = false
+        else:
+            written = _real_condition(element, facts) if facts is not None else None
+            rule[atom] = written if written is not None else Contains(element, Reals)
+    if not rule:
+        return values
+    rule.update(values)
+    return rule
+
+
+def _real_condition(e: Expr, facts: Facts) -> Optional[Boolean]:
+    """The exact condition on the parameters under which ``e`` is a real
+    number, where one root tells it
+    (:func:`~sympy_extras.solvers.solvers.radical_real_condition`:
+    ``a >= 0`` for ``sqrt(a)``), the symbols which the facts make real
+    taken for real numbers, with the signs the facts give them; ``None``
+    when none is written."""
+    from sympy_extras.solvers.solvers import radical_real_condition
+    forward: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    for symbol in _sorted_symbols(e.free_symbols):
+        if symbol not in facts.real or symbol.is_real is True:
+            continue
+        if _evaluate(normalize(symbol > 0), facts) is True:
+            dummy = Dummy(symbol.name, positive=True)
+        elif _evaluate(normalize(symbol < 0), facts) is True:
+            dummy = Dummy(symbol.name, negative=True)
+        else:
+            dummy = Dummy(symbol.name, real=True)
+        forward[symbol] = dummy
+        back[dummy] = symbol
+    found = radical_real_condition(as_expr(e._xreplace_evaluated(forward)))
+    if found is None:
+        return None
+    return to_boolean(found._xreplace_evaluated(back))
+
+
+def _real_where(e: Expr, x: Symbol, condition: Boolean, facts: Facts) -> Optional[Boolean]:
+    """The condition on the parameters under which the candidate ``e``
+    is a solution, for a candidate of which only the membership in the
+    reals is not decided: the exact condition for it to be real
+    (:func:`_real_condition`), ``None`` when the rest of the condition
+    is not decided either or no such condition is written."""
+    memberships = [c for c in conjuncts(condition)
+                   if isinstance(c, Contains) and c.args[0] == x and isinstance(c.args[1], RealsClass)]
+    if not memberships:
+        return None
+    rest = and_(*[c for c in conjuncts(condition) if c not in memberships])
+    if rest is not true and _holds_at(rest, {x: e}, facts) is not True:
+        return None
+    return _real_condition(e, facts)
 
 
 def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
@@ -489,6 +564,7 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     dropped."""
     kept: list[Expr] = []
     undecided: list[Expr] = []
+    conditional: list[tuple[Boolean, Expr]] = []
     for e in elements:
         if real:
             if _clearly_not_real(e):
@@ -511,8 +587,19 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
             if not any(_same_number(e, k) for k in kept):
                 kept.append(e)
         elif value is None:
-            undecided.append(e)
+            where = _real_where(e, x, condition, facts)
+            if where is None:
+                undecided.append(e)
+            elif where is true:
+                kept.append(e)
+            elif where is not false:
+                conditional.append((where, e))
     result: Set = finite_set(*kept) if kept else EmptySet
+    seen: list[Boolean] = []
+    for where, _ in conditional:
+        if where not in seen:
+            seen.append(where)
+            result = union(result, condition_set(x, where, finite_set(*[e for w, e in conditional if w == where])))
     if undecided:
         result = union(result, condition_set(x, condition, finite_set(*undecided)))
     return result
@@ -626,12 +713,25 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         # inversion of the kernels
         facts_ = facts
         from sympy_extras.solvers.transcendental import solve_transcendental
+        # (the parameters which the facts make real are real symbols while the kernels are inverted: the
+        # condition for a value of a kernel to be real is written with them, a >= 0 for sqrt(a))
+        real_symbols: dict[Basic, Basic] = {}
+        plain_symbols: dict[Basic, Basic] = {}
+        for parameter in _sorted_symbols(parameters):
+            if parameter in facts.real and parameter.is_real is not True:
+                real_symbol = Dummy(parameter.name, real=True)
+                real_symbols[parameter] = real_symbol
+                plain_symbols[real_symbol] = parameter
+        with_real = to_boolean(formula._xreplace_evaluated(real_symbols))
         transcendental = attempt(
-            lambda: solve_transcendental(formula, x,
-                                         lambda f, v: _univariate(f, v, facts_, Reals),
-                                         lambda c: _evaluate(normalize(c), facts_)),
+            lambda: solve_transcendental(
+                with_real, x,
+                lambda f, v: _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, facts_, Reals)
+                                     ._xreplace_evaluated(real_symbols)),
+                lambda c: _evaluate(normalize(to_boolean(c._xreplace_evaluated(plain_symbols))), facts_)),
             settings.timeout, native=True)
         if transcendental is not None:
+            transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
             if polynomial_on_x is not true:
                 transcendental = _intersect(transcendental, _radicals(_solution_set(polynomial_on_x, x)))
             return _restrict(transcendental, x, true, facts, formula, real=True)
@@ -657,7 +757,16 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
             solving_domain = Reals
         else:
             solving_domain = Complexes
-            if not (isinstance(dom, RealsClass) and ordered_condition):
+            if isinstance(dom, RealsClass) and not ordered_condition:
+                # (the membership itself, not its truth by the flags of the unknown: Contains(x, Reals)
+                # is true of a real symbol x, and the candidates -sqrt(a), sqrt(a) of x**2 = a were not
+                # asked whether they are real. For an unknown with other flags, an integer k, and no
+                # domain given, the rule of the flags stands: a candidate is dropped when it contradicts
+                # them, and kept when this is not decided, as SymPy's solve does)
+                other_flags = set(x.given_assumptions) - {'real', 'commutative'}
+                condition = and_(Contains(x, dom) if domain is not None or not other_flags else _membership(x, dom),
+                                 condition)
+            elif not isinstance(dom, RealsClass):
                 condition = and_(_membership(x, dom), condition)
     if not parameters and dom.is_subset(Reals) is True:
         # a periodic inequality: SymPy answers over one period only
@@ -1443,7 +1552,13 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     solutions are kept when the assumptions hold at them, dropped when
     they fail and collected in a
     :class:`~sympy_extras.sets.conditionset.ConditionSet` when this cannot
-    be decided. As with SymPy's ``solve``, the finitely many solutions
+    be decided. Over the reals (``domain=Reals``, an unknown which the
+    assumptions make real, or a symbol with the flag ``real=True`` alone)
+    a solution with parameters is a real number for some values of them
+    only: it comes under the exact condition where one root tells it
+    (``ConditionSet(x, a >= 0, {-sqrt(a), sqrt(a)})`` for ``x**2 = a``),
+    and in ``Intersection({...}, Reals)`` otherwise. As with SymPy's
+    ``solve``, the finitely many solutions
     contradicting the flags of an unknown (``Symbol('k', integer=True)``)
     are dropped: ``pi*k = 1`` has no solution for an integer ``k``. The
     points of ``nonlinsolve`` are substituted back in the

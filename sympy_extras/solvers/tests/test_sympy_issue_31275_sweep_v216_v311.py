@@ -6,10 +6,10 @@ equation which the native solver does not solve must stay unevaluated (a
 from __future__ import annotations
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import Eq, Function, I, Integer, Rational, Symbol, Tuple, expand, pi, root, sqrt
+from sympy_extras.core import Eq, Function, I, Integer, Rational, Symbol, Tuple, expand, nan, pi, root, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import false, true
-from sympy_extras.functions import Abs, LambertW, atan, cos, exp, log, sin, tan, tanh
+from sympy_extras.functions import Abs, LambertW, Piecewise, atan, cos, exp, log, sin, tan, tanh
 from sympy_extras.sets import (Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
                                Reals, Set, Union)
 from sympy_extras.solvers.lie import JetSpace, Symmetry, check_symmetry
@@ -140,10 +140,18 @@ def test_principal_roots_of_opposite_half_planes() -> None:
     # sympy/sympy#31275 V257
     # -sqrt(...) has its argument in (pi/2, 3*pi/2], a principal fifth root in (-pi/5, pi/5]
     equation = sqrt(x + root(x, 3)) + root(x - y, 5)
-    assert solve_equation(equation, y) == []
-    assert solveset(Eq(equation, 0), y, Complexes) == EmptySet
     wrong = x + (root(x, 3) + x)**Rational(5, 2)
     assert abs(complex(equation.subs(y, wrong).subs(x, 1).evalf())) > 1
+    # the candidate of SymPy is no root for a generic x, and is not listed as one; it is the root y = 0
+    # at x = 0, where both roots vanish (the equation holds at x = 0, y = 0), and [] with EmptySet, which
+    # were returned when no sample value of x made it a root, lost that solution: it is a case under the
+    # statement of its residual, and the set is left unsolved
+    assert equation.subs(y, Integer(0)).subs(x, Integer(0)) == 0
+    roots = solve_equation(equation, y)
+    assert roots is not None and len(roots) == 1 and isinstance(roots[0], Piecewise)
+    assert roots[0].subs(x, Integer(0)) == 0 and roots[0].subs(x, Integer(1)) == nan
+    assert solve_equation(equation, y, cases=False) == []
+    _unsolved(solveset(Eq(equation, 0), y, Complexes), equation, y, Complexes)
 
 
 def test_principal_cube_roots_have_no_real_root_solutions() -> None:
