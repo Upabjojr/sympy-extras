@@ -4086,6 +4086,44 @@ remove public functions. Breaking changes are listed here when they happen.
   proofs which succeed are made as before. **Behaviour change**: the
   message of the refusal of a matrix with several symbols names the
   factors of the first such polynomial, no longer those of all of them.
+- **Real solutions with a parameter which is not known to be real.**
+  `solvers.solveset.solveset(Eq(log(x), a), x, Reals)` was
+  `Intersection({exp(a)}, Interval.open(0, oo))`, which is `{1}` at
+  `a = 2*I*pi`: the kernels of `solvers.transcendental` (`log`, `exp`,
+  roots, the tangent of the half angle) are real functions, and a value
+  they are inverted at which is not known to be real now carries the
+  condition that it is, `ConditionSet(x, Eq(im(a), 0), {exp(a)})`
+  (`solvers.solvers.real_condition`: `a >= 0` for `sqrt(a)`); values
+  under a condition (`ConditionSet(t, a >= 0, {-sqrt(a), sqrt(a)})`) keep
+  it through the inversion. `exp(x) = a`, `sqrt(x) = a`, `sinh(x) = a`,
+  ... with a complex `a`, which were left unsolved, are solved under
+  their conditions. In `assumptions.solve.solve` the membership in the
+  reals of a candidate with parameters was normalized to true
+  (`(-oo < sqrt(a)) & (sqrt(a) < oo)`), and that of a real symbol is
+  true by its flags: `solve(Eq(x**2, a), x, domain=Reals)` was
+  `{-sqrt(a), sqrt(a)}` whatever the sign of `a` and is
+  `ConditionSet(x, a >= 0, {-sqrt(a), sqrt(a)})`,
+  `solve(Eq(log(x)**2, a), x, domain=Reals)` likewise, and for a real
+  symbol `x` and a complex `a`, `solve(Eq(log(x), a), x)` is
+  `ConditionSet(x, Eq(im(a), 0), {exp(a)})`. A candidate whose reality
+  has no such condition stays in `Intersection({...}, Reals)`. (An
+  unknown with other flags, `Symbol('k', integer=True)`, and no domain
+  keeps the rule of the flags: a candidate which they do not decide is
+  kept.)
+- **No root of `solve_equation` is decided at sample values of the
+  parameters** any more. A condition derived from the residual is the
+  condition of the case where it is proved to be the exact one (the
+  residual an injective function of the inverse function replaced, or
+  all the values of the node replaced); otherwise the statement
+  `Eq(residual, 0)` stands beside it (`log(x)**2 = a`: the case of
+  `exp(-sqrt(a))` said `nan` at `a = -pi**2`, where it is the root
+  `-1`), and it is the condition of a root for which none is derived
+  and whose residual is not proved zero. A candidate which positive
+  parameters refute is no longer dropped because no sample satisfied it
+  (`sqrt(x**(1/3) + x) + (x - y)**(1/5)` for `y`: the root `y = 0` at
+  `x = 0`). `x**x = a` and `x*log(x) = a` are proved for every `a`. The
+  results no longer depend on `settings.numerical_checks`.
+
 - **The answers no longer depend on the load of the machine**: the time
   limits are in the seconds of `sympy_extras._timeout.clock`, the wall
   clock less the time the thread was kept waiting for a processor by

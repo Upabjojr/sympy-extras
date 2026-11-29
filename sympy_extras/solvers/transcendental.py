@@ -17,7 +17,10 @@ solutions are pulled back through a database of **inverse images** of the
 kernels (`e^{u} = v \\iff u = \\log v` for `v > 0`, `\\tan(u/2) = v \\iff
 u \\in 2 \\arctan v + 2\\pi\\mathbb{Z}`, ...), recursively when the argument
 `u` is not the unknown itself. Absolute values of polynomials are removed
-by case distinctions.
+by case distinctions. A kernel takes real values only: a solution of the
+polynomial formula which is not known to be real (with a parameter) has
+an inverse image under the condition that it is, ``im(a) = 0`` for
+``log(x) = a``.
 
 The reduction is for the real numbers. The formulas, the unknowns and the
 solution sets are objects of the core (:mod:`sympy_extras.core`,
@@ -68,17 +71,17 @@ from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs, abs_
+from sympy_extras.functions.elementary.complexes import Abs, Im, Re, abs_
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, lambertw, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Sinh, Tanh
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
 from sympy_extras.polys.cad.qe import solution_set
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.roots import in_radicals
-from sympy_extras.sets.conditionset import condition_set
+from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.fancysets import ImageSet, Integers, image_set
-from sympy_extras.sets.sets import (EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Reals, Set,
-    Union as SetUnion, contains, finite_set, intersection, interval, union)
+from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Reals,
+    RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider']
@@ -516,36 +519,56 @@ def _simplify(e: Expr) -> Expr:
     return candidate if _operations(candidate) < _operations(e) else e
 
 
+def _real_value(v: Expr, ctx: _Context) -> Boolean:
+    """The condition under which a value of a kernel is a real number:
+    decided by the assumptions or by the context, written in a natural
+    form otherwise (``Eq(im(a), 0)``, ``a >= 0`` for ``sqrt(a)``). The
+    kernels are real functions of a real argument: ``log(u) = a`` has no
+    real solution for an ``a`` which is not real, and ``exp(a)`` was
+    given as one."""
+    if v.is_real is True:
+        return true
+    if v.is_real is False:
+        return false
+    truth = ctx.truth(Contains(v, Reals))
+    if truth is not None:
+        return true if truth else false
+    from .solvers import real_condition
+    return real_condition(v)
+
+
 def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Optional[list[Conditioned]]:
     """The values of the argument ``u`` at which the kernel takes a value
     of the set, with the conditions on the parameters under which they
-    are real."""
+    are real (a value of the kernel which is not known to be real has
+    an inverse image where it is real only)."""
     family = reduction.family
     if family == 'trig':
         k = _integer('k')
-        regular = _trig_preimage(values)
-        if regular is None:
+        result = _trig_preimage(values, ctx)
+        if result is None:
             return None
-        result: list[Conditioned] = [(regular, true)]
         if reduction.special is true:
             result.append((_image(pi + 2*pi*k, k), true))
         return result
     if isinstance(values, EmptySetClass):
         return []
-    if isinstance(values, (SetUnion, Intersection)):
+    if isinstance(values, SetUnion):
         parts: list[Conditioned] = []
         for a in values.args:
             part = _kernel_preimage(reduction, _set(a), ctx)
             if part is None:
                 return None
             parts.extend(part)
-        if isinstance(values, Intersection):
-            return None if any(c is not true for _, c in parts) else \
-                [(intersection(*[s for s, _ in parts]), true)]
         return parts
+    if isinstance(values, Intersection):
+        return _intersected([_kernel_preimage(reduction, _set(a), ctx) for a in values.args
+                             if not isinstance(a, RealsClass)])
+    if isinstance(values, ConditionSet):
+        return _under_condition(values, _kernel_preimage(reduction, values.base_set, ctx))
     if family == 'log':
         if isinstance(values, FiniteSet):
-            return [(finite_set(*[exp(as_expr(v)) for v in values.args]), true)]
+            return _conditioned_values([(exp(as_expr(v)), _real_value(as_expr(v), ctx)) for v in values.args])
         if isinstance(values, Interval):
             return [(interval(exp(values.start), exp(values.end), values.left_open, values.right_open), true)]
         return None
@@ -563,7 +586,14 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
         conditioned: list[Conditioned] = []
         for v in values.args:
             v_ = as_expr(v)
-            condition = v_ > lower if strict else v_ >= lower
+            if v_.is_real is False:
+                continue
+            if v_.is_real is True:
+                condition: Boolean = v_ > lower if strict else v_ >= lower
+            else:
+                # (an inequality of a number which is not real is an error of the core: the value is
+                # real first)
+                condition = _sign_condition(v_, strict, ctx)
             truth = ctx.truth(condition)
             if truth is False:
                 continue
@@ -593,22 +623,141 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
     return None
 
 
-def _trig_preimage(values: Set) -> Optional[Set]:
-    """``tan(u/2) = v  <=>  u = 2 atan(v) + 2 pi k``."""
+def _sign_condition(v: Expr, strict: bool, ctx: _Context) -> Boolean:
+    """``v > 0`` (``v >= 0``) for a value which is not known to be real:
+    the inequality itself where the symbols of the value are real or the
+    context decides the conditions on the parameters (it is asked this
+    one, and a condition it leaves undecided is its caller's), and
+    ``im(v) = 0`` with the inequality on ``re(v)`` otherwise (the
+    inequality of a number which is not real is an error of the core,
+    not a false statement)."""
+    relation: Boolean = v > 0 if strict else v >= 0
+    if ctx.decide is not None or all(s.is_real is True for s in v.free_symbols):
+        return relation
+    from .solvers import _part, real_condition
+    r = _part(v, False)
+    return and_(real_condition(v), r > 0 if strict else r >= 0)
+
+
+def _conditioned_values(found: list[tuple[Expr, Boolean]]) -> list[Conditioned]:
+    """The values which hold unconditionally as one set, the others as
+    one set for each condition; none for a false condition."""
+    result: list[Conditioned] = []
+    conditions: list[Boolean] = []
+    for _, c in found:
+        if c is not false and c not in conditions:
+            conditions.append(c)
+    for condition in sorted(conditions, key=lambda c: c is not true):
+        result.append((finite_set(*[v for v, c in found if c == condition]), condition))
+    return result
+
+
+def _under_condition(values: ConditionSet, inner: Optional[list[Conditioned]]) -> Optional[list[Conditioned]]:
+    """The inverse image of values which hold under a condition on the
+    parameters (``ConditionSet(t, a >= 0, {-sqrt(a), sqrt(a)})``): that
+    of the values, under the condition too; ``None`` for a condition on
+    the variable."""
+    if inner is None or values.sym in values.condition.free_symbols:
+        return None
+    return [(found, and_(values.condition, condition)) for found, condition in inner]
+
+
+def _real_under(e: Expr, condition: Boolean) -> bool:
+    """Whether ``e`` is a real number wherever the condition holds, by
+    the signs which its conjuncts ``w > 0``, ``w >= 0``, ``w < 0``,
+    ``w <= 0`` give to the subexpressions ``w`` of ``e``."""
+    if e.is_real is True:
+        return True
+    rule: dict[Basic, Basic] = {}
+    conjuncts = condition.args if isinstance(condition, And) else (condition,)
+    # (Eq(im(a), 0) & (re(a) > 0), the form of a sign for an a which is not known to be real)
+    real = [c.lhs.args[0] for c in conjuncts
+            if isinstance(c, Relational) and c.rel_op == '==' and c.rhs == 0 and isinstance(c.lhs, Im)]
+    for c in conjuncts:
+        if not isinstance(c, Relational) or c.rel_op not in ('>', '>=', '<', '<='):
+            continue
+        if c.rhs == 0:
+            w, op = c.lhs, c.rel_op
+        elif c.lhs == 0:
+            w, op = c.rhs, {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[c.rel_op]
+        else:
+            continue
+        if w.is_number:
+            continue
+        if isinstance(w, Re):
+            if w.args[0] not in real:
+                continue
+            w = as_expr(w.args[0])
+        rule[w] = {'>': Dummy('w', positive=True), '>=': Dummy('w', nonnegative=True),
+                   '<': Dummy('w', negative=True), '<=': Dummy('w', nonpositive=True)}[op]
+    for w_ in real:
+        if w_ not in rule:
+            rule[w_] = Dummy('w', real=True)
+    if not rule:
+        return False
+    return as_expr(e._xreplace_evaluated(rule)).is_real is True
+
+
+def _without_reals(result: Set, condition: Boolean) -> Set:
+    """``Intersection({e, ...}, Reals)`` as ``{e, ...}`` where the
+    condition the set holds under makes the elements real:
+    ``log(a)/log(2)`` under ``a > 0``."""
+    if isinstance(result, Intersection) and len(result.args) == 2 and Reals in result.args:
+        other = _set([a for a in result.args if a != Reals][0])
+        if isinstance(other, FiniteSet) and all(_real_under(as_expr(e), condition) for e in other.args):
+            return other
+    return result
+
+
+def _intersected(members: list[Optional[list[Conditioned]]]) -> Optional[list[Conditioned]]:
+    """The inverse image of an intersection, the intersection of the
+    inverse images: of members with one conditioned set each (the reals
+    among the members are left out by the callers: the values of a
+    kernel are real, and each finite set carries the condition that its
+    values are)."""
+    if not members:
+        return None
+    if len(members) == 1:
+        return members[0]
+    sets: list[Set] = []
+    conditions: list[Boolean] = []
+    for member in members:
+        if member is None:
+            return None
+        if not member:
+            return []
+        if len(member) != 1:
+            return None
+        sets.append(member[0][0])
+        conditions.append(member[0][1])
+    return [(sets[0] if len(sets) == 1 else intersection(*sets), and_(*conditions))]
+
+
+def _trig_preimage(values: Set, ctx: _Context) -> Optional[list[Conditioned]]:
+    """``tan(u/2) = v  <=>  u = 2 atan(v) + 2 pi k`` for a real ``v``."""
     if isinstance(values, EmptySetClass):
-        return EmptySet
-    if isinstance(values, (SetUnion, Intersection)):
-        members: list[Set] = []
+        return []
+    if isinstance(values, SetUnion):
+        parts: list[Conditioned] = []
         for a in values.args:
-            member = _trig_preimage(_set(a))
-            if member is None:
+            part = _trig_preimage(_set(a), ctx)
+            if part is None:
                 return None
-            members.append(member)
-        return union(*members) if isinstance(values, SetUnion) else intersection(*members)
+            parts.extend(part)
+        return parts
+    if isinstance(values, Intersection):
+        return _intersected([_trig_preimage(_set(a), ctx) for a in values.args if not isinstance(a, RealsClass)])
+    if isinstance(values, ConditionSet):
+        return _under_condition(values, _trig_preimage(values.base_set, ctx))
     if isinstance(values, FiniteSet):
         k = _integer('k')
-        images: list[Set] = [_image(2*atan(as_expr(v)) + 2*pi*k, k) for v in values.args]
-        return union(*images) if images else EmptySet
+        found = [(as_expr(v), _real_value(as_expr(v), ctx)) for v in values.args]
+        certain: list[Set] = [_image(2*atan(v) + 2*pi*k, k) for v, c in found if c is true]
+        result: list[Conditioned] = [(union(*certain), true)] if certain else []
+        for v, c in found:
+            if c is not true and c is not false:
+                result.append((_image(2*atan(v) + 2*pi*k, k), c))
+        return result
     return None
 
 
@@ -954,5 +1103,5 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
         result = _argument_preimage(reduction.argument, x, argument_values, ctx)
         if result is None:
             return None
-        results.append(result if condition is true else condition_set(x, condition, result))
+        results.append(result if condition is true else condition_set(x, condition, _without_reals(result, condition)))
     return union(*results) if results else EmptySet
