@@ -114,7 +114,7 @@ def test_a_truncated_series_is_not_accepted_as_a_solution() -> None:
 
 
 def test_second_order_reduction_before_kovacic() -> None:
-    import time
+    from sympy_extras._timeout import clock
     from sympy import log
     from sympy_extras.solvers.linear_ode_sympy import _solve_operator
     # the rational solution (x - 1)/x gives the second one, with a log, by
@@ -122,9 +122,9 @@ def test_second_order_reduction_before_kovacic() -> None:
     # take the whole time limit (30 s) on this operator (the scalar
     # equation of a gauge transformed system in test_linear_systems)
     L = LinearOperator([x**2 - 4, -x**3 + 4*x, x**4 - x**3 + 4*x**2], x)
-    start = time.time()
+    start = clock()
     found = _solve_operator(L, Function('y')(x), True, True)
-    assert time.time() - start < 15
+    assert clock() - start < 15
     assert len(found) == 2 and all(cancel(L(s)) == 0 for s in found) and found[1].has(log)
 
 

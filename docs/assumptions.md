@@ -180,6 +180,15 @@ machine is left unevaluated on a machine half as fast, and
 `SYMPY_EXTRAS_TIME_SCALE=2` there gives the same answers. The continuous
 integration runs with 3.
 
+The load of the machine does not count: the seconds of a limit are those
+of `sympy_extras._timeout.clock`, the wall clock less the time the thread
+was kept waiting for a processor by other processes (on Linux, from
+`/proc/self/schedstat`; elsewhere the wall clock itself). With thirty
+busy processes for each processor a computation lasts thirty times
+longer and gives the answers of a free machine; a computation which
+sleeps is not waiting for a processor, and its limit is that of the wall
+clock.
+
 ## Examples
 
 ### Asking

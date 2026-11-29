@@ -232,3 +232,65 @@ def test_equations_with_float_coefficients_keep_their_solutions() -> None:
 def as_expr_tuple(point: Basic) -> tuple[Basic, ...]:
     assert isinstance(point, Tuple)
     return point.args
+
+
+def _conditional_roots(found: Basic, unknown: Symbol) -> list[Expr]:
+    """The candidates of a conditional answer ``ConditionSet(x, condition
+    on x, {candidates})``."""
+    assert isinstance(found, ConditionSet) and found.sym == unknown
+    base = found.base_set
+    assert isinstance(base, FiniteSet)
+    return [as_expr(e) for e in base.elements]
+
+
+def test_complex_roots_against_real_bounds() -> None:
+    # solve(x**3 - p, x, [x > 0, x < 1], domain=Reals) with a positive p
+    # raised TypeError("invalid comparison of non-real -p**(1/3)/2 - ..."):
+    # the complex cube roots were substituted in the bounds
+    p = Symbol('p', positive=True)
+    n = Symbol('n', negative=True)
+    bounds = [x > 0, x < 1]
+    for k in (2, 3, 4, 5, 6):
+        root = p**Rational(1, k)
+        for found in (solve(x**k - p, x, bounds, domain=Reals), solve(x**k - p, x, bounds)):
+            # the positive real root, where it is below 1
+            assert _conditional_roots(found, x) == [root]
+            assert isinstance(found, ConditionSet)
+            assert found.condition.xreplace({x: root}).subs(p, Rational(1, 8)) == true
+            assert found.condition.xreplace({x: root}).subs(p, 8) != true
+    # no positive root
+    for f in (x**3 + p, x**4 + p, x**2 + p, x**3 - n, x**4 - n):
+        assert solve(f, x, bounds, domain=Reals) == EmptySet
+        assert solve(f, x, bounds) == EmptySet
+    assert _conditional_roots(solve(x**3 + n, x, bounds, domain=Reals), x) == [(-n)**Rational(1, 3)]
+    # the assumption as a statement
+    assert _conditional_roots(solve(x**3 - a, x, [x > 0, x < 1, a > 0], domain=Reals), x) == [a**Rational(1, 3)]
+    assert solve(x**3 + a, x, [x > 0, x < 1, a > 0], domain=Reals) == EmptySet
+    # a parameter of unknown sign: nothing is compared, nothing is lost
+    r = Symbol('r', real=True)
+    for f in (x**2 - r, x**3 - r, x**4 - r, x**3 + r):
+        candidates = _conditional_roots(solve(f, x, bounds, domain=Reals), x)
+        at_positive = [as_expr(c.subs(r, Rational(1, 64))) for c in candidates]
+        at_negative = [as_expr(c.subs(r, -Rational(1, 64))) for c in candidates]
+        values = at_negative if f == x**3 + r else at_positive
+        inside = [v for v in values if v.is_extended_real is True and (v > 0) == true and (v < 1) == true]
+        assert len(inside) == 1 and as_expr(f.subs(r, -Rational(1, 64) if f == x**3 + r else Rational(1, 64))
+                                            .subs(x, inside[0])).expand() == 0
+
+
+def test_real_roots_in_a_form_which_does_not_show_them() -> None:
+    # the real solutions of x**3 + p = 0 for a positive p were the three
+    # cube roots (-1)**(1/3)*p**(1/3), ... of which two are not real, and
+    # the real one, -p**(1/3), was written with (-1)**(1/3) and (-1)**(5/6)
+    p = Symbol('p', positive=True)
+    n = Symbol('n', negative=True)
+    assert solve(x**3 + p, x, domain=Reals) == finite_set(-p**Rational(1, 3))
+    assert solve(x**3 + p, x, x < 0, domain=Reals) == finite_set(-p**Rational(1, 3))
+    assert solve(x**3 - p, x, domain=Reals) == finite_set(p**Rational(1, 3))
+    assert solve(x**3 - p, x, x < 0, domain=Reals) == EmptySet
+    assert solve(x**3 - n, x, domain=Reals) == finite_set(-(-n)**Rational(1, 3))
+    assert solve(x**4 - p, x, domain=Reals) == finite_set(-p**Rational(1, 4), p**Rational(1, 4))
+    assert solve(x**4 - n, x, domain=Reals) == EmptySet
+    # over the complex numbers the three roots stay
+    complex_roots = solve(x**3 + p, x)
+    assert isinstance(complex_roots, FiniteSet) and len(complex_roots.elements) == 3

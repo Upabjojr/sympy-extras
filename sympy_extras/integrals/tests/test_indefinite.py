@@ -213,12 +213,12 @@ def test_an_enclosing_limit_stops_the_integration() -> None:
     # unevaluated -- a verdict of "cannot" for an integral it solves in
     # twenty seconds -- instead of stopping; the expiry now goes to the
     # owner of the enclosing limit
-    import time
+    from sympy_extras._timeout import clock
     from sympy_extras._timeout import attempt
     from sympy_extras.settings import settings
     a, b, c = symbols('a b c')
     f = sqrt((a + b*x + c*x**2)**3) / x**2
     facts = [4*a*c - b**2 > 0, c > 0, a > 0, b > 0]
-    started = time.monotonic()
+    started = clock()
     assert attempt(lambda: indefinite_integral(f, x, facts), 0.5) is None
-    assert time.monotonic() - started < 3 * settings.time_scale
+    assert clock() - started < 3 * settings.time_scale

@@ -120,13 +120,15 @@ def test_the_limits_are_scaled_for_a_slower_machine() -> None:
     # there; the examples of the documentation, which run after the tests,
     # went unchecked meanwhile. settings.time_scale, set from the
     # environment, multiplies every limit
-    import time
     from sympy.testing.pytest import raises
+    from sympy_extras._timeout import clock
     from sympy_extras.settings import _time_scale_of_the_environment, configure, settings
 
     def half_a_second() -> int:
-        started = time.monotonic()
-        while time.monotonic() - started < 0.5:
+        # (of the clock of the limits, which does not count the time the
+        # thread waits for a processor on a loaded machine)
+        started = clock()
+        while clock() - started < 0.5:
             pass
         return 1
 
@@ -150,10 +152,12 @@ def test_the_limits_are_scaled_for_a_slower_machine() -> None:
 
 
 def _spin(seconds: float) -> int:
-    """Busy for ``seconds`` (a computation which does not sleep)."""
-    import time
-    started = time.monotonic()
-    while time.monotonic() - started < seconds:
+    """Busy for ``seconds`` (a computation which does not sleep), in the
+    seconds of the clock of the limits: those the computation had, on a
+    loaded machine too."""
+    from sympy_extras._timeout import clock
+    started = clock()
+    while clock() - started < seconds:
         pass
     return 1
 
@@ -163,7 +167,7 @@ def test_an_enclosing_limit_goes_to_its_owner() -> None:
     # expiry for its own and returned None, and the caller went on without
     # the step (a census integral got a case valued as an unevaluated
     # Integral); the expiry goes to the owner of the enclosing limit
-    import time
+    from sympy_extras._timeout import clock
     went_on: list[bool] = []
 
     def outer() -> int:
@@ -171,10 +175,10 @@ def test_an_enclosing_limit_goes_to_its_owner() -> None:
         went_on.append(inner is None)
         return 1
 
-    started = time.monotonic()
+    started = clock()
     assert attempt(outer, 0.3) is None
     assert went_on == []
-    assert time.monotonic() - started < 2
+    assert clock() - started < 2
 
 
 def test_an_inner_limit_alone_gives_none() -> None:
@@ -238,16 +242,15 @@ def test_an_expiry_swallowed_on_the_way_is_raised_again() -> None:
 
 def test_the_limit_of_the_owner_is_restored() -> None:
     # after an inner limit, the enclosing one keeps its own deadline
-    import time
-    from sympy_extras._timeout import remaining_time, time_limit
+    from sympy_extras._timeout import clock, remaining_time, time_limit
     with time_limit(10):
         assert attempt(lambda: _spin(5), 0.1) is None
         left = remaining_time()
         assert left is not None and 9 < left * 1 <= 10
     assert remaining_time() is None
-    started = time.monotonic()
+    started = clock()
     assert attempt(lambda: _spin(5), 0.2) is None
-    assert time.monotonic() - started < 2
+    assert clock() - started < 2
 
 
 def test_limits_entered_as_the_enclosing_one_expires_leave_nothing_behind() -> None:
@@ -310,3 +313,59 @@ def test_native_limits_do_not_load_sympy() -> None:
     out = subprocess.run([sys.executable, '-c', _NATIVE_PROGRAM], capture_output=True, text=True, timeout=600)
     assert out.returncode == 0, out.stderr
     assert out.stdout.strip().splitlines()[-1] == 'FREE', out.stdout
+
+
+def test_the_time_waited_for_a_processor_is_not_counted() -> None:
+    # the bug: the limits were those of the wall clock, so that on a
+    # loaded machine (twenty-five processes for each processor) a step
+    # which takes a quarter of a second of its limit of seven ran out of
+    # time, and the answers changed with the load (the form of a case of
+    # definite_integral(1/(x**2 - r), (x, 0, 1)))
+    import time
+    from sympy_extras._testing import simulated_load
+    from sympy_extras._timeout import clock, remaining_time, time_limit
+
+    # (no bound on the wall clock in this test: on a machine which is
+    # loaded the limits last longer by it, which is the point)
+    assert attempt(lambda: _spin(5), 0.2) is None
+    # ten processes for each processor: a computation of 0.05 s lasts
+    # 0.5 s of the wall clock, within a limit of 0.2 s, which lasts 2 s
+    with simulated_load(10.0):
+        started = time.monotonic()
+        assert attempt(lambda: _spin(0.05), 0.2) == 1
+        assert time.monotonic() - started > 0.45
+        started = time.monotonic()
+        assert attempt(lambda: _spin(5), 0.2) is None
+        assert time.monotonic() - started > 1.5
+        # the nested limits and the time left are in the same clock
+        assert attempt(lambda: (attempt(lambda: _spin(5), 0.05), 'went on'), 5) == (None, 'went on')
+        assert attempt(lambda: (attempt(lambda: _spin(0.06), 5), 'went on'), 0.1) == (1, 'went on')
+        assert attempt(lambda: (attempt(lambda: _spin(5), 5), 'went on'), 0.1) is None
+        with time_limit(1.0, native=True):
+            _spin(0.05)
+            left = remaining_time()
+            assert left is not None and 0.9 < left < 1.0
+        first, wall = clock(), time.monotonic()
+        _spin(0.03)
+        assert clock() - first < 0.06 and time.monotonic() - wall >= 0.25
+    # the source of the test is gone
+    from sympy_extras import _timeout
+    assert _timeout._Waiting.source is None
+
+
+def test_a_sleeping_computation_is_not_waiting_for_a_processor() -> None:
+    # the time asleep is not time kept waiting by other processes: the
+    # limit of a computation which sleeps is that of the wall clock
+    import time
+    from sympy_extras._timeout import clock
+
+    def asleep() -> int:
+        time.sleep(5)
+        return 1
+
+    started = time.monotonic()
+    assert attempt(asleep, 0.2) is None
+    assert time.monotonic() - started < 2
+    first, wall = clock(), time.monotonic()
+    time.sleep(0.3)
+    assert clock() - first > 0.8 * (time.monotonic() - wall)

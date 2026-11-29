@@ -3,7 +3,7 @@
 :mod:`sympy_extras._special_values`)."""
 from __future__ import annotations
 
-import time
+from sympy_extras._timeout import clock
 from typing import Optional
 
 from sympy import DiracDelta, Eq, Integer, Integral, Piecewise, Rational, exp, log, nan, sin, sqrt, symbols, zeta
@@ -123,14 +123,14 @@ def test_the_special_values_have_a_budget_of_their_own() -> None:
     # settings (thirty seconds), more than the time limit of the census
     # (twenty) under which the integral had been solved
     with configure(timeout=10):
-        started = time.monotonic()
+        started = clock()
         assert with_special_values(generic, [y], None, endless) == generic
-        assert time.monotonic() - started < 5 * settings.time_scale
+        assert clock() - started < 5 * settings.time_scale
     # and at most half of what is left of an enclosing limit
     with time_limit(4):
-        started = time.monotonic()
+        started = clock()
         assert with_special_values(generic, [y], None, endless, budget=100) == generic
-        assert time.monotonic() - started < 3 * settings.time_scale
+        assert clock() - started < 3 * settings.time_scale
 
 
 def test_degenerate_points_are_candidates_of_their_own() -> None:

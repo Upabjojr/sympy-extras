@@ -1,0 +1,395 @@
+"""Regression tests of sympy-extras#53: the cases of a real parameter of
+a definite integral, complete on the line of the parameter. Every value
+is compared with mpmath's quadrature on both sides of every boundary of
+the cases, and no finite value is given where the integral diverges."""
+from __future__ import annotations
+
+from typing import Callable, Optional, Sequence
+
+import mpmath
+
+from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import and_, or_, true
+from sympy_extras.core.relational import eq
+from sympy_extras.functions import Piecewise, atan, exp, log
+from sympy_extras.integrals.conditions import ConditionalValue
+from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _parametric_polynomial_zeros, _pole_guard,
+                                             _quadrature, _refuted, definite_integral, verify_numerically)
+from sympy_extras.integrals.integral import Integral
+from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
+
+t = Symbol('t')
+x = Symbol('x')
+a = Symbol('a', real=True)
+
+_Kernel = Callable[[mpmath.mpf, mpmath.mpf], mpmath.mpc]
+
+
+def _float(point: Rational) -> mpmath.mpf:
+    return mpmath.mpf(point.p) / point.q
+
+
+def _expected(g: _Kernel, point: Rational, nodes: Sequence[mpmath.mpf]) -> complex:
+    c = _float(point)
+    return complex(mpmath.quad(lambda u: g(u, c), list(nodes)))
+
+
+def _value_at(value: Expr, point: Rational) -> Optional[complex]:
+    """The number the value gives at the point; ``None`` where it is the
+    unevaluated integral or an infinity."""
+    at = value
+    if isinstance(value, Piecewise):
+        # the branch taken at the point (the others need not be defined there)
+        for pair in value.args:
+            if pair.cond.subs(a, point) == True:  # noqa: E712
+                at = pair.expr
+                break
+    at = at.subs(a, point)
+    if at.has(Integral, oo, -oo):
+        return None
+    number = numeric_value(at, 80)
+    assert number is not None, (value, point)
+    return complex(number)
+
+
+def _check(value: Expr, g: _Kernel, ends: tuple[float, float], finite: Sequence[Rational],
+           divergent: Sequence[Rational], singular: Optional[Callable[[mpmath.mpf], mpmath.mpf]] = None) -> None:
+    """``value`` against the quadrature of ``g(t, a)`` at the points
+    where the integral converges (cut at the ``singular`` point of the
+    range when there is one), and no finite value at the others."""
+    for point in finite:
+        nodes = [mpmath.mpf(ends[0]), mpmath.mpf(ends[1])]
+        if singular is not None:
+            inside = singular(_float(point))
+            if nodes[0] < inside < nodes[1]:
+                nodes.insert(1, inside)
+        if nodes[-1] == mpmath.inf:
+            nodes[-1:] = [nodes[-2] + 10, mpmath.inf]
+        expected = _expected(g, point, nodes)
+        found = _value_at(value, point)
+        assert found is not None, (value, point)
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (value, point, found, expected)
+    for point in divergent:
+        assert _value_at(value, point) is None, (value, point)
+
+
+def _points(*numbers: tuple[int, int]) -> list[Rational]:
+    return [Rational(p, q) for p, q in numbers]
+
+
+_NEGATIVE = _points((-20, 1), (-3, 1), (-11, 10), (-9, 10), (-1, 4))
+_ABOVE_ONE = _points((11, 10), (3, 2), (3, 1), (17, 1))
+_UNIT = _points((0, 1), (1, 4), (1, 2), (9, 10), (1, 1))
+
+
+def test_line_of_the_parameter() -> None:
+    # #53: complete cases in a real parameter
+    # the line of the parameter is cut where a zero of a denominator, a
+    # radicand or the argument of a logarithm crosses an end of the range,
+    # meets another or goes to infinity
+    zero, one, two = Integer(0), Integer(1), Integer(2)
+    cases: list[tuple[Expr, Expr, Expr, list[Expr]]] = [
+        (1 / (x**2 - a), zero, one, [zero, one]), (1 / (x**2 - a), zero, two, [zero, Integer(4)]),
+        (1 / (x**2 - a), one, oo, [zero, one]), (log(x**2 - a), zero, two, [zero, Integer(4)]),
+        (1 / sqrt(x**2 - a), zero, one, [zero, one]), (1 / (a * x - 1), zero, one, [zero, one]),
+        (1 / (x**2 + a), zero, one, [Integer(-1), zero]), (1 / (x**3 - a), zero, one, [zero, one]),
+        (1 / (x**2 - a * x + 1), zero, one, [Integer(-2), two]), (x / (x**2 + 1), zero, one, [])]
+    for f, lower, upper, cuts in cases:
+        line = parameter_line(f, x, lower, upper, a, [])
+        if not f.has(a):
+            assert line is None
+            continue
+        assert line is not None and line.cuts == cuts, (f, lower, upper)
+        assert len(line.cells) == 2 * len(cuts) + 1
+        for cell, bound in zip(line.cells[::2], cuts + [oo]):
+            assert len(cell.samples) == 5 and all((sample < bound) == True for sample in cell.samples)  # noqa: E712
+    # the bounds of the assumptions are cuts: an assumption holds in the
+    # whole of a cell or nowhere in it
+    line = parameter_line(1 / (x**2 - a), x, zero, one, a, [a > Rational(1, 2)])
+    assert line is not None and line.cuts == [zero, Rational(1, 2), one]
+    # nothing for an integrand which is not built from polynomials by
+    # powers and logarithms, or whose exponents have the parameter
+    assert parameter_line(exp(-a * x) / (x**2 + 1), x, zero, oo, a, []) is None
+    assert parameter_line(x**a, x, zero, one, a, []) is None
+    assert singular_polynomials(exp(-a * x), x) is None
+    line = parameter_line(1 / (x**2 - a * x + 1), x, zero, one, a, [])
+    assert line is not None
+    assert merged_condition(line, [0, 1, 2]) == (a < 2)
+    assert merged_condition(line, [0, 1, 2, 3, 4]) is true
+    assert merged_condition(line, [3]) == eq(a, 2)
+
+
+def test_cases_of_the_inverse_quadratic() -> None:
+    # #53: complete cases in a real parameter
+    # Integral(1/(t**2 - a), (t, 0, 1)) had the value for a < 0 only: it
+    # converges for a > 1 too (-atanh(1/sqrt(a))/sqrt(a)), and diverges
+    # for 0 <= a <= 1, the pole sqrt(a) in the closed range
+    value = definite_integral(1 / (t**2 - a), (t, 0, 1))
+    _check(value, lambda u, c: 1 / (u**2 - c), (0, 1), _NEGATIVE + _ABOVE_ONE, _UNIT)
+    found = _value_at(value, Integer(3))
+    assert found is not None and abs(found + float(mpmath.atanh(1 / mpmath.sqrt(3)) / mpmath.sqrt(3))) < 1e-12
+
+
+def test_cases_over_the_mapped_range() -> None:
+    # #53: complete cases in a real parameter
+    # over (0, 2) the boundary is a = 4: the value for a > 4 was missing
+    value = definite_integral(1 / (t**2 - a), (t, 0, 2))
+    _check(value, lambda u, c: 1 / (u**2 - c), (0, 2), _NEGATIVE + _points((41, 10), (5, 1), (17, 1)),
+           _points((0, 1), (1, 2), (1, 1), (39, 10), (4, 1)))
+
+
+def test_cases_over_the_upper_range() -> None:
+    # #53: complete cases in a real parameter
+    # over (1, oo) the integral converges for a < 1 (the value for
+    # 0 <= a < 1 was missing) and diverges for a >= 1
+    value = definite_integral(1 / (t**2 - a), (t, 1, oo))
+    _check(value, lambda u, c: 1 / (u**2 - c), (1, mpmath.inf),
+           _NEGATIVE + _points((0, 1), (1, 4), (1, 2), (9, 10)), _points((1, 1), (11, 10), (3, 1)))
+
+
+def test_cases_of_a_logarithmic_value() -> None:
+    # #53: complete cases in a real parameter
+    # t/(t**2 - a) over (0, 1): log(1 - 1/a)/2 on both sides, real for a > 1
+    value = definite_integral(t / (t**2 - a), (t, 0, 1))
+    _check(value, lambda u, c: u / (u**2 - c), (0, 1), _NEGATIVE + _ABOVE_ONE, _UNIT)
+
+
+def test_cases_of_a_double_pole() -> None:
+    # #53: complete cases in a real parameter
+    value = definite_integral(1 / (t**2 - a)**2, (t, 0, 1))
+    _check(value, lambda u, c: 1 / (u**2 - c)**2, (0, 1), _NEGATIVE + _ABOVE_ONE, _UNIT)
+
+
+def test_cases_of_a_linear_denominator() -> None:
+    # #53: complete cases in a real parameter
+    # 1/(a*t - 1) over (0, 1): the pole 1/a is in the range for a >= 1,
+    # and the value at a = 0 is a case of its own
+    value = definite_integral(1 / (a * t - 1), (t, 0, 1))
+    _check(value, lambda u, c: 1 / (c * u - 1), (0, 1), _NEGATIVE + _points((0, 1), (1, 4), (1, 2), (9, 10)),
+           _points((1, 1), (11, 10), (3, 1), (17, 1)))
+
+
+def test_cases_of_the_other_sign() -> None:
+    # #53: complete cases in a real parameter
+    # 1/(t**2 + a) over (0, 1): the value for a < -1 was missing
+    value = definite_integral(1 / (t**2 + a), (t, 0, 1))
+    _check(value, lambda u, c: 1 / (u**2 + c), (0, 1),
+           _points((-20, 1), (-3, 1), (-11, 10), (1, 4), (1, 1), (3, 1), (17, 1)),
+           _points((-1, 1), (-9, 10), (-1, 2), (-1, 4), (0, 1)))
+
+
+def test_cases_of_a_cubic_and_a_quartic() -> None:
+    # #53: complete cases in a real parameter
+    # 1/(t**3 - a) and 1/(t**4 - a) over (0, 1) were unevaluated for a > 1
+    # (and for a positive a at all, within the time limit or not)
+    line = _parameter_cases(1 / (t**3 - a), t, Integer(0), Integer(1), None)
+    assert line is not None
+    found = line.complete(lambda: None)
+    assert found is not None
+    cubic = found.as_piecewise(Integral(1 / (t**3 - a), t, Integer(0), Integer(1)))
+    _check(cubic, lambda u, c: 1 / (u**3 - c), (0, 1), _NEGATIVE + _ABOVE_ONE, _UNIT)
+    line = _parameter_cases(1 / (t**4 - a), t, Integer(0), Integer(1), None)
+    assert line is not None
+    found = line.complete(lambda: None)
+    assert found is not None
+    quartic = found.as_piecewise(Integral(1 / (t**4 - a), t, Integer(0), Integer(1)))
+    _check(quartic, lambda u, c: 1 / (u**4 - c), (0, 1), _NEGATIVE + _ABOVE_ONE, _UNIT)
+
+
+def test_cases_of_an_integrable_singularity() -> None:
+    # #53: complete cases in a real parameter
+    # 1/sqrt(t**2 - a) over (0, 1) converges for every a but 0, the
+    # singularity sqrt(a) inside the range for 0 < a < 1 being integrable
+    # (a complex value: the principal root of a negative number)
+    f = 1 / sqrt(t**2 - a)
+    line = _parameter_cases(f, t, Integer(0), Integer(1), None)
+    assert line is not None
+    found = line.complete(lambda: None)
+    assert found is not None
+    value = found.as_piecewise(Integral(f, t, Integer(0), Integer(1)))
+    _check(value, lambda u, c: 1 / mpmath.sqrt(u**2 - c), (0, 1),
+           _NEGATIVE + _points((1, 4), (1, 2), (9, 10), (1, 1)) + _ABOVE_ONE, _points((0, 1)),
+           lambda c: mpmath.sqrt(abs(c)))
+
+
+def test_cases_of_a_logarithm() -> None:
+    # #53: complete cases in a real parameter
+    # log(t**2 - a) over (0, 1) converges for every a (log(t**2 - a) is
+    # log(a - t**2) + I*pi below sqrt(a)): the values for a > 0 were missing
+    f = log(t**2 - a)
+    line = _parameter_cases(f, t, Integer(0), Integer(1), None)
+    assert line is not None
+    found = line.complete(lambda: None)
+    assert found is not None
+    value = found.as_piecewise(Integral(f, t, Integer(0), Integer(1)))
+    _check(value, lambda u, c: mpmath.log(u**2 - c), (0, 1),
+           _NEGATIVE + _points((0, 1), (1, 4), (1, 2), (9, 10)) + _ABOVE_ONE, [], lambda c: mpmath.sqrt(abs(c)))
+
+
+def test_cases_under_assumptions() -> None:
+    # #53: complete cases in a real parameter
+    # the cells are those which the assumptions admit: under a > 1/2 the
+    # value for a > 1 alone, with no condition under a > 1 (a single cell
+    # is left to the methods on the whole line)
+    line = _parameter_cases(1 / (t**2 - a), t, Integer(0), Integer(1), a > Rational(1, 2))
+    assert line is not None and len(line.admissible) == 3
+    found = line.complete(lambda: None)
+    assert found is not None and found.condition == (a > 1)
+    line = _parameter_cases(1 / (t**2 - a), t, Integer(0), Integer(1), a > 1)
+    assert line is not None and len(line.admissible) == 1
+    positive = Symbol('a', positive=True)
+    line = _parameter_cases(1 / (t**2 - positive), t, Integer(0), Integer(1), None)
+    assert line is not None and len(line.admissible) == 3
+    # no line for two parameters, a parameter not known real, a parameter in a bound
+    b, c = Symbol('b', real=True), Symbol('c')
+    assert _parameter_cases(1 / (t**2 - a - b), t, Integer(0), Integer(1), None) is None
+    assert _parameter_cases(1 / (t**2 - c), t, Integer(0), Integer(1), None) is None
+    assert _parameter_cases(1 / (t**2 + 1), t, Integer(0), a, None) is None
+
+
+def test_exact_pole_guard() -> None:
+    # #53: complete cases in a real parameter
+    # the guard of Integral(1/(x**2 - a*x + 1), (x, 0, 1)) was (re(a/2 -
+    # sqrt(a**2 - 4)/2) > 1) | (re(...) < 0) | Ne(im(...), 0) for each of
+    # the two poles, on the evidence of one sample: it is a < 2, each cell
+    # of the line of the parameter decided at its sample
+    f = 1 / (x**2 - a * x + 1)
+    integrator = _Integrator(None)
+    key = (f, Integer(0), Integer(1))
+    integrator._singular_points[key] = [a / 2 - sqrt(a**2 - 4) / 2, a / 2 + sqrt(a**2 - 4) / 2]
+    integrator._singular_cache[key] = None
+    assert _pole_guard(integrator, f, x, Integer(0), Integer(1), None) == (a < 2)
+    line = _parameter_cases(f, x, Integer(0), Integer(1), None)
+    assert line is not None
+    line.classify()
+    assert [state.divergent for state in line.states] == [False, False, False, True, True]
+
+
+def test_zeros_of_a_parametric_polynomial() -> None:
+    # #53: complete cases in a real parameter
+    # the zeros of x**2 - a*x + 1 took the solver 5 s under the bounds of
+    # the range (a ConditionSet) and 3 s without them
+    found = _parametric_polynomial_zeros(x**2 - a * x + 1, x)
+    assert found is not None and len(found) == 2
+    for root in found:
+        assert (root**2 - a * root + 1).subs(a, 3).expand() == 0
+    assert _parametric_polynomial_zeros(x**2 - 2, x) is None
+    assert _parametric_polynomial_zeros(exp(x) - a, x) is None
+
+
+def test_quadrature_at_an_integrable_singularity() -> None:
+    # #53: complete cases in a real parameter
+    # the node sqrt(2)/2 of 1/sqrt(x**2 - 1/2) is not a binary number, the
+    # Gauss-Legendre rule does not resolve the singularity, and the
+    # quadrature gave nothing to check the case 0 < a < 1 with
+    f = 1 / sqrt(x**2 - Rational(1, 2))
+    node = sqrt(2) / 2
+    found = _quadrature(f, x, Integer(0), Integer(1), [node], True)
+    assert found is not None
+    expected = complex(mpmath.asinh(1), -mpmath.pi / 2)
+    assert abs(found - expected) < 1e-8
+    # a half-line is cut at the points inside it too
+    g = 1 / ((x + 1) * sqrt(x**2 - 2))
+    found = _quadrature(g, x, Integer(1), oo, [sqrt(2)], True)
+    assert found is not None
+    with mpmath.workdps(25):
+        reference = complex(mpmath.quad(lambda u: 1 / ((u + 1) * mpmath.sqrt(u**2 - 2)),
+                                        [1, mpmath.sqrt(2), 3, 10, 100, mpmath.inf]))
+    assert abs(found - reference) < 1e-7
+
+
+def test_unconditional_continued_value_is_checked() -> None:
+    # #53: complete cases in a real parameter
+    # a plain value of a continuation method was not checked: the wrong
+    # branch without a condition passed
+    f = 1 / (x**2 + a**2 + 1)
+    right = atan(1 / sqrt(a**2 + 1)) / sqrt(a**2 + 1)
+    wrong = (atan(1 / sqrt(a**2 + 1)) - pi) / sqrt(a**2 + 1)
+    zero, one = Integer(0), Integer(1)
+    assert _refuted(ConditionalValue(wrong), f, x, zero, one, None, True)
+    assert not _refuted(ConditionalValue(right), f, x, zero, one, None, True)
+    # (the values of the other methods are proofs)
+    assert not _refuted(ConditionalValue(wrong), f, x, zero, one, None)
+
+
+def test_value_branches_verified_in_their_regions() -> None:
+    # #53: complete cases in a real parameter
+    # verify_numerically gave None when the samples under the assumptions
+    # fell in the unevaluated branch, although every branch which gives a
+    # value agrees in its own region
+    f = 1 / (x**2 - a)
+    zero, one = Integer(0), Integer(1)
+    unevaluated = Integral(f, x, zero, one)
+    right = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0), (unevaluated, true))
+    assert verify_numerically(right, f, x, zero, one) is True
+    both = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0),
+                     ((log(a - sqrt(a)) - log(a + sqrt(a))) / (2 * sqrt(a)), a > 1), (unevaluated, true))
+    assert verify_numerically(both, f, x, zero, one) is True
+    wrong = Piecewise((atan(1 / sqrt(-a)) / sqrt(-a), a < 0),
+                      ((log(a - sqrt(a)) + log(a + sqrt(a))) / (2 * sqrt(a)), a > 1), (unevaluated, true))
+    assert verify_numerically(wrong, f, x, zero, one) is False
+    # a branch which gives a value and could not be confirmed leaves the
+    # answer open
+    thin = and_(a > 5, or_(a < 6, a > 7))
+    assert verify_numerically(Piecewise((unevaluated, thin), (unevaluated, true)), f, x, zero, one) is None
+
+
+def test_cases_substituted_at_a_pole_of_a_branch() -> None:
+    # .subs(a, 0) on the cases of the integral of 1/(t**3 - a) raised
+    # RecursionError: the branch a < 0 has zoo*atan(zoo)*sqrt(3) at a = 0,
+    # a product of zoo and accumulation bounds which the core opened
+    # without end; the integral diverges there and stays unevaluated
+    result = definite_integral(1/(t**3 - a), (t, 0, 1))
+    assert isinstance(result, Piecewise)
+    assert result.subs(a, 0) == Integral(t**(-3), t, Integer(0), Integer(1))
+    # every branch, whatever the order in which subs meets the conditions,
+    # and the branch a < 0 with its terms apart (the form which recursed:
+    # the one above, on a common denominator, did not)
+    for pair in result.args:
+        assert isinstance(pair.expr.subs(a, 0), Expr)
+    c = (-a)**Rational(1, 3)
+    arctangent = sqrt(3)*atan(sqrt(3)*(1 - 2/c)/3)/(3*c**2)
+    apart = log(c + 1)/(3*c**2) - log(c**2 - c + 1)/(6*c**2) - arctangent + sqrt(3)*pi/(18*c**2)
+    at_point = mpmath.mpf(-3)
+    value = numeric_value(apart.subs(a, -3), 80)
+    assert value is not None and abs(value - mpmath.quad(lambda u: 1/(u**3 - at_point), [0, 1])) < 1e-12
+    unevaluated = Integral(1/(t**3 - a), t, Integer(0), Integer(1))
+    assert not arctangent.subs(a, 0).has(a)
+    assert Piecewise((apart, a < 0), (unevaluated, true)).subs(a, 0) == unevaluated.subs(a, 0)
+    assert not apart.subs(a, 0).is_finite
+    want = mpmath.quad(lambda u: 1/(u**3 + 1), [0, 1])
+    found = numeric_value(result.subs(a, -1), 80)
+    assert found is not None and abs(found - want) < mpmath.mpf(10)**(-12)
+
+
+def test_cases_do_not_depend_on_the_load_of_the_machine() -> None:
+    # the case a > 1 of the integral of 1/(t**2 - a) over (0, 1) came out
+    # as (log(sqrt(a) - 1) - log(sqrt(a) + 1))/(2*sqrt(a)) on a free
+    # machine and as (-log(sqrt(a) + 1) + log(Abs(sqrt(a) - 1)))/(2*sqrt(a))
+    # (or with the value of a < 0, or of the methods on the whole line) on
+    # a loaded one: the steps which decide the form (the candidates of a
+    # cell, the simplifications of the last step) ran out of their time
+    # limits, which were those of the wall clock. With forty processes
+    # for each processor and the limits divided by forty the time is that
+    # of a free machine, and the answer must be too
+    from sympy_extras._testing import simulated_load
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.functions import Abs
+    from sympy_extras.settings import configure, settings
+    f = 1/(t**2 - a)
+    clear_cache()
+    # (the limits a fortieth of the unscaled ones, whatever the scale of
+    # the session: without the fix the form with Abs on the machine where
+    # this was written)
+    load = 40*settings.time_scale
+    with simulated_load(load), configure(time_scale=settings.time_scale/load):
+        loaded = definite_integral(f, (t, 0, 1))
+    clear_cache()
+    free = definite_integral(f, (t, 0, 1))
+    assert loaded == free
+    assert isinstance(free, Piecewise) and not free.has(Abs)
+    conditions = [pair.cond for pair in free.args]
+    assert conditions == [a < 0, a > 1, true]
+    assert verify_numerically(free, f, t, Integer(0), Integer(1)) is True

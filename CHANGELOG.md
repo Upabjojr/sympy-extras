@@ -3970,6 +3970,151 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **The answers no longer depend on the load of the machine**: the time
+  limits are in the seconds of `sympy_extras._timeout.clock`, the wall
+  clock less the time the thread was kept waiting for a processor by
+  the other processes (on Linux, the run delay of
+  `/proc/self/schedstat`; elsewhere the wall clock, as before). The
+  case `a > 1` of `definite_integral(1/(t**2 - a), (t, 0, 1))` is
+  `(log(sqrt(a) - 1) - log(sqrt(a) + 1))/(2*sqrt(a))`, as a doctest of
+  `docs/integrals.md` has it, but with twenty-five busy processes for
+  each processor it came out as `(-log(sqrt(a) + 1) + log(Abs(sqrt(a) -
+  1)))/(2*sqrt(a))` in every run: the steps which decide the form (the
+  candidates of a cell of the line of the parameter, `refine` and the
+  other simplifications of `tidy`, the limits of a few seconds inside
+  `ask`) take a thirtieth of their limits on a free machine and ran out
+  of them. With a shorter time more forms appear (the value of the
+  case `a < 0` for both cases, `-atanh(1/sqrt(a))/sqrt(a)` from the
+  methods on the whole line). Now a computation which is kept waiting
+  lasts longer by that and finds what it finds on a free machine; a
+  computation which sleeps is not waiting for a processor, and its
+  limit stays that of the wall clock. `time_limit`, `attempt` and
+  `remaining_time` use the clock, and so do the budgets kept by hand
+  (the cases of a parameter in `integrals.definite`, the special values
+  of `_special_values`, the validated quadrature). **Behaviour change**:
+  on a loaded machine a limit of `n` seconds may last longer than `n`
+  seconds of the wall clock. `sympy_extras._testing.simulated_load`
+  makes the clock of a loaded machine for the tests.
+- `sympy_extras.assumptions.solve`: **complex roots against real
+  bounds**. `solve(x**3 - a, x, [x > 0, x < 1], domain=Reals)` with a
+  positive `a` raised `TypeError: invalid comparison of non-real
+  -a**(1/3)/2 - sqrt(3)*I*a**(1/3)/2` (so did `x**4 - a` and `x**3 +
+  a`): the complex roots were substituted in the bounds, and the core,
+  which knows that they are not real, refuses the comparison as SymPy
+  does. An inequality which cannot be written at a candidate does not
+  hold there, and when real solutions are wanted the candidates are
+  first looked at with the signs the assumptions give to the parameters
+  (flags of the symbols or statements, `a > 0`): those which are not
+  real for any value are dropped, those which are real in a form which
+  does not show it are written by their real part. The answer is
+  `ConditionSet(x, (x > 0) & (x < 1), {a**(1/3)})`, the form of the
+  conditional answers of `solve` (with `cases=True`: `ConditionSet(x, a
+  < 1, ...)`); `solve(x**3 + a, x, domain=Reals)` is `{-a**(1/3)}` (it
+  was the three cube roots written with `(-1)**(1/3)`, two of them not
+  real), `solve(x**4 - a, x, domain=Reals)` is `{-a**(1/4), a**(1/4)}`.
+  With a parameter of unknown sign nothing is compared and the
+  candidates stay in the `ConditionSet`, as before.
+- `sympy_extras.core`: a product of `zoo`, accumulation bounds and a
+  third factor **recursed without end** (`zoo*atan(zoo)*sqrt(3)`,
+  `mul(zoo, AccumBounds(-1, 1), x)`: `RecursionError`; it was met by
+  `.subs(a, 0)` on the cases of `definite_integral(1/(t**3 - a), (t, 0,
+  1))`). The product of `zoo` and the bounds was handed back to `mul` as
+  the coefficient, which opened it again. A coefficient which is not
+  real no longer enters the bounds: `zoo` absorbs the other factors as
+  it does without them and the product with the bounds stays
+  (`zoo*AccumBounds(-1, 1)*sqrt(3)` and `zoo*AccumBounds(-1, 1)*2` are
+  `zoo*AccumBounds(-1, 1)`, in every order of the factors; SymPy answers
+  `zoo`, `zoo*AccumBounds(-1, 1)` or `zoo*AccumBounds(-sqrt(3),
+  sqrt(3))` according to the order, and `zoo` says too much when the
+  bounds hold 0), `nan` absorbs the bounds (`AccumBounds(-1, 1)*nan`
+  was the unevaluated product), `zoo*AccumBounds(-1, 1)*0` is `nan`
+  (the 0 was dropped), two bounds under `zoo` combine, and
+  `mul(x, AccumBounds(0, 1), oo)` is `x*AccumBounds(0, oo)` in every
+  order (`x*oo*AccumBounds(0, 1)` kept `oo*x` apart).
+- `sympy_extras.integrals`: the **cases of a real parameter are
+  complete** (sympy-extras#53). `definite_integral(1/(t**2 - a), (t, 0,
+  1))` with a real `a` gave the value for `a < 0` and left the integral
+  unevaluated for `a > 1`, where it converges
+  (`-atanh(1/sqrt(a))/sqrt(a)`); so did `1/(t**2 - a)` over `(0, 2)` and
+  `(1, oo)`, `t/(t**2 - a)`, `1/(t**2 - a)**2`, `1/sqrt(t**2 - a)`,
+  `log(t**2 - a)`, `1/(a*t - 1)`, `1/(t**2 + a)` for `a < -1`,
+  `1/(t**3 - a)` and `1/(t**4 - a)`. With one real parameter in an
+  integrand built from polynomials by rational powers and logarithms,
+  over a range with rational or infinite ends, the line of the parameter
+  is now cut where a singularity of the integrand enters or leaves the
+  range, where two of them meet or one goes to infinity, and at the
+  bounds of the assumptions (the new module
+  `sympy_extras.integrals.parameterline`: the real roots in the
+  parameter of the values at the ends, the discriminants, the leading
+  coefficients and the resultants of the polynomials whose zeros are the
+  singularities). Between two cuts the singularities keep their position
+  against the range, so that one sample of a cell decides in all of it
+  whether the integral diverges (a singular point of the closed range at
+  which the integrand grows like a pole, an infinite end at which it
+  decays no faster than `1/x`). Each cell in which it converges is
+  integrated under its own condition: by the antiderivative in a
+  positive symbol on a half-line (`a = -s` for `a < 0`, which gives the
+  real form `atan(1/sqrt(-a))/sqrt(-a)`), cut at the integrable
+  singularities inside the range, then by the values of the other cells,
+  by the antiderivative in the parameter under the relations of the
+  cell, and by the methods on the whole line; every value is compared with the quadrature
+  at five samples of its cell (three must confirm it, none refute it). A
+  cut gets the value of a neighbouring cell when it is defined and right
+  there (the interval is then closed), or the integral at the cut as a
+  case of its own (`Eq(a, 0)`), and no case where the integral diverges:
+  `Piecewise((atan(1/sqrt(-a))/sqrt(-a), a < 0), ((log(a - sqrt(a)) -
+  log(a + sqrt(a)))/(2*sqrt(a)), a > 1), (Integral(...), True))`. The
+  methods on the whole line run only when a cell is left without a
+  value, and the cases take at most half of the time limit before
+  them. For the checks, the nodes of the quadrature are kept at the
+  working precision (`definite._mpf` rounded them to the precision of
+  the session: `sqrt(2)/2` was 5e-17 off the singularity the range is
+  cut at, and the quadrature of `1/sqrt(x**2 - 1/2)` was not trusted),
+  the points inside a half-line are nodes too, and with integrable
+  singularities at the nodes the two subdivisions of the tanh-sinh rule
+  decide alone.
+- `sympy_extras.integrals.definite`: the **pole guard is exact and
+  written on the parameter** (sympy-extras#53). The condition which
+  keeps an unplaced pole out of the range was `(re(a/2 - sqrt(a**2 -
+  4)/2) > 1) | (re(a/2 - sqrt(a**2 - 4)/2) < 0) | Ne(im(a/2 - sqrt(a**2
+  - 4)/2), 0)` for each root of `x**2 - a*x + 1`, excluded on the
+  evidence of one sample. With one real parameter and polynomial
+  singularities it is now the union of the cells of the line of the
+  parameter in which the integral does not diverge, each decided at its
+  sample: `a < 2`. The raw form is kept for several parameters, or
+  singularities which are not zeros of polynomials.
+- `sympy_extras.integrals.definite`: **plain values of the continuation
+  methods are checked** (sympy-extras#53). `_refuted` checked the values
+  with a condition or cases only; a value of the Marichev–Adamchik
+  method, of Slater's theorem or of a Mellin transform taken at a point
+  which holds without a condition is now compared with the quadrature at
+  samples of the parameters under the assumptions as well (an eighth of
+  the time limit; a value which cannot be checked is kept). A refuted
+  value is replaced by the cells of the line of the parameter when there
+  is one, and is not returned otherwise.
+- `sympy_extras.integrals.definite.verify_numerically` answers `True`,
+  no longer `None`, for a `Piecewise` value whose branches which give a
+  value each agree with the quadrature at a sample of their own region,
+  when the samples under the assumptions alone fall in the unevaluated
+  branch (sympy-extras#53).
+- `sympy_extras.integrals.definite`: **avoidable costs of the
+  singularities** (sympy-extras#53). The zeros of a polynomial with
+  parameters in its coefficients were asked from the solver under the
+  bounds of the range first, which only answers a `ConditionSet` on
+  them, after seconds spent on their position (9 s for `x**2 - a*x + 1`
+  on `(0, 1)`: 5 s under the bounds, 3 s without them): they are now
+  taken on the whole line at once, by the formulas for a linear or
+  quadratic polynomial with a numeric leading coefficient
+  (`_parametric_polynomial_zeros`). The numerical checks of the last
+  method (the Meijer G-function theorems and the antiderivative at the
+  endpoints) run under the budget of their route: the number of a
+  G-function at a sample of the parameter took 150 s for `log(a*t**2 +
+  1)/(t + 1)**2` over `(0, oo)`, five times the time limit.
+  `1/(t**3 - a)`, `1/(t**4 - a)` and `log(t**2 - a)` over `(0, 2)`,
+  which came back evaluated or not depending on the load of the machine
+  (the methods on the whole line took 9 to 28 s of a limit of 30 s), are
+  settled by the cases of the parameter in 3 to 6 s.
+
 - `sympy_extras.integrals`: a **wrong branch of the Marichev–Slater
   continuation** (sympy-extras#53). `definite_integral(1/(t**2 - a),
   (t, 0, 1))` with a real `a` gave `-(acot(1/sqrt(-a)) + pi/2)/sqrt(-a)`

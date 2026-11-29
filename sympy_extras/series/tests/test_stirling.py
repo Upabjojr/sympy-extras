@@ -2,7 +2,7 @@
 mpmath at large arguments and against known expansions (DLMF 5.11)."""
 from __future__ import annotations
 
-import time
+from sympy_extras._timeout import clock
 from typing import Callable
 
 import mpmath
@@ -45,11 +45,11 @@ def test_central_binomial_coefficient() -> None:
 def test_limit_of_the_central_binomial_coefficient_is_fast() -> None:
     # sympy/sympy#31275 V306, seventh pass: limit(sqrt(n)*binomial(2*n, n)/4**n, n, oo) took 12 s (Gruntz's
     # algorithm on exp(loggamma)); the first term of Stirling's series gives it
-    start = time.time()
+    start = clock()
     assert limit(sqrt(n)*binomial(2*n, n)/4**n, n, oo) == 1/sqrt(pi)
     assert limit(factorial(n)/(sqrt(2*pi*n)*(n/E)**n), n, oo) == 1
     assert limit(gamma(x + Rational(1, 2))/(sqrt(x)*gamma(x)), x, oo) == 1
-    assert time.time() - start < 2*settings.time_scale
+    assert clock() - start < 2*settings.time_scale
     assert limit(gamma(n)/3**n, n, oo) == oo and limit(binomial(2*n, n)/5**n, n, oo) == 0
     assert limit(gamma(n)/n**n, n, oo) == 0 and limit(2**n/gamma(n/2), n, oo) == 0
     assert limit(gamma(n + a)/(gamma(n)*n**a), n, oo) == 1

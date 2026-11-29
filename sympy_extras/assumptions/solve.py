@@ -351,8 +351,71 @@ def _low_degree(f: Expr, x: Symbol) -> bool:
 def _holds_at(formula: Boolean, values: dict[Basic, Basic], facts: Facts) -> Truth:
     """Whether the formula holds at the values, under the facts about the
     remaining symbols."""
-    instance = normalize(to_boolean(formula._xreplace_evaluated(values)))
+    instance = _instance(formula, values)
+    if instance is None:
+        return None
     return _evaluate(instance, facts)
+
+
+def _instance(formula: Boolean, values: dict[Basic, Basic]) -> Optional[Boolean]:
+    """The formula at the values, in normal form. A value which is known
+    not to be real makes an inequality an error of the core (``I > 0``:
+    ``TypeError``, as in SymPy): an inequality among the conjuncts which
+    cannot be written at the values does not hold there, and the formula
+    is false (the bug: the complex cube roots of a positive ``a`` against
+    ``x > 0`` raised the error out of ``solve``); ``None`` when the
+    inequality is deeper in the formula."""
+    try:
+        return normalize(to_boolean(formula._xreplace_evaluated(values)))
+    except TypeError:
+        pass
+    parts: list[Boolean] = []
+    for c in conjuncts(formula):
+        try:
+            parts.append(to_boolean(c._xreplace_evaluated(values)))
+        except TypeError:
+            if isinstance(c, (Gt, Ge, Lt, Le)):
+                return false
+            return None
+    return normalize(and_(*parts))
+
+
+def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
+    """A candidate for a real solution: ``None`` when ``e`` is known not
+    to be real for every value of its symbols under the facts, its real
+    part when it is known to be real in a form which does not show it,
+    ``e`` itself otherwise. The core decides, with the symbols replaced
+    by symbols which carry the signs the facts give them: of the cube
+    roots of ``-a`` for a positive ``a``, ``(-1)**(1/3)*a**(1/3)`` is
+    not real and ``-(-1)**(1/3)*a**(1/3)/2 + (-1)**(5/6)*sqrt(3)*a**(1/3)/2``
+    is ``-a**(1/3)``."""
+    if e.is_extended_real is False:
+        return None
+    symbols = [s for s in e.free_symbols if isinstance(s, Symbol)]
+    if not symbols or len(symbols) != len(e.free_symbols) or any(s not in facts.real for s in symbols):
+        return e
+    forward: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    for s in symbols:
+        if s.is_positive is True or _evaluate(normalize(s > 0), facts) is True:
+            d = Dummy(s.name, positive=True)
+        elif s.is_negative is True or _evaluate(normalize(s < 0), facts) is True:
+            d = Dummy(s.name, negative=True)
+        else:
+            return e
+        forward[s] = d
+        back[d] = s
+    signed = as_expr(e._xreplace_evaluated(forward))
+    if signed.is_extended_real is not None:
+        return e if signed.is_extended_real else None
+    parts = attempt(lambda: signed.as_real_imag(), settings.timeout, native=True)
+    if parts is None:
+        return e
+    if parts[1].is_zero is False:
+        return None
+    if parts[1].is_zero is True:
+        return as_expr(parts[0].xreplace(back))
+    return e
 
 
 def _reliable_value(e: Expr, digits: int) -> Optional[Expr]:
@@ -427,11 +490,16 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     kept: list[Expr] = []
     undecided: list[Expr] = []
     for e in elements:
-        if real and _clearly_not_real(e):
-            continue
+        if real:
+            if _clearly_not_real(e):
+                continue
+            real_form = _real_form(e, facts)
+            if real_form is None:
+                continue
+            e = real_form
         if formula is not true:
-            at_point = normalize(to_boolean(formula._xreplace_evaluated({x: e})))
-            if _evaluate(at_point, facts) is False or _numeric_root(at_point) is False:
+            at_point = _instance(formula, {x: e})
+            if at_point is not None and (_evaluate(at_point, facts) is False or _numeric_root(at_point) is False):
                 continue
         value = _holds_at(condition, {x: e}, facts)
         if value is None and real and _not_real_where_condition_fails(e, x, condition, facts):

@@ -97,3 +97,52 @@ def test_negative_even_power_around_zero() -> None:
     values = [Rational(k, 100)**(-2) for k in range(-100, 301) if k != 0]
     assert Rational(1, 9) in values and Integer(1) in values
     assert all((v - Rational(1, 9)).is_nonnegative is True for v in values)
+
+
+def test_zoo_times_bounds_times_a_factor() -> None:
+    # zoo*AccumBounds(-pi/2, pi/2)*sqrt(3) (zoo*atan(zoo)*sqrt(3), met by the
+    # substitution of a = 0 in a case of an integral) raised RecursionError:
+    # the product zoo*bounds was handed back to mul as the coefficient,
+    # which opened it again without end
+    from sympy_extras.core import Integer, mul, nan, oo, sqrt, zoo
+    from sympy_extras.core import pi as core_pi
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.functions import atan
+    quarter = AccumBounds(-core_pi/2, core_pi/2)
+    assert atan(zoo) == quarter
+    assert zoo*atan(zoo)*sqrt(3) == Mul(quarter, zoo)
+    unit = AccumBounds(-1, 1)
+    kept = Mul(unit, zoo)
+    # the bounds hold 0, where zoo*0 is nan: the product stays (SymPy has
+    # zoo for zoo*AccumBounds(-1, 1)*2 and the product for
+    # sqrt(3)*zoo*AccumBounds(-1, 1))
+    assert zoo*unit == kept and unit*zoo == kept
+    assert zoo*unit*2 == kept
+    assert zoo*unit*sqrt(3) == kept
+    assert sqrt(3)*(zoo*unit) == kept
+    assert sqrt(3)*zoo*unit == kept
+    assert mul(zoo, unit, sqrt(3)) == kept
+    assert mul(sqrt(3), unit, zoo) == kept
+    assert mul(2, unit, zoo) == kept and mul(unit, zoo, -2) == kept
+    assert zoo*unit*zoo == kept
+    # every order of the factors with a symbol gives one product
+    with_symbol = [mul(zoo, unit, Q), mul(unit, zoo, Q), mul(Q, unit, zoo), unit*zoo*Q, zoo*unit*Q, Q*zoo*unit,
+                   mul(Q, unit, zoo, 2), Q*(zoo*unit), zoo*unit*Q*sqrt(3)]
+    assert all(e == with_symbol[0] for e in with_symbol)
+    assert with_symbol[0].has(unit) and with_symbol[0].has(zoo) and with_symbol[0].has(Q)
+    assert with_symbol[0].subs(Q, 2) == kept
+    assert with_symbol[0].subs(Q, 0) == nan
+    # two bounds combine under zoo; 0 and nan decide
+    assert zoo*unit*AccumBounds(2, 3) == Mul(AccumBounds(-3, 3), zoo)
+    assert AccumBounds(2, 3)*(zoo*unit) == Mul(AccumBounds(-3, 3), zoo)
+    assert zoo*unit*0 == nan and mul(0, unit, zoo) == nan
+    assert nan*unit == nan and unit*nan == nan and mul(nan, unit, Q) == nan
+    # the real infinities scale the bounds as before, in any order
+    assert oo*AccumBounds(0, 1) == AccumBounds(0, oo)
+    assert oo*AccumBounds(0, 1)*sqrt(2) == AccumBounds(0, oo)
+    assert -oo*AccumBounds(0, 1)*sqrt(2) == AccumBounds(-oo, 0)
+    assert mul(oo, AccumBounds(0, 1), sqrt(2)) == mul(AccumBounds(0, 1), sqrt(2), oo)
+    assert mul(Q, AccumBounds(0, 1), oo) == mul(oo, Q, AccumBounds(0, 1)) == Mul(AccumBounds(0, oo), Q)
+    assert mul(2, unit, Q, 3) == Mul(AccumBounds(-6, 6), Q)
+    assert mul(0, unit, Q) == Integer(0)
