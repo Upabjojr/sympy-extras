@@ -137,10 +137,15 @@ def test_asymptotic_series_need_no_bridge() -> None:
     expected = {
         s.besseli(2, 1 / w): 'sqrt(2)*(sqrt(w) - 15*w**(3/2)/8 + 105*w**(5/2)/128 + 315*w**(7/2)/1024 '
                              '+ O(w**(9/2)))*exp(1/w)/(2*sqrt(pi))',
-        _besseli(1, 1 / w): 'sqrt(2)*sqrt(pi)*(-105*w**(7/2)/1024 - 15*w**(5/2)/128 - 3*w**(3/2)/8 + sqrt(w))/2 '
+        # (the factor 1/sqrt(2*pi) of besseli above: this helper is exp(-z)*besseli(nu, z). SymPy 1.14 has
+        # sqrt(pi/2), the factor of besselk, and the test had it: the limit of sqrt(x)*exp(-x)*besseli(1, x)
+        # at oo was sqrt(pi/2) for 1/sqrt(2*pi), see test_limits_of_functions_met_in_closed_forms)
+        _besseli(1, 1 / w): 'sqrt(2)*(-105*w**(7/2)/1024 - 15*w**(5/2)/128 - 3*w**(3/2)/8 + sqrt(w))/(2*sqrt(pi)) '
                             '+ O(w**(9/2))',
-        _besselk(0, 1 / w): 'sqrt(2)*sqrt(pi)*sqrt(w)/2 - sqrt(2)*sqrt(pi)*w**(3/2)/16 + 9*sqrt(2)*sqrt(pi)*w**(5/2)/256 '
-                            '- 75*sqrt(2)*sqrt(pi)*w**(7/2)/2048 + O(w**4)'}
+        # (the same terms as before, now by the expansion of the helper: at the order 0 the helper was
+        # written exp(z)*besselk(0, z) first, SymPy's test of the order for the argument)
+        _besselk(0, 1 / w): 'sqrt(2)*sqrt(pi)*(-75*w**(7/2)/1024 + 9*w**(5/2)/128 - w**(3/2)/8 + sqrt(w))/2 '
+                            '+ O(w**(9/2))'}
     for e, text in expected.items():
         native = expr_from_sympy(e)
         assert isinstance(native, Expr)

@@ -186,13 +186,17 @@ def trig_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     integer there), ``at_multiple(n, lt)`` the leading term from the one
     ``lt`` of ``arg - shift(n)``."""
     arg = node.args[0]
+    from sympy_extras.core.accumbounds import AccumBounds
     x0 = _value_at_zero(arg, x)
+    if isinstance(x0, ComplexInfinity) or x0.has(AccumBounds):
+        # not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
+        # tends to pi/2 from the right; the limit of cos(atan(x)/2) at oo was AccumBounds(sqrt(2)/2, 1)
+        # (SymPy 1.14 answers the same) and is sqrt(2)/2
+        x0 = arg.limit(x, Integer(0), dir=_limit_dir(cdir))
     k = multiple(x0)
     if k.is_integer is True:
         lt = add(arg, mul(Integer(-1), shift(k))).as_leading_term(x)
         return at_multiple(k, lt)
-    if isinstance(x0, ComplexInfinity):
-        x0 = arg.limit(x, Integer(0), dir=_limit_dir(cdir))
     if isinstance(x0, (Infinity, NegativeInfinity)):
         return _accum_bounds(node, x, logx, cdir)
     return node._rebuilt([x0]) if x0.is_finite is True else node

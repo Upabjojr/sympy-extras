@@ -357,7 +357,9 @@ class BesselIs(DefinedFunction):
         if isinstance(args0[1], (Infinity, NegativeInfinity)):
             nu, z = self._args
             terms, o = _bessel_asymptotic_terms(nu, z, n, x, Integer(2))
-            return add(mul(sqrt(pi / 2), add(*terms)), o)
+            # exp(-z)*besseli(nu, z) = (1 + ...)/sqrt(2*pi*z) (DLMF 10.40.1). SymPy 1.14 has the factor
+            # sqrt(pi/2) of besselk here: its limit of sqrt(x)*exp(-x)*besseli(1, x) at oo is sqrt(pi/2)
+            return add(mul(div(ONE, sqrt(2 * pi)), add(*terms)), o)
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def rewrite_intractable(self, args: tuple[Expr, ...]) -> Expr:
@@ -367,9 +369,11 @@ class BesselIs(DefinedFunction):
 
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        # SymPy takes the limit of the order (its first argument)
+        # at an argument which tends to 0 (SymPy 1.14 takes the limit of the order, its first argument: the
+        # function of order 0 was then written exp(-z)*besseli(0, z) at an infinite z, which has no series,
+        # and SymPy's limit of sqrt(x)*exp(-x)*besseli(0, x) at oo does not end)
         from sympy_extras.core.function import Application
-        if self._args[0].limit(x, Integer(0)).is_zero:
+        if self._args[1].limit(x, Integer(0)).is_zero:
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
 
@@ -407,7 +411,7 @@ class BesselKs(DefinedFunction):
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besselk._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.core.function import Application
-        if self._args[0].limit(x, Integer(0)).is_zero:
+        if self._args[1].limit(x, Integer(0)).is_zero:
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
 

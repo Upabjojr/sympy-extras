@@ -51,16 +51,20 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import GoldenRatio, Infinity, Integer, NegativeInfinity, Rational
+from sympy_extras.core.numbers import (ComplexInfinity, GoldenRatio, Infinity, Integer, NaN, NegativeInfinity,
+                                       Rational)
 from sympy_extras.core.power import Pow
+from sympy_extras.core.relational import eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial, Subfactorial
 from sympy_extras.functions.combinatorial.numbers import Fibonacci
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
+from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin, cos, sin
 from sympy_extras.functions.special.gamma_functions import Gamma
 from sympy_extras._numeric import reliable_value
+from sympy_extras.concrete.fouriersums import Wave, alternating_sign, waves_of_product
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
@@ -207,6 +211,7 @@ class _Sums:
 def _split_sums(expr: Expr, n: Symbol) -> _Sums:
     from sympy_extras.concrete.convergence import is_convergent
     from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.concrete.fouriersums import fourier_series_sum
     rules: dict[Basic, Basic] = {}
     values: dict[Dummy, Expr] = {}
     undecided = False
@@ -226,15 +231,26 @@ def _split_sums(expr: Expr, n: Symbol) -> _Sums:
             if moving is None:
                 undecided = True
                 continue
-            limit_value = Dummy('s')
-            rules[node] = moving.factor*limit_value
-            values[limit_value] = moving.value
+            pieces: list[Expr] = []
+            for piece in moving:
+                limit_value = Dummy('s')
+                pieces.append(piece.factor*limit_value)
+                values[limit_value] = piece.value
+            rules[node] = add(*pieces)
             continue
         if lower.has(n) or f.has(n) or _has_sum(f) or not upper.has(n) or lower.is_integer is not True:
             undecided = True
             continue
         if not isinstance(_limit_inf(upper, n), Infinity):
             undecided = True
+            continue
+        # a trigonometric series with a closed form (a Fourier series of a Bernoulli polynomial): its
+        # convergence is not decided below with a symbol in the frequency, and it has no other closed form
+        series = fourier_series_sum(f, k, lower)
+        if series is not None and not series.has(Infinity, NegativeInfinity, ComplexInfinity, NaN):
+            constant = Dummy('s')
+            rules[node] = constant
+            values[constant] = series
             continue
         verdict = attempt(lambda: is_convergent(f, k, None, lower), settings.timeout, native=True)
         if verdict is None:
@@ -273,10 +289,10 @@ class _MovingSum:
         self.value: Final[Expr] = value
 
 
-def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
     """``Sum(f, (k, lower, upper))`` whose summand or lower limit has
-    ``n``, as a factor times a convergent sequence; ``None`` when it is
-    not found.
+    ``n``, as a sum of factors times convergent sequences; ``None`` when
+    it is not found.
 
     The terms of a convergent series between two limits which tend to
     infinity tend to 0 (Cauchy's criterion): ``Sum(1/k**2, (k, n, 2*n))``.
@@ -287,18 +303,128 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     neighbourhood of ``[a, b]`` (on ``[a, b]`` when every ``k/n`` lies in
     it), this tends to the integral of ``g`` over ``[a, b]``:
     ``Sum(1/k, (k, n, 2*n))`` and ``Sum(1/(n + k), (k, 1, n))`` tend to
-    ``log(2)``.
+    ``log(2)``. ``g`` may have real parameters when it is continuous at
+    every value of them: ``Sum(sin(k*x/n)/n, (k, 1, n))`` tends to the
+    integral of ``sin(x*t)`` over ``[0, 1]``, with its cases in ``x``.
+
+    A Riemann sum with waves of a frequency which does not depend on
+    ``n`` (:func:`_oscillating_sum`).
     """
     from sympy_extras.concrete.convergence import is_convergent
     if k == n or k in lower.free_symbols or k in upper.free_symbols:
         return None
     if not f.has(n) and isinstance(_limit_inf(lower, n), Infinity) and isinstance(_limit_inf(upper, n), Infinity):
         if attempt(lambda: is_convergent(f, k, None, 1), settings.timeout, native=True) is True:
-            return _MovingSum(Integer(1), Integer(0))
+            return [_MovingSum(Integer(1), Integer(0))]
     found = _riemann_sum(f, k, lower, upper, n)
-    if found is None:
-        found = _squeezed_sum(f, k, lower, upper, n)
-    return found
+    if found is not None:
+        return [found]
+    waves = _oscillating_sum(f, k, lower, upper, n)
+    if waves is not None:
+        return waves
+    found = _squeezed_sum(f, k, lower, upper, n)
+    return None if found is None else [found]
+
+
+def _is_fast_wave(node: Basic, k: Symbol, n: Symbol) -> bool:
+    """Whether ``node`` is a sine or cosine of ``alpha*k + beta`` with a
+    real ``alpha`` which has neither ``k`` nor ``n`` and is not the
+    number zero, and a real ``beta`` without ``k`` and ``n``."""
+    if not isinstance(node, (Sin, Cos)):
+        return False
+    argument = as_expr(node.args[0])
+    if k not in argument.free_symbols:
+        return False
+    alpha = argument.diff(k)
+    beta = as_expr(argument.subs(k, 0))
+    if alpha.has(k) or alpha.has(n) or alpha.is_real is not True or beta.has(n) or beta.is_real is not True:
+        return False
+    if alpha.is_zero is True or (alpha.is_zero is None and not alpha.free_symbols):
+        return False
+    return (argument - alpha*k - beta).expand() == 0
+
+
+def _mean_of_wave(wave: Wave) -> Optional[Expr]:
+    """The mean of ``sin(alpha*k + beta)`` or ``cos(alpha*k + beta)`` over
+    the integers ``k``: 0 when ``alpha`` is no multiple of ``2*pi`` (the
+    partial sums are bounded, Lagrange's identities), the constant value
+    of the wave at a multiple; with a symbol in ``alpha`` the two cases.
+    ``None`` when it is not decided which holds for a number."""
+    constant = sin(wave.beta) if wave.sine else cos(wave.beta)
+    half = sin(wave.alpha/2)
+    if half.is_zero is True:
+        return constant
+    if half.is_zero is False:
+        return Integer(0)
+    if not wave.alpha.free_symbols:
+        return None
+    if constant == 0:
+        return Integer(0)
+    return piecewise((constant, eq(half, 0)), (Integer(0), True))
+
+
+def _oscillating_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
+    """A Riemann sum with waves: ``f`` a polynomial in sines and cosines
+    of ``alpha*k + beta`` (``alpha`` real, without ``n``) and in
+    ``(-1)**k`` whose coefficients ``h(k, n)`` are summands of Riemann
+    sums, ``n*h(n*x, n) = c(n)*g(x)`` (:func:`_riemann_data`). The
+    products of waves are written as sums of waves ``w``
+    (:func:`~sympy_extras.concrete.fouriersums.waves_of_product`), and
+
+    ``sum(w(k)*g(k/n))/n -> mean(w)*integral(g)``
+
+    with the mean of :func:`_mean_of_wave`: the wave less its mean has
+    bounded partial sums ``W``, and by Abel's summation the sum of
+    ``w(k)*p(k/n)`` is at most ``W`` times the variation of ``p`` plus
+    its last value, for a polynomial ``p`` which approximates the
+    continuous ``g`` uniformly; next to a singular end of an improper
+    integral ``g`` is monotone and the bound is ``2*W*max(abs(g(k/n)))/n``,
+    which tends to 0 (:func:`_improper_riemann_sum`).
+    ``Sum((-1)**k*exp(k/n)/n, (k, 1, n))`` and ``Sum(cos(k)*k/n**2, (k, 1,
+    n))`` tend to 0, ``Sum(cos(k*x)/n, (k, 1, n))`` to 1 where ``x`` is a
+    multiple of ``2*pi`` and to 0 elsewhere. ``None`` when ``f`` is not
+    of this kind."""
+    waves: list[Expr] = [node for node in sorted(f.atoms(Sin, Cos), key=str)
+                         if isinstance(node, Expr) and _is_fast_wave(node, k, n)]
+    waves += [node for node in sorted(f.atoms(Pow), key=str)
+              if isinstance(node, Expr) and alternating_sign(node, k) is not None and not node.has(n)]
+    if not waves:
+        return None
+    names = [Dummy('w') for _ in waves]
+    hidden: dict[Basic, Basic] = {wave: name for wave, name in zip(waves, names)}
+    shown: dict[Basic, Basic] = {name: wave for wave, name in zip(waves, names)}
+    by_monomial: dict[Expr, Expr] = {}
+    for term in Add.make_args(as_expr(f.xreplace(hidden)).expand()):
+        coefficient, monomial = term.as_independent(*names, as_Add=False)
+        if monomial.is_polynomial(*names) is not True:
+            return None
+        by_monomial[monomial] = by_monomial.get(monomial, Integer(0)) + coefficient
+    found: list[_MovingSum] = []
+    for monomial, h in by_monomial.items():
+        if h == 0:
+            continue
+        factors = [as_expr(factor.xreplace(shown)) for factor in Mul.make_args(monomial)]
+        product = waves_of_product([factor for factor in factors if factor != 1], k)
+        if product is None:
+            return None
+        means: list[Expr] = []
+        for weight, wave in product:
+            mean = weight if wave is None else _mean_of_wave(wave)
+            if mean is None:
+                return None
+            means.append(mean if wave is None else weight*mean)
+        mean_value = add(*means)
+        data = _riemann_data(h, k, lower, upper, n)
+        if data is None:
+            return None
+        if mean_value == 0 and data.proper:
+            found.append(_MovingSum(data.factor, Integer(0)))
+            continue
+        value = _riemann_value(data)
+        if value is None:
+            return None
+        found.append(_MovingSum(data.factor, mean_value*value))
+    return found if found else [_MovingSum(Integer(1), Integer(0))]
 
 
 def _squeezed_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
@@ -332,11 +458,24 @@ def _squeezed_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Op
     return _MovingSum(count*first, Integer(1))
 
 
-def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
-    """The Riemann sum of :func:`_moving_sum`."""
+class _RiemannData:
+    """A summand ``f(k, n) = factor(n)*g(k/n)/n`` whose sums over the
+    points ``k/n`` tend to ``factor`` times the integral of ``g`` over
+    ``(a, b)``; ``proper`` when ``g`` is continuous on the closed interval
+    (on a neighbourhood of it when points lie outside)."""
+
+    def __init__(self, factor: Expr, g: Expr, x: Dummy, a: Expr, b: Expr, proper: bool) -> None:
+        self.factor: Final[Expr] = factor
+        self.g: Final[Expr] = g
+        self.x: Final[Dummy] = x
+        self.a: Final[Expr] = a
+        self.b: Final[Expr] = b
+        self.proper: Final[bool] = proper
+
+
+def _riemann_data(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_RiemannData]:
+    """The Riemann sum of :func:`_moving_sum`, before its integral."""
     from sympy_extras.assumptions.analysis import _continuous_on
-    from sympy_extras.integrals.definite import definite_integral
-    from sympy_extras.integrals.integral import is_unevaluated
     from sympy_extras.sets.sets import interval
     a = _limit_inf(lower/n, n)
     b = _limit_inf(upper/n, n)
@@ -351,7 +490,9 @@ def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opt
             break
     else:
         return None
-    if g.free_symbols - {x}:
+    # real parameters: the sums converge at every value of them when g is continuous in x at every one
+    parameters = g.free_symbols - {x}
+    if any(not isinstance(s, Symbol) or s.is_real is not True for s in parameters):
         return None
     # the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
     inside = True
@@ -361,15 +502,42 @@ def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opt
             inside = False
     margin_ = Integer(0) if inside else Rational(1, 1000)
     domain = interval(a - margin_, b + margin_)
+    proper = True
     if attempt(lambda: _continuous_on(g, x, domain), settings.timeout, native=True) is not True:
-        if not _improper_riemann_sum(g, x, a, b, lower - a*n, b*n - upper):
+        if parameters or not _improper_riemann_sum(g, x, a, b, lower - a*n, b*n - upper):
             return None
+        proper = False
+    return _RiemannData(factor, g, x, a, b, proper)
+
+
+def _riemann_value(data: _RiemannData) -> Optional[Expr]:
+    """The integral of the Riemann sum, ``None`` when it is not found (or
+    is not finite)."""
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    g, x, a, b = data.g, data.x, data.a, data.b
     if a == b:
-        return _MovingSum(factor, Integer(0))
+        return Integer(0)
     value = attempt(lambda: definite_integral(g, (x, a, b)), settings.timeout, native=True)
-    if value is None or is_unevaluated(value) or value.has(x) or not value.is_number or value.is_finite is not True:
+    if value is None or is_unevaluated(value) or value.has(x):
         return None
-    return _MovingSum(factor, value)
+    if value.has(Infinity, NegativeInfinity, ComplexInfinity, NaN):
+        return None
+    if g.free_symbols - {x}:
+        # the integral of a function which is continuous on [a, b] at every value of the parameters
+        return value if data.proper else None
+    if not value.is_number or value.is_finite is not True:
+        return None
+    return value
+
+
+def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+    """The Riemann sum of :func:`_moving_sum`."""
+    data = _riemann_data(f, k, lower, upper, n)
+    if data is None:
+        return None
+    value = _riemann_value(data)
+    return None if value is None else _MovingSum(data.factor, value)
 
 
 def _improper_riemann_sum(g: Expr, x: Dummy, a: Expr, b: Expr, below: Expr, above: Expr) -> bool:
@@ -791,10 +959,31 @@ def _stolz_cesaro(expr: Expr, n: Symbol) -> Optional[Expr]:
     return None
 
 
+def _fourier_series(expr: Expr, n: Symbol) -> Optional[Expr]:
+    """The limit of ``Sum(f(k), (k, a, n))`` by itself when it is a
+    trigonometric series with a closed form
+    (:func:`~sympy_extras.concrete.fouriersums.fourier_series_sum`):
+    ``Sum(cos(k*x)/k, (k, 1, n))`` tends to ``-log(2*abs(sin(x/2)))``, and
+    to infinity where ``x`` is a multiple of ``2*pi``. ``None`` for
+    another expression."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.concrete.fouriersums import fourier_series_sum
+    if not isinstance(expr, Sum) or len(expr.limits) != 1:
+        return None
+    k, lower, upper = expr.limits[0]
+    if upper != n or expr.function.has(n) or k == n:
+        return None
+    return fourier_series_sum(expr.function, k, lower)
+
+
 # PORTED FROM SYMPY: sympy/series/limitseq.py:_limit_seq
 def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]:
     if _has_sum(expr):
-        # not SymPy's: the sums which are factors by their last terms
+        # not SymPy's: a trigonometric series by itself, with the cases where it diverges
+        series = _fourier_series(expr, n)
+        if series is not None:
+            return series
+        # the sums which are factors by their last terms
         equivalent = _asymptotic_factors(expr, n, depth)
         if equivalent is not None and not _has_sum(equivalent):
             result = _limit_inf(equivalent.gammasimp(generic=True), n)

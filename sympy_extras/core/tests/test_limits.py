@@ -207,4 +207,207 @@ def test_limits_of_hypergeometric_functions_through_their_closed_forms() -> None
     assert limit(exp(-x)*hyper([1], [2], x), x, oo) == 0
     # where there is no closed form the limit stays
     assert isinstance(limit(hyper([1, x], [2], Rational(1, 3)), x, oo), Limit)
-    assert isinstance(limit(hyper([Rational(1, 3), Rational(1, 5)], [Rational(1, 7)], -x), x, oo), Limit)
+    assert isinstance(limit(hyper([1], [x], x), x, oo), Limit)
+    # (without a closed form: 0 since the behaviour at infinity is known, see
+    # test_hypergeometric_functions_by_their_behaviour_at_infinity; a Limit before)
+    assert limit(hyper([Rational(1, 3), Rational(1, 5)], [Rational(1, 7)], -x), x, oo) == 0
+
+
+def test_hypergeometric_functions_at_the_singular_point_1() -> None:
+    # limit(hyper((1, 1), (3,), x), x, 1, '-') was zoo (SymPy 1.14 too): the function was its own leading term at
+    # the singular point and its series there was the one by the derivatives, 2 + zoo*x. By the excess
+    # s = sum(bq) - sum(ap): the value at 1 (Gauss for a 2F1), -C*log(1 - z), C*gamma(-s)*(1 - z)**s
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import gamma, hyper, log
+    x = Symbol('x')
+    half, third = Rational(1, 2), Rational(1, 3)
+    assert limit(hyper((1, 1), (3,), x), x, 1, '-') == 2
+    assert abs(mpmath.hyp2f1(1, 1, 3, 1 - mpmath.mpf(10)**-12) - 2) < 1e-9
+    assert limit(hyper((-half, half), (1,), x), x, 1, '-') == 2/pi
+    assert abs(mpmath.hyp2f1(-0.5, 0.5, 1, 1 - mpmath.mpf(10)**-12) - 2/mpmath.pi) < 1e-9
+    assert limit(hyper((1, 1, 1), (2, 2), x), x, 1, '-') == pi**2/6
+    assert abs(mpmath.hyper([1, 1, 1], [2, 2], 1 - mpmath.mpf(10)**-12) - mpmath.pi**2/6) < 1e-9
+    found = limit(hyper((third, half), (2,), x), x, 1, '-')
+    assert abs(complex(found.evalf(20)) - complex(mpmath.hyp2f1(mpmath.mpf(1)/3, 0.5, 2, 1))) < 1e-12
+    # without a closed form the value at 1 is the function there (no numerical value is asked of a sum of
+    # positive terms: mpmath takes 50 s for this one)
+    assert limit(hyper((half, half, half), (1, 1), x), x, 1, '-') == hyper((half, half, half), (1, 1), 1)
+    # the divergent ones: zoo before for the first, 0 for the second (SymPy: zoo and 0), a Limit for the others
+    assert limit(hyper((half, half), (1,), x), x, 1, '-') == oo
+    assert limit(sqrt(1 - x)*hyper((1, 1), (3*half,), x), x, 1, '-') == pi/2
+    assert abs(mpmath.sqrt(mpmath.mpf(10)**-12)*mpmath.hyp2f1(1, 1, 1.5, 1 - mpmath.mpf(10)**-12) - mpmath.pi/2) < 1e-4
+    assert limit(hyper((half, half), (1,), x)/log(1 - x), x, 1, '-') == -1/pi
+    with mpmath.workdps(330):
+        w = mpmath.mpf(10)**-300
+        assert abs(mpmath.hyp2f1(0.5, 0.5, 1, 1 - w)/mpmath.log(w) + 1/mpmath.pi) < 5e-3
+    assert limit((1 - x)*hyper((2, 2, 1), (1, 3), x), x, 1, '-') == 2
+    assert limit((1 - x)**third*hyper((-half, third, 2), (half, 1), x), x, 1, '-') == -half
+    with mpmath.workdps(40):
+        w = mpmath.mpf(10)**-16
+        assert abs(w**(mpmath.mpf(1)/3)*mpmath.hyper([-0.5, mpmath.mpf(1)/3, 2], [0.5, 1], 1 - w) + 0.5) < 1e-4
+    assert limit(hyper((1, 1), (2,), 1 - 1/x)/log(x), x, oo) == 1
+    # a power of the function, and the functions which are no factors: by their closed forms, or not at all
+    assert limit((1 - x)*hyper((1, 1), (3*half,), x)**2, x, 1, '-') == pi**2/4
+    assert limit(x*hyper((half, 1), (3*half,), x**2) - log((1 + x)/(1 - x))/2, x, 1, '-') == 0
+    assert isinstance(limit(hyper((half, half), (1,), x) + log(1 - x)/pi, x, 1, '-'), Limit)
+    # from above the function is on its cut: by the closed form when it has the values of the function there
+    # (the function is continuous at 1 for a positive excess; zoo before)
+    assert limit(hyper((1, third), (2,), x), x, 1, '+') == 3*half
+    assert abs(mpmath.hyp2f1(1, mpmath.mpf(1)/3, 2, 1 + mpmath.mpf(10)**-9) - 1.5) < 1e-5
+    # the behaviour itself
+    t = Symbol('t', positive=True)
+    from sympy_extras.functions.special.hyper import Hyper
+    assert Hyper((1, 2), (2,), 1 - t).behaviour_at_one(t) == 1/t
+    assert Hyper((half, half), (1,), 1 - t).behaviour_at_one(t) == -log(t)/pi
+    assert Hyper((1, 1), (3,), 1 - t).behaviour_at_one(t) == 2
+    assert Hyper((1, 2), (4,), 1 - t).behaviour_at_one(t) == gamma(4)*gamma(1)/(gamma(3)*gamma(2))
+    assert Hyper((1, t), (2,), 1 - t).behaviour_at_one(t) is None and Hyper((1,), (2,), 1 - t).behaviour_at_one(t) is None
+
+
+def test_hypergeometric_functions_by_their_behaviour_at_infinity() -> None:
+    # the limits of products with a hypergeometric function without a closed form, or whose closed form has a
+    # function with an unknown limit, stayed or were wrong: the function is replaced by an equivalent one
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import exp, gamma, hyper, log
+    x = Symbol('x')
+    half, third, quarter = Rational(1, 2), Rational(1, 3), Rational(1, 4)
+    big = mpmath.mpf(10)**8
+    # p = q + 1 at -oo: the least upper parameter
+    assert limit(sqrt(x)*hyper((half, half), (1,), -x)/log(x), x, oo) == 1/pi
+    huge = mpmath.mpf(10)**300
+    assert abs(mpmath.sqrt(huge)*mpmath.hyp2f1(0.5, 0.5, 1, -huge)/mpmath.log(huge) - 1/mpmath.pi) < 5e-3
+    # AccumBounds(sqrt(2)/2, 1) before, through cos(atan(sqrt(x))/2) of the closed form
+    found = limit(x**quarter*hyper((quarter, 3*quarter), (half,), -x), x, oo)
+    assert abs(complex(found.evalf(20)) - mpmath.sqrt(2)/2) < 1e-12
+    assert abs(big**0.25*mpmath.hyp2f1(0.25, 0.75, 0.5, -big) - mpmath.sqrt(2)/2) < 1e-3
+    # 0 before, through polylog(2, -x) of the closed form
+    assert limit(x*hyper((1, 1, 1), (2, 2), -x)/log(x)**2, x, oo) == half
+    assert abs(huge*mpmath.hyper([1, 1, 1], [2, 2], -huge)/mpmath.log(huge)**2 - 0.5) < 1e-4
+    found = limit(x**third*hyper((third, 2*third), (3*half,), -x), x, oo)
+    expected = mpmath.gamma(1.5)*mpmath.gamma(mpmath.mpf(1)/3)/(mpmath.gamma(mpmath.mpf(2)/3)*mpmath.gamma(mpmath.mpf(7)/6))
+    assert abs(complex(found.evalf(20)) - expected) < 1e-12
+    assert abs(huge**(mpmath.mpf(1)/3)*mpmath.hyp2f1(mpmath.mpf(1)/3, mpmath.mpf(2)/3, 1.5, -huge) - expected) < 1e-6
+    assert limit(hyper((third, Rational(1, 5)), (Rational(1, 7),), -x), x, oo) == 0
+    # the confluent functions: 1F1 at -oo and at +oo, 0F1 and 1F2 at +oo, 2F0 at -oo
+    assert limit(x**third*hyper((third,), (5*quarter,), -x), x, oo) == gamma(5*quarter)/gamma(Rational(11, 12))
+    assert abs(big**(mpmath.mpf(1)/3)*mpmath.hyp1f1(mpmath.mpf(1)/3, 1.25, -big)
+               - mpmath.gamma(1.25)/mpmath.gamma(mpmath.mpf(11)/12)) < 1e-6
+    assert limit(x**Rational(11, 12)*exp(-x)*hyper((third,), (5*quarter,), x), x, oo) == gamma(5*quarter)/gamma(third)
+    at = mpmath.mpf(4000)
+    assert abs(at**(mpmath.mpf(11)/12)*mpmath.exp(-at)*mpmath.hyp1f1(mpmath.mpf(1)/3, 1.25, at)
+               - mpmath.gamma(1.25)/mpmath.gamma(mpmath.mpf(1)/3)) < 1e-4
+    assert limit(sqrt(x)*hyper((half,), (1,), -x), x, oo) == 1/sqrt(pi)
+    assert limit(sqrt(x)*hyper((half, 1), (), -x), x, oo) == sqrt(pi)
+    assert abs(mpmath.sqrt(big)*mpmath.hyper([0.5, 1], [], -big) - mpmath.sqrt(mpmath.pi)) < 1e-3
+    assert limit(x*hyper((1, 1), (), -x), x, oo) == oo and limit(x*hyper((1, 1), (), -x)/log(x), x, oo) == 1
+    # sqrt(pi)/2 before (SymPy: 0), by a wrong factor in the expansion of exp(-z)*besseli(nu, z)
+    assert limit(x**(3*quarter)*exp(-2*sqrt(x))*hyper((), (2,), x), x, oo) == 1/(2*sqrt(pi))
+    at = mpmath.mpf(10)**6
+    assert abs(at**0.75*mpmath.exp(-2*mpmath.sqrt(at))*mpmath.hyp0f1(2, at) - 1/(2*mpmath.sqrt(mpmath.pi))) < 1e-3
+    found = limit(x**(5*quarter)*exp(-2*sqrt(x))*hyper((1,), (2, 2), x), x, oo)
+    assert found == 1/(2*sqrt(pi))
+    assert abs(at**1.25*mpmath.exp(-2*mpmath.sqrt(at))*mpmath.hyper([1], [2, 2], at) - 1/(2*mpmath.sqrt(mpmath.pi))) < 1e-3
+    # the behaviour itself, and where there is none: a coefficient which vanishes, waves of a higher order
+    t = Symbol('t', positive=True)
+    from sympy_extras.functions.special.hyper import Hyper
+    assert Hyper((1, 2), (5*half,), -t).behaviour_at_minus_infinity(t) == 3/(2*t)
+    assert Hyper((1, 1, 1), (2, 2), -t).behaviour_at_minus_infinity(t) == log(t)**2/(2*t)
+    assert Hyper((1,), (3,), t).behaviour_at_plus_infinity(t) == 2*exp(t)/t**2
+    assert Hyper((3*half, half), (half,), -t).behaviour_at_minus_infinity(t) is None
+    assert Hyper((1,), (half, 3*half), -t).behaviour_at_minus_infinity(t) is None
+    assert Hyper((1, 1), (2,), t).behaviour_at_plus_infinity(t) is None
+    assert isinstance(limit(hyper((1,), (half, 3*half), -x), x, oo), Limit)
+
+
+def test_hypergeometric_functions_with_the_variable_in_the_parameters_at_1() -> None:
+    # Gauss's sum with the variable in the parameters where the excess c - a - b is positive on the way (it
+    # may vanish in the limit), and the binomial series 1F0: these limits stayed
+    import mpmath
+    from sympy_extras.core import Rational, oo
+    from sympy_extras.functions import hyper
+    x = Symbol('x')
+    assert limit(hyper((1, 1), (x + 2,), 1), x, 0, '+') == oo
+    assert limit(x*hyper((1, 1), (x + 2,), 1), x, 0, '+') == 1
+    assert abs(mpmath.mpf(10)**-6*mpmath.hyp2f1(1, 1, 2 + mpmath.mpf(10)**-6, 1) - 1) < 1e-5
+    assert limit(hyper((1, x), (x + 2,), 1), x, oo) == oo
+    assert limit(hyper((1, x), (x + 2,), 1)/x, x, oo) == 1
+    assert abs(mpmath.hyp2f1(1, 10**6, 10**6 + 2, 1)/10**6 - 1) < 1e-5
+    assert limit(hyper((1, 1), (x,), 1), x, oo) == 1
+    assert limit(hyper((-x,), (), Rational(1, 2)), x, oo) == 0
+    assert limit(2**x*hyper((-x,), (), Rational(1, 2)), x, oo) == 1
+    # the excess is negative on the way: the sum diverges
+    assert isinstance(limit(hyper((x, x), (1,), 1), x, oo), Limit)
+
+
+def test_meijer_g_functions_through_their_closed_forms() -> None:
+    # the closed forms were taken for hyper only: limit(meijerg((), (), (0,), (), x), x, oo), exp(-x), stayed
+    import mpmath
+    from sympy_extras.core import oo, pi, sqrt, Rational
+    from sympy_extras.functions import exp, meijerg
+    x = Symbol('x')
+    assert limit(meijerg((), (), (0,), (), x), x, oo) == 0
+    assert limit(exp(x)*meijerg((), (), (0,), (), x), x, oo) == 1
+    # 2*besselk(0, 2*sqrt(x))
+    assert limit(x**Rational(1, 4)*exp(2*sqrt(x))*meijerg((), (), (0, 0), (), x), x, oo) == sqrt(pi)
+    at = mpmath.mpf(10)**6
+    assert abs(mpmath.meijerg([[], []], [[0, 0], []], 3) - 2*mpmath.besselk(0, 2*mpmath.sqrt(3))) < 1e-12
+    assert abs(at**0.25*mpmath.exp(2*mpmath.sqrt(at))*2*mpmath.besselk(0, 2*mpmath.sqrt(at)) - mpmath.sqrt(mpmath.pi)) < 1e-3
+
+
+def test_limits_of_functions_met_in_closed_forms() -> None:
+    # found while the closed forms of hypergeometric functions were followed to their limits
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import atan, besseli, besselk, cos, elliptic_e, elliptic_k, exp, log, polylog, sin
+    x = Symbol('x')
+    # AccumBounds(sqrt(2)/2, 1) and AccumBounds(0, 1) (SymPy 1.14 too): the value of atan(1/x) at x = 0 by
+    # substitution is AccumBounds(-pi/2, pi/2), not the limit pi/2 from the right
+    assert limit(cos(atan(x)/2), x, oo) == sqrt(2)/2 and limit(cos(atan(x)), x, oo) == 0
+    assert limit(sin(atan(x)/2), x, oo) == sqrt(2)/2 and limit(cos(atan(sqrt(x))/2), x, oo) == sqrt(2)/2
+    assert limit(sin(atan(x)/2), x, -oo) == -sqrt(2)/2
+    # sqrt(pi/2) (SymPy 1.14 too; the factor of besselk): besseli(nu, x) = exp(x)/sqrt(2*pi*x)*(1 - (4*nu**2 - 1)/(8*x)...)
+    assert limit(sqrt(x)*exp(-x)*besseli(1, x), x, oo) == 1/sqrt(2*pi)
+    assert abs(mpmath.sqrt(500)*mpmath.exp(-500)*mpmath.besseli(1, 500) - 1/mpmath.sqrt(2*mpmath.pi)) < 1e-3
+    # a Limit (SymPy 1.14 does not end): the helper took the limit of the order for that of the argument
+    assert limit(sqrt(x)*exp(-x)*besseli(0, x), x, oo) == 1/sqrt(2*pi)
+    assert limit(x*(sqrt(2*pi*x)*exp(-x)*besseli(1, x) - 1), x, oo) == Rational(-3, 8)
+    assert abs(4000*(mpmath.sqrt(2*mpmath.pi*4000)*mpmath.exp(-4000)*mpmath.besseli(1, 4000) - 1) + 0.375) < 1e-3
+    assert limit(x*besseli(1, x)*besselk(1, x), x, oo) == Rational(1, 2)
+    assert limit(sqrt(x)*exp(x)*besselk(0, x), x, oo) == sqrt(pi/2)
+    # 0 (SymPy 1.14 too): polylog(2, -oo) stayed a node which counted as a finite number
+    assert limit(polylog(2, -x)/log(x)**2, x, oo) == Rational(-1, 2)
+    huge = mpmath.mpf(10)**500
+    assert abs(mpmath.polylog(2, -huge)/mpmath.log(huge)**2 + 0.5) < 1e-5
+    assert limit(polylog(2, -x), x, oo) == -oo and limit(polylog(2, -x)/x, x, oo) == 0
+    assert limit(polylog(3, -x)/log(x)**3, x, oo) == Rational(-1, 6)
+    assert polylog(2, -oo) == -oo
+    # zoo (SymPy 1.14 too): the complete elliptic integrals at their singular point
+    assert limit(elliptic_e(x), x, 1, '-') == 1 and limit(elliptic_k(x), x, 1, '-') == oo
+    assert abs(mpmath.ellipe(1 - mpmath.mpf(10)**-12) - 1) < 1e-9
+    assert limit(elliptic_k(x)/log(1 - x), x, 1, '-') == Rational(-1, 2)
+    assert limit(elliptic_k(1 - 1/x)/log(x), x, oo) == Rational(1, 2)
+    with mpmath.workdps(330):
+        w = mpmath.mpf(10)**-300
+        assert abs(mpmath.ellipk(1 - w)/mpmath.log(w) + 0.5) < 5e-3
+
+
+def test_piecewise_conditions_which_hold_at_the_point_only() -> None:
+    # limit(Piecewise((n, Eq(exp(a/n), 1)), (n**2, True))/n, n, oo) was 1 (SymPy 1.14 too): the first piece,
+    # whose equation holds in the limit and, next to it, for a = 0 alone. With a parameter the limit stays;
+    # without one the equation fails next to the point, and an inequality has the side of the limit
+    from sympy_extras.core import Eq, Ne, oo
+    from sympy_extras.functions import exp, sin
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    x, a = Symbol('x'), Symbol('a', real=True)
+    assert isinstance(limit(Piecewise((x, Eq(exp(a/x), 1)), (x**2, True))/x, x, oo), Limit)
+    assert isinstance(limit(Piecewise((x, Eq(a/x, 0)), (x**2, True))/x, x, oo), Limit)
+    assert limit(Piecewise((x, Eq(1/x, 0)), (x**2, True))/x, x, oo) == oo
+    assert limit(Piecewise((5, Eq(x, 0)), (sin(x)/x, True)), x, 0) == 1
+    assert limit(Piecewise((sin(x)/x, Ne(x, 0)), (5, True)), x, 0) == 1
+    assert limit(Piecewise((sin(x)/x, x > 0), (2, True)), x, 0, '+') == 1
+    assert limit(Piecewise((sin(x)/x, x > 0), (2, True)), x, 0, '-') == 2
+    # conditions without the variable, or which hold strictly at the point, as before
+    assert limit(Piecewise((1, Eq(a, 0)), (sin(a*x)/x, True)), x, 0) == a
+    assert limit(Piecewise((x, x < 1), (x**2, True)), x, 0) == 0

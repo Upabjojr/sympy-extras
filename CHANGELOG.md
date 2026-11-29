@@ -4124,6 +4124,82 @@ remove public functions. Breaking changes are listed here when they happen.
   `x = 0`). `x**x = a` and `x*log(x) = a` are proved for every `a`. The
   results no longer depend on `settings.numerical_checks`.
 
+- `series.limitseq.limit_seq`, Riemann sums with an oscillating or
+  symbolic frequency (all `None` before unless said):
+  - **a real parameter in the integrand**, when it is continuous on the
+    interval at every value of the parameter; the integral comes with
+    its cases: `Sum(sin(k*x/n)/n, (k, 1, n))` is `Piecewise((0, Eq(x,
+    0)), ((1 - cos(x))/x, True))`, `Sum(1/(n + k*p), (k, 1, n))` is
+    `log(p + 1)/p` for a positive `p`. **A wrong limit**:
+    `Sum(exp(k*x/n)/n, (k, 1, n))` was 1 and is `(exp(x) - 1)/x` (1 at
+    `x = 0`);
+  - **waves of a frequency which does not depend on `n`**: a summand
+    which is a polynomial in `sin(alpha*k + beta)`, `cos(alpha*k + beta)`
+    and `(-1)**k` whose coefficients are summands of Riemann sums has
+    the limit `mean(wave)*integral` for each wave of the product
+    written as a sum, the mean being 0 unless `alpha` is a multiple of
+    `2*pi`: `Sum((-1)**k*exp(k/n)/n, (k, 1, n))`, `Sum(cos(k)*k/n**2,
+    (k, 1, n))`, `Sum((-1)**k*log(k/n)/n, (k, 1, n))` are 0,
+    `Sum(sin(k)**2*exp(-k/n)/n, (k, 1, 2*n))` is `(1 - exp(-2))/2`; with
+    a real symbol in the frequency the multiples of `2*pi` are a case,
+    `Sum(cos(k*x)/n, (k, 1, n))` is `Piecewise((1, Eq(sin(x/2), 0)), (0,
+    True))`;
+  - **trigonometric series with a closed form** (new module
+    `concrete.fouriersums`, `fourier_series_sum`: the Fourier series of
+    the Bernoulli polynomials, `sum(sin(a*k)/k**s)` for odd `s`,
+    `sum(cos(a*k)/k**s)` for even `s` and `s = 1`, with phases, `(-1)**k`
+    and products of waves): `Sum(sin(k)/k, (k, 1, oo)).doit()` is `(pi -
+    1)/2` (it stayed), `limit_seq(Sum(sin(a*k)/k, (k, 1, n)), n)` is
+    `Piecewise((0, Eq(sin(a/2), 0)), (-a/2 + pi*floor(a/(2*pi)) + pi/2,
+    True))`, `Sum(cos(k*x)/k, ...)` tends to `-log(2*Abs(sin(x/2)))`, and
+    to `oo` at the multiples of `2*pi`.
+- `limit` of hypergeometric functions:
+  - **wrong limits at the singular point 1** of a `p = q + 1` function:
+    `limit(hyper((1, 1), (3,), x), x, 1, '-')` was `zoo` (2),
+    `hyper((1, 1, 1), (2, 2), x)` `zoo` (`pi**2/6`), `hyper((-1/2, 1/2),
+    (1,), x)` `zoo` (`2/pi`), `sqrt(1 - x)*hyper((1, 1), (3/2,), x)` 0
+    (`pi/2`); SymPy 1.14 answers the same. The function was its own
+    leading term there and its series the one by the derivatives (`2 +
+    zoo*x`). By the excess `s = sum(bq) - sum(ap)` the leading term is
+    the value at 1 (Gauss's sum for a 2F1), `-C*log(1 - z)` or
+    `C*gamma(-s)*(1 - z)**s` (`Hyper.behaviour_at_one`); the series is
+    that of the closed form, or refused;
+  - **the behaviour at infinity**: a hypergeometric function which is a
+    factor of the expression is replaced by an equivalent function
+    (`Hyper.behaviour_at_minus_infinity`, the first residue of the
+    Barnes integral with its powers of `log` for a repeated least upper
+    parameter, for `p >= q - 1`; `Hyper.behaviour_at_plus_infinity`,
+    the exponential term for `p <= q`). `sqrt(x)*hyper((1/2, 1/2), (1,),
+    -x)/log(x)` tends to `1/pi`, `x**(1/3)*hyper((1/3,), (5/4,), -x)` to
+    `gamma(5/4)/gamma(11/12)`, `sqrt(x)*hyper((1/2, 1), (), -x)` to
+    `sqrt(pi)` (they stayed). **Wrong limits** through closed forms:
+    `x*hyper((1, 1, 1), (2, 2), -x)/log(x)**2` was 0 (1/2),
+    `x**(1/4)*hyper((1/4, 3/4), (1/2,), -x)` `AccumBounds(sqrt(2)/2, 1)`
+    (`sqrt(2)/2`), `x**(3/4)*exp(-2*sqrt(x))*hyper((), (2,), x)`
+    `sqrt(pi)/2` (`1/(2*sqrt(pi))`);
+  - **the variable in the parameters at the argument 1**: Gauss's sum
+    where `c - a - b` is positive on the way, `limit(x*hyper((1, 1), (x +
+    2,), 1), x, 0, '+')` is 1; the binomial series `hyper((-x,), (), 1/2)`
+    is `2**(-x)`; `meijerg` functions are followed through their closed
+    forms as `hyper` is (`limit(meijerg((), (), (0,), (), x), x, oo)`).
+  - Found on the way, all wrong in SymPy 1.14 too: the limit of
+    `sqrt(x)*exp(-x)*besseli(1, x)` at infinity was `sqrt(pi/2)`
+    (`1/sqrt(2*pi)`), that with `besseli(0, x)` stayed; `cos(atan(x)/2)`
+    at infinity was `AccumBounds(sqrt(2)/2, 1)` (`sqrt(2)/2`);
+    `polylog(2, -x)/log(x)**2` was 0 (`-1/2`; `polylog(s, -oo)` is `-oo`
+    for a positive `s`); `elliptic_e(x)` and `elliptic_k(x)` at 1 were
+    `zoo` (1 and `oo`); the limit of `Piecewise((n, Eq(exp(a/n), 1)),
+    (n**2, True))/n` at infinity was 1, the piece whose equation holds
+    in the limit only (it stays with a parameter; without one an
+    equation which holds at the point fails next to it, and an
+    inequality has the side of the limit).
+  **Behaviour changes**: values where there were `None`, `Limit` nodes
+  and wrong values; `Sum(sin(k)/k, (k, 1, oo)).doit()` and the like are
+  closed forms; `limit(hyper((1/3, 1/5), (1/7,), -x), x, oo)` is 0 (a
+  `Limit` before); limits of a `Piecewise` whose equation in the
+  variable and a parameter holds at the point stay unevaluated;
+  `hyper(...).series` at the singular point 1 raises
+  `NotImplementedError` where the function has no closed form.
 - **The answers no longer depend on the load of the machine**: the time
   limits are in the seconds of `sympy_extras._timeout.clock`, the wall
   clock less the time the thread was kept waiting for a processor by
