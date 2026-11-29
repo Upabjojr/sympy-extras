@@ -800,6 +800,7 @@ class Hyper(Expr):
            unit argument, Proc. Amer. Math. Soc. 114 (1992).
         """
         from sympy_extras._numeric import reliable_complex
+        from sympy_extras._timeout import attempt
         from sympy_extras.functions.elementary.exponential import log
         from sympy_extras.functions.special.gamma_functions import gamma
         if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
@@ -819,7 +820,11 @@ class Hyper(Expr):
                 value = hyperexpand(node)
                 if value.atoms(Hyper) or value.atoms(MeijerG) or value.has(nan, zoo, oo, -oo) or _has_polar(value):
                     value = node
-            number = reliable_complex(value, 20)
+            if all(c.is_positive is True for c in self.ap + self.bq):
+                # a sum of positive terms, the first of them 1
+                return value
+            # within a time: mpmath sums the series at 1 by extrapolation (52 s for a 3F2 of excess 1/2)
+            number = attempt(lambda: reliable_complex(value, 20), 3.0, native=True)
             if number is None or abs(number) < 1e-12:
                 return None
             return value
