@@ -77,9 +77,21 @@ of the symbols must give a symbol as a polynomial in the others (``a =
 less, into the same shape (the singular values which are 0 with
 orthonormal vectors of the null spaces of ``M`` and ``M^T``), and that
 decomposition is a case of the ``Piecewise`` entries of ``U``, ``S`` and
-``V``. When a factor gives no such case (an irrational value, ``a**2 =
-2``; a curve which is not a graph) ``NotImplementedError`` is raised: no
-decomposition is returned which fails on a subset of the values.
+``V``. With one symbol, the other factors vanish at irrational numbers
+(``a**2 = 2``): each of their real roots is a case too (``Eq(a,
+sqrt(2))``, ``Eq(a, -sqrt(2))``, ``Eq(a, IndexedRoot(...))`` from the
+degree 3), where the matrix of numbers is decomposed exactly over the
+number field of the root (:mod:`sympy_extras.matrices.svd_numberfield`). When a
+factor gives no case (a curve which is not a graph; a number which is
+not rational in a matrix with another symbol) ``NotImplementedError``
+is raised: no decomposition is returned which fails on a subset of the
+values.
+
+A matrix of numbers which are polynomials in one real algebraic number
+(a square root of a rational number, a real
+:class:`~sympy_extras.polys.complexrootof.ComplexRootOf` or
+:class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`) is decomposed
+over the number field as well.
 
 Examples
 ========
@@ -110,27 +122,29 @@ References
 """
 from __future__ import annotations
 
-from itertools import combinations
+from fractions import Fraction
+from itertools import combinations, product
 from typing import Callable, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ImaginaryUnit, Integer, Rational, number_from_fraction, pi
-from sympy_extras.core.power import sqrt
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.logic import Boolean, and_, to_boolean, true
 from sympy_extras.core.relational import eq, ge, gt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions import acos, cos
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.polys.domains.quotientfield import QuotientField
-from sympy_extras.polys.cad.indexedroot import indexed_root
-from sympy_extras.polys.complexrootof import all_roots, real_roots
+from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
+from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, discriminant, factor_list, gcd, resultant
+from sympy_extras.polys.rootisolation import dup_isolate_real_roots_sqf, dup_refine_real_root
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
@@ -139,6 +153,7 @@ from .linalg import (_complex_lift, approximate, approximate_matrix, conjugate_t
                      normal, nullspace, rank)
 from .eigen import (_Field, _GaussianField, _RationalField, _characteristic_factors, _column, _extension, _field_nullspace, _fresh_symbol,
                     _shifted, eigenvalues)
+from .svd_numberfield import Embedding, RealField, real_embeddings, real_field_svd
 
 __all__ = ['singular_values', 'svd']
 
@@ -313,11 +328,24 @@ def svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     factors of higher degree. The singular values are in decreasing
     order when the order is decided for all the values of the symbols
     (the roots of one factor are), and in no particular order otherwise.
+    With one symbol, the irrational values where they change are cases
+    as well (``Eq(a, sqrt(2))``, ``Eq(a, IndexedRoot(a**3 - a - 1, a,
+    0))``), with the exact decomposition of the matrix of numbers there.
     ``NotImplementedError`` where the cases are not written: the entries
     are not polynomials in the symbols with rational coefficients (above
     the rank 1 and two rows or columns), or the singular vectors change
-    on a set which is not ``symbol = polynomial in the others`` (an
-    irrational value of a symbol, a curve).
+    on a set which is not ``symbol = polynomial in the others`` (a
+    curve, an irrational value of a symbol when there is another one).
+
+    A matrix of numbers may also have entries which are polynomials with
+    rational coefficients in one real algebraic number, the square root
+    of a rational number or a real root of a polynomial
+    (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
+    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`):
+
+    >>> from sympy_extras.core import Integer, sqrt
+    >>> svd(ExprMatrix.from_rows([[sqrt(Integer(2)), 2], [1, sqrt(Integer(2))]]))
+    (ExprMatrix([[sqrt(6)/3], [sqrt(3)/3]]), ExprMatrix([[3]]), ExprMatrix([[sqrt(3)/3], [sqrt(6)/3]]))
 
     >>> t = Symbol('t')
     >>> U, S, V = svd(ExprMatrix.from_rows([[1, t, 0], [0, 1, 0], [0, 0, t]]))
@@ -360,8 +388,7 @@ def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMa
     elif any(e.free_symbols for e in M.entries):
         return _symbolic_svd(M)
     else:
-        raise NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers, '
-                                  'rational numbers and I, or expressions with symbols')
+        return _real_field_svd(M)
     pairs.sort(key=lambda pair: _size(pair[0]), reverse=True)
     r = len(pairs)
     zero: Expr = Integer(0)
@@ -371,6 +398,64 @@ def _svd(M: ExprMatrix, numerical: bool) -> tuple[ExprMatrix, ExprMatrix, ExprMa
     V = ExprMatrix(M.cols, r, [pairs[j][1][i, 0] for i in range(M.cols) for j in range(r)])
     S = ExprMatrix(r, r, [sigma[i] if i == j else zero for i in range(r) for j in range(r)])
     return U, S, V
+
+
+def _real_field_svd(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """The compact decomposition of a matrix of numbers which are
+    polynomials with rational coefficients in one real algebraic number:
+    the square root of a positive rational number or a real root of a
+    polynomial (:class:`~sympy_extras.polys.complexrootof.ComplexRootOf`,
+    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`), see
+    :mod:`sympy_extras.matrices.svd_numberfield`."""
+    refusal = NotImplementedError('the singular value decomposition of a matrix whose entries are not rational numbers, '
+                                  'rational numbers and I, polynomials in one real algebraic number (a square root of a '
+                                  'rational number, a real CRootOf or IndexedRoot), or expressions with symbols')
+    half: Expr = Rational(1, 2)
+    kernels: list[Expr] = []
+    for e in M.entries:
+        for node in preorder_traversal(e):
+            if not isinstance(node, Expr) or node in kernels:
+                continue
+            if isinstance(node, (ComplexRootOf, IndexedRoot)) or (
+                    isinstance(node, Pow) and node.exp == half and isinstance(node.base, Rational)):
+                kernels.append(node)
+    if len(kernels) != 1 or kernels[0].is_real is not True:
+        raise refusal
+    kernel = kernels[0]
+    a = Dummy('a')
+    if isinstance(kernel, ComplexRootOf):
+        polynomial, index = kernel.polynomial_root()
+        field = real_embeddings(polynomial.as_expr().subs(kernel.variable, a), a)
+    elif isinstance(kernel, IndexedRoot):
+        # the minimal polynomial and the index among its real roots
+        minimal = kernel.polynomial_root()
+        if minimal is None:
+            raise refusal
+        polynomial, index = minimal
+        field = real_embeddings(polynomial.as_expr().subs(polynomial.gens[0], a), a)
+    elif isinstance(kernel, Pow):
+        # irreducible: the core takes the squares out of the square root of a rational number
+        index = 1
+        field = real_embeddings(a**2 - kernel.base, a)
+        if len(field.embeddings) != 2 or any(isinstance(embedding.value, Rational) for embedding in field.embeddings):
+            raise refusal
+    else:
+        raise refusal
+    if index >= len(field.embeddings):
+        raise refusal
+    embedding = field.embeddings[index]
+    rule: dict[Basic, Basic] = {kernel: a}
+    entries: list[Expr] = []
+    for e in M.entries:
+        replaced = e.xreplace(rule)
+        if not isinstance(replaced, Expr):
+            raise refusal
+        entries.append(replaced)
+    one = RealField(a, field.polynomial, [Embedding(embedding.low, embedding.high, kernel)])
+    try:
+        return real_field_svd(ExprMatrix(M.rows, M.cols, entries), one)[0]
+    except NotImplementedError as error:
+        raise refusal from error
 
 
 def _nonzero(e: Expr, seconds: Optional[float] = None) -> bool:
@@ -611,6 +696,16 @@ class _Split:
         return 100*len(self.blocking) + len(self.cases)
 
 
+class _Cache:
+    """What is known in one decomposition: the zeros of the polynomials
+    (``splits``) and the irreducible factors which were asked about, with
+    whether they are known not to vanish (``nonzero``)."""
+
+    def __init__(self) -> None:
+        self.splits: dict[Expr, _Split] = {}
+        self.nonzero: dict[Expr, bool] = {}
+
+
 class _Generic:
     """A decomposition in the shape of the generic rank: the columns of
     ``U`` and ``V`` with the singular values, which hold at the real
@@ -722,15 +817,35 @@ def _admitted(x: Symbol, root: Expr) -> bool:
     return True
 
 
-def _linear_case(factor: Expr, candidates: Sequence[Symbol]) -> Optional[_Case]:
-    """The case ``x = value`` of the zeros of a factor of degree 1 in one
-    of the symbols, with a constant leading coefficient."""
+def _admits_a_root(x: Symbol, coefficients: Sequence[Fraction]) -> bool:
+    """Whether the assumptions on the sign of the symbol admit a real
+    root of the polynomial with these coefficients, irreducible over the
+    rational numbers of degree above 1 (its roots are not zero): by the
+    isolating intervals of the roots, refined until their signs show."""
+    f = list(coefficients)
+    for low, high in dup_isolate_real_roots_sqf(f):
+        bits = 4
+        while low < 0 < high:
+            low, high = dup_refine_real_root(f, low, high, Fraction(1, 2**bits))
+            bits *= 2
+        if (x.is_nonpositive is not True) if low >= 0 else (x.is_nonnegative is not True):
+            return True
+    return False
+
+
+def _linear_case(factor: Expr, symbols: Sequence[Symbol], terms: Sequence[tuple[tuple[int, ...], Expr]],
+                 candidates: Sequence[Symbol]) -> Optional[_Case]:
+    """The case ``x = value`` of the zeros of a factor (with its
+    ``terms`` in ``symbols``) of degree 1 in one of the ``candidates``,
+    with a constant leading coefficient."""
     zero: Expr = Integer(0)
     for x in candidates:
-        in_x = Poly(factor, x)
-        leading = in_x.all_coeffs()[0]
-        if in_x.degree() == 1 and isinstance(leading, Rational):
-            return _Case(eq(factor, 0), x, expand(-factor.subs(x, zero)/leading))
+        index = symbols.index(x)
+        if max(monomial[index] for monomial, _ in terms) != 1:
+            continue
+        leading = [(monomial, c) for monomial, c in terms if monomial[index] == 1]
+        if len(leading) == 1 and sum(leading[0][0]) == 1 and isinstance(leading[0][1], Rational):
+            return _Case(eq(factor, 0), x, expand(-factor.subs(x, zero)/leading[0][1]))
     return None
 
 
@@ -740,16 +855,80 @@ def _refused(M: ExprMatrix, blocking: Sequence[Expr]) -> NotImplementedError:
                                'when that excludes it)' % (M, ' or '.join(str(f) for f in blocking)))
 
 
-def _split(polynomial: Expr, cache: dict[Expr, _Split]) -> _Split:
+#: the assumptions which leave a symbol free in an interval of the real line
+_SIGN_ASSUMPTIONS = frozenset(['commutative', 'complex', 'extended_real', 'finite', 'real', 'positive', 'negative',
+                               'nonnegative', 'nonpositive', 'nonzero', 'extended_positive', 'extended_negative',
+                               'extended_nonnegative', 'extended_nonpositive', 'extended_nonzero'])
+_POSITIVE_SAMPLES = (Fraction(1), Fraction(1, 3), Fraction(3), Fraction(7, 5), Fraction(1, 7))
+_REAL_SAMPLES = (Fraction(1), Fraction(-1), Fraction(0), Fraction(1, 3), Fraction(-3), Fraction(7, 5), Fraction(-2, 7))
+
+
+def _changes_sign(factor: Expr, symbols: Sequence[Symbol]) -> bool:
+    """Whether the polynomial is seen to vanish at real values of its
+    symbols within their assumptions: it is zero at a point with
+    rational coordinates, or it has both signs at two such points of a
+    convex set of admitted values (it vanishes between them, by
+    continuity along the segment). ``False`` decides nothing. The
+    symbols may be any real numbers, or of one sign: with other
+    assumptions (an integer) nothing is seen."""
+    samples: list[Sequence[Fraction]] = []
+    for x in symbols:
+        given = x.given_assumptions
+        if not set(given) <= _SIGN_ASSUMPTIONS or x.is_real is False:
+            return False
+        if x.is_positive is True or x.is_nonnegative is True:
+            samples.append(_POSITIVE_SAMPLES)
+        elif x.is_negative is True or x.is_nonpositive is True:
+            samples.append([-v for v in _POSITIVE_SAMPLES])
+        elif x.is_nonzero is True or x.is_zero is False:
+            # one of the two half lines: a convex set
+            samples.append(_POSITIVE_SAMPLES)
+        else:
+            samples.append(_REAL_SAMPLES)
+    terms: list[tuple[tuple[int, ...], Fraction]] = []
+    for monomial, coefficient in Poly(factor, *symbols).terms():
+        if not isinstance(coefficient, Rational):
+            return False
+        terms.append((monomial, coefficient.as_fraction()))
+    positive = negative = False
+    for tried, point in enumerate(product(*samples)):
+        if tried >= 150:
+            break
+        value = Fraction(0)
+        for monomial, number in terms:
+            for v, k in zip(point, monomial):
+                number = number*v**k
+            value += number
+        if value == 0:
+            return True
+        positive = positive or value > 0
+        negative = negative or value < 0
+        if positive and negative:
+            return True
+    return False
+
+
+def _numbers_only(symbols: Sequence[Symbol], blocking: Sequence[Expr]) -> bool:
+    """Whether the zeros of the blocking factors are numbers where the
+    matrix is a matrix of numbers: one symbol, and no factor which is
+    zero identically."""
+    return len(symbols) == 1 and all(f != 0 for f in blocking)
+
+
+def _split(polynomial: Expr, cache: _Cache) -> _Split:
     """The real zeros of a polynomial in the symbols, factor by factor:
     none (by the assumptions, by :func:`_nonzero`, or a polynomial in one
     symbol without real roots); a symbol which is a polynomial in the
     others (a factor of degree 1 in it with a constant leading
     coefficient); for a sum of even powers with positive coefficients,
     which vanishes only where all its terms do, ``x = 0`` for a symbol
-    with a term ``c*x**(2*k)``. Any other factor is blocking."""
+    with a term ``c*x**(2*k)``. Any other factor is blocking. A factor in
+    several symbols is asked about (:func:`_nonzero`, 2 seconds) once in
+    a decomposition, and not at all when it is seen to vanish
+    (:func:`_changes_sign`): the refusal of a matrix whose factors do
+    vanish does not wait for proofs which cannot succeed."""
     polynomial = expand(polynomial)
-    known = cache.get(polynomial)
+    known = cache.splits.get(polynomial)
     if known is not None:
         return known
     cases: list[_Case] = []
@@ -764,10 +943,14 @@ def _split(polynomial: Expr, cache: dict[Expr, _Split]) -> _Split:
             continue
         if len(own) == 1:
             # decided: the real roots which the assumptions of the symbol admit
-            admitted = [root for root in real_roots(factor, own[0], radicals=False) if _admitted(own[0], root)]
-            if admitted and Poly(factor, own[0]).degree() == 1:
-                cases.append(_Case(eq(own[0], admitted[0]), own[0], admitted[0]))
-            elif admitted:
+            coefficients = [c.as_fraction() for c in Poly(factor, own[0]).all_coeffs() if isinstance(c, Rational)]
+            if len(coefficients) != Poly(factor, own[0]).degree() + 1:
+                blocking.append(factor)
+            elif len(coefficients) == 2:
+                root = number_from_fraction(-coefficients[1]/coefficients[0])
+                if _admitted(own[0], root):
+                    cases.append(_Case(eq(own[0], root), own[0], root))
+            elif _admits_a_root(own[0], coefficients):
                 blocking.append(factor)
             continue
         terms = Poly(factor, *own).terms()
@@ -776,11 +959,17 @@ def _split(polynomial: Expr, cache: dict[Expr, _Split]) -> _Split:
         if even and any(sum(monomial) == 0 for monomial, _ in terms):
             continue
         # a symbol without assumptions on its sign takes the value where the factor vanishes: nothing to ask
-        case = _linear_case(factor, [x for x in own if _sign_free(x)])
+        case = _linear_case(factor, own, terms, [x for x in own if _sign_free(x)])
         if case is None:
-            if _nonzero(factor, 2.0):
-                continue
-            case = _linear_case(factor, own)
+            # nothing to prove either for a factor which is seen to vanish, or which was asked about already
+            if not _changes_sign(factor, own):
+                answer = cache.nonzero.get(factor)
+                if answer is None:
+                    answer = _nonzero(factor, 2.0)
+                    cache.nonzero[factor] = answer
+                if answer:
+                    continue
+            case = _linear_case(factor, own, terms, own)
         if case is None and even:
             for index, x in enumerate(own):
                 if any(monomial[index] > 0 and sum(monomial) == monomial[index] for monomial, _ in terms):
@@ -791,7 +980,7 @@ def _split(polynomial: Expr, cache: dict[Expr, _Split]) -> _Split:
         else:
             cases.append(case)
     result = _Split(cases, blocking)
-    cache[polynomial] = result
+    cache.splits[polynomial] = result
     return result
 
 
@@ -894,7 +1083,7 @@ def _at(polynomial: Expr, unknown: Symbol, value: Expr) -> Expr:
     return result
 
 
-def _generic_block(M: ExprMatrix, cache: dict[Expr, _Split]) -> _Generic:
+def _generic_block(M: ExprMatrix, cache: _Cache) -> _Generic:
     """The decomposition of the generic rank ``r`` of a matrix which is
     one block, with at least as many rows as columns. With ``G = M^T M``
     and ``s`` the product of the distinct irreducible factors of its
@@ -942,17 +1131,25 @@ def _generic_block(M: ExprMatrix, cache: dict[Expr, _Split]) -> _Generic:
             power = (power*gram).applyfunc(expand)
     derivative = add(*[k*ascending[k]*unknown**(k - 1) for k in range(1, degree + 1)])
 
+    def needed(polynomial: Expr) -> Expr:
+        # refused at once, before the next polynomial (a discriminant in two symbols takes seconds) and before
+        # the choice of the columns, which splits many polynomials
+        blocking = _split(polynomial, cache).blocking
+        if blocking and not _numbers_only(symbols, blocking):
+            raise _refused(M, blocking)
+        return polynomial
+
+    # the cheapest first: the trailing coefficients, the resultants, the discriminants
+    trailing = [needed(expand(factor.subs(unknown, zero))) for factor, _ in factors]
+    resultants = [[needed(resultant(factor, other, unknown)) for other, _ in factors[index + 1:]]
+                  for index, (factor, _) in enumerate(factors)]
+    discriminants = [[needed(discriminant(factor, unknown))] if Poly(factor, unknown).degree() > 1 else []
+                     for factor, _ in factors]
     exceptional: list[Expr] = []
-    for index, (factor, _) in enumerate(factors):
-        exceptional.append(expand(factor.subs(unknown, zero)))
-        if Poly(factor, unknown).degree() > 1:
-            exceptional.append(discriminant(factor, unknown))
-        for other, _ in factors[index + 1:]:
-            exceptional.append(resultant(factor, other, unknown))
-    # before the choice of the columns, which splits many polynomials
-    blocking = [f for polynomial in exceptional for f in _split(polynomial, cache).blocking]
-    if blocking:
-        raise _refused(M, blocking)
+    for index in range(len(factors)):
+        exceptional.append(trailing[index])
+        exceptional.extend(discriminants[index])
+        exceptional.extend(resultants[index])
 
     left: list[ExprMatrix] = []
     sigma: list[Expr] = []
@@ -1027,7 +1224,7 @@ def _generic_block(M: ExprMatrix, cache: dict[Expr, _Split]) -> _Generic:
     return _Generic(left, sigma, right, exceptional)
 
 
-def _generic_svd(M: ExprMatrix, cache: dict[Expr, _Split]) -> _Generic:
+def _generic_svd(M: ExprMatrix, cache: _Cache) -> _Generic:
     """The decomposition of the generic rank of a matrix of polynomials:
     block by block (singular values of different blocks may meet without
     any change of the singular vectors), a block of numbers by
@@ -1070,7 +1267,7 @@ def _completion(M: ExprMatrix, count: int) -> tuple[list[ExprMatrix], Expr]:
     return vectors, expand(det(ExprMatrix(count, count, [e for row in gram for e in row])))
 
 
-def _general_svd(M: ExprMatrix, size: int, cache: Optional[dict[Expr, _Split]] = None
+def _general_svd(M: ExprMatrix, size: int, cache: Optional[_Cache] = None
                  ) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
     """``(U, S, V)`` with ``size`` columns, at least the generic rank,
     which holds at all the real values of the symbols: the formulas of
@@ -1078,11 +1275,15 @@ def _general_svd(M: ExprMatrix, size: int, cache: Optional[dict[Expr, _Split]] =
     vectors of the null spaces of ``M`` and ``M^T`` for the singular
     values which are 0 identically, and, where a polynomial which the
     formulas need not to vanish does, the decomposition of the matrix
-    with a symbol replaced by its value there, as cases.
+    with a symbol replaced by its value there, as cases: a polynomial in
+    the other symbols, or, in a matrix with one symbol, each real root of
+    an irreducible polynomial (the matrix of numbers is decomposed over
+    the number field of the root,
+    :func:`~sympy_extras.matrices.svd_numberfield.real_field_svd`).
     ``NotImplementedError`` when the zeros of such a polynomial are not
-    covered by cases ``symbol = polynomial in the others``."""
+    covered by these cases."""
     if cache is None:
-        cache = {}
+        cache = _Cache()
     M = _polynomial_matrix(M)
     generic = _generic_svd(M, cache)
     zero: Expr = Integer(0)
@@ -1099,11 +1300,22 @@ def _general_svd(M: ExprMatrix, size: int, cache: Optional[dict[Expr, _Split]] =
         split = _split(polynomial, cache)
         blocking.extend(f for f in split.blocking if f not in blocking)
         cases.extend(c for c in split.cases if not any(c.symbol == k.symbol and c.value == k.value for k in cases))
-    if blocking:
+    symbols = sorted({x for e in M.entries for x in _symbols_of(e)}, key=lambda x: x.name)
+    if blocking and not _numbers_only(symbols, blocking):
         raise _refused(M, blocking)
     found: list[tuple[Boolean, tuple[ExprMatrix, ExprMatrix, ExprMatrix]]] = []
     for case in cases:
         found.append((case.condition, _general_svd(M.subs(case.symbol, case.value), size, cache)))
+    for factor in blocking:
+        # the real roots of an irreducible polynomial in the one symbol: the matrix of numbers of their field
+        x = symbols[0]
+        field = real_embeddings(factor, x)
+        admitted = [embedding for embedding in field.embeddings if _admitted(x, embedding.value)]
+        try:
+            decompositions = real_field_svd(M, RealField(x, field.polynomial, admitted), size)
+        except NotImplementedError as error:
+            raise _refused(M, [factor]) from error
+        found.extend((eq(x, embedding.value), decomposition) for embedding, decomposition in zip(admitted, decompositions))
     S = ExprMatrix(size, size, [generic.sigma[i] if i == j else zero for i in range(size) for j in range(size)])
     found.append((true, (_from_columns(M.rows, generic.left), S, _from_columns(M.cols, generic.right))))
     return (_by_cases([(condition, U) for condition, (U, _, _) in found]),

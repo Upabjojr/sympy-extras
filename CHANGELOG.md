@@ -4036,6 +4036,56 @@ remove public functions. Breaking changes are listed here when they happen.
   change**: results where there were `NotImplementedError`s; `S` has
   cases too (the order of the singular values at a special value is that
   of the matrix of numbers there).
+- `matrices.svd.svd` of a matrix with one symbol whose singular vectors
+  change at **irrational values of the symbol** raised
+  `NotImplementedError` (`[[a, 1, 0], [1, a, 1], [0, 1, a]]`: "may change
+  where 2*a**2 - 1 or a**2 - 2 vanishes"; about one random dense matrix
+  with a symbol in eight, 14 of 116 in the two random runs). Each real
+  root of such a factor which the assumptions of the symbol admit is a
+  case now: `Eq(a, sqrt(2))`, `Eq(a, -sqrt(2)/2)`, `Eq(a,
+  IndexedRoot(a**3 - 2*a**2 + 3*a + 4, a, 0))` from the degree 3 (the
+  core decides these conditions when the exact value is substituted).
+  The matrix of numbers there is decomposed by the new module
+  `matrices.svd_numberfield` (`real_embeddings`, `real_field_svd`, with
+  the classes `RealField` and `Embedding`): the exact decomposition over
+  the number field `K = QQ[a]/(p)` of the root. The characteristic
+  polynomial of `M.T*M` is factored over `K` (Trager), the eigenvectors
+  are found over `K[t]/(f)` for each factor `f` and made orthogonal
+  without square roots, once for all the real roots of `p`; at each
+  root, the roots of `f` are those real roots of its norm (a polynomial
+  with rational coefficients) which interval arithmetic does not
+  exclude, the intervals being refined until `deg f` of them are left,
+  and the singular values are put in decreasing order by isolating
+  intervals refined until they are disjoint (the order is certified).
+  They are written in the field for a factor of degree 1, by the
+  quadratic formula for the degree 2, and as indexed real roots of the
+  norm beyond (`IndexedRoot`, of a polynomial of the degree `deg f * deg
+  p`); zeros on the diagonal of `S` come with orthonormal vectors of the
+  null spaces, as at the rational values. `svd` of **a matrix of numbers
+  with a square root of a rational number or a real `CRootOf` /
+  `IndexedRoot`** (polynomials in one such number), which raised
+  `NotImplementedError` too, is the compact decomposition over the same
+  fields. Still refused, with the factor named: an irrational value of
+  a symbol in a matrix with another symbol, a curve which is not a
+  graph, two different algebraic numbers in a matrix of numbers. The
+  decompositions which were returned before are unchanged (compared on
+  the 102 random matrices which were decomposed and on those of the
+  tests). **Behaviour change**: results where there were
+  `NotImplementedError`s.
+- **The refusal of `svd` for a matrix with two symbols took 10 to 20
+  seconds** (`[[a, 1, b], [0, a, 1], [1, 0, b]]`: 20 s, now 0.05 s): the
+  assumptions were asked, 2 seconds for each factor, whether polynomials
+  in two symbols vanish which do. A factor which is zero at a rational
+  point, or has both signs at two rational points of a convex set of
+  values which the assumptions admit, vanishes, and is not asked about
+  (`_changes_sign`; symbols with other assumptions than those on their
+  sign are always asked about); a factor is asked about once in a
+  decomposition; the trailing coefficients (the determinant) and the
+  resultants are looked at before the discriminants, and the matrix is
+  refused at the first polynomial whose zeros are not covered. The
+  proofs which succeed are made as before. **Behaviour change**: the
+  message of the refusal of a matrix with several symbols names the
+  factors of the first such polynomial, no longer those of all of them.
 - **The answers no longer depend on the load of the machine**: the time
   limits are in the seconds of `sympy_extras._timeout.clock`, the wall
   clock less the time the thread was kept waiting for a processor by

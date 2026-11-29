@@ -371,10 +371,18 @@ radicals up to the degree 2, in trigonometric form for a cubic, indexed
 real roots (`IndexedRoot`) beyond. Where the formulas fail (a singular
 value vanishes, two of them meet, a column of the projector vanishes)
 the matrix is decomposed again with the symbol replaced by its value,
-as a case of the entries of `U`, `S` and `V`; when those values are not
-`symbol = polynomial in the others` (an irrational value where two
-singular values meet, a curve), `NotImplementedError` names the
-polynomial which vanishes there:
+as a case of the entries of `U`, `S` and `V`. In a matrix with one
+symbol the irrational values where they fail are cases too, one for each
+real root of the polynomial which vanishes (`Eq(a, sqrt(2))`, `Eq(a,
+IndexedRoot(...))` from the degree 3): the matrix of numbers there is
+decomposed exactly over the number field of the root
+(`sympy_extras.matrices.svd_numberfield`: the characteristic polynomial
+is factored over the field, and the singular values are ordered by
+isolating intervals), and so is a matrix of numbers given with a square
+root or a real root of a polynomial. When those values are not `symbol =
+polynomial in the others` or numbers (a curve; an irrational value in a
+matrix with another symbol), `NotImplementedError` names the polynomial
+which vanishes there:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -391,6 +399,14 @@ ExprMatrix([[Piecewise((1, Eq(a, 0) & Eq(b, 0)), (a/sqrt(a**2 + b**2), True))], 
 >>> U, S, V = ExprMatrix.from_rows([[1, a, 0], [0, 1, 0], [0, 0, a]]).svd()
 >>> S[0, 0], S[2, 2], U[2, 2]
 (Piecewise((1, Eq(a, 0)), (sqrt(a**2/2 + sqrt(a**2*(a**2 + 4))/2 + 1), True)), Piecewise((0, Eq(a, 0)), (sqrt(a**2), True)), Piecewise((1, Eq(a, 0)), (a/sqrt(a**2), True)))
+>>> U, S, V = ExprMatrix.from_rows([[a, 1, 0], [1, a, 1], [0, 1, a]]).svd()
+>>> S[0, 0]
+Piecewise((sqrt(2), Eq(a, 0)), (3*sqrt(2)/2, Eq(a, -sqrt(2)/2) | Eq(a, sqrt(2)/2)), (2*sqrt(2), Eq(a, sqrt(2)) | Eq(a, -sqrt(2))), (sqrt(a**2), True))
+>>> from sympy_extras.core import Integer, sqrt
+>>> [S[i, i].subs(a, sqrt(Integer(2))) for i in range(3)]
+[2*sqrt(2), sqrt(2), 0]
+>>> ExprMatrix.from_rows([[sqrt(Integer(2)), 2], [1, sqrt(Integer(2))]]).svd()
+(ExprMatrix([[sqrt(6)/3], [sqrt(3)/3]]), ExprMatrix([[3]]), ExprMatrix([[sqrt(3)/3], [sqrt(6)/3]]))
 
 ```
 

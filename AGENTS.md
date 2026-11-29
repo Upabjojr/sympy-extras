@@ -630,6 +630,7 @@ sympy_extras/
       pencils.py             generalized eigenvalues and eigenvectors of A v = x B v (finite and infinite), pencil_polynomial
       markov.py              MarkovChain: classes, periods, stationary distributions, absorption, hitting times, limits (exact)
       svd.py                 singular_values, exact compact svd of rational matrices
+      svd_numberfield.py     real_embeddings, real_field_svd: the exact svd over a real algebraic number field QQ(alpha), at each real root (the cases of svd at irrational values of a symbol)
       functions.py           component matrices, matrix_exp, matrix_power, matrix_function
     vector/                  orthogonal.py: OrthogonalCoordinates (gradient, divergence, curl, laplacian), cartesian, cylindrical, spherical
     printing/                printers of the native objects (no SymPy): the typed framework, the LaTeX printer and the

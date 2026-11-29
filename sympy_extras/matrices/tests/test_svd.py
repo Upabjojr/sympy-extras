@@ -4,6 +4,7 @@ the singular values, the product, and the orthonormality of the factors
 from __future__ import annotations
 
 import random
+from typing import Mapping, Optional
 
 import mpmath
 import pytest
@@ -11,6 +12,7 @@ import sympy
 
 from sympy_extras.core import Float, I, Integer, Rational, Symbol, sqrt
 from sympy_extras.core.expr import Expr
+from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.matrices import ExprMatrix
 from sympy_extras.matrices.svd import singular_values, svd
@@ -325,7 +327,7 @@ def test_svd_of_matrices_with_the_imaginary_unit() -> None:
         svd(ExprMatrix.from_rows([[Symbol('a'), I], [0, 1]]))
 
 
-def _holds_at(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix, values: dict[Symbol, Rational]) -> None:
+def _holds_at(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix, values: Mapping[Symbol, Expr]) -> None:
     """``M = U*S*V^T`` with orthonormal columns and the largest singular values on the diagonal of ``S``
     (zeros included), at exact values of the symbols: evaluated to 30 digits against mpmath."""
     from sympy_extras.core.basic import Basic
@@ -525,42 +527,86 @@ def test_svd_of_matrices_which_were_refused() -> None:
 
 
 def test_svd_refuses_what_has_no_cases() -> None:
-    # no decomposition which fails on a subset of the values: an irrational value of the symbol where two
-    # singular values meet or one vanishes (a**2 = 2, 2*a**2 = 1), entries which are not polynomials
-    a = Symbol('a')
-    with pytest.raises(NotImplementedError, match='may change where'):
-        svd(ExprMatrix.from_rows([[a, 1, 0], [1, a, 1], [0, 1, a]]))
+    # no decomposition which fails on a subset of the values: entries which are not polynomials, a curve which
+    # is not a graph, an irrational value of a symbol in a matrix with another symbol (a**2 = 2: the matrix
+    # there has entries in b and sqrt(2))
+    a, b = Symbol('a'), Symbol('b')
     with pytest.raises(NotImplementedError, match='polynomials in the symbols'):
         svd(ExprMatrix.from_rows([[1/a, 1, 0], [0, 1, a], [1, 0, 1]]))
     with pytest.raises(NotImplementedError, match='polynomials in the symbols'):
         svd(ExprMatrix.from_rows([[a, I, 0], [0, 1, a], [1, 0, 1]]))
-    # with a positive symbol the values a**2 = 2 are still there; a negative value alone is excluded
-    p = Symbol('p', positive=True)
     with pytest.raises(NotImplementedError, match='may change where'):
-        svd(ExprMatrix.from_rows([[p, 1, 0], [1, p, 1], [0, 1, p]]))
+        svd(ExprMatrix.from_rows([[a, b, 1], [1, a, b], [b, 1, a]]))
+    with pytest.raises(NotImplementedError, match=r'may change where .*a\*\*2 - 2'):
+        svd(ExprMatrix.from_rows([[a, 1, 0, 0], [1, a, 1, 0], [0, 1, a, 0], [0, 0, 0, b]]))
+    # a negative value alone is excluded by a positive symbol
+    p = Symbol('p', positive=True)
     _check_everywhere(ExprMatrix.from_rows([[p + 1, 0, 0], [0, 1, p], [0, 0, 1]]), 3, {},
                       [{p: Rational(7, 3)}, {p: Rational(1, 9)}])
+
+
+def test_refusal_does_not_wait_for_proofs_which_cannot_succeed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the refusal of a matrix with two symbols took about 10 seconds (20 for [[a, 1, b], [0, a, 1], [1, 0, b]]):
+    # the assumptions were asked, 2 seconds each, whether factors in two symbols vanish which take both signs
+    # at rational points, and the discriminant was computed before the determinant was looked at. A factor
+    # which is seen to vanish is not asked about, and each factor is asked about once
+    from sympy_extras.matrices import svd as module
+    from sympy_extras.matrices.svd import _changes_sign
+    a, b = Symbol('a'), Symbol('b')
+    p, q, n = Symbol('p', positive=True), Symbol('q', positive=True), Symbol('n', integer=True)
+    assert _changes_sign(a*b + a + b, [a, b]) and _changes_sign(a**2 - b, [a, b]) and _changes_sign(p - q, [p, q])
+    assert _changes_sign(a**2 + b**2 - 2*a*b, [a, b])          # zero at a = b = 1
+    # nothing is seen: no zero (the proof is left to ask), no zero within the assumptions, a symbol which is
+    # not free in an interval
+    assert not _changes_sign(a**2 + b**2 + 1, [a, b]) and not _changes_sign(a**2 - a*b + b**2 + 1, [a, b])
+    assert not _changes_sign(p*q + p + q, [p, q]) and not _changes_sign(p + q + 1, [p, q])
+    assert not _changes_sign(a - n, [a, n])
+    asked: list[Expr] = []
+    original = module._nonzero
+
+    def counted(e: Expr, seconds: Optional[float] = None) -> bool:
+        asked.append(e)
+        return original(e, seconds)
+
+    monkeypatch.setattr(module, '_nonzero', counted)
+    for refused in (ExprMatrix.from_rows([[a, 1, b], [0, a, 1], [1, 0, b]]),
+                    ExprMatrix.from_rows([[a, b, 1], [1, a, b], [b, 1, a]]),
+                    ExprMatrix.from_rows([[0, a + b, 2*a, a - b], [b, b, 1, 0], [a + 1, a + b, a, 1], [1, a + 1, a - b, 0]])):
+        with pytest.raises(NotImplementedError, match='may change where'):
+            svd(refused)
+    assert asked == []
+    # the proofs which succeed are still made: a**2 - a*b + b**2 + 1 does not vanish (no case)
+    proved = a**2 - a*b + b**2 + 1
+    M = ExprMatrix.from_rows([[proved, 0, 0], [0, 2, 0], [0, 0, 0]])
+    U, S, V = svd(M)
+    assert asked == [proved]
+    assert S.shape == (2, 2) and not any(isinstance(e, Piecewise) for X in (U, S, V) for e in X.entries)
+    _holds_at(M, U, S, V, {a: Rational(1, 3), b: Rational(-5, 4)})
 
 
 def _numeric_with_cases(M: ExprMatrix, symbol: Symbol, value: Expr) -> mpmath.matrix:
     """The matrix at a value of the symbol which is not rational: the conditions of the cases (equations and
     inequations between numbers, which the core does not decide for such a value) are decided numerically."""
     from sympy_extras.core.basic import Basic
-    from sympy_extras.core.logic import true
+    from sympy_extras.core.logic import And, Or, false, true
     from sympy_extras.core.relational import Eq, Ne
-    from sympy_extras.functions.elementary.piecewise import Piecewise
     rules: dict[Basic, Basic] = {symbol: value}
+
+    def holds(condition: Basic) -> bool:
+        if isinstance(condition, (Eq, Ne)):
+            vanishes = abs(complex((condition.lhs - condition.rhs).evalf(60))) < 1e-45
+            return vanishes if isinstance(condition, Eq) else not vanishes
+        if isinstance(condition, Or):
+            return any(holds(part) for part in condition.args)
+        if isinstance(condition, And):
+            return all(holds(part) for part in condition.args)
+        assert condition in (true, false), condition
+        return condition == true
 
     def number(e: Expr) -> complex:
         while isinstance(e, Piecewise):
             for pair in e.args:
-                condition = pair.cond
-                if isinstance(condition, (Eq, Ne)):
-                    vanishes = abs(complex((condition.lhs - condition.rhs).evalf(50))) < 1e-40
-                    holds = vanishes if isinstance(condition, Eq) else not vanishes
-                else:
-                    holds = condition == true
-                if holds:
+                if holds(pair.cond):
                     e = pair.expr
                     break
             else:
@@ -589,3 +635,166 @@ def test_svd_with_other_columns_at_irrational_values() -> None:
         assert all(abs(x - y) < 1e-10 for x, y in zip(sorted((s[i, i].real for i in range(3)), reverse=True), expected))
         assert mpmath.norm(u*s*v.H - m) < 1e-10
         assert mpmath.norm(u.H*u - mpmath.eye(3)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(3)) < 1e-10
+
+
+def _irrational_values(matrices: tuple[ExprMatrix, ExprMatrix, ExprMatrix], symbol: Symbol) -> set[Expr]:
+    """The values ``symbol = number`` of the conditions of the cases which are not rational numbers."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.relational import Eq
+    found: set[Expr] = set()
+    for X in matrices:
+        for e in X.entries:
+            for node in preorder_traversal(e):
+                if isinstance(node, Eq) and node.lhs == symbol and not isinstance(node.rhs, Rational):
+                    assert not node.rhs.free_symbols and node.rhs.is_real is True
+                    found.add(node.rhs)
+    return found
+
+
+def _holds_at_number(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix, symbol: Symbol, value: Expr) -> None:
+    """``M = U*S*V^T`` with orthonormal columns and the singular values of mpmath on the diagonal of ``S`` at the
+    exact number ``value`` of the symbol (30 digits), the conditions of the cases being decided numerically."""
+    size = S.rows
+    m, u, s, v = (_numeric_with_cases(X, symbol, value) for X in (M, U, S, V))
+    expected = sorted(mpmath.svd_c(m, compute_uv=False), reverse=True)[:size]
+    found = sorted((s[i, i].real for i in range(size)), reverse=True)
+    assert all(abs(x - y) < 1e-10 for x, y in zip(found, expected)), (M, value)
+    assert all(abs(s[i, j]) < 1e-12 for i in range(size) for j in range(size) if i != j), (M, value)
+    assert mpmath.norm(u*s*v.H - m) < 1e-10, (M, value)
+    assert mpmath.norm(u.H*u - mpmath.eye(size)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(size)) < 1e-10, (M, value)
+
+
+def _check_with_irrational_values(M: ExprMatrix, size: int, symbol: Symbol, rational: set[Rational], irrational: set[Expr],
+                                  points: list[Rational]) -> tuple[ExprMatrix, ExprMatrix, ExprMatrix]:
+    """``svd(M)`` in the shape ``size``, with the cases ``symbol = number`` at the numbers ``rational`` and
+    ``irrational``: checked numerically at all of them (the exact number is substituted) and at ``points``."""
+    U, S, V = svd(M)
+    assert S.shape == (size, size) and U.shape == (M.rows, size) and V.shape == (M.cols, size), M
+    assert _special_values((U, S, V)).get(symbol, set()) == rational, (M, _special_values((U, S, V)))
+    assert _irrational_values((U, S, V), symbol) == irrational, (M, _irrational_values((U, S, V), symbol))
+    for value in points:
+        _holds_at(M, U, S, V, {symbol: value})
+    for value in rational:
+        _holds_at(M, U, S, V, {symbol: value})
+        _holds_at_number(M, U, S, V, symbol, value)
+    for number in irrational:
+        _holds_at_number(M, U, S, V, symbol, number)
+    return U, S, V
+
+
+def test_svd_with_cases_at_irrational_values() -> None:
+    # refused ("the singular vectors ... may change where 2*a**2 - 1 or a**2 - 2 vanishes"): two singular values
+    # meet at a**2 = 1/2 and one vanishes at a**2 = 2, values which are not rational. Each real root of such a
+    # factor is a case, where the matrix of numbers is decomposed over the number field of the root
+    a, p = Symbol('a'), Symbol('p', positive=True)
+    zero, two = Integer(0), Integer(2)
+    points = [Rational(7, 3), Rational(-5, 4), Rational(1, 1)]
+    M = ExprMatrix.from_rows([[a, 1, 0], [1, a, 1], [0, 1, a]])
+    U, S, V = _check_with_irrational_values(M, 3, a, {zero}, {sqrt(two), -sqrt(two), sqrt(two)/2, -sqrt(two)/2}, points)
+    # the core decides the conditions at the exact values: the matrices of numbers there
+    for value in (sqrt(two), -sqrt(two), sqrt(two)/2, -sqrt(two)/2):
+        _holds_at(M, U, S, V, {a: value})
+        assert not any(isinstance(e.subs(a, value), Piecewise) for X in (U, S, V) for e in X.entries)
+    assert [S[i, i].subs(a, sqrt(two)) for i in range(3)] == [2*sqrt(two), sqrt(two), zero]
+    assert [S[i, i].subs(a, -sqrt(two)/2) for i in range(3)] == [3*sqrt(two)/2, sqrt(two)/2, sqrt(two)/2]
+    # a positive symbol: the negative roots are no cases
+    _check_with_irrational_values(ExprMatrix.from_rows([[p, 1, 0], [1, p, 1], [0, 1, p]]), 3, p, set(),
+                                  {sqrt(two), sqrt(two)/2}, [Rational(7, 3), Rational(1, 1), Rational(1, 9)])
+    # found by the random matrices, all refused before: roots of a**2 + a - 1, a**2 - 2 (two rows), 2*a**2 +
+    # 2*a - 1 with a rational case, a**2 + 2*a - 2
+    five, three = Integer(5), Integer(3)
+    half = Rational(1, 2)
+    _check_with_irrational_values(ExprMatrix.from_rows([[a, a], [a, 1], [-1, 1]]), 2, a, set(),
+                                  {-half + sqrt(five)/2, -half - sqrt(five)/2}, points)
+    _check_with_irrational_values(ExprMatrix.from_rows([[2, -1, a], [a + 1, 2*a, -a]]), 2, a, set(),
+                                  {sqrt(two), -sqrt(two)}, points)
+    _check_with_irrational_values(ExprMatrix.from_rows([[a + 1, 0, -1], [2*a, 0, 1]]), 2, a, {Rational(-1, 3)},
+                                  {-half + sqrt(three)/2, -half - sqrt(three)/2}, points)
+    _check_with_irrational_values(ExprMatrix.from_rows([[2, 0, 0], [-1, 0, a + 1], [1, 0, a + 1]]), 2, a, {Rational(-1, 1)},
+                                  {-1 + sqrt(three), -1 - sqrt(three)}, points)
+
+
+def test_svd_with_cases_at_roots_of_a_cubic() -> None:
+    # a singular value vanishes at the real root of a**3 - 2*a**2 + 3*a + 4: the case Eq(a, IndexedRoot(...)),
+    # with the singular values in the cubic field (refused before)
+    from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
+    a = Symbol('a')
+    M = ExprMatrix.from_rows([[-1, a + 1, a], [1, a, 2], [a, -1, 2], [0, 2*a + 1, a + 2]])
+    root = indexed_root(a**3 - 2*a**2 + 3*a + 4, a, 0)
+    assert isinstance(root, IndexedRoot)
+    U, S, V = _check_with_irrational_values(M, 3, a, set(), {root}, [Rational(7, 3)])
+    # the rank is 2 there: a zero on the diagonal of S, after the two singular values in decreasing order
+    numbers = [complex(S[i, i].subs(a, root).evalf(30)).real for i in range(2)]
+    assert numbers[0] > numbers[1] > 0 and S[2, 2].subs(a, root) == 0
+
+
+def test_svd_of_matrices_over_a_real_number_field() -> None:
+    # a matrix of numbers with a square root or a real root of a polynomial raised NotImplementedError ("entries
+    # are not rational numbers, ..."): it is decomposed over the number field, the compact decomposition in
+    # decreasing order
+    from sympy_extras.polys.cad.indexedroot import indexed_root
+    from sympy_extras.polys.complexrootof import rootof
+    x = Symbol('x')
+    two, three = Integer(2), Integer(3)
+    root = rootof(x**3 - x - 1, 0)
+    golden = (1 + sqrt(Integer(5)))/2
+    cases: list[tuple[ExprMatrix, int]] = [
+        (ExprMatrix.from_rows([[sqrt(two), 1], [1, sqrt(two)]]), 2),
+        (ExprMatrix.from_rows([[sqrt(two), 2], [1, sqrt(two)]]), 1),
+        (ExprMatrix.from_rows([[sqrt(two), 1, 0], [1, sqrt(two), 1], [0, 1, sqrt(two)]]), 2),
+        (ExprMatrix.from_rows([[sqrt(two)/2, 1, 0], [1, sqrt(two)/2, 1], [0, 1, sqrt(two)/2]]), 3),
+        (ExprMatrix.from_rows([[sqrt(three), 1, 0, 2], [1, 3 - sqrt(three), 1, 0]]), 2),
+        # factors of the degrees 3 and 4 over the field: the singular values are roots of polynomials of the
+        # degrees 6 and 8 with rational coefficients
+        (ExprMatrix.from_rows([[sqrt(two), 1, 0], [1, 2, 1], [0, 1, sqrt(two) + 1], [1, 0, 2]]), 3),
+        (ExprMatrix.from_rows([[golden, 1, 0, 2], [1, golden, 1, 0], [0, 1, golden, golden], [0, 1, 1, golden + 1]]), 4),
+        # a cubic field
+        (ExprMatrix.from_rows([[root, 1], [1, root**2]]), 2),
+        (ExprMatrix.from_rows([[root, 1, 0], [1, root, 1], [0, 1, root], [1, 0, 2]]), 3),
+        (ExprMatrix.from_rows([[root, root**2], [1, root], [root + 1, root**2 + root]]), 1),
+        # an indexed real root: the middle one of x**3 - 3*x + 1
+        (ExprMatrix.from_rows([[indexed_root(x**3 - 3*x + 1, x, 1), 1], [2, indexed_root(x**3 - 3*x + 1, x, 1) - 1]]), 2)]
+    for M, rank in cases:
+        U, S, V = svd(M)
+        assert S.shape == (rank, rank) and U.shape == (M.rows, rank) and V.shape == (M.cols, rank), M
+        _holds_at(M, U, S, V, {})
+        values = [complex(S[i, i].evalf(30)).real for i in range(rank)]
+        assert all(x >= y - 1e-20 and y > 1e-12 for x, y in zip(values, values[1:])), M
+    assert svd(cases[1][0]) == (ExprMatrix.from_rows([[sqrt(Integer(6))/3], [sqrt(three)/3]]), ExprMatrix.from_rows([[3]]),
+                                ExprMatrix.from_rows([[sqrt(three)/3], [sqrt(Integer(6))/3]]))
+    assert svd(cases[2][0])[1] == ExprMatrix.from_rows([[2*sqrt(two), 0], [0, sqrt(two)]])
+    assert 'IndexedRoot' in str(svd(cases[5][0])[1]) and 'IndexedRoot' not in str(svd(cases[4][0])[1])
+    # two algebraic numbers, a root which is not real: not done
+    with pytest.raises(NotImplementedError, match='one real algebraic number'):
+        svd(ExprMatrix.from_rows([[sqrt(two), sqrt(three)], [1, sqrt(two)]]))
+    with pytest.raises(NotImplementedError, match='one real algebraic number'):
+        svd(ExprMatrix.from_rows([[rootof(x**3 - x - 1, 1), 1], [1, 2]]))
+
+
+def test_real_field_svd_at_every_embedding() -> None:
+    # the decomposition at each real root of the polynomial of the field, completed to a given number of
+    # columns with vectors of the null spaces; the order of the singular values is that of the numbers at each
+    # root (it differs between the roots of a**2 - a - 1 here)
+    from sympy_extras.matrices.svd_numberfield import real_embeddings, real_field_svd
+    a = Symbol('a')
+    field = real_embeddings(a**3 - 3*a + 1, a)
+    assert len(field.embeddings) == 3 and field.polynomial == [1, 0, -3, 1]
+    for M, polynomial, size in (
+            (ExprMatrix.from_rows([[a, 1, 0, 2], [1, a, 1, 0], [0, 1, a, a]]), a**3 - 3*a + 1, 3),
+            (ExprMatrix.from_rows([[a, 2], [1, a]]), a**2 - 2, 2),
+            (ExprMatrix.from_rows([[a, 1, 0], [1, a, 1], [0, 1, a], [a, 2, a]]), a**2 - 2, 3),
+            (ExprMatrix.from_rows([[a, 0], [0, 1]]), a**2 - a - 1, 2),
+            (ExprMatrix.from_rows([[a, 1, 1], [1, a, 1], [1, 1, a]]), a**4 - 10*a**2 + 1, 3)):
+        field = real_embeddings(polynomial, a)
+        results = real_field_svd(M, field, size)
+        assert len(results) == len(field.embeddings) > 1
+        for embedding, (U, S, V) in zip(field.embeddings, results):
+            assert S.shape == (size, size)
+            at = ExprMatrix(M.rows, M.cols, [e.subs(a, embedding.value) for e in M.entries])
+            _holds_at(at, U, S, V, {})
+            values = [complex(S[i, i].evalf(30)).real for i in range(size)]
+            assert all(x >= y - 1e-20 for x, y in zip(values, values[1:])), (M, embedding.value)
+    low, high = real_field_svd(ExprMatrix.from_rows([[a, 0], [0, 1]]), real_embeddings(a**2 - a - 1, a))
+    assert low[1][1, 1] != 1 and high[1][1, 1] == 1
+    with pytest.raises(NotImplementedError, match='not polynomials'):
+        real_field_svd(ExprMatrix.from_rows([[sqrt(a), 0], [0, 1]]), real_embeddings(a**2 - 2, a))
