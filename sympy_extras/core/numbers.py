@@ -38,6 +38,7 @@ from typing import Final, Iterable, Optional, Union
 
 import mpmath
 
+from ._precision import working_precision
 from .basic import Basic, NodePrinter, register_singleton
 from .expr import AtomicExpr, Expr, ExprLike, PolyLike, to_expr
 from .sorting import ClassKey, CompareItem, SortKey
@@ -335,7 +336,7 @@ class Float(Number):
         elif isinstance(value, Rational):
             exact = value.as_fraction()
         elif isinstance(value, str):
-            with mpmath.workprec(prec):
+            with working_precision(prec):
                 exact = _mpf_to_fraction(mpmath.mpf(value))
         elif isinstance(value, bool):
             exact = Fraction(int(value))
@@ -398,19 +399,19 @@ class Float(Number):
         return (self._value > 0) - (self._value < 0)
 
     def __str__(self) -> str:
-        with mpmath.workprec(self._prec):
+        with working_precision(self._prec):
             v = fraction_to_mpf(self._value)
             return str(mpmath.nstr(v, self.dps, strip_zeros=False))
 
     def repr_str(self) -> str:
         """The digits SymPy's ``srepr`` shows (``'0.10000000000000001'`` at 53 bits)."""
         from mpmath.libmp import repr_dps
-        with mpmath.workprec(self._prec):
+        with working_precision(self._prec):
             return mpmath.nstr(fraction_to_mpf(self._value), repr_dps(self._prec))
 
     def short_str(self) -> str:
         """The value without trailing zeros, as printed inside an expression."""
-        with mpmath.workprec(self._prec):
+        with working_precision(self._prec):
             v = fraction_to_mpf(self._value)
             return str(mpmath.nstr(v, self.dps))
 
@@ -902,7 +903,7 @@ def comp(z1: ExprLike, z2: ExprLike, tol: Union[None, float, ExprLike] = None) -
     va, vb = numeric_value(a, 64), numeric_value(b, 64)
     if va is None or vb is None:
         raise ValueError("expecting 2 numbers")
-    with mpmath.workprec(64):
+    with working_precision(64):
         difference = abs(va - vb)
         if tol is None:
             if difference == 0:

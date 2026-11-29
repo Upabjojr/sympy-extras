@@ -464,14 +464,18 @@ _CLASSES: dict[str, type[DefinedFunction]] = {}
 def _classes_by_name() -> dict[str, type[DefinedFunction]]:
     if not _CLASSES:
         importlib.import_module('sympy_extras.functions')  # the classes register by being defined
+        # (the table is filled at once: another thread parsing meanwhile
+        # found it not empty and took the half of it for the whole)
+        found: dict[str, type[DefinedFunction]] = {}
 
         def walk(c: type) -> None:
             subclasses: list[type] = c.__subclasses__()
             for s in subclasses:
                 if issubclass(s, DefinedFunction) and s.function_name != 'f':
-                    _CLASSES.setdefault(s.function_name, s)
+                    found.setdefault(s.function_name, s)
                 walk(s)
         walk(DefinedFunction)
+        _CLASSES.update(found)
     return _CLASSES
 
 

@@ -3970,6 +3970,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.core`: **`evalf` in several threads at once** gave
+  results of the wrong precision. The count of the bits which a sum
+  loses by cancellation was one object of the module, and the precision
+  of mpmath (`mpmath.mp.prec`) is one for the process: of 252 calls with
+  5 to 400 digits made by eight threads, about ninety were wrong (`pi`
+  to 400 digits right to 150 and then zeros), and `mpmath.mp.prec` was
+  left at another value than 53 for good. The count is now kept for each
+  thread, and the blocks of precision of the core take a re-entrant lock
+  (`sympy_extras.core._precision.working_precision`, in place of
+  `mpmath.workprec`), so that one thread at a time changes the precision;
+  the modules outside the core which call `mpmath.workprec` themselves
+  are not covered yet. An evaluation which failed inside another one (a
+  rule of a function catching the error of an `evalf` it tried) left the
+  outer one without the bits it had counted (`0.0` for `5.0e-21`); the
+  count is put back when an evaluation is left by an exception.
+  `global_parameters` (`evaluate`, `distribute`, `seterr`) is now of the
+  thread, as SymPy's is: a block of `evaluate(False)` or
+  `distribute(False)` in a thread (`evalf` has one) changed what the
+  other threads built meanwhile. **A thread now starts with the default
+  switches**, whatever the thread which started it has set. The table of
+  the function names of the parser is filled at once (a thread parsing
+  during the first parse of another found half of it).
 - **The answers no longer depend on the load of the machine**: the time
   limits are in the seconds of `sympy_extras._timeout.clock`, the wall
   clock less the time the thread was kept waiting for a processor by

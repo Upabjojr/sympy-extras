@@ -11,11 +11,13 @@ A complex value is ``re + im*I`` with two floats.
 """
 from __future__ import annotations
 
+import threading
 from fractions import Fraction
 from typing import Final, Optional, Sequence
 
 import mpmath
 
+from ._precision import PRECISION_LOCK, working_precision
 from .basic import Basic, SubsMapping
 from .coreerrors import PrecisionExhausted
 from .expr import Expr, UnevaluatedExpr, as_expr
@@ -27,16 +29,30 @@ __all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_frac
 _GUARD_BITS = 20
 
 
-class _Cancellation:
-    """The largest number of leading bits which a sum has lost by
-    cancellation in the evaluations since :func:`evalf` reset it (the
-    working precision itself for a sum which is exactly zero)."""
+class _EvaluationState(threading.local):
+    """What an evaluation in progress keeps, for each thread its own
+    (the object was one for the process: two threads in ``evalf`` at
+    once read the bits lost by each other's sums, and the precision of
+    the results was that of another call).
+
+    The rules of the functions and the ``_numeric_node`` hooks of the
+    other packages call :func:`numeric_value` again with the precision
+    alone, so the state is not an argument of the chain of calls; it is
+    saved and put back around every evaluation (:func:`_value_to`,
+    :func:`numeric_value`), by an exception too, so that an evaluation
+    inside another leaves the outer one's as it would have without it."""
 
     def __init__(self) -> None:
+        #: the largest number of leading bits which a sum has lost by
+        #: cancellation since :func:`_value_to` reset it (the working
+        #: precision itself for a sum which is exactly zero)
         self.bits: int = 0
+        #: the precision which the innermost :func:`numeric_value` in
+        #: progress in this thread has set, ``0`` outside one
+        self.scope: int = 0
 
 
-_CANCELLATION: Final[_Cancellation] = _Cancellation()
+_STATE: Final[_EvaluationState] = _EvaluationState()
 
 
 def _exponent(x: mpmath.mpf) -> int:
@@ -53,8 +69,8 @@ def _record_cancellation(parts: Sequence[mpmath.mpc], total: mpmath.mpc, prec: i
         if len(terms) < 2 or not mpmath.isfinite(value):
             continue
         lost = prec if value == 0 else max(_exponent(t) for t in terms) - _exponent(value)
-        if lost > _CANCELLATION.bits:
-            _CANCELLATION.bits = lost
+        if lost > _STATE.bits:
+            _STATE.bits = lost
 
 
 def mpf_to_fraction(x: mpmath.mpf) -> Fraction:
@@ -75,85 +91,107 @@ def _tribonacci() -> mpmath.mpf:
 def numeric_value(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     """The value of a numerical expression as an mpmath complex number at
     the working precision ``prec`` (bits), ``None`` when ``e`` contains a
-    symbol or something not evaluable."""
+    symbol or something not evaluable.
+
+    The precision of mpmath is set for this thread only, under
+    :data:`~sympy_extras.core._precision.PRECISION_LOCK`, and put back
+    when the evaluation is left, by an exception too."""
+    state = _STATE
+    if state.scope == prec and mpmath.mp.prec == prec:
+        # inside an evaluation of this thread at that precision (a rule
+        # of a function evaluating a part of its argument)
+        return _numeric_value_at(e, prec)
+    with PRECISION_LOCK:
+        previous = int(mpmath.mp.prec)
+        outer = state.scope
+        try:
+            mpmath.mp.prec = prec
+            state.scope = prec
+            return _numeric_value_at(e, prec)
+        finally:
+            state.scope = outer
+            mpmath.mp.prec = previous
+
+
+def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
+    """:func:`numeric_value` once mpmath works at ``prec`` bits."""
     from .add import Add
     from .function import DefinedFunction
     from .mul import Mul
     from .power import Pow
-    with mpmath.workprec(prec):
-        if isinstance(e, Number):
-            value = e.exact_value()
-            if value is None:
-                return None
-            return mpmath.mpc(fraction_to_mpf(value))
-        if isinstance(e, Pi):
-            return mpmath.mpc(mpmath.pi)
-        if isinstance(e, Exp1):
-            return mpmath.mpc(mpmath.e)
-        if isinstance(e, EulerGammaType):
-            return mpmath.mpc(mpmath.euler)
-        if isinstance(e, CatalanType):
-            return mpmath.mpc(mpmath.catalan)
-        if isinstance(e, GoldenRatioType):
-            return mpmath.mpc(mpmath.phi)
-        if isinstance(e, TribonacciConstantType):
-            return mpmath.mpc(_tribonacci())
-        if isinstance(e, ImaginaryUnit):
-            return mpmath.mpc(0, 1)
-        if isinstance(e, AlgebraicNumber):
-            return numeric_value(e.as_expr(), prec)
-        if isinstance(e, UnevaluatedExpr):
-            return numeric_value(e.expr, prec)
-        if isinstance(e, (Add, Mul)):
-            parts = [numeric_value(a, prec) for a in e.args]
-            if any(p is None for p in parts):
-                return None
-            result = mpmath.mpc(0) if isinstance(e, Add) else mpmath.mpc(1)
-            known = [p for p in parts if p is not None]
-            for p in known:
-                result = result + p if isinstance(e, Add) else result * p
-            if isinstance(e, Add):
-                _record_cancellation(known, result, prec)
-            return result
-        if isinstance(e, Pow):
-            b, x = numeric_value(e.base, prec), numeric_value(e.exp, prec)
-            if b is None or x is None:
-                return None
-            if b == 0:
-                if x == 0:
-                    return mpmath.mpc(1)
-                if mpmath.re(x) > 0:
-                    return mpmath.mpc(0)
-                return None
-            return mpmath.mpc(mpmath.power(b, x))
-        if isinstance(e, DefinedFunction):
-            whole = e._numeric_node(prec)
-            if whole is not None:
-                # a rule on the node itself (periodic_argument of a polar number)
-                return whole
-            values = [numeric_value(a, prec) for a in e.args]
-            known = [v for v in values if v is not None]
-            if len(known) != len(values):
-                return None
-            return e.numeric(known)
-        own = e._numeric_node(prec)
-        if own is not None:
-            return own
-        if e.args and e.is_number and e._has_foreign_class():
-            # a wrapped foreign node with no numeric rule here: the
-            # foreign system's (a native node without one has no value)
-            from .bridge import bridge
-            parts = [numeric_value(a, prec) for a in e.args if isinstance(a, Expr)]
-            if any(p is None for p in parts):
-                return None
-            return bridge().numeric(e, int(mpmath.mp.dps) + 5)
+    if isinstance(e, Number):
+        value = e.exact_value()
+        if value is None:
+            return None
+        return mpmath.mpc(fraction_to_mpf(value))
+    if isinstance(e, Pi):
+        return mpmath.mpc(mpmath.pi)
+    if isinstance(e, Exp1):
+        return mpmath.mpc(mpmath.e)
+    if isinstance(e, EulerGammaType):
+        return mpmath.mpc(mpmath.euler)
+    if isinstance(e, CatalanType):
+        return mpmath.mpc(mpmath.catalan)
+    if isinstance(e, GoldenRatioType):
+        return mpmath.mpc(mpmath.phi)
+    if isinstance(e, TribonacciConstantType):
+        return mpmath.mpc(_tribonacci())
+    if isinstance(e, ImaginaryUnit):
+        return mpmath.mpc(0, 1)
+    if isinstance(e, AlgebraicNumber):
+        return _numeric_value_at(e.as_expr(), prec)
+    if isinstance(e, UnevaluatedExpr):
+        return _numeric_value_at(e.expr, prec)
+    if isinstance(e, (Add, Mul)):
+        parts = [_numeric_value_at(a, prec) for a in e.args]
+        if any(p is None for p in parts):
+            return None
+        result = mpmath.mpc(0) if isinstance(e, Add) else mpmath.mpc(1)
+        known = [p for p in parts if p is not None]
+        for p in known:
+            result = result + p if isinstance(e, Add) else result * p
+        if isinstance(e, Add):
+            _record_cancellation(known, result, prec)
+        return result
+    if isinstance(e, Pow):
+        b, x = _numeric_value_at(e.base, prec), _numeric_value_at(e.exp, prec)
+        if b is None or x is None:
+            return None
+        if b == 0:
+            if x == 0:
+                return mpmath.mpc(1)
+            if mpmath.re(x) > 0:
+                return mpmath.mpc(0)
+            return None
+        return mpmath.mpc(mpmath.power(b, x))
+    if isinstance(e, DefinedFunction):
+        whole = e._numeric_node(prec)
+        if whole is not None:
+            # a rule on the node itself (periodic_argument of a polar number)
+            return whole
+        values = [_numeric_value_at(a, prec) for a in e.args]
+        known = [v for v in values if v is not None]
+        if len(known) != len(values):
+            return None
+        return e.numeric(known)
+    own = e._numeric_node(prec)
+    if own is not None:
+        return own
+    if e.args and e.is_number and e._has_foreign_class():
+        # a wrapped foreign node with no numeric rule here: the
+        # foreign system's (a native node without one has no value)
+        from .bridge import bridge
+        parts = [_numeric_value_at(a, prec) for a in e.args if isinstance(a, Expr)]
+        if any(p is None for p in parts):
+            return None
+        return bridge().numeric(e, int(mpmath.mp.dps) + 5)
     return None
 
 
 def _from_mpc(z: mpmath.mpc, prec: int) -> Expr:
     from .add import add
     from .mul import mul
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         re, im = mpmath.re(z), mpmath.im(z)
         real = Float(number_from_fraction(_mpf_to_fraction(mpmath.mpf(re))), precision=prec)
         imag = _mpf_to_fraction(mpmath.mpf(im))
@@ -174,20 +212,30 @@ def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     ``evalf_add`` does (``lowergamma(77/2, 6)``, a difference of two
     numbers equal to 18 digits, had 5 right digits of 15: sympy/sympy#31275
     V102). A sum which is zero at the working precision is tried once
-    more, at the largest precision."""
-    outer = _CANCELLATION.bits
+    more, at the largest precision.
+
+    The bits lost are counted for this evaluation alone and the count of
+    the evaluation around it (a rule of a function which evaluates a
+    part) is put back with them added, also when this one is left by an
+    exception (an error of a rule, a time limit) which the outer one
+    catches: it went on with the count of a sum it had not evaluated."""
+    state = _STATE
+    outer = state.bits
     working = prec + _GUARD_BITS
     limit = working + max(4*prec, 256)
-    lost = 0
     value: Optional[mpmath.mpc] = None
-    for _ in range(4):
-        _CANCELLATION.bits = 0
-        value = numeric_value(e, working)
-        lost = _CANCELLATION.bits
-        if value is None or lost <= working - prec - _GUARD_BITS//2 or working >= limit:
-            break
-        working = limit if lost >= working else min(limit, working + lost)
-    _CANCELLATION.bits = max(outer, lost)
+    try:
+        for _ in range(4):
+            state.bits = 0
+            value = numeric_value(e, working)
+            lost = state.bits
+            if value is None or lost <= working - prec - _GUARD_BITS//2 or working >= limit:
+                break
+            working = limit if lost >= working else min(limit, working + lost)
+    finally:
+        # (the bits of the last evaluation, whole or not: more of them
+        # only make the outer evaluation more careful)
+        state.bits = max(outer, state.bits)
     return value
 
 

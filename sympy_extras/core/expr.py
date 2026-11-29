@@ -37,6 +37,7 @@ import mpmath
 
 from sympy_extras._typing import Truth
 
+from ._precision import working_precision
 from .basic import Atom, Basic, NodePrinter, RefineArg, ReplacementRule, SubsArg, SubsMapping
 from .cache import cacheit
 from .kind import Kind, NumberKind, UndefinedKind
@@ -2495,7 +2496,7 @@ def _nonzero_at_a_point(e: Expr) -> bool:
         if low is None or high is None:
             continue
         size = abs(high)
-        with mpmath.workprec(200):
+        with working_precision(200):
             if size > mpmath.mpf('1e-30') and abs(low - high) < mpmath.mpf('1e-12') * size:
                 return True
     return False
@@ -2519,7 +2520,7 @@ def _value_at(e: Expr, point: dict[Basic, Basic]) -> Optional[mpmath.mpc]:
         return None
     if low is None or high is None:
         return None
-    with mpmath.workprec(200):
+    with working_precision(200):
         if abs(low - high) > mpmath.mpf('1e-12') * max(abs(high), mpmath.mpf(1)):
             return None
     return high
@@ -2554,7 +2555,7 @@ def _constant_natively(e: Expr, wrt: list[Symbol]) -> Optional[bool]:
             found = _value_at(e, point)
             if found is not None:
                 values.append(found)
-        with mpmath.workprec(200):
+        with working_precision(200):
             for v in values[1:]:
                 if abs(v - values[0]) > mpmath.mpf('1e-20') * max(abs(v), abs(values[0]), mpmath.mpf(1)):
                     return False

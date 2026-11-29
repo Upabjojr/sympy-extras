@@ -29,6 +29,7 @@ import mpmath
 from typing import Iterable, Optional
 
 
+from ._precision import working_precision
 from .expr import Expr
 from .numbers import (CatalanType, ComplexInfinity, EulerGammaType, Exp1, Float, GoldenRatioType,
     ImaginaryUnit, Infinity, NegativeInfinity, Number, Pi, Rational, TribonacciConstantType)
@@ -471,7 +472,7 @@ def numeric_facts(e: Expr) -> Facts:
     imaginaries: list[int] = []
     values: list[mpmath.mpc] = []
     for prec in (53, 160):
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             value = numeric_value(e, prec)
             if value is None:
                 return {}
@@ -507,7 +508,7 @@ def _numeric_sign(args: tuple[Expr, ...]) -> Optional[int]:
     for prec in (53, 160):
         total = mpmath.mpf(0)
         scale = mpmath.mpf(0)
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             for a in args:
                 value = numeric_value(a, prec)
                 if value is None or value.imag != 0:
@@ -528,7 +529,7 @@ def _values_agree(low: mpmath.mpc, high: mpmath.mpc) -> bool:
     accuracy which 53 bits can trust: a value which is a function of a
     rounding error (the square root of a sum which is exactly zero) has
     the same sign at both precisions by chance but not the same size."""
-    with mpmath.workprec(160):
+    with working_precision(160):
         scale = max(abs(high.real), abs(high.imag))
         return bool(abs(low - high) <= scale * mpmath.mpf(2) ** (-(53 - 20)))
 

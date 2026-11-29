@@ -8,6 +8,13 @@ manager ``evaluate(False)`` turns them into the constructors, so that
 (``2*(x + y)`` stays a product). ``global_parameters.divide_error`` makes
 a division by zero raise instead of giving ``zoo`` (``seterr``).
 
+The switches are those of the thread, as SymPy's are (its
+``global_parameters`` is a ``threading.local`` too): a block of
+``evaluate(False)`` or ``distribute(False)`` in a thread (``evalf`` has
+one) changed what the other threads built meanwhile, and two blocks
+left in the order they were entered put the value of the other back for
+ever. A new thread starts with the default values.
+
 References
 ==========
 
@@ -16,16 +23,16 @@ References
 """
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from typing import Iterator
 
 __all__ = ['GlobalParameters', 'global_parameters', 'evaluate', 'distribute']
 
 
-class GlobalParameters:
-    """The switches read by the evaluating functions."""
-
-    __slots__ = ('evaluate', 'distribute', 'divide_error')
+class GlobalParameters(threading.local):
+    """The switches read by the evaluating functions, for each thread
+    its own."""
 
     def __init__(self) -> None:
         self.evaluate: bool = True

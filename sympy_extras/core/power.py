@@ -36,6 +36,7 @@ from typing import Final, Optional
 import mpmath
 from sympy_extras.ntheory.factor_ import factorint
 
+from ._precision import working_precision
 from .add import Add, add
 from .basic import Basic
 from .expr import Expr, ExprLike, factors_of, to_expr
@@ -925,7 +926,7 @@ def _float_pow(b: Number, e: Number) -> Expr:
         return nan
     if ve.denominator == 1 and not isinstance(e, Float):
         return Float(number_from_fraction(vb ** ve.numerator), precision=prec)
-    with mpmath.workprec(prec + 10):
+    with working_precision(prec + 10):
         base = mpmath.mpf(vb.numerator) / vb.denominator
         exponent = mpmath.mpf(ve.numerator) / ve.denominator
         value = mpmath.power(base, exponent)
