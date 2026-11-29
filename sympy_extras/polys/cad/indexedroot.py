@@ -431,13 +431,26 @@ def indexed_root(f: ExprLike, t: Symbol, k: int) -> Expr:
     return IndexedRoot(expression, bound, k)
 
 
+#: the roots already written, by the polynomial, its variable and the index
+#: (an expression with the same root many times, as the singular vectors of
+#: a matrix with symbols, is evaluated once per root)
+_NUMERICAL: OrderedDict[tuple[Expr, Symbol, int], Optional[Expr]] = OrderedDict()
+
+
 def _numerical_root(expression: Expr, t: Symbol, index: int) -> Optional[Expr]:
     """The ``index``-th distinct real root of a polynomial with rational
     coefficients, when it has that many."""
+    key = (expression, t, index)
+    if key in _NUMERICAL:
+        _NUMERICAL.move_to_end(key)
+        return _NUMERICAL[key]
     poly = _rational_poly(expression, t)
-    if poly is None:
-        return None
-    roots = rational_real_roots(poly)
-    if index >= len(roots):
-        return None
-    return real_number(roots[index][0], t.name)
+    value: Optional[Expr] = None
+    if poly is not None:
+        roots = rational_real_roots(poly)
+        if index < len(roots):
+            value = real_number(roots[index][0], t.name)
+    _NUMERICAL[key] = value
+    while len(_NUMERICAL) > _KEPT:
+        _NUMERICAL.popitem(last=False)
+    return value

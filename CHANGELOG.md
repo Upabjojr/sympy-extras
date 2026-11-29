@@ -3992,6 +3992,50 @@ remove public functions. Breaking changes are listed here when they happen.
   switches**, whatever the thread which started it has set. The table of
   the function names of the parser is filled at once (a thread parsing
   during the first parse of another found half of it).
+- `matrices.svd.svd` of **a matrix with symbols of generic rank above 2**
+  (and of rank 2 with more than two rows and columns) raised
+  `NotImplementedError` ("done: rank 1, two rows, two columns"). It is
+  decomposed when its entries are polynomials in the symbols (taken to
+  be real) with rational coefficients. With `G = M.T*M` and `s` the
+  product of the distinct irreducible factors of its characteristic
+  polynomial, the projector on the eigenspace of a root `l` of `s` is
+  `N(l)/s'(l)`, `N(l) = (s(t)/(t - l))(G)` (the adjugate of `l - G` up
+  to a factor for a simple root): columns of `N`, made orthonormal by
+  Gram–Schmidt written with determinants (a factor of multiplicity `e`
+  takes `e` columns), are the singular vectors `v`, and `u =
+  M*v/sqrt(l)`, all with polynomials in `l` reduced by its factor, without
+  fractions. The roots are written by the formulas up to the degree 2,
+  in trigonometric form for a cubic, and as
+  `polys.cad.indexedroot.IndexedRoot` (the indexed real roots, from the
+  largest) beyond. The formulas fail only where a polynomial in the
+  symbols vanishes (discriminants and resultants of the factors: two
+  singular values meet; trailing coefficients: one vanishes; the
+  resultant of a factor with the Gram determinant of its columns); a
+  matrix made of blocks up to permutations is decomposed block by block,
+  where singular values of different blocks may meet freely. Each
+  irreducible factor of these polynomials which can vanish at real
+  values within the assumptions must give a symbol as a polynomial in
+  the others (`a = 1`, `a = b`; `a = 0` for `a**2 + b**2`): the matrix
+  is decomposed again there, into the same shape (zeros on the diagonal
+  of `S`, orthonormal vectors of the null spaces), and that is a case of
+  the `Piecewise` entries of `U`, `S` and `V`. With one symbol, where
+  the chosen columns of the projector fail at a value which is not
+  rational, other columns are used there, as cases with the condition
+  that a polynomial does not vanish (`Ne(6*a**2 - 4*a, 3)`: the core
+  does not decide such a condition at the exact irrational value, and
+  the entry stays a `Piecewise` there). Otherwise (`a**2 = 2`, a
+  curve which is not a graph, entries which are not polynomials or
+  contain `I`) `NotImplementedError` names the factor: nothing is
+  returned which fails on a subset of the values. Results for the
+  generic rank 1 and for two rows or columns are unchanged; three
+  matrices which those formulas refused are decomposed by the new method
+  (`[[r, 1], [0, 1]]` with the case `r = 0`, `[[a, 0], [0, 2], [0, 0]]`,
+  `[[p, 1, 0], [0, 1, 0], [0, 0, 1]]`). `polys.cad.indexedroot` keeps the
+  roots with rational coefficients it has written (an expression with
+  the same root many times is evaluated once per root). **Behaviour
+  change**: results where there were `NotImplementedError`s; `S` has
+  cases too (the order of the singular values at a special value is that
+  of the matrix of numbers there).
 - **The answers no longer depend on the load of the machine**: the time
   limits are in the seconds of `sympy_extras._timeout.clock`, the wall
   clock less the time the thread was kept waiting for a processor by
