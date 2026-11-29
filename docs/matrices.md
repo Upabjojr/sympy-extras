@@ -363,10 +363,18 @@ is lower, the singular value is 0 and the entries of `U` and `V` have
 `Piecewise` cases which keep their columns orthonormal (the
 decomposition is not compact there); the singular values are in
 decreasing order when the order is decided for all the values of the
-symbols. Where the singular vectors change (the off-diagonal entry of
-the Gram matrix may vanish), and for the vanishing singular values of a
-matrix with more than two rows and columns, `NotImplementedError` names
-the quantity:
+symbols. The other matrices whose entries are polynomials in the symbols
+(any generic rank) are decomposed with the projectors on the eigenspaces
+of `M.T*M`, which are polynomials in the squared singular value: these
+are the roots of the factors of the characteristic polynomial, in
+radicals up to the degree 2, in trigonometric form for a cubic, indexed
+real roots (`IndexedRoot`) beyond. Where the formulas fail (a singular
+value vanishes, two of them meet, a column of the projector vanishes)
+the matrix is decomposed again with the symbol replaced by its value,
+as a case of the entries of `U`, `S` and `V`; when those values are not
+`symbol = polynomial in the others` (an irrational value where two
+singular values meet, a curve), `NotImplementedError` names the
+polynomial which vanishes there:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -380,6 +388,9 @@ ExprMatrix([[p, 0], [0, 2]])
 (Piecewise((1, Eq(a, 0)), (a/sqrt(a**2), True)), ExprMatrix([[sqrt(a**2), 0], [0, 2]]))
 >>> ExprMatrix.from_rows([[a, b], [2*a, 2*b]]).svd()[2]
 ExprMatrix([[Piecewise((1, Eq(a, 0) & Eq(b, 0)), (a/sqrt(a**2 + b**2), True))], [Piecewise((0, Eq(a, 0) & Eq(b, 0)), (b/sqrt(a**2 + b**2), True))]])
+>>> U, S, V = ExprMatrix.from_rows([[1, a, 0], [0, 1, 0], [0, 0, a]]).svd()
+>>> S[0, 0], S[2, 2], U[2, 2]
+(Piecewise((1, Eq(a, 0)), (sqrt(a**2/2 + sqrt(a**2*(a**2 + 4))/2 + 1), True)), Piecewise((0, Eq(a, 0)), (sqrt(a**2), True)), Piecewise((1, Eq(a, 0)), (a/sqrt(a**2), True)))
 
 ```
 
