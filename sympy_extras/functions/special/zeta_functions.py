@@ -50,9 +50,10 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.mul import div, mul
-from sympy_extras.core.numbers import (Catalan, I, Infinity, Integer, NaN, Rational, nan,
+from sympy_extras.core.numbers import (Catalan, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan,
                                        number_from_fraction, pi, zoo)
 from sympy_extras.core.power import pow, sqrt
+from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import log
 
 __all__ = ['Zeta', 'DirichletEta', 'PolyLog', 'LerchPhi', 'RiemannXi', 'Stieltjes', 'zeta', 'dirichlet_eta', 'polylog',
@@ -259,9 +260,27 @@ class PolyLog(DefinedFunction):
     nargs = frozenset({2})
     call_nargs = frozenset({2})
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """SymPy's rule of functions, but where the argument is infinite:
+        the function is not bounded there (``polylog(s, -t)`` grows like
+        ``-log(t)**s/gamma(s + 1)``) and was its own leading term, as if
+        it were; the limit of ``polylog(2, -x)/log(x)**2`` at infinity was
+        0 (SymPy 1.14 answers the same) and is ``-1/2``."""
+        from sympy_extras.core.limits import limit
+        z = self._args[1]
+        if x in z.free_symbols:
+            at = limit(z, x, Integer(0), '-' if cdir.is_negative is True else '+')
+            if at.is_finite is not True:
+                raise NotImplementedError('polylog has no leading term where its argument is infinite')
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
         s, z = args
+        if isinstance(z, NegativeInfinity) and s.is_positive is True:
+            # not SymPy's, which keeps polylog(s, -oo), a node which counts as a finite number in the limit
+            # of a product: polylog(s, -t) ~ -log(t)**s/gamma(s + 1)
+            return NegativeInfinity()
         if z.is_number:
             if z == ONE:
                 return zeta(s)

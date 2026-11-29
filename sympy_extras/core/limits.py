@@ -250,10 +250,19 @@ class Limit(Expr):
         """The limit (the node itself when it is not found)."""
         found = self._doit(deep)
         if isinstance(found, Limit) and self._dir != '+-':
-            closed = _hypergeometric_closed_form(self._expr.doit() if deep else self._expr, self._z, self._z0, self._dir)
-            if closed is not None:
-                through = limit(closed, self._z, self._z0, self._dir)
-                if not isinstance(through, Limit):
+            e = _elementary_hypergeometric(self._expr.doit() if deep else self._expr, self._z, self._z0, self._dir)
+            # the functions which are factors by equivalent ones first: a closed form may have a function
+            # whose limit is not known (the limit of polylog(2, -x)/log(x)**2 at oo was 0)
+            for rewrite in (_hypergeometric_equivalents, _hypergeometric_closed_form):
+                rewritten = rewrite(e, self._z, self._z0, self._dir)
+                if rewritten is None:
+                    continue
+                try:
+                    through = limit(rewritten, self._z, self._z0, self._dir)
+                except (NotImplementedError, ValueError, PoleError):
+                    # (the series of elliptic_k at 1, the closed form of a 2F1, is that of the function)
+                    continue
+                if not isinstance(through, Limit) and not through.has(self._z):
                     return through
         return found
 
@@ -294,6 +303,7 @@ class Limit(Expr):
             e = e.doit()
             z0 = z0.doit()
         e = _terminating_hypergeometric(e, z)
+        e = _elementary_hypergeometric(e, z, z0, dir)
         if e == z:
             return z0
         if not e.has(z):
@@ -443,6 +453,163 @@ def _terminating_hypergeometric(e: Expr, z: Symbol) -> Expr:
     return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
+def _elementary_hypergeometric(e: Expr, z: Symbol, z0: Expr, dir: str) -> Expr:
+    """``e`` with the hypergeometric functions whose parameters depend on
+    ``z`` written in elementary terms where they are for every parameter:
+
+    - ``hyper((a,), (), w) = (1 - w)**(-a)`` where ``w < 1`` on the way of
+      ``z`` to ``z0`` (the binomial series and its continuation);
+    - ``hyper((a, b), (c,), 1) = gamma(c)*gamma(c - a - b)/(gamma(c - a)*
+      gamma(c - b))`` (Gauss) where ``c - a - b > 0`` on the way and in
+      the limit.
+
+    ``limit(hyper((1, 1), (x + 2,), 1), x, 0, '+')`` (``(x + 1)/x``, the
+    sum diverges at ``x = 0``) and ``limit(hyper((-x,), (), 1/2), x, oo)``
+    (``2**(-x)``) stayed. The way is sampled at three points.
+
+    And the complete elliptic integrals whose argument tends to their
+    singular point 1 as the hypergeometric functions they are,
+    ``elliptic_k(m) = pi/2*hyper((1/2, 1/2), (1,), m)`` and ``elliptic_e(m)
+    = pi/2*hyper((-1/2, 1/2), (1,), m)``, whose behaviour there is known
+    (:meth:`Hyper.behaviour_at_one`): the limits of ``elliptic_k(x)`` and
+    of ``elliptic_e(x)`` at 1 from below were ``zoo`` (SymPy 1.14 answers
+    the same) and are ``oo`` and 1."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.hyper import Hyper
+    from .numbers import pi
+    points = _approach_points(z0, dir)
+    if points is None:
+        return e
+
+    def positive_on_the_way(d: Expr) -> bool:
+        if d.free_symbols - {z}:
+            return False
+        values = [reliable_complex(d, 20, {z: point}) for point in points]
+        return all(value is not None and value.imag == 0 and value.real > 0 for value in values)
+
+    rules: dict[Basic, Basic] = {}
+    for k in e.atoms(EllipticK) | e.atoms(EllipticE):
+        if isinstance(k, (EllipticK, EllipticE)) and len(k.args) == 1 and _tends_to_one(k.args[0], z, z0, dir):
+            first = Rational(1, 2) if isinstance(k, EllipticK) else Rational(-1, 2)
+            rules[k] = pi/2*Hyper((first, Rational(1, 2)), (Integer(1),), as_expr(k.args[0]))
+    for h in e.atoms(Hyper):
+        if not isinstance(h, Hyper) or not any(a.has(z) for a in h.ap + h.bq):
+            continue
+        if len(h.ap) == 1 and not h.bq:
+            if positive_on_the_way(1 - h.argument):
+                rules[h] = (1 - h.argument)**(-h.ap[0])
+        elif len(h.ap) == 2 and len(h.bq) == 1 and _is_number(h.argument, 1):
+            a, b = h.ap
+            c = h.bq[0]
+            excess = c - a - b
+            if not positive_on_the_way(excess):
+                continue
+            try:
+                at = limit(excess, z, z0, dir)
+            except (NotImplementedError, ValueError, PoleError):
+                continue
+            if isinstance(at, Infinity) or (not at.has(z) and at.is_nonnegative is True):
+                rules[h] = gamma(c)*gamma(excess)/(gamma(c - a)*gamma(c - b))
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
+#: the time of one numerical value of a hypergeometric function on the way to the limit point
+_NUMERIC_SECONDS = 3.0
+
+
+def _tends_to_one(argument: Basic, z: Symbol, z0: Expr, dir: str) -> bool:
+    if not isinstance(argument, Expr) or not argument.has(z):
+        return False
+    try:
+        return _is_number(limit(argument, z, z0, dir), 1)
+    except (NotImplementedError, ValueError, PoleError):
+        return False
+
+
+def _approach_points(z0: Expr, dir: str) -> Optional[list[Expr]]:
+    """Three points on the way of the variable to ``z0`` from ``dir``."""
+    sign = -1 if dir == '-' else 1
+    if isinstance(z0, Infinity):
+        return [Integer(7), Integer(23), Integer(61)]
+    if isinstance(z0, NegativeInfinity):
+        return [Integer(-7), Integer(-23), Integer(-61)]
+    if z0.is_finite is True and not z0.free_symbols:
+        return [z0 + sign*Rational(1, 8), z0 + sign*Rational(1, 32), z0 + sign*Rational(1, 128)]
+    return None
+
+
+def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``e`` with the hypergeometric functions which are factors of it (or
+    bases of factors with a real exponent free of ``z``) replaced by
+    functions equivalent to them as ``z`` tends to ``z0`` (the quotient
+    tends to 1, so that the limit of the product is the same), when their
+    argument tends to 1 from below, to ``-oo`` or to ``+oo`` and they have
+    one (:meth:`Hyper.behaviour_at_one`, ``behaviour_at_minus_infinity``,
+    ``behaviour_at_plus_infinity``); ``None`` when no factor is replaced.
+
+    A polylogarithm ``polylog(s, w)`` of a positive number ``s`` whose
+    argument tends to ``-oo`` likewise, by ``-log(-w)**s/gamma(s + 1)``.
+
+    ``sqrt(x)*hyper((1/2, 1/2), (1,), -x)/log(x)`` tends to ``1/pi`` at
+    infinity, ``x**(1/3)*hyper((1/3,), (5/4,), -x)`` to ``gamma(5/4)/
+    gamma(11/12)``: these limits stayed. A function in a sum is not
+    replaced (the leading terms may cancel)."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.hyper import Hyper
+    from sympy_extras.functions.special.zeta_functions import PolyLog
+    from .mul import Mul, mul
+    points = _approach_points(z0, dir)
+    if points is None or e.free_symbols != {z}:
+        return None
+    factors: list[Expr] = []
+    replaced = False
+    for factor in Mul.make_args(e):
+        base, exponent = factor.as_base_exp()
+        if isinstance(base, PolyLog) and not exponent.has(z) and exponent.is_real is True:
+            # polylog(s, -t) ~ -log(t)**s/gamma(s + 1) as t -> oo for a positive number s (the leading term
+            # of the inversion formula; DLMF 25.12.12 for the Fermi-Dirac integrals)
+            order, argument = base.args
+            if isinstance(order, Expr) and isinstance(argument, Expr) and not order.free_symbols \
+                    and order.is_positive is True and argument.has(z):
+                try:
+                    at = limit(argument, z, z0, dir)
+                except (NotImplementedError, ValueError, PoleError):
+                    return None
+                if isinstance(at, NegativeInfinity):
+                    factors.append((-log(-argument)**order/gamma(order + 1))**exponent)
+                    replaced = True
+                    continue
+        if not isinstance(base, Hyper) or not base.argument.has(z) or any(a.has(z) for a in base.ap + base.bq) \
+                or exponent.has(z) or exponent.is_real is not True:
+            factors.append(factor)
+            continue
+        argument = base.argument
+        try:
+            at = limit(argument, z, z0, dir)
+        except (NotImplementedError, ValueError, PoleError):
+            return None
+        behaviour: Optional[Expr] = None
+        if isinstance(at, NegativeInfinity):
+            behaviour = base.behaviour_at_minus_infinity(-argument)
+        elif isinstance(at, Infinity):
+            behaviour = base.behaviour_at_plus_infinity(argument)
+        elif _is_number(at, 1):
+            # from below: 1 - argument is positive on the way
+            values = [reliable_complex(1 - argument, 20, {z: point}) for point in points]
+            if all(value is not None and value.imag == 0 and value.real > 0 for value in values):
+                behaviour = base.behaviour_at_one(1 - argument)
+        if behaviour is None:
+            factors.append(factor)
+            continue
+        factors.append(behaviour**exponent)
+        replaced = True
+    return mul(*factors) if replaced else None
+
+
 def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     """``e`` with its hypergeometric functions of ``z`` (in the argument
     only) replaced by their closed forms, when ``hyperexpand`` has one for
@@ -456,20 +623,15 @@ def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
     because an expansion holds on a branch, which need not be the one of
     the function on the whole way (on the cut of a 2F1 beyond 1)."""
     from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import attempt
+    from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
     from sympy_extras.functions.special.hyper import Hyper, MeijerG
     from sympy_extras.simplify.hyperexpand import hyperexpand
-    functions = [h for h in e.atoms(Hyper) if isinstance(h, Hyper) and h.has(z)]
-    if not functions or e.atoms(MeijerG) or e.free_symbols != {z}:
+    functions = [h for h in e.atoms(Hyper) | e.atoms(MeijerG) if isinstance(h, (Hyper, MeijerG)) and h.has(z)]
+    if not functions or e.free_symbols != {z}:
         return None
-    sign = -1 if dir == '-' else 1
-    points: list[Expr]
-    if isinstance(z0, Infinity):
-        points = [Integer(7), Integer(23), Integer(61)]
-    elif isinstance(z0, NegativeInfinity):
-        points = [Integer(-7), Integer(-23), Integer(-61)]
-    elif z0.is_finite is True and not z0.free_symbols:
-        points = [z0 + sign*Rational(1, 8), z0 + sign*Rational(1, 32), z0 + sign*Rational(1, 128)]
-    else:
+    points = _approach_points(z0, dir)
+    if points is None:
         return None
     closed_forms: dict[Basic, Basic] = {}
     for h in functions:
@@ -478,9 +640,13 @@ def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
         closed = hyperexpand(h)
         if closed.atoms(Hyper) or closed.atoms(MeijerG) or closed.has(nan, zoo, oo, -oo):
             return None
+        if closed.has(EllipticK, EllipticE) and _tends_to_one(h.argument, z, z0, dir):
+            # (the limit writes these as the hypergeometric function again, see _elementary_hypergeometric)
+            return None
         for point in points:
-            value = reliable_complex(h, 20, {z: point})
-            other = reliable_complex(closed, 20, {z: point})
+            # (within a time: mpmath sums a 3F2 beyond 1 by extrapolation, for minutes)
+            value = attempt(lambda: reliable_complex(h, 20, {z: point}), _NUMERIC_SECONDS, native=True)
+            other = attempt(lambda: reliable_complex(closed, 20, {z: point}), _NUMERIC_SECONDS, native=True)
             if value is None or other is None or abs(value - other) > 1e-9*(1 + abs(value)):
                 return None
         closed_forms[h] = closed
@@ -499,6 +665,9 @@ def _unbounded_hypergeometric(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
             except (NotImplementedError, ValueError, PoleError):
                 return True
             if at.is_finite is not True:
+                return True
+            if isinstance(h, Hyper) and len(h.ap) == len(h.bq) + 1 and _is_number(at, 1):
+                # the singular point of the function, where it has no series
                 return True
     return False
 

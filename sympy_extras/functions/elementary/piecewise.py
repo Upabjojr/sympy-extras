@@ -107,6 +107,53 @@ def _pair(p: PairLike) -> ExprCondPair:
     return p if isinstance(p, ExprCondPair) else ExprCondPair(p[0], p[1])
 
 
+#: the verdicts of :func:`_equation_near_zero`
+_HOLDS, _FAILS, _UNDECIDED, _OTHER = 1, -1, 0, 2
+
+
+def _equation_near_zero(c: Boolean, x: Symbol, cdir: Expr) -> int:
+    """Whether the equation, inequation or inequality ``c`` in ``x``
+    whose sides are equal at ``x = 0`` holds for the small ``x`` which are
+    not zero, on the side ``cdir`` for an inequality: ``_OTHER`` for
+    another condition (the leading term of a :class:`Piecewise` then
+    takes SymPy's rule, the truth at ``x = 0``).
+
+    The difference of the sides of ``Eq(l, r)`` vanishes at 0: when it has
+    no other symbol it is not zero next to 0 (it would have been cancelled
+    were it zero identically, and the zeros of an analytic function are
+    isolated), so that the equation fails there although it holds at 0;
+    with parameters it holds at some values of them only and the verdict
+    is ``_UNDECIDED``: the limit of ``Piecewise((n, Eq(exp(a/n), 1)),
+    (n**2, True))/n`` at infinity was 1, the first piece, which is right
+    for ``a = 0`` alone (SymPy 1.14 answers the same). An inequality has
+    the sign of the leading term of the difference on the side of the
+    limit: the limit of ``Piecewise((1, x > 0), (2, True))`` at 0 from
+    the right was 2."""
+    from sympy_extras.core.relational import Eq, Ne
+    if not isinstance(c, (Eq, Ne, Gt, Lt, Ge, Le)) or x not in c.free_symbols:
+        return _OTHER
+    difference = sub(c.lhs, c.rhs)
+    at = difference.subs(x, Integer(0))
+    if not isinstance(at, Expr) or at.is_zero is not True:
+        return _OTHER
+    if difference.free_symbols != {x}:
+        return _UNDECIDED if isinstance(c, (Eq, Ne)) else _OTHER
+    if difference.simplify() == 0:
+        return _HOLDS if isinstance(c, (Eq, Ge, Le)) else _FAILS
+    if isinstance(c, (Eq, Ne)):
+        return _FAILS if isinstance(c, Eq) else _HOLDS
+    if cdir.is_zero is not False:
+        return _OTHER
+    try:
+        side = difference.as_leading_term(x, cdir=cdir).subs(x, cdir)
+    except (NotImplementedError, ValueError):
+        return _OTHER
+    if not isinstance(side, Expr) or side.is_real is not True or side.is_zero is not False:
+        return _OTHER
+    positive = side.is_positive is True
+    return _HOLDS if positive == isinstance(c, (Gt, Ge)) else _FAILS
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise
 class Piecewise(Expr):
     """The unevaluated piecewise expression: the first pair whose condition
@@ -134,7 +181,13 @@ class Piecewise(Expr):
         from sympy_extras.core.numbers import Integer as _Integer
         for pair in self.args:
             c = pair.cond
-            if isinstance(c, BooleanTrue) or isinstance(c.subs(x, _Integer(0)), BooleanTrue):
+            if isinstance(c, BooleanTrue):
+                return pair.expr.as_leading_term(x)
+            near = _equation_near_zero(c, x, cdir)
+            if near == _UNDECIDED:
+                # not SymPy's: an equation in x and parameters which holds at x = 0 need not hold next to it
+                raise NotImplementedError('as_leading_term(%s, %s): the condition %s next to 0' % (self, x, c))
+            if near == _HOLDS or (near == _OTHER and isinstance(c.subs(x, _Integer(0)), BooleanTrue)):
                 return pair.expr.as_leading_term(x)
         raise NotImplementedError('as_leading_term(%s, %s)' % (self, x))
 

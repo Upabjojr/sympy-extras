@@ -972,6 +972,10 @@ def sum_doit(s: Sum, deep: bool = True) -> Expr:
             a, b = b + 1, a - 1
             f = -f
         newf = eval_sum(f, (i, a, b))
+        if newf is None and isinstance(b, Infinity):
+            # not SymPy's: the Fourier series of the Bernoulli polynomials, sum(sin(k)/k) = (pi - 1)/2
+            from .fouriersums import fourier_series_sum
+            newf = fourier_series_sum(f, i, a)
         if newf is None:
             if f == s.function:
                 zeta_function = _eval_zeta_function(s, f, (i, a, b))

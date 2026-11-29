@@ -378,3 +378,128 @@ def test_exp_log_functions_with_parameters() -> None:
     a = Symbol('a', positive=True)
     assert not _is_exp_log(n**(a + 1), n) and _is_exp_log(n**(a + 1), n, parameters=True)
     assert not _is_exp_log(n**Symbol('z'), n, parameters=True)
+
+
+def _partial_sum(term: Callable[[int, int], float], count: int, upper: int) -> float:
+    return math.fsum(term(j, count) for j in range(1, upper + 1))
+
+
+def _value(e: Expr, symbol: Symbol, at: Expr) -> float:
+    return float(as_expr(e.subs(symbol, at)).evalf(20))
+
+
+def test_riemann_sums_with_a_real_parameter() -> None:
+    # Sum(sin(k*x/n)/n, (k, 1, n)) with a symbol x was None: the integrand of the Riemann sum had to be free
+    # of symbols. A real parameter is allowed when the integrand is continuous on the interval at every value
+    # of it, and the integral comes with its cases (x = 0)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    x, p = Symbol('x', real=True), Symbol('p', positive=True)
+    found = limit_seq(Sum(sin(k*x/n)/n, (k, 1, n)), n)
+    assert found is not None and isinstance(found, Piecewise)
+    for at in (Integer(0), Integer(1), Rational(-5, 2), Integer(7)):
+        v = float(at)
+        assert abs(_value(found, x, at) - (0.0 if v == 0 else (1 - math.cos(v))/v)) < 1e-12
+        assert abs(_partial_sum(lambda j, m: math.sin(j*v/m)/m, 20000, 20000) - _value(found, x, at)) < 1e-3
+    found = limit_seq(Sum(cos(k*x/n)/n, (k, 1, n)), n)
+    assert found is not None and _value(found, x, Integer(0)) == 1.0
+    assert abs(_value(found, x, Integer(3)) - math.sin(3)/3) < 1e-12
+    # a wrong limit: 1 (the piece of x = 0 of the closed form of the geometric sum, whose condition
+    # Eq(exp(x/n), 1) holds in the limit only); it is (exp(x) - 1)/x
+    found = limit_seq(Sum(exp(k*x/n)/n, (k, 1, n)), n)
+    assert found is not None and _value(found, x, Integer(0)) == 1.0
+    assert abs(_value(found, x, Integer(3)) - (math.exp(3) - 1)/3) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.exp(3*j/m)/m, 20000, 20000) - (math.exp(3) - 1)/3) < 1e-3
+    found = limit_seq(Sum(sin(k*x/n)**2/n, (k, 1, n)), n)
+    assert found is not None and abs(_value(found, x, Integer(3)) - (6 - math.sin(6))/12) < 1e-12
+    found = limit_seq(Sum(k*sin(k*x/n)/n**2, (k, 1, n)), n)
+    assert found is not None and abs(_value(found, x, Integer(3)) - (math.sin(3)/3 - math.cos(3))/3) < 1e-12
+    # a positive parameter in a denominator
+    found = limit_seq(Sum(1/(n + k*p), (k, 1, n)), n)
+    assert found is not None and cancel(found - log(p + 1)/p) == 0
+    assert abs(_partial_sum(lambda j, m: 1/(m + 3*j), 20000, 20000) - math.log(4)/3) < 1e-3
+    found = limit_seq(Sum(n/(n**2 + p*k**2), (k, 1, n)), n)
+    assert found is not None and abs(_value(found, p, Integer(3)) - math.atan(math.sqrt(3))/math.sqrt(3)) < 1e-12
+    # in an expression with other sums
+    found = limit_seq(n*Sum(sin(k*x/n)/n, (k, 1, n))/(n + 1) + Sum(1/k**2, (k, 1, n)), n)
+    assert found is not None and abs(_value(found, x, Integer(1)) - (1 - math.cos(1) + math.pi**2/6)) < 1e-12
+    # not continuous at every value of the parameter (a pole inside for some), a complex parameter
+    z = Symbol('z')
+    assert limit_seq(Sum(1/(n + x*k), (k, 1, n)), n) is None
+    assert limit_seq(Sum(1/(k - p*n), (k, 1, n)), n) is None
+    assert limit_seq(Sum(sin(k*z/n)/n, (k, 1, n)), n) is None
+
+
+def test_riemann_sums_with_waves_of_a_fixed_frequency() -> None:
+    # Sum((-1)**k*f(k/n)/n, (k, 1, n)), Sum(cos(k)*f(k/n)/n, ...), Sum(cos(k*x)/n, ...) were None: the mean of
+    # the wave times the integral, 0 unless the frequency is a multiple of 2*pi
+    from sympy_extras.concrete.expr_with_limits import Sum
+    x = Symbol('x', real=True)
+    for f in ((-1)**k*(k/n)**2/n, (-1)**k*exp(k/n)/n, (-1)**k*sqrt(k/n)/n, (-1)**k/n, cos(k)*(k/n)/n,
+              sin(pi*k/n)*cos(k)/n, (-1)**k*k/n**2, (-1)**k*cos(k/n)/n, (-1)**k*log(k/n)/n, sin(k*x)/n):
+        assert limit_seq(Sum(f, (k, 1, n)), n) == 0, f
+    assert abs(_partial_sum(lambda j, m: (-1)**j*math.exp(j/m)/m, 20000, 20000)) < 1e-3
+    assert abs(_partial_sum(lambda j, m: math.cos(j)*j/m**2, 20000, 20000)) < 1e-3
+    assert abs(_partial_sum(lambda j, m: (-1)**j*math.log(j/m)/m, 20000, 20000)) < 1e-3
+    assert abs(_partial_sum(lambda j, m: math.sin(math.pi*j/m)*math.cos(j)/m, 20000, 20000)) < 1e-3
+    # a mean which is not zero: sin(k)**2 = 1/2 - cos(2*k)/2, 2 + cos(k)
+    found = limit_seq(Sum(sin(k)**2*exp(-k/n)/n, (k, 1, 2*n)), n)
+    assert found is not None and abs(float(found) - (1 - math.exp(-2))/2) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.sin(j)**2*math.exp(-j/m)/m, 20000, 40000) - (1 - math.exp(-2))/2) < 1e-3
+    assert limit_seq(Sum((2 + cos(k))*(k/n)/n, (k, 1, n)), n) == 1
+    # a symbol in the frequency: the multiples of 2*pi are a case
+    found = limit_seq(Sum(cos(k*x)/n, (k, 1, n)), n)
+    assert found is not None
+    for at, expected in ((Integer(0), 1.0), (2*pi, 1.0), (-4*pi, 1.0), (Integer(1), 0.0), (pi, 0.0), (Integer(7), 0.0)):
+        assert _value(found, x, at) == expected, at
+    assert abs(_partial_sum(lambda j, m: math.cos(7*j)/m, 20000, 20000)) < 1e-3
+    found = limit_seq(Sum(cos(k*x + 1)/n, (k, 1, n)), n)
+    assert found is not None and abs(_value(found, x, 2*pi) - math.cos(1)) < 1e-12
+    assert _value(found, x, Integer(3)) == 0.0
+    found = limit_seq(Sum(cos(k*x)**2/n, (k, 1, n)), n)
+    assert found is not None
+    for at, expected in ((Integer(0), 1.0), (pi, 1.0), (pi/2, 0.5), (Integer(2), 0.5)):
+        assert _value(found, x, at) == expected, at
+    found = limit_seq(Sum((-1)**k*cos(k*x)/n, (k, 1, n)), n)
+    assert found is not None
+    for at, expected in ((Integer(0), 0.0), (pi, 1.0), (3*pi, 1.0), (2*pi, 0.0), (Integer(1), 0.0)):
+        assert _value(found, x, at) == expected, at
+    found = limit_seq(Sum(sin(k*x)*sin(k)/n, (k, 1, n)), n)
+    assert found is not None
+    for at, expected in ((Integer(1), 0.5), (Integer(-1), -0.5), (1 + 2*pi, 0.5), (Integer(2), 0.0), (Integer(0), 0.0)):
+        assert _value(found, x, at) == expected, at
+    assert abs(_partial_sum(lambda j, m: math.sin(j)**2/m, 20000, 20000) - 0.5) < 1e-3
+    # with an improper integral: 2 at the multiples of 2*pi
+    found = limit_seq(Sum(cos(k*x)/sqrt(k*n), (k, 1, n)), n)
+    assert found is not None and _value(found, x, Integer(0)) == 2.0 and _value(found, x, Integer(1)) == 0.0
+    # not of this kind: a frequency which is not known to be real, a coefficient which is no Riemann sum
+    assert limit_seq(Sum(cos(k*Symbol('z'))/n, (k, 1, n)), n) is None
+    assert limit_seq(Sum(cos(k)/(k - n/2), (k, 1, n)), n) is None
+
+
+def test_trigonometric_series_with_a_closed_form() -> None:
+    # Sum(sin(k)/k, (k, 1, n)) had the limit Sum(sin(k)/k, (k, 1, oo)), and with a symbol in the frequency
+    # None (after 13 s): the Fourier series of the Bernoulli polynomials (concrete.fouriersums)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    a = Symbol('a', real=True)
+    assert limit_seq(Sum(sin(k)/k, (k, 1, n)), n) == (pi - 1)/2
+    assert limit_seq(Sum(sin(2*k)/k, (k, 1, n)), n) == pi/2 - 1
+    found = limit_seq(Sum(cos(k)/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) + math.log(2*math.sin(0.5))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.sin(j)/j, 100000, 100000) - (math.pi - 1)/2) < 1e-4
+    assert abs(_partial_sum(lambda j, m: math.cos(j)/j, 100000, 100000) + math.log(2*math.sin(0.5))) < 1e-4
+    found = limit_seq(Sum(sin(a*k)/k, (k, 1, n)), n)
+    assert found is not None
+    for at in (Integer(1), Rational(-5, 2), Integer(7), Integer(-13)):
+        v = float(at)
+        expected = (math.pi - (v % (2*math.pi)))/2
+        assert abs(_value(found, a, at) - expected) < 1e-12, at
+        assert abs(_partial_sum(lambda j, m: math.sin(j*v)/j, 100000, 100000) - expected) < 1e-3
+    assert _value(found, a, Integer(0)) == 0.0 and _value(found, a, 2*pi) == 0.0
+    # the harmonic series at the multiples of 2*pi
+    found = limit_seq(Sum(cos(k*a)/k, (k, 1, n)), n)
+    assert found is not None and found.subs(a, 2*pi) == oo
+    assert abs(_value(found, a, Integer(7)) + math.log(2*abs(math.sin(3.5)))) < 1e-12
+    # in an expression
+    found = limit_seq(Sum(sin(k)/k, (k, 1, n))/Sum(sin(2*k)/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - (math.pi - 1)/(math.pi - 2)) < 1e-12

@@ -295,6 +295,14 @@ class Hyper(Expr):
             if confluent is not None:
                 return confluent
             raise NotImplementedError('hyper has no series at these parameters')
+        if not _depends(self.ap + self.bq, x) and self._singular_at(x0):
+            # not SymPy's: the expansion by the derivatives at the singular point 1 (hyper((1, 1), (3,), 1 + x)
+            # was 2 + zoo*x + O(x**2)); that of the closed form, from below
+            closed = hyperexpand(self)
+            if self._distance_from_one(x, logx, cdir) is None or closed.atoms(Hyper) or closed.atoms(MeijerG) \
+                    or closed.has(nan, zoo) or _has_polar(closed):
+                raise NotImplementedError('hyper has no series at the singular point 1')
+            return closed._eval_nseries(x, n, logx, cdir)
         if not (arg == x and x0 == 0):
             generic = _generic_function_nseries(self, x, n, logx)
             if generic is None:
@@ -371,7 +379,34 @@ class Hyper(Expr):
             # not SymPy's, which answers the function itself, as if it were bounded and not 0: its limit of
             # x*exp(-x)*hyper((1,), (2,), x) at oo is 0, and the product is 1 - exp(-x)
             raise NotImplementedError('hyper has no leading term where its argument is infinite')
+        if self._singular_at(x0):
+            # not SymPy's, which answers the function itself here too: its limit of hyper((1, 1), (3,), x)
+            # at 1 is zoo (the value is 2), that of sqrt(1 - x)*hyper((1, 1), (3/2,), x) is 0 (pi/2)
+            w = self._distance_from_one(x, logx, cdir)
+            s = sub(add(*self.bq), add(*self.ap))
+            behaviour = None if w is None or s.is_zero is True else self.behaviour_at_one(w)
+            if behaviour is None:
+                raise NotImplementedError('hyper has no leading term at the singular point 1 here')
+            return behaviour
         return self
+
+    def _singular_at(self, x0: Expr) -> bool:
+        """Whether the argument ``x0`` is the singular point 1 of a
+        function with ``p = q + 1`` which is no polynomial."""
+        return (len(self.ap) == len(self.bq) + 1 and sub(x0, ONE).is_zero is True
+                and self.terminating_value() is None)
+
+    def _distance_from_one(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+        """The leading term of ``1 - argument`` at ``x = 0`` when it is
+        positive on the side ``cdir`` (the argument tends to 1 from
+        below, where the function is its series), ``None`` otherwise."""
+        w = sub(ONE, self.argument).as_leading_term(x, logx=logx, cdir=cdir)
+        if cdir.is_zero is not False:
+            return None
+        side = w.subs(x, cdir)
+        if not isinstance(side, Expr) or side.is_positive is not True:
+            return None
+        return w
 
     def _continuous_parameters(self, x: Symbol) -> bool:
         """Whether the parameters are finite at ``x = 0`` and no lower one
@@ -719,6 +754,157 @@ class Hyper(Expr):
             bottom = mul(*[add(b, Integer(i)) for b in self.bq for i in range(k)])
             terms.append(div(mul(top, self.argument**k), mul(bottom, factorial(Integer(k)))))
         return add(*terms)
+
+    def _constant_parameters(self) -> bool:
+        """Whether the parameters are real numbers, none of them a
+        nonpositive integer (the function is then neither a polynomial
+        nor undefined)."""
+        return all(not c.free_symbols and c.is_real is True and c.is_finite is True
+                   and (c.is_integer is False or c.is_positive is True) for c in self.ap + self.bq)
+
+    def _gamma_quotient(self) -> Expr:
+        """``prod(gamma(b))/prod(gamma(a))``."""
+        from sympy_extras.functions.special.gamma_functions import gamma
+        return div(mul(*[gamma(b) for b in self.bq]), mul(*[gamma(a) for a in self.ap]))
+
+    def behaviour_at_one(self, w: Expr) -> Optional[Expr]:
+        """A function ``g(w)`` with ``hyper(ap, bq, 1 - w)/g(w) -> 1`` as
+        ``w`` tends to 0 from the right, for ``p = q + 1`` and constant
+        parameters: with ``s = sum(bq) - sum(ap)`` and ``C =
+        prod(gamma(b))/prod(gamma(a))``,
+
+        - ``s > 0``: the value at 1 (the series converges there, and by
+          Abel's theorem to the limit), which is ``gamma(c)*gamma(s)/
+          (gamma(c - a)*gamma(c - b))`` for a 2F1 (Gauss);
+        - ``s = 0``: ``-C*log(w)``;
+        - ``s < 0``: ``C*gamma(-s)*w**s``
+
+        ([DLMF]_ 15.4.20-15.4.23 for 2F1, 16.8(ii) and [Buehring]_ for
+        ``p = q + 1`` in general: the coefficient of ``k**(-s - 1)`` in
+        the terms of the series is ``C``). ``None`` when this does not
+        apply or the value is zero.
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> w = Symbol('w', positive=True)
+        >>> Hyper((1, 1), (3,), 1 - w).behaviour_at_one(w), Hyper((1, 2), (2,), 1 - w).behaviour_at_one(w)
+        (2, 1/w)
+        >>> Hyper((Rational(1, 2), Rational(1, 2)), (1,), 1 - w).behaviour_at_one(w)
+        -log(w)/pi
+
+        References
+        ==========
+
+        .. [DLMF] NIST Digital Library of Mathematical Functions, 15.4(ii), 16.8(ii), 16.11.
+        .. [Buehring] W. Buehring, Generalized hypergeometric functions at
+           unit argument, Proc. Amer. Math. Soc. 114 (1992).
+        """
+        from sympy_extras._numeric import reliable_complex
+        from sympy_extras.functions.elementary.exponential import log
+        from sympy_extras.functions.special.gamma_functions import gamma
+        if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+            return None
+        s = sub(add(*self.bq), add(*self.ap))
+        if s.is_positive is True:
+            value: Expr
+            if len(self.ap) == 2:
+                a, b = self.ap
+                c = self.bq[0]
+                if any(not (d.is_integer is False or d.is_positive is True) for d in (sub(c, a), sub(c, b))):
+                    return None
+                value = div(mul(gamma(c), gamma(s)), mul(gamma(sub(c, a)), gamma(sub(c, b))))
+            else:
+                from sympy_extras.simplify.hyperexpand import hyperexpand
+                node = Hyper(self.ap, self.bq, ONE)
+                value = hyperexpand(node)
+                if value.atoms(Hyper) or value.atoms(MeijerG) or value.has(nan, zoo, oo, -oo) or _has_polar(value):
+                    value = node
+            number = reliable_complex(value, 20)
+            if number is None or abs(number) < 1e-12:
+                return None
+            return value
+        if s.is_zero is True:
+            return mul(Integer(-1), self._gamma_quotient(), log(w))
+        if s.is_negative is True:
+            return mul(self._gamma_quotient(), gamma(-s), w**s)
+        return None
+
+    def behaviour_at_minus_infinity(self, t: Expr) -> Optional[Expr]:
+        """A function ``g(t)`` with ``hyper(ap, bq, -t)/g(t) -> 1`` as
+        ``t`` tends to ``+oo``, for constant parameters and ``p >= q - 1``:
+        the residue of the Barnes integral at its first pole, with ``a``
+        the least upper parameter, of multiplicity ``m``,
+
+        ``C*gamma(a)*prod(gamma(a_j - a))/prod(gamma(b - a))*t**(-a)*log(t)**(m - 1)/(m - 1)!``
+
+        (``C = prod(gamma(b))/prod(gamma(a_i))``, the product over the
+        other upper parameters ``a_j``; [DLMF]_ 15.8.2 for 2F1, 16.11(ii),
+        13.7.1 for 2F0). For ``p = q - 1`` the terms ``t**nu*cos(2*sqrt(t)
+        + ...)``, ``nu = (sum(ap) - sum(bq) + 1/2)/2``, must be of a
+        lower order (``nu < -a``). ``None`` when this does not apply (a
+        coefficient zero: ``b - a`` a nonpositive integer).
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> t = Symbol('t', positive=True)
+        >>> Hyper((1, 2), (Rational(5, 2),), -t).behaviour_at_minus_infinity(t)
+        3/(2*t)
+        >>> Hyper((1, 1, 1), (2, 2), -t).behaviour_at_minus_infinity(t)
+        log(t)**2/(2*t)
+        """
+        from sympy_extras.functions.combinatorial.factorials import factorial
+        from sympy_extras.functions.elementary.exponential import log
+        from sympy_extras.functions.special.gamma_functions import gamma
+        p, q = len(self.ap), len(self.bq)
+        if p == 0 or p < q - 1 or not self._constant_parameters():
+            return None
+        least = self.ap[0]
+        for a in self.ap[1:]:
+            lower = sub(least, a).is_positive
+            if lower is None:
+                return None
+            if lower:
+                least = a
+        if any(sub(a, least).is_zero is None for a in self.ap):
+            return None
+        m = len([a for a in self.ap if sub(a, least).is_zero is True])
+        others = [a for a in self.ap if sub(a, least).is_zero is not True]
+        if p == q - 1:
+            nu = div(add(*self.ap) - add(*self.bq) + Rational(1, 2), Integer(2))
+            if add(nu, least).is_negative is not True:
+                return None
+        gaps = [sub(b, least) for b in self.bq]
+        if any(not (d.is_integer is False or d.is_positive is True) for d in gaps):
+            return None
+        coefficient = div(mul(self._gamma_quotient(), gamma(least), *[gamma(sub(a, least)) for a in others]),
+                          mul(*[gamma(d) for d in gaps]))
+        return mul(coefficient, t**(-least), log(t)**(m - 1), div(ONE, factorial(Integer(m - 1))))
+
+    def behaviour_at_plus_infinity(self, z: Expr) -> Optional[Expr]:
+        """A function ``g(z)`` with ``hyper(ap, bq, z)/g(z) -> 1`` as ``z``
+        tends to ``+oo``, for constant parameters and ``p <= q``: with
+        ``kappa = q - p + 1`` and ``nu = sum(ap) - sum(bq) + (kappa - 1)/2``
+
+        ``C*(2*pi)**((1 - kappa)/2)*kappa**(-1/2)*exp(kappa*z**(1/kappa))*z**(nu/kappa)``
+
+        ([DLMF]_ 16.11.5 and 16.11.9; ``exp(z)*z**(a - b)*gamma(b)/gamma(a)``
+        for 1F1, 13.7.1). ``None`` when this does not apply.
+
+        >>> from sympy_extras.core import Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> z = Symbol('z', positive=True)
+        >>> Hyper((1,), (3,), z).behaviour_at_plus_infinity(z), Hyper((), (2,), z).behaviour_at_plus_infinity(z)
+        (2*exp(z)/z**2, exp(2*sqrt(z))/(2*sqrt(pi)*z**(3/4)))
+        """
+        from sympy_extras.core.numbers import pi
+        from sympy_extras.functions.elementary.exponential import exp
+        p, q = len(self.ap), len(self.bq)
+        if p > q or not self._constant_parameters():
+            return None
+        kappa = Integer(q - p + 1)
+        nu = add(*self.ap) - add(*self.bq) + (kappa - 1)/2
+        return mul(self._gamma_quotient(), (2*pi)**((1 - kappa)/2), kappa**Rational(-1, 2),
+                   exp(kappa*z**(1/kappa)), z**(nu/kappa))
 
     def _value_at_parameters(self, x: Symbol, z0: Expr) -> Optional[Expr]:
         """The function at ``x = 0`` when it is continuous there in its
