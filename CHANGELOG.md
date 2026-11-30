@@ -4193,6 +4193,22 @@ remove public functions. Breaking changes are listed here when they happen.
     in the limit only (it stays with a parameter; without one an
     equation which holds at the point fails next to it, and an
     inequality has the side of the limit).
+  - Three regressions of the above and of the solver's real solutions,
+    seen in the integrals: the helpers `_besseli`, `_besselk` are
+    written with the functions unless their argument is infinite (with
+    an order tending to 0 at a fixed argument the series had
+    `Subs(Derivative(besseli(xi, z), xi), xi, 0)`, and
+    `definite_integral(exp(-k**2/(4*t))*exp(-s*t)/(2*t), (t, 0, oo))` was
+    no longer `besselk(0, k*sqrt(s))`); a limit of a sum which is not
+    found is taken with the terms free of the variable set apart (the
+    constant may cancel the value of a hypergeometric function at its
+    singular point, where it has no further series:
+    `definite_integral((t*(1 - t**2)**2)**(1/4), (t, 0, 2))` stayed);
+    `integrals.antiderivative.real_candidates` reads the sets the solver
+    answers over the reals since it asks whether a solution with
+    parameters is real (`Union({c}, Intersection({...}, Reals))` for
+    `x**3 = c**3`, `ConditionSet(x, a >= 0, {-sqrt(a), sqrt(a)})`): the
+    singular points of `1/(x**3 - c**3)` were not found.
   **Behaviour changes**: values where there were `None`, `Limit` nodes
   and wrong values; `Sum(sin(k)/k, (k, 1, oo)).doit()` and the like are
   closed forms; `limit(hyper((1/3, 1/5), (1/7,), -x), x, oo)` is 0 (a

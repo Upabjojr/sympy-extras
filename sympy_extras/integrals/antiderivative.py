@@ -106,14 +106,14 @@ from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Cot
 from sympy_extras.functions.special.delta_functions import Heaviside
 from sympy_extras.functions.special.error_functions import Erf, erf
 from sympy_extras.polys.polytools import cancel
-from sympy_extras.sets import EmptySet, FiniteSet, Reals
+from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Intersection, Reals, Set, Union
 from sympy_extras.settings import settings
 from sympy_extras.simplify.powsimp import powsimp
 
 from .conditions import ConditionalValue, sample_values
 
 __all__ = ['AntiderivativeStep', 'antiderivative', 'elementary_antiderivative', 'elementary_polynomial', 'quick_shape', 'by_parts_shape',
-           'singularities', 'discontinuities', 'antiderivative_integral', 'one_sided_limit', 'continuous_at', 'cancelled_logarithms', 'select_branch',
+           'singularities', 'real_candidates', 'discontinuities', 'antiderivative_integral', 'one_sided_limit', 'continuous_at', 'cancelled_logarithms', 'select_branch',
            'generic_antiderivative',
            'real_logarithms', 'principal_value_integral', 'finite_part_integral']
 
@@ -489,11 +489,49 @@ def _real_zeros(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Expr]
     zeros = attempt(lambda: solve(u, x, facts, domain=Reals), settings.timeout, native=True)
     if zeros is None:
         return None
+    return real_candidates(zeros, x)
+
+
+def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
+    """The candidates for the real elements of a set of solutions of the
+    native ``solve`` over the reals: the points of a finite set, those of
+    ``Intersection({...}, Reals)`` and of ``ConditionSet(x, c, {...})``
+    with a condition ``c`` on the parameters (solutions which are real
+    numbers at some values of the parameters only: ``c*(-1/2 +
+    sqrt(3)*I/2)`` for ``x**3 = c**3``, ``sqrt(a)`` under ``a >= 0`` for
+    ``x**2 = a``), and those of the parts of a union; ``None`` for
+    another set. The callers place the candidates against the range, or
+    drop those which are not real for real parameters.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.assumptions.solve import solve
+    >>> from sympy_extras.integrals.antiderivative import real_candidates
+    >>> from sympy_extras.sets import Reals
+    >>> x, a = Symbol('x'), Symbol('a')
+    >>> real_candidates(solve(x**2 - a, x, None, domain=Reals), x)
+    [-sqrt(a), sqrt(a)]
+    """
     if zeros is EmptySet:
         return []
-    if not isinstance(zeros, FiniteSet):
+    if isinstance(zeros, FiniteSet):
+        return [as_expr(p) for p in zeros.args]
+    if isinstance(zeros, Intersection) and len(zeros.args) == 2:
+        finite = [part for part in zeros.args if isinstance(part, FiniteSet)]
+        if len(finite) == 1 and any(part is Reals for part in zeros.args):
+            return [as_expr(p) for p in finite[0].args]
         return None
-    return [as_expr(p) for p in zeros.args]
+    if isinstance(zeros, ConditionSet) and isinstance(zeros.base_set, FiniteSet) \
+            and x not in zeros.condition.free_symbols:
+        return [as_expr(p) for p in zeros.base_set.args]
+    if isinstance(zeros, Union):
+        points: list[Expr] = []
+        for part in zeros.args:
+            listed = real_candidates(part, x) if isinstance(part, Set) else None
+            if listed is None:
+                return None
+            points.extend(p for p in listed if p not in points)
+        return points
+    return None
 
 
 # PORTED FROM SYMPY: sympy/calculus/singularities.py:singularities

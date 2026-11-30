@@ -369,11 +369,13 @@ class BesselIs(DefinedFunction):
 
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        # at an argument which tends to 0 (SymPy 1.14 takes the limit of the order, its first argument: the
-        # function of order 0 was then written exp(-z)*besseli(0, z) at an infinite z, which has no series,
-        # and SymPy's limit of sqrt(x)*exp(-x)*besseli(0, x) at oo does not end)
+        # unless the argument is infinite, where the helper has its expansion (SymPy 1.14 asks whether the
+        # order, its first argument, tends to 0: the function of order 0 was then written
+        # exp(-z)*besseli(0, z) at an infinite z, which has no series, and SymPy's limit of
+        # sqrt(x)*exp(-x)*besseli(0, x) at oo does not end; an order which tends to 0 at a finite argument
+        # is still written so, the series in the order being that of besseli)
         from sympy_extras.core.function import Application
-        if self._args[1].limit(x, Integer(0)).is_zero:
+        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
 
@@ -411,7 +413,7 @@ class BesselKs(DefinedFunction):
     # PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besselk._eval_nseries
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.core.function import Application
-        if self._args[1].limit(x, Integer(0)).is_zero:
+        if self._args[1].limit(x, Integer(0)).is_infinite is not True:
             return self.rewrite_intractable(self._args)._eval_nseries(x, n, logx, Integer(0))
         return Application._eval_nseries(self, x, n, logx, Integer(0))
 

@@ -411,3 +411,48 @@ def test_piecewise_conditions_which_hold_at_the_point_only() -> None:
     # conditions without the variable, or which hold strictly at the point, as before
     assert limit(Piecewise((1, Eq(a, 0)), (sin(a*x)/x, True)), x, 0) == a
     assert limit(Piecewise((x, x < 1), (x**2, True)), x, 0) == 0
+
+
+def test_limit_of_a_sum_whose_constant_cancels_a_value_at_the_singular_point() -> None:
+    # the limit of e(t) + c at 1 from the right, with c the opposite of the value of the hypergeometric part
+    # of e there plus another constant, stayed since the function has no series by derivatives at its
+    # singular point (the cut of definite_integral((t*(1 - t**2)**2)**(1/4), (t, 0, 2)) at t = 1, which
+    # came back unevaluated): the terms without the variable are set apart when the sum has no limit
+    import mpmath
+    from sympy_extras.core import Rational, pi, sqrt
+    from sympy_extras.functions import gamma, hyper
+    t = Symbol('t')
+    e = 4*t*(t*(1 - t**2)**2)**Rational(1, 4)*hyper((Rational(-9, 8), Rational(-1, 2)), (Rational(-1, 8),), t**(-2)) \
+        / (9*sqrt(1 - 1/t**2))
+    value = 2*sqrt(pi)*gamma(Rational(-1, 8))/(9*gamma(Rational(3, 8)))
+    other = 2*sqrt(pi)*gamma(Rational(13, 8))/(5*gamma(Rational(17, 8)))
+    assert limit(e, t, 1, '+') == value
+    assert limit(e + other - value, t, 1, '+') == other
+    at = 1 + mpmath.mpf(10)**-10
+    numeric = 4*at*(at*(1 - at**2)**2)**0.25*mpmath.hyp2f1(-1.125, -0.5, -0.125, at**-2)/(9*mpmath.sqrt(1 - 1/at**2))
+    assert abs(numeric - complex(value.evalf(20))) < 1e-4
+    # the value alone cancels: 0; with a factor which asks for the next term the limit stays (it was taken
+    # for 0 with an order term for the rest of the function: the quotient by 1 - x tends to the derivative)
+    x = Symbol('x')
+    h = hyper((Rational(1, 2), Rational(1, 3)), (2,), x)
+    gauss = gamma(2)*gamma(Rational(7, 6))/(gamma(Rational(3, 2))*gamma(Rational(5, 3)))
+    assert limit(h - gauss, x, 1, '-') == 0
+    assert isinstance(limit((h - gauss)/(1 - x), x, 1, '-'), Limit)
+
+
+def test_scaled_bessel_helpers_of_an_order_which_tends_to_zero() -> None:
+    # the helpers exp(-z)*besseli(nu, z) and exp(z)*besselk(nu, z) of the Gruntz algorithm are written with
+    # the functions unless the argument is infinite: with the test of an argument which tends to 0 an order
+    # tending to 0 at a fixed argument gave Subs(Derivative(besseli(xi, z), xi), xi, 0) in the series, and
+    # definite_integral(exp(-k**2/(4*t))*exp(-s*t)/(2*t), (t, 0, oo)) was no longer besselk(0, k*sqrt(s))
+    from sympy_extras.core import Integer, oo, pi, sqrt
+    from sympy_extras.core.function import Subs
+    from sympy_extras.functions import besseli, besselk, exp
+    from sympy_extras.functions.special.bessel import besselis, besselks
+    x = Symbol('x')
+    assert limit(besselks(x, Integer(2)), x, 0) == exp(2)*besselk(0, 2)
+    assert limit(besselis(x, Integer(2)), x, 0) == exp(-2)*besseli(0, 2)
+    assert not besselks(x, Integer(2)).nseries(x, n=1).has(Subs)
+    # at an infinite argument the expansion of the helper, at the order 0 too
+    assert limit(sqrt(x)*besselks(0, x), x, oo) == sqrt(pi/2)
+    assert limit(sqrt(x)*besselis(0, x), x, oo) == 1/sqrt(2*pi)

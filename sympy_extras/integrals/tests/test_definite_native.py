@@ -137,6 +137,21 @@ def test_singular_points() -> None:
     assert _singular_points(1 / sin(x), x, Integer(1), Integer(7)) == [pi, 2 * pi]
 
 
+def test_real_candidates_of_the_solution_sets_over_the_reals() -> None:
+    # the solver over the reals answers Union({c}, Intersection({c*(-1/2 - sqrt(3)*I/2), ...}, Reals)) for
+    # x**3 = c**3 and ConditionSet(x, a >= 0, {-sqrt(a), sqrt(a)}) for x**2 = a since it asks whether a
+    # solution with parameters is real: the integrals read finite sets only and found no singular points
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.integrals.antiderivative import real_candidates, singularities
+    from sympy_extras.sets import Reals
+    assert real_candidates(solve(x**3 - c**3, x, None, domain=Reals), x) == [
+        c, c * (Rational(-1, 2) - sqrt(3) * I / 2), c * (Rational(-1, 2) + sqrt(3) * I / 2)]
+    assert real_candidates(solve(x**2 - c, x, None, domain=Reals), x) == [-sqrt(c), sqrt(c)]
+    assert real_candidates(solve(x**2 - 4, x, None, domain=Reals), x) == [Integer(-2), Integer(2)]
+    assert real_candidates(Reals, x) is None
+    assert singularities(1 / (x**3 - c**3), x, None) is not None
+
+
 def test_definite_integrator_of_parametric() -> None:
     integrator = DefiniteIntegrator(None)
     assert integrator.integrate(exp(-a * x), x, Integer(0), oo, 0) == ConditionalValue(1 / a)

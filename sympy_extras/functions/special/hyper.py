@@ -301,6 +301,8 @@ class Hyper(Expr):
             closed = hyperexpand(self)
             if self._distance_from_one(x, logx, cdir) is None or closed.atoms(Hyper) or closed.atoms(MeijerG) \
                     or closed.has(nan, zoo) or _has_polar(closed):
+                # (the value at 1 with an order term for the rest is not given: where the value cancels,
+                # the limit of (hyper((1/3, 1/2), (2,), x) - value)/(1 - x) was then taken for 0)
                 raise NotImplementedError('hyper has no series at the singular point 1')
             return closed._eval_nseries(x, n, logx, cdir)
         if not (arg == x and x0 == 0):

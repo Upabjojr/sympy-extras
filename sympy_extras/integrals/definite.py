@@ -173,7 +173,7 @@ from sympy_extras.simplify.powsimp import powdenest
 from sympy_extras.simplify.simplify import nsimplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
-from .antiderivative import singularities
+from .antiderivative import real_candidates, singularities
 from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
                          with_symbol_facts)
 from .integral import Integral, is_unevaluated
@@ -5058,9 +5058,11 @@ def _parametric_polynomial_zeros(u: Expr, x: Symbol) -> Optional[list[Expr]]:
             found = attempt(lambda: solve(u, x, None, domain=Reals), settings.timeout, native=True)
         except (ValueError, TypeError):
             return None
-        if not isinstance(found, FiniteSet):
+        # (with the solutions which are real at some values of the parameters only, in an intersection
+        # with the reals or under a condition on the parameters)
+        points = None if found is None else real_candidates(found, x)
+        if points is None:
             return None
-        points = [as_expr(point) for point in found.args]
     return [point for point in points if not _complex_for_real_parameters(point)]
 
 

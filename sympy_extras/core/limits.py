@@ -251,6 +251,19 @@ class Limit(Expr):
         found = self._doit(deep)
         if isinstance(found, Limit) and self._dir != '+-':
             e = _elementary_hypergeometric(self._expr.doit() if deep else self._expr, self._z, self._z0, self._dir)
+            # the terms without the variable apart: with them the leading terms may cancel (the constant
+            # is the opposite of the value of a hypergeometric function at its singular point), and the
+            # next term of the rest is not always known
+            from .add import Add
+            if isinstance(e, Add):
+                constant, rest = e.as_independent(self._z, as_Add=True)
+                if constant != 0 and rest != 0 and constant.is_finite is True:
+                    try:
+                        through = limit(rest, self._z, self._z0, self._dir)
+                    except (NotImplementedError, ValueError, PoleError):
+                        through = self
+                    if not isinstance(through, Limit) and not through.has(self._z) and not isinstance(through, NaN):
+                        return constant + through
             # the functions which are factors by equivalent ones first: a closed form may have a function
             # whose limit is not known (the limit of polylog(2, -x)/log(x)**2 at oo was 0)
             for rewrite in (_hypergeometric_equivalents, _hypergeometric_closed_form):
