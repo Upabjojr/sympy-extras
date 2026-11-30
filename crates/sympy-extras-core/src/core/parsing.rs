@@ -174,6 +174,7 @@ const FUNCTIONS: &[(Function, &str)] = &[
     (Function::Erf2, "erf2"),
     (Function::Erf2inv, "erf2inv"),
     (Function::Expint, "expint"),
+    (Function::LambertW, "LambertW"),
     (Function::Ei, "Ei"),
     (Function::Si, "Si"),
     (Function::Ci, "Ci"),
