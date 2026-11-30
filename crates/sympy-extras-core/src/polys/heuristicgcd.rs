@@ -226,6 +226,9 @@ pub fn heugcd(f: &IntPoly, g: &IntPoly) -> PolyResult<Cofactors> {
         None
     };
     for _ in 0..HEU_GCD_MAX {
+        // the recursion over the variables multiplies the evaluations: a
+        // gcd of large multivariate polynomials runs for minutes
+        crate::timeout::check_infallible();
         match &rest {
             None => {
                 let (ff, gg) = (horner(&f, &x), horner(&g, &x));
