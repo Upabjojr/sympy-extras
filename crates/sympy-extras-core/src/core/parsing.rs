@@ -358,9 +358,27 @@ impl<'a> Parser<'a> {
         match self.take() {
             Token::Number(text) => number(&text),
             Token::Op(o) if o == "(" => {
+                // Python's tuples: `()`, `(a,)`, `(a, b)` (the parameters of
+                // a printed hyper); `(a)` is `a`
+                if *self.peek() == op(")") {
+                    self.take();
+                    return Ok(Basic::new(Head::Tuple, Vec::new()));
+                }
                 let e: Basic = self.sum()?;
+                if *self.peek() != op(",") {
+                    self.expect(")")?;
+                    return Ok(e);
+                }
+                let mut items: Vec<Basic> = vec![e];
+                while *self.peek() == op(",") {
+                    self.take();
+                    if *self.peek() == op(")") {
+                        break;
+                    }
+                    items.push(self.sum()?);
+                }
                 self.expect(")")?;
-                Ok(e)
+                Ok(Basic::new(Head::Tuple, items))
             }
             Token::Name(name) => {
                 if *self.peek() == op("(") {
@@ -480,6 +498,14 @@ impl<'a> Parser<'a> {
                 }
                 _ => {}
             }
+        }
+        if name == "hyper" && args.len() == 3 && args[..2].iter().all(|a| matches!(a.head(), Head::Tuple)) {
+            // hyper(ap, bq, z), as sstr prints it
+            let (ap, bq) = (args[0].args(), args[1].args());
+            if !self.evaluate {
+                return Ok(crate::functions::special::hyper::hyper_node(ap.to_vec(), bq.to_vec(), args[2].clone()));
+            }
+            return crate::functions::special::hyper::hyper(ap, bq, &args[2]);
         }
         if let Some(f) = function_named(name) {
             if args.is_empty() {
@@ -767,4 +793,28 @@ pub fn parse(text: &str, evaluate: bool) -> PolyResult<Basic> {
         text,
     }
     .parse()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::printing::sstr;
+
+    #[test]
+    fn hyper_with_tuples() {
+        // sstr prints hyper((1, n/2 + 1/2), (n/2 + 3/2,), z): parse failed
+        // with `expected ")"` (no tuples), so a printed hyper could not be
+        // read back
+        for text in [
+            "hyper((1, n/2 + 1/2), (n/2 + 3/2,), z**2)",
+            "hyper((), (3/2,), -z)",
+            "x*hyper((1/4, -p), (5/4,), -b*x**4)",
+        ] {
+            let e = parse(text, true).unwrap();
+            assert_eq!(parse(&sstr(&e), true).unwrap(), e, "{text}");
+            assert!(e.preorder().iter().any(|n| matches!(n.head(), Head::Hyper)), "{text}");
+        }
+        // a parenthesised expression is no tuple
+        assert_eq!(parse("(x + 1)*2", true).unwrap(), parse("2*x + 2", true).unwrap());
+    }
 }

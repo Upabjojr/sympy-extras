@@ -3970,6 +3970,11 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Rust core: the **parser reads tuples and `hyper`**: `()`, `(a,)`,
+  `(a, b)` are `Tuple`s (as in Python) and `hyper((a1, ...), (b1, ...),
+  z)` is the hypergeometric function, so that what `sstr` prints of a
+  `hyper` reads back (it failed with `expected ")"`); `LambertW` is read
+  too.
 - Rust core: the **numeric value of `hyper` at a pole of a
   transformation** (`c - a - b` an integer in `2F1` near `z = 1`) could
   be wrong from the 4th digit and still be called reliable:
