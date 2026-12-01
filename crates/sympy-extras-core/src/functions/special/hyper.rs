@@ -1669,8 +1669,15 @@ fn nint_distance(x: &Complex) -> (i64, f64) {
 /// `(perturb, recompute, extra precision, discarded terms)`: the poles of
 /// the gamma factors and of the lower parameters (a term with more poles in
 /// its reciprocal gammas than elsewhere is zero), a zero base to a power of
-/// nonpositive real part (mpmath's `_check_need_perturb`).
-fn check_need_perturb(terms: &[HyperTerm]) -> (bool, bool, usize, Vec<usize>) {
+/// nonpositive real part (mpmath's `_check_need_perturb`). A parameter
+/// within `2^-(prec - 8)` of a pole counts as on it: the parameters are
+/// rounded rational numbers here (mpmath keeps them exact), so that a pole
+/// (`c - a - b = 0` in 2F1) is off by a rounding error, which as a
+/// near-pole would decide the value (2F1(1, 7/9; 16/9; 0.84) came out
+/// wrong from the 4th digit), while the limit differs from the value there
+/// by less than the precision asked for.
+fn check_need_perturb(terms: &[HyperTerm], prec: usize) -> (bool, bool, usize, Vec<usize>) {
+    let rounding: f64 = -(prec as f64 - 8.0);
     let (mut perturb, mut recompute) = (false, false);
     let mut extra: usize = 0;
     let mut discard: Vec<usize> = Vec::new();
@@ -1693,7 +1700,7 @@ fn check_need_perturb(terms: &[HyperTerm]) -> (bool, bool, usize, Vec<usize>) {
                 if n > 0 {
                     continue;
                 }
-                if d == f64::NEG_INFINITY {
+                if d == f64::NEG_INFINITY || d < rounding {
                     // a pole of a lower parameter is harmless when an upper
                     // one terminates the series before it
                     let polynomial: bool = kind == 2
@@ -1841,7 +1848,7 @@ fn hypercomb(function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>, params: &[Complex]
         let orig2: usize = wp;
         let mut values: Vec<Complex> = params.iter().map(|p| raise_to(p, wp)).collect();
         let mut terms: Vec<HyperTerm> = function(&values);
-        let (perturb, recompute, extra, discard) = check_need_perturb(&terms);
+        let (perturb, recompute, extra, discard) = check_need_perturb(&terms, orig);
         wp += extra;
         if perturb {
             let hmag: usize = orig + 10 + hextra;
@@ -2964,4 +2971,24 @@ fn hypq1fq_euler_maclaurin(ap: &[Complex], bq: &[Complex], z: &Complex, prec: us
         wp += wp / 2;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numbers::rat;
+
+    #[test]
+    fn hyp2f1_with_c_minus_a_minus_b_zero_near_one() {
+        // 2F1(1, 7/9; 16/9; z) at z = 0.842273333 (c - a - b = 0, the
+        // 1 - z transformation perturbed by hypercomb) was 1.99978011...,
+        // wrong from the 4th digit, and called reliable; mpmath:
+        // 1.99996856801288738762677452567
+        let q = |p: i64, d: i64| Basic::from_rational(rat(p, d));
+        let z = q(842273333, 1000000000);
+        let e = hyper(&[Basic::one(), q(7, 9)], &[q(16, 9)], &z).unwrap();
+        let (re, im) = crate::numeric::reliable_complex(&e, 15, &[]).expect("a value");
+        assert!((re - 1.999968568012887).abs() < 1e-12, "{re}");
+        assert!(im.abs() < 1e-12);
+    }
 }

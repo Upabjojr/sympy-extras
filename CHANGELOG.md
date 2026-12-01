@@ -3970,6 +3970,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Rust core: the **numeric value of `hyper` at a pole of a
+  transformation** (`c - a - b` an integer in `2F1` near `z = 1`) could
+  be wrong from the 4th digit and still be called reliable:
+  `2F1(1, 7/9; 16/9; 0.842273333)` was `1.99978...` (mpmath:
+  `1.99996856...`). The parameters are rounded rational numbers in the
+  core, so `c - a - b` was a rounding error away from 0 and `hypercomb`
+  took it for a near-pole at the higher precision of the reliability
+  check; a parameter within the precision asked for of a pole now counts
+  as on it, and the limit is taken by perturbation as mpmath does.
 - `sympy_extras.core`: **`evalf` in several threads at once** gave
   results of the wrong precision. The count of the bits which a sum
   loses by cancellation was one object of the module, and the precision
