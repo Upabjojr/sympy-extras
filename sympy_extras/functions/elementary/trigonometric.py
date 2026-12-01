@@ -47,6 +47,8 @@ from typing import Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import ambient_precision
+
 from sympy_extras.core.add import Add, add, sub
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.symbol import Symbol
@@ -907,7 +909,8 @@ def _mod(angle: Expr, period: Expr) -> Expr:
     value = numeric_value(mul(angle, pow(period, Integer(-1))), 200)
     if value is None:
         return angle
-    k = int(mpmath.floor(mpmath.re(value)))
+    with ambient_precision():
+        k = int(mpmath.floor(mpmath.re(value)))
     return add(angle, mul(Integer(-k), period)) if k else angle
 
 

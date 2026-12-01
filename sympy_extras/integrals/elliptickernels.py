@@ -59,6 +59,8 @@ from typing import Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.core.add import Add
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
@@ -311,7 +313,7 @@ def beta_weight_integral(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[Expr]
     # the closed form of a series at one is checked: the expansion of a
     # hypergeometric function at its singular point is not always right
     # (hyper((1/2, 1/2, 3), (1, 4), 1) comes out with a division by zero)
-    with mpmath.workdps(30):
+    with working_digits(30):
         number = numeric_value(value / constant, mpmath.mp.prec)
         if number is None:
             return None

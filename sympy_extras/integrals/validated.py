@@ -87,6 +87,8 @@ from typing import Callable, Final, Optional, TypeGuard
 import mpmath
 from mpmath.ctx_iv import ivmpf
 
+from sympy_extras.core._precision import ambient_precision, interval_digits, working_digits, working_precision
+
 from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.assumptions.intervals import evaluate
@@ -511,24 +513,20 @@ def _make_rule(n: int) -> Optional[_Rule]:
     weights: list[ivmpf] = []
     dps = _iv.dps
     half = Rational(1, 2)
-    try:
-        _iv.dps = dps + 20
-        with mpmath.mp.workdps(dps + 20):
-            delta = mpmath.mpf(10)**(-(dps + 12))
-            for i in range(1, n + 1):
-                guess = mpmath.cos(mpmath.pi * (4 * i - 1) / (4 * n + 2))
-                root = mpmath.findroot(lambda t: mpmath.legendre(n, t), guess)
-                lo, hi = _exact(root - delta), _exact(root + delta)
-                left, right = _legendre(n, _interval(lo))[0], _legendre(n, _interval(hi))[0]
-                if not (left.b < 0 < right.a or right.b < 0 < left.a):
-                    return None
-                t = _iv.mpf([_interval(lo).a, _interval(hi).b])
-                pn, pn1 = _legendre(n, t)
-                derivative = n * (t * pn - pn1) / (t**2 - 1)
-                weights.append(2 / ((1 - t**2) * derivative**2))
-                nodes.append((_scaled(_sum(Integer(1), lo), half), _scaled(_sum(Integer(1), hi), half)))
-    finally:
-        _iv.dps = dps
+    with interval_digits(dps + 20), working_digits(dps + 20):
+        delta = mpmath.mpf(10)**(-(dps + 12))
+        for i in range(1, n + 1):
+            guess = mpmath.cos(mpmath.pi * (4 * i - 1) / (4 * n + 2))
+            root = mpmath.findroot(lambda t: mpmath.legendre(n, t), guess)
+            lo, hi = _exact(root - delta), _exact(root + delta)
+            left, right = _legendre(n, _interval(lo))[0], _legendre(n, _interval(hi))[0]
+            if not (left.b < 0 < right.a or right.b < 0 < left.a):
+                return None
+            t = _iv.mpf([_interval(lo).a, _interval(hi).b])
+            pn, pn1 = _legendre(n, t)
+            derivative = n * (t * pn - pn1) / (t**2 - 1)
+            weights.append(2 / ((1 - t**2) * derivative**2))
+            nodes.append((_scaled(_sum(Integer(1), lo), half), _scaled(_sum(Integer(1), hi), half)))
     ordered = sorted(nodes, key=lambda node: (node[0].as_fraction(), node[1].as_fraction()))
     if any(ordered[i][1].as_fraction() >= ordered[i + 1][0].as_fraction() for i in range(len(ordered) - 1)):
         return None
@@ -889,6 +887,15 @@ def enclosure(f: Expr, x: Symbol, a: Rational, b: Rational, tolerance: mpmath.mp
     >>> r.a < 2*mpmath.log(2) - 1 < r.b, r.delta < 1e-12
     (True, True)
     """
+    with ambient_precision():
+        return _enclosure(f, x, a, b, tolerance, max_panels)
+
+
+def _enclosure(f: Expr, x: Symbol, a: Rational, b: Rational, tolerance: mpmath.mpf,
+               max_panels: int) -> Optional[ivmpf]:
+    """:func:`enclosure`, the lock of the precision held (the interval
+    arithmetic and the bounds of the errors work at the precisions of
+    the process)."""
     problem = _Problem(f, x, a, b)
     panels = _Subdivision()
     panels.push(_panel(problem, a, b))
@@ -977,7 +984,7 @@ def _desingularised(f: Expr, x: Symbol, lo: Rational, hi: Rational) -> tuple[Exp
 
 def _rounded(value: mpmath.mpf) -> Rational:
     """``value`` rounded to 40 digits, as the exact rational it is."""
-    with mpmath.mp.workprec(dps_to_prec(40)):
+    with working_precision(dps_to_prec(40)):
         return _exact(+mpmath.mpf(value))
 
 
@@ -1355,27 +1362,27 @@ def validated_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike, digits:
         return (Float(0, digits), Float(0, digits))
     # the enclosure is refined to a quarter of the target, so that the
     # reported bound, with its margins, stays below 10**(-digits)
-    tolerance = mpmath.mpf(10)**(-digits) / 4
     global _deadline
-    previous, previous_deadline = _iv.dps, _deadline
-    try:
-        _iv.dps = digits + 10
-        if settings.timeout is not None and _deadline is None:
-            _deadline = clock() + settings.timeout
-        result = _enclosed(f_, x, a_, b_, tolerance)
-        if result is None:
-            return None
-        # converted while the working precision is still in force
-        return _pair(result, digits)
-    finally:
-        _iv.dps, _deadline = previous, previous_deadline
+    with interval_digits(digits + 10):
+        tolerance = mpmath.mpf(10)**(-digits) / 4
+        previous_deadline = _deadline
+        try:
+            if settings.timeout is not None and _deadline is None:
+                _deadline = clock() + settings.timeout
+            result = _enclosed(f_, x, a_, b_, tolerance)
+            if result is None:
+                return None
+            # converted while the working precision is still in force
+            return _pair(result, digits)
+        finally:
+            _deadline = previous_deadline
 
 
 def _pair(result: ivmpf, digits: int) -> tuple[Float, Float]:
     """The midpoint and the radius of the enclosure as floats, converted
     at the working precision (the default 53 bits would round the
     midpoint outside the enclosure)."""
-    with mpmath.mp.workdps(digits + 10):
+    with working_digits(digits + 10):
         value = Float(mpmath.nstr(mpmath.mpf(result.mid.a), digits + 3), digits + 3)
         radius = _iv.mpf(result.delta) / 2
         # the rounding of the value to digits + 3 places, and a margin for

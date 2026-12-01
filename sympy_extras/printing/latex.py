@@ -51,6 +51,8 @@ from typing import AbstractSet, Mapping, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.assume import AppliedPredicate, Predicate
@@ -328,7 +330,7 @@ class LatexPrinter(TreePrinter[LatexInput, str]):
     def float_string(self, e: Float) -> str:
         """The digits of a float as SymPy's LaTeX printer shows them."""
         s = self.settings
-        with mpmath.workprec(e.precision):
+        with working_precision(e.precision):
             value = fraction_to_mpf(e.as_fraction())
             return str(mpmath.libmp.to_str(value._mpf_, e.dps, strip_zeros=not s.full_prec, min_fixed=s.min,
                                            max_fixed=s.max))

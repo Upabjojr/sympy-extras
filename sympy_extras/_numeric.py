@@ -55,6 +55,8 @@ from typing import Callable, Mapping, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import ambient_precision, working_precision
+
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
@@ -386,7 +388,7 @@ def _float(x: mpmath.mpf, prec: int) -> Float:
 def _as_expr(z: mpmath.mpc, prec: int) -> Expr:
     """``z`` as ``re + im*I`` with floats of precision ``prec`` (a real
     float alone when the imaginary part is zero)."""
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         real, imaginary = mpmath.mpf(z.real), mpmath.mpf(z.imag)
     if imaginary == 0:
         return _float(real, prec)
@@ -411,7 +413,11 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
         again = _number(e, prec)
         if again is None:
             return None
-        if abs(again - value) <= mpmath.ldexp(abs(again), 4 - target):
+        # (the difference is rounded to the precision of the process,
+        # which another thread must not be changing meanwhile)
+        with ambient_precision():
+            agree = abs(again - value) <= mpmath.ldexp(abs(again), 4 - target)
+        if agree:
             return again
         value = again
     return value

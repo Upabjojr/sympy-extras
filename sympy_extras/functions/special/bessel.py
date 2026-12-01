@@ -46,6 +46,8 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -872,7 +874,7 @@ def jn_zeros(n: int, k: int, dps: int = 15) -> list[Expr]:
     from sympy_extras.core.numbers import Float, dps_to_prec
     prec = dps_to_prec(dps)
     zeros: list[Expr] = []
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         for index in range(1, k + 1):
             zeros.append(Float(str(mpmath.besseljzero(mpmath.mpf(n) + mpmath.mpf(0.5), index)), dps=dps))
     return zeros

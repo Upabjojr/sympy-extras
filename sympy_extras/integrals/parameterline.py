@@ -52,6 +52,8 @@ from typing import Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -292,7 +294,7 @@ def _statement_polynomials(statements: Sequence[Boolean], p: Symbol) -> Optional
 
 
 def _float(e: Expr) -> Optional[Fraction]:
-    with mpmath.workdps(40):
+    with working_digits(40):
         value = numeric_value(e, mpmath.mp.prec)
         if value is None or abs(mpmath.im(value)) > mpmath.mpf(10)**(-30):
             return None

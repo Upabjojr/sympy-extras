@@ -269,3 +269,67 @@ def test_evalf_left_by_a_time_limit_puts_its_state_back() -> None:
             raise AssertionError('no time limit here')
     _assert_at_rest()
     assert evalf(pi, 40) == before and str(evalf(pi, 40)) == str(before)
+
+
+def test_time_limits_firing_around_precision_blocks_leak_nothing() -> None:
+    # a time limit is an exception raised by a signal handler between two instructions: raised in
+    # working_precision.__enter__ after the lock was taken and before the try which releases it, or
+    # at the first instruction of __exit__ (and, in numeric_value, inside the setter of mpmath
+    # putting the precision back), it left the lock held by the main thread for ever (every other
+    # thread waiting) and mpmath.mp.prec at the precision of the block: of 400 limits of 0.2 to 1.4
+    # ms around a loop of blocks, some tens left one or the other. The limits now raise nothing
+    # inside the module of the blocks
+    leaks: list[tuple[int, str, int, bool]] = []
+    for trial in range(400):
+        seconds = (1 + trial % 7)*2e-4
+        kind = ('block', 'nested', 'evalf')[trial % 3]
+        try:
+            with time_limit(seconds, native=True):
+                while True:
+                    if kind == 'block':
+                        with working_precision(200 + trial % 5):
+                            pass
+                    elif kind == 'nested':
+                        with working_precision(300):
+                            with working_precision(90):
+                                pass
+                    else:
+                        numeric_value(Integer(2), 250)
+        except TimeLimitExceeded:
+            pass
+        free = _lock_is_free()
+        if mpmath.mp.prec != 53 or not free or _STATE.scope != 0:
+            leaks.append((trial, kind, int(mpmath.mp.prec), free))
+            # (put back by hand, to count the next ones)
+            mpmath.mp.prec = 53
+            _STATE.scope = 0
+            while not _lock_is_free():
+                PRECISION_LOCK.release()
+    assert not leaks, (len(leaks), leaks[:5])
+    _assert_at_rest()
+
+
+def test_time_limit_while_waiting_for_the_precision_of_another_thread() -> None:
+    # the limits raise nothing inside the module of the blocks, where the wait for the lock is:
+    # the wait checks them itself, so that a limit still ends a computation which waits for the
+    # block of another thread, and the lock is not taken on the way out
+    inside, leave = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with working_precision(1000):
+            inside.set()
+            leave.wait(20)
+
+    thread = threading.Thread(target=hold)
+    thread.start()
+    try:
+        assert inside.wait(5)
+        with pytest.raises(TimeLimitExceeded):
+            with time_limit(0.05, native=True):
+                with working_precision(80):
+                    raise AssertionError('the lock is held by the other thread')
+        assert not leave.is_set()
+    finally:
+        leave.set()
+        thread.join()
+    _assert_at_rest()

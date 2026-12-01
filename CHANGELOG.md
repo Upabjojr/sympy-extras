@@ -3970,6 +3970,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **The precision of mpmath belongs to the thread in every module.** The
+  125 places outside the core which set it themselves
+  (`mpmath.workprec`, `mpmath.workdps`, assignments to `mp.prec`,
+  `mp.dps`, `iv.prec`, `iv.dps`: the quadratures and the recognition of
+  constants of `integrals`, the Thue equations, `nsimplify`, the
+  validated integrals, the root isolation) now take the lock of
+  `sympy_extras.core._precision`, with the new blocks `working_digits`,
+  `interval_precision`, `interval_digits` (the interval arithmetic
+  `mpmath.iv` has a precision of its own) and `ambient_precision` (for
+  the code which computes at the precision it finds:
+  `assumptions.intervals.evaluate`, `validated.enclosure`, the nodes of
+  the quadratures, the grids of `solvers.isolation`). Of 222 results of
+  a quadrature, a root of a solver, `recognize_constant`, `nsimplify`
+  and `validated_integral` computed by three threads next to three
+  calling `evalf` with 5 to 3000 digits, nine were wrong or missing.
+  `solvers.thue_equation.at_precision` returns such a block (it was a
+  generator context manager).
+- **A time limit firing inside a block of precision** left the lock held
+  for ever and `mpmath.mp.prec` at the precision of the block: the limit
+  is an exception raised by a signal handler between two instructions,
+  and it was raised between the acquisition of the lock and the `try`
+  which releases it, at the first instruction of `__exit__`, or (in
+  `numeric_value`) inside the setter of mpmath putting the precision
+  back: 67 of 400 limits of a millisecond around a loop of blocks left
+  one or the other. The limits now raise nothing while the code of
+  `core/_precision.py` runs (`sympy_extras._timeout.protect`; the handler
+  comes back a millisecond later), the wait for the block of another
+  thread checks them itself (`_timeout.checkpoint`), and `numeric_value`
+  uses the block.
 - `sympy_extras.core`: **`evalf` in several threads at once** gave
   results of the wrong precision. The count of the bits which a sum
   loses by cancellation was one object of the module, and the precision

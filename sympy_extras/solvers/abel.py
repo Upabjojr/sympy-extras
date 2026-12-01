@@ -91,6 +91,8 @@ from typing import Callable, Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
@@ -505,7 +507,7 @@ def _real_root(e: Expr, Y: Symbol, guess: Rational) -> Optional[mpmath.mpf]:
     """A real root of ``e(Y) = 0`` near ``guess`` by the secant method at
     30 digits (what SymPy's ``nsolve(e, Y, guess, prec=30)`` does), or
     ``None``."""
-    with mpmath.workdps(_DIGITS):
+    with working_digits(_DIGITS):
         evaluator = _compiled(e, Y, dps_to_prec(_DIGITS) + 20)
 
     def value(y: mpmath.mpc) -> mpmath.mpc:
@@ -517,7 +519,7 @@ def _real_root(e: Expr, Y: Symbol, guess: Rational) -> Optional[mpmath.mpf]:
         return found
 
     try:
-        with mpmath.workdps(_DIGITS):
+        with working_digits(_DIGITS):
             start = mpmath.mpf(guess.p)/guess.q
             root = mpmath.findroot(value, start)
     except (ValueError, TypeError, ZeroDivisionError, ArithmeticError):
@@ -566,7 +568,7 @@ def _defines_solution(relation: Expr, coefficients: tuple[Expr, Expr, Expr, Expr
                 continue
             point = mpmath.mpc(root)
             try:
-                with mpmath.workdps(_DIGITS):
+                with working_digits(_DIGITS):
                     left = _compiled(_replaced(implied, fixed), Y, prec)(point)
                     right = _compiled(_replaced(rhs, fixed), Y, prec)(point)
             except (TypeError, ValueError, ZeroDivisionError, ArithmeticError):

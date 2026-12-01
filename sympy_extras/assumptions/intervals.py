@@ -40,6 +40,7 @@ from typing import Callable, Mapping, Optional
 import mpmath
 from mpmath.ctx_iv import ivmpf
 
+from sympy_extras.core._precision import ambient_precision
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import mpf_to_fraction
@@ -105,7 +106,7 @@ def _endpoint(value: Expr) -> Optional[ivmpf]:
         return _iv.mpf(mpmath.inf)
     if isinstance(value, NegativeInfinity):
         return _iv.mpf(-mpmath.inf)
-    return evaluate(value, {})
+    return _evaluate(value, {})
 
 
 def _hull(lo: Expr, hi: Expr) -> Optional[ivmpf]:
@@ -138,6 +139,14 @@ def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[iv
     >>> evaluate(log(x), {x: (Integer(-1), Integer(1))}) is None
     True
     """
+    with ambient_precision():
+        return _evaluate(expr, box)
+
+
+def _evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[ivmpf]:
+    """:func:`evaluate`, the lock of the precision held (the interval
+    arithmetic works at the precision of the process, which another
+    thread may be raising for a block of its own)."""
     if isinstance(expr, Symbol):
         if expr not in box:
             return None
@@ -156,7 +165,7 @@ def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[iv
     if isinstance(expr, Add):
         total = _iv.mpf(0)
         for a in expr.args:
-            v = evaluate(as_expr(a), box)
+            v = _evaluate(as_expr(a), box)
             if v is None:
                 return None
             total = total + v
@@ -164,7 +173,7 @@ def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[iv
     if isinstance(expr, Mul):
         product = _iv.mpf(1)
         for a in expr.args:
-            v = evaluate(as_expr(a), box)
+            v = _evaluate(as_expr(a), box)
             if v is None:
                 return None
             product = product*v
@@ -172,7 +181,7 @@ def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[iv
     if isinstance(expr, Pow):
         return _power(expr.base, expr.exp, box)
     if isinstance(expr, (Exp, Log, Sin, Cos, Tan, Atan, Sinh, Cosh, Tanh, Abs)):
-        v = evaluate(as_expr(expr.args[0]), box)
+        v = _evaluate(as_expr(expr.args[0]), box)
         if v is None:
             return None
         return _function(expr, v)
@@ -180,7 +189,7 @@ def evaluate(expr: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[iv
 
 
 def _power(base: Expr, exponent: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) -> Optional[ivmpf]:
-    b = evaluate(base, box)
+    b = _evaluate(base, box)
     if b is None:
         return None
     if isinstance(exponent, Integer):
@@ -200,7 +209,7 @@ def _power(base: Expr, exponent: Expr, box: Mapping[Symbol, tuple[Expr, Expr]]) 
         if b.a == 0 and b.b == 0 and exponent.p > 0:
             return _iv.mpf(0)
         return None
-    e = evaluate(exponent, box)
+    e = _evaluate(exponent, box)
     if e is None or not b.a > 0:
         return None
     return _iv.exp(e*_iv.log(b))

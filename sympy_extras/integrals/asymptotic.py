@@ -115,6 +115,8 @@ from typing import Callable, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.limits import limit
@@ -698,7 +700,7 @@ def _saddle_check(phi: Expr, h: Expr, x: Symbol, t: Symbol, terms: list[Expr], l
     for value in (30, 120):
         digits = 25 + int(value * abs(level) / 2.3)
         try:
-            with mpmath.workdps(digits):
+            with working_digits(digits):
                 g = _numeric_function((phi * exp(t * h)).subs(t, value), x)
                 points = [mpmath.mpf(p) / 10 for p in range(-30, 31)]
                 exact = complex(mpmath.quad(g, [mpmath.mpf('-inf')] + points + [mpmath.mpf('inf')]))

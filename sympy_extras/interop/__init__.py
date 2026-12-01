@@ -21,6 +21,8 @@ from functools import partial
 from typing import Callable, Final, Mapping, Optional, Sequence, Union
 
 import mpmath
+
+from sympy_extras.core._precision import working_precision
 import sympy
 from sympy.core.basic import Basic as SymPyBasic
 from sympy.core.expr import Expr as SymPyExpr
@@ -584,7 +586,7 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
         if value == 0:
             # SymPy's Float(mpf(0)) is the Integer 0 (sympy-extras#25)
             return sympy.Float(0, precision=e.precision)
-        with mpmath.workprec(e.precision):
+        with working_precision(e.precision):
             return sympy.Float(fraction_to_mpf(value), precision=e.precision)
     if isinstance(e, Pi):
         return sympy.pi

@@ -57,6 +57,8 @@ from typing import Final, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.expr import Expr, as_expr
@@ -544,7 +546,7 @@ class RootSum(Expr):
             values.append(value)
         if len(values) < 2:
             return mpmath.mpc(0)
-        with mpmath.workprec(working):
+        with working_precision(working):
             try:
                 found = mpmath.polyroots(values, maxsteps=500, extraprec=2*working)
             except (mpmath.libmp.libhyper.NoConvergence, ValueError, ZeroDivisionError):

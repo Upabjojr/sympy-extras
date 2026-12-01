@@ -17,7 +17,7 @@ from typing import Final, Optional, Sequence
 
 import mpmath
 
-from ._precision import PRECISION_LOCK, working_precision
+from ._precision import working_precision
 from .basic import Basic, SubsMapping
 from .coreerrors import PrecisionExhausted
 from .expr import Expr, UnevaluatedExpr, as_expr
@@ -101,16 +101,17 @@ def numeric_value(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         # inside an evaluation of this thread at that precision (a rule
         # of a function evaluating a part of its argument)
         return _numeric_value_at(e, prec)
-    with PRECISION_LOCK:
-        previous = int(mpmath.mp.prec)
+    # (the block of the precision is the one of _precision, which a time
+    # limit does not interrupt: its exception raised in this function,
+    # inside the setter of mpmath which puts the precision back, left the
+    # precision of the evaluation in place for the process)
+    with working_precision(prec):
         outer = state.scope
         try:
-            mpmath.mp.prec = prec
             state.scope = prec
             return _numeric_value_at(e, prec)
         finally:
             state.scope = outer
-            mpmath.mp.prec = previous
 
 
 def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:

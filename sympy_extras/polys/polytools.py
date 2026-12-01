@@ -95,6 +95,8 @@ from typing import Final, Literal, Optional, Sequence, TypeVar, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, TextSink
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -2519,7 +2521,7 @@ def _invert_numbers(a: Expr, b: Expr) -> Expr:
     fa, fb = _round_to_prec(values[0][0], prec), _round_to_prec(values[1][0], prec)
     if not fb:
         raise ZeroDivisionError('integer modulo by zero')
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         ma = mpmath.mpf(fa.numerator)/fa.denominator
         mb = mpmath.mpf(fb.numerator)/fb.denominator
         result = mpmath.mpf(0) % mb if not fa else (1/ma) % mb

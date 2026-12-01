@@ -50,6 +50,8 @@ from typing import Mapping, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -90,7 +92,7 @@ def _sign(e: Expr, sample: Sample) -> Optional[int]:
     at = e.xreplace(dict(sample))
     if not isinstance(at, Expr) or at.free_symbols:
         return None
-    with mpmath.workdps(30):
+    with working_digits(30):
         number = numeric_value(at, mpmath.mp.prec)
         if number is None or abs(mpmath.im(number)) > mpmath.mpf(10)**(-20) * (1 + abs(number)):
             return None
@@ -368,7 +370,7 @@ def _vanishes(e: Expr, sample: Sample) -> Optional[bool]:
     at = e.xreplace(dict(sample))
     if not isinstance(at, Expr) or at.free_symbols or at.has(nan, zoo, oo, -oo):
         return None
-    with mpmath.workdps(30):
+    with working_digits(30):
         number = numeric_value(at, mpmath.mp.prec)
         if number is None:
             return None

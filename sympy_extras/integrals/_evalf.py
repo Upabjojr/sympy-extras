@@ -28,6 +28,8 @@ from typing import Callable, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Infinity, NegativeInfinity
 from sympy_extras.core.symbol import Symbol
@@ -135,7 +137,7 @@ def _kinks(f: Expr, x: Symbol, prec: int, lo: mpmath.mpf, hi: mpmath.mpf) -> lis
         a, b = numeric_value(slope, prec), numeric_value(rest, prec)
         if a is None or b is None or a == 0 or mpmath.im(a) != 0 or mpmath.im(b) != 0:
             continue
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             slope_, rest_ = mpmath.re(a), mpmath.re(b)
             if not step:
                 points.append(-rest_ / slope_)
@@ -157,7 +159,7 @@ def do_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> Opti
     ``None`` when the integrand or the ends are not evaluable."""
     if lower == upper:
         return mpmath.mpc(0), prec
-    with mpmath.workprec(prec + 5):
+    with working_precision(prec + 5):
         lo, hi = _bound(lower, prec + 15), _bound(upper, prec + 15)
         if lo is None or hi is None:
             return None
@@ -252,5 +254,5 @@ def evalf_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, prec: int) -> O
 
 
 def _agree(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> bool:
-    with mpmath.workprec(prec + 20):
+    with working_precision(prec + 20):
         return bool(abs(a - b) <= mpmath.mpf(2) ** (-prec) * max(abs(b), mpmath.mpf(2) ** (-prec)))

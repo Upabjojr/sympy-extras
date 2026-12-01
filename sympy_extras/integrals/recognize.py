@@ -55,6 +55,8 @@ from typing import Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
@@ -92,13 +94,13 @@ def _to_mpf(value: Union[Expr, float, str], digits: int) -> Optional[mpmath.mpf]
     expression computed with guard digits); ``None`` when it is not a
     real number or cannot be computed."""
     if isinstance(value, (float, str)):
-        with mpmath.workdps(digits):
+        with working_digits(digits):
             return mpmath.mpf(value)
-    with mpmath.workdps(digits + _GUARD):
+    with working_digits(digits + _GUARD):
         number = numeric_value(value, mpmath.mp.prec)
     if number is None or mpmath.im(number) != 0:
         return None
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         return mpmath.mpf(mpmath.re(number))
 
 
@@ -156,7 +158,7 @@ def recognize_constant(value: Union[Expr, float, str], constants: Sequence[Expr]
     guess = _to_mpf(candidate, digits + 15)
     if precise is None or guess is None:
         return None
-    with mpmath.workdps(digits + 15):
+    with working_digits(digits + 15):
         if abs(precise - guess) > mpmath.mpf(10)**(-(digits + 10)) * (1 + abs(precise)):
             return None
     return candidate
@@ -175,7 +177,7 @@ def _relation(target: mpmath.mpf, constants: list[Expr], digits: int) -> Optiona
         if value is None:
             return None
         values.append(value)
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         subsets: list[list[int]] = [[]] + [[i] for i in range(len(constants))]
         subsets += [[i, j] for i in range(len(constants)) for j in range(i + 1, len(constants))]
         for subset in subsets:
@@ -264,7 +266,7 @@ def quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, digits: int = 30) -> Option
     lo_, hi_ = _endpoint(a, digits), _endpoint(b, digits)
     if lo_ is None or hi_ is None:
         return None
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         lo, hi = mpmath.mpf(lo_), mpmath.mpf(hi_)
         points: list[mpmath.mpf] = [lo, hi]
         if lo == mpmath.mpf('-inf') and hi == mpmath.mpf('inf'):
@@ -330,7 +332,7 @@ def recognize_integral(f: ExprLike, limits: tuple[Symbol, ExprLike, ExprLike],
     guess = _to_mpf(candidate, digits + 15)
     if precise is None or guess is None:
         return None
-    with mpmath.workdps(digits + 15):
+    with working_digits(digits + 15):
         if abs(precise - guess) > mpmath.mpf(10)**(-(digits + 8)) * (1 + abs(precise)):
             return None
     return candidate

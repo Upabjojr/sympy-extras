@@ -48,6 +48,8 @@ from typing import Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add, sub
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.basic import Basic
@@ -1052,7 +1054,7 @@ class PeriodicArgument(DefinedFunction):
         p = numeric_value(period, prec)
         if ub is None or p is None or mpmath.im(ub) != 0 or mpmath.im(p) != 0 or p == 0:
             return None
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             u, q = mpmath.re(ub), mpmath.re(p)
             return mpmath.mpc(u - mpmath.ceil(u / q - mpmath.mpf(1) / 2) * q)
 
@@ -1136,7 +1138,7 @@ class PrincipalBranch(DefinedFunction):
         modulus = numeric_value(abs_(z), prec)
         if modulus is None:
             return None
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             angle = mpmath.re(p)
             if abs(angle) > mpmath.pi or angle == -mpmath.pi:
                 return None

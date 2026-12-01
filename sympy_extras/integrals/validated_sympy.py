@@ -26,6 +26,8 @@ from __future__ import annotations
 from typing import Optional
 
 import mpmath
+
+from sympy_extras.core._precision import working_precision
 from mpmath.ctx_iv import ivmpf
 
 from sympy.core.expr import Expr
@@ -66,7 +68,7 @@ def _sympy_float(f: CoreFloat) -> Float:
     ``0``)."""
     if f.as_fraction() == 0:
         return Float(0, precision=f.precision)
-    with mpmath.workprec(f.precision):
+    with working_precision(f.precision):
         return Float(fraction_to_mpf(f.as_fraction()), precision=f.precision)
 
 
