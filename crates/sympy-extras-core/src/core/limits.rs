@@ -205,14 +205,48 @@ pub fn doit(node: &Basic, deep: bool) -> R {
     let (e, z, z0, dir) = parts(node);
     if is_limit(&found) && dir != "+-" {
         let e: Basic = if deep { crate::core::function::doit(&e)? } else { e };
-        if let Some(closed) = hypergeometric_closed_form(&e, &z, &z0, &dir)? {
-            let through: Basic = limit(&closed, &z, &z0, &dir)?;
-            if !is_limit(&through) {
+        let e: Basic = elementary_hypergeometric(&e, &z, &z0, &dir)?;
+        // the terms without the variable apart: with them the leading terms may cancel (the constant is the
+        // opposite of the value of a hypergeometric function at its singular point), and the next term of
+        // the rest is not always known
+        if e.is_add() {
+            let (constant, rest) = crate::core::expr::as_independent(&e, &z, true)?;
+            if constant != Basic::zero() && rest != Basic::zero() && yes(&constant, Predicate::finite) {
+                if let Some(through) = soft(limit(&rest, &z, &z0, &dir))? {
+                    if !is_limit(&through) && !through.has(&z) && !matches!(through.head(), Head::NaN) {
+                        return crate::core::add::add(&[constant, through]);
+                    }
+                }
+            }
+        }
+        // the functions which are factors by equivalent ones first: a closed form may have a function whose
+        // limit is not known (the limit of polylog(2, -x)/log(x)**2 at oo was 0)
+        for rewritten in [
+            hypergeometric_equivalents(&e, &z, &z0, &dir)?,
+            hypergeometric_closed_form(&e, &z, &z0, &dir)?,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            // (the series of elliptic_k at 1, the closed form of a 2F1, is that of the function)
+            let Some(through) = soft(limit(&rewritten, &z, &z0, &dir))? else { continue };
+            if !is_limit(&through) && !through.has(&z) {
                 return Ok(through);
             }
         }
     }
     Ok(found)
+}
+
+/// The errors after which a rewriting is given up: `NotImplementedError`
+/// (not a gap of the port), `ValueError`, `PoleError`.
+fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(None),
+        Err(PolyError::Value(_) | PolyError::Pole(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 fn doit_inner(node: &Basic, deep: bool) -> R {
@@ -251,6 +285,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         z0 = crate::core::function::doit(&z0)?;
     }
     e = terminating_hypergeometric(&e, &z)?;
+    e = elementary_hypergeometric(&e, &z, &z0, &dir)?;
     if e == z {
         return Ok(z0);
     }
@@ -473,9 +508,13 @@ fn terminating_hypergeometric(e: &Basic, z: &Basic) -> R {
 /// expression, the parameter tuples of `hyper` and `meijerg`
 /// (`_variable_in_parameters`).
 fn variable_in_parameters(e: &Basic, z: &Basic) -> bool {
-    e.preorder()
-        .iter()
-        .any(|node| matches!(node.head(), Head::Hyper | Head::MeijerG) && node.args()[..2].iter().any(|a| a.has(z)))
+    // the functions whose arguments are not all expressions: the parameter tuples of hyper and meijerg,
+    // the (expression, condition) pairs of a Piecewise (Python's test is on any Function node)
+    e.preorder().iter().any(|node| match node.head() {
+        Head::Hyper | Head::MeijerG => node.args()[..2].iter().any(|a| a.has(z)),
+        Head::Piecewise => node.args().iter().any(|pair| pair.has(z)),
+        _ => false,
+    })
 }
 
 /// Whether `e` has a hypergeometric function whose argument is not known
@@ -490,6 +529,13 @@ fn unbounded_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Poly
                 if is(&at, Predicate::finite) != Some(true) {
                     return Ok(true);
                 }
+                if matches!(h.head(), Head::Hyper)
+                    && h.args()[0].args().len() == h.args()[1].args().len() + 1
+                    && is_number(&at, 1)
+                {
+                    // the singular point of the function, where it has no series
+                    return Ok(true);
+                }
             }
             Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(true),
             Err(PolyError::Value(_) | PolyError::Pole(_)) => return Ok(true),
@@ -497,6 +543,191 @@ fn unbounded_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Poly
         }
     }
     Ok(false)
+}
+
+/// The time of one numerical value of a hypergeometric function on the
+/// way to the limit point (`_NUMERIC_SECONDS`).
+const NUMERIC_SECONDS: f64 = 3.0;
+
+fn timed_value(e: &Basic, at: &[(Basic, Basic)]) -> PolyResult<Option<(f64, f64)>> {
+    Ok(crate::timeout::attempt_within(Some(NUMERIC_SECONDS), || Ok(crate::numeric::reliable_complex(e, 20, at)))?
+        .flatten())
+}
+
+/// Three points on the way of the variable to `z0` from `dir`
+/// (`_approach_points`).
+fn approach_points(z0: &Basic, dir: &str) -> PolyResult<Option<Vec<Basic>>> {
+    let sign: i64 = if dir == "-" { -1 } else { 1 };
+    if matches!(z0.head(), Head::Infinity) {
+        return Ok(Some(vec![Basic::int(7), Basic::int(23), Basic::int(61)]));
+    }
+    if matches!(z0.head(), Head::NegativeInfinity) {
+        return Ok(Some(vec![Basic::int(-7), Basic::int(-23), Basic::int(-61)]));
+    }
+    if is(z0, Predicate::finite) == Some(true) && z0.free_symbols().is_empty() {
+        let mut v: Vec<Basic> = Vec::new();
+        for d in [8i64, 32, 128] {
+            let step: Basic = Basic::rational(Int::from(sign), Int::from(d))?;
+            v.push(crate::core::add::add(&[z0.clone(), step])?);
+        }
+        return Ok(Some(v));
+    }
+    Ok(None)
+}
+
+fn tends_to_one(argument: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<bool> {
+    if crate::core::logic::is_boolean(argument) || !argument.has(z) {
+        return Ok(false);
+    }
+    Ok(soft(limit(argument, z, z0, dir))?.is_some_and(|at| is_number(&at, 1)))
+}
+
+fn real_positive_at(e: &Basic, z: &Basic, points: &[Basic]) -> bool {
+    points.iter().all(|point| {
+        crate::numeric::reliable_complex(e, 20, &[(z.clone(), point.clone())])
+            .is_some_and(|(re, im)| im == 0.0 && re > 0.0)
+    })
+}
+
+/// `e` with the hypergeometric functions whose parameters depend on `z`
+/// written in elementary terms where they are for every parameter
+/// (`hyper((a,), (), w) = (1 - w)**(-a)` where `w < 1` on the way, Gauss's
+/// sum where `c - a - b > 0` on the way and in the limit), and the complete
+/// elliptic integrals whose argument tends to 1 as the hypergeometric
+/// functions they are (`_elementary_hypergeometric`).
+fn elementary_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
+    use crate::functions::special::gamma_functions::gamma;
+    use crate::functions::special::hyper::{hyper_ap, hyper_bq, hyper_node};
+    let Some(points) = approach_points(z0, dir)? else {
+        return Ok(e.clone());
+    };
+    let positive_on_the_way = |d: &Basic| -> bool {
+        d.free_symbols().iter().all(|s| s == z) && real_positive_at(d, z, &points)
+    };
+    let half: Basic = Basic::from_rational(rat(1, 2));
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for k in e.preorder() {
+        let elliptic: bool = k.is_function(Function::EllipticK) || k.is_function(Function::EllipticE);
+        if !elliptic || k.args().len() != 1 || rules.contains_key(&k) || !tends_to_one(&k.args()[0], z, z0, dir)? {
+            continue;
+        }
+        let first: Basic = if k.is_function(Function::EllipticK) { half.clone() } else { Basic::from_rational(rat(-1, 2)) };
+        let h: Basic = hyper_node(vec![first, half.clone()], vec![Basic::one()], k.args()[0].clone());
+        rules.insert(k.clone(), crate::core::mul::mul(&[div(&Basic::pi(), &Basic::int(2))?, h])?);
+    }
+    for h in e.preorder() {
+        if !matches!(h.head(), Head::Hyper) || rules.contains_key(&h) {
+            continue;
+        }
+        let (ap, bq, w) = (hyper_ap(&h), hyper_bq(&h), &h.args()[2]);
+        if !ap.iter().chain(bq).any(|a| a.has(z)) {
+            continue;
+        }
+        if ap.len() == 1 && bq.is_empty() {
+            let rest: Basic = crate::core::add::sub(&Basic::one(), w)?;
+            if positive_on_the_way(&rest) {
+                rules.insert(h.clone(), crate::core::power::pow(&rest, &crate::core::mul::neg(&ap[0])?)?);
+            }
+        } else if ap.len() == 2 && bq.len() == 1 && is_number(w, 1) {
+            let (a, b, c) = (&ap[0], &ap[1], &bq[0]);
+            let excess: Basic = crate::core::add::sub(&crate::core::add::sub(c, a)?, b)?;
+            if !positive_on_the_way(&excess) {
+                continue;
+            }
+            let Some(at) = soft(limit(&excess, z, z0, dir))? else { continue };
+            if matches!(at.head(), Head::Infinity) || (!at.has(z) && yes(&at, Predicate::nonnegative)) {
+                let value: Basic = div(
+                    &crate::core::mul::mul(&[gamma(c)?, gamma(&excess)?])?,
+                    &crate::core::mul::mul(&[
+                        gamma(&crate::core::add::sub(c, a)?)?,
+                        gamma(&crate::core::add::sub(c, b)?)?,
+                    ])?,
+                )?;
+                rules.insert(h.clone(), value);
+            }
+        }
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// `e` with the hypergeometric functions which are factors of it (or bases
+/// of factors with a real exponent free of `z`) replaced by functions
+/// equivalent to them as `z` tends to `z0`, when their argument tends to 1
+/// from below, to `-oo` or to `+oo` and they have one; a polylogarithm of
+/// a positive order whose argument tends to `-oo` likewise; `None` when no
+/// factor is replaced (`_hypergeometric_equivalents`).
+fn hypergeometric_equivalents(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::hyper as hy;
+    let Some(points) = approach_points(z0, dir)? else {
+        return Ok(None);
+    };
+    let single: BTreeSet<Basic> = std::iter::once(z.clone()).collect();
+    if e.free_symbols() != single {
+        return Ok(None);
+    }
+    let made: Vec<Basic> = if e.is_mul() { e.args().to_vec() } else { vec![e.clone()] };
+    let mut factors: Vec<Basic> = Vec::new();
+    let mut replaced: bool = false;
+    for factor in made {
+        let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
+        let real_exponent: bool = !exponent.has(z) && yes(&exponent, Predicate::real);
+        if base.is_function(Function::PolyLog) && real_exponent {
+            // polylog(s, -t) ~ -log(t)**s/gamma(s + 1) as t -> oo for a positive number s (DLMF 25.12.12)
+            let (order, argument) = (&base.args()[0], &base.args()[1]);
+            if order.free_symbols().is_empty() && yes(order, Predicate::positive) && argument.has(z) {
+                let Some(at) = soft(limit(argument, z, z0, dir))? else { return Ok(None) };
+                if matches!(at.head(), Head::NegativeInfinity) {
+                    use crate::functions::elementary::exponential::log;
+                    let lead: Basic = crate::core::mul::neg(&div(
+                        &crate::core::power::pow(&log(&crate::core::mul::neg(argument)?)?, order)?,
+                        &crate::functions::special::gamma_functions::gamma(&crate::core::add::add(&[
+                            order.clone(),
+                            Basic::one(),
+                        ])?)?,
+                    )?)?;
+                    factors.push(crate::core::power::pow(&lead, &exponent)?);
+                    replaced = true;
+                    continue;
+                }
+            }
+        }
+        let hyper_factor: bool = matches!(base.head(), Head::Hyper)
+            && base.args()[2].has(z)
+            && !base.args()[..2].iter().any(|a| a.has(z))
+            && real_exponent;
+        if !hyper_factor {
+            factors.push(factor);
+            continue;
+        }
+        let argument: &Basic = &base.args()[2];
+        let Some(at) = soft(limit(argument, z, z0, dir))? else { return Ok(None) };
+        let behaviour: Option<Basic> = if matches!(at.head(), Head::NegativeInfinity) {
+            hy::behaviour_at_minus_infinity(&base, &crate::core::mul::neg(argument)?)?
+        } else if matches!(at.head(), Head::Infinity) {
+            hy::behaviour_at_plus_infinity(&base, argument)?
+        } else if is_number(&at, 1) {
+            // from below: 1 - argument is positive on the way
+            let rest: Basic = crate::core::add::sub(&Basic::one(), argument)?;
+            if real_positive_at(&rest, z, &points) {
+                hy::behaviour_at_one(&base, &rest)?
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        match behaviour {
+            None => factors.push(factor),
+            Some(b) => {
+                factors.push(crate::core::power::pow(&b, &exponent)?);
+                replaced = true;
+            }
+        }
+    }
+    Ok(if replaced { Some(crate::core::mul::mul(&factors)?) } else { None })
 }
 
 /// `e` with its hypergeometric functions of `z` (in the argument only)
@@ -508,30 +739,15 @@ fn unbounded_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Poly
 fn hypergeometric_closed_form(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
     let mut functions: Vec<Basic> = Vec::new();
     for h in e.preorder() {
-        if matches!(h.head(), Head::Hyper) && h.has(z) && !functions.contains(&h) {
+        if matches!(h.head(), Head::Hyper | Head::MeijerG) && h.has(z) && !functions.contains(&h) {
             functions.push(h);
         }
     }
     let single: std::collections::BTreeSet<Basic> = std::iter::once(z.clone()).collect();
-    if functions.is_empty()
-        || e.preorder().iter().any(|n| matches!(n.head(), Head::MeijerG))
-        || e.free_symbols() != single
-    {
+    if functions.is_empty() || e.free_symbols() != single {
         return Ok(None);
     }
-    let sign: i64 = if dir == "-" { -1 } else { 1 };
-    let points: Vec<Basic> = if *z0 == Basic::oo() {
-        vec![Basic::int(7), Basic::int(23), Basic::int(61)]
-    } else if *z0 == crate::core::mul::neg(&Basic::oo())? {
-        vec![Basic::int(-7), Basic::int(-23), Basic::int(-61)]
-    } else if is(z0, Predicate::finite) == Some(true) && z0.free_symbols().is_empty() {
-        let mut v: Vec<Basic> = Vec::new();
-        for d in [8i64, 32, 128] {
-            let step: Basic = Basic::rational(Int::from(sign), Int::from(d))?;
-            v.push(crate::core::add::add(&[z0.clone(), step])?);
-        }
-        v
-    } else {
+    let Some(points) = approach_points(z0, dir)? else {
         return Ok(None);
     };
     let mut closed_forms: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
@@ -555,10 +771,19 @@ fn hypergeometric_closed_form(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Po
         if bad {
             return Ok(None);
         }
+        let elliptic: bool = closed
+            .preorder()
+            .iter()
+            .any(|n| n.is_function(Function::EllipticK) || n.is_function(Function::EllipticE));
+        if elliptic && tends_to_one(&h.args()[2], z, z0, dir)? {
+            // (the limit writes these as the hypergeometric function again, see elementary_hypergeometric)
+            return Ok(None);
+        }
         for point in &points {
             let at: Vec<(Basic, Basic)> = vec![(z.clone(), point.clone())];
-            let value = crate::numeric::reliable_complex(h, 20, &at);
-            let other = crate::numeric::reliable_complex(&closed, 20, &at);
+            // (within a time: mpmath sums a 3F2 beyond 1 by extrapolation, for minutes)
+            let value = timed_value(h, &at)?;
+            let other = timed_value(&closed, &at)?;
             let (Some(v), Some(o)) = (value, other) else {
                 return Ok(None);
             };

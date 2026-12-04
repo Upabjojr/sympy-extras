@@ -1311,7 +1311,12 @@ pub fn sum_doit(s: &Basic, deep: bool) -> R {
             b = nb;
             f = neg(&f)?;
         }
-        match eval_sum(&f, &(i.clone(), a.clone(), b.clone()))? {
+        let mut found: Option<Basic> = eval_sum(&f, &(i.clone(), a.clone(), b.clone()))?;
+        if found.is_none() && matches!(b.head(), Head::Infinity) {
+            // not SymPy's: the Fourier series of the Bernoulli polynomials, sum(sin(k)/k) = (pi - 1)/2
+            found = super::fouriersums::fourier_series_sum(&f, i, &a)?;
+        }
+        match found {
             Some(newf) => f = newf,
             None => {
                 if f == s.args()[0] {

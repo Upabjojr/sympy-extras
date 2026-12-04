@@ -2992,3 +2992,194 @@ mod tests {
         assert!(im.abs() < 1e-12);
     }
 }
+
+// -- the behaviour at the singular point 1 and at infinity
+
+fn yes(e: &Basic, p: Predicate) -> bool {
+    crate::core::expr::is(e, p) == Some(true)
+}
+
+/// `d.is_integer is False or d.is_positive is True`: no nonpositive integer.
+fn no_nonpositive_integer(d: &Basic) -> bool {
+    crate::core::expr::is(d, Predicate::integer) == Some(false) || yes(d, Predicate::positive)
+}
+
+/// Whether the parameters are real numbers, none of them a nonpositive
+/// integer (`_constant_parameters`).
+fn constant_parameters(e: &Basic) -> bool {
+    hyper_ap(e).iter().chain(hyper_bq(e)).all(|c| {
+        c.free_symbols().is_empty() && yes(c, Predicate::real) && yes(c, Predicate::finite) && no_nonpositive_integer(c)
+    })
+}
+
+/// `prod(gamma(b))/prod(gamma(a))` (`_gamma_quotient`).
+fn gamma_quotient(e: &Basic) -> PolyResult<Basic> {
+    use crate::functions::special::gamma_functions::gamma;
+    let top: Vec<Basic> = hyper_bq(e).iter().map(gamma).collect::<PolyResult<_>>()?;
+    let bottom: Vec<Basic> = hyper_ap(e).iter().map(gamma).collect::<PolyResult<_>>()?;
+    div(&mul(&top)?, &mul(&bottom)?)
+}
+
+fn excess(e: &Basic) -> PolyResult<Basic> {
+    sub(&add(hyper_bq(e))?, &add(hyper_ap(e))?)
+}
+
+/// Whether the argument `x0` is the singular point 1 of a function with
+/// `p = q + 1` which is no polynomial (`_singular_at`).
+pub(crate) fn singular_at(e: &Basic, x0: &Basic) -> PolyResult<bool> {
+    Ok(hyper_ap(e).len() == hyper_bq(e).len() + 1
+        && yes(&sub(x0, &Basic::one())?, Predicate::zero)
+        && terminating_value(e)?.is_none())
+}
+
+fn has_undefined(e: &Basic, infinities: bool) -> bool {
+    e.preorder().iter().any(|n| {
+        matches!(n.head(), Head::NaN | Head::ComplexInfinity)
+            || (infinities && matches!(n.head(), Head::Infinity | Head::NegativeInfinity))
+    })
+}
+
+fn has_hypergeometric(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
+}
+
+/// A function `g(w)` with `hyper(ap, bq, 1 - w)/g(w) -> 1` as `w` tends to
+/// 0 from the right, for `p = q + 1` and constant parameters: with
+/// `s = sum(bq) - sum(ap)` and `C = prod(gamma(b))/prod(gamma(a))`, the
+/// value at 1 for `s > 0` (Gauss for a 2F1), `-C*log(w)` for `s = 0`,
+/// `C*gamma(-s)*w**s` for `s < 0` (DLMF 15.4.20-15.4.23, 16.8(ii));
+/// `None` when this does not apply or the value is zero
+/// (`Hyper.behaviour_at_one`).
+pub fn behaviour_at_one(e: &Basic, w: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::gamma;
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    if ap.len() != bq.len() + 1 || !constant_parameters(e) {
+        return Ok(None);
+    }
+    let s: Basic = excess(e)?;
+    if yes(&s, Predicate::positive) {
+        let value: Basic = if ap.len() == 2 {
+            let (a, b, c) = (&ap[0], &ap[1], &bq[0]);
+            let (ca, cb) = (sub(c, a)?, sub(c, b)?);
+            if !no_nonpositive_integer(&ca) || !no_nonpositive_integer(&cb) {
+                return Ok(None);
+            }
+            div(&mul(&[gamma(c)?, gamma(&s)?])?, &mul(&[gamma(&ca)?, gamma(&cb)?])?)?
+        } else {
+            let node: Basic = hyper_node(ap.to_vec(), bq.to_vec(), Basic::one());
+            let closed: Basic = crate::simplify::hyperexpand::hyperexpand(
+                &node,
+                false,
+                crate::simplify::hyperexpand::Rewrite::Default,
+                None,
+            )?;
+            if has_hypergeometric(&closed) || has_undefined(&closed, true) || has_polar(&closed) {
+                node
+            } else {
+                closed
+            }
+        };
+        if ap.iter().chain(bq).all(|c| yes(c, Predicate::positive)) {
+            // a sum of positive terms, the first of them 1
+            return Ok(Some(value));
+        }
+        // within a time: mpmath sums the series at 1 by extrapolation
+        let number: Option<(f64, f64)> =
+            crate::timeout::attempt_within(Some(3.0), || Ok(crate::numeric::reliable_complex(&value, 20, &[])))?
+                .flatten();
+        return Ok(match number {
+            Some((re, im)) if re.hypot(im) >= 1e-12 => Some(value),
+            _ => None,
+        });
+    }
+    if yes(&s, Predicate::zero) {
+        let log_w: Basic = crate::functions::elementary::exponential::log(w)?;
+        return Ok(Some(mul(&[Basic::negative_one(), gamma_quotient(e)?, log_w])?));
+    }
+    if yes(&s, Predicate::negative) {
+        let minus: Basic = crate::core::mul::neg(&s)?;
+        return Ok(Some(mul(&[gamma_quotient(e)?, gamma(&minus)?, crate::core::power::pow(w, &s)?])?));
+    }
+    Ok(None)
+}
+
+/// A function `g(t)` with `hyper(ap, bq, -t)/g(t) -> 1` as `t` tends to
+/// `+oo`, for constant parameters and `p >= q - 1`: the residue of the
+/// Barnes integral at its first pole (DLMF 15.8.2, 16.11(ii));
+/// `None` when this does not apply (`Hyper.behaviour_at_minus_infinity`).
+pub fn behaviour_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::combinatorial::factorials::factorial;
+    use crate::functions::special::gamma_functions::gamma;
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    let (p, q) = (ap.len(), bq.len());
+    if p == 0 || p + 1 < q || !constant_parameters(e) {
+        return Ok(None);
+    }
+    let mut least: Basic = ap[0].clone();
+    for a in &ap[1..] {
+        match crate::core::expr::is(&sub(&least, a)?, Predicate::positive) {
+            None => return Ok(None),
+            Some(true) => least = a.clone(),
+            Some(false) => {}
+        }
+    }
+    let mut m: i64 = 0;
+    let mut others: Vec<Basic> = Vec::new();
+    for a in ap {
+        match crate::core::expr::is(&sub(a, &least)?, Predicate::zero) {
+            None => return Ok(None),
+            Some(true) => m += 1,
+            Some(false) => others.push(a.clone()),
+        }
+    }
+    if p + 1 == q {
+        let nu: Basic = div(
+            &add(&[sub(&add(ap)?, &add(bq)?)?, Basic::from_rational(crate::numbers::rat(1, 2))])?,
+            &int(2),
+        )?;
+        if !yes(&add(&[nu, least.clone()])?, Predicate::negative) {
+            return Ok(None);
+        }
+    }
+    let gaps: Vec<Basic> = bq.iter().map(|b| sub(b, &least)).collect::<PolyResult<_>>()?;
+    if !gaps.iter().all(no_nonpositive_integer) {
+        return Ok(None);
+    }
+    let mut top: Vec<Basic> = vec![gamma_quotient(e)?, gamma(&least)?];
+    for a in &others {
+        top.push(gamma(&sub(a, &least)?)?);
+    }
+    let bottom: Vec<Basic> = gaps.iter().map(gamma).collect::<PolyResult<_>>()?;
+    let coefficient: Basic = div(&mul(&top)?, &mul(&bottom)?)?;
+    let log_t: Basic = crate::functions::elementary::exponential::log(t)?;
+    Ok(Some(mul(&[
+        coefficient,
+        crate::core::power::pow(t, &crate::core::mul::neg(&least)?)?,
+        crate::core::power::pow(&log_t, &int(m - 1))?,
+        div(&Basic::one(), &factorial(&int(m - 1))?)?,
+    ])?))
+}
+
+/// A function `g(z)` with `hyper(ap, bq, z)/g(z) -> 1` as `z` tends to
+/// `+oo`, for constant parameters and `p <= q` (DLMF 16.11.5, 16.11.9);
+/// `None` when this does not apply (`Hyper.behaviour_at_plus_infinity`).
+pub fn behaviour_at_plus_infinity(e: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::power::pow;
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    let (p, q) = (ap.len(), bq.len());
+    if p > q || !constant_parameters(e) {
+        return Ok(None);
+    }
+    let kappa: Basic = int((q - p + 1) as i64);
+    let kappa_less: Basic = sub(&kappa, &Basic::one())?;
+    let nu: Basic = add(&[sub(&add(ap)?, &add(bq)?)?, div(&kappa_less, &int(2))?])?;
+    let two_pi: Basic = mul(&[int(2), Basic::pi()])?;
+    let exponent: Basic = mul(&[kappa.clone(), pow(z, &div(&Basic::one(), &kappa)?)?])?;
+    Ok(Some(mul(&[
+        gamma_quotient(e)?,
+        pow(&two_pi, &div(&crate::core::mul::neg(&kappa_less)?, &int(2))?)?,
+        pow(&kappa, &Basic::from_rational(crate::numbers::rat(-1, 2)))?,
+        crate::functions::elementary::exponential::exp(&exponent)?,
+        pow(z, &div(&nu, &kappa)?)?,
+    ])?))
+}

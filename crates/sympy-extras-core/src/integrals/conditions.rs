@@ -443,23 +443,18 @@ pub fn sample_values(symbols: &[Basic], assumptions: &[Basic], rng: &mut PyRando
     }
     let plain: Vec<(Basic, Basic)> = plain_symbols(symbols);
     let variables: Vec<Basic> = symbols.iter().map(|s| plain_of(&plain, s)).collect();
-    let mut facts: Facts = Facts::new(&with_symbol_facts(assumptions, symbols, &plain)?, None, &variables)?;
+    let facts: Facts = Facts::new(&with_symbol_facts(assumptions, symbols, &plain)?, None, &variables)?;
     if is_true(&facts.formula) {
         return Ok(Some(symbols.iter().map(|s| (s.clone(), random_value(rng))).collect()));
     }
-    let mut found: Option<Vec<Values>> = instances(&facts.formula, &variables)?;
-    if found.as_ref().map_or(true, |v| v.is_empty()) {
-        let rationalised: Vec<Basic> = assumptions.iter().map(rational_relation).collect::<PolyResult<_>>()?;
-        if rationalised == assumptions {
-            return Ok(None);
-        }
-        facts = Facts::new(&with_symbol_facts(&rationalised, symbols, &plain)?, None, &variables)?;
-        found = instances(&facts.formula, &variables)?;
-        if found.as_ref().map_or(true, |v| v.is_empty()) {
-            return Ok(None);
-        }
-    }
-    let witness: Values = found.and_then(|v| v.into_iter().next()).unwrap_or_default();
+    let Some(found) = solver_instances(symbols, assumptions, &plain, &facts)? else {
+        // statements beyond the solver (Abs(arg(-1/a)) < pi, re(s) > 0): candidates at which every
+        // statement evaluates to true
+        return evaluated_instance(symbols, assumptions, &plain, rng);
+    };
+    let Some(witness) = found.into_iter().next() else {
+        return Ok(None);
+    };
     let mut values: Values = Vec::new();
     for s in symbols {
         let p: Basic = plain_of(&plain, s);
@@ -484,6 +479,189 @@ pub fn sample_values(symbols: &[Basic], assumptions: &[Basic], rng: &mut PyRando
         }
     }
     Ok(Some(values))
+}
+
+/// The instances of the facts the solver finds: none when there is
+/// provably none, `None` when it cannot decide (`_instances`). Irrational
+/// bounds (a cell of a region) are beyond the solver: the same region
+/// shrunk to rational bounds; no point in the shrunk region says nothing
+/// of the region itself.
+fn solver_instances(
+    symbols: &[Basic],
+    assumptions: &[Basic],
+    plain: &[(Basic, Basic)],
+    facts: &Facts,
+) -> PolyResult<Option<Vec<Values>>> {
+    let variables: Vec<Basic> = symbols.iter().map(|s| plain_of(plain, s)).collect();
+    let found: Option<Vec<Values>> = instances(&facts.formula, &variables)?;
+    if found.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Ok(found);
+    }
+    let rationalised: Vec<Basic> = assumptions.iter().map(rational_relation).collect::<PolyResult<_>>()?;
+    if rationalised == assumptions {
+        return Ok(found);
+    }
+    let shrunk_facts: Facts = Facts::new(&with_symbol_facts(&rationalised, symbols, plain)?, None, &variables)?;
+    let shrunk: Option<Vec<Values>> = instances(&shrunk_facts.formula, &variables)?;
+    if shrunk.as_ref().is_some_and(|v| !v.is_empty()) {
+        return Ok(shrunk);
+    }
+    if found.is_none() || shrunk.is_none() {
+        return Ok(None);
+    }
+    Ok(found)
+}
+
+/// Whether some values of the symbols satisfy the assumptions and their
+/// flags: `Some(false)` when the solver proves that none does, or one of
+/// the statements is refuted by the others (`ask`), `None` when it cannot
+/// decide (`satisfiable_region`). `sample_values` gives no values in both
+/// cases, and only the first excuses a check at a sample.
+pub fn satisfiable_region(symbols: &[Basic], assumptions: &[Basic]) -> PolyResult<Option<bool>> {
+    if symbols.is_empty() {
+        return Ok(Some(true));
+    }
+    let plain: Vec<(Basic, Basic)> = plain_symbols(symbols);
+    let variables: Vec<Basic> = symbols.iter().map(|s| plain_of(&plain, s)).collect();
+    let facts: Facts = Facts::new(&with_symbol_facts(assumptions, symbols, &plain)?, None, &variables)?;
+    if is_true(&facts.formula) {
+        return Ok(Some(true));
+    }
+    if is_false(&facts.formula) {
+        return Ok(Some(false));
+    }
+    if let Some(found) = solver_instances(symbols, assumptions, &plain, &facts)? {
+        return Ok(Some(!found.is_empty()));
+    }
+    // beyond the solver: a statement which the others refute (s**2/Abs(k**2) <= 1 under k > 0, s > k)
+    for (i, statement) in assumptions.iter().enumerate() {
+        let others: Vec<Basic> =
+            assumptions[..i].iter().chain(assumptions[i + 1..].iter()).cloned().collect();
+        let verdict = crate::timeout::attempt_within(Some(EXACT_SECONDS), || ask(statement, &others, None))?;
+        if verdict == Some(Some(false)) {
+            return Ok(Some(false));
+        }
+    }
+    Ok(None)
+}
+
+/// The time of an exact decision (`_EXACT_SECONDS`).
+const EXACT_SECONDS: f64 = 1.0;
+
+/// The candidates tried by [`evaluated_instance`] (`_CANDIDATES`).
+const CANDIDATES: usize = 60;
+
+/// Whether the statement evaluates to true at the point (`_holds_at`).
+fn holds_at(statement: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<bool> {
+    let instance: Basic = match xreplace_evaluated(statement, rule) {
+        Ok(i) => i,
+        Err(PolyError::Type(_) | PolyError::Value(_) | PolyError::ZeroDivision(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    if is_true(&instance) {
+        return Ok(true);
+    }
+    if is_false(&instance) || !crate::core::logic::is_boolean(&instance) || !instance.free_symbols().is_empty() {
+        return Ok(false);
+    }
+    Ok(ask(&instance, &[], None)? == Some(true))
+}
+
+/// The rational numbers written in the statements, their opposites and
+/// inverses, with -1, 0 and 1, in increasing order (the first 32): the
+/// boundaries of the regions the statements describe are most often among
+/// them (`_breakpoints`).
+fn breakpoints(statements: &[Basic]) -> Vec<Rat> {
+    let mut found: Vec<Rat> = vec![Rat::from(-1), Rat::ZERO, Rat::ONE];
+    let limit: Int = Int::from(1_000_000);
+    for statement in statements {
+        for node in statement.preorder() {
+            if !node.is_number_node() {
+                continue;
+            }
+            let Some(number) = node.as_rational() else { continue };
+            let (p, q) = (crate::numbers::numer(number), Int::from(crate::numbers::denom(number)));
+            let size: Int = if p < Int::ZERO { -p.clone() } else { p.clone() };
+            if size == Int::ZERO || size > limit || q > limit {
+                continue;
+            }
+            let written: Rat = number.clone();
+            for v in [written.clone(), -written.clone(), Rat::ONE / written.clone(), -(Rat::ONE / written)] {
+                if !found.contains(&v) {
+                    found.push(v);
+                }
+            }
+        }
+    }
+    found.sort();
+    found.truncate(32);
+    found
+}
+
+/// `int(r)` of Python: the integer part, towards zero.
+fn truncated(r: &Rat) -> i64 {
+    let (p, q) = (crate::numbers::numer(r), Int::from(crate::numbers::denom(r)));
+    let quotient: Int = &p / &q;
+    i64::try_from(&quotient).unwrap_or(0)
+}
+
+/// A number between two consecutive breakpoints, or beyond the last on
+/// either side; an integer near them for an integer symbol (`_candidate`).
+fn candidate(breakpoints: &[Rat], integer: bool, rng: &mut PyRandom) -> Rat {
+    let (low, high) = (&breakpoints[0], &breakpoints[breakpoints.len() - 1]);
+    if integer {
+        return Rat::from(rng.randint(truncated(low) - 4, truncated(high) + 4));
+    }
+    let cell: usize = rng.randint(0, breakpoints.len() as i64) as usize;
+    let eighths = |n: i64| Rat::from_parts(Int::from(n), dashu_int::UBig::from(8u8));
+    if cell == 0 {
+        return low.clone() - eighths(rng.randint(1, 24));
+    }
+    if cell == breakpoints.len() {
+        return high.clone() + eighths(rng.randint(1, 24));
+    }
+    let (left, right) = (&breakpoints[cell - 1], &breakpoints[cell]);
+    left.clone() + (right.clone() - left.clone()) * eighths(rng.randint(1, 7))
+}
+
+/// Values of the symbols at which every assumption and every fact of the
+/// flags evaluates to true, among `CANDIDATES` random candidates drawn from
+/// the cells which the numbers in the statements cut the line into (in the
+/// second half of them complex values for the symbols not known to be
+/// real); `None` when none is found, which proves nothing
+/// (`_evaluated_instance`).
+fn evaluated_instance(
+    symbols: &[Basic],
+    assumptions: &[Basic],
+    plain: &[(Basic, Basic)],
+    rng: &mut PyRandom,
+) -> PolyResult<Option<Values>> {
+    let statements: Vec<Basic> = with_symbol_facts(assumptions, symbols, plain)?;
+    let cuts: Vec<Rat> = breakpoints(&statements);
+    for attempt in 0..CANDIDATES {
+        let mut values: Values = Vec::new();
+        for s in symbols {
+            let integer: bool = is(s, Predicate::integer) == Some(true);
+            let mut value: Basic = Basic::from_rational(candidate(&cuts, integer, rng));
+            if attempt >= CANDIDATES / 2 && is(s, Predicate::extended_real).is_none() && rng.random() < 0.5 {
+                let imaginary: Basic = Basic::from_rational(candidate(&cuts, false, rng));
+                value = crate::core::add::add(&[value, crate::core::mul::mul(&[imaginary, Basic::imaginary_unit()])?])?;
+            }
+            values.push((s.clone(), value));
+        }
+        let rule: HashMap<Basic, Basic> = values.iter().map(|(s, v)| (plain_of(plain, s), v.clone())).collect();
+        let mut all: bool = true;
+        for statement in &statements {
+            if !holds_at(statement, &rule)? {
+                all = false;
+                break;
+            }
+        }
+        if all {
+            return Ok(Some(values));
+        }
+    }
+    Ok(None)
 }
 
 /// `str(evalf(c, 20))` read back as a fraction: the value rounded to 20

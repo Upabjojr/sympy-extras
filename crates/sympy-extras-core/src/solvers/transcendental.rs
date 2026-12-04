@@ -697,10 +697,9 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
     let family: Family = reduction.family;
     if family == Family::Trig {
         let k: Basic = integer_dummy("k");
-        let Some(regular) = trig_preimage(values)? else {
+        let Some(mut result) = trig_preimage(values, ctx)? else {
             return Ok(None);
         };
-        let mut result: Vec<Conditioned> = vec![(regular, true_())];
         if is_true(&reduction.special) {
             let pi: Basic = Basic::pi();
             result.push((image(&add2(&pi, &mul2(&mul2(&int(2), &pi)?, &k)?)?, &k)?, true_()));
@@ -710,7 +709,7 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
     if matches!(values.head(), Head::EmptySet) {
         return Ok(Some(vec![]));
     }
-    if matches!(values.head(), Head::Union | Head::Intersection) {
+    if matches!(values.head(), Head::Union) {
         let mut parts: Vec<Conditioned> = Vec::new();
         for a in set_parts(values) {
             let Some(part) = kernel_preimage(reduction, &a, ctx)? else {
@@ -718,20 +717,29 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
             };
             parts.extend(part);
         }
-        if matches!(values.head(), Head::Intersection) {
-            if parts.iter().any(|(_, c)| !is_true(c)) {
-                return Ok(None);
-            }
-            let sets: Vec<Basic> = parts.into_iter().map(|(s, _)| s).collect();
-            return Ok(Some(vec![(intersection(&sets)?, true_())]));
-        }
         return Ok(Some(parts));
+    }
+    if matches!(values.head(), Head::Intersection) {
+        let mut members: Vec<Option<Vec<Conditioned>>> = Vec::new();
+        for a in set_parts(values) {
+            if !matches!(a.head(), Head::Reals) {
+                members.push(kernel_preimage(reduction, &a, ctx)?);
+            }
+        }
+        return intersected(members);
+    }
+    if matches!(values.head(), Head::ConditionSet) {
+        let inner = kernel_preimage(reduction, &values.args()[2], ctx)?;
+        return Ok(under_condition(values, inner));
     }
     let interval_like: bool = matches!(values.head(), Head::Interval | Head::Reals);
     if family == Family::Log {
         if let Some(elements) = finite_elements(values) {
-            let images: Vec<Basic> = elements.iter().map(exp).collect::<PolyResult<_>>()?;
-            return Ok(Some(vec![(finite_set(&images), true_())]));
+            let mut found: Vec<(Basic, Basic)> = Vec::new();
+            for v in &elements {
+                found.push((exp(v)?, real_value(v, ctx)?));
+            }
+            return Ok(Some(conditioned_values(&found)));
         }
         if interval_like {
             let (a, b, lo, ro) = interval_parts(values);
@@ -752,10 +760,18 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
     if let Some(elements) = finite_elements(values) {
         let mut conditioned: Vec<Conditioned> = Vec::new();
         for v in elements {
-            let condition: Basic = if strict {
-                rl::gt(&v, &lower)?
-            } else {
-                rl::ge(&v, &lower)?
+            let condition: Basic = match is(&v, Predicate::real) {
+                Some(false) => continue,
+                Some(true) => {
+                    if strict {
+                        rl::gt(&v, &lower)?
+                    } else {
+                        rl::ge(&v, &lower)?
+                    }
+                }
+                // (an inequality of a number which is not real is an error of the core: the value is real
+                // first)
+                None => sign_condition(&v, strict, ctx)?,
             };
             let truth: Option<bool> = ctx.truth(&condition)?;
             if truth == Some(false) {
@@ -808,36 +824,242 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
     Ok(None)
 }
 
-/// `tan(u/2) = v  <=>  u = 2 atan(v) + 2 pi k` (`_trig_preimage`).
-fn trig_preimage(values: &Basic) -> PolyResult<Option<Basic>> {
-    if matches!(values.head(), Head::EmptySet) {
-        return Ok(Some(empty_set()));
+/// The condition under which a value of a kernel is a real number:
+/// decided by the assumptions or by the context, written in a natural form
+/// otherwise (`Eq(im(a), 0)`, `a >= 0` for `sqrt(a)`); the kernels are
+/// real functions of a real argument (`_real_value`).
+fn real_value(v: &Basic, ctx: &Context) -> R {
+    match is(v, Predicate::real) {
+        Some(true) => return Ok(true_()),
+        Some(false) => return Ok(false_()),
+        None => {}
     }
-    if matches!(values.head(), Head::Union | Head::Intersection) {
-        let mut members: Vec<Basic> = Vec::new();
-        for a in set_parts(values) {
-            let Some(m) = trig_preimage(&a)? else { return Ok(None) };
-            members.push(m);
+    let membership: Basic = Basic::new(Head::Contains, vec![v.clone(), Basic::atom(Head::Reals)]);
+    if let Some(truth) = ctx.truth(&membership)? {
+        return Ok(if truth { true_() } else { false_() });
+    }
+    super::solvers::real_condition(v)
+}
+
+/// `v > 0` (`v >= 0`) for a value which is not known to be real: the
+/// inequality itself where the symbols of the value are real or the
+/// context decides, `im(v) = 0` with the inequality on `re(v)` otherwise
+/// (`_sign_condition`).
+fn sign_condition(v: &Basic, strict: bool, ctx: &Context) -> R {
+    use crate::core::relational as rl;
+    let zero: Basic = Basic::zero();
+    if ctx.decide.is_some() || v.free_symbols().iter().all(|s| yes(s, Predicate::real)) {
+        return if strict { rl::gt(v, &zero) } else { rl::ge(v, &zero) };
+    }
+    let r: Basic = super::solvers::part(v, false)?;
+    let sign: Basic = if strict { rl::gt(&r, &zero)? } else { rl::ge(&r, &zero)? };
+    Ok(crate::core::logic::and_(&[super::solvers::real_condition(v)?, sign]))
+}
+
+/// The values which hold unconditionally as one set, the others as one
+/// set for each condition; none for a false condition
+/// (`_conditioned_values`).
+fn conditioned_values(found: &[(Basic, Basic)]) -> Vec<Conditioned> {
+    let mut conditions: Vec<Basic> = Vec::new();
+    for (_, c) in found {
+        if !is_false(c) && !conditions.contains(c) {
+            conditions.push(c.clone());
         }
-        return Ok(Some(if matches!(values.head(), Head::Union) {
-            union(&members)?
+    }
+    // (true first, the others in their order)
+    conditions.sort_by_key(|c| !is_true(c));
+    conditions
+        .into_iter()
+        .map(|condition| {
+            let values: Vec<Basic> = found.iter().filter(|(_, c)| *c == condition).map(|(v, _)| v.clone()).collect();
+            (finite_set(&values), condition)
+        })
+        .collect()
+}
+
+/// The inverse image of values which hold under a condition on the
+/// parameters: that of the values, under the condition too; `None` for a
+/// condition on the variable (`_under_condition`).
+fn under_condition(values: &Basic, inner: Option<Vec<Conditioned>>) -> Option<Vec<Conditioned>> {
+    let (sym, condition) = (&values.args()[0], &values.args()[1]);
+    let inner = inner?;
+    if condition.free_symbols().contains(sym) {
+        return None;
+    }
+    Some(
+        inner
+            .into_iter()
+            .map(|(found, c)| (found, crate::core::logic::and_(&[condition.clone(), c])))
+            .collect(),
+    )
+}
+
+/// Whether `e` is a real number wherever the condition holds, by the signs
+/// which its conjuncts give to the subexpressions of `e` (`_real_under`).
+fn real_under(e: &Basic, condition: &Basic) -> PolyResult<bool> {
+    if yes(e, Predicate::real) {
+        return Ok(true);
+    }
+    let conjuncts: Vec<Basic> =
+        if matches!(condition.head(), Head::And) { condition.args().to_vec() } else { vec![condition.clone()] };
+    // (Eq(im(a), 0) & (re(a) > 0), the form of a sign for an a which is not known to be real)
+    let real: Vec<Basic> = conjuncts
+        .iter()
+        .filter(|c| {
+            matches!(c.head(), Head::Relational(RelOp::Eq))
+                && c.args()[1] == Basic::zero()
+                && c.args()[0].is_function(Function::Im)
+        })
+        .map(|c| c.args()[0].args()[0].clone())
+        .collect();
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for c in &conjuncts {
+        let Head::Relational(op) = c.head() else { continue };
+        if !matches!(op, RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le) {
+            continue;
+        }
+        let (mut w, op): (Basic, RelOp) = if c.args()[1] == Basic::zero() {
+            (c.args()[0].clone(), *op)
+        } else if c.args()[0] == Basic::zero() {
+            let flipped: RelOp = match op {
+                RelOp::Gt => RelOp::Lt,
+                RelOp::Ge => RelOp::Le,
+                RelOp::Lt => RelOp::Gt,
+                _ => RelOp::Ge,
+            };
+            (c.args()[1].clone(), flipped)
         } else {
-            intersection(&members)?
-        }));
+            continue;
+        };
+        if crate::core::assumptions::is_number(&w) {
+            continue;
+        }
+        if w.is_function(Function::Re) {
+            if !real.contains(&w.args()[0]) {
+                continue;
+            }
+            w = w.args()[0].clone();
+        }
+        let predicate: Predicate = match op {
+            RelOp::Gt => Predicate::positive,
+            RelOp::Ge => Predicate::nonnegative,
+            RelOp::Lt => Predicate::negative,
+            _ => Predicate::nonpositive,
+        };
+        rule.insert(w, dummy("w", &[(predicate, true)]));
+    }
+    for w in real {
+        rule.entry(w).or_insert_with(|| dummy("w", &[(Predicate::real, true)]));
+    }
+    if rule.is_empty() {
+        return Ok(false);
+    }
+    Ok(yes(&xreplace(e, &rule)?, Predicate::real))
+}
+
+/// `Intersection({e, ...}, Reals)` as `{e, ...}` where the condition the
+/// set holds under makes the elements real (`_without_reals`).
+fn without_reals(result: &Basic, condition: &Basic) -> R {
+    let reals: Basic = Basic::atom(Head::Reals);
+    if matches!(result.head(), Head::Intersection) && result.args().len() == 2 && result.args().contains(&reals) {
+        let other: &Basic = result.args().iter().find(|a| **a != reals).unwrap_or(&reals);
+        if let Some(elements) = finite_elements(other) {
+            let mut all_real: bool = true;
+            for e in &elements {
+                if !real_under(e, condition)? {
+                    all_real = false;
+                    break;
+                }
+            }
+            if all_real {
+                return Ok(other.clone());
+            }
+        }
+    }
+    Ok(result.clone())
+}
+
+/// The inverse image of an intersection, the intersection of the inverse
+/// images, of members with one conditioned set each (`_intersected`).
+fn intersected(members: Vec<Option<Vec<Conditioned>>>) -> PolyResult<Option<Vec<Conditioned>>> {
+    if members.is_empty() {
+        return Ok(None);
+    }
+    if members.len() == 1 {
+        return Ok(members.into_iter().next().flatten());
+    }
+    let mut sets: Vec<Basic> = Vec::new();
+    let mut conditions: Vec<Basic> = Vec::new();
+    for member in members {
+        let Some(member) = member else { return Ok(None) };
+        if member.is_empty() {
+            return Ok(Some(vec![]));
+        }
+        if member.len() != 1 {
+            return Ok(None);
+        }
+        let (s, c) = member.into_iter().next().expect("one member");
+        sets.push(s);
+        conditions.push(c);
+    }
+    let set: Basic = if sets.len() == 1 { sets.remove(0) } else { intersection(&sets)? };
+    Ok(Some(vec![(set, crate::core::logic::and_(&conditions))]))
+}
+
+/// `tan(u/2) = v  <=>  u = 2 atan(v) + 2 pi k` for a real `v`
+/// (`_trig_preimage`).
+fn trig_preimage(values: &Basic, ctx: &Context) -> PolyResult<Option<Vec<Conditioned>>> {
+    if matches!(values.head(), Head::EmptySet) {
+        return Ok(Some(vec![]));
+    }
+    if matches!(values.head(), Head::Union) {
+        let mut parts: Vec<Conditioned> = Vec::new();
+        for a in set_parts(values) {
+            let Some(part) = trig_preimage(&a, ctx)? else { return Ok(None) };
+            parts.extend(part);
+        }
+        return Ok(Some(parts));
+    }
+    if matches!(values.head(), Head::Intersection) {
+        let mut members: Vec<Option<Vec<Conditioned>>> = Vec::new();
+        for a in set_parts(values) {
+            if !matches!(a.head(), Head::Reals) {
+                members.push(trig_preimage(&a, ctx)?);
+            }
+        }
+        return intersected(members);
+    }
+    if matches!(values.head(), Head::ConditionSet) {
+        let inner = trig_preimage(&values.args()[2], ctx)?;
+        return Ok(under_condition(values, inner));
     }
     if let Some(elements) = finite_elements(values) {
         let k: Basic = integer_dummy("k");
         let pi: Basic = Basic::pi();
-        let mut images: Vec<Basic> = Vec::new();
-        for v in elements {
-            let e: Basic = add2(&mul2(&int(2), &atan(&v)?)?, &mul2(&mul2(&int(2), &pi)?, &k)?)?;
-            images.push(image(&e, &k)?);
+        let preimage = |v: &Basic| -> R {
+            let e: Basic = add2(&mul2(&int(2), &atan(v)?)?, &mul2(&mul2(&int(2), &pi)?, &k)?)?;
+            image(&e, &k)
+        };
+        let mut found: Vec<(Basic, Basic)> = Vec::new();
+        for v in &elements {
+            found.push((v.clone(), real_value(v, ctx)?));
         }
-        return Ok(Some(if images.is_empty() {
-            empty_set()
-        } else {
-            union(&images)?
-        }));
+        let mut certain: Vec<Basic> = Vec::new();
+        for (v, c) in &found {
+            if is_true(c) {
+                certain.push(preimage(v)?);
+            }
+        }
+        let mut result: Vec<Conditioned> = Vec::new();
+        if !certain.is_empty() {
+            result.push((union(&certain)?, true_()));
+        }
+        for (v, c) in &found {
+            if !is_true(c) && !is_false(c) {
+                result.push((preimage(v)?, c.clone()));
+            }
+        }
+        return Ok(Some(result));
     }
     Ok(None)
 }
@@ -1323,7 +1545,7 @@ fn solve_transcendental_inner(formula: &Basic, x: &Basic, ctx: &Context) -> Poly
         results.push(if is_true(&condition) {
             result
         } else {
-            crate::sets::conditionset::condition_set(x, &condition, &result)?
+            crate::sets::conditionset::condition_set(x, &condition, &without_reals(&result, &condition)?)?
         });
     }
     Ok(Some(if results.is_empty() {

@@ -86,3 +86,73 @@ def test_later_limit(i: int) -> None:
     r = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol('+')]))
     if r != 'SKIP':
         assert r == outcome(lambda: limit(e, x, p, '+')), (e, p)
+
+
+# the Python work of cc0379ef and 4241d260: hypergeometric functions at the
+# singular point 1 (by the excess of the parameters), factors replaced by
+# equivalent functions at -oo and +oo, Gauss's sum and 1F0 with the variable
+# in the parameters, meijerg through closed forms, elliptic_k and elliptic_e
+# at 1, polylog at -oo, the leading term of a Piecewise next to 0
+def _singular_cases() -> list[tuple[Basic, Basic, str]]:
+    from sympy_extras.core import Eq, Ne, pi
+    from sympy_extras.functions import Piecewise, elliptic_e, elliptic_k, meijerg, polylog
+    half, third, quarter = Rational(1, 2), Rational(1, 3), Rational(1, 4)
+    a = Symbol('a')
+    one = Integer(1)
+    return [
+        (hyper((1, 1), (3,), x), one, '-'), (hyper((-half, half), (1,), x), one, '-'),
+        (hyper((1, 1, 1), (2, 2), x), one, '-'), (hyper((third, half), (2,), x), one, '-'),
+        (hyper((half, half), (1,), x), one, '-'), (sqrt(1 - x)*hyper((1, 1), (3*half,), x), one, '-'),
+        (hyper((half, half), (1,), x)/log(1 - x), one, '-'), ((1 - x)*hyper((2, 2, 1), (1, 3), x), one, '-'),
+        ((1 - x)**third*hyper((-half, third, 2), (half, 1), x), one, '-'),
+        (hyper((1, 1), (2,), 1 - 1/x)/log(x), oo, '+'), ((1 - x)*hyper((1, 1), (3*half,), x)**2, one, '-'),
+        (x*hyper((half, 1), (3*half,), x**2) - log((1 + x)/(1 - x))/2, one, '-'),
+        (hyper((half, half), (1,), x) + log(1 - x)/pi, one, '-'), (hyper((1, third), (2,), x), one, '+'),
+        (sqrt(x)*hyper((half, half), (1,), -x)/log(x), oo, '+'),
+        (x**quarter*hyper((quarter, 3*quarter), (half,), -x), oo, '+'),
+        (x*hyper((1, 1, 1), (2, 2), -x)/log(x)**2, oo, '+'),
+        (x**third*hyper((third, 2*third), (3*half,), -x), oo, '+'),
+        (hyper((third, Rational(1, 5)), (Rational(1, 7),), -x), oo, '+'),
+        (x**third*hyper((third,), (5*quarter,), -x), oo, '+'),
+        (x**Rational(11, 12)*exp(-x)*hyper((third,), (5*quarter,), x), oo, '+'),
+        (sqrt(x)*hyper((half,), (1,), -x), oo, '+'), (sqrt(x)*hyper((half, 1), (), -x), oo, '+'),
+        (x*hyper((1, 1), (), -x), oo, '+'), (x*hyper((1, 1), (), -x)/log(x), oo, '+'),
+        (x**(3*quarter)*exp(-2*sqrt(x))*hyper((), (2,), x), oo, '+'),
+        (x**(5*quarter)*exp(-2*sqrt(x))*hyper((1,), (2, 2), x), oo, '+'),
+        (hyper((1,), (half, 3*half), -x), oo, '+'),
+        (hyper((1, 1), (x + 2,), 1), Integer(0), '+'), (x*hyper((1, 1), (x + 2,), 1), Integer(0), '+'),
+        (hyper((1, x), (x + 2,), 1), oo, '+'), (hyper((1, x), (x + 2,), 1)/x, oo, '+'),
+        (hyper((1, 1), (x,), 1), oo, '+'), (hyper((-x,), (), half), oo, '+'),
+        (2**x*hyper((-x,), (), half), oo, '+'), (hyper((x, x), (1,), 1), oo, '+'),
+        (meijerg((), (), (0,), (), x), oo, '+'), (exp(x)*meijerg((), (), (0,), (), x), oo, '+'),
+        (polylog(2, -x)/log(x)**2, oo, '+'), (polylog(2, -x), oo, '+'), (polylog(2, -x)/x, oo, '+'),
+        (polylog(3, -x)/log(x)**3, oo, '+'),
+        (elliptic_e(x), one, '-'), (elliptic_k(x), one, '-'), (elliptic_k(x)/log(1 - x), one, '-'),
+        (elliptic_k(1 - 1/x)/log(x), oo, '+'),
+        (Piecewise((x, Eq(exp(a/x), 1)), (x**2, True))/x, oo, '+'),
+        (Piecewise((x, Eq(a/x, 0)), (x**2, True))/x, oo, '+'), (Piecewise((x, Eq(1/x, 0)), (x**2, True))/x, oo, '+'),
+        (Piecewise((5, Eq(x, 0)), (sin(x)/x, True)), Integer(0), '+'),
+        (Piecewise((sin(x)/x, Ne(x, 0)), (5, True)), Integer(0), '+'),
+        (Piecewise((sin(x)/x, x > 0), (2, True)), Integer(0), '+'),
+        (Piecewise((sin(x)/x, x > 0), (2, True)), Integer(0), '-'),
+        (Piecewise((1, Eq(a, 0)), (sin(a*x)/x, True)), Integer(0), '+'),
+        (Piecewise((x, x < 1), (x**2, True)), Integer(0), '+'),
+        (cos(atan(x)/2), oo, '+'), (sin(atan(x)/2), -oo, '+'), (cos(atan(sqrt(x))/2), oo, '+'),
+    ]
+
+
+@pytest.mark.parametrize('i', range(58))
+def test_singular_hypergeometric_limit(i: int) -> None:
+    e, p, d = _singular_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert rs == py, (e, p, d)
+
+
+def test_singular_cases_count() -> None:
+    assert len(_singular_cases()) == 58
+
+
+def test_polylog_at_minus_infinity() -> None:
+    from sympy_extras.functions import polylog
+    assert str(rc.logic_call('polylog', [Integer(2), -oo])) == str(polylog(2, -oo)) == '-oo'

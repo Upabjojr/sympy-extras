@@ -61,6 +61,10 @@ CASES: list[tuple[str, ...]] = [
     ('shape', 'sin(b*x)**2', 'x'),
     ('antiderivative', 'sin(b*x)**2', 'x'),
     ('singularities', 'sin(b*x)**2', 'x'),
+    # 4241d260: the zeros real at some values of the parameters only (real_candidates)
+    ('singularities', '1/(x**2 - a)', 'x'),
+    ('singularities', '1/(x**3 - c**3)', 'x'),
+    ('singularities', 'log(x**2 - a) + 1/(x - b)', 'x'),
     ('antiderivative', 'exp(-x**2)*log(x + 2)', 'x'),
     ('limit', '2*atan(tan(x/2))', 'x', 'pi', '-'),
     ('limit', '2*atan(tan(x/2))', 'x', 'pi', '+'),

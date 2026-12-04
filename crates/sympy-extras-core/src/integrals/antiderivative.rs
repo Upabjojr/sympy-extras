@@ -217,6 +217,13 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -
     if let Some(found) = error_function_by_parts(f, x)? {
         return Ok(Some(found));
     }
+    if !late {
+        // log(P)*R with a rational antiderivative of R, by parts onto a rational integrand, the parameters of P
+        // kept (the bug: log(t**2 + a)/(t + 1)**2 had no antiderivative within the time of the step)
+        if let Some(found) = crate::integrals::logarithmic::logarithm_times_rational(f, x, None)? {
+            return Ok(Some(found));
+        }
+    }
     let methods: Vec<&str> = if late { LATE_METHODS.to_vec() } else { METHODS.to_vec() };
     let share: f64 = if late { 4.0 } else { 8.0 };
     let verified = attempt(budget(share), || {
@@ -499,13 +506,52 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
     let Some(zeros) = zeros else {
         return Ok(None);
     };
-    if zeros == crate::sets::sets::empty_set() {
-        return Ok(Some(Vec::new()));
+    Ok(real_candidates(&zeros, x))
+}
+
+/// The candidates for the real elements of a set of solutions of the
+/// native `solve` over the reals: the points of a finite set, those of
+/// `Intersection({...}, Reals)` and of `ConditionSet(x, c, {...})` with a
+/// condition `c` on the parameters (solutions which are real numbers at
+/// some values of the parameters only), and those of the parts of a union;
+/// `None` for another set (`real_candidates`).
+pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
+    if *zeros == crate::sets::sets::empty_set() {
+        return Some(Vec::new());
     }
-    if !matches!(zeros.head(), Head::FiniteSet) {
-        return Ok(None);
+    match zeros.head() {
+        Head::FiniteSet => Some(zeros.args().to_vec()),
+        Head::Intersection => {
+            if zeros.args().len() != 2 {
+                return None;
+            }
+            let finite: Vec<&Basic> = zeros.args().iter().filter(|p| matches!(p.head(), Head::FiniteSet)).collect();
+            if finite.len() == 1 && zeros.args().iter().any(|p| matches!(p.head(), Head::Reals)) {
+                return Some(finite[0].args().to_vec());
+            }
+            None
+        }
+        Head::ConditionSet => {
+            // ConditionSet(sym, condition, base_set)
+            let (condition, base) = (&zeros.args()[1], &zeros.args()[2]);
+            if matches!(base.head(), Head::FiniteSet) && !condition.free_symbols().contains(x) {
+                return Some(base.args().to_vec());
+            }
+            None
+        }
+        Head::Union => {
+            let mut points: Vec<Basic> = Vec::new();
+            for part in zeros.args() {
+                for p in real_candidates(part, x)? {
+                    if !points.contains(&p) {
+                        points.push(p);
+                    }
+                }
+            }
+            Some(points)
+        }
+        _ => None,
     }
-    Ok(Some(zeros.args().to_vec()))
 }
 
 /// The real zeros of a target found first by a cheaper rule.

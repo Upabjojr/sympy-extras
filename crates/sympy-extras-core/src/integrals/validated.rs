@@ -31,7 +31,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, BinaryHeap, HashMap};
-use std::time::{Duration, Instant};
 
 use crate::assumptions::intervals::{evaluate, iv_prec, PrecisionGuard};
 use crate::assumptions::ivarith::{round, Iv, Rnd, E};
@@ -69,7 +68,7 @@ const FUNCTIONS: [Function; 10] = [
 
 thread_local! {
     /// When the whole computation must stop refining (`_deadline`).
-    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
+    static DEADLINE: Cell<Option<f64>> = const { Cell::new(None) };
     static RULES: RefCell<HashMap<(usize, usize), Option<Rule>>> = RefCell::new(HashMap::new());
     static REMOVABLE: RefCell<HashMap<(Basic, Basic, Basic), Option<Basic>>> = RefCell::new(HashMap::new());
 }
@@ -189,7 +188,7 @@ fn attempt<T>(f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
 }
 
 fn out_of_time() -> bool {
-    DEADLINE.with(|d| d.get()).is_some_and(|d| Instant::now() > d)
+    DEADLINE.with(|d| d.get()).is_some_and(|d| crate::timeout::clock() > d)
 }
 
 fn p() -> usize {
@@ -1704,7 +1703,7 @@ fn infinite_range(f: &Basic, x: &Basic, a: &Basic, b: &Basic, tolerance: &Rat) -
 // -- the interface
 
 /// Restores the deadline when dropped.
-struct DeadlineGuard(Option<Instant>);
+struct DeadlineGuard(Option<f64>);
 impl Drop for DeadlineGuard {
     fn drop(&mut self) {
         DEADLINE.with(|d| d.set(self.0));
@@ -1736,7 +1735,7 @@ pub fn validated_enclosure(
     if let Some(t) = crate::settings::settings().timeout {
         if DEADLINE.with(|d| d.get()).is_none() {
             let scaled: f64 = (t * crate::settings::settings().time_scale).max(0.0);
-            DEADLINE.with(|d| d.set(Some(Instant::now() + Duration::from_secs_f64(scaled))));
+            DEADLINE.with(|d| d.set(Some(crate::timeout::clock() + scaled)));
         }
     }
     let Some(result) = enclosed(f, x, a, b, &tolerance)? else {

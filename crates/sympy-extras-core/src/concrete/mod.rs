@@ -5,6 +5,7 @@ pub mod creative;
 pub mod delta;
 pub mod dirichlet;
 pub mod eulersums;
+pub mod fouriersums;
 pub mod evalf;
 pub mod expr_with_limits;
 pub mod gosper;

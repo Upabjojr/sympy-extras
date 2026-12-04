@@ -194,3 +194,44 @@ def test_convergent_sums_agree(i: int) -> None:
     py = outcome(lambda: limit_seq(e, n, 5))
     rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
     assert py == rs, e
+
+
+def _wave_cases() -> list[Basic]:
+    """The Python work of cc0379ef: Riemann sums with real parameters in the
+    integrand, waves of a frequency free of n (their mean times the
+    integral), trigonometric series with a closed form."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import pi
+    from sympy_extras.functions import cos, exp, log, sin, sqrt
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    x, p, a = Symbol('x', real=True), Symbol('p', positive=True), Symbol('a', real=True)
+    z = Symbol('z')
+    return [
+        Sum(sin(k*x/n)/n, (k, 1, n)), Sum(cos(k*x/n)/n, (k, 1, n)), Sum(exp(k*x/n)/n, (k, 1, n)),
+        Sum(sin(k*x/n)**2/n, (k, 1, n)), Sum(k*sin(k*x/n)/n**2, (k, 1, n)), Sum(1/(n + k*p), (k, 1, n)),
+        Sum(n/(n**2 + p*k**2), (k, 1, n)), n*Sum(sin(k*x/n)/n, (k, 1, n))/(n + 1) + Sum(1/k**2, (k, 1, n)),
+        Sum(1/(n + x*k), (k, 1, n)), Sum(1/(k - p*n), (k, 1, n)), Sum(sin(k*z/n)/n, (k, 1, n)),
+        Sum((-1)**k*(k/n)**2/n, (k, 1, n)), Sum((-1)**k*exp(k/n)/n, (k, 1, n)), Sum((-1)**k*sqrt(k/n)/n, (k, 1, n)),
+        Sum((-1)**k/n, (k, 1, n)), Sum(cos(k)*(k/n)/n, (k, 1, n)), Sum(sin(pi*k/n)*cos(k)/n, (k, 1, n)),
+        Sum((-1)**k*k/n**2, (k, 1, n)), Sum((-1)**k*cos(k/n)/n, (k, 1, n)), Sum((-1)**k*log(k/n)/n, (k, 1, n)),
+        Sum(sin(k*x)/n, (k, 1, n)), Sum(sin(k)**2*exp(-k/n)/n, (k, 1, 2*n)), Sum((2 + cos(k))*(k/n)/n, (k, 1, n)),
+        Sum(cos(k*x)/n, (k, 1, n)), Sum(cos(k*x + 1)/n, (k, 1, n)), Sum(cos(k*x)**2/n, (k, 1, n)),
+        Sum((-1)**k*cos(k*x)/n, (k, 1, n)), Sum(sin(k*x)*sin(k)/n, (k, 1, n)), Sum(cos(k*x)/sqrt(k*n), (k, 1, n)),
+        Sum(cos(k*z)/n, (k, 1, n)), Sum(cos(k)/(k - n/2), (k, 1, n)), Sum(sin(k)/k, (k, 1, n)),
+        Sum(sin(2*k)/k, (k, 1, n)), Sum(cos(k)/k, (k, 1, n)), Sum(sin(a*k)/k, (k, 1, n)), Sum(cos(k*a)/k, (k, 1, n)),
+        Sum(sin(k)/k, (k, 1, n))/Sum(sin(2*k)/k, (k, 1, n)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(37))
+def test_wave_sums_agree(i: int) -> None:
+    e = _wave_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert py == rs, e
+
+
+def test_wave_cases_count() -> None:
+    assert len(_wave_cases()) == 37

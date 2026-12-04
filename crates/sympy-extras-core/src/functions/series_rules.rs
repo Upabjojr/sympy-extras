@@ -745,11 +745,15 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         }
         "BesselIs" | "BesselKs" => {
             // PORTED FROM SYMPY: sympy/functions/special/bessel.py:_besseli._eval_nseries
-            // (and _besselk's): with an order which tends to 0 the series of
+            // (and _besselk's): with an argument which tends to 0 the series of
             // exp(-z)*besseli(nu, z) (exp(z)*besselk(nu, z)), otherwise the
             // generic one of an application
+            // (unless the argument is infinite, where the helper has its expansion; SymPy 1.14 asks whether
+            // the order, its first argument, tends to 0: the function of order 0 was then written
+            // exp(-z)*besseli(0, z) at an infinite z; an order which tends to 0 at a finite argument is
+            // still written so, the series in the order being that of besseli)
             let nu: Basic = arg(f, 0);
-            if !yes(&limit0(&nu, x)?, Predicate::zero) {
+            if yes(&limit0(&arg(f, 1), x)?, Predicate::infinite) {
                 return Ok(None);
             }
             let (z, besself, sign) = if f.class_name() == "BesselIs" {

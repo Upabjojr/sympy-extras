@@ -20,8 +20,11 @@ type OptCV = PolyResult<Option<ConditionalValue>>;
 pub trait ParametricIntegrator {
     /// `Integral(f, (x, a, b))` at the recursion depth `depth`.
     fn integrate(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV;
-    /// Whether `value` agrees with a quadrature of the integral.
-    fn verify(&self, value: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<bool>>;
+    /// Whether `value` agrees with a quadrature of the integral at values
+    /// of the parameters satisfying the assumptions and the `condition`
+    /// under which the value holds.
+    fn verify(&self, value: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic, condition: &Basic)
+        -> PolyResult<Option<bool>>;
 }
 
 fn oo() -> Basic {
@@ -118,7 +121,7 @@ pub fn parametric_integral(
         let Some(value) = anchor_value(f, x, a, b, p, &anchor, integrator, assumptions, depth)? else {
             continue;
         };
-        let Some(shift) = difference(&primitive, &q, p, &anchor, assumptions)? else {
+        let Some(shift) = difference(&primitive, &q, p, &anchor, assumptions, &inner.condition)? else {
             continue;
         };
         let result: Basic = crate::core::add::add(&[value.value.clone(), shift])?;
@@ -130,10 +133,15 @@ pub fn parametric_integral(
         }) {
             continue;
         }
-        if crate::settings::settings().numerical_checks && integrator.verify(&result, f, x, a, b)? == Some(false) {
+        // checked where the value holds: under the assumptions alone the samples of the parameter may all
+        // fall outside the condition of the derivative (the bug: log(t**2 - a) over (0, 1) with its constant
+        // fixed by the limit a -> 0 from the right, for a value under a < 0)
+        let condition: Basic = crate::core::logic::and_(&[inner.condition.clone(), value.condition.clone()]);
+        if crate::settings::settings().numerical_checks
+            && integrator.verify(&result, f, x, a, b, &condition)? == Some(false)
+        {
             return Ok(None);
         }
-        let condition: Basic = crate::core::logic::and_(&[inner.condition.clone(), value.condition.clone()]);
         return Ok(Some(ConditionalValue::new(result, condition)));
     }
     Ok(None)
@@ -188,18 +196,30 @@ fn decays(f: &Basic, x: &Basic, p: &Basic) -> PolyResult<bool> {
     Ok(false)
 }
 
-/// `primitive(p) - primitive(anchor)`, the latter as a limit
-/// (`_difference`).
+/// `primitive(p) - primitive(anchor)`, the latter as a limit, from the
+/// side of the anchor on which the `condition` of the derivative puts the
+/// parameter (from the left for a value which holds under `p < 0` and the
+/// anchor 0: the primitive may have a cut there) (`_difference`).
 fn difference(
     primitive: &Basic,
     q: &Basic,
     p: &Basic,
     anchor: &Basic,
     assumptions: &[Basic],
+    condition: &Basic,
 ) -> PolyResult<Option<Basic>> {
     let at_p: Basic = subs(primitive, q, p)?;
+    let mut direction: &str = "+";
+    if *anchor != oo() && !matches!(condition.head(), Head::BooleanTrue) {
+        let mut under: Vec<Basic> = vec![condition.clone()];
+        under.extend(assumptions.iter().cloned());
+        let below: Basic = crate::core::relational::lt(p, anchor)?;
+        if crate::assumptions::ask::ask(&below, &under, None)? == Some(true) {
+            direction = "-";
+        }
+    }
     let at_anchor: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        crate::assumptions::limits::limit(primitive, q, anchor, "+", assumptions, None)
+        crate::assumptions::limits::limit(primitive, q, anchor, direction, assumptions, None)
     })?;
     let Some(at_anchor) = at_anchor else {
         return Ok(None);

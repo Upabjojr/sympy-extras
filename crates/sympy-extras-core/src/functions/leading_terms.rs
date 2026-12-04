@@ -568,6 +568,26 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         "BesselY" => bessel_y(f, x, logx, cdir)?,
         "BesselK" => bessel_k(f, x, logx)?,
         "SingularityFunctionNode" => singularity(f, x, logx, cdir)?,
+        "PolyLog" => {
+            // SymPy's rule of functions, but where the argument is infinite: the function is not bounded
+            // there (polylog(s, -t) grows like -log(t)**s/gamma(s + 1)) and was its own leading term; the
+            // limit of polylog(2, -x)/log(x)**2 at infinity was 0 (SymPy 1.14 answers the same) and is -1/2
+            let z: &Basic = &f.args()[1];
+            if z.free_symbols().contains(x) {
+                let d: &str = if crate::core::expr::is(cdir, crate::core::assumptions::Predicate::negative) == Some(true) {
+                    "-"
+                } else {
+                    "+"
+                };
+                let at: Basic = crate::core::limits::limit(z, x, &Basic::zero(), d)?;
+                if crate::core::expr::is(&at, crate::core::assumptions::Predicate::finite) != Some(true) {
+                    return Err(crate::error::PolyError::NotImplemented(
+                        "polylog has no leading term where its argument is infinite".to_string(),
+                    ));
+                }
+            }
+            return Ok(None);
+        }
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_as_leading_term
             let z: &Basic = &f.args()[0];
