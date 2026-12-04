@@ -19,11 +19,13 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, numeric_value, parts, Complex, Real};
 use crate::core::expr::is;
-use crate::error::PolyResult;
+use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::Values;
 use crate::integrals::quadrature::{quad_rule, Point, Rule, Value};
 use crate::numbers::{Int, Rat};
 use crate::random::PyRandom;
+
+mod parameter_cases;
 
 type R = PolyResult<Basic>;
 
@@ -172,6 +174,21 @@ fn value_at(f: &Basic, x: &Basic, u: &Real, prec: usize) -> Option<Value> {
 /// `b`; the numeric points `inside` subdivide a finite real range; `None`
 /// for an infinite or untrusted value (`_quadrature`).
 pub fn quadrature(f: &Basic, x: &Basic, a: &Basic, b: &Basic, inside: &[Basic]) -> PolyResult<Option<(f64, f64)>> {
+    quadrature_with(f, x, a, b, inside, false)
+}
+
+/// [`quadrature`] with `integrable`: the nodes are known to be integrable
+/// singularities, and the two subdivisions of the tanh-sinh rule decide
+/// alone (the Gauss-Legendre rule does not resolve `1/sqrt(x**2 - 1/2)` at
+/// `sqrt(2)/2`, a node which is not a binary number) (`_quadrature`).
+pub fn quadrature_with(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    inside: &[Basic],
+    integrable: bool,
+) -> PolyResult<Option<(f64, f64)>> {
     if !real_bounds(a, b) {
         if infinite(a) || infinite(b) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
             return Ok(None);
@@ -185,6 +202,41 @@ pub fn quadrature(f: &Basic, x: &Basic, a: &Basic, b: &Basic, inside: &[Basic]) 
     let (Some(lo), Some(hi)) = (mpf(a), mpf(b)) else {
         return Ok(None);
     };
+    let below = |u: &Real, bound: &Point| -> bool {
+        match bound {
+            Point::NegInf => false,
+            Point::PosInf => true,
+            Point::Finite(v) => u < v,
+        }
+    };
+    let above = |u: &Real, bound: &Point| -> bool {
+        match bound {
+            Point::NegInf => true,
+            Point::PosInf => false,
+            Point::Finite(v) => u > v,
+        }
+    };
+    let reversed: bool = match (&lo, &hi) {
+        (Point::Finite(l), Point::Finite(h)) => h < l,
+        (Point::PosInf, _) | (_, Point::NegInf) => true,
+        _ => false,
+    };
+    let (low, high) = if reversed { (&hi, &lo) } else { (&lo, &hi) };
+    let mut nodes: Vec<Real> = Vec::new();
+    for q in inside {
+        if is(q, Predicate::real) == Some(true) && q.free_symbols().is_empty() {
+            if let Some(Point::Finite(node)) = mpf(q) {
+                if above(&node, low) && below(&node, high) && !nodes.contains(&node) {
+                    nodes.push(node);
+                }
+            }
+        }
+    }
+    let sorted_set = |mut v: Vec<Real>| -> Vec<Real> {
+        v.sort_by(|u, w| u.partial_cmp(w).expect("finite"));
+        v.dedup();
+        v
+    };
     let points: Vec<Point> = match (&lo, &hi) {
         (Point::NegInf, Point::PosInf) => {
             let mut v: Vec<Point> = vec![lo.clone()];
@@ -193,29 +245,24 @@ pub fn quadrature(f: &Basic, x: &Basic, a: &Basic, b: &Basic, inside: &[Basic]) 
             v
         }
         (Point::Finite(l), Point::PosInf) => {
+            // (the points inside a half-line are nodes too: an integrable singularity between two of the
+            // fixed nodes was not resolved)
+            let mut fixed: Vec<Real> = [1, 10, 100].iter().map(|k| at_prec(&(l + rreal(*k)))).collect();
+            fixed.extend(nodes.iter().cloned());
             let mut v: Vec<Point> = vec![lo.clone()];
-            v.extend([1, 10, 100].iter().map(|k| Point::Finite(at_prec(&(l + rreal(*k))))));
+            v.extend(sorted_set(fixed).into_iter().map(Point::Finite));
             v.push(hi.clone());
             v
         }
         (Point::NegInf, Point::Finite(h)) => {
+            let mut fixed: Vec<Real> = [100, 10, 1].iter().map(|k| at_prec(&(h - rreal(*k)))).collect();
+            fixed.extend(nodes.iter().cloned());
             let mut v: Vec<Point> = vec![lo.clone()];
-            v.extend([100, 10, 1].iter().map(|k| Point::Finite(at_prec(&(h - rreal(*k))))));
+            v.extend(sorted_set(fixed).into_iter().map(Point::Finite));
             v.push(hi.clone());
             v
         }
         (Point::Finite(l), Point::Finite(h)) => {
-            let (low, high) = if l < h { (l, h) } else { (h, l) };
-            let mut nodes: Vec<Real> = Vec::new();
-            for q in inside {
-                if is(q, Predicate::real) == Some(true) && q.free_symbols().is_empty() {
-                    if let Some(Point::Finite(node)) = mpf(q) {
-                        if *low < node && node < *high && !nodes.contains(&node) {
-                            nodes.push(node);
-                        }
-                    }
-                }
-            }
             nodes.sort_by(|u, v| u.partial_cmp(v).expect("finite"));
             if h < l {
                 nodes.reverse();
@@ -274,7 +321,11 @@ pub fn quadrature(f: &Basic, x: &Basic, a: &Basic, b: &Basic, inside: &[Basic]) 
     if cabs64(csub64(v1, v2)) > 1e-8 * scale || e1 > 1e-6 * scale {
         return oscillatory_quadrature(f, x, &lo, &hi);
     }
-    if cabs64(csub64(v1, v3)) > 1e-6 * scale && cabs64(csub64(v2, v3)) > 1e-6 * scale && e1 > 1e-12 * scale {
+    if !integrable
+        && cabs64(csub64(v1, v3)) > 1e-6 * scale
+        && cabs64(csub64(v2, v3)) > 1e-6 * scale
+        && e1 > 1e-12 * scale
+    {
         return oscillatory_quadrature(f, x, &lo, &hi);
     }
     Ok(Some(v1))
@@ -488,23 +539,31 @@ pub fn quadrature_converges(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumpti
 /// Whether `|g(point + h)| h` does not shrink with `h` on the given side
 /// of a finite `point` (`_grows_like_a_pole`).
 fn grows_like_a_pole(g: &Basic, x: &Basic, point: &Basic, right: bool) -> PolyResult<bool> {
+    grows_like_a_pole_with(g, x, point, right, false)
+}
+
+/// [`grows_like_a_pole`] where complex values of `g` decide too when
+/// `complex_values` is set (`(x**2 - 2)**(-3/2)` below `sqrt(2)`).
+fn grows_like_a_pole_with(g: &Basic, x: &Basic, point: &Basic, right: bool, complex_values: bool) -> PolyResult<bool> {
     if infinite(point) || !crate::core::assumptions::is_number(point) {
         return Ok(false);
     }
+    let prec: usize = if complex_values { crate::numeric::dps_to_prec(30) } else { PREC };
     let mut sizes: Vec<f64> = Vec::new();
     for k in [3u32, 5, 7] {
         let h: Basic = Basic::from_rational(Rat::from_parts(
             Int::from(if right { 1 } else { -1 }),
             dashu_int::UBig::from(10u8).pow(k as usize),
         ));
-        let Some(value) = numeric_value(&subs(g, x, &a2(point, &h)?)?, PREC) else {
+        let Some(value) = numeric_value(&subs(g, x, &a2(point, &h)?)?, prec) else {
             return Ok(false);
         };
         let (re, im) = parts(&value);
-        if im != Real::ZERO || !to_f64(&re).is_finite() {
+        if (im != Real::ZERO && !complex_values) || !to_f64(&re).is_finite() || !to_f64(&im).is_finite() {
             return Ok(false);
         }
-        sizes.push(to_f64(&re).abs() * 10f64.powi(-(k as i32)));
+        let size: f64 = to_f64(&re).hypot(to_f64(&im));
+        sizes.push(size * 10f64.powi(-(k as i32)));
     }
     Ok(sizes[0] > 0.0 && sizes[1] >= 0.9 * sizes[0] && sizes[2] >= 0.9 * sizes[1])
 }
@@ -622,6 +681,12 @@ pub fn with(assumptions: &[Basic], extra: &[Basic]) -> Vec<Basic> {
 /// The regions of the parameters in which each branch of a `Piecewise`
 /// value is taken (`_branch_regions`).
 pub fn branch_regions(value: &Basic, parameters: &[Basic]) -> PolyResult<Vec<Basic>> {
+    Ok(branches(value, parameters)?.into_iter().map(|(region, _)| region).collect())
+}
+
+/// The regions of [`branch_regions`] with the values of their branches
+/// (`_branches`).
+fn branches(value: &Basic, parameters: &[Basic]) -> PolyResult<Vec<(Basic, Basic)>> {
     if !has_head(value, &|h| matches!(h, Head::Piecewise)) {
         return Ok(Vec::new());
     }
@@ -629,18 +694,34 @@ pub fn branch_regions(value: &Basic, parameters: &[Basic]) -> PolyResult<Vec<Bas
     if !matches!(folded.head(), Head::Piecewise) {
         return Ok(Vec::new());
     }
-    let mut regions: Vec<Basic> = Vec::new();
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
     let mut earlier: Vec<Basic> = Vec::new();
-    for (_, condition) in pairs(&folded).into_iter().take(BRANCHES_CHECKED) {
+    for (branch, condition) in pairs(&folded).into_iter().take(BRANCHES_CHECKED) {
         let mut parts: Vec<Basic> = vec![condition.clone()];
         parts.extend(earlier.iter().map(crate::core::logic::not_));
         let region: Basic = crate::core::logic::and_(&parts);
+        // (a branch at isolated values, Eq(y, 1), has no region to sample: its points are checked apart)
         if region.free_symbols().iter().any(|s| parameters.contains(s)) && !isolated(&condition)? {
-            regions.push(region);
+            found.push((region, branch));
         }
         earlier.push(condition);
     }
-    Ok(regions)
+    Ok(found)
+}
+
+/// Whether [`branches`] lists every branch of the value with a region (no
+/// more of them than are checked) (`_every_branch_listed`).
+fn every_branch_listed(value: &Basic) -> PolyResult<bool> {
+    let folded: Basic = crate::functions::elementary::piecewise::piecewise_fold(value, None)?;
+    Ok(matches!(folded.head(), Head::Piecewise) && pairs(&folded).len() <= BRANCHES_CHECKED)
+}
+
+/// Whether the branch of a value claims something to check: not an
+/// unevaluated integral, nor `nan` or an infinity (`_gives_a_value`).
+fn gives_a_value(branch: &Basic) -> bool {
+    !has_head(branch, &|h| {
+        matches!(h, Head::Integral | Head::NaN | Head::ComplexInfinity | Head::Infinity)
+    })
 }
 
 /// Whether a condition holds at isolated points only (`_isolated`).
@@ -684,22 +765,47 @@ pub fn verify_numerically(
         quadrature(&xr(f, values)?, x, &xr(a, values)?, &xr(b, values)?, &points)
     };
     let mut verdict: Option<bool> = None;
+    let cases: Vec<(Basic, Basic)> = branches(value, &parameters)?;
     for _ in 0..(if parameters.is_empty() { 1 } else { samples }) {
         let Some(values) = sample(&parameters, assumptions, &mut rng)? else {
+            if !cases.is_empty() {
+                break;
+            }
             return Ok(None);
         };
         let Some(expected) = at(&values)? else {
             continue;
         };
         match agrees(value, expected, &values) {
-            None => return Ok(None),
+            None => {
+                if !cases.is_empty() {
+                    // the sample falls in a branch which claims nothing (the unevaluated integral): the
+                    // branches which give a value are checked below, each in its own region
+                    break;
+                }
+                return Ok(None);
+            }
             Some(false) => return Ok(Some(false)),
             Some(true) => verdict = Some(true),
         }
     }
-    for region in branch_regions(value, &parameters)? {
+    let mut confirmed: usize = 0;
+    let mut unconfirmed: usize = 0;
+    for (region, branch) in cases {
+        let claims: bool = gives_a_value(&branch);
+        let mut settled: bool = !claims;
         for _ in 0..BRANCH_SAMPLES {
-            let Some(values) = sample(&parameters, &with(assumptions, std::slice::from_ref(&region)), &mut rng)? else {
+            let within: Vec<Basic> = with(assumptions, std::slice::from_ref(&region));
+            let Some(values) = sample(&parameters, &within, &mut rng)? else {
+                // no sample of the region of a branch which gives a value: unless the region is empty the
+                // branch is not verified, and a wrong answer is worse than an unevaluated integral (the
+                // bug: the branch -(acot(1/sqrt(-a)) + pi/2)/sqrt(-a) of Integral(1/(t**2 - a), (t, 0, 1))
+                // for -1 < a < 0 under Abs(arg(-1/a)) < pi, which no sample was found for)
+                if claims && crate::integrals::conditions::satisfiable_region(&parameters, &within)? != Some(false) {
+                    return Ok(Some(false));
+                }
+                // (an empty region: nothing to confirm)
+                settled = true;
                 break;
             };
             let found: Option<bool> = match at(&values)? {
@@ -710,9 +816,21 @@ pub fn verify_numerically(
                 return Ok(Some(false));
             }
             if found == Some(true) {
+                if claims {
+                    confirmed += 1;
+                }
+                settled = true;
                 break;
             }
         }
+        if !settled {
+            unconfirmed += 1;
+        }
+    }
+    if verdict.is_none() && confirmed > 0 && unconfirmed == 0 && every_branch_listed(value)? {
+        // every branch which gives a value agrees at a sample of its own region, where the samples under the
+        // assumptions alone fell in the unevaluated branch and checked nothing
+        verdict = Some(true);
     }
     let points = crate::special_values::equality_points(value, &parameters)?;
     for point in points.into_iter().take(BRANCHES_CHECKED) {
@@ -1021,6 +1139,72 @@ pub fn distinct(points: &[Basic]) -> Vec<Basic> {
     found
 }
 
+/// The zeros of a polynomial `u` in `x` with parameters in its
+/// coefficients which can be real, on the whole line: by the formulas for a
+/// linear or quadratic one with a numeric leading coefficient, by the
+/// solver without the bounds of the range otherwise; `None` when `u` is not
+/// such a polynomial or its zeros are not listed
+/// (`_parametric_polynomial_zeros`: under the bounds the solver only answers
+/// a `ConditionSet` on them, after seconds spent on their position against
+/// the range).
+fn parametric_polynomial_zeros(u: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    if u.free_symbols().iter().all(|s| s == x) || !u.has(x) {
+        return Ok(None);
+    }
+    let Some(found_coefficients) = coefficients(u, x)? else {
+        return Ok(None);
+    };
+    let mut points: Option<Vec<Basic>> = None;
+    let n: usize = found_coefficients.len();
+    let last: &Basic = &found_coefficients[n - 1];
+    if (n == 2 || n == 3) && last.is_number_node() && last.as_rational().is_some() {
+        let roots = (|| -> PolyResult<Vec<Basic>> {
+            let p = crate::polys::polytools::Poly::new(u, std::slice::from_ref(x))?;
+            if n == 2 {
+                crate::polys::polyroots::roots_linear(&p)
+            } else {
+                crate::polys::polyroots::roots_quadratic(&p)
+            }
+        })();
+        points = match roots {
+            Ok(found) => Some(found),
+            Err(PolyError::TimeLimit(m)) => return Err(PolyError::TimeLimit(m)),
+            Err(_) => None,
+        };
+    }
+    let points: Vec<Basic> = match points {
+        Some(points) => points,
+        None => {
+            let reals: Basic = crate::sets::sets::reals();
+            let found = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                crate::assumptions::solve::solve(std::slice::from_ref(u), Some(std::slice::from_ref(x)), &[], Some(&reals), false)
+            });
+            let found = match found {
+                Ok(found) => found,
+                Err(PolyError::TimeLimit(m)) => return Err(PolyError::TimeLimit(m)),
+                Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            // (with the solutions which are real at some values of the parameters only, in an intersection
+            // with the reals or under a condition on the parameters)
+            let Some(found) = found else {
+                return Ok(None);
+            };
+            let Some(points) = crate::integrals::antiderivative::real_candidates(&found, x) else {
+                return Ok(None);
+            };
+            points
+        }
+    };
+    let mut kept: Vec<Basic> = Vec::new();
+    for point in points {
+        if !complex_for_real_parameters(&point)? {
+            kept.push(point);
+        }
+    }
+    Ok(Some(kept))
+}
+
 /// The candidate singularities of `f` on `(a, b)` (`_singular_points`).
 pub fn singular_points(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Vec<Basic>>> {
     let mut bounds: Vec<Basic> = Vec::new();
@@ -1030,7 +1214,14 @@ pub fn singular_points(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult
     if *b != oo() {
         bounds.push(crate::core::relational::lt(x, b)?);
     }
-    let zeros = |u: &Basic| trigonometric_zeros(u, x, a, b);
+    // the zeros of sin(w*x + c) and cos(w*x + c) on a numeric range enumerated: the native signs of the solver
+    // spent seconds on them
+    let zeros = |u: &Basic| -> PolyResult<Option<Vec<Basic>>> {
+        match trigonometric_zeros(u, x, a, b)? {
+            None => parametric_polynomial_zeros(u, x),
+            found => Ok(found),
+        }
+    };
     let mut found = crate::integrals::antiderivative::singularities(f, x, &bounds, Some(&zeros))?;
     if found.is_none() {
         let Some(all) = crate::integrals::antiderivative::singularities(f, x, &[], None)? else {
@@ -2200,9 +2391,16 @@ pub struct Integrator {
     factored_cache: RefCell<HashMap<Basic, Option<Factored>>>,
     zero_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
     singular_cache: RefCell<HashMap<(Basic, Basic, Basic), Option<Placement>>>,
+    /// the singularities themselves, before they are placed
+    singular_points: RefCell<HashMap<(Basic, Basic, Basic), Option<Vec<Basic>>>>,
     /// whether the value found is a case analysis in the parameters which
     /// leaves nothing to another method (`cases_found`)
     cases_found: std::cell::Cell<bool>,
+    /// whether a value came from an analytic continuation in the parameters
+    /// (the Marichev–Adamchik method and Slater's theorem, a Mellin
+    /// transform taken at a point): such a value is checked numerically even
+    /// when it holds without a condition (`continued`)
+    continued: std::cell::Cell<bool>,
 }
 
 impl Integrator {
@@ -2223,8 +2421,10 @@ impl Integrator {
             cases,
             factored_cache: RefCell::new(HashMap::new()),
             cases_found: std::cell::Cell::new(false),
+            continued: std::cell::Cell::new(false),
             zero_cache: RefCell::new(HashMap::new()),
             singular_cache: RefCell::new(HashMap::new()),
+            singular_points: RefCell::new(HashMap::new()),
         }
     }
 
@@ -2439,6 +2639,7 @@ impl Integrator {
         let found: Option<Vec<Basic>> =
             crate::timeout::attempt_within(crate::settings::settings().timeout, || singular_points(f, x, a, b))?
                 .flatten();
+        self.singular_points.borrow_mut().insert(key.clone(), found.clone());
         let placed: Option<Placement> = match found {
             None => None,
             Some(points) => self.place(&points, a, b)?,
@@ -3273,6 +3474,7 @@ impl Integrator {
             if let Some(found) =
                 crate::integrals::marichev::mellin_integrate(&candidate, t, &self.assumptions, cutoff, self.regularize)?
             {
+                self.continued.set(true);
                 return Ok(Some(found));
             }
         }
@@ -3379,6 +3581,7 @@ impl Integrator {
             parts.push(crate::core::relational::gt(upper, &Basic::one())?);
         }
         parts.push(found.condition.clone());
+        self.continued.set(true);
         Ok(Some(ConditionalValue::new(value, crate::core::logic::and_(&parts))))
     }
 
@@ -4136,6 +4339,7 @@ impl Integrator {
             for candidate in forms(&subs(term, x, &t)?, &t, &self.assumptions)? {
                 found = crate::integrals::marichev::mellin_integrate(&candidate, &t, &self.assumptions, None, true)?;
                 if found.is_some() {
+                    self.continued.set(true);
                     break;
                 }
             }
@@ -4196,6 +4400,7 @@ impl Integrator {
                     && !has_head(&v, &|h| matches!(h, Head::Limit))
                     && !v.has(&s) =>
             {
+                self.continued.set(true);
                 Ok(Some(ConditionalValue::new(v, condition)))
             }
             _ => Ok(None),
@@ -4327,6 +4532,24 @@ impl Integrator {
             total = total.add(&found.scaled(&constant)?)?;
         }
         self.finish(Some(total))
+    }
+
+    /// The complete elliptic integrals `K` and `E` as kernels
+    /// ([`crate::integrals::elliptickernels`]): times a polynomial over a
+    /// finite range by the antiderivative `A*K + B*E`, times powers of `x`
+    /// and `1 - x` over `(0, 1)` by the series at one (`_elliptic_kernel`).
+    fn elliptic_kernel(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
+        if !has_any_function(f, &[Function::EllipticK, Function::EllipticE]) {
+            return Ok(None);
+        }
+        let mut value: Option<Basic> = crate::integrals::elliptickernels::kernel_integral(f, x, a, b)?;
+        if value.is_none() {
+            value = crate::integrals::elliptickernels::beta_weight_integral(f, x, a, b)?;
+        }
+        match value {
+            None => Ok(None),
+            Some(value) => self.finish(Some(ConditionalValue::new(value, true_b()))),
+        }
     }
 
     fn elliptic(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
@@ -4534,7 +4757,12 @@ impl Integrator {
                 if found.value.has(&oo()) || found.value.has(&neg_oo()) {
                     continue;
                 }
-                if verify_numerically(&found.value, f, x, a, b, &self.assumptions, 2, &[])? != Some(true) {
+                // (under the budget of the route: the number of a Meijer G-function at a sample of the
+                // parameter took 150 s for log(a*t**2 + 1)/(t + 1)**2 over (0, oo), five times the time limit)
+                let verdict = crate::timeout::attempt_within(budget, || {
+                    verify_numerically(&found.value, f, x, a, b, &self.assumptions, 2, &[])
+                })?;
+                if verdict != Some(Some(true)) {
                     continue;
                 }
             }
@@ -4542,7 +4770,9 @@ impl Integrator {
             if tidied != found.value
                 && crate::settings::settings().numerical_checks
                 && !delta
-                && verify_numerically(&tidied, f, x, a, b, &self.assumptions, 2, &[])? == Some(false)
+                && crate::timeout::attempt_within(budget, || {
+                    verify_numerically(&tidied, f, x, a, b, &self.assumptions, 2, &[])
+                })? == Some(Some(false))
             {
                 tidied = found.value.clone();
             }
@@ -4793,6 +5023,7 @@ impl Integrator {
         enum S {
             Table,
             TableTermwise,
+            EllipticKernel,
             Dirichlet,
             Radicals,
             Quick,
@@ -4825,6 +5056,7 @@ impl Integrator {
         let mut strategies: Vec<S> = vec![
             S::Table,
             S::TableTermwise,
+            S::EllipticKernel,
             S::Dirichlet,
             S::Radicals,
             S::Quick,
@@ -4874,6 +5106,7 @@ impl Integrator {
             let found: PolyResult<Option<ConditionalValue>> = match strategy {
                 S::Table => self.table(&f, x, a, b, depth),
                 S::TableTermwise => self.table_termwise(&f, x, a, b, depth),
+                S::EllipticKernel => self.elliptic_kernel(&f, x, a, b, depth),
                 S::Dirichlet => self.dirichlet(&f, x, a, b, depth),
                 S::Radicals => self.radicals(&f, x, a, b, depth),
                 S::Quick => self.quick_antiderivative(&f, x, a, b, depth),
@@ -5173,8 +5406,16 @@ impl crate::integrals::parametric::ParametricIntegrator for DefiniteIntegrator {
         self.integrator.integrate(f, x, a, b, depth, true, false)
     }
 
-    fn verify(&self, value: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
-        verify_numerically(value, f, x, a, b, &self.assumptions, 2, &[])
+    fn verify(
+        &self,
+        value: &Basic,
+        f: &Basic,
+        x: &Basic,
+        a: &Basic,
+        b: &Basic,
+        condition: &Basic,
+    ) -> PolyResult<Option<bool>> {
+        verify_numerically(value, f, x, a, b, &with(&self.assumptions, std::slice::from_ref(condition)), 2, &[])
     }
 }
 
@@ -5473,12 +5714,64 @@ pub fn conditional_integral(
     if !real_bounds(&a, &b) || nested_complex_powers(&f) {
         return integrator.last(&f, x, &a, &b, 0);
     }
+    let mut computed: Option<Option<ConditionalValue>> = None;
+    let mut generic = || -> OptCV {
+        if computed.is_none() {
+            let parametric: bool = integrator.parametric_points(&f, x, &a, &b)?;
+            let budget: Option<f64> = crate::settings::settings()
+                .timeout
+                .map(|t| t / if parametric { 1.0 } else { 2.0 });
+            computed = Some(
+                crate::timeout::attempt_within(budget, || integrator.integrate(&f, x, &a, &b, 0, false, false))?
+                    .flatten(),
+            );
+        }
+        Ok(computed.clone().flatten())
+    };
+    // one real parameter in an integrand built from polynomials by powers and logarithms: the integral case by
+    // case on the line of the parameter, cut where a singularity enters or leaves the range (the bug: 1/(t**2 -
+    // a) over (0, 1) had the value for a < 0 only, and was left unevaluated for a > 1, where it converges)
+    let special: bool = principal_value || finite_part || regularize;
+    let mut line: Option<parameter_cases::ParameterCases> =
+        if special { None } else { parameter_cases::parameter_cases(&f, x, &a, &b, assumptions)? };
+    if let Some(cases) = line.as_mut() {
+        if cases.admissible.len() > 1 {
+            if let Some(completed) = cases.complete(&mut generic)? {
+                return Ok(Some(completed));
+            }
+        }
+    }
+    // several real parameters: the integral region by region of their space, cut by the same polynomials (the
+    // bug: 1/(a*t + b) over (0, 1) was log((a + b)/b)/a for every real a and b); a value of the methods on the
+    // whole space which no region confirms is not returned
+    let regions: Option<parameter_cases::ParameterRegions> = if line.is_some() || special {
+        None
+    } else {
+        parameter_cases::parameter_regions(&f, x, &a, &b, assumptions)?
+    };
+    if let Some(mut regions) = regions {
+        if crate::settings::settings().numerical_checks {
+            return regions.complete(&mut generic);
+        }
+    }
+    let mut found: Option<ConditionalValue> = generic()?;
     let parametric: bool = integrator.parametric_points(&f, x, &a, &b)?;
-    let budget: Option<f64> = crate::settings::settings()
-        .timeout
-        .map(|t| t / if parametric { 1.0 } else { 2.0 });
-    let found: Option<ConditionalValue> =
-        crate::timeout::attempt_within(budget, || integrator.integrate(&f, x, &a, &b, 0, false, false))?.flatten();
+    let guard: Basic = pole_guard(&integrator, &f, x, &a, &b, assumptions, line.as_mut())?;
+    found = guarded(found, &guard, assumptions)?;
+    if let Some(value) = &found {
+        if refuted(value, &f, x, &a, &b, assumptions, integrator.continued.get())? {
+            // (a refuted value of the whole line: the cells of the line of the parameter by the antiderivative,
+            // when there is a line)
+            if let Some(cases) = line.as_mut() {
+                if cases.admissible.len() == 1 && is_true_b(&value.condition) {
+                    if let Some(completed) = cases.complete(&mut || Ok(None))? {
+                        return Ok(Some(completed));
+                    }
+                }
+            }
+            found = None;
+        }
+    }
     if let Some(found) = &found {
         if is_true_b(&found.condition) {
             return Ok(Some(found.clone()));
@@ -5487,7 +5780,7 @@ pub fn conditional_integral(
     if parametric || (found.is_some() && integrator.cases_found.get()) {
         return Ok(found);
     }
-    let fallback: Option<ConditionalValue> = integrator.last(&f, x, &a, &b, 0)?;
+    let fallback: Option<ConditionalValue> = guarded(integrator.last(&f, x, &a, &b, 0)?, &guard, assumptions)?;
     if let (Some(fb), Some(fd)) = (&fallback, &found) {
         if is_true_b(&fb.condition)
             && crate::settings::settings().numerical_checks
@@ -5502,4 +5795,142 @@ pub fn conditional_integral(
         }
     }
     Ok(found)
+}
+
+/// The condition on the parameters which keeps out of `[a, b]` the
+/// singularities of `f` which could not be placed against the range, not
+/// being real for all real parameters (the zeros `a/2 +- sqrt(a**2 - 4)/2`
+/// of `x**2 - a*x + 1`): for each point a sample of the parameters is looked
+/// for at which it is real and in the range; when the integrand grows like
+/// a pole there, the values of the parameters which put the point in the
+/// range are excluded; `true` when there is nothing to exclude
+/// (`_pole_guard`; the bug: `Integral(1/(x**2 - a*x + 1), (x, 0, 1))` was a
+/// finite complex value for `a > 2`).
+///
+/// With one real parameter and singularities which are zeros of polynomials
+/// (the `line` of the parameter, computed here when it is not given) the
+/// condition is exact and written on the parameter: the cells of the line
+/// in which the integral does not diverge, each decided at a sample.
+fn pole_guard(
+    integrator: &Integrator,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    line: Option<&mut parameter_cases::ParameterCases>,
+) -> R {
+    use crate::core::relational as rl;
+    let parameters: Vec<Basic> = parameters_of(f, x, a, b);
+    if !crate::settings::settings().numerical_checks || parameters.is_empty() {
+        return Ok(crate::core::logic::true_());
+    }
+    if integrator.singular_placement(f, x, a, b)?.is_some() {
+        return Ok(crate::core::logic::true_());
+    }
+    let key = (f.clone(), a.clone(), b.clone());
+    let Some(Some(points)) = integrator.singular_points.borrow().get(&key).cloned() else {
+        return Ok(crate::core::logic::true_());
+    };
+    let mut computed_line: Option<parameter_cases::ParameterCases>;
+    let line: Option<&mut parameter_cases::ParameterCases> = match line {
+        Some(line) => Some(line),
+        None => {
+            computed_line = parameter_cases::parameter_cases(f, x, a, b, assumptions)?;
+            computed_line.as_mut()
+        }
+    };
+    if let Some(line) = line {
+        if let Some(exact) = line.guard()? {
+            return Ok(exact);
+        }
+    }
+    let mut rng: PyRandom = PyRandom::from_string(&format!("({}, {}, {}, 'poles')", f, a, b));
+    let mut excluded: Vec<Basic> = Vec::new();
+    for point in points {
+        if point.free_symbols().is_empty()
+            || point.has(x)
+            || is(&point, Predicate::extended_real) == Some(true)
+            || is(&point, Predicate::real) == Some(false)
+        {
+            continue;
+        }
+        // (the nodes, not their values: im of a root of a parameter is written with atan2)
+        let imaginary: Basic = Basic::new(Head::Function(Function::Im), vec![point.clone()]);
+        let real: Basic = Basic::new(Head::Function(Function::Re), vec![point.clone()]);
+        let mut inside: Vec<Basic> = vec![rl::eq(&imaginary, &Basic::zero())?];
+        let mut outside: Vec<Basic> = vec![rl::ne(&imaginary, &Basic::zero())?];
+        if *a != neg_oo() {
+            inside.push(rl::ge(&real, a)?);
+            outside.push(rl::lt(&real, a)?);
+        }
+        if *b != oo() {
+            inside.push(rl::le(&real, b)?);
+            outside.push(rl::gt(&real, b)?);
+        }
+        let Some(values) = sample(&parameters, &with(assumptions, &inside), &mut rng)? else {
+            continue;
+        };
+        let (g, at) = (xr(f, &values)?, xr(&point, &values)?);
+        if has_nan_or_zoo(&g) || !at.free_symbols().is_empty() || is(&at, Predicate::real) != Some(true) {
+            continue;
+        }
+        if grows_like_a_pole(&g, x, &at, true)? || grows_like_a_pole(&g, x, &at, false)? {
+            excluded.push(crate::core::logic::or_(&outside));
+        }
+    }
+    Ok(crate::core::logic::and_(&excluded))
+}
+
+/// A finite value under the condition of [`pole_guard`] as well; `None`
+/// when the assumptions refute it (`_guarded`).
+fn guarded(found: Option<ConditionalValue>, guard: &Basic, assumptions: &[Basic]) -> OptCV {
+    let Some(found) = found else { return Ok(None) };
+    let infinite: bool =
+        has_head(&found.value, &|h| matches!(h, Head::Infinity | Head::ComplexInfinity | Head::NaN));
+    if is_true_b(guard) || infinite {
+        return Ok(Some(found));
+    }
+    let both: Basic = crate::core::logic::and_(&[found.condition.clone(), guard.clone()]);
+    Ok(crate::integrals::conditions::decide(&both, assumptions)?.map(|c| ConditionalValue::new(found.value, c)))
+}
+
+/// Whether a value of the methods of the package which holds under a
+/// condition, or has cases in the parameters, disagrees with the
+/// quadrature at samples of the parameters under its condition, each case
+/// in its own region (`verify_numerically`, under a quarter of the time
+/// limit; a case which no sample is found for counts) (`_refuted`).
+///
+/// A plain value is checked as well when it was `continued` in the
+/// parameters (the Marichev–Adamchik method, Slater's theorem, a Mellin
+/// transform at a point), under an eighth of the time limit; a value which
+/// cannot be checked there is kept.
+fn refuted(
+    found: &ConditionalValue,
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    continued: bool,
+) -> PolyResult<bool> {
+    if !crate::settings::settings().numerical_checks || has_function(f, &[Function::DiracDelta]) {
+        return Ok(false);
+    }
+    let plain: bool = is_true_b(&found.condition) && !has_head(&found.value, &|h| matches!(h, Head::Piecewise));
+    let infinities: bool = has_head(&found.value, &|h| {
+        matches!(h, Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN)
+    });
+    if plain && (!continued || infinities) {
+        return Ok(false);
+    }
+    if parameters_of(f, x, a, b).is_empty() {
+        return Ok(false);
+    }
+    let under: Vec<Basic> = with(assumptions, std::slice::from_ref(&found.condition));
+    let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / if plain { 8.0 } else { 4.0 });
+    let verdict = crate::timeout::attempt_within(budget, || {
+        verify_numerically(&found.value, f, x, a, b, &under, 2, &[])
+    })?;
+    Ok(verdict == Some(Some(false)))
 }

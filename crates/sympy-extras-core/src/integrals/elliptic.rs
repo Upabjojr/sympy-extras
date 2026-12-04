@@ -2782,7 +2782,43 @@ fn at_arcsine(f: &Basic, x: &Basic, s: &Basic) -> R {
     subs(&replaced(f, &rule)?, x, &asin(&root)?)
 }
 
+/// `Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)` over `(0, phi)` through
+/// `s = sin(x)**2`; a function of `cos(x)` alone over `(0, phi)` with
+/// `phi <= pi` at the half angle, `cos(x) = 1 - 2*sin(x/2)**2`
+/// (`_trigonometric`).
 fn trigonometric(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<ConditionalValue>> {
+    let found = trigonometric_squares(f, x, a, b, assumptions)?;
+    if found.is_some() || *a != int(0) {
+        return Ok(found);
+    }
+    let cosine: Basic = apply(Function::Cos, std::slice::from_ref(x))?;
+    if !f.has(&cosine)
+        || ask_rel(RelOp::Gt, b, &int(0), assumptions)? != Some(true)
+        || ask_rel(RelOp::Le, b, &pi(), assumptions)? != Some(true)
+    {
+        return Ok(None);
+    }
+    let u: Basic = real_dummy("u");
+    let sine: Basic = apply(Function::Sin, std::slice::from_ref(&u))?;
+    let rule: Vec<(Basic, Basic)> = vec![(cosine, s2(&int(1), &m2(&int(2), &pwi(&sine, 2)?)?)?)];
+    let g: Basic = replaced(f, &rule)?;
+    if g.has(x) {
+        return Ok(None);
+    }
+    trigonometric_squares(&m2(&int(2), &g)?, &u, a, &d2(b, &int(2))?, assumptions)
+}
+
+/// `Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)` over `(0, phi)` with
+/// `phi <= pi/2`. When the sign of the constant term `alpha` of the
+/// radicand `alpha*(1 - m*s)` is not known and its symbols are real, the
+/// value holds under the condition `alpha > 0` (`_trigonometric_squares`).
+fn trigonometric_squares(
     f: &Basic,
     x: &Basic,
     a: &Basic,
@@ -2821,9 +2857,23 @@ fn trigonometric(
         return Ok(None);
     };
     let alpha: Basic = subs(&radical_, &s, &int(0))?;
-    if ask_rel(RelOp::Gt, &alpha, &int(0), assumptions)? != Some(true) {
-        return Ok(None);
+    let mut condition: Basic = crate::core::logic::true_();
+    let mut extended: Vec<Basic> = assumptions.to_vec();
+    let positive: Option<bool> = ask_rel(RelOp::Gt, &alpha, &int(0), assumptions)?;
+    if positive != Some(true) {
+        let free = alpha.free_symbols();
+        if positive == Some(false)
+            || free.is_empty()
+            || free.iter().any(|symbol| {
+                crate::core::expr::is(symbol, Predicate::extended_real) != Some(true)
+            })
+        {
+            return Ok(None);
+        }
+        condition = rel(RelOp::Gt, &alpha, &int(0))?;
+        extended = with_facts(assumptions, std::slice::from_ref(&condition));
     }
+    let assumptions: &[Basic] = &extended;
     let m: Basic = cancel(&d2(&neg(&s2(&radical_, &alpha)?)?, &m2(&alpha, &s)?)?)?;
     if m.has(&s) {
         return Ok(None);
@@ -2852,5 +2902,5 @@ fn trigonometric(
         },
         assumptions,
     )?;
-    Ok(found.map(plain_value))
+    Ok(found.map(|value| ConditionalValue::new(value, condition)))
 }

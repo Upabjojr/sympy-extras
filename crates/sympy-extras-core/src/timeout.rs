@@ -13,22 +13,89 @@
 //! computation being up: its error goes on to the `attempt` which set it.
 //! The limits are multiplied by the `time_scale` of the settings. The rest
 //! of the Python module prepares SymPy, which the Rust code does not use.
+//!
+//! The seconds of a limit are those of [`clock`]: the time of the monotonic
+//! clock less the time the thread was kept waiting for a processor by the
+//! other processes of the machine (on Linux, where the scheduler says it;
+//! elsewhere the wall clock), so that a computation gets the same time on
+//! a loaded machine as on a free one (the answer changed with the load).
 
-use std::cell::RefCell;
-use std::time::{Duration, Instant};
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use crate::error::{PolyError, PolyResult};
 
 thread_local! {
-    /// The deadlines in force, the outermost first.
-    static DEADLINES: RefCell<Vec<Instant>> = const { RefCell::new(Vec::new()) };
+    /// The deadlines in force (instants of [`clock`]), the outermost first.
+    static DEADLINES: RefCell<Vec<f64>> = const { RefCell::new(Vec::new()) };
+    /// The origin of [`clock`] in this thread.
+    static ORIGIN: Instant = Instant::now();
+    /// The schedule statistics of this thread, opened once, with the run
+    /// delay read at the origin; `None` where the system does not say.
+    static SCHEDSTAT: RefCell<Option<(std::fs::File, f64)>> = RefCell::new(open_schedstat());
+    /// The last time waited read (kept when the system stops saying).
+    static LAST_WAITED: Cell<f64> = const { Cell::new(0.0) };
+}
+
+fn read_run_delay(file: &std::fs::File) -> Option<f64> {
+    use std::os::unix::fs::FileExt;
+    let mut buffer: [u8; 96] = [0; 96];
+    let read: usize = file.read_at(&mut buffer, 0).ok()?;
+    let text: &str = std::str::from_utf8(&buffer[..read]).ok()?;
+    let nanoseconds: u64 = text.split_whitespace().nth(1)?.parse().ok()?;
+    Some(nanoseconds as f64 / 1e9)
+}
+
+fn open_schedstat() -> Option<(std::fs::File, f64)> {
+    let file = std::fs::File::open("/proc/thread-self/schedstat").ok()?;
+    let start: f64 = read_run_delay(&file)?;
+    Some((file, start))
+}
+
+/// The seconds this thread has waited for a processor since the origin of
+/// [`clock`] (the second field of `/proc/thread-self/schedstat`: the time
+/// spent runnable on a run queue, which a thread asleep is not); the last
+/// value read where the system does not say (`_waited`).
+fn waited() -> f64 {
+    let read: Option<f64> =
+        SCHEDSTAT.with(|s| s.borrow().as_ref().and_then(|(file, start)| read_run_delay(file).map(|v| v - start)));
+    match read {
+        Some(v) => {
+            LAST_WAITED.with(|l| l.set(v));
+            v
+        }
+        None => LAST_WAITED.with(|l| l.get()),
+    }
+}
+
+fn monotonic() -> f64 {
+    ORIGIN.with(|o| o.elapsed().as_secs_f64())
+}
+
+/// The clock of the time limits, in seconds: the monotonic time less the
+/// time this thread was kept waiting for a processor (`clock`).
+pub fn clock() -> f64 {
+    monotonic() - waited()
+}
+
+/// Whether a deadline in force has passed: on the monotonic clock first,
+/// which is never behind [`clock`], so that the statistics are read only
+/// near a deadline.
+fn expired(deadlines: &[f64]) -> bool {
+    let Some(first) = deadlines.iter().copied().reduce(f64::min) else {
+        return false;
+    };
+    if monotonic() < first {
+        return false;
+    }
+    let now: f64 = clock();
+    deadlines.iter().any(|t| now >= *t)
 }
 
 /// `TimeLimitExceeded` when a limit in force has expired (the check of
 /// the Python's alarm).
 pub fn check() -> PolyResult<()> {
-    let now: Instant = Instant::now();
-    if DEADLINES.with(|d| d.borrow().iter().any(|t| now >= *t)) {
+    if DEADLINES.with(|d| expired(&d.borrow())) {
         return Err(PolyError::TimeLimit("the time limit was exceeded".to_string()));
     }
     Ok(())
@@ -38,8 +105,8 @@ pub fn check() -> PolyResult<()> {
 /// settings (divided by `time_scale`; a little rather than nothing once
 /// it has expired), `None` without a limit (`remaining_time`).
 pub fn remaining_time() -> Option<f64> {
-    let end: Instant = DEADLINES.with(|d| d.borrow().last().copied())?;
-    let left: f64 = end.saturating_duration_since(Instant::now()).as_secs_f64().max(1e-6);
+    let end: f64 = DEADLINES.with(|d| d.borrow().last().copied())?;
+    let left: f64 = (end - clock()).max(1e-6);
     Some(left / crate::settings::settings().time_scale)
 }
 
@@ -88,7 +155,7 @@ pub fn attempt<T>(f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
 pub fn attempt_within<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
     let Some(s) = seconds else { return attempt(f) };
     let scaled: f64 = (s * crate::settings::settings().time_scale).max(0.0);
-    let deadline: Instant = Instant::now() + Duration::from_secs_f64(scaled);
+    let deadline: f64 = clock() + scaled;
     let depth: usize = DEADLINES.with(|d| {
         let mut d = d.borrow_mut();
         d.push(deadline);
@@ -107,13 +174,12 @@ pub fn attempt_within<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>
     let enclosing_expired: bool = DEADLINES.with(|d| {
         let mut d = d.borrow_mut();
         d.truncate(depth);
-        let now: Instant = Instant::now();
-        d.iter().any(|t| now >= *t)
+        expired(&d)
     });
     match result {
         Ok(v) => Ok(Some(v)),
         Err(PolyError::TimeLimit(m)) => {
-            if !enclosing_expired && Instant::now() >= deadline {
+            if !enclosing_expired && clock() >= deadline {
                 Ok(None)
             } else {
                 Err(PolyError::TimeLimit(m))
@@ -135,6 +201,21 @@ mod tests {
         assert_eq!(attempt(|| failed).unwrap(), None);
         let index: PolyResult<i32> = Err(PolyError::Index("out".to_string()));
         assert!(attempt(|| index).is_err());
+    }
+
+    #[test]
+    fn clock_runs() {
+        // the clock of the limits is not ahead of the monotonic time and goes on (the run delay is
+        // accounted at the switches of the scheduler: a hair back is allowed)
+        let started: f64 = clock();
+        let mut spin: u64 = 0;
+        for i in 0..2_000_000u64 {
+            spin = spin.wrapping_add(i * i);
+        }
+        assert!(spin > 0);
+        let later: f64 = clock();
+        assert!(later >= started - 0.05);
+        assert!(later <= monotonic() + 1e-9);
     }
 
     #[test]

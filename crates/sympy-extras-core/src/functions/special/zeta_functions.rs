@@ -273,6 +273,11 @@ fn dilogarithm_table() -> PolyResult<Vec<(Basic, Basic)>> {
 
 /// `PolyLog.eval`.
 fn polylog_eval(s: &Basic, z: &Basic) -> PolyResult<Basic> {
+    if matches!(z.head(), Head::NegativeInfinity) && is_true(s, Predicate::positive) {
+        // not SymPy's, which keeps polylog(s, -oo), a node which counts as a finite number in the limit of
+        // a product: polylog(s, -t) ~ -log(t)**s/gamma(s + 1)
+        return Ok(Basic::negative_oo());
+    }
     let one: Basic = Basic::one();
     if is_number(z) {
         if *z == one {

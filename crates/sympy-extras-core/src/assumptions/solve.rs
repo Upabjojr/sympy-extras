@@ -403,8 +403,185 @@ fn low_degree(f: &Basic, x: &Basic) -> PolyResult<bool> {
 }
 
 fn holds_at(formula: &Basic, values: &HashMap<Basic, Basic>, facts: &Facts) -> PolyResult<Truth> {
-    let instance: Basic = normalize(&xreplace_evaluated(formula, values)?)?;
+    let Some(instance) = instance(formula, values, Some(facts))? else {
+        return Ok(None);
+    };
     evaluate(&instance, facts)
+}
+
+/// The formula at the values, in normal form. A value which is known not
+/// to be real makes an inequality an error of the core (`I > 0`): an
+/// inequality among the conjuncts which cannot be written at the values
+/// does not hold there, and the formula is false; `None` when the
+/// inequality is deeper in the formula (`_instance`).
+fn instance(formula: &Basic, values: &HashMap<Basic, Basic>, facts: Option<&Facts>) -> PolyResult<Option<Basic>> {
+    let values: HashMap<Basic, Basic> = with_real_memberships(formula, values, facts)?;
+    match xreplace_evaluated(formula, &values).and_then(|b| normalize(&b)) {
+        Ok(b) => return Ok(Some(b)),
+        Err(PolyError::Type(_)) => {}
+        Err(e) => return Err(e),
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in conjuncts(formula) {
+        match xreplace_evaluated(&c, &values) {
+            Ok(b) => parts.push(b),
+            Err(PolyError::Type(_)) => {
+                if matches!(rel(&c), Some(RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le)) {
+                    return Ok(Some(boolean(false)));
+                }
+                return Ok(None);
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(normalize(&and_(&parts))?))
+}
+
+fn is_reals(s: &Basic) -> bool {
+    matches!(s.head(), Head::Reals)
+}
+
+fn symbol_name(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
+    }
+}
+
+/// The substitution with the memberships `Contains(x, Reals)` of the
+/// formula at the values added to it: `true` or `false` where the core
+/// knows, the exact condition for the value to be real where one is
+/// written (`a >= 0` for `sqrt(a)`), the membership of the value otherwise
+/// (`_with_real_memberships`).
+fn with_real_memberships(
+    formula: &Basic,
+    values: &HashMap<Basic, Basic>,
+    facts: Option<&Facts>,
+) -> PolyResult<HashMap<Basic, Basic>> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in formula.preorder() {
+        if !matches!(atom.head(), Head::Contains) || !is_reals(&atom.args()[1]) || rule.contains_key(&atom) {
+            continue;
+        }
+        let element: Basic = xreplace_evaluated(&atom.args()[0], values)?;
+        if element == atom.args()[0] || is_boolean(&element) {
+            continue;
+        }
+        let value: Basic = if is(&element, Predicate::real) == Some(true) {
+            boolean(true)
+        } else if is(&element, Predicate::extended_real) == Some(false) {
+            boolean(false)
+        } else {
+            let written: Option<Basic> = match facts {
+                Some(f) => real_condition(&element, f)?,
+                None => None,
+            };
+            written.unwrap_or_else(|| Basic::new(Head::Contains, vec![element.clone(), reals()]))
+        };
+        rule.insert(atom.clone(), value);
+    }
+    if rule.is_empty() {
+        return Ok(values.clone());
+    }
+    rule.extend(values.iter().map(|(k, v)| (k.clone(), v.clone())));
+    Ok(rule)
+}
+
+/// The exact condition on the parameters under which `e` is a real number,
+/// where one root tells it (`radical_real_condition`), the symbols which
+/// the facts make real taken for real numbers with the signs the facts
+/// give them; `None` when none is written (`_real_condition`).
+fn real_condition(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    let mut forward: HashMap<Basic, Basic> = HashMap::new();
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    for symbol in sorted_symbols(&e.free_symbols()) {
+        if !facts.real.contains(&symbol) || is(&symbol, Predicate::real) == Some(true) {
+            continue;
+        }
+        let predicate: Predicate = if evaluate(&normalize(&crate::core::relational::gt(&symbol, &int(0))?)?, facts)?
+            == Some(true)
+        {
+            Predicate::positive
+        } else if evaluate(&normalize(&crate::core::relational::lt(&symbol, &int(0))?)?, facts)? == Some(true) {
+            Predicate::negative
+        } else {
+            Predicate::real
+        };
+        let dummy: Basic = crate::core::symbol::Dummy::new(&symbol_name(&symbol), &[(predicate, true)]).0;
+        forward.insert(symbol.clone(), dummy.clone());
+        back.insert(dummy, symbol);
+    }
+    let Some(found) = crate::solvers::solvers::radical_real_condition(&xreplace_evaluated(e, &forward)?)? else {
+        return Ok(None);
+    };
+    Ok(Some(xreplace_evaluated(&found, &back)?))
+}
+
+/// The condition on the parameters under which the candidate `e` is a
+/// solution, for a candidate of which only the membership in the reals is
+/// not decided (`_real_where`).
+fn real_where(e: &Basic, x: &Basic, condition: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    let all: Vec<Basic> = conjuncts(condition);
+    let is_membership =
+        |c: &Basic| matches!(c.head(), Head::Contains) && c.args()[0] == *x && is_reals(&c.args()[1]);
+    if !all.iter().any(is_membership) {
+        return Ok(None);
+    }
+    let rest: Basic = and_(&all.iter().filter(|c| !is_membership(c)).cloned().collect::<Vec<Basic>>());
+    let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
+    if !is_true(&rest) && holds_at(&rest, &rule, facts)? != Some(true) {
+        return Ok(None);
+    }
+    real_condition(e, facts)
+}
+
+/// A candidate for a real solution: `None` when `e` is known not to be
+/// real for every value of its symbols under the facts, its real part when
+/// it is known to be real in a form which does not show it, `e` itself
+/// otherwise (`_real_form`).
+fn real_form(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    if is(e, Predicate::extended_real) == Some(false) {
+        return Ok(None);
+    }
+    let free: BTreeSet<Basic> = e.free_symbols();
+    let symbols: Vec<Basic> = free.iter().filter(|s| s.is_symbol()).cloned().collect();
+    if symbols.is_empty() || symbols.len() != free.len() || symbols.iter().any(|s| !facts.real.contains(s)) {
+        return Ok(Some(e.clone()));
+    }
+    let mut forward: HashMap<Basic, Basic> = HashMap::new();
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    for s in &symbols {
+        let predicate: Predicate = if is(s, Predicate::positive) == Some(true)
+            || evaluate(&normalize(&crate::core::relational::gt(s, &int(0))?)?, facts)? == Some(true)
+        {
+            Predicate::positive
+        } else if is(s, Predicate::negative) == Some(true)
+            || evaluate(&normalize(&crate::core::relational::lt(s, &int(0))?)?, facts)? == Some(true)
+        {
+            Predicate::negative
+        } else {
+            return Ok(Some(e.clone()));
+        };
+        let d: Basic = crate::core::symbol::Dummy::new(&symbol_name(s), &[(predicate, true)]).0;
+        forward.insert(s.clone(), d.clone());
+        back.insert(d, s.clone());
+    }
+    let signed: Basic = xreplace_evaluated(e, &forward)?;
+    if let Some(real) = is(&signed, Predicate::extended_real) {
+        return Ok(if real { Some(e.clone()) } else { None });
+    }
+    let parts = crate::timeout::attempt_within(timeout(), || {
+        crate::functions::elementary::complexes::as_real_imag(&signed, true, None)
+    })?
+    .flatten();
+    let Some((re_part, im_part)) = parts else {
+        return Ok(Some(e.clone()));
+    };
+    match is(&im_part, Predicate::zero) {
+        Some(false) => Ok(None),
+        Some(true) => Ok(Some(re_part.xreplace(&back))),
+        None => Ok(Some(e.clone())),
+    }
 }
 
 fn tiny(digits: usize) -> Rat {
@@ -524,15 +701,23 @@ fn not_real_where_condition_fails(e: &Basic, x: &Basic, condition: &Basic, facts
 fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts, formula: &Basic, real: bool) -> R {
     let mut kept: Vec<Basic> = Vec::new();
     let mut undecided: Vec<Basic> = Vec::new();
+    let mut conditional: Vec<(Basic, Basic)> = Vec::new();
     for e in elements {
-        if real && clearly_not_real(e)? {
-            continue;
+        let mut e: Basic = e.clone();
+        if real {
+            if clearly_not_real(&e)? {
+                continue;
+            }
+            let Some(real_form) = real_form(&e, facts)? else { continue };
+            e = real_form;
         }
+        let e: &Basic = &e;
         let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
         if !is_true(formula) {
-            let at_point: Basic = normalize(&xreplace_evaluated(formula, &rule)?)?;
-            if evaluate(&at_point, facts)? == Some(false) || numeric_root(&at_point)? == Some(false) {
-                continue;
+            if let Some(at_point) = instance(formula, &rule, None)? {
+                if evaluate(&at_point, facts)? == Some(false) || numeric_root(&at_point)? == Some(false) {
+                    continue;
+                }
             }
         }
         let value: Option<bool> = holds_at(condition, &rule, facts)?;
@@ -552,7 +737,12 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
                     kept.push(e.clone());
                 }
             }
-            None => undecided.push(e.clone()),
+            None => match real_where(e, x, condition, facts)? {
+                None => undecided.push(e.clone()),
+                Some(w) if is_true(&w) => kept.push(e.clone()),
+                Some(w) if is_false(&w) => {}
+                Some(w) => conditional.push((w, e.clone())),
+            },
             Some(false) => {}
         }
     }
@@ -561,6 +751,15 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
     } else {
         st::finite_set(&kept)
     };
+    let mut seen: Vec<Basic> = Vec::new();
+    for (where_, _) in &conditional {
+        if seen.contains(where_) {
+            continue;
+        }
+        seen.push(where_.clone());
+        let members: Vec<Basic> = conditional.iter().filter(|(w, _)| w == where_).map(|(_, e)| e.clone()).collect();
+        result = st::union(&[result, condition_set(x, where_, &st::finite_set(&members))?])?;
+    }
     if !undecided.is_empty() {
         result = st::union(&[result, condition_set(x, condition, &st::finite_set(&undecided))?])?;
     }
@@ -686,15 +885,33 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
     if matches!(dom.head(), Head::Reals) {
         if let Some(pox) = &polynomial_on_x {
             let facts_: Facts = facts.clone();
+            // (the parameters which the facts make real are real symbols while the kernels are inverted:
+            // the condition for a value of a kernel to be real is written with them, a >= 0 for sqrt(a))
+            let mut real_symbols: HashMap<Basic, Basic> = HashMap::new();
+            let mut plain_symbols: HashMap<Basic, Basic> = HashMap::new();
+            for parameter in sorted_symbols(&parameters) {
+                if facts.real.contains(&parameter) && is(&parameter, Predicate::real) != Some(true) {
+                    let real_symbol: Basic =
+                        crate::core::symbol::Dummy::new(&symbol_name(&parameter), &[(Predicate::real, true)]).0;
+                    real_symbols.insert(parameter.clone(), real_symbol.clone());
+                    plain_symbols.insert(real_symbol, parameter);
+                }
+            }
+            let with_real: Basic = xreplace_evaluated(formula, &real_symbols)?;
             let solver = |f: &Basic, v: &Basic| -> PolyResult<Option<Basic>> {
-                Ok(Some(univariate(f, v, &facts_, Some(&reals()))?))
+                let plain: Basic = xreplace_evaluated(f, &plain_symbols)?;
+                let solved: Basic = univariate(&plain, v, &facts_, Some(&reals()))?;
+                Ok(Some(xreplace_evaluated(&solved, &real_symbols)?))
             };
-            let decide = |c: &Basic| -> PolyResult<Option<bool>> { evaluate(&normalize(c)?, &facts_) };
+            let decide = |c: &Basic| -> PolyResult<Option<bool>> {
+                evaluate(&normalize(&xreplace_evaluated(c, &plain_symbols)?)?, &facts_)
+            };
             let transcendental: Option<Basic> = crate::timeout::attempt_within(timeout(), || {
-                crate::solvers::transcendental::solve_transcendental(formula, x, Some(&solver), Some(&decide), true)
+                crate::solvers::transcendental::solve_transcendental(&with_real, x, Some(&solver), Some(&decide), true)
             })?
             .flatten();
-            if let Some(mut t) = transcendental {
+            if let Some(t) = transcendental {
+                let mut t: Basic = xreplace_evaluated(&t, &plain_symbols)?;
                 if !is_true(pox) {
                     t = intersect(&[t, radicals(&solution_set(pox, x)?)?])?;
                 }
@@ -722,7 +939,25 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
             solving_domain = reals();
         } else {
             solving_domain = complexes();
-            if !(matches!(dom.head(), Head::Reals) && ordered_condition) {
+            if matches!(dom.head(), Head::Reals) && !ordered_condition {
+                // (the membership itself, not its truth by the flags of the unknown: Contains(x, Reals) is
+                // true of a real symbol x, and the candidates -sqrt(a), sqrt(a) of x**2 = a were not asked
+                // whether they are real. For an unknown with other flags, an integer k, and no domain
+                // given, the rule of the flags stands)
+                let other_flags: bool = match x.head() {
+                    Head::Symbol(d) | Head::Dummy(d, _) => d
+                        .given
+                        .iter()
+                        .any(|(p, _)| !matches!(p, Predicate::real | Predicate::commutative)),
+                    _ => false,
+                };
+                let member: Basic = if domain.is_some() || !other_flags {
+                    Basic::new(Head::Contains, vec![x.clone(), dom.clone()])
+                } else {
+                    membership(x, &dom)?
+                };
+                condition = and_(&[member, condition]);
+            } else if !matches!(dom.head(), Head::Reals) {
                 condition = and_(&[membership(x, &dom)?, condition]);
             }
         }

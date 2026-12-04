@@ -48,3 +48,27 @@ def test_solveset(i: int) -> None:
     got = outcome(lambda: rc.logic_call('transcendental', [Symbol('solveset'), r, x, d]))
     if got != 'SKIP':
         assert got == outcome(lambda: solveset(r, x, d)), (r, d)
+
+
+def _real_inverse_cases() -> list[tuple[Basic, Basic]]:
+    """The real kernels inverted at a value which is not known to be real
+    (sympy_extras/solvers/tests/test_real_inverse_conditions.py): the
+    solutions under the condition that it is real; the equations with a
+    root under a condition left unsolved."""
+    from sympy_extras.functions import Abs, LambertW, acosh, asin, atan, cosh, tanh
+    c, r = Symbol('c'), Symbol('r', real=True)
+    cases: list[tuple[Basic, Basic]] = []
+    for f in (log(x), exp(x), sqrt(x), x**Rational(1, 3), Integer(2)**x, sinh(x), cosh(x), tanh(x),
+              exp(2*x) - exp(x), sqrt(x) + x, log(x)**2):
+        cases += [(Eq(f, c), Reals), (Eq(f, r), Reals)]
+    for g in (asin, atan, acosh, Abs, LambertW):
+        cases += [(Eq(g(x), c), Reals), (Eq(g(x), c), Complexes)]
+    return cases + [(Eq(exp(2*x), c), Reals), (Eq(log(x), c), Complexes), (Eq(sinh(x**Rational(1, 3)), c), Complexes)]
+
+
+@pytest.mark.parametrize('i', range(len(_real_inverse_cases())))
+def test_real_inverse_conditions(i: int) -> None:
+    r, d = _real_inverse_cases()[i]
+    got = outcome(lambda: rc.logic_call('transcendental', [Symbol('solveset'), r, x, d]))
+    if got != 'SKIP':
+        assert got == outcome(lambda: solveset(r, x, d)), (r, d)

@@ -298,7 +298,7 @@ fn logarithmic_case(g: &MeijerG, coincident: &[usize]) -> PolyResult<Option<Basi
             return Ok(Some(v));
         }
     }
-    let direct: Basic = match hyperexpand_safely(&g.as_expr()?) {
+    let direct: Basic = match expand_function(g) {
         Ok(d) => d,
         Err(PolyError::Value(_)) => return Ok(None),
         Err(e) => return Err(e),
@@ -307,6 +307,85 @@ fn logarithmic_case(g: &MeijerG, coincident: &[usize]) -> PolyResult<Option<Basi
         return Ok(None);
     }
     Ok(Some(direct))
+}
+
+/// Whether the argument on the Riemann surface of the logarithm which
+/// `hyperexpand` gives `z` is its principal one for every value of the
+/// parameters: at most one factor which is not positive, and that one not
+/// a power (but an inverse); every factor is lifted by itself, so `-a` is
+/// `exp_polar(I*pi)*a` of argument `2*pi` for a negative `a`
+/// (`_principal_as_written`).
+fn principal_as_written(z: &Basic) -> bool {
+    if has_head(z, &|n| n.is_function(Function::ExpPolar) || n.is_function(Function::PolarLift)) {
+        return true;
+    }
+    let mut unknown: usize = 0;
+    for factor in crate::core::expr::factors_of(z) {
+        if is(&factor, Predicate::positive) == Some(true) {
+            continue;
+        }
+        if matches!(factor.head(), Head::Pow) {
+            let (base, exponent) = (&factor.args()[0], &factor.args()[1]);
+            if is(base, Predicate::positive) == Some(true) && is(exponent, Predicate::extended_real) == Some(true) {
+                continue;
+            }
+            if *exponent != int(-1) {
+                return false;
+            }
+        }
+        unknown += 1;
+    }
+    unknown <= 1
+}
+
+/// `hyperexpand` of the G-function (without its prefactor), on the
+/// principal sheet of its argument: an argument whose lift is not the
+/// principal one for every value of the parameters is a symbol while the
+/// function is expanded, and put back in the result (the bug: the integral
+/// of `1/(t**2 - a)` over `(0, 1)` came out negative for `-1 < a < 0`)
+/// (`_expand_function`).
+fn expand_function(g: &MeijerG) -> R {
+    if principal_as_written(&g.z) {
+        return hyperexpand_safely(&g.as_expr()?);
+    }
+    let w: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+    let at_symbol: Basic = crate::functions::special::hyper::meijerg(&g.an, &g.ap, &g.bm, &g.bq, &w)?;
+    let expanded: Basic = hyperexpand_safely(&at_symbol)?;
+    if has_meijerg(&expanded) {
+        // not expanded: the function as it is written, for the callers
+        return g.as_expr();
+    }
+    // (the polar numbers hyperexpand leaves in sums are their projections)
+    let rule: HashMap<Basic, Basic> = std::iter::once((w, g.z.clone())).collect();
+    crate::integrals::marichev::projected_sums(&crate::core::function::xreplace_evaluated(&expanded, &rule)?)
+}
+
+/// The assumptions with `|arg z| < pi`, off the cut of the G-function.
+fn principal_sheet(z: &Basic, assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let argument: Basic = abs_(&crate::functions::elementary::argument::arg(z)?)?;
+    let mut principal: Vec<Basic> = vec![crate::core::relational::lt(&argument, &Basic::pi())?];
+    principal.extend(assumptions.iter().cloned());
+    Ok(principal)
+}
+
+/// Whether the expansions for `|z| < 1` and for `|z| > 1` agree numerically
+/// on both sides of the circle, off the cut of the G-function
+/// (`_same_on_both_sides`): samples of the parameters under the assumptions
+/// alone may all lie where `z` is negative, or on one side.
+fn same_on_both_sides(small: &Basic, large: &Basic, z: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    if has_hyper(small) || has_hyper(large) {
+        return Ok(false);
+    }
+    let small: Basic = crate::integrals::marichev::projected_sums(small)?;
+    let large: Basic = crate::integrals::marichev::projected_sums(large)?;
+    let principal: Vec<Basic> = principal_sheet(z, assumptions)?;
+    let modulus: Basic = abs_(z)?;
+    let mut inside: Vec<Basic> = vec![crate::core::relational::lt(&modulus, &int(1))?];
+    inside.extend(principal.iter().cloned());
+    let mut outside: Vec<Basic> = vec![crate::core::relational::gt(&modulus, &int(1))?];
+    outside.extend(principal);
+    Ok(crate::integrals::conditions::numerically_equal(&small, &large, &inside, 3)?
+        && crate::integrals::conditions::numerically_equal(&small, &large, &outside, 3)?)
 }
 
 fn hyperexpand_safely(e: &Basic) -> R {
@@ -382,7 +461,7 @@ fn plain(value: Basic) -> ConditionalValue {
 /// `1/z`, a `Piecewise` of both on the unit circle (`expand_meijerg`).
 pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<ConditionalValue>> {
     let fallback = |g: &MeijerG| -> PolyResult<Option<ConditionalValue>> {
-        let expanded: Basic = match hyperexpand_safely(&g.as_expr()?) {
+        let expanded: Basic = match expand_function(g) {
             Ok(x) => x,
             Err(PolyError::Value(_)) => return Ok(None),
             Err(e) => return Err(e),
@@ -435,7 +514,7 @@ pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<C
             let small = slater_series(g)?;
             let large = slater_series(&g.reflected()?)?;
             let (Some(small), Some(large)) = (small, large) else {
-                let expanded: Basic = match hyperexpand_safely(&g.as_expr()?) {
+                let expanded: Basic = match expand_function(g) {
                     Ok(x) => x,
                     Err(PolyError::Value(_)) => return Ok(None),
                     Err(e) => return Err(e),
@@ -446,6 +525,14 @@ pub fn expand_meijerg(g: &MeijerG, assumptions: &[Basic]) -> PolyResult<Option<C
                 return Ok(Some(plain(m2(&g.prefactor, &expanded)?)));
             };
             let (small, large) = (hyperexpand_safely(&small)?, hyperexpand_safely(&large)?);
+            if !principal_as_written(&g.z) && same_on_both_sides(&small, &large, &g.z, assumptions)? {
+                // the expansion of the function at a symbol and the series in 1/z, which agree on the
+                // principal sheet on both sides of the circle: one formula, the series' one unless the
+                // other is real as written
+                let principal: Vec<Basic> = principal_sheet(&g.z, assumptions)?;
+                let choice: Option<Basic> = real_choice(&small, &large, &principal)?;
+                return Ok(Some(plain(m2(&g.prefactor, &choice.unwrap_or(large))?)));
+            }
             if same(&small, &large, assumptions)? {
                 if let Some(choice) = real_choice(&small, &large, assumptions)? {
                     return Ok(Some(plain(m2(&g.prefactor, &choice)?)));

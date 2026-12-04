@@ -1116,7 +1116,7 @@ fn has_branch_of(f: &Basic, x: &Basic) -> bool {
 
 /// `re(u)` or `im(u)`, left unevaluated when its expansion goes through
 /// the polar form of `u` (`_part`).
-fn part(u: &Basic, imaginary: bool) -> R {
+pub(crate) fn part(u: &Basic, imaginary: bool) -> R {
     use crate::functions::elementary::complexes as c;
     let expanded: Basic = if imaginary { c::im(u)? } else { c::re(u)? };
     let polar: bool = expanded

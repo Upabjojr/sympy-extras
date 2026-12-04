@@ -5059,6 +5059,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         None => none(),
                     }
                 }
+                "satisfiable_region" => truth(cd::satisfiable_region(a[1].args(), a[2].args()).map_err(e)?),
                 "verdict" => truth(cd::numerical_verdict(&a[1], &a[2], a[3].args(), &a[4], small(&a[5])?).map_err(e)?),
                 "equal" => truth(Some(
                     cd::numerically_equal(&a[1], &a[2], a[3].args(), small(&a[4])?).map_err(e)?,
@@ -6848,6 +6849,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             };
             found.unwrap_or_else(none)
         }
+        "fourier_series_sum" => {
+            // (term, k, lower) -> an expression or NONE
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            sympy_extras_core::concrete::fouriersums::fourier_series_sum(&a[0], &a[1], &a[2])
+                .map_err(e)?
+                .unwrap_or_else(none)
+        }
         "eulersums" => {
             // (euler_sum, p, q) | (polygamma_series, term, n, lower) |
             // (polygamma_integral_representation, term, n) -> an expression or NONE
@@ -7466,6 +7474,68 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 _ => value(rs::residue_integral(&a[1], &a[2], &a[3], &a[4], assumptions).map_err(e)?),
             }
+        }
+        "logarithmic" => {
+            // (by_parts, f, x, Tuple(sample)) | (rational, f, x, logarithms, Tuple(sample)) | (infinity, F, x,
+            // Tuple(sample)) | (point, F, x, point, direction, Tuple(sample)) -> the expression or NONE; a sample
+            // is a Tuple of Tuple(symbol, value) pairs, NONE for none
+            use sympy_extras_core::integrals::logarithmic as lg;
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let is_none = |b: &Basic| b.to_string() == "NONE";
+            let sample = |b: &Basic| -> Option<Vec<(Basic, Basic)>> {
+                if is_none(b) {
+                    return None;
+                }
+                Some(
+                    b.args()
+                        .iter()
+                        .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                        .collect(),
+                )
+            };
+            let found = match a[0].to_string().as_str() {
+                "by_parts" => {
+                    let s = sample(&a[3]);
+                    lg::logarithm_times_rational(&a[1], &a[2], s.as_deref()).map_err(e)?
+                }
+                "rational" => {
+                    let s = sample(&a[4]);
+                    let logarithms: bool = matches!(a[3].head(), Head::BooleanTrue);
+                    lg::rational_antiderivative(&a[1], &a[2], logarithms, s.as_deref()).map_err(e)?
+                }
+                "infinity" => {
+                    let s = sample(&a[3]);
+                    lg::limit_at_infinity(&a[1], &a[2], s.as_deref()).map_err(e)?
+                }
+                "point" => {
+                    let s = sample(&a[5]);
+                    lg::limit_at_point(&a[1], &a[2], &a[3], &a[4].to_string(), s.as_deref()).map_err(e)?
+                }
+                other => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "unknown logarithmic op {}",
+                        other
+                    )))
+                }
+            };
+            found.unwrap_or_else(none)
+        }
+        "elliptickernels" => {
+            // (antiderivative, f, x) | (integral, f, x, a, b) | (beta, f, x, a, b) -> the expression or NONE
+            use sympy_extras_core::integrals::elliptickernels as ek;
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let found = match a[0].to_string().as_str() {
+                "antiderivative" => ek::kernel_antiderivative(&a[1], &a[2]).map_err(e)?,
+                "integral" => ek::kernel_integral(&a[1], &a[2], &a[3], &a[4]).map_err(e)?,
+                "beta" => ek::beta_weight_integral(&a[1], &a[2], &a[3], &a[4]).map_err(e)?,
+                other => {
+                    return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                        "unknown elliptickernels op {}",
+                        other
+                    )))
+                }
+            };
+            found.unwrap_or_else(none)
         }
         "definite" => {
             // (verify, value, f, x, a, b, Tuple(assumptions), samples, Tuple(inside)) -> True | False | NONE;

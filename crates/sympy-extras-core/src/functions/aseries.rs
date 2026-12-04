@@ -552,6 +552,12 @@ fn bessel_aseries(f: &Basic, g: Function, n: i64, args0: &[Basic], x: &Basic) ->
             all.push(o);
             crate::core::mul::mul(&[exp(&crate::core::mul::neg(z)?)?, half_pi, crate::core::add::add(&all)?])
         }
+        // exp(-z)*besseli(nu, z) = (1 + ...)/sqrt(2*pi*z) (DLMF 10.40.1). SymPy 1.14 has the factor
+        // sqrt(pi/2) of besselk here: its limit of sqrt(x)*exp(-x)*besseli(1, x) at oo is sqrt(pi/2)
+        Function::BesselIs => {
+            let factor: Basic = d2(&Basic::one(), &pw(&m2(&int(2), &Basic::pi())?, &rational(1, 2)?)?)?;
+            a2(&m2(&factor, &crate::core::add::add(&terms)?)?, &o)
+        }
         _ => a2(&m2(&half_pi, &crate::core::add::add(&terms)?)?, &o),
     }
 }

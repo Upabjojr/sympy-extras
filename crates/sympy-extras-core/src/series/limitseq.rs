@@ -602,9 +602,13 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
                 undecided = true;
                 continue;
             };
-            let limit_value: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
-            rules.insert(node.clone(), m2(&moving.factor, &limit_value)?);
-            values.push((limit_value, moving.value));
+            let mut pieces: Vec<Basic> = Vec::new();
+            for piece in moving {
+                let limit_value: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
+                pieces.push(m2(&piece.factor, &limit_value)?);
+                values.push((limit_value, piece.value));
+            }
+            rules.insert(node.clone(), crate::core::add::add(&pieces)?);
             continue;
         }
         if lower.has(n) || f.has(n) || has_sum(&f) || !upper.has(n) || is(&lower, Predicate::integer) != Some(true) {
@@ -614,6 +618,16 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
         if !limit_inf(&upper, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity)) {
             undecided = true;
             continue;
+        }
+        // a trigonometric series with a closed form (a Fourier series of a Bernoulli polynomial): its
+        // convergence is not decided below with a symbol in the frequency, and it has no other closed form
+        if let Some(series) = crate::concrete::fouriersums::fourier_series_sum(&f, &k, &lower)? {
+            if !has_infinities(&series) {
+                let constant: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
+                rules.insert(node.clone(), constant.clone());
+                values.push((constant, series));
+                continue;
+            }
         }
         let verdict: Option<bool> = convergent(&f, &k, &lower)?;
         match verdict {
@@ -663,28 +677,190 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
     })
 }
 
+fn has_infinities(e: &Basic) -> bool {
+    e.preorder().iter().any(|p| {
+        matches!(p.head(), Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN)
+    })
+}
+
 /// `Sum(f, (k, lower, upper))` whose summand or lower limit has `n`, as a
-/// factor times a convergent sequence; `None` when it is not found
+/// sum of factors times convergent sequences; `None` when it is not found
 /// (`_moving_sum`). The terms of a convergent series between two limits
 /// which tend to infinity tend to 0 (Cauchy's criterion); a Riemann sum
-/// tends to an integral (`riemann_sum`); a sum of nearly equal terms is
-/// their number times one of them (`squeezed_sum`).
-fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
+/// tends to an integral (`riemann_sum`), with real parameters in the
+/// integrand when it is continuous at every value of them; a Riemann sum
+/// with waves (`oscillating_sum`); a sum of nearly equal terms is their
+/// number times one of them (`squeezed_sum`).
+fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<Vec<MovingSum>>> {
     if k == n || lower.free_symbols().contains(k) || upper.free_symbols().contains(k) {
         return Ok(None);
     }
     let infinite =
         |e: &Basic| -> PolyResult<bool> { Ok(limit_inf(e, n)?.is_some_and(|l| matches!(l.head(), Head::Infinity))) };
     if !f.has(n) && infinite(lower)? && infinite(upper)? && convergent(f, k, &Basic::one())? == Some(true) {
-        return Ok(Some(MovingSum {
+        return Ok(Some(vec![MovingSum {
             factor: Basic::one(),
             value: Basic::zero(),
-        }));
+        }]));
     }
     if let Some(found) = riemann_sum(f, k, lower, upper, n)? {
-        return Ok(Some(found));
+        return Ok(Some(vec![found]));
     }
-    squeezed_sum(f, k, lower, upper, n)
+    if let Some(waves) = oscillating_sum(f, k, lower, upper, n)? {
+        return Ok(Some(waves));
+    }
+    Ok(squeezed_sum(f, k, lower, upper, n)?.map(|found| vec![found]))
+}
+
+/// Whether `node` is a sine or cosine of `alpha*k + beta` with a real
+/// `alpha` which has neither `k` nor `n` and is not the number zero, and a
+/// real `beta` without `k` and `n` (`_is_fast_wave`).
+fn is_fast_wave(node: &Basic, k: &Basic, n: &Basic) -> PolyResult<bool> {
+    if !node.is_function(Function::Sin) && !node.is_function(Function::Cos) {
+        return Ok(false);
+    }
+    let argument: &Basic = &node.args()[0];
+    if !argument.free_symbols().contains(k) {
+        return Ok(false);
+    }
+    let alpha: Basic = crate::core::function::diff(argument, &[(k.clone(), 1)])?;
+    let beta: Basic = subs(argument, k, &Basic::zero())?;
+    if alpha.has(k)
+        || alpha.has(n)
+        || is(&alpha, Predicate::real) != Some(true)
+        || beta.has(n)
+        || is(&beta, Predicate::real) != Some(true)
+    {
+        return Ok(false);
+    }
+    let zero: Option<bool> = is(&alpha, Predicate::zero);
+    if zero == Some(true) || (zero.is_none() && alpha.free_symbols().is_empty()) {
+        return Ok(false);
+    }
+    Ok(expanded(&s2(&s2(argument, &m2(&alpha, k)?)?, &beta)?)? == Basic::zero())
+}
+
+/// The mean of `sin(alpha*k + beta)` or `cos(alpha*k + beta)` over the
+/// integers `k`: 0 when `alpha` is no multiple of `2*pi`, the constant
+/// value of the wave at a multiple; with a symbol in `alpha` the two
+/// cases; `None` when it is not decided which holds for a number
+/// (`_mean_of_wave`).
+fn mean_of_wave(wave: &crate::concrete::fouriersums::Wave) -> OptR {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let constant: Basic = if wave.sine { sin(&wave.beta)? } else { cos(&wave.beta)? };
+    let half: Basic = sin(&d2(&wave.alpha, &Basic::int(2))?)?;
+    match is(&half, Predicate::zero) {
+        Some(true) => return Ok(Some(constant)),
+        Some(false) => return Ok(Some(Basic::zero())),
+        None => {}
+    }
+    if wave.alpha.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    if constant == Basic::zero() {
+        return Ok(Some(Basic::zero()));
+    }
+    let condition: Basic = crate::core::relational::eq(&half, &Basic::zero())?;
+    Ok(Some(crate::functions::elementary::piecewise::piecewise(&[
+        (constant, condition),
+        (Basic::zero(), crate::core::logic::true_()),
+    ])?))
+}
+
+/// A Riemann sum with waves (`_oscillating_sum`): `f` a polynomial in sines
+/// and cosines of `alpha*k + beta` (`alpha` real, without `n`) and in
+/// `(-1)**k` whose coefficients are summands of Riemann sums; the products
+/// of waves are written as sums of waves `w`, and `sum(w(k)*g(k/n))/n`
+/// tends to `mean(w)*integral(g)` (Abel's summation: the wave less its mean
+/// has bounded partial sums). `None` when `f` is not of this kind.
+fn oscillating_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<Vec<MovingSum>>> {
+    use crate::concrete::fouriersums::{alternating_sign, waves_of_product};
+    let mut trigonometric: Vec<Basic> = Vec::new();
+    let mut alternating: Vec<Basic> = Vec::new();
+    for node in f.preorder() {
+        if (node.is_function(Function::Sin) || node.is_function(Function::Cos))
+            && !trigonometric.contains(&node)
+            && is_fast_wave(&node, k, n)?
+        {
+            trigonometric.push(node);
+        } else if matches!(node.head(), Head::Pow)
+            && !alternating.contains(&node)
+            && !node.has(n)
+            && alternating_sign(&node, k)?.is_some()
+        {
+            alternating.push(node);
+        }
+    }
+    trigonometric.sort_by_cached_key(|node| node.to_string());
+    alternating.sort_by_cached_key(|node| node.to_string());
+    let waves: Vec<Basic> = trigonometric.into_iter().chain(alternating).collect();
+    if waves.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<Basic> = waves.iter().map(|_| crate::core::symbol::Dummy::new("w", &[]).0).collect();
+    let hidden: std::collections::HashMap<Basic, Basic> =
+        waves.iter().cloned().zip(names.iter().cloned()).collect();
+    let shown: std::collections::HashMap<Basic, Basic> =
+        names.iter().cloned().zip(waves.iter().cloned()).collect();
+    let polynomial: Basic = expanded(&crate::core::function::xreplace_evaluated(f, &hidden)?)?;
+    let terms: Vec<Basic> = if polynomial.is_add() { polynomial.args().to_vec() } else { vec![polynomial] };
+    let mut by_monomial: Vec<(Basic, Basic)> = Vec::new();
+    for term in terms {
+        let mut coefficient: Vec<Basic> = Vec::new();
+        let mut monomial: Vec<Basic> = Vec::new();
+        for factor in crate::core::expr::factors_of(&term) {
+            if names.iter().any(|w| factor.has(w)) {
+                monomial.push(factor);
+            } else {
+                coefficient.push(factor);
+            }
+        }
+        let monomial: Basic = crate::core::mul::mul(&monomial)?;
+        if !is_monomial_in(&monomial, &names)? {
+            return Ok(None);
+        }
+        let coefficient: Basic = crate::core::mul::mul(&coefficient)?;
+        match by_monomial.iter_mut().find(|(m, _)| *m == monomial) {
+            Some(entry) => entry.1 = a2(&entry.1, &coefficient)?,
+            None => by_monomial.push((monomial, coefficient)),
+        }
+    }
+    let mut found: Vec<MovingSum> = Vec::new();
+    for (monomial, h) in by_monomial {
+        if h == Basic::zero() {
+            continue;
+        }
+        let mut factors: Vec<Basic> = Vec::new();
+        for factor in crate::core::expr::factors_of(&monomial) {
+            let factor: Basic = crate::core::function::xreplace_evaluated(&factor, &shown)?;
+            if factor != Basic::one() {
+                factors.push(factor);
+            }
+        }
+        let Some(product) = waves_of_product(&factors, k)? else { return Ok(None) };
+        let mut means: Vec<Basic> = Vec::new();
+        for (weight, wave) in product {
+            match wave {
+                None => means.push(weight),
+                Some(wave) => {
+                    let Some(mean) = mean_of_wave(&wave)? else { return Ok(None) };
+                    means.push(m2(&weight, &mean)?);
+                }
+            }
+        }
+        let mean_value: Basic = crate::core::add::add(&means)?;
+        let Some(data) = riemann_data(&h, k, lower, upper, n)? else { return Ok(None) };
+        if mean_value == Basic::zero() && data.proper {
+            found.push(MovingSum { factor: data.factor, value: Basic::zero() });
+            continue;
+        }
+        let Some(value) = riemann_value(&data)? else { return Ok(None) };
+        found.push(MovingSum { factor: data.factor, value: m2(&mean_value, &value)? });
+    }
+    if found.is_empty() {
+        found.push(MovingSum { factor: Basic::one(), value: Basic::zero() });
+    }
+    Ok(Some(found))
 }
 
 /// A sum of terms which are equal up to a relative error which vanishes
@@ -750,6 +926,25 @@ fn is_real_number(e: &Basic) -> bool {
 /// `a <= b` and `g` continuous on a neighbourhood of `[a, b]` (on `[a, b]`
 /// when every `k/n` lies in it).
 fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
+    let Some(data) = riemann_data(f, k, lower, upper, n)? else { return Ok(None) };
+    let Some(value) = riemann_value(&data)? else { return Ok(None) };
+    Ok(Some(MovingSum { factor: data.factor, value }))
+}
+
+/// A summand `f(k, n) = factor(n)*g(k/n)/n` whose sums over the points
+/// `k/n` tend to `factor` times the integral of `g` over `(a, b)`; `proper`
+/// when `g` is continuous on the closed interval (`_RiemannData`).
+struct RiemannData {
+    factor: Basic,
+    g: Basic,
+    x: Basic,
+    a: Basic,
+    b: Basic,
+    proper: bool,
+}
+
+/// The Riemann sum of `moving_sum`, before its integral (`_riemann_data`).
+fn riemann_data(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<RiemannData>> {
     let (Some(a), Some(b)) = (limit_inf(&d2(lower, n)?, n)?, limit_inf(&d2(upper, n)?, n)?) else {
         return Ok(None);
     };
@@ -774,7 +969,12 @@ fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) ->
     let Some((factor, g)) = split else {
         return Ok(None);
     };
-    if g.free_symbols().iter().any(|s| *s != x) {
+    // real parameters: the sums converge at every value of them when g is continuous in x at every one
+    let parameters: bool = g.free_symbols().iter().any(|s| *s != x);
+    let real_symbol = |s: &Basic| {
+        matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)) && is(s, Predicate::real) == Some(true)
+    };
+    if g.free_symbols().iter().any(|s| *s != x && !real_symbol(s)) {
         return Ok(None);
     }
     // the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
@@ -796,21 +996,29 @@ fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) ->
     let continuous: Option<bool> = crate::timeout::attempt_within(budget(), || {
         crate::assumptions::analysis::continuous_on(&g, &x, &domain)
     })?;
-    if continuous != Some(true) && !improper_riemann_sum(&g, &x, &a, &b, &below, &above)? {
-        return Ok(None);
+    let mut proper: bool = true;
+    if continuous != Some(true) {
+        if parameters || !improper_riemann_sum(&g, &x, &a, &b, &below, &above)? {
+            return Ok(None);
+        }
+        proper = false;
     }
+    Ok(Some(RiemannData { factor, g, x, a, b, proper }))
+}
+
+/// The integral of the Riemann sum, `None` when it is not found (or is not
+/// finite) (`_riemann_value`).
+fn riemann_value(data: &RiemannData) -> OptR {
+    let (g, x, a, b) = (&data.g, &data.x, &data.a, &data.b);
     if a == b {
-        return Ok(Some(MovingSum {
-            factor,
-            value: Basic::zero(),
-        }));
+        return Ok(Some(Basic::zero()));
     }
     let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
         crate::integrals::definite::definite_integral(
-            &g,
-            &x,
-            &a,
-            &b,
+            g,
+            x,
+            a,
+            b,
             &[],
             &crate::integrals::definite::Options::default(),
         )
@@ -818,14 +1026,17 @@ fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) ->
     let Some(value) = value else {
         return Ok(None);
     };
-    if crate::integrals::definite::is_unevaluated(&value)
-        || value.has(&x)
-        || !crate::core::assumptions::is_number(&value)
-        || is(&value, Predicate::finite) != Some(true)
-    {
+    if crate::integrals::definite::is_unevaluated(&value) || value.has(x) || has_infinities(&value) {
         return Ok(None);
     }
-    Ok(Some(MovingSum { factor, value }))
+    if g.free_symbols().iter().any(|s| s != x) {
+        // the integral of a function which is continuous on [a, b] at every value of the parameters
+        return Ok(if data.proper { Some(value) } else { None });
+    }
+    if !crate::core::assumptions::is_number(&value) || is(&value, Predicate::finite) != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(value))
 }
 
 /// Whether the sums of `g(k/n)/n` over the points `k/n` from `a + below/n`
@@ -1057,10 +1268,34 @@ fn limit_with_constants(sums: &Sums, n: &Basic, trials: usize, depth: usize) -> 
     Ok(None)
 }
 
+/// The limit of `Sum(f(k), (k, a, n))` by itself when it is a
+/// trigonometric series with a closed form (`_fourier_series`):
+/// `Sum(cos(k*x)/k, (k, 1, n))` tends to `-log(2*abs(sin(x/2)))`, and to
+/// infinity where `x` is a multiple of `2*pi`.
+fn fourier_series(expr: &Basic, n: &Basic) -> OptR {
+    if !matches!(expr.head(), Head::Sum) {
+        return Ok(None);
+    }
+    let lims = crate::concrete::expr_with_limits::limits(expr);
+    if lims.len() != 1 {
+        return Ok(None);
+    }
+    let (k, lower, upper) = &lims[0];
+    let function: &Basic = &expr.args()[0];
+    if upper != n || function.has(n) || k == n {
+        return Ok(None);
+    }
+    crate::concrete::fouriersums::fourier_series_sum(function, k, lower)
+}
+
 fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
     let mut expr: Basic = expr.clone();
     if has_sum(&expr) {
-        // not SymPy's: the sums which are factors by their last terms
+        // not SymPy's: a trigonometric series by itself, with the cases where it diverges
+        if let Some(series) = fourier_series(&expr, n)? {
+            return Ok(Some(series));
+        }
+        // the sums which are factors by their last terms
         if let Some(equivalent) = asymptotic_factors(&expr, n)? {
             if !has_sum(&equivalent) {
                 if let Some(result) = limit_inf(&crate::simplify::gammasimp::gammasimp_generic(&equivalent)?, n)? {

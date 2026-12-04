@@ -1,0 +1,545 @@
+//! Port of `sympy_extras/integrals/parameterline.py`: the line of a real
+//! parameter cut where an integral changes its nature.
+//!
+//! `Integral(f, (x, a, b))` with one real parameter `p` in an integrand
+//! built from polynomials by rational powers and logarithms, over a range
+//! with numeric ends, is one analytic function of `p` on each interval in
+//! which the singularities of `f` keep their position against the range.
+//! The singularities are zeros in `x` of polynomials `P(x, p)`, and their
+//! position changes only at the real roots in `p` of `P(a, p)` and
+//! `P(b, p)` (a zero crosses a finite end), of the discriminant of `P` in
+//! `x` (two zeros meet), of the leading coefficient of `P` in `x` (a zero
+//! goes to infinity) and of the resultant in `x` of two of the polynomials
+//! (zeros of different factors meet). These roots are the *cuts*
+//! ([`parameter_line`]): between two consecutive cuts one sample decides
+//! the divergence in the whole interval. The line is the list of the
+//! *cells*, the open intervals and the cuts in turn, each with rational
+//! samples ([`Cell`]).
+//!
+//! Reference: G. E. Collins, Quantifier elimination for real closed fields
+//! by cylindrical algebraic decomposition, LNCS 33 (1975): the projection
+//! which keeps the roots delineable.
+
+#![allow(clippy::mutable_key_type)]
+
+use crate::core::basic::{Basic, Function, Head};
+use crate::core::logic::{and_, or_};
+use crate::core::relational as rl;
+use crate::error::{PolyError, PolyResult};
+use crate::numbers::{denom, numer, Int, Rat};
+use crate::polys::polytools::{Poly, PolyOrExpr};
+
+type R = PolyResult<Basic>;
+
+/// The cuts beyond which the line is not built (`_MAX_CUTS`).
+const MAX_CUTS: usize = 12;
+
+/// The degree in the parameter beyond which a polynomial of cuts is not
+/// solved (`_MAX_DEGREE`).
+const MAX_DEGREE: i64 = 24;
+
+fn number(q: &Rat) -> Basic {
+    Basic::from_rational(q.clone())
+}
+
+fn fraction(p: i64, q: i64) -> Rat {
+    crate::numbers::rat(p, q)
+}
+
+/// The errors after which the Python gives up (`BasePolynomialError`,
+/// `ValueError`, `TypeError`, `NotImplementedError`): a time limit and a
+/// gap of the port go on.
+fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Ok(v) => Ok(Some(v)),
+        Err(PolyError::TimeLimit(m)) => Err(PolyError::TimeLimit(m)),
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            Err(PolyError::NotImplemented(m))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+/// A cell of the line of a parameter: the open interval between the cuts
+/// `lower` and `upper` (`None` for an infinite side), with rational
+/// `samples` inside, or the cut `point` itself (`Cell`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub lower: Option<Basic>,
+    pub upper: Option<Basic>,
+    pub point: Option<Basic>,
+    pub samples: Vec<Basic>,
+}
+
+impl Cell {
+    /// The cell as a condition on the parameter.
+    pub fn condition(&self, p: &Basic) -> R {
+        if let Some(point) = &self.point {
+            return rl::eq(p, point);
+        }
+        let mut parts: Vec<Basic> = Vec::new();
+        if let Some(lower) = &self.lower {
+            parts.push(rl::gt(p, lower)?);
+        }
+        if let Some(upper) = &self.upper {
+            parts.push(rl::lt(p, upper)?);
+        }
+        Ok(and_(&parts))
+    }
+
+    /// A value of the parameter in the cell: the cut, or the first sample.
+    pub fn value(&self) -> Basic {
+        match &self.point {
+            Some(point) => point.clone(),
+            None => self.samples[0].clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for Cell {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(point) = &self.point {
+            return write!(f, "Cell({})", point);
+        }
+        let lower: String = self.lower.as_ref().map_or_else(|| "-oo".to_string(), |l| l.to_string());
+        let upper: String = self.upper.as_ref().map_or_else(|| "oo".to_string(), |u| u.to_string());
+        write!(f, "Cell({}, {})", lower, upper)
+    }
+}
+
+/// The cuts of the line of the `parameter` in their order, its `cells`
+/// (the intervals and the cuts in turn, `2*len(cuts) + 1` of them) and the
+/// `polynomials` in the variable and the parameter whose zeros are the
+/// singularities of the integrand (`ParameterLine`).
+#[derive(Clone, Debug)]
+pub struct ParameterLine {
+    pub parameter: Basic,
+    pub cuts: Vec<Basic>,
+    pub cells: Vec<Cell>,
+    pub polynomials: Vec<Basic>,
+}
+
+/// The polynomials in `x` from which `f` is built by sums, products,
+/// rational powers and logarithms: those whose zeros can be singularities
+/// of `f` (the bases of the powers which are not positive integers, the
+/// arguments of the logarithms) and the others; `None` when `f` is built
+/// otherwise (`singular_polynomials`).
+pub fn singular_polynomials(f: &Basic, x: &Basic) -> Option<(Vec<Basic>, Vec<Basic>)> {
+    fn walk(e: &Basic, x: &Basic, critical: bool, singular: &mut Vec<Basic>, regular: &mut Vec<Basic>) -> bool {
+        if !e.has(x) {
+            return true;
+        }
+        let polynomial: bool = crate::core::expr::polynomial_like(
+            e,
+            std::slice::from_ref(x),
+            crate::core::expr::PolynomialKind::Polynomial,
+        ) == Some(true);
+        if polynomial {
+            let target: &mut Vec<Basic> = if critical { singular } else { regular };
+            if !target.contains(e) {
+                target.push(e.clone());
+            }
+            return true;
+        }
+        match e.head() {
+            Head::Add | Head::Mul => e.args().iter().all(|part| walk(part, x, critical, singular, regular)),
+            Head::Pow => {
+                let exponent: &Basic = &e.args()[1];
+                let Some(value) = exponent.as_rational().filter(|_| exponent.is_number_node()) else {
+                    return false;
+                };
+                let positive_integer: bool = denom(value) == Int::ONE && numer(value) > Int::ZERO;
+                walk(&e.args()[0], x, critical || !positive_integer, singular, regular)
+            }
+            _ if e.is_function(Function::Log) => walk(&e.args()[0], x, true, singular, regular),
+            _ => false,
+        }
+    }
+    let mut singular: Vec<Basic> = Vec::new();
+    let mut regular: Vec<Basic> = Vec::new();
+    if !walk(f, x, false, &mut singular, &mut regular) {
+        return None;
+    }
+    let others: Vec<Basic> = regular.into_iter().filter(|u| !singular.contains(u)).collect();
+    Some((singular, others))
+}
+
+/// Whether the polynomial has rational coefficients (`domain='QQ'`).
+fn rational_domain(poly: &Poly) -> bool {
+    poly.domain.params.is_empty() && !poly.domain.fraction
+}
+
+/// `e` as a polynomial in `p` with rational coefficients, when it is one
+/// and not zero (`_univariate`).
+fn univariate(e: &Basic, p: &Basic) -> PolyResult<Option<Poly>> {
+    if e.free_symbols().iter().any(|s| s != p) {
+        return Ok(None);
+    }
+    let Some(poly) = soft(Poly::new(e, std::slice::from_ref(p)))? else {
+        return Ok(None);
+    };
+    if !rational_domain(&poly) || poly.is_zero() {
+        return Ok(None);
+    }
+    Ok(Some(poly))
+}
+
+/// The irreducible factors of `u` over the rationals, as polynomials in `x`
+/// and `p`; `None` when `u` is not such a polynomial (`_factors`).
+fn factors(u: &Basic, x: &Basic, p: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    if u.free_symbols().iter().any(|s| s != x && s != p) {
+        return Ok(None);
+    }
+    let Some(poly) = soft(Poly::new(u, &[x.clone(), p.clone()]))? else {
+        return Ok(None);
+    };
+    if !rational_domain(&poly) {
+        return Ok(None);
+    }
+    let Some((_, found)) = soft(poly.factor_list())? else {
+        return Ok(None);
+    };
+    let mut out: Vec<Basic> = Vec::new();
+    for (factor, _) in found {
+        out.push(factor.as_expr()?);
+    }
+    Ok(Some(out))
+}
+
+/// A discriminant or a resultant, which the typed polynomials give as a
+/// polynomial in the other generators or as an expression (`_expression`).
+fn expression(value: PolyOrExpr) -> R {
+    match value {
+        PolyOrExpr::Poly(p) => p.as_expr(),
+        PolyOrExpr::Expr(e) => Ok(e),
+    }
+}
+
+fn infinite(e: &Basic) -> bool {
+    matches!(e.head(), Head::Infinity | Head::NegativeInfinity)
+}
+
+/// The expressions in `p` whose real roots are the cuts, and the
+/// irreducible polynomials in `x` and `p` whose zeros can be singularities
+/// of `f`; `None` when `f` is not built from polynomials with rational
+/// coefficients (`_cut_polynomials`).
+fn cut_polynomials(f: &Basic, x: &Basic, a: &Basic, b: &Basic, p: &Basic) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
+    let Some((singular, regular)) = singular_polynomials(f, x) else {
+        return Ok(None);
+    };
+    let unbounded: bool = infinite(a) || infinite(b);
+    let mut critical: Vec<Basic> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for (group, critical_group) in [(&singular, true), (&regular, false)] {
+        for u in group {
+            let Some(found) = factors(u, x, p)? else {
+                return Ok(None);
+            };
+            let target: &mut Vec<Basic> = if critical_group { &mut critical } else { &mut others };
+            for factor in found {
+                if !target.contains(&factor) {
+                    target.push(factor);
+                }
+            }
+        }
+    }
+    let others: Vec<Basic> = others.into_iter().filter(|f| !critical.contains(f)).collect();
+    let mut cuts: Vec<Basic> = Vec::new();
+    let mut in_x: Vec<(Basic, Poly)> = Vec::new();
+    for e in critical.iter().chain(others.iter()) {
+        let is_critical: bool = critical.contains(e);
+        if !e.has(x) {
+            // a factor in the parameter alone: the polynomial vanishes identically at its roots (singular
+            // ones only: a numerator which vanishes changes nothing)
+            if is_critical {
+                cuts.push(e.clone());
+            }
+            continue;
+        }
+        let Some(poly) = soft(Poly::new(e, std::slice::from_ref(x)))? else {
+            return Ok(None);
+        };
+        in_x.push((e.clone(), poly.clone()));
+        if !e.has(p) {
+            continue;
+        }
+        if is_critical {
+            for end in [a, b] {
+                if !infinite(end) {
+                    cuts.push(crate::core::subs::subs(e, x, end)?);
+                }
+            }
+            if poly.degree(0)? >= 2 {
+                cuts.push(expression(poly.discriminant()?)?);
+            }
+        }
+        if is_critical || unbounded {
+            cuts.push(poly.LC()?);
+        }
+    }
+    for (i, (first_expr, first)) in in_x.iter().enumerate() {
+        for (second_expr, second) in &in_x[i + 1..] {
+            if first_expr.has(p) || second_expr.has(p) {
+                cuts.push(expression(first.resultant(second)?)?);
+            }
+        }
+    }
+    let singular_factors: Vec<Basic> = critical.into_iter().filter(|e| e.has(x)).collect();
+    Ok(Some((cuts, singular_factors)))
+}
+
+/// The differences of the sides of the relations on `p` among the
+/// statements (the assumptions), whose roots bound the regions where they
+/// hold; `None` when a statement on `p` is not a polynomial relation
+/// (`_statement_polynomials`).
+fn statement_polynomials(statements: &[Basic], p: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let mut found: Vec<Basic> = Vec::new();
+    for statement in statements {
+        if !statement.has(p) {
+            continue;
+        }
+        let mut relations: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+        for atom in statement.preorder() {
+            if !matches!(atom.head(), Head::Relational(_)) {
+                continue;
+            }
+            relations.insert(atom.clone(), crate::core::logic::true_());
+            if !atom.has(p) {
+                continue;
+            }
+            let difference: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
+            if univariate(&difference, p)?.is_none() {
+                return Ok(None);
+            }
+            if !found.contains(&difference) {
+                found.push(difference);
+            }
+        }
+        // (an element(p, S) and the like: not a region of this line)
+        if statement.xreplace(&relations).has(p) {
+            return Ok(None);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The value of a real number rounded down to 30 decimals, at 40 digits
+/// (`_float`); `None` when it has no value or is not real.
+fn float_of(e: &Basic) -> Option<Rat> {
+    let prec: usize = crate::numeric::dps_to_prec(40);
+    let value = crate::core::evalf::numeric_value(e, prec)?;
+    let (re, im) = crate::core::evalf::parts(&value);
+    let scale: Rat = Rat::from(Int::from(10u8).pow(30));
+    let imaginary: Rat = crate::assumptions::ivarith::real_to_rat(&im);
+    let size: Rat = if imaginary < Rat::ZERO { -imaginary } else { imaginary };
+    if size * &scale > Rat::ONE {
+        return None;
+    }
+    let scaled: Rat = crate::assumptions::ivarith::real_to_rat(&re) * &scale;
+    let floor: Int = floor_of(&scaled);
+    Some(Rat::from(floor) / scale)
+}
+
+fn floor_of(q: &Rat) -> Int {
+    let (n, d) = (numer(q), Int::from(denom(q)));
+    let quotient: Int = &n / &d;
+    if &quotient * &d > n {
+        quotient - Int::ONE
+    } else {
+        quotient
+    }
+}
+
+/// The fraction of the smallest denominator in `[low, high]`
+/// (`_simplest_between`).
+fn simplest_between(low: &Rat, high: &Rat) -> Rat {
+    let mut d: i64 = 1;
+    loop {
+        let scaled: Rat = low * Rat::from(d);
+        let ceiling: Int = -floor_of(&(-scaled));
+        let candidate: Rat = Rat::from(ceiling) / Rat::from(d);
+        if &candidate <= high {
+            return candidate;
+        }
+        d += 1;
+    }
+}
+
+/// Five rational samples of the open interval, simple ones: three well
+/// inside it, and one towards each of its ends (`_samples`).
+fn samples(lower: Option<&Rat>, upper: Option<&Rat>) -> Vec<Basic> {
+    match (lower, upper) {
+        (None, None) => vec![
+            number(&fraction(1, 2)),
+            Basic::int(-3),
+            Basic::int(7),
+            number(&fraction(-1, 8)),
+            Basic::int(-101),
+        ],
+        (None, Some(upper)) => half_line(&-upper.clone()).iter().map(|s| number(&-s.clone())).collect(),
+        (Some(lower), None) => half_line(lower).iter().map(number).collect(),
+        (Some(lower), Some(upper)) => {
+            let width: Rat = upper - lower;
+            let mut found: Vec<Basic> = Vec::new();
+            for k in [8i64, 4, 12, 1, 15] {
+                let centre: Rat = lower + &width * Rat::from(k) / Rat::from(16);
+                let margin: Rat = &width / Rat::from(40);
+                let sample: Basic = number(&simplest_between(&(&centre - &margin), &(&centre + &margin)));
+                if !found.contains(&sample) {
+                    found.push(sample);
+                }
+            }
+            found
+        }
+    }
+}
+
+/// The samples of the half-line above `lower` (`_half_line`).
+fn half_line(lower: &Rat) -> Vec<Rat> {
+    let bottom: Int = floor_of(lower);
+    let at = |k: i64| -> Rat { Rat::from(&bottom + Int::from(k)) };
+    if *lower == Rat::from(bottom.clone()) {
+        let two: Int = Int::from(2);
+        let eight: Int = Int::from(8);
+        let near: Rat = Rat::from(&two * &bottom + Int::from(3)) / Rat::from(2);
+        let close: Rat = Rat::from(&eight * &bottom + Int::ONE) / Rat::from(8);
+        return vec![at(2), near, at(11), close, at(101)];
+    }
+    let near: Rat = simplest_between(&(lower + fraction(1, 4)), &(lower + Rat::ONE));
+    let close: Rat = simplest_between(&(lower + fraction(1, 16)), &(lower + fraction(1, 8)));
+    vec![near, at(3), at(11), close, at(101)]
+}
+
+/// The line of the real parameter `p` of `Integral(f, (x, a, b))` cut where
+/// a singularity of `f` enters or leaves the range `(a, b)` (numbers or
+/// infinities), where two of them meet or one goes to infinity, and at the
+/// bounds of the polynomial `statements` on `p`; `None` when `f` is not
+/// built from polynomials in `x` and `p` with rational coefficients by
+/// rational powers and logarithms, when a statement on `p` is not
+/// polynomial, or when there are more cuts than a case analysis can use
+/// (`parameter_line`).
+pub fn parameter_line(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    p: &Basic,
+    statements: &[Basic],
+) -> PolyResult<Option<ParameterLine>> {
+    if !a.free_symbols().is_empty()
+        || !b.free_symbols().is_empty()
+        || !f.has(p)
+        || f.free_symbols().iter().any(|s| s != x && s != p)
+    {
+        return Ok(None);
+    }
+    for end in [a, b] {
+        if !infinite(end) && !(end.is_number_node() && end.as_rational().is_some()) {
+            return Ok(None);
+        }
+    }
+    let found = cut_polynomials(f, x, a, b, p)?;
+    let bounds = statement_polynomials(statements, p)?;
+    let (Some((cut_expressions, polynomials)), Some(bounds)) = (found, bounds) else {
+        return Ok(None);
+    };
+    let mut product: Option<Poly> = None;
+    for e in cut_expressions.iter().chain(bounds.iter()) {
+        if !e.has(p) {
+            continue;
+        }
+        let Some(poly) = univariate(e, p)? else {
+            return Ok(None);
+        };
+        product = Some(match product {
+            None => poly,
+            Some(q) => q.mul(&poly)?,
+        });
+    }
+    let mut cuts: Vec<Basic> = Vec::new();
+    if let Some(product) = product {
+        if product.degree(0)? > MAX_DEGREE {
+            return Ok(None);
+        }
+        let expr: Basic = product.as_expr()?;
+        let Some(roots) = soft(crate::polys::complexrootof::real_roots(&expr, Some(p), true))? else {
+            return Ok(None);
+        };
+        for root in roots {
+            if !cuts.contains(&root) {
+                cuts.push(root);
+            }
+        }
+    }
+    if cuts.len() > MAX_CUTS {
+        return Ok(None);
+    }
+    let mut numbers: Vec<Rat> = Vec::new();
+    let tolerance: Rat = fraction(1, 1_000_000_000);
+    for c in &cuts {
+        let value: Option<Rat> = if c.is_number_node() { c.as_rational().cloned() } else { None };
+        let Some(value) = value.or_else(|| float_of(c)) else {
+            return Ok(None);
+        };
+        if let Some(last) = numbers.last() {
+            if &value - last < tolerance {
+                return Ok(None);
+            }
+        }
+        numbers.push(value);
+    }
+    let mut cells: Vec<Cell> = Vec::new();
+    for i in 0..=cuts.len() {
+        let lower: Option<Basic> = if i > 0 { Some(cuts[i - 1].clone()) } else { None };
+        let upper: Option<Basic> = cuts.get(i).cloned();
+        let low_number: Option<&Rat> = if i > 0 { numbers.get(i - 1) } else { None };
+        let high_number: Option<&Rat> = numbers.get(i);
+        cells.push(Cell { lower, upper: upper.clone(), point: None, samples: samples(low_number, high_number) });
+        if let Some(upper) = upper {
+            cells.push(Cell { lower: None, upper: None, point: Some(upper), samples: Vec::new() });
+        }
+    }
+    Ok(Some(ParameterLine { parameter: p.clone(), cuts, cells, polynomials }))
+}
+
+/// The union of the cells of the line with the indices `chosen` as a
+/// condition on the parameter (written on the symbol `parameter` when it
+/// is given), the neighbouring cells joined: an interval with its ends when
+/// they are chosen, the whole line `true` (`merged_condition`).
+pub fn merged_condition(line: &ParameterLine, chosen: &[usize], parameter: Option<&Basic>) -> R {
+    let p: &Basic = parameter.unwrap_or(&line.parameter);
+    let mut indices: Vec<usize> = chosen.to_vec();
+    indices.sort_unstable();
+    indices.dedup();
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in indices {
+        match runs.last_mut() {
+            Some(last) if last.1 + 1 == i => last.1 = i,
+            _ => runs.push((i, i)),
+        }
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for (first, last) in runs {
+        if first == last && line.cells[first].point.is_some() {
+            parts.push(line.cells[first].condition(p)?);
+            continue;
+        }
+        let mut bounds: Vec<Basic> = Vec::new();
+        let (start, end) = (&line.cells[first], &line.cells[last]);
+        if let Some(point) = &start.point {
+            bounds.push(rl::ge(p, point)?);
+        } else if let Some(lower) = &start.lower {
+            bounds.push(rl::gt(p, lower)?);
+        }
+        if let Some(point) = &end.point {
+            bounds.push(rl::le(p, point)?);
+        } else if let Some(upper) = &end.upper {
+            bounds.push(rl::lt(p, upper)?);
+        }
+        parts.push(and_(&bounds));
+    }
+    if parts.is_empty() {
+        return Ok(crate::core::logic::boolean(false));
+    }
+    Ok(or_(&parts))
+}

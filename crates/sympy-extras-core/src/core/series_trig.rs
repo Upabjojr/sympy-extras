@@ -268,7 +268,7 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
             f,
             x,
             cdir,
-            &div(&subs0(arg, x)?, &pi)?,
+            &|x0| div(x0, &pi),
             &|k| mul(&[k.clone(), pi.clone()]),
             &|k, lt| mul(&[pow(&neg_one, k)?, lt.clone()]),
         ),
@@ -277,12 +277,12 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
             f,
             x,
             cdir,
-            &div(&subs0(arg, x)?, &pi)?,
+            &|x0| div(x0, &pi),
             &|k| mul(&[k.clone(), pi.clone()]),
             &|k, lt| div(&pow(&neg_one, k)?, lt),
         ),
         Function::Cos | Function::Sec => {
-            let k: Basic = div(&add(&[subs0(arg, x)?, half_pi()?])?, &pi)?;
+            let k = |x0: &Basic| div(&add(&[x0.clone(), half_pi()?])?, &pi);
             let shift = |k: &Basic| add(&[mul(&[k.clone(), pi.clone()])?, crate::core::mul::neg(&half_pi()?)?]);
             if f == Function::Cos {
                 trig_leading_term(e, f, x, cdir, &k, &shift, &|k, lt| {
@@ -293,7 +293,7 @@ pub fn leading_term(e: &Basic, f: Function, x: &Basic, logx: Option<&Basic>, cdi
             }
         }
         Function::Tan | Function::Cot => {
-            let k: Basic = div(&mul(&[int(2), subs0(arg, x)?])?, &pi)?;
+            let k = |x0: &Basic| div(&mul(&[int(2), x0.clone()])?, &pi);
             let shift = |k: &Basic| mul(&[k.clone(), half_pi()?]);
             if f == Function::Tan {
                 trig_leading_term(e, f, x, cdir, &k, &shift, &|k, lt| {
@@ -369,12 +369,25 @@ fn trig_leading_term(
     f: Function,
     x: &Basic,
     cdir: &Basic,
-    k: &Basic,
+    multiple: &dyn Fn(&Basic) -> R,
     shift: &dyn Fn(&Basic) -> R,
     at_multiple: &dyn Fn(&Basic, &Basic) -> R,
 ) -> R {
     let arg: &Basic = &e.args()[0];
     let mut x0: Basic = subs0(arg, x)?;
+    let bounded: bool = x0.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds));
+    if matches!(x0.head(), Head::ComplexInfinity) || bounded {
+        // not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
+        // tends to pi/2 from the right; the limit of cos(atan(x)/2) at oo was AccumBounds(sqrt(2)/2, 1)
+        // (SymPy 1.14 answers the same) and is sqrt(2)/2
+        let d: &str = if yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
+            "-"
+        } else {
+            "+"
+        };
+        x0 = crate::core::limits::limit(arg, x, &Basic::zero(), d)?;
+    }
+    let k: &Basic = &multiple(&x0)?;
     if yes(k, Predicate::integer) {
         let l: Basic = as_leading_term(
             &crate::core::add::sub(arg, &shift(k)?)?,
@@ -383,14 +396,6 @@ fn trig_leading_term(
             &Basic::zero(),
         )?;
         return at_multiple(k, &l);
-    }
-    if matches!(x0.head(), Head::ComplexInfinity) {
-        let d: &str = if yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
-            "-"
-        } else {
-            "+"
-        };
-        x0 = crate::core::limits::limit(arg, x, &Basic::zero(), d)?;
     }
     if matches!(x0.head(), Head::Infinity | Head::NegativeInfinity) {
         let (lo, hi) = if matches!(f, Function::Sin | Function::Cos) {
