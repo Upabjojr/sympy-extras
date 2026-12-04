@@ -2613,9 +2613,25 @@ fn indexed_root<'py>(
     to_python(py, &value.map_err(crate::convert::err)?)
 }
 
-/// The functions of `core.logic` and `core.relational` by name.
+/// The functions of `core.logic` and `core.relational` by name. Floats
+/// pass only into `nsimplify` (`simplify`, the op `nsimplify`) and the
+/// core's `limit` (`series`, the op `limit`, which makes them rational
+/// by `nsimplify`), which take them as the Python does.
 #[pyfunction]
 fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
+    let op = |wanted: &str| {
+        args.first()
+            .and_then(|o| o.str().ok())
+            .is_some_and(|s| s.to_str().is_ok_and(|v| v == wanted))
+    };
+    let floats: bool = (name == "simplify" && op("nsimplify")) || (name == "series" && op("limit"));
+    if floats {
+        return with_floats(|| logic_call_inner(py, name, args));
+    }
+    logic_call_inner(py, name, args)
+}
+
+fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
     use sympy_extras_core::core::{logic as lg, relational as rl};
     use sympy_extras_core::sets::sets as st;
     let a: Vec<Basic> = args.iter().map(from_python).collect::<PyResult<_>>()?;
@@ -3245,6 +3261,10 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
             match a[0].to_string().as_str() {
                 "equation" => sv::solve_equation(&a[1], &a[2])
+                    .map_err(e)?
+                    .map(tuple)
+                    .unwrap_or_else(none),
+                "candidates" => sv::solve_equation_cases(&a[1], &a[2], false)
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
@@ -5264,6 +5284,26 @@ fn logic_call<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny>>) ->
                 "collect_abs" => sm::collect_abs(&a[1]).map_err(e)?,
                 "inversecombine" => sm::inversecombine(&a[1]).map_err(e)?,
                 "kroneckersimp" => sm::kroneckersimp(&a[1]).map_err(e)?,
+                "equals" => match sympy_extras_core::core::expr::equals_opt(&a[1], &a[2]).map_err(e)? {
+                    Some(v) => sympy_extras_core::core::logic::boolean(v),
+                    None => sympy_extras_core::core::function::tuple(vec![]),
+                },
+                "simplest_root" => sympy_extras_core::integrals::definite::simplest_root(&a[1]).map_err(e)?,
+                "nsimplify" => {
+                    // e, constants, tolerance (0 for none), full
+                    let constants: Vec<Basic> = a[2].args().to_vec();
+                    let tolerance: Option<f64> = match a[3].head() {
+                        Head::Float { value, .. } => {
+                            Some(sympy_extras_core::core::evalf::real_rat(value, 64).to_f64().value())
+                        }
+                        _ => None,
+                    };
+                    let full: bool = matches!(a[4].head(), Head::BooleanTrue);
+                    sympy_extras_core::simplify::nsimplify::nsimplify(
+                        &a[1], &constants, tolerance, full, None, "base10",
+                    )
+                    .map_err(e)?
+                }
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }
         }

@@ -1444,24 +1444,52 @@ pub fn forms(g: &Basic, t: &Basic, assumptions: &[Basic]) -> PolyResult<Vec<Basi
     Ok(found)
 }
 
-/// A number with a root of higher order written through its square roots
-/// (`_simplest_root`); `nsimplify` is not ported, so a number which has
-/// both raises not ported.
+/// A number with a root of higher order written through the square roots
+/// it contains when it is such a combination, checked to 50 digits
+/// (`_simplest_root`): `(sqrt(5) - 2)**(1/3)` is `(sqrt(5) - 1)/2`.
 pub fn simplest_root(e: &Basic) -> R {
     if !is_number(e) || !e.preorder().iter().any(|n| n.is_pow()) {
         return Ok(e.clone());
     }
     let pows: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_pow()));
-    let square: bool = pows
+    let square_roots: Vec<Basic> = pows
         .iter()
-        .any(|n| n.args()[1] == Basic::half() && integer_of(&n.args()[0]).is_some());
-    let higher: bool = pows
-        .iter()
-        .any(|n| rational_of(&n.args()[1]).is_some_and(|(_, q)| q > 2));
-    if !higher || !square {
+        .filter(|n| n.args()[1] == Basic::half() && integer_of(&n.args()[0]).is_some())
+        .cloned()
+        .collect();
+    let is_higher = |n: &Basic| n.is_pow() && rational_of(&n.args()[1]).is_some_and(|(_, q)| q > 2);
+    let higher: Vec<Basic> = pows.iter().filter(|n| is_higher(n)).cloned().collect();
+    if higher.is_empty() || square_roots.is_empty() {
         return Ok(e.clone());
     }
-    Err(crate::error::not_ported("nsimplify (the simplest root of a number)"))
+    let candidate: Basic =
+        match crate::simplify::nsimplify::nsimplify(e, &square_roots, Some(1e-30), true, None, "base10") {
+            Ok(c) => c,
+            Err(
+                crate::error::PolyError::Type(_)
+                | crate::error::PolyError::Value(_)
+                | crate::error::PolyError::Recursion(_)
+                | crate::error::PolyError::ZeroDivision(_),
+            ) => return Ok(e.clone()),
+            Err(other) => return Err(other),
+        };
+    if higher.iter().any(|h| candidate.has(h)) || candidate.preorder().iter().any(is_higher) {
+        return Ok(e.clone());
+    }
+    let Some(difference) = crate::numeric::reliable_value(&crate::core::add::sub(&candidate, e)?, 50, &[]) else {
+        return Ok(e.clone());
+    };
+    let (re, im) = crate::core::evalf::parts(&difference);
+    let prec: usize = crate::numeric::dps_to_prec(60);
+    let re: Real = re.with_precision(prec).value();
+    let im: Real = im.with_precision(prec).value();
+    let modulus: Real = (&re * &re + &im * &im).sqrt();
+    let bound: Real = crate::core::evalf::real_rat(&Rat::from(1u8), prec)
+        / crate::core::evalf::real_int(&crate::numbers::Int::from(10u8).pow(45), prec);
+    if modulus < bound {
+        return Ok(candidate);
+    }
+    Ok(e.clone())
 }
 
 /// Whether `log(x)` sits inside another function or a denominator

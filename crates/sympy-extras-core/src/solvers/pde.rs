@@ -134,9 +134,11 @@ fn solve(e: &Basic, v: &Basic, timeout: Timeout) -> PolyResult<Vec<Basic>> {
             return Ok(vec![div(&neg(&b)?, &a)?]);
         }
     }
-    Ok(attempt(timeout, || crate::solvers::solvers::solve_equation(e, v))?
-        .flatten()
-        .unwrap_or_default())
+    Ok(
+        attempt(timeout, || crate::solvers::solvers::solve_equation_cases(e, v, false))?
+            .flatten()
+            .unwrap_or_default(),
+    )
 }
 
 /// The integration constants `C1, C2, ...` (`_constants`).

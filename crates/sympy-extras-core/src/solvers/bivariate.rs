@@ -185,7 +185,7 @@ fn lambert(eq: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
         return Ok(vec![]);
     }
     let u: Basic = Dummy::new("rhs", &[]).0;
-    let Some(inverses) = super::solvers::solve_equation(&sub(&x1, &u)?, x)? else {
+    let Some(inverses) = super::solvers::solve_equation_cases(&sub(&x1, &u)?, x, false)? else {
         return Ok(vec![]);
     };
     let exponent: Basic = div(

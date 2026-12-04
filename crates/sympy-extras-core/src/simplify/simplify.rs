@@ -1,8 +1,8 @@
 //! Port of `sympy_extras/simplify/simplify.py`: [`simplify`],
 //! [`logcombine`], [`posify`], [`collect_abs`], [`inversecombine`] and
-//! [`kroneckersimp`]; `nsimplify` needs `Float`, which the Rust core does
-//! not have, and `nc_simplify` and the simplification of sums and
-//! products are not ported; [`besselsimp`] is.
+//! [`kroneckersimp`] (`nsimplify` is in `simplify::nsimplify`);
+//! `nc_simplify` and the simplification of sums and products are not
+//! ported; [`besselsimp`] is.
 
 #![allow(clippy::mutable_key_type)]
 

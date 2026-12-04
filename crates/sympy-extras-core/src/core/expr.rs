@@ -934,7 +934,7 @@ fn surds_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
         if crate::core::logic::is_boolean(&equation) || !equation.free_symbols().contains(&d) {
             continue;
         }
-        let solutions: Vec<Basic> = match crate::solvers::solvers::solve_equation(&equation, &d) {
+        let solutions: Vec<Basic> = match crate::solvers::solvers::solve_equation_cases(&equation, &d, false) {
             Ok(Some(s)) => s,
             Ok(None) => continue,
             Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => continue,
@@ -968,7 +968,27 @@ fn surds_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
             // different surds are not equal
             return Ok(Some(false));
         }
-        return Err(crate::error::not_ported("equals of surds by nsimplify"));
+        let options = crate::simplify::simplify::Options::default();
+        let nsimplified = |x: &Basic, constants: &[Basic]| {
+            crate::simplify::nsimplify::nsimplify(x, constants, None, false, None, "base10")
+        };
+        for si in &solutions {
+            let gap: Basic = crate::core::add::sub(surd, si)?;
+            if is(&nsimplified(&gap, &[])?, Predicate::zero) == Some(true)
+                && is(&crate::simplify::simplify::simplify(&gap, &options)?, Predicate::zero) == Some(true)
+            {
+                return Ok(Some(true));
+            }
+        }
+        if is(surd, Predicate::real) == Some(true) {
+            for si in &solutions {
+                if nsimplified(si, std::slice::from_ref(surd))? == *surd
+                    && crate::simplify::simplify::simplify(si, &options)? == *surd
+                {
+                    return Ok(Some(true));
+                }
+            }
+        }
     }
     Ok(None)
 }

@@ -120,9 +120,11 @@ fn dsolve(equation: &Basic, f: &Basic, timeout: Timeout) -> PolyResult<Option<Ve
 }
 
 fn solve(e: &Basic, v: &Basic, timeout: Timeout) -> PolyResult<Vec<Basic>> {
-    Ok(attempt(timeout, || crate::solvers::solvers::solve_equation(e, v))?
-        .flatten()
-        .unwrap_or_default())
+    Ok(
+        attempt(timeout, || crate::solvers::solvers::solve_equation_cases(e, v, false))?
+            .flatten()
+            .unwrap_or_default(),
+    )
 }
 
 fn integral(e: &Basic, v: &Basic, timeout: Timeout) -> PolyResult<Option<Basic>> {
@@ -457,7 +459,10 @@ fn sub_func_doit(e: &Basic, func: &Basic, new: &Basic) -> R {
 fn solved_for(e: &Basic, target: &Basic, timeout: Timeout) -> PolyResult<Option<Vec<Basic>>> {
     let d: Basic = dummy("f");
     let in_d: Basic = replaced(e, &[(target.clone(), d.clone())])?;
-    let found: Option<Vec<Basic>> = attempt(timeout, || crate::solvers::solvers::solve_equation(&in_d, &d))?.flatten();
+    let found: Option<Vec<Basic>> = attempt(timeout, || {
+        crate::solvers::solvers::solve_equation_cases(&in_d, &d, false)
+    })?
+    .flatten();
     match found {
         None => Ok(None),
         Some(values) => Ok(Some(

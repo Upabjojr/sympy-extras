@@ -287,6 +287,9 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
         "-" => Basic::negative_one(),
         _ => Basic::zero(),
     };
+    if e.preorder().iter().any(|n| n.is_float()) {
+        e = crate::simplify::nsimplify::nsimplify(&e, &[], None, false, None, "base10")?;
+    }
     e = set_signs(&e, &z, &z0, &dir)?;
     if crate::core::meromorphic::is_meromorphic(&e, &z, &z0)? == Some(true) {
         let mut mz: Basic = z.clone();

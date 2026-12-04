@@ -213,7 +213,7 @@ fn dsolve(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basic>>> {
 }
 
 fn solve(e: &Basic, v: &Basic) -> PolyResult<Vec<Basic>> {
-    Ok(attempt(|| crate::solvers::solvers::solve_equation(e, v))?
+    Ok(attempt(|| crate::solvers::solvers::solve_equation_cases(e, v, false))?
         .flatten()
         .unwrap_or_default())
 }

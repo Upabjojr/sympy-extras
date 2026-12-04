@@ -405,12 +405,20 @@ fn without_periodic(f: &Basic, x: &Basic) -> bool {
     })
 }
 
+fn is_case(v: &Basic) -> bool {
+    matches!(v.head(), Head::Piecewise)
+}
+
 fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let found: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
         super::solvers::solve_equation(f, x)
     })?
     .flatten();
-    let Some(found) = found else { return Ok(None) };
+    // (a root under a condition on the parameters, a case of solve_equation: the equation is left unsolved
+    // rather than given a root which is none for some values)
+    let Some(found) = found.filter(|f| !f.iter().any(is_case)) else {
+        return Ok(None);
+    };
     let tolerance: f64 = 10f64.powi(-((crate::settings::settings().precision / 2) as i32));
     let mut kept: Vec<Basic> = Vec::new();
     for v in found {
@@ -602,7 +610,11 @@ fn periodic(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
                     super::solvers::solve_equation(&sub(&u, &target)?, x)
                 })?
                 .flatten();
-            let Some(found) = found else { return Ok(None) };
+            // (a root of u(x) = v + n*period under a condition on the parameters and n is no image of
+            // the integers, sympy/sympy#31275 V261: unsolved)
+            let Some(found) = found.filter(|f| !f.iter().any(is_case)) else {
+                return Ok(None);
+            };
             found
         };
         for expression in expressions {
@@ -775,7 +787,10 @@ fn solve_complex(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     if algebraic(f, x) {
         let candidates: Option<Vec<Basic>> =
             crate::timeout::attempt_within(crate::settings::settings().timeout, || solve_equation(f, x))?.flatten();
-        let Some(candidates) = candidates else { return Ok(None) };
+        // (a root under a condition on the parameters: unsolved)
+        let Some(candidates) = candidates.filter(|c| !c.iter().any(is_case)) else {
+            return Ok(None);
+        };
         let mut kept: Vec<Basic> = Vec::new();
         for v in candidates {
             match checksol(f, x, &v)? {

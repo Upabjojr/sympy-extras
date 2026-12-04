@@ -644,6 +644,11 @@ fn sum_hyper_at(f: &Basic, i: &Basic, a: &Basic) -> PolyResult<Option<(Basic, Ba
     let Some(hs) = crate::concrete::gosper::hypersimp(f, i)? else {
         return Ok(None);
     };
+    let hs: Basic = if hs.is_float() {
+        crate::simplify::nsimplify::nsimplify(&hs, &[], None, false, None, "base10")?
+    } else {
+        hs
+    };
     let (numer, denom) = crate::simplify::radsimp::fraction(&crate::polys::polytools::factor(&hs, &[], false, true)?)?;
     let (top, topl) = coeff_mul(&numer, i)?;
     let (bot, botl) = coeff_mul(&denom, i)?;

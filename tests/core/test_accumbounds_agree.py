@@ -108,3 +108,24 @@ def test_functions_giving_bounds(rust: Any) -> None:
         for a in args:
             assert outcome(lambda: getattr(rc, name)(a)) == outcome(lambda: f(a)), (name, a)
             assert repr(rc.roundtrip(f(a))) == repr(f(a))
+
+
+def test_zoo_times_bounds(rust: Any) -> None:
+    """zoo and nan with bounds and other factors, in every order (the
+    product zoo*bounds was handed back to mul and opened without end; a
+    coefficient which is not real no longer scales the bounds)."""
+    from sympy_extras.core import Integer, Symbol, mul, nan, oo, sqrt, zoo
+    from sympy_extras.core import pi as core_pi
+    from sympy_extras.core.accumbounds import AccumBounds
+    rc = load("sympy_extras_rs.core")
+    q = Symbol('Q')
+    quarter, unit = AccumBounds(-core_pi/2, core_pi/2), AccumBounds(-1, 1)
+    products: list[list[Any]] = [
+        [zoo, quarter, sqrt(3)], [zoo, unit], [unit, zoo], [zoo, unit, Integer(2)], [sqrt(3), zoo, unit],
+        [Integer(2), unit, zoo], [unit, zoo, Integer(-2)], [zoo, unit, zoo], [zoo, unit, q], [q, unit, zoo],
+        [q, unit, zoo, Integer(2)], [zoo, unit, AccumBounds(2, 3)], [zoo, unit, Integer(0)], [Integer(0), unit, zoo],
+        [nan, unit], [unit, nan], [nan, unit, q], [oo, AccumBounds(0, 1)], [oo, AccumBounds(0, 1), sqrt(2)],
+        [-oo, AccumBounds(0, 1), sqrt(2)], [q, AccumBounds(0, 1), oo], [Integer(2), unit, q, Integer(3)],
+        [Integer(0), unit, q], [AccumBounds(-core_pi/2, q + 1), -oo, Integer(0)]]
+    for factors in products:
+        assert outcome(lambda: rc.mul(*factors)) == outcome(lambda: mul(*factors)), factors

@@ -504,7 +504,7 @@ fn solve_for(eq: &Basic, s: &Basic) -> PolyResult<Vec<Basic>> {
         }
     }
     Ok(crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-        super::solvers::solve_equation(eq, s)
+        super::solvers::solve_equation_cases(eq, s, false)
     })?
     .flatten()
     .unwrap_or_default())

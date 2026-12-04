@@ -221,7 +221,9 @@ pub fn ab_mul(s: &Basic, other: &Basic) -> PolyResult<Basic> {
             return accum_bounds(&mul(&[hi.clone(), other.clone()])?, &mul(&[lo.clone(), other.clone()])?);
         }
     }
-    Ok(super::mul::raw_mul(vec![s.clone(), other.clone()]))
+    // the product of the core: zoo and the products holding it keep the
+    // bounds as a factor, nan absorbs them
+    mul(&[s.clone(), other.clone()])
 }
 
 /// `AccumulationBounds.__truediv__`.
@@ -650,32 +652,59 @@ pub fn sum_with_bounds(stack: &[Basic]) -> PolyResult<Basic> {
 
 /// A product with bounds: the numbers and the bounds make the
 /// coefficient (`Mul.flatten`, `_with_bounds`).
+///
+/// A coefficient which is not real (`zoo`) does not scale the bounds: it
+/// absorbs the other factors as it does without the bounds and the product
+/// stays, `zoo*AccumBounds(-1, 1)*sqrt(3)` is `zoo*AccumBounds(-1, 1)`;
+/// `nan` absorbs the bounds too.
 pub fn product_with_bounds(factors: &[Basic]) -> PolyResult<Basic> {
-    let mut coeff: Basic = Basic::one();
+    let mut number: Basic = Basic::one();
+    let mut bounds: Option<Basic> = None;
     let mut others: Vec<Basic> = Vec::new();
     for o in flattened(factors) {
         if o.is_number_node() {
-            if coeff.is_number_node() {
-                coeff = super::numbers::number_mul(&coeff, &o);
-            } else if is_bounds(&coeff) {
-                coeff = ab_mul(&coeff, &o)?;
-            }
+            number = super::numbers::number_mul(&number, &o);
         } else if is_bounds(&o) {
-            coeff = ab_mul(&o, &coeff)?;
+            let Some(b) = bounds.take() else {
+                bounds = Some(o);
+                continue;
+            };
+            let product: Basic = ab_mul(&b, &o)?;
+            if is_bounds(&product) {
+                bounds = Some(product);
+            } else if product.is_number_node() {
+                number = super::numbers::number_mul(&number, &product);
+            } else {
+                others.push(product);
+            }
         } else {
             others.push(o);
         }
     }
+    let Some(bounds) = bounds else {
+        let mut items: Vec<Basic> = vec![number];
+        items.extend(others);
+        return mul(&items);
+    };
+    if !yes(&number, Predicate::extended_real) {
+        // zoo or nan: the bounds are not scaled
+        let mut items: Vec<Basic> = vec![number];
+        items.extend(others);
+        let outside: Basic = mul(&items)?;
+        if matches!(outside.head(), Head::NaN) {
+            return Ok(outside);
+        }
+        let mut factors: Vec<Basic> = vec![bounds];
+        if outside.is_mul() {
+            factors.extend(outside.args().iter().cloned());
+        } else {
+            factors.push(outside);
+        }
+        return Ok(super::mul::raw_mul(factors));
+    }
+    let coeff: Basic = ab_mul(&bounds, &number)?;
     let rest: Basic = mul(&others)?;
     if !is_bounds(&coeff) {
-        if coeff.is_mul() && coeff.args().iter().any(is_bounds) {
-            // bounds times zoo: Python's mul returns the product alone, and
-            // with other factors sends it back here without end
-            if rest == Basic::one() && rest.as_rational().is_some() {
-                return Ok(coeff);
-            }
-            return Err(PolyError::Recursion("maximum recursion depth exceeded".to_string()));
-        }
         return mul(&[coeff, rest]);
     }
     if rest == Basic::one() && rest.as_rational().is_some() {

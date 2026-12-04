@@ -10,6 +10,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- Rust core: `matrices::svd` follows the Python decomposition of matrices
+  with symbols of **any generic rank** (eigenprojections as polynomials of
+  the Gram matrix, Gram-Schmidt by determinants, cases at `symbol =
+  polynomial in the others` and, with one symbol, at irrational roots),
+  block by block, and the new `matrices::svd_numberfield` decomposes
+  matrices of polynomials in one real algebraic number (a square root of a
+  rational, a real `CRootOf`, an `IndexedRoot`) exactly over its field.
+  Gaussian and float matrices are reported as not ported.
+
 - `sympy_extras.printing`: the LaTeX printer and the pretty printer stand
   on **one typed framework** (`sympy_extras.printing.framework`). The
   pretty printer had copies of its own (`Binding`, `Position`, `Context`,
