@@ -17,10 +17,11 @@ from typing import Final, Optional, Sequence
 
 import mpmath
 
-from ._precision import PRECISION_LOCK, working_precision
+from ._precision import working_precision
 from .basic import Basic, SubsMapping
 from .coreerrors import PrecisionExhausted
 from .expr import Expr, UnevaluatedExpr, as_expr
+from .numbers import mpf_to_fraction as _exact_fraction
 from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float, GoldenRatioType,
     ImaginaryUnit, Number, Pi, TribonacciConstantType, dps_to_prec, fraction_to_mpf, number_from_fraction)
 
@@ -74,10 +75,10 @@ def _record_cancellation(parts: Sequence[mpmath.mpc], total: mpmath.mpc, prec: i
 
 
 def mpf_to_fraction(x: mpmath.mpf) -> Fraction:
-    """The exact value of an mpmath float."""
-    sign, man, exp, _ = x._mpf_
-    value = Fraction(int(man)) * Fraction(2) ** int(exp)
-    return -value if int(sign) else value
+    """The exact value of an mpmath float; ``OverflowError`` when it is
+    too large or too small to be written exactly
+    (:func:`sympy_extras.core.numbers.check_exact_size`)."""
+    return _exact_fraction(x)
 
 
 _mpf_to_fraction = mpf_to_fraction
@@ -101,16 +102,17 @@ def numeric_value(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         # inside an evaluation of this thread at that precision (a rule
         # of a function evaluating a part of its argument)
         return _numeric_value_at(e, prec)
-    with PRECISION_LOCK:
-        previous = int(mpmath.mp.prec)
+    # (the block of the precision is the one of _precision, which a time
+    # limit does not interrupt: its exception raised in this function,
+    # inside the setter of mpmath which puts the precision back, left the
+    # precision of the evaluation in place for the process)
+    with working_precision(prec):
         outer = state.scope
         try:
-            mpmath.mp.prec = prec
             state.scope = prec
             return _numeric_value_at(e, prec)
         finally:
             state.scope = outer
-            mpmath.mp.prec = previous
 
 
 def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
@@ -266,7 +268,14 @@ def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
     prec = dps_to_prec(n)
     value = _value_to(e, prec)
     if value is not None:
-        return _from_mpc(value, prec)
+        try:
+            return _from_mpc(value, prec)
+        except OverflowError:
+            # a value which is no float of the core, an exact number: its
+            # exponent is beyond the size allowed (exp(10**10) was a float
+            # of 1.8 GB, built in hours which no time limit interrupted).
+            # The expression is left as it is, numeric_value has its value
+            return e
     return _evalf_inside(e, n)
 
 

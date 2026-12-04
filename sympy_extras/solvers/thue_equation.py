@@ -78,13 +78,14 @@ References
 """
 from __future__ import annotations
 
-from contextlib import contextmanager
 from fractions import Fraction
 from itertools import product as cartesian
 from math import factorial, log, sqrt, exp, pi, floor, ceil
-from typing import Iterator, Optional, Sequence
+from typing import Optional, Sequence
 
 import mpmath
+
+from sympy_extras.core._precision import working_digits
 
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Rational
@@ -103,8 +104,7 @@ __all__ = ['thue', 'ThueEquation', 'units_of_order', 'elements_of_norm', 'lll', 
 _PRECISION = 60
 
 
-@contextmanager
-def at_precision(digits: int) -> Iterator[None]:
+def at_precision(digits: int) -> working_digits:
     """Run the body with mpmath's precision set to ``digits`` decimal
     places, and restore the previous setting afterwards.
 
@@ -113,7 +113,10 @@ def at_precision(digits: int) -> Iterator[None]:
     of the other modules (the interval arithmetic of
     :mod:`sympy_extras.assumptions.intervals`, the root isolation of
     :mod:`sympy_extras.solvers.isolation`) do not depend on whether a Thue
-    equation was solved before.
+    equation was solved before. The block is one of
+    :class:`sympy_extras.core._precision.working_digits`: the precision
+    is that of this thread only (:meth:`_Order.set_precision` changes it
+    again inside the block, which puts back the one found on entry).
 
     Examples
     ========
@@ -127,12 +130,7 @@ def at_precision(digits: int) -> Iterator[None]:
     >>> mpmath.mp.dps == before
     True
     """
-    previous = mpmath.mp.dps
-    mpmath.mp.dps = digits
-    try:
-        yield
-    finally:
-        mpmath.mp.dps = previous
+    return working_digits(digits)
 
 
 #: an element of Z[alpha] by its integer coordinates in 1, alpha, ..., alpha**(n-1)

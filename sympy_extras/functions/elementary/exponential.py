@@ -50,6 +50,8 @@ from typing import Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.basic import Basic
@@ -961,7 +963,7 @@ class ExpPolar(DefinedFunction):
         part = numeric_value(im(z), prec)
         if part is None or mpmath.im(part) != 0:
             return None
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             if not -mpmath.pi < mpmath.re(part) <= mpmath.pi:
                 return None
         value = exp(z)

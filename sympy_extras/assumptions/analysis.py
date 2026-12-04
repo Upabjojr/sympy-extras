@@ -45,6 +45,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from sympy_extras.core._precision import interval_digits
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
@@ -92,13 +93,8 @@ def _interval_sign_at(value: Expr, digits: int) -> tuple[bool, Optional[Sign]]:
     """The sign of a constant by interval arithmetic at ``digits`` digits:
     whether the arithmetic covers it, and the sign when the enclosure
     excludes zero."""
-    import mpmath
-    saved = mpmath.iv.prec
-    mpmath.iv.dps = digits
-    try:
+    with interval_digits(digits):
         enclosure = evaluate(value, {})
-    finally:
-        mpmath.iv.prec = saved
     if enclosure is None:
         return False, None
     s = interval_sign(enclosure)

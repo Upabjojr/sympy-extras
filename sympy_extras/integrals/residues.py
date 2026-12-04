@@ -124,6 +124,8 @@ from typing import Final, Iterable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits, working_precision
+
 from sympy_extras._numeric import reliable_complex, reliable_value
 from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_limit
 from sympy_extras.assumptions.ask import Assumptions, ask
@@ -704,7 +706,7 @@ class _Locator:
             value = numeric_value(number, 120)
             if value is None:
                 return None
-            with mpmath.workprec(120):
+            with working_precision(120):
                 distance = abs(value) - 1
             if abs(distance) < mpmath.mpf(10)**(-20):
                 return None
@@ -2449,7 +2451,7 @@ def _pole_in_range(e: Expr, x: Symbol, lower: Expr, upper: Expr) -> Optional[boo
         if len(numbers) == 1:
             continue
         try:
-            with mpmath.workdps(30):
+            with working_digits(30):
                 zeros = mpmath.polyroots(numbers, maxsteps=200, extraprec=200)
         except (mpmath.libmp.NoConvergence, ZeroDivisionError, ValueError):
             return None

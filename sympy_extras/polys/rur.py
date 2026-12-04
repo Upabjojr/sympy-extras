@@ -84,6 +84,8 @@ from typing import Final, Iterator, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import expand
@@ -275,7 +277,7 @@ class RationalUnivariateRepresentation:
         height = max((abs(c.numerator) for g in polys for c in g.rep), default=1)
         working = digits + len(str(height)) + self.polynomial.degree
         result: list[Point] = []
-        with mpmath.workdps(working):
+        with working_digits(working):
             coefficients = [mpmath.mpc(mpmath.mpf(c.numerator)/c.denominator) for c in self.polynomial.rep]
             for root in _chains._nroots(coefficients, working):
                 point: Point = {}

@@ -62,6 +62,8 @@ from typing import Callable, Final, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits, working_precision
+
 from sympy_extras._timeout import attempt
 from sympy_extras.core.basic import preorder_traversal
 from sympy_extras.core.expr import Expr, as_expr
@@ -185,7 +187,7 @@ def _roots(coefficients: list[Fraction], v: Symbol, prec: int) -> list[_Root]:
         scale = Integer(1) if root == node else mul(root, power(node, Integer(-1)))
         if not isinstance(scale, Integer):
             raise NotImplementedError("unexpected form of the root %s" % (root,))
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             numeric = _complex_value(a, prec)*scale.p
         from sympy_extras.polys.roots import radical_form
         form = attempt(lambda: radical_form(node), 5, native=True)
@@ -309,7 +311,7 @@ def exact_solutions(polys: Sequence[Expr], variables: Sequence[Symbol], real: bo
     """
     digits = _digits(polys, variables)
     prec = mpmath.libmp.dps_to_prec(digits)
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         return _solve(polys, variables, real, fallback, digits, prec)
 
 

@@ -45,11 +45,12 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from math import gcd
 from typing import Optional
 
 from .densearith import dup_div, dup_mul_ground, dup_neg
 from .densebasic import dup_degree, dup_reverse, dup_strip
-from .densetools import dup_diff, dup_eval, dup_mirror, dup_monic, dup_scale, dup_shift, dup_sign_variations
+from .densetools import dup_diff, dup_mirror, dup_monic, dup_scale, dup_shift, dup_sign_variations
 from .domains.rationalfield import QQ
 from .sqfreetools import dup_sqf_list, dup_sqf_part
 
@@ -105,8 +106,25 @@ def dup_fujiwara_bound(f: list[Fraction]) -> Fraction:
 
 
 def dup_sign_at(f: list[Fraction], a: Fraction) -> int:
-    """The sign of ``f(a)``."""
-    return QQ.sign(dup_eval(f, a, QQ))
+    """The sign of ``f(a)``: that of the integer ``d q**n f(p/q)`` for
+    ``a = p/q`` and ``d`` a common denominator of the coefficients, by
+    Horner's rule on integers. (Horner's rule on fractions reduces
+    every partial sum to lowest terms: at a point of a bisection with a
+    denominator of 16 thousand bits each of these greatest common
+    divisors is of numbers of a hundred thousand bits, and the
+    refinement of one root to that width took an hour.)"""
+    if not f:
+        return 0
+    p, q = a.numerator, a.denominator
+    common = 1
+    for c in f:
+        common = common*c.denominator//gcd(common, c.denominator)
+    total = 0
+    scale = 1
+    for c in f:
+        total = total*p + c.numerator*(common//c.denominator)*scale
+        scale *= q
+    return (total > 0) - (total < 0)
 
 
 def dup_sturm(f: list[Fraction]) -> list[list[Fraction]]:

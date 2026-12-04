@@ -120,6 +120,8 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits
+
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element as member
@@ -1568,7 +1570,7 @@ class ElementaryTower:
             return None
         # one relation for the moduli and the arguments at once: a generic
         # real combination log|e| + t*arg(e), with 2*pi*t for the turns
-        with mpmath.workdps(80):
+        with working_digits(80):
             t = mpmath.sqrt(mpmath.mpf(3)) + mpmath.mpf(1) / 7
 
             def coordinate(number: Algebraic) -> mpmath.mpf:
@@ -1590,7 +1592,7 @@ class ElementaryTower:
         total = self.zero
         for (j, _), n in zip(candidates, relation[1:-1]):
             total = total - self.pairs[j].z.times(Fraction(int(n)))
-        with mpmath.workdps(40):
+        with working_digits(40):
             measured = complex(n0 * mpmath.log(_approximation(number_a, 45)) - complex(self.to_expr(total).evalf(40)))
         turns = measured.imag / (2 * math.pi)
         if abs(measured.real) > 1e-12 or abs(turns - round(turns)) > 1e-9:
@@ -1848,7 +1850,7 @@ def _approximation(number: Algebraic, digits: int) -> mpmath.mpc:
 def _moduli_differ(minimal: list[int]) -> bool:
     """Whether two roots of the polynomial (integer coefficients, highest
     degree first) have different absolute values."""
-    with mpmath.workdps(30):
+    with working_digits(30):
         try:
             roots = mpmath.polyroots(minimal, maxsteps=200, extraprec=60)
         except mpmath.NoConvergence:

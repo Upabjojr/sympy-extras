@@ -88,6 +88,8 @@ from math import lcm
 from typing import Final, Iterable, Optional, Sequence, Union
 
 import mpmath
+
+from sympy_extras.core._precision import working_digits
 from mpmath.libmp.libhyper import NoConvergence
 
 from sympy_extras.core.add import add
@@ -571,7 +573,7 @@ def _coefficients(p: ZPoly, i: int, values: dict[int, mpmath.mpc], digits: int) 
     first) at the values of the smaller variables, at ``digits`` digits:
     integers for the first polynomial, complex numbers otherwise."""
     d = degree(p, i)
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         if not values:
             integers = [0]*(d + 1)
             for m, c in p.terms.items():
@@ -599,7 +601,7 @@ def _nroots(coefficients: list[mpmath.mpc], digits: int) -> list[mpmath.mpc]:
     degree_ = len(coefficients) - 1
     if degree_ <= 0:
         return []
-    with mpmath.workdps(digits):
+    with working_digits(digits):
         try:
             roots = mpmath.polyroots(coefficients, maxsteps=200, cleanup=True, error=False,
                                      extraprec=degree_*10)

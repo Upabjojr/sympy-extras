@@ -36,6 +36,8 @@ from typing import Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, Rational
 from sympy_extras.core.symbol import Symbol
@@ -100,7 +102,7 @@ def _factorial_rate_sum(expr: Expr, num: Expr, den: Expr, n: Symbol, prec: int) 
     first = expr.subs(n, Integer(0))
     if not isinstance(first, Expr):
         return None
-    with mpmath.workprec(prec + 20):
+    with working_precision(prec + 20):
         term = numeric_value(first, prec + 20)
         if term is None or mpmath.im(term) != 0 or term == 0:
             return None
@@ -225,7 +227,7 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
                 terms[0] //= _horner(denom, k - 1)
             return mpmath.mpf(terms[0]) * mpmath.mpf(2) ** (-prec2)
 
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             v = mpmath.nsum(summand, [0, mpmath.inf], method='richardson')
         vf = mpmath.nstr(v, ndig)
         if vold is not None and vold == vf:
@@ -312,7 +314,7 @@ def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: in
         # exp(-(i - 3)**2) over (-5000, 5000) as its integral, sqrt(pi))
         return None
     eps = Rational(1, 2**prec)
-    with mpmath.workprec(prec + 10):
+    with working_precision(prec + 10):
         bound = mpmath.mpf(2) ** (-prec)
     s: Expr = Integer(0)
     err_value: Optional[mpmath.mpc] = None
@@ -346,7 +348,7 @@ def _monotone_tail(f: Expr, i: Symbol, lo: Expr, hi: Expr) -> bool:
     g_ = f.subs(i, t)
     if not isinstance(g_, Expr):
         return False
-    with mpmath.workprec(60):
+    with working_precision(60):
         try:
             g = _numeric_function(g_, t)
         except (ValueError, TypeError, ZeroDivisionError, OverflowError):
@@ -391,7 +393,7 @@ def _value3(e: Expr) -> Optional[mpmath.mpc]:
             high = numeric_value(e, 2 * prec)
             if high is None:
                 return None
-            with mpmath.workprec(2 * prec):
+            with working_precision(2 * prec):
                 if abs(high - low) <= mpmath.mpf('1e-4') * abs(high):
                     return high
             low, prec = high, 2 * prec

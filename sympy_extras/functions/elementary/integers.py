@@ -36,6 +36,8 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -77,7 +79,7 @@ def _numerical_integer_part(e: Expr, direction: int) -> Optional[tuple[int, int]
             if zero:
                 parts.append(0)
                 continue
-            with mpmath.workprec(bits):
+            with working_precision(bits):
                 nearest = mpmath.nint(component)
                 if abs(component - nearest) < mpmath.mpf(2)**(-bits//2):
                     return None
@@ -108,7 +110,7 @@ def _numeric_integer_part(arg: Expr, prec: int, direction: int) -> Optional[mpma
         value = numeric_value(arg, bits)
         if value is None:
             return None
-        with mpmath.workprec(bits):
+        with working_precision(bits):
             components = (mpmath.re(value), mpmath.im(value))
             if not all(mpmath.isfinite(c) for c in components):
                 return None

@@ -51,6 +51,8 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits, working_precision
+
 from sympy_extras.concrete.expr_with_limits import Limits, Sum
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
@@ -282,7 +284,7 @@ class _FormulaParser:
 def _to_mpf(x: Expr, bprec: int) -> 'mpmath.mpf':
     import mpmath
     from sympy_extras.core.numbers import Float
-    with mpmath.workprec(bprec):
+    with working_precision(bprec):
         if isinstance(x, (Float, Rational)):
             f = x.as_fraction()
             return mpmath.mpf(f.numerator) / f.denominator
@@ -346,16 +348,14 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         return e
 
     def nsimplify_real(x: Expr) -> Expr:
-        orig = mpmath.mp.dps
         xv = _to_mpf(x, bprec)
-        try:
-            if not (tolerance or full):
-                mpmath.mp.dps = 15
+        if not (tolerance or full):
+            with working_digits(15):
                 rat = mpmath.pslq([xv, 1])
-                if rat is not None:
-                    return Rational(-int(rat[1]), int(rat[0])) if int(rat[0]) != 1 and int(rat[0]) != -1 \
-                        else Integer(-int(rat[1]) * int(rat[0]))
-            mpmath.mp.dps = prec
+            if rat is not None:
+                return Rational(-int(rat[1]), int(rat[0])) if int(rat[0]) != 1 and int(rat[0]) != -1 \
+                    else Integer(-int(rat[1]) * int(rat[0]))
+        with working_digits(prec):
             newexpr = mpmath.identify(xv, constants=constants_dict, tol=tol, full=full)
             if not newexpr:
                 raise ValueError('not identified')
@@ -366,8 +366,6 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
             if result.is_finite is False and xv not in (mpmath.inf, mpmath.ninf):
                 raise ValueError('infinite')
             return result
-        finally:
-            mpmath.mp.dps = orig
 
     try:
         if not _is_zero_number(re):

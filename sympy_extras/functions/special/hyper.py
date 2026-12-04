@@ -47,6 +47,8 @@ from typing import Callable, Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add, sub
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.containers import Tuple
@@ -1412,7 +1414,7 @@ class Hyper(Expr):
         if ap is None or bq is None or z is None:
             return None
         try:
-            with mpmath.workprec(prec):
+            with working_precision(prec):
                 return mpmath.mpc(mpmath.hyper(ap, bq, z))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None
@@ -1839,7 +1841,7 @@ class MeijerG(Expr):
         if an is None or aother is None or bm is None or bother is None or z is None:
             return None
         try:
-            with mpmath.workprec(prec):
+            with working_precision(prec):
                 return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], z))
         except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
             return None

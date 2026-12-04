@@ -152,6 +152,8 @@ from typing import Callable, Final, Generic, Optional, Sequence, TypeVar
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras._numeric import reliable_complex, reliable_value
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
@@ -1365,7 +1367,7 @@ def _verified(F: Expr, f: Expr, x: Symbol, P: Expr) -> bool:
         g = numeric_value(found, precision)
         if e is None or g is None:
             continue
-        with mpmath.workprec(precision):
+        with working_precision(precision):
             if abs(g - e) > mpmath.mpf('1e-20') * (1 + abs(e)):
                 return False
         checked += 1

@@ -39,7 +39,8 @@ from contextlib import contextmanager
 from types import FrameType
 from typing import Callable, Iterator, Optional, TypeVar
 
-__all__ = ['TimeLimitExceeded', 'Deadline', 'time_limit', 'attempt', 'remaining_time', 'prepare_sympy', 'clock']
+__all__ = ['TimeLimitExceeded', 'Deadline', 'time_limit', 'attempt', 'remaining_time', 'prepare_sympy', 'clock',
+           'protect', 'checkpoint']
 
 T = TypeVar('T')
 
@@ -183,7 +184,52 @@ def _in_machinery(frame: Optional[FrameType]) -> bool:
     :func:`time_limit` has started, would skip its cleanup."""
     if frame is None:
         return False
-    return frame.f_code.co_filename in (__file__, contextlib.__file__, signal.__file__)
+    if frame.f_code.co_filename in (__file__, contextlib.__file__, signal.__file__):
+        return True
+    # a protected block, or a function it called (the setter of the
+    # precision of mpmath, two frames deep)
+    inner: Optional[FrameType] = frame
+    for _ in range(_PROTECTED_DEPTH):
+        if inner is None:
+            break
+        if inner.f_code.co_filename in _protected:
+            return True
+        inner = inner.f_back
+    return False
+
+
+#: the files whose code a limit does not interrupt (:func:`protect`)
+_protected: set[str] = set()
+#: how many frames from the interrupted one are looked at for them
+_PROTECTED_DEPTH = 5
+
+
+def protect(filename: str) -> None:
+    """Have the limits raise nothing while the code of the file
+    ``filename`` runs (or a function it called directly): the expiry is
+    raised a millisecond later, out of it. For the short blocks which
+    take a lock and change a state of the process, and must put both
+    back (:mod:`sympy_extras.core._precision`): an exception between
+    the acquisition of a lock and the ``try`` which releases it leaks
+    the lock. The code of such a file must not wait or compute for
+    long; where it waits (for a lock), it calls :func:`checkpoint`.
+
+    >>> from sympy_extras._timeout import protect
+    >>> protect('/no/such/file.py')
+    """
+    _protected.add(filename)
+
+
+def checkpoint() -> None:
+    """Raise :class:`TimeLimitExceeded` when a running limit has
+    expired (in the main thread, where the limits are): the check of
+    the code which the limits do not interrupt (:func:`protect`).
+
+    >>> from sympy_extras._timeout import checkpoint
+    >>> checkpoint()
+    """
+    if _running and _supported():
+        _raise_if_expired()
 
 
 def _expire(signum: int, frame: Optional[FrameType]) -> None:

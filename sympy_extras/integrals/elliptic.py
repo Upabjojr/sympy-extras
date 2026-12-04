@@ -145,6 +145,8 @@ from typing import Callable, Final, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras._numeric import reliable_value
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
@@ -1919,7 +1921,7 @@ def _numeric_factors(P: Expr, x: Symbol) -> Optional[_Numeric]:
     if exact_reals is None:
         return None
     degree = len(dense) - 1
-    with mpmath.workprec(_PRECISION):
+    with working_precision(_PRECISION):
         try:
             numerical = mpmath.polyroots([mpmath.mpf(c.numerator) / c.denominator for c in dense],
                                          maxsteps=200, extraprec=2 * _PRECISION)
@@ -1965,7 +1967,7 @@ def _algebraic_parts(P: Expr, x: Symbol, r: mpmath.mpc) -> Optional[tuple[Expr, 
         return None
     P_y = _expr(P.subs(x, y))
     images = (_expr(P.subs(x, 2 * z - y)), expand(y**n * _expr(P.subs(x, z / y))))
-    with mpmath.workprec(_PRECISION):
+    with working_precision(_PRECISION):
         targets = (mpmath.re(r), mpmath.re(r)**2 + mpmath.im(r)**2)
     found: list[Expr] = []
     for image, target in zip(images, targets):
@@ -1985,7 +1987,7 @@ def _algebraic_parts(P: Expr, x: Symbol, r: mpmath.mpc) -> Optional[tuple[Expr, 
             value = numeric_value(c, _PRECISION)
             if value is None:
                 return None
-            with mpmath.workprec(_PRECISION):
+            with working_precision(_PRECISION):
                 distances.append((abs(value - target), i))
         distances.sort()
         if len(distances) > 1 and distances[1][0] < mpmath.mpf(10)**(-20):

@@ -76,6 +76,8 @@ from typing import Callable, Final, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import Point, defined_problem, with_special_values
 from sympy_extras._timeout import attempt
@@ -335,7 +337,7 @@ def _tested_points(difference: Expr, f: Expr, x: Symbol, values: dict[Symbol, Ex
         sample = attempt(lambda: at_point.evalf(30), _budget(), native=True)
         if sample is None or not sample.is_number or sample.has(nan, zoo, oo, NegativeInfinity):
             continue
-        with mpmath.workprec(128):
+        with working_precision(128):
             value = numeric_value(sample, 128)
             if value is None or not mpmath.isfinite(value):
                 continue
@@ -356,7 +358,7 @@ def _tested_points(difference: Expr, f: Expr, x: Symbol, values: dict[Symbol, Ex
         number = attempt(lambda: reliable_value(difference, 30, at_both), _budget(), native=True)
         if number is None or number.has(nan, zoo, oo, NegativeInfinity):
             continue
-        with mpmath.workprec(128):
+        with working_precision(128):
             residual = numeric_value(number, 128)
             if residual is None or not mpmath.isfinite(residual):
                 continue

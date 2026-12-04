@@ -41,6 +41,8 @@ from typing import Callable, Final, Iterable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras._numeric import reliable_value
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
@@ -830,7 +832,7 @@ def _agree_at(a: Expr, b: Expr, values: dict[Symbol, Expr]) -> Optional[bool]:
     first, second = numeric_value(left, prec), numeric_value(right, prec)
     if first is None or second is None:
         return None
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         gap = abs(first - second)
         scale = 1 + abs(first) + abs(second)
         if not (mpmath.isfinite(gap) and mpmath.isfinite(scale)):

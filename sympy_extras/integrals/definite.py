@@ -117,6 +117,8 @@ from typing import Callable, Final, Iterator, Mapping, Optional, Sequence, TypeV
 
 import mpmath
 
+from sympy_extras.core._precision import ambient_precision, working_digits
+
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
                                           point_assumptions, with_special_values)
@@ -895,7 +897,7 @@ class _ParameterCases(_Timed):
             return None
         placed: list[tuple[mpmath.mpf, Expr]] = []
         for point in found:
-            with mpmath.workdps(20):
+            with working_digits(20):
                 number = numeric_value(_xr(point, {symbol: sample}), mpmath.mp.prec)
             if number is None:
                 return None
@@ -1150,7 +1152,7 @@ def _placed_inside(found: Sequence[Expr], values: Mapping[Symbol, Expr], a: Expr
         return None
     placed: list[tuple[mpmath.mpf, Expr]] = []
     for point in found:
-        with mpmath.workdps(20):
+        with working_digits(20):
             number = numeric_value(_xr(point, values), mpmath.mp.prec)
         if number is None:
             return None
@@ -1726,7 +1728,7 @@ def _real_form(value: Expr, values: Mapping[Symbol, Expr]) -> bool:
             inner = node.base
         else:
             inner = as_expr(node.args[0])
-        with mpmath.workdps(20):
+        with working_digits(20):
             number = numeric_value(_xr(inner, values), mpmath.mp.prec)
         if number is None or abs(mpmath.im(number)) > mpmath.mpf('1e-12') or mpmath.re(number) <= 0:
             return False
@@ -1884,7 +1886,7 @@ def _decays_slowly(g: Expr, x: Symbol, direction: int) -> bool:
     sizes: list[float] = []
     for k in (3, 5, 7):
         try:
-            with mpmath.workdps(30):
+            with working_digits(30):
                 value = numeric_value(_subs(g, x, Integer(direction * 10**k)), mpmath.mp.prec)
         except (TypeError, ValueError, ZeroDivisionError, OverflowError):
             return False
@@ -2159,7 +2161,7 @@ def _mpf(e: Expr) -> Optional[mpmath.mpf]:
         return mpmath.mpf('inf')
     if e == -oo:
         return mpmath.mpf('-inf')
-    with mpmath.workdps(20):
+    with working_digits(20):
         value = numeric_value(e, mpmath.mp.prec)
         # (within the precision: a copy made outside it is rounded to the
         # precision of the session, and the node sqrt(2)/2 of a quadrature
@@ -2169,6 +2171,16 @@ def _mpf(e: Expr) -> Optional[mpmath.mpf]:
 
 def _quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr] = (),
                 integrable: bool = False) -> Optional[complex]:
+    """:func:`_quadrature_at_rest` with the precision of mpmath kept from
+    the other threads: the nodes of the subdivision are computed at the
+    precision of the process (``lo + 10``, the middles), around the rules
+    which set their own."""
+    with ambient_precision():
+        return _quadrature_at_rest(f, x, a, b, inside, integrable)
+
+
+def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr],
+                        integrable: bool) -> Optional[complex]:
     """``Integral(f, (x, a, b))`` by mpmath's quadrature, trusted only when
     two rules agree; a complex bound means the straight segment from
     ``a`` to ``b``, parametrised by ``x = a + (b - a) t``. The numeric
@@ -2187,7 +2199,7 @@ def _quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr] = (
         t = _fresh('t', real=True)
         g_ = _subs(f, x, a + (b - a) * t) * (b - a)
         return _quadrature(g_, t, S.Zero, S.One, _axis_crossings(g_, t))
-    with mpmath.workdps(20):
+    with working_digits(20):
         try:
             g = _numeric_function(f, x)
         except (ValueError, TypeError, ZeroDivisionError, OverflowError):
@@ -2238,7 +2250,7 @@ def _quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr] = (
             finer.append((p + q) / 2)
     finer.append(points[-1])
     try:
-        with mpmath.workdps(20):
+        with working_digits(20):
             first = mpmath.quad(finite, points, method='tanh-sinh', error=True)
             # the same rule on a finer subdivision: an endpoint singularity
             # (a logarithm, a fractional power) which the Gauss-Legendre
@@ -2362,7 +2374,7 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
         numerator = gcd(numerator, abs(int(k.p)))
         denominator = lcm(denominator, int(k.q))
     try:
-        with mpmath.workdps(20):
+        with working_digits(20):
             g = _numeric_function(f, x)
             period = 2 * mpmath.pi * denominator / numerator
             first = complex(mpmath.quadosc(lambda u: g(mpmath.mpc(u)), [lo, hi], period=period))
@@ -2414,7 +2426,7 @@ def _grows_like_a_pole(g: Expr, x: Symbol, point: Expr, side: str, complex_value
     for k in (3, 5, 7):
         h = _rational(1, 10**k)
         try:
-            with mpmath.workdps(30 if complex_values else 20):
+            with working_digits(30 if complex_values else 20):
                 value = numeric_value(_subs(g, x, point + step * h), mpmath.mp.prec)
         except (TypeError, ValueError, ZeroDivisionError, OverflowError):
             return False
@@ -2587,7 +2599,7 @@ def _agrees(value: Expr, expected: complex, values: dict[Symbol, Expr]) -> Optio
     number = reliable_value(value, 20, values)
     if number is None:
         return None
-    with mpmath.workdps(20):
+    with working_digits(20):
         computed = numeric_value(number, mpmath.mp.prec)
     if computed is None:
         return None
@@ -5410,7 +5422,7 @@ def _simplest_root(e: Expr) -> Expr:
     difference = reliable_value(candidate - e, 50)
     if difference is None:
         return e
-    with mpmath.workdps(60):
+    with working_digits(60):
         number = numeric_value(difference, mpmath.mp.prec)
     if number is not None and abs(complex(number)) < 1e-45:
         return candidate

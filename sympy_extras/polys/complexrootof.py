@@ -89,6 +89,8 @@ from typing import Final, Optional, Sequence, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import mul
@@ -837,7 +839,7 @@ def _complex_value(a: Algebraic, prec: int) -> mpmath.mpc:
         smallest = min((abs(m) for m in (re_mid, im_mid) if m != 0), default=Fraction(1))
         if smallest < 1:
             eps = min(eps, smallest*Fraction(1, 2**(prec + 4)))
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         return mpmath.mpc(mpmath.mpf(re_mid.numerator)/re_mid.denominator,
                           mpmath.mpf(im_mid.numerator)/im_mid.denominator)
 

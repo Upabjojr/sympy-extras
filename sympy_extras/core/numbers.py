@@ -49,7 +49,7 @@ __all__ = ['Number', 'Rational', 'Integer', 'Float', 'RealNumber', 'Infinity', '
     'GoldenRatioType', 'TribonacciConstantType', 'ImaginaryUnit', 'AlgebraicNumber', 'pi', 'E',
     'EulerGamma', 'Catalan', 'GoldenRatio', 'TribonacciConstant', 'I', 'oo', 'zoo', 'nan',
     'number_from_fraction', 'number_add', 'number_mul', 'FloatLike', 'dps_to_prec', 'prec_to_dps',
-    'comp', 'seterr']
+    'comp', 'seterr', 'MAX_EXACT_BITS', 'check_exact_size', 'mpf_to_fraction']
 
 #: what ``Float`` accepts
 FloatLike = Union[int, float, str, Fraction, 'Rational', 'Float']
@@ -289,8 +289,53 @@ def _round_to_prec(value: Fraction, prec: int) -> Fraction:
     twice = 2 * remainder
     if twice > den or (twice == den and mantissa % 2 == 1):
         mantissa += 1
-    result = Fraction(mantissa) * Fraction(2) ** (-shift)
+    # (by a shift: Fraction(2)**n squares its way up to a power of two)
+    result = Fraction(mantissa << -shift) if shift <= 0 else Fraction(mantissa, 1 << shift)
     return sign * result
+
+
+#: the size, in bits, of the largest exact number made from a floating
+#: point value or by a power of numbers (16 MB)
+MAX_EXACT_BITS: Final[int] = 1 << 27
+
+
+def check_exact_size(bits: int, what: str) -> None:
+    """``OverflowError`` when an exact number of about ``bits`` bits is
+    about to be built (``what`` says from what).
+
+    The numbers of the core are exact: a float is a dyadic rational, the
+    value of ``exp(10**10)`` to 15 digits one of 14 thousand million
+    bits. Python builds such an integer (and multiplies, divides and
+    compares it afterwards) inside single calls which take hours and
+    gigabytes, and which no time limit interrupts: a limit is an
+    exception raised by a signal handler between two instructions of
+    the interpreter. A number above :data:`MAX_EXACT_BITS` is refused
+    instead (the numerical value of the expression, an ``mpmath``
+    number, is not concerned:
+    :func:`~sympy_extras.core.evalf.numeric_value`).
+
+    >>> from sympy_extras.core.numbers import check_exact_size
+    >>> check_exact_size(1000, 'a power')
+    >>> check_exact_size(10**10, 'a power')
+    Traceback (most recent call last):
+    ...
+    OverflowError: a power is an exact number of about 10000000000 bits, more than the 134217728 bits allowed
+    """
+    if bits > MAX_EXACT_BITS:
+        raise OverflowError('%s is an exact number of about %d bits, more than the %d bits allowed'
+                            % (what, bits, MAX_EXACT_BITS))
+
+
+def _decimal_exponent(text: str) -> int:
+    """The exponent written in a decimal number (``-300`` in
+    ``'1.5e-300'``), 0 without one or when it is not a number."""
+    parts = text.strip().lower().split('e')
+    if len(parts) != 2:
+        return 0
+    try:
+        return int(parts[1])
+    except ValueError:
+        return 0
 
 
 def _significant_digits(text: str) -> int:
@@ -336,6 +381,8 @@ class Float(Number):
         elif isinstance(value, Rational):
             exact = value.as_fraction()
         elif isinstance(value, str):
+            # (before mpmath reads it: 10**exponent is computed there)
+            check_exact_size(abs(_decimal_exponent(value))*10//3, 'the float %s' % (value[:40],))
             with working_precision(prec):
                 exact = _mpf_to_fraction(mpmath.mpf(value))
         elif isinstance(value, bool):
@@ -443,9 +490,19 @@ def fraction_to_mpf(value: Fraction) -> mpmath.mpf:
 
 
 def _mpf_to_fraction(x: mpmath.mpf) -> Fraction:
-    """The exact value of an mpmath float."""
+    """The exact value of an mpmath float (0 for an infinity or a
+    ``nan``, as it always was); ``OverflowError`` for a value whose
+    exact form is above :data:`MAX_EXACT_BITS` (:func:`check_exact_size`:
+    ``exp(10**10)`` evaluated to 15 digits was an integer of 1.8 GB,
+    built by squarings which took hours and which no time limit could
+    interrupt)."""
     sign, man, exp, _ = x._mpf_
-    value = Fraction(int(man)) * Fraction(2) ** int(exp)
+    mantissa, exponent = int(man), int(exp)
+    if mantissa == 0:
+        return Fraction(0)
+    check_exact_size(abs(exponent), 'a floating point number with the binary exponent %d' % (exponent,))
+    # (by a shift: Fraction(2)**n squares its way up to the power of two)
+    value = Fraction(mantissa << exponent) if exponent >= 0 else Fraction(mantissa, 1 << -exponent)
     return -value if int(sign) else value
 
 
@@ -936,3 +993,7 @@ def seterr(divide: Optional[bool] = None) -> None:
     from .parameters import global_parameters
     if divide is not None:
         global_parameters.divide_error = divide
+
+
+#: the exact value of an mpmath float (:func:`_mpf_to_fraction`)
+mpf_to_fraction = _mpf_to_fraction

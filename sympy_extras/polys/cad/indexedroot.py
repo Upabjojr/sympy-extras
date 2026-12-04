@@ -54,6 +54,8 @@ from typing import Final, Optional, Union
 
 import mpmath
 
+from sympy_extras.core._precision import working_digits, working_precision
+
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -246,7 +248,7 @@ def _algebraic_value(a: Algebraic, prec: int) -> mpmath.mpc:
         if middle == 0 or hi - lo <= abs(middle)*Fraction(1, 2**(prec + 2)) or eps < Fraction(1, 2**(4*prec + 64)):
             break
         eps = eps*abs(middle) if abs(middle) < 1 else eps/2
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         return mpmath.mpc(mpmath.mpf(middle.numerator)/middle.denominator)
 
 
@@ -284,7 +286,7 @@ def _numerical_value(f: Expr, t: Symbol, index: int, prec: int) -> Optional[mpma
         if value is None:
             return None
         values.append(value)
-    with mpmath.workdps(working):
+    with working_digits(working):
         try:
             found = mpmath.polyroots(values, maxsteps=5000, extraprec=bits)
         except (mpmath.libmp.libhyper.NoConvergence, ValueError, ZeroDivisionError):
@@ -303,7 +305,7 @@ def _numerical_value(f: Expr, t: Symbol, index: int, prec: int) -> Optional[mpma
         if index >= len(distinct):
             return None
         result = distinct[index]
-    with mpmath.workprec(prec):
+    with working_precision(prec):
         return mpmath.mpc(+result)
 
 

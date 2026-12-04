@@ -75,6 +75,8 @@ from typing import Final, Optional, Union
 
 import mpmath
 
+from sympy_extras.core._precision import ambient_precision, interval_precision, working_precision
+
 from sympy_extras.core.basic import Basic, NodePrinter
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import mul
@@ -256,26 +258,19 @@ class TranscendentalRoot(Expr):
 
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
         middle = self.approximation(prec)
-        with mpmath.workprec(prec):
+        with working_precision(prec):
             return mpmath.mpc(mpmath.mpf(middle.numerator)/middle.denominator)
 
     def _sympystr(self, printer: NodePrinter) -> str:
         return "TranscendentalRoot(%s, %s, %s, %s)" % tuple(printer.doprint(a) for a in self.args)
 
 
-class _precision:
-    """Temporarily raise the precision of the interval arithmetic."""
-
-    def __init__(self, bits: int) -> None:
-        self.bits = bits
-        self.previous = 0
-
-    def __enter__(self) -> None:
-        self.previous = int(mpmath.iv.prec)
-        mpmath.iv.prec = max(self.bits, self.previous)
-
-    def __exit__(self, *args: object) -> None:
-        mpmath.iv.prec = self.previous
+def _precision(bits: int) -> interval_precision:
+    """Temporarily raise the precision of the interval arithmetic (to
+    ``bits``, when it is lower), in this thread only."""
+    with ambient_precision():
+        current = int(mpmath.iv.prec)
+    return interval_precision(max(bits, current))
 
 
 def _sign_at(f: Expr, x: Symbol, point: Fraction) -> Optional[Sign]:
@@ -316,12 +311,14 @@ def _floor(value: Fraction) -> int:
     mpmath (53 bits by default): the grids of the isolating intervals are
     chosen on these values, as they always were (the brackets are checked
     by their signs, so the rounding only chooses among valid ones)."""
-    return int(mpmath.floor(_rounded(value)))
+    with ambient_precision():
+        return int(mpmath.floor(_rounded(value)))
 
 
 def _ceiling(value: Fraction) -> int:
     """The ceiling of ``value`` rounded first (see :func:`_floor`)."""
-    return int(mpmath.ceil(_rounded(value)))
+    with ambient_precision():
+        return int(mpmath.ceil(_rounded(value)))
 
 
 def _rounded(value: Fraction) -> mpmath.mpf:

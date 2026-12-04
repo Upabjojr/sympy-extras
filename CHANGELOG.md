@@ -4024,6 +4024,58 @@ remove public functions. Breaking changes are listed here when they happen.
   1)/t` over `(0, 1)` comes as `Ei(x) - log(x) - EulerGamma` for a real
   `x`, which is right for `x > 0` only (see sympy-extras#25), and is not
   taken.
+- **The precision of mpmath belongs to the thread in every module.** The
+  125 places outside the core which set it themselves
+  (`mpmath.workprec`, `mpmath.workdps`, assignments to `mp.prec`,
+  `mp.dps`, `iv.prec`, `iv.dps`: the quadratures and the recognition of
+  constants of `integrals`, the Thue equations, `nsimplify`, the
+  validated integrals, the root isolation) now take the lock of
+  `sympy_extras.core._precision`, with the new blocks `working_digits`,
+  `interval_precision`, `interval_digits` (the interval arithmetic
+  `mpmath.iv` has a precision of its own) and `ambient_precision` (for
+  the code which computes at the precision it finds:
+  `assumptions.intervals.evaluate`, `validated.enclosure`, the nodes of
+  the quadratures, the grids of `solvers.isolation`). Of 222 results of
+  a quadrature, a root of a solver, `recognize_constant`, `nsimplify`
+  and `validated_integral` computed by three threads next to three
+  calling `evalf` with 5 to 3000 digits, nine were wrong or missing.
+  `solvers.thue_equation.at_precision` returns such a block (it was a
+  generator context manager).
+- **A time limit firing inside a block of precision** left the lock held
+  for ever and `mpmath.mp.prec` at the precision of the block: the limit
+  is an exception raised by a signal handler between two instructions,
+  and it was raised between the acquisition of the lock and the `try`
+  which releases it, at the first instruction of `__exit__`, or (in
+  `numeric_value`) inside the setter of mpmath putting the precision
+  back: 67 of 400 limits of a millisecond around a loop of blocks left
+  one or the other. The limits now raise nothing while the code of
+  `core/_precision.py` runs (`sympy_extras._timeout.protect`; the handler
+  comes back a millisecond later), the wait for the block of another
+  thread checks them itself (`_timeout.checkpoint`), and `numeric_value`
+  uses the block.
+- **Exact numbers of gigabytes are refused** (`OverflowError`) instead
+  of being built inside calls which no time limit interrupts. A float
+  of the core is an exact dyadic rational: `evalf(exp(10**10))` made
+  the integer `2**14426950356` (1.8 GB) by `Fraction(2)**exponent`,
+  hours of squarings deaf to the limits. The exact value of an mpmath
+  float is now made by a shift and refused above `2**27` bits
+  (`core.numbers.MAX_EXACT_BITS`, `check_exact_size`); **`evalf` leaves
+  such an expression as it is** (`numeric_value` still has its value),
+  `Float('1e1000000000')`, `Integer(3)**Integer(10**10)`,
+  `Rational(3, 2)**(10**9)`, `Float(2.0)**Float(1e10)` and
+  `Float(2.5)**Integer(10**12)` raise `OverflowError`; a float to an
+  integer power whose exact value is above a million bits is computed
+  numerically; `assumptions.intervals.range_on_box` gives no range when
+  an end is beyond the size.
+- `matrices.svd_numberfield`: two roots which are not separated were
+  bisected down to the width `2**-16384` before the comparison was given
+  up (more than ten minutes for each root); the width is `2**-4096`, and
+  `polys.rootisolation.dup_sign_at` takes the sign of an integer instead
+  of a value reduced to lowest terms at each step of Horner's rule
+  (3.5 times faster at 4096 bits).
+- `solvers.exponential_diophantine`: the loop which doubles the digits
+  until the partial quotients of `log b/log a` settle had no end; it
+  raises `ArithmeticError` above 65536 digits.
 - Rust core: the **parser reads tuples and `hyper`**: `()`, `(a,)`,
   `(a, b)` are `Tuple`s (as in Python) and `hyper((a1, ...), (b1, ...),
   z)` is the hypergeometric function, so that what `sstr` prints of a

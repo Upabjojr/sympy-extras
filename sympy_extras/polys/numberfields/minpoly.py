@@ -64,6 +64,8 @@ from typing import Final, Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -306,7 +308,7 @@ def _choose_factor(f: list[int], v: Expr) -> list[int]:
         value = numeric_value(v, precision + 16)
         if value is None:
             raise NotAlgebraic('%s has no numerical value' % v)
-        with mpmath.workprec(precision):
+        with working_precision(precision):
             sizes: list[tuple[mpmath.mpf, int]] = []
             for i, g in enumerate(candidates):
                 s = mpmath.mpc(0)
