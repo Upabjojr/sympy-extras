@@ -100,6 +100,7 @@ from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.simplify.simplify import simplify
 from sympy_extras._special_values import with_special_values
 from sympy_extras._timeout import attempt
+from sympy_extras.settings import settings
 from sympy_extras.assumptions.ask import Assumptions
 
 __all__ = ['general_solution_cases', 'basis_cases', 'solution_jacobian', 'explicit_solution', 'solution_cases',
@@ -128,6 +129,22 @@ _SAMPLES: tuple[tuple[Rational, ...], ...] = (
 )
 #: the threshold under which a sample value counts as zero
 _NEGLIGIBLE = Rational(1, 10**20)
+#: the seconds given to the proof that the residual of a solution at a
+#: point vanishes identically
+_PROOF_SECONDS = 10.0
+#: the digits of the numerical check of a solution which is not proved
+_CHECK_DIGITS = 50
+#: its sample values of the variable and of the constants: six points in
+#: general position (distinct primes in the numerators and denominators,
+#: both signs for the constants), away from the usual singular points
+_CHECK_SAMPLES: tuple[tuple[Rational, ...], ...] = (
+    (Rational(7, 5), Rational(3, 7), Rational(5, 11), Rational(-2, 3), Rational(9, 13)),
+    (Rational(23, 9), Rational(-4, 5), Rational(7, 3), Rational(3, 8), Rational(-5, 7)),
+    (Rational(31, 17), Rational(13, 19), Rational(-11, 23), Rational(29, 6), Rational(-17, 4)),
+    (Rational(47, 13), Rational(-19, 29), Rational(37, 31), Rational(-41, 43), Rational(53, 10)),
+    (Rational(59, 37), Rational(61, 53), Rational(-67, 59), Rational(71, 47), Rational(-73, 61)),
+    (Rational(83, 19), Rational(-89, 71), Rational(97, 67), Rational(101, 73), Rational(103, 79)),
+)
 
 
 def _variable(f: AppliedUndef) -> Symbol:
@@ -446,9 +463,140 @@ def _zero_at_samples(e: Expr, x: Symbol) -> Optional[bool]:
     return True if tested == len(_SAMPLES) else None
 
 
+def contiguous_bessel(e: Expr) -> Expr:
+    """``e`` with the Bessel functions ``J``, ``Y``, ``I``, ``K`` of one
+    argument whose orders differ by integers written with the two of
+    the lowest orders, by the recurrences ``F(nu + 1) = 2*nu/z*F(nu) -
+    F(nu - 1)`` of ``J`` and ``Y``, ``I(nu + 1) = I(nu - 1) -
+    2*nu/z*I(nu)`` and ``K(nu + 1) = K(nu - 1) + 2*nu/z*K(nu)`` [1]_.
+    The derivatives of these functions are written with the orders
+    ``nu - 1`` and ``nu + 1``, so that an expression which vanishes by
+    Bessel's equation is a rational function of the two which vanishes
+    identically.
+
+    .. [1] NIST Digital Library of Mathematical Functions, 10.6.1 and
+       10.29.1.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions.special.bessel import besselj
+    >>> from sympy_extras.solvers._special_values import contiguous_bessel
+    >>> x, nu = symbols('x nu')
+    >>> contiguous_bessel(besselj(nu + 2, x) - besselj(nu, x))
+    -2*besselj(nu, x) + (2*nu + 2)*besselj(nu + 1, x)/x
+    >>> z = x**2*besselj(nu, x).diff(x, 2) + x*besselj(nu, x).diff(x) + (x**2 - nu**2)*besselj(nu, x)
+    >>> from sympy_extras.polys.polytools import cancel
+    >>> cancel(contiguous_bessel(z))
+    0
+    """
+    from sympy_extras.functions.special.bessel import BesselI, BesselJ, BesselK, BesselY, besseli, besselj, besselk, bessely
+    from sympy_extras.core.expr import ExprLike
+    families: list[tuple[type[Expr], Callable[[ExprLike, ExprLike], Expr], int, int]] = [
+        (BesselJ, besselj, 1, -1), (BesselY, bessely, 1, -1), (BesselI, besseli, -1, 1), (BesselK, besselk, 1, 1)]
+    rule: dict[Basic, Basic] = {}
+    for family, function, s1, s2 in families:
+        groups: list[tuple[Expr, Expr, list[tuple[int, Expr]]]] = []
+        for node in sorted(e.atoms(family), key=str):
+            if not isinstance(node, Expr) or len(node.args) != 2:
+                continue
+            order, argument = node.args
+            if not isinstance(order, Expr) or not isinstance(argument, Expr):
+                continue
+            for first, z, members in groups:
+                difference = expand(order - first)
+                if z == argument and isinstance(difference, Integer):
+                    members.append((int(difference.p), node))
+                    break
+            else:
+                groups.append((order, argument, [(0, node)]))
+        for first, z, members in groups:
+            lowest = min(offset for offset, _ in members)
+            highest = max(offset for offset, _ in members)
+            if highest - lowest < 2:
+                continue
+            base = first + lowest
+            f0, f1 = function(base, z), function(base + 1, z)
+            # F(base + k) = p[k]*F(base) + q[k]*F(base + 1)
+            p: list[Expr] = [Integer(1), Integer(0)]
+            q: list[Expr] = [Integer(0), Integer(1)]
+            for k in range(1, highest - lowest):
+                factor = s1*2*(base + k)/z
+                p.append(cancel(factor*p[k] + s2*p[k - 1]))
+                q.append(cancel(factor*q[k] + s2*q[k - 1]))
+            for offset, node in members:
+                k = offset - lowest
+                if k >= 2:
+                    rule[node] = p[k]*f0 + q[k]*f1
+    if not rule:
+        return e
+    return _replaced(e, rule)
+
+
+def proved_identically_zero(e: Expr, seconds: float = _PROOF_SECONDS) -> bool:
+    """Whether ``e`` is proved to vanish identically in its symbols,
+    within ``seconds`` (each step a share of them): with the Bessel
+    functions of contiguous orders written with two of them
+    (:func:`contiguous_bessel`), by the normal form modulo the relations
+    of the trigonometric functions, the roots and the exponentials
+    (:func:`~sympy_extras.simplify.normalform.normal_form`), of the
+    expression and of the expression over one denominator, and by the
+    normal form of a rational function of its kernels
+    (:func:`~sympy_extras.polys.polytools.cancel`, the kernels taken for
+    independent), with the products of exponentials joined
+    (``exp(u)*exp(v) = exp(u + v)``) and as they are; by the structure
+    theorem for the elementary functions
+    (:func:`~sympy_extras.simplify.structure.is_zero`, its ``True``
+    only); then by :func:`~sympy_extras.simplify.simplify.simplify`, of
+    ``e`` and of ``e`` with its special functions expanded. ``False``
+    proves nothing.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp, log, sin, cos
+    >>> from sympy_extras.solvers._special_values import proved_identically_zero
+    >>> x, a = symbols('x a')
+    >>> proved_identically_zero(sin(x)**2 + cos(x)**2 - 1), proved_identically_zero(exp(a*x)*exp(-a*x) - 1)
+    (True, True)
+    >>> proved_identically_zero(exp(x) - 1 - x)
+    False
+    """
+    from sympy_extras._timeout import clock
+    from sympy_extras.core.function import expand_func
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.normalform import normal_form
+    from sympy_extras.simplify.powsimp import powsimp
+    from sympy_extras.simplify.structure import is_zero
+    if e == 0:
+        return True
+    reduced = attempt(lambda: contiguous_bessel(e), seconds/2, native=True)
+    if reduced is None:
+        reduced = e
+    reduced_: Expr = reduced
+    # (the share of the seconds each step may take, and the step)
+    steps: list[tuple[float, Callable[[], bool]]] = [
+        (2/3, lambda: normal_form(reduced_) == 0),
+        (1/3, lambda: normal_form(together(reduced_)) == 0),
+        (1/2, lambda: cancel(powsimp(reduced_, deep=True, combine='exp')) == 0),
+        (1/3, lambda: cancel(reduced_) == 0),
+        (1/2, lambda: is_zero(e) is True),
+        (1/2, lambda: simplify(e) == 0),
+        (1/2, lambda: simplify(expand_func(e)) == 0),
+    ]
+    # (the clock runs in real seconds, the limits in those of the settings)
+    scale = settings.time_scale if settings.time_scale > 0 else 1.0
+    started = clock()
+    for share, step in steps:
+        left = seconds - (clock() - started)/scale
+        if left <= 0:
+            return False
+        if attempt(step, min(left, share*seconds), native=True) is True:
+            return True
+    return False
+
+
 def _solves(equation: Expr, f: AppliedUndef, solution: Expr) -> bool:
     """Whether ``f = solution`` satisfies ``equation = 0``: its residual
-    simplified to zero, or negligible at the sample points."""
+    proved to vanish identically (:func:`proved_identically_zero`), or,
+    where no proof is found, negligible at every sample point of the
+    numerical check (:func:`_vanishes_numerically`)."""
     x = _variable(f)
     substituted = equation.subs(f, solution)
     if not isinstance(substituted, Expr):
@@ -456,10 +604,56 @@ def _solves(equation: Expr, f: AppliedUndef, solution: Expr) -> bool:
     residual = substituted.doit()
     if residual.has(Derivative):
         return False
-    simplified = attempt(lambda: simplify(residual), _CHECK_SECONDS, native=True)
-    if simplified is not None and simplified == 0:
+    if proved_identically_zero(residual):
         return True
-    return _zero_at_samples(residual, x) is True
+    return _vanishes_numerically(residual, x)
+
+
+def _vanishes_numerically(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is negligible at every point of
+    :data:`_CHECK_SAMPLES`, by the reliable values of
+    :mod:`sympy_extras._numeric` with :data:`_CHECK_DIGITS` digits:
+    against the size of its terms there (a residual which vanishes is
+    lost in their rounding errors, one which does not stands out by many
+    orders of magnitude). No proof: an expression which is not zero and
+    negligible at all these points in general position would have to
+    vanish to ``_CHECK_DIGITS - 10`` digits at each of them. ``False``
+    when a point cannot be evaluated: nothing is accepted without all of
+    them."""
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.function import expand
+    others = _sorted(_symbols(e) - {x})
+    # the terms of the expanded sum: the size to compare with is theirs, and never 1 (a residual of
+    # terms of size 1e-45 was negligible beside 1); an expression which is one term cancels nothing,
+    # and is accepted only for a value which is exactly zero
+    expanded = attempt(lambda: expand(e), _PROOF_SECONDS, native=True)
+    if expanded is None:
+        expanded = e
+    if expanded == 0:
+        return True
+    e = expanded
+    terms = [t for t in (e.args if isinstance(e, Add) else (e,)) if isinstance(t, Expr)]
+    for sample in _CHECK_SAMPLES:
+        values = _values(x, others, sample)
+        number = reliable_value(e, _CHECK_DIGITS, values)
+        if number is None:
+            return False
+        magnitude = abs_(number)
+        if not isinstance(magnitude, (Float, Rational)):
+            return False
+        scale: Expr = Integer(0)
+        for term in terms:
+            size = reliable_value(term, _CHECK_DIGITS, values)
+            if size is None:
+                return False
+            size = abs_(size)
+            if not isinstance(size, (Float, Rational)):
+                return False
+            if isinstance(size > scale, BooleanTrue):
+                scale = size
+        if not isinstance(magnitude <= scale*Rational(1, 10**(_CHECK_DIGITS - 10)), BooleanTrue):
+            return False
+    return True
 
 
 def _is_general(solution: Expr, constants: Sequence[Symbol], x: Symbol) -> bool:

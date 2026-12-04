@@ -14,11 +14,11 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, I, Integer, Rational, Symbol, and_, eq, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue
-from sympy_extras.functions import Abs, acos, acosh, asin, asinh, atan, atanh, cosh, exp, im, log, re, sinh, tanh
+from sympy_extras.functions import Abs, acos, acosh, asin, asinh, atan, atanh, cosh, exp, im, log, re, sin, sinh, tanh
 from sympy_extras.functions.elementary.exponential import LambertW
-from sympy_extras.sets import Reals
+from sympy_extras.sets import Integers, Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import EmptySet, EmptySetClass, FiniteSet, Set, finite_set
+from sympy_extras.sets.sets import Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Set, finite_set
 from sympy_extras.solvers.solvers import radical_real_condition, real_condition
 from sympy_extras.solvers.solveset import solveset
 from sympy_extras.solvers.transcendental import solve_transcendental
@@ -89,16 +89,26 @@ def test_real_functions_with_a_complex_right_side() -> None:
     assert solveset(Eq(sqrt(x), r), x, Reals) == condition_set(x, r >= 0, finite_set(r**2))
 
 
-def test_inverse_functions_stay_unsolved_over_the_reals() -> None:
+def test_inverse_functions_over_the_reals_are_solved_on_their_ranges() -> None:
     # the inverse trigonometric and hyperbolic functions, the absolute value and Lambert's function of
     # the unknown with a parameter: SymPy gives Intersection({sin(a)}, Reals) for asin(x) = a, which is
-    # {sin(2)} at a = 2, and asin(sin(2)) is pi - 2; here the equation is left as it is
+    # {sin(2)} at a = 2, and asin(sin(2)) is pi - 2. They were left unsolved here (this test pinned
+    # ConditionSet(x, Eq(asin(x), a), Reals)), and are solved under the condition of the principal range
+    # (test_real_inverse_functions.py checks the sets on both sides of every end of the ranges)
     for function in (asin, acos, atan, asinh, acosh, atanh, Abs, LambertW):
         for parameter in (a, r):
             relation = Eq(function(x), parameter)
-            assert solveset(relation, x, Reals) == ConditionSet(x, relation, Reals), function
+            found = solveset(relation, x, Reals)
+            assert not (isinstance(found, ConditionSet) and found.condition.has(x)), (function, found)
+            assert not found.has(Intersection), (function, found)
             found = solve(relation, x, domain=Reals)
-            assert isinstance(found, ConditionSet) and found.condition.has(x), (function, found)
+            assert not (isinstance(found, ConditionSet) and found.condition.has(x)), (function, found)
+    half = pi/2
+    assert solveset(Eq(asin(x), r), x, Reals) == condition_set(x, and_(-half <= r, r <= half), finite_set(sin(r)))
+    assert solveset(Eq(asin(x), r), x, Reals).subs(r, Integer(2)) == EmptySet
+    # a function which is not inverted on a range written here: the equation as it is
+    relation = Eq(LambertW(x, 2), r)
+    assert solveset(relation, x, Reals) == ConditionSet(x, relation, Reals)
 
 
 def test_solve_over_the_reals_asks_whether_the_roots_are_real() -> None:
@@ -139,10 +149,10 @@ def test_a_real_unknown_with_a_complex_parameter() -> None:
     # a real parameter
     assert solve(Eq(xr**2, r), xr) == condition_set(xr, r >= 0, finite_set(-sqrt(r), sqrt(r)))
     assert solve(Eq(log(xr), r), xr) == finite_set(exp(r))
-    # an unknown with other flags and no domain: the rule of the flags (SymPy's check_assumptions), a
-    # candidate which they do not decide is kept
+    # an unknown with other flags and no domain: a candidate which the flags do not decide is a
+    # solution under the condition that it has them (it was kept for every value of the parameter)
     k = Symbol('k', integer=True)
-    assert solve(a*k - 1, k) == finite_set(1/a)
+    assert solve(a*k - 1, k) == condition_set(k, Contains(1/a, Integers), finite_set(1/a))
 
 
 def test_kernel_values_under_a_condition() -> None:

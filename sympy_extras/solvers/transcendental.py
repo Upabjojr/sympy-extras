@@ -22,6 +22,21 @@ polynomial formula which is not known to be real (with a parameter) has
 an inverse image under the condition that it is, ``im(a) = 0`` for
 ``log(x) = a``.
 
+An equation which is not reduced so, of the form ``f(u(x)) = c`` with
+``c`` free of the unknown, is solved by the range of ``f``: ``u = sin(c)``
+for ``asin(u) = c`` where ``-pi/2 <= c <= pi/2`` (the principal range of
+the inverse trigonometric and hyperbolic functions), ``u = c`` or ``-c``
+for ``Abs(u) = c`` where ``c >= 0``, ``u = c*exp(c)`` for
+``LambertW(u) = c`` where ``c >= -1`` (``c <= -1`` on the branch -1),
+the images of the integers for ``sin(u) = c`` and ``cos(u) = c`` where
+``-1 <= c <= 1`` and for ``tan(u) = c``, and ``u**b = c`` with a real
+exponent ``b`` by the sign of ``u``; then the equations ``u(x) = v`` are
+solved in their turn. The conditions are kept in a ``ConditionSet`` on
+the parameters, with ``im(c) = 0`` for a ``c`` which is not known to be
+real: the functions are the real ones, and a value which is not real is
+no value of them (``acosh(x) = I*pi/3`` has no solution here, though the
+principal value of ``acosh(1/2)`` is ``I*pi/3``).
+
 The reduction is for the real numbers. The formulas, the unknowns and the
 solution sets are objects of the core (:mod:`sympy_extras.core`,
 :mod:`sympy_extras.sets`) and the module imports no SymPy: the
@@ -66,15 +81,17 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import count_ops, expand, expand_log, expand_trig
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanTrue, Equivalent, Implies, Not, Or,
     Xor, and_, false, or_, true)
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Im, Re, abs_
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, lambertw, log
-from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Sinh, Tanh
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
+from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Sinh,
+    Tanh, cosh, coth, csch, sech, sinh, tanh)
+from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Acsc, Asec, Asin, Atan, Cos, Cot, Csc, Sec, Sin,
+    Tan, acos, acot, asin, atan, cos, cot, csc, sec, sin, tan)
 from sympy_extras.polys.cad.qe import solution_set
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.roots import in_radicals
@@ -625,14 +642,16 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
 
 def _sign_condition(v: Expr, strict: bool, ctx: _Context) -> Boolean:
     """``v > 0`` (``v >= 0``) for a value which is not known to be real:
-    the inequality itself where the symbols of the value are real or the
-    context decides the conditions on the parameters (it is asked this
-    one, and a condition it leaves undecided is its caller's), and
-    ``im(v) = 0`` with the inequality on ``re(v)`` otherwise (the
-    inequality of a number which is not real is an error of the core,
-    not a false statement)."""
+    the inequality itself where the symbols of the value are real, or
+    the context says that the value is real or decides the inequality
+    (which does not remain in the result then), and ``im(v) = 0`` with
+    the inequality on ``re(v)`` otherwise (the inequality of a number
+    which is not real is an error of the core, not a false statement:
+    ``a > 0`` could not be substituted at ``a = I``)."""
     relation: Boolean = v > 0 if strict else v >= 0
-    if ctx.decide is not None or all(s.is_real is True for s in v.free_symbols):
+    if all(s.is_real is True for s in v.free_symbols) or ctx.truth(Contains(v, Reals)) is True:
+        return relation
+    if ctx.decide is not None and ctx.truth(relation) is not None:
         return relation
     from .solvers import _part, real_condition
     r = _part(v, False)
@@ -1071,6 +1090,14 @@ def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
 
 
 def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    found = _solve_reduced(formula, x, ctx)
+    if found is None:
+        # one function of the unknown equal to a value free of it: asin(u) = c, Abs(u) = c, u**b = c
+        found = _inverse_function(formula, x, ctx)
+    return found
+
+
+def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     formula = _without_abs(formula, x)
     # the relations evaluated: Eq(exp(x) + 2, 0) is False for a real x
     formula = _map_atoms(formula, lambda a: _relation(a.rel_op, a.lhs, a.rhs))
@@ -1098,10 +1125,280 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     conditioned = _kernel_preimage(reduction, values, ctx)
     if conditioned is None:
         return None
+    return _pulled_back(reduction.argument, x, conditioned, ctx)
+
+
+def _pulled_back(u: Expr, x: Symbol, conditioned: list[Conditioned], ctx: _Context) -> Optional[Set]:
+    """The ``x`` at which the argument ``u`` takes the values, each set
+    of values under its condition on the parameters."""
     results: list[Set] = []
     for argument_values, condition in conditioned:
-        result = _argument_preimage(reduction.argument, x, argument_values, ctx)
+        result = _argument_preimage(u, x, argument_values, ctx)
+        if result is not None and condition is not true:
+            result = _without_reals(result, condition)
+        if u != x and condition is not true \
+                and (result is None or result.has(ConditionSet) or result.has(Intersection)):
+            # the parameters which the condition makes real are real symbols while the argument is
+            # inverted: asin(x) = exp(a) under Eq(im(a), 0) asks for exp(a) <= pi/2 only
+            real = _with_real_parameters(u, x, argument_values, condition, ctx)
+            if real is not None:
+                result = real
         if result is None:
             return None
-        results.append(result if condition is true else condition_set(x, condition, _without_reals(result, condition)))
+        results.append(result if condition is true else condition_set(x, condition, result))
     return union(*results) if results else EmptySet
+
+
+def _with_real_parameters(u: Expr, x: Symbol, values: Set, condition: Boolean, ctx: _Context) -> Optional[Set]:
+    """The inverse image of the values under the argument with the
+    symbols ``a`` of which the condition says ``Eq(im(a), 0)`` taken for
+    real numbers; they are written ``re(a)`` in the conditions of the
+    result (an inequality of a number which is not real is an error of
+    the core, and the conditions of a set are evaluated together) and
+    ``a`` in its elements. ``None`` when the condition says so of no
+    symbol."""
+    forward: dict[Basic, Basic] = {}
+    elements: dict[Basic, Basic] = {}
+    conditions: dict[Basic, Basic] = {}
+    for c in (condition.args if isinstance(condition, And) else (condition,)):
+        if isinstance(c, Relational) and c.rel_op == '==' and c.rhs == 0 and isinstance(c.lhs, Im):
+            symbol = c.lhs.args[0]
+            if isinstance(symbol, Symbol) and symbol not in forward and symbol != x:
+                dummy = Dummy(symbol.name, real=True)
+                forward[symbol] = dummy
+                elements[dummy] = symbol
+                conditions[dummy] = Re(symbol)
+    if not forward:
+        return None
+    found = _argument_preimage(as_expr(u._xreplace_evaluated(forward)), x,
+                               _set(values._xreplace_evaluated(forward)), ctx)
+    return None if found is None else _restored(found, elements, conditions)
+
+
+def _restored(s: Set, elements: dict[Basic, Basic], conditions: dict[Basic, Basic]) -> Set:
+    if isinstance(s, ConditionSet):
+        return condition_set(s.sym, _xreplace(s.condition, conditions), _restored(s.base_set, elements, conditions))
+    if isinstance(s, (SetUnion, Intersection)):
+        members = [_restored(_set(a), elements, conditions) for a in s.args]
+        return union(*members) if isinstance(s, SetUnion) else intersection(*members)
+    return _set(s._xreplace_evaluated(elements))
+
+
+# ---------------------------------------------------------------------------
+# one function of the unknown equal to a value
+
+def _peeled(f: Expr, x: Symbol) -> tuple[Expr, Expr]:
+    """``(g, c)`` with ``f = 0`` equivalent to ``g = c``: the terms free
+    of ``x`` moved to the right, the factors free of ``x`` which are
+    nonzero numbers divided out."""
+    lhs: Expr = f
+    c: Expr = Integer(0)
+    for _ in range(20):
+        if isinstance(lhs, Add):
+            independent, dependent = lhs.as_independent(x, as_Add=True)
+            if independent == 0:
+                break
+            lhs, c = dependent, c - independent
+            continue
+        if isinstance(lhs, Mul):
+            independent, dependent = lhs.as_independent(x, as_Add=False)
+            if independent == 1 or not independent.is_number or independent.is_zero is not False:
+                break
+            lhs, c = dependent, c/independent
+            continue
+        break
+    return lhs, c
+
+
+def _in_range(v: Expr, ctx: _Context, within: Callable[[Expr], Boolean]) -> Boolean:
+    """The condition under which the value ``v`` is a real number in a
+    range, ``within`` writing the range of a real number: with
+    ``Eq(im(v), 0)`` and the range of ``re(v)`` for a value which is not
+    known to be real (an inequality of a number which is not real is an
+    error of the core)."""
+    real = _real_value(v, ctx)
+    if real is false:
+        return false
+    if real is true:
+        return within(v)
+    from .solvers import _part
+    return and_(real, within(_part(v, False)))
+
+
+class _StandIns:
+    """Real symbols standing for the values ``f(c)`` of the argument
+    while it is inverted: the values are real under the condition they
+    come with (``asin(c)`` for ``-1 <= c <= 1``), which the solvers of
+    the inner equation do not know. Afterwards the symbols are replaced
+    by the values in the elements, and by the values at ``re(c)`` in
+    the conditions for a ``c`` which is not known to be real (the
+    conditions of a set are evaluated together, and an inequality of a
+    number which is not real is an error of the core)."""
+
+    def __init__(self, c: Expr, ctx: _Context) -> None:
+        from .solvers import _part
+        self.c: Final[Expr] = c
+        self.real_c: Final[Expr] = c if _real_value(c, ctx) is true else _part(c, False)
+        self.elements: Final[dict[Basic, Basic]] = {}
+        self.conditions: Final[dict[Basic, Basic]] = {}
+
+    def value(self, make: Callable[[Expr], Expr]) -> Expr:
+        e = make(self.c)
+        if e.is_real is True and self.real_c == self.c:
+            return e
+        symbol = Dummy('v', real=True)
+        self.elements[symbol] = e
+        self.conditions[symbol] = make(self.real_c)
+        return symbol
+
+    def restored(self, found: Set) -> Set:
+        return _restored(found, self.elements, self.conditions) if self.elements else found
+
+
+def _function_values(g: Expr, c: Expr, x: Symbol, ctx: _Context,
+                     stand: _StandIns) -> Optional[tuple[Expr, list[Conditioned]]]:
+    """For ``g = f(u)`` with a function ``f`` written here, the argument
+    ``u`` and its real values at which ``f(u) = c`` for a real ``u``,
+    with the conditions on ``c``: the principal range of an inverse
+    function (``asin(u) = c`` at ``u = sin(c)`` for ``-pi/2 <= c <=
+    pi/2`` only: ``asin(sin(2))`` is ``pi - 2``), the range of the
+    function (``sin(u) = c`` for ``-1 <= c <= 1``, ``Abs(u) = c`` for
+    ``c >= 0``), the ranges of the two real branches of Lambert's
+    function. The functions are the real ones: a ``c`` which is not real
+    is no value of them."""
+    half = pi/2
+    zero = Integer(0)
+    always: Callable[[Expr], Boolean] = lambda t: true
+    unit: Callable[[Expr], Boolean] = lambda t: and_(-1 <= t, t <= 1)
+    within: Callable[[Expr], Boolean]
+    if isinstance(g, Pow):
+        return _power_values(g, c, x, ctx, stand)
+    if not isinstance(g, (Asin, Acos, Atan, Acot, Asec, Acsc, Asinh, Acosh, Atanh, Acoth, Asech, Acsch, Abs,
+                          LambertW, Sin, Cos, Tan, Cot)):
+        return None
+    u = as_expr(g.args[0])
+    k = _integer('k')
+    inverse: Callable[[Expr], Expr]
+    values: Optional[Set] = None
+    if isinstance(g, Asin):
+        inverse, within = sin, lambda t: and_(-half <= t, t <= half)
+    elif isinstance(g, Acos):
+        inverse, within = cos, lambda t: and_(t >= 0, t <= pi)
+    elif isinstance(g, Atan):
+        inverse, within = tan, lambda t: and_(-half < t, t < half)
+    elif isinstance(g, Acot):
+        # acot(0) is pi/2, and acot takes the value 0 nowhere
+        inverse, within = cot, lambda t: and_(-half < t, t <= half, ne(t, 0))
+    elif isinstance(g, Asec):
+        inverse, within = sec, lambda t: and_(t >= 0, t <= pi, ne(t, half))
+    elif isinstance(g, Acsc):
+        inverse, within = csc, lambda t: and_(-half <= t, t <= half, ne(t, 0))
+    elif isinstance(g, Asinh):
+        inverse, within = sinh, always
+    elif isinstance(g, Acosh):
+        inverse, within = cosh, lambda t: t >= 0
+    elif isinstance(g, Atanh):
+        inverse, within = tanh, always
+    elif isinstance(g, Acoth):
+        inverse, within = coth, lambda t: ne(t, 0)
+    elif isinstance(g, Asech):
+        inverse, within = sech, lambda t: t >= 0
+    elif isinstance(g, Acsch):
+        inverse, within = csch, lambda t: ne(t, 0)
+    elif isinstance(g, Abs):
+        inverse, within = lambda t: t, lambda t: t >= 0
+        value = stand.value(inverse)
+        values = finite_set(value, -value)
+    elif isinstance(g, LambertW):
+        # the principal branch is real from -1/e on, with the values from -1 on; the branch -1 is real
+        # on [-1/e, 0), with the values up to -1; no other branch is real at a real number
+        branch = as_expr(g.args[1]) if len(g.args) == 2 else zero
+        inverse = lambda t: t*exp(t)
+        if branch == 0:
+            within = lambda t: t >= -1
+        elif branch == -1:
+            within = lambda t: t <= -1
+        else:
+            return None
+    elif isinstance(g, Sin):
+        inverse, within = asin, unit
+        angle = stand.value(inverse)
+        values = union(_image(angle + 2*pi*k, k), _image(pi - angle + 2*pi*k, k))
+    elif isinstance(g, Cos):
+        inverse, within = acos, unit
+        angle = stand.value(inverse)
+        values = union(_image(angle + 2*pi*k, k), _image(-angle + 2*pi*k, k))
+    elif isinstance(g, Tan):
+        inverse, within = atan, always
+        values = _image(stand.value(inverse) + pi*k, k)
+    else:
+        inverse, within = acot, always
+        values = _image(stand.value(inverse) + pi*k, k)
+    if values is None:
+        values = finite_set(stand.value(inverse))
+    return u, _decided([(values, _in_range(c, ctx, within))], ctx)
+
+
+def _decided(found: list[Conditioned], ctx: _Context) -> list[Conditioned]:
+    """The sets of values whose conditions the context does not refute,
+    without the conditions it proves."""
+    result: list[Conditioned] = []
+    for values, condition in found:
+        truth = ctx.truth(condition)
+        if truth is not False:
+            result.append((values, true if truth is True else condition))
+    return result
+
+
+def _power_values(g: Pow, c: Expr, x: Symbol, ctx: _Context,
+                  stand: _StandIns) -> Optional[tuple[Expr, list[Conditioned]]]:
+    """``u**b = c`` for a real exponent ``b`` free of ``x`` which is no
+    rational number: the real ``u`` by its sign. A positive ``u`` is
+    ``c**(1/b)`` for ``c > 0`` and ``b != 0``. A negative one, ``-t``,
+    has the power ``t**b*exp(I*pi*b)``, a real number for an integer
+    ``b`` only: ``u = -c**(1/b)`` for an even ``b`` and ``c > 0``,
+    ``u = -(-c)**(1/b)`` for an odd ``b`` and ``c < 0``. ``u = 0`` for
+    ``c = 0`` and ``b > 0``, and every ``u`` for ``b = 0`` and ``c = 1``.
+    As for the other functions, a ``c`` which is not real is no value
+    of the power (the principal power of a negative ``u`` with an
+    exponent which is no integer is not a real function). ``None`` for
+    an exponent which is not known to be real (the real solutions are
+    then spread over the branches of the logarithm of ``c``)."""
+    u, b = g.base, g.exp
+    if not u.has(x) or b.has(x) or isinstance(b, Rational) or b.is_real is not True:
+        return None
+    if b.is_zero is not False and u.is_polynomial(x) is not True:
+        # (at b = 0 every x at which u is defined: not written here)
+        return None
+    nonzero_exponent = ne(b, 0)
+    found: list[Conditioned] = [
+        (finite_set(stand.value(lambda t: pow(t, 1/b))), and_(_in_range(c, ctx, lambda t: t > 0), nonzero_exponent))]
+    found.append((finite_set(-stand.value(lambda t: pow(t, 1/b))),
+                  and_(_in_range(c, ctx, lambda t: t > 0), contains(b/2, Integers), nonzero_exponent)))
+    found.append((finite_set(-stand.value(lambda t: pow(-t, 1/b))),
+                  and_(_in_range(c, ctx, lambda t: t < 0), contains((b - 1)/2, Integers))))
+    found.append((finite_set(Integer(0)), and_(eq(c, 0), b > 0)))
+    found.append((Reals, and_(eq(b, 0), eq(c, 1))))
+    return u, _decided([(values, condition) for values, condition in found if condition is not false], ctx)
+
+
+def _inverse_function(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an equation ``f(u(x)) = c`` with ``c`` free
+    of ``x`` and ``f`` an inverse trigonometric or hyperbolic function,
+    the absolute value, a real branch of Lambert's function, a sine, a
+    cosine, a tangent or a cotangent, or a power with a real exponent:
+    the values of ``u`` under the exact conditions on ``c``
+    (:func:`_function_values`), then the ``x`` at which ``u`` takes
+    them."""
+    if not isinstance(formula, Relational) or formula.rel_op != '==' or ctx.depth > 3:
+        return None
+    g, c = _peeled(formula.lhs - formula.rhs, x)
+    if c.has(x) or not g.has(x):
+        return None
+    stand = _StandIns(c, ctx)
+    found = _function_values(g, c, x, ctx, stand)
+    if found is None:
+        return None
+    u, conditioned = found
+    solutions = _pulled_back(u, x, conditioned, ctx.deeper())
+    return None if solutions is None else stand.restored(solutions)

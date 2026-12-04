@@ -614,6 +614,69 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `sympy_extras.solvers.solveset`, `sympy_extras.solvers.transcendental`:
+  over the reals, **`f(x) = a` for a function inverted on a range only
+  is solved under the condition of the range** (it was left as a
+  `ConditionSet` of the equation): `asin`, `acos`, `atan`, `acot`,
+  `asec`, `acsc`, `acosh`, `asech` on their principal ranges
+  (`solveset(Eq(asin(x), r), x, Reals)` is `ConditionSet(x, (-pi/2 <= r)
+  & (r <= pi/2), {sin(r)})`; SymPy's `{sin(r)}` is wrong outside the
+  range: `asin(sin(2))` is `pi - 2`), `asinh`, `atanh`, `acoth`, `acsch`
+  for the real values they take, `Abs(x) = a` (`{-a, a}` under
+  `a >= 0`), `LambertW(x) = a` on its two real branches (`a >= -1`,
+  and `a <= -1` for the branch -1), `sin(x) = a`, `cos(x) = a` (the two
+  images of the integers under `-1 <= a <= 1`), `tan(x) = a`,
+  `cot(x) = a`, and `x**s = a` with a real exponent `s` which is no
+  rational number (a positive root for `a > 0`, a negative one for an
+  integer `s` of the right parity, `0` for `a = 0` and `s > 0`, every
+  `x` for `s = 0` and `a = 1`; left unsolved for an exponent which is
+  not known to be real). A right side which is not known to be real
+  adds `Eq(im(a), 0)`, the range written on `re(a)`: the functions are
+  the real ones, and a value which is not real is no value of them
+  (`acosh(x) = I*pi/3` has no solution, though the principal value of
+  `acosh(1/2)` is `I*pi/3`). Compositions go through the same step
+  (`asin(2*x + 1) = r`, `log(asin(x)) = a`, `Abs(exp(x) - 2) = r`).
+  `sympy_extras.assumptions.solve.solve(..., domain=Reals)` gives the
+  same sets. The condition `a > 0` of `exp(x) = a` for a real symbol
+  `x` and a parameter which is not known to be real is written
+  `Eq(im(a), 0) & (re(a) > 0)` (its substitution at `a = I` was an
+  error of the core).
+- `sympy_extras.assumptions.solve.solve`: **a solution at which the
+  flags of the unknown are not decided is a solution under the
+  condition that it has them** (behaviour change: it was kept for every
+  value of the parameters, as SymPy's `solve` keeps it).
+  `solve(Eq(q**2, a), q)` for `q = Symbol('q', positive=True)` was
+  `{-sqrt(a), sqrt(a)}` and is `ConditionSet(q, Eq(im(a), 0) & (re(a) >
+  0), {sqrt(a)})`; `solve(a*k - 1, k)` for an integer `k` was `{1/a}`
+  and is `ConditionSet(k, Contains(1/a, Integers), {1/a})`. The flags
+  written as statements are the signs (`positive`, `negative`,
+  `nonnegative`, `nonpositive`, `nonzero`, `real`), `zero`, `integer`,
+  `rational`, `even`, `odd`, and their negations; a candidate is still
+  kept unconditionally for the other flags (`prime`, `algebraic`, ...)
+  and in the points of a system of several unknowns.
+- `sympy_extras.solvers`: the two checks which accepted a solution of a
+  differential equation from sample points **prove the residual zero
+  first**, and accept numerically only what agrees at several points in
+  general position at a high precision.
+  `_special_values.proved_identically_zero` (new) tries the normal
+  forms (`normal_form`, of the expression and of it over one
+  denominator; `cancel`, with the products of exponentials joined and
+  as they are) after writing the Bessel functions of contiguous orders
+  with two of them (`contiguous_bessel`, new), the structure theorem
+  and `simplify`; the value of a general solution at an isolated value
+  of the parameters (`_solves`) is then checked at six points with 50
+  digits against the size of the terms of the expanded residual (it was
+  two points and `1e-20` beside 1: a residual of `1e-30`, or one of
+  terms of size `1e-45`, was accepted). An implicit relation of an Abel
+  equation (`abel._defines_solution`) is proved where its constant is
+  isolated, `G(x, y) = C1`, by the identity `G_x + G_y*(f3*y**3 +
+  f2*y**2 + f1*y + f0) = 0`, with the root of the relation taken for a
+  new variable (`w = s**2` in the Bessel functions of `2*w**(3/2)/3`);
+  what is not proved must agree with 40 digits at four random points of
+  real curves (it was accepted on one point to 12 digits, and when no
+  point could be placed on a curve: such a relation is now refused). On
+  the tests of the solvers every solution the two checks accept is now
+  proved, none on points only.
 - `sympy_extras.integrals.definite`: `exp(-s*x)*g(x)` over `(0, oo)` goes
   to the theorems on Meijer G-functions (under a sixteenth of the time
   limit, checked numerically) before the antiderivatives and

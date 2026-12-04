@@ -87,7 +87,7 @@ Examples
 from __future__ import annotations
 
 import random
-from typing import Callable, Final, Optional, Sequence, Union
+from typing import Callable, Final, Optional, Sequence, TypeGuard, Union
 
 import mpmath
 
@@ -97,13 +97,13 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.function import AppliedUndef, DefinedFunction, Function, expand
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import Integer, Rational, dps_to_prec
+from sympy_extras.core.numbers import Float, Integer, Rational, dps_to_prec
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import exp
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import factor
+from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.simplify.simplify import simplify
 from sympy_extras._timeout import attempt
@@ -437,6 +437,16 @@ def _quadratic(e: Expr, x: Symbol) -> bool:
 
 #: the digits of the numerical check (those of SymPy's ``nsolve(..., prec=30)``)
 _DIGITS: Final[int] = 30
+#: the digits of the roots which put the points of the check on curves
+_ROOT_DIGITS: Final[int] = 60
+#: the digits of the values compared at these points
+_CHECK_DIGITS: Final[int] = 40
+#: the points at which a relation which is not proved must agree
+_CHECK_POINTS: Final[int] = 4
+#: the random points tried for them where the constant of the relation is isolated
+_LEVEL_TRIES: Final[int] = 64
+#: the seconds given to the proof of a relation
+_EXACT_SECONDS: Final[float] = 60.0
 
 
 #: a compiled expression in ``Y``: its value at a point, ``None`` when it
@@ -501,12 +511,12 @@ def _compiled(e: Expr, Y: Symbol, prec: int) -> Evaluator:
     return _constant(None)
 
 
-def _real_root(e: Expr, Y: Symbol, guess: Rational) -> Optional[mpmath.mpf]:
+def _real_root(e: Expr, Y: Symbol, guess: Rational, digits: int = _DIGITS) -> Optional[mpmath.mpf]:
     """A real root of ``e(Y) = 0`` near ``guess`` by the secant method at
-    30 digits (what SymPy's ``nsolve(e, Y, guess, prec=30)`` does), or
-    ``None``."""
-    with mpmath.workdps(_DIGITS):
-        evaluator = _compiled(e, Y, dps_to_prec(_DIGITS) + 20)
+    ``digits`` digits (what SymPy's ``nsolve(e, Y, guess, prec=30)``
+    does), or ``None``."""
+    with mpmath.workdps(digits):
+        evaluator = _compiled(e, Y, dps_to_prec(digits) + 20)
 
     def value(y: mpmath.mpc) -> mpmath.mpc:
         found = evaluator(mpmath.mpc(y))
@@ -517,7 +527,7 @@ def _real_root(e: Expr, Y: Symbol, guess: Rational) -> Optional[mpmath.mpf]:
         return found
 
     try:
-        with mpmath.workdps(_DIGITS):
+        with mpmath.workdps(digits):
             start = mpmath.mpf(guess.p)/guess.q
             root = mpmath.findroot(value, start)
     except (ValueError, TypeError, ZeroDivisionError, ArithmeticError):
@@ -537,49 +547,238 @@ def _defines_solution(relation: Expr, coefficients: tuple[Expr, Expr, Expr, Expr
 
     Along a solution curve ``F(x, y, C1) = 0`` the derivative is
     ``y' = -F_x / F_y``, and it must equal ``f3 y**3 + f2 y**2 + f1 y +
-    f0`` there. The identity holds *on the curve only* (unless ``C1`` is
-    isolated), so a point is put on it first: ``x`` and ``C1`` are chosen
-    and ``y`` solved for numerically. The relation is rejected on a
-    confirmed disagreement and kept when nothing could be decided.
+    f0`` there. Where the constant is isolated, ``G(x, y) = C1``, this
+    is the identity ``G_x + G_y (f3 y**3 + f2 y**2 + f1 y + f0) = 0`` in
+    ``x`` and ``y``, which is proved (:func:`_defines_exactly`).
+    Otherwise, or when no proof is found, the identity holds *on the
+    curve only*, and it is checked at points put on curves
+    (:func:`_defines_numerically`): the relation is accepted when it
+    agrees at several of them, and rejected on a disagreement or when
+    the points could not be placed (it was accepted on one point, and
+    when none could be placed).
     """
-    rng = random.Random(0)
     Y = Dummy('Y', real=True)
     F = _replaced(relation, {f: Y})
     if not F.has(Y):
         # no curve y(x) at all: y y' = y + x got 0 = C1 - 11**(2/3)*log(x)/9
         return False
-    F_x, F_y = F.diff(x), F.diff(Y)
     f3, f2, f1, f0 = coefficients
-    implied = -F_x/F_y
     rhs = f3*Y**3 + f2*Y**2 + f1*Y + f0
-    prec = dps_to_prec(_DIGITS)
-    for _ in range(8):
-        x0 = Rational(rng.randint(1, 9), rng.randint(1, 4))
-        c0 = Rational(rng.randint(-5, 5), rng.randint(1, 3))
+    if _defines_exactly(F, rhs, x, Y, C1):
+        return True
+    return _defines_numerically(F, rhs, x, Y, C1)
+
+
+def _defines_exactly(F: Expr, rhs: Expr, x: Symbol, Y: Symbol, C1: Symbol) -> bool:
+    """Whether the curves ``F(x, Y, C1) = 0`` are proved to be solutions
+    of ``Y' = rhs``: for a relation whose numerator is linear in ``C1``
+    the constant is isolated, ``G(x, Y) = C1``, and a differentiable
+    ``Y(x)`` on a level curve of ``G`` has ``G_x + G_Y Y' = 0``; with
+    ``G_x + G_Y*rhs = 0`` identically in ``x`` and ``Y`` (proved by
+    :func:`~sympy_extras.solvers._special_values.proved_identically_zero`)
+    and ``G_Y`` not zero, ``Y' = rhs``. ``False`` when this is not
+    proved: nothing is refuted."""
+    from ._special_values import proved_identically_zero
+    G = _isolated_constant(F, Y, C1)
+    if G is None:
+        return False
+    G_x, G_y = G.diff(x), G.diff(Y)
+    if not _nonzero_somewhere(G_y, x, Y):
+        # (G_Y = 0 and G_x = 0: the relation would say that a constant is C1)
+        return False
+    residual = G_x + G_y*rhs
+    rational = _radical_as_variable(residual, Y)
+    return proved_identically_zero(residual if rational is None else rational, _EXACT_SECONDS)
+
+
+def _isolated_constant(F: Expr, Y: Symbol, C1: Symbol) -> Optional[Expr]:
+    """``G(x, Y)`` with ``F = 0`` the relation ``G = C1``, for a relation
+    whose numerator is linear in ``C1`` and whose ``G`` has ``Y``;
+    ``None`` otherwise."""
+    if not F.has(C1):
+        return None
+    numerator, _ = together(F).as_numer_denom()
+    linear = _all_coeffs(numerator, C1, normal_form=False)
+    if linear is None or _degree(linear) != 1:
+        return None
+    lead, constant = linear
+    G = -constant/lead
+    return G if G.has(Y) and not G.has(C1) else None
+
+
+def _radical_as_variable(e: Expr, Y: Symbol) -> Optional[Expr]:
+    """``e`` with ``Y`` replaced by its value in a new positive variable
+    ``s`` with ``w(x, Y) = s**q``, for an ``e`` whose innermost roots
+    (the powers with exponents ``p/q`` of bases without roots) have one
+    base ``w``, of numerator linear in ``Y``: the roots become powers of
+    ``s``, the roots of their products (``(2*w**(3/2)/3)**(1/3)``)
+    numbers times powers of ``s``, and the normal forms have a rational
+    function of ``x``, ``s`` and the special functions to reduce (the
+    residual of a relation with Bessel functions of ``2*w**(3/2)/3`` was
+    not reduced in a minute). An ``e`` which vanishes identically in
+    ``x`` and ``s > 0`` vanishes where ``w > 0``, an open set of the
+    ``(x, Y)``, and so wherever it is analytic. ``None`` when ``e`` is
+    not of this form."""
+    radicals = sorted([power for power in e.atoms(Pow) if _is_radical(power, Y)], key=str)
+    bases: list[Expr] = []
+    order = 1
+    for power in radicals:
+        if any(_is_radical(inner, Y) for inner in power.base.atoms(Pow)):
+            continue
+        if power.base not in bases:
+            bases.append(power.base)
+        exponent = power.exp
+        if isinstance(exponent, Rational):
+            order = order*int(exponent.q)//_gcd(order, int(exponent.q))
+    if not bases:
+        return None
+    # (several innermost bases: the same one written in several ways, or the check at the end fails)
+    s = Dummy('s', positive=True)
+    numerator, _ = together(bases[0] - s**order).as_numer_denom()
+    linear = _all_coeffs(numerator, Y, normal_form=False)
+    if linear is None or _degree(linear) != 1:
+        return None
+    lead, constant = linear
+    replaced = _replaced(e, {Y: -constant/lead})
+    for _ in range(4):
+        # the radicands in s: expanded, a number times a power of s leaves the root
+        rule: dict[Basic, Basic] = {}
+        for node in replaced.atoms(Pow):
+            if _is_radical(node, s):
+                rewritten = expand(cancel(node.base))**node.exp
+                if rewritten != node:
+                    rule[node] = rewritten
+        if not rule:
+            break
+        replaced = _replaced(replaced, rule)
+    if any(_is_radical(power, s) for power in replaced.atoms(Pow)):
+        # (a radicand did not come out as a power of s)
+        return None
+    return replaced
+
+
+def _is_radical(power: Basic, symbol: Symbol) -> TypeGuard[Pow]:
+    return isinstance(power, Pow) and isinstance(power.exp, Rational) and power.exp.q != 1 and power.base.has(symbol)
+
+
+def _gcd(a: int, b: int) -> int:
+    while b:
+        a, b = b, a % b
+    return a
+
+
+def _nonzero_somewhere(e: Expr, x: Symbol, Y: Symbol) -> bool:
+    """Whether ``e`` has a value which is reliably not zero at one of a
+    few rational points ``(x, Y)``: it does not vanish identically
+    then."""
+    from sympy_extras._numeric import reliable_complex
+    rng = random.Random(1)
+    for _ in range(12):
+        values: dict[Symbol, Expr] = {x: Rational(rng.randint(1, 19), rng.randint(1, 7)),
+                                      Y: Rational(rng.randint(-11, 11), rng.randint(2, 7))}
+        value = reliable_complex(e, _DIGITS, values)
+        if value is not None and abs(value) > 1e-15:
+            return True
+    return False
+
+
+def _defines_numerically(F: Expr, rhs: Expr, x: Symbol, Y: Symbol, C1: Symbol) -> bool:
+    """Whether ``-F_x/F_Y`` and ``rhs`` agree on the curves ``F(x, Y,
+    C1) = 0`` at :data:`_CHECK_POINTS` points in general position:
+    ``x`` and ``C1`` are random rational numbers, ``Y`` a real root of
+    the relation there to :data:`_ROOT_DIGITS` digits, and the two sides
+    are compared by the reliable values of :mod:`sympy_extras._numeric`
+    with :data:`_CHECK_DIGITS` digits. ``False`` on a disagreement, and
+    when fewer points could be placed on curves: nothing is accepted
+    which was not checked. No proof.
+
+    Where the constant is isolated, ``G(x, Y) = C1``, every point
+    ``(x, Y)`` with a real ``G`` is on the curve of the constant
+    ``G(x, Y)``, and no root is looked for: ``-G_x/G_Y`` and ``rhs`` are
+    compared at random rational points (:func:`_level_curves_agree`; the
+    roots of ``1/Y**2 = C1 - 2*x`` were found at too few of the random
+    ``x`` and ``C1``, and the true relation was refused)."""
+    G = _isolated_constant(F, Y, C1)
+    if G is not None:
+        return _level_curves_agree(G, rhs, x, Y)
+    rng = random.Random(0)
+    F_x, F_y = F.diff(x), F.diff(Y)
+    implied = -F_x/F_y
+    placed: list[tuple[Rational, Rational]] = []
+    for _ in range(40):
+        x0 = Rational(rng.randint(1, 19), rng.randint(1, 7))
+        c0 = Rational(rng.randint(-11, 11), rng.randint(1, 5)) if F.has(C1) else Rational(0)
+        if (x0, c0) in placed:
+            continue
         fixed: dict[Basic, Basic] = {x: x0, C1: c0}
         on_line = _replaced(F, fixed)
         if not on_line.has(Y):
             continue
         for guess in (Rational(1, 3), Rational(-1, 2), Rational(2), Rational(-3)):
-            root = _real_root(on_line, Y, guess)
+            root = _real_root(on_line, Y, guess, _ROOT_DIGITS)
             if root is None:
                 continue
-            point = mpmath.mpc(root)
-            try:
-                with mpmath.workdps(_DIGITS):
-                    left = _compiled(_replaced(implied, fixed), Y, prec)(point)
-                    right = _compiled(_replaced(rhs, fixed), Y, prec)(point)
-            except (TypeError, ValueError, ZeroDivisionError, ArithmeticError):
+            agreement = _agree_at(implied, rhs, {x: x0, C1: c0, Y: Float(mpmath.nstr(root, _ROOT_DIGITS), _ROOT_DIGITS)})
+            if agreement is None:
                 continue
-            if left is None or right is None or mpmath.im(left) != 0 or mpmath.im(right) != 0:
-                continue
-            if not (mpmath.isfinite(left) and mpmath.isfinite(right)):
-                continue
-            if abs(left - right) <= 1e-12*max(1, abs(right)):
-                return True
+            if not agreement:
+                return False
+            placed.append((x0, c0))
+            break
+        if len(placed) >= _CHECK_POINTS:
+            return True
+    return False
+
+
+def _level_curves_agree(G: Expr, rhs: Expr, x: Symbol, Y: Symbol) -> bool:
+    """Whether ``-G_x/G_Y`` and ``rhs`` agree at :data:`_CHECK_POINTS`
+    random rational points ``(x, Y)`` at which ``G`` is real (points of
+    the real curves ``G = C1``), of several sizes and of both signs;
+    ``False`` on a disagreement, and when fewer such points were found
+    in :data:`_LEVEL_TRIES` tries."""
+    rng = random.Random(0)
+    implied = -G.diff(x)/G.diff(Y)
+    agreed = 0
+    for attempt_number in range(_LEVEL_TRIES):
+        small = attempt_number % 2 == 1
+        x0 = Rational(rng.randint(1, 19), rng.randint(8, 23) if small else rng.randint(1, 7))
+        y0 = Rational(rng.randint(1, 23), rng.randint(9, 29) if small else rng.randint(1, 9))
+        if attempt_number % 4 >= 2:
+            y0 = Rational(-y0.p, y0.q)
+        if attempt_number % 8 >= 6:
+            x0 = Rational(-x0.p, x0.q)
+        values: dict[Symbol, Expr] = {x: x0, Y: y0}
+        if _agree_at(G, G, values) is None:
+            # (no real curve through the point)
+            continue
+        agreement = _agree_at(implied, rhs, values)
+        if agreement is None:
+            continue
+        if not agreement:
             return False
-    # no point could be placed on a curve: nothing was shown either way
-    return True
+        agreed += 1
+        if agreed >= _CHECK_POINTS:
+            return True
+    return False
+
+
+def _agree_at(left: Expr, right: Expr, values: dict[Symbol, Expr]) -> Optional[bool]:
+    """Whether two expressions have the same real value at a point, to
+    ``_CHECK_DIGITS - 10`` digits; ``None`` when a value is not reliable,
+    not finite or not real."""
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.core.logic import BooleanTrue
+    from sympy_extras.functions.elementary.complexes import abs_, im
+    a = reliable_value(left, _CHECK_DIGITS, values)
+    b = reliable_value(right, _CHECK_DIGITS, values)
+    if a is None or b is None:
+        return None
+    negligible = Rational(1, 10**(_CHECK_DIGITS - 10))
+    scale = abs_(b) + 1
+    if not isinstance(abs_(im(a)) <= negligible*scale, BooleanTrue) \
+            or not isinstance(abs_(im(b)) <= negligible*scale, BooleanTrue):
+        return None
+    return isinstance(abs_(a - b) <= negligible*scale, BooleanTrue)
 
 
 def air_solution(coefficients: CoefficientsLike, x: Symbol, f: AppliedUndef, Q: Optional[Expr] = None) -> Optional[Basic]:

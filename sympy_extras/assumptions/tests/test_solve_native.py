@@ -124,9 +124,16 @@ def test_solutions_contradicting_the_flags_of_the_unknown_are_dropped() -> None:
     assert solve(p**2 - 4, p) == finite_set(2)
     # k**2 = 2 gave {-sqrt(2), sqrt(2)} for an integer k
     assert solve(k**2 - 2, k) == EmptySet
-    # a solution whose flags cannot be decided is kept, the facts about
-    # the parameters decide the others
-    assert solve(a*k - 1, k) == finite_set(1/a)
+    # a solution whose flags cannot be decided is a solution under the
+    # condition that it has them (it was kept for every value of the
+    # parameters, {1/a}, which is no integer at a = 3: this test pinned
+    # that convention; test_solve_flag_conditions.py), the facts about the
+    # parameters decide the others
+    from sympy_extras.sets.conditionset import condition_set
+    from sympy_extras.sets.sets import Contains
+    conditional = solve(a*k - 1, k)
+    assert conditional == condition_set(k, Contains(1/a, Integers), finite_set(1/a))
+    assert conditional.subs(a, Rational(1, 2)) == finite_set(2) and conditional.subs(a, Integer(3)) == EmptySet
     q = Symbol('q', positive=True)
     assert solve(a*q + 1, q, a > 0) == EmptySet
     assert solve(a*q + 1, q, a < 0) == finite_set(-1/a)
