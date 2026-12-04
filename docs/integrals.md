@@ -909,7 +909,7 @@ antiderivative alone.
 >>> indefinite_integral(exp(k*x), x)
 Piecewise((exp(k*x)/k, Ne(k, 0)), (x, True))
 >>> indefinite_integral(a**(b*x)/x, x)
-Ei(b*x*log(a))
+Piecewise((log(x), Eq(a, 1) | Eq(b, 0)), (Ei(b*x*log(a)), True))
 >>> indefinite_integral(sin(a*x)*sin(b*x), x)
 Piecewise((0, Eq(a, 0) & Eq(b, 0)), (-(b*x - sin(b*x)*cos(b*x))/(2*b), Eq(a, -b)), ((b*x - sin(b*x)*cos(b*x))/(2*b), Eq(a, b)), ((-sin(x*(a + b))/(a + b) + sin(x*(a - b))/(a - b))/2, True))
 
