@@ -93,3 +93,37 @@ def test_systems(rust: Any) -> None:
         found = solve_system(equations, unknowns)
         expected = 'None' if found is None else [[(str(k), str(v)) for k, v in s.items()] for s in found]
         assert got == expected, equations
+
+
+def _conditional() -> list[tuple[Any, Any]]:
+    """The families of sympy_extras/solvers/tests/test_conditional_roots.py:
+    the unknown under a logarithm, an inverse function, a root, a symbolic
+    power, an absolute value, Lambert's function; the candidates which
+    positive parameters refute."""
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.functions import (LambertW, Abs, acosh, asin, asinh, atan, atanh, exp, log, tan)
+    x, y, a, b = Symbol('x'), Symbol('y'), Symbol('a'), Symbol('b')
+    r, s, p = Symbol('r', real=True), Symbol('s', real=True), Symbol('p', positive=True)
+    n = Symbol('n', integer=True)
+    xr = Symbol('xr', real=True)
+    return [(log(x) - a, x), (log(x) - r, x), (log(x) - r*s - p, x), (exp(x) - a, x), (log(x) - log(a), x),
+            (atan(x) - r, x), (asin(x) - r, x), (atan(x) - a, x), (tan(x) - a, x), (asinh(x) - r, x),
+            (atanh(x) - r, x), (acosh(x) - r, x), (acosh(x) - p, x), (sqrt(x) - r, x), (sqrt(x) - a, x),
+            (4*x*(1 - a*sqrt(x)), x), (4*x*(1 - p*sqrt(x)), x), (4*x*(1 - r*sqrt(x)), x), (sqrt(x) - sqrt(a), x),
+            (x**b - a, x), (x**n - a, x), (a**x - b, x), (Abs(xr) - r, xr), (Abs(xr - 1) - p, xr), (Abs(x) - a, x),
+            (LambertW(x) - r, x), (LambertW(x) - a, x), (x*exp(x) - a, x), (x**x - a, x), (x*log(x) - a, x),
+            (log(x)**2 - a, x), (log(x) + log(x - 1) - a, x), (sqrt(x) + r, x), (acosh(x) + r, x),
+            (Abs(xr) + r, xr), (sqrt(x) + p, x), (sqrt(x) + a, x), (sqrt(x**Rational(1, 3) + x) + (x - y)**Rational(1, 5), y),
+            (log(x) - 2*a + Integer(1), x), (exp(x)**Rational(1, 2) - a, x)]
+
+
+@pytest.mark.parametrize("index", range(len(_conditional())))
+def test_conditional_roots(rust: Any, index: int) -> None:
+    """Roots under the condition derived exactly from their residual, and
+    the candidates without it (cases=False)."""
+    from sympy_extras.solvers.solvers import solve_equation
+    f, v = _conditional()[index]
+    got = _outcome(lambda: _rust_list(_call('equation', f, v)))
+    assert got == _outcome(lambda: _shown(solve_equation(f, v))), (f, v)
+    got = _outcome(lambda: _rust_list(_call('candidates', f, v)))
+    assert got == _outcome(lambda: _shown(solve_equation(f, v, cases=False))), (f, v)

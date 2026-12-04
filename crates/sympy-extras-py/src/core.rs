@@ -3264,6 +3264,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .map(tuple)
                     .unwrap_or_else(none),
+                "candidates" => sv::solve_equation_cases(&a[1], &a[2], false)
+                    .map_err(e)?
+                    .map(tuple)
+                    .unwrap_or_else(none),
                 "lambert" => bivariate::solve_lambert(&a[1], &a[2])
                     .map_err(e)?
                     .map(tuple)

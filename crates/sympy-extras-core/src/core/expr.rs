@@ -934,7 +934,7 @@ fn surds_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
         if crate::core::logic::is_boolean(&equation) || !equation.free_symbols().contains(&d) {
             continue;
         }
-        let solutions: Vec<Basic> = match crate::solvers::solvers::solve_equation(&equation, &d) {
+        let solutions: Vec<Basic> = match crate::solvers::solvers::solve_equation_cases(&equation, &d, false) {
             Ok(Some(s)) => s,
             Ok(None) => continue,
             Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => continue,

@@ -765,7 +765,7 @@ fn solveset_first_of_many(solutions: &Basic, equation: &Basic, d: &Basic) -> Pol
         Head::ConditionSet => {
             // what the native solveset leaves unsolved: the native solve's
             // solutions
-            let found = match crate::solvers::solvers::solve_equation(equation, d) {
+            let found = match crate::solvers::solvers::solve_equation_cases(equation, d, false) {
                 Ok(found) => found,
                 Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => None,
                 Err(PolyError::Value(_)) | Err(PolyError::Type(_)) | Err(PolyError::ZeroDivision(_)) => None,

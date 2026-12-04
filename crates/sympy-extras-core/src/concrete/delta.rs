@@ -53,7 +53,7 @@ pub(crate) fn solve(e: &Basic, v: &Basic) -> PolyResult<Vec<Basic>> {
     if let Some(listed) = finite_solutions(e, v)? {
         return Ok(listed);
     }
-    match crate::solvers::solvers::solve_equation(e, v)? {
+    match crate::solvers::solvers::solve_equation_cases(e, v, false)? {
         Some(found) => Ok(found),
         None => Err(not_solvable(format!("no native method solves {} = 0 for {}", e, v))),
     }

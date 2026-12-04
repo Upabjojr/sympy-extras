@@ -129,6 +129,13 @@ fn numeric_truth(value: &Basic) -> Option<bool> {
 /// Whether `x = v` solves `f = 0`: `Some(true)`, `Some(false)` when
 /// provably not, `None` when undecided (`checksol`).
 pub fn checksol(f: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<bool>> {
+    checksol_with(f, x, v, true)
+}
+
+/// `checksol(f, x, v, positive)`: without `positive` the symbols keep
+/// their assumptions, and `Some(false)` then holds for every value of the
+/// parameters.
+pub fn checksol_with(f: &Basic, x: &Basic, v: &Basic, positive: bool) -> PolyResult<Option<bool>> {
     let value: Basic = match subs(f, x, v) {
         Ok(value) => value,
         Err(crate::error::PolyError::Type(_))
@@ -139,13 +146,19 @@ pub fn checksol(f: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<bool>> {
     if value.free_symbols().contains(x) {
         return Ok(None);
     }
-    zero_truth(&value)
+    zero_truth_with(&value, positive)
 }
 
 /// Whether an expression is zero: structurally or after `cancel`, not
 /// zero for positive symbols (`posify`), or by a reliable value
 /// (`zero_truth`).
 pub fn zero_truth(value: &Basic) -> PolyResult<Option<bool>> {
+    zero_truth_with(value, true)
+}
+
+/// `zero_truth(value, positive)`: without `positive`, `Some(false)` only
+/// where the assumptions of the symbols prove the value not zero.
+pub fn zero_truth_with(value: &Basic, positive: bool) -> PolyResult<Option<bool>> {
     if *value == Basic::zero() {
         return Ok(Some(true));
     }
@@ -163,8 +176,17 @@ pub fn zero_truth(value: &Basic) -> PolyResult<Option<bool>> {
     if cancelled.is_some_and(|c| c == Basic::zero()) {
         return Ok(Some(true));
     }
-    let (positive, _) = crate::simplify::simplify::posify(value)?;
-    if is(&positive, Predicate::zero) == Some(false) {
+    if !positive {
+        return Ok(if is(value, Predicate::zero) == Some(false) {
+            Some(false)
+        } else {
+            None
+        });
+    }
+    // as checksol with posify: a residual which is not zero for positive
+    // values of the symbols refutes the candidate
+    let (made_positive, _) = crate::simplify::simplify::posify(value)?;
+    if is(&made_positive, Predicate::zero) == Some(false) {
         return Ok(Some(false));
     }
     Ok(None)
@@ -503,7 +525,7 @@ fn exponent_in(g: &Basic, base: &Basic, q: i64) -> PolyResult<Option<i64>> {
     Ok(None)
 }
 
-fn by_generator(numerator: &Basic, x: &Basic, depth: usize) -> O {
+fn by_generator(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
     let gens: Vec<Basic> = generators(numerator, x);
     if gens.is_empty() || gens.as_slice() == std::slice::from_ref(x) {
         return Ok(None);
@@ -556,12 +578,12 @@ fn by_generator(numerator: &Basic, x: &Basic, depth: usize) -> O {
             return Ok(None);
         }
     }
-    let Some(values) = solve_inner(&replaced, &t, depth + 1)? else {
+    let Some(values) = solve_keep(&replaced, &t, depth + 1, keep)? else {
         return Ok(None);
     };
     let mut result: Vec<Basic> = Vec::new();
     for value in values {
-        let Some(found) = solve_inner(&sub(&generator, &value)?, x, depth + 1)? else {
+        let Some(found) = solve_keep(&sub(&generator, &value)?, x, depth + 1, keep)? else {
             return Ok(None);
         };
         result.extend(found);
@@ -580,7 +602,7 @@ fn fraction_of_together(e: &Basic) -> PolyResult<(Basic, Basic)> {
     crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)
 }
 
-fn unrad(numerator: &Basic, x: &Basic, depth: usize) -> O {
+fn unrad(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
     let gens: Vec<Basic> = generators(numerator, x).into_iter().filter(|g| g != x).collect();
     if gens.is_empty() {
         return Ok(None);
@@ -646,7 +668,7 @@ fn unrad(numerator: &Basic, x: &Basic, depth: usize) -> O {
             None
         });
     }
-    let Some(candidates) = solve_inner(&eliminated, x, depth + 1)? else {
+    let Some(candidates) = solve_keep(&eliminated, x, depth + 1, keep)? else {
         return Ok(None);
     };
     let free = eliminated.free_symbols();
@@ -722,7 +744,7 @@ fn square_eliminated(polynomial: &Basic, t: &Basic, n: &Basic, d: &Basic) -> Pol
 
 // -- the transcendental equations
 
-fn tsolve(numerator: &Basic, x: &Basic, depth: usize) -> O {
+fn tsolve(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
     let (rhs, lhs) = invert(numerator, x, &Basic::zero())?;
     if lhs == *x {
         return Ok(Some(vec![rhs]));
@@ -739,30 +761,30 @@ fn tsolve(numerator: &Basic, x: &Basic, depth: usize) -> O {
         })?;
         if let Some(factored) = factored {
             if factored.is_mul() && factored.args().iter().filter(|m| m.has(x)).count() > 1 {
-                return solve_inner(&factored, x, depth + 1);
+                return solve_keep(&factored, x, depth + 1, keep);
             }
         }
         if rhs != Basic::zero() {
             let combined: Basic = crate::simplify::simplify::logcombine(&lhs, true)?;
             if count_function(&combined, Function::Log) != count_function(&lhs, Function::Log) {
                 if combined.is_function(Function::Log) {
-                    return solve_inner(&sub(&combined.args()[0], &exp(&rhs)?)?, x, depth + 1);
+                    return solve_keep(&sub(&combined.args()[0], &exp(&rhs)?)?, x, depth + 1, keep);
                 }
-                return solve_inner(&sub(&combined, &rhs)?, x, depth + 1);
+                return solve_keep(&sub(&combined, &rhs)?, x, depth + 1, keep);
             }
         }
     } else if lhs.is_pow() {
         let (base, e) = (lhs.args()[0].clone(), lhs.args()[1].clone());
         if let Some(n) = integer_of(&e) {
             if n >= 2 && rhs != Basic::zero() && !rhs.has(x) {
-                return nth_roots(&base, &rhs, n as usize, x, depth);
+                return nth_roots(&base, &rhs, n as usize, x, depth, keep);
             }
             if sub(&lhs, &rhs)? != *numerator {
-                return solve_inner(&sub(&lhs, &rhs)?, x, depth + 1);
+                return solve_keep(&sub(&lhs, &rhs)?, x, depth + 1, keep);
             }
         }
         if rhs == Basic::zero() && e.has(x) && base.has(x) {
-            let Some(found) = solve_inner(&base, x, depth + 1)? else {
+            let Some(found) = solve_keep(&base, x, depth + 1, keep)? else {
                 return Ok(None);
             };
             let mut kept: Vec<Basic> = Vec::new();
@@ -774,19 +796,19 @@ fn tsolve(numerator: &Basic, x: &Basic, depth: usize) -> O {
             return Ok(Some(kept));
         }
         if base.has(x) && e.has(x) {
-            return solve_inner(&sub(&mul(&[e, log(&base)?])?, &log(&rhs)?)?, x, depth + 1);
+            return solve_keep(&sub(&mul(&[e, log(&base)?])?, &log(&rhs)?)?, x, depth + 1, keep);
         }
     } else if lhs.is_function(Function::Exp)
         || lhs.is_function(Function::Log)
         || (lhs.is_function(Function::LambertW) && lhs.args().len() == 1)
     {
-        return solve_inner(&sub(&lhs, &rhs)?, x, depth + 1);
+        return solve_keep(&sub(&lhs, &rhs)?, x, depth + 1, keep);
     }
     if let Some(inverses) = multi_inverses(&lhs, &rhs)? {
         let argument: Basic = lhs.args()[0].clone();
         let mut result: Vec<Basic> = Vec::new();
         for value in inverses {
-            let Some(found) = solve_inner(&sub(&argument, &value)?, x, depth + 1)? else {
+            let Some(found) = solve_keep(&sub(&argument, &value)?, x, depth + 1, keep)? else {
                 return Ok(None);
             };
             result.extend(found);
@@ -798,6 +820,10 @@ fn tsolve(numerator: &Basic, x: &Basic, depth: usize) -> O {
 
 fn multi_inverses(f: &Basic, r: &Basic) -> O {
     use crate::functions::elementary::inverse as inv;
+    if f.is_function(Function::Abs) && is_true(&f.args()[0], Predicate::real) {
+        // r and -r, which are solutions where r >= 0 (see under_its_condition)
+        return Ok(Some(vec![r.clone(), neg(r)?]));
+    }
     let pi: Basic = Basic::pi();
     if f.is_function(Function::Sin) && f.args().len() == 1 {
         let a: Basic = inv::asin(r)?;
@@ -810,7 +836,7 @@ fn multi_inverses(f: &Basic, r: &Basic) -> O {
     Ok(None)
 }
 
-fn nth_roots(base: &Basic, r: &Basic, n: usize, x: &Basic, depth: usize) -> O {
+fn nth_roots(base: &Basic, r: &Basic, n: usize, x: &Basic, depth: usize, keep: bool) -> O {
     let Some(unity) = roots_of_unity(n)? else {
         return Ok(None);
     };
@@ -833,7 +859,7 @@ fn nth_roots(base: &Basic, r: &Basic, n: usize, x: &Basic, depth: usize) -> O {
             });
             continue;
         }
-        let Some(found) = solve_inner(&sub(base, &mul(&[principal.clone(), u])?)?, x, depth + 1)? else {
+        let Some(found) = solve_keep(&sub(base, &mul(&[principal.clone(), u])?)?, x, depth + 1, keep)? else {
             return Ok(None);
         };
         result.extend(found);
@@ -873,6 +899,15 @@ fn simplified(v: &Basic) -> R {
 /// The solutions of `f = 0` (`None`: no method), unchecked except for the
 /// denominators (`_solve`).
 pub(crate) fn solve_inner(f: &Basic, x: &Basic, depth: usize) -> O {
+    solve_keep(f, x, depth, false)
+}
+
+/// `_solve(f, x, depth, keep)`: with `keep`, a candidate with parameters is
+/// dropped only when its residual is not zero whatever the parameters: one
+/// which positive values of the symbols refute (the check of `checksol`
+/// with `posify`) may hold for other values, and stays for its condition
+/// (`a**2` for `sqrt(x) + a = 0`).
+fn solve_keep(f: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
     if depth > MAX_DEPTH {
         return Ok(None);
     }
@@ -895,7 +930,7 @@ pub(crate) fn solve_inner(f: &Basic, x: &Basic, depth: usize) -> O {
             if negative_exponent(m) && !m.args()[1].has(x) {
                 continue;
             }
-            let Some(solved) = solve_inner(m, x, depth + 1)? else {
+            let Some(solved) = solve_keep(m, x, depth + 1, keep)? else {
                 return Ok(None);
             };
             found.extend(solved);
@@ -938,13 +973,13 @@ pub(crate) fn solve_inner(f: &Basic, x: &Basic, depth: usize) -> O {
         }
     }
     if candidates.is_none() {
-        candidates = by_generator(&numerator, x, depth)?;
+        candidates = by_generator(&numerator, x, depth, keep)?;
     }
     if candidates.is_none() {
-        candidates = unrad(&numerator, x, depth)?;
+        candidates = unrad(&numerator, x, depth, keep)?;
     }
     if candidates.is_none() {
-        candidates = tsolve(&numerator, x, depth)?;
+        candidates = tsolve(&numerator, x, depth, keep)?;
     }
     let Some(candidates) = candidates else { return Ok(None) };
     let mut result: Vec<Basic> = Vec::new();
@@ -955,7 +990,7 @@ pub(crate) fn solve_inner(f: &Basic, x: &Basic, depth: usize) -> O {
         if zeroes_denominator(&denominator, x, &v)? {
             continue;
         }
-        if checked && checksol(&numerator, x, &v)? == Some(false) {
+        if checked && checksol_with(&numerator, x, &v, !(keep && !v.free_symbols().is_empty()))? == Some(false) {
             continue;
         }
         result.push(v);
@@ -970,15 +1005,19 @@ pub fn solve_equation(f: &Basic, x: &Basic) -> O {
     solve_equation_cases(f, x, true)
 }
 
-/// `solve_equation(f, x, cases)`: with `cases`, a root of an equation with
-/// radicals of `x` which holds for some values of the parameters only is
-/// `Piecewise((root, Eq(residual, 0)), (nan, True))`; without, it is
-/// returned as SymPy's `solve` returns it (a candidate, for a caller which
-/// verifies what it makes of the roots: `charpit`).
+/// `solve_equation(f, x, cases)`: with `cases`, a root which holds for
+/// some values of the parameters only (the unknown under a logarithm, an
+/// inverse function, a radical, a symbolic power, an absolute value) is a
+/// `Piecewise` with its condition, derived exactly from the residual (see
+/// [`under_its_condition`]: no sample value of the parameters decides
+/// anything); without, every root is returned as SymPy's `solve` returns
+/// it (a candidate, for a caller which verifies what it makes of the roots
+/// or wants every branch).
 pub fn solve_equation_cases(f: &Basic, x: &Basic, cases: bool) -> O {
-    let Some(mut found) = solve_inner(f, x, 0)? else {
+    let Some(solved) = solve_inner(f, x, 0)? else {
         return Ok(None);
     };
+    let mut found: Vec<Basic> = solved.clone();
     if found.len() <= 2 {
         found = distinct(found.iter().map(simplified).collect::<PolyResult<_>>()?);
     }
@@ -987,76 +1026,820 @@ pub fn solve_equation_cases(f: &Basic, x: &Basic, cases: bool) -> O {
         .filter(|v| crate::core::assumptions::check_against(v, x) != Some(false))
         .collect();
     if cases {
+        let candidates: Vec<Basic> = kept.clone();
         let mut conditioned: Vec<Basic> = Vec::new();
         for v in &kept {
-            if let Some(w) = under_its_condition(f, x, v)? {
+            if let Some(w) = under_its_condition(f, x, v, false)? {
                 conditioned.push(w);
             }
         }
         kept = distinct(conditioned);
+        let parameters: bool = f.free_symbols().iter().any(|s| s != x);
+        if parameters && has_branch_of(f, x) {
+            // the candidates which positive values of the symbols refute, and which hold for other values
+            // of the parameters: sqrt(x) + a = 0 had no root, and a**2 is one at a = -1
+            if let Some(more) = solve_keep(f, x, 0, true)? {
+                let mut more: Vec<Basic> = more.into_iter().filter(|v| !solved.contains(v)).collect();
+                if more.len() <= 2 {
+                    more = distinct(more.iter().map(simplified).collect::<PolyResult<_>>()?);
+                }
+                for v in more {
+                    if candidates.contains(&v)
+                        || v.free_symbols().is_empty()
+                        || crate::core::assumptions::check_against(&v, x) == Some(false)
+                    {
+                        continue;
+                    }
+                    if let Some(recovered) = under_its_condition(f, x, &v, true)? {
+                        if !kept.contains(&recovered) {
+                            kept.push(recovered);
+                        }
+                    }
+                }
+            }
+        }
     }
     kept.sort_by_cached_key(sort_key);
     Ok(Some(kept))
 }
 
-/// Values of the parameters at which a root is tried: small numbers in
-/// every direction of the plane, within the assumptions of each parameter
-/// (none for a parameter which admits no value of the pool)
-/// (`_parameter_samples`).
-fn parameter_samples(parameters: &[Basic]) -> PolyResult<Vec<Vec<(Basic, Basic)>>> {
-    let i: Basic = Basic::imaginary_unit();
-    let r = |p: i64, q: i64| Basic::from_rational(rat(p, q));
-    let pool: Vec<Basic> = vec![
-        r(1, 2),
-        r(-1, 2),
-        crate::core::mul::mul(&[r(1, 2), i.clone()])?,
-        crate::core::mul::mul(&[r(-1, 2), i.clone()])?,
-        crate::core::add::add(&[r(1, 3), crate::core::mul::mul(&[r(1, 4), i.clone()])?])?,
-        crate::core::add::add(&[r(-1, 3), crate::core::mul::mul(&[r(1, 4), i.clone()])?])?,
-        crate::core::add::add(&[r(-1, 4), crate::core::mul::mul(&[r(-1, 3), i.clone()])?])?,
-        crate::core::add::add(&[r(1, 4), crate::core::mul::mul(&[r(-1, 3), i.clone()])?])?,
-        Basic::one(),
-        Basic::negative_one(),
-        Basic::int(2),
-        Basic::int(-2),
-        r(2, 3),
-        r(-3, 4),
-    ];
-    let mut allowed: Vec<Vec<Basic>> = Vec::new();
-    for q in parameters {
-        let values: Vec<Basic> = pool
-            .iter()
-            .filter(|v| crate::core::assumptions::check_against(v, q) == Some(true))
-            .cloned()
-            .collect();
-        if values.is_empty() {
-            return Ok(Vec::new());
-        }
-        allowed.push(values);
-    }
-    let mut samples: Vec<Vec<(Basic, Basic)>> = Vec::new();
-    let longest: usize = allowed.iter().map(|v| v.len()).max().unwrap_or(0);
-    for k in 0..longest {
-        // (the parameters go through their values at different steps, not to be equal in every sample)
-        let sample: Vec<(Basic, Basic)> = parameters
-            .iter()
-            .zip(&allowed)
-            .enumerate()
-            .map(|(j, (q, values))| (q.clone(), values[(k * (j + 1) + 3 * j) % values.len()].clone()))
-            .collect();
-        if !samples.contains(&sample) {
-            samples.push(sample);
-        }
-    }
-    Ok(samples)
+/// The inverse trigonometric and hyperbolic functions, each with the
+/// function it inverts and its name (`_inverse_pairs`).
+const INVERSE_PAIRS: [(Function, Function, &str); 12] = [
+    (Function::Asin, Function::Sin, "asin"),
+    (Function::Acos, Function::Cos, "acos"),
+    (Function::Atan, Function::Tan, "atan"),
+    (Function::Acot, Function::Cot, "acot"),
+    (Function::Asec, Function::Sec, "asec"),
+    (Function::Acsc, Function::Csc, "acsc"),
+    (Function::Asinh, Function::Sinh, "asinh"),
+    (Function::Acosh, Function::Cosh, "acosh"),
+    (Function::Atanh, Function::Tanh, "atanh"),
+    (Function::Acoth, Function::Coth, "acoth"),
+    (Function::Asech, Function::Sech, "asech"),
+    (Function::Acsch, Function::Csch, "acsch"),
+];
+
+/// For an inverse trigonometric or hyperbolic function, the function it
+/// inverts and its name (`_inverted_function`).
+fn inverted_function(node: &Basic) -> Option<(Function, &'static str)> {
+    INVERSE_PAIRS
+        .iter()
+        .find(|(outer, _, _)| node.is_function(*outer))
+        .map(|(_, inner, name)| (*inner, *name))
 }
 
-/// Whether `x` occurs in `f` under a root (a power with an exponent which
-/// is a rational number and no integer) (`_has_radical_of`).
-fn has_radical_of(f: &Basic, x: &Basic) -> bool {
-    f.preorder()
+fn is_integer_exponent(e: &Basic) -> bool {
+    crate::core::expr::is_integer_class(e)
+}
+
+fn has_piecewise(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise))
+}
+
+/// Whether `x` occurs in `f` under a function whose inversion is no
+/// equivalence: a logarithm, an inverse trigonometric or hyperbolic
+/// function, Lambert's function, an absolute value, or a power with an
+/// exponent which is no integer (`_has_branch_of`).
+fn has_branch_of(f: &Basic, x: &Basic) -> bool {
+    f.preorder().iter().any(|n| {
+        if n.is_pow() {
+            return n.args()[0].has(x) && !is_integer_exponent(&n.args()[1]);
+        }
+        n.has(x)
+            && (n.is_function(Function::Log)
+                || n.is_function(Function::LambertW)
+                || n.is_function(Function::Abs)
+                || inverted_function(n).is_some())
+    })
+}
+
+/// `re(u)` or `im(u)`, left unevaluated when its expansion goes through
+/// the polar form of `u` (`_part`).
+fn part(u: &Basic, imaginary: bool) -> R {
+    use crate::functions::elementary::complexes as c;
+    let expanded: Basic = if imaginary { c::im(u)? } else { c::re(u)? };
+    let polar: bool = expanded
+        .preorder()
         .iter()
-        .any(|p| p.is_pow() && p.args()[0].has(x) && p.args()[1].as_rational().is_some_and(|v| !v.is_int()))
+        .any(|n| n.is_function(Function::Atan2) || n.is_function(Function::Abs));
+    if polar {
+        let f: Function = if imaginary { Function::Im } else { Function::Re };
+        return Ok(Basic::new(Head::Function(f), vec![u.clone()]));
+    }
+    Ok(expanded)
+}
+
+fn zero() -> Basic {
+    Basic::zero()
+}
+
+fn and2(a: Basic, b: Basic) -> Basic {
+    crate::core::logic::and_(&[a, b])
+}
+
+fn true_() -> Basic {
+    crate::core::logic::true_()
+}
+
+fn false_() -> Basic {
+    crate::core::logic::false_()
+}
+
+fn is_true_node(b: &Basic) -> bool {
+    matches!(b.head(), Head::BooleanTrue)
+}
+
+fn is_false_node(b: &Basic) -> bool {
+    matches!(b.head(), Head::BooleanFalse)
+}
+
+/// The condition on `u` of `inverse(function(u)) = u` for the inverse
+/// function `name`: its principal range, with the part of its border which
+/// belongs to it; `None` for a range which is not written here
+/// (`_principal_range`).
+fn principal_range(name: &str, u: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::or_;
+    use crate::core::relational::{eq, ge, gt, le, lt};
+    let pi: Basic = Basic::pi();
+    let half: Basic = div(&pi, &int(2))?;
+    let minus_half: Basic = neg(&half)?;
+    let z: Basic = zero();
+    if is_true(u, Predicate::real) {
+        return Ok(Some(match name {
+            "asinh" | "atanh" | "acoth" | "acsch" => true_(),
+            "asin" | "acsc" => and2(le(&minus_half, u)?, le(u, &half)?),
+            "acos" | "asec" => and2(ge(u, &z)?, le(u, &pi)?),
+            "atan" => and2(lt(&minus_half, u)?, lt(u, &half)?),
+            "acot" => and2(lt(&minus_half, u)?, le(u, &half)?),
+            "acosh" | "asech" => nonnegative(u)?,
+            _ => return Ok(None),
+        }));
+    }
+    let (r, j) = (part(u, false)?, part(u, true)?);
+    Ok(Some(match name {
+        "asin" => or_(&[
+            and2(lt(&minus_half, &r)?, lt(&r, &half)?),
+            and2(eq(&r, &half)?, le(&j, &z)?),
+            and2(eq(&r, &minus_half)?, ge(&j, &z)?),
+        ]),
+        "acos" => or_(&[
+            and2(lt(&z, &r)?, lt(&r, &pi)?),
+            and2(eq(&r, &z)?, ge(&j, &z)?),
+            and2(eq(&r, &pi)?, le(&j, &z)?),
+        ]),
+        "atan" => or_(&[
+            and2(lt(&minus_half, &r)?, lt(&r, &half)?),
+            and2(eq(&r, &half)?, gt(&j, &z)?),
+            and2(eq(&r, &minus_half)?, lt(&j, &z)?),
+        ]),
+        "asinh" => or_(&[
+            and2(lt(&minus_half, &j)?, lt(&j, &half)?),
+            and2(eq(&j, &half)?, ge(&r, &z)?),
+            and2(eq(&j, &minus_half)?, le(&r, &z)?),
+        ]),
+        "acosh" => or_(&[
+            crate::core::logic::and_(&[gt(&r, &z)?, lt(&neg(&pi)?, &j)?, le(&j, &pi)?]),
+            crate::core::logic::and_(&[eq(&r, &z)?, ge(&j, &z)?, le(&j, &pi)?]),
+        ]),
+        "atanh" => or_(&[
+            and2(lt(&minus_half, &j)?, lt(&j, &half)?),
+            and2(eq(&j, &half)?, lt(&r, &z)?),
+            and2(eq(&j, &minus_half)?, gt(&r, &z)?),
+        ]),
+        _ => return Ok(None),
+    }))
+}
+
+/// `u >= 0` for a real `u`, written on what a rational factor multiplies
+/// and on the base of a reciprocal (`s > 0` for `2/s`) (`_nonnegative`).
+fn nonnegative(u: &Basic) -> R {
+    use crate::core::relational::{ge, gt, le, lt};
+    let (c, rest) = crate::core::expr::as_coeff_mul(u);
+    let negative: bool = is_true(&c, Predicate::negative);
+    if rest.is_pow() {
+        if let Some(p) = integer_of(&rest.args()[1]) {
+            if p < 0 && p.rem_euclid(2) == 1 {
+                let base: &Basic = &rest.args()[0];
+                return if negative { lt(base, &zero()) } else { gt(base, &zero()) };
+            }
+        }
+    }
+    if negative {
+        le(&rest, &zero())
+    } else {
+        ge(&rest, &zero())
+    }
+}
+
+/// The exact condition on the parameters under which `v` is a real
+/// number, where the assumptions or one root tell it (`true` or `false`
+/// by the assumptions, `b >= 0` for a sum of real terms and of one rational
+/// multiple of a root `b**(p/q)` with `|p/q| < 1`); `None` otherwise
+/// (`radical_real_condition`).
+pub fn radical_real_condition(v: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::relational::{eq, ge, gt};
+    match is(v, Predicate::real) {
+        Some(true) => return Ok(Some(true_())),
+        Some(false) => return Ok(Some(false_())),
+        None => {}
+    }
+    let terms: Vec<Basic> = if v.is_add() { v.args().to_vec() } else { vec![v.clone()] };
+    let others: Vec<&Basic> = terms.iter().filter(|t| !is_true(t, Predicate::real)).collect();
+    if others.len() == 1 {
+        let (c, rest) = crate::core::expr::as_coeff_mul(others[0]);
+        if c != zero() && rest.is_pow() {
+            if let Some(e) = rest.args()[1].as_rational() {
+                let (p, q) = (numer(e), denom(e));
+                if q > Int::from(1) && &p * &p < &q * &q {
+                    let base: &Basic = &rest.args()[0];
+                    let positive: bool = p > Int::from(0);
+                    if is_true(base, Predicate::real) {
+                        return Ok(Some(if positive {
+                            nonnegative(base)?
+                        } else {
+                            gt(base, &zero())?
+                        }));
+                    }
+                    let (r, j) = (part(base, false)?, part(base, true)?);
+                    let sign: Basic = if positive { ge(&r, &zero())? } else { gt(&r, &zero())? };
+                    return Ok(Some(and2(eq(&j, &zero())?, sign)));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// The condition on the parameters under which `v` is a real number,
+/// exact wherever `v` is defined: the one of [`radical_real_condition`]
+/// where it gives one, `Eq(im(v), 0)` otherwise (`real_condition`).
+pub fn real_condition(v: &Basic) -> R {
+    if let Some(found) = radical_real_condition(v)? {
+        return Ok(found);
+    }
+    crate::core::relational::eq(&part(v, true)?, &zero())
+}
+
+/// The condition on `u` of `(u**m)**(1/m) = u`: `u` is zero or
+/// `-pi/m < arg(u) <= pi/m` (`u >= 0` for a real `u`), written on what a
+/// positive factor multiplies and on the base of a reciprocal
+/// (`_principal_sector`).
+fn principal_sector(u: &Basic, m: i64) -> R {
+    use crate::core::relational::{eq, le, lt};
+    use crate::functions::elementary::argument::arg;
+    if is_true(u, Predicate::real) {
+        return nonnegative(u);
+    }
+    let (c, rest) = crate::core::expr::as_coeff_mul(u);
+    let bound: Basic = div(&Basic::pi(), &int(m))?;
+    let minus: Basic = neg(&bound)?;
+    if rest.is_pow() && rest.args()[1] == Basic::negative_one() {
+        // c/s is not zero, and its argument is the opposite of that of s/c off the negative numbers
+        let s: Basic = if is_true(&c, Predicate::positive) {
+            rest.args()[0].clone()
+        } else {
+            neg(&rest.args()[0])?
+        };
+        let a: Basic = arg(&s)?;
+        return Ok(and2(le(&minus, &a)?, lt(&a, &bound)?));
+    }
+    let w: Basic = if is_true(&c, Predicate::positive) {
+        rest.clone()
+    } else {
+        u.clone()
+    };
+    let a: Basic = arg(&w)?;
+    Ok(crate::core::logic::or_(&[
+        eq(&rest, &zero())?,
+        and2(lt(&minus, &a)?, le(&a, &bound)?),
+    ]))
+}
+
+/// `u` with `base = u**m` read on the form of `base`: a power with an
+/// exponent which `m` divides, a rational number which is an `m`-th
+/// power, a product of them (`_structural_root`).
+fn structural_root(base: &Basic, m: i64) -> PolyResult<Option<Basic>> {
+    if base.is_pow() {
+        if let Some(p) = integer_of(&base.args()[1]) {
+            if p % m == 0 {
+                return Ok(Some(pow(&base.args()[0], &int(p / m))?));
+            }
+        }
+        return Ok(None);
+    }
+    if base.is_number_node() && base.as_rational().is_some() {
+        let one_m: Basic = Basic::from_rational(rat(1, m));
+        if is_true(base, Predicate::positive) {
+            let root: Basic = pow(base, &one_m)?;
+            return Ok(root.as_rational().is_some().then_some(root));
+        }
+        if is_true(base, Predicate::negative) && m % 2 == 1 {
+            let root: Basic = pow(&neg(base)?, &one_m)?;
+            return Ok(if root.as_rational().is_some() {
+                Some(neg(&root)?)
+            } else {
+                None
+            });
+        }
+        return Ok(None);
+    }
+    if base.is_mul() {
+        let mut roots: Vec<Basic> = Vec::new();
+        for f in base.args() {
+            let Some(r) = structural_root(f, m)? else {
+                return Ok(None);
+            };
+            roots.push(r);
+        }
+        return Ok(Some(mul(&roots)?));
+    }
+    Ok(None)
+}
+
+/// `u` with `argument = u*exp(u)` (`_lambert_argument`).
+fn lambert_argument(argument: &Basic) -> PolyResult<Option<Basic>> {
+    if !argument.is_mul() {
+        return Ok(None);
+    }
+    for m in argument.args() {
+        if m.is_function(Function::Exp) {
+            let u: Basic = m.args()[0].clone();
+            if div(argument, m)? == u {
+                return Ok(Some(u));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A value which a node `g(h(u))` takes, with the condition under which it
+/// takes it.
+type Collapse = (Basic, Basic);
+
+/// Whether `u` is a value of the logarithm or of the principal branch of
+/// Lambert's function: `-pi < im(u) <= pi` (`_in_the_strip`).
+fn in_the_strip(u: &Basic) -> bool {
+    u.is_function(Function::Log) || (u.is_function(Function::LambertW) && u.args().len() == 1)
+}
+
+/// The values of an inverse function applied to its function, each with
+/// the condition under which the node has this value, and whether they are
+/// all the values of the node (`_collapses`).
+fn collapses(node: &Basic) -> PolyResult<(Vec<Collapse>, bool)> {
+    use crate::core::relational::{eq, ge, le, lt};
+    let none = || Ok((Vec::new(), false));
+    if node.is_function(Function::Log) && node.args().len() == 1 {
+        let inner: &Basic = &node.args()[0];
+        if inner.is_function(Function::Exp) {
+            let u: Basic = inner.args()[0].clone();
+            if in_the_strip(&u) {
+                return Ok((vec![(u, true_())], true));
+            }
+            let j: Basic = part(&u, true)?;
+            let pi: Basic = Basic::pi();
+            return Ok((vec![(u, and2(lt(&neg(&pi)?, &j)?, le(&j, &pi)?))], false));
+        }
+        return none();
+    }
+    if matches!(node.head(), Head::Function(_)) && node.args().len() == 1 {
+        // a function of its inverse function is the argument, wherever it is defined
+        let argument: &Basic = &node.args()[0];
+        for (outer, function, _) in INVERSE_PAIRS {
+            if node.is_function(function) && argument.is_function(outer) && argument.args().len() == 1 {
+                return Ok((vec![(argument.args()[0].clone(), true_())], true));
+            }
+        }
+    }
+    if node.is_function(Function::LambertW) {
+        if node.args().len() != 1 {
+            return none();
+        }
+        let Some(u) = lambert_argument(&node.args()[0])? else {
+            return none();
+        };
+        let condition: Basic = if is_true(&u, Predicate::real) {
+            ge(&u, &Basic::negative_one())?
+        } else {
+            eq(node, &u)?
+        };
+        return Ok((vec![(u, condition)], false));
+    }
+    if node.is_mul() {
+        // W(z)*exp(W(z)) is z
+        for lambert in node.args() {
+            if lambert.is_function(Function::LambertW) && lambert.args().len() == 1 {
+                let e: Basic = Basic::new(Head::Function(Function::Exp), vec![lambert.clone()]);
+                if !node.args().contains(&e) {
+                    continue;
+                }
+                let rest: Vec<Basic> = node
+                    .args()
+                    .iter()
+                    .filter(|t| *t != lambert && **t != e)
+                    .cloned()
+                    .collect();
+                if rest.len() == node.args().len() - 2 {
+                    let mut factors: Vec<Basic> = vec![lambert.args()[0].clone()];
+                    factors.extend(rest);
+                    return Ok((vec![(mul(&factors)?, true_())], true));
+                }
+            }
+        }
+        return none();
+    }
+    if node.is_function(Function::Abs) {
+        let u: Basic = node.args()[0].clone();
+        let minus: Basic = neg(&u)?;
+        if is_true(&u, Predicate::real) {
+            let (p, n) = (ge(&u, &zero())?, le(&u, &zero())?);
+            return Ok((vec![(u, p), (minus, n)], true));
+        }
+        let (r, j) = (part(&u, false)?, part(&u, true)?);
+        let real: Basic = eq(&j, &zero())?;
+        return Ok((
+            vec![
+                (u, and2(real.clone(), ge(&r, &zero())?)),
+                (minus, and2(real, le(&r, &zero())?)),
+            ],
+            false,
+        ));
+    }
+    if let Some((function, name)) = inverted_function(node) {
+        if node.args().len() != 1 {
+            return none();
+        }
+        let inside: &Basic = &node.args()[0];
+        if inside.is_function(function) && inside.args().len() == 1 {
+            let u: Basic = inside.args()[0].clone();
+            let written: Basic = match principal_range(name, &u)? {
+                Some(c) => c,
+                None => eq(node, &u)?,
+            };
+            let mut values: Vec<Collapse> = vec![(u.clone(), written)];
+            if matches!(name, "acos" | "asec" | "acosh" | "asech") {
+                // an even function: its inverse gives -u where -u is in the range
+                let minus: Basic = neg(&u)?;
+                let opposite: Basic = match principal_range(name, &minus)? {
+                    Some(c) => c,
+                    None => eq(node, &minus)?,
+                };
+                values.push((minus, opposite));
+            }
+            return Ok((values, false));
+        }
+        if inside.is_add() {
+            // the argument written as the function it is: atan(sqrt(3)*(-sqrt(3)*tan(u) - 1)/3 + sqrt(3)/3)
+            let expanded: Basic = expand(inside)?;
+            if expanded != *inside && !expanded.is_add() {
+                let rule: HashMap<Basic, Basic> = HashMap::from([(inside.clone(), expanded)]);
+                return Ok((
+                    vec![(crate::core::function::xreplace_evaluated(node, &rule)?, true_())],
+                    true,
+                ));
+            }
+        }
+        return none();
+    }
+    if node.is_pow() {
+        let (base, e) = (&node.args()[0], &node.args()[1]);
+        if is_integer_exponent(e) {
+            return none();
+        }
+        if base.is_function(Function::Exp) && in_the_strip(&base.args()[0]) {
+            // exp(u)**e is exp(e*log(exp(u))), and log(exp(u)) is u for a u in the strip
+            return Ok((vec![(exp(&mul(&[base.args()[0].clone(), e.clone()])?)?, true_())], true));
+        }
+        if let Some(q) = e.as_rational() {
+            let Ok(m) = i64::try_from(&denom(q)) else { return none() };
+            let Ok(p) = i64::try_from(&numer(q)) else { return none() };
+            let Some(root) = structural_root(base, m)? else {
+                return none();
+            };
+            let mut values: Vec<Collapse> = vec![(pow(&root, &int(p))?, principal_sector(&root, m)?)];
+            if m % 2 == 0 {
+                let minus: Basic = neg(&root)?;
+                values.push((pow(&minus, &int(p))?, principal_sector(&minus, m)?));
+            }
+            // (a square root of u**2 is u or -u; a fourth root of u**4 may be I*u too)
+            return Ok((values, m == 2));
+        }
+        if base.is_pow() {
+            // (u**q)**(k/q) is u**k for an integer k where (u**q)**(1/q) is u
+            let k: Basic = mul(&[base.args()[1].clone(), e.clone()])?;
+            if is_integer_exponent(&k) && k != zero() {
+                let back: Basic = pow(base, &div(&Basic::one(), &base.args()[1])?)?;
+                return Ok((vec![(pow(&base.args()[0], &k)?, eq(&back, &base.args()[0])?)], false));
+            }
+        }
+        let exponent: Basic = mul(&[e.clone(), log(base)?])?;
+        if exponent.is_function(Function::Log) && e.preorder().iter().any(|n| n.is_function(Function::Log)) {
+            // b**(log(z)/log(b)) is z
+            return Ok((vec![(exponent.args()[0].clone(), true_())], true));
+        }
+    }
+    none()
+}
+
+/// The first node of `e`, the arguments before the node, which
+/// [`collapses`] gives values for, with them (`_innermost_collapse`).
+fn innermost_collapse(e: &Basic) -> PolyResult<Option<(Basic, Vec<Collapse>, bool)>> {
+    for a in e.args() {
+        if let Some(found) = innermost_collapse(a)? {
+            return Ok(Some(found));
+        }
+    }
+    if crate::core::logic::is_boolean(e) {
+        return Ok(None);
+    }
+    let (values, exhaustive) = collapses(e)?;
+    if values.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((e.clone(), values, exhaustive)))
+}
+
+/// `E` such that `residual = 0` implies `w = E`, for a residual which is
+/// an injective function of `w`; `None` for another residual
+/// (`_forced_value`).
+fn forced_value(residual: &Basic, w: &Basic) -> PolyResult<Option<Basic>> {
+    let mut lhs: Basic = residual.clone();
+    let mut r: Basic = zero();
+    for _ in 0..50 {
+        if lhs == *w {
+            return Ok(Some(r));
+        }
+        if lhs.is_add() {
+            let (independent, dependent) = as_independent(&lhs, w, true)?;
+            if independent == zero() {
+                return Ok(None);
+            }
+            r = sub(&r, &independent)?;
+            lhs = dependent;
+            continue;
+        }
+        if lhs.is_mul() {
+            let (independent, dependent) = as_independent(&lhs, w, false)?;
+            if is_one(&independent) {
+                return Ok(None);
+            }
+            // (a product which is not zero has no zero factor: a*w = 1 gives w = 1/a)
+            if is(&r, Predicate::zero) != Some(false)
+                && (!crate::core::assumptions::is_number(&independent)
+                    || is(&independent, Predicate::zero) != Some(false)
+                    || !is_true(&independent, Predicate::finite))
+            {
+                return Ok(None);
+            }
+            r = div(&r, &independent)?;
+            lhs = dependent;
+            continue;
+        }
+        if lhs.is_pow() {
+            if let Some(e) = lhs.args()[1].as_rational() {
+                let (p, q) = (numer(e), denom(e));
+                if (p != Int::from(1) && p != Int::from(-1)) || (q == Int::from(1) && p == Int::from(1)) {
+                    return Ok(None);
+                }
+                // w**(1/n) = r gives w = r**n, and 1/w = r gives w = 1/r
+                let inverse_exponent: Basic = div(&Basic::one(), &lhs.args()[1])?;
+                r = pow(&r, &inverse_exponent)?;
+                lhs = lhs.args()[0].clone();
+                continue;
+            }
+        }
+        if lhs.is_function(Function::Log) && lhs.args().len() == 1 {
+            r = exp(&r)?;
+            lhs = lhs.args()[0].clone();
+            continue;
+        }
+        if lhs.is_function(Function::LambertW) && lhs.args().len() == 1 {
+            r = mul(&[r.clone(), exp(&r)?])?;
+            lhs = lhs.args()[0].clone();
+            continue;
+        }
+        if inverted_function(&lhs).is_some() && lhs.args().len() == 1 {
+            let Some(function) = inverse(&lhs) else { return Ok(None) };
+            r = function(&r)?;
+            lhs = lhs.args()[0].clone();
+            continue;
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
+/// Whether the residual is zero for every value of its symbols:
+/// structurally, after `cancel` or after `simplify` (`_proved_zero`).
+fn proved_zero(residual: &Basic) -> PolyResult<bool> {
+    if zero_truth(residual)? == Some(true) {
+        return Ok(true);
+    }
+    let o = crate::simplify::simplify::Options::default();
+    let simplified: Option<Option<Basic>> = caught(crate::timeout::attempt_within(
+        crate::settings::settings().timeout,
+        || crate::simplify::simplify::simplify(residual, &o),
+    ))?;
+    Ok(simplified.flatten().is_some_and(|s| s == zero()))
+}
+
+fn numerator_of(residual: &Basic) -> R {
+    let together: Basic = crate::polys::rationaltools::together(residual, false, true)?;
+    Ok(crate::simplify::radsimp::fraction(&together)?.0)
+}
+
+/// The exact statement that the residual vanishes, where it is defined
+/// (`_vanishing`).
+fn vanishing(residual: &Basic) -> R {
+    use crate::core::relational::eq;
+    let Some(numerator) = caught(numerator_of(residual))? else {
+        return eq(residual, &zero());
+    };
+    if numerator == zero() {
+        return Ok(true_());
+    }
+    if is(&numerator, Predicate::zero) == Some(false) {
+        return Ok(false_());
+    }
+    let (_, rest) = crate::core::expr::as_coeff_mul(&numerator);
+    let factors: Vec<Basic> = if rest.is_mul() {
+        rest.args().to_vec()
+    } else {
+        vec![rest.clone()]
+    };
+    let mut statements: Vec<Basic> = Vec::new();
+    for f in factors {
+        let base: Basic = if f.is_pow() && integer_of(&f.args()[1]).is_some_and(|p| p > 0) {
+            f.args()[0].clone()
+        } else {
+            f
+        };
+        if !base.is_symbol() {
+            return eq(&rest, &zero());
+        }
+        statements.push(eq(&base, &zero())?);
+    }
+    Ok(crate::core::logic::or_(&statements))
+}
+
+/// The disjunct `condition & Eq(s, 0)` of a zero condition at the
+/// isolated value `s = 0` of a parameter: `false` where the other
+/// disjuncts hold at `s = 0` already, where the condition fails there or
+/// where the root is not defined there (`_at_isolated_zero`).
+fn at_isolated_zero(disjunct: &Basic, statement: &Basic, others: &Basic, root: Option<&Basic>) -> R {
+    let is_eq_zero: bool = matches!(statement.head(), Head::Relational(crate::core::basic::RelOp::Eq))
+        && statement.args()[0].is_symbol()
+        && statement.args()[1] == zero();
+    if !is_eq_zero {
+        return Ok(disjunct.clone());
+    }
+    let s: &Basic = &statement.args()[0];
+    if let Some(root) = root {
+        let Some(at_zero) = caught(subs(root, s, &zero()))? else {
+            return Ok(false_());
+        };
+        if is(&at_zero, Predicate::finite) == Some(false) || matches!(at_zero.head(), Head::NaN) {
+            return Ok(false_());
+        }
+    }
+    let o: Option<Basic> = caught(subs(others, s, &zero()))?;
+    let d: Option<Basic> = caught(subs(disjunct, s, &zero()))?;
+    if o.is_some_and(|o| is_true_node(&o)) || d.is_some_and(|d| is_false_node(&d)) {
+        return Ok(false_());
+    }
+    Ok(disjunct.clone())
+}
+
+/// A condition on the parameters under which `residual` is zero, derived
+/// exactly, and whether it is the exact one (`_zero_condition`).
+fn zero_condition(residual: &Basic, depth: usize, root: Option<&Basic>) -> PolyResult<Option<(Basic, bool)>> {
+    if *residual == zero() {
+        return Ok(Some((true_(), true)));
+    }
+    if depth > 6 {
+        return Ok(None);
+    }
+    let Some((node, values, exhaustive)) = innermost_collapse(residual)? else {
+        if proved_zero(residual)? {
+            return Ok(Some((true_(), true)));
+        }
+        if is(residual, Predicate::zero) == Some(false) {
+            return Ok(Some((false_(), true)));
+        }
+        return Ok(None);
+    };
+    let mut replaced: Vec<(Basic, Basic, Option<Basic>, Option<(Basic, bool)>)> = Vec::new();
+    for (value, condition) in values {
+        if is_false_node(&condition) {
+            continue;
+        }
+        let rule: HashMap<Basic, Basic> = HashMap::from([(node.clone(), value.clone())]);
+        let left: Option<Basic> = caught(crate::core::function::xreplace_evaluated(residual, &rule))?;
+        let rest: Option<(Basic, bool)> = match &left {
+            Some(l) => zero_condition(l, depth + 1, root)?,
+            None => None,
+        };
+        replaced.push((value, condition, left, rest));
+    }
+    let w: Basic = Dummy::new("w", &[]).0;
+    let rule: HashMap<Basic, Basic> = HashMap::from([(node.clone(), w.clone())]);
+    let forced: Option<Basic> = match caught(crate::core::function::xreplace_evaluated(residual, &rule))? {
+        Some(with_w) => caught(forced_value(&with_w, &w))?.flatten(),
+        None => None,
+    };
+    if let Some(forced) = forced {
+        for (value, condition, _, rest) in &replaced {
+            if let Some((c, exact)) = rest {
+                if !is_false_node(c) && zero_truth(&sub(&forced, value)?)? == Some(true) {
+                    // the residual vanishes only where the node has this value
+                    return Ok(Some((and2(condition.clone(), c.clone()), *exact)));
+                }
+            }
+        }
+    }
+    let mut alternatives: Vec<Basic> = Vec::new();
+    let mut isolated: Vec<(Basic, Basic)> = Vec::new();
+    let mut exact: bool = exhaustive;
+    for (_, condition, left, rest) in &replaced {
+        let Some((c, rest_exact)) = rest else {
+            match left {
+                None => exact = false,
+                Some(l) if exhaustive => {
+                    let statement: Basic = vanishing(l)?;
+                    if !is_false_node(&statement) {
+                        isolated.push((and2(condition.clone(), statement.clone()), statement));
+                    }
+                }
+                Some(_) => {}
+            }
+            continue;
+        };
+        if is_false_node(c) {
+            exact = exact && *rest_exact;
+            continue;
+        }
+        alternatives.push(and2(condition.clone(), c.clone()));
+        exact = exact && *rest_exact;
+    }
+    let others: Basic = if alternatives.is_empty() {
+        false_()
+    } else {
+        crate::core::logic::or_(&alternatives)
+    };
+    for (disjunct, statement) in &isolated {
+        let kept: Basic = at_isolated_zero(disjunct, statement, &others, root)?;
+        if !is_false_node(&kept) {
+            alternatives.push(kept);
+        }
+    }
+    if alternatives.is_empty() {
+        return Ok(if exact { Some((false_(), true)) } else { None });
+    }
+    Ok(Some((crate::core::logic::or_(&alternatives), exact)))
+}
+
+/// The condition with `s >= 0` and `s <= 0` made strict for a symbol `s`
+/// at whose zero the root `v` is not defined (`_strict_where_undefined`).
+fn strict_where_undefined(condition: &Basic, v: &Basic) -> R {
+    use crate::core::basic::RelOp;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for relation in condition.preorder() {
+        let Head::Relational(op) = relation.head() else {
+            continue;
+        };
+        if !matches!(op, RelOp::Ge | RelOp::Le) || relation.args()[1] != zero() || !relation.args()[0].is_symbol() {
+            continue;
+        }
+        let s: &Basic = &relation.args()[0];
+        let Some(at_zero) = caught(subs(v, s, &zero()))? else {
+            continue;
+        };
+        if is(&at_zero, Predicate::finite) == Some(false) || matches!(at_zero.head(), Head::NaN) {
+            let strict: Basic = if matches!(op, RelOp::Ge) {
+                crate::core::relational::gt(s, &zero())?
+            } else {
+                crate::core::relational::lt(s, &zero())?
+            };
+            rule.insert(relation.clone(), strict);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    crate::core::function::xreplace_evaluated(condition, &rule)
+}
+
+/// `Eq(residual, 0)` without the denominator and the rational factor of
+/// the residual (`_residual_statement`).
+fn residual_statement(residual: &Basic) -> R {
+    let numerator: Basic = numerator_of(residual)?;
+    let (c, rest) = crate::core::expr::as_coeff_mul(&numerator);
+    let side: &Basic = if c != zero() && !rest.free_symbols().is_empty() {
+        &rest
+    } else {
+        &numerator
+    };
+    crate::core::relational::eq(side, &zero())
 }
 
 fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
@@ -1069,61 +1852,56 @@ fn caught<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     }
 }
 
-/// A root with parameters of an equation with radicals of `x` which is a
-/// root for some values of the parameters only, as the case
-/// `Piecewise((v, Eq(residual, 0)), (nan, True))`; the root itself when no
-/// value of the parameters tried refutes it, `None` when its condition is
-/// false (`_under_its_condition`; removing a radical is no equivalence).
-fn under_its_condition(f: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<Basic>> {
-    let has_piecewise: bool = v.preorder().iter().any(|e| matches!(e.head(), Head::Piecewise));
-    if !crate::settings::settings().numerical_checks
-        || v.free_symbols().is_empty()
-        || has_piecewise
-        || !has_radical_of(f, x)
-    {
-        return Ok(Some(v.clone()));
+/// A root with parameters which is a root for some values of the
+/// parameters only, as the case `Piecewise((v, condition), (nan, True))`;
+/// the root itself when it is proved to hold for every value, `None` when
+/// its condition is false. `recovered` is for a candidate which positive
+/// values of the symbols refute: it is returned as a case only
+/// (`_under_its_condition`). Nothing is decided by values of the
+/// parameters: the condition is the one derived from the residual
+/// ([`zero_condition`]) where it is proved to be the exact one; where it
+/// is only sufficient, `Eq(residual, 0)` is added to it as an alternative;
+/// a root for which nothing is derived holds where `Eq(residual, 0)` does.
+fn under_its_condition(f: &Basic, x: &Basic, v: &Basic, recovered: bool) -> PolyResult<Option<Basic>> {
+    let unconditional: Option<Basic> = if recovered { None } else { Some(v.clone()) };
+    if v.free_symbols().is_empty() || has_piecewise(v) || !has_branch_of(f, x) {
+        return Ok(unconditional);
     }
     let Some(residual) = caught(subs(f, x, v))? else {
-        return Ok(Some(v.clone()));
+        return Ok(unconditional);
     };
     if residual.free_symbols().contains(x) || zero_truth(&residual)? == Some(true) {
-        return Ok(Some(v.clone()));
+        return Ok(unconditional);
     }
-    let mut parameters: Vec<Basic> = residual.free_symbols().into_iter().collect();
-    parameters.sort_by_cached_key(sort_key);
-    let mut refuted: bool = false;
-    for sample in parameter_samples(&parameters)? {
-        let Some(value) = caught(crate::core::subs::subs_mapping(&residual, &sample))? else {
-            continue;
-        };
-        if crate::core::assumptions::is_number(&value)
-            && is(&value, Predicate::finite) != Some(false)
-            && numeric_truth(&value) == Some(false)
-        {
-            refuted = true;
-            break;
+    let condition: Basic = match zero_condition(&residual, 0, Some(v))? {
+        None => residual_statement(&residual)?,
+        Some((c, exact)) if exact || is_true_node(&c) => c,
+        Some((c, _)) => {
+            // (sufficient only: the root may hold at more values, which the residual states)
+            let statement: Basic = residual_statement(&residual)?;
+            if is_false_node(&c) {
+                statement
+            } else {
+                crate::core::logic::or_(&[c, statement])
+            }
         }
+    };
+    if is_true_node(&condition) {
+        return Ok(unconditional);
     }
-    if !refuted {
-        return Ok(Some(v.clone()));
+    if is_false_node(&condition) {
+        return Ok(None);
     }
-    let condition: Basic = crate::core::relational::eq(&residual, &Basic::zero())?;
-    match condition.head() {
-        Head::BooleanFalse => Ok(None),
-        Head::BooleanTrue => Ok(Some(v.clone())),
-        // the class Piecewise of the Python, unevaluated (the evaluating
-        // function would rewrite the condition)
-        _ => {
-            use crate::functions::elementary::piecewise::checked_pair;
-            Ok(Some(Basic::new(
-                Head::Piecewise,
-                vec![
-                    checked_pair(v, &condition)?,
-                    checked_pair(&Basic::nan(), &crate::core::logic::true_())?,
-                ],
-            )))
-        }
-    }
+    // the class Piecewise of the Python, unevaluated (the evaluating
+    // function would rewrite the condition)
+    use crate::functions::elementary::piecewise::checked_pair;
+    Ok(Some(Basic::new(
+        Head::Piecewise,
+        vec![
+            checked_pair(v, &strict_where_undefined(&condition, v)?)?,
+            checked_pair(&Basic::nan(), &true_())?,
+        ],
+    )))
 }
 
 // -- systems
