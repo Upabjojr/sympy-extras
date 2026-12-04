@@ -114,3 +114,55 @@ def test_meijerg_xreplace_and_is_constant() -> None:
     assert str(g.xreplace({x: Integer(2)})) == \
         'meijerg(((1/2, 1/2), (1, 3/2, 3/2, 2)), ((1/2, 1, 1), (1,)), 2**(-2))'
     assert (x**2*g*besselj(0, x)).is_constant(x) is False
+
+
+def test_expansion_at_the_singular_point_one() -> None:
+    # hyper had its leading term at 1 only: the limit of hyper((1/2, 1/2), (1,), x) + log(1 - x)/pi at 1
+    # stayed. The terms of the expansion in w = 1 - z below an order, against the function on both sides of
+    # 1 (w < 0 is the cut, where the function is the limit from below): the rest is of the order asked
+    import mpmath
+    from sympy_extras.core.expr import as_expr
+    from sympy_extras.functions import log
+    from sympy_extras.core import pi
+    w = Symbol('w')
+    R = Rational
+    cases: list[tuple[tuple[Rational, Rational], Rational, int]] = [
+        ((R(1, 2), R(1, 2)), Integer(1), 2), ((R(1, 3), R(1, 2)), Integer(2), 2), ((Integer(1), Integer(1)), Integer(3), 3),
+        ((Integer(1), Integer(1)), R(3, 2), 1), ((R(1, 2), R(3, 2)), Integer(1), 1), ((R(-1, 2), R(1, 2)), Integer(1), 2),
+        ((R(1, 3), R(1, 4)), R(1, 5), 1), ((R(5, 2), R(3, 2)), Integer(2), 1), ((R(1, 2), R(3, 2)), R(5, 2), 2),
+        ((R(-1, 2), R(1, 3)), R(5, 6), 2), ((Integer(1), Integer(2)), Integer(2), 1)]
+    with mpmath.workdps(30):
+        for ap, lower, order in cases:
+            expansion = Hyper(ap, (lower,), 1 - w).expansion_at_one(w, Integer(order))
+            assert expansion is not None
+            for side in (1, -1):
+                errors: list[float] = []
+                for digits in (3, 6):
+                    at = Rational(side, 10**digits)
+                    value = mpmath.hyp2f1(mpmath.mpf(ap[0].p)/ap[0].q, mpmath.mpf(ap[1].p)/ap[1].q,
+                                          mpmath.mpf(lower.p)/lower.q, 1 - mpmath.mpf(at.p)/at.q)
+                    approximation = complex(as_expr(expansion.subs(w, at)).evalf(30))
+                    errors.append(abs(complex(value) - approximation)/float(abs(at))**(order - 0.5))
+                # (the rest over w**(order - 1/2) tends to 0)
+                assert errors[1] < 0.15*errors[0] + 1e-20, (ap, lower, side, errors)
+    # the constant after the logarithm: C*(2*psi(1) - psi(a) - psi(b))
+    first = Hyper((R(1, 2), R(1, 2)), (1,), 1 - w).expansion_at_one(w, Integer(1))
+    assert first is not None and (first - (4*log(2) - log(w))/pi).expand() == 0
+    # p > 2: the value and the derivatives at 1 below the excess, the logarithm of an integer excess; no more
+    f = Hyper((1, 1, 1), (2, 2), 1 - w)
+    assert f.expansion_at_one(w, R(1, 2)) == pi**2/6 and f.expansion_at_one(w, Integer(1)) == pi**2/6 + w*log(w)
+    assert f.expansion_at_one(w, Integer(2)) is None
+    with mpmath.workdps(30):
+        for at in (mpmath.mpf(10)**-4, -mpmath.mpf(10)**-4):
+            # (polylog(2, z)/z)
+            value = mpmath.polylog(2, 1 - at)/(1 - at)
+            assert abs(value - mpmath.pi**2/6 - at*mpmath.log(at)) < 3*abs(at)
+    g = Hyper((R(1, 3), R(1, 2), 1), (2, R(5, 2)), 1 - w)
+    # (the excess is 8/3)
+    assert g.expansion_at_one(w, Integer(3)) is not None and g.expansion_at_one(w, Integer(4)) is None
+    assert Hyper((1, 1, 1, 1), (R(3, 2), R(3, 2), 1), 1 - w).expansion_at_one(w, Integer(1)) is None
+    # the values at 1
+    assert Hyper((1, 1), (3,), 1).value_at_one() == 2 and Hyper((1, 1, 1), (2, 2), 1).value_at_one() == pi**2/6
+    assert Hyper((1, 1), (2,), 1).value_at_one() is None and Hyper((1, 1), (3,), R(1, 2)).value_at_one() is None
+    # parameters which are not constant
+    assert Hyper((1, x), (3,), 1 - w).expansion_at_one(w, Integer(1)) is None

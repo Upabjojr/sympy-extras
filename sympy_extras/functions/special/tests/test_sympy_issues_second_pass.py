@@ -156,7 +156,11 @@ def test_limit_of_hyper_fifth_pass() -> None:
     # not found: no dominating series (the limit of the argument on the circle of convergence or
     # outside); hyper([x], [x + 1], 1) and the difference which cancels x*(hyper([1], [x], 1) - 1), which
     # were in this list, are found since the sixth pass (test_limit_of_hyper_sixth_pass)
-    for e in [hyper([1], [x], x), hyper([1, x], [2], half)]:
+    # (hyper([1], [x], x) was in this list too: it is equivalent to sqrt(pi*x/2), by the uniform behaviour
+    # of the incomplete gamma functions, see test_kummer_function_with_its_parameter_and_argument_moving in
+    # core/tests/test_limits.py)
+    assert limit(hyper([1], [x], x), x, oo) == oo and mpmath.hyp1f1(1, 10**4, 10**4) > 100
+    for e in [hyper([1, x], [2], half)]:
         assert isinstance(limit(e, x, oo), Limit), e
     assert isinstance(limit((hyper([1, x - 1], [x - 2], half) - 1)/x, x, 0), Limit)
 

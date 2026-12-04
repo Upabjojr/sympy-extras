@@ -504,10 +504,94 @@ def _riemann_data(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Op
     domain = interval(a - margin_, b + margin_)
     proper = True
     if attempt(lambda: _continuous_on(g, x, domain), settings.timeout, native=True) is not True:
+        if inside and _removable_singularities(g, x, a, b, lower - a*n, b*n - upper):
+            # g is continuous on [a, b] once it has its limits at these points, which no k/n is
+            return _RiemannData(factor, g, x, a, b, True)
         if parameters or not _improper_riemann_sum(g, x, a, b, lower - a*n, b*n - upper):
             return None
         proper = False
     return _RiemannData(factor, g, x, a, b, proper)
+
+
+def _removable_singularities(g: Expr, x: Dummy, a: Expr, b: Expr, below: Expr, above: Expr) -> bool:
+    """Whether ``g`` is continuous on ``[a, b]`` but for removable
+    singularities at points which no ``k/n`` of the sum is, at every
+    value of its real parameters: ``sin(t*x)/x`` at ``x = 0`` for the sums
+    over ``k`` from 1 on (``Sum(sin(k*t/n)/k, (k, 1, n))`` tends to
+    ``Si(t)``).
+
+    ``g = N/D`` with ``N`` and its first derivatives continuous on ``[a,
+    b]``; the factors of ``D`` do not vanish there, or are powers of
+    polynomials in ``x`` with numerical coefficients, whose real zeros
+    ``c`` in ``[a, b]``, of the multiplicity ``m`` in ``D``, are found;
+    ``N`` and its derivatives of the orders below ``m`` vanish at ``c``
+    identically in the parameters, so that ``N/(x - c)**m`` is continuous
+    there by Taylor's formula with the integral remainder (``N`` has
+    ``m`` continuous derivatives). A point ``c`` is an end which the
+    points of the sum keep off (a positive distance over ``n``) or an
+    irrational number inside (the ``k/n`` are rational; at a rational
+    point the summand is undefined for some ``n``). The Riemann sums of
+    the continuous extension of ``g`` tend to its integral."""
+    from sympy_extras.assumptions.analysis import _continuous_on, _is_rational_in, _real_zeros_in
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.sets.sets import interval
+    from sympy_extras.simplify.radsimp import fraction
+    if (b - a).is_positive is not True:
+        return False
+    margins: list[Expr] = [below.expand(), above.expand()]
+    if any(not _is_real_number(m) or m.is_nonnegative is not True for m in margins):
+        return False
+    numerator, denominator = fraction(together(g))
+    closed = interval(a, b)
+    orders: dict[Expr, int] = {}
+    for factor in Mul.make_args(denominator):
+        if attempt(lambda: _continuous_on(1/factor, x, closed), settings.timeout, native=True) is True:
+            continue
+        base, exponent = factor.as_base_exp()
+        if not isinstance(exponent, Integer) or exponent.p <= 0 or base.free_symbols != {x} \
+                or not _is_rational_in(base, x):
+            return False
+        known, zeros = _real_zeros_in(base, x, closed)
+        if not known or not zeros:
+            return False
+        for c in zeros:
+            multiplicity = 0
+            derivative = base
+            while True:
+                at = as_expr(derivative.subs(x, c)).expand()
+                if at.is_zero is not True:
+                    if at.is_zero is not False:
+                        number = reliable_value(at, 20)
+                        if number is None or number.is_zero is not False:
+                            return False
+                    break
+                multiplicity += 1
+                derivative = derivative.diff(x)
+            if multiplicity == 0:
+                return False
+            orders[c] = orders.get(c, 0) + multiplicity*exponent.p
+    if not orders:
+        return False
+    for c in orders:
+        if c == a:
+            if margins[0].is_positive is not True:
+                return False
+        elif c == b:
+            if margins[1].is_positive is not True:
+                return False
+        elif c.is_rational is not False:
+            return False
+    derivative = numerator
+    for j in range(max(orders.values()) + 1):
+        if attempt(lambda: _continuous_on(derivative, x, closed), settings.timeout, native=True) is not True:
+            return False
+        for c, m in orders.items():
+            if j < m:
+                at = as_expr(derivative.subs(x, c))
+                if at.is_zero is not True and at.simplify().is_zero is not True:
+                    return False
+        derivative = derivative.diff(x)
+    return True
 
 
 def _riemann_value(data: _RiemannData) -> Optional[Expr]:
@@ -525,10 +609,39 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
         return None
     if g.free_symbols - {x}:
         # the integral of a function which is continuous on [a, b] at every value of the parameters
-        return value if data.proper else None
+        if not data.proper or not _agrees_on_every_side(value, g, x, a, b):
+            return None
+        return value
     if not value.is_number or value.is_finite is not True:
         return None
     return value
+
+
+def _agrees_on_every_side(value: Expr, g: Expr, x: Dummy, a: Expr, b: Expr) -> bool:
+    """Whether ``value`` has the values of a quadrature of ``g`` over
+    ``(a, b)`` at samples of the parameters on each side of 0 which their
+    assumptions allow.
+
+    The integral of ``(exp(t*x) - 1)/x`` over ``(0, 1)`` for a real ``t``
+    came as ``Ei(t) - log(t) - EulerGamma``, which is right for a positive
+    ``t`` only (``log(Abs(t))``; SymPy 1.14 answers the same): a closed
+    form in a parameter is not taken where it was not compared."""
+    from sympy_extras.core.logic import Boolean
+    from sympy_extras.core.relational import gt, lt
+    from sympy_extras.integrals.definite import verify_numerically
+    parameters = sorted((s for s in g.free_symbols - {x} if isinstance(s, Symbol)), key=lambda s: s.name)
+    undecided = [s for s in parameters if s.is_positive is None and s.is_negative is None]
+    if len(undecided) > 3:
+        return False
+    for mask in range(2**len(undecided)):
+        sides: list[Boolean] = []
+        for i, s in enumerate(undecided):
+            sides.append(gt(s, Integer(0)) if (mask >> i) & 1 else lt(s, Integer(0)))
+        verdict = attempt(lambda: verify_numerically(value, g, x, a, b, sides, samples=2), settings.timeout,
+                          native=True)
+        if verdict is not True:
+            return False
+    return True
 
 
 def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:

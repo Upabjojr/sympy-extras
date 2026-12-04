@@ -2,7 +2,9 @@
 import sympy
 
 from sympy_extras.interop import expr_from_sympy, to_sympy
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.limits import Limit, limit
+from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Symbol
 
 s = sympy
@@ -207,7 +209,9 @@ def test_limits_of_hypergeometric_functions_through_their_closed_forms() -> None
     assert limit(exp(-x)*hyper([1], [2], x), x, oo) == 0
     # where there is no closed form the limit stays
     assert isinstance(limit(hyper([1, x], [2], Rational(1, 3)), x, oo), Limit)
-    assert isinstance(limit(hyper([1], [x], x), x, oo), Limit)
+    # (oo since the uniform behaviour of the incomplete gamma functions is known, see
+    # test_kummer_function_with_its_parameter_and_argument_moving; a Limit before)
+    assert limit(hyper([1], [x], x), x, oo) == oo
     # (without a closed form: 0 since the behaviour at infinity is known, see
     # test_hypergeometric_functions_by_their_behaviour_at_infinity; a Limit before)
     assert limit(hyper([Rational(1, 3), Rational(1, 5)], [Rational(1, 7)], -x), x, oo) == 0
@@ -250,7 +254,9 @@ def test_hypergeometric_functions_at_the_singular_point_1() -> None:
     # a power of the function, and the functions which are no factors: by their closed forms, or not at all
     assert limit((1 - x)*hyper((1, 1), (3*half,), x)**2, x, 1, '-') == pi**2/4
     assert limit(x*hyper((half, 1), (3*half,), x**2) - log((1 + x)/(1 - x))/2, x, 1, '-') == 0
-    assert isinstance(limit(hyper((half, half), (1,), x) + log(1 - x)/pi, x, 1, '-'), Limit)
+    # (a Limit before the constant after the logarithm was known, see
+    # test_next_terms_of_hypergeometric_functions_at_the_singular_point_1)
+    assert limit(hyper((half, half), (1,), x) + log(1 - x)/pi, x, 1, '-') == 4*log(2)/pi
     # from above the function is on its cut: by the closed form when it has the values of the function there
     # (the function is continuous at 1 for a positive excess; zoo before)
     assert limit(hyper((1, third), (2,), x), x, 1, '+') == 3*half
@@ -318,7 +324,8 @@ def test_hypergeometric_functions_by_their_behaviour_at_infinity() -> None:
     assert Hyper((3*half, half), (half,), -t).behaviour_at_minus_infinity(t) is None
     assert Hyper((1,), (half, 3*half), -t).behaviour_at_minus_infinity(t) is None
     assert Hyper((1, 1), (2,), t).behaviour_at_plus_infinity(t) is None
-    assert isinstance(limit(hyper((1,), (half, 3*half), -x), x, oo), Limit)
+    # (a Limit before the waves were known, see test_hypergeometric_functions_with_waves_at_minus_infinity)
+    assert limit(hyper((1,), (half, 3*half), -x), x, oo) == 0
 
 
 def test_hypergeometric_functions_with_the_variable_in_the_parameters_at_1() -> None:
@@ -437,7 +444,10 @@ def test_limit_of_a_sum_whose_constant_cancels_a_value_at_the_singular_point() -
     h = hyper((Rational(1, 2), Rational(1, 3)), (2,), x)
     gauss = gamma(2)*gamma(Rational(7, 6))/(gamma(Rational(3, 2))*gamma(Rational(5, 3)))
     assert limit(h - gauss, x, 1, '-') == 0
-    assert isinstance(limit((h - gauss)/(1 - x), x, 1, '-'), Limit)
+    # (a Limit until the terms after the value at 1 were known: minus the derivative at 1, not 0)
+    found = limit((h - gauss)/(1 - x), x, 1, '-')
+    slope = mpmath.gamma(3)*mpmath.gamma(mpmath.mpf(1)/6)/(12*mpmath.gamma(mpmath.mpf(5)/3)*mpmath.gamma(1.5))
+    assert found != 0 and abs(complex(found.evalf(20)) + slope) < 1e-12
 
 
 def test_scaled_bessel_helpers_of_an_order_which_tends_to_zero() -> None:
@@ -456,3 +466,233 @@ def test_scaled_bessel_helpers_of_an_order_which_tends_to_zero() -> None:
     # at an infinite argument the expansion of the helper, at the order 0 too
     assert limit(sqrt(x)*besselks(0, x), x, oo) == sqrt(pi/2)
     assert limit(sqrt(x)*besselis(0, x), x, oo) == 1/sqrt(2*pi)
+
+
+def test_next_terms_of_hypergeometric_functions_at_the_singular_point_1() -> None:
+    # limit(hyper((1/2, 1/2), (1,), x) + log(1 - x)/pi, x, 1, '-') stayed (the function had its leading
+    # term at 1 only, and none for the excess 0): the terms after the first are those of the expansion at 1
+    # (Hyper.expansion_at_one), for a 2F1 all of them (DLMF 15.8.4, 15.8.10: the constant
+    # C*(2*psi(1) - psi(a) - psi(b)) after the logarithm), for p > 2 the derivatives at 1 below the excess
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import elliptic_e, elliptic_k, gamma, hyper, log
+    x = Symbol('x')
+    half, third = Rational(1, 2), Rational(1, 3)
+    small = mpmath.mpf(10)**-9
+    found = limit(hyper((half, half), (1,), x) + log(1 - x)/pi, x, 1, '-')
+    assert found == 4*log(2)/pi
+    assert abs(mpmath.hyp2f1(0.5, 0.5, 1, 1 - small) + mpmath.log(small)/mpmath.pi - mpmath.log(16)/mpmath.pi) < 1e-7
+    assert limit(hyper((half, half), (1,), 1 - 1/x) - log(x)/pi, x, oo) == 4*log(2)/pi
+    found = limit(hyper((half, half), (1,), x**2) + log(1 - x)/pi, x, 1, '-')
+    assert found == 3*log(2)/pi
+    assert abs(mpmath.hyp2f1(0.5, 0.5, 1, (1 - small)**2) + mpmath.log(small)/mpmath.pi - 3*mpmath.log(2)/mpmath.pi) < 1e-7
+    # the complete elliptic integrals
+    assert limit(elliptic_k(x) + log(1 - x)/2, x, 1, '-') == 2*log(2)
+    assert abs(mpmath.ellipk(1 - small) + mpmath.log(small)/2 - mpmath.log(4)) < 1e-7
+    assert limit((elliptic_e(x) - 1)/((1 - x)*log(1 - x)), x, 1, '-') == Rational(-1, 4)
+    found = limit((elliptic_e(x) - 1 + (1 - x)*log(1 - x)/4)/(1 - x), x, 1, '-')
+    assert found == log(2) - Rational(1, 4)
+    assert abs((mpmath.ellipe(1 - small) - 1 + small*mpmath.log(small)/4)/small - (mpmath.log(2) - 0.25)) < 1e-6
+    # a positive excess: the value at 1, then minus the derivative there (excess above 1) or the power
+    # (1 - x)**s. The first limit was once taken for 0, with an order term for the rest of the function
+    h = hyper((third, half), (2,), x)
+    gauss = gamma(2)*gamma(Rational(7, 6))/(gamma(Rational(3, 2))*gamma(Rational(5, 3)))
+    # (the derivative at 1, hyper((4/3, 3/2), (3,), 1)/12, by Gauss's sum)
+    slope = mpmath.gamma(3)*mpmath.gamma(mpmath.mpf(1)/6)/(12*mpmath.gamma(mpmath.mpf(5)/3)*mpmath.gamma(1.5))
+    for value in (gauss, hyper((third, half), (2,), 1)):
+        found = limit((h - value)/(1 - x), x, 1, '-')
+        assert found != 0 and abs(complex(found.evalf(20)) + slope) < 1e-12
+    with mpmath.workdps(40):
+        at_one = mpmath.gamma(2)*mpmath.gamma(mpmath.mpf(7)/6)/(mpmath.gamma(mpmath.mpf(5)/3)*mpmath.gamma(1.5))
+        near = (mpmath.hyp2f1(mpmath.mpf(1)/3, 0.5, 2, 1 - mpmath.mpf(10)**-30) - at_one)/mpmath.mpf(10)**-30
+        assert abs(near + slope) < 1e-4
+    found = limit((hyper((half, 3*half), (5*half,), x) - 3*pi/4)/sqrt(1 - x), x, 1, '-')
+    assert found == -3
+    assert abs((mpmath.hyp2f1(0.5, 1.5, 2.5, 1 - small) - 3*mpmath.pi/4)/mpmath.sqrt(small) + 3) < 1e-3
+    assert limit((hyper((1, 1), (3,), x) - 2)/((1 - x)*log(1 - x)), x, 1, '-') == 2
+    found = limit((hyper((1, 1), (3,), x) - 2 - 2*(1 - x)*log(1 - x))/(1 - x), x, 1, '-')
+    assert found == 2
+    assert abs((mpmath.hyp2f1(1, 1, 3, 1 - small) - 2 - 2*small*mpmath.log(small))/small - 2) < 1e-6
+    # a negative excess: the terms after the power
+    assert limit(hyper((1, 1), (3*half,), x) - pi/(2*sqrt(1 - x)), x, 1, '-') == -1
+    assert abs(mpmath.hyp2f1(1, 1, 1.5, 1 - small) - mpmath.pi/(2*mpmath.sqrt(small)) + 1) < 1e-3
+    found = limit(hyper((half, 3*half), (1,), x) - 2/(pi*(1 - x)) + log(1 - x)/(2*pi), x, 1, '-')
+    assert found == (2*log(2) - half)/pi
+    with mpmath.workdps(40):
+        near = mpmath.hyp2f1(0.5, 1.5, 1, 1 - small) - 2/(mpmath.pi*small) + mpmath.log(small)/(2*mpmath.pi)
+        assert abs(near - (2*mpmath.log(2) - 0.5)/mpmath.pi) < 1e-6
+    # p > 2: the derivative at 1, the power of the excess, the constant of a 3F2 of the excess 0 (Buehring)
+    f = hyper((1, 1, 1, 1), (2, 2, 2), x)
+    found = limit((f - hyper((1, 1, 1, 1), (2, 2, 2), 1))/(1 - x), x, 1, '-')
+    # (the function is polylog(3, x)/x)
+    assert abs(complex(found.evalf(20)) - (mpmath.zeta(3) - mpmath.pi**2/6)) < 1e-12
+    assert abs((mpmath.polylog(3, 1 - small)/(1 - small) - mpmath.zeta(3))/small - (mpmath.zeta(3) - mpmath.pi**2/6)) < 1e-6
+    assert limit((f - hyper((1, 1, 1, 1), (2, 2, 2), 1))/(1 - x)**2, x, 1, '-') == -oo
+    g = hyper((third, half, 1), (Rational(5, 4), 2), x)
+    assert limit((g - hyper((third, half, 1), (Rational(5, 4), 2), 1))/(1 - x)**Rational(5, 12), x, 1, '-') == 0
+    a, b = (Integer(2), third, Rational(5, 4)), (3*half, Rational(25, 12))
+    quotient = gamma(b[0])*gamma(b[1])/(gamma(a[0])*gamma(a[1])*gamma(a[2]))
+    found = limit(hyper(a, b, x) + quotient*log(1 - x), x, 1, '-')
+    assert not isinstance(found, Limit)
+    at = mpmath.mpf(10)**-3
+    near = mpmath.hyper([2, mpmath.mpf(1)/3, 1.25], [1.5, mpmath.mpf(25)/12], 1 - at) \
+        + mpmath.mpf(str(quotient.evalf(20)))*mpmath.log(at)
+    assert abs(complex(found.evalf(20)) - near) < 5e-3
+    # where the next term is not known the limit stays: the term of (1 - x) of a 3F2 of the excess 1, the
+    # constant of a 4F3 of the excess 0
+    assert isinstance(limit((hyper((1, 1, 1), (2, 2), x) - pi**2/6 - (1 - x)*log(1 - x))/(1 - x), x, 1, '-'), Limit)
+    c = hyper((1, 1, 1, 1), (Rational(4, 3), Rational(4, 3), Rational(4, 3)), x)
+    assert isinstance(limit(c + gamma(Rational(4, 3))**3*log(1 - x), x, 1, '-'), Limit)
+    # (and a 3F2 with equal parameters, whose constant is pi/16*hyper((1, 1, 3/2, 3/2), (2, 2, 2), 1))
+    found = limit(hyper((1, 1, 1), (3*half, 3*half), x) + pi*log(1 - x)/4, x, 1, '-')
+    assert abs(complex(found.evalf(20)) - 0.34565490194916410039) < 1e-12
+    assert abs(mpmath.hyper([1, 1, 1], [1.5, 1.5], 1 - at) + mpmath.pi/4*mpmath.log(at) - 0.3456549019491641) < 5e-3
+
+
+def test_hypergeometric_functions_on_the_cut_beyond_1() -> None:
+    # limit(hyper((1, 1, 1), (2, 2), x), x, 1, '+') stayed after 3 s of numerical comparisons with a closed
+    # form: the expansion at 1 in powers and logarithms of 1 - x holds on the cut with their principal values
+    # (the function there is the limit from below the cut, as for mpmath and SymPy)
+    import mpmath
+    from sympy_extras.core import I, Rational, pi, sqrt
+    from sympy_extras.functions import gamma, hyper, log, zeta
+    x = Symbol('x')
+    half, third = Rational(1, 2), Rational(1, 3)
+    small = mpmath.mpf(10)**-9
+    assert limit(hyper((1, 1, 1), (2, 2), x), x, 1, '+') == pi**2/6
+    # (polylog(2, x)/x)
+    assert abs(mpmath.polylog(2, 1 + small)/(1 + small) - mpmath.pi**2/6) < 1e-6
+    assert limit(hyper((1, 1, 1, 1), (2, 2, 2), x), x, 1, '+') == zeta(3)
+    found = limit(hyper((third, Rational(1, 4)), (1,), x), x, 1, '+')
+    assert abs(complex(found.evalf(20)) - complex(mpmath.hyp2f1(mpmath.mpf(1)/3, 0.25, 1, 1 + small))) < 1e-3
+    # the side of the cut shows in the terms after the first
+    found = limit(hyper((half, half), (1,), x) + log(x - 1)/pi, x, 1, '+')
+    assert (found - (4*log(2)/pi - I)).expand() == 0
+    near = mpmath.hyp2f1(0.5, 0.5, 1, 1 + small) + mpmath.log(small)/mpmath.pi
+    assert abs(near - (mpmath.log(16)/mpmath.pi - 1j)) < 1e-6
+    assert abs(near - mpmath.hyp2f1(0.5, 0.5, 1, mpmath.mpc(1 + small, -mpmath.mpf(10)**-30)) - mpmath.log(small)/mpmath.pi) < 1e-12
+    assert limit(sqrt(x - 1)*hyper((1, 1), (3*half,), x), x, 1, '+') == -I*pi/2
+    assert abs(mpmath.sqrt(small)*mpmath.hyp2f1(1, 1, 1.5, 1 + small) + 1j*mpmath.pi/2) < 1e-3
+    h = hyper((third, half), (1,), x)
+    found = limit((h - hyper((third, half), (1,), 1))/(x - 1)**Rational(1, 6), x, 1, '+')
+    expected = mpmath.exp(1j*mpmath.pi/6)*mpmath.gamma(-mpmath.mpf(1)/6)/(mpmath.sqrt(mpmath.pi)*mpmath.gamma(mpmath.mpf(1)/3))
+    assert abs(complex(found.evalf(20)) - expected) < 1e-12
+    near = (mpmath.hyp2f1(mpmath.mpf(1)/3, 0.5, 1, 1 + small) - mpmath.hyp2f1(mpmath.mpf(1)/3, 0.5, 1, 1))/small**(mpmath.mpf(1)/6)
+    assert abs(near - expected) < 1e-3
+    found = limit((hyper((third, half), (2,), x) - hyper((third, half), (2,), 1))/(1 - x), x, 1, '+')
+    assert found == -2*gamma(Rational(7, 6))/(sqrt(pi)*gamma(Rational(5, 3)))
+
+
+def _swings(e: Expr) -> tuple[Expr, Expr]:
+    """The ends of a positive number times an ``AccumBounds``."""
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.mul import Mul, mul
+    bounds = [f for f in Mul.make_args(e) if isinstance(f, AccumBounds)]
+    assert len(bounds) == 1
+    factor = mul(*[f for f in Mul.make_args(e) if not isinstance(f, AccumBounds)])
+    assert factor.is_positive is True
+    return factor*bounds[0].min, factor*bounds[0].max
+
+
+def test_hypergeometric_functions_with_waves_at_minus_infinity() -> None:
+    # limit(hyper((1,), (1/2, 3/2), -x), x, oo) stayed: for p = q - 1 the waves t**(nu/2)*cos(2*sqrt(t) + ...)
+    # of the exponential part lead (nu/2 = -1/4 against 1/t of the algebraic part) and the function had no
+    # equivalent. It is its waves plus terms of a lower order than their envelope
+    # (Hyper.wave_at_minus_infinity; DLMF 16.11.8, 16.11.9)
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
+    from sympy_extras.functions import cos, exp, gamma, hyper
+    from sympy_extras.functions.special.hyper import Hyper
+    x = Symbol('x')
+    half, third, quarter = Rational(1, 2), Rational(1, 3), Rational(1, 4)
+    f = hyper((1,), (half, 3*half), -x)
+    assert limit(f, x, oo) == 0
+    assert limit(x**Rational(1, 8)*f, x, oo) == 0 and limit(f + 1/x, x, oo) == 0 and limit(hyper((1,), (half, 3*half), -x**2), x, oo) == 0
+    for at in (mpmath.mpf(10)**4, mpmath.mpf(10)**6, mpmath.mpf(10)**8):
+        # (the envelope is sqrt(pi)/(2*t**(1/4)))
+        assert abs(mpmath.hyper([1], [0.5, 1.5], -at)) < 0.9/at**0.25
+    assert _swings(limit(x**quarter*f, x, oo)) == (-sqrt(pi)/2, sqrt(pi)/2)
+    assert _swings(limit(sqrt(x)*f**2, x, oo)) == (0, pi/4)
+    assert limit(x*f, x, oo) == accum_bounds(-oo, oo)
+    # the Bessel functions: 0F1
+    assert limit(hyper((), (Rational(7, 3),), -x), x, oo) == 0
+    assert limit(hyper((), (half,), -x), x, oo) == accum_bounds(-1, 1)
+    assert limit(hyper((), (quarter,), -x), x, oo) == accum_bounds(-oo, oo)
+    # waves and algebraic part of one order: gamma(3/4)/gamma(1/4)*(1 + sin(2*sqrt(x) + pi/4))
+    found = limit(x**quarter*hyper((quarter,), (half, 3*quarter), -x), x, oo)
+    assert _swings(found) == (0, 2*gamma(3*quarter)/gamma(quarter))
+    # p < q - 1: the waves grow
+    assert limit(hyper((), (1, 1), -x), x, oo) == accum_bounds(-oo, oo)
+    assert limit(exp(-2*x**third)*hyper((), (1, 1), -x), x, oo) == 0
+    assert abs(mpmath.exp(-2*mpmath.mpf(10)**2)*mpmath.hyper([], [1, 1], -mpmath.mpf(10)**6)) < 1e-20
+    # a factor which is not bounded on bounded ranges could cancel the wave and not the rest: no limit
+    assert isinstance(limit(f/cos(2*sqrt(x) - pi/4), x, oo), Limit)
+    # the waves themselves, against the function far away, in units of the envelope
+    t = Symbol('t', positive=True)
+    for ap, bq, kappa in (((Integer(1),), (half, 3*half), 2), ((Integer(2),), (third, half), 2), ((), (Rational(7, 3),), 2),
+                          ((quarter,), (half, 3*quarter), 2), ((), (Integer(1), Integer(1)), 3),
+                          ((half,), (third, Integer(1), Rational(5, 4)), 3)):
+        wave = Hyper(ap, bq, -t).wave_at_minus_infinity(t)
+        assert wave is not None
+        nu = float(sum(ap, Integer(0)) - sum(bq, Integer(0))) + (kappa - 1)/2
+        at = mpmath.mpf(10)**5 if kappa == 2 else mpmath.mpf(10)**4
+        value = mpmath.hyper([mpmath.mpf(a.p)/a.q for a in ap if isinstance(a, Rational)],
+                             [mpmath.mpf(b.p)/b.q for b in bq if isinstance(b, Rational)], -at)
+        envelope = at**(nu/kappa)*mpmath.exp(kappa*at**(mpmath.mpf(1)/kappa)*mpmath.cos(mpmath.pi/kappa))
+        approximation = mpmath.mpf(str(as_expr(wave.subs(t, Integer(int(at)))).evalf(30)))
+        assert abs(value - approximation) < 0.02*envelope, (ap, bq)
+    # where the algebraic part leads there is no wave (and the equivalent is as before)
+    assert Hyper((third,), (5*quarter, 2), -t).wave_at_minus_infinity(t) is None
+    assert Hyper((1, 2), (5*half,), -t).wave_at_minus_infinity(t) is None
+    assert isinstance(limit(hyper((), (half,), -x), x, oo), AccumBounds)
+
+
+def test_unbounded_oscillations() -> None:
+    # limit(x*cos(x), x, oo) was oo*sign(AccumBounds(-1, 1)) (SymPy 1.14 too), limit(x*(cos(x) + 2), x, oo)
+    # was oo*sign(AccumBounds(1, 3)): the set of the accumulation points, or the infinity
+    from sympy_extras.core import oo, sqrt
+    from sympy_extras.core.accumbounds import accum_bounds
+    from sympy_extras.functions import cos, exp, sin
+    x = Symbol('x')
+    assert limit(x*cos(x), x, oo) == accum_bounds(-oo, oo) and limit(x*cos(sqrt(x)), x, oo) == accum_bounds(-oo, oo)
+    assert limit(exp(x)*cos(x), x, oo) == accum_bounds(-oo, oo)
+    assert limit(x*(cos(x) + 2), x, oo) == oo and limit(-x*(cos(x) + 2), x, oo) == -oo
+    assert limit(x**2*sin(x)**2, x, oo) == accum_bounds(0, oo)
+    assert limit(cos(x)/x, x, oo) == 0 and limit(cos(x), x, oo) == accum_bounds(-1, 1)
+
+
+def test_kummer_function_with_its_parameter_and_argument_moving() -> None:
+    # limit(hyper((1,), (x,), x), x, oo) stayed: hyper((1,), (b,), w) is (b - 1)*exp(w)*w**(1 - b)*
+    # lowergamma(b - 1, w), and the regularised incomplete gamma functions of two arguments which tend to
+    # infinity tend to the normal distribution function at the limit of (w - a)/sqrt(a) (the central limit
+    # theorem; DLMF 8.12). The function is equivalent to sqrt(pi*x/2)
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import erf, exp, gamma, hyper, lowergamma, uppergamma
+    x = Symbol('x')
+    half = Rational(1, 2)
+    assert limit(hyper((1,), (x,), x), x, oo) == oo
+    assert limit(hyper((1,), (x,), x)/sqrt(x), x, oo) == sqrt(pi/2)
+    assert limit(hyper((1,), (x + 1,), x)/sqrt(x), x, oo) == sqrt(pi/2)
+    assert limit(hyper((1,), (2*x,), 2*x)/sqrt(x), x, oo) == sqrt(pi)
+    for at in (mpmath.mpf(10)**3, mpmath.mpf(10)**4):
+        # (the next term is 4/3)
+        assert abs(mpmath.hyp1f1(1, at, at)/mpmath.sqrt(at) - mpmath.sqrt(mpmath.pi/2)) < 1.4/mpmath.sqrt(at)
+    found = limit(hyper((1,), (x,), x + sqrt(x))/sqrt(x), x, oo)
+    expected = mpmath.sqrt(2*mpmath.pi)*mpmath.exp(0.5)*(1 + mpmath.erf(mpmath.sqrt(0.5)))/2
+    assert abs(complex(found.evalf(20)) - expected) < 1e-12
+    errors = [abs(mpmath.hyp1f1(1, at, at + mpmath.sqrt(at))/mpmath.sqrt(at) - expected)
+              for at in (mpmath.mpf(10)**2, mpmath.mpf(10)**4)]
+    assert errors[1] < 0.05 and errors[1] < errors[0]/5
+    assert limit(exp(-x)*hyper((1,), (x,), 2*x), x, oo) == 0
+    # (the argument far below the parameter: the confluent limit, as before)
+    assert limit(hyper((1,), (2*x,), x), x, oo) == 2
+    # the incomplete gamma functions themselves (NotImplementedError before: no mrv set)
+    assert limit(lowergamma(x, x)/gamma(x), x, oo) == half and limit(uppergamma(x, x)/gamma(x), x, oo) == half
+    assert abs(mpmath.gammainc(10**6, 0, 10**6, regularized=True) - 0.5) < 1e-3
+    assert limit(uppergamma(x, x + sqrt(x))/gamma(x), x, oo) == (1 - erf(sqrt(2)/2))/2
+    assert abs(mpmath.gammainc(10**6, 10**6 + 10**3, mpmath.inf, regularized=True) - (1 - mpmath.erf(mpmath.sqrt(0.5)))/2) < 1e-3
+    assert limit(lowergamma(x, 2*x)/gamma(x), x, oo) == 1
+    # another upper parameter: not found
+    assert isinstance(limit(hyper((2,), (x,), x), x, oo), Limit)

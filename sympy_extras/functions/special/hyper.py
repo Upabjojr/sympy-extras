@@ -258,6 +258,117 @@ def _with_parameter_derivatives(e: Expr) -> Expr:
     return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
+def _nonpositive_integer(e: Expr) -> bool:
+    return isinstance(e, Integer) and e.p <= 0
+
+
+def _reciprocal_gamma(e: Expr) -> Expr:
+    """``1/gamma(e)``, which is 0 at the poles of the gamma function."""
+    from sympy_extras.functions.special.gamma_functions import gamma
+    return Integer(0) if _nonpositive_integer(e) else div(ONE, gamma(e))
+
+
+def _unit_value(ap: Sequence[Expr], bq: Sequence[Expr]) -> Expr:
+    """``hyper(ap, bq, 1)`` for ``p = q + 1`` and a positive excess: by
+    Gauss's theorem for a 2F1, in the closed form of ``hyperexpand`` when
+    it has one with the value of the series, else the node at 1."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import attempt
+    from sympy_extras.functions.special.gamma_functions import gamma
+    if any(a.is_zero is True for a in ap):
+        return ONE
+    if len(ap) == 2 and len(bq) == 1:
+        a, b = ap
+        c = bq[0]
+        gauss = mul(gamma(c), gamma(sub(c, add(a, b))), _reciprocal_gamma(sub(c, a)), _reciprocal_gamma(sub(c, b)))
+        # (a quotient of gamma functions which is a rational number as this number: gamma(2/3)/gamma(5/3))
+        from sympy_extras.simplify.gammasimp import gammasimp
+        simpler = gammasimp(gauss)
+        return simpler if isinstance(simpler, Rational) else gauss
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    node = Hyper(ap, bq, ONE)
+    polynomial = node.terminating_value()
+    if polynomial is not None:
+        return polynomial
+    value = hyperexpand(node)
+    if value == node or value.atoms(Hyper) or value.atoms(MeijerG) or value.has(nan, zoo, oo, -oo) or _has_polar(value):
+        return node
+    # (within a time: mpmath sums the series at 1 by extrapolation)
+    number = attempt(lambda: reliable_complex(node, 20), 3.0, native=True)
+    other = attempt(lambda: reliable_complex(value, 20), 3.0, native=True)
+    if number is None or other is None or abs(number - other) > 1e-12*(1 + abs(number)):
+        return node
+    return value
+
+
+def _ceiling(n: Rational) -> int:
+    return -((-n.p)//n.q)
+
+
+class _Expansion:
+    """The terms of an expansion at the singular point 1 below an order
+    ``w**n``; ``logarithmic`` when the rest is of the order ``w**n*log(w)``
+    and not known to be of the order ``w**n``."""
+
+    def __init__(self, terms: Expr, logarithmic: bool) -> None:
+        self.terms: Final[Expr] = terms
+        self.logarithmic: Final[bool] = logarithmic
+
+
+def _gauss_at_one(a: Expr, b: Expr, c: Expr, w: Expr, n: Rational) -> Optional[_Expansion]:
+    """The terms of the exponents below ``n`` of the expansion of
+    ``hyper((a, b), (c,), 1 - w)`` at ``w = 0`` (:meth:`Hyper.expansion_at_one`),
+    ``a`` and ``b`` no nonpositive integers."""
+    from sympy_extras.functions.combinatorial.factorials import factorial, rf
+    from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.functions.special.gamma_functions import digamma, gamma
+    s = sub(c, add(a, b))
+    top = _ceiling(n)
+    terms: list[Expr] = []
+    if s.is_integer is False:
+        # DLMF 15.8.4 (the connection formula between the solutions at 0 and at 1)
+        regular = _unit_value([a, b], [c]) if s.is_positive is True else \
+            mul(gamma(c), gamma(s), _reciprocal_gamma(sub(c, a)), _reciprocal_gamma(sub(c, b)))
+        singular = div(mul(gamma(c), gamma(-s)), mul(gamma(a), gamma(b)))
+        for k in range(top):
+            index = Integer(k)
+            terms.append(mul(regular, rf(a, index), rf(b, index), w**k, div(ONE, mul(rf(sub(ONE, s), index), factorial(index)))))
+        for k in range(65):
+            fits = sub(n, add(s, Integer(k))).is_positive
+            if fits is None:
+                return None
+            if not fits:
+                return _Expansion(add(*terms), False)
+            index = Integer(k)
+            terms.append(mul(singular, rf(sub(c, a), index), rf(sub(c, b), index), w**add(s, index),
+                             div(ONE, mul(rf(add(ONE, s), index), factorial(index)))))
+        return None
+    if not isinstance(s, Integer):
+        return None
+    m = s.p
+    if m < 0:
+        # Euler's transformation: (1 - z)**s*hyper((c - a, c - b), (c,), z), of the excess -s
+        first, second = sub(c, a), sub(c, b)
+        if _nonpositive_integer(first) or _nonpositive_integer(second):
+            polynomial = Hyper((first, second), (c,), sub(ONE, w)).terminating_value()
+            return None if polynomial is None else _Expansion(mul(w**m, polynomial).expand(), False)
+        inner = _gauss_at_one(first, second, c, w, Rational(n.p - m*n.q, n.q))
+        return None if inner is None else _Expansion(mul(w**m, inner.terms).expand(), inner.logarithmic)
+    # DLMF 15.8.10: the excess is the integer m >= 0
+    start = div(gamma(c), mul(gamma(add(a, s)), gamma(add(b, s))))
+    for k in range(min(m, top)):
+        index = Integer(k)
+        terms.append(mul(start, rf(a, index), rf(b, index), factorial(Integer(m - k - 1)), (-w)**k, div(ONE, factorial(index))))
+    coefficient = div(gamma(c), mul(gamma(a), gamma(b)))
+    for k in range(top - m):
+        index = Integer(k)
+        bracket = add(log(w), -digamma(Integer(k + 1)), -digamma(Integer(k + m + 1)), digamma(add(a, Integer(k + m))),
+                      digamma(add(b, Integer(k + m))))
+        terms.append(mul(Integer(-(-1)**m), coefficient, rf(add(a, s), index), rf(add(b, s), index), w**(m + k), bracket,
+                         div(ONE, mul(factorial(index), factorial(Integer(k + m))))))
+    return _Expansion(add(*terms), True)
+
+
 # PORTED FROM SYMPY: sympy/functions/special/hyper.py:hyper
 class Hyper(Expr):
     """The generalised hypergeometric function ``hyper(ap, bq, z)``, the
@@ -298,13 +409,22 @@ class Hyper(Expr):
         if not _depends(self.ap + self.bq, x) and self._singular_at(x0):
             # not SymPy's: the expansion by the derivatives at the singular point 1 (hyper((1, 1), (3,), 1 + x)
             # was 2 + zoo*x + O(x**2)); that of the closed form, from below
+            from sympy_extras.core.coreerrors import PoleError
+            from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
             closed = hyperexpand(self)
-            if self._distance_from_one(x, logx, cdir) is None or closed.atoms(Hyper) or closed.atoms(MeijerG) \
-                    or closed.has(nan, zoo) or _has_polar(closed):
-                # (the value at 1 with an order term for the rest is not given: where the value cancels,
-                # the limit of (hyper((1/3, 1/2), (2,), x) - value)/(1 - x) was then taken for 0)
+            if not (self._distance_from_one(x, logx, cdir) is None or closed.atoms(Hyper) or closed.atoms(MeijerG)
+                    or closed.has(nan, zoo) or _has_polar(closed) or closed.has(EllipticK, EllipticE)):
+                try:
+                    return closed._eval_nseries(x, n, logx, cdir)
+                except (NotImplementedError, PoleError, ValueError):
+                    pass
+            # the terms of the expansion at 1 which are known, to the order asked or not at all (the value
+            # at 1 with an order term for the rest was once given: where the value cancels, the limit of
+            # (hyper((1/3, 1/2), (2,), x) - value)/(1 - x) was then taken for 0; it is minus the derivative)
+            expansion = self._nseries_at_one(x, n, logx, cdir)
+            if expansion is None:
                 raise NotImplementedError('hyper has no series at the singular point 1')
-            return closed._eval_nseries(x, n, logx, cdir)
+            return expansion
         if not (arg == x and x0 == 0):
             generic = _generic_function_nseries(self, x, n, logx)
             if generic is None:
@@ -388,9 +508,36 @@ class Hyper(Expr):
             s = sub(add(*self.bq), add(*self.ap))
             behaviour = None if w is None or s.is_zero is True else self.behaviour_at_one(w)
             if behaviour is None:
+                behaviour = self._leading_term_at_one(x, logx, cdir)
+            if behaviour is None:
                 raise NotImplementedError('hyper has no leading term at the singular point 1 here')
             return behaviour
         return self
+
+    def _leading_term_at_one(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+        """The leading term in ``x`` where the argument tends to 1, from
+        the first terms of :meth:`expansion_at_one` (the logarithm and
+        the constant for the excess 0; on the cut beyond 1 too); ``None``
+        when they are not known or vanish."""
+        from sympy_extras.core.symbol import Dummy
+        s = sub(add(*self.bq), add(*self.ap))
+        bound: Expr
+        if s.is_nonnegative is True:
+            bound = ONE
+        elif s.is_negative is True:
+            bound = Integer(0) if add(s, ONE).is_positive is True else add(s, ONE)
+        else:
+            return None
+        if not isinstance(bound, Rational):
+            return None
+        v = Dummy('w')
+        expansion = self.expansion_at_one(v, bound)
+        if expansion is None or expansion.is_zero is True:
+            return None
+        terms = as_expr(expansion.subs(v, sub(ONE, self.argument)))
+        if x not in terms.free_symbols:
+            return None if terms.is_zero is not False else terms
+        return terms.as_leading_term(x, logx=logx, cdir=cdir)
 
     def _singular_at(self, x0: Expr) -> bool:
         """Whether the argument ``x0`` is the singular point 1 of a
@@ -836,6 +983,185 @@ class Hyper(Expr):
             return mul(self._gamma_quotient(), gamma(-s), w**s)
         return None
 
+    def value_at_one(self) -> Optional[Expr]:
+        """The value of the function when its argument is 1, ``p = q +
+        1``, the parameters are constant and the excess ``sum(bq) -
+        sum(ap)`` is positive (the series converges): Gauss's sum for a
+        2F1, the closed form of ``hyperexpand`` when it has one, else
+        the node itself; ``None`` otherwise. The constant term of
+        :meth:`expansion_at_one` in the same form.
+
+        >>> from sympy_extras.core import Rational
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> Hyper((1, 1), (3,), 1).value_at_one(), Hyper((1, 1, 1), (2, 2), 1).value_at_one()
+        (2, pi**2/6)
+        """
+        if self.argument != ONE or len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+            return None
+        if sub(add(*self.bq), add(*self.ap)).is_positive is not True:
+            return None
+        return _unit_value(self.ap, self.bq)
+
+    def expansion_at_one(self, w: Expr, n: Rational) -> Optional[Expr]:
+        """The terms ``c*w**e*log(w)**j`` with ``e < n`` of the expansion
+        of ``hyper(ap, bq, 1 - w)`` at ``w = 0``, for ``p = q + 1`` and
+        constant parameters (the rest is of the order ``w**n*log(w)``, of
+        the order ``w**n`` when the excess is no integer); ``None`` when
+        they are not all known.
+
+        For a 2F1 with the excess ``s = c - a - b``, every term: when
+        ``s`` is no integer by the connection formula
+
+        ``A*hyper((a, b), (1 - s,), w) + B*w**s*hyper((c - a, c - b), (1 + s,), w)``,
+
+        ``A = gamma(c)*gamma(s)/(gamma(c - a)*gamma(c - b))``, ``B =
+        gamma(c)*gamma(-s)/(gamma(a)*gamma(b))`` ([DLMF]_ 15.8.4); for an
+        integer ``s = m >= 0`` by the series with ``log(w)`` and digamma
+        functions ([DLMF]_ 15.8.10), whose constant for ``m = 0`` is
+        ``C*(2*psi(1) - psi(a) - psi(b))``; for a negative integer ``s``
+        through Euler's transformation.
+
+        For ``p > 2`` the function is ``R(w) + w**s*S(w)`` with ``R`` and
+        ``S`` analytic at 0 (``R(w) + w**s*log(w)*S(w)`` for an integer
+        ``s >= 0``), ``S(0) = C*gamma(-s)`` (``(-1)**(s + 1)*C/s!`` with
+        the logarithm), and for ``k < s`` the coefficients of ``R`` are
+        those of Taylor, with the derivatives at 1 (Abel's theorem: the
+        series of the ``k``-th derivative converges there); the other
+        coefficients are not given ([Buehring]_ has recurrences; at ``n =
+        s`` the term of ``w**s*log(w)`` is given too, the rest being of
+        the order ``w**s``). For a
+        3F2 of the excess 0 the constant after ``-C*log(w)`` is
+        ([Buehring]_, (4.6))
+
+        ``C*(2*psi(1) - psi(a1) - psi(a2) + sum((b1 - a3)_k*(b2 - a3)_k/(k*(a1)_k*(a2)_k), (k, 1, oo)))``.
+
+        With a negative ``w`` (the argument on the cut beyond 1) the
+        powers and logarithms of ``w`` have their principal values: the
+        function there is the limit from below the cut, as mpmath's and
+        SymPy's.
+
+        >>> from sympy_extras.core import Integer, Rational, Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> w = Symbol('w')
+        >>> Hyper((Rational(1, 2), Rational(1, 2)), (1,), 1 - w).expansion_at_one(w, Integer(1))
+        -(log(w) - 4*log(2))/pi
+        >>> Hyper((1, 1), (3,), 1 - w).expansion_at_one(w, Integer(2))
+        2*w*(log(w) + 1) + 2
+        >>> Hyper((1, 1, 1), (2, 2), 1 - w).expansion_at_one(w, Integer(1))
+        w*log(w) + pi**2/6
+        """
+        expansion = self._expansion_at_one(w, n)
+        return None if expansion is None else expansion.terms
+
+    def _expansion_at_one(self, w: Expr, n: Rational) -> Optional[_Expansion]:
+        """:meth:`expansion_at_one` with the kind of the rest. At ``n =
+        s`` for an integer excess ``s >= 0`` and ``p > 2`` the term of
+        ``w**s*log(w)`` is given too, the rest being of the order
+        ``w**s``."""
+        from sympy_extras.functions.combinatorial.factorials import factorial, rf
+        from sympy_extras.functions.elementary.exponential import log
+        from sympy_extras.functions.special.gamma_functions import digamma, gamma
+        if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+            return None
+        if len(self.ap) == 2:
+            return _gauss_at_one(self.ap[0], self.ap[1], self.bq[0], w, n)
+        s = sub(add(*self.bq), add(*self.ap))
+        top = _ceiling(n)
+        quotient = self._gamma_quotient()
+        terms: list[Expr] = []
+        taylor = False
+        logarithmic = False
+        if s.is_integer is False:
+            fits = sub(n, s).is_positive
+            if s.is_positive is None or fits is None:
+                return None
+            if s.is_positive:
+                # the first term which is not known is the one of w**(floor(s) + 1) of R
+                if sub(add(s, ONE), Integer(top)).is_positive is not True:
+                    return None
+                taylor = True
+            elif not (n.p <= 0 and sub(add(s, ONE), n).is_nonnegative is True):
+                # w**(s + 1) of S, or the constant of R
+                return None
+            if fits:
+                terms.append(mul(quotient, gamma(-s), w**s))
+        elif isinstance(s, Integer):
+            m = s.p
+            if m >= 0 and n == s:
+                terms.append(mul(Integer(-(-1)**m), quotient, w**m, log(w), div(ONE, factorial(s))))
+                taylor = True
+            elif m > 0:
+                if top > m:
+                    return None
+                taylor = True
+                logarithmic = True
+            elif m == 0:
+                if top > 1:
+                    return None
+                logarithmic = True
+                if top == 1:
+                    if len(self.ap) != 3:
+                        return None
+                    last = self.ap[0]
+                    for a in self.ap[1:]:
+                        if sub(a, last).is_positive is True:
+                            last = a
+                    if last.is_positive is not True:
+                        return None
+                    others = list(self.ap)
+                    others.remove(last)
+                    u, v = sub(self.bq[0], last), sub(self.bq[1], last)
+                    series: Expr = Integer(0)
+                    if u.is_zero is not True and v.is_zero is not True:
+                        series = mul(u, v, _unit_value([add(u, ONE), add(v, ONE), ONE, ONE],
+                                                       [add(others[0], ONE), add(others[1], ONE), Integer(2)]),
+                                     div(ONE, mul(others[0], others[1])))
+                    constant = add(mul(Integer(2), digamma(ONE)), -digamma(others[0]), -digamma(others[1]), series)
+                    terms.append(mul(quotient, add(-log(w), constant)))
+            else:
+                if top > m + 1:
+                    return None
+                logarithmic = True
+                if top == m + 1:
+                    terms.append(mul(quotient, gamma(-s), w**s))
+        else:
+            return None
+        if taylor:
+            for k in range(top):
+                index = Integer(k)
+                value = _unit_value([add(a, index) for a in self.ap], [add(b, index) for b in self.bq])
+                terms.append(mul(value, (-w)**k, *[rf(a, index) for a in self.ap],
+                                 div(ONE, mul(factorial(index), *[rf(b, index) for b in self.bq]))))
+        return _Expansion(add(*terms), logarithmic)
+
+    def _nseries_at_one(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+        """The series in ``x`` where the argument tends to the singular
+        point 1, from the expansion in ``w = 1 - argument``
+        (:meth:`expansion_at_one`) to the order asked, ``O(x**n)`` or
+        ``O(x**n*log(x))`` (never less: a caller which asks for more
+        terms until they do not cancel gets them or the refusal);
+        ``None`` when the terms are not known that far."""
+        from sympy_extras.core.order import order
+        from sympy_extras.core.symbol import Dummy
+        from sympy_extras.functions.elementary.exponential import log
+        w = sub(ONE, self.argument)
+        try:
+            exponent = w.leadterm(x, logx=logx, cdir=cdir)[1]
+        except (ValueError, NotImplementedError):
+            return None
+        if not isinstance(exponent, Rational) or exponent.p <= 0:
+            return None
+        bound = Rational(n*exponent.q, exponent.p)
+        v = Dummy('w')
+        expansion = self._expansion_at_one(v, bound)
+        if expansion is None:
+            return None
+        rest = order(x**n*log(x), x) if expansion.logarithmic and logx is None else order(x**n, x)
+        terms = as_expr(expansion.terms.subs(v, w))
+        if x not in terms.free_symbols:
+            return add(terms, rest)
+        return add(terms._eval_nseries(x, n, logx, cdir), rest)
+
     def behaviour_at_minus_infinity(self, t: Expr) -> Optional[Expr]:
         """A function ``g(t)`` with ``hyper(ap, bq, -t)/g(t) -> 1`` as
         ``t`` tends to ``+oo``, for constant parameters and ``p >= q - 1``:
@@ -859,6 +1185,17 @@ class Hyper(Expr):
         >>> Hyper((1, 1, 1), (2, 2), -t).behaviour_at_minus_infinity(t)
         log(t)**2/(2*t)
         """
+        p, q = len(self.ap), len(self.bq)
+        if p == q - 1 and p > 0 and self._constant_parameters():
+            nu = div(add(*self.ap) - add(*self.bq) + Rational(1, 2), Integer(2))
+            if any(add(nu, a).is_negative is not True for a in self.ap):
+                return None
+        return self._algebraic_at_minus_infinity(t)
+
+    def _algebraic_at_minus_infinity(self, t: Expr) -> Optional[Expr]:
+        """The leading term of the algebraic part of the expansion at
+        ``-oo`` (:meth:`behaviour_at_minus_infinity`, which gives it where
+        it leads)."""
         from sympy_extras.functions.combinatorial.factorials import factorial
         from sympy_extras.functions.elementary.exponential import log
         from sympy_extras.functions.special.gamma_functions import gamma
@@ -876,16 +1213,86 @@ class Hyper(Expr):
             return None
         m = len([a for a in self.ap if sub(a, least).is_zero is True])
         others = [a for a in self.ap if sub(a, least).is_zero is not True]
-        if p == q - 1:
-            nu = div(add(*self.ap) - add(*self.bq) + Rational(1, 2), Integer(2))
-            if add(nu, least).is_negative is not True:
-                return None
         gaps = [sub(b, least) for b in self.bq]
         if any(not (d.is_integer is False or d.is_positive is True) for d in gaps):
             return None
         coefficient = div(mul(self._gamma_quotient(), gamma(least), *[gamma(sub(a, least)) for a in others]),
                           mul(*[gamma(d) for d in gaps]))
         return mul(coefficient, t**(-least), log(t)**(m - 1), div(ONE, factorial(Integer(m - 1))))
+
+    def oscillation_at_minus_infinity(self, t: Expr) -> Optional[Expr]:
+        """The leading term of the exponential part of the expansion of
+        ``hyper(ap, bq, -t)`` as ``t`` tends to ``+oo``, for constant
+        parameters and ``p <= q - 1``: with ``kappa = q - p + 1``, ``nu =
+        sum(ap) - sum(bq) + (kappa - 1)/2`` and ``theta = pi/kappa``, the
+        sum of the two conjugate exponential expansions ([DLMF]_ 16.11.8,
+        16.11.9, with 16.11.3),
+
+        ``2*C*(2*pi)**((1 - kappa)/2)*kappa**(-1/2)*t**(nu/kappa)*exp(kappa*t**(1/kappa)*cos(theta))*cos(kappa*t**(1/kappa)*sin(theta) + nu*theta)``
+
+        (``C*t**(nu/2)*cos(2*sqrt(t) + pi*nu/2)/sqrt(pi)`` for ``p = q -
+        1``, a wave: ``gamma(b)*t**((1 - b)/2)*besselj(b - 1, 2*sqrt(t))``
+        for a 0F1). The function is this plus its algebraic part
+        (:meth:`behaviour_at_minus_infinity`, of the order ``t**(-a)``
+        with ``a`` the least upper parameter) plus terms of a lower order
+        than the envelope ``t**(nu/kappa)*exp(...)`` of the wave.
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> t = Symbol('t', positive=True)
+        >>> Hyper((1,), (Rational(1, 2), Rational(3, 2)), -t).oscillation_at_minus_infinity(t)
+        sqrt(pi)*sin(2*sqrt(t) + pi/4)/(2*t**(1/4))
+        """
+        from sympy_extras.core.numbers import pi
+        from sympy_extras.functions.elementary.exponential import exp
+        from sympy_extras.functions.elementary.trigonometric import cos, sin
+        p, q = len(self.ap), len(self.bq)
+        if p > q - 1 or not self._constant_parameters():
+            return None
+        kappa = Integer(q - p + 1)
+        nu = add(*self.ap) - add(*self.bq) + (kappa - 1)/2
+        theta = pi/kappa
+        root = t**(1/kappa)
+        return mul(Integer(2), self._gamma_quotient(), (2*pi)**((1 - kappa)/2), kappa**Rational(-1, 2), t**(nu/kappa),
+                   exp(kappa*root*cos(theta)), cos(add(kappa*root*sin(theta), nu*theta)))
+
+    def wave_at_minus_infinity(self, t: Expr) -> Optional[Expr]:
+        """A function ``g(t)`` with ``hyper(ap, bq, -t) = g(t) + o(E(t))``
+        as ``t`` tends to ``+oo``, ``E`` the envelope of the exponential
+        part (:meth:`oscillation_at_minus_infinity`), where that part is
+        not of a lower order than the algebraic one: the exponential part
+        for ``p <= q - 2`` (it grows) and for ``p = q - 1`` when ``nu/2 >
+        -a``, ``a`` the least upper parameter (or there is none); the sum
+        of both for ``nu/2 = -a`` and a simple ``a``. ``None`` otherwise
+        (the algebraic part leads, see :meth:`behaviour_at_minus_infinity`).
+
+        >>> from sympy_extras.core import Rational, Symbol
+        >>> from sympy_extras.functions.special.hyper import Hyper
+        >>> t = Symbol('t', positive=True)
+        >>> Hyper((), (Rational(1, 2),), -t).wave_at_minus_infinity(t)
+        cos(2*sqrt(t))
+        """
+        p, q = len(self.ap), len(self.bq)
+        wave = self.oscillation_at_minus_infinity(t)
+        if wave is None:
+            return None
+        if p < q - 1 or p == 0:
+            return wave
+        nu = add(*self.ap) - add(*self.bq) + Rational(1, 2)
+        least = self.ap[0]
+        for a in self.ap[1:]:
+            lower = sub(least, a).is_positive
+            if lower is None:
+                return None
+            if lower:
+                least = a
+        above = add(nu/2, least)
+        if above.is_positive is True:
+            return wave
+        if above.is_zero is True and len([a for a in self.ap if sub(a, least).is_zero is not False]) == 1:
+            algebraic = self._algebraic_at_minus_infinity(t)
+            return None if algebraic is None else add(algebraic, wave)
+        return None
 
     def behaviour_at_plus_infinity(self, z: Expr) -> Optional[Expr]:
         """A function ``g(z)`` with ``hyper(ap, bq, z)/g(z) -> 1`` as ``z``

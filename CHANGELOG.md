@@ -3970,6 +3970,60 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.core.limits`, `functions.special.hyper`: **limits of
+  hypergeometric functions beyond their leading term**, which stayed
+  unevaluated (none was wrong). `Hyper.expansion_at_one(w, n)` gives the
+  terms below `w**n` of `hyper(ap, bq, 1 - w)` at the singular point 1
+  for `p = q + 1`: all of them for a 2F1 (the connection formula, the
+  logarithmic series with digamma functions for an integer excess `s =
+  c - a - b`, Euler's transformation for a negative one), for `p > 2`
+  the values of the derivatives at 1 below the excess, the power
+  `C*gamma(-s)*w**s` and, for a 3F2 of the excess 0, Bühring's constant.
+  The series and the leading term of `hyper` at 1 use it:
+  `limit(hyper((1/2, 1/2), (1,), x) + log(1 - x)/pi, x, 1, '-')` is
+  `4*log(2)/pi`, `limit(elliptic_k(x) + log(1 - x)/2, x, 1, '-')` is
+  `2*log(2)`, and `limit((hyper((1/3, 1/2), (2,), x) - hyper((1/3, 1/2),
+  (2,), 1))/(1 - x), x, 1, '-')` is minus the derivative at 1 (it was
+  `oo*sign(...)` of a difference which is zero when the value at 1 was
+  written as the function there; `Hyper.value_at_one`). The expansion
+  holds **on the cut beyond 1** with the principal values of the powers
+  and logarithms of `1 - z` (the function there is the limit from below
+  the cut, as for mpmath and SymPy): `limit(hyper((1, 1, 1), (2, 2), x),
+  x, 1, '+')` is `pi**2/6` without numerical comparisons. A series is
+  given to the order asked or refused, never to a lower order.
+- **`p <= q - 1` at `-oo`**: `Hyper.oscillation_at_minus_infinity` and
+  `wave_at_minus_infinity` give the leading term of the exponential part
+  of the expansion (waves `t**(nu/2)*cos(2*sqrt(t) + pi*nu/2)` for `p = q
+  - 1`, growing waves below), and a factor `hyper(..., -x)**k` whose
+  waves lead is replaced by them when the other factors are exp-log
+  functions: `limit(hyper((1,), (1/2, 3/2), -x), x, oo)` is 0,
+  `limit(hyper((), (1/2,), -x), x, oo)` is `AccumBounds(-1, 1)`.
+- **`hyper((1,), (b, ), w)` with `b` and `w` tending to infinity, and the
+  incomplete gamma functions of two such arguments**, by the uniform
+  behaviour of the regularised functions (the normal distribution at the
+  limit of `(w - a)/sqrt(2*a)`): `limit(hyper((1,), (x,), x)/sqrt(x), x,
+  oo)` is `sqrt(pi/2)`, `limit(lowergamma(x, x)/gamma(x), x, oo)` is 1/2
+  (it raised `NotImplementedError`).
+- `limit`: a limit which is not found is tried **in the positive
+  distance from the point** (`(1 - x)**(5/12)` has no leading term in
+  `x - 1` going to 0 from the left) and, for a sum, term by term when
+  every term has a finite limit; both for the outermost limit only.
+- **Behaviour change**: an unbounded oscillation is the set of its
+  accumulation points, `limit(x*cos(x), x, oo) == AccumBounds(-oo, oo)`,
+  `limit(x**2*sin(x)**2, x, oo) == AccumBounds(0, oo)`, and
+  `limit(x*(cos(x) + 2), x, oo) == oo`; these were `oo*sign(AccumBounds(-1,
+  1))`, ..., `oo*sign(AccumBounds(1, 3))` (SymPy 1.14 answers the same).
+- `series.limitseq.limit_seq`: **Riemann sums of integrands with
+  removable singularities**: `limit_seq(Sum(sin(k*x/n)/k, (k, 1, n)), n)`
+  is `Si(x)` (it was `None`: `sin(x*t)/t` is not defined at the end 0).
+  The denominator may vanish at an end which the points `k/n` keep off,
+  or at an irrational point inside, when the numerator vanishes there to
+  the same order at every value of the parameters. The integral of a
+  Riemann sum with parameters is now compared with a quadrature on each
+  side of every parameter of unknown sign: the integral of `(exp(x*t) -
+  1)/t` over `(0, 1)` comes as `Ei(x) - log(x) - EulerGamma` for a real
+  `x`, which is right for `x > 0` only (see sympy-extras#25), and is not
+  taken.
 - Rust core: the **parser reads tuples and `hyper`**: `()`, `(a,)`,
   `(a, b)` are `Tuple`s (as in Python) and `hyper((a1, ...), (b1, ...),
   z)` is the hypergeometric function, so that what `sstr` prints of a

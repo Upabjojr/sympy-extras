@@ -34,6 +34,16 @@ from .symbol import Dummy, Symbol
 __all__ = ['Limit', 'limit', 'heuristics']
 
 
+class _Nesting:
+    """How many limits are being computed inside one another."""
+
+    def __init__(self) -> None:
+        self.depth: int = 0
+
+
+_NESTING: Final[_Nesting] = _Nesting()
+
+
 def _is_number(e: Expr, value: int) -> bool:
     return e.is_Number and e == value
 
@@ -248,13 +258,35 @@ class Limit(Expr):
     # PORTED FROM SYMPY: sympy/series/limits.py:Limit.doit
     def doit(self, deep: bool = True) -> Expr:
         """The limit (the node itself when it is not found)."""
-        found = self._doit(deep)
+        _NESTING.depth += 1
+        try:
+            return self._doit_or_rewrite(deep, _NESTING.depth == 1)
+        finally:
+            _NESTING.depth -= 1
+
+    def _doit_or_rewrite(self, deep: bool, outermost: bool) -> Expr:
+        """:meth:`_doit`, then the rewritings of the functions which have
+        no series at the point; the retries which are the whole search
+        again (the distance from the point as the variable, the terms of
+        a sum one by one) for the ``outermost`` limit only (in the limits
+        which these and the heuristics ask for they multiplied: 50 s for
+        a limit which is not found)."""
+        refused: Optional[NotImplementedError] = None
+        found: Expr
+        try:
+            found = self._doit(deep)
+        except NotImplementedError as error:
+            # (Gruntz's algorithm has no mrv set for a function of several arguments, lowergamma(x, x))
+            if self._dir == '+-':
+                raise
+            refused = error
+            found = self
         if isinstance(found, Limit) and self._dir != '+-':
             e = _elementary_hypergeometric(self._expr.doit() if deep else self._expr, self._z, self._z0, self._dir)
             # the terms without the variable apart: with them the leading terms may cancel (the constant
             # is the opposite of the value of a hypergeometric function at its singular point), and the
             # next term of the rest is not always known
-            from .add import Add
+            from .add import Add, add
             if isinstance(e, Add):
                 constant, rest = e.as_independent(self._z, as_Add=True)
                 if constant != 0 and rest != 0 and constant.is_finite is True:
@@ -277,6 +309,39 @@ class Limit(Expr):
                     continue
                 if not isinstance(through, Limit) and not through.has(self._z):
                     return through
+            if not outermost:
+                if refused is not None:
+                    raise refused
+                return found
+            if self._z0.is_finite is True and self._z0.is_real is True and not self._z0.has(self._z) \
+                    and not (self._z0.is_zero is True and self._dir == '+' and self._z.is_positive is True):
+                # in the positive distance t from the point: (1 - x)**(5/12) is t**(5/12), where the powers of
+                # -x, x going to 0 from the left, have no leading term
+                distance = Dummy('t', positive=True)
+                moved = as_expr(e.subs(self._z, self._z0 + distance if self._dir == '+' else self._z0 - distance))
+                try:
+                    through = Limit(moved, distance, Integer(0), '+')._doit(False)
+                except (NotImplementedError, ValueError, PoleError):
+                    through = self
+                if not isinstance(through, Limit) and not through.has(distance):
+                    return through
+            if isinstance(e, Add):
+                # term by term, when every term has a finite limit
+                total: list[Expr] = []
+                for term in e.args:
+                    try:
+                        through = limit(term, self._z, self._z0, self._dir) if isinstance(term, Expr) else self
+                    except (NotImplementedError, ValueError, PoleError):
+                        through = self
+                    if isinstance(through, Limit) or through.has(self._z) or not through.is_number \
+                            or through.is_finite is not True:
+                        if refused is not None:
+                            raise refused
+                        return found
+                    total.append(through)
+                return add(*total)
+        if refused is not None:
+            raise refused
         return found
 
     def _doit(self, deep: bool) -> Expr:
@@ -363,6 +428,9 @@ class Limit(Expr):
                 if _is_number(ex, 0):
                     return coeff
                 if _is_number(cdir, 1) or not (_int_of(ex) & 1):
+                    swings = _unbounded_oscillation(coeff)
+                    if swings is not None:
+                        return swings
                     return oo * sign(coeff)
                 if _is_number(cdir, -1):
                     return -oo * sign(coeff)
@@ -409,6 +477,9 @@ class Limit(Expr):
                     return coeff
                 if ex.is_negative is True:
                     if _is_number(cdir, 1):
+                        swings = _unbounded_oscillation(coeff)
+                        if swings is not None:
+                            return swings
                         return oo * sign(coeff)
                     if _is_number(cdir, -1):
                         return -oo * sign(coeff) * Integer(-1)**(Integer(1) + ex)
@@ -418,7 +489,7 @@ class Limit(Expr):
         if z0.is_extended_nonnegative is True:
             e = as_expr(e.rewrite(Factorial, Gamma))
         try:
-            r = gruntz(e, z, z0, dir)
+            r = _signed_infinity(gruntz(e, z, z0, dir))
             if isinstance(r, NaN):
                 raise PoleError()
         except (PoleError, ValueError):
@@ -443,6 +514,60 @@ class Limit(Expr):
         return r
 
 
+def _unbounded_oscillation(coeff: Expr) -> Optional[Expr]:
+    """The limit of ``coeff*t`` as ``t`` tends to ``+oo`` when ``coeff``
+    is a positive or negative number times the set ``AccumBounds(a, b)``
+    of the values a bounded continuous oscillation keeps taking: ``oo``
+    or ``-oo`` when the set lies on one side of 0, else the set of the
+    accumulation points, ``AccumBounds(-oo, oo)`` when 0 lies inside.
+
+    ``limit(x*cos(x), x, oo)`` was ``oo*sign(AccumBounds(-1, 1))`` (SymPy
+    1.14 answers the same), ``limit(x*(cos(x) + 2), x, oo)`` was
+    ``oo*sign(AccumBounds(1, 3))``, which is ``oo``."""
+    from .accumbounds import AccumBounds, accum_bounds
+    from .mul import Mul, mul
+    bounds = [f for f in Mul.make_args(coeff) if isinstance(f, AccumBounds)]
+    if len(bounds) != 1:
+        return None
+    rest = mul(*[f for f in Mul.make_args(coeff) if not isinstance(f, AccumBounds)])
+    if not rest.is_number or rest.is_finite is not True:
+        return None
+    low, high = bounds[0].min, bounds[0].max
+    if rest.is_negative is True:
+        low, high = -high, -low
+    elif rest.is_positive is not True:
+        return None
+    if low.is_positive is True:
+        return oo
+    if high.is_negative is True:
+        return -oo
+    if low.is_negative is True and high.is_positive is True:
+        return accum_bounds(-oo, oo)
+    if low.is_zero is True and high.is_positive is True:
+        return accum_bounds(Integer(0), oo)
+    if high.is_zero is True and low.is_negative is True:
+        return accum_bounds(-oo, Integer(0))
+    return None
+
+
+def _signed_infinity(r: Expr) -> Expr:
+    """``oo*sign(c)`` and ``-oo*sign(c)`` with ``c`` the values of a
+    bounded oscillation (Gruntz's algorithm on ``exp(x)*cos(x)``) as
+    :func:`_unbounded_oscillation` writes them."""
+    from sympy_extras.functions.elementary.complexes import Sign
+    from .mul import Mul
+    factors = Mul.make_args(r)
+    if len(factors) != 2:
+        return r
+    for infinite, other in ((factors[0], factors[1]), (factors[1], factors[0])):
+        if isinstance(infinite, (Infinity, NegativeInfinity)) and isinstance(other, Sign):
+            inner = other.args[0]
+            swings = _unbounded_oscillation(inner) if isinstance(inner, Expr) else None
+            if swings is not None:
+                return swings if isinstance(infinite, Infinity) else -swings
+    return r
+
+
 def _has_binomial(e: Expr) -> bool:
     from sympy_extras.functions.combinatorial.factorials import Binomial
     return e.has(Binomial)
@@ -461,7 +586,12 @@ def _terminating_hypergeometric(e: Expr, z: Symbol) -> Expr:
     for h in e.atoms(Hyper):
         if isinstance(h, Hyper) and not any(a.has(z) for a in h.ap + h.bq):
             value = h.terminating_value()
-            if value is not None:
+            if value is None and not h.has(z):
+                # the value at 1 in the form of the constant term of the expansion there, which it cancels:
+                # the limit of (hyper((1/3, 1/2), (2,), x) - hyper((1/3, 1/2), (2,), 1))/(1 - x) at 1 was
+                # oo*sign(...) of a difference which is zero
+                value = h.value_at_one()
+            if value is not None and value != h:
                 rules[h] = value
     return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
@@ -579,9 +709,17 @@ def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
     if points is None or e.free_symbols != {z}:
         return None
     factors: list[Expr] = []
+    equivalents: list[Expr] = []
     replaced = False
+    waves = False
     for factor in Mul.make_args(e):
         base, exponent = factor.as_base_exp()
+        moving = _moving_gamma_equivalent(base, z, z0, dir)
+        if moving is not None and not exponent.has(z) and exponent.is_real is True:
+            factors.append(moving**exponent)
+            replaced = True
+            equivalents.append(factors[-1])
+            continue
         if isinstance(base, PolyLog) and not exponent.has(z) and exponent.is_real is True:
             # polylog(s, -t) ~ -log(t)**s/gamma(s + 1) as t -> oo for a positive number s (the leading term
             # of the inversion formula; DLMF 25.12.12 for the Fermi-Dirac integrals)
@@ -608,6 +746,11 @@ def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
         behaviour: Optional[Expr] = None
         if isinstance(at, NegativeInfinity):
             behaviour = base.behaviour_at_minus_infinity(-argument)
+            if behaviour is None and isinstance(exponent, Integer) and exponent.p > 0:
+                # the waves lead: the function is wave + o(envelope), and so is its product with the other
+                # factors when none of them is unbounded on a bounded range (see below)
+                behaviour = base.wave_at_minus_infinity(-argument)
+                waves = waves or behaviour is not None
         elif isinstance(at, Infinity):
             behaviour = base.behaviour_at_plus_infinity(argument)
         elif _is_number(at, 1):
@@ -620,7 +763,95 @@ def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
             continue
         factors.append(behaviour**exponent)
         replaced = True
+        equivalents.append(factors[-1])
+    if waves and not all(factor in equivalents or _is_exp_log(factor, z) for factor in factors):
+        # a factor like 1/cos(2*sqrt(z)) would cancel the wave, and not the rest of the function
+        return None
     return mul(*factors) if replaced else None
+
+
+def _is_exp_log(e: Expr, z: Symbol) -> bool:
+    """Whether ``e`` is built from ``z`` and constants by the arithmetic
+    operations, real constant powers, ``exp`` and ``log`` (a function of
+    a Hardy field in ``z``: it is monotone from some point on)."""
+    from sympy_extras.functions.elementary.exponential import Exp, Log
+    from .add import Add
+    from .mul import Mul
+    from .power import Pow
+    if not e.has(z) or e == z:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(a, Expr) and _is_exp_log(a, z) for a in e.args)
+    if isinstance(e, Pow):
+        return not e.exp.has(z) and e.exp.is_real is True and _is_exp_log(e.base, z)
+    if isinstance(e, (Exp, Log)):
+        argument = e.args[0]
+        return isinstance(argument, Expr) and _is_exp_log(argument, z)
+    return False
+
+
+def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """A function equivalent to ``f`` as ``z`` tends to ``z0`` (the
+    quotient tends to 1) when ``f`` is an incomplete gamma function
+    ``lowergamma(a, w)`` or ``uppergamma(a, w)`` whose two arguments tend
+    to ``+oo``, by the uniform behaviour of the regularised functions:
+    with ``tau`` the limit of ``(w - a)/sqrt(2*a)``, finite or infinite,
+
+    ``lowergamma(a, w)/gamma(a) -> (1 + erf(tau))/2``, ``uppergamma(a, w)/gamma(a) -> (1 - erf(tau))/2``
+
+    (``lowergamma(a, w)/gamma(a)`` is the probability that a gamma
+    variable of the shape ``a``, of the mean ``a`` and the variance
+    ``a``, is at most ``w``, and its distribution function tends
+    uniformly to the normal one: the central limit theorem; [DLMF]_
+    8.12.3-8.12.7 for the expansion); ``gamma(a)`` times the limit when
+    it is not 0. ``lowergamma(x, x)/gamma(x)`` tends to 1/2.
+
+    Kummer's ``hyper((1,), (b,), w)`` with ``b`` and ``w`` tending to
+    ``+oo`` likewise, as ``(b - 1)*exp(w)*w**(1 - b)*lowergamma(b - 1,
+    w)`` ([DLMF]_ 13.6.5): ``hyper((1,), (x,), x)`` is equivalent to
+    ``sqrt(pi*x/2)`` (its limit at infinity stayed unevaluated). ``None``
+    for another function or when the limit is 0 or unknown.
+
+    References
+    ==========
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 8.12, 13.6.5.
+    """
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.functions.special.error_functions import erf
+    from sympy_extras.functions.special.gamma_functions import LowerGamma, UpperGamma, gamma
+    from sympy_extras.functions.special.hyper import Hyper
+    from .power import sqrt
+    prefactor: Expr = Integer(1)
+    lower = True
+    if isinstance(f, Hyper):
+        if len(f.ap) != 1 or len(f.bq) != 1 or not _is_number(f.ap[0], 1):
+            return None
+        a, w = f.bq[0] - 1, f.argument
+        prefactor = a*exp(w)*w**(-a)
+    elif isinstance(f, (LowerGamma, UpperGamma)):
+        first, second = f.args
+        if not isinstance(first, Expr) or not isinstance(second, Expr):
+            return None
+        a, w = first, second
+        lower = isinstance(f, LowerGamma)
+    else:
+        return None
+    if not a.has(z) or not w.has(z) or (a.free_symbols | w.free_symbols) != {z}:
+        return None
+    try:
+        if not isinstance(limit(a, z, z0, dir), Infinity) or not isinstance(limit(w, z, z0, dir), Infinity):
+            return None
+        tau = limit((w - a)/sqrt(2*a), z, z0, dir)
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    if isinstance(tau, Limit) or tau.has(z) or not (tau.is_finite is True and tau.is_real is True
+                                                    or isinstance(tau, (Infinity, NegativeInfinity))):
+        return None
+    share = (1 + erf(tau))/2 if lower else (1 - erf(tau))/2
+    if share.is_positive is not True:
+        return None
+    return prefactor*gamma(a)*share
 
 
 def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:

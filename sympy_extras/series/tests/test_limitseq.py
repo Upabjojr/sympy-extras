@@ -503,3 +503,75 @@ def test_trigonometric_series_with_a_closed_form() -> None:
     # in an expression
     found = limit_seq(Sum(sin(k)/k, (k, 1, n))/Sum(sin(2*k)/k, (k, 1, n)), n)
     assert found is not None and abs(float(found) - (math.pi - 1)/(math.pi - 2)) < 1e-12
+
+
+def test_riemann_sums_of_integrands_with_removable_singularities() -> None:
+    # limit_seq(Sum(sin(k*x/n)/k, (k, 1, n)), n) was None: the integrand sin(x*t)/t of the Riemann sum is not
+    # defined at the end 0, and the test of continuity refused it. Its singularity there is removable (the
+    # numerator vanishes with the denominator, at every x) and no point k/n of the sum is 0: Si(x)
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import atan, sinh
+    x = Symbol('x', real=True)
+    found = limit_seq(Sum(sin(k*x/n)/k, (k, 1, n)), n)
+    assert found is not None
+    for at in (Integer(0), Integer(1), Rational(-5, 2), Integer(7)):
+        v = float(at)
+        assert abs(_value(found, x, at) - float(mpmath.si(v))) < 1e-12
+        assert abs(_partial_sum(lambda j, m: math.sin(j*v/m)/j, 20000, 20000) - float(mpmath.si(v))) < 1e-3
+    found = limit_seq(Sum(sin(k*x/n)/k, (k, 1, 2*n)), n)
+    assert found is not None and abs(_value(found, x, Integer(3)) - float(mpmath.si(6))) < 1e-12
+    found = limit_seq(Sum(sinh(k*x/n)/k, (k, 1, n)), n)
+    assert found is not None and abs(_value(found, x, Rational(-5, 2)) - float(mpmath.shi(-2.5))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.sinh(-2.5*j/m)/j, 20000, 20000) - float(mpmath.shi(-2.5))) < 1e-3
+    # without a parameter
+    found = limit_seq(Sum((1 - cos(k/n))/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - (float(mpmath.euler) - float(mpmath.ci(1)))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: (1 - math.cos(j/m))/j, 20000, 20000) - float(found)) < 1e-3
+    found = limit_seq(Sum((exp(k/n) - 1)/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - (float(mpmath.ei(1)) - float(mpmath.euler))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: (math.exp(j/m) - 1)/j, 20000, 20000) - float(found)) < 1e-3
+    found = limit_seq(Sum(log(1 + k/n)/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - math.pi**2/12) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.log(1 + j/m)/j, 20000, 20000) - math.pi**2/12) < 1e-3
+    found = limit_seq(Sum(atan(k/n)/k, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - float(mpmath.catalan)) < 1e-12
+    # a zero of the denominator of the order 2: the numerator and its derivative vanish there
+    found = limit_seq(Sum(n*(1 - cos(k/n))/k**2, (k, 1, n)), n)
+    assert found is not None and abs(float(found) - (math.cos(1) + float(mpmath.si(1)) - 1)) < 1e-12
+    assert abs(_partial_sum(lambda j, m: m*(1 - math.cos(j/m))/j**2, 20000, 20000) - float(found)) < 1e-3
+    # a singularity inside, at an irrational point (no k/n is one)
+    c = 1/sqrt(2)
+    found = limit_seq(Sum(sin(k/n - c)/(k/n - c)/n, (k, 1, n)), n)
+    assert found is not None
+    expected = float(mpmath.si(1 - mpmath.sqrt(0.5)) + mpmath.si(mpmath.sqrt(0.5)))
+    assert abs(float(found) - expected) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.sin(j/m - 0.5**0.5)/(j/m - 0.5**0.5)/m, 20000, 20000) - expected) < 1e-3
+    # not removable (the harmonic sum diverges); the point 0 among the points of the sum (the summand is not
+    # defined there); a rational point inside, which k/n is for some n; a pole for one value of the
+    # parameter only (the harmonic sum at x = 0)
+    assert limit_seq(Sum(cos(k/n)/k, (k, 1, n)), n) is None
+    assert limit_seq(Sum(sin(k*x/n)/k, (k, 0, n)), n) is None
+    half = Rational(1, 2)
+    assert limit_seq(Sum(sin(k/n - half)/(k/n - half)/n, (k, 1, n)), n) is None
+    assert limit_seq(Sum((k/n)/((k/n)**2 + x**2)/n, (k, 1, n)), n) is None
+
+
+def test_riemann_sums_with_a_closed_form_which_holds_on_one_side_of_a_parameter() -> None:
+    # limit_seq(Sum((exp(k*x/n) - 1)/k, (k, 1, n)), n) would be Ei(x) - log(x) - EulerGamma, the integral of
+    # (exp(x*t) - 1)/t over (0, 1) as the integrator gives it for a real x (SymPy 1.14 too): right for x > 0,
+    # with an imaginary part -I*pi for x < 0 (the value is Ei(x) - log(-x) - EulerGamma there). The integral
+    # is compared with a quadrature on each side of every parameter, and refused when it differs
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    x, p = Symbol('x', real=True), Symbol('p', positive=True)
+    found = limit_seq(Sum((exp(k*x/n) - 1)/k, (k, 1, n)), n)
+    if found is not None:
+        for at in (Integer(2), Rational(-5, 2)):
+            v = float(at)
+            expected = float(mpmath.ei(v) - mpmath.log(abs(v)) - mpmath.euler)
+            assert abs(complex(as_expr(found.subs(x, at)).evalf(20)) - expected) < 1e-12
+    found = limit_seq(Sum((exp(k*p/n) - 1)/k, (k, 1, n)), n)
+    assert found is not None
+    assert abs(_value(found, p, Integer(2)) - float(mpmath.ei(2) - mpmath.log(2) - mpmath.euler)) < 1e-12
+    assert abs(_partial_sum(lambda j, m: (math.exp(2*j/m) - 1)/j, 20000, 20000) - _value(found, p, Integer(2))) < 1e-3
