@@ -4,14 +4,14 @@ elementary functions at the points), the intervals against hand
 computations."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, Integer, Rational, Symbol, E, sqrt, cbrt, oo, pi
+from sympy_extras.core import Eq, I, Integer, Rational, Symbol, E, and_, eq, sqrt, cbrt, oo, pi
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.evalf import N
 from sympy_extras.core.expr import as_expr
 from sympy_extras.core.logic import true
 from sympy_extras.core.relational import Relational
-from sympy_extras.functions import Abs, abs_, cos, cosh, exp, log, sin, sinh, tan
+from sympy_extras.functions import Abs, abs_, cos, cosh, exp, im, log, re, sin, sinh, tan
 from sympy_extras.sets import EmptySet, Integers, finite_set, interval
 from sympy_extras.sets.conditionset import ConditionSet
 from sympy_extras.sets.fancysets import ImageSet
@@ -86,7 +86,11 @@ def test_exponential_equations_native() -> None:
                                  decide=lambda c: True if c == (a > 0) else None)
     assert found == finite_set(log(a))
     undecided = solve_transcendental(Eq(exp(x), a), x, solver=lambda f, v: finite_set(a), decide=lambda c: None)
-    assert isinstance(undecided, ConditionSet) and undecided.args[1] == (a > 0)
+    # (the parameter is not known to be real: the condition says so, and a value which is not real
+    # can be substituted; a > 0 at a = I was an error of the core)
+    assert isinstance(undecided, ConditionSet) and undecided.args[1] == and_(eq(im(a), 0), re(a) > 0)
+    assert undecided.subs(a, I) is EmptySet and undecided.subs(a, -1) is EmptySet
+    assert undecided.subs(a, 2) == finite_set(log(2))
 
 
 def test_trigonometric_equations_native() -> None:

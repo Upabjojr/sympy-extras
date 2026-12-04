@@ -42,7 +42,16 @@ are inverted at must be real: with a parameter which is not known to
 be, the solutions come under the condition that it is,
 ``ConditionSet(x, Eq(im(a), 0), {exp(a)})`` for ``log(x) = a`` (it was
 ``Intersection({exp(a)}, Interval.open(0, oo))``, which is ``{1}`` at
-``a = 2*I*pi``).
+``a = 2*I*pi``). An equation ``f(u(x)) = c`` for a function ``f`` which
+is inverted on a range only comes under the condition of the range:
+``ConditionSet(x, (-pi/2 <= r) & (r <= pi/2), {sin(r)})`` for
+``asin(x) = r`` (SymPy's ``{sin(r)}`` holds for no other ``r``:
+``asin(sin(2))`` is ``pi - 2``), ``{cosh(r)}`` under ``r >= 0`` for
+``acosh(x) = r``, ``{-r, r}`` under ``r >= 0`` for ``Abs(x) = r``, the
+two images of the integers under ``-1 <= r <= 1`` for ``sin(x) = r``,
+the two real branches of Lambert's function by their ranges, and the
+power ``x**s = r`` with a real exponent by the sign of ``x``
+(:mod:`~sympy_extras.solvers.transcendental`).
 
 The module imports no SymPy. It is a port of parts of SymPy's
 ``sympy/solvers/solveset.py``.

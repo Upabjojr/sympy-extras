@@ -181,7 +181,24 @@ def test_nested_absolute_values_with_parameters() -> None:
     # sympy/sympy#31275 V260
     # ||x + 3| - a| = b: SymPy's condition b >= 0, a + b >= 0, a - b >= 0 on all four roots loses
     # the solutions -2 and -4 at a = 0, b = 1
-    _unsolved(solveset(Eq(Abs(Abs(x + 3) - a) - b, 0), x, Reals), Abs(Abs(x + 3) - a) - b, x, Reals)
+    # (it was left unsolved; the absolute values are inverted on their ranges now: the roots
+    # -3 +- (a + b) under a + b >= 0 and the roots -3 +- (a - b) under a - b >= 0, all under b >= 0)
+    found = solveset(Eq(Abs(Abs(x + 3) - a) - b, 0), x, Reals)
+    assert isinstance(found, ConditionSet) and not found.condition.has(x) and found.base_set != Reals
+    points: list[tuple[int, int]] = [(0, 1), (1, 0), (0, 0), (2, 1), (1, 2), (-1, 2), (-2, 1), (1, -1), (3, 3),
+                                     (-1, 0), (0, -1)]
+    for a0, b0 in points:
+        expected: set[int] = set()
+        if b0 >= 0:
+            for size in (a0 + b0, a0 - b0):
+                if size >= 0:
+                    expected |= {-3 + size, -3 - size}
+        at = found.subs({a: a0, b: b0})
+        assert at is EmptySet or isinstance(at, FiniteSet), (a0, b0, at)
+        elements = set() if not isinstance(at, FiniteSet) else {int(e) for e in at.elements if isinstance(e, Integer)}
+        assert elements == expected, (a0, b0, at)
+        assert all(abs(abs(v + 3) - a0) == b0 for v in elements)
+    assert found.subs({a: Integer(0), b: I}) is EmptySet and found.subs({a: I, b: Integer(1)}) is EmptySet
     assert solveset(Eq(Abs(Abs(x + 3)) - 1, 0), x, Reals) == FiniteSet(Integer(-4), Integer(-2))
 
 
