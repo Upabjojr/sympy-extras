@@ -12,6 +12,7 @@ import pytest
 
 from sympy_extras.core import Integer, Symbol, Tuple
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.parsing import parse
 import sympy_extras.matrices.decompositions as DC
 import sympy_extras.matrices.eigen as EG
@@ -21,6 +22,8 @@ import sympy_extras.matrices.pencils as PN
 import sympy_extras.matrices.steps as ST
 import sympy_extras.matrices.svd as SV
 from sympy_extras.matrices.dense import ExprMatrix
+from sympy_extras.polys.cad.indexedroot import indexed_root
+from sympy_extras.polys.complexrootof import rootof
 
 from ..conftest import load
 
@@ -75,8 +78,16 @@ def argument(a: object) -> object:
     if a and isinstance(a[0], int):
         rows, cols, entries = a
         assert isinstance(rows, int) and isinstance(cols, int) and isinstance(entries, list)
-        return ExprMatrix(rows, cols, [parse(str(e)) for e in entries])
+        # the entries are strings, or roots built here (the parser reads no CRootOf or IndexedRoot)
+        return ExprMatrix(rows, cols, [e if isinstance(e, Expr) else parse(str(e)) for e in entries])
     return [argument(x) for x in a]
+
+
+_x = Symbol('x')
+#: a real cubic root, a complex one, and the middle real root of x**3 - 3*x + 1
+_ROOT = rootof(_x**3 - _x - 1, 0)
+_COMPLEX_ROOT = rootof(_x**3 - _x - 1, 1)
+_INDEXED = indexed_root(_x**3 - 3*_x + 1, _x, 1)
 
 
 CASES: list[tuple[str, list[object]]] = [
@@ -131,6 +142,42 @@ CASES: list[tuple[str, list[object]]] = [
     ('svd', [[3, 2, ['1', '-1', '-1', '-1', '2', '1']]]),
     ('svd', [[2, 1, ['-2', '1']]]),
     ('svd', [[3, 1, ['-2', '0', '1']]]),
+    # the general method: any generic rank, by cases at symbol = polynomial in the others (bd83c4aa)
+    ('svd', [[3, 3, ['1', 'a', '0', '0', '1', 'a', '0', '0', '1']]]),
+    ('svd', [[3, 3, ['a', '1', '0', '1', '0', '1', '0', '1', '1']]]),
+    ('svd', [[3, 4, ['1', '0', 'a', '0', '0', '1', '0', '0', '0', '0', '1', 'a']]]),
+    ('svd', [[3, 3, ['1', 't', '0', '0', '1', '0', '0', '0', 't']]]),
+    ('svd', [[4, 4, ['1', 'a', '0', '0', '0', '1', '1', '0', '0', '0', '1', '1', '1', '0', '0', '2']]]),
+    # blocks
+    ('svd', [[4, 4, ['a', '1', '0', '0', '1', 'a', '0', '0', '0', '0', '2', 'a', '0', '0', '0', '1']]]),
+    ('svd', [[3, 3, ['a', '0', '0', '0', '0', '0', '0', '0', 'a']]]),
+    # two symbols
+    ('svd', [[3, 3, ['a', '0', '0', '0', 'b', '0', '0', '0', '1']]]),
+    ('svd', [[3, 3, ['a', 'b', '0', '-b', 'a', '0', '0', '0', '0']]]),
+    ('svd', [[3, 3, ['a', 'b', '0', 'b', 'a', '0', '0', '0', '1']]]),
+    # one symbol: cases at irrational values (Eq(a, sqrt(2)), IndexedRoot) over their number fields (faa93ec1)
+    ('svd', [[3, 3, ['a', '1', '0', '1', 'a', '1', '0', '1', 'a']]]),
+    ('svd', [[3, 2, ['a', 'a', 'a', '1', '-1', '1']]]),
+    ('svd', [[2, 3, ['2', '-1', 'a', 'a + 1', '2*a', '-a']]]),
+    ('svd', [[2, 3, ['a + 1', '0', '-1', '2*a', '0', '1']]]),
+    ('svd', [[3, 3, ['a', '-1', '2', '1', 'a + 1', '-1', '0', '-a', '0']]]),
+    ('svd', [[4, 3, ['-1', 'a + 1', 'a', '1', 'a', '2', 'a', '-1', '2', '0', '2*a + 1', 'a + 2']]]),
+    # matrices of numbers over a real number field
+    ('svd', [[2, 2, ['sqrt(2)', '1', '1', 'sqrt(2)']]]),
+    ('svd', [[2, 2, ['sqrt(2)', '2', '1', 'sqrt(2)']]]),
+    ('svd', [[3, 3, ['sqrt(2)', '1', '0', '1', 'sqrt(2)', '1', '0', '1', 'sqrt(2)']]]),
+    ('svd', [[2, 4, ['sqrt(3)', '1', '0', '2', '1', '3 - sqrt(3)', '1', '0']]]),
+    ('svd', [[4, 3, ['sqrt(2)', '1', '0', '1', '2', '1', '0', '1', 'sqrt(2) + 1', '1', '0', '2']]]),
+    ('svd', [[2, 2, [_ROOT, '1', '1', _ROOT**2]]]),
+    ('svd', [[3, 2, [_ROOT, _ROOT**2, '1', _ROOT, _ROOT + 1, _ROOT**2 + _ROOT]]]),
+    ('svd', [[2, 2, [_INDEXED, '1', '2', _INDEXED - 1]]]),
+    # refusals
+    ('svd', [[3, 3, ['1/a', '1', '0', '0', '1', 'a', '1', '0', '1']]]),
+    ('svd', [[3, 3, ['a', 'I', '0', '0', '1', 'a', '1', '0', '1']]]),
+    ('svd', [[3, 3, ['a', 'b', '1', '1', 'a', 'b', 'b', '1', 'a']]]),
+    ('svd', [[4, 4, ['a', '1', '0', '0', '1', 'a', '1', '0', '0', '1', 'a', '0', '0', '0', '0', 'b']]]),
+    ('svd', [[2, 2, ['sqrt(2)', 'sqrt(3)', '1', 'sqrt(2)']]]),
+    ('svd', [[2, 2, [_COMPLEX_ROOT, '1', '1', '2']]]),
     ('svd', [[1, 3, ['-2', '0', '0']]]),
     ('generalized_eigenspaces', [[2, 2, ['0', '1/2', '1', '2']], [2, 2, ['0', '-1', '2', '1/2']], 'x']),
     ('generalized_eigenspaces', [[2, 2, ['1/2', '1/2', '-1', '1']], [2, 2, ['1/2', '0', '1', '0']], 'x']),

@@ -15,3 +15,4 @@ pub mod riccati;
 pub mod statespace;
 pub mod steps;
 pub mod svd;
+pub mod svd_numberfield;
