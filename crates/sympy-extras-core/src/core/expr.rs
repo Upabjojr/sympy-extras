@@ -968,7 +968,27 @@ fn surds_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
             // different surds are not equal
             return Ok(Some(false));
         }
-        return Err(crate::error::not_ported("equals of surds by nsimplify"));
+        let options = crate::simplify::simplify::Options::default();
+        let nsimplified = |x: &Basic, constants: &[Basic]| {
+            crate::simplify::nsimplify::nsimplify(x, constants, None, false, None, "base10")
+        };
+        for si in &solutions {
+            let gap: Basic = crate::core::add::sub(surd, si)?;
+            if is(&nsimplified(&gap, &[])?, Predicate::zero) == Some(true)
+                && is(&crate::simplify::simplify::simplify(&gap, &options)?, Predicate::zero) == Some(true)
+            {
+                return Ok(Some(true));
+            }
+        }
+        if is(surd, Predicate::real) == Some(true) {
+            for si in &solutions {
+                if nsimplified(si, std::slice::from_ref(surd))? == *surd
+                    && crate::simplify::simplify::simplify(si, &options)? == *surd
+                {
+                    return Ok(Some(true));
+                }
+            }
+        }
     }
     Ok(None)
 }

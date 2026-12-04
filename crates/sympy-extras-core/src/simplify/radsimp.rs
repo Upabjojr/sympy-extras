@@ -1,9 +1,6 @@
 //! Port of `sympy_extras/simplify/radsimp.py`: [`fraction`], [`numer`],
 //! [`denom`], [`unevaluated_mul`], [`split_surds`], [`rad_rationalize`]
-//! and [`radsimp`]; `collect` is not ported yet. Where the Python asks
-//! `nsimplify` whether a numerical denominator is a rational, the Rust
-//! port tries the rational of its continued fraction and proves it with
-//! `equals` (the core has no `Float`).
+//! and [`radsimp`]; `collect` is not ported yet.
 
 #![allow(clippy::mutable_key_type, clippy::needless_range_loop)]
 
@@ -357,43 +354,12 @@ fn mexpand(e: &Basic) -> PolyResult<Basic> {
     super::sqrtdenest::mexpand(e)
 }
 
-/// The rational equal to a numerical expression, when there is one: the
-/// convergent of the continued fraction of its value proved by `equals`
-/// (what `nsimplify` decides in the Python).
+/// The number equal to a numerical expression, when `nsimplify` finds one
+/// which `equals` proves (`radsimp`'s `nsimplify(d)`).
 fn rational_equal_to(d: &Basic) -> PolyResult<Option<Basic>> {
-    let Some((re, im)) = crate::numeric::reliable_complex(d, 30, &[]) else {
-        return Ok(None);
-    };
-    let scale: f64 = re.abs().max(1.0);
-    if im.abs() > 1e-12 * scale || !re.is_finite() {
-        return Ok(None);
-    }
-    let (mut h0, mut h1, mut k0, mut k1): (i128, i128, i128, i128) = (0, 1, 1, 0);
-    let mut x: f64 = re;
-    for _ in 0..40 {
-        let a: f64 = x.floor();
-        if a.abs() > 1e15 {
-            break;
-        }
-        let ai: i128 = a as i128;
-        let (h2, k2) = (ai * h1 + h0, ai * k1 + k0);
-        (h0, h1, k0, k1) = (h1, h2, k1, k2);
-        if k1 > 1_000_000_000 {
-            break;
-        }
-        let approx: f64 = h1 as f64 / k1 as f64;
-        if (approx - re).abs() <= 1e-12 * scale {
-            let candidate: Basic = Basic::from_rational(rat_from_parts(Int::from(h1), Int::from(k1)));
-            if crate::core::expr::equals(&candidate, d)? {
-                return Ok(Some(candidate));
-            }
-            return Ok(None);
-        }
-        let frac: f64 = x - a;
-        if frac.abs() < 1e-300 {
-            break;
-        }
-        x = 1.0 / frac;
+    let nd: Basic = super::nsimplify::nsimplify(d, &[], None, false, None, "base10")?;
+    if nd.is_number_class() && crate::core::expr::equals(&nd, d)? {
+        return Ok(Some(nd));
     }
     Ok(None)
 }
