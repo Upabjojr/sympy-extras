@@ -127,9 +127,14 @@ def test_cubic_cells() -> None:
     assert found is not None and verify_numerically(found.value, 1 / sqrt(x**3 - x), x, S.One, oo) is True
     found = elliptic_integral(1 / sqrt(x - x**3), x, -oo, -1)
     assert found is not None and verify_numerically(found.value, 1 / sqrt(x - x**3), x, -oo, -S.One) is True
-    # a range crossing a root, a range on which P is negative
-    assert elliptic_integral(1 / sqrt(x * (1 - x) * (4 - x)), x, 0, 2) is None
-    assert elliptic_integral(1 / sqrt(x * (1 - x) * (4 - x)), x, 1, 4) is None
+    # a range crossing a root, a range on which P is negative: cut at the
+    # roots, the principal root of the negative radicand (these were
+    # refused before the cut at the real roots, sympy-extras#53)
+    for lower, upper in ((0, 2), (1, 4)):
+        found = elliptic_integral(1 / sqrt(x * (1 - x) * (4 - x)), x, lower, upper)
+        assert found is not None
+        assert verify_numerically(found.value, 1 / sqrt(x * (1 - x) * (4 - x)), x, S(lower), S(upper),
+                                  inside=[S.One]) is True
 
 
 def test_incomplete_and_third_kind() -> None:
@@ -207,8 +212,11 @@ def test_complex_roots_quartic() -> None:
     _verified(sqrt(P), S(-2), S(3))
     _verified(sqrt(P), Rational(-1, 2), S(2))
     _verified(x * sqrt(P), S(-2), S.One)
-    # a positive leading coefficient makes P negative on the cell
-    assert elliptic_integral(1 / sqrt((x**2 + 1) * (x + 2) * (x - 3)), x, -2, 3) is None
+    # a positive leading coefficient makes P negative on the cell: I times
+    # the integral of the opposite radicand (refused before sympy-extras#53)
+    found = elliptic_integral(1 / sqrt((x**2 + 1) * (x + 2) * (x - 3)), x, -2, 3)
+    assert found is not None and found.value.is_real is not True
+    assert verify_numerically(found.value, 1 / sqrt((x**2 + 1) * (x + 2) * (x - 3)), x, S(-2), S(3)) is True
     # symbolic roots and quadratic
     a, b, p, q = symbols('a b p q', real=True)
     P_s = (a - x) * (x - b) * ((x - p)**2 + q**2)

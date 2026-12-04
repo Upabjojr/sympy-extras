@@ -198,11 +198,35 @@ def _erfi(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 def _ei(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.function import DefinedFunction, _generic_leading_term
     from sympy_extras.core.limits import limit
+    from sympy_extras.functions.elementary.complexes import PolarLift, abs_
+    from sympy_extras.functions.elementary.exponential import ExpPolar, log
     x0 = limit(_arg(f), x, Integer(0))
     arg = _arg(f).as_leading_term(x, cdir=cdir)
     direction = arg.dir(x, cdir)
     if x0.is_zero is True:
+        c, ex = arg.as_coeff_exponent(x)
+        if (c.is_extended_real is True and c.is_nonnegative is not True and c.is_negative is not True
+                and not c.has(ExpPolar, PolarLift) and ex.is_integer is True):
+            # not SymPy's: a real coefficient whose sign is not known
+            # (Ei(a*x) with a real a). Ei is real on both half-lines,
+            # EulerGamma + log(Abs(z)) + ..., where log(c) has the I*pi of
+            # a negative c which nothing takes out (the bug: the limit of
+            # Ei(a*x) - log(x) at 0 was EulerGamma + log(a) for every real
+            # a, and Integral((exp(a*x) - 1)/x, (x, 0, 1)) came out as
+            # Ei(a) - log(a) - EulerGamma, off by I*pi for a < 0; SymPy
+            # 1.14 has the same). The I*pi of log(x) on the negative side
+            # of x is taken out as for a known sign.
+            lx = log(x) if logx is None else logx
+            return log(abs_(c)) + ex * lx + EulerGamma - (ex * I * pi if _re_negative(cdir) else Integer(0))
         term = _log_term(arg, x, logx)
+        if c.is_negative is True and ex.is_integer is True and cdir.is_negative is True:
+            # not SymPy's: a negative coefficient on the negative side of
+            # x, where log(c) and each log(x) have their I*pi (SymPy takes
+            # none out: limit(Ei(-x) - log(-x), x, 0, '-') is EulerGamma +
+            # 2*I*pi there, and EulerGamma)
+            return term - (ex + 1) * I * pi
+        if c.is_positive is True and ex.is_integer is True and cdir.is_negative is True:
+            return term - ex * I * pi
         return term - (I * pi if _re_negative(direction) else Integer(0))
     assert isinstance(f, DefinedFunction)
     return _generic_leading_term(f, x, logx)

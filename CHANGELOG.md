@@ -4343,6 +4343,121 @@ remove public functions. Breaking changes are listed here when they happen.
   (the 0 was dropped), two bounds under `zoo` combine, and
   `mul(x, AccumBounds(0, 1), oo)` is `x*AccumBounds(0, oo)` in every
   order (`x*oo*AccumBounds(0, 1)` kept `oo*x` apart).
+- **`Ei` of a real argument of either sign: a wrong imaginary part.**
+  `definite_integral((exp(a*x) - 1)/x, (x, 0, 1))` with a real `a` was
+  `Ei(a) - log(a) - EulerGamma`, which has the imaginary part `-pi` for
+  `a < 0` (`-1.319 - 3.14159*I` at `a = -2` for `-1.31926335616954`);
+  SymPy 1.14 gives the same. `Ei` is real on both half-lines,
+  `EulerGamma + log(Abs(z)) + ...` at 0, where the rules ported from
+  SymPy wrote `log(z)` whatever the sign. Three places:
+  - the leading term and the series of `Ei(c*x**e)` at `x = 0` with a
+    real coefficient `c` whose sign is not known take `log(Abs(c))`
+    (`functions/_leading_terms.py`, `functions/_series_rules.py`):
+    `limit(Ei(a*x) - log(x), x, 0, '+')` is `log(Abs(a)) + EulerGamma`
+    (it was `log(a) + EulerGamma`). On the negative side of `x` the
+    `I*pi` of each `log(x)` is taken out, also for a known sign:
+    `limit(Ei(-x) - log(-x), x, 0, '-')` is `EulerGamma` (it was, and is
+    in SymPy, `EulerGamma + 2*I*pi`);
+  - `hyperexpand(hyper((1, 1), (2, 2), a))` for a real or a negative
+    symbol `a` is `(Ei(a) - log(Abs(a)) - EulerGamma)/a` (it was `(Ei(a)
+    - log(a) - EulerGamma)/a`, off by `I*pi/a` for `a < 0`, as in SymPy;
+    a complex symbol keeps the formula of the table). Through the
+    Mellin method this gave `Integral((exp(a*x) - 1)/x, (x, -1, 1))` the
+    imaginary part `-pi` under `a < 0`;
+  - the isolated values (`sympy_extras._special_values`): the zeros of
+    the arguments of `Ei`, `Ci`, `Chi` and `expint`, and `li` at 1, are
+    candidates as those of a logarithm: `Integral((exp(a*t) - exp(2*a*t))
+    /t, (t, 0, 1))`, `Ei(a) - Ei(2*a) + log(2)`, has its case `0` at `a
+    = 0`, where the formula is `nan`.
+  The integral is now `Piecewise((0, Eq(a, 0)), (Ei(a) - log(Abs(a)) -
+  EulerGamma, True))`; the ranges `(0, 2)`, `(-1, 0)`, and
+  `(1 - exp(-a*x**2))/x` follow. The values with `Ci`, `Chi`, `Si`,
+  `Shi` (`(cos(a*x) - 1)/x`, `(cosh(a*x) - 1)/x`, `sin(a*x)/x`,
+  `sinh(a*x)/x`) were right on both sides: `Ci(a) - log(a)` and `Chi(a)
+  - log(a)` are even, the `I*pi` of the two terms cancelling.
+- `sympy_extras.integrals`: the **open cases of the definite integrals
+  with real parameters** (sympy-extras#53).
+  - *An end of the range with parameters.* `definite_integral(1/(t**2 -
+    a), (t, 0, b))` with real `a` and `b` came back unevaluated: the
+    regions of the space of the parameters needed rational or infinite
+    ends. `parameterspace.parameter_space` takes ends which are
+    polynomials in the parameters: the values of the singular
+    polynomials at such an end are walls (also those of a polynomial
+    without parameters), and so is the difference of the two ends, where
+    the range turns round. In a region where the ends are the other way
+    round the value is minus the integral from the upper end, and the
+    quadrature it is compared with is that of this orientation. The
+    integral is now `atan(b/sqrt(-a))/sqrt(-a)` under `((a < 0) & Ne(b,
+    0)) | (Ne(b, 0) & (a - b**2 > 0))` and `0` at `b = 0`; where the pole
+    `sqrt(a)` lies in the closed range (`b**2 >= a > 0`, and `a = 0`) the
+    integral diverges and has no case: no principal value is given
+    unless `principal_value=True` asks for it, as before. These regions
+    are tried only when the methods on the range as it is given have no
+    value (`conditional_integral`), so that no value which was found
+    before changes.
+  - *Square roots of cubics with a complex pair of roots.*
+    `elliptic.elliptic_integral` had Byrd–Friedman 240 and 241 for a
+    cubic with a rational factorisation only, and no value when the
+    side of the middle of the cosine map on which an end lies was not
+    settled: `1/sqrt(t**3 - 1)` over `(c, oo)` with `c > 1` and
+    `1/sqrt(t**3 - r**3)` over `(2, 3)` with `r < 2` are now written in
+    the one form which holds on both sides, `g*(F(acos(t0) | m) -
+    F(acos(t1) | m))` with the amplitude in `(0, pi)`. A range on which
+    the radicand is negative or changes its sign is cut at the real
+    roots, the principal root of a negative radicand being `I` times the
+    root of its opposite (`1/sqrt(t**3 - 8)` over `(0, 3)`, `1/sqrt(t*(t
+    - 1)*(t - 2))` over `(1/2, 3)`, which came back unevaluated;
+    `elliptic_integral` returned `None` on such a range, and now returns
+    a complex value). A
+    binomial cubic `c*t**3 + alpha*a + beta`, which has no factor over
+    the rational functions of the parameter, is reduced in each cell of
+    the line of `a` at its real cube root, the positive `r` with `r**3
+    = +-(alpha*a + beta)/c` (`definite._ParameterCases
+    ._cube_root_candidates`): `1/sqrt(t**3 - a)` over `(2, 3)` came back
+    unevaluated for `a < 27`, `1/sqrt(t**3 + a)` over `(0, oo)` for `a <
+    0`; both have their cells now, and `1/sqrt(t**3 - a)` over `(1, oo)`
+    no longer depends on the time left (under a short limit it was
+    `2*hyper((1/6, 1/2), (7/6,), a*exp_polar(2*I*pi))` under `Abs(arg(a)
+    + pi) < pi`, which no real `a` satisfies). These candidates are
+    tried in the cells which the other methods left without a value,
+    with an eighth of the time limit each whatever the methods took, and
+    the cuts are given their sixteenth. A general cubic in a parameter
+    without a rational factor (`t**3 + t + a`) is still not reduced.
+  - *`1/sqrt(a - cos(t))` for `a <= 1`.* A function of `cos(x)` alone
+    under a square root over a range within `[0, pi]` with rational
+    cosines at its ends is the algebraic integral in `u = cos(x)`
+    (`elliptic.cosine_substitution`), whose cases on the line of the
+    parameter are those of the position of the zeros of the radicand
+    against the range. `definite_integral(1/sqrt(a - cos(t)), (t, 0,
+    pi))` had the case `a > 1` alone; it is now `-2*I*elliptic_k(2/(1 -
+    a))/sqrt(1 - a)` for `a < -1` (the radicand is negative), `sqrt(2)
+    *elliptic_k((1 + a)/2) - sqrt(2)*I*elliptic_k((1 - a)/2)` for `-1 <
+    a < 1` (it changes its sign at `acos(a)`: the real part is the
+    integral over the part of the range where it is positive),
+    `2*elliptic_k(2/(a + 1))/sqrt(a + 1)` for `a > 1`, `oo` at `a = 1`
+    and `-oo*I` at `a = -1`. Without parameters `elliptic_integral`
+    takes the same route (`1/sqrt(1/2 - cos(t))` over `(0, pi)`).
+  - *A cut of the line at which the integral of a root diverges* gets
+    the infinity it diverges to when the integrand keeps one sign or
+    one imaginary direction there (`oo` for `1/sqrt(t**3 + a)` over `(0,
+    oo)` at `a = 0`); a divergence of both signs has no case, and a
+    rational integrand keeps its unevaluated integral at such a cut
+    (`1/(t**2 - a)` over `(0, 1)` at `a = 1`), as before.
+  - *The value at a cut where no neighbour has one.*
+    `log(t**2 - a*t + 1)/(t + 1)**2` over `(0, oo)` had at `a = 2` the
+    case `2*Subs(Derivative(hyper((1, 2), (_beta + 1,), -1), _beta),
+    _beta, 1) - 1 + log(2)`, a value of the methods at the cut which has
+    no number and was not checked against the quadrature (it is 0). A
+    cut is now given the antiderivative of `log(P)*R` by parts at the
+    cut between the singular points inside the range, then the limits
+    of the values of the neighbouring cells, each compared with the
+    quadrature at the cut: the case is `0`. A value of a neighbour which
+    does not say that it is finite at the cut (an elliptic integral) is
+    a candidate there when its number is.
+  - Regression tests of their own for three integrals fixed earlier
+    without one: `log(t**2 + a)/(t + 1)**3` and `log(t**2 + a)/(t**2 +
+    b)` over `(0, oo)`, and the cases of `1/sqrt(t**3 - a)` over `(1,
+    oo)`.
 - `sympy_extras.integrals`: the **cases of several real parameters**
   (sympy-extras#53). `definite_integral(1/(a*t + b), (t, 0, 1))` with
   real `a` and `b` was `log((a + b)/b)/a` for every `a` and `b` (`I*pi`

@@ -190,3 +190,19 @@ def test_degenerate_points_are_candidates_of_their_own() -> None:
 
 def test_zeros_under_nested_powers() -> None:
     assert special_points(log(sqrt((a - b)**2)), [a, b]) == [{a: b}]
+
+
+def test_logarithmic_singularities_of_exponential_integrals() -> None:
+    # the bug: Ei(a) - Ei(2*a) + log(2), the value of Integral((exp(a*t) -
+    # exp(2*a*t))/t, (t, 0, 1)), had no case at a = 0, where it is nan
+    # (oo - oo): the zeros of the arguments of Ei, Ci, Chi and expint, and
+    # li at 1, are candidates as those of a logarithm
+    from sympy_extras.core import Integer as _Integer, Symbol as _Symbol
+    from sympy_extras.functions import Chi, Ci, Ei, expint, li, log as _log
+    from sympy_extras._special_values import special_points as _special_points, undefined_at as _undefined_at
+    c = _Symbol('c', real=True)
+    assert _special_points(Ei(c) - Ei(2 * c) + _log(_Integer(2)), [c]) == [{c: _Integer(0)}]
+    assert _undefined_at(Ei(c) - Ei(2 * c), {c: _Integer(0)})
+    assert _special_points(Ci(c - 1) - Chi(c - 1), [c]) == [{c: _Integer(1)}]
+    assert _special_points(expint(_Integer(1), c + 2) - expint(_Integer(1), 2 * c + 4), [c]) == [{c: _Integer(-2)}]
+    assert _special_points(li(c) - li(c**2), [c]) == [{c: _Integer(-1)}, {c: _Integer(1)}]

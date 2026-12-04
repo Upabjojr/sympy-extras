@@ -209,7 +209,23 @@ def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         # series of expint(2, x) complex)
         from sympy_extras.functions.elementary.complexes import PolarLift
         from sympy_extras.functions.elementary.exponential import ExpPolar
-        negative = z.is_negative is True and not z.has(ExpPolar, PolarLift)
+        polar = z.has(ExpPolar, PolarLift)
+        negative = z.is_negative is True and not polar
+        c = z.as_leading_term(x, cdir=cdir).as_coeff_exponent(x)[0]
+        if (not negative and not polar and c.is_extended_real is True and c.is_nonnegative is not True
+                and c.is_negative is not True):
+            # not SymPy's: a real coefficient whose sign is not known (a*x
+            # with a real a). Ei is real on both half-lines, where Shi(z)
+            # + Chi(z) has the I*pi of log(c) for a negative c: the
+            # expansion is the one of a positive coefficient with Abs(c)
+            # under the logarithm (the bug: the limit of Ei(a*x) - log(x)
+            # at 0 was EulerGamma + log(a) for every real a, and
+            # Integral((exp(a*x) - 1)/x, (x, 0, 1)) came out as Ei(a) -
+            # log(a) - EulerGamma, off by I*pi for a < 0; SymPy 1.14 has
+            # the same)
+            from sympy_extras.functions.elementary.complexes import abs_
+            from sympy_extras.functions.elementary.exponential import log
+            return _ns(Shi(z) + Chi(z) - log(c) + log(abs_(c)), x, n, logx)
         g = Shi(z) + Chi(z) - I * pi if negative else Shi(z) + Chi(z)
         return _ns(g, x, n, logx)
     return _generic(f, x, n, logx)

@@ -310,12 +310,15 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
         except (BasePolynomialError, ValueError, TypeError):
             return None
         in_x.append(poly)
+        if singular:
+            # (a zero of a polynomial without parameters crosses an end
+            # with parameters too)
+            for end in (a, b):
+                if end != oo and end != -oo and (end.free_symbols or e.free_symbols - {x}):
+                    cuts.append(e.subs(x, end))
         if not e.free_symbols - {x}:
             continue
         if singular:
-            for end in (a, b):
-                if end != oo and end != -oo:
-                    cuts.append(e.subs(x, end))
             if poly.degree() >= 2:
                 cuts.append(_expression(poly.discriminant()))
             if refine:
@@ -331,6 +334,9 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
         for second in in_x[i + 1:]:
             if (first.as_expr().free_symbols | second.as_expr().free_symbols) - {x}:
                 cuts.append(_expression(first.resultant(second)))
+    if (a.free_symbols or b.free_symbols) and not infinite:
+        # the ends meet, and the range turns round
+        cuts.append(b - a)
     return cuts, [e for e in critical if e.has(x)]
 
 
@@ -486,7 +492,9 @@ def _more_samples(region: Region, parameters: Sequence[Symbol], factors: Sequenc
 def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[Symbol],
                     statements: Sequence[Boolean], refine: bool = False) -> Optional[ParameterSpace]:
     """The space of the real ``parameters`` of ``Integral(f, (x, a,
-    b))`` (numbers or infinities for ends) cut where a singularity of
+    b))`` (rational numbers, infinities or polynomials in the parameters
+    with rational coefficients for ends: where two such ends meet is a
+    wall too, the range turning round there) cut where a singularity of
     ``f`` enters or leaves the range, where two of them meet or one goes
     to infinity, and at the bounds of the polynomial ``statements`` (the
     assumptions, each of which holds in the whole of a region or nowhere
@@ -513,12 +521,16 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
     [((-1, 1, 1), {a: 1, b: -1}), ((1, 1, 1), {a: 1, b: 1/5}), ((1, -1, 1), {a: 1, b: 1})]
     >>> parameter_space(x**a/(x + b), x, Integer(0), oo, [a, b], []) is None
     True
+    >>> parameter_space(1/(x**2 - a), x, Integer(0), b, [a, b], []).factors
+    [a, a - b**2, b]
     """
     gens = sorted(parameters, key=lambda p: p.name)
-    if a.free_symbols | b.free_symbols or not gens or f.free_symbols - {x} - set(gens):
+    if not gens or (f.free_symbols | a.free_symbols | b.free_symbols) - {x} - set(gens) \
+            or a.has(x) or b.has(x):
         return None
     for end in (a, b):
-        if end != oo and end != -oo and not isinstance(end, Rational):
+        if end != oo and end != -oo and not isinstance(end, Rational) \
+                and (not end.free_symbols or _factors(end, gens) is None):
             return None
     found = _cut_polynomials(f, x, a, b, gens, refine)
     bounds = _statement_polynomials(statements, gens)

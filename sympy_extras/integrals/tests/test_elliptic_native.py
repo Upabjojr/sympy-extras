@@ -108,7 +108,12 @@ def test_trigonometric_forms() -> None:
 
 
 def test_refusals() -> None:
-    assert elliptic_integral(1 / sqrt(x * (1 - x) * (4 - x)), x, 0, 2) is None
+    # (a range which crosses a root was refused before sympy-extras#53:
+    # K(1/4) - I*(K(3/4) - F(asin(sqrt(6)/3) | 3/4)))
+    found = elliptic_integral(1 / sqrt(x * (1 - x) * (4 - x)), x, 0, 2)
+    assert found is not None
+    expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u * (1 - u) * (4 - u)), [0, 1, 2]))
+    assert abs(_value(found.value) - expected) < 1e-7
     assert elliptic_integral(x / sqrt(x**3 + 1), x, 0, oo) is None
     assert elliptic_integral(1 / sqrt(-(x**2 + 1) * (x**2 + 4)), x, 0, 1) is None
     missing: Optional[object] = elliptic_integral(1 / sqrt(x**5 + 1), x, 0, 1)

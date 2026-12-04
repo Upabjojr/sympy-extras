@@ -230,7 +230,14 @@ against the quadrature at the sample of every one of its cells; the
 walls on which a parameter is a polynomial in the others are integrals
 with one parameter less, and a value which holds on a wall between two
 regions is not split there. A value of the methods on the whole space
-is returned only in the regions where the quadrature confirms it.
+is returned only in the regions where the quadrature confirms it. An
+end of the range may be a polynomial in the parameters when the methods
+on the range as it is given have no value: where a singularity crosses
+such an end and where the two ends meet are walls too, and in a region
+where the ends are the other way round the value is minus the integral
+from the upper end (`1/(x**2 - u)` over `(0, v)` is
+`atan(v/sqrt(-u))/sqrt(-u)` for `u < 0` or `u > v**2`, with `v != 0`;
+for `v**2 >= u >= 0` the pole is in the range and there is no case).
 
 ```python
 >>> u, v = symbols('u v', real=True)
@@ -472,7 +479,17 @@ The driver tries, after the Mellin method and the residues:
   1))/sqrt(a - 1)` for `a > 1`), and with a real parameter the cells of
   its line try the reduction under their own relations
   (`1/sqrt((1 - x**2)*(1 - a*x**2))` over `(0, 1)` is `elliptic_k(a)`
-  for `0 < a < 1`).
+  for `0 < a < 1`). A range on which the radicand is negative or changes
+  its sign is cut at its real roots, the root of a negative radicand
+  being the principal one; a function of `cos(x)` alone over a range
+  within `[0, pi]` is the algebraic integral in `u = cos(x)`
+  (`cosine_substitution`), which gives `1/sqrt(a - cos(x))` over `(0,
+  pi)` its cases for `a <= 1` (`sqrt(2)*elliptic_k((1 + a)/2) -
+  sqrt(2)*I*elliptic_k((1 - a)/2)` for `-1 < a < 1`, `oo` at `a = 1`);
+  a cubic with a complex pair of roots and an end in a parameter is
+  written with the amplitude `acos(...)` in `(0, pi)` (Byrd–Friedman
+  240.00, 241.00), and a binomial cubic `x**3 - a` is reduced in each
+  cell of the line of `a` at its real cube root.
 - **Elliptic kernels** (`sympy_extras.integrals.elliptickernels`):
   `p(x)*elliptic_k(c*x) + q(x)*elliptic_e(c*x)` with polynomials `p` and
   `q` over a finite range, from the antiderivative `A*K + B*E` with

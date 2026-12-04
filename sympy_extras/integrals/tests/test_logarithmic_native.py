@@ -10,13 +10,16 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
-from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core import EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import Piecewise, atan, log
+from sympy_extras.core.logic import true
+from sympy_extras.core.relational import eq
+from sympy_extras.functions import Ei, Piecewise, atan, exp, log
+from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.integrals.antiderivative import antiderivative
-from sympy_extras.integrals.definite import definite_integral
+from sympy_extras.integrals.definite import _parameter_cases, conditional_integral, definite_integral
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
                                                 rational_antiderivative)
@@ -180,6 +183,51 @@ def test_log_quadratic_with_a_linear_term() -> None:
 
     _check(value, lambda u, c: mpmath.log(u * u - c * u + 1) / (u + 1)**2, (0, mpmath.inf),
            _points((-5, 1), (-21, 10), (-19, 10), (-1, 1), (0, 1), (1, 1), (19, 10), (21, 10), (3, 1)), zeros)
+    # #53: at a = 2, where the two zeros meet at t = 1 and the values of
+    # both neighbouring cells divide by zero, the case was 2*Subs(Derivative(
+    # hyper((1, 2), (_beta + 1,), -1), _beta), _beta, 1) - 1 + log(2), a
+    # value of the methods at the cut which has no number and was not
+    # checked; the antiderivative by parts at the cut gives 0 (the
+    # quadrature cut at t = 1: -4e-33), and 2 at a = -2
+    assert value.subs(a, 2) == 0
+    assert value.subs(a, -2) == 2
+    with mpmath.workdps(30):
+        assert abs(mpmath.quad(lambda u: mpmath.log((u - 1)**2) / (u + 1)**2, [0, 1, 2, mpmath.inf])) < 1e-25
+
+
+def test_cut_of_the_line_with_a_logarithm() -> None:
+    # #53: the value at a cut of the line of the parameter by the
+    # antiderivative by parts at the cut, between the singular points
+    # inside the range
+    line = _parameter_cases(log(t**2 - a * t + 1) / (t + 1)**2, t, Integer(0), oo, None)
+    assert line is not None and line.line.cuts == [Integer(-2), Integer(2)]
+    line.classify()
+    cuts = [state for state in line.states if state.cell.point is not None]
+    assert [state.cell.point for state in cuts] == [Integer(-2), Integer(2)]
+    assert all(state.divergent is False for state in cuts)
+    for state, expected in zip(cuts, (Integer(2), Integer(0))):
+        cut = state.cell.point
+        assert cut is not None
+        candidates = list(line._cut_candidates(state, cut))
+        assert candidates and candidates[0] == expected
+        assert line.agrees(state, candidates[0])
+
+
+def test_log_quadratic_over_a_cube() -> None:
+    # #53: Integral(log(t**2 + a)/(t + 1)**3, (t, 0, oo)) came back
+    # unevaluated in every cell of the real parameter (fixed in 872cdb4
+    # without a test of its own): complex for a < 0, where the argument
+    # of the logarithm changes its sign at sqrt(-a), with the cases a = -1
+    # (the zero at the pole of the antiderivative) and a = 0
+    value = definite_integral(log(t**2 + a) / (t + 1)**3, (t, 0, oo))
+    _check(value, lambda u, c: mpmath.log(u * u + c) / (u + 1)**3, (0, mpmath.inf),
+           _points((-5, 1), (-3, 2), (-11, 10), (-1, 1), (-9, 10), (-1, 2), (-1, 10), (0, 1), (1, 10), (1, 1), (7, 1)),
+           lambda c: [mpmath.sqrt(-c)] if c < 0 else [])
+    assert value.subs(a, 0) == -1
+    found = _value_at(value, Integer(1))
+    assert found is not None and abs(found - (mpmath.pi / 4 - mpmath.mpf(1) / 2)) < 1e-12
+    found = _value_at(value, Integer(-1))
+    assert found is not None and abs(found - 3j * mpmath.pi / 8) < 1e-12
 
 
 def test_log_of_a_quadratic_in_the_parameter() -> None:
@@ -194,3 +242,36 @@ def test_log_of_a_quadratic_in_the_parameter() -> None:
 
     _check(value, lambda u, c: mpmath.log(u * u + c * u + c) / (u + 1)**2, (0, mpmath.inf),
            _points((-3, 1), (-1, 2), (1, 2), (2, 1), (39, 10), (41, 10), (7, 1)), zeros)
+
+
+def test_exponential_integral_with_a_parameter_of_either_sign() -> None:
+    # the bug: Integral((exp(a*x) - 1)/x, (x, 0, 1)) with a real a was
+    # Ei(a) - log(a) - EulerGamma, which has the imaginary part -pi for
+    # a < 0 (-1.319 - 3.14159*I at a = -2 for -1.31926335616954): the limit
+    # of the antiderivative Ei(a*x) - log(x) at 0 was taken as for a > 0.
+    # The same on other ranges, and with the 2F2 of the Mellin method on
+    # the negative axis (the range (-1, 1) had the imaginary part -pi)
+    cases: list[tuple[Expr, tuple[int, int], Callable[[mpmath.mpf, mpmath.mpf], mpmath.mpf], list[int]]] = [
+        ((exp(a * t) - 1) / t, (0, 1), lambda u, c: mpmath.expm1(c * u) / u, [0, 1]),
+        ((exp(a * t) - 1) / t, (0, 2), lambda u, c: mpmath.expm1(c * u) / u, [0, 2]),
+        ((exp(a * t) - 1) / t, (-1, 0), lambda u, c: mpmath.expm1(c * u) / u, [-1, 0]),
+        ((1 - exp(-a * t**2)) / t, (0, 1), lambda u, c: -mpmath.expm1(-c * u * u) / u, [0, 1]),
+        ((exp(a * t) - exp(2 * a * t)) / t, (0, 1), lambda u, c: (mpmath.exp(c * u) - mpmath.exp(2 * c * u)) / u, [0, 1])]
+    for f, (lower, upper), kernel, nodes in cases:
+        value = definite_integral(f, (t, lower, upper))
+        for point in _points((-2, 1), (-1, 2), (0, 1), (1, 2), (3, 1)):
+            c = _float(point)
+            expected = mpmath.quad(lambda u: kernel(u, c), nodes)
+            found = _value_at(value, point)
+            assert found is not None, (f, lower, upper, point, value)
+            assert abs(found - complex(expected)) < 1e-8 * (1 + abs(expected)), (f, lower, upper, point, found)
+    assert definite_integral((exp(a * t) - 1) / t, (t, 0, 1)) == Piecewise(
+        (Integer(0), eq(a, 0)), (Ei(a) - log(abs_(a)) - EulerGamma, true))
+    # across 0, where the two halves are those of a negative parameter
+    found_ = conditional_integral((exp(a * t) - 1) / t, t, Integer(-1), Integer(1), [a < 0])
+    assert found_ is not None
+    for point in _points((-2, 1), (-1, 2)):
+        c = _float(point)
+        expected = mpmath.quad(lambda u: mpmath.expm1(c * u) / u, [-1, 0, 1])
+        number = numeric_value(found_.value.subs(a, point), 100)
+        assert number is not None and abs(complex(number) - complex(expected)) < 1e-8

@@ -5,19 +5,21 @@ are compared with mpmath's quadrature, the classical ones with
 Byrd–Friedman 610-611 and Gradshteyn–Ryzhik 6.141-6.148."""
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 import mpmath
 
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import diff
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import nan, zoo
-from sympy_extras.functions import Piecewise, cos, elliptic_e, elliptic_k, exp_polar
+from sympy_extras.functions import Piecewise, cos, elliptic_e, elliptic_k, exp_polar, sin
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.integrals.definite import _parameter_cases, _with_principal_forms, definite_integral
-from sympy_extras.integrals.elliptic import elliptic_integral
+from sympy_extras.integrals.elliptic import cosine_substitution, elliptic_integral
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
 from sympy_extras.integrals.integral import Integral
 
@@ -168,10 +170,182 @@ def test_binomial_radicands_with_a_parameter() -> None:
 def test_cosine_under_a_root() -> None:
     # #53: Integral(1/sqrt(a - cos(t)), (t, 0, pi)) came back unevaluated:
     # at the half angle it is 2*K(-2/(a - 1))/sqrt(a - 1) for a > 1
+    # (for a <= 1 the radicand is not positive on the whole range: the
+    # cases are those of the algebraic integral in u = cos(t). It came
+    # back unevaluated there: for -1 < a < 1 the radicand changes its
+    # sign at acos(a) and the value is sqrt(2)*K((1 + a)/2) -
+    # sqrt(2)*I*K((1 - a)/2), the real part being the integral over the
+    # part of the range where the radicand is positive; for a < -1 it is
+    # negative everywhere; at a = 1 and a = -1 the integral diverges, to
+    # oo and to -oo*I)
     value = definite_integral(1 / sqrt(a - cos(t)), (t, 0, pi))
-    _check(value, lambda u, c: 1 / mpmath.sqrt(c - mpmath.cos(u)), lambda c: [0, mpmath.pi],
-           _points((2, 1), (11, 10), (5, 1), (17, 1)), _points((1, 2), (1, 1)))
+    _check(value, lambda u, c: 1 / mpmath.sqrt(c - mpmath.cos(u)),
+           lambda c: [0, mpmath.acos(c), mpmath.pi] if abs(c) < 1 else [0, mpmath.pi],
+           _points((2, 1), (11, 10), (5, 1), (17, 1), (9, 10), (1, 2), (0, 1), (-1, 3), (-9, 10), (-11, 10), (-7, 1)),
+           _points((1, 1), (-1, 1)))
+    assert value.subs(a, 1) == oo and value.subs(a, -1) == -oo * I
+    for point in _points((1, 2), (-1, 3)):
+        c = _float(point)
+        found_ = _value_at(value, point)
+        assert found_ is not None
+        expected = complex(mpmath.sqrt(2) * mpmath.ellipk((1 + c) / 2), -mpmath.sqrt(2) * mpmath.ellipk((1 - c) / 2))
+        assert abs(found_ - expected) < 1e-12
+        # the real part: the integral where the radicand is positive
+        positive = mpmath.quad(lambda u: 1 / mpmath.sqrt(c - mpmath.cos(u)), [mpmath.acos(c), mpmath.pi])
+        assert abs(found_.real - positive) < 1e-7
     found = elliptic_integral(1 / sqrt(a - cos(t)), t, 0, pi)
     assert found is not None and found.condition == (a - 1 > 0)
     assert found.value == 2 * elliptic_k(-2 / (a - 1)) / sqrt(a - 1)
     assert elliptic_integral(1 / sqrt(a - cos(t)), t, 0, pi, [a < 0]) is None
+
+
+def _elliptic_number(f: Expr, lower: Expr, upper: Expr, assumptions: Sequence[Boolean],
+                     values: Mapping[Basic, Basic]) -> complex:
+    found = elliptic_integral(f, t, lower, upper, list(assumptions))
+    assert found is not None and found.condition is true, (f, lower, upper)
+    return _number(as_expr(found.value.subs(values)))
+
+
+def test_radicand_which_changes_its_sign() -> None:
+    # #53: a range on which the radicand is negative or changes its sign
+    # had no reduction (Integral(1/sqrt(t**3 - 8), (t, 0, 3)) came back
+    # unevaluated): cut at the real roots, the principal root of a
+    # negative radicand being I times the root of its opposite
+    r = Symbol('r', positive=True)
+    cases: list[tuple[Expr, Expr, Expr, Callable[[mpmath.mpf], mpmath.mpc], list[float]]] = [
+        (1 / sqrt(t**3 - 8), Integer(0), Integer(1), lambda u: 1 / mpmath.sqrt(u**3 - 8), [0, 1]),
+        (1 / sqrt(t**3 - 8), Integer(0), Integer(3), lambda u: 1 / mpmath.sqrt(u**3 - 8), [0, 2, 3]),
+        (1 / sqrt(t**3 - 8), Integer(1), oo, lambda u: 1 / mpmath.sqrt(u**3 - 8), [1, 2, 12, mpmath.inf]),
+        (sqrt(t**3 - 8), Integer(0), Integer(3), lambda u: mpmath.sqrt(u**3 - 8), [0, 2, 3]),
+        (1 / sqrt(t * (t - 1) * (t - 2)), Rational(1, 2), Integer(3),
+         lambda u: 1 / mpmath.sqrt(u * (u - 1) * (u - 2)), [0.5, 1, 2, 3]),
+        (1 / sqrt(t * (t - 1) * (t - 2)), Rational(5, 4), Rational(7, 4),
+         lambda u: 1 / mpmath.sqrt(u * (u - 1) * (u - 2)), [1.25, 1.75]),
+        # two roots of negative numbers: I**2
+        (1 / (sqrt(t - 1) * sqrt(t**2 - 4)), Integer(0), Integer(3),
+         lambda u: 1 / (mpmath.sqrt(u - 1) * mpmath.sqrt(u * u - 4)), [0, 1, 2, 3])]
+    for f, lower, upper, kernel, nodes in cases:
+        expected = complex(mpmath.quad(kernel, nodes))
+        found = _elliptic_number(f, lower, upper, [], {})
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (f, lower, upper, found, expected)
+    # a root in a parameter, placed by the assumptions
+    for assumptions, c, nodes in (([r > 2, r < 3], Rational(5, 2), [2.0, 2.5, 3.0]), ([r > 3], Integer(4), [2.0, 3.0])):
+        number = _float(c)
+        expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 - number**3), nodes))
+        found = _elliptic_number(1 / sqrt(t**3 - r**3), Integer(2), Integer(3), assumptions, {r: c})
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (assumptions, found, expected)
+    # the root is not placed against the range: no value
+    assert elliptic_integral(1 / sqrt(t**3 - r**3), t, 2, 3) is None
+
+
+def test_cubic_with_a_complex_pair_and_symbolic_ends() -> None:
+    # #53: Byrd–Friedman 240.00 and 241.00 with an end (or the real root)
+    # in a parameter had no value, the side of the middle of the cosine
+    # map on which the end lies being undecided (Integral(1/sqrt(t**3 -
+    # 1), (t, c, oo)) with c > 1 came back unevaluated): one form with
+    # the amplitude acos(...) in (0, pi)
+    c = Symbol('c', real=True)
+    r = Symbol('r', positive=True)
+    for at in (Rational(3, 2), Integer(5)):
+        number = _float(at)
+        expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 - 1), [number, number + 10, mpmath.inf]))
+        found = _elliptic_number(1 / sqrt(t**3 - 1), c, oo, [c > 1], {c: at})
+        assert abs(found - expected) < 1e-7, (at, found, expected)
+    expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 - 1), [2, 7]))
+    assert abs(_elliptic_number(1 / sqrt(t**3 - 1), Integer(2), c, [c > 2], {c: Integer(7)}) - expected) < 1e-9
+    for at in (Rational(2, 3), Rational(3, 2)):
+        number = _float(at)
+        expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 - number**3), [2, 3]))
+        found = _elliptic_number(1 / sqrt(t**3 - r**3), Integer(2), Integer(3), [r < 2], {r: at})
+        assert abs(found - expected) < 1e-9, (at, found, expected)
+    expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 + 8), [2, 3]))
+    assert abs(_elliptic_number(1 / sqrt(t**3 + r**3), Integer(2), Integer(3), [], {r: Integer(2)}) - expected) < 1e-9
+
+
+def test_cosine_substitution() -> None:
+    # #53: a function of cos(x) under a root whose radicand is not
+    # positive on the range (Integral(1/sqrt(1/2 - cos(t)), (t, 0, pi))
+    # came back unevaluated)
+    assert cosine_substitution(sin(t) / sqrt(2 - cos(t)), t, Integer(0), pi) is None
+    assert cosine_substitution(1 / sqrt(2 - cos(t)), t, Integer(0), 2 * pi) is None
+    assert cosine_substitution(1 / sqrt(2 - cos(t)), t, Integer(-1), Integer(1)) is None
+    for number in (Rational(1, 2), Rational(-1, 3), Integer(-3), Rational(9, 10)):
+        c = _float(number)
+        nodes = [0, mpmath.acos(c), mpmath.pi] if abs(c) < 1 else [0, mpmath.pi]
+        for f, kernel in ((1 / sqrt(number - cos(t)), lambda u: 1 / mpmath.sqrt(c - mpmath.cos(u))),
+                          (sqrt(number - cos(t)), lambda u: mpmath.sqrt(c - mpmath.cos(u)))):
+            expected = complex(mpmath.quad(kernel, nodes))
+            found = _elliptic_number(f, Integer(0), pi, [], {})
+            assert abs(found - expected) < 1e-6 * (1 + abs(expected)), (f, found, expected)
+    c = mpmath.mpf(1) / 4
+    for lower, upper, nodes in ((pi / 3, pi, [mpmath.pi / 3, mpmath.acos(c), mpmath.pi]),
+                                (Integer(0), pi / 2, [0, mpmath.acos(c), mpmath.pi / 2])):
+        expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(c - mpmath.cos(u)), nodes))
+        found = _elliptic_number(1 / sqrt(Rational(1, 4) - cos(t)), lower, upper, [], {})
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (lower, upper, found, expected)
+
+
+def test_binomial_cubic_at_its_real_cube_root() -> None:
+    # #53: Integral(1/sqrt(t**3 - a), (t, 2, 3)) came back unevaluated
+    # for a < 27 (but at the cuts), t**3 - a having no factor over the
+    # rational functions of a: in each cell of the line the real root is
+    # the cube root of a positive number, with a complex pair
+    line = _parameter_cases(1 / sqrt(t**3 - a), t, Integer(2), Integer(3), None)
+    assert line is not None and line.line.cuts == [Integer(0), Integer(8), Integer(27)]
+    line.classify()
+    intervals = [state for state in line.states if state.cell.point is None]
+    assert len(intervals) == 4 and all(state.divergent is False for state in intervals)
+    for state in intervals:
+        candidates = list(line._cube_root_candidates(state))
+        assert len(candidates) == 1, state.cell
+        assert line.agrees(state, candidates[0]), state.cell
+        for point in state.cell.samples[:2]:
+            number = _float(point)
+            root = mpmath.cbrt(number) if number > 0 else -mpmath.cbrt(-number)
+            nodes = [2, root, 3] if 2 < root < 3 else [2, 3]
+            expected = complex(mpmath.quad(lambda u: 1 / mpmath.sqrt(u**3 - number), nodes))
+            found = _number(candidates[0].subs(a, point))
+            assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (point, found, expected)
+    # another binomial: the cells of 2*t**3 - 3*a + 1 over (0, 2), in r**3 = +-(3*a - 1)/2
+    line = _parameter_cases(1 / sqrt(2 * t**3 - 3 * a + 1), t, Integer(0), Integer(2), None)
+    assert line is not None and line.line.cuts == [Rational(1, 3), Rational(17, 3)]
+    line.classify()
+    for state in line.states:
+        if state.cell.point is not None:
+            continue
+        candidates = list(line._cube_root_candidates(state))
+        assert len(candidates) == 1 and line.agrees(state, candidates[0]), state.cell
+
+
+def test_cube_root_radicand_over_the_half_line() -> None:
+    # #53: the cases of Integral(1/sqrt(t**3 - a), (t, 1, oo)) on the
+    # whole line of a real a (fixed in 872cdb4 with a test of the cells
+    # only; under a short time limit it came back as 2*hyper((1/6, 1/2),
+    # (7/6,), a*exp_polar(2*I*pi)) under Abs(arg(a) + pi) < pi, which no
+    # real a satisfies): real for a <= 1, complex for a > 1, where the
+    # radicand is negative below the cube root of a, with 2 at a = 0 and
+    # sqrt(pi)*gamma(1/6)/(3*gamma(2/3)) at a = 1
+    value = definite_integral(1 / sqrt(t**3 - a), (t, 1, oo))
+
+    def nodes(c: mpmath.mpf) -> list[mpmath.mpf]:
+        root = mpmath.cbrt(c) if c > 1 else mpmath.mpf(1)
+        return [mpmath.mpf(1), root, root + 10, mpmath.inf] if c > 1 else [mpmath.mpf(1), mpmath.mpf(11), mpmath.inf]
+
+    _check(value, lambda u, c: 1 / mpmath.sqrt(u**3 - c), nodes,
+           _points((-5, 1), (-1, 1), (-1, 10), (0, 1), (1, 10), (1, 2), (9, 10), (1, 1), (11, 10), (3, 1), (30, 1)))
+    found = _value_at(value, Integer(1))
+    assert found is not None
+    assert abs(found - complex(mpmath.sqrt(mpmath.pi) * mpmath.gamma(mpmath.mpf(1) / 6)
+                               / (3 * mpmath.gamma(mpmath.mpf(2) / 3)))) < 1e-9
+    found = _value_at(value, Integer(0))
+    assert found is not None and abs(found - 2) < 1e-12
+    # Integral(1/sqrt(t**3 + a), (t, 0, oo)) for a < 0 came back
+    # unevaluated: the cell by the cube root, complex below it
+    line = _parameter_cases(1 / sqrt(t**3 + a), t, Integer(0), oo, None)
+    assert line is not None and line.line.cuts == [Integer(0)]
+    line.classify()
+    assert [state.divergent for state in line.states] == [False, True, False]
+    candidates = list(line._cube_root_candidates(line.states[0]))
+    assert len(candidates) == 1 and line.agrees(line.states[0], candidates[0])
+    # at a = 0 the integral of t**(-3/2) diverges to oo
+    assert line._signed_divergence(Integer(0)) == oo

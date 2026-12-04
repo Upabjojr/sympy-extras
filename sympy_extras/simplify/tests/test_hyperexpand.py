@@ -229,3 +229,27 @@ def test_build_hypergeometric_formula_over_a_fraction_field_matches_sympy() -> N
         want = [e.subs(theirs.z, ours_z[0]) if ours_z else e for e in theirs.M]
         assert all(sympy.cancel(u - v) == 0 for u, v in zip(mine, want)), (ap, bq)
         assert len(mine) == len(want) and [str(e) for e in theirs.B] == _strs(ours.B)
+
+
+def test_2f2_with_the_exponential_integral_on_the_negative_axis() -> None:
+    # the bug: hyperexpand(hyper((1, 1), (2, 2), a)) for a real or a
+    # negative symbol a was (Ei(a) - log(a) - EulerGamma)/a, the formula of
+    # the table taken on the negative axis, where Ei is real and log(a)
+    # has I*pi: off by I*pi/a for a < 0 (SymPy 1.14 has the same). The
+    # function is entire: (Ei(a) - log(Abs(a)) - EulerGamma)/a on the line
+    import mpmath
+    from sympy_extras.core import Integer as _Integer, Rational as _Rational, Symbol as _Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.hyper import hyper as _hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand as _hyperexpand
+    a = _Symbol('a', real=True)
+    m = _Symbol('m', negative=True)
+    q = _Symbol('q', positive=True)
+    for symbol, values in ((a, (_Integer(-2), _Rational(-1, 3), _Rational(1, 2), _Integer(3))),
+                           (m, (_Integer(-2), _Rational(-1, 3))), (q, (_Rational(1, 2), _Integer(3)))):
+        closed = _hyperexpand(_hyper((1, 1), (2, 2), symbol))
+        assert not closed.has(_hyper((1, 1), (2, 2), symbol))
+        for value in values:
+            found = numeric_value(closed.subs(symbol, value), 100)
+            expected = mpmath.hyp2f2(1, 1, 2, 2, mpmath.mpf(value.p) / value.q)
+            assert found is not None and abs(complex(found) - complex(expected)) < 1e-12, (symbol, value, found)

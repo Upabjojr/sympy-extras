@@ -456,3 +456,37 @@ def test_scaled_bessel_helpers_of_an_order_which_tends_to_zero() -> None:
     # at an infinite argument the expansion of the helper, at the order 0 too
     assert limit(sqrt(x)*besselks(0, x), x, oo) == sqrt(pi/2)
     assert limit(sqrt(x)*besselis(0, x), x, oo) == 1/sqrt(2*pi)
+
+
+def test_ei_of_a_real_multiple_of_the_variable_at_zero() -> None:
+    # the bug: limit(Ei(a*x) - log(x), x, 0, '+') was EulerGamma + log(a)
+    # for a real a, right for a > 0 only (Ei is real on both half-lines,
+    # EulerGamma + log(Abs(a*x)) + ...; SymPy 1.14 has the same), so that
+    # Integral((exp(a*x) - 1)/x, (x, 0, 1)) came out as Ei(a) - log(a) -
+    # EulerGamma, off by I*pi for a < 0
+    from sympy_extras.core import EulerGamma, I, Integer, pi
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import exp, log
+    from sympy_extras.functions.elementary.complexes import abs_ as Abs
+    from sympy_extras.functions.special.error_functions import Ei
+    x = Symbol('x')
+    a = Symbol('a', real=True)
+    q = Symbol('q', positive=True)
+    m = Symbol('m', negative=True)
+    assert limit(Ei(a * x) - log(x), x, 0, '+') == log(Abs(a)) + EulerGamma
+    assert limit(Ei(q * x) - log(x), x, 0, '+') == log(q) + EulerGamma
+    assert limit(Ei(m * x) - log(x), x, 0, '+') == log(m) + EulerGamma - I * pi
+    # with other terms, through the series
+    assert limit(Ei(a * x) - log(x) + (1 - exp(a * x)) / x, x, 0, '+') == log(Abs(a)) + EulerGamma - a
+    assert Ei(a * x).series(x, 0, 2).removeO() == EulerGamma + log(Abs(a)) + log(x) + a * x
+    # on the negative side of x the logarithm of x has its I*pi (SymPy:
+    # EulerGamma + 2*I*pi for limit(Ei(-x) - log(-x), x, 0, '-'))
+    assert limit(Ei(a * x) - log(-x), x, 0, '-') == log(Abs(a)) + EulerGamma
+    assert limit(Ei(q * x) - log(-x), x, 0, '-') == log(q) + EulerGamma
+    assert limit(Ei(-x) - log(-x), x, 0, '-') == EulerGamma
+    assert limit(Ei(a * x**2) - 2 * log(-x), x, 0, '-') == log(Abs(a)) + EulerGamma
+    # against the function near 0 on both sides of a = 0
+    for value in (Integer(-2), Integer(3)):
+        found = numeric_value(limit(Ei(a * x) - log(x), x, 0, '+').subs(a, value), 30)
+        near = numeric_value(Ei(value / Integer(10)**6) + 6 * log(Integer(10)), 30)
+        assert found is not None and near is not None and abs(complex(found) - complex(near)) < 1e-4

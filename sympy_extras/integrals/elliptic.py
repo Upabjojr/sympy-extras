@@ -59,6 +59,20 @@ mirrors a pole of `R` at `t_p` to `-t_p`: a range containing the
 mirror image of a pole of the cell, but not the pole, is left alone
 (``None``), the two halves being divergent there.
 
+For `dx/\\sqrt{P}` alone the cosine map gives the one form
+`g\\,(F(\\arccos t_0 \\mid m) - F(\\arccos t_1 \\mid m))` with the amplitudes in
+`(0, \\pi)` (Byrd–Friedman 240.00, 241.00), which needs no sign of the
+images `t_0`, `t_1` of the ends: it is used when the assumptions do not
+settle them (an end or the real root in a parameter).
+
+A range on which the radicand is negative, or changes its sign, is cut
+at the real roots inside it; on each piece every square root of a
+negative factor is the principal one, `(-u)^{n/2} = i^n u^{n/2}` for
+`u > 0`, and the piece is `i^n` times an integral with a positive
+radicand. A function of `\\cos x` alone over a range within `[0, \\pi]`
+is the algebraic integral in `u = \\cos x`, `dx = -du/\\sqrt{1 - u^2}`
+(:func:`cosine_substitution`), whose radicand need not be positive.
+
 When no root is real, `P = \\lambda\\, ((x - p_1)^2 + q_1^2)((x - p_2)^2 + q_2^2)`
 is positive on the whole line, and the reduction of Byrd–Friedman 267
 maps the line onto `\\theta \\in (-\\pi/2, \\pi/2)`: the bilinear
@@ -164,7 +178,7 @@ from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, im
 from sympy_extras.functions.elementary.exponential import log
-from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, asin, sin
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, acos, asin, cos, sin
 from sympy_extras.functions.special.elliptic_integrals import (EllipticE, EllipticF, EllipticK, EllipticPi, elliptic_e,
                                                                elliptic_f, elliptic_k, elliptic_pi)
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
@@ -179,7 +193,7 @@ from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
 from .conditions import ConditionalValue, plain_symbols, with_symbol_facts
 
-__all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction']
+__all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution']
 
 _TRIGONOMETRIC = (Sin, Cos, Tan, Cot, Sec, Csc)
 
@@ -1408,7 +1422,90 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     _forget_functions()
     if f_.has(*_TRIGONOMETRIC):
         return _trigonometric(f_, x, a_, b_, assumptions)
-    return _reduce(f_, x, a_, b_, assumptions, 0)
+    found = _reduce(f_, x, a_, b_, assumptions, 0)
+    if found is None:
+        found = _by_signs(f_, x, a_, b_, assumptions)
+    return found
+
+
+def _sign_of(value: Expr, assumptions: Assumptions) -> Optional[int]:
+    """The sign of a real number which is not zero: of a number by its
+    value at sixty digits with a margin, of an expression in the
+    parameters by the assumptions; ``None`` when it is not decided."""
+    if not value.free_symbols:
+        approximation = reliable_value(value, 60)
+        if not isinstance(approximation, Float) or abs(approximation) < Float(10)**(-40):
+            return None
+        return 1 if bool(approximation > 0) else -1
+    try:
+        positive, negative = value > 0, value < 0
+    except TypeError:
+        return None
+    if _ask(positive, assumptions) is True:
+        return 1
+    if _ask(negative, assumptions) is True:
+        return -1
+    return None
+
+
+def _by_signs(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``Integral(f, (x, a, b))`` for ``f = R(x) * prod(B_i(x)**(n_i/2))``
+    over a range on which the polynomials ``B_i`` under the square roots
+    change their signs or are negative: the range is cut at the real
+    roots of their product inside it, and on each piece every root of a
+    negative number is the principal one, ``(-u)**(n/2) = I**n *
+    u**(n/2)`` for ``u > 0``, so that the piece is ``I**n`` times an
+    integral with a positive radicand (:func:`_reduce`). ``1/sqrt(x**3 -
+    8)`` over ``(0, 3)`` is ``-I`` times the integral of ``1/sqrt(8 -
+    x**3)`` over ``(0, 2)`` plus the integral over ``(2, 3)``. ``None``
+    when the real roots are not found or not ordered against the range
+    by the assumptions, a sign is not decided, or a piece has no
+    reduction (the integral diverges at a pole of ``R``)."""
+    constant, rest = f.as_independent(x, as_Add=False)
+    found = radicand(rest, x)
+    if found is None:
+        return None
+    _, P, _ = found
+    roots_ = real_roots(P, x, assumptions)
+    if roots_ is None:
+        factors = _complex_factors(P, x, assumptions)
+        if factors is None or factors.facts:
+            return None
+        roots_ = factors.roots
+    lower, upper = _position(a, roots_, assumptions), _position(b, roots_, assumptions)
+    if lower is None or upper is None or lower > upper or (lower == upper and lower % 2 == 0):
+        return None
+    points: list[Expr] = [a] + [r for i, r in enumerate(roots_) if lower < 2 * i < upper] + [b]
+    first = lower if lower % 2 else lower + 1
+    n = len(roots_)
+    total: Expr = Integer(0)
+    for k, (lo, hi) in enumerate(zip(points[:-1], points[1:])):
+        cell = first + 2 * k
+        # a point inside the cell of the roots which holds the piece
+        if cell == -1:
+            inside = roots_[0] - 1
+        elif cell == 2 * n - 1:
+            inside = roots_[-1] + 1
+        else:
+            inside = (roots_[(cell - 1) // 2] + roots_[(cell + 1) // 2]) / 2
+        phase: Expr = Integer(1)
+        piece: Expr = Integer(1)
+        for factor_ in Mul.make_args(rest):
+            if isinstance(factor_, Pow) and factor_.has(x) and isinstance(factor_.exp, Rational) \
+                    and factor_.exp.q == 2:
+                sign = _sign_of(cancel(_expr(factor_.base.subs(x, inside))), assumptions)
+                if sign is None:
+                    return None
+                if sign < 0:
+                    phase = phase * I**factor_.exp.p
+                    piece = piece * pow(-factor_.base, factor_.exp)
+                    continue
+            piece = piece * factor_
+        value = _reduce(piece, x, lo, hi, assumptions, 0)
+        if value is None or value.condition is not true:
+            return None
+        total = total + phase * value.value
+    return ConditionalValue(constant * total)
 
 
 def _reduce(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, depth: int) -> Optional[ConditionalValue]:
@@ -1840,7 +1937,7 @@ class _CosineParts:
         signs = [self._sign(t0), self._sign(t1)]
         first_sign, second_sign = signs
         if first_sign is None or second_sign is None:
-            return None
+            return self._first_kind(t0, t1)
         if first_sign == 0 or second_sign == 0 or first_sign == second_sign:
             sigma: Expr = Integer(1) if Integer(1) in signs else Integer(-1)
             return self._piece(sigma * t0, sigma * t1, sigma)
@@ -1850,6 +1947,29 @@ class _CosineParts:
         if first is None or second is None:
             return None
         return first + second
+
+    def _first_kind(self, t0: Expr, t1: Expr) -> Optional[Expr]:
+        """The integral of a constant ``G`` in the one form which holds
+        on both sides of ``t = 0``, ``G (F(acos(t0) | m) - F(acos(t1) |
+        m))`` with the amplitude in ``(0, pi)`` (Byrd–Friedman 240.00,
+        241.00, where ``cos(phi)`` is the image of the end): for the ends
+        whose side of ``t = 0`` the assumptions do not settle (a symbolic
+        end, a root in a parameter), where the forms in ``s = 1 - t**2``
+        need the sign of each (the bug: ``1/sqrt(x**3 - 1)`` over ``(c,
+        oo)`` with ``c > 1`` and ``1/sqrt(x**3 - r**3)`` over ``(2, 3)``
+        with ``r < 1`` had no value). ``None`` when ``G`` is not a
+        constant."""
+        if self.Q_o != 0 or self.Q_e.has(self.s):
+            return None
+
+        def at(tau: Expr) -> Expr:
+            if tau == 1:
+                return Integer(0)
+            if tau == -1:
+                return 2 * _cached(elliptic_k, (self.m,))
+            return _cached(elliptic_f, (acos(tau), self.m))
+
+        return 2 * self.Q_e * (at(t0) - at(t1))
 
     def _sign(self, tau: Expr) -> Optional[Expr]:
         if tau == 0:
@@ -2391,17 +2511,64 @@ def _trigonometric(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumption
     (``1/sqrt(a - cos(x))`` over ``(0, pi)`` is ``2*K(-2/(a - 1))/sqrt(a
     - 1)`` for ``a > 1``)."""
     found = _trigonometric_squares(f, x, a, b, assumptions)
-    if found is not None or a != 0:
+    if found is not None:
         return found
     cosine = Cos(x)
-    if not f.has(cosine) or _ask(b > 0, assumptions) is not True or _ask(b <= pi, assumptions) is not True:
+    if a == 0 and f.has(cosine) and _ask(b > 0, assumptions) is True and _ask(b <= pi, assumptions) is True:
+        u = _fresh('u', real=True)
+        rule: dict[Basic, Basic] = {cosine: 1 - 2 * Sin(u)**2}
+        g = _expr(f._xreplace_evaluated(rule))
+        if not g.has(x):
+            found = _trigonometric_squares(2 * g, u, a, b / 2, assumptions)
+    if found is not None and found.condition is true:
+        return found
+    algebraic = cosine_substitution(f, x, a, b, assumptions)
+    if algebraic is None:
+        return found
+    h, v, lower, upper = algebraic
+    value = _reduce(h, v, lower, upper, assumptions, 0)
+    if value is None:
+        value = _by_signs(h, v, lower, upper, assumptions)
+    return found if value is None else value
+
+
+def cosine_substitution(f: Expr, x: Symbol, a: Expr, b: Expr,
+                        assumptions: Assumptions = None) -> Optional[tuple[Expr, Symbol, Expr, Expr]]:
+    """``(h, u, lower, upper)`` with ``Integral(f, (x, a, b)) ==
+    Integral(h, (u, lower, upper))`` for a function ``f`` of ``cos(x)``
+    alone over a range with ``0 <= a < b <= pi``, on which ``u = cos(x)``
+    decreases from ``cos(a)`` to ``cos(b)`` and ``dx = -du/sqrt(1 -
+    u**2)``: ``h = f(u)/sqrt(1 - u**2)``, algebraic when ``f`` is. The
+    radicand of ``f`` is not asked to be positive: ``1/sqrt(a - cos(x))``
+    over ``(0, pi)`` becomes ``1/(sqrt(a - u)*sqrt(1 - u**2))`` over
+    ``(-1, 1)``, whose cases in ``a`` are those of the position of ``a``
+    against the range. ``None`` when ``f`` is another function of ``x``
+    or the range is not known to lie in ``[0, pi]``.
+
+    >>> from sympy_extras.core import symbols, sqrt, pi
+    >>> from sympy_extras.functions import cos
+    >>> from sympy_extras.integrals.elliptic import cosine_substitution
+    >>> x, a = symbols('x a')
+    >>> h, u, lower, upper = cosine_substitution(1/sqrt(a - cos(x)), x, 0, pi/3)
+    >>> h.subs(u, x), lower, upper
+    (1/(sqrt(1 - x**2)*sqrt(a - x)), 1/2, 1)
+    """
+    a_, b_ = to_expr(a), to_expr(b)
+    cosine = Cos(x)
+    if not f.has(cosine) or a_.has(x) or b_.has(x):
+        return None
+    if a_ != 0 and _ask(a_ >= 0, assumptions) is not True:
+        return None
+    if b_ != pi and _ask(b_ <= pi, assumptions) is not True:
+        return None
+    if _ask(a_ < b_, assumptions) is not True:
         return None
     u = _fresh('u', real=True)
-    rule: dict[Basic, Basic] = {cosine: 1 - 2 * Sin(u)**2}
-    g = _expr(f._xreplace_evaluated(rule))
+    replaced: dict[Basic, Basic] = {cosine: u}
+    g = _expr(f.xreplace(replaced))
     if g.has(x):
         return None
-    return _trigonometric_squares(2 * g, u, a, b / 2, assumptions)
+    return (g / sqrt(1 - u**2), u, cos(b_), cos(a_))
 
 
 def _trigonometric_squares(f: Expr, x: Symbol, a: Expr, b: Expr,
