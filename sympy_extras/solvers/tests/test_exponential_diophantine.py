@@ -161,3 +161,25 @@ def test_exponential_polynomial_roots_against_search() -> None:
             return sum((sum((c*n**(len(p) - 1 - k) for k, c in enumerate(p)), F(0))*base**n for p, base in terms), F(0))
 
         assert found == [n for n in range(-60, 61) if value(n) == 0]
+
+
+def test_partial_quotients_which_never_settle_are_given_up() -> None:
+    # the digits were doubled until the partial quotients were the same at twice the digits, in a
+    # loop without an end: each round costs the logarithms at twice the digits. Quotients which
+    # change with the digits (here by construction) now end in an ArithmeticError
+    import sympy_extras.solvers.exponential_diophantine as module
+    asked: list[int] = []
+
+    def unsettled(a: int, b: int, limit: int, digits: int) -> list[int]:
+        asked.append(digits)
+        return [digits]
+
+    original = module._partial_quotients
+    module._partial_quotients = unsettled
+    try:
+        raises(ArithmeticError, lambda: module._settled_quotients(2, 3, 10**30))
+    finally:
+        module._partial_quotients = original
+    assert max(asked) <= 4*module._MAX_QUOTIENT_DIGITS
+    # the ones which settle are those found before
+    assert module._settled_quotients(2, 3, 10**6) == _partial_quotients(2, 3, 10**6, 400)

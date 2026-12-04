@@ -106,3 +106,26 @@ def test_sturm_and_refinement() -> None:
     a, b = dup_refine_real_root(f, Fraction(1), Fraction(2), Fraction(1, 10**9))
     assert b - a < Fraction(1, 10**9) and a*a < 2 < b*b
     assert dup_refine_real_root(f, Fraction(1), Fraction(1), Fraction(1, 2)) == (Fraction(1), Fraction(1))
+
+
+def test_sign_at_a_point_is_that_of_the_value() -> None:
+    # dup_sign_at took the sign of the value computed by Horner's rule on fractions, each partial
+    # sum reduced to lowest terms: at a point with a denominator of thousands of bits (a late step
+    # of a bisection) the reductions were the whole cost, and a refinement to 2**-16384 took more
+    # than ten minutes. The sign is now that of an integer
+    from sympy_extras._timeout import clock
+    from sympy_extras.polys.densetools import dup_eval
+    from sympy_extras.polys.rootisolation import dup_sign_at
+    rng = random.Random(7)
+    for _ in range(300):
+        f = dup_strip([Fraction(rng.randint(-9, 9), rng.randint(1, 7)) for _ in range(rng.randint(1, 7))], QQ)
+        a = Fraction(rng.randint(-40, 40), rng.randint(1, 30))
+        value = dup_eval(f, a, QQ)
+        assert dup_sign_at(f, a) == (value > 0) - (value < 0), (f, a)
+    assert dup_sign_at([], Fraction(1)) == 0
+    f = [Fraction(1), Fraction(0), Fraction(-2)]
+    assert [dup_sign_at(f, Fraction(n, 10)) for n in (14, 15, -14, -15)] == [-1, 1, -1, 1]
+    started = clock()
+    a, b = dup_refine_real_root([Fraction(c) for c in (1, 0, -7, 3, 5, 0, -11, 2, 1)], Fraction(2), Fraction(3),
+                                Fraction(1, 2**2048))
+    assert 0 < b - a < Fraction(1, 2**2048) and clock() - started < 60

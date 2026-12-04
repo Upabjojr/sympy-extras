@@ -3999,6 +3999,29 @@ remove public functions. Breaking changes are listed here when they happen.
   comes back a millisecond later), the wait for the block of another
   thread checks them itself (`_timeout.checkpoint`), and `numeric_value`
   uses the block.
+- **Exact numbers of gigabytes are refused** (`OverflowError`) instead
+  of being built inside calls which no time limit interrupts. A float
+  of the core is an exact dyadic rational: `evalf(exp(10**10))` made
+  the integer `2**14426950356` (1.8 GB) by `Fraction(2)**exponent`,
+  hours of squarings deaf to the limits. The exact value of an mpmath
+  float is now made by a shift and refused above `2**27` bits
+  (`core.numbers.MAX_EXACT_BITS`, `check_exact_size`); **`evalf` leaves
+  such an expression as it is** (`numeric_value` still has its value),
+  `Float('1e1000000000')`, `Integer(3)**Integer(10**10)`,
+  `Rational(3, 2)**(10**9)`, `Float(2.0)**Float(1e10)` and
+  `Float(2.5)**Integer(10**12)` raise `OverflowError`; a float to an
+  integer power whose exact value is above a million bits is computed
+  numerically; `assumptions.intervals.range_on_box` gives no range when
+  an end is beyond the size.
+- `matrices.svd_numberfield`: two roots which are not separated were
+  bisected down to the width `2**-16384` before the comparison was given
+  up (more than ten minutes for each root); the width is `2**-4096`, and
+  `polys.rootisolation.dup_sign_at` takes the sign of an integer instead
+  of a value reduced to lowest terms at each step of Horner's rule
+  (3.5 times faster at 4096 bits).
+- `solvers.exponential_diophantine`: the loop which doubles the digits
+  until the partial quotients of `log b/log a` settle had no end; it
+  raises `ArithmeticError` above 65536 digits.
 - Rust core: the **parser reads tuples and `hyper`**: `()`, `(a,)`,
   `(a, b)` are `Tuple`s (as in Python) and `hyper((a1, ...), (b1, ...),
   z)` is the hypergeometric function, so that what `sstr` prints of a

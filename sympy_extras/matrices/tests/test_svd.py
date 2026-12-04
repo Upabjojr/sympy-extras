@@ -798,3 +798,29 @@ def test_real_field_svd_at_every_embedding() -> None:
     assert low[1][1, 1] != 1 and high[1][1, 1] == 1
     with pytest.raises(NotImplementedError, match='not polynomials'):
         real_field_svd(ExprMatrix.from_rows([[sqrt(a), 0], [0, 1]]), real_embeddings(a**2 - 2, a))
+
+
+def test_comparison_of_roots_which_are_not_separated_is_given_up_in_time() -> None:
+    # two roots which are equal (of polynomials which are not the same) were bisected down to the
+    # width 2**-16384 before the comparison was given up: more than ten minutes for each root, the
+    # sign of the polynomial taken by Horner's rule on fractions (a greatest common divisor of
+    # numbers of a hundred thousand bits at each step). The width is 2**-4096 and the signs are
+    # those of integers
+    from fractions import Fraction
+    from sympy_extras._timeout import clock
+    from sympy_extras.matrices.svd_numberfield import _BITS, _RealRoot, _compare
+    from sympy_extras.polys.rootisolation import dup_isolate_real_roots_sqf
+    assert _BITS == 1 << 12
+    first = [Fraction(c) for c in (1, 0, -2)]
+    second = [Fraction(c) for c in (1, 0, -3, 0, 2)]  # (x**2 - 2)*(x**2 - 1)
+    low, high = dup_isolate_real_roots_sqf(first)[-1]
+    a = _RealRoot(first, low, high, 1)
+    low, high = dup_isolate_real_roots_sqf(second)[-1]
+    b = _RealRoot(second, low, high, 3)
+    started = clock()
+    with pytest.raises(NotImplementedError, match='not separated'):
+        _compare(a, b)
+    assert clock() - started < 60
+    # roots which differ are told apart as before
+    low, high = dup_isolate_real_roots_sqf(second)[-2]
+    assert _compare(a, _RealRoot(second, low, high, 2)) == 1

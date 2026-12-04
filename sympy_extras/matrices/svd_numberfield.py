@@ -91,8 +91,12 @@ __all__ = ['Embedding', 'RealField', 'real_embeddings', 'real_field_svd']
 
 T = TypeVar('T')
 
-#: the isolating intervals are refined down to the width 2**-_BITS before a comparison is given up
-_BITS = 1 << 14
+#: the isolating intervals are refined down to the width 2**-_BITS before a
+#: comparison is given up (it was 1 << 14: the bisections of one root down
+#: to that width took more than ten minutes, and each comparison refines
+#: two of them; numbers of the degrees and sizes met here which differ are
+#: apart by far more than 2**-4096)
+_BITS = 1 << 12
 
 
 class Embedding:

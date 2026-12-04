@@ -41,6 +41,8 @@ from .add import Add, add
 from .basic import Basic
 from .expr import Expr, ExprLike, factors_of, to_expr
 from .mul import Mul, mul
+from .numbers import check_exact_size
+from .numbers import mpf_to_fraction as _mpf_to_fraction
 from .numbers import (ComplexInfinity, Exp1, Float, ImaginaryUnit, Infinity, Integer, I, NaN,
     NegativeInfinity, Number, Rational, nan, number_from_fraction, oo, zoo)
 from .parameters import global_parameters
@@ -868,7 +870,9 @@ def number_pow(b: Number, e: Number) -> Expr:
         return _float_pow(b, e)
     assert isinstance(b, Rational) and isinstance(e, Rational)
     if e.q == 1:
+        _check_power_size(vb, e.p)
         return number_from_fraction(vb ** e.p)
+    _check_power_size(vb, floor(abs(ve)))
     return _rational_pow(b, e)
 
 
@@ -919,12 +923,21 @@ def _infinite_pow(b: Number, e: Number) -> Expr:
     return nan
 
 
+#: the bits of the exact value of a float to an integer power above
+#: which the power is computed numerically
+_EXACT_FLOAT_POWER: Final[int] = 1 << 20
+
+
 def _float_pow(b: Number, e: Number) -> Expr:
     prec = max(b.precision if isinstance(b, Float) else 0, e.precision if isinstance(e, Float) else 0)
     vb, ve = b.exact_value(), e.exact_value()
     if vb is None or ve is None:
         return nan
-    if ve.denominator == 1 and not isinstance(e, Float):
+    if ve.denominator == 1 and not isinstance(e, Float) \
+            and abs(ve.numerator) * (abs(vb.numerator).bit_length() + vb.denominator.bit_length()) <= _EXACT_FLOAT_POWER:
+        # (exactly, then rounded; a power whose exact value is long is
+        # computed numerically below: 2.5**(10**12) exactly is 10**12
+        # bits before the rounding)
         return Float(number_from_fraction(vb ** ve.numerator), precision=prec)
     with working_precision(prec + 10):
         base = mpmath.mpf(vb.numerator) / vb.denominator
@@ -938,10 +951,24 @@ def _float_pow(b: Number, e: Number) -> Expr:
     return result
 
 
-def _mpf_to_fraction(x: mpmath.mpf) -> Fraction:
-    sign, man, exp, _ = x._mpf_
-    value = Fraction(int(man)) * Fraction(2) ** int(exp)
-    return -value if int(sign) else value
+def _check_power_size(base: Fraction, exponent: int) -> None:
+    """``OverflowError`` when ``base**exponent`` is an exact number
+    above the size allowed
+    (:func:`sympy_extras.core.numbers.check_exact_size`:
+    ``3**(10**10)`` is 2 GB of digits, computed in hours inside calls
+    which no time limit interrupts)."""
+    size = max(abs(base.numerator).bit_length(), base.denominator.bit_length()) - 1
+    if size > 0 and abs(exponent) > 64:
+        check_exact_size(size * abs(exponent), 'the power %s**%s' % (_shown(base.numerator) if base.denominator == 1
+                                                                      else '(%s/%s)' % (_shown(base.numerator),
+                                                                                         _shown(base.denominator)),
+                                                                      _shown(exponent)))
+
+
+def _shown(n: int) -> str:
+    """A possibly huge integer for a message (its decimal form may not be
+    affordable either)."""
+    return str(n) if abs(n).bit_length() < 200 else 'an integer of %d bits' % (abs(n).bit_length(),)
 
 
 def minus_one_pow(e: Fraction) -> Expr:

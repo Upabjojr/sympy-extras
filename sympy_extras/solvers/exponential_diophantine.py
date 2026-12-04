@@ -203,15 +203,32 @@ def _partial_quotients(a: int, b: int, limit: int, digits: int) -> list[int]:
             theta = 1/fraction
 
 
+#: the digits at which the partial quotients are given up (they start at
+#: three times the digits of the bound, plus 60)
+_MAX_QUOTIENT_DIGITS = 1 << 16
+
+
+def _settled_quotients(a: int, b: int, limit: int) -> list[int]:
+    """:func:`_partial_quotients` with digits enough for them: the same
+    at twice the digits. ``ArithmeticError`` when they are not settled
+    at :data:`_MAX_QUOTIENT_DIGITS` digits (the loop had no end: each
+    round doubles the digits and the cost of the logarithms with them)."""
+    digits = 3*len(str(limit)) + 60
+    quotients = _partial_quotients(a, b, limit, digits)
+    while quotients != _partial_quotients(a, b, limit, 2*digits):
+        # not enough digits for these partial quotients
+        digits *= 2
+        if digits > max(_MAX_QUOTIENT_DIGITS, 8*(3*len(str(limit)) + 60)):
+            raise ArithmeticError('the partial quotients of log(%d)/log(%d) are not settled at %d digits'
+                                  % (b, a, digits))
+        quotients = _partial_quotients(a, b, limit, digits)
+    return quotients
+
+
 def _reduced_bound(a: int, b: int, c: int, bound: int) -> int:
     """A bound on ``y`` for the solutions with ``x, y >= 1`` and ``b**y
     >= 2 |c|``, from the continued fraction of ``log b/log a``."""
-    digits = 3*len(str(bound)) + 60
-    quotients = _partial_quotients(a, b, bound, digits)
-    while quotients != _partial_quotients(a, b, bound, 2*digits):
-        # not enough digits for these partial quotients
-        digits *= 2
-        quotients = _partial_quotients(a, b, bound, digits)
+    quotients = _settled_quotients(a, b, bound)
     largest = max(quotients[1:])
     with working_digits(50):
         log_a, log_b = mpmath.log(a), mpmath.log(b)
@@ -281,11 +298,7 @@ def _dependent_coefficient_bound(a: int, b: int, c: int, s: int, k: int, j: int,
     Either ``s b**y log a <= 4 k |c| Y``, or ``X/Y`` is a convergent with
     ``Y < k Y0 + |j|`` and ``s b**y < 2 k |c| (A + 2) Y/log a``."""
     largest = k*bound + abs(j) + 1
-    digits = 3*len(str(largest)) + 60
-    quotients = _partial_quotients(a, b, largest, digits)
-    while quotients != _partial_quotients(a, b, largest, 2*digits):
-        digits *= 2
-        quotients = _partial_quotients(a, b, largest, digits)
+    quotients = _settled_quotients(a, b, largest)
     top = max(quotients[1:])
     with working_digits(50):
         y = int(mpmath.ceil(mpmath.log(2*k*abs(c)*(top + 2)*largest/(s*mpmath.log(a)))/mpmath.log(b))) + 1

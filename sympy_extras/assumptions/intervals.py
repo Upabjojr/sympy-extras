@@ -351,7 +351,11 @@ def range_on_box(expr: Expr, box: Box) -> Optional[Set]:
     value = evaluate(expr, box)
     if value is None:
         return None
-    lo, hi = _to_expr(value.a), _to_expr(value.b)
+    try:
+        lo, hi = _to_expr(value.a), _to_expr(value.b)
+    except OverflowError:
+        # an end too large or too small to be written as an exact number
+        return None
     if lo.is_finite and hi.is_finite and _greater(lo, hi):
         return None
     return interval(lo, hi)
