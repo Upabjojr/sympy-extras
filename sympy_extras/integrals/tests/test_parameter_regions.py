@@ -16,7 +16,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import and_, false, or_
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.relational import ne
-from sympy_extras.functions import Piecewise
+from sympy_extras.functions import Piecewise, log
 from sympy_extras.integrals.definite import _parameter_regions, definite_integral
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterspace import parameter_space
@@ -110,9 +110,15 @@ def test_space_of_the_parameters() -> None:
     assert space is not None and len(space.regions) == 6
     conditions = [space.condition([i]) for i in range(len(space.regions))]
     assert (p > 1) in conditions and (q < 0) in conditions and and_(q > 1, p < 0) in conditions
-    # not polynomial in the parameters, a symbolic end
+    # not polynomial in the parameters, an end which is not a polynomial
     assert parameter_space(x**p / (x + q), x, Integer(0), oo, [p, q], []) is None
-    assert parameter_space(1 / (x + q), x, Integer(0), p, [p, q], []) is None
+    assert parameter_space(1 / (x + q), x, Integer(0), sqrt(p), [p, q], []) is None
+    # an end with parameters: where the pole crosses it and where the
+    # ends meet are walls
+    space = parameter_space(1 / (x + q), x, Integer(0), p, [p, q], [])
+    assert space is not None and set(space.factors) == {p, q, p + q}
+    space = parameter_space(1 / (x - 1), x, p, q, [p, q], [])
+    assert space is not None and set(space.factors) == {p - 1, q - 1, p - q}
 
 
 def test_refined_space() -> None:
@@ -175,3 +181,84 @@ def test_square_root_of_a_linear_function() -> None:
            [], lambda ca, cb: [-cb / ca] if ca != 0 else [])
     found = _value_at(value, (Integer(-1), Rational(1, 2)))
     assert found is not None and abs(found - complex(mpmath.sqrt(2), -mpmath.sqrt(2))) < 1e-12
+
+
+def _check_with_ends(value: Expr, g: _Kernel, ends: Callable[[mpmath.mpf, mpmath.mpf], tuple[mpmath.mpf, mpmath.mpf]],
+                     finite: Sequence[_Point], divergent: Sequence[_Point],
+                     singular: Callable[[mpmath.mpf, mpmath.mpf], Sequence[mpmath.mpf]]) -> None:
+    """As ``_check`` for ends which depend on the parameters, in either order."""
+    for point in finite:
+        ca, cb = _float(point[0]), _float(point[1])
+        first, last = ends(ca, cb)
+        lower, upper = min(first, last), max(first, last)
+        expected = 0j
+        if lower < upper:
+            nodes = [lower] + sorted(r for r in singular(ca, cb) if lower < r < upper) + [upper]
+            expected = complex(mpmath.quad(lambda u: g(u, ca, cb), nodes)) * (1 if first < last else -1)
+        found = _value_at(value, point)
+        assert found is not None, (value, point)
+        assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (value, point, found, expected)
+    for point in divergent:
+        assert _value_at(value, point) is None, (value, point)
+
+
+def test_end_with_a_parameter() -> None:
+    # #53: Integral(1/(t**2 - a), (t, 0, b)) with real a and b came back
+    # unevaluated (the regions needed rational ends): the pole sqrt(a) is
+    # in the range, and the integral diverges, for b**2 >= a > 0 and at
+    # a = 0; no principal value is given there
+    value = definite_integral(1 / (t**2 - a), (t, 0, b))
+    _check_with_ends(value, lambda u, ca, cb: 1 / (u * u - ca), lambda ca, cb: (mpmath.mpf(0), cb),
+                     _points((-1, 1, 1, 1), (-1, 1, -1, 1), (-3, 1, 5, 1), (-1, 2, -7, 1), (4, 1, 1, 1), (4, 1, -1, 1),
+                             (9, 1, -5, 2), (2, 1, 1, 1), (1, 1, 0, 1), (-1, 1, 0, 1)),
+                     _points((1, 1, 2, 1), (1, 1, -2, 1), (4, 1, 2, 1), (4, 1, -2, 1), (0, 1, 1, 1), (0, 1, -1, 1),
+                             (1, 4, 3, 1)),
+                     lambda ca, cb: [])
+    # the space of the two parameters: the walls a = 0, a = b**2 and b = 0
+    regions = _parameter_regions(1 / (t**2 - a), t, Integer(0), b, None, True)
+    assert regions is not None and len(regions.space.factors) == 3
+    assert all(state.divergent is not None for state in regions.states)
+    assert sum(1 for state in regions.states if state.divergent) == 2
+    # the regions with rational ends are not asked for ends with parameters
+    assert _parameter_regions(1 / (t**2 - a), t, Integer(0), b, None) is None
+
+
+def test_ends_with_parameters_the_other_way_round() -> None:
+    # #53: with an end in the parameters the range may be the other way
+    # round in a region: the value there is minus the integral from the
+    # upper end, compared with the quadrature of that orientation
+    regions = _parameter_regions(1 / sqrt(t - a), t, Integer(0), b, None, True)
+    assert regions is not None
+    value = regions.complete(lambda: None)
+    assert value is not None
+    _check_with_ends(value.as_piecewise(nan), lambda u, ca, cb: 1 / mpmath.sqrt(u - ca),
+                     lambda ca, cb: (mpmath.mpf(0), cb),
+                     _points((-1, 1, 1, 1), (-1, 1, -1, 2), (1, 2, 1, 1), (2, 1, 1, 1), (-2, 1, -1, 1), (-1, 1, -3, 1),
+                             (0, 1, 2, 1), (0, 1, -2, 1), (1, 1, 1, 1), (3, 1, 0, 1)), [],
+                     lambda ca, cb: [ca])
+    regions = _parameter_regions(1 / (t - a), t, b, Integer(1), None, True)
+    assert regions is not None
+    value = regions.complete(lambda: None)
+    assert value is not None
+    _check_with_ends(value.as_piecewise(nan), lambda u, ca, cb: 1 / (u - ca), lambda ca, cb: (cb, mpmath.mpf(1)),
+                     _points((2, 1, 0, 1), (-1, 1, 0, 1), (2, 1, 3, 2), (1, 2, 3, 4), (-1, 1, -1, 2), (5, 1, 3, 1),
+                             (0, 1, 3, 1)),
+                     _points((1, 2, 0, 1), (2, 1, 3, 1), (1, 1, 0, 1), (0, 1, 0, 1)),
+                     lambda ca, cb: [])
+
+
+def test_log_over_a_quadratic_with_two_parameters() -> None:
+    # #53: Integral(log(t**2 + a)/(t**2 + b), (t, 0, oo)) with real a and
+    # b had a value in some of the regions with b > 0 only (fixed in
+    # 872cdb4 without a test of its own): pi*log(sqrt(a) + sqrt(b))/sqrt(b)
+    # for b > 0, complex for a < 0, where the argument of the logarithm
+    # changes its sign at sqrt(-a); for b <= 0 the pole sqrt(-b) is in
+    # the range
+    value = definite_integral(log(t**2 + a) / (t**2 + b), (t, 0, oo))
+    _check(value, lambda u, ca, cb: mpmath.log(u * u + ca) / (u * u + cb), (0, mpmath.inf),
+           _points((1, 1, 1, 1), (2, 1, 1, 2), (1, 3, 5, 1), (-1, 1, 1, 1), (-3, 1, 1, 2), (-1, 4, 4, 1), (0, 1, 1, 1),
+                   (0, 1, 3, 1), (2, 1, 2, 1), (1, 1, 4, 1)),
+           _points((1, 1, -1, 1), (-1, 1, -1, 1), (2, 1, 0, 1), (-2, 1, -3, 1)),
+           lambda ca, cb: [mpmath.sqrt(-ca)] if ca < 0 else [])
+    found = _value_at(value, (Integer(1), Integer(4)))
+    assert found is not None and abs(found - mpmath.pi * mpmath.log(3) / 2) < 1e-12

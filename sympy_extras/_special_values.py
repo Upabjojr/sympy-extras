@@ -15,7 +15,9 @@ The mechanism is independent of the problem (:func:`with_special_values`):
 1. **The candidates** are the zeros, in the parameters, of what makes the
    generic formula undefined: the bases of powers with a negative or a
    symbolic exponent (the denominators, ``0**0``), the arguments of
-   logarithms, ``s - 1`` for ``zeta(s)`` (:func:`special_points`). Each
+   logarithms and of the functions with a logarithmic singularity
+   (``Ei``, ``Ci``, ``Chi``, ``expint`` at 0, ``li`` at 1), ``s - 1``
+   for ``zeta(s)`` (:func:`special_points`). Each
    is factored, and a factor gives a set of points which is described
    by equations ``Eq(p, v)`` with one parameter ``p`` solved for: a
    factor linear in a parameter with a numerical coefficient (``a - b``
@@ -134,6 +136,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
+from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
 from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -335,8 +338,9 @@ def _points_of(parts: Sequence[Expr], parameters: Sequence[Symbol], assumptions:
 def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
     """The expressions of ``e`` whose zeros may leave it undefined: the
     bases of powers with a negative or a symbolic exponent, the arguments
-    of logarithms, ``s - 1`` for ``zeta(s)``; the unevaluated integrals,
-    sums and products are not looked into."""
+    of logarithms and of ``Ei``, ``Ci``, ``Chi``, ``expint`` (``li``: its
+    argument less 1), ``s - 1`` for ``zeta(s)``; the unevaluated
+    integrals, sums and products are not looked into."""
     parts: list[Expr] = []
 
     def add(u: Expr) -> None:
@@ -353,6 +357,15 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
         elif isinstance(node, Log):
             add(_expr(node.args[0]))
         elif isinstance(node, Zeta) and len(node.args) == 1:
+            add(_expr(node.args[0]) - 1)
+        elif isinstance(node, (EiNode, CiNode, ChiNode)):
+            # the logarithmic singularity at 0 (the bug: Ei(a) - Ei(2*a) +
+            # log(2), the value of Integral((exp(a*t) - exp(2*a*t))/t, (t,
+            # 0, 1)), had no case at a = 0, where it is nan)
+            add(_expr(node.args[0]))
+        elif isinstance(node, Expint):
+            add(_expr(node.args[1]))
+        elif isinstance(node, LiNode):
             add(_expr(node.args[0]) - 1)
         for argument in node.args:
             walk(argument)

@@ -461,8 +461,9 @@ sympy_extras/
         exponential.py       x**(v-1) exp(a x**n + b) by the incomplete gamma function in real forms, completed squares, rational functions of exp(c x)
                              (native, with the native ratint)
         exponential_sympy.py the SymPy face of exponential
-        elliptic.py          elliptic_integral, radicand, real_roots, legendre_reduction, Reduction: square roots of cubics
-                             and quartics reduced to Legendre's integrals (native: the native factorisations, the partial
+        elliptic.py          elliptic_integral, radicand, real_roots, legendre_reduction, Reduction, cosine_substitution:
+                             square roots of cubics and quartics reduced to Legendre's integrals, a range cut where the
+                             radicand changes its sign (native: the native factorisations, the partial
                              fractions over the number field of the constants, indexed roots, the native ask, the
                              native ratint)
         elliptic_sympy.py    the SymPy face of elliptic, used by definite

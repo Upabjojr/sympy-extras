@@ -1746,7 +1746,8 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     """The expansion of ``func`` at ``z``: ``premult`` times the function,
     with ``ops0`` applied (their derivative operator shifted by
     ``prem``); the closed forms rewritten by ``rewrite``."""
-    from sympy_extras.functions.elementary.complexes import polarify, unpolarify
+    from sympy_extras.functions.elementary.complexes import PolarLift, abs_, polarify, unpolarify
+    from sympy_extras.functions.elementary.exponential import ExpPolar, log
     from .powsimp import powdenest
     from .simplify import simplify
     if z.is_zero is True:
@@ -1761,7 +1762,21 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
         C = apply_operators_matrix(C, ops0, make_derivative_operator(M0 + ExprMatrix.eye(f.M.rows) * prem, z0))
         if premult == 1:
             C = C.applyfunc(make_simp(z0))
-        r = _closed_form(C, f.B.subs(f.z, z0)) * premult
+        B = f.B.subs(f.z, z0)
+        if z.is_extended_real is True and z.is_nonnegative is not True and not z.has(ExpPolar, PolarLift):
+            # not SymPy's: the basis function Ei(z) - log(z) of 2F2(1, 1;
+            # 2, 2; z) is entire with the logarithm and Ei on one sheet,
+            # where Ei of a negative number is real and its logarithm has
+            # I*pi: on the real line it is Ei(z) - log(Abs(z)) (the bug:
+            # hyperexpand(hyper((1, 1), (2, 2), a)) for a real or a
+            # negative symbol a was (Ei(a) - log(a) - EulerGamma)/a, off
+            # by I*pi/a for a < 0, and Integral((exp(a*x) - 1)/x, (x, -1,
+            # 1)) came out with an imaginary part -pi for a < 0; SymPy
+            # 1.14 has the same)
+            from sympy_extras.functions.special.error_functions import Ei
+            entire = Ei(z0) - log(z0)
+            B = ExprMatrix(B.rows, B.cols, [Ei(z0) - log(abs_(z)) if b == entire else b for b in B])
+        r = _closed_form(C, B) * premult
         res = _expr(r.subs(z0, z))
         return _rewrite(res, rewrite)
 
