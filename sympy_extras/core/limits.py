@@ -817,18 +817,22 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
 
     .. [DLMF] NIST Digital Library of Mathematical Functions, 8.12, 13.6.5.
     """
-    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.functions.elementary.exponential import exp, log
     from sympy_extras.functions.special.error_functions import erf
     from sympy_extras.functions.special.gamma_functions import LowerGamma, UpperGamma, gamma
     from sympy_extras.functions.special.hyper import Hyper
+    from .numbers import pi
     from .power import sqrt
-    prefactor: Expr = Integer(1)
     lower = True
+    kummer = 0
     if isinstance(f, Hyper):
-        if len(f.ap) != 1 or len(f.bq) != 1 or not _is_number(f.ap[0], 1):
+        if len(f.ap) != 1 or len(f.bq) != 1:
             return None
+        top = f.ap[0]
+        if not isinstance(top, Integer) or not 1 <= top.p <= 32:
+            return None
+        kummer = top.p
         a, w = f.bq[0] - 1, f.argument
-        prefactor = a*exp(w)*w**(-a)
     elif isinstance(f, (LowerGamma, UpperGamma)):
         first, second = f.args
         if not isinstance(first, Expr) or not isinstance(second, Expr):
@@ -848,10 +852,42 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
     if isinstance(tau, Limit) or tau.has(z) or not (tau.is_finite is True and tau.is_real is True
                                                     or isinstance(tau, (Infinity, NegativeInfinity))):
         return None
-    share = (1 + erf(tau))/2 if lower else (1 - erf(tau))/2
-    if share.is_positive is not True:
+    equivalent: Expr
+    if isinstance(tau, NegativeInfinity if lower else Infinity):
+        # the tail: the integral of exp(-|w - a|*t) over (0, oo)
+        equivalent = w**a*exp(-w)/(a - w if lower else w - a)
+    else:
+        share = (1 + erf(tau))/2 if lower else (1 - erf(tau))/2
+        if share.is_positive is not True:
+            return None
+        equivalent = gamma(a)*share
+    if kummer == 0:
+        return equivalent
+    # hyper((1,), (a + 1,), w) = a*exp(w)*w**(-a)*lowergamma(a, w) (DLMF 13.6.5)
+    # (with Stirling's formula for gamma(a), sqrt(2*pi/a)*(a/e)**a: no gamma function is left)
+    equivalent = a/(a - w) if isinstance(tau, NegativeInfinity) else \
+        sqrt(2*pi*a)*exp(w - a + a*log(a/w))*(1 + erf(tau))/2
+    if kummer == 1:
+        return equivalent
+    # hyper((n,), (b,), w) = P*hyper((1,), (b,), w) + Q by the relation between three functions contiguous in
+    # the upper parameter, k*M(k + 1) = (2*k - b + w)*M(k) + (b - k)*M(k - 1), M(0) = 1 (DLMF 13.3.1)
+    b = a + 1
+    before: tuple[Expr, Expr] = (Integer(0), Integer(1))
+    current: tuple[Expr, Expr] = (Integer(1), Integer(0))
+    for k in range(1, kummer):
+        following = (((2*k - b + w)*current[0] + (b - k)*before[0])/k, ((2*k - b + w)*current[1] + (b - k)*before[1])/k)
+        before, current = current, following
+    leading = current[0].expand()*equivalent
+    total = leading + current[1].expand()
+    # equivalent to the function when the term which is known up to a factor tending to 1 is not
+    # cancelled: it stays within a constant multiple of the sum
+    try:
+        weight = limit(leading/total, z, z0, dir)
+    except (NotImplementedError, ValueError, PoleError):
         return None
-    return prefactor*gamma(a)*share
+    if isinstance(weight, Limit) or weight.has(z) or weight.is_finite is not True:
+        return None
+    return total
 
 
 def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:

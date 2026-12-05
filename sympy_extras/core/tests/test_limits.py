@@ -538,9 +538,18 @@ def test_next_terms_of_hypergeometric_functions_at_the_singular_point_1() -> Non
     near = mpmath.hyper([2, mpmath.mpf(1)/3, 1.25], [1.5, mpmath.mpf(25)/12], 1 - at) \
         + mpmath.mpf(str(quotient.evalf(20)))*mpmath.log(at)
     assert abs(complex(found.evalf(20)) - near) < 5e-3
-    # where the next term is not known the limit stays: the term of (1 - x) of a 3F2 of the excess 1, the
-    # constant of a 4F3 of the excess 0
-    assert isinstance(limit((hyper((1, 1, 1), (2, 2), x) - pi**2/6 - (1 - x)*log(1 - x))/(1 - x), x, 1, '-'), Limit)
+    # the term of (1 - x) of a 3F2 of the excess 1 (it was not known, and these limits stayed: every term
+    # of a 3F2 comes from the differential equation at 1 now); polylog(2, x)/x
+    assert limit((hyper((1, 1, 1), (2, 2), x) - pi**2/6)/(1 - x), x, 1, '-') == -oo
+    found = limit((hyper((1, 1, 1), (2, 2), x) - pi**2/6 - (1 - x)*log(1 - x))/(1 - x), x, 1, '-')
+    assert found == pi**2/6 - 1
+    near = (mpmath.polylog(2, 1 - small)/(1 - small) - mpmath.pi**2/6 - small*mpmath.log(small))/small
+    assert abs(near - (mpmath.pi**2/6 - 1)) < 1e-6
+    # (a 3F2 of the excess 0 beyond its constant, with parameters which are not integers)
+    a3, b3 = (half, half, Integer(1)), (Integer(1), Integer(1))
+    found = limit((hyper(a3, b3, x) + log(1 - x)/pi - 4*log(2)/pi)/((1 - x)*log(1 - x)), x, 1, '-')
+    assert found == -1/(4*pi)
+    # where the next term is not known the limit stays: the constant of a 4F3 of the excess 0
     c = hyper((1, 1, 1, 1), (Rational(4, 3), Rational(4, 3), Rational(4, 3)), x)
     assert isinstance(limit(c + gamma(Rational(4, 3))**3*log(1 - x), x, 1, '-'), Limit)
     # (and a 3F2 with equal parameters, whose constant is pi/16*hyper((1, 1, 3/2, 3/2), (2, 2, 2), 1))
@@ -694,8 +703,34 @@ def test_kummer_function_with_its_parameter_and_argument_moving() -> None:
     assert limit(uppergamma(x, x + sqrt(x))/gamma(x), x, oo) == (1 - erf(sqrt(2)/2))/2
     assert abs(mpmath.gammainc(10**6, 10**6 + 10**3, mpmath.inf, regularized=True) - (1 - mpmath.erf(mpmath.sqrt(0.5)))/2) < 1e-3
     assert limit(lowergamma(x, 2*x)/gamma(x), x, oo) == 1
-    # another upper parameter: not found
-    assert isinstance(limit(hyper((2,), (x,), x), x, oo), Limit)
+    # another upper parameter stayed, limit(hyper((2,), (x,), x), x, oo): a positive integer one by the
+    # relation between three functions contiguous in it, n*M(n + 1) = (2*n - b + w)*M(n) + (b - n)*M(n - 1)
+    assert limit(hyper((2,), (x,), x), x, oo) == oo and limit(hyper((2,), (x,), x)/x, x, oo) == 1
+    assert limit(hyper((3,), (x,), x)/x**(3*half), x, oo) == sqrt(2*pi)/4
+    assert limit(hyper((3,), (2*x,), x), x, oo) == 8
+    for at in (mpmath.mpf(10)**3, mpmath.mpf(10)**4):
+        assert abs(mpmath.hyp1f1(2, at, at)/at - 1) < 3/mpmath.sqrt(at)
+        assert abs(mpmath.hyp1f1(3, at, at)/at**1.5 - mpmath.sqrt(2*mpmath.pi)/4) < 3/mpmath.sqrt(at)
+        assert abs(mpmath.hyp1f1(3, 2*at, at) - 8) < 30/at
+    # the tails: uppergamma(x, 2*x)/gamma(x) raised NotImplementedError (its limit is 0, and the function
+    # is equivalent to w**a*exp(-w)/(w - a), the integral of exp(-(w - a)*t): DLMF 8.11.6, 8.11.7)
+    assert limit(uppergamma(x, 2*x)/gamma(x), x, oo) == 0 and limit(lowergamma(x, x/2)/gamma(x), x, oo) == 0
+    assert limit(uppergamma(x, x/2)/gamma(x), x, oo) == 1
+    assert limit(uppergamma(x, 2*x)*x*exp(2*x)/(2*x)**x, x, oo) == 1
+    assert limit(lowergamma(x, x/2)*x*exp(x/2)/(x/2)**x, x, oo) == 2
+    assert limit(uppergamma(x, 3*x)*exp(3*x)/(3*x)**x, x, oo) == 0
+    # (the argument next to the parameter, (w - a)/sqrt(a) still infinite)
+    near = x - x**Rational(3, 4)
+    assert limit(lowergamma(x, near)*exp(near)*x**Rational(3, 4)/near**x, x, oo) == 1
+    for at in (mpmath.mpf(10)**3, mpmath.mpf(10)**5):
+        with mpmath.workdps(30):
+            assert abs(mpmath.gammainc(at, 2*at, mpmath.inf)*at*mpmath.exp(2*at)/(2*at)**at - 1) < 3/at
+            assert abs(mpmath.gammainc(at, 0, at/2)*at*mpmath.exp(at/2)/(at/2)**at - 2) < 5/at
+            below = at - at**0.75
+            assert abs(mpmath.gammainc(at, 0, below)*mpmath.exp(below)*at**0.75/below**at - 1) < 2/at**0.25
+    # (the argument below the parameter: hyper((1,), (a + 1,), w) is equivalent to a/(a - w))
+    assert limit(hyper((1,), (x,), x - x**Rational(3, 4))/x**Rational(1, 4), x, oo) == 1
+    assert abs(mpmath.hyp1f1(1, 10**4, 10**4 - 10**3)/10 - 1) < 0.02
 
 
 def test_ei_of_a_real_multiple_of_the_variable_at_zero() -> None:

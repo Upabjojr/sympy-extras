@@ -59,6 +59,8 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, Negati
 from sympy_extras.core.sorting import ClassKey, default_sort_key
 from sympy_extras.core.symbol import Symbol
 
+from ._hyper_at_one import Expansion as _Expansion, frobenius_at_one
+
 __all__ = ['Hyper', 'MeijerG', 'AppellF1', 'hyper', 'meijerg', 'appellf1']
 
 Parameters = Union[Tuple, Sequence[ExprLike]]
@@ -270,15 +272,46 @@ def _reciprocal_gamma(e: Expr) -> Expr:
     return Integer(0) if _nonpositive_integer(e) else div(ONE, gamma(e))
 
 
+def _cancelled(ap: Sequence[Expr], bq: Sequence[Expr]) -> tuple[list[Expr], list[Expr]]:
+    """The parameters without those common to the two lists."""
+    upper = list(ap)
+    lower: list[Expr] = []
+    for b in bq:
+        if b in upper:
+            upper.remove(b)
+        else:
+            lower.append(b)
+    return upper, lower
+
+
+#: the values at 1 which were asked (the closed forms are searched within a time, once)
+_UNIT_VALUES: Final[dict[tuple[tuple[Expr, ...], tuple[Expr, ...]], Expr]] = {}
+
+
 def _unit_value(ap: Sequence[Expr], bq: Sequence[Expr]) -> Expr:
     """``hyper(ap, bq, 1)`` for ``p = q + 1`` and a positive excess: by
     Gauss's theorem for a 2F1, in the closed form of ``hyperexpand`` when
     it has one with the value of the series, else the node at 1."""
+    key = (tuple(ap), tuple(bq))
+    known = _UNIT_VALUES.get(key)
+    if known is None:
+        if len(_UNIT_VALUES) > 1024:
+            _UNIT_VALUES.clear()
+        known = _unit_value_uncached(ap, bq)
+        _UNIT_VALUES[key] = known
+    return known
+
+
+def _unit_value_uncached(ap: Sequence[Expr], bq: Sequence[Expr]) -> Expr:
     from sympy_extras._numeric import reliable_complex
     from sympy_extras._timeout import attempt
     from sympy_extras.functions.special.gamma_functions import gamma
     if any(a.is_zero is True for a in ap):
         return ONE
+    ap, bq = _cancelled(ap, bq)
+    if len(ap) == 1:
+        # (1 - z)**(-a) with a < 0
+        return Integer(0)
     if len(ap) == 2 and len(bq) == 1:
         a, b = ap
         c = bq[0]
@@ -292,8 +325,10 @@ def _unit_value(ap: Sequence[Expr], bq: Sequence[Expr]) -> Expr:
     polynomial = node.terminating_value()
     if polynomial is not None:
         return polynomial
-    value = hyperexpand(node)
-    if value == node or value.atoms(Hyper) or value.atoms(MeijerG) or value.has(nan, zoo, oo, -oo) or _has_polar(value):
+    # (within a time: the plans of hyperexpand between parameters far apart take 4 s each, and find nothing)
+    value = attempt(lambda: hyperexpand(node), 1.5, native=True)
+    if value is None or value == node or value.atoms(Hyper) or value.atoms(MeijerG) or value.has(nan, zoo, oo, -oo) \
+            or _has_polar(value):
         return node
     # (within a time: mpmath sums the series at 1 by extrapolation)
     number = attempt(lambda: reliable_complex(node, 20), 3.0, native=True)
@@ -305,16 +340,6 @@ def _unit_value(ap: Sequence[Expr], bq: Sequence[Expr]) -> Expr:
 
 def _ceiling(n: Rational) -> int:
     return -((-n.p)//n.q)
-
-
-class _Expansion:
-    """The terms of an expansion at the singular point 1 below an order
-    ``w**n``; ``logarithmic`` when the rest is of the order ``w**n*log(w)``
-    and not known to be of the order ``w**n``."""
-
-    def __init__(self, terms: Expr, logarithmic: bool) -> None:
-        self.terms: Final[Expr] = terms
-        self.logarithmic: Final[bool] = logarithmic
 
 
 def _gauss_at_one(a: Expr, b: Expr, c: Expr, w: Expr, n: Rational) -> Optional[_Expansion]:
@@ -1060,6 +1085,26 @@ class Hyper(Expr):
         s`` for an integer excess ``s >= 0`` and ``p > 2`` the term of
         ``w**s*log(w)`` is given too, the rest being of the order
         ``w**s``."""
+        if len(self.ap) != len(self.bq) + 1 or not self._constant_parameters():
+            return None
+        upper, lower = _cancelled(self.ap, self.bq)
+        if len(upper) < len(self.ap):
+            if len(upper) == 1:
+                # (1 - z)**(-a)
+                return _Expansion(w**(-upper[0]) if sub(n, -upper[0]).is_positive is True else Integer(0), False)
+            return Hyper(upper, lower, self.argument)._expansion_at_one(w, n)
+        expansion = self._first_terms_at_one(w, n)
+        if expansion is None and len(self.ap) > 2:
+            rational_upper = [a for a in self.ap if isinstance(a, Rational)]
+            rational_lower = [b for b in self.bq if isinstance(b, Rational)]
+            if len(rational_upper) == len(self.ap) and len(rational_lower) == len(self.bq):
+                # every term, from the differential equation
+                expansion = frobenius_at_one(rational_upper, rational_lower, w, n)
+        return expansion
+
+    def _first_terms_at_one(self, w: Expr, n: Rational) -> Optional[_Expansion]:
+        """The terms of :meth:`_expansion_at_one` which have a formula of
+        their own."""
         from sympy_extras.functions.combinatorial.factorials import factorial, rf
         from sympy_extras.functions.elementary.exponential import log
         from sympy_extras.functions.special.gamma_functions import digamma, gamma

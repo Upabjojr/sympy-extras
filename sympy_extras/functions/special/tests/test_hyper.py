@@ -2,6 +2,7 @@
 without letting SymPy re-evaluate the results."""
 from __future__ import annotations
 
+import mpmath
 import pytest
 import sympy
 
@@ -151,7 +152,8 @@ def test_expansion_at_the_singular_point_one() -> None:
     # p > 2: the value and the derivatives at 1 below the excess, the logarithm of an integer excess; no more
     f = Hyper((1, 1, 1), (2, 2), 1 - w)
     assert f.expansion_at_one(w, R(1, 2)) == pi**2/6 and f.expansion_at_one(w, Integer(1)) == pi**2/6 + w*log(w)
-    assert f.expansion_at_one(w, Integer(2)) is None
+    # (the term of w was not known: polylog(2, z)/z has -1 + pi**2/6 there)
+    assert f.expansion_at_one(w, Integer(2)) == pi**2/6 + w*log(w) + w*(pi**2/6 - 1)
     with mpmath.workdps(30):
         for at in (mpmath.mpf(10)**-4, -mpmath.mpf(10)**-4):
             # (polylog(2, z)/z)
@@ -159,10 +161,94 @@ def test_expansion_at_the_singular_point_one() -> None:
             assert abs(value - mpmath.pi**2/6 - at*mpmath.log(at)) < 3*abs(at)
     g = Hyper((R(1, 3), R(1, 2), 1), (2, R(5, 2)), 1 - w)
     # (the excess is 8/3)
-    assert g.expansion_at_one(w, Integer(3)) is not None and g.expansion_at_one(w, Integer(4)) is None
-    assert Hyper((1, 1, 1, 1), (R(3, 2), R(3, 2), 1), 1 - w).expansion_at_one(w, Integer(1)) is None
+    assert g.expansion_at_one(w, Integer(3)) is not None and g.expansion_at_one(w, Integer(4)) is not None
+    # (a parameter common to the two lists is cancelled: a 3F2 of the excess 0)
+    assert Hyper((1, 1, 1, 1), (R(3, 2), R(3, 2), 1), 1 - w).expansion_at_one(w, Integer(1)) == \
+        Hyper((1, 1, 1), (R(3, 2), R(3, 2)), 1 - w).expansion_at_one(w, Integer(1))
+    # the constant of a 4F3 of an integer excess is not known
+    assert Hyper((1, 1, 1, 1), (R(4, 3), R(4, 3), R(4, 3)), 1 - w).expansion_at_one(w, Integer(1)) is None
     # the values at 1
     assert Hyper((1, 1), (3,), 1).value_at_one() == 2 and Hyper((1, 1, 1), (2, 2), 1).value_at_one() == pi**2/6
     assert Hyper((1, 1), (2,), 1).value_at_one() is None and Hyper((1, 1), (3,), R(1, 2)).value_at_one() is None
     # parameters which are not constant
     assert Hyper((1, x), (3,), 1 - w).expansion_at_one(w, Integer(1)) is None
+
+
+def _series_near_one(ap: tuple[Rational, ...], bq: tuple[Rational, ...], at: Rational) -> mpmath.mpf:
+    """``hyper(ap, bq, 1 - at)`` by its series (mpmath answers 0.0 for some parameters next to 1)."""
+    z = 1 - mpmath.mpf(at.p)/at.q
+    total, term, k = mpmath.mpf(0), mpmath.mpf(1), 0
+    while k < 200 or abs(term) > mpmath.mpf(10)**-25*abs(total)*(1 - z):
+        total += term
+        ratio = z/(k + 1)
+        for a in ap:
+            ratio *= mpmath.mpf(a.p)/a.q + k
+        for b in bq:
+            ratio /= mpmath.mpf(b.p)/b.q + k
+        term *= ratio
+        k += 1
+    return total
+
+
+def test_every_term_at_the_singular_point_one_for_p_above_2() -> None:
+    # hyper((1, 1, 1), (2, 2), 1 - w) had its terms up to w*log(w) only (the limit of (hyper((1, 1, 1),
+    # (2, 2), x) - pi**2/6)/(1 - x) at 1 stayed): the terms of p > 2 come from the differential equation
+    # at its singular point, with the constants of a function of a larger excess (the values of its
+    # derivatives at 1) and Buehring's constant of a 3F2 of the excess 0. Against the series next to 1:
+    # the rest is of the order asked (parameters of both signs, every kind of excess)
+    import mpmath
+    from sympy_extras.core.expr import as_expr
+    from sympy_extras.functions import log
+    from sympy_extras.core import pi
+    w = Symbol('w')
+    R = Rational
+    one, two = Integer(1), Integer(2)
+    cases: list[tuple[tuple[Rational, ...], tuple[Rational, ...], int]] = [
+        # 3F2: the excess 1, 0, 2, 3, -1, -1 (integers), 1/3, -7/6, 13/6, 0
+        ((one, one, one), (two, two), 3), ((one, one, R(1, 2)), (R(3, 2), one), 2),
+        ((R(1, 2), R(1, 3), one), (R(11, 6), two), 4), ((R(1, 2), one, R(3, 2)), (two, Integer(4)), 5),
+        ((two, R(3, 2), R(5, 2)), (Integer(3), two), 1), ((R(1, 2), R(-1, 2), R(3, 2)), (R(-1, 2), one), 1),
+        ((R(1, 2), R(1, 2), one), (R(4, 3), one), 2), ((two, R(3, 2), R(2, 3)), (one, two), 1),
+        ((R(1, 3), R(1, 2), one), (two, two), 4), ((R(1, 2), R(-1, 2), R(3, 2)), (R(-1, 3), R(11, 6)), 2),
+        # 4F3 of an excess which is no integer: -3/2
+        ((one, two, R(3, 2), two), (one, R(5, 2), R(3, 2)), 1)]
+    with mpmath.workdps(25):
+        for ap, bq, order in cases:
+            expansion = Hyper(ap, bq, 1 - w).expansion_at_one(w, Integer(order))
+            assert expansion is not None, (ap, bq)
+            errors: list[float] = []
+            for at in (R(1, 20), R(1, 320)):
+                approximation = mpmath.mpmathify(str(as_expr(expansion.subs(w, at)).evalf(20)))
+                errors.append(float(abs(_series_near_one(ap, bq, at) - approximation))/float(at)**(order - 0.5))
+            # (the rest over w**(order - 1/2) tends to 0)
+            assert errors[1] < 0.5*errors[0] + 1e-15, (ap, bq, errors)
+    # polylog(2, z)/z, whose expansion is elementary
+    found = Hyper((1, 1, 1), (2, 2), 1 - w).expansion_at_one(w, Integer(3))
+    assert found is not None
+    expected = pi**2/6 + w*log(w) + w*(pi**2/6 - 1) + 3*w**2*log(w)/2 + w**2*(pi**2/6 - R(5, 4))
+    assert (found - expected).expand() == 0
+    # the constant below the excess is the value at 1 as value_at_one writes it (it cancels in a limit)
+    h = Hyper((one, one, R(1, 2)), (two, R(3, 2)), 1 - w)
+    found = h.expansion_at_one(w, Integer(2))
+    assert found is not None and found.as_independent(w, as_Add=True)[0] == Hyper((one, one, R(1, 2)), (two, R(3, 2)), 1).value_at_one()
+    # p > 3 and an integer excess: the terms below the constant which is not known, with the logarithm
+    f = Hyper((1, 1, 1, 1), (2, 2, 2), 1 - w)
+    found = f.expansion_at_one(w, Integer(2))
+    assert found is not None and found.coeff(w**2*log(w)) == R(-1, 2) and f.expansion_at_one(w, Integer(3)) is None
+    # (the excess -1: the pole; the rest is a logarithm)
+    ap4, bq4 = (one, one, R(3, 2), R(3, 2)), (two, R(5, 4), R(3, 4))
+    found = Hyper(ap4, bq4, 1 - w).expansion_at_one(w, Integer(0))
+    assert found is not None and Hyper(ap4, bq4, 1 - w).expansion_at_one(w, Integer(1)) is None
+    with mpmath.workdps(25):
+        differences = [_series_near_one(ap4, bq4, at) - mpmath.mpmathify(str(as_expr(found.subs(w, at)).evalf(20)))
+                       for at in (R(1, 10), R(1, 80), R(1, 640))]
+        steps = (differences[1] - differences[0], differences[2] - differences[1])
+        assert abs(steps[1] - steps[0]) < abs(steps[0])/4 and abs(steps[0]) < 10
+    # (the engine itself gives the logarithm too, and the rest is then of the order 1)
+    from sympy_extras.functions.special._hyper_at_one import frobenius_at_one
+    whole = frobenius_at_one(ap4, bq4, w, Integer(0))
+    assert whole is not None and not whole.logarithmic and whole.terms.has(log(w))
+    with mpmath.workdps(25):
+        differences = [_series_near_one(ap4, bq4, at) - mpmath.mpmathify(str(as_expr(whole.terms.subs(w, at)).evalf(20)))
+                       for at in (R(1, 10), R(1, 80), R(1, 640))]
+        assert abs(differences[2] - differences[1]) < abs(differences[1] - differences[0])/2 < 1
