@@ -183,7 +183,7 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     >>> solve(x**2 - a, x, (x > 0) & (a > 0))
     {sqrt(a)}
     >>> solve(x**2 - a, x, x > 0)
-    ConditionSet(x, x > 0, {-sqrt(a), sqrt(a)})
+    ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})
     >>> solve(exp(x) - 2, x, x > 1)
     EmptySet
     >>> solve([x**2 + y**2 - 1, x - y], [x, y], x > 0)

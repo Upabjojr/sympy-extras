@@ -128,11 +128,12 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, expand
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_, to_boolean, true
+from sympy_extras.core.assumptions import Truth
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, false, or_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
-from sympy_extras.core.relational import eq
+from sympy_extras.core.relational import Ne, eq
 from sympy_extras.core.sorting import default_sort_key
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
@@ -1059,6 +1060,116 @@ def real_condition(v: Expr) -> Boolean:
     """
     found = radical_real_condition(v)
     return found if found is not None else eq(_part(v, True), _ZERO)
+
+
+def _compared(op: str, e: Expr) -> Boolean:
+    zero = _ZERO
+    return to_boolean({'>': e > zero, '>=': e >= zero, '<': e < zero, '<=': e <= zero}[op])
+
+
+def sign_statement(e: Expr, op: str) -> Boolean:
+    """``e op 0`` for ``op`` among ``>``, ``>=``, ``<``, ``<=``, or "``e``
+    is a real number" for ``'real'``, as a statement which is exact for
+    parameters which are not known to be real, and which no value of
+    them makes an error of the core (``I > 0`` is one): ``Eq(im(a), 0) &
+    (re(a) > 0)`` for ``a > 0``. A rational factor, a reciprocal and a
+    principal root are taken off first: ``sqrt(w) > 0`` is ``w > 0``
+    (the principal root of a number off the positive half-line is not
+    real), ``-sqrt(w) > 0`` is false, ``1/w > 0`` is ``w > 0``."""
+    zero = _ZERO
+    if e.is_real is True:
+        if op == 'nonzero':
+            return to_boolean(Ne(e, zero)) if e.is_zero is None else (false if e.is_zero else true)
+        return true if op == 'real' else _compared(op, e)
+    if e.is_extended_real is False:
+        return false
+    c, rest = e.as_coeff_Mul()
+    if c.is_negative is True and op in ('>', '>=', '<', '<='):
+        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+    if c != 0 and isinstance(rest, Pow) and isinstance(rest.exp, Rational) and isinstance(rest.base, Expr):
+        w, p = rest.base, rest.exp
+        if p == -1:
+            if op in ('real', 'nonzero'):
+                return sign_statement(w, 'nonzero')
+            return sign_statement(w, '>' if op in ('>', '>=') else '<')
+        if p.q > 1 and abs(p.p) < p.q:
+            # a principal root: a real number for w >= 0 only (w > 0 under a negative exponent), and
+            # not a negative one
+            defined = sign_statement(w, '>=' if p.p > 0 else '>')
+            if op in ('real', '>='):
+                return defined
+            if op in ('>', 'nonzero'):
+                return sign_statement(w, '>')
+            if op == '<=' and p.p > 0:
+                return eq(w, zero)
+            return false
+    radical = radical_real_condition(e) if c == 1 else None
+    if radical is not None:
+        # real terms and one root: a real number where the root is one, a nonnegative number then
+        if radical is false or op == 'real':
+            return radical
+        decided = _sign_beside_a_root(e, op)
+        if decided is not None:
+            return radical if decided else false
+        compared = _square_root_compared(e, op)
+        if compared is not None:
+            return compared
+        r = _part(e, False)
+        return and_(radical, Ne(r, zero) if op == 'nonzero' else _compared(op, r))
+    real = eq(_part(rest, True), zero)
+    if op == 'real':
+        return real
+    return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def _square_root_compared(e: Expr, op: str) -> Optional[Boolean]:
+    """``c*sqrt(w) + d op 0`` for rational numbers ``c`` and ``d`` which
+    are not zero, as a statement on ``w``: ``sqrt(w)`` is compared with
+    ``t = -d/c``, and a square root which is a real number is not
+    negative, so that ``sqrt(w) > t`` is ``w >= 0`` for a negative
+    ``t`` and ``w > t**2`` otherwise, and ``sqrt(w) < t`` is false for
+    ``t <= 0`` and ``0 <= w < t**2`` otherwise. ``None`` for another
+    expression or another ``op``."""
+    if not isinstance(e, Add) or len(e.args) != 2 or op not in ('>', '>=', '<', '<='):
+        return None
+    d, term = e.as_coeff_Add()
+    c, root = term.as_coeff_Mul()
+    if not (isinstance(d, Rational) and isinstance(c, Rational) and d != _ZERO and c != _ZERO
+            and isinstance(root, Pow) and root.exp == Rational(1, 2)):
+        return None
+    w = root.base
+    if c.is_negative is True:
+        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+    t = -d/c
+    defined = sign_statement(w, '>=')
+    if op in ('>', '>='):
+        if t.is_negative is True:
+            return defined
+        return sign_statement(w - t**2, op)
+    if t.is_negative is True:
+        return false
+    return and_(defined, sign_statement(w - t**2, op))
+
+
+def _sign_beside_a_root(e: Expr, op: str) -> Truth:
+    """Whether ``e op 0`` for a sum ``e`` of real terms and of a
+    rational multiple of one root, where the root is a real number: it
+    is a nonnegative one then (positive under a negative exponent), and
+    the core decides with a symbol of that sign in its place; ``None``
+    when it does not."""
+    rule: dict[Basic, Basic] = {}
+    for term in (e.args if isinstance(e, Add) else (e,)):
+        if not isinstance(term, Expr) or term.is_real is True:
+            continue
+        rest = term.as_coeff_Mul()[1]
+        if not isinstance(rest, Pow) or not isinstance(rest.exp, Rational) or rule:
+            return None
+        rule[rest] = Dummy('root', nonnegative=True) if rest.exp.p > 0 else Dummy('root', positive=True)
+    if not rule:
+        return None
+    signed = as_expr(e._xreplace_evaluated(rule))
+    return {'>': signed.is_positive, '>=': signed.is_nonnegative, '<': signed.is_negative,
+            '<=': signed.is_nonpositive, 'nonzero': signed.is_nonzero}[op]
 
 
 def _principal_sector(u: Expr, m: int) -> Boolean:

@@ -638,8 +638,7 @@ remove public functions. Breaking changes are listed here when they happen.
   `cot(x) = a`, and `x**s = a` with a real exponent `s` which is no
   rational number (a positive root for `a > 0`, a negative one for an
   integer `s` of the right parity, `0` for `a = 0` and `s > 0`, every
-  `x` for `s = 0` and `a = 1`; left unsolved for an exponent which is
-  not known to be real). A right side which is not known to be real
+  `x` for `s = 0` and `a = 1`). A right side which is not known to be real
   adds `Eq(im(a), 0)`, the range written on `re(a)`: the functions are
   the real ones, and a value which is not real is no value of them
   (`acosh(x) = I*pi/3` has no solution, though the principal value of
@@ -660,9 +659,49 @@ remove public functions. Breaking changes are listed here when they happen.
   and is `ConditionSet(k, Contains(1/a, Integers), {1/a})`. The flags
   written as statements are the signs (`positive`, `negative`,
   `nonnegative`, `nonpositive`, `nonzero`, `real`), `zero`, `integer`,
-  `rational`, `even`, `odd`, and their negations; a candidate is still
-  kept unconditionally for the other flags (`prime`, `algebraic`, ...)
-  and in the points of a system of several unknowns.
+  `rational`, `even`, `odd`, and their negations (the other flags and
+  the points of systems: next entry).
+- `sympy_extras.assumptions.solve.solve`: **every flag of the unknown,
+  the points of systems and the assumptions given as statements give
+  conditions on the parameters** (behaviour change, after the entry
+  above). (1) The flags which are no relation or membership no longer
+  keep a candidate for every value of the parameters:
+  `solve(Eq(p**2, a), p)` for a prime `p` was `{-sqrt(a), sqrt(a)}` and
+  is `ConditionSet(p, Eq(im(a), 0) & (re(a) > 0) & Q.prime(sqrt(a)) &
+  Contains(sqrt(a), Integers), {sqrt(a)})` (`prime`, `composite`: the
+  statements they imply with the predicate; `algebraic`,
+  `transcendental`: the predicate; `irrational`, `noninteger`,
+  `imaginary`, `hermitian`, `antihermitian`: relations and memberships;
+  `finite`, `complex`: nothing, a solution is a complex number;
+  `infinite`: no solution, it raised `TypeError`).
+  `sympy_extras.sets.condition_set` decides the predicates of `Q`
+  applied to numbers, so that the set at `a = 4` is `{2}` and at
+  `a = 16` is empty. (2) A point of a system at which the flags are not
+  decided comes under the same conditions (`solve([Eq(q**2, a), Eq(y,
+  q + 1)], [q, y])` for a positive `q` was both points for every `a`).
+  (3) `solve(x**2 - a, x, x > 0)` was `ConditionSet(x, x > 0,
+  {-sqrt(a), sqrt(a)})`, whose substitution at `a = -1` raised
+  `TypeError`, and is `ConditionSet(x, Eq(im(a), 0) & (re(a) > 0),
+  {sqrt(a)})`, as with the flag `positive`: the relations and the
+  memberships of the unknown are written at each candidate
+  (`sympy_extras.solvers.solvers.sign_statement`, which also writes
+  `c*sqrt(w) + d > 0` as a statement on `w`).
+- `sympy_extras.solvers.solveset`, `sympy_extras.solvers.transcendental`
+  over the reals: **equations with `Abs`, `sign`, `Max`, `Min`,
+  `Heaviside` or `Piecewise` of real expressions and the unknown beside
+  them are solved by cases with a parameter** (they were left unsolved:
+  `ConditionSet(x, Eq(x + Abs(x), r), Reals)`): `Abs(x) + x = r` is
+  `{r/2}` under `r >= 0` and the negative numbers under `r = 0`,
+  `x*Abs(x) = r` is `{sqrt(r)}` under `r >= 0` and `{-sqrt(-r)}` under
+  `r < 0`, `Abs(x - 1) + Abs(x + 1) = r` is `{r/2}` under `r >= 2`,
+  `{-r/2}` under `r > 2` and `[-1, 1)` under `r = 2`. **`x**b = c` with
+  an exponent which is not known to be real is solved** (left unsolved
+  before): the solutions of a real exponent under `Eq(im(b), 0)`, and
+  under `Ne(im(b), 0)` the real `x` at which the principal power is
+  `c` (`exp(2*k*pi)` for `x**I = 1`; `x = E` for `x**I = exp(I)`).
+  **`LambertW(x, k) = c` for a branch other than 0 and -1 is
+  `EmptySet`** (left unsolved before): these branches are real nowhere
+  on the real line.
 - `sympy_extras.solvers`: the two checks which accepted a solution of a
   differential equation from sample points **prove the residual zero
   first**, and accept numerically only what agrees at several points in

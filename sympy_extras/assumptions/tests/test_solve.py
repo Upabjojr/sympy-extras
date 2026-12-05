@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from sympy import (S, Eq, expand_trig, sqrt, exp, log, sin, cos, pi, Interval, Union, FiniteSet, Range,
-    Rational, ConditionSet, ImageSet, Q, CRootOf, Expr, And, Or, ProductSet, symbols, Ne)
+    Rational, ConditionSet, ImageSet, Q, CRootOf, Expr, And, Or, ProductSet, symbols, Ne, im, re)
 from sympy.abc import x, y, a, n
 from sympy.testing.pytest import raises
 
@@ -32,7 +32,9 @@ def test_solve_univariate_polynomial() -> None:
 
 def test_solve_parameters() -> None:
     assert solve(x**2 - a, x, (x > 0) & (a > 0)) == FiniteSet(sqrt(a))
-    assert solve(x**2 - a, x, x > 0) == ConditionSet(x, x > 0, FiniteSet(-sqrt(a), sqrt(a)))
+    # (it was ConditionSet(x, x > 0, {-sqrt(a), sqrt(a)}): the assumption on the unknown at each candidate
+    # is a condition on the parameter, and -sqrt(a) is positive for no a)
+    assert solve(x**2 - a, x, x > 0) == ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), FiniteSet(sqrt(a)))
     assert solve(x**2 - a, x) == FiniteSet(-sqrt(a), sqrt(a))
     assert solve(a*x - 1, x, a > 0) == FiniteSet(1/a)
     assert solve(x**2 - a, x, (x > 0) & (a < 0)) == S.EmptySet

@@ -493,6 +493,82 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
     return e
 
 
+def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optional[Boolean]:
+    """The condition on the parameters under which the assumptions
+    ``condition`` on the unknown ``x`` hold at the candidate ``e``, for
+    a conjunction of relations and memberships of ``x``: an inequality
+    ``f(x) > g(x)`` is the sign of ``f(e) - g(e)``
+    (:func:`~sympy_extras.solvers.solvers.sign_statement`: exact for
+    parameters which are not known to be real, ``Eq(im(a), 0) & (re(a)
+    > 0)`` for ``sqrt(a) > 0``), an equation or an inequation is itself
+    at ``e``, and so is a membership (that in the reals is the statement
+    that ``e`` is real). The symbols which the facts make real are real
+    numbers in it, with the signs the facts give them. ``None`` for
+    another condition, or when no conjunct becomes a statement free of
+    the unknown."""
+    forward, back = _signed_stand_ins(e.free_symbols | (condition.free_symbols - {x}), facts)
+    signed = as_expr(e._xreplace_evaluated(forward))
+    rule: dict[Basic, Basic] = dict(forward)
+    rule[x] = signed
+    statements: list[Boolean] = []
+    for c in conjuncts(condition):
+        if x not in c.free_symbols:
+            statements.append(c)
+            continue
+        statement: Boolean
+        if isinstance(c, (Gt, Ge, Lt, Le)):
+            difference = as_expr(c.lhs - c.rhs)._xreplace_evaluated(rule)
+            if not isinstance(difference, Expr) or difference.has(x):
+                return None
+            statement = _sign_statement(difference, c.rel_op)
+        elif isinstance(c, (Eq, Ne)):
+            try:
+                statement = to_boolean(c._xreplace_evaluated(rule))
+            except TypeError:
+                return None
+        elif isinstance(c, Contains) and c.args[0] == x and isinstance(c.args[1], Set) \
+                and x not in c.args[1].free_symbols:
+            base = c.args[1]
+            if isinstance(base, RealsClass):
+                statement = _sign_statement(signed, 'real')
+            elif isinstance(base, (IntegersClass, RationalsClass)):
+                statement = _membership(-signed if signed.could_extract_minus_sign() else signed, base)
+            else:
+                return None
+        else:
+            return None
+        if statement.has(x):
+            return None
+        statements.append(to_boolean(statement._xreplace_evaluated(back)))
+    found = and_(*statements)
+    if found is true or found is false:
+        return found
+    # (the statements on real and imaginary parts are not read by the facts, and cost seconds there)
+    decided = _evaluate_safely(found, facts) if not found.has(Re) and not found.has(Im) else None
+    if decided is not None:
+        return true if decided else false
+    return found
+
+
+def _signed_stand_ins(symbols: set[Symbol], facts: Facts) -> tuple[dict[Basic, Basic], dict[Basic, Basic]]:
+    """Real symbols to stand for the symbols which the facts make real,
+    with the signs the facts give them, and the way back."""
+    forward: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    for symbol in _sorted_symbols(symbols):
+        if symbol not in facts.real or symbol.is_real is True:
+            continue
+        if _evaluate(normalize(symbol > 0), facts) is True:
+            dummy = Dummy(symbol.name, positive=True)
+        elif _evaluate(normalize(symbol < 0), facts) is True:
+            dummy = Dummy(symbol.name, negative=True)
+        else:
+            dummy = Dummy(symbol.name, real=True)
+        forward[symbol] = dummy
+        back[dummy] = symbol
+    return forward, back
+
+
 def _reliable_value(e: Expr, digits: int) -> Optional[Expr]:
     from sympy_extras._numeric import reliable_value
     return reliable_value(e, digits)
@@ -588,6 +664,11 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
                 kept.append(e)
         elif value is None:
             where = _real_where(e, x, condition, facts)
+            if where is None:
+                # the assumptions on the unknown at the candidate, as a condition on the parameters (the
+                # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
+                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a)
+                where = _condition_at(condition, x, e, facts)
             if where is None:
                 undecided.append(e)
             elif where is true:
@@ -1566,8 +1647,13 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     every value of the parameters): ``ConditionSet(q, Eq(im(a), 0) &
     (re(a) > 0), {sqrt(a)})`` for ``q**2 = a`` and a positive ``q``,
     ``ConditionSet(k, Contains(1/a, Integers), {1/a})`` for ``a*k = 1``
-    and an integer ``k``; it is kept as it is for the flags which are
-    not written as statements (``prime``) and in the points of a system. The
+    and an integer ``k``, ``ConditionSet(p, Eq(im(a), 0) & (re(a) > 0) &
+    Q.prime(sqrt(a)) & Contains(sqrt(a), Integers), {sqrt(a)})`` for
+    ``p**2 = a`` and a prime ``p`` (the predicate is decided where the
+    parameters are numbers); so are the points of a system, and the
+    solutions at which the assumptions on the unknown given as
+    statements are not decided (``solve(x**2 - a, x, x > 0)`` is
+    ``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})``). The
     points of ``nonlinsolve`` are substituted back in the
     equations: a polynomial system with rational coefficients which they
     do not satisfy (``nonlinsolve`` leaves free an unknown it cannot solve
@@ -1640,6 +1726,9 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         discussed = _parametric(statements, unknowns, facts, domain)
         if discussed is not None:
             return discussed
+    if any(u.is_finite is False for u in unknowns):
+        # a solution is a number (the unknown was refused by the sets: TypeError)
+        return EmptySet
     if len(unknowns) == 1:
         x = unknowns[0]
         formula = normalize(and_(*statements))
@@ -1697,19 +1786,12 @@ def _respecting_flags(result: Set, unknowns: Sequence[Symbol], facts: Facts) -> 
     with an integer ``k``): the flags are decided at each solution by the
     native ``ask`` under the facts. A solution of one unknown at which
     they are not decided is a solution under the condition that it has
-    them (:func:`_flags_condition`); a point of a system at which they
-    are not decided is kept."""
+    them (:func:`_flags_condition`), and so is a point of a system, for
+    the flags of each unknown at its coordinate."""
     flags = and_(*[_flags(u) for u in unknowns])
     if flags is true:
         return result
     return _drop_contradicting(result, unknowns, flags, facts)
-
-
-def _contradicts(point: Tuple, unknowns: Sequence[Symbol], flags: Boolean, facts: Facts) -> bool:
-    if len(point.args) != len(unknowns):
-        return False
-    values: dict[Basic, Basic] = {u: c for u, c in zip(unknowns, point.args)}
-    return _holds_at(flags, values, facts) is False
 
 
 #: the flags of a sign, with the relation to zero they state
@@ -1720,93 +1802,36 @@ _SIGN_FLAGS: dict[str, str] = {
     'real': 'real', 'extended_real': 'real'}
 
 
-def _compared(op: str, e: Expr) -> Boolean:
-    zero = Integer(0)
-    return to_boolean({'>': e > zero, '>=': e >= zero, '<': e < zero, '<=': e <= zero}[op])
-
-
 def _sign_statement(e: Expr, op: str) -> Boolean:
-    """``e op 0`` for ``op`` among ``>``, ``>=``, ``<``, ``<=``, or "``e``
-    is a real number" for ``'real'``, as a statement which is exact for
-    parameters which are not known to be real, and which no value of
-    them makes an error of the core (``I > 0`` is one): ``Eq(im(a), 0) &
-    (re(a) > 0)`` for ``a > 0``. A rational factor, a reciprocal and a
-    principal root are taken off first: ``sqrt(w) > 0`` is ``w > 0``
-    (the principal root of a number off the positive half-line is not
-    real), ``-sqrt(w) > 0`` is false, ``1/w > 0`` is ``w > 0``."""
-    from sympy_extras.core.power import Pow
-    from sympy_extras.solvers.solvers import _part, radical_real_condition
-    zero = Integer(0)
-    if e.is_real is True:
-        if op == 'nonzero':
-            return to_boolean(Ne(e, zero)) if e.is_zero is None else (false if e.is_zero else true)
-        return true if op == 'real' else _compared(op, e)
-    if e.is_extended_real is False:
-        return false
-    c, rest = e.as_coeff_Mul()
-    if c.is_negative is True and op in ('>', '>=', '<', '<='):
-        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
-    if c != 0 and isinstance(rest, Pow) and isinstance(rest.exp, Rational) and isinstance(rest.base, Expr):
-        w, p = rest.base, rest.exp
-        if p == -1:
-            if op in ('real', 'nonzero'):
-                return _sign_statement(w, 'nonzero')
-            return _sign_statement(w, '>' if op in ('>', '>=') else '<')
-        if p.q > 1 and abs(p.p) < p.q:
-            # a principal root: a real number for w >= 0 only (w > 0 under a negative exponent), and
-            # not a negative one
-            defined = _sign_statement(w, '>=' if p.p > 0 else '>')
-            if op in ('real', '>='):
-                return defined
-            if op in ('>', 'nonzero'):
-                return _sign_statement(w, '>')
-            if op == '<=' and p.p > 0:
-                return eq(w, zero)
-            return false
-    radical = radical_real_condition(e) if c == 1 else None
-    if radical is not None:
-        # real terms and one root: a real number where the root is one, a nonnegative number then
-        if radical is false or op == 'real':
-            return radical
-        decided = _sign_beside_a_root(e, op)
-        if decided is not None:
-            return radical if decided else false
-        r = _part(e, False)
-        return and_(radical, Ne(r, zero) if op == 'nonzero' else _compared(op, r))
-    real = eq(_part(rest, True), zero)
-    if op == 'real':
-        return real
-    return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+    """:func:`~sympy_extras.solvers.solvers.sign_statement`: ``e op 0``
+    (or "``e`` is a real number") as a statement which is exact for
+    parameters which are not known to be real."""
+    from sympy_extras.solvers.solvers import sign_statement
+    return sign_statement(e, op)
 
 
-def _sign_beside_a_root(e: Expr, op: str) -> Truth:
-    """Whether ``e op 0`` for a sum ``e`` of real terms and of a
-    rational multiple of one root, where the root is a real number: it
-    is a nonnegative one then (positive under a negative exponent), and
-    the core decides with a symbol of that sign in its place; ``None``
-    when it does not."""
-    from sympy_extras.core.add import Add
-    from sympy_extras.core.power import Pow
-    rule: dict[Basic, Basic] = {}
-    for term in (e.args if isinstance(e, Add) else (e,)):
-        if not isinstance(term, Expr) or term.is_real is True:
-            continue
-        rest = term.as_coeff_Mul()[1]
-        if not isinstance(rest, Pow) or not isinstance(rest.exp, Rational) or rule:
-            return None
-        rule[rest] = Dummy('root', nonnegative=True) if rest.exp.p > 0 else Dummy('root', positive=True)
-    if not rule:
-        return None
-    signed = as_expr(e._xreplace_evaluated(rule))
-    return {'>': signed.is_positive, '>=': signed.is_nonnegative, '<': signed.is_negative,
-            '<=': signed.is_nonpositive, 'nonzero': signed.is_nonzero}[op]
+#: the flags which say that the number is real (with the flags of a sign), set to ``True``
+_REAL_FLAGS: frozenset[str] = frozenset(
+    {'integer', 'rational', 'even', 'odd', 'prime', 'composite', 'irrational', 'noninteger', 'hermitian'})
 
 
 def _flag_statement(e: Expr, name: str, value: bool) -> Optional[Boolean]:
     """The condition on the parameters under which the candidate ``e``
-    has the flag ``name`` of the unknown set to ``value``; ``None`` for a
-    flag which is not written as a statement here (prime, algebraic,
-    ...)."""
+    has the flag ``name`` of the unknown set to ``value``. The flags of
+    a sign, ``zero``, ``integer``, ``rational``, ``even`` and ``odd``
+    are statements (relations and memberships); so are ``irrational``
+    and ``noninteger`` (a real number which is not rational, not an
+    integer), ``imaginary`` (``I*e`` is real and not zero),
+    ``hermitian`` and ``antihermitian`` (``e``, ``I*e`` is real). A
+    solution is a complex number: ``finite`` and ``complex`` hold,
+    ``infinite`` does not. ``prime`` and ``composite`` are the statements
+    they imply (a positive integer) with the predicate ``Q.prime(e)``,
+    ``algebraic`` and ``transcendental`` the predicate alone (it is
+    decided where the parameters are numbers, see
+    :func:`~sympy_extras.sets.conditionset.condition_set`). ``None``
+    for a flag which is none of these and no predicate of ``Q`` of one
+    argument."""
+    from sympy_extras.core.ask import PREDICATES_OF_Q
     from sympy_extras.core.logic import not_
     from sympy_extras.sets.fancysets import Rationals
     statement: Optional[Boolean] = None
@@ -1823,9 +1848,42 @@ def _flag_statement(e: Expr, name: str, value: bool) -> Optional[Boolean]:
         statement = _membership(unsigned/2, Integers)
     elif name == 'odd':
         statement = _membership((unsigned - 1)/2, Integers)
-    if statement is None:
-        return None
+    elif name == 'irrational':
+        statement = and_(_sign_statement(e, 'real'), not_(_membership(unsigned, Rationals)))
+    elif name == 'noninteger':
+        statement = and_(_sign_statement(e, 'real'), not_(_membership(unsigned, Integers)))
+    elif name == 'hermitian':
+        statement = _sign_statement(e, 'real')
+    elif name == 'antihermitian':
+        # I*t for a real t: the square is a real number which is not positive
+        statement = _sign_statement(e**2, '<=')
+    elif name == 'imaginary':
+        statement = _sign_statement(e**2, '<')
+    elif name in ('finite', 'complex'):
+        statement = true
+    elif name == 'infinite':
+        statement = false
+    else:
+        predicate = PREDICATES_OF_Q.get(name)
+        if predicate is None or predicate.arity != 1:
+            return None
+        asked = _asked(to_boolean(predicate(unsigned if name in ('algebraic', 'transcendental') else e)))
+        if name in ('prime', 'composite'):
+            statement = and_(_sign_statement(e, '>'), _membership(e, Integers), asked)
+        else:
+            statement = asked
     return statement if value else not_(statement)
+
+
+def _asked(statement: Boolean) -> Boolean:
+    """A predicate applied to an expression: its truth where the core
+    decides it (``Q.prime(2)``), the predicate otherwise."""
+    from sympy_extras.core.ask import ask
+    try:
+        truth = ask(statement)
+    except (TypeError, ValueError, NotImplementedError):
+        truth = None
+    return statement if truth is None else to_boolean(truth)
 
 
 def _flags_condition(e: Expr, x: Symbol, facts: Facts, real: Optional[dict[Symbol, Dummy]] = None) -> Boolean:
@@ -1833,8 +1891,9 @@ def _flags_condition(e: Expr, x: Symbol, facts: Facts, real: Optional[dict[Symbo
     has the flags of the unknown ``x``, for a candidate at which the
     flags are not decided: ``Eq(im(a), 0) & (re(a) > 0)`` for ``sqrt(a)``
     and a positive ``x``, ``Contains(1/a, Integers)`` for ``1/a`` and an
-    integer ``x``; ``true`` where no flag is written as a statement (the
-    candidate is kept, as SymPy's ``solve`` keeps it). The symbols which
+    integer ``x``, the statements a prime implies with ``Q.prime(e)``
+    (:func:`_flag_statement`); ``true`` where no flag is a statement or
+    a predicate of ``Q``. The symbols which
     the facts make real are real numbers in it, with the signs the facts
     give them; so are the symbols ``real``, of which the condition the
     candidate comes under says ``Eq(im(a), 0)``, written ``re(a)`` in
@@ -1863,20 +1922,34 @@ def _flags_condition(e: Expr, x: Symbol, facts: Facts, real: Optional[dict[Symbo
         forward[symbol] = dummy
         back[dummy] = symbol
     signed = as_expr(e._xreplace_evaluated(forward))
-    names = [name for name in sorted(x.given_assumptions) if name != 'commutative']
+    given = _independent_flags(x)
+    names = sorted(given)
     statements: list[Boolean] = []
-    implying = set(_SIGN_FLAGS) | {'integer', 'rational', 'even', 'odd'}
+    implying = set(_SIGN_FLAGS) | _REAL_FLAGS
     for name in names:
-        if name in ('real', 'extended_real') and (len(names) == 1 or any(
-                other in implying and x.given_assumptions[other] for other in names if other != name)):
+        if name in ('real', 'extended_real') and (len(x.given_assumptions) == 1 or any(
+                other in implying and given[other] for other in names if other != name)):
             # (the only flag: the solvers asked the candidates whether they are real, see _univariate;
             # or said by another flag)
             continue
-        statement = _flag_statement(signed, name, x.given_assumptions[name])
+        statement = _flag_statement(signed, name, given[name])
         if statement is not None:
             written = to_boolean(statement._xreplace_evaluated(back))
             statements.append(_inequalities_of_real_parts(written) if stood_in else written)
     return and_(*statements)
+
+
+def _independent_flags(x: Symbol) -> dict[str, bool]:
+    """The flags given to the symbol without those which the others
+    imply (the symbols which come from SymPy carry ``integer=False``,
+    ``rational=False``, ``positive=False``, ... beside
+    ``imaginary=True``: each would be a statement of the condition)."""
+    flags = {name: value for name, value in x.given_assumptions.items() if name != 'commutative'}
+    for name in sorted(flags, key=lambda n: (flags[n], n)):
+        others = {other: value for other, value in flags.items() if other != name}
+        if others and Dummy(x.name, **others).assumptions0.get(name) == flags[name]:
+            flags = others
+    return flags
 
 
 def _inequalities_of_real_parts(statement: Boolean) -> Boolean:
@@ -1971,8 +2044,41 @@ def _drop_contradicting(result: Set, unknowns: Sequence[Symbol], flags: Boolean,
                     x, condition, finite_set(*[e for c, e in conditional if c == condition])))
         return filtered
     if isinstance(result, PointSet):
-        points = [p for p in result.points if not _contradicts(p, unknowns, flags, facts)]
-        return result if len(points) == len(result.points) else point_set(*points)
+        # the points of a system as the solutions of one unknown: a point at which the flags are not
+        # decided is a solution under the condition that its coordinates have them (it was kept for
+        # every value of the parameters)
+        sure: list[Tuple] = []
+        under: list[tuple[Boolean, Tuple]] = []
+        same = True
+        for point in result.points:
+            if len(point.args) != len(unknowns):
+                sure.append(point)
+                continue
+            values: dict[Basic, Basic] = {u: c for u, c in zip(unknowns, point.args)}
+            decided = _holds_at(flags, values, facts)
+            if decided is False:
+                same = False
+                continue
+            where: Boolean = true
+            if decided is None:
+                where = and_(*[_flags_condition(as_expr(c), u, facts, real)
+                               for u, c in zip(unknowns, point.args) if _flags(u) is not true])
+            if where is true:
+                sure.append(point)
+                continue
+            same = False
+            if where is not false and _evaluate_safely(where, facts) is not False:
+                under.append((where, point))
+        if same:
+            return result
+        points: Set = point_set(*sure) if sure else EmptySet
+        listed: list[Boolean] = []
+        for where, _ in under:
+            if where not in listed:
+                listed.append(where)
+                points = union(points, condition_set(Tuple(*unknowns), where,
+                                                     point_set(*[q for w, q in under if w == where])))
+        return points
     if isinstance(result, SetUnion):
         return union(*[_drop_contradicting(a, unknowns, flags, facts, real) for a in result.sets])
     if isinstance(result, Intersection):
