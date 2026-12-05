@@ -618,12 +618,13 @@ def test_riemann_sums_with_a_pole_at_an_end() -> None:
 def test_riemann_sums_whose_integral_was_not_taken() -> None:
     # limit_seq(Sum(n*(cos(k*a/n) - 1)/k**2, (k, 1, n)), n) was None: the integral of (cos(a*x) - 1)/x**2
     # over (0, 1) comes with the condition Abs(arg(a**(-2))) <= 0, which only says that a is not 0, and an
-    # unevaluated case for the rest. The value at a = 0 is computed (it is that of the general form here)
+    # unevaluated case for the rest. The value at a = 0 is computed; the integrator may give it as a case
+    # of its own, and it is that of the general form here
     from sympy_extras.concrete.expr_with_limits import Sum
-    from sympy_extras.functions import Piecewise
+    from sympy_extras.integrals.integral import Integral
     a = Symbol('a', real=True)
     found = limit_seq(Sum(n*(cos(k*a/n) - 1)/k**2, (k, 1, n)), n)
-    assert found is not None and not found.has(Piecewise)
+    assert found is not None and not found.has(Integral)
     for at in (Rational(7, 10), Rational(-13, 10), Integer(0)):
         v = float(at)
         near = _partial_sum(lambda j, m: m*(math.cos(v*j/m) - 1)/j**2, 20000, 20000)
