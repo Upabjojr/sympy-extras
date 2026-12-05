@@ -246,6 +246,42 @@ Piecewise((1/(u*v), ((u > 0) & (v > 0)) | ((u < 0) & (v < 0))), (Integral((u*x +
 
 ```
 
+The walls and the points where they meet are cells of the same
+decomposition, and a value holds on them when the quadrature confirms
+it there: where a singularity is at an end and is integrable, the value
+of the regions has no exception. A value which the methods give for
+every value of the parameters of the ends is checked in each region
+too, and gives way to the cases of the regions when one refutes it
+(`log(x)` over `(0, v)` was the integral of `log(Abs(x))`, without
+`I*pi*v` for `v < 0`).
+
+```python
+>>> definite_integral(1/sqrt(x - u), (x, 0, v))
+2*(-sqrt(-u) + sqrt(-u + v))
+>>> definite_integral(log(x), (x, 0, v))
+Piecewise((0, Eq(v, 0)), (v*(log(v) - 1), True))
+
+```
+
+A pole inside the range may be removable on a curve of the space of
+the parameters, where a logarithm of the integrand vanishes at it (the
+zero set of the resultant of `P - 1` and the singular polynomial for a
+factor `log(P)`, `parameterline.removable_polynomials`): the integral
+converges there, and the curve gets a case, the continuation of the
+value of a neighbouring region when the quadrature confirms it, or the
+integral on the curve. `log(x**2 + u)/(x**2 + v)` over `(0, oo)`
+diverges for `v < 0` except on the line `u = v + 1`, which has the case
+`Eq(u, v + 1) & (v < 0)`; `log(x + r)/(x - 1)` over `(0, 2)` is
+`pi**2/4` at `r = 0` alone.
+
+A cubic under a square root which has one real root for every value of
+the parameter (`x**3 + x + r`: the root is not a rational function of
+`r`) is integrated with that root as the parameter, a bijection of the
+real line, and the value is written with the root as
+`IndexedRoot(r + x**3 + x, x, 0)`; the cases on the line of the root
+are intervals of the parameter (`r >= 0` and `r < 0` for
+`1/sqrt(x**3 + x + r)` over `(0, oo)`).
+
 A logarithm of a polynomial times a rational function with a rational
 antiderivative is integrated by parts onto a rational integrand, the
 parameters kept (`sympy_extras.integrals.logarithmic`), in the forms of

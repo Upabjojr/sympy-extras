@@ -451,7 +451,7 @@ def _exhausted_by_points(value: Expr, assumptions: Assumptions) -> Expr:
         if start is None and condition_point(condition):
             points.append(condition)
             continue
-        if not points or not _gives_a_value(e) or i == len(pairs) - 1:
+        if not points or not _gives_a_value(e):
             return value
         if start is None:
             start = i
