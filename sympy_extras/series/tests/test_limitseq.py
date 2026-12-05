@@ -547,10 +547,8 @@ def test_riemann_sums_of_integrands_with_removable_singularities() -> None:
     expected = float(mpmath.si(1 - mpmath.sqrt(0.5)) + mpmath.si(mpmath.sqrt(0.5)))
     assert abs(float(found) - expected) < 1e-12
     assert abs(_partial_sum(lambda j, m: math.sin(j/m - 0.5**0.5)/(j/m - 0.5**0.5)/m, 20000, 20000) - expected) < 1e-3
-    # not removable (the harmonic sum diverges); the point 0 among the points of the sum (the summand is not
-    # defined there); a rational point inside, which k/n is for some n; a pole for one value of the
-    # parameter only (the harmonic sum at x = 0)
-    assert limit_seq(Sum(cos(k/n)/k, (k, 1, n)), n) is None
+    # the point 0 among the points of the sum (the summand is not defined there); a rational point inside,
+    # which k/n is for some n; a pole for one value of the parameter only (the harmonic sum at x = 0)
     assert limit_seq(Sum(sin(k*x/n)/k, (k, 0, n)), n) is None
     half = Rational(1, 2)
     assert limit_seq(Sum(sin(k/n - half)/(k/n - half)/n, (k, 1, n)), n) is None
@@ -575,3 +573,74 @@ def test_riemann_sums_with_a_closed_form_which_holds_on_one_side_of_a_parameter(
     assert found is not None
     assert abs(_value(found, p, Integer(2)) - float(mpmath.ei(2) - mpmath.log(2) - mpmath.euler)) < 1e-12
     assert abs(_partial_sum(lambda j, m: (math.exp(2*j/m) - 1)/j, 20000, 20000) - _value(found, p, Integer(2))) < 1e-3
+
+
+def test_riemann_sums_with_a_pole_at_an_end() -> None:
+    # limit_seq(Sum(cos(k/n)/k, (k, 1, n)), n) was None: cos(x)/x has a pole at the end 0 and no integral.
+    # Without the pole, (cos(x) - 1)/x has Riemann sums, and the sums of the pole are harmonic numbers:
+    # the sum is log(n) + Ci(1) + o(1)
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    assert limit_seq(Sum(cos(k/n)/k, (k, 1, n)), n) == oo
+    found = limit_seq(Sum(cos(k/n)/k, (k, 1, n)) - log(n), n)
+    assert found is not None and abs(float(found.evalf(20)) - float(mpmath.ci(1))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.cos(j/m)/j, 20000, 20000) - math.log(20000) - float(mpmath.ci(1))) < 1e-4
+    found = limit_seq(Sum(exp(k/n)/k, (k, 1, n)) - log(n), n)
+    assert found is not None and abs(float(found.evalf(20)) - float(mpmath.ei(1))) < 1e-12
+    assert abs(_partial_sum(lambda j, m: math.exp(j/m)/j, 20000, 20000) - math.log(20000) - float(mpmath.ei(1))) < 1e-3
+    assert limit_seq(Sum(exp(k/n)/k, (k, 2, 3*n))/log(n), n) == 1
+    # (other limits of the sum: the first terms and the length of the interval are in the constant)
+    found = limit_seq(Sum(cos(k/n)/k, (k, 3, 2*n)) - log(n), n)
+    assert found is not None and abs(float(found.evalf(20)) - float(mpmath.ci(2) - 1.5)) < 1e-12
+    near = math.fsum(math.cos(j/20000)/j for j in range(3, 40001)) - math.log(20000)
+    assert abs(near - float(mpmath.ci(2) - 1.5)) < 1e-4
+    # the upper end, and the two ends
+    found = limit_seq(Sum(cos(k/n)/(n - k), (k, 1, n - 1)) - cos(1)*log(n), n)
+    expected = math.cos(1)*float(mpmath.ci(1)) + math.sin(1)*float(mpmath.si(1))
+    assert found is not None and abs(float(found.evalf(20)) - expected) < 1e-12
+    near = math.fsum(math.cos(j/20000)/(20000 - j) for j in range(1, 20000)) - math.cos(1)*math.log(20000)
+    assert abs(near - expected) < 1e-3
+    assert limit_seq(n*Sum(1/(k*(n - k)), (k, 1, n - 1))/log(n), n) == 2
+    assert limit_seq(n*Sum(1/(k*(n - k)), (k, 1, n - 1)) - 2*log(n), n) == 2*EulerGamma
+    # a parameter: the value at the parameter 0 has its case, and the form is right on both sides of it
+    x = Symbol('x', real=True)
+    found = limit_seq(Sum(cos(k*x/n)/k, (k, 1, n)) - log(n), n)
+    assert found is not None
+    for at in (Rational(7, 10), Rational(-13, 10), Integer(0)):
+        v = float(at)
+        near = _partial_sum(lambda j, m: math.cos(v*j/m)/j, 20000, 20000) - math.log(20000)
+        value = complex(as_expr(found.subs(x, at)).evalf(20))
+        assert abs(value.imag) < 1e-12 and abs(value.real - near) < 1e-3
+    # a pole of the order 2 stays
+    assert limit_seq(Sum(n*cos(k/n)/k**2, (k, 1, n))/n**2, n) is None
+
+
+def test_riemann_sums_whose_integral_was_not_taken() -> None:
+    # limit_seq(Sum(n*(cos(k*a/n) - 1)/k**2, (k, 1, n)), n) was None: the integral of (cos(a*x) - 1)/x**2
+    # over (0, 1) comes with the condition Abs(arg(a**(-2))) <= 0, which only says that a is not 0, and an
+    # unevaluated case for the rest. The value at a = 0 is computed (it is that of the general form here)
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import Piecewise
+    a = Symbol('a', real=True)
+    found = limit_seq(Sum(n*(cos(k*a/n) - 1)/k**2, (k, 1, n)), n)
+    assert found is not None and not found.has(Piecewise)
+    for at in (Rational(7, 10), Rational(-13, 10), Integer(0)):
+        v = float(at)
+        near = _partial_sum(lambda j, m: m*(math.cos(v*j/m) - 1)/j**2, 20000, 20000)
+        assert abs(_value(found, a, at) - near) < 1e-3
+    # (two conditions of this kind, after the cases a = 1 and a = -1 of the integrator)
+    found = limit_seq(Sum(sin(a*k/n)*cos(k/n)/k, (k, 1, n)), n)
+    assert found is not None
+    for at in (Rational(7, 10), Rational(-13, 10), Integer(1), Integer(-1), Integer(0), Rational(5, 2)):
+        v = float(at)
+        near = _partial_sum(lambda j, m: math.sin(v*j/m)*math.cos(j/m)/j, 20000, 20000)
+        assert abs(_value(found, a, at) - near) < 1e-3
+    # limit_seq(Sum(sin(pi*k/n)/(n - k), (k, 1, n - 1)), n) was None: the integral of sin(pi*x)/(1 - x) over
+    # (0, 1), whose removable singularity is at the upper end, is not found; from the other end it is Si(pi)
+    import mpmath
+    found = limit_seq(Sum(sin(pi*k/n)/(n - k), (k, 1, n - 1)), n)
+    assert found is not None and abs(float(found.evalf(20)) - float(mpmath.si(mpmath.pi))) < 1e-12
+    near = math.fsum(math.sin(math.pi*j/20000)/(20000 - j) for j in range(1, 20000))
+    assert abs(near - float(mpmath.si(mpmath.pi))) < 1e-3
+    # (the term of k = 0 is 0)
+    assert limit_seq(Sum(sin(pi*k/n)/(n - k), (k, 0, n - 1)), n) == found

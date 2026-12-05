@@ -233,6 +233,10 @@ def _split_sums(expr: Expr, n: Symbol) -> _Sums:
                 continue
             pieces: list[Expr] = []
             for piece in moving:
+                if piece.exact:
+                    # (the logarithm of a sum with a pole: it cancels a log(n) outside)
+                    pieces.append(piece.factor*piece.value)
+                    continue
                 limit_value = Dummy('s')
                 pieces.append(piece.factor*limit_value)
                 values[limit_value] = piece.value
@@ -284,9 +288,11 @@ class _MovingSum:
     """A sum over a range which moves with ``n`` as ``factor`` (a function
     of ``n``) times a sequence with the finite limit ``value``."""
 
-    def __init__(self, factor: Expr, value: Expr) -> None:
+    def __init__(self, factor: Expr, value: Expr, exact: bool = False) -> None:
         self.factor: Final[Expr] = factor
         self.value: Final[Expr] = value
+        #: the sequence is ``value`` itself, not only its limit
+        self.exact: Final[bool] = exact
 
 
 def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
@@ -316,9 +322,9 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     if not f.has(n) and isinstance(_limit_inf(lower, n), Infinity) and isinstance(_limit_inf(upper, n), Infinity):
         if attempt(lambda: is_convergent(f, k, None, 1), settings.timeout, native=True) is True:
             return [_MovingSum(Integer(1), Integer(0))]
-    found = _riemann_sum(f, k, lower, upper, n)
-    if found is not None:
-        return [found]
+    found_pieces = _riemann_sum(f, k, lower, upper, n)
+    if found_pieces is not None:
+        return found_pieces
     waves = _oscillating_sum(f, k, lower, upper, n)
     if waves is not None:
         return waves
@@ -473,10 +479,11 @@ class _RiemannData:
         self.proper: Final[bool] = proper
 
 
-def _riemann_data(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_RiemannData]:
-    """The Riemann sum of :func:`_moving_sum`, before its integral."""
-    from sympy_extras.assumptions.analysis import _continuous_on
-    from sympy_extras.sets.sets import interval
+def _riemann_shape(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_RiemannData]:
+    """The summand as ``factor(n)*g(k/n)/n`` and the limits ``a <= b`` of
+    the ends of the points ``k/n``, ``g`` with real parameters only;
+    nothing is said of the convergence of the sums (``proper`` is not
+    meant)."""
     a = _limit_inf(lower/n, n)
     b = _limit_inf(upper/n, n)
     if a is None or b is None or not _is_real_number(a) or not _is_real_number(b) or (b - a).is_nonnegative is not True:
@@ -494,6 +501,18 @@ def _riemann_data(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Op
     parameters = g.free_symbols - {x}
     if any(not isinstance(s, Symbol) or s.is_real is not True for s in parameters):
         return None
+    return _RiemannData(factor, g, x, a, b, False)
+
+
+def _riemann_data(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_RiemannData]:
+    """The Riemann sum of :func:`_moving_sum`, before its integral."""
+    from sympy_extras.assumptions.analysis import _continuous_on
+    from sympy_extras.sets.sets import interval
+    shape = _riemann_shape(f, k, lower, upper, n)
+    if shape is None:
+        return None
+    factor, g, x, a, b = shape.factor, shape.g, shape.x, shape.a, shape.b
+    parameters = g.free_symbols - {x}
     # the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
     inside = True
     for margin in (lower - a*n, b*n - upper):
@@ -602,8 +621,21 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     g, x, a, b = data.g, data.x, data.a, data.b
     if a == b:
         return Integer(0)
-    value = attempt(lambda: definite_integral(g, (x, a, b)), settings.timeout, native=True)
-    if value is None or is_unevaluated(value) or value.has(x):
+    # from the other end too: the integral of sin(pi*x)/(1 - x) over (0, 1), whose removable singularity is
+    # at the upper end, is not found (in 5 s), that of sin(pi*x)/x is; the end where g is defined first
+    mirrored = as_expr(g.subs(x, a + b - x)).expand(trig=True)
+    integrands = [g, mirrored]
+    if _undefined_at(g, x, b) and not _undefined_at(g, x, a):
+        integrands.reverse()
+    value: Optional[Expr] = None
+    for integrand in integrands:
+        value = attempt(lambda: definite_integral(integrand, (x, a, b)), settings.timeout, native=True)
+        if value is not None:
+            value = _cases_of_a_real_parameter(value, integrand, x, a, b)
+        if value is not None and not is_unevaluated(value) and not value.has(x):
+            break
+        value = None
+    if value is None:
         return None
     if value.has(Infinity, NegativeInfinity, ComplexInfinity, NaN):
         return None
@@ -615,6 +647,97 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     if not value.is_number or value.is_finite is not True:
         return None
     return value
+
+
+def _undefined_at(g: Expr, x: Dummy, point: Expr) -> bool:
+    there = as_expr(g.subs(x, point))
+    return there.has(NaN, ComplexInfinity, Infinity, NegativeInfinity)
+
+
+def _nonzero_points(condition: Basic, t: Symbol) -> Optional[list[Expr]]:
+    """The values of the real symbol ``t`` at which ``condition`` fails
+    when it is a conjunction of ``Abs(arg(E**m)) <= 0`` with ``E`` real
+    and linear in ``t`` and ``m`` an even integer which is not 0 (the
+    power is positive unless ``E`` is 0, where it is 0 or infinite):
+    the zeros of the ``E``; ``None`` for another condition."""
+    from sympy_extras.core.logic import And
+    from sympy_extras.core.relational import Le
+    from sympy_extras.functions.elementary.complexes import Abs, Arg
+    parts = list(condition.args) if isinstance(condition, And) else [condition]
+    points: list[Expr] = []
+    for part in parts:
+        if not isinstance(part, Le) or part.args[1] != 0:
+            return None
+        modulus = part.args[0]
+        if not isinstance(modulus, Abs) or not isinstance(modulus.args[0], Arg):
+            return None
+        power = modulus.args[0].args[0]
+        if not isinstance(power, Pow) or not isinstance(power.exp, Integer) or power.exp.p == 0 or power.exp.p % 2:
+            return None
+        base = power.base
+        slope = base.diff(t)
+        if base.is_real is not True or base.free_symbols != {t} or slope.has(t) or slope.is_zero is not False:
+            return None
+        point = -as_expr(base.subs(t, Integer(0)))/slope
+        if as_expr(base.subs(t, point)).expand() != 0:
+            return None
+        points.append(point)
+    return points
+
+
+def _cases_of_a_real_parameter(value: Expr, g: Expr, x: Dummy, a: Expr, b: Expr) -> Expr:
+    """``value``, an integral of ``g`` over ``(a, b)``, without its
+    unevaluated last case when the cases before it cover every value of
+    the one real parameter ``t`` of ``g``: equations ``t = c`` and then a
+    case which only asks that real linear expressions of ``t`` are not 0
+    (:func:`_nonzero_points`). A zero which has no case of its own gets
+    the integral at that value of the parameter, unless the general case
+    has that value there.
+
+    The integral of ``(cos(t*x) - 1)/x**2`` over ``(0, 1)`` comes as
+    ``-t*Si(t) - cos(t) + 1`` under ``Abs(arg(t**(-2))) <= 0`` and
+    unevaluated otherwise, that is at ``t = 0``, where it is 0."""
+    from sympy_extras.core.logic import Boolean, BooleanTrue
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    parameters = [s for s in g.free_symbols - {x} if isinstance(s, Symbol)]
+    if not isinstance(value, Piecewise) or len(parameters) != 1 or len(value.args) < 2:
+        return value
+    t = parameters[0]
+    pairs = [pair for pair in value.args if isinstance(pair, ExprCondPair)]
+    if len(pairs) != len(value.args) or not isinstance(pairs[-1].cond, BooleanTrue) or not is_unevaluated(pairs[-1].expr):
+        return value
+    general = pairs[-2]
+    points = _nonzero_points(general.cond, t)
+    if points is None or is_unevaluated(general.expr):
+        return value
+    cases: list[tuple[Expr, Boolean]] = []
+    covered: list[Expr] = []
+    for pair in pairs[:-2]:
+        condition = pair.cond
+        if not isinstance(condition, Eq) or condition.args[0] != t or is_unevaluated(pair.expr):
+            return value
+        point = condition.args[1]
+        if not isinstance(point, Expr) or point.free_symbols:
+            return value
+        covered.append(point)
+        cases.append((pair.expr, condition))
+    for point in points:
+        if point in covered:
+            continue
+        at_point = as_expr(g.subs(t, point))
+        special = attempt(lambda: definite_integral(at_point, (x, a, b)), settings.timeout, native=True)
+        if special is None or is_unevaluated(special) or special.has(x) or special.is_finite is not True:
+            return value
+        there = as_expr(general.expr.subs(t, point))
+        if there != special:
+            cases.append((special, eq(t, point)))
+        covered.append(point)
+    if not cases:
+        return general.expr
+    return piecewise(*cases, (general.expr, True))
 
 
 def _agrees_on_every_side(value: Expr, g: Expr, x: Dummy, a: Expr, b: Expr) -> bool:
@@ -644,13 +767,80 @@ def _agrees_on_every_side(value: Expr, g: Expr, x: Dummy, a: Expr, b: Expr) -> b
     return True
 
 
-def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[_MovingSum]:
+def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
     """The Riemann sum of :func:`_moving_sum`."""
     data = _riemann_data(f, k, lower, upper, n)
     if data is None:
-        return None
+        return _riemann_sum_with_poles(f, k, lower, upper, n)
     value = _riemann_value(data)
-    return None if value is None else _MovingSum(data.factor, value)
+    if value is None:
+        # (an improper integral which diverges: a pole at an end)
+        return None if data.proper else _riemann_sum_with_poles(f, k, lower, upper, n)
+    return [_MovingSum(data.factor, value)]
+
+
+def _riemann_sum_with_poles(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
+    """The sums of ``factor(n)*g(k/n)/n`` over the points ``k/n`` from ``a
+    + c/n`` to ``b - d/n`` when ``g`` has a simple pole at an end which
+    the points keep off (``c > 0`` at ``a``, ``d > 0`` at ``b``) and is
+    continuous elsewhere on ``[a, b]`` but for removable singularities:
+    with the residues ``r`` at ``a`` and ``s`` at ``b``,
+
+    ``h(x) = g(x) - r/(x - a) - s/(x - b)``
+
+    has Riemann sums which tend to its integral, and the sums of the
+    poles are those of the harmonic series: ``1/(k/n - a)/n = 1/(k - a*n)``
+    over ``k - a*n = c, c + 1, ..., (b - a)*n - d`` is ``psi((b - a)*n - d
+    + 1) - psi(c) = log(n) + log(b - a) - psi(c) + o(1)``, and likewise
+    at ``b`` with the other sign. The sum is
+
+    ``factor*((r - s)*log(n) + r*(log(b - a) - psi(c)) - s*(log(b - a) - psi(d)) + integral(h) + o(1))``.
+
+    ``Sum(cos(k/n)/k, (k, 1, n))`` is ``log(n) + Ci(1) + o(1)``."""
+    from sympy_extras.assumptions.analysis import _continuous_on
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.functions.special.gamma_functions import digamma
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.sets.sets import interval
+    shape = _riemann_shape(f, k, lower, upper, n)
+    if shape is None:
+        return None
+    factor, g, x, a, b = shape.factor, shape.g, shape.x, shape.a, shape.b
+    if (b - a).is_positive is not True:
+        return None
+    below, above = (lower - a*n).expand(), (b*n - upper).expand()
+    if any(not _is_real_number(m) or m.is_nonnegative is not True for m in (below, above)):
+        return None
+    h = g
+    logarithm: Expr = Integer(0)
+    constant: Expr = Integer(0)
+    for point, margin, side in ((a, below, 1), (b, above, -1)):
+        if margin.is_positive is not True:
+            continue
+        scaled = (x - point)*g
+        try:
+            residue = limit(scaled, x, point, '+' if side == 1 else '-')
+        except (NotImplementedError, ValueError, PoleError):
+            continue
+        if isinstance(residue, Limit) or residue.has(x) or residue.is_finite is not True or residue.is_zero is True:
+            continue
+        h = h - residue/(x - point)
+        logarithm = logarithm + side*residue
+        constant = constant + side*residue*(log(b - a) - digamma(margin))
+    if logarithm == 0 and constant == 0:
+        return None
+    h = together(h).cancel()
+    if attempt(lambda: _continuous_on(h, x, interval(a, b)), settings.timeout, native=True) is not True \
+            and not _removable_singularities(h, x, a, b, below, above):
+        return None
+    value = _riemann_value(_RiemannData(Integer(1), h, x, a, b, True))
+    if value is None:
+        return None
+    pieces = [_MovingSum(factor, value + constant)]
+    if logarithm != 0:
+        pieces.append(_MovingSum(factor*log(n), logarithm, True))
+    return pieces
 
 
 def _improper_riemann_sum(g: Expr, x: Dummy, a: Expr, b: Expr, below: Expr, above: Expr) -> bool:
@@ -840,11 +1030,19 @@ def _limit_with_constants(sums: _Sums, n: Symbol, trials: int, depth: int) -> Op
         if limit_below.is_zero is not False and _constant_sign(limit_below, sums.values) == 0:
             continue
         return as_expr((add(*above)/limit_below)._xreplace_evaluated(values))
-    if len(top) == 1 and len(bottom) == 1:
-        (m1, c1), = top.items()
+    if len(bottom) == 1:
+        # one term with an infinite coefficient, the others with finite ones (log(n) + s, the sums of
+        # cos(k/n)/k: the sums with a pole at an end of the points k/n)
         (m2, c2), = bottom.items()
-        found = _limit_seq_of(c1/c2, n, trials, depth + 1)
-        if isinstance(found, (Infinity, NegativeInfinity)):
+        infinite: list[tuple[Expr, Expr]] = []
+        for m1, c1 in top.items():
+            found = _limit_seq_of(c1/c2, n, trials, depth + 1)
+            if isinstance(found, (Infinity, NegativeInfinity)):
+                infinite.append((m1, found))
+            elif found is None or not _is_finite_limit(found, n):
+                return None
+        if len(infinite) == 1:
+            m1, found = infinite[0]
             sign = _constant_sign(m1, sums.values)*_constant_sign(m2, sums.values)
             if sign != 0:
                 return found if sign > 0 else -found
