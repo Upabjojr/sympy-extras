@@ -99,7 +99,9 @@ comes under the condition on the parameters that the assumptions hold at
 it, whether they are statements (`x > 0`) or flags of the symbol
 (`positive`, `integer`, `prime`, ...), for one unknown and for the points
 of a system. SymPy's `solve` keeps `-sqrt(a)` and `sqrt(a)` for a
-positive unknown, for every `a`.
+positive unknown, for every `a`. (With a `domain` given, the candidates
+stay under the statements on the unknown, `ConditionSet(x, (x > 0) & (x <
+1), {c})`: the definite integrals read this form.)
 
 ```python
 >>> from sympy import Symbol, Eq, Abs

@@ -709,7 +709,10 @@ remove public functions. Breaking changes are listed here when they happen.
   {sqrt(a)})`, as with the flag `positive`: the relations and the
   memberships of the unknown are written at each candidate
   (`sympy_extras.solvers.solvers.sign_statement`, which also writes
-  `c*sqrt(w) + d > 0` as a statement on `w`).
+  `c*sqrt(w) + d > 0` as a statement on `w`). With a `domain` given the
+  candidates stay under the statements on the unknown
+  (`ConditionSet(x, (x > 0) & (x < 1), {c})`), the form which the
+  definite integrals read.
 - `sympy_extras.solvers.solveset`, `sympy_extras.solvers.transcendental`
   over the reals: **equations with `Abs`, `sign`, `Max`, `Min`,
   `Heaviside` or `Piecewise` of real expressions and the unknown beside

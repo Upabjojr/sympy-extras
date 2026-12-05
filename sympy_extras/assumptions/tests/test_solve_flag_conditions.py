@@ -273,7 +273,12 @@ def test_assumptions_as_statements_agree_with_the_flags() -> None:
     assert solve(x**2 - a, x, x > 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(sqrt(a)))
     assert solve(x**2 - a, x, x < 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(-sqrt(a)))
     assert solve(x**2 - r, x, x > 0) == condition_set(x, r > 0, finite_set(sqrt(r)))
-    assert solve(x**2 - a, x, x > 0, domain=Reals) == condition_set(x, a > 0, finite_set(sqrt(a)))
+    # with a domain given the candidates stay under the statements on the unknown, the form which the
+    # definite integrals read (log(Abs(x - c)) over (0, 1) was left unevaluated when the bounds of the range
+    # became (c > 0) & (c - 1 < 0)): the candidate which is positive nowhere is dropped all the same
+    c = Symbol('c')
+    assert solve(x**2 - a, x, x > 0, domain=Reals) == condition_set(x, x > 0, finite_set(sqrt(a)))
+    assert solve(x - c, x, [x > 0, x < 1], domain=Reals) == condition_set(x, and_(x > 0, x < 1), finite_set(c))
     # two bounds, an inequation, a membership
     found = solve(x**2 - a, x, [x > 1, x < 3])
     assert _solution_sets(found, a, [Integer(4), Integer(1), Integer(9), Integer(16), Rational(1, 4), Integer(-4)]) \

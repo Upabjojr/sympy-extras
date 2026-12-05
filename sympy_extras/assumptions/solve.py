@@ -631,7 +631,7 @@ def _same_number(first: Basic, second: Basic) -> bool:
 
 
 def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, facts: Facts,
-                   formula: Boolean = true, real: bool = False) -> Set:
+                   formula: Boolean = true, real: bool = False, on_parameters: bool = True) -> Set:
     """Keep the elements at which the condition holds, and put the
     undecided ones in a :class:`~sympy_extras.sets.conditionset.ConditionSet`.
     Elements at which the solved formula itself provably fails (SymPy's
@@ -664,10 +664,12 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
                 kept.append(e)
         elif value is None:
             where = _real_where(e, x, condition, facts)
-            if where is None:
+            if where is None and on_parameters:
                 # the assumptions on the unknown at the candidate, as a condition on the parameters (the
                 # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
-                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a)
+                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a). Not when a domain
+                # is given (``on_parameters``): the definite integrals read the candidates under the bounds
+                # of their range there, ConditionSet(x, (x > 0) & (x < 1), {c}) over the reals
                 where = _condition_at(condition, x, e, facts)
             if where is None:
                 undecided.append(e)
@@ -736,15 +738,15 @@ def _numeric_root(instance: Boolean) -> Truth:
 
 
 def _restrict(result: Set, x: Symbol, condition: Boolean, facts: Facts, formula: Boolean = true,
-              real: bool = False) -> Set:
+              real: bool = False, on_parameters: bool = True) -> Set:
     """Restrict a solution set to the values satisfying the condition (and
     check the finite candidates against the solved formula)."""
     if isinstance(result, FiniteSet):
-        return _filter_finite(list(result.elements), x, condition, facts, formula, real)
+        return _filter_finite(list(result.elements), x, condition, facts, formula, real, on_parameters)
     if isinstance(result, SetUnion):
-        return union(*[_restrict(a, x, condition, facts, formula, real) for a in result.sets])
+        return union(*[_restrict(a, x, condition, facts, formula, real, on_parameters) for a in result.sets])
     if isinstance(result, Intersection):
-        return _intersect(*[_restrict(a, x, condition, facts, formula, real) for a in result.sets])
+        return _intersect(*[_restrict(a, x, condition, facts, formula, real, on_parameters) for a in result.sets])
     if condition is true:
         return result
     if isinstance(result, EmptySetClass):
@@ -855,10 +857,11 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         if periodic is not None:
             # the conditions on the unknown which are not a region of the
             # real line (an integrality) are applied as for any answer
-            return _restrict(periodic, x, condition, facts, formula, real=True)
+            return _restrict(periodic, x, condition, facts, formula, real=True, on_parameters=domain is None)
     result = _solveset(abstracted, x, solving_domain)
     result = _as_set(result._xreplace_evaluated(back_symbols))
-    restricted = _restrict(result, x, condition, facts, formula, real=dom.is_subset(Reals) is True)
+    restricted = _restrict(result, x, condition, facts, formula, real=dom.is_subset(Reals) is True,
+                           on_parameters=domain is None)
     if not parameters and restricted.has(ConditionSet) and dom.is_subset(Reals) is True:
         # no closed form: the real roots are isolated instead
         isolated = attempt(lambda: _isolated(formula, x, facts, dom), settings.timeout, native=True)
@@ -1653,7 +1656,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     parameters are numbers); so are the points of a system, and the
     solutions at which the assumptions on the unknown given as
     statements are not decided (``solve(x**2 - a, x, x > 0)`` is
-    ``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})``). The
+    ``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})``; with
+    a ``domain`` given they stay under the statements on the unknown,
+    ``ConditionSet(x, (x > 0) & (x < 1), {c})``, the form which the
+    definite integrals read). The
     points of ``nonlinsolve`` are substituted back in the
     equations: a polynomial system with rational coefficients which they
     do not satisfy (``nonlinsolve`` leaves free an unknown it cannot solve
