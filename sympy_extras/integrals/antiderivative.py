@@ -87,6 +87,7 @@ from sympy_extras.assumptions.solve import solve
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, count_ops, expand
 from sympy_extras.core.limits import Limit
@@ -94,7 +95,7 @@ from sympy_extras.core.logic import And, Boolean, Or, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.relational import Eq, Relational
+from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Im, Sign, abs_, im
@@ -104,13 +105,13 @@ from sympy_extras.functions.elementary.hyperbolic import (Acoth, Acsch, Asech, A
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Cot, Csc, Sec, Sin, Tan, cos, sin
 from sympy_extras.functions.special.delta_functions import Heaviside
-from sympy_extras.functions.special.error_functions import Erf, erf
+from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Erf, ShiNode, SiNode, erf
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Intersection, Reals, Set, Union
 from sympy_extras.settings import settings
 from sympy_extras.simplify.powsimp import powsimp
 
-from .conditions import ConditionalValue, sample_values
+from .conditions import ConditionalValue, _items, sample_values
 
 __all__ = ['AntiderivativeStep', 'antiderivative', 'elementary_antiderivative', 'elementary_polynomial', 'quick_shape', 'by_parts_shape',
            'singularities', 'real_candidates', 'discontinuities', 'antiderivative_integral', 'one_sided_limit', 'continuous_at', 'cancelled_logarithms', 'select_branch',
@@ -201,6 +202,9 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     if found is not None:
         return found
     found = _error_function_by_parts(f, x)
+    if found is not None:
+        return found
+    found = _integral_function_by_parts(f, x)
     if found is not None:
         return found
     if not late:
@@ -421,10 +425,56 @@ def _logarithm_by_parts(f: Expr, x: Symbol) -> Optional[Expr]:
     G = elementary_antiderivative(g, plain, budget)
     if G is None:
         return None
+    # (with a parameter in the exponent: the branch of its generic
+    # values; the bug: exp(a*x)*log(x) had no antiderivative, the rules
+    # giving Piecewise((x, Eq(a, 0)), (exp(a*x)/a, True)) for the
+    # exponential, which they do not divide by x and integrate again)
+    G = generic_antiderivative(G, plain)
     H = elementary_antiderivative(cancel(G / plain), plain, budget)
     if H is None:
         return None
-    return (G * log(plain) - H).subs(plain, x)
+    return (G * log(plain) - generic_antiderivative(H, plain)).subs(plain, x)
+
+
+#: the integral functions whose derivatives are elementary
+_INTEGRAL_FUNCTIONS: Final[tuple[type[Basic], ...]] = (EiNode, SiNode, CiNode, ShiNode, ChiNode)
+
+
+def _integral_function_by_parts(f: Expr, x: Symbol) -> Optional[Expr]:
+    """``g(x)*S(k*x + c)`` for one of the integral functions ``S`` (``Ei``,
+    ``Si``, ``Ci``, ``Shi``, ``Chi``) of an argument linear in ``x`` and
+    a polynomial ``g`` in ``x`` and in elementary functions of linear
+    arguments, by parts: ``G*S - Integral(G*S')`` with ``G`` the
+    antiderivative of ``g`` (the branch of the generic values of the
+    parameters) and ``S'`` elementary, ``k*exp(k*x + c)/(k*x + c)`` for
+    ``Ei``; ``Ei(a*x)`` gives ``x*Ei(a*x) - exp(a*x)/a`` (the bug: it
+    had no antiderivative with a parameter ``a``, and its integral over
+    ``(0, 1)`` came back unevaluated). ``None`` for another shape."""
+    nodes = [factor for factor in Mul.make_args(f) if isinstance(factor, _INTEGRAL_FUNCTIONS) and factor.has(x)]
+    if len(nodes) != 1 or not _linear(as_expr(nodes[0].args[0]), x):
+        return None
+    g = f / nodes[0]
+    if g.has(*_INTEGRAL_FUNCTIONS) or not elementary_polynomial(g, x):
+        return None
+    plain = _fresh(x.name)
+    node = as_expr(nodes[0].subs(x, plain))
+    budget = _budget(8)
+    argument = as_expr(node.args[0])
+    # (for a constant g the antiderivative which vanishes with the
+    # argument: (k*x + c)/k, which cancels the denominator of S')
+    G = elementary_antiderivative(g.subs(x, plain), plain, budget) if g.has(x) \
+        else g * argument / argument.diff(plain)
+    if G is None:
+        return None
+    G = generic_antiderivative(G, plain)
+    remainder = expand(cancel(G * node.diff(plain)))
+    H: Expr = S.Zero
+    for term in Add.make_args(remainder):
+        piece = elementary_antiderivative(term, plain, budget)
+        if piece is None:
+            return None
+        H = H + generic_antiderivative(piece, plain)
+    return (G * node - H).subs(plain, x)
 
 
 def _not_real(p: Expr, assumptions: Assumptions) -> bool:
@@ -722,7 +772,9 @@ def _equalities_of_parameters(condition: Boolean, x: Symbol) -> bool:
 def generic_antiderivative(F: Expr, x: Symbol) -> Expr:
     """``F`` with each ``Piecewise`` whose cases before the last are
     isolated values of the parameters (``Eq(b, 0)``) replaced by its
-    last, generic branch: the antiderivative for the generic values of
+    last, generic branch (and each ``Piecewise((generic, Ne(b, 0)),
+    (special, True))``, the form of the rules for a single value, by its
+    first): the antiderivative for the generic values of
     the parameters, whose isolated values the definite driver gives cases
     of their own (:mod:`sympy_extras._special_values`).
 
@@ -740,6 +792,8 @@ def generic_antiderivative(F: Expr, x: Symbol) -> Expr:
             continue
         if all(_equalities_of_parameters(pair.cond, x) for pair in pairs[:-1]):
             replacement[node] = pairs[-1].expr
+        elif len(pairs) == 2 and isinstance(pairs[0].cond, Ne) and not pairs[0].cond.has(x):
+            replacement[node] = pairs[0].expr
     if not replacement:
         return F
     generic = as_expr(F._xreplace_evaluated(replacement))
@@ -753,13 +807,19 @@ _ENTIRE: Final[tuple[type[Basic], ...]] = (Exp, Sin, Cos, Sinh, Cosh)
 _CONTINUOUS_ON_REALS: Final[tuple[type[Basic], ...]] = (Atan, Tanh, Asinh)
 
 
-def continuous_at(F: Expr, x: Symbol, point: Expr, assumptions: Assumptions = None) -> bool:
+def continuous_at(F: Expr, x: Symbol, point: Expr, assumptions: Assumptions = None, generic: bool = False) -> bool:
     """Whether ``F``, as a function of a real ``x``, is proved continuous
     at ``x = point`` under the assumptions, by its tree: sums, products,
-    ``Abs``, the entire functions, ``atan``, ``tanh`` and ``asinh`` of a
-    real argument, integer powers of a base nonzero at the point, other
-    powers and logarithms of a base positive there, ``log(Abs(u))`` with
-    ``u`` nonzero there. Anything else is not claimed (``False``).
+    ``Abs``, the entire functions (``Si`` and ``Shi`` among them),
+    ``atan``, ``tanh`` and ``asinh`` of a real argument, integer powers
+    of a base nonzero at the point, other powers and logarithms of a
+    base positive there, ``log(Abs(u))``, ``Ei(u)``, ``Ci(u)`` and
+    ``Chi(u)`` with a real ``u`` nonzero there. Anything else is not
+    claimed (``False``). With ``generic`` a real ``u`` which is at the
+    point a polynomial in the parameters, not the zero one, counts as
+    nonzero: the claim is then for the generic values of the parameters,
+    those off the zero sets of such polynomials (``Ei(a*x)`` at ``x = 1``
+    for a real ``a``, which is not continuous there for ``a = 0``).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import log, abs_
@@ -770,7 +830,11 @@ def continuous_at(F: Expr, x: Symbol, point: Expr, assumptions: Assumptions = No
     """
     def nonzero(u: Expr) -> bool:
         at = u.subs(x, point)
-        return ask(at > 0, assumptions) is True or ask(at < 0, assumptions) is True
+        if ask(at > 0, assumptions) is True or ask(at < 0, assumptions) is True:
+            return True
+        symbols = sorted((q for q in at.free_symbols if isinstance(q, Symbol)), key=lambda q: q.name)
+        return generic and bool(symbols) and at.is_polynomial(*symbols) is True and expand(at) != 0 \
+            and ask(element(at, Reals), assumptions) is True
 
     def positive(u: Expr) -> bool:
         return ask(u.subs(x, point) > 0, assumptions) is True
@@ -795,10 +859,12 @@ def continuous_at(F: Expr, x: Symbol, point: Expr, assumptions: Assumptions = No
         u = as_expr(e.args[0])
         if not continuous(u):
             return False
-        if isinstance(e, (Abs,) + _ENTIRE):
+        if isinstance(e, (Abs, SiNode, ShiNode) + _ENTIRE):
             return True
         if isinstance(e, _CONTINUOUS_ON_REALS):
             return real(u)
+        if isinstance(e, (EiNode, CiNode, ChiNode)):
+            return real(u) and nonzero(u)
         if isinstance(e, Log):
             return nonzero(as_expr(u.args[0])) if isinstance(u, Abs) else positive(u)
         return False
@@ -831,6 +897,14 @@ def one_sided_limit(F: Expr, x: Symbol, point: Expr, direction: str,
         # took seconds for log(Abs(x - 1)) at x = a with a > 1, and the
         # cases of 1/(x**2 - 1) over (a, b) ran out of their budget)
         value = F.subs(x, point)
+    elif point.is_number and F.free_symbols - {x} and continuous_at(F, x, point, assumptions, True) \
+            and not F.subs(x, point).has(oo, -oo, zoo, nan):
+        # a number at which F is continuous for the generic values of its
+        # parameters: its value there (the limit under the assumptions
+        # took ten seconds for exp(a*x)*log(x)/a - Ei(a*x)/a at x = 1 with
+        # a real a, case by case on its sign, and the integral over (0,
+        # 1) ran out of its time)
+        value = F.subs(x, point)
     else:
         value = attempt(lambda: limit(F, x, point, direction, assumptions=assumptions), settings.timeout,
                         native=True)
@@ -839,6 +913,8 @@ def one_sided_limit(F: Expr, x: Symbol, point: Expr, direction: str,
             # when it is finite (the bug: the arcsine of a real antiderivative
             # had no limit at the algebraic bound -sqrt(1 - x**2) of a cell)
             value = F.subs(x, point)
+    if isinstance(value, Piecewise):
+        value = _generic_limit(F, x, point, direction, value, assumptions)
     if value is None:
         return None
     if value == oo or value == -oo:
@@ -851,6 +927,48 @@ def one_sided_limit(F: Expr, x: Symbol, point: Expr, direction: str,
         # algebraic bound -sqrt(1 - x**2) of a cell)
         return None
     return value
+
+
+def _generic_limit(F: Expr, x: Symbol, point: Expr, direction: str, cases: Piecewise,
+                   assumptions: Assumptions) -> Optional[Expr]:
+    """The one expression for a limit which the limit under the
+    assumptions gives case by case on the parameters (the sign of a
+    real ``a``): the limit of the core, taken for the generic values of
+    the parameters, when it agrees with every case which is not an
+    isolated value of them, at a sample of the parameters in the case
+    (the bug: ``exp(a*x)*log(x)/a - Ei(a*x)/a`` at ``0`` from above is
+    ``(-log(Abs(a)) - EulerGamma)/a`` for a real ``a``, which the cases
+    ``a > 0``, ``a < 0`` and ``Eq(a, 0)`` hid, and the integrals of
+    ``exp(a*x)*log(x)`` and ``Ei(a*x)`` over ``(0, 1)`` came back
+    unevaluated); ``None`` otherwise. The isolated values are left to
+    the cases of the special values of the driver."""
+    from sympy_extras.core.limits import limit as generic_limit
+    pairs = [pair for pair in cases.args if isinstance(pair, ExprCondPair)]
+    kept = [pair for pair in pairs if not _equalities_of_parameters(pair.cond, x)]
+    if not kept or len(pairs) != len(cases.args):
+        return None
+    if point == oo or point == -oo:
+        generic = attempt(lambda: generic_limit(F, x, point), _budget(8), native=True)
+    else:
+        generic = attempt(lambda: generic_limit(F, x, point, direction), _budget(8), native=True)
+    if generic is None or generic.has(oo, -oo, zoo, nan, Limit, Piecewise, AccumBounds):
+        return None
+    symbols = sorted((q for q in F.free_symbols | point.free_symbols if isinstance(q, Symbol) and q != x),
+                     key=lambda q: q.name)
+    rng = random.Random(str((F, point, direction)))
+    for pair in kept:
+        if pair.expr.has(oo, -oo, zoo, nan, Limit, Piecewise, AccumBounds):
+            return None
+        under: list[Boolean] = [pair.cond]
+        under.extend(_items(assumptions))
+        values = sample_values(symbols, under, rng)
+        if values is None:
+            return None
+        difference = reliable_value(generic - pair.expr, 20, values)
+        number = None if difference is None else numeric_value(difference, 70)
+        if number is None or abs(complex(number)) > 1e-12:
+            return None
+    return generic
 
 
 def _prepared(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, late: bool,
