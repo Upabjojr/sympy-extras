@@ -623,6 +623,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `matrices.svd.svd` of a matrix with symbols: **the cases on curves,
+  at irrational values beside another symbol, with `I`, and with real
+  expressions in the entries**, which raised `NotImplementedError`.
+  Where the formulas of the generic decomposition fail on the zeros of
+  an irreducible polynomial which gives no symbol as a polynomial in the
+  others (the circle `a**2 + b**2 = 1` where the rank of `[[a, b - 1],
+  [b + 1, -a]]` is 1, the hyperbola `a*b = 1`, `a**2 = 2` in a matrix
+  with `b`), the matrix is decomposed over the field of the fractions of
+  the polynomials modulo it (new module `matrices.svd_locus`,
+  `LocusField`: normal forms, inverses by linear systems, the squarefree
+  classes of Yun), and that decomposition is a case with the equation as
+  its condition (`Eq(a**2 + b**2, 1)`, `Eq(a, sqrt(2))`), with its own
+  cases at the points where it fails (the minimal primes of the ideal of
+  two polynomials; a factor which does not change its sign, such as a
+  discriminant, at its singular points only). A matrix with `I` and
+  symbols is decomposed with the Hermitian `M^* M` over the rational
+  functions of the symbols and `I`. Entries which are polynomials in
+  expressions which are real at all the real values of the symbols
+  (`exp(x)`, `sin(x)`, `sqrt(2)`, `pi`) are decomposed with a new real
+  symbol for each (with the sign known of it), which is sound without
+  their relations: a case such as `Eq(sin(x), 0)` appears in the result;
+  an expression which is not known to be real (`sqrt(x)`, `exp(I*x)`) is
+  still refused, and so are curves above the degree 4 in each symbol.
+
 - `sympy_extras.solvers.solveset`, `sympy_extras.solvers.transcendental`:
   over the reals, **`f(x) = a` for a function inverted on a range only
   is solved under the condition of the range** (it was left as a

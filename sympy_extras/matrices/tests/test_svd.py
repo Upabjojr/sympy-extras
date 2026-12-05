@@ -4,7 +4,7 @@ the singular values, the product, and the orthonormality of the factors
 from __future__ import annotations
 
 import random
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence, Union
 
 import mpmath
 import pytest
@@ -147,12 +147,10 @@ def test_svd_of_matrices_with_symbols() -> None:
             _symbolic_check(M, values, rank)
     U, S, V = svd(ExprMatrix.from_rows([[p, 2*p], [2*p, 4*p]]))
     assert S == ExprMatrix.from_rows([[5*p]]) and U == V == ExprMatrix.from_rows([[1/sqrt(Integer(5))], [2/sqrt(Integer(5))]])
-    # the singular vectors may change with the symbols: with I it is not done (the changes of the rank at
-    # a = 0, a = b = 0 are cases since the seventh pass, and [[r, 1], [0, 1]], [[p, 1, 0], [0, 1, 0], [0, 0, 1]],
-    # [[a, 0], [0, 2], [0, 0]], which were refused here, are decomposed by the general method: see
-    # test_svd_of_matrices_which_were_refused below)
-    with pytest.raises(NotImplementedError):
-        svd(ExprMatrix.from_rows([[a, I], [0, 1]]))
+    # (the changes of the rank at a = 0, a = b = 0 are cases since the seventh pass, and [[r, 1], [0, 1]],
+    # [[p, 1, 0], [0, 1, 0], [0, 0, 1]], [[a, 0], [0, 2], [0, 0]], which were refused here, are decomposed by the
+    # general method: see test_svd_of_matrices_which_were_refused below; [[a, I], [0, 1]], which was refused here
+    # too, in test_svd_of_matrices_with_symbols_and_the_imaginary_unit)
 
 
 def _check_with_cases(M: ExprMatrix, values: dict[Symbol, Rational], size: int) -> None:
@@ -322,9 +320,7 @@ def test_svd_of_matrices_with_the_imaginary_unit() -> None:
     M = ExprMatrix.from_rows([[0, I], [0, 0]])
     U, S, V = svd(M)
     assert U*S*conjugate_transpose(V) == M and S == ExprMatrix.from_rows([[1]])
-    # with a symbol it is not done
-    with pytest.raises(NotImplementedError):
-        svd(ExprMatrix.from_rows([[Symbol('a'), I], [0, 1]]))
+    # (with a symbol: test_svd_of_matrices_with_symbols_and_the_imaginary_unit)
 
 
 def _holds_at(M: ExprMatrix, U: ExprMatrix, S: ExprMatrix, V: ExprMatrix, values: Mapping[Symbol, Expr]) -> None:
@@ -527,18 +523,16 @@ def test_svd_of_matrices_which_were_refused() -> None:
 
 
 def test_svd_refuses_what_has_no_cases() -> None:
-    # no decomposition which fails on a subset of the values: entries which are not polynomials, a curve which
-    # is not a graph, an irrational value of a symbol in a matrix with another symbol (a**2 = 2: the matrix
-    # there has entries in b and sqrt(2))
+    # no decomposition which fails on a subset of the values: entries which are not polynomials in the symbols
+    # and in real expressions, a curve of too high a degree. (A curve which is not a graph, an irrational value of
+    # a symbol in a matrix with another symbol and a matrix with I, which were refused here, are decomposed:
+    # test_svd_with_cases_on_curves, test_svd_at_an_irrational_value_with_another_symbol,
+    # test_svd_of_matrices_with_symbols_and_the_imaginary_unit)
     a, b = Symbol('a'), Symbol('b')
     with pytest.raises(NotImplementedError, match='polynomials in the symbols'):
         svd(ExprMatrix.from_rows([[1/a, 1, 0], [0, 1, a], [1, 0, 1]]))
-    with pytest.raises(NotImplementedError, match='polynomials in the symbols'):
-        svd(ExprMatrix.from_rows([[a, I, 0], [0, 1, a], [1, 0, 1]]))
     with pytest.raises(NotImplementedError, match='may change where'):
-        svd(ExprMatrix.from_rows([[a, b, 1], [1, a, b], [b, 1, a]]))
-    with pytest.raises(NotImplementedError, match=r'may change where .*a\*\*2 - 2'):
-        svd(ExprMatrix.from_rows([[a, 1, 0, 0], [1, a, 1, 0], [0, 1, a, 0], [0, 0, 0, b]]))
+        svd(ExprMatrix.from_rows([[b, a - b, b], [b**2, b, -a], [a**2, a + b, 0]]))
     # a negative value alone is excluded by a positive symbol
     p = Symbol('p', positive=True)
     _check_everywhere(ExprMatrix.from_rows([[p + 1, 0, 0], [0, 1, p], [0, 0, 1]]), 3, {},
@@ -569,8 +563,9 @@ def test_refusal_does_not_wait_for_proofs_which_cannot_succeed(monkeypatch: pyte
         return original(e, seconds)
 
     monkeypatch.setattr(module, '_nonzero', counted)
-    for refused in (ExprMatrix.from_rows([[a, 1, b], [0, a, 1], [1, 0, b]]),
-                    ExprMatrix.from_rows([[a, b, 1], [1, a, b], [b, 1, a]]),
+    # ([[a, 1, b], [0, a, 1], [1, 0, b]] is refused after the time limit of the settings now, and
+    # [[a, b, 1], [1, a, b], [b, 1, a]] is decomposed on its curves: test_svd_with_cases_on_curves)
+    for refused in (ExprMatrix.from_rows([[b, a - b, b], [b**2, b, -a], [a**2, a + b, 0]]),
                     ExprMatrix.from_rows([[0, a + b, 2*a, a - b], [b, b, 1, 0], [a + 1, a + b, a, 1], [1, a + 1, a - b, 0]])):
         with pytest.raises(NotImplementedError, match='may change where'):
             svd(refused)
@@ -824,3 +819,172 @@ def test_comparison_of_roots_which_are_not_separated_is_given_up_in_time() -> No
     # roots which differ are told apart as before
     low, high = dup_isolate_real_roots_sqf(second)[-2]
     assert _compare(a, _RealRoot(second, low, high, 2)) == 1
+
+
+#: the rows of a matrix, as ``ExprMatrix.from_rows`` takes them
+_Rows = Sequence[Sequence[Union[Expr, int]]]
+
+
+def _resolved(e: Expr) -> Expr:
+    """An expression of numbers without its cases: the first one whose condition holds, an equation of numbers
+    with radicals being decided by its expanded difference, or by its value to 60 digits."""
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.logic import Boolean, false, true
+    from sympy_extras.core.relational import Eq
+    while True:
+        cases = [node for node in e.atoms(Piecewise) if isinstance(node, Piecewise)]
+        if not cases:
+            return e
+        chosen: Optional[Expr] = None
+        for pair in cases[0].args:
+            decided: dict[Basic, Basic] = {}
+            for equation in pair.cond.atoms(Eq):
+                if isinstance(equation, Eq):
+                    difference = expand(equation.lhs - equation.rhs)
+                    vanishes = difference == 0 or abs(complex(difference.evalf(60))) < 1e-40
+                    decided[equation] = true if vanishes else false
+            holds = pair.cond.xreplace(decided)
+            assert isinstance(holds, Boolean) and holds in (true, false), pair.cond
+            if holds == true:
+                chosen = pair.expr
+                break
+        assert chosen is not None, e
+        rule: dict[Basic, Basic] = {cases[0]: chosen}
+        replaced = e.xreplace(rule)
+        assert isinstance(replaced, Expr)
+        e = replaced
+
+
+def _holds_at_point(M: ExprMatrix, decomposition: tuple[ExprMatrix, ExprMatrix, ExprMatrix], values: Mapping[Symbol, Expr]
+                    ) -> None:
+    """``M = U*S*V^*`` with orthonormal columns and the singular values of mpmath on the diagonal of ``S``
+    (zeros included), at exact values of the symbols which may be on a curve of the cases."""
+    from sympy_extras.core.basic import Basic
+    rules: dict[Basic, Basic] = {symbol: value for symbol, value in values.items()}
+
+    def numeric(X: ExprMatrix) -> mpmath.matrix:
+        return mpmath.matrix([[complex(_resolved(X[i, j].subs(rules)).evalf(30)) for j in range(X.cols)]
+                              for i in range(X.rows)])
+
+    U, S, V = decomposition
+    size = S.rows
+    a, u, s, v = numeric(M), numeric(U), numeric(S), numeric(V)
+    expected = sorted(mpmath.svd_c(a, compute_uv=False), reverse=True)
+    found = sorted((s[i, i].real for i in range(size)), reverse=True)
+    assert all(abs(x - y) < 1e-10 for x, y in zip(found, expected)), (M, values)
+    assert all(abs(x) < 1e-10 for x in expected[size:]), (M, values)
+    assert all(abs(s[i, i].imag) < 1e-12 and s[i, i].real > -1e-12 for i in range(size)), (M, values)
+    assert all(abs(s[i, j]) < 1e-12 for i in range(size) for j in range(size) if i != j), (M, values)
+    assert mpmath.norm(u*s*v.H - a) < 1e-10, (M, values)
+    assert mpmath.norm(u.H*u - mpmath.eye(size)) < 1e-10 and mpmath.norm(v.H*v - mpmath.eye(size)) < 1e-10, (M, values)
+
+
+def _conditions(decomposition: tuple[ExprMatrix, ExprMatrix, ExprMatrix]) -> set[str]:
+    from sympy_extras.core.relational import Eq
+    return {str(equation) for X in decomposition for e in X.entries for equation in e.atoms(Eq)}
+
+
+def test_svd_at_an_irrational_value_with_another_symbol() -> None:
+    # svd raised NotImplementedError ("may change where a**2 - 2 vanishes"): an irrational value of a symbol in
+    # a matrix with another symbol had no case
+    a, b = Symbol('a'), Symbol('b')
+    root2, root3 = sqrt(Integer(2)), sqrt(Integer(3))
+    M = ExprMatrix.from_rows([[a, 1, 0], [2, a, 0], [0, 0, b]])
+    decomposition = svd(M)
+    assert decomposition[1].shape == (3, 3)
+    assert {'Eq(a, sqrt(2))', 'Eq(a, -sqrt(2))', 'Eq(b, 0)'} <= _conditions(decomposition)
+    points: list[dict[Symbol, Expr]] = [
+        {a: Rational(1, 3), b: Rational(2, 5)}, {a: root2, b: Rational(2, 5)}, {a: -root2, b: Rational(2, 5)},
+        {a: root2, b: Integer(0)}, {a: -root2, b: root3}, {a: Rational(1, 3), b: Integer(0)}, {a: Integer(0), b: Integer(0)},
+        {a: root2, b: Integer(3)}, {a: Integer(0), b: Integer(2)}]
+    for values in points:
+        _holds_at_point(M, decomposition, values)
+    # the matrix of the refusal which was pinned in test_svd_refuses_what_has_no_cases
+    M = ExprMatrix.from_rows([[a, 1, 0, 0], [1, a, 1, 0], [0, 1, a, 0], [0, 0, 0, b]])
+    decomposition = svd(M)
+    for values in points + [{a: root2, b: root2}, {a: -root2, b: Integer(1)}]:
+        _holds_at_point(M, decomposition, values)
+
+
+def test_svd_with_cases_on_curves() -> None:
+    # svd raised NotImplementedError: the rank is lower, or two singular values meet, on a curve which is not the
+    # graph of a polynomial (the circle a**2 + b**2 = 1, the hyperbola a*b = 1, the cubic a**2 = b**3)
+    a, b = Symbol('a'), Symbol('b')
+    half = sqrt(Integer(2))/2
+    points: list[dict[Symbol, Expr]] = [
+        {a: Rational(1, 3), b: Rational(2, 5)}, {a: Rational(3, 5), b: Rational(4, 5)}, {a: Rational(-3, 5), b: Rational(4, 5)},
+        {a: Integer(0), b: Integer(1)}, {a: Integer(0), b: Integer(-1)}, {a: Integer(1), b: Integer(0)}, {a: half, b: half},
+        {a: Integer(0), b: Integer(0)}, {a: Integer(2), b: Rational(1, 2)}, {a: Integer(3), b: Integer(-3)},
+        {a: sqrt(Integer(2)), b: half}, {a: Integer(1), b: Integer(1)}, {a: Integer(-1), b: Integer(-1)},
+        {a: Integer(8), b: Integer(4)}, {a: Integer(-1), b: Integer(1)}, {a: 2*sqrt(Integer(2)), b: Integer(2)},
+        {a: Integer(1), b: Rational(-1, 2)}, {a: Integer(2), b: Rational(-2, 3)}, {a: Rational(1, 2), b: Rational(-3, 2)}]
+    matrices: list[tuple[_Rows, str]] = [
+        ([[a, b - 1], [b + 1, -a]], 'Eq(a**2 + b**2, 1)'), ([[1, a], [b, 1]], 'Eq(a*b, 1)'),
+        ([[a, 1], [1, b]], 'Eq(a*b, 1)'), ([[a, b], [b**2, a]], 'Eq(a**2 - b**3, 0)'),
+        ([[a, b - 1, 0], [b + 1, -a, 0], [0, 0, 1]], 'Eq(a**2 + b**2, 1)'),
+        ([[a, b, 1], [1, a, b], [b, 1, a]], 'Eq(a*b + a + b, 0)')]
+    for rows, curve in matrices:
+        M = ExprMatrix.from_rows(rows)
+        decomposition = svd(M)
+        assert decomposition[1].shape == (M.cols, M.cols)
+        assert curve in _conditions(decomposition), (M, _conditions(decomposition))
+        for values in points:
+            _holds_at_point(M, decomposition, values)
+    # the rank is 1 on the circle: one of the singular values is 0 there
+    S = svd(ExprMatrix.from_rows([[a, b - 1], [b + 1, -a]]))[1]
+    on_the_circle = [_resolved(S[i, i].subs(a, Rational(3, 5)).subs(b, Rational(4, 5))) for i in range(2)]
+    assert sorted(on_the_circle, key=lambda value: complex(value).real) == [0, 2]
+
+
+def test_svd_of_matrices_with_symbols_and_the_imaginary_unit() -> None:
+    # svd of a matrix with symbols and I raised NotImplementedError (above the rank 1 and two columns without
+    # cases): the Hermitian matrix M^* M over the rational functions of the symbols and I
+    a, b = Symbol('a'), Symbol('b')
+    root2 = sqrt(Integer(2))
+    one: list[dict[Symbol, Expr]] = [{a: Rational(1, 3)}, {a: Integer(0)}, {a: Integer(1)}, {a: Integer(-1)}, {a: root2},
+                                    {a: -root2}, {a: Integer(2)}]
+    two: list[dict[Symbol, Expr]] = [
+        {a: Rational(1, 3), b: Rational(2, 5)}, {a: Integer(0), b: Integer(0)}, {a: Integer(0), b: Integer(1)},
+        {a: Integer(1), b: Integer(0)}, {a: root2, b: sqrt(Integer(3))}, {a: Integer(1), b: Integer(1)},
+        {a: Integer(-1), b: Integer(1)}, {a: Integer(2), b: Integer(-1)}]
+    matrices: list[tuple[_Rows, list[dict[Symbol, Expr]]]] = [
+        ([[a, I], [0, 1]], one), ([[1, I*a], [a, 1]], one), ([[a + I, 1], [1, a - I]], one),
+        ([[a, I, 0], [0, 1, I], [1, 0, a]], one), ([[a, I, 0], [0, 1, a], [1, 0, 1]], one),
+        ([[a, I*b], [b, a]], two), ([[a + I*b, 1], [0, 1]], two)]
+    for rows, points in matrices:
+        M = ExprMatrix.from_rows(rows)
+        decomposition = svd(M)
+        assert decomposition[1].shape == (M.cols, M.cols)
+        for values in points:
+            _holds_at_point(M, decomposition, values)
+
+
+def test_svd_with_real_expressions_as_symbols() -> None:
+    # svd raised NotImplementedError ("the singular vectors change where sin(x) vanishes", "polynomials in the
+    # symbols"): the expressions which are real at the real values of the symbols are new real symbols
+    from sympy_extras.core.numbers import pi
+    from sympy_extras.functions import cos, exp, log, sin
+    a, x, p = Symbol('a'), Symbol('x', real=True), Symbol('p', positive=True)
+    root2 = sqrt(Integer(2))
+    angles: list[dict[Symbol, Expr]] = [{x: Rational(1, 3)}, {x: Integer(0)}, {x: Integer(1)}, {x: log(Integer(2))},
+                                       {x: Rational(-7, 5)}, {x: pi}, {x: pi/2}, {x: pi/4}, {x: -pi/4}, {x: pi/6}]
+    numbers: list[dict[Symbol, Expr]] = [{a: Rational(1, 3)}, {a: Integer(0)}, {a: root2}, {a: -root2}, {a: sqrt(root2)},
+                                        {a: -sqrt(root2)}, {a: sqrt(pi)}, {a: -sqrt(pi)}, {a: pi}]
+    positive: list[dict[Symbol, Expr]] = [{p: Integer(4)}, {p: Integer(1)}, {p: Rational(1, 3)}]
+    matrices: list[tuple[_Rows, list[dict[Symbol, Expr]]]] = [
+        ([[exp(x), x], [0, 1]], angles), ([[cos(x), sin(x)], [0, 1]], angles), ([[sin(x), 1], [0, 1]], angles),
+        ([[sin(x), 1, 0], [0, 1, 0], [0, 0, cos(x)]], angles), ([[a, root2], [1, a]], numbers),
+        ([[a, pi], [1, a]], numbers), ([[log(p), 1], [0, 1]], positive)]
+    for rows, points in matrices:
+        M = ExprMatrix.from_rows(rows)
+        decomposition = svd(M)
+        assert decomposition[1].shape == (M.cols, M.cols)
+        for values in points:
+            _holds_at_point(M, decomposition, values)
+    assert 'Eq(sin(x), 0)' in _conditions(svd(ExprMatrix.from_rows([[sin(x), 1], [0, 1]])))
+    # an expression which is not real at every real value of the symbols is no real symbol
+    not_real: list[_Rows] = [[[sqrt(x), x], [0, 1]], [[exp(I*x), x], [0, 1]], [[1/x, 1, 0], [0, 1, x], [1, 0, 1]]]
+    for refused in not_real:
+        with pytest.raises(NotImplementedError):
+            svd(ExprMatrix.from_rows(refused))
