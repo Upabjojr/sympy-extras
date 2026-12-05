@@ -165,6 +165,27 @@ def _fuzzy(b: Basic) -> Optional[bool]:
     return None
 
 
+def _asked_of_numbers(condition: Boolean) -> Boolean:
+    """The condition with the predicates of ``Q`` applied to numbers
+    decided (``Q.prime(2)``, which never evaluates by itself): the
+    condition of a set at values of its parameters is a truth value
+    where the core knows it. SymPy's ``ConditionSet`` keeps
+    ``ConditionSet(p, Q.prime(2), {2})``."""
+    from sympy_extras.core.assume import AppliedPredicate
+    rule: dict[Basic, Basic] = {}
+    for atom in condition.atoms(AppliedPredicate):
+        if not isinstance(atom, AppliedPredicate) or atom.free_symbols:
+            continue
+        from sympy_extras.core.ask import ask
+        try:
+            truth = ask(atom)
+        except (TypeError, ValueError, NotImplementedError):
+            truth = None
+        if truth is not None:
+            rule[atom] = to_boolean(truth)
+    return to_boolean(condition._xreplace_evaluated(rule)) if rule else condition
+
+
 # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.__new__
 def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalSet) -> Set:
     """The elements of ``base_set`` at which ``condition`` holds, evaluated
@@ -172,7 +193,7 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
     unknowns = _unknowns(sym)
     if len(set(unknowns)) != len(unknowns):
         raise ValueError('Duplicate symbols detected')
-    cond = to_boolean(condition)
+    cond = _asked_of_numbers(to_boolean(condition))
     if cond is true:
         return base_set
     if cond is false:

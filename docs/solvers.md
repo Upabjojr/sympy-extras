@@ -93,6 +93,40 @@ Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
 
 ```
 
+A solution with parameters at which the assumptions on the unknown are
+not decided is a solution for some values of the parameters only: it
+comes under the condition on the parameters that the assumptions hold at
+it, whether they are statements (`x > 0`) or flags of the symbol
+(`positive`, `integer`, `prime`, ...), for one unknown and for the points
+of a system. SymPy's `solve` keeps `-sqrt(a)` and `sqrt(a)` for a
+positive unknown, for every `a`.
+
+```python
+>>> from sympy import Symbol, Eq, Abs
+>>> solve(x**2 - a, x, x > 0)
+ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})
+>>> p = Symbol('p', prime=True)
+>>> solve(Eq(p**2, a), p)
+ConditionSet(p, Eq(im(a), 0) & (re(a) > 0) & Q.prime(sqrt(a)) & Contains(sqrt(a), Integers), {sqrt(a)})
+>>> q = Symbol('q', positive=True)
+>>> solve([Eq(q**2, a), Eq(y, q + 1)], [q, y])
+ConditionSet((q, y), Eq(im(a), 0) & (re(a) > 0), {(sqrt(a), sqrt(a) + 1)})
+
+```
+
+Over the reals, an equation with `Abs`, `sign`, `Max`, `Min`, `Heaviside`
+or `Piecewise` of real expressions and the unknown beside them is solved
+on each region where these functions are one expression, each solution
+under the condition on the parameters that it lies in its region:
+
+```python
+>>> solve(Eq(Abs(x) + x, a), x, domain=S.Reals)
+Union(ConditionSet(x, Eq(a, 0), Interval.open(-oo, 0)), ConditionSet(x, a >= 0, {a/2}))
+>>> solve(Eq(x*Abs(x), a), x, domain=S.Reals)
+Union(ConditionSet(x, a >= 0, {sqrt(a)}), ConditionSet(x, a < 0, {-sqrt(-a)}))
+
+```
+
 Over the reals, a system of polynomial inequalities in several unknowns
 (with or without equations), and a system of equations with infinitely
 many solutions, are described cylindrically, as Mathematica's `Reduce`

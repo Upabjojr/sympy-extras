@@ -49,8 +49,14 @@ is inverted on a range only comes under the condition of the range:
 ``asin(sin(2))`` is ``pi - 2``), ``{cosh(r)}`` under ``r >= 0`` for
 ``acosh(x) = r``, ``{-r, r}`` under ``r >= 0`` for ``Abs(x) = r``, the
 two images of the integers under ``-1 <= r <= 1`` for ``sin(x) = r``,
-the two real branches of Lambert's function by their ranges, and the
-power ``x**s = r`` with a real exponent by the sign of ``x``
+the two real branches of Lambert's function by their ranges (the other
+branches have no real value: ``EmptySet``), and the power ``x**s = r``
+with a real exponent by the sign of ``x``, with another exponent by the
+multiples of ``pi`` at which the principal power is real. An equation
+with ``Abs``, ``sign``, ``Max``, ``Min``, ``Heaviside`` or ``Piecewise``
+of real expressions and the unknown beside them (``Abs(x) + x = r``,
+``x*Abs(x) = r``) is solved by cases on their signs, each solution under
+the condition that it lies in its region
 (:mod:`~sympy_extras.solvers.transcendental`).
 
 The module imports no SymPy. It is a port of parts of SymPy's

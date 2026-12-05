@@ -379,10 +379,25 @@ decomposed exactly over the number field of the root
 (`sympy_extras.matrices.svd_numberfield`: the characteristic polynomial
 is factored over the field, and the singular values are ordered by
 isolating intervals), and so is a matrix of numbers given with a square
-root or a real root of a polynomial. When those values are not `symbol =
-polynomial in the others` or numbers (a curve; an irrational value in a
-matrix with another symbol), `NotImplementedError` names the polynomial
-which vanishes there:
+root or a real root of a polynomial. Where the formulas fail on a curve
+which is not the graph of a polynomial (`a**2 + b**2 = 1`), or at an
+irrational value of a symbol in a matrix with another symbol, the matrix
+is decomposed over the field of the fractions of the polynomials modulo
+the irreducible polynomial which vanishes there
+(`sympy_extras.matrices.svd_locus`), as a case whose condition is the
+equation of the curve, and again at the points of the curve where that
+decomposition fails. The entries may have `I` (the Gram matrix is
+Hermitian and `M = U*S*V^*`), and expressions which are real at all the
+real values of the symbols (`exp(x)`, `sin(x)`, `sqrt(2)`, `pi`), each
+of which is treated as a new real symbol with the sign known of it: a
+decomposition which holds at all the real values of its symbols holds at
+those which the expressions take (their relations, such as `sin(x)**2 +
+cos(x)**2 = 1`, are not used, so that there may be cases which do not
+happen). `NotImplementedError` is raised when an expression is not known
+to be real (`sqrt(x)`, `exp(I*x)`), when the curve has too high a degree
+(above 4 in each symbol, or 8 in all), or when the common zeros of the
+polynomials are not points with coordinates in the field of one real
+algebraic number or curves given by one equation:
 
 ```python
 >>> p = Symbol('p', positive=True)
@@ -407,6 +422,9 @@ Piecewise((sqrt(2), Eq(a, 0)), (3*sqrt(2)/2, Eq(a, -sqrt(2)/2) | Eq(a, sqrt(2)/2
 [2*sqrt(2), sqrt(2), 0]
 >>> ExprMatrix.from_rows([[sqrt(Integer(2)), 2], [1, sqrt(Integer(2))]]).svd()
 (ExprMatrix([[sqrt(6)/3], [sqrt(3)/3]]), ExprMatrix([[3]]), ExprMatrix([[sqrt(3)/3], [sqrt(6)/3]]))
+>>> U, S, V = ExprMatrix.from_rows([[a, b - 1], [b + 1, -a]]).svd()
+>>> S[1, 1].args[1]
+(0, Eq(a**2 + b**2, 1))
 
 ```
 

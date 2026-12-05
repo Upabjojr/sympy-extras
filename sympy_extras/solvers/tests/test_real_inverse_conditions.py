@@ -106,9 +106,12 @@ def test_inverse_functions_over_the_reals_are_solved_on_their_ranges() -> None:
     half = pi/2
     assert solveset(Eq(asin(x), r), x, Reals) == condition_set(x, and_(-half <= r, r <= half), finite_set(sin(r)))
     assert solveset(Eq(asin(x), r), x, Reals).subs(r, Integer(2)) == EmptySet
-    # a function which is not inverted on a range written here: the equation as it is
-    relation = Eq(LambertW(x, 2), r)
+    # a function which is not inverted on a range written here: the equation as it is (a branch of
+    # Lambert's function which is not known; the branch 2, which this test pinned as unsolved, is real
+    # nowhere on the real line: test_branches_of_lambert_w_which_are_not_real)
+    relation = Eq(LambertW(x, Symbol('n', integer=True)), r)
     assert solveset(relation, x, Reals) == ConditionSet(x, relation, Reals)
+    assert solveset(Eq(LambertW(x, 2), r), x, Reals) == EmptySet
 
 
 def test_solve_over_the_reals_asks_whether_the_roots_are_real() -> None:

@@ -23,6 +23,7 @@ from typing import Callable, Optional
 from sympy_extras._numeric import reliable_complex
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, I, Integer, Rational, Symbol, and_, eq, ne, pi, sqrt
+from sympy_extras.core.logic import And
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.functions import (Abs, acos, acosh, acot, acoth, acsc, acsch, asec, asech, asin, asinh, atan, atanh,
@@ -162,8 +163,8 @@ def test_the_conditions_of_the_inverse_functions() -> None:
     assert solveset(Eq(LambertW(x), r), x, Reals) == condition_set(x, r >= -1, finite_set(r*exp(r)))
     assert solveset(Eq(LambertW(x, -1), r), x, Reals) == condition_set(x, r <= -1, finite_set(r*exp(r)))
     assert solveset(Eq(acot(x), r), x, Reals).subs(r, Integer(0)) == EmptySet
-    # a branch of Lambert's function which is real nowhere on the real line: not written
-    other = solveset(Eq(LambertW(x, 2), r), x, Reals)
+    # a branch which is not known: not written
+    other = solveset(Eq(LambertW(x, Symbol('n', integer=True)), r), x, Reals)
     assert isinstance(other, ConditionSet) and other.condition.has(x)
     # with domain=Reals the parameters are real numbers
     assert solve(Eq(asin(x), a), x, domain=Reals) == condition_set(x, and_(-half <= a, a <= half), finite_set(sin(a)))
@@ -291,9 +292,157 @@ def test_power_with_a_real_exponent() -> None:
     assert solveset(Eq(x**pi, -2), x, Reals).is_empty is True
     assert solveset(Eq(x**sqrt(2), r), x, Reals) \
         == Union(condition_set(x, r > 0, finite_set(r**(1/sqrt(2)))), condition_set(x, eq(r, 0), finite_set(Integer(0))))
-    # an exponent which is not known to be real: the real solutions are spread over the branches of
-    # the logarithm (x = E solves x**I = exp(I)), and the equation is left as it is
-    b = Symbol('b')
-    unsolved = solveset(Eq(x**b, a), x, Reals)
-    assert isinstance(unsolved, ConditionSet) and unsolved.condition.has(x)
     assert Contains(s/2, Integers) in found.atoms(Contains) and ne(s, 0) in found.atoms(type(ne(s, 0)))
+
+
+def test_branches_of_lambert_w_which_are_not_real() -> None:
+    import mpmath
+    # the branches other than 0 and -1 take no real value at a real number: the equation was left
+    # unsolved, ConditionSet(x, Eq(LambertW(x, 2), r), Reals)
+    for branch in (1, 2, 5, -2, -3, -7):
+        for parameter in (a, r):
+            assert solveset(Eq(LambertW(x, branch), parameter), x, Reals) == EmptySet
+        assert solveset(Eq(2*LambertW(x**2 - 1, branch) + 1, r), x, Reals) == EmptySet
+        # (the claim, at real numbers on both sides of 0 and of -1/e)
+        for point in (-50.0, -3.0, -1.0, -0.36787944, -0.3, -0.1, -1e-6, 1e-6, 0.2, 1.0, 7.0, 1e4):
+            assert abs(mpmath.lambertw(point, branch).imag) > 1.0, (branch, point)
+    n = Symbol('n', integer=True, positive=True)
+    assert solveset(Eq(LambertW(x, n), r), x, Reals) == EmptySet
+    assert solveset(Eq(LambertW(x, -n - 1), r), x, Reals) == EmptySet
+    # the real branches as before
+    assert solveset(Eq(LambertW(x, -1), r), x, Reals) == condition_set(x, r <= -1, finite_set(r*exp(r)))
+
+
+def _has_element(solutions: Set, wanted: Expr) -> bool:
+    """Whether a number is an element of the solution set: of a finite
+    set, or of an image of the integers at an integer from -6 to 6."""
+    pieces = solutions.args if isinstance(solutions, Union) else (solutions,)
+    target = reliable_complex(wanted, 20)
+    assert target is not None
+    for piece in pieces:
+        candidates: list[Expr] = []
+        if isinstance(piece, FiniteSet):
+            candidates = [as_expr(e) for e in piece.args]
+        elif isinstance(piece, ImageSet) and isinstance(piece.image, Expr):
+            candidates = [as_expr(piece.image.subs(piece.variables[0], Integer(k))) for k in range(-6, 7)]
+        for candidate in candidates:
+            number = reliable_complex(candidate, 20)
+            if number is not None and abs(number - target) < 1e-9*max(1.0, abs(target)):
+                return True
+    return False
+
+
+def _all_solve(solutions: Set, exponent: Expr, value: Expr) -> bool:
+    """Whether every element of the set (of an image of the integers,
+    at some integers) is a real number whose power is the value, with
+    the principal power of ``cmath``."""
+    pieces = solutions.args if isinstance(solutions, Union) else (solutions,)
+    b, c = reliable_complex(exponent, 20), reliable_complex(value, 20)
+    assert b is not None and c is not None
+    for piece in pieces:
+        if isinstance(piece, EmptySetClass):
+            continue
+        if isinstance(piece, FiniteSet):
+            candidates = [as_expr(e) for e in piece.args]
+        elif isinstance(piece, ImageSet) and isinstance(piece.image, Expr):
+            candidates = [as_expr(piece.image.subs(piece.variables[0], Integer(k))) for k in (-2, -1, 0, 1, 3)]
+        else:
+            return False
+        for candidate in candidates:
+            number = reliable_complex(candidate, 20)
+            if number is None or abs(number.imag) > 1e-12:
+                return False
+            power = 0j if number.real == 0 else cmath.exp(b*cmath.log(complex(number.real, 0.0)))
+            if abs(power - c) > 1e-9*max(1.0, abs(c)):
+                return False
+    return True
+
+
+def _resolved(solutions: Set) -> Set:
+    """The set with its parts under memberships in the integers which
+    the core does not decide (of a number such as ``2*log(3)/pi``)
+    decided by reliable values: kept where each number is an integer to
+    nine digits, left out otherwise."""
+    if isinstance(solutions, ConditionSet):
+        memberships = [c for c in (solutions.condition.args if isinstance(solutions.condition, And)
+                                   else (solutions.condition,))]
+        for membership in memberships:
+            assert isinstance(membership, Contains) and membership.args[1] == Integers, solutions
+            number = reliable_complex(as_expr(membership.args[0]), 20)
+            assert number is not None and abs(number.imag) < 1e-12, solutions
+            if abs(number.real - round(number.real)) > 1e-9:
+                return EmptySet
+        return solutions.base_set
+    if isinstance(solutions, Union):
+        from sympy_extras.sets.sets import union
+        return union(*[_resolved(member) for member in solutions.args if isinstance(member, Set)])
+    return solutions
+
+
+def test_power_with_an_exponent_which_is_not_real() -> None:
+    # x**b = c for an exponent which is not known to be real was left unsolved, ConditionSet(x,
+    # Eq(x**b, r), Reals). With b = A + B*I, x = exp(k*pi/B) has the real power (-1)**k*exp(A*k*pi/B),
+    # and x = -exp((k - A)*pi/B) the real power (-1)**k*exp(A*(k - A)*pi/B - B*pi): each is found
+    # from its power, every element found solves the equation with the principal power of cmath, and
+    # a power which is none of these has no solution
+    b = Symbol('b')
+    found = solveset(Eq(x**b, r), x, Reals)
+    assert _solved(found)
+    exponents: list[tuple[Expr, Expr]] = [(Rational(1, 2), Integer(2)), (Integer(0), Integer(3)),
+                                          (Integer(-1), Rational(1, 2)), (Integer(2), Integer(-1)),
+                                          (Rational(-3, 2), Rational(-2, 3)), (Integer(0), Rational(-1, 2))]
+    for real_part, imaginary_part in exponents:
+      exponent = real_part + imaginary_part*I
+      # (the symbol at the exponent, and the exponent as a number in the equation)
+      for at_exponent in (_as_set(found.subs(b, exponent)), solveset(Eq(x**exponent, r), x, Reals)):
+        for k in (-3, -2, -1, 0, 1, 2, 5):
+            parity = Integer(1) if k % 2 == 0 else Integer(-1)
+            positive = exp(k*pi/imaginary_part)
+            negative = -exp((k - real_part)*pi/imaginary_part)
+            powers = [(positive, parity*exp(real_part*k*pi/imaginary_part)),
+                      (negative, parity*exp(real_part*(k - real_part)*pi/imaginary_part - imaginary_part*pi))]
+            for root, power in powers:
+                at_power = at_exponent.subs(r, power)
+                assert isinstance(at_power, Set)
+                assert _has_element(at_power, root), (exponent, k, root, power, at_power)
+                assert _all_solve(at_power, exponent, power), (exponent, k, power, at_power)
+        for power in (Integer(3), Integer(-2), Rational(1, 2), Rational(-7, 3)):
+            at_power = at_exponent.subs(r, power)
+            assert isinstance(at_power, Set)
+            assert _resolved(at_power) == EmptySet, (exponent, power, at_power)
+        zero = at_exponent.subs(r, Integer(0))
+        assert zero == (finite_set(Integer(0)) if real_part.is_positive is True else EmptySet), (exponent, zero)
+    # a real exponent in the general exponent: the solutions of test_power_with_a_real_exponent
+    for exponent, value, expected in ((Integer(2), Integer(4), 2), (Integer(3), Integer(-8), 1),
+                                      (Rational(1, 2), Integer(4), 1), (Integer(2), Integer(-4), 0),
+                                      (sqrt(2), Integer(3), 1), (Integer(-2), Integer(0), 0)):
+        assert _roots_at(found.subs(b, exponent), x**exponent, value, r) == expected, (exponent, value)
+    assert found.subs(b, Integer(0)).subs(r, Integer(1)) == Reals
+    # numbers as exponents: x**I is 1 at exp(2*k*pi) and exp(-pi) at -exp(2*k*pi)
+    ones = solveset(Eq(x**I, 1), x, Reals)
+    assert isinstance(ones, ImageSet) and _has_element(ones, exp(4*pi)) and _has_element(ones, Integer(1))
+    assert _has_element(solveset(Eq(x**I, exp(-pi)), x, Reals), Integer(-1))
+    assert solveset(Eq(x**I, 2), x, Reals) == EmptySet
+    # a value which is not known to be real: x = E solves x**I = exp(I), and x = -1 solves
+    # x**(1 + I) = -exp(-pi)
+    general = solveset(Eq(x**b, a), x, Reals)
+    assert _solved(general)
+    cases: list[tuple[Expr, Expr, Expr]] = [
+        (I, exp(I), exp(Integer(1))), (I, exp(2*I), exp(Integer(2))), (1 + I, -exp(-pi), Integer(-1)),
+        (1 + I, exp((1 + I)*Rational(1, 2)), exp(Rational(1, 2))), (2 - I, (-3)**(2 - I), Integer(-3)),
+        (Rational(1, 2) + 2*I, Integer(5)**(Rational(1, 2) + 2*I), Integer(5)), (3*I, Integer(-2)**(3*I), Integer(-2)),
+    ]
+    for complex_exponent, complex_value, root in cases:
+        at_values = _resolved(_as_set(general.subs(b, complex_exponent).subs(a, complex_value)))
+        assert _has_element(at_values, root), (complex_exponent, complex_value, root, at_values)
+        assert _all_solve(at_values, complex_exponent, complex_value), (complex_exponent, complex_value, at_values)
+    # at real values, the general value agrees with the real one
+    for real_part, imaginary_part in exponents[:3]:
+        exponent = real_part + imaginary_part*I
+        power = -exp(real_part*pi/imaginary_part)
+        assert _has_element(_resolved(_as_set(general.subs(b, exponent).subs(a, power))), exp(pi/imaginary_part))
+
+
+def _as_set(solutions: Basic) -> Set:
+    assert isinstance(solutions, Set)
+    return solutions

@@ -30,12 +30,25 @@ for ``Abs(u) = c`` where ``c >= 0``, ``u = c*exp(c)`` for
 ``LambertW(u) = c`` where ``c >= -1`` (``c <= -1`` on the branch -1),
 the images of the integers for ``sin(u) = c`` and ``cos(u) = c`` where
 ``-1 <= c <= 1`` and for ``tan(u) = c``, and ``u**b = c`` with a real
-exponent ``b`` by the sign of ``u``; then the equations ``u(x) = v`` are
+exponent ``b`` by the sign of ``u`` (with an exponent which is not real,
+by the multiples of ``pi`` at which the principal power is real); the
+other branches of Lambert's function are real nowhere on the real line,
+and the equation has no solution; then the equations ``u(x) = v`` are
 solved in their turn. The conditions are kept in a ``ConditionSet`` on
 the parameters, with ``im(c) = 0`` for a ``c`` which is not known to be
 real: the functions are the real ones, and a value which is not real is
 no value of them (``acosh(x) = I*pi/3`` has no solution here, though the
 principal value of ``acosh(1/2)`` is ``I*pi/3``).
+
+A formula with functions defined by cases on the sign of real
+expressions (``Abs``, ``sign``, ``Max``, ``Min``, ``Heaviside``,
+``Piecewise``) and the unknown beside them, which is not polynomial
+with rational coefficients after the case distinctions (a parameter:
+``Abs(x) + x = c``, ``x*Abs(x) = c``), is solved on each region of the
+real line where these functions are one expression, each solution under
+the condition on the parameters that it lies in its region:
+``ConditionSet(x, r >= 0, {r/2})`` and ``ConditionSet(x, Eq(r, 0),
+Interval.open(-oo, 0))`` for ``Abs(x) + x = r``.
 
 The reduction is for the real numbers. The formulas, the unknowns and the
 solution sets are objects of the core (:mod:`sympy_extras.core`,
@@ -86,12 +99,15 @@ from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs, Im, Re, abs_
+from sympy_extras.functions.elementary.complexes import Abs, Im, Re, Sign, abs_
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, lambertw, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Sinh,
     Tanh, cosh, coth, csch, sech, sinh, tanh)
+from sympy_extras.functions.elementary.miscellaneous import Max, Min
+from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Acsc, Asec, Asin, Atan, Cos, Cot, Csc, Sec, Sin,
     Tan, acos, acot, asin, atan, cos, cot, csc, sec, sin, tan)
+from sympy_extras.functions.special.delta_functions import Heaviside
 from sympy_extras.polys.cad.qe import solution_set
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.polys.roots import in_radicals
@@ -1094,6 +1110,9 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     if found is None:
         # one function of the unknown equal to a value free of it: asin(u) = c, Abs(u) = c, u**b = c
         found = _inverse_function(formula, x, ctx)
+    if found is None:
+        # functions defined by cases beside the unknown: Abs(x) + x = c, x*Abs(x) = c
+        found = _by_cases(formula, x, ctx)
     return found
 
 
@@ -1264,7 +1283,8 @@ def _function_values(g: Expr, c: Expr, x: Symbol, ctx: _Context,
     pi/2`` only: ``asin(sin(2))`` is ``pi - 2``), the range of the
     function (``sin(u) = c`` for ``-1 <= c <= 1``, ``Abs(u) = c`` for
     ``c >= 0``), the ranges of the two real branches of Lambert's
-    function. The functions are the real ones: a ``c`` which is not real
+    function (no value for another branch, an integer which is not 0 or
+    -1). The functions are the real ones: a ``c`` which is not real
     is no value of them."""
     half = pi/2
     zero = Integer(0)
@@ -1318,6 +1338,11 @@ def _function_values(g: Expr, c: Expr, x: Symbol, ctx: _Context,
             within = lambda t: t >= -1
         elif branch == -1:
             within = lambda t: t <= -1
+        elif branch.is_integer is True and (branch.is_positive is True or (branch + 1).is_negative is True):
+            # the other branches take no real value at a real number (the imaginary part of W_k is
+            # between (2*k - 2)*pi and (2*k + 1)*pi for k > 0, and W_(-k) is its conjugate off the
+            # negative numbers, where the branch -1 alone is real): the equation was left unsolved
+            return u, []
         else:
             return None
     elif isinstance(g, Sin):
@@ -1361,12 +1386,13 @@ def _power_values(g: Pow, c: Expr, x: Symbol, ctx: _Context,
     ``c = 0`` and ``b > 0``, and every ``u`` for ``b = 0`` and ``c = 1``.
     As for the other functions, a ``c`` which is not real is no value
     of the power (the principal power of a negative ``u`` with an
-    exponent which is no integer is not a real function). ``None`` for
-    an exponent which is not known to be real (the real solutions are
-    then spread over the branches of the logarithm of ``c``)."""
+    exponent which is no integer is not a real function). An exponent
+    which is not known to be real: :func:`_complex_power_values`."""
     u, b = g.base, g.exp
-    if not u.has(x) or b.has(x) or isinstance(b, Rational) or b.is_real is not True:
+    if not u.has(x) or b.has(x) or isinstance(b, Rational):
         return None
+    if b.is_real is not True:
+        return _complex_power_values(u, b, c, x, ctx, stand)
     if b.is_zero is not False and u.is_polynomial(x) is not True:
         # (at b = 0 every x at which u is defined: not written here)
         return None
@@ -1380,6 +1406,475 @@ def _power_values(g: Pow, c: Expr, x: Symbol, ctx: _Context,
     found.append((finite_set(Integer(0)), and_(eq(c, 0), b > 0)))
     found.append((Reals, and_(eq(b, 0), eq(c, 1))))
     return u, _decided([(values, condition) for values, condition in found if condition is not false], ctx)
+
+
+def _complex_power_values(u: Expr, b: Expr, c: Expr, x: Symbol, ctx: _Context,
+                          stand: _StandIns) -> Optional[tuple[Expr, list[Conditioned]]]:
+    """``u**b = c`` for an exponent ``b`` free of ``x`` which is not
+    known to be real, ``A = re(b)`` and ``B = im(b)``: the solutions of
+    a real exponent (:func:`_power_values`) under ``B = 0``, and under
+    ``B != 0`` the real ``u`` at which the principal power
+    ``exp(b*log(u))`` is the real number ``c``. For ``u > 0`` and ``L =
+    log(u)`` the power is ``exp(A*L)*exp(I*B*L)``, a real number for
+    ``B*L = k*pi`` with an integer ``k``, and then it is
+    ``(-1)**k*exp(A*L)``: ``u = |c|**(1/A)`` where ``k = B*log|c|/(A*pi)``
+    is an integer of the parity of the sign of ``c`` (``A != 0``), and
+    for ``A = 0`` every ``u = exp(k*pi/B)`` with ``k`` of that parity
+    where ``|c| = 1``. For ``u = -t < 0`` and ``L = log(t)`` the power
+    is ``exp(A*L - B*pi)*exp(I*(B*L + A*pi))``, a real number for ``B*L +
+    A*pi = k*pi``, and then it is ``(-1)**k*exp(A*L - B*pi)``: ``u =
+    -exp((log|c| + B*pi)/A)`` where ``k = A + B*(log|c| + B*pi)/(A*pi)``
+    is an integer of the parity of the sign of ``c``, and for ``A = 0``
+    every ``u = -exp(k*pi/B)`` with ``k`` of that parity where ``|c| =
+    exp(-B*pi)``. ``u = 0`` for ``c = 0`` and ``A > 0``. Under ``B !=
+    0`` the power is no real function, and a ``c`` which is not known
+    to be real is a value of it as well (``x = E`` solves ``x**I =
+    exp(I)``): the same with its argument ``t`` in the place of ``0``
+    and ``pi``, ``B*L = t`` and ``B*L + A*pi = t`` up to multiples of
+    ``2*pi``. (The equation was left unsolved.)"""
+    if u.is_polynomial(x) is not True:
+        return None
+    found: list[Conditioned] = []
+    A, B = Re(b).doit(), Im(b).doit()
+    if not (isinstance(A, Expr) and isinstance(B, Expr)) or A.has(Abs) or B.has(Abs):
+        return None
+    if b.is_real is None:
+        # the real exponent: a real symbol in its place, the exponent in the elements and its real
+        # part in the conditions afterwards
+        exponent = Dummy('b', real=True)
+        real = _power_values(Pow(u, exponent), c, x, ctx, stand)
+        if real is None:
+            return None
+        in_elements: dict[Basic, Basic] = {exponent: b}
+        in_conditions: dict[Basic, Basic] = {exponent: A}
+        for symbol in list(stand.elements):
+            stand.elements[symbol] = stand.elements[symbol].xreplace(in_elements)
+            stand.conditions[symbol] = stand.conditions[symbol].xreplace(in_conditions)
+        stand.elements[exponent] = b
+        stand.conditions[exponent] = A
+        found.extend((values, and_(eq(B, 0), condition)) for values, condition in real[1])
+    k = _integer('k')
+    off = ne(B, 0)
+    if _real_value(c, ctx) is not true:
+        # a value which is not known to be real, by its modulus and its argument t: for u > 0 the power
+        # is c for A*L = log|c| and B*L = t (mod 2*pi); for u < 0, A*L - B*pi = log|c| and
+        # B*L + A*pi = t (mod 2*pi)
+        from sympy_extras.functions.elementary.complexes import arg
+        size_c, angle = log(Abs(c)), arg(c)
+        if A.is_zero is not True:
+            found.append((finite_set(exp(size_c/A)),
+                          and_(off, ne(A, 0), ne(c, 0), contains((B*size_c/A - angle)/(2*pi), Integers))))
+            found.append((finite_set(-exp((size_c + B*pi)/A)),
+                          and_(off, ne(A, 0), ne(c, 0),
+                               contains((B*(size_c + B*pi)/A + A*pi - angle)/(2*pi), Integers))))
+        if A.is_zero is not False:
+            found.append((_image(exp((angle + 2*k*pi)/B), k), and_(off, eq(A, 0), eq(Abs(c), 1))))
+            found.append((_image(-exp((angle + 2*k*pi)/B), k), and_(off, eq(A, 0), eq(Abs(c), exp(-B*pi)))))
+        found.append((finite_set(Integer(0)), and_(off, eq(c, 0), A > 0)))
+        return u, _decided([(values, condition) for values, condition in found if condition is not false], ctx)
+    for sign, of_sign in ((1, c > 0), (-1, c < 0)):
+        if of_sign is false:
+            continue
+        shift = Integer(0) if sign == 1 else Rational(1, 2)
+        size = log(c) if sign == 1 else log(-c)
+        if A.is_zero is not True:
+            found.append((finite_set(exp(size/A)),
+                          and_(off, ne(A, 0), of_sign, contains(B*size/(2*A*pi) - shift, Integers))))
+            found.append((finite_set(-exp((size + B*pi)/A)),
+                          and_(off, ne(A, 0), of_sign,
+                               contains((A + B*(size + B*pi)/(A*pi))/2 - shift, Integers))))
+        if A.is_zero is not False:
+            step = 2*k*pi/B if sign == 1 else (2*k + 1)*pi/B
+            found.append((_image(exp(step), k), and_(off, eq(A, 0), eq(c, sign))))
+            found.append((_image(-exp(step), k), and_(off, eq(A, 0), eq(c, sign*exp(-B*pi)))))
+    found.append((finite_set(Integer(0)), and_(off, eq(c, 0), A > 0)))
+    return u, _decided([(values, condition) for values, condition in found if condition is not false], ctx)
+
+
+# ---------------------------------------------------------------------------
+# functions defined by cases
+
+#: the most cases of one formula
+_MAX_CASES = 48
+
+
+def _real_valued(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a real number at every real ``x``, by the
+    assumptions of its other symbols."""
+    return as_expr(e._xreplace_evaluated({x: Dummy(x.name, real=True)})).is_real is True
+
+
+def _cases_of(atom: Expr, x: Symbol) -> Optional[list[tuple[Boolean, Expr]]]:
+    """The cases of a function defined by cases on the sign of real
+    arguments: the conditions on the unknown, which exclude each other,
+    with the values. ``None`` when an argument is not known to be real
+    at the real ``x``."""
+    zero = Integer(0)
+    arguments = [as_expr(a) for a in atom.args if isinstance(a, Expr)]
+    cases: list[tuple[Boolean, Expr]]
+    if isinstance(atom, (Abs, Sign)) or (isinstance(atom, Heaviside) and len(arguments) == 2):
+        u = arguments[0]
+        if not _real_valued(u, x):
+            return None
+        if isinstance(atom, Abs):
+            return [(u >= zero, u), (u < zero, -u)]
+        if isinstance(atom, Sign):
+            return [(u > zero, Integer(1)), (u < zero, Integer(-1)), (eq(u, zero), zero)]
+        cases = [(u > zero, Integer(1)), (u < zero, zero)]
+        if arguments[1].is_finite is True or arguments[1].free_symbols:
+            cases.append((eq(u, zero), arguments[1]))
+        return cases
+    if isinstance(atom, (Max, Min)):
+        if len(arguments) != len(atom.args) or not all(_real_valued(u, x) for u in arguments):
+            return None
+        largest = isinstance(atom, Max)
+        cases = []
+        for i, u in enumerate(arguments):
+            # the first of the arguments which are the largest (the smallest)
+            before: list[Boolean] = [(u > v if largest else u < v) for v in arguments[:i]]
+            after: list[Boolean] = [(u >= v if largest else u <= v) for v in arguments[i + 1:]]
+            cases.append((and_(*before, *after), u))
+        return cases
+    if isinstance(atom, Piecewise):
+        cases = []
+        earlier: list[Boolean] = []
+        for pair in atom.args:
+            if not isinstance(pair, ExprCondPair):
+                return None
+            condition = pair.cond
+            if not _relations_only(condition):
+                return None
+            for relation in _atoms(condition):
+                if not (_real_valued(relation.lhs, x) and _real_valued(relation.rhs, x)):
+                    return None
+            cases.append((and_(*earlier, condition), pair.expr))
+            earlier.append(_negated(condition))
+        return cases
+    return None
+
+
+def _relations_only(b: Boolean) -> bool:
+    """Whether a condition is made of relations by ``And``, ``Or`` and
+    ``Not`` only."""
+    if isinstance(b, (Relational, BooleanTrue, BooleanFalse)):
+        return True
+    if isinstance(b, (And, Or, Not)):
+        return all(isinstance(a, Boolean) and _relations_only(a) for a in b.args)
+    return False
+
+
+def _negated(b: Boolean) -> Boolean:
+    """The negation of a condition made of relations, with no ``Not``
+    in it: the opposite relations (the sides are real numbers)."""
+    if isinstance(b, BooleanTrue):
+        return false
+    if isinstance(b, BooleanFalse):
+        return true
+    if isinstance(b, Relational):
+        opposite = {'<': '>=', '<=': '>', '>': '<=', '>=': '<', '==': '!=', '!=': '=='}[b.rel_op]
+        return _relation(opposite, b.lhs, b.rhs)
+    if isinstance(b, Not):
+        return _boolean(b.args[0])
+    if isinstance(b, And):
+        return or_(*[_negated(_boolean(a)) for a in b.args])
+    if isinstance(b, Or):
+        return and_(*[_negated(_boolean(a)) for a in b.args])
+    raise TypeError("expected a condition made of relations, got %s" % (b,))
+
+
+def _case_function(formula: Boolean, x: Symbol) -> Optional[Expr]:
+    """A function of ``x`` defined by cases in the formula, none other
+    inside it."""
+    found = [as_expr(a) for a in formula.atoms(Abs, Sign, Max, Min, Heaviside, Piecewise) if a.has(x)]
+    found.sort(key=_operations)
+    for a in found:
+        if not any(o != a and a.has(o) for o in found):
+            return a
+    return None
+
+
+def _empty_region(region: Boolean, x: Symbol) -> bool:
+    """Whether a region of the real line given by polynomial relations
+    with rational coefficients is empty."""
+    if isinstance(region, BooleanFalse):
+        return True
+    if isinstance(region, BooleanTrue) or not _relations_only(region) or region.free_symbols != {x} \
+            or not _polynomial(region, x):
+        return False
+    return isinstance(solution_set(region, x), EmptySetClass)
+
+
+def _leaves(formula: Boolean, x: Symbol) -> Optional[list[tuple[Boolean, Boolean]]]:
+    """The formula on each region of the real line where its functions
+    defined by cases are one expression: the pairs of the region (a
+    condition on ``x``) and of the formula without these functions
+    there. ``None`` without such a function, when one is not written by
+    cases here, or beyond :data:`_MAX_CASES` cases."""
+    if _case_function(formula, x) is None:
+        return None
+    pending: list[tuple[Boolean, Boolean]] = [(true, formula)]
+    leaves: list[tuple[Boolean, Boolean]] = []
+    while pending:
+        region, current = pending.pop()
+        atom = _case_function(current, x)
+        if atom is None:
+            leaves.append((region, current))
+            continue
+        cases = _cases_of(atom, x)
+        if cases is None:
+            return None
+        for condition, value in cases:
+            inside = and_(region, condition)
+            if _empty_region(inside, x):
+                continue
+            there = _xreplace(current, {atom: value})
+            there = _map_atoms(there, lambda a: _relation(a.rel_op, a.lhs, a.rhs))
+            if isinstance(there, BooleanFalse):
+                continue
+            pending.append((inside, there))
+        if len(pending) + len(leaves) > _MAX_CASES:
+            return None
+    return leaves
+
+
+def _parameter_statement(formula: Boolean) -> Boolean:
+    """A formula free of the unknown as a condition on the parameters
+    which no value of them makes an error of the core: the inequalities
+    by :func:`~sympy_extras.solvers.solvers.sign_statement`."""
+    from .solvers import sign_statement
+
+    def statement(a: Relational) -> Boolean:
+        if a.rel_op in ('<', '<=', '>', '>='):
+            return sign_statement(as_expr(a.lhs - a.rhs), a.rel_op)
+        return a
+
+    return _map_atoms(formula, statement)
+
+
+def _region_set(region: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real ``x`` of a region, ``None`` when it is not solved."""
+    found = _solve_real(region, x, ctx)
+    if found is None or found.has(ConditionSet):
+        return None
+    return found
+
+
+def _at_element(region: Boolean, x: Symbol, e: Expr, real: bool) -> Boolean:
+    """The condition on the parameters under which the value ``e`` of
+    ``x`` is in the region (and is a real number, when this is not
+    known)."""
+    from .solvers import sign_statement
+
+    def statement(a: Relational) -> Boolean:
+        if a.lhs.is_infinite is True or a.rhs.is_infinite is True:
+            # x < oo, of the relations of an unbounded interval: a real number is finite
+            below = a.lhs if a.rel_op in ('<', '<=') else a.rhs
+            above = a.rhs if a.rel_op in ('<', '<=') else a.lhs
+            if a.rel_op in ('<', '<=', '>', '>=') and (below == NegativeInfinity() or above == oo) \
+                    and below != oo and above != NegativeInfinity():
+                return true
+            return false
+        difference = as_expr((a.lhs - a.rhs).subs(x, e))
+        if a.rel_op in ('<', '<=', '>', '>='):
+            return sign_statement(difference, a.rel_op)
+        return _relation(a.rel_op, difference, Integer(0))
+
+    def linear(a: Relational) -> Boolean:
+        # a polynomial relation of a higher degree as the relations of its solution set, which
+        # compare the unknown with numbers: x**2 - 1 >= 0 as (x <= -1) | (x >= 1)
+        coefficients = _coefficients(a.lhs - a.rhs, x)
+        if a.free_symbols != {x} or coefficients is None or max(coefficients) < 2 or not _polynomial(a, x):
+            return a
+        solved = in_radicals(solution_set(a, x))
+        if isinstance(solved, EmptySetClass):
+            return false
+        if isinstance(solved, RealsClass):
+            return true
+        if isinstance(solved, (Interval, FiniteSet, SetUnion)) and not solved.has(ConditionSet):
+            written = solved.as_relational(x)
+            if _relations_only(written):
+                return written
+        return a
+
+    inside = _map_atoms(_map_atoms(region, linear), statement)
+    return and_(sign_statement(e, 'real'), inside) if real else inside
+
+
+def _tidy(condition: Boolean) -> Boolean:
+    """A condition on one real parameter made of polynomial relations
+    with rational coefficients as the relations of its solution set
+    (``r >= 2`` for ``(r/2 - 1 >= 0) & (r/2 + 1 >= 0)``); the same on
+    ``re(a)`` beside ``Eq(im(a), 0)``. Another condition as it is."""
+    parts = [_boolean(c) for c in (condition.args if isinstance(condition, And) else (condition,))]
+    real: list[Boolean] = []
+    of_real: list[Symbol] = []
+    for c in parts:
+        if isinstance(c, Relational) and c.rel_op == '==' and c.rhs == 0 and isinstance(c.lhs, Im):
+            symbol = c.lhs.args[0]
+            if isinstance(symbol, Symbol):
+                real.append(c)
+                of_real.append(symbol)
+    forward: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    if len(of_real) == 1:
+        dummy = Dummy('t', real=True)
+        forward[Re(of_real[0])] = dummy
+        back[dummy] = Re(of_real[0])
+    elif of_real:
+        return condition
+    rest = and_(*[c for c in parts if c not in real])
+    if forward:
+        rest = _boolean(rest.xreplace(forward))
+    symbols = rest.free_symbols
+    if len(symbols) != 1 or not _relations_only(rest):
+        return condition
+    parameter = next(iter(symbols))
+    if parameter.is_real is not True or not _polynomial(rest, parameter):
+        return condition
+    solved = in_radicals(solution_set(rest, parameter))
+    tidied: Boolean
+    if isinstance(solved, EmptySetClass):
+        return false
+    if isinstance(solved, RealsClass):
+        tidied = true
+    elif isinstance(solved, (Interval, FiniteSet)):
+        tidied = solved.as_relational(parameter)
+    else:
+        return condition
+    # the parameter on the left: r >= 2 for 2 <= r
+    turned = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
+    tidied = _map_atoms(tidied, lambda a: _relation(turned[a.rel_op], a.rhs, a.lhs)
+                        if a.lhs.is_number and not a.rhs.is_number else a)
+    return and_(*real, _boolean(tidied.xreplace(back)))
+
+
+def _within(solved: Set, region: Boolean, x: Symbol, ctx: _Context) -> Optional[list[tuple[Boolean, Set]]]:
+    """The part of a solution set inside a region of the real line, as
+    sets under conditions on the parameters: the elements of a finite
+    set at which the region holds (:func:`_at_element`), another set
+    met with the solved region. ``None`` when this is not written."""
+    if isinstance(solved, EmptySetClass):
+        return []
+    if isinstance(solved, SetUnion):
+        parts: list[tuple[Boolean, Set]] = []
+        for member in solved.args:
+            part = _within(_set(member), region, x, ctx)
+            if part is None:
+                return None
+            parts.extend(part)
+        return parts
+    if isinstance(solved, ConditionSet):
+        if solved.sym != x or x in solved.condition.free_symbols:
+            return None
+        inner = _within(solved.base_set, region, x, ctx)
+        if inner is None:
+            return None
+        return [(and_(solved.condition, condition), members) for condition, members in inner]
+    real = False
+    if isinstance(solved, Intersection) and len(solved.args) == 2 and Reals in solved.args:
+        other = _set([a for a in solved.args if a != Reals][0])
+        if isinstance(other, FiniteSet):
+            solved, real = other, True
+    if isinstance(solved, FiniteSet):
+        if solved.has(Piecewise):
+            # (roots which are cases themselves: not written under one condition)
+            return None
+        return [(_at_element(region, x, as_expr(e), real), finite_set(as_expr(e))) for e in solved.args]
+    if solved.has(ConditionSet):
+        return None
+    if isinstance(region, BooleanTrue):
+        return [(true, solved)]
+    inside = _region_set(region, x, ctx)
+    if inside is None:
+        return None
+    return [(true, intersection(solved, inside))]
+
+
+def _parameter_value(condition: Boolean) -> Optional[tuple[Symbol, Expr]]:
+    """The parameter and its value for a condition ``Eq(parameter,
+    value)``."""
+    if isinstance(condition, Relational) and condition.rel_op == '==' and isinstance(condition.lhs, Symbol) \
+            and not condition.rhs.free_symbols:
+        return condition.lhs, condition.rhs
+    return None
+
+
+def _by_cases(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of a formula with functions defined by cases
+    on the sign of real expressions (``Abs``, ``sign``, ``Max``, ``Min``,
+    ``Heaviside``, ``Piecewise``) and the unknown beside them, as
+    ``Abs(x) + x = c``, ``Abs(x - 1) + Abs(x + 1) = c``, ``x*Abs(x) =
+    c``: the formula is solved on each region of the real line where
+    these functions are one expression (:func:`_leaves`), and a solution
+    is kept under the condition on the parameters that it is in the
+    region; where the formula is free of the unknown on a region, the
+    region under the formula as a condition. ``None`` when a case is
+    not solved. (These equations were left unsolved with a parameter.)"""
+    if ctx.depth > 3:
+        return None
+    leaves = _leaves(formula, x)
+    if leaves is None:
+        return None
+    found: list[tuple[Boolean, Set]] = []
+    for region, there in leaves:
+        if not there.has(x):
+            members = _region_set(region, x, ctx)
+            if members is None:
+                return None
+            found.append((_parameter_statement(there), members))
+            continue
+        solved = _solve_real(there, x, ctx.deeper())
+        if solved is None:
+            return None
+        inside = _within(solved, region, x, ctx)
+        if inside is None:
+            return None
+        found.extend(inside)
+    kept: list[tuple[Boolean, Set]] = []
+    for condition, members in found:
+        condition = _tidy(condition)
+        truth = ctx.truth(condition)
+        if truth is False or isinstance(members, EmptySetClass):
+            continue
+        if truth is True:
+            condition = true
+        at_value = _parameter_value(condition)
+        if at_value is not None:
+            try:
+                members = _set(members.subs(at_value[0], at_value[1]))
+            except (TypeError, ValueError):
+                pass
+        kept.append((condition, members))
+    # a solution at one value of a parameter which another one gives there too: -sqrt(r) at r = 0
+    # beside sqrt(r) for r >= 0
+    results = [(condition, members) for index, (condition, members) in enumerate(kept)
+               if not _repeated(condition, members, kept[:index] + kept[index + 1:])]
+    conditions: list[Boolean] = []
+    for condition, _ in results:
+        if condition not in conditions:
+            conditions.append(condition)
+    return union(*[condition_set(x, condition, union(*[members for c, members in results if c == condition]))
+                   for condition in conditions]) if conditions else EmptySet
+
+
+def _repeated(condition: Boolean, members: Set, others: list[tuple[Boolean, Set]]) -> bool:
+    """Whether the finite members under ``Eq(parameter, value)`` are
+    members of another set of the list at that value, which holds
+    there under a condition which is not such an equation."""
+    at_value = _parameter_value(condition)
+    if at_value is None or not isinstance(members, FiniteSet):
+        return False
+    for other_condition, other_members in others:
+        if _parameter_value(other_condition) is not None:
+            continue
+        try:
+            holds = other_condition.subs(at_value[0], at_value[1])
+            there = other_members.subs(at_value[0], at_value[1])
+        except (TypeError, ValueError):
+            continue
+        if holds is true and isinstance(there, FiniteSet) and all(e in there.args for e in members.args):
+            return True
+    return False
 
 
 def _inverse_function(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:

@@ -14,14 +14,14 @@ from typing import Callable, Optional
 from sympy_extras._numeric import reliable_complex
 from sympy_extras.assumptions.solve import _flags_condition, _sign_statement, solve
 from sympy_extras.assumptions.facts import Facts
-from sympy_extras.core import Eq, I, Integer, Rational, Symbol, and_, eq, pi, sqrt
+from sympy_extras.core import Eq, I, Integer, Rational, Symbol, Tuple, and_, eq, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue, Not
 from sympy_extras.core.relational import Ne
 from sympy_extras.functions import Abs, asin, exp, im, log, re
 from sympy_extras.sets import Integers, Rationals, Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import Contains, EmptySet, EmptySetClass, FiniteSet, Set, finite_set
+from sympy_extras.sets.sets import Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, Set, finite_set, point_set
 
 a = Symbol('a')
 r = Symbol('r', real=True)
@@ -148,9 +148,145 @@ def test_an_integer_unknown_with_a_parameter() -> None:
     found = solve(Eq(u*a, 1), u)
     assert found == condition_set(u, Not(Contains(1/a, Integers)), finite_set(1/a))
     assert found.subs(a, Integer(3)) == finite_set(Rational(1, 3)) and found.subs(a, Rational(1, 3)) == EmptySet
-    # a flag which is not written as a statement: the candidate is kept, as SymPy's solve keeps it
+
+
+def _solution_sets(solutions: Set, parameter: Symbol, values: list[Expr]) -> list[Set]:
+    found: list[Set] = []
+    for value in values:
+        at_value = solutions.subs(parameter, value)
+        assert isinstance(at_value, Set), (solutions, value)
+        found.append(at_value)
+    return found
+
+
+def test_flags_which_are_not_relations_or_memberships() -> None:
+    # a prime unknown: solve(Eq(p**2, a), p) was {-sqrt(a), sqrt(a)} and solve(Eq(p*a, 6), p) was {6/a},
+    # for every a. A prime is a positive integer: -sqrt(a) is none, and sqrt(a) is a solution under
+    # that statement and the predicate, which is decided at the values of the parameter
     p = Symbol('p', prime=True)
-    assert solve(Eq(p*a, 6), p) == finite_set(6/a)
+    values: list[Expr] = [Integer(4), Integer(9), Integer(16), Integer(49), Integer(2), Integer(-4), Integer(0),
+                          Integer(1), Rational(1, 4), pi**2, I]
+    empty: Set = EmptySet
+    found = solve(Eq(p**2, a), p)
+    assert isinstance(found, ConditionSet) and found.base_set == finite_set(sqrt(a)) and not found.condition.has(p)
+    assert _solution_sets(found, a, values) == [finite_set(Integer(2)), finite_set(Integer(3)), empty,
+                                                finite_set(Integer(7))] + [empty]*7
+    found = solve(Eq(p*a, 6), p)
+    assert _solution_sets(found, a, [Integer(3), Integer(2), Integer(1), Integer(6), Integer(-3), Rational(6, 7),
+                                     Rational(1, 2), I, pi]) \
+        == [finite_set(Integer(2)), finite_set(Integer(3)), empty, empty, empty, finite_set(Integer(7)), empty,
+            empty, empty]
+    assert solve(p**2 - 4, p) == finite_set(Integer(2)) and solve(p**2 - 16, p) == EmptySet
+    c = Symbol('c', composite=True)
+    found = solve(Eq(c**2, a), c)
+    assert _solution_sets(found, a, values) == [empty, empty, finite_set(Integer(4)), empty] + [empty]*7
+    # a flag set to False: the negation of the whole statement
+    u = Symbol('u', prime=False)
+    found = solve(Eq(u*a, 6), u)
+    assert _solution_sets(found, a, [Integer(3), Integer(2), Integer(-2), Integer(12), Integer(1)]) \
+        == [empty, empty, finite_set(Integer(-3)), finite_set(Rational(1, 2)), finite_set(Integer(6))]
+    # irrational and noninteger: a real number which is not rational, not an integer
+    t = Symbol('t', irrational=True)
+    found = solve(Eq(t**2, a), t)
+    assert _solution_sets(found, a, [Integer(2), Integer(4), Rational(1, 4), pi**2, Integer(-2), I, Integer(0)]) \
+        == [finite_set(-sqrt(2), sqrt(2)), empty, empty, finite_set(-pi, pi), empty, empty, empty]
+    t = Symbol('t', noninteger=True)
+    found = solve(Eq(t**2, a), t)
+    assert _solution_sets(found, a, [Integer(2), Integer(4), Rational(1, 4), Integer(-2), I, Integer(0)]) \
+        == [finite_set(-sqrt(2), sqrt(2)), empty, finite_set(Rational(-1, 2), Rational(1, 2)), empty, empty, empty]
+    # imaginary (I*t for a real t which is not zero), antihermitian (zero too), hermitian (real)
+    t = Symbol('t', imaginary=True)
+    found = solve(Eq(t**2, a), t)
+    assert found == condition_set(t, and_(eq(im(a), 0), re(a) < 0), finite_set(-sqrt(a), sqrt(a)))
+    assert _solution_sets(found, a, [Integer(-4), Integer(4), Integer(0), I]) \
+        == [finite_set(-2*I, 2*I), empty, empty, empty]
+    found = solve(Eq(t*a, 6), t)
+    assert _solution_sets(found, a, [I, -3*I, Integer(2), 1 + I]) \
+        == [finite_set(-6*I), finite_set(2*I), empty, empty]
+    t = Symbol('t', antihermitian=True)
+    assert _solution_sets(solve(Eq(t**2, a), t), a, [Integer(-4), Integer(4), Integer(0), I]) \
+        == [finite_set(-2*I, 2*I), empty, finite_set(Integer(0)), empty]
+    t = Symbol('t', hermitian=True)
+    assert solve(Eq(t**2, a), t) == condition_set(t, and_(eq(im(a), 0), re(a) >= 0), finite_set(-sqrt(a), sqrt(a)))
+    # algebraic and transcendental: the predicate, decided at the values
+    t = Symbol('t', algebraic=True)
+    found = solve(Eq(t**2, a), t)
+    assert isinstance(found, ConditionSet) and found.base_set == finite_set(-sqrt(a), sqrt(a))
+    assert _solution_sets(found, a, [Integer(2), Integer(-4), pi**2, I]) \
+        == [finite_set(-sqrt(2), sqrt(2)), finite_set(-2*I, 2*I), empty, finite_set(-sqrt(I), sqrt(I))]
+    t = Symbol('t', transcendental=True)
+    assert _solution_sets(solve(Eq(t**2, a), t), a, [Integer(2), pi**2, -pi**2]) \
+        == [empty, finite_set(-pi, pi), finite_set(-I*pi, I*pi)]
+    # a solution is a finite complex number: these flags say nothing more, and an infinite unknown has
+    # no solution (TypeError before: "sym `t` is not in base_set `Complexes`")
+    for name in ('finite', 'complex'):
+        t = Symbol('t', **{name: True})
+        assert solve(Eq(t**2, a), t) == finite_set(-sqrt(a), sqrt(a))
+    t = Symbol('t', infinite=True)
+    assert solve(Eq(t**2, a), t) == EmptySet and solve(t**2 - 4, t) == EmptySet
+
+
+def test_points_of_systems_under_the_flags() -> None:
+    y = Symbol('y')
+    q = Symbol('q', positive=True)
+    # solve([Eq(q**2, a), Eq(y, q + 1)], [q, y]) was {(-sqrt(a), 1 - sqrt(a)), (sqrt(a), sqrt(a) + 1)} for
+    # a positive q: the points were only dropped where the flags were refuted
+    found = solve([Eq(q**2, a), Eq(y, q + 1)], [q, y])
+    assert found == condition_set(Tuple(q, y), and_(eq(im(a), 0), re(a) > 0),
+                                  point_set(Tuple(sqrt(a), sqrt(a) + 1)))
+    assert _solution_sets(found, a, [Integer(4), Integer(-4), Integer(0), I]) \
+        == [point_set(Tuple(Integer(2), Integer(3))), EmptySet, EmptySet, EmptySet]
+    for value in (Integer(4), Rational(1, 9)):
+        at_value = found.subs(a, value)
+        assert isinstance(at_value, PointSet) and len(at_value.points) == 1
+        first, second = at_value.points[0].args
+        assert as_expr(first)**2 == value and as_expr(second) == as_expr(first) + 1 and as_expr(first).is_positive
+    # a prime unknown, and flags of two unknowns
+    p = Symbol('p', prime=True)
+    found = solve([Eq(p**2, a), Eq(y, 2*p + a)], [p, y])
+    assert _solution_sets(found, a, [Integer(4), Integer(9), Integer(16), Integer(-4), Rational(1, 4)]) \
+        == [point_set(Tuple(Integer(2), Integer(8))), point_set(Tuple(Integer(3), Integer(15))), EmptySet, EmptySet,
+            EmptySet]
+    z = Symbol('z', imaginary=True)
+    found = solve([Eq(z**2, a), Eq(y*z, 1)], [z, y])
+    assert _solution_sets(found, a, [Integer(-4), Integer(4), I]) \
+        == [point_set(Tuple(-2*I, I/2), Tuple(2*I, -I/2)), EmptySet, EmptySet]
+    # what the flags decide is decided, as before
+    assert solve([Eq(q**2, 4), Eq(y, q + 1)], [q, y]) == point_set(Tuple(Integer(2), Integer(3)))
+    assert solve([Eq(q**2, a), Eq(y, q + 1)], [q, y], a > 0) == point_set(Tuple(sqrt(a), sqrt(a) + 1))
+
+
+def test_assumptions_as_statements_agree_with_the_flags() -> None:
+    x = Symbol('x')
+    q = Symbol('q', positive=True)
+    # solve(x**2 - a, x, x > 0) was ConditionSet(x, x > 0, {-sqrt(a), sqrt(a)}): the flag path gave
+    # {sqrt(a)} under the condition on a
+    for f in (x**2 - a, a*x - 1, x**2 + x - a, x**3 - a):
+        by_statement = solve(f, x, x > 0)
+        by_flag = solve(as_expr(f.subs(x, q)), q)
+        assert not any(isinstance(c, ConditionSet) and c.condition.has(x) for c in by_statement.atoms(ConditionSet))
+        for value in (Integer(4), Rational(1, 9), Integer(0), Integer(-4), Rational(-1, 8), I, 1 + I, Integer(8)):
+            first, second = by_statement.subs(a, value), by_flag.subs(a, value)
+            assert isinstance(first, Set) and isinstance(second, Set)
+            assert _solutions_at(by_statement, f, x, a, value, _positive) \
+                == _solutions_at(by_flag, as_expr(f.subs(x, q)), q, a, value, _positive), (f, value, first, second)
+    assert solve(x**2 - a, x, x > 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(sqrt(a)))
+    assert solve(x**2 - a, x, x < 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(-sqrt(a)))
+    assert solve(x**2 - r, x, x > 0) == condition_set(x, r > 0, finite_set(sqrt(r)))
+    assert solve(x**2 - a, x, x > 0, domain=Reals) == condition_set(x, a > 0, finite_set(sqrt(a)))
+    # two bounds, an inequation, a membership
+    found = solve(x**2 - a, x, [x > 1, x < 3])
+    assert _solution_sets(found, a, [Integer(4), Integer(1), Integer(9), Integer(16), Rational(1, 4), Integer(-4)]) \
+        == [finite_set(Integer(2)), EmptySet, EmptySet, EmptySet, EmptySet, EmptySet]
+    found = solve(x**2 - r, x, [x > 0, Ne(x, 2)])
+    assert _solution_sets(found, r, [Integer(4), Integer(9), Integer(-1)]) == [EmptySet, finite_set(Integer(3)), EmptySet]
+    found = solve(a*x - 1, x, Contains(x, Integers))
+    assert isinstance(found, ConditionSet) and Contains(1/a, Integers) in found.condition.atoms(Contains)
+    assert _solution_sets(found, a, [Rational(1, 3), Integer(-1), Integer(3), I, Rational(2, 3)]) \
+        == [finite_set(Integer(3)), finite_set(Integer(-1)), EmptySet, EmptySet, EmptySet]
+    # what the assumptions decide is decided, as before
+    assert solve(x**2 - a, x, (x > 0) & (a > 0)) == finite_set(sqrt(a))
+    assert solve(x**2 - a, x, (x > 0) & (a < 0)) == EmptySet
 
 
 def test_sign_statement() -> None:
