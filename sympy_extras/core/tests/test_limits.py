@@ -765,3 +765,28 @@ def test_ei_of_a_real_multiple_of_the_variable_at_zero() -> None:
         found = numeric_value(limit(Ei(a * x) - log(x), x, 0, '+').subs(a, value), 30)
         near = numeric_value(Ei(value / Integer(10)**6) + 6 * log(Integer(10)), 30)
         assert found is not None and near is not None and abs(complex(found) - complex(near)) < 1e-4
+
+
+def test_no_retry_where_no_variable_helps() -> None:
+    # a limit which is not found was searched three times (again in the distance from the point, again term
+    # by term): not when the expression has an undefined function, an unevaluated derivative or sum of
+    # the variable, or an infinity, which stop the search whatever the variable
+    from sympy_extras.core import E, Function, Rational, oo, pi, sqrt
+    from sympy_extras.core.function import Derivative
+    from sympy_extras.core.limits import _no_series_whatever_the_variable
+    from sympy_extras.functions import hyper, log, sin
+    x, y = Symbol('x'), Symbol('y')
+    f = Function('f')
+    assert _no_series_whatever_the_variable(f(x) + sin(x)/x, x)
+    assert _no_series_whatever_the_variable(Derivative(f(x), x)*x, x) and _no_series_whatever_the_variable(oo*x, x)
+    assert not _no_series_whatever_the_variable(f(y) + sin(x)/x, x)
+    assert not _no_series_whatever_the_variable((1 - x)**Rational(5, 12)*log(1 - x), x)
+    assert isinstance(limit(f(x) + sin(x)/x, x, 0), Limit)
+    assert isinstance(limit(sqrt(1 - x)*f(x) + f(x)*log(1 - x), x, 1, '-'), Limit)
+    # (an undefined function of another symbol is a constant, and the retries still find these)
+    assert limit(f(y) + sin(x)/x, x, 0) == f(y) + 1
+    third, half = Rational(1, 3), Rational(1, 2)
+    g = hyper((third, half, 1), (Rational(5, 4), 2), x)
+    assert limit((g - hyper((third, half, 1), (Rational(5, 4), 2), 1))/(1 - x)**Rational(5, 12), x, 1, '-') == 0
+    # (hyper((1,), (2,), 1) is E - 1)
+    assert limit(1 - hyper((1,), (2*x,), x)/2 + pi*(1 - x)**half, x, 1, '-') == 3*half - E/2

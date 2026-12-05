@@ -309,7 +309,7 @@ class Limit(Expr):
                     continue
                 if not isinstance(through, Limit) and not through.has(self._z):
                     return through
-            if not outermost:
+            if not outermost or _no_series_whatever_the_variable(e, self._z):
                 if refused is not None:
                     raise refused
                 return found
@@ -512,6 +512,25 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _no_series_whatever_the_variable(e: Expr, z: Symbol) -> bool:
+    """Whether the search for the limit of ``e`` fails for a reason which
+    another variable or the terms taken one by one do not change: an
+    infinity or ``nan`` in ``e`` (the search stops at once), or a node
+    with ``z`` which has no expansion at all (an undefined function, an
+    unevaluated derivative, substitution, limit, sum, product or
+    integral). The retries of :meth:`Limit._doit_or_rewrite` are the
+    whole search again, twice."""
+    from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+    from sympy_extras.integrals.integral import Integral
+    from .function import AppliedUndef, Derivative, Subs
+    if e.has(nan, oo, -oo, zoo):
+        return True
+    for kind in (AppliedUndef, Derivative, Subs, Limit, ExprWithLimits, Integral):
+        if any(node.has(z) for node in e.atoms(kind)):
+            return True
+    return False
 
 
 def _unbounded_oscillation(coeff: Expr) -> Optional[Expr]:

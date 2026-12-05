@@ -4042,6 +4042,62 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `functions.special.hyper`, `core.limits`: **every term of a
+  hypergeometric function at its singular point 1 for `p > 2`**.
+  `Hyper.expansion_at_one` gave the derivatives at 1 below the excess,
+  the leading singular term and Bühring's constant only, so that
+  `limit((hyper((1, 1, 1), (2, 2), x) - pi**2/6)/(1 - x), x, 1, '-')`
+  stayed (it is `-oo`; with `(1 - x)*log(1 - x)` subtracted, `pi**2/6 -
+  1`). With rational parameters the terms now come from the differential
+  equation at 1 (Frobenius's method, new module
+  `functions.special._hyper_at_one`), written for the function with a
+  lower parameter raised until its excess is above `p - 2`, where the
+  constants which the equation leaves free are values of derivatives at 1
+  (Abel's theorem), and brought back by the contiguous relation `(theta +
+  b)*F(b + 1) = b*F(b)`: every term when the excess is no integer (any
+  `p`) and for a 3F2 of an integer excess (the one constant left is fixed
+  by Bühring's constant of the function of the excess 0 in the same
+  family); for `p > 3` and an integer excess the terms below the exponent
+  `max(s, 0)`, where a constant has no closed form (a double sum in
+  Bühring's theorem). Checked against the series next to 1 on some 200
+  random parameter sets of both signs. Parameters common to the two lists
+  are cancelled first, and the values at 1 are searched for a closed form
+  once, within 1.5 s (`hyperexpand` between parameters far apart took 4 s
+  each time and found nothing).
+- `core.limits`: **`hyper((n,), (b,), w)` and the incomplete gamma
+  functions with both arguments tending to infinity, beyond the centre**.
+  A positive integer upper parameter `n` by the relation between three
+  functions contiguous in it (DLMF 13.3.1), which writes the function as
+  `P*hyper((1,), (b,), w) + Q` with polynomials `P`, `Q` (taken when the
+  term which is only known up to a factor tending to 1 is not cancelled):
+  `limit(hyper((2,), (x,), x)/x, x, oo)` is 1, `limit(hyper((3,), (2*x,),
+  x), x, oo)` is 8; these stayed. The tails, where `(w - a)/sqrt(a)` is
+  infinite: `uppergamma(a, w)` is equivalent to `w**a*exp(-w)/(w - a)`
+  above, `lowergamma(a, w)` to `w**a*exp(-w)/(a - w)` below (DLMF 8.11.6,
+  8.11.7), `hyper((1,), (a + 1,), w)` to `a/(a - w)` below:
+  `limit(uppergamma(x, 2*x)/gamma(x), x, oo)` raised `NotImplementedError`
+  and is 0, `limit(uppergamma(x, 2*x)*x*exp(2*x)/(2*x)**x, x, oo)` is 1.
+  The equivalent of `hyper((1,), (b,), w)` is written with Stirling's
+  formula, without gamma functions (11 s became 0.5 s).
+- `series.limitseq.limit_seq`: **Riemann sums with a simple pole at an
+  end** of the interval which the points `k/n` keep off: the pole is
+  subtracted (the rest has Riemann sums) and its sums are harmonic
+  numbers, `log(n) + log(b - a) - psi(c) + o(1)`. `limit_seq(Sum(cos(k/n)/k,
+  (k, 1, n)), n)` is `oo` and `limit_seq(Sum(cos(k/n)/k, (k, 1, n)) -
+  log(n), n)` is `Ci(1)` (both were `None`); at the upper end and at both
+  ends likewise (`n*Sum(1/(k*(n - k)), (k, 1, n - 1)) - 2*log(n)` tends to
+  `2*EulerGamma`). The integral of a Riemann sum is taken from the end
+  where the integrand is defined first (`Sum(sin(pi*k/n)/(n - k), (k, 1,
+  n - 1))` tends to `Si(pi)`; it was `None`). A case of the integrator
+  which only says that a real linear expression of the one parameter is
+  not 0 (`Abs(arg(a**(-2))) <= 0`) no longer leaves an unevaluated last
+  case: the value at the excluded point is computed, and is a case of its
+  own when the general form does not have it (`Sum(n*(cos(k*a/n) -
+  1)/k**2, (k, 1, n))` tends to `-a*Si(a) - cos(a) + 1`,
+  `Sum(sin(a*k/n)*cos(k/n)/k, (k, 1, n))` to its form with the cases `a =
+  1` and `a = -1`; both were `None`). A sum over points one of which is
+  the singular point (from `k = 0`, or a rational point inside) is still
+  refused: its term there is not defined.
 - `sympy_extras.core.limits`, `functions.special.hyper`: **limits of
   hypergeometric functions beyond their leading term**, which stayed
   unevaluated (none was wrong). `Hyper.expansion_at_one(w, n)` gives the

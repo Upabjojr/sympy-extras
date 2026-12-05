@@ -1053,14 +1053,20 @@ class Hyper(Expr):
         ``s >= 0``), ``S(0) = C*gamma(-s)`` (``(-1)**(s + 1)*C/s!`` with
         the logarithm), and for ``k < s`` the coefficients of ``R`` are
         those of Taylor, with the derivatives at 1 (Abel's theorem: the
-        series of the ``k``-th derivative converges there); the other
-        coefficients are not given ([Buehring]_ has recurrences; at ``n =
-        s`` the term of ``w**s*log(w)`` is given too, the rest being of
-        the order ``w**s``). For a
-        3F2 of the excess 0 the constant after ``-C*log(w)`` is
-        ([Buehring]_, (4.6))
+        series of the ``k``-th derivative converges there). For a 3F2 of
+        the excess 0 the constant after ``-C*log(w)`` is ([Buehring]_,
+        (4.6))
 
         ``C*(2*psi(1) - psi(a1) - psi(a2) + sum((b1 - a3)_k*(b2 - a3)_k/(k*(a1)_k*(a2)_k), (k, 1, oo)))``.
+
+        With rational parameters the other coefficients come from the
+        differential equation at its singular point 1
+        (:mod:`sympy_extras.functions.special._hyper_at_one`): every term
+        when the excess is no integer and for a 3F2, in values at 1 of
+        functions contiguous to this one; for ``p > 3`` and an integer
+        excess the terms below the exponent ``max(s, 0)``, where a
+        constant is not known (at ``n = s`` the term of ``w**s*log(w)``
+        is given too, the rest being of the order ``w**s``).
 
         With a negative ``w`` (the argument on the cut beyond 1) the
         powers and logarithms of ``w`` have their principal values: the
@@ -1074,8 +1080,8 @@ class Hyper(Expr):
         -(log(w) - 4*log(2))/pi
         >>> Hyper((1, 1), (3,), 1 - w).expansion_at_one(w, Integer(2))
         2*w*(log(w) + 1) + 2
-        >>> Hyper((1, 1, 1), (2, 2), 1 - w).expansion_at_one(w, Integer(1))
-        w*log(w) + pi**2/6
+        >>> Hyper((1, 1, 1), (2, 2), 1 - w).expansion_at_one(w, Integer(2))
+        w*log(w) + w*(-1 + pi**2/6) + pi**2/6
         """
         expansion = self._expansion_at_one(w, n)
         return None if expansion is None else expansion.terms
