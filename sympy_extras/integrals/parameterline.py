@@ -70,7 +70,8 @@ from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly
 
-__all__ = ['Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'merged_condition']
+__all__ = ['Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
+           'merged_condition']
 
 #: the cuts beyond which the line is not built
 _MAX_CUTS: Final = 12
@@ -186,6 +187,68 @@ def singular_polynomials(f: Expr, x: Symbol) -> Optional[tuple[list[Expr], list[
     if not walk(f, False):
         return None
     return singular, [u for u in regular if u not in singular]
+
+
+def removable_polynomials(f: Expr, x: Symbol) -> list[Expr]:
+    """The irreducible polynomials in the parameters of ``f = c *
+    log(P)**k * ...`` on whose zero sets the logarithm of the polynomial
+    ``P`` vanishes at a zero of a polynomial ``D`` whose zeros are
+    singularities of ``f``: the factors of the resultants in ``x`` of
+    ``P - 1`` and ``D``. There a pole of the other factors can be
+    removable, and the integral converge on a curve of a region of the
+    space of the parameters in which it diverges (``log(t**2 + a)/(t**2
+    + b)`` over ``(0, oo)`` with ``b < 0`` on ``a = b + 1``); whether it
+    is, the callers decide at the points of the zero set. None when
+    ``f`` is of another shape.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.parameterline import removable_polynomials
+    >>> x, a, b = symbols('x a b')
+    >>> removable_polynomials(log(x**2 + a)/(x**2 + b), x)
+    [a - b - 1]
+    >>> removable_polynomials(log(x + a)/(x**2 - 2), x)
+    [a**2 - 2*a - 1]
+    >>> removable_polynomials(1/(x**2 + b), x)
+    []
+    """
+    arguments: list[Expr] = []
+    for factor in Mul.make_args(f):
+        node = factor.base if isinstance(factor, Pow) and isinstance(factor.exp, Rational) and factor.exp.p > 0 \
+            else factor
+        if isinstance(node, Log) and node.has(x):
+            argument = as_expr(node.args[0])
+            if argument.is_polynomial(x) and argument not in arguments:
+                arguments.append(argument)
+    parts = singular_polynomials(f, x) if arguments else None
+    if parts is None:
+        return []
+    gens = [x] + sorted((s for s in f.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+    if len(gens) == 1:
+        return []
+    found: list[Expr] = []
+    try:
+        singular: list[Expr] = []
+        for u in parts[0]:
+            for factor_, _ in Poly(u, *gens, domain='QQ').factor_list()[1]:
+                e = factor_.as_expr()
+                if e.has(x) and e not in singular:
+                    singular.append(e)
+        for argument in arguments:
+            shifted = Poly(argument - 1, x)
+            if shifted.degree() < 1:
+                continue
+            for e in singular:
+                resultant = _expression(shifted.resultant(Poly(e, x)))
+                if not resultant.free_symbols:
+                    continue
+                for part, _ in Poly(resultant, *gens[1:], domain='QQ').factor_list()[1]:
+                    locus = part.as_expr()
+                    if locus not in found:
+                        found.append(locus)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return []
+    return found
 
 
 def _univariate(e: Expr, p: Symbol) -> Optional[Poly]:

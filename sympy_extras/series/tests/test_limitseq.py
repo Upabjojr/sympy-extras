@@ -575,3 +575,19 @@ def test_riemann_sums_with_a_closed_form_which_holds_on_one_side_of_a_parameter(
     assert found is not None
     assert abs(_value(found, p, Integer(2)) - float(mpmath.ei(2) - mpmath.log(2) - mpmath.euler)) < 1e-12
     assert abs(_partial_sum(lambda j, m: (math.exp(2*j/m) - 1)/j, 20000, 20000) - _value(found, p, Integer(2))) < 1e-3
+
+
+def test_riemann_sum_with_a_real_parameter_of_either_sign() -> None:
+    # the bug: limit_seq(Sum((exp(k*x/n) - 1)/k, (k, 1, n)), n) with a real x was refused (None) by the guard
+    # above, because the integral of (exp(x*t) - 1)/t over (0, 1) was wrong for x < 0; with the integral
+    # Ei(x) - log(Abs(x)) - EulerGamma (0 at x = 0) the limit is found, on both sides and at 0
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    x = Symbol('x', real=True)
+    found = limit_seq(Sum((exp(k*x/n) - 1)/k, (k, 1, n)), n)
+    assert found is not None
+    for at in (Integer(2), Rational(-5, 2), Rational(1, 3), Integer(-1), Integer(0)):
+        v = float(at)
+        expected = float(mpmath.ei(v) - mpmath.log(abs(v)) - mpmath.euler) if v != 0 else 0.0
+        assert abs(complex(as_expr(found.subs(x, at)).evalf(20)) - expected) < 1e-12, at
+        assert abs(_partial_sum(lambda j, m: math.expm1(v*j/m)/j, 20000, 20000) - expected) < 1e-3, at

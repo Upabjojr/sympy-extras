@@ -4042,6 +4042,58 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.integrals` (definite integrals with real parameters,
+  sympy-extras#53): cases on sets of measure zero of the parameters, two
+  wrong values with a parameter in an end of the range, and integrals
+  which came back unevaluated.
+  - **Wrong**: `definite_integral(log(t), (t, 0, b))` with a real `b`
+    was `b*log(Abs(b)) - b` for `b != 0`, the integral of `log(Abs(t))`:
+    without `I*pi*b` for `b < 0` (the numbers gave `2 - 2*log(2) -
+    2*I*pi` at `b = -2`). It is `b*(log(b) - 1)`. `log(b - t)` over `(0,
+    b)` was `b*(log(-b) - 1 - I*pi)`, right for `b > 0` alone; it has the
+    case `b*(log(-b) - 1 + I*pi)` for `b < 0`. A value of the methods
+    for every value of the parameters of the ends is now checked in each
+    region of their space (`_ParameterRegions.refutes`) and replaced by
+    the cases of the regions when one refutes it;
+    `parameterspace.parameter_space` no longer refuses a singularity
+    which is at an end for every value of the parameters.
+  - A pole which is **removable on a curve** of the plane of the
+    parameters: `log(t**2 + a)/(t**2 + b)` over `(0, oo)` diverges for
+    `b < 0` except on the line `a = b + 1`, where the logarithm vanishes
+    at the pole; the result has the case `Eq(a, b + 1) & (b < 0)` (and
+    `pi` at `(a, b) = (1, 0)`). With one parameter, `log(t + a)/(t - 1)`
+    over `(0, 2)` has the case `pi**2/4` at `a = 0`.
+    `parameterline.removable_polynomials` gives the curves (the
+    resultants of `P - 1` and the singular polynomials for the factors
+    `log(P)`).
+  - The **walls where a singularity is at an end with parameters**:
+    `1/sqrt(t - a)` over `(0, b)` was `2*(sqrt(b - a) - sqrt(-a))` under
+    `Ne(a, 0) & Ne(a, b)` with the unevaluated integral on both lines;
+    it has no condition now. The same for `(t - a)**(-1/3)`, `log(t -
+    a)` (cases on the walls, a value everywhere) and `1/sqrt(t)` over
+    `(a, b)`. `ParameterSpace.points` are the cells of dimension zero,
+    checked too; a wall `a = b` is written `Ne(a, b)`, `a > b`.
+  - **Isolated values**: `(1 - cos(a*x))/x**2` over `(0, 1)` is
+    `Piecewise((0, Eq(a, 0)), (a*Si(a) + cos(a) - 1, True))` (it was the
+    unevaluated integral at `a = 0`, under `Abs(arg(a**(-2))) <= 0`):
+    `conditions.real_form` reads a bound 0, and the points which a
+    condition `Ne` leaves out get their cases
+    (`with_special_values(condition_points=True)`).
+  - `exp(a*x)*log(x)` and `Ei(a*x)` over `(0, 1)` with a real `a` of
+    either sign, which were unevaluated: `Piecewise((-1, Eq(a, 0)),
+    ((log(Abs(a)) - Ei(a) + EulerGamma)/a, True))` and `(a*Ei(a) - exp(a)
+    + 1)/a` (`-oo` at `a = 0`, where `Ei(0*x)` is). `antiderivative`
+    integrates `Ei`, `Si`, `Ci`, `Shi`, `Chi` of a linear argument times
+    an elementary function by parts, and takes the generic branch of an
+    antiderivative which the rules give with the case of one value; a
+    limit which comes case by case on the sign of a parameter is the one
+    expression of the core when it agrees with every case.
+  - A **cubic with one real root for every value of the parameter**
+    under a square root: `1/sqrt(t**3 + t + a)` over `(0, oo)`, or from
+    its real root, which were unevaluated, by the change of the parameter
+    to the root; the value is written with `IndexedRoot(a + t**3 + t, t,
+    0)`, in the cases `a >= 0` and `a < 0`.
+
 - `sympy_extras.core.limits`, `functions.special.hyper`: **limits of
   hypergeometric functions beyond their leading term**, which stayed
   unevaluated (none was wrong). `Hyper.expansion_at_one(w, n)` gives the

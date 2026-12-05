@@ -59,9 +59,10 @@ from __future__ import annotations
 
 from typing import Final, Optional, Sequence, Union
 
+from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import diff
+from sympy_extras.core.function import diff, expand
 from sympy_extras.core.logic import Boolean, and_, or_, to_boolean, true
 from sympy_extras.core.numbers import Rational, oo
 from sympy_extras.core.relational import Relational, gt, lt, ne
@@ -113,17 +114,21 @@ class ParameterSpace:
     ``regions`` within the assumptions, the sign vectors ``realised`` by
     the cells of every dimension of the decomposition, and the
     ``polynomials`` in the variable and the parameters whose zeros are
-    the singularities of the integrand."""
+    the singularities of the integrand; the ``points``, the cells of
+    dimension zero within the assumptions, each with its sign vector
+    and its coordinates (``None`` when they are not rational)."""
 
-    __slots__ = ('parameters', 'factors', 'regions', 'realised', 'polynomials')
+    __slots__ = ('parameters', 'factors', 'regions', 'realised', 'polynomials', 'points')
 
     def __init__(self, parameters: list[Symbol], factors: list[Expr], regions: list[Region],
-                 realised: set[tuple[int, ...]], polynomials: list[Expr]) -> None:
+                 realised: set[tuple[int, ...]], polynomials: list[Expr],
+                 points: Sequence[tuple[tuple[int, ...], Optional[dict[Symbol, Expr]]]] = ()) -> None:
         self.parameters: Final[list[Symbol]] = parameters
         self.factors: Final[list[Expr]] = factors
         self.regions: Final[list[Region]] = regions
         self.realised: Final[set[tuple[int, ...]]] = realised
         self.polynomials: Final[list[Expr]] = polynomials
+        self.points: Final[list[tuple[tuple[int, ...], Optional[dict[Symbol, Expr]]]]] = list(points)
 
     def __repr__(self) -> str:
         return 'ParameterSpace(%s, %s)' % (self.parameters, self.factors)
@@ -156,7 +161,7 @@ class ParameterSpace:
         >>> space.factors
         [a, b, a - b]
         >>> space.condition([i for i, region in enumerate(space.regions) if region.signs[:2] == (1, 1)])
-        (a > 0) & (b > 0) & Ne(a - b, 0)
+        (a > 0) & (b > 0) & Ne(a, b)
         """
         vectors = {self.regions[i].signs for i in chosen}
         if not vectors:
@@ -241,7 +246,16 @@ def _weaker(first: Sequence[_State], second: Sequence[_State]) -> bool:
 
 def _relation(factor: Expr, state: int) -> Boolean:
     """``factor > 0``, ``factor < 0`` or ``Ne(factor, 0)``, written on
-    the parameter when the factor is ``p - c`` or ``c - p``."""
+    the parameter when the factor is ``p - c`` or ``c - p``, and on the
+    two parameters when it is ``p - q`` (``Ne(p, q)``, which the case
+    ``Eq(p, q)`` of the wall completes)."""
+    if isinstance(factor, Add) and len(factor.args) == 2:
+        plus = [term for term in factor.args if isinstance(term, Symbol)]
+        minus = [-term for term in factor.args if isinstance(term, Expr) and not isinstance(term, Symbol)]
+        if len(plus) == 1 and len(minus) == 1 and isinstance(minus[0], Symbol):
+            if state == 0:
+                return ne(plus[0], minus[0])
+            return gt(plus[0], minus[0]) if state > 0 else lt(plus[0], minus[0])
     if isinstance(factor, Symbol) or not factor.is_Add:
         constant: Expr = S.Zero
         rest = factor
@@ -313,9 +327,14 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
         if singular:
             # (a zero of a polynomial without parameters crosses an end
             # with parameters too)
+            # (one which is at an end for every value of the parameters,
+            # as that of log(b - x) over (0, b), cuts nothing: the space
+            # was refused for it)
             for end in (a, b):
                 if end != oo and end != -oo and (end.free_symbols or e.free_symbols - {x}):
-                    cuts.append(e.subs(x, end))
+                    at_end = expand(e.subs(x, end))
+                    if at_end != 0:
+                        cuts.append(at_end)
         if not e.free_symbols - {x}:
             continue
         if singular:
@@ -555,6 +574,7 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
     except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
         return None
     realised: set[tuple[int, ...]] = set()
+    points: list[tuple[tuple[int, ...], Optional[dict[Symbol, Expr]]]] = []
     regions: list[Region] = []
     full = 0
     signed = _signed_relations(statements, gens, factors)
@@ -565,6 +585,16 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
             # of the factors refute a statement
             if _holds_by_signs(statements, signed, signs) is not False:
                 realised.add(signs)
+                if cell.dimension == 0:
+                    at: Optional[dict[Symbol, Expr]] = {}
+                    for p, coordinate in zip(gens, cell.point):
+                        if at is None or not coordinate.is_rational:
+                            at = None
+                            continue
+                        q = coordinate.rational_value()
+                        at[p] = Rational(q.numerator, q.denominator)
+                    if at is None or _holds(statements, at) is not False:
+                        points.append((signs, at))
             continue
         full += 1
         if full > _MAX_CELLS:
@@ -590,5 +620,5 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
     counted = [Region(region.signs, region.samples, len(region.samples)) for region in regions]
     for region in counted:
         _more_samples(region, gens, factors, statements)
-    return ParameterSpace(gens, factors, counted, realised, found[1])
+    return ParameterSpace(gens, factors, counted, realised, found[1], points)
 

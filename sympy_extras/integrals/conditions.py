@@ -308,6 +308,18 @@ def real_form(condition: Boolean, assumptions: Assumptions) -> Boolean:
         return condition
     e = inner
     bound = condition.rhs
+    if bound == 0:
+        # |arg e| <= 0: the argument is zero, e is positive (the bug: the
+        # condition Abs(arg(a**(-2))) <= 0 of the Meijer G-function
+        # theorems was left as it was for a real a, and a positive one)
+        if isinstance(condition, Lt):
+            return false
+        if e.is_positive is True:
+            return true
+        if positive(e, assumptions):
+            # (positive wherever it is defined and not zero)
+            return and_(*[ne(u, Integer(0)) for u in _vanishing_factors(e, assumptions)])
+        return e > 0 if _is_real(e, assumptions) else condition
     if bound.is_positive and positive(e, assumptions):
         return true
     if bound.is_positive and (add(bound, mul(Integer(-1), pi)).is_positive
@@ -338,6 +350,27 @@ def real_form(condition: Boolean, assumptions: Assumptions) -> Boolean:
         if bound.is_positive and excess.is_nonpositive:
             return e > 0
     return condition
+
+
+def _vanishing_factors(e: Expr, assumptions: Assumptions) -> list[Expr]:
+    """The factors of a product which :func:`positive` takes for
+    positive at whose zeros it is zero or undefined: the bases of the
+    even powers of real numbers and the arguments of the absolute
+    values, those which are not known to be nonzero."""
+    if isinstance(e, Mul):
+        found: list[Expr] = []
+        for factor in e.args:
+            if isinstance(factor, Expr):
+                found.extend(u for u in _vanishing_factors(factor, assumptions) if u not in found)
+        return found
+    if isinstance(e, Pow):
+        if positive(e.base, assumptions):
+            return _vanishing_factors(e.base, assumptions)
+        return [] if e.base.is_nonzero is True else [e.base]
+    if isinstance(e, Abs):
+        inner = e.args[0]
+        return [inner] if isinstance(inner, Expr) and inner.is_nonzero is not True else []
+    return []
 
 
 def positive(e: Expr, assumptions: Assumptions) -> bool:

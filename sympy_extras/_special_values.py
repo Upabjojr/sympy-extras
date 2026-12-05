@@ -131,7 +131,7 @@ from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or,
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, nan, oo, zoo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, eq, ne
+from sympy_extras.core.relational import Eq, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
@@ -371,6 +371,24 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             walk(argument)
 
     walk(e)
+    return parts
+
+
+def _condition_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
+    """The expressions whose zeros may leave a condition undefined or
+    false at an isolated point: the parts of the sides of its relations
+    whose zeros leave them undefined (:func:`_undefined_parts`), and the
+    difference of the sides of an inequation ``Ne(lhs, rhs)``."""
+    parts: list[Expr] = []
+    for atom in condition.atoms(Relational):
+        if not isinstance(atom, Relational):
+            continue
+        found = _undefined_parts(atom.lhs, parameters) + _undefined_parts(atom.rhs, parameters)
+        if isinstance(atom, Ne):
+            found.append(atom.lhs - atom.rhs)
+        for part in found:
+            if _symbols(part) & parameters and part not in parts:
+                parts.append(part)
     return parts
 
 
@@ -742,7 +760,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         compute: Compute, defined: Optional[Callable[[Point], bool]] = None,
                         sympy_style: bool = False, budget: Optional[float] = None,
                         keep_unevaluated: bool = True,
-                        degenerate: Optional[Callable[[Expr], list[Expr]]] = None) -> Expr:
+                        degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
+                        condition_points: bool = False) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -770,6 +789,12 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     characteristic roots coincide): those points are candidates too, and
     are kept when the branch taken there is ``e``.
 
+    With ``condition_points`` the isolated values at which the
+    *condition* of a branch is undefined or excludes a point (a zero of
+    the base of a negative power in it, ``a**(-2) > 0`` at ``a = 0``;
+    the point of ``Ne(a, 0)``) are candidates as well: the value is
+    left to the fallback there, and the problem at the point decides.
+
     >>> from sympy_extras.core import symbols, Integer
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras._special_values import with_special_values
@@ -792,12 +817,16 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     points: list[Point] = []
     # the points where a branch is degenerate, with the index of the branch
     degenerate_at: list[tuple[Point, int]] = []
-    for index, (e, _) in enumerate(branches):
+    for index, (e, holds) in enumerate(branches):
         if _unevaluated(e):
             continue
         for point in _special_points(e, parameters, assumptions, deadline):
             if point not in points:
                 points.append(point)
+        if condition_points:
+            for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline):
+                if point not in points:
+                    points.append(point)
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if degenerate is None or (seconds is not None and seconds <= 0):
             continue

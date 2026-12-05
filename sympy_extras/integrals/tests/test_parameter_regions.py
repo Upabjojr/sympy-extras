@@ -253,12 +253,14 @@ def test_log_over_a_quadratic_with_two_parameters() -> None:
     # 872cdb4 without a test of its own): pi*log(sqrt(a) + sqrt(b))/sqrt(b)
     # for b > 0, complex for a < 0, where the argument of the logarithm
     # changes its sign at sqrt(-a); for b <= 0 the pole sqrt(-b) is in
-    # the range
+    # the range (off the line a = b + 1, where the pole is removable:
+    # the point (-2, -3) of this list was on it, and the integral
+    # converges there; see test_removable_and_isolated.py)
     value = definite_integral(log(t**2 + a) / (t**2 + b), (t, 0, oo))
     _check(value, lambda u, ca, cb: mpmath.log(u * u + ca) / (u * u + cb), (0, mpmath.inf),
            _points((1, 1, 1, 1), (2, 1, 1, 2), (1, 3, 5, 1), (-1, 1, 1, 1), (-3, 1, 1, 2), (-1, 4, 4, 1), (0, 1, 1, 1),
                    (0, 1, 3, 1), (2, 1, 2, 1), (1, 1, 4, 1)),
-           _points((1, 1, -1, 1), (-1, 1, -1, 1), (2, 1, 0, 1), (-2, 1, -3, 1)),
+           _points((1, 1, -1, 1), (-1, 1, -1, 1), (2, 1, 0, 1), (-2, 1, -4, 1)),
            lambda ca, cb: [mpmath.sqrt(-ca)] if ca < 0 else [])
     found = _value_at(value, (Integer(1), Integer(4)))
     assert found is not None and abs(found - mpmath.pi * mpmath.log(3) / 2) < 1e-12
