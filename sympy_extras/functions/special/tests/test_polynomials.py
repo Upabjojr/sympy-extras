@@ -228,3 +228,35 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
                          (hermite_prob(n, x), sympy.hermite_prob(sn, sx))]:
         assert same(ours.diff(x), theirs.diff(sx)), ours
         assert same(conjugate(ours), sympy.conjugate(theirs)), ours
+
+
+def test_hermite_functions_of_an_argument_which_is_not_meromorphic() -> None:
+    # hermite(m, sqrt(x)) was expanded by its derivatives in x, whose values at 0 (zoo*m*hermite(m - 1, 0),
+    # not known to be infinite for a symbol m) were taken for coefficients: the limit of exp(-s*t)*hermite(m,
+    # sqrt(t))/sqrt(t) at 0 took 19 s (Gruntz's algorithm asked for the orders up to 129) and came out as
+    # oo*(zoo*2**m*m/gamma(1 - m/2) + ...). The function is entire in its argument: its Taylor series there
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import sqrt
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.functions import exp, gamma, hermite_prob, sign
+    t, order = Symbol('t'), Symbol('m')
+    started = clock()
+    found = Limit(exp(-s*t)*hermite(order, sqrt(t))/sqrt(t), t, 0, '+').doit()
+    assert clock() - started < 5
+    assert not found.has(zoo) and found == oo*sign(2**order/gamma(Rational(1, 2) - order/2))
+    assert limit(hermite(Rational(1, 3), sqrt(t))/sqrt(t), t, 0, '+') == oo
+    assert mpmath.hermite(mpmath.mpf(1)/3, 0) > 0
+    for function, exact in ((hermite, lambda v, z: mpmath.hermite(v, z)),
+                            (hermite_prob, lambda v, z: 2**(-v/2)*mpmath.hermite(v, z/mpmath.sqrt(2)))):
+        for degree, shift in ((Rational(1, 3), 0), (Rational(-7, 3), 1)):
+            series = function(degree, shift + sqrt(x)).series(x, 0, 2)
+            assert not series.has(zoo)
+            for small in (Rational(1, 100), Rational(1, 10000)):
+                value = reliable_complex(series.removeO(), 30, {x: small})
+                near = exact(mpmath.mpf(degree.p)/degree.q, shift + mpmath.sqrt(mpmath.mpf(small.p)/small.q))
+                assert value is not None and abs(value - complex(near)) < 20*float(small)**2
+    # (a meromorphic argument: the generic expansion, as before)
+    series = hermite(order, x).series(x, 0, 2).removeO()
+    value = reliable_complex(series, 30, {x: Rational(1, 1000), order: Rational(1, 3)})
+    assert value is not None and abs(value - complex(mpmath.hermite(mpmath.mpf(1)/3, 0.001))) < 1e-5

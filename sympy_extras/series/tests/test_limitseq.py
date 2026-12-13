@@ -661,3 +661,34 @@ def test_riemann_sum_with_a_real_parameter_of_either_sign() -> None:
         expected = float(mpmath.ei(v) - mpmath.log(abs(v)) - mpmath.euler) if v != 0 else 0.0
         assert abs(complex(as_expr(found.subs(x, at)).evalf(20)) - expected) < 1e-12, at
         assert abs(_partial_sum(lambda j, m: math.expm1(v*j/m)/j, 20000, 20000) - expected) < 1e-3, at
+
+
+def test_riemann_sums_with_a_pole_of_a_higher_order_at_an_end() -> None:
+    # limit_seq(Sum(n*cos(k/n)/k**2, (k, 1, n))/n**2, n) was None: cos(x)/x**2 has a double pole at the end 0.
+    # Without its pole part the function has Riemann sums, and the sums of 1/k**2 are tails of zeta(2):
+    # the sum is pi**2*n/6 - cos(1) - Si(1) + o(1); against the partial sums at n = 2000 and 64000
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import zeta
+    double = Sum(n*cos(k/n)/k**2, (k, 1, n))
+    assert limit_seq(double/n**2, n) == 0 and limit_seq(double/n, n) == pi**2/6
+    found = limit_seq(double - n*pi**2/6, n)
+    expected = -math.cos(1) - float(mpmath.si(1))
+    assert found is not None and abs(float(found.evalf(20)) - expected) < 1e-12
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = _partial_sum(lambda j, m: m*math.cos(j/m)/j**2, size, size)
+        assert abs(partial/size**2) < 2/size and abs(partial/size - math.pi**2/6) < 2/size
+        assert abs(partial - size*math.pi**2/6 - expected) < tolerance
+    # a simple pole under the double one, and another first point
+    found = limit_seq(Sum(n*exp(k/n)/k**2, (k, 2, n)) - n*(pi**2/6 - 1) - log(n), n)
+    expected = float(mpmath.ei(1)) - math.e
+    assert found is not None and abs(float(found.evalf(20)) - expected) < 1e-12
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = math.fsum(size*math.exp(j/size)/j**2 for j in range(2, size + 1))
+        assert abs(partial - size*(math.pi**2/6 - 1) - math.log(size) - expected) < tolerance
+    # the upper end: the sum of k/(n - k)**2 is n*harmonic(n, 2) - harmonic(n)
+    assert limit_seq(Sum(k/(n - k)**2, (k, 0, n - 1)) - n*pi**2/6 + log(n), n) == -1 - EulerGamma
+    # a pole of the order 3
+    triple = Sum(n**2*cos(k/n)/k**3, (k, 1, n))
+    assert limit_seq(triple/n**2, n) == zeta(3)
+    assert abs(_partial_sum(lambda j, m: m**2*math.cos(j/m)/j**3, 2000, 2000)/2000**2 - float(mpmath.zeta(3))) < 1e-5

@@ -390,6 +390,8 @@ class Limit(Expr):
             return nan
         if e.has(nan, oo, -oo, zoo):
             return self
+        if _vanishes_on_the_way(e, z, z0, dir):
+            return Integer(0)
         if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
             # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
             # exp(loggamma) took 12 s for sqrt(n)*binomial(2*n, n)/4**n
@@ -512,6 +514,47 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _vanishes_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the sum ``e`` is proved to vanish identically next to
+    ``z0`` on the side ``dir``: its value at a point on the way is 0 to
+    the precision (the test which costs little, passed by few sums), and
+    then its closed form without hypergeometric functions is zero by the
+    structure theorem (:func:`sympy_extras.simplify.structure.is_zero`,
+    whose ``True`` is a proof) on an interval which ends at ``z0``.
+
+    The leading term of such a sum is looked for in expansions to the
+    orders 2, 3, 5, ..., 65 before it is taken for 0: 6 s for ``x*hyper(
+    (1/2, 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2`` at 1 from below
+    (``atanh(x)`` minus itself)."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    from sympy_extras.simplify.structure import is_zero
+    from .add import Add
+    from .logic import and_
+    if not isinstance(e, Add) or e.free_symbols != {z} or dir not in ('+', '-'):
+        return False
+    step = Rational(1, 1000)
+    if isinstance(z0, Infinity):
+        point: Expr = Integer(1000)
+        region = z > 8
+    elif z0.is_number and z0.is_real is True and z0.is_finite is True:
+        point = z0 + step if dir == '+' else z0 - step
+        region = and_(z > z0, z < z0 + step*125) if dir == '+' else and_(z < z0, z > z0 - step*125)
+    else:
+        return False
+    try:
+        value = reliable_complex(e, 20, {z: point})
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
+        return False
+    if value is None or abs(value) > 1e-15:
+        return False
+    closed = hyperexpand(e) if e.has(Hyper) else e
+    if closed.has(Hyper) or closed.has(MeijerG) or closed.has(nan, zoo):
+        return False
+    return is_zero(closed, region) is True
 
 
 def _no_series_whatever_the_variable(e: Expr, z: Symbol) -> bool:
@@ -848,6 +891,8 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
         if len(f.ap) != 1 or len(f.bq) != 1:
             return None
         top = f.ap[0]
+        if not isinstance(top, Integer) and not top.free_symbols and top.is_positive is True:
+            return _moving_kummer_equivalent(top, f.bq[0], f.argument, z, z0, dir)
         if not isinstance(top, Integer) or not 1 <= top.p <= 32:
             return None
         kummer = top.p
@@ -907,6 +952,69 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
     if isinstance(weight, Limit) or weight.has(z) or weight.is_finite is not True:
         return None
     return total
+
+
+def _moving_kummer_equivalent(a: Expr, b: Expr, w: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """A function equivalent to Kummer's ``hyper((a,), (b,), w)`` as ``z``
+    tends to ``z0`` for a positive number ``a`` when ``b`` and ``w`` tend
+    to ``+oo``, from Laplace's method on Euler's integral ([DLMF]_ 13.4.1)
+
+    ``gamma(b)/(gamma(a)*gamma(b - a))*Integral(exp(w*t)*t**(a - 1)*(1 - t)**(b - a - 1), (t, 0, 1))``,
+
+    whose exponent ``w*t + beta*log(1 - t)``, ``beta = b - a - 1``, has
+    its maximum at ``t = 1 - beta/w``. With ``sigma`` the limit of ``(w -
+    b)/sqrt(b)`` (the place of the maximum in units of its width):
+
+    - ``sigma = -oo``: the end ``t = 0`` leads, ``(b/(b - w))**a``;
+    - ``sigma`` finite: the maximum is at the end within its width, and
+      with ``t = s/sqrt(beta)`` the integral is that of ``s**(a -
+      1)*exp(sigma*s - s**2/2)`` over ``(0, oo)`` (a parabolic cylinder
+      function, here by its two series): ``b**(a/2)/gamma(a)*2**(a/2 -
+      1)*(gamma(a/2)*hyper((a/2,), (1/2,), sigma**2/2) + sqrt(2)*sigma*
+      gamma((a + 1)/2)*hyper(((a + 1)/2,), (3/2,), sigma**2/2))``;
+    - ``sigma = +oo``: the maximum is inside, ``b**a/gamma(a)*(1 -
+      b/w)**(a - 1)*exp(w - beta + beta*log(beta/w))*sqrt(2*pi*b)/w``
+
+    (``gamma(b)/gamma(b - a)`` is equivalent to ``b**a``; [DLMF]_ 13.8 for
+    the expansions of which these are the first terms). For ``a = 1``
+    these are the equivalents of :func:`_moving_gamma_equivalent`.
+    ``hyper((1/3,), (x,), x)`` is equivalent to ``2**(-5/6)*gamma(1/6)/
+    gamma(1/3)*x**(1/6)`` (its limit at infinity stayed unevaluated).
+    ``None`` when ``sigma`` is not found.
+
+    References
+    ==========
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 13.4.1, 13.8.
+    """
+    from sympy_extras.functions.elementary.exponential import exp, log
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.hyper import hyper
+    from .numbers import pi
+    from .power import sqrt
+    if not b.has(z) or not w.has(z) or (b.free_symbols | w.free_symbols) != {z}:
+        return None
+    try:
+        if not isinstance(limit(b, z, z0, dir), Infinity) or not isinstance(limit(w, z, z0, dir), Infinity):
+            return None
+        sigma = limit((w - b)/sqrt(b), z, z0, dir)
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    if isinstance(sigma, NegativeInfinity):
+        return (b/(b - w))**a
+    if isinstance(sigma, Infinity):
+        beta = b - a - 1
+        return b**a/gamma(a)*(1 - b/w)**(a - 1)*exp(w - beta + beta*log(beta/w))*sqrt(2*pi*b)/w
+    if isinstance(sigma, Limit) or sigma.has(z) or not (sigma.is_finite is True and sigma.is_real is True):
+        return None
+    half = a/2
+    if _is_number(sigma, 0):
+        return b**half*2**(half - 1)*gamma(half)/gamma(a)
+    one_half = Rational(1, 2)
+    integral = 2**(half - 1)*(gamma(half)*hyper((half,), (one_half,), sigma**2/2)
+                              + sqrt(Integer(2))*sigma*gamma(half + one_half)
+                              * hyper((half + one_half,), (Rational(3, 2),), sigma**2/2))
+    return b**half*integral/gamma(a)
 
 
 def _hypergeometric_closed_form(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:

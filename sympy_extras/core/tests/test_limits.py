@@ -4,7 +4,7 @@ import sympy
 from sympy_extras.interop import expr_from_sympy, to_sympy
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.limits import Limit, limit
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import Integer, zoo
 from sympy_extras.core.symbol import Symbol
 
 s = sympy
@@ -790,3 +790,129 @@ def test_no_retry_where_no_variable_helps() -> None:
     assert limit((g - hyper((third, half, 1), (Rational(5, 4), 2), 1))/(1 - x)**Rational(5, 12), x, 1, '-') == 0
     # (hyper((1,), (2,), 1) is E - 1)
     assert limit(1 - hyper((1,), (2*x,), x)/2 + pi*(1 - x)**half, x, 1, '-') == 3*half - E/2
+
+
+def test_polylog_and_lerchphi_where_the_series_diverges_at_one() -> None:
+    # limit(polylog(1/2, x), x, 1, '-') was zeta(1/2) = -1.46 (the value of the node at 1), and zeta(a) for a
+    # symbol a: the series sum(x**n/n**s) converges at 1 for re(s) > 1 only, the function grows like
+    # gamma(1 - s)*(1 - x)**(s - 1) for s < 1 and like -log(1 - x) at s = 1
+    import mpmath
+    from sympy_extras.core import EulerGamma, Rational, oo, pi, sqrt
+    from sympy_extras.core.coreerrors import UnknownSignError
+    from sympy_extras.functions import digamma, lerchphi, log, polylog, zeta
+    from sympy_extras.functions.special.zeta_functions import stieltjes
+    from sympy.testing.pytest import raises
+    x, a = Symbol('x'), Symbol('a')
+    q = Symbol('q', positive=True)
+    half = Rational(1, 2)
+    assert limit(polylog(half, x), x, 1, '-') == oo and limit(polylog(-half, x), x, 1, '-') == oo
+    assert limit(polylog(1, x), x, 1, '-') == oo
+    assert limit(polylog(Rational(3, 2), x), x, 1, '-') == zeta(Rational(3, 2))
+    assert limit(polylog(2, x), x, 1, '-') == pi**2/6
+    assert limit(polylog(q + 1, x), x, 1, '-') == zeta(q + 1) and limit(polylog(1 - q, x), x, 1, '-') == oo
+    # (the sign of re(a) - 1 decides: asked for, as for x**a at 0)
+    raises(UnknownSignError, lambda: limit(polylog(a, x), x, 1, '-'))
+    raises(UnknownSignError, lambda: limit(lerchphi(x, a, 2), x, 1, '-'))
+    # the next terms
+    assert limit(polylog(half, x)*sqrt(1 - x), x, 1, '-') == sqrt(pi)
+    assert limit(polylog(half, x) - sqrt(pi)/sqrt(1 - x), x, 1, '-') == zeta(half)
+    assert limit(polylog(Rational(-5, 2), x)*(1 - x)**Rational(7, 2), x, 1, '-') == 15*sqrt(pi)/8
+    assert limit(polylog(-3, x)*(1 - x)**4, x, 1, '-') == 6
+    assert limit(polylog(1, x) + log(1 - x), x, 1, '-') == 0 and limit(polylog(1, x)/log(1 - x), x, 1, '-') == -1
+    assert limit((polylog(Rational(3, 2), x) - zeta(Rational(3, 2)))/sqrt(1 - x), x, 1, '-') == -2*sqrt(pi)
+    assert limit((polylog(2, x) - pi**2/6)/((1 - x)*log(1 - x)), x, 1, '-') == 1
+    assert limit((polylog(3, x) - zeta(3))/(1 - x), x, 1, '-') == -pi**2/6
+    assert limit(x*polylog(half, 1 - x**2), x, 0, '+') == sqrt(pi)
+    small = mpmath.mpf(10)**-8
+    assert abs(mpmath.polylog(0.5, 1 - small)*mpmath.sqrt(small) - mpmath.sqrt(mpmath.pi)) < 1e-3
+    assert abs(mpmath.polylog(0.5, 1 - small) - mpmath.sqrt(mpmath.pi/small) - mpmath.zeta(0.5)) < 1e-3
+    assert abs(mpmath.polylog(-2.5, 1 - small)*small**3.5 - 15*mpmath.sqrt(mpmath.pi)/8) < 1e-3
+    assert abs((mpmath.polylog(1.5, 1 - small) - mpmath.zeta(1.5))/mpmath.sqrt(small) + 2*mpmath.sqrt(mpmath.pi)) < 1e-3
+    assert abs((mpmath.polylog(3, 1 - small) - mpmath.zeta(3))/small + mpmath.pi**2/6) < 1e-5
+    # lerchphi(x, s, a) stayed lerchphi(1, s, a), whatever s
+    assert limit(lerchphi(x, half, 2), x, 1, '-') == oo and limit(lerchphi(x, 2, 2), x, 1, '-') == pi**2/6 - 1
+    assert limit(lerchphi(x, 3, half), x, 1, '-') == zeta(3, half)
+    assert limit(lerchphi(x, half, 2)*sqrt(1 - x), x, 1, '-') == sqrt(pi)
+    assert limit(lerchphi(x, 1, 2)/log(1 - x), x, 1, '-') == -1
+    assert abs(mpmath.lerchphi(1 - small, 0.5, 2)*mpmath.sqrt(small) - mpmath.sqrt(mpmath.pi)) < 1e-3
+    assert abs(mpmath.lerchphi(1 - small, 1, 2)/mpmath.log(small) + 1) < 0.1
+    # zeta at its pole: zoo from either side before, and the products with x - 1 were not found
+    assert limit(zeta(x), x, 1, '+') == oo and limit(zeta(x), x, 1, '-') == -oo and limit(zeta(x), x, 1, '+-') == zoo
+    assert limit((x - 1)*zeta(x), x, 1, '+') == 1 and limit((x - 1)*zeta(x, 2), x, 1, '+') == 1
+    assert limit(zeta(x) - 1/(x - 1), x, 1, '+') == EulerGamma
+    assert limit((zeta(x) - 1/(x - 1) - EulerGamma)/(x - 1), x, 1, '-') == -stieltjes(1)
+    difference = limit(zeta(x, Rational(1, 3)) - 1/(x - 1), x, 1, '-') + digamma(Rational(1, 3))
+    assert abs(complex(difference.evalf(20))) < 1e-15
+    assert limit((1 - 2**(1 - x))*zeta(x), x, 1, '+') == log(2)
+    assert abs(mpmath.zeta(1 + mpmath.mpf(2)**-10) - 2**10 - mpmath.euler) < 1e-3
+    assert limit(zeta(x), x, 2, '+') == pi**2/6 and limit(zeta(x), x, oo) == 1
+
+
+def test_kummer_function_with_a_noninteger_upper_parameter_and_both_arguments_moving() -> None:
+    # limit(hyper((1/3,), (x,), x), x, oo) stayed a Limit (the upper parameters which are positive integers
+    # went by the incomplete gamma function): Laplace's method on Euler's integral, in the three positions of
+    # the maximum (the limit sigma of (w - b)/sqrt(b) is -oo, finite, +oo); against mpmath.hyp1f1
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import exp, gamma, hyper, log
+    x = Symbol('x')
+    third, sixth = Rational(1, 3), Rational(1, 6)
+    a = mpmath.mpf(1)/3
+
+    def kummer(top: mpmath.mpf, bottom: mpmath.mpf, argument: mpmath.mpf) -> mpmath.mpf:
+        return mpmath.hyp1f1(top, bottom, argument, maxterms=10**6)
+
+    def close(found: Expr, values: list[mpmath.mpf]) -> bool:
+        # the values at x = 100, 400, 1600, 6400 approach the limit (the error is of the order 1/sqrt(x))
+        exact = mpmath.mpf(str(found.evalf(20)))
+        errors = [abs(value - exact) for value in values]
+        return all(later < earlier for earlier, later in zip(errors, errors[1:])) and errors[-1] < 0.05*abs(exact)
+
+    points = [mpmath.mpf(v) for v in (100, 400, 1600, 6400)]
+    assert limit(hyper((third,), (x,), x), x, oo) == oo
+    found = limit(hyper((third,), (x,), x)/x**sixth, x, oo)
+    assert found == 2**sixth*gamma(sixth)/(2*gamma(third))
+    assert close(found, [kummer(a, v, v)/v**(mpmath.mpf(1)/6) for v in points])
+    assert limit(hyper((third,), (x + 1,), x)/x**sixth, x, oo) == found
+    # sigma = -oo: (b/(b - w))**a
+    assert limit(hyper((third,), (2*x,), x), x, oo) == 2**third
+    assert close(2**third, [kummer(a, 2*v, v) for v in points])
+    assert limit(hyper((third,), (x,), x - x**Rational(3, 4))/x**Rational(1, 12), x, oo) == 1
+    assert abs(kummer(a, points[-1], points[-1] - points[-1]**0.75)/points[-1]**(mpmath.mpf(1)/12) - 1) < 0.01
+    # sigma = +oo: the maximum inside
+    found = limit(hyper((third,), (x,), 2*x)*exp(-x*(1 - log(2)))*x**sixth, x, oo)
+    assert found == 2*sqrt(2)*sqrt(pi)/gamma(third)
+    assert close(found, [kummer(a, v, 2*v)*mpmath.exp(-v*(1 - mpmath.log(2)))*v**(mpmath.mpf(1)/6) for v in points])
+    # sigma finite and not 0, on both sides
+    for shift in (1, -2):
+        found = limit(hyper((Rational(5, 2),), (x,), x + shift*sqrt(x))/x**Rational(5, 4), x, oo)
+        assert not isinstance(found, Limit) and not found.has(x)
+        assert close(found, [kummer(mpmath.mpf(5)/2, v, v + shift*mpmath.sqrt(v))/v**1.25 for v in points])
+    # (a negative upper parameter is not covered by the integral: the limit stays)
+    assert isinstance(limit(hyper((-third,), (x,), x), x, oo), Limit)
+
+
+def test_a_sum_which_vanishes_identically_is_not_expanded() -> None:
+    # limit(x*hyper((1/2, 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2, x, 1, '-') took 6 s: the sum is atanh(x)
+    # minus itself, and its leading term was looked for in seven expansions (to the orders 2, ..., 65) before
+    # it was taken for 0. The closed form is proved to vanish next to the point (the structure theorem)
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import Rational, oo
+    from sympy_extras.core.limits import _vanishes_on_the_way
+    from sympy_extras.functions import atanh, cosh, exp, hyper, log, sinh
+    x = Symbol('x')
+    e = x*hyper((Rational(1, 2), 1), (Rational(3, 2),), x**2) - log((x + 1)/(1 - x))/2
+    assert _vanishes_on_the_way(e, x, Integer(1), '-')
+    started = clock()
+    assert limit(e, x, 1, '-') == 0
+    assert clock() - started < 3
+    assert _vanishes_on_the_way(atanh(x) - log((x + 1)/(1 - x))/2, x, Integer(1), '-')
+    assert _vanishes_on_the_way(cosh(x)**2 - sinh(x)**2 - 1 + exp(-x) - 1/exp(x), x, oo, '-')
+    # (not on the other side of the point, where the two functions differ by I*pi, nor a sum which is only
+    # small, nor one which is not 0: these go the usual way)
+    assert not _vanishes_on_the_way(atanh(x) - log((x + 1)/(1 - x))/2, x, Integer(1), '+')
+    assert not _vanishes_on_the_way(exp(-1/(1 - x)**2) + x - x, x, Integer(1), '-')
+    assert not _vanishes_on_the_way(exp(-1/(1 - x)**2) + exp(-2/(1 - x)**2), x, Integer(1), '-')
+    assert not _vanishes_on_the_way(atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**70, x, Integer(1), '-')
+    assert limit(atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3, x, 1, '-') == 0
+    assert limit((atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3)/(1 - x)**3, x, 1, '-') == 1

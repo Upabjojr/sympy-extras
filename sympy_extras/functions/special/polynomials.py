@@ -54,6 +54,7 @@ from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import pow, sqrt
+from sympy_extras.core.symbol import Symbol
 
 __all__ = ['Legendre', 'ChebyshevT', 'ChebyshevU', 'Hermite', 'Laguerre', 'AssocLaguerre', 'Jacobi', 'Gegenbauer',
            'AssocLegendre', 'HermiteProb', 'legendre', 'chebyshevt', 'chebyshevu', 'hermite', 'laguerre', 'assoc_laguerre',
@@ -291,6 +292,57 @@ class ChebyshevU(OrthogonalPolynomial):
         return mpmath.mpc(mpmath.chebyu(values[0], values[1]))
 
 
+def _taylor_in_the_argument(f: DefinedFunction, x: Symbol, n: int, logx: Optional[Expr],
+                            cdir: Expr) -> Optional[Expr]:
+    """The expansion to ``O(x**n)`` of ``f(degree, argument)``, a function
+    which is entire in its argument for any degree (Hermite's functions),
+    where the argument has a finite limit ``c`` at ``x = 0`` without being
+    meromorphic there (``sqrt(x)``): the Taylor series in ``argument - c``,
+    by the derivatives in the argument. ``None`` in another case (the
+    generic expansion by the derivatives in ``x`` is right there).
+
+    The generic expansion differentiates in ``x``: the derivative of
+    ``hermite(m, sqrt(x))`` is ``m*hermite(m - 1, sqrt(x))/sqrt(x)``, whose
+    value at 0, ``zoo*m*hermite(m - 1, 0)``, is not known to be infinite
+    for a symbol ``m`` and was taken for a coefficient (and so on to the
+    order 129 for Gruntz's algorithm: 19 s for the limit of
+    ``exp(-s*t)*hermite(m, sqrt(t))/sqrt(t)`` at 0, which came out as
+    ``oo*(zoo*2**m*m/gamma(1 - m/2) + ...)``)."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.core.order import order
+    from sympy_extras.core.symbol import Dummy
+    degree, argument = f._args
+    if x in degree.free_symbols or x not in argument.free_symbols:
+        return None
+    if argument.is_meromorphic(x, ZERO):
+        return None
+    try:
+        at = argument.subs(x, ZERO)
+        if isinstance(at, NaN):
+            at = limit(argument, x, ZERO, '-' if cdir.is_negative is True else '+')
+        if isinstance(at, Limit) or at.has(x) or at.is_finite is not True:
+            return None
+        _, exponent = sub(argument, at).leadterm(x, logx=logx, cdir=cdir)
+    except (ValueError, NotImplementedError, PoleError):
+        return None
+    if not isinstance(exponent, Rational) or exponent <= 0:
+        return None
+    terms = -((-max(n, 1)*exponent.q)//exponent.p) + 1
+    y = Dummy('y')
+    derivative: Expr = type(f).apply(degree, y)
+    distance = sub(argument, at)
+    parts: list[Expr] = []
+    factorial = 1
+    for k in range(terms):
+        if k:
+            derivative = derivative.diff(y)
+            factorial *= k
+        parts.append(div(mul(derivative.subs(y, at), pow(distance, Integer(k))), Integer(factorial)))
+    return add(add(*parts)._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:hermite
 class Hermite(OrthogonalPolynomial):
     """The (physicists') Hermite polynomial ``hermite(n, x)``, unevaluated
@@ -326,6 +378,14 @@ class Hermite(OrthogonalPolynomial):
         if argindex == 2:
             return mul(Integer(2), n, hermite(sub(n, ONE), x))
         return DefinedFunction.fdiff(self, argindex)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The generic expansion, but the Taylor series in the argument
+        where that is not meromorphic (:func:`_taylor_in_the_argument`)."""
+        found = _taylor_in_the_argument(self, x, n, logx, cdir)
+        if found is not None:
+            return found
+        return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.hermite(values[0], values[1]))
@@ -777,6 +837,14 @@ class HermiteProb(OrthogonalPolynomial):
         if argindex == 2:
             return mul(n, hermite_prob(sub(n, ONE), x))
         return DefinedFunction.fdiff(self, argindex)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The generic expansion, but the Taylor series in the argument
+        where that is not meromorphic (:func:`_taylor_in_the_argument`)."""
+        found = _taylor_in_the_argument(self, x, n, logx, cdir)
+        if found is not None:
+            return found
+        return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, x = values

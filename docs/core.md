@@ -410,8 +410,14 @@ through `zeta`, `polylog` at `0`, `1`, `-1`, the dilogarithm table and
 integers and `1/2`, and `polygamma(0, p/q)` (q <= 6) is expanded by
 Gauss' digamma theorem. A function without its own partial derivative
 now differentiates as SymPy's `Function.fdiff` does (`Derivative(f(x),
-x)`, or `Subs` for a compound argument). Not ported: `lerchphi`,
-`stieltjes`, `riemann_xi`, the polar arguments of `polylog`.
+x)`, or `Subs` for a compound argument). Not ported: the polar
+arguments of `polylog`. Not SymPy's: `polylog(s, w)` and `lerchphi(w, s,
+a)` have their expansion where `w` tends to 1
+(`lerch_expansion_at_one`: the singular term `gamma(1 - s)*(-log(w))**(s
+- 1)` leads for `re(s) < 1`, the value `zeta(s, a)` only for `re(s) > 1`),
+and `zeta(s, a)` its Laurent series at the pole `s = 1`; the limits and
+series there use them (`limit(polylog(1/2, x), x, 1, '-')` is `oo`, not
+`zeta(1/2)`).
 
 The error functions (`Erf`, `Erfc`, `Erfi`, `Erfinv`, `Erfcinv` with
 `erf`, `erfc`, `erfi`, `erfinv`, `erfcinv`) are ported from SymPy's

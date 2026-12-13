@@ -4108,6 +4108,57 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
+  `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and
+  `limit(polylog(a, x), x, 1, '-')` was `zeta(a)` for any symbol `a`: the
+  value of the node at 1, where the series `sum(x**n/n**s)` converges for
+  `re(s) > 1` only. The functions now have their expansion at 1
+  (`zeta_functions.lerch_expansion_at_one`, Erdélyi 1.11 (8), (9): the
+  singular term `gamma(1 - s)*(-log(x))**(s - 1)`, or the logarithmic one
+  at a positive integer `s`, and the series in `zeta(s - k, a)`), as leading
+  term and as series: the limit is `oo` for a real `s <= 1`, `zeta(s)`
+  for `re(s) > 1`, `limit(polylog(1/2, x)*sqrt(1 - x), x, 1, '-')` is
+  `sqrt(pi)`, `limit((polylog(3/2, x) - zeta(3/2))/sqrt(1 - x), x, 1,
+  '-')` is `-2*sqrt(pi)`, `limit(lerchphi(x, 1/2, 2), x, 1, '-')` is `oo`
+  (it stayed `lerchphi(1, 1/2, 2)`) and `limit(lerchphi(x, 2, 2), x, 1,
+  '-')` is `pi**2/6 - 1`. **Behaviour change**: with an order whose
+  position with respect to 1 is not known (`polylog(a, x)` for a plain
+  symbol `a`) the core's `limit` raises `UnknownSignError` (`Not sure of
+  sign of re(a) - 1`), as for `limit(x**a, x, 0, '+')`; symbols with
+  assumptions decide (`polylog(q + 1, x)` for a positive `q` gives
+  `zeta(q + 1)`). `polylog(s, 1)` itself still evaluates to `zeta(s)` as
+  in SymPy. `zeta(s)` and `zeta(s, a)` have their Laurent series at the
+  pole `s = 1` (Stieltjes constants): `limit(zeta(x), x, 1, '+')` is `oo`
+  and from the left `-oo` (both were `zoo`), `limit((x - 1)*zeta(x), x, 1)`
+  is 1 and `limit(zeta(x) - 1/(x - 1), x, 1)` is `EulerGamma` (both
+  stayed).
+- **Kummer's function with a non-integer upper parameter and both other
+  arguments moving**: `limit(hyper((1/3,), (x,), x)/x**(1/6), x, oo)` is
+  `2**(1/6)*gamma(1/6)/(2*gamma(1/3))` (it stayed; positive integers went
+  by the incomplete gamma function). For a positive number `a`,
+  `hyper((a,), (b,), w)` with `b` and `w` tending to `+oo` is replaced by
+  its equivalent from Laplace's method on Euler's integral, in the three
+  positions of the maximum (the limit of `(w - b)/sqrt(b)` is `-oo`,
+  finite or `+oo`); checked against `mpmath.hyp1f1` at `x = 100, ...,
+  6400`. Negative upper parameters stay.
+- `series.limitseq.limit_seq`: **Riemann sums with a pole of the order 2,
+  3 or 4 at an end**: the pole part is subtracted and summed as tails of
+  `zeta(m, c)`. `limit_seq(Sum(n*cos(k/n)/k**2, (k, 1, n))/n, n)` is
+  `pi**2/6` and `limit_seq(Sum(n*cos(k/n)/k**2, (k, 1, n)) - pi**2*n/6,
+  n)` is `-cos(1) - Si(1)` (both `None` before).
+- **Hermite functions of an argument which is not meromorphic**:
+  `hermite(m, sqrt(x))` and `hermite_prob(m, sqrt(x))` with a symbolic or
+  non-integer degree are expanded by their Taylor series in the argument
+  (they are entire in it). The expansion by the derivatives in `x` took
+  `zoo*m*hermite(m - 1, 0)` for a coefficient: `Limit(exp(-s*t)*hermite(m,
+  sqrt(t))/sqrt(t), t, 0, '+').doit()` took 19 s and returned
+  `oo*(zoo*2**m*m/gamma(1 - m/2) + 2**m*sqrt(pi)/gamma(1/2 - m/2))`; it is
+  `oo*sign(2**m/gamma(1/2 - m/2))` in under a second.
+- `limit` of a **sum which vanishes identically** next to the point is 0
+  without the seven expansions which looked for its leading term
+  (`limit(x*hyper((1/2, 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2, x, 1,
+  '-')`: 6 s, now 1 s): when the value at a point on the way is 0 to the
+  precision, the closed form is proved zero by the structure theorem.
 - `functions.special.hyper`, `core.limits`: **every term of a
   hypergeometric function at its singular point 1 for `p > 2`**.
   `Hyper.expansion_at_one` gave the derivatives at 1 below the excess,
