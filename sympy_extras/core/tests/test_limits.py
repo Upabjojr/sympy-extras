@@ -916,3 +916,31 @@ def test_a_sum_which_vanishes_identically_is_not_expanded() -> None:
     assert not _vanishes_on_the_way(atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**70, x, Integer(1), '-')
     assert limit(atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3, x, 1, '-') == 0
     assert limit((atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3)/(1 - x)**3, x, 1, '-') == 1
+
+
+def test_tail_of_a_regularised_incomplete_gamma_function_is_fast() -> None:
+    # limit(lowergamma(x, x - x**(3/4))/gamma(x), x, oo) took 12 s: the tail w**a*exp(-w)/(a - w) was compared
+    # with gamma(x) by Gruntz's algorithm. In an expression with gamma functions the tail is gamma(a) times an
+    # exp-log function (Stirling's formula), and gamma(a) cancels
+    import mpmath
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import E, Rational, oo, pi, sqrt
+    from sympy_extras.functions import exp, gamma, log, lowergamma, uppergamma
+    x = Symbol('x')
+    quarter = Rational(1, 4)
+    started = clock()
+    assert limit(lowergamma(x, x - x**(3*quarter))/gamma(x), x, oo) == 0
+    assert clock() - started < 6
+    assert limit(uppergamma(x, x + x**(3*quarter))/gamma(x), x, oo) == 0
+    assert limit(lowergamma(x, x - x**(3*quarter)), x, oo) == oo
+    # the rate: against mpmath's regularised function
+    found = limit(x**quarter*exp(x**quarter/3 + sqrt(x)/2)*lowergamma(x, x - x**(3*quarter))/gamma(x), x, oo)
+    assert found == sqrt(2)*E**(-quarter)/(2*sqrt(pi))
+    v = mpmath.mpf(10)**8
+    near = v**0.25*mpmath.exp(v**0.25/3 + mpmath.sqrt(v)/2)*mpmath.gammainc(v, 0, v - v**0.75, regularized=True)
+    assert abs(near - mpmath.mpf(str(found.evalf(20)))) < 0.01
+    found = limit(sqrt(x)*exp(x*(1 - log(2)))*uppergamma(x, 2*x)/gamma(x), x, oo)
+    assert found == 1/sqrt(2*pi)
+    v = mpmath.mpf(4000)
+    near = mpmath.sqrt(v)*mpmath.exp(v*(1 - mpmath.log(2)))*mpmath.gammainc(v, 2*v, regularized=True)
+    assert abs(near - 1/mpmath.sqrt(2*mpmath.pi)) < 1e-3

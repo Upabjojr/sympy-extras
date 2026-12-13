@@ -519,7 +519,8 @@ class Limit(Expr):
 def _vanishes_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
     """Whether the sum ``e`` is proved to vanish identically next to
     ``z0`` on the side ``dir``: its value at a point on the way is 0 to
-    the precision (the test which costs little, passed by few sums), and
+    the precision, against its terms too (the test which costs little,
+    about 1 ms, passed by few sums), and
     then its closed form without hypergeometric functions is zero by the
     structure theorem (:func:`sympy_extras.simplify.structure.is_zero`,
     whose ``True`` is a proof) on an interval which ends at ``z0``.
@@ -538,18 +539,24 @@ def _vanishes_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
         return False
     step = Rational(1, 1000)
     if isinstance(z0, Infinity):
-        point: Expr = Integer(1000)
+        point: Expr = Integer(10)
         region = z > 8
     elif z0.is_number and z0.is_real is True and z0.is_finite is True:
         point = z0 + step if dir == '+' else z0 - step
         region = and_(z > z0, z < z0 + step*125) if dir == '+' else and_(z < z0, z > z0 - step*125)
     else:
         return False
-    try:
-        value = reliable_complex(e, 20, {z: point})
-    except (ValueError, TypeError, ZeroDivisionError, OverflowError):
-        return False
+    value = reliable_complex(e, 20, {z: point})
     if value is None or abs(value) > 1e-15:
+        return False
+    # small against its terms, not only small (exp(-x) + exp(-2*x) is not looked at further)
+    largest = 0.0
+    for term in e.args:
+        size = reliable_complex(term, 20, {z: point}) if isinstance(term, Expr) else None
+        if size is None:
+            return False
+        largest = max(largest, abs(size))
+    if largest == 0.0 or abs(value) > 1e-15*largest:
         return False
     closed = hyperexpand(e) if e.has(Hyper) else e
     if closed.has(Hyper) or closed.has(MeijerG) or closed.has(nan, zoo):
@@ -763,7 +770,7 @@ def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
     replaced (the leading terms may cancel)."""
     from sympy_extras._numeric import reliable_complex
     from sympy_extras.functions.elementary.exponential import log
-    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.gamma_functions import Gamma, gamma
     from sympy_extras.functions.special.hyper import Hyper
     from sympy_extras.functions.special.zeta_functions import PolyLog
     from .mul import Mul, mul
@@ -776,7 +783,7 @@ def _hypergeometric_equivalents(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optio
     waves = False
     for factor in Mul.make_args(e):
         base, exponent = factor.as_base_exp()
-        moving = _moving_gamma_equivalent(base, z, z0, dir)
+        moving = _moving_gamma_equivalent(base, z, z0, dir, e.has(Gamma))
         if moving is not None and not exponent.has(z) and exponent.is_real is True:
             factors.append(moving**exponent)
             replaced = True
@@ -852,7 +859,7 @@ def _is_exp_log(e: Expr, z: Symbol) -> bool:
     return False
 
 
-def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str, with_gamma: bool = False) -> Optional[Expr]:
     """A function equivalent to ``f`` as ``z`` tends to ``z0`` (the
     quotient tends to 1) when ``f`` is an incomplete gamma function
     ``lowergamma(a, w)`` or ``uppergamma(a, w)`` whose two arguments tend
@@ -873,6 +880,12 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
     w)`` ([DLMF]_ 13.6.5): ``hyper((1,), (x,), x)`` is equivalent to
     ``sqrt(pi*x/2)`` (its limit at infinity stayed unevaluated). ``None``
     for another function or when the limit is 0 or unknown.
+
+    ``with_gamma``: the tail as ``gamma(a)`` times an exp-log function
+    (Stirling's formula for the quotient), for an expression which has
+    gamma functions: ``gamma(a)`` cancels the one of the regularised
+    function, where Gruntz's algorithm took 12 s to compare ``(x - x**(3/
+    4))**x*exp(x**(3/4) - x)`` with ``gamma(x)``.
 
     References
     ==========
@@ -920,6 +933,9 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str) -> Optional
     if isinstance(tau, NegativeInfinity if lower else Infinity):
         # the tail: the integral of exp(-|w - a|*t) over (0, oo)
         equivalent = w**a*exp(-w)/(a - w if lower else w - a)
+        if with_gamma and kummer == 0:
+            # w**a*exp(-w)/gamma(a) is equivalent to sqrt(a/(2*pi))*exp(a - w + a*log(w/a))
+            equivalent = gamma(a)*sqrt(a/(2*pi))*exp(a - w + a*log(w/a))/(a - w if lower else w - a)
     else:
         share = (1 + erf(tau))/2 if lower else (1 - erf(tau))/2
         if share.is_positive is not True:

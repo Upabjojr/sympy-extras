@@ -4154,6 +4154,11 @@ remove public functions. Breaking changes are listed here when they happen.
   sqrt(t))/sqrt(t), t, 0, '+').doit()` took 19 s and returned
   `oo*(zoo*2**m*m/gamma(1 - m/2) + 2**m*sqrt(pi)/gamma(1/2 - m/2))`; it is
   `oo*sign(2**m/gamma(1/2 - m/2))` in under a second.
+- `limit` with the **tail of an incomplete gamma function** whose two
+  arguments tend to infinity, in an expression with gamma functions
+  (`limit(lowergamma(x, x - x**(3/4))/gamma(x), x, oo)`, 0): the tail is
+  written `gamma(a)` times an exp-log function (Stirling's formula), and
+  `gamma(a)` cancels: 12 s, now 1 s.
 - `limit` of a **sum which vanishes identically** next to the point is 0
   without the seven expansions which looked for its leading term
   (`limit(x*hyper((1/2, 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2, x, 1,
