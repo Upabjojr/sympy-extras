@@ -117,7 +117,7 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
     RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
 
-__all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider']
+__all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -1787,7 +1787,85 @@ def _within(solved: Set, region: Boolean, x: Symbol, ctx: _Context) -> Optional[
     inside = _region_set(region, x, ctx)
     if inside is None:
         return None
-    return [(true, intersection(solved, inside))]
+    return interval_cases(intersection(solved, inside))
+
+
+def _winning_end(first: Expr, first_open: bool, second: Expr, second_open: bool,
+                 lower: bool) -> list[tuple[Boolean, Expr, bool]]:
+    """The lower (upper) end of the intersection of two intervals from
+    their lower (upper) ends: the larger (smaller) one, an open one when
+    they are equal; by cases on the parameters when the order of the
+    ends is not known."""
+    if first == second:
+        return [(true, first, first_open or second_open)]
+    difference = as_expr(first - second) if lower else as_expr(second - first)
+    if difference.is_extended_positive is True:
+        return [(true, first, first_open)]
+    if difference.is_extended_negative is True:
+        return [(true, second, second_open)]
+    # at equal ends the open one is the end
+    at_equality = first_open or not second_open
+    if lower:
+        wins = _relation('>=' if at_equality else '>', first, second)
+        loses = _relation('<' if at_equality else '<=', first, second)
+    else:
+        wins = _relation('<=' if at_equality else '<', first, second)
+        loses = _relation('>' if at_equality else '>=', first, second)
+    return [(_parameter_statement(wins), first, first_open), (_parameter_statement(loses), second, second_open)]
+
+
+def interval_cases(s: Set) -> list[tuple[Boolean, Set]]:
+    """A set as sets under conditions on the parameters, with every
+    intersection of intervals with symbolic ends written as one
+    interval by cases on the order of the ends: ``Interval.open(a, oo)``
+    under ``a >= 0`` and ``Interval(0, oo)`` under ``a < 0`` for
+    ``Intersection(Interval(0, oo), Interval.open(a, oo))`` (an interval
+    whose lower end is above its upper end at some values of the
+    parameters is empty there). The members of a union separately;
+    another set as it is, under ``true``.
+
+    >>> from sympy_extras.core import Symbol, oo
+    >>> from sympy_extras.sets.sets import Intersection, Interval
+    >>> from sympy_extras.solvers.transcendental import interval_cases
+    >>> a = Symbol('a', real=True)
+    >>> interval_cases(Intersection(Interval(0, oo), Interval(a, oo, True, True)))
+    [(a < 0, Interval(0, oo)), (a >= 0, Interval.open(a, oo))]
+    """
+    if isinstance(s, SetUnion):
+        parts: list[tuple[Boolean, Set]] = []
+        for member in s.args:
+            parts.extend(interval_cases(_set(member)))
+        return parts
+    if not isinstance(s, Intersection) or not all(isinstance(member, Interval) for member in s.args):
+        return [(true, s)]
+    intervals = [member for member in s.args if isinstance(member, Interval)]
+    cases: list[tuple[Boolean, Expr, bool, Expr, bool]] = [
+        (true, intervals[0].start, intervals[0].left_open, intervals[0].end, intervals[0].right_open)]
+    for other in intervals[1:]:
+        met: list[tuple[Boolean, Expr, bool, Expr, bool]] = []
+        for condition, start, left_open, end, right_open in cases:
+            for below, low, low_open in _winning_end(start, left_open, other.start, other.left_open, True):
+                for above, high, high_open in _winning_end(end, right_open, other.end, other.right_open, False):
+                    both = and_(condition, below, above)
+                    if both is not false:
+                        met.append((both, low, low_open, high, high_open))
+        cases = met
+    found: list[tuple[Boolean, Set]] = []
+    for condition, start, left_open, end, right_open in cases:
+        try:
+            members = interval(start, end, left_open, right_open)
+        except ValueError:
+            return [(true, s)]
+        condition = _tidy(condition)
+        if isinstance(members, EmptySetClass) or condition is false:
+            continue
+        if start.is_infinite is not True and end.is_infinite is not True and condition is not true:
+            # an interval which is empty wherever its condition holds: (1, -a) under a > 0
+            ordered = _relation('<=' if not (left_open or right_open) else '<', start, end)
+            if _tidy(and_(condition, _parameter_statement(ordered))) is false:
+                continue
+        found.append((condition, members))
+    return found
 
 
 def _parameter_value(condition: Boolean) -> Optional[tuple[Symbol, Expr]]:

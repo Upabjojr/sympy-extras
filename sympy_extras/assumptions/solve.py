@@ -57,7 +57,8 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, No
     true)
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.numbers import Float, I, Integer, NegativeInfinity, Rational, number_from_fraction
-from sympy_extras.core.power import sqrt
+from sympy_extras.core.mul import Mul
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, abs_, im
@@ -286,6 +287,13 @@ def _solveset(formula: Boolean, x: Symbol, domain: Set) -> Set:
     if isinstance(formula, BooleanFalse):
         return EmptySet
     if isinstance(formula, And):
+        inequations = [a for a in formula.args if isinstance(a, Ne) and x in a.free_symbols]
+        others = [a for a in formula.args if isinstance(a, Boolean) and a not in inequations]
+        if inequations and others and formula.free_symbols - {x}:
+            # the inequations of the denominators at the solutions, as conditions on the parameters
+            apart = _apart_from(_intersect(*[_solveset(a, x, domain) for a in others]), inequations, x)
+            if apart is not None:
+                return apart
         return _intersect(*[_solveset(a, x, domain) for a in formula.args if isinstance(a, Boolean)])
     if isinstance(formula, Or):
         return union(*[_solveset(a, x, domain) for a in formula.args if isinstance(a, Boolean)])
@@ -327,6 +335,104 @@ def _rational_solutions(formula: Relational, x: Symbol, domain: Set) -> Optional
         result = complement(result, finite_set(*excluded))
         if not isinstance(result, (FiniteSet, EmptySetClass)):
             return None
+    return result
+
+
+def _never_zero(e: Expr) -> bool:
+    """Whether ``e`` is zero at no finite value of its symbols at which
+    it is defined, as far as its form shows it: a quotient with a
+    nonzero number for its numerator (``1/a``, ``a/(a - 1) - 1``), a
+    product or a positive rational power of such expressions
+    (``sqrt(1/a)``)."""
+    if e.is_zero is False:
+        return True
+    if isinstance(e, Mul):
+        return all(_never_zero(as_expr(factor)) for factor in e.args)
+    if isinstance(e, Pow):
+        if e.exp.is_negative is True and not e.base.has(Pow) and e.exp.is_number:
+            return True
+        if isinstance(e.exp, Rational) and e.exp.is_positive is True:
+            return _never_zero(as_expr(e.base))
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    from sympy_extras.core.function import expand
+    numerator = expand(fraction(together(e))[0])
+    return numerator.is_number and numerator.is_zero is False
+
+
+def _nonzero_statements(e: Expr) -> list[Boolean]:
+    """``Ne(e, 0)`` as inequations of the factors of ``e`` which can
+    vanish, a factor which is linear in its one symbol as the value the
+    symbol is not: ``Ne(a, 0)`` and ``Ne(a, 1)`` for ``a**2 - a``."""
+    from sympy_extras.polys.polytools import factor
+    factored = attempt(lambda: factor(e), settings.timeout, native=True)
+    statements: list[Boolean] = []
+    for part in Mul.make_args(e if factored is None else factored):
+        base = as_expr(part)
+        while isinstance(base, Pow) and isinstance(base.exp, Integer) and base.exp.is_positive is True:
+            base = as_expr(base.base)
+        if _never_zero(base):
+            continue
+        pinned = _pinned_value(Eq(base, Integer(0)))
+        statement: Boolean = Ne(base, Integer(0)) if pinned is None else Ne(pinned[0], pinned[1])
+        if statement not in statements:
+            statements.append(statement)
+    return statements
+
+
+def _apart_from(solved: Set, inequations: Sequence[Ne], x: Symbol) -> Optional[Set]:
+    """The elements of a set of solutions at which the inequations in
+    the unknown hold (those of the denominators of an equation): an
+    element at which they fail at no value of the parameters as it is
+    (``1/a`` for ``1/x = a``, which is never ``0``), another one under
+    the inequations written at it (``a`` under ``Ne(a, 1)`` for
+    ``(x**2 - a**2)/(x - 1) = 0``); for a finite set, and for unions and
+    sets under conditions on the parameters of such sets, ``None`` for
+    another set. (These were ``ConditionSet(x, Ne(x, 0),
+    Intersection(Complexes, {1/a}))``: a condition on the unknown.)"""
+    if isinstance(solved, EmptySetClass):
+        return solved
+    if isinstance(solved, SetUnion):
+        parts: list[Set] = []
+        for member in solved.sets:
+            part = _apart_from(_as_set(member), inequations, x)
+            if part is None:
+                return None
+            parts.append(part)
+        return union(*parts)
+    if isinstance(solved, ConditionSet):
+        if solved.sym != x or x in solved.condition.free_symbols:
+            return None
+        inner = _apart_from(solved.base_set, inequations, x)
+        return None if inner is None else condition_set(x, solved.condition, inner)
+    if not isinstance(solved, FiniteSet):
+        return None
+    kept: list[Expr] = []
+    conditional: list[tuple[Boolean, Expr]] = []
+    for solution in solved.elements:
+        statements: list[Boolean] = []
+        for inequation in inequations:
+            try:
+                difference = as_expr(inequation.lhs - inequation.rhs)._xreplace_evaluated({x: solution})
+            except TypeError:
+                return None
+            if not isinstance(difference, Expr) or difference.has(x) or difference.is_finite is False:
+                return None
+            if difference == 0:
+                statements.append(false)
+            elif not _never_zero(difference):
+                statements.extend(_nonzero_statements(difference))
+        where = and_(*statements)
+        if where is true:
+            kept.append(solution)
+        elif where is not false:
+            conditional.append((where, solution))
+    result: Set = finite_set(*kept) if kept else EmptySet
+    seen: list[Boolean] = []
+    for where, _ in conditional:
+        if where not in seen:
+            seen.append(where)
+            result = union(result, condition_set(x, where, finite_set(*[e for w, e in conditional if w == where])))
     return result
 
 
@@ -436,7 +542,10 @@ def _real_condition(e: Expr, facts: Facts) -> Optional[Boolean]:
     found = radical_real_condition(as_expr(e._xreplace_evaluated(forward)))
     if found is None:
         return None
-    return to_boolean(found._xreplace_evaluated(back))
+    # (the inequalities as statements which no value of the parameters makes an error of the core:
+    # 1/a >= 0 for sqrt(1/a) was one at a = 0, zoo >= 0)
+    from sympy_extras.solvers.transcendental import _parameter_statement
+    return to_boolean(_parameter_statement(found)._xreplace_evaluated(back))
 
 
 def _real_where(e: Expr, x: Symbol, condition: Boolean, facts: Facts) -> Optional[Boolean]:
@@ -513,7 +622,7 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optio
     statements: list[Boolean] = []
     for c in conjuncts(condition):
         if x not in c.free_symbols:
-            statements.append(c)
+            statements.append(to_boolean(c._xreplace_evaluated(forward)))
             continue
         statement: Boolean
         if isinstance(c, (Gt, Ge, Lt, Le)):
@@ -539,8 +648,13 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optio
             return None
         if statement.has(x):
             return None
-        statements.append(to_boolean(statement._xreplace_evaluated(back)))
+        statements.append(statement)
     found = and_(*statements)
+    if found is not true and found is not false:
+        # ((c > 0) & (c < 1) for (c > 0) & (c - 1 < 0), a > 1 for (a > 0) & (a*(1 - a) < 0))
+        from sympy_extras.solvers.transcendental import _tidy
+        found = _tidy(found)
+    found = to_boolean(found._xreplace_evaluated(back))
     if found is true or found is false:
         return found
     # (the statements on real and imaginary parts are not read by the facts, and cost seconds there)
@@ -631,7 +745,7 @@ def _same_number(first: Basic, second: Basic) -> bool:
 
 
 def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, facts: Facts,
-                   formula: Boolean = true, real: bool = False, on_parameters: bool = True) -> Set:
+                   formula: Boolean = true, real: bool = False) -> Set:
     """Keep the elements at which the condition holds, and put the
     undecided ones in a :class:`~sympy_extras.sets.conditionset.ConditionSet`.
     Elements at which the solved formula itself provably fails (SymPy's
@@ -664,12 +778,12 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
                 kept.append(e)
         elif value is None:
             where = _real_where(e, x, condition, facts)
-            if where is None and on_parameters:
+            if where is None:
                 # the assumptions on the unknown at the candidate, as a condition on the parameters (the
                 # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
-                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a). Not when a domain
-                # is given (``on_parameters``): the definite integrals read the candidates under the bounds
-                # of their range there, ConditionSet(x, (x > 0) & (x < 1), {c}) over the reals
+                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a), with a domain
+                # given too (they were kept under the statements on the unknown there, for the definite
+                # integrals, which read the conditions on the parameters now)
                 where = _condition_at(condition, x, e, facts)
             if where is None:
                 undecided.append(e)
@@ -677,6 +791,7 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
                 kept.append(e)
             elif where is not false:
                 conditional.append((where, e))
+    conditional = _at_pinned_values(conditional, kept)
     result: Set = finite_set(*kept) if kept else EmptySet
     seen: list[Boolean] = []
     for where, _ in conditional:
@@ -686,6 +801,55 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     if undecided:
         result = union(result, condition_set(x, condition, finite_set(*undecided)))
     return result
+
+
+def _pinned_value(where: Boolean) -> Optional[tuple[Symbol, Expr]]:
+    """The parameter and its value for an equation which is linear in
+    its one symbol with numbers for coefficients: ``(c, 0)`` for
+    ``Eq(-sqrt(3)*c/2, 0)``."""
+    if not isinstance(where, Eq):
+        return None
+    difference = as_expr(where.lhs - where.rhs)
+    symbols = _sorted_symbols(difference.free_symbols)
+    if len(symbols) != 1 or len(difference.free_symbols) != 1:
+        return None
+    parameter = symbols[0]
+    from sympy_extras.core.function import expand
+    constant = as_expr(difference.subs(parameter, Integer(0)))
+    slope = as_expr(expand(as_expr(difference.subs(parameter, Integer(1))) - constant))
+    if not slope.is_number or slope.is_zero is not False or constant.has(parameter):
+        return None
+    if expand(difference - slope*parameter - constant) != 0:
+        return None
+    return parameter, as_expr(expand(-constant/slope))
+
+
+def _at_pinned_values(conditional: Sequence[tuple[Boolean, Expr]], kept: Sequence[Expr]) -> list[tuple[Boolean, Expr]]:
+    """The candidates under conditions, those under a condition which is
+    one value of a parameter written at that value (``Eq(c, 0)`` and
+    ``0`` for ``c*(-1/2 + sqrt(3)*I/2)`` under ``Eq(sqrt(3)*c/2, 0)``),
+    without those which a candidate kept for every value of the
+    parameters gives there (``c`` at ``c = 0``: the real solutions of
+    ``x**3 = c**3`` are ``{c}``)."""
+    found: list[tuple[Boolean, Expr]] = []
+    for where, e in conditional:
+        pinned = _pinned_value(where)
+        if pinned is None:
+            found.append((where, e))
+            continue
+        parameter, value = pinned
+        try:
+            there = as_expr(e.subs(parameter, value))
+            others = [as_expr(k.subs(parameter, value)) for k in kept]
+        except (TypeError, ValueError):
+            found.append((where, e))
+            continue
+        if there.is_finite is False or any(other == there for other in others):
+            continue
+        statement = (to_boolean(Eq(parameter, value)), there)
+        if statement not in found:
+            found.append(statement)
+    return found
 
 
 def _real_and_imaginary_parts(e: Expr, facts: Facts) -> Optional[tuple[Expr, Expr]]:
@@ -738,24 +902,92 @@ def _numeric_root(instance: Boolean) -> Truth:
 
 
 def _restrict(result: Set, x: Symbol, condition: Boolean, facts: Facts, formula: Boolean = true,
-              real: bool = False, on_parameters: bool = True) -> Set:
+              real: bool = False) -> Set:
     """Restrict a solution set to the values satisfying the condition (and
     check the finite candidates against the solved formula)."""
     if isinstance(result, FiniteSet):
-        return _filter_finite(list(result.elements), x, condition, facts, formula, real, on_parameters)
+        return _filter_finite(list(result.elements), x, condition, facts, formula, real)
     if isinstance(result, SetUnion):
-        return union(*[_restrict(a, x, condition, facts, formula, real, on_parameters) for a in result.sets])
+        return union(*[_restrict(a, x, condition, facts, formula, real) for a in result.sets])
     if isinstance(result, Intersection):
-        return _intersect(*[_restrict(a, x, condition, facts, formula, real, on_parameters) for a in result.sets])
+        return _intersect(*[_restrict(a, x, condition, facts, formula, real) for a in result.sets])
+    if isinstance(result, ConditionSet) and result.sym == x and x not in result.condition.free_symbols:
+        # solutions under a condition on the parameters (those of an equation solved by cases, of a rational
+        # equation beside the roots of its denominator): the condition stays, joined with those of the
+        # solutions (ConditionSet(x, a >= 0, Intersection({sqrt(a)}, Interval.open(1, oo))) was returned
+        # for x*Abs(x) = a under x > 1)
+        return _joined(x, result.condition, _restrict(result.base_set, x, condition, facts, formula, real), facts)
     if condition is true:
         return result
     if isinstance(result, EmptySetClass):
         return result
-    if condition.free_symbols <= {x} and x in facts.real:
-        polynomial = to_polynomial(condition, facts.real)
+    if condition.free_symbols <= {x} and (x in facts.real or real):
+        polynomial = to_polynomial(condition, facts.real | {x})
         if polynomial is not None:
-            return _intersect(result, _radicals(_solution_set(polynomial, x)))
+            return _by_interval_cases(x, _intersect(result, _radicals(_solution_set(polynomial, x))), facts)
     return condition_set(x, condition, result)
+
+
+def _by_interval_cases(x: Symbol, result: Set, facts: Facts) -> Set:
+    """A set with every intersection of intervals with symbolic ends as
+    intervals under conditions on the parameters
+    (:func:`~sympy_extras.solvers.transcendental.interval_cases`:
+    ``Intersection(Interval.open(a, oo), Interval.open(1, oo))`` is
+    ``Interval.open(a, oo)`` under ``a >= 1`` and ``Interval.open(1,
+    oo)`` under ``a < 1``), the symbols which the facts make real taken
+    for real numbers."""
+    if not result.has(Intersection):
+        return result
+    from sympy_extras.solvers.transcendental import interval_cases
+    forward, back = _signed_stand_ins(result.free_symbols, facts)
+    cases = interval_cases(_as_set(result._xreplace_evaluated(forward)))
+    return union(*[condition_set(x, to_boolean(where._xreplace_evaluated(back)), _as_set(members._xreplace_evaluated(back)))
+                   for where, members in cases])
+
+
+def _tidied(condition: Boolean, facts: Facts) -> Boolean:
+    """A condition on the parameters tidied
+    (:func:`~sympy_extras.solvers.transcendental._tidy`: ``a > 1`` for
+    ``(a >= 0) & (a - 1 > 0)``, ``false`` for a contradiction), the
+    symbols which the facts make real taken for real numbers."""
+    from sympy_extras.solvers.transcendental import _parameter_statement, _tidy
+    forward, back = _signed_stand_ins(condition.free_symbols, facts)
+    try:
+        tidied = _tidy(_parameter_statement(to_boolean(condition._xreplace_evaluated(forward))))
+    except TypeError:
+        return condition
+    return to_boolean(tidied._xreplace_evaluated(back))
+
+
+def _joined(x: Symbol, outer: Boolean, inner: Set, facts: Facts) -> Set:
+    """``ConditionSet(x, outer, inner)`` for a condition on the
+    parameters, joined with the conditions on the parameters of the
+    parts of ``inner`` and tidied (:func:`_tidied`), without the
+    intervals which are empty wherever the condition holds
+    (``Interval.open(1, -a)`` under ``a > 0``)."""
+    if isinstance(inner, SetUnion):
+        return union(*[_joined(x, outer, _as_set(part), facts) for part in inner.sets])
+    if isinstance(inner, ConditionSet) and inner.sym == x and x not in inner.condition.free_symbols:
+        both = _tidied(and_(outer, inner.condition), facts)
+        return _joined(x, both, inner.base_set, facts)
+    if isinstance(inner, Interval) and inner.start.is_infinite is not True and inner.end.is_infinite is not True \
+            and x not in outer.free_symbols:
+        ordered = Le(inner.start, inner.end) if not (inner.left_open or inner.right_open) else Lt(inner.start, inner.end)
+        try:
+            if _tidied(and_(outer, ordered), facts) is false:
+                return EmptySet
+        except TypeError:
+            pass
+    return condition_set(x, outer, inner)
+
+
+def _by_cases_of(formula: Boolean, x: Symbol) -> bool:
+    """Whether the formula has a function of the unknown defined by
+    cases (``Abs``, ``sign``, ``Max``, ``Min``, ``Heaviside``,
+    ``Piecewise``), which the transcendental solver solves on the
+    regions of the real line."""
+    from sympy_extras.solvers.transcendental import _case_function
+    return _case_function(formula, x) is not None
 
 
 def _solution_set(formula: Boolean, x: Symbol) -> Set:
@@ -815,9 +1047,9 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
             settings.timeout, native=True)
         if transcendental is not None:
             transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
-            if polynomial_on_x is not true:
-                transcendental = _intersect(transcendental, _radicals(_solution_set(polynomial_on_x, x)))
-            return _restrict(transcendental, x, true, facts, formula, real=True)
+            # (the statements on the unknown at the solutions with parameters as conditions on them:
+            # x*Abs(x) = a under x > 1 and a > 0 was Intersection({sqrt(a)}, Interval.open(1, oo)))
+            return _restrict(transcendental, x, on_x, facts, formula, real=True)
     # the parameters carry their assumptions while the equations are
     # solved; with parameters they are solved over the complex numbers and
     # the membership in the domain is decided afterwards
@@ -835,8 +1067,10 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
     if parameters and not isinstance(dom, ComplexesClass):
         ordered_condition = any(isinstance(c, (Gt, Lt, Ge, Le)) for c in conjuncts(condition))
         ordered_formula = any(isinstance(a, (Gt, Lt, Ge, Le)) for a in formula.atoms(Relational))
-        if isinstance(dom, RealsClass) and ordered_formula:
-            # an inequality only makes sense between real numbers
+        if isinstance(dom, RealsClass) and (ordered_formula or _by_cases_of(abstracted, x)):
+            # an inequality only makes sense between real numbers; an equation with Abs, sign, Max, Min of
+            # the unknown is solved by cases over the reals (x*Abs(x) = a under x > 1 was a ConditionSet of
+            # the equation)
             solving_domain = Reals
         else:
             solving_domain = Complexes
@@ -857,11 +1091,10 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         if periodic is not None:
             # the conditions on the unknown which are not a region of the
             # real line (an integrality) are applied as for any answer
-            return _restrict(periodic, x, condition, facts, formula, real=True, on_parameters=domain is None)
+            return _restrict(periodic, x, condition, facts, formula, real=True)
     result = _solveset(abstracted, x, solving_domain)
     result = _as_set(result._xreplace_evaluated(back_symbols))
-    restricted = _restrict(result, x, condition, facts, formula, real=dom.is_subset(Reals) is True,
-                           on_parameters=domain is None)
+    restricted = _restrict(result, x, condition, facts, formula, real=dom.is_subset(Reals) is True)
     if not parameters and restricted.has(ConditionSet) and dom.is_subset(Reals) is True:
         # no closed form: the real roots are isolated instead
         isolated = attempt(lambda: _isolated(formula, x, facts, dom), settings.timeout, native=True)
@@ -1641,7 +1874,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     a solution with parameters is a real number for some values of them
     only: it comes under the exact condition where one root tells it
     (``ConditionSet(x, a >= 0, {-sqrt(a), sqrt(a)})`` for ``x**2 = a``),
-    and in ``Intersection({...}, Reals)`` otherwise. As with SymPy's
+    under the statement that it is real otherwise (a solution which is
+    real at one value of a parameter only, where another solution gives
+    it, is left out: the real solutions of ``x**3 = c**3`` are
+    ``{c}``). As with SymPy's
     ``solve``, the finitely many solutions
     contradicting the flags of an unknown (``Symbol('k', integer=True)``)
     are dropped: ``pi*k = 1`` has no solution for an integer ``k``. A
@@ -1656,10 +1892,16 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     parameters are numbers); so are the points of a system, and the
     solutions at which the assumptions on the unknown given as
     statements are not decided (``solve(x**2 - a, x, x > 0)`` is
-    ``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})``; with
-    a ``domain`` given they stay under the statements on the unknown,
-    ``ConditionSet(x, (x > 0) & (x < 1), {c})``, the form which the
-    definite integrals read). The
+    ``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})``, and
+    with ``domain=Reals``, where the parameters are real numbers,
+    ``ConditionSet(x, a > 0, {sqrt(a)})``). A solution of an equation
+    with denominators comes under the condition that it is no root of
+    them, where it is one at some values of the parameters
+    (``ConditionSet(x, Ne(a, 1), {a})`` beside ``ConditionSet(x, Ne(a,
+    -1), {-a})`` for ``(x**2 - a**2)/(x - 1) = 0``). An intersection of
+    intervals with symbolic ends is written by cases on their order
+    (``Abs(x) > a`` over the reals is ``Interval.open(a, oo)`` under
+    ``a >= 0``, ``Interval(0, oo)`` under ``a < 0``, ...). The
     points of ``nonlinsolve`` are substituted back in the
     equations: a polynomial system with rational coefficients which they
     do not satisfy (``nonlinsolve`` leaves free an unknown it cannot solve

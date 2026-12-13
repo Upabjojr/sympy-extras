@@ -144,8 +144,21 @@ def test_real_candidates_of_the_solution_sets_over_the_reals() -> None:
     from sympy_extras.assumptions.solve import solve
     from sympy_extras.integrals.antiderivative import real_candidates, singularities
     from sympy_extras.sets import Reals
-    assert real_candidates(solve(x**3 - c**3, x, None, domain=Reals), x) == [
-        c, c * (Rational(-1, 2) - sqrt(3) * I / 2), c * (Rational(-1, 2) + sqrt(3) * I / 2)]
+    # (the solver answers {c} now: the complex cube roots are real at c = 0 only, where they are c; the
+    # list is that of the finite set, one element)
+    assert real_candidates(solve(x**3 - c**3, x, None, domain=Reals), x) == [c]
+    # the candidates under conditions on the parameters, of the statements on the unknown too: these were
+    # ConditionSet(x, (x > 0) & (x < 1), {c}) with a domain given, and are under (c > 0) & (c < 1) now
+    from sympy_extras.sets.conditionset import ConditionSet
+    under_bounds = solve(x - c, x, [x > 0, x < 1], domain=Reals)
+    assert isinstance(under_bounds, ConditionSet) and x not in under_bounds.condition.free_symbols
+    assert real_candidates(under_bounds, x) == [c]
+    assert real_candidates(ConditionSet(x, c > 0, ConditionSet(x, c < 1, under_bounds.base_set)), x) == [c]
+    from sympy_extras.integrals.definite import _candidate_points
+    assert _candidate_points(under_bounds, x, Integer(0), Integer(1)) == [c]
+    both = solve((x - c) * (x - 2 * c), x, [x > 0, x < 1], domain=Reals)
+    listed = _candidate_points(both, x, Integer(0), Integer(1))
+    assert listed is not None and set(listed) == {c, 2 * c}
     assert real_candidates(solve(x**2 - c, x, None, domain=Reals), x) == [-sqrt(c), sqrt(c)]
     assert real_candidates(solve(x**2 - 4, x, None, domain=Reals), x) == [Integer(-2), Integer(2)]
     assert real_candidates(Reals, x) is None

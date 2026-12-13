@@ -148,3 +148,17 @@ def test_agrees_with_the_face() -> None:
     native = asymptotic_integral(exp(-t*x)*sqrt(1 + x), x, 0, oo, t, order=2)
     face = asymptotic_sympy.asymptotic_integral(sympy.exp(-T*X)*sympy.sqrt(1 + X), X, 0, sympy.oo, T, order=2)
     assert native is not None and face is not None and from_sympy(face) == native and to_sympy(native) == face
+
+
+def test_stationary_points_under_conditions_on_the_parameters() -> None:
+    # the solver gives a zero with a parameter under the bounds of the range at the zero (ConditionSet(x,
+    # (c > 0) & (c < 1), {c})): its candidates are read and placed against the range again, and nothing
+    # is listed when the position (or, on the whole line, whether the zero is real) is not decided
+    from sympy_extras.integrals.asymptotic import _stationary_points
+    x, c = Symbol('x'), Symbol('c')
+    zero, one = Integer(0), Integer(1)
+    assert _stationary_points((x - c)**2, x, zero, one, [c > 0, c < 1]) == [c]
+    assert _stationary_points((x - c)**2, x, zero, one, [c > 2]) == []
+    assert _stationary_points((x - c)**2, x, zero, one, None) is None
+    assert _stationary_points(x**3/3 - c*x, x, -oo, oo, None) is None
+    assert _stationary_points(x**3/3 - c*x, x, zero, oo, [c > 0]) == [sqrt(c)]

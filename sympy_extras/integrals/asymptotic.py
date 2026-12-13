@@ -376,9 +376,17 @@ def _stationary_points(h: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assump
         return None
     if isinstance(zeros, EmptySetClass):
         return []
-    if not isinstance(zeros, FiniteSet):
+    # (with the zeros which the solver gives under a condition on the parameters, the bounds at the
+    # zero: their position is decided again here, None when it is not)
+    from .antiderivative import real_candidates
+    candidates = real_candidates(zeros, x)
+    if candidates is None:
         return None
-    return _points_in(list(zeros.elements), a, b, assumptions)
+    if not isinstance(zeros, FiniteSet) and a == -oo and b == oo \
+            and any(p.is_extended_real is not True for p in candidates):
+        # (on the whole line no bound tells that a zero under a condition is a real number)
+        return None
+    return _points_in(candidates, a, b, assumptions)
 
 
 def _first_nonzero_derivative(h: Expr, x: Symbol, x0: Expr, start: int,

@@ -99,14 +99,25 @@ comes under the condition on the parameters that the assumptions hold at
 it, whether they are statements (`x > 0`) or flags of the symbol
 (`positive`, `integer`, `prime`, ...), for one unknown and for the points
 of a system. SymPy's `solve` keeps `-sqrt(a)` and `sqrt(a)` for a
-positive unknown, for every `a`. (With a `domain` given, the candidates
-stay under the statements on the unknown, `ConditionSet(x, (x > 0) & (x <
-1), {c})`: the definite integrals read this form.)
+positive unknown, for every `a`. With a `domain` given the form is the
+same (over the reals the parameters are real numbers, and the conditions
+are written for them). A solution of an equation with denominators which
+is a root of one of them at some values of the parameters comes under
+the condition that it is none.
 
 ```python
 >>> from sympy import Symbol, Eq, Abs
+>>> from sympy.abc import c
 >>> solve(x**2 - a, x, x > 0)
 ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {sqrt(a)})
+>>> solve(x**2 - a, x, x > 0, domain=S.Reals)
+ConditionSet(x, a > 0, {sqrt(a)})
+>>> solve(x - c, x, (x > 0) & (x < 1), domain=S.Reals)
+ConditionSet(x, (c > 0) & (c < 1), {c})
+>>> solve(1/x - a, x, x > 0)
+ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), {1/a})
+>>> solve((x**2 - a**2)/(x - 1), x)
+Union(ConditionSet(x, Ne(a, -1), {-a}), ConditionSet(x, Ne(a, 1), {a}))
 >>> p = Symbol('p', prime=True)
 >>> solve(Eq(p**2, a), p)
 ConditionSet(p, Eq(im(a), 0) & (re(a) > 0) & Q.prime(sqrt(a)) & Contains(sqrt(a), Integers), {sqrt(a)})
@@ -126,6 +137,21 @@ under the condition on the parameters that it lies in its region:
 Union(ConditionSet(x, Eq(a, 0), Interval.open(-oo, 0)), ConditionSet(x, a >= 0, {a/2}))
 >>> solve(Eq(x*Abs(x), a), x, domain=S.Reals)
 Union(ConditionSet(x, a >= 0, {sqrt(a)}), ConditionSet(x, a < 0, {-sqrt(-a)}))
+>>> solve(Eq(x*Abs(x), a), x, x > 1, domain=S.Reals)
+ConditionSet(x, a > 1, {sqrt(a)})
+
+```
+
+An inequality solved by cases meets intervals whose ends are parameters:
+the intersection is one interval by cases on the order of the ends (an
+interval whose lower end is above its upper end at some values of the
+parameters is empty there, as `Interval.Ropen(1, a + 1)` for `a <= 0`):
+
+```python
+>>> solve(Abs(x) > a, x, domain=S.Reals)
+Union(ConditionSet(x, a >= 0, Interval.open(a, oo)), ConditionSet(x, a <= 0, Interval.open(-oo, 0)), ConditionSet(x, a > 0, Interval.open(-oo, -a)), ConditionSet(x, a < 0, Interval(0, oo)))
+>>> solve(Abs(x - 1) < a, x, domain=S.Reals)
+Union(Interval.Ropen(1, a + 1), Interval.open(1 - a, 1))
 
 ```
 
