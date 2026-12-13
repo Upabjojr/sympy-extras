@@ -6742,6 +6742,49 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
             }
         }
+        "solution_checks" => {
+            // (op, ...): the checks of solutions of differential equations of
+            // solvers/_special_values and solvers/abel; booleans as true/false,
+            // None as NONE; a point is a Tuple of Tuple(symbol, value)
+            use sympy_extras_core::solvers::{abel as ab, ode_cases as oc};
+            let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+            let boolean = |b: bool| sympy_extras_core::core::logic::boolean(b);
+            let point = |t: &Basic| -> Vec<(Basic, Basic)> {
+                t.args()
+                    .iter()
+                    .map(|kv| (kv.args()[0].clone(), kv.args()[1].clone()))
+                    .collect()
+            };
+            match a[0].to_string().as_str() {
+                "contiguous_bessel" => oc::contiguous_bessel(&a[1]).map_err(e)?,
+                "proved_identically_zero" => boolean(oc::proved_identically_zero(&a[1], 10.0).map_err(e)?),
+                "zero_at_samples" => match oc::zero_at_samples(&a[1], &a[2]).map_err(e)? {
+                    Some(b) => boolean(b),
+                    None => none(),
+                },
+                "vanishes_numerically" => boolean(oc::vanishes_numerically(&a[1], &a[2]).map_err(e)?),
+                "solves" => boolean(oc::solves(&a[1], &a[2], &a[3]).map_err(e)?),
+                "defines_solution" => {
+                    let c = a[2].args();
+                    let coefficients: ab::Coefficients = (c[0].clone(), c[1].clone(), c[2].clone(), c[3].clone());
+                    boolean(ab::defines_solution(&a[1], &coefficients, &a[3], &a[4], &a[5]).map_err(e)?)
+                }
+                "defines_exactly" => boolean(ab::defines_exactly(&a[1], &a[2], &a[3], &a[4], &a[5]).map_err(e)?),
+                "defines_numerically" => {
+                    boolean(ab::defines_numerically(&a[1], &a[2], &a[3], &a[4], &a[5]).map_err(e)?)
+                }
+                "isolated_constant" => ab::isolated_constant(&a[1], &a[2], &a[3])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "radical_as_variable" => ab::radical_as_variable(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                "level_curves_agree" => boolean(ab::level_curves_agree(&a[1], &a[2], &a[3], &a[4]).map_err(e)?),
+                "agree_at" => match ab::agree_at(&a[1], &a[2], &point(&a[3])) {
+                    Some(b) => boolean(b),
+                    None => none(),
+                },
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
         "special_values" => {
             // (op, ...): points (value, Tuple(params), Tuple(assumptions)) -> Tuple of points;
             // condition (c) -> point or NONE; equality (value, Tuple(params)); undefined (e, point);
