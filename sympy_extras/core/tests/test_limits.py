@@ -944,3 +944,41 @@ def test_tail_of_a_regularised_incomplete_gamma_function_is_fast() -> None:
     v = mpmath.mpf(4000)
     near = mpmath.sqrt(v)*mpmath.exp(v*(1 - mpmath.log(2)))*mpmath.gammainc(v, 2*v, regularized=True)
     assert abs(near - 1/mpmath.sqrt(2*mpmath.pi)) < 1e-3
+
+
+def test_hurwitz_zeta_where_its_second_argument_tends_to_a_nonpositive_integer() -> None:
+    # limit(zeta(2, x), x, 0, '+') stayed a Limit: zeta(s, a) = sum((a + k)**(-s), k = 0 ... n) + zeta(s, a + n
+    # + 1) (DLMF 25.11.3) has the singular term (a + n)**(-s) apart where a tends to -n
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi
+    from sympy_extras.core.coreerrors import UnknownSignError
+    from sympy_extras.functions import zeta
+    from sympy.testing.pytest import raises
+    x = Symbol('x')
+    half = Rational(1, 2)
+    assert limit(zeta(2, x), x, 0, '+') == oo and limit(zeta(2, x), x, 0, '-') == oo
+    assert limit(zeta(3, x), x, 0, '+') == oo and limit(zeta(3, x), x, 0, '-') == -oo
+    assert limit(zeta(half, x), x, 0, '+') == oo
+    assert limit(x**2*zeta(2, x), x, 0, '+') == 1 and limit(x**Rational(3, 2)*zeta(Rational(3, 2), x), x, 0, '+') == 1
+    assert limit(zeta(2, x) - 1/x**2, x, 0, '+') == pi**2/6
+    assert limit((zeta(2, x) - 1/x**2 - pi**2/6)/x, x, 0, '+') == -2*zeta(3)
+    assert limit(zeta(2, x), x, -1, '+') == oo and limit(zeta(3, x), x, -2, '-') == -oo
+    assert limit(zeta(2, x) - 1/(x + 1)**2, x, -1, '+') == 1 + pi**2/6
+    assert limit(zeta(2, x**2), x, 0, '+') == oo
+    # no singular term for re(s) < 0, and none away from the non-positive integers
+    assert limit(zeta(-half, x), x, 0, '+') == zeta(-half)
+    assert limit(zeta(2, x), x, half, '+') == zeta(2, half)
+    # zeta(1, a) is infinite whatever a: the position of the order with respect to 1 is asked for
+    raises(UnknownSignError, lambda: limit(zeta(Symbol('s'), x), x, 0, '+'))
+    mpmath.mp.dps = 50
+    try:
+        h = mpmath.mpf(10)**-12
+        assert mpmath.zeta(2, h) > 10**23 and mpmath.zeta(2, -h) > 10**23 and mpmath.zeta(3, -h) < -10**35
+        assert abs(mpmath.zeta(2, h)*h**2 - 1) < 1e-20
+        assert abs(mpmath.zeta(2, h) - 1/h**2 - mpmath.pi**2/6) < 1e-11
+        assert abs((mpmath.zeta(2, h) - 1/h**2 - mpmath.pi**2/6)/h + 2*mpmath.zeta(3)) < 1e-10
+        assert abs(mpmath.zeta(2, -1 + h) - 1/h**2 - 1 - mpmath.pi**2/6) < 1e-11
+        assert mpmath.zeta(3, -2 - h) < -10**35
+        assert abs(mpmath.zeta(-0.5, h) - mpmath.zeta(-0.5)) < 1e-5
+    finally:
+        mpmath.mp.dps = 15

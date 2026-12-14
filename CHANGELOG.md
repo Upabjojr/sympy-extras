@@ -4152,6 +4152,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `sympy_extras.assumptions.limits.limit`: **a comparison of a parameter
+  with a number other than 0 reaches the core**. `limit(polylog(a, x), x,
+  1, '-')` stayed a `Limit` (the core asks for the sign of `re(a) - 1`,
+  and a dummy of a known sign does not carry `a > 1`): in the cases the
+  parameter is written `a = 1 + q`, `a = 1 - q` with a positive dummy
+  `q`, and the result is `Piecewise((zeta(a), a > 1), (oo, True))`;
+  `lerchphi(x, a, b)` likewise. The case `Eq(a - 1, 0)` substitutes the
+  value. A piece is checked at points which the assumptions allow only,
+  `oo*sign(u)` where `u` vanishes is an unevaluated limit and no longer
+  `nan` (`limit(x/gamma(a), x, oo)` at `a = 0, -1, ...`), and
+  `zeta(s, a)` is known to be positive for `s > 1`, `a > 0`.
+  Still unevaluated: a parameter between two numbers (`0 < a < 1`).
+- `limit(zeta(2, x), x, 0, '+')` stayed a `Limit`, and `limit(zeta(a,
+  x), x, 0, '+')` was `zeta(a, 0)`: where the second argument of the
+  Hurwitz zeta function tends to a non-positive integer `-n` the terms
+  `(a + k)**(-s)` are taken apart (DLMF 25.11.3). The limits are `oo`,
+  `limit(zeta(2, x) - 1/x**2, x, 0, '+')` is `pi**2/6`; with a symbolic
+  order the core raises `UnknownSignError` (the sign of `s - 1`) and the
+  limit under assumptions makes the cases.
 - **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
   `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and
   `limit(polylog(a, x), x, 1, '-')` was `zeta(a)` for any symbol `a`: the
