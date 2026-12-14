@@ -252,14 +252,28 @@ fn partial_quotients(a: &Int, b: &Int, limit: &Int, digits: usize) -> PolyResult
     }
 }
 
-/// The partial quotients up to `limit`, at enough digits that doubling them
-/// changes nothing.
+/// The digits at which the partial quotients are given up (they start at
+/// three times the digits of the bound, plus 60) (`_MAX_QUOTIENT_DIGITS`).
+const MAX_QUOTIENT_DIGITS: usize = 1 << 16;
+
+/// [`partial_quotients`] with digits enough for them: the same at twice the
+/// digits. `ArithmeticError` when they are not settled at
+/// [`MAX_QUOTIENT_DIGITS`] digits (the loop had no end: each round doubles
+/// the digits and the cost of the logarithms with them)
+/// (`_settled_quotients`).
 fn stable_partial_quotients(a: &Int, b: &Int, limit: &Int) -> PolyResult<Vec<Int>> {
-    let mut digits: usize = 3 * decimal_length(limit) + 60;
+    let start: usize = 3 * decimal_length(limit) + 60;
+    let mut digits: usize = start;
     let mut quotients: Vec<Int> = partial_quotients(a, b, limit, digits)?;
     while quotients != partial_quotients(a, b, limit, 2 * digits)? {
         // not enough digits for these partial quotients
         digits *= 2;
+        if digits > MAX_QUOTIENT_DIGITS.max(8 * start) {
+            return Err(arithmetic_error(format!(
+                "the partial quotients of log({})/log({}) are not settled at {} digits",
+                b, a, digits
+            )));
+        }
         quotients = partial_quotients(a, b, limit, digits)?;
     }
     Ok(quotients)
@@ -693,6 +707,16 @@ mod tests {
 
     fn p(a: i64, b: i64, c: i64, r: i64, s: i64) -> Vec<(u64, u64)> {
         pillai(&int(a), &int(b), &int(c), &int(r), &int(s)).unwrap()
+    }
+
+    #[test]
+    fn settled_quotients() {
+        // the partial quotients settled by doubling the digits are those at many digits
+        let limit: Int = Int::from(1_000_000u32);
+        assert_eq!(
+            stable_partial_quotients(&Int::from(2u8), &Int::from(3u8), &limit).unwrap(),
+            partial_quotients(&Int::from(2u8), &Int::from(3u8), &limit, 400).unwrap()
+        );
     }
 
     #[test]

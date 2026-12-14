@@ -5584,6 +5584,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         None,
         true,
         None,
+        false,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);

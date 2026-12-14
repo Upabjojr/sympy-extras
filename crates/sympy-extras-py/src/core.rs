@@ -3736,6 +3736,25 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "linear" => tr::linear_solution(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 "solveset" => sympy_extras_core::solvers::solveset::solveset(&a[1], &a[2], &a[3]).map_err(e)?,
                 "inequality" => sympy_extras_core::solvers::inequalities::solve_inequality(&a[1], &a[2]).map_err(e)?,
+                "sign_statement" => {
+                    // sign_statement(e, Symbol(op)): op among >, >=, <, <=, real, nonzero
+                    use sympy_extras_core::solvers::solvers::{sign_statement, SignOp};
+                    let op: SignOp = match a[2].to_string().as_str() {
+                        ">" => SignOp::Gt,
+                        ">=" => SignOp::Ge,
+                        "<" => SignOp::Lt,
+                        "<=" => SignOp::Le,
+                        "real" => SignOp::Real,
+                        "nonzero" => SignOp::Nonzero,
+                        other => {
+                            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                                "unknown sign {}",
+                                other
+                            )))
+                        }
+                    };
+                    sign_statement(&a[1], op).map_err(e)?
+                }
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }
         }
@@ -6780,6 +6799,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         None,
                         flag(&a[6]),
                         None,
+                        a.get(7).is_some_and(flag),
                     )
                     .map_err(e)?
                 }

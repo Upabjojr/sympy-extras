@@ -540,6 +540,7 @@ pub fn general_solution_cases(general: &Basic, equation: &Basic, f: &Basic, solv
         None,
         true,
         Some(&degenerate),
+        false,
     )
 }
 

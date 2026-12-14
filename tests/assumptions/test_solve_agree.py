@@ -105,3 +105,74 @@ def test_real_roots(i: int) -> None:
     if got != 'SKIP':
         expected = outcome(lambda: solve(items, unknowns, assumptions, domain, cases))
         assert got == expected, (items, unknowns, assumptions, domain, cases)
+
+
+from sympy_extras.core.expr import Expr  # noqa: E402
+from sympy_extras.core.logic import Boolean  # noqa: E402
+from sympy_extras.sets.sets import Set  # noqa: E402
+
+
+def _flag_cases() -> list[Case]:
+    """The flags of the unknown, the points of a system and the statements
+    on the unknown as conditions on the parameters (fe233cfb, 02b3e238,
+    f7cc0220; sympy_extras/assumptions/tests/test_solve_flag_conditions.py):
+    a candidate at which they are not decided is a solution under the
+    condition that it has them."""
+    from sympy_extras.core import Ne, pi
+    from sympy_extras.functions import Abs, asin, log
+    from sympy_extras.sets import Contains
+    r = Symbol('r', real=True)
+    q, w = Symbol('q', positive=True), Symbol('w')
+    cases: list[Case] = [
+        ([Eq(q**2, a)], [q], None, None, False), ([Eq(q**2, r)], [q], None, None, False),
+        ([Eq(q**2, a)], [q], None, Reals, False), ([Eq(q**2, a)], [q], a > 0, None, False),
+        ([Eq(q**2, a)], [q], a < 0, None, False), ([q**2 - 4], [q], None, None, False),
+        ([a*q + 1], [q], a > 0, None, False), ([a*q + 1], [q], a < 0, None, False), ([Eq(q, a)], [q], None, None, False),
+        ([Eq(1/q, a)], [q], None, None, False), ([Eq(q**2 + q, a)], [q], None, None, False),
+        ([Eq(q**3, a)], [q], None, None, False),
+        ([asin(q) - a], [q], None, None, False), ([Abs(q) - a], [q], None, None, False),
+        ([exp(q) - a], [q], None, None, False), ([sqrt(q) - a], [q], None, None, False),
+        ([log(q) - a], [q], None, None, False),
+        ([x**2 - a], [x], x > 0, None, False), ([x**2 - a], [x], x < 0, None, False),
+        ([x**2 - r], [x], x > 0, None, False), ([x**2 - a], [x], x > 0, Reals, False),
+        ([x - c], [x], (x > 0) & (x < 1), Reals, False), ([x**2 - a], [x], (x > 1) & (x < 3), None, False),
+        ([x**2 - r], [x], (x > 0) & Ne(x, 2), None, False), ([a*x - 1], [x], Contains(x, Integers), None, False),
+        ([x**2 - a], [x], (x > 0) & (a > 0), None, False), ([x**2 - a], [x], (x > 0) & (a < 0), None, False),
+        ([a*x - 1], [x], x > 0, None, False), ([x**2 + x - a], [x], x > 0, None, False),
+        ([x**3 - a], [x], x > 0, None, False),
+        ([Eq(q**2, a), Eq(w, q + 1)], [q, w], None, None, False), ([Eq(q**2, 4), Eq(w, q + 1)], [q, w], None, None, False),
+        ([Eq(q**2, a), Eq(w, q + 1)], [q, w], a > 0, None, False),
+    ]
+    flags: list[dict[str, bool]] = [
+        {'negative': True}, {'nonzero': True}, {'nonnegative': True}, {'integer': True},
+        {'integer': True, 'positive': True}, {'rational': True}, {'even': True}, {'odd': True}, {'integer': False},
+        {'prime': True}, {'composite': True}, {'prime': False}, {'irrational': True}, {'noninteger': True},
+        {'imaginary': True}, {'antihermitian': True}, {'hermitian': True}, {'algebraic': True},
+        {'transcendental': True}, {'finite': True}, {'complex': True}, {'infinite': True}]
+    for given in flags:
+        t = Symbol('t', **given)
+        cases += [([Eq(t**2, a)], [t], None, None, False), ([Eq(t*a, 6)], [t], None, None, False)]
+    k, p, z = Symbol('k', integer=True), Symbol('p', prime=True), Symbol('z', imaginary=True)
+    cases += [([2*k - 1], [k], None, None, False), ([pi*k - 1], [k], None, None, False),
+              ([k**2 - 2], [k], None, None, False), ([k**2 - 4], [k], None, None, False),
+              ([p**2 - 4], [p], None, None, False), ([p**2 - 16], [p], None, None, False),
+              ([Eq(p**2, a), Eq(w, 2*p + a)], [p, w], None, None, False),
+              ([Eq(z**2, a), Eq(w*z, 1)], [z, w], None, None, False)]
+    return cases
+
+
+@pytest.mark.parametrize('i', range(len(_flag_cases())))
+def test_flag_conditions(i: int) -> None:
+    items, unknowns, assumptions, domain, cases = _flag_cases()[i]
+    got = outcome(lambda: rc.logic_call('assume_solve', [
+        Tuple(*items), Tuple(*unknowns), Tuple(*([assumptions] if assumptions is not None else [])),
+        domain if domain is not None else Symbol('NONE'), true if cases else false]))
+    assert got != 'SKIP', (items, unknowns, assumptions, domain)
+    statements = [s for s in items if isinstance(s, (Expr, Boolean))]
+    symbols_ = [u for u in unknowns if isinstance(u, Symbol)]
+    given = assumptions if isinstance(assumptions, Boolean) else None
+    region = domain if isinstance(domain, Set) else None
+    assert len(statements) == len(items) and len(symbols_) == len(unknowns)
+    assert (given is None) == (assumptions is None) and (region is None) == (domain is None)
+    expected = outcome(lambda: solve(statements, symbols_, given, region, cases))
+    assert got == expected, (items, unknowns, assumptions, domain, cases)
