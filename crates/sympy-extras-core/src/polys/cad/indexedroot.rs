@@ -67,7 +67,7 @@ pub fn parts(e: &Basic) -> (&Basic, &Basic, usize) {
     (&e.args()[0], &e.args()[1], k)
 }
 
-fn variable_name(t: &Basic) -> String {
+pub(crate) fn variable_name(t: &Basic) -> String {
     match t.head() {
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         Head::Wild(w) => w.symbol.name.clone(),

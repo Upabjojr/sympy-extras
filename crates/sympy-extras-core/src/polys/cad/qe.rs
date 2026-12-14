@@ -483,7 +483,7 @@ fn partial_truth_values(
 /// The union of the true cells of the real line as a set
 /// (`_interval_union`).
 pub fn interval_union(cells: &[CellTruth], x: &Basic) -> PolyResult<Basic> {
-    let name: String = x.to_string();
+    let name: String = super::indexedroot::variable_name(x);
     let end = |cell: &CadCell| real_root(&cell.point[0], &name);
     let mut intervals: Vec<Basic> = Vec::new();
     let mut i: usize = 0;
@@ -1295,7 +1295,7 @@ pub fn sample_points(
         if value {
             let mut point: Vec<(Basic, Basic)> = Vec::new();
             for (v, c) in gens.iter().zip(&cell.point) {
-                point.push((v.clone(), real_root(c, &v.to_string())?));
+                point.push((v.clone(), real_root(c, &super::indexedroot::variable_name(v))?));
             }
             out.push(point);
         }

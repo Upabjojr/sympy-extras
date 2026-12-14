@@ -3774,6 +3774,26 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .collect(),
                 ),
                 "solveset" => sympy_extras_core::solvers::solveset::solveset(&a[1], &a[2], &a[3]).map_err(e)?,
+                // tidy(condition) -> condition; alternatives(condition) -> Tuple of conditions;
+                // truth_alone(condition) -> Tuple(solved, truth or NONE); restricted_to(set, Tuple(regions), x)
+                // -> set or NONE; real_root_form(v) -> Tuple(on_ray, form) or NONE
+                "tidy" => tr::tidy(&a[1]).map_err(e)?,
+                "alternatives" => tuple(tr::alternatives(&a[1])),
+                "truth_alone" => {
+                    let decided = tr::truth_alone(&a[1]).map_err(e)?;
+                    let truth = |t: bool| sympy_extras_core::core::logic::boolean(t);
+                    tuple(vec![
+                        truth(decided.solved),
+                        decided.truth.map(truth).unwrap_or_else(none),
+                    ])
+                }
+                "restricted_to" => tr::restricted_to(&a[1], a[2].args(), &a[3], None, None)
+                    .map_err(e)?
+                    .unwrap_or_else(none),
+                "real_root_form" => match sympy_extras_core::solvers::solvers::real_root_form(&a[1]).map_err(e)? {
+                    Some(found) => tuple(vec![found.on_ray, found.form]),
+                    None => none(),
+                },
                 "inequality" => sympy_extras_core::solvers::inequalities::solve_inequality(&a[1], &a[2]).map_err(e)?,
                 "sign_statement" => {
                     // sign_statement(e, Symbol(op)): op among >, >=, <, <=, real, nonzero

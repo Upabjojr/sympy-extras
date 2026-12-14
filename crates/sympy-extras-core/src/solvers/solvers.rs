@@ -1247,7 +1247,12 @@ pub fn radical_real_condition(v: &Basic) -> PolyResult<Option<Basic>> {
     let terms: Vec<Basic> = if v.is_add() { v.args().to_vec() } else { vec![v.clone()] };
     let others: Vec<&Basic> = terms.iter().filter(|t| !is_true(t, Predicate::real)).collect();
     if others.len() == 1 {
-        let (c, rest) = crate::core::expr::as_coeff_mul(others[0]);
+        let (mut c, mut rest) = crate::core::expr::as_coeff_mul(others[0]);
+        if let Some(scaled) = without_real_factor(others[0])? {
+            // (a real number which is not rational as the factor: sqrt(2)*sqrt(a))
+            c = Basic::one();
+            rest = scaled.rest;
+        }
         if c != zero() && rest.is_pow() {
             if let Some(e) = rest.args()[1].as_rational() {
                 let (p, q) = (numer(e), denom(e));
@@ -1372,10 +1377,16 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
     if is(e, Predicate::extended_real) == Some(false) {
         return Ok(false_());
     }
-    let (c, rest) = crate::core::expr::as_coeff_mul(e);
-    if is_true(&c, Predicate::negative) && op.is_inequality() {
-        op = op.flipped();
+    if let Some(scaled) = without_real_factor(e)? {
+        // a real number which is not zero as a factor (not only a rational one: sqrt(2)*sqrt(a) >= 0 was
+        // written on atan2(im(a), re(a))/2, which is not a number at a = 0, and the solution 0 of
+        // x**2 = 2*a under x >= 0 was lost there)
+        if scaled.negative && op.is_inequality() {
+            op = op.flipped();
+        }
+        return sign_statement(&scaled.rest, op);
     }
+    let (c, rest) = crate::core::expr::as_coeff_mul(e);
     if c != z && rest.is_pow() {
         if let Some(p) = rest.args()[1].as_rational().cloned() {
             let w: Basic = rest.args()[0].clone();
@@ -1454,6 +1465,36 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
             },
         ));
     }
+    let two_roots: Option<Basic> = if c == Basic::one() {
+        square_root_compared(e, op)?
+    } else {
+        None
+    };
+    if let Some(two_roots) = two_roots {
+        // (two roots of real bases: sqrt(r) - sqrt(r + 1) < 0, of the ends of two intervals)
+        return Ok(two_roots);
+    }
+    let over: Option<(Basic, Basic)> = if c == Basic::one() {
+        over_real_denominator(&rest)?
+    } else {
+        None
+    };
+    if let Some((numerator, denominator)) = over {
+        // an expression which is not known to be real over a real denominator (the root (-b + sqrt(d))/(2*a)
+        // of a quadratic with the parameter in its leading coefficient, compared with the end of a
+        // region): a number where the denominator is not zero, with the sign of the numerator where the
+        // denominator is positive and the opposite one where it is negative (it was written on the real
+        // and imaginary parts of the quotient)
+        let defined: Basic = ne_node(&denominator);
+        if matches!(op, SignOp::Real | SignOp::Nonzero) {
+            return Ok(and2(defined, sign_statement(&numerator, op)?));
+        }
+        let turned: SignOp = op.flipped();
+        return Ok(crate::core::logic::or_(&[
+            and2(compared(SignOp::Gt, &denominator)?, sign_statement(&numerator, op)?),
+            and2(compared(SignOp::Lt, &denominator)?, sign_statement(&numerator, turned)?),
+        ]));
+    }
     let real: Basic = eq(&part(&rest, true)?, &z)?;
     if op == SignOp::Real {
         return Ok(real);
@@ -1487,46 +1528,383 @@ fn real_quotient(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     Ok(Some((numerator, denominator)))
 }
 
-/// `c*sqrt(w) + d op 0` for rational numbers `c` and `d` which are not
-/// zero, as a statement on `w`: `sqrt(w)` is compared with `t = -d/c`, and
-/// a square root which is a real number is not negative, so that
-/// `sqrt(w) > t` is `w >= 0` for a negative `t` and `w > t**2` otherwise,
-/// and `sqrt(w) < t` is false for `t <= 0` and `0 <= w < t**2` otherwise.
-/// `None` for another expression or another `op` (`_square_root_compared`).
-fn square_root_compared(e: &Basic, op: SignOp) -> PolyResult<Option<Basic>> {
-    if !e.is_add() || e.args().len() != 2 || !op.is_inequality() {
+/// A product without its factors which are real numbers of a known sign,
+/// and whether their product is negative (`_without_real_factor`).
+pub(crate) struct Scaled {
+    pub negative: bool,
+    pub rest: Basic,
+}
+
+/// Whether the number `c` is negative, for a real number which the core
+/// knows to be positive or negative; `None` for another expression
+/// (`_known_sign`).
+fn known_sign(c: &Basic) -> Option<bool> {
+    if !c.free_symbols().is_empty() || !is_true(c, Predicate::real) {
+        return None;
+    }
+    if is_true(c, Predicate::positive) {
+        return Some(false);
+    }
+    if is_true(c, Predicate::negative) {
+        return Some(true);
+    }
+    None
+}
+
+/// A product without its factors which are real numbers of a known sign,
+/// and whether their product is negative; `None` when there is no such
+/// factor (or nothing else) (`_without_real_factor`).
+fn without_real_factor(e: &Basic) -> PolyResult<Option<Scaled>> {
+    if !e.is_mul() {
         return Ok(None);
     }
-    let (d, term) = crate::core::expr::as_coeff_add(e);
-    let (c, root) = crate::core::expr::as_coeff_mul(&term);
-    let half: Basic = Basic::rational(Int::ONE, Int::from(2))?;
-    if !(d.as_rational().is_some()
-        && c.as_rational().is_some()
-        && d != zero()
-        && c != zero()
-        && root.is_pow()
-        && root.args()[1] == half)
+    let mut negative: bool = false;
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in e.args() {
+        match known_sign(factor) {
+            None => rest.push(factor.clone()),
+            Some(true) => negative = !negative,
+            Some(false) => {}
+        }
+    }
+    if rest.is_empty() || rest.len() == e.args().len() {
+        return Ok(None);
+    }
+    Ok(Some(Scaled {
+        negative,
+        rest: mul(&rest)?,
+    }))
+}
+
+/// The numerator and the denominator of `e` over a common denominator, for
+/// a denominator which is a polynomial in real symbols (not a number) and a
+/// numerator without a denominator of its own; `None` otherwise
+/// (`_over_real_denominator`).
+fn over_real_denominator(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let symbols = e.free_symbols();
+    if symbols.is_empty() || symbols.iter().any(|symbol| !is_true(symbol, Predicate::real)) {
+        return Ok(None);
+    }
+    use crate::polys::rationaltools::together;
+    use crate::simplify::radsimp::fraction;
+    let (numerator, denominator) = fraction(&together(e, false, true)?)?;
+    // (the symbols sorted by name: those of the denominator)
+    let mut of_denominator: Vec<Basic> = denominator.free_symbols().into_iter().collect();
+    of_denominator.sort_by_key(|symbol| symbol.to_string());
+    if of_denominator.is_empty()
+        || !is_true(&denominator, Predicate::real)
+        || crate::core::expr::polynomial_like(
+            &denominator,
+            &of_denominator,
+            crate::core::expr::PolynomialKind::Polynomial,
+        ) != Some(true)
     {
         return Ok(None);
     }
-    let w: Basic = root.args()[0].clone();
+    if fraction(&together(&numerator, false, true)?)?.1 != Basic::one() {
+        return Ok(None);
+    }
+    Ok(Some((numerator, denominator)))
+}
+
+/// A real number of known sign times a principal root `w**(1/n)`
+/// (`_root_term`).
+struct RootTerm {
+    /// whether the number is negative
+    negative: bool,
+    /// the number
+    c: Basic,
+    /// `w`
+    base: Basic,
+    /// `n`
+    n: i64,
+}
+
+/// A real number of known sign times a principal root `w**(1/n)`: whether
+/// the number is negative, the number, `w` and `n`; `None` for another
+/// term (`_root_term`).
+fn root_term(term: &Basic) -> PolyResult<Option<RootTerm>> {
+    let root: Basic = match without_real_factor(term)? {
+        None => term.clone(),
+        Some(scaled) => scaled.rest,
+    };
+    if !root.is_pow() || root.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let Some(exponent) = root.args()[1].as_rational().cloned() else {
+        return Ok(None);
+    };
+    let n: Option<i64> = i64::try_from(&Int::from(denom(&exponent))).ok();
+    let Some(n) = n.filter(|n| *n > 1 && numer(&exponent) == Int::ONE) else {
+        return Ok(None);
+    };
+    let rule: HashMap<Basic, Basic> = [(root.clone(), Basic::one())].into_iter().collect();
+    let c: Basic = term.xreplace(&rule);
+    let Some(negative) = known_sign(&c) else {
+        return Ok(None);
+    };
+    if *term != mul(&[c.clone(), root.clone()])? {
+        return Ok(None);
+    }
+    Ok(Some(RootTerm {
+        negative,
+        c,
+        base: root.args()[0].clone(),
+        n,
+    }))
+}
+
+/// `c*w**(1/n) + d op 0` for a real number `c` of known sign, a principal
+/// root (`sqrt(w)`, the cube root, ...) and a real `d` (a number of known
+/// sign, or an expression in real parameters), as a statement on `w`: the
+/// root is compared with `t = -d/c`, and a principal root which is a real
+/// number is not negative (it is one for `w >= 0` only) and grows with `w`
+/// there, so that `w**(1/n) > t` is `w >= 0` for a negative `t` and `w >
+/// t**n` otherwise, and `w**(1/n) < t` is false for `t <= 0` and `0 <= w <
+/// t**n` otherwise. Two roots of the same order with real bases,
+/// `c*u**(1/n) + k*v**(1/n) op 0`, are compared by their `n`-th powers
+/// where both are real numbers (and the sum is zero where both bases are
+/// negative and the terms cancel). `None` for another expression or
+/// another `op` (`_square_root_compared`).
+fn square_root_compared(e: &Basic, op: SignOp) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::{and_, or_};
+    use crate::core::relational::eq;
+    if !e.is_add() || !op.is_inequality() {
+        return Ok(None);
+    }
     let mut op: SignOp = op;
-    if is_true(&c, Predicate::negative) {
+    let terms: Vec<Basic> = e.args().to_vec();
+    // (the root beside a sum of several terms too: -sqrt(a) - a + 1 < 0, of the candidate -sqrt(a) under
+    // the statement x < a - 1, was written on atan2(im(a), re(a))/2)
+    let mut found: Vec<(RootTerm, Basic)> = Vec::new();
+    for (index, t) in terms.iter().enumerate() {
+        if let Some(term) = root_term(t)? {
+            let others: Vec<Basic> = terms
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != index)
+                .map(|(_, o)| o.clone())
+                .collect();
+            found.push((term, add(&others)?));
+        }
+    }
+    if found.is_empty() || found.len() > 2 || (found.len() == 2 && terms.len() != 2) {
+        return Ok(None);
+    }
+    if found.len() == 2 {
+        let beside: RootTerm = found.pop().expect("two roots").0;
+        let first: RootTerm = found.pop().expect("two roots").0;
+        let (negative, c, u, n) = (first.negative, first.c, first.base, first.n);
+        let v: Basic = beside.base.clone();
+        if beside.n != n || !is_true(&u, Predicate::real) || !is_true(&v, Predicate::real) {
+            return Ok(None);
+        }
+        if negative {
+            op = op.flipped();
+        }
+        let k: Basic = beside.c.clone();
+        let defined: Basic = and_(&[sign_statement(&u, SignOp::Ge)?, sign_statement(&v, SignOp::Ge)?]);
+        if !(beside.negative ^ negative) {
+            // two terms of the same sign: a sum which is not negative
+            return Ok(Some(match op {
+                SignOp::Ge => defined,
+                SignOp::Gt => and_(&[
+                    defined,
+                    or_(&[sign_statement(&u, SignOp::Gt)?, sign_statement(&v, SignOp::Gt)?]),
+                ]),
+                SignOp::Le => and_(&[eq(&u, &zero())?, eq(&v, &zero())?]),
+                _ => false_(),
+            }));
+        }
+        let power: Basic = int(n);
+        let difference: Basic = if !negative {
+            let other: Basic = if n % 2 != 0 { neg(&k)? } else { k.clone() };
+            expand(&sub(
+                &mul(&[pow(&c, &power)?, u.clone()])?,
+                &mul(&[pow(&other, &power)?, v.clone()])?,
+            )?)?
+        } else {
+            let first_factor: Basic = if n % 2 != 0 { neg(&c)? } else { c.clone() };
+            expand(&sub(
+                &mul(&[pow(&first_factor, &power)?, u.clone()])?,
+                &mul(&[pow(&k, &power)?, v.clone()])?,
+            )?)?
+        };
+        let mut compared: Basic = and_(&[defined, sign_statement(&difference, op)?]);
+        if matches!(op, SignOp::Ge | SignOp::Le) && n == 2 {
+            // (two imaginary numbers which cancel)
+            compared = or_(&[
+                compared,
+                and_(&[
+                    sign_statement(&u, SignOp::Lt)?,
+                    sign_statement(&v, SignOp::Lt)?,
+                    eq(&difference, &zero())?,
+                ]),
+            ]);
+        } else if matches!(op, SignOp::Ge | SignOp::Le) {
+            return Ok(None);
+        }
+        return Ok(Some(compared));
+    }
+    let (term, d) = found.pop().expect("one root");
+    let (turned, c, w, n) = (term.negative, term.c, term.base, term.n);
+    if !is_true(&d, Predicate::real) {
+        return Ok(None);
+    }
+    if turned {
         op = op.flipped();
     }
-    let t: Basic = neg(&div(&d, &c)?)?;
+    let t: Basic = expand(&neg(&div(&d, &c)?)?)?;
+    let power: Basic = expand(&pow(&t, &int(n))?)?;
     let defined: Basic = sign_statement(&w, SignOp::Ge)?;
-    let shifted: Basic = sub(&w, &pow(&t, &int(2))?)?;
+    if !d.free_symbols().is_empty() {
+        if !is_true(&t, Predicate::real) {
+            return Ok(None);
+        }
+        // (the sign of t = -d/c on d itself, of which the coefficients are those of the statement: a < 0
+        // for sqrt(2)*a/2 < 0, which the conditions on one parameter with rational coefficients read)
+        let side: Basic = if turned { d.clone() } else { neg(&d)? };
+        let shifted: Basic = sub(&w, &power)?;
+        if matches!(op, SignOp::Gt | SignOp::Ge) {
+            return Ok(Some(and_(&[
+                defined,
+                or_(&[
+                    sign_statement(&side, if op == SignOp::Gt { SignOp::Lt } else { SignOp::Le })?,
+                    sign_statement(&shifted, op)?,
+                ]),
+            ])));
+        }
+        return Ok(Some(and_(&[
+            defined,
+            sign_statement(&side, if op == SignOp::Lt { SignOp::Gt } else { SignOp::Ge })?,
+            sign_statement(&shifted, op)?,
+        ])));
+    }
+    let Some(below) = known_sign(&d) else {
+        return Ok(None);
+    };
+    // t = -d/c, of the sign opposite to that of d*c
+    let negative: bool = below == turned;
+    let shifted: Basic = sub(&w, &power)?;
     if matches!(op, SignOp::Gt | SignOp::Ge) {
-        if is_true(&t, Predicate::negative) {
+        if negative {
             return Ok(Some(defined));
         }
         return Ok(Some(sign_statement(&shifted, op)?));
     }
-    if is_true(&t, Predicate::negative) {
+    if negative {
         return Ok(Some(false_()));
     }
     Ok(Some(and2(defined, sign_statement(&shifted, op)?)))
+}
+
+/// Where a number times a principal root is a real number, and what it is
+/// there (`real_root_form`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RealRootForm {
+    /// the condition on `w` under which `v` is real
+    pub on_ray: Basic,
+    /// `v` written in real terms under it
+    pub form: Basic,
+}
+
+/// Where a number times a principal root is a real number, and what it is
+/// there: for `v = z*w**(1/n)` with a number `z` which is not real and of
+/// which the `n`-th power is a real number `c` (a root of unity times a
+/// real number: the candidates of `x**n = w`), the condition on `w` under
+/// which `v` is real and `v` written in real terms under it.
+///
+/// `v**n = c*w` is real for a real `v`, so that `w` is real, and it is not
+/// positive (`w**(1/n)` is positive for a positive `w` and `z` is not
+/// real). For a negative `w` the principal root is
+/// `(-w)**(1/n)*exp(I*pi/n)`, and `u = z*exp(I*pi/n)` is an `n`-th root of
+/// the real number `-c`: these have arguments which are multiples of
+/// `pi/n`, so that a numerical value tells for sure whether `u` is real,
+/// and with which sign. The answer is `(w <= 0,
+/// s*abs(c)**(1/n)*(-w)**(1/n))` when it is (`s` the sign of `u`),
+/// `(Eq(w, 0), 0)` otherwise. `None` for another form, or when `z**n` is
+/// not proved real (`real_root_form`).
+pub fn real_root_form(v: &Basic) -> PolyResult<Option<RealRootForm>> {
+    use crate::functions::elementary::complexes::{im, re};
+    let roots: Vec<Basic> = v.atoms(Some(&|p: &Basic| {
+        p.is_pow()
+            && !p.free_symbols().is_empty()
+            && p.args()[1]
+                .as_rational()
+                .is_some_and(|e| denom(e) > Int::ONE)
+    }));
+    if roots.len() != 1 {
+        return Ok(None);
+    }
+    let root: Basic = roots[0].clone();
+    let exponent: Rat = root.args()[1].as_rational().cloned().expect("a rational exponent");
+    let w: Basic = root.args()[0].clone();
+    if numer(&exponent) != Int::ONE {
+        return Ok(None);
+    }
+    let Some(n) = i64::try_from(&Int::from(denom(&exponent))).ok() else {
+        return Ok(None);
+    };
+    let rule: HashMap<Basic, Basic> = [(root.clone(), Basic::one())].into_iter().collect();
+    let z: Basic = expand(&v.xreplace(&rule))?;
+    if !z.free_symbols().is_empty()
+        || is_true(&z, Predicate::real)
+        || expand(&sub(v, &mul(&[z.clone(), root.clone()])?)?)? != zero()
+    {
+        return Ok(None);
+    }
+    let mut c: Basic = expand(&pow(&z, &int(n))?)?;
+    if !is_true(&c, Predicate::real) {
+        // (the fifth roots of unity in radicals: the power expands into nested roots)
+        let imaginary: Basic = expand(&im(&c)?)?;
+        if !crate::numeric::proved_zero(&imaginary) {
+            return Ok(None);
+        }
+        c = expand(&re(&c)?)?;
+    }
+    if !is_true(&c, Predicate::real) || is(&c, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let digits: usize = 30;
+    let rotation: Basic = exp(&div(&mul(&[Basic::imaginary_unit(), Basic::pi()])?, &int(n))?)?;
+    let turned: Option<(f64, f64)> = crate::numeric::reliable_complex(&mul(&[z.clone(), rotation])?, digits, &[]);
+    let plain: Option<(f64, f64)> = crate::numeric::reliable_complex(&z, digits, &[]);
+    let (Some(turned), Some(plain)) = (turned, plain) else {
+        return Ok(None);
+    };
+    let size: f64 = plain.0.hypot(plain.1);
+    if size == 0.0 {
+        return Ok(None);
+    }
+    // the arguments of the n-th roots of a real number are multiples of pi/n
+    let gap: f64 = size * (std::f64::consts::PI / n as f64).sin() / 4.0;
+    if plain.1.abs() < gap {
+        // z is real, in a form which does not show it
+        return Ok(None);
+    }
+    if turned.1.abs() > gap {
+        return Ok(Some(RealRootForm {
+            on_ray: crate::core::relational::eq(&w, &zero())?,
+            form: zero(),
+        }));
+    }
+    let inverse: Basic = Basic::rational(Int::ONE, Int::from(n))?;
+    let modulus: Basic = pow(
+        &if is_true(&c, Predicate::positive) {
+            c.clone()
+        } else {
+            neg(&c)?
+        },
+        &inverse,
+    )?;
+    if !is_true(&c, Predicate::positive) && !is_true(&c, Predicate::negative) {
+        return Ok(None);
+    }
+    let signed: Basic = if turned.0 > 0.0 { modulus } else { neg(&modulus)? };
+    Ok(Some(RealRootForm {
+        on_ray: sign_statement(&w, SignOp::Le)?,
+        form: mul(&[signed, pow(&neg(&w)?, &inverse)?])?,
+    }))
 }
 
 /// Whether `e op 0` for a sum `e` of real terms and of a rational multiple
@@ -1541,7 +1919,10 @@ fn sign_beside_a_root(e: &Basic, op: SignOp) -> PolyResult<Option<bool>> {
         if is_true(term, Predicate::real) {
             continue;
         }
-        let rest: Basic = crate::core::expr::as_coeff_mul(term).1;
+        let mut rest: Basic = crate::core::expr::as_coeff_mul(term).1;
+        if let Some(scaled) = without_real_factor(term)? {
+            rest = scaled.rest;
+        }
         let exponent: Option<Rat> = if rest.is_pow() {
             rest.args()[1].as_rational().cloned()
         } else {

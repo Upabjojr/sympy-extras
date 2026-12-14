@@ -913,7 +913,7 @@ pub fn real_roots_indexed(e: &Basic) -> PolyResult<Basic> {
         if matches!(node.head(), Head::ComplexRootOf(_)) && !rule.contains_key(&node) {
             let a: Arc<Algebraic> = algebraic(&node)?;
             if a.is_real() {
-                let name: String = data_of(&node).variable.to_string();
+                let name: String = crate::polys::cad::indexedroot::variable_name(&data_of(&node).variable);
                 rule.insert(node.clone(), crate::polys::cad::indexedroot::real_root(&a, &name)?);
             }
         }

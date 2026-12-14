@@ -220,3 +220,98 @@ def test_statements_as_conditions_on_the_parameters(i: int) -> None:
     assert (given is None) == (assumptions is None) and (region is None) == (domain is None)
     expected = outcome(lambda: solve(statements, symbols_, given, region, cases))
     assert got == expected, (items, unknowns, assumptions, domain, cases)
+
+
+def _real_solution_cases() -> list[Case]:
+    """Solve over the reals (0c9e7fb5, c375e06a, 6bfda19b, d1b8b3f7,
+    ac3e2dea; sympy_extras/solvers/tests/test_real_root_conditions.py,
+    test_quadratic_inequalities.py, test_parametric_coefficients.py,
+    test_interval_cases.py): the roots under a statement in real terms,
+    the parameter in the bound of a statement, inequalities quadratic in
+    the unknown with a parameter (in the leading coefficient too), ``Abs``
+    beside a quadratic, an inequality under a statement with the parameter
+    in its bound, the alternatives of a condition as conditions of their
+    own."""
+    from sympy_extras.core import Ne
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions import Abs
+    r = Symbol('r', real=True)
+    third = Rational(1, 3)
+    cases: list[Case] = [
+        # the real cube root under a statement, the end of the half-line once
+        ([x**3 - a], [x], x > 0, Reals, False), ([x**3 - a], [x], x < 0, Reals, False),
+        ([x**3 - a], [x], x >= 1, Reals, False), ([x**4 - a], [x], x < 0, Reals, False),
+        ([x**3 - a], [x], x >= 0, Reals, False), ([x**3 - a], [x], x <= 0, Reals, False),
+        ([x**2 - 2*a], [x], x >= 0, Reals, False), ([x**3 - 2*r], [x], x < -2, Reals, False),
+        ([x**3 - (1 - r)], [x], x <= 0, Reals, False), ([x**5 - r], [x], x < 0, Reals, False),
+        ([x**6 - a], [x], x <= Rational(1, 2), Reals, False), ([x**4 - r], [x], x >= 1, Reals, False),
+        ([x**3 - a], [x], x < 0, None, False), ([x**3 - r], [x], x < 0, None, False),
+        # the parameter in the bound of the statement
+        ([x**3 - a], [x], x > a, Reals, False), ([x**2 - a], [x], x <= a, Reals, False),
+        ([x**2 - 2*a], [x], x > a, Reals, False), ([x**3 - 2*a], [x], x >= 2*a, Reals, False),
+        ([x**2 - a], [x], x > a, None, False), ([x**2 - r], [x], x < r - 1, Reals, False),
+        ([x**2 - (1 - r)], [x], x <= 1 - r, Reals, False), ([x**3 - r], [x], x > r**2, Reals, False),
+        ([x**4 - a], [x], x < a - 1, Reals, False), ([x**5 - r], [x], x >= 2*r, Reals, False),
+        ([x**2 - 1], [x], x > r, None, False), ([x**2 - 1], [x], x > r, Reals, False), ([x - 1], [x], x > a, None, False),
+        ([x**2 - 4], [x], x <= 2*r, Reals, False), ([x**3 - 3*x + 1], [x], x > r, Reals, False),
+        ([x**2 - r*x - 1], [x], x > r, Reals, False), ([x**2 - (r + 1)*x + r], [x], x <= 1 - r, Reals, False),
+        ([x**2 - 2*r*x + r**2 - 1], [x], x >= 2*r, Reals, False),
+        # quadratic inequalities with a parameter
+        ([x**2 - 1 < r], [x], None, Reals, False), ([x**2 - r*x < 0], [x], None, Reals, False),
+        ([x**2 - x - a >= 0], [x], None, Reals, False), ([x**2 - r*x + 1 > 0], [x], None, Reals, False),
+        ([(x - r)*(x - 1) <= 0], [x], None, Reals, False), ([-2*x**2 + r*x + 1 < 0], [x], None, Reals, False),
+        ([x**2 + 2*x + r**2 >= 0], [x], None, Reals, False), ([x**2 - 2*r*x + r**2 - 1 > 0], [x], None, Reals, False),
+        ([x**2 - 1 - r < 0], [x], x >= 0, Reals, False), ([r - x**2 >= 0], [x], (x > -2) & (x <= 1), Reals, False),
+        # Abs beside a quadratic
+        ([Abs(x)**2 - 3*Abs(x) + 2 < 0], [x], None, Reals, False), ([Abs(x**2 - 1) - r < 0], [x], None, Reals, False),
+        ([x**2 - Abs(x) - r > 0], [x], None, Reals, False), ([Abs(x**2 - r) - 1 <= 0], [x], None, Reals, False),
+        ([Abs(x)**2 - a*Abs(x) >= 0], [x], None, Reals, False), ([x**2 - Abs(x) - r > 0], [x], x >= 0, Reals, False),
+        ([Abs(x**2 - 1) - r < 0], [x], (x > -2) & (x <= 1), Reals, False),
+        # the parameter in the leading coefficient
+        ([r*x < 1], [x], None, Reals, False), ([a*x >= 0], [x], None, Reals, False),
+        ([(r - 1)*x + r > 0], [x], None, Reals, False), ([(r**2 - 1)*x + r - 1 <= 0], [x], None, Reals, False),
+        ([-r**2*x + 1 < 0], [x], None, Reals, False), ([r*x**2 - 1 < 0], [x], None, Reals, False),
+        ([r*x**2 + x - 1 >= 0], [x], None, Reals, False), ([(r - 1)*x**2 + r*x + 1 > 0], [x], None, Reals, False),
+        ([r*x**2 + r > 0], [x], None, Reals, False), ([(r - 2)*x**2 + (r - 2)*x + r - 2 <= 0], [x], None, Reals, False),
+        ([r*x**2 - 2*x + r < 0], [x], None, Reals, False), ([(r**2 - r)*x**2 + (r - 1)*x > 0], [x], None, Reals, False),
+        ([r*x < 1], [x], r > 0, Reals, False), ([r*x < 1], [x], r < 0, Reals, False),
+        ([r*x**2 + x - 1 >= 0], [x], r < -1, Reals, False), ([r*x**2 - 1 < 0], [x], r > 0, Reals, False),
+        ([r*x - 1 < 0], [x], x >= 0, Reals, False), ([r*x**2 + x - 1 >= 0], [x], (x > -2) & (x <= 1), Reals, False),
+        ([a*x - b < 0], [x], None, Reals, False), ([a*x**2 + b >= 0], [x], None, Reals, False),
+        ([(r**2 - 2)*x < 1], [x], None, Reals, False),
+        # an inequality under a statement with the parameter in its bound
+        ([x**2 < 4], [x], x < r, Reals, False), ([x**2 < 4], [x], x < a, None, False),
+        ([x**3 - x >= 0], [x], x >= r - 1, Reals, False), ([Abs(x - r) - 1 < 0], [x], x < r, Reals, False),
+        ([x**2 - 2*x - 2 - r < 0], [x], (x <= 2*r) & (x > -1), Reals, False),
+        ([r*x - 1 >= 0], [x], (x > -r) & (x < r), Reals, False),
+        ([x**2*(r**2 + r - 2) + x*(-r - 2) + 1 <= 0], [x], x >= 0, Reals, False),
+        # a discriminant of one sign for every value of the parameter
+        ([(x + r)**2 > 0], [x], None, Reals, False), ([(x + r)**2 <= 0], [x], None, Reals, False),
+        ([x**2 + r**2 + 1 > 0], [x], None, Reals, False), ([x - r**2 - r - 1 < 0], [x], x < r, Reals, False),
+        ([-x**2 + 2*r*x - r**2 >= 0], [x], x < r, Reals, False),
+        # the alternatives of a condition, an inequation
+        ([x**2 - r*x + 1 < 0], [x], None, Reals, False), ([eq(a*x, b)], [x], None, Reals, False),
+        ([Eq(x**3, a*third)], [x], Ne(x, 1) & (x > 0), Reals, False),
+    ]
+    return cases
+
+
+@pytest.mark.parametrize('i', range(len(_real_solution_cases())))
+def test_solve_over_the_reals(i: int) -> None:
+    items, unknowns, assumptions, domain, cases = _real_solution_cases()[i]
+    got = outcome(lambda: rc.logic_call('assume_solve', [
+        Tuple(*items), Tuple(*unknowns), Tuple(*([assumptions] if assumptions is not None else [])),
+        domain if domain is not None else Symbol('NONE'), true if cases else false]))
+    assert got != 'SKIP', (items, unknowns, assumptions, domain)
+    statements = [s for s in items if isinstance(s, (Expr, Boolean))]
+    symbols_ = [u for u in unknowns if isinstance(u, Symbol)]
+    given = assumptions if isinstance(assumptions, Boolean) else None
+    region = domain if isinstance(domain, Set) else None
+    assert len(statements) == len(items) and len(symbols_) == len(unknowns)
+    assert (given is None) == (assumptions is None) and (region is None) == (domain is None)
+    expected = outcome(lambda: solve(statements, symbols_, given, region, cases))
+    assert got == expected, (items, unknowns, assumptions, domain, cases)
+
+
+def test_real_solution_cases_count() -> None:
+    assert len(_real_solution_cases()) == 85
