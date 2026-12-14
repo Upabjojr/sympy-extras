@@ -218,6 +218,30 @@ def test_mirror_image_of_a_pole_in_the_range() -> None:
     assert abs(_value(found.value) - complex(expected)) < 1e-12
 
 
+def test_below_the_real_root_by_the_position_of_the_pole() -> None:
+    # sqrt(x**3 + x + a)/(x + 3)**3 = sqrt((x - r)*(x**2 + r*x + r**2 + 1))/(x + 3)**3
+    # with the real root r > 0 (a < 0): between 0 and r, where the root
+    # is imaginary, the image of the pole -3 under the cosine map
+    # changes its side at r = 4 and its mirror image is in the range for
+    # 1/2 < r < 1 (this one had no value). Each interval of r has its
+    # value; on r > 0 as a whole the sign varies and there is none
+    r = Symbol('r', real=True)
+    f = sqrt((x - r) * (x**2 + r * x + r**2 + 1)) / (x + 3)**3
+    assert elliptic_integral(f, x, 0, r, [r > 0]) is None
+    for within, samples in (([r > 0, r < S.Half], [Rational(1, 4)]),
+                            ([r > S.Half, r < 1], [Rational(3, 5), Rational(3, 4), Rational(9, 10)]),
+                            ([r > 1, r < 4], [Integer(2), Integer(3)]),
+                            ([r > 4], [Integer(5), Integer(10)])):
+        found = elliptic_integral(f, x, 0, r, within)
+        assert found is not None and found.condition is true, within
+        for at in samples:
+            c = mpmath.mpf(at.p) / at.q
+            with mpmath.workdps(25):
+                expected = complex(mpmath.quad(
+                    lambda u: mpmath.sqrt(mpmath.mpc((u - c) * (u * u + c * u + c * c + 1))) / (u + 3)**3, [0, c]))
+            assert abs(_value(found.value.subs(r, at)) - expected) < 1e-12, (within, at)
+
+
 def test_third_kind_beyond_its_pole() -> None:
     # Integral(1/((1 - n*s)*sqrt(s*(1 - s)*(1 - m*s))), (s, lower, 1)) with
     # the pole 1/n below the range: the principal values of Pi(n; phi | m)
