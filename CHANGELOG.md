@@ -4181,6 +4181,20 @@ remove public functions. Breaking changes are listed here when they happen.
   (the facts about the parameters alone no longer said that the unknown
   is real).
 
+- **Definite integrals of a logarithm over a denominator which vanishes
+  at 1**: `log(t**2)/(t**2 - 1)` over `(0, 1)` (`pi**2/4`) and `(0, oo)`
+  (`pi**2/2`), `log(t)/(t**2 - 1)` over `(1, oo)` (`pi**2/8`) and `(0,
+  oo)` (`pi**2/4`) came back unevaluated: `log(x**n)` is `n*log(x)` on a
+  range of positive numbers, the change of variable `t = 1/u` goes on
+  with the other methods when the Mellin transform is not found, and
+  over `(0, oo)` an integrand with a removable singularity at 1 (and no
+  other zero of its denominator on the half-line) is folded onto `(0,
+  1)`. `log(t**2 + a)/(t**2 - 1)` with a real `a`
+  converges at `a = 0` only, and has that value as its case now.
+  `log(1 - a*t)/t` over `(0, 1)` was `-polylog(2, -a*exp_polar(I*pi))`
+  and is `-polylog(2, a)` (`integrals.marichev.principal_polylogarithms`,
+  new, in `tidy`).
+
 - **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
   `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and
   `limit(polylog(a, x), x, 1, '-')` was `zeta(a)` for any symbol `a`: the

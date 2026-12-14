@@ -272,7 +272,16 @@ value of a neighbouring region when the quadrature confirms it, or the
 integral on the curve. `log(x**2 + u)/(x**2 + v)` over `(0, oo)`
 diverges for `v < 0` except on the line `u = v + 1`, which has the case
 `Eq(u, v + 1) & (v < 0)`; `log(x + r)/(x - 1)` over `(0, 2)` is
-`pi**2/4` at `r = 0` alone.
+`pi**2/4` at `r = 0` alone, and `log(x**2 + r)/(x**2 - 1)` over `(0, 1)`
+or `(0, oo)` is `pi**2/4` or `pi**2/2` at `r = 0` alone (elsewhere the
+pole at 1 has the residue `log(r + 1)/2`). On a range of positive
+numbers `log(x**n)` is `n*log(x)`; over `(0, oo)` an integrand with a
+logarithm whose only zero of the denominator on the half-line is a
+removable singularity at 1 is folded onto `(0, 1)` by `x = 1/u`
+(`log(x)/(x**2 - 1)` is `2*log(u)/(u**2 - 1)` there, `pi**2/4`), not
+cut at 1. A dilogarithm of a polar number in a value (`-polylog(2,
+-a*exp_polar(I*pi))` for `log(1 - a*x)/x` over `(0, 1)`) is written on
+the plane, `-polylog(2, a)`.
 
 A cubic under a square root which has one real root for every value of
 the parameter (`x**3 + x + r`: the root is not a rational function of
