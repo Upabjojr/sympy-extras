@@ -2,10 +2,16 @@
 against hand computations (the SymPy face is tested in test_limits.py)."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, I, Integer, Rational, Symbol, oo, sqrt, zoo, nan
+from typing import Callable, Optional
+
+import mpmath
+
+from sympy_extras.core import Eq, I, Integer, Rational, Symbol, oo, pi, sqrt, zoo, nan
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.order import Order
-from sympy_extras.core.logic import and_
+from sympy_extras.core.logic import Boolean, and_
 from sympy_extras.functions import exp, factorial, log, sin, atan
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.sets import Integers
@@ -164,8 +170,8 @@ def test_hurwitz_zeta_of_a_symbolic_order_at_zero_by_cases() -> None:
     assert isinstance(found, Piecewise)
     assert found.subs(a, 2) == oo and found.subs(a, 5) == oo and found.subs(a, 1) == zoo
     assert found.subs(a, 0) == Rational(1, 2) and found.subs(a, Rational(-1, 2)) == zeta(Rational(-1, 2))
-    # (between 0 and 1 the cases of two comparisons are not made yet: unevaluated)
-    assert isinstance(found.subs(a, Rational(1, 2)), Limit)
+    # (between 0 and 1 the limit was left unevaluated: test_parameter_between_two_numbers)
+    assert found.subs(a, Rational(1, 2)) == oo
     assert limit(zeta(a, x), x, 0, '+', assumptions=a > 1) == oo
     assert limit(zeta(a, x), x, 0, '+', assumptions=a < 0) == zeta(a)
     mpmath.mp.dps = 30
@@ -191,3 +197,179 @@ def test_pieces_are_checked_at_points_which_the_assumptions_allow() -> None:
     # the piece zeta(a) of the case a*(1 - a) < 0 under a < 1 (a < 0) was compared with the limit at a = 2
     from sympy_extras.functions import zeta
     assert limit(zeta(a, x), x, 0, '+', assumptions=a < 1).subs(a, -3) == zeta(-3)
+
+
+def _approach(f: Callable[[mpmath.mpf], mpmath.mpf], point: int, side: int) -> list[mpmath.mpf]:
+    """The values of ``f`` at ``point + side*h`` for ``h = 1e-10, 1e-20, 1e-40`` (at 70 digits)."""
+    return [f(point + side*mpmath.mpf(10)**-k) for k in (10, 20, 40)]
+
+
+def _tends_to(values: list[mpmath.mpf], expected: Expr) -> bool:
+    """Whether the values of :func:`_approach` go where the limit says: to the number (the last value within
+    1e-3 of it, and nearer than the first), or without bound with the sign of the infinity."""
+    if expected in (oo, -oo):
+        growing = abs(values[0]) < abs(values[1]) < abs(values[2]) and abs(values[2]) > 50
+        return growing and (values[2] > 0) == (expected == oo)
+    number = numeric_value(expected, 240)
+    assert number is not None
+    return abs(values[2] - number.real) < 1e-3 and abs(values[2] - number.real) <= abs(values[0] - number.real)
+
+
+def test_parameter_between_two_numbers() -> None:
+    # the bugs: limit(zeta(a, x), x, 0, '+') and limit(sqrt(1 - x)*polylog(a, x), x, 1, '-') under 0 < a < 1
+    # stayed unevaluated. The sign of a - 1 which the core asks for was decided and a written 1 - q with a
+    # positive dummy, which forgets a > 0: the core asked for the sign of q - 1 next (-1 + 1/(1 - a) for a)
+    # and nothing went on. A parameter between two bounds is written with a BoundedDummy of its interval
+    from sympy_extras.functions import polylog, zeta
+    unit = and_(a > 0, a < 1)
+    with mpmath.workdps(70):
+        assert limit(zeta(a, x), x, 0, '+', assumptions=unit) == oo
+        for order in (Rational(1, 10), Rational(1, 2), Rational(9, 10)):
+            s = mpmath.mpf(order.p)/order.q
+            assert _tends_to(_approach(lambda t: mpmath.zeta(s, t), 0, 1), oo), order
+        # without assumptions: the piece of (0, 1) has its value, on both sides of every boundary
+        whole = limit(zeta(a, x), x, 0, '+')
+        assert not whole.has(Limit)
+        for order in (Rational(-5, 2), Rational(-1, 10), Integer(0), Rational(1, 10), Rational(9, 10),
+                      Rational(11, 10), Integer(3)):
+            s = mpmath.mpf(order.p)/order.q
+            assert _tends_to(_approach(lambda t: mpmath.zeta(s, t), 0, 1), whole.subs(a, order)), order
+        assert whole.subs(a, 1) == zoo
+        # sqrt(1 - x)*polylog(a, x) at 1: gamma(1 - a)*(1 - x)**(a - 1/2), the cases of a - 1/2 inside (0, 1)
+        found = limit(sqrt(1 - x)*polylog(a, x), x, 1, '-', assumptions=unit)
+        assert not found.has(Limit)
+        everywhere = limit(sqrt(1 - x)*polylog(a, x), x, 1, '-')
+        assert not everywhere.has(Limit)
+        assert found.subs(a, Rational(1, 2)) == sqrt(pi) and everywhere.subs(a, Rational(1, 2)) == sqrt(pi)
+        for order in (Rational(1, 10), Rational(2, 5), Rational(1, 2), Rational(3, 5), Rational(9, 10)):
+            s = mpmath.mpf(order.p)/order.q
+            values = _approach(lambda t: mpmath.sqrt(1 - t)*mpmath.polylog(s, t), 1, -1)
+            assert _tends_to(values, found.subs(a, order)), order
+            assert everywhere.subs(a, order) == found.subs(a, order), order
+        for order in (Integer(-2), Integer(0), Integer(1), Integer(2), Rational(7, 2)):
+            s = mpmath.mpf(order.p)/order.q
+            values = _approach(lambda t: mpmath.sqrt(1 - t)*mpmath.polylog(s, t), 1, -1)
+            assert _tends_to(values, everywhere.subs(a, order)), order
+
+
+def test_bounds_of_a_parameter_from_the_facts() -> None:
+    from sympy_extras.assumptions.ask import _facts
+    from sympy_extras.assumptions.limits import _bounded_sign, _decide_sign, _strict_bounds
+    from sympy_extras.functions import gamma, zeta
+    from sympy_extras.sets import Reals
+
+    def bounds(statement: Boolean) -> tuple[Optional[Rational], Optional[Rational]]:
+        return _strict_bounds(a, _facts(statement, Reals, {a}))
+
+    assert bounds(and_(a > 0, a < 1)) == (0, 1)
+    assert bounds(and_(2*a - 1 > 0, 3 > a, a > -5, a < 7)) == (Rational(1, 2), 3)
+    assert bounds(a > 2) == (2, None) and bounds(-a > 2) == (None, -2)
+    # (a bound which may be attained is none: the dummy of an open interval would leave the value out)
+    assert bounds(and_(a >= 0, a < 1)) == (None, 1)
+    assert bounds(and_(a > b, a < 1)) == (None, 1)
+    # the signs which the intervals decide: gamma between its poles, zeta between its real zeros
+    facts = _facts(and_(a > 1, a < 2), Reals, {a})
+    assert _decide_sign(gamma(1 - a), facts) == -1 and _decide_sign(a - 1, facts) == 1
+    assert _bounded_sign(a - Rational(3, 2), facts) is None
+    ranges: list[tuple[Rational, Rational, int]] = [
+        (Integer(0), Integer(1), -1), (Integer(-2), Integer(0), -1), (Integer(-2), Integer(1), -1),
+        (Integer(-4), Integer(-2), 1), (Integer(-6), Integer(-4), -1), (Integer(-8), Integer(-6), 1),
+        (Rational(-7, 2), Rational(-5, 2), 1), (Integer(1), Integer(2), 1)]
+    for low, high, sign in ranges:
+        assert _decide_sign(zeta(a), _facts(and_(a > low, a < high), Reals, {a})) == sign, (low, high)
+        with mpmath.workdps(30):
+            first, last = mpmath.mpf(low.p)/low.q, mpmath.mpf(high.p)/high.q
+            for point in (first + mpmath.mpf(1)/1000, (first + last)/2, last - mpmath.mpf(1)/1000):
+                assert (mpmath.zeta(point) > 0) == (sign == 1), (low, high, point)
+    for first_end, last_end in ((-3, -1), (-5, 0), (0, 2), (-4, -1)):
+        # (a zero or the pole inside)
+        assert _decide_sign(zeta(a), _facts(and_(a > first_end, a < last_end), Reals, {a})) is None, first_end
+
+
+def test_next_terms_of_polylog_of_a_symbolic_order() -> None:
+    # the bug: limit((polylog(a, x) - zeta(a))/(1 - x), x, 1, '-') under a > 2 stayed unevaluated, the
+    # expansion at 1 being refused for an order not known to be no integer. Above the number of its terms
+    # the expansion is the same for every order (the singular term, with its logarithm at an integer, comes
+    # later), and the number of terms the core needs makes the cases of the order
+    from sympy_extras.functions import polylog, zeta
+    quotient = (polylog(a, x) - zeta(a))/(1 - x)
+
+    def values(order: Rational) -> list[mpmath.mpf]:
+        s = mpmath.mpf(order.p)/order.q
+        return _approach(lambda t: (mpmath.polylog(s, t) - mpmath.zeta(s))/(1 - t), 1, -1)
+
+    with mpmath.workdps(70):
+        found = limit(quotient, x, 1, '-', assumptions=a > 2)
+        assert not found.has(Limit)
+        for order in (Rational(21, 10), Rational(5, 2), Rational(29, 10), Integer(3), Rational(31, 10), Integer(4),
+                      Rational(9, 2), Integer(7)):
+            assert found.subs(a, order) == -zeta(order - 1), order
+            assert _tends_to(values(order), found.subs(a, order)), order
+        # between 1 and 2 the singular term gamma(1 - a)*(1 - x)**(a - 2) leads: gamma(1 - a) < 0 there
+        assert limit(quotient, x, 1, '-', assumptions=and_(a > 1, a < 2)) == -oo
+        above = limit(quotient, x, 1, '-', assumptions=a > 1)
+        assert not above.has(Limit)
+        for order in (Rational(11, 10), Rational(3, 2), Rational(19, 10), Integer(2)):
+            assert above.subs(a, order) == -oo, order
+            assert _tends_to(values(order), -oo), order
+        for order in (Rational(21, 10), Integer(3), Integer(5)):
+            assert above.subs(a, order) == -zeta(order - 1), order
+        # the next term: zeta(a - 2)/2 for a > 3, the integers 4 and 5 among its cases
+        second = limit((polylog(a, x) - zeta(a) - zeta(a - 1)*log(x))/(1 - x)**2, x, 1, '-', assumptions=a > 3)
+        assert not second.has(Limit)
+        for order in (Rational(33, 10), Rational(7, 2), Rational(39, 10), Integer(4), Rational(41, 10), Integer(5),
+                      Rational(11, 2), Integer(8)):
+            assert second.subs(a, order) == zeta(order - 2)/2, order
+            s = mpmath.mpf(order.p)/order.q
+            near = [(mpmath.polylog(s, 1 - h) - mpmath.zeta(s) - mpmath.zeta(s - 1)*mpmath.log(1 - h))/h**2
+                    for h in (mpmath.mpf(10)**-4, mpmath.mpf(10)**-8, mpmath.mpf(10)**-16)]
+            assert _tends_to(near, second.subs(a, order)), order
+
+
+def test_expansion_at_one_above_the_number_of_terms() -> None:
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions import zeta
+    from sympy_extras.functions.special.zeta_functions import lerch_expansion_at_one
+    w = Symbol('w')
+    q = Dummy('q', positive=True)
+    assert lerch_expansion_at_one(q + 2, Integer(1), w, 2) == zeta(q + 2) + zeta(q + 1)*log(w)
+    # (the third power has the coefficient zeta(q), at its pole for q = 1: the order is not above 3 terms)
+    assert lerch_expansion_at_one(q + 2, Integer(1), w, 3) is None
+    assert lerch_expansion_at_one(Symbol('s'), Integer(1), w, 1) is None
+    with mpmath.workdps(40):
+        # the remainder after two terms is o(log(w)) for an integer order and for another one
+        for order in (3, mpmath.mpf(5)/2, mpmath.mpf(41)/10):
+            ratios = []
+            for h in (mpmath.mpf(10)**-6, mpmath.mpf(10)**-12):
+                mu = mpmath.log(1 - h)
+                ratios.append(abs((mpmath.polylog(order, 1 - h) - mpmath.zeta(order) - mpmath.zeta(order - 1)*mu)/mu))
+            assert ratios[1] < ratios[0]/100 and ratios[1] < 1e-5, order
+
+
+def test_signs_of_zeta_in_the_conditions() -> None:
+    # x**a*zeta(a, x) at 0 for a < 0: oo*sign(zeta(a)). The bugs: the sign was left to cases where it is
+    # known (zeta is negative on (-2, 1) and of alternating sign between its trivial zeros), and the
+    # conditions of the cases came as they had piled up, (a <= 0) & (a < 0) & (a < 1) & (zeta(a) <= 0) &
+    # (zeta(a) < 0) & Ne(zeta(a), 0) & ~((a < 0) & (zeta(a) > 0)) & ~(...)
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions import zeta
+    f = x**a*zeta(a, x)
+    assert limit(f, x, 0, '+', assumptions=and_(a > -2, a < 0)) == -oo
+    assert limit(f, x, 0, '+', assumptions=and_(a > -4, a < -2)) == oo
+    with mpmath.workdps(70):
+        for order in (Rational(-19, 10), Integer(-1), Rational(-1, 10), Rational(-39, 10), Rational(-21, 10)):
+            s = mpmath.mpf(order.p)/order.q
+            expected = oo if -4 < order < -2 else -oo
+            assert _tends_to(_approach(lambda t: t**s*mpmath.zeta(s, t), 0, 1), expected), order
+    # with the zeros of zeta in the range the cases stay: each condition says one thing
+    below = limit(f, x, 0, '+', assumptions=a < 0)
+    assert isinstance(below, Piecewise)
+    assert [pair.cond for pair in below.args] == [zeta(a) > 0, eq(zeta(a), 0), zeta(a) < 0]
+    assert below.subs(a, Rational(-5, 2)) == oo and below.subs(a, Rational(-1, 2)) == -oo
+    whole = limit(f, x, 0, '+')
+    assert isinstance(whole, Piecewise)
+    conditions = [pair.cond for pair in whole.args]
+    assert and_(zeta(a) > 0, a < 0) in conditions and and_(zeta(a) < 0, a < 0) in conditions
+    assert and_(eq(zeta(a), 0), a < 0) in conditions
+    assert whole.subs(a, Rational(-5, 2)) == oo and whole.subs(a, Rational(-1, 2)) == -oo
+    assert whole.subs(a, Rational(1, 2)) == 1 and whole.subs(a, 3) == 1 and whole.subs(a, 0) == Rational(1, 2)

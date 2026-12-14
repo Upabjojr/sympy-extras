@@ -37,6 +37,7 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
@@ -338,13 +339,124 @@ class EllipticPi(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
             if len(values) == 3:
-                return mpmath.mpc(mpmath.ellippi(values[0], values[1], values[2]))
-            return mpmath.mpc(mpmath.ellippi(values[0], values[1]))
+                return mpmath.mpc(third_kind_value(values[0], values[1], values[2]))
+            return mpmath.mpc(third_kind_value(values[0], None, values[1]))
         except (ValueError, ZeroDivisionError):
             return None
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
+
+
+#: the bits of an argument which are taken for rounding noise: an
+#: imaginary part smaller than the modulus by the working precision
+#: less these bits is the one of a real number
+_NOISE_BITS = 16
+
+#: the precision of the check of Carlson's algorithm outside the region
+#: where it is proved, and the agreement asked of it
+_CHECK_PRECISION = 53
+_CHECK_TOLERANCE = mpmath.mpf(2)**(-30)
+
+
+def _without_noise(v: mpmath.mpc, noise: mpmath.mpf) -> mpmath.mpc:
+    """``v`` with the real and the imaginary part which are rounding
+    noise (below ``noise``, the precision times the size of the terms
+    whose difference ``v`` is) removed."""
+    real = mpmath.mpf(0) if abs(v.real) <= noise else v.real
+    imaginary = mpmath.mpf(0) if abs(v.imag) <= noise else v.imag
+    return mpmath.mpc(real, imaginary)
+
+
+def carlson_rj(x: mpmath.mpc, y: mpmath.mpc, z: mpmath.mpc, p: mpmath.mpc) -> mpmath.mpc:
+    """Carlson's integral ``R_J(x, y, z, p)`` with the values of
+    ``mpmath.elliprj``, by the duplication algorithm wherever it gives
+    them.
+
+    mpmath runs the algorithm when the real parts of ``x, y, z`` are not
+    negative and the one of ``p`` is positive, or two of ``x, y, z`` are
+    conjugate and the third is real and not negative, and integrates
+    numerically over a segment first otherwise; the integral is slow,
+    and does not end in minutes for a pole or a branch point next to the
+    path, which is where a characteristic ``n > 1`` with an imaginary
+    part of rounding noise puts it. Carlson proves more [1]_: the
+    algorithm is right for ``x, y, z`` real and not negative, at most
+    one of them zero, with any ``p`` off the negative real axis (on it,
+    its square roots are those of ``p + 0*I``, the side mpmath's path
+    takes). Elsewhere the algorithm is run at the working precision and
+    checked against mpmath's integral at 53 bits, which tells a wrong
+    branch from the right one; mpmath's integral at the working
+    precision is the value only when they differ.
+
+    References
+    ==========
+
+    .. [1] B. C. Carlson, Numerical computation of real or complex
+       elliptic integrals, Numerical Algorithms 10 (1995), 13-26,
+       section 2 (the conditions of the algorithm for R_J).
+    """
+    ctx = mpmath.mp
+    reals = all(v.imag == 0 and v.real >= 0 for v in (x, y, z)) and sum(1 for v in (x, y, z) if v == 0) <= 1
+    if reals and p != 0:
+        return mpmath.mpc(mpmath.elliprj(x, y, z, p, integration=0))
+    proved = all(v.real >= 0 for v in (x, y, z)) and (p.real > 0 or p in (x, y, z))
+    if proved or ctx.prec <= _CHECK_PRECISION + 20 or not all(mpmath.isnormal(v) or v == 0 for v in (x, y, z, p)):
+        return mpmath.mpc(mpmath.elliprj(x, y, z, p))
+    fast = mpmath.mpc(mpmath.elliprj(x, y, z, p, integration=0))
+    with working_precision(_CHECK_PRECISION):
+        safe = mpmath.mpc(mpmath.elliprj(x, y, z, p))
+        agree = mpmath.isnormal(safe) and abs(fast - safe) <= _CHECK_TOLERANCE*abs(safe)
+    if agree:
+        return fast
+    return mpmath.mpc(mpmath.elliprj(x, y, z, p))
+
+
+def third_kind_value(n: mpmath.mpc, phi: Optional[mpmath.mpc], m: mpmath.mpc) -> mpmath.mpc:
+    """The value of ``elliptic_pi(n, phi, m)``, of the complete
+    ``elliptic_pi(n, m)`` without ``phi``, at the precision of mpmath:
+    ``mpmath.ellippi`` with :func:`carlson_rj` for its ``R_J`` (the
+    reduction of the amplitude to ``(-pi/2, pi/2)`` and the sum
+    ``s*R_F(c**2, 1 - m*s**2, 1) + n*s**3*R_J(c**2, 1 - m*s**2, 1, 1 - n*s**2)/3``
+    are mpmath's).
+
+    The real and imaginary parts of ``c**2``, ``1 - m*s**2`` and
+    ``1 - n*s**2`` which are rounding noise (within 16 bits of the
+    working precision, for the size of the terms) are taken to be zero:
+    the value is the one at arguments within the rounding error of those
+    given, and on a cut or at a branch point it is the one of the real
+    argument, not the one of the side which the noise chooses (an
+    amplitude with ``m*sin(phi)**2 = 1`` left a branch point ``1e-49``
+    away from the path of mpmath's integral, which did not end)."""
+    ctx = mpmath.mp
+    special = not (mpmath.isnormal(n) and mpmath.isnormal(m) and (phi is None or mpmath.isnormal(phi))) or m == 1
+    if special:
+        # (zeros, infinities, m = 1: no R_J)
+        if phi is None:
+            return mpmath.mpc(mpmath.ellippi(n, m))
+        return mpmath.mpc(mpmath.ellippi(n, phi, m))
+    noise = mpmath.mpf(2)**(-(ctx.prec - _NOISE_BITS))
+    period = mpmath.mpc(0)
+    amplitude: Optional[mpmath.mpc] = phi
+    extra = 0
+    if phi is not None:
+        extra = max(0, int(mpmath.mag(phi.real))) if phi.real != 0 else 0
+    with working_precision(ctx.prec + extra):
+        if phi is not None and abs(phi.real) > mpmath.pi/2:
+            turns = mpmath.nint(phi.real/mpmath.pi)
+            amplitude = phi - mpmath.pi*turns
+            period = 2*turns*third_kind_value(n, None, m)
+            if mpmath.isinf(period):
+                return mpmath.mpc(mpmath.inf)
+
+        def terms() -> tuple[mpmath.mpc, mpmath.mpc]:
+            c, s = (mpmath.mpc(0), mpmath.mpc(1)) if amplitude is None else mpmath.cos_sin(amplitude)
+            x = _without_noise(mpmath.mpc(c**2), noise*max(1, abs(c)**2))
+            y = _without_noise(mpmath.mpc(1 - m*s**2), noise*max(1, abs(m*s**2)))
+            p = _without_noise(mpmath.mpc(1 - n*s**2), noise*max(1, abs(n*s**2)))
+            one = mpmath.mpc(1)
+            return s*mpmath.elliprf(x, y, one), n*s**3*carlson_rj(x, y, one, p)/3
+
+        return mpmath.mpc(mpmath.mp.sum_accurately(terms) + period)
 
 
 def elliptic_k(m: ExprLike) -> Expr:

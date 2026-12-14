@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import mpmath
 
-from typing import Iterable, Optional
+from fractions import Fraction
+
+from typing import Final, Iterable, Optional
 
 
 from ._precision import working_precision
@@ -446,11 +448,76 @@ def add_facts(args: tuple[Expr, ...]) -> Facts:
                     facts.update(nonpositive=True, positive=False, real=True)
                     if high + c < 0:
                         facts.update(negative=True, zero=False, nonnegative=False)
+    # not SymPy's: a rational constant and a rational multiple of a node known to lie in an open interval
+    # (BoundedDummy: d - 1 < 0 for d in (0, 1)); the interval of the sum on one side of zero is its sign
+    if len(args) == 2 and ('positive' not in facts and 'negative' not in facts or 'integer' not in facts):
+        ends = _affine_interval(args)
+        if ends is not None and 'positive' not in facts and 'negative' not in facts:
+            if ends[0] >= 0:
+                facts.update(positive=True, negative=False, zero=False, real=True)
+            elif ends[1] <= 0:
+                facts.update(negative=True, positive=False, zero=False, real=True)
+        if ends is not None and 'integer' not in facts and ends[0].__floor__() + 1 >= ends[1]:
+            # (no integer in the interval)
+            facts.update(integer=False, real=True)
     # the real terms are numbers: the sum is not imaginary (SymPy answers
     # None when a symbol is among them)
     if facts.get('imaginary') is False and not all(is_number(a) for a, s in zip(args, sub) if s.get('real') is True):
         del facts['imaginary']
     return facts
+
+
+def _affine_interval(args: tuple[Expr, ...]) -> Optional[tuple[Fraction, Fraction]]:
+    """The open interval of ``c + k*t`` for the two terms ``c`` (a
+    rational number) and ``k*t`` (``k`` rational, ``t`` in a known open
+    interval) of a sum."""
+    from .numbers import Rational
+    constant = [a for a in args if isinstance(a, Rational)]
+    if len(args) != 2 or len(constant) != 1:
+        return None
+    inner = open_interval(args[1] if args[0] is constant[0] else args[0])
+    if inner is None:
+        return None
+    c = constant[0].as_fraction()
+    return (c + inner[0], c + inner[1])
+
+
+def open_interval(e: Expr) -> Optional[tuple[Fraction, Fraction]]:
+    """An open interval ``(low, high)`` of rational ends in which ``e``
+    is known to lie, for a node which says so
+    (:meth:`~sympy_extras.core.expr.Expr._open_interval`, a
+    :class:`~sympy_extras.core.symbol.BoundedDummy`) and for ``k*t + c``
+    of such a ``t`` with rational ``k != 0`` and ``c``; ``None``
+    otherwise.
+
+    Examples
+    ========
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.core.assumptions import open_interval
+    >>> from sympy_extras.core.symbol import BoundedDummy, Symbol
+    >>> d = BoundedDummy('d', Fraction(1), Fraction(2))
+    >>> open_interval(d), open_interval(1 - d), open_interval(3*d/2), open_interval(Symbol('x'))
+    ((Fraction(1, 1), Fraction(2, 1)), (Fraction(-1, 1), Fraction(0, 1)), (Fraction(3, 2), Fraction(3, 1)), None)
+    """
+    from .add import Add
+    from .mul import Mul
+    from .numbers import Rational
+    own = e._open_interval()
+    if own is not None:
+        return own
+    if isinstance(e, Mul):
+        k, term = e.as_coeff_Mul()
+        if not isinstance(k, Rational) or k == 0 or k == 1:
+            return None
+        inner = open_interval(term)
+        if inner is None:
+            return None
+        first, second = k.as_fraction()*inner[0], k.as_fraction()*inner[1]
+        return (first, second) if first < second else (second, first)
+    if isinstance(e, Add):
+        return _affine_interval(e.args)
+    return None
 
 
 def numeric_facts(e: Expr) -> Facts:
@@ -727,8 +794,22 @@ def pow_facts(base: Expr, exp: Expr) -> Facts:
 
 
 
-def facts_of(e: Expr) -> Facts:
+#: the key which marks, in the cached facts of a node, that the sign of
+#: its numerical value has not been looked for yet (not a predicate)
+NUMERIC_PENDING: Final[str] = 'numeric pending'
+
+
+def facts_of(e: Expr, numeric: bool = True) -> Facts:
     """The closed facts of ``e``, computed once and cached on the node.
+
+    Without ``numeric`` the sign of the value of a numerical function
+    (``elliptic_pi(2, 1/3)``) is not looked for: the facts are those of
+    the structure, marked with :data:`NUMERIC_PENDING` in the cache
+    until a call with ``numeric`` completes them. What does not depend
+    on the value asks so: whether the node commutes, which every product
+    asks of every factor (the bug: a substitution into a product
+    evaluated every elliptic integral in it at 160 bits, minutes for one
+    of the third kind next to its cut).
 
     Examples
     ========
@@ -740,25 +821,39 @@ def facts_of(e: Expr) -> Facts:
     (True, False)
     """
     cached = e._facts_cache
+    if cached is not None and NUMERIC_PENDING not in cached:
+        return cached
     if cached is None:
         facts = e._eval_facts()
         if e.is_Function and facts.get('commutative') is True:
             # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_is_commutative
             # (the classes state commutative=True for commutative arguments:
             # exp(A) of a noncommutative A is not commutative)
-            if any(isinstance(a, Expr) and facts_of(a).get('commutative') is False for a in e.args):
+            if any(isinstance(a, Expr) and facts_of(a, numeric).get('commutative') is False for a in e.args):
                 facts = dict(facts)
                 facts['commutative'] = False
         # SymPy decides the sign of a numerical function value by evaluating
         # it (Expr._eval_is_extended_positive_negative): sin(1) > 0
         # (only the sign of a real value: SymPy leaves is_real of gamma(I) open)
-        if e.is_Function and not any(n in facts for n in ('positive', 'negative', 'zero')) and is_number(e):
-            found = numeric_facts(e)
-            if found.get('real') is True:
-                for name, known in found.items():
-                    facts.setdefault(name, known)
+        pending = e.is_Function and not any(n in facts for n in ('positive', 'negative', 'zero')) and is_number(e)
+    else:
+        if not numeric:
+            return cached
+        facts = {name: known for name, known in cached.items() if name != NUMERIC_PENDING}
+        pending = True
+    if pending and not numeric:
         cached = closure(facts)
+        cached[NUMERIC_PENDING] = True
         e._facts_cache = cached
+        return cached
+    if pending:
+        found = numeric_facts(e)
+        if found.get('real') is True:
+            facts = dict(facts)
+            for name, known in found.items():
+                facts.setdefault(name, known)
+    cached = closure(facts)
+    e._facts_cache = cached
     return cached
 
 
