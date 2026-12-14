@@ -344,10 +344,10 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     could be compared, or not within a quarter of the time limit of the
     settings, it is kept, and so it is when the numerical checks of the
     settings are off. With ``shared`` (the time the cases of a value
-    have together, :class:`SharedTime`) the simplifications and the
-    check run within it, and a tidied form whose check that time cut
-    short, before the quarter of the limit it has otherwise, is not
-    kept: ``value`` was checked, the form was not.
+    have together, :class:`SharedTime`) the simplifications run within
+    it; the check keeps its own limit, so that a form is neither kept
+    unchecked nor dropped for want of time (it takes a fraction of a
+    second where the simplifications take seconds).
 
     Examples
     ========
