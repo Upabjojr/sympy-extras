@@ -137,8 +137,9 @@ class Gamma(DefinedFunction):
             even = floor(x).is_even
             if even is not None:
                 facts['positive'] = even
-                # (not SymPy's, which leaves is_negative open: gamma has no real zero)
-                facts['negative'] = not even
+                if a.get('negative') and a.get('finite'):
+                    # (not SymPy's, which leaves is_negative open: gamma has no real zero)
+                    facts['negative'] = not even
         if 'positive' not in facts:
             # not SymPy's: an argument known to lie between two consecutive integers which are not positive
             # (1 - d for a BoundedDummy d of (1, 2)): the sign of gamma there is the parity of the lower one

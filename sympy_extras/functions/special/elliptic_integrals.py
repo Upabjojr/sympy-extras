@@ -37,6 +37,7 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
@@ -402,7 +403,7 @@ def carlson_rj(x: mpmath.mpc, y: mpmath.mpc, z: mpmath.mpc, p: mpmath.mpc) -> mp
     if proved or ctx.prec <= _CHECK_PRECISION + 20 or not all(mpmath.isnormal(v) or v == 0 for v in (x, y, z, p)):
         return mpmath.mpc(mpmath.elliprj(x, y, z, p))
     fast = mpmath.mpc(mpmath.elliprj(x, y, z, p, integration=0))
-    with mpmath.workprec(_CHECK_PRECISION):
+    with working_precision(_CHECK_PRECISION):
         safe = mpmath.mpc(mpmath.elliprj(x, y, z, p))
         agree = mpmath.isnormal(safe) and abs(fast - safe) <= _CHECK_TOLERANCE*abs(safe)
     if agree:
@@ -439,7 +440,7 @@ def third_kind_value(n: mpmath.mpc, phi: Optional[mpmath.mpc], m: mpmath.mpc) ->
     extra = 0
     if phi is not None:
         extra = max(0, int(mpmath.mag(phi.real))) if phi.real != 0 else 0
-    with mpmath.workprec(ctx.prec + extra):
+    with working_precision(ctx.prec + extra):
         if phi is not None and abs(phi.real) > mpmath.pi/2:
             turns = mpmath.nint(phi.real/mpmath.pi)
             amplitude = phi - mpmath.pi*turns
