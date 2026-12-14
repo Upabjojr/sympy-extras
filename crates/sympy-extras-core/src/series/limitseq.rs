@@ -988,8 +988,8 @@ fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) ->
 }
 
 /// The sums of `factor(n)*g(k/n)/n` over the points `k/n` from `a + c/n`
-/// to `b - d/n` when `g` has a simple pole at an end which the points keep
-/// off (`c > 0` at `a`, `d > 0` at `b`) and is continuous elsewhere on
+/// to `b - d/n` when `g` has a pole at an end which the points keep off
+/// (`c > 0` at `a`, `d > 0` at `b`) and is continuous elsewhere on
 /// `[a, b]` but for removable singularities: with the residues `r` at `a`
 /// and `s` at `b`,
 ///
@@ -1003,8 +1003,20 @@ fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) ->
 ///
 /// `factor*((r - s)*log(n) + r*(log(b - a) - psi(c)) - s*(log(b - a) - psi(d)) + integral(h) + o(1))`.
 ///
-/// `Sum(cos(k/n)/k, (k, 1, n))` is `log(n) + Ci(1) + o(1)`
-/// (`_riemann_sum_with_poles`).
+/// `Sum(cos(k/n)/k, (k, 1, n))` is `log(n) + Ci(1) + o(1)`.
+///
+/// A pole of the order `m = 2, 3, 4` likewise, its part `r/(x - a)**m`
+/// subtracted too (then those of the lower orders): its sums are `n**(m -
+/// 1)` times the sums of `1/j**m` over `j = c, ..., N` with
+/// `N = (b - a)*n - d`, which are `zeta(m, c) - zeta(m, N + 1)`, and `zeta(m, N + 1) =
+/// N**(1 - m)/(m - 1) + O(N**(-m))` (the tail of the series against its
+/// integral; DLMF 25.11.43), so that they are
+///
+/// `r*(zeta(m, c)*n**(m - 1) - (b - a)**(1 - m)/(m - 1)) + o(1)`
+///
+/// (at `b`, where `x - b` is negative, times `(-1)**m`, with `d`).
+/// `Sum(n*cos(k/n)/k**2, (k, 1, n))` is `pi**2*n/6 - cos(1) - Si(1) +
+/// o(1)` (`_riemann_sum_with_poles`).
 fn riemann_sum_with_poles(
     f: &Basic,
     k: &Basic,
@@ -1032,30 +1044,68 @@ fn riemann_sum_with_poles(
     let mut h: Basic = g.clone();
     let mut logarithm: Basic = Basic::zero();
     let mut constant: Basic = Basic::zero();
+    // the coefficients of n**(m - 1), m = 2, 3, ...
+    let mut powers: std::collections::BTreeMap<i64, Basic> = std::collections::BTreeMap::new();
     for (point, margin, side) in [(&a, &below, 1i64), (&b, &above, -1i64)] {
         if is(margin, Predicate::positive) != Some(true) {
             continue;
         }
-        let scaled: Basic = m2(&s2(&x, point)?, &g)?;
-        let residue: Basic = match crate::core::limits::limit(&scaled, &x, point, if side == 1 { "+" } else { "-" }) {
-            Ok(r) => r,
-            Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => continue,
-            Err(PolyError::Value(_) | PolyError::Pole(_)) => continue,
-            Err(err) => return Err(err),
-        };
-        if matches!(residue.head(), Head::Limit)
-            || residue.has(&x)
-            || is(&residue, Predicate::finite) != Some(true)
-            || is(&residue, Predicate::zero) == Some(true)
-        {
-            continue;
+        let direction: &str = if side == 1 { "+" } else { "-" };
+        let mut order: i64 = 0;
+        for m in 1..=MAX_POLE_ORDER {
+            if let Some(leading) = coefficient_at(&g, &x, point, direction, m)? {
+                order = if is(&leading, Predicate::zero) != Some(true) {
+                    m
+                } else {
+                    0
+                };
+                break;
+            }
         }
-        h = s2(&h, &d2(&residue, &s2(&x, point)?)?)?;
-        let signed: Basic = m2(&Basic::int(side), &residue)?;
-        logarithm = a2(&logarithm, &signed)?;
-        constant = a2(&constant, &m2(&signed, &s2(&log(&s2(&b, &a)?)?, &digamma(margin)?)?)?)?;
+        let mut rest: Basic = g.clone();
+        for m in (1..=order).rev() {
+            let Some(coefficient) = coefficient_at(&rest, &x, point, direction, m)? else {
+                return Ok(None);
+            };
+            if is(&coefficient, Predicate::zero) == Some(true) {
+                continue;
+            }
+            let part: Basic = d2(&coefficient, &pw(&s2(&x, point)?, &Basic::int(m))?)?;
+            rest = s2(&rest, &part)?;
+            h = s2(&h, &part)?;
+            if m == 1 {
+                logarithm = a2(&logarithm, &m2(&Basic::int(side), &coefficient)?)?;
+                constant = a2(
+                    &constant,
+                    &m2(
+                        &m2(&Basic::int(side), &coefficient)?,
+                        &s2(&log(&s2(&b, &a)?)?, &digamma(margin)?)?,
+                    )?,
+                )?;
+                continue;
+            }
+            let signed: Basic = m2(&Basic::int(side.pow(m as u32)), &coefficient)?;
+            let previous: Basic = powers.get(&m).cloned().unwrap_or_else(Basic::zero);
+            powers.insert(
+                m,
+                a2(
+                    &previous,
+                    &m2(
+                        &signed,
+                        &crate::functions::special::zeta_functions::zeta(&Basic::int(m), Some(margin))?,
+                    )?,
+                )?,
+            );
+            constant = s2(
+                &constant,
+                &d2(
+                    &m2(&signed, &pw(&s2(&b, &a)?, &Basic::int(1 - m))?)?,
+                    &Basic::int(m - 1),
+                )?,
+            )?;
+        }
     }
-    if logarithm == Basic::zero() && constant == Basic::zero() {
+    if logarithm == Basic::zero() && constant == Basic::zero() && powers.is_empty() {
         return Ok(None);
     }
     h = crate::polys::polytools::cancel(&crate::polys::rationaltools::together(&h, false, true)?, &[])?;
@@ -1089,7 +1139,38 @@ fn riemann_sum_with_poles(
             exact: true,
         });
     }
+    for (m, coefficient) in &powers {
+        if *coefficient != Basic::zero() {
+            pieces.push(MovingSum {
+                factor: m2(&factor, &pw(n, &Basic::int(m - 1))?)?,
+                value: coefficient.clone(),
+                exact: true,
+            });
+        }
+    }
     Ok(Some(pieces))
+}
+
+/// The highest order of a pole at an end of a Riemann sum
+/// (`_MAX_POLE_ORDER`).
+const MAX_POLE_ORDER: i64 = 4;
+
+/// The limit of `(x - point)**m*g` at `point` when it is a finite number,
+/// else `None` (`_coefficient_at`).
+fn coefficient_at(g: &Basic, x: &Basic, point: &Basic, direction: &str, m: i64) -> PolyResult<Option<Basic>> {
+    let scaled: Basic = m2(&pw(&s2(x, point)?, &Basic::int(m))?, g)?;
+    let found: Basic = match crate::core::limits::limit(&scaled, x, point, direction) {
+        Ok(r) => r,
+        Err(PolyError::NotImplemented(message)) if !message.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            return Ok(None)
+        }
+        Err(PolyError::Value(_) | PolyError::Pole(_)) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    if matches!(found.head(), Head::Limit) || found.has(x) || is(&found, Predicate::finite) != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(found))
 }
 
 /// A summand `f(k, n) = factor(n)*g(k/n)/n` whose sums over the points

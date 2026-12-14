@@ -8,7 +8,8 @@ from typing import Callable
 
 import pytest
 
-from sympy_extras.core import Ge, Gt, Le, Lt, Symbol, Tuple
+from sympy_extras.core import Ge, Gt, Integer, Le, Lt, S, Symbol, Tuple, oo, sqrt
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.parsing import parse
 from sympy_extras.integrals.elliptic import cosine_substitution, elliptic_integral, radicand, real_roots
@@ -215,3 +216,32 @@ def test_elliptic(i: int) -> None:
         got = outcome(lambda: rc.logic_call('elliptic', [Symbol('radicand'), f, x]))
     if got != 'SKIP':
         assert got == outcome(python), text
+
+
+_r = Symbol('r', real=True)
+_x = Symbol('x')
+_cubic = sqrt((_x - _r) * (_x**2 + _r * _x + _r**2)) / (_x + 2)**3
+#: the cases of the typed fields of the constants (the real root of an
+#: irreducible cubic, the root as the parameter with the decisions on an
+#: interval of it, a value off an isolated point of the parameter, a range
+#: with the mirror image of a pole, the one form in theta = acos(t))
+NATIVE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
+    (sqrt(_x**3 - S.Half) / (_x + 2)**3, Integer(1), oo, []),
+    (_x / sqrt(_x**3 + _x + 1), Integer(0), Integer(1), []),
+    (_cubic, Integer(1), oo, [_r > 0, _r < 1]),
+    (_cubic, Integer(1), oo, [to_boolean((_r > -2) & (_r < 0))]),
+    (_cubic, Integer(1), oo, [_r < -2]),
+    (_x / sqrt((_x - _r) * (_x**2 + _r * _x + _r**2 + 1)), Integer(0), Integer(1), [_r > -1, _r < 0]),
+]
+
+
+@pytest.mark.parametrize('i', range(len(NATIVE)))
+def test_elliptic_native(i: int) -> None:
+    f, a, b, assumptions = NATIVE[i]
+
+    def python() -> object:
+        found = elliptic_integral(f, _x, a, b, assumptions or None)
+        return None if found is None else Tuple(found.value, found.condition)
+    got = outcome(lambda: rc.logic_call('elliptic', [Symbol('integral'), f, _x, a, b, Tuple(*assumptions)]))
+    assert got != 'SKIP', 'not ported'
+    assert got == outcome(python), f

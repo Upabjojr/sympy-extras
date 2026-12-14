@@ -284,3 +284,34 @@ def test_pole_sums_agree(i: int) -> None:
 
 def test_pole_cases_count() -> None:
     assert len(_pole_cases()) == 28
+
+
+def _higher_pole_cases() -> list[Expr]:
+    """The Python work of 7f7aa689 and 7be96b7a: Riemann sums with a pole
+    of a higher order at an end (tails of zeta(m, c)), and a pole inside
+    the interval which stays."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import pi
+    from sympy_extras.functions import cos, exp, log
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    double = Sum(n*cos(k/n)/k**2, (k, 1, n))
+    return [
+        double/n, double - n*pi**2/6, Sum(n*exp(k/n)/k**2, (k, 2, n)) - n*(pi**2/6 - 1) - log(n),
+        Sum(k/(n - k)**2, (k, 0, n - 1)) - n*pi**2/6 + log(n), Sum(n**2*cos(k/n)/k**3, (k, 1, n))/n**2,
+        Sum(1/(k - n/2), (k, 1, n)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(6))
+def test_higher_pole_sums_agree(i: int) -> None:
+    e = _higher_pole_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+
+
+def test_higher_pole_cases_count() -> None:
+    assert len(_higher_pole_cases()) == 6

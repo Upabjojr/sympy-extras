@@ -131,3 +131,56 @@ def test_polygamma_through_zeta(rust: Any) -> None:
         for z in [Integer(1), Integer(2), Integer(5), Rational(1, 2)]:
             assert outcome(lambda: rc.logic_call('polygamma', [n, z])) == outcome(lambda: polygamma(n, z)), (n, z)
     assert outcome(lambda: rc.logic_call('trigamma', [Integer(2)])) == outcome(lambda: trigamma(Integer(2)))
+
+
+def _said(f: Any) -> str:
+    """The printed result or the name of the error ('SKIP' for a gap of
+    the port)."""
+    try:
+        return str(f())
+    except NotImplementedError as e:
+        return 'SKIP' if 'not ported' in str(e) else 'NotImplementedError'
+    except Exception as e:
+        return type(e).__name__
+
+
+def test_lerch_expansion_at_one() -> None:
+    # the Python work of 7f7aa689: the expansion of w**a*lerchphi(w, s, a) at w = 1 (Erdélyi 1.11 (8), (9))
+    from sympy_extras.core import Integer, Rational, Symbol, Tuple
+    from sympy_extras.functions.special.zeta_functions import lerch_expansion_at_one
+    rc = load("sympy_extras_rs.core")
+    w, s, p = Symbol('w'), Symbol('s'), Symbol('p', positive=True)
+    one = Integer(1)
+    cases: list[tuple[Any, Any, int]] = [
+        (order, shift, terms) for order in (Rational(1, 2), Rational(-5, 2), Integer(-3), Integer(1), Integer(2),
+                                            Integer(3), Rational(7, 3))
+        for shift in (Integer(1), Rational(5, 2)) for terms in (1, 4)
+    ] + [(s, one, 2), (Rational(1, 2), s, 2), (-p, one, 2)]
+    for order, shift, terms in cases:
+        py = _said(lambda: lerch_expansion_at_one(order, shift, w, terms))
+        rs = _said(lambda: rc.logic_call('series', [Symbol('lerch_expansion_at_one'), order, shift, w,
+                                                    Integer(terms)]))
+        assert py != 'SKIP' and rs == (py if py != 'None' else str(Tuple())), (order, shift, terms)
+
+
+def test_expansions_at_the_argument_one_and_at_the_pole() -> None:
+    # the Python work of 7f7aa689: polylog and lerchphi expanded where the argument tends to 1, zeta at its
+    # pole by the Stieltjes constants, and their leading terms
+    from sympy_extras.core import Integer, Rational, Symbol, Tuple
+    from sympy_extras.functions import lerchphi, polylog, zeta
+    rc = load("sympy_extras_rs.core")
+    x = Symbol('x')
+    half = Rational(1, 2)
+    expressions: list[Any] = [
+        polylog(half, 1 - x), lerchphi(1 - x, 2, half), zeta(1 + x), zeta(1 + x, Rational(1, 3)), zeta(1 - x),
+        polylog(2, 1 - x), polylog(1, 1 - x), polylog(-3, 1 - x), lerchphi(1 - x, 1, 2), lerchphi(1 - x, half, 2),
+        polylog(Rational(3, 2), 1 - x**2), zeta(1 + x, 2),
+    ]
+    for e in expressions:
+        for n in (1, 2, 3):
+            py = _said(lambda: e.series(x, 0, n))
+            rs = _said(lambda: rc.logic_call('series', [Symbol('series'), e, x, Integer(0), Integer(n), Symbol('+')]))
+            assert py != 'SKIP' and rs == py, (e, n)
+        py = _said(lambda: e.as_leading_term(x))
+        rs = _said(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert py != 'SKIP' and rs == py, e

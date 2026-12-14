@@ -344,6 +344,112 @@ fn doit_or_rewrite(node: &Basic, deep: bool, outermost: bool) -> R {
     give_back(refused, found)
 }
 
+/// Whether `e` has a hypergeometric function (`_has_hypergeometric`).
+fn has_hypergeometric(e: &Basic) -> bool {
+    has_any(e, &|n| matches!(n.head(), Head::Hyper))
+}
+
+/// The modulus of a complex value given as a pair.
+fn modulus(value: (f64, f64)) -> f64 {
+    value.0.hypot(value.1)
+}
+
+/// Whether the sum `e` is proved to vanish identically next to `z0` on the
+/// side `dir`: its value at a point on the way is 0 to the precision,
+/// against its terms too (the test which costs little, about 1 ms, passed
+/// by few sums), and then its closed form without hypergeometric functions
+/// is zero by the structure theorem
+/// ([`crate::simplify::structure::is_zero`], whose `true` is a proof) on an
+/// interval which ends at `z0` (`_vanishes_on_the_way`).
+///
+/// The leading term of such a sum is looked for in expansions to the
+/// orders 2, 3, 5, ..., 65 before it is taken for 0: 6 s for `x*hyper((1/2,
+/// 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2` at 1 from below (`atanh(x)`
+/// minus itself).
+pub fn vanishes_on_the_way(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<bool> {
+    let single: BTreeSet<Basic> = std::iter::once(z.clone()).collect();
+    if !e.is_add() || e.free_symbols() != single || (dir != "+" && dir != "-") {
+        return Ok(false);
+    }
+    // (a point at some distance: next to a singular point the series of the functions converge slowly,
+    // 37 s for hyper((1, 1, 1), (2, 2), x) at 999/1000)
+    let step: Basic = Basic::from_rational(crate::numbers::rat(1, 16));
+    let point: Basic;
+    let region: Basic;
+    if matches!(z0.head(), Head::Infinity) {
+        point = Basic::int(10);
+        region = crate::core::relational::gt(z, &Basic::int(8))?;
+    } else if crate::core::assumptions::is_number(z0) && yes(z0, Predicate::real) && yes(z0, Predicate::finite) {
+        let twice: Basic = mul2(&Basic::int(2), &step)?;
+        if dir == "+" {
+            point = add2(z0, &step)?;
+            region = crate::core::logic::and_(&[
+                crate::core::relational::gt(z, z0)?,
+                crate::core::relational::lt(z, &add2(z0, &twice)?)?,
+            ]);
+        } else {
+            point = sub(z0, &step)?;
+            region = crate::core::logic::and_(&[
+                crate::core::relational::lt(z, z0)?,
+                crate::core::relational::gt(z, &sub(z0, &twice)?)?,
+            ]);
+        }
+    } else {
+        return Ok(false);
+    }
+    // at the precision of a float first: nearly every sum stops here
+    let at: Basic = match subs(e, z, &point) {
+        Ok(at) => at,
+        Err(
+            PolyError::Value(_)
+            | PolyError::Type(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_)
+            | PolyError::Recursion(_),
+        ) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    let Some(rough) = crate::core::evalf::numeric_value(&at, 64) else {
+        return Ok(false);
+    };
+    let (re_part, im_part) = crate::core::evalf::parts(&rough);
+    if modulus((re_part.to_f64().value(), im_part.to_f64().value())) > 1e-9 {
+        return Ok(false);
+    }
+    let values: [(Basic, Basic); 1] = [(z.clone(), point.clone())];
+    let Some(value) = crate::numeric::reliable_complex(e, 20, &values) else {
+        return Ok(false);
+    };
+    if modulus(value) > 1e-15 {
+        return Ok(false);
+    }
+    // small against its terms, not only small (exp(-x) + exp(-2*x) is not looked at further)
+    let mut largest: f64 = 0.0;
+    for term in e.args() {
+        let Some(size) = crate::numeric::reliable_complex(term, 20, &values) else {
+            return Ok(false);
+        };
+        largest = largest.max(modulus(size));
+    }
+    if largest == 0.0 || modulus(value) > 1e-15 * largest {
+        return Ok(false);
+    }
+    let closed: Basic = if has_hypergeometric(e) {
+        crate::simplify::hyperexpand::hyperexpand(e, false, crate::simplify::hyperexpand::Rewrite::Default, None)?
+    } else {
+        e.clone()
+    };
+    if has_any(&closed, &|n| {
+        matches!(
+            n.head(),
+            Head::Hyper | Head::MeijerG | Head::NaN | Head::ComplexInfinity
+        )
+    }) {
+        return Ok(false);
+    }
+    Ok(crate::simplify::structure::is_zero(&closed, &[region])? == Some(true))
+}
+
 /// Whether the search for the limit of `e` fails for a reason which
 /// another variable or the terms taken one by one do not change: an
 /// infinity or `nan` in `e` (the search stops at once), or a node with `z`
@@ -428,6 +534,11 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
     }
     if has_infinities(&e) {
         return Ok(node.clone());
+    }
+    if NESTING.with(|n| n.get()) == 1 && has_hypergeometric(&e) && vanishes_on_the_way(&e, &z, &z0, &dir)? {
+        // (for the limit which was asked for and a sum with a hypergeometric function only: the test took
+        // more than half of the time of the limits when every sum of every inner limit went through it)
+        return Ok(Basic::zero());
     }
     if matches!(z0.head(), Head::Infinity)
         && e.preorder().iter().any(|n| {
@@ -905,10 +1016,11 @@ fn hypergeometric_equivalents(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Po
     let mut equivalents: Vec<Basic> = Vec::new();
     let mut replaced: bool = false;
     let mut waves: bool = false;
+    let with_gamma: bool = has_any(e, &|n| n.is_function(Function::Gamma));
     for factor in made {
         let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
         let real_exponent: bool = !exponent.has(z) && yes(&exponent, Predicate::real);
-        if let Some(moving) = moving_gamma_equivalent(&base, z, z0, dir)? {
+        if let Some(moving) = moving_gamma_equivalent(&base, z, z0, dir, with_gamma)? {
             if real_exponent {
                 factors.push(crate::core::power::pow(&moving, &exponent)?);
                 replaced = true;
@@ -1056,7 +1168,13 @@ struct Contiguous {
 /// upper parameter for a positive integer `n` (DLMF 13.3.1). `None` for
 /// another function or when the limit is 0 or unknown
 /// (`_moving_gamma_equivalent`).
-fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+///
+/// `with_gamma`: the tail as `gamma(a)` times an exp-log function
+/// (Stirling's formula for the quotient), for an expression which has
+/// gamma functions: `gamma(a)` cancels the one of the regularised
+/// function, where Gruntz's algorithm took 12 s to compare `(x - x**(3/
+/// 4))**x*exp(x**(3/4) - x)` with `gamma(x)`.
+fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str, with_gamma: bool) -> PolyResult<Option<Basic>> {
     use crate::functions::special::error_functions::erf;
     use crate::functions::special::gamma_functions::gamma;
     let mut lower: bool = true;
@@ -1067,6 +1185,16 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyR
             return Ok(None);
         }
         let top: &Basic = &ap[0];
+        let integer_class: bool = matches!(
+            top.head(),
+            Head::Rational {
+                integer_class: true,
+                ..
+            }
+        );
+        if !integer_class && top.free_symbols().is_empty() && yes(top, Predicate::positive) {
+            return moving_kummer_equivalent(top, &bq[0], &f.args()[2], z, z0, dir);
+        }
         let Some(value) = top.as_rational().filter(|_| {
             matches!(
                 top.head(),
@@ -1126,7 +1254,14 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyR
     let mut equivalent: Basic = if tail {
         // the tail: the integral of exp(-|w - a|*t) over (0, oo)
         let gap: Basic = if lower { sub(&a, &w)? } else { sub(&w, &a)? };
-        div(&mul2(&pow(&w, &a)?, &exp(&neg(&w)?)?)?, &gap)?
+        if with_gamma && kummer == 0 {
+            // w**a*exp(-w)/gamma(a) is equivalent to sqrt(a/(2*pi))*exp(a - w + a*log(w/a))
+            let root: Basic = pow(&div(&a, &mul2(&Basic::int(2), &Basic::pi())?)?, &Basic::half())?;
+            let power: Basic = exp(&add2(&sub(&a, &w)?, &mul2(&a, &log(&div(&w, &a)?)?)?)?)?;
+            div(&crate::core::mul::mul(&[gamma(&a)?, root, power])?, &gap)?
+        } else {
+            div(&mul2(&pow(&w, &a)?, &exp(&neg(&w)?)?)?, &gap)?
+        }
     } else {
         let share: Basic = if lower {
             div(&add2(&one, &erf(&tau)?)?, &Basic::int(2))?
@@ -1186,6 +1321,110 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyR
         return Ok(None);
     }
     Ok(Some(total))
+}
+
+/// A function equivalent to Kummer's `hyper((a,), (b,), w)` as `z` tends
+/// to `z0` for a positive number `a` when `b` and `w` tend to `+oo`, from
+/// Laplace's method on Euler's integral (DLMF 13.4.1)
+///
+/// `gamma(b)/(gamma(a)*gamma(b - a))*Integral(exp(w*t)*t**(a - 1)*(1 - t)**(b - a - 1), (t, 0, 1))`,
+///
+/// whose exponent `w*t + beta*log(1 - t)`, `beta = b - a - 1`, has its
+/// maximum at `t = 1 - beta/w`. With `sigma` the limit of `(w -
+/// b)/sqrt(b)` (the place of the maximum in units of its width):
+///
+/// - `sigma = -oo`: the end `t = 0` leads, `(b/(b - w))**a`;
+/// - `sigma` finite: the maximum is at the end within its width, and with
+///   `t = s/sqrt(beta)` the integral is that of `s**(a - 1)*exp(sigma*s -
+///   s**2/2)` over `(0, oo)` (a parabolic cylinder function, here by its
+///   two series): `b**(a/2)/gamma(a)*2**(a/2 - 1)*(gamma(a/2)*hyper((a/2,),
+///   (1/2,), sigma**2/2) + sqrt(2)*sigma*gamma((a + 1)/2)*hyper(((a +
+///   1)/2,), (3/2,), sigma**2/2))`;
+/// - `sigma = +oo`: the maximum is inside, `b**a/gamma(a)*(1 - b/w)**(a -
+///   1)*exp(w - beta + beta*log(beta/w))*sqrt(2*pi*b)/w`
+///
+/// (`gamma(b)/gamma(b - a)` is equivalent to `b**a`; DLMF 13.8 for the
+/// expansions of which these are the first terms). For `a = 1` these are
+/// the equivalents of [`moving_gamma_equivalent`]. `hyper((1/3,), (x,), x)`
+/// is equivalent to `2**(-5/6)*gamma(1/6)/gamma(1/3)*x**(1/6)` (its limit at
+/// infinity stayed unevaluated). `None` when `sigma` is not found
+/// (`_moving_kummer_equivalent`).
+fn moving_kummer_equivalent(
+    a: &Basic,
+    b: &Basic,
+    w: &Basic,
+    z: &Basic,
+    z0: &Basic,
+    dir: &str,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::gamma;
+    use crate::functions::special::hyper::hyper;
+    let single: BTreeSet<Basic> = std::iter::once(z.clone()).collect();
+    let mut symbols: BTreeSet<Basic> = b.free_symbols();
+    symbols.extend(w.free_symbols());
+    if !b.has(z) || !w.has(z) || symbols != single {
+        return Ok(None);
+    }
+    let find = || -> PolyResult<Option<Basic>> {
+        if !matches!(limit(b, z, z0, dir)?.head(), Head::Infinity)
+            || !matches!(limit(w, z, z0, dir)?.head(), Head::Infinity)
+        {
+            return Ok(None);
+        }
+        Ok(Some(limit(&div(&sub(w, b)?, &pow(b, &Basic::half())?)?, z, z0, dir)?))
+    };
+    let Some(Some(sigma)) = soft(find())? else {
+        return Ok(None);
+    };
+    let one: Basic = Basic::one();
+    if matches!(sigma.head(), Head::NegativeInfinity) {
+        return Ok(Some(pow(&div(b, &sub(b, w)?)?, a)?));
+    }
+    if matches!(sigma.head(), Head::Infinity) {
+        let beta: Basic = sub(&sub(b, a)?, &one)?;
+        return Ok(Some(div(
+            &crate::core::mul::mul(&[
+                div(&pow(b, a)?, &gamma(a)?)?,
+                pow(&sub(&one, &div(b, w)?)?, &sub(a, &one)?)?,
+                exp(&add2(&sub(w, &beta)?, &mul2(&beta, &log(&div(&beta, w)?)?)?)?)?,
+                pow(&mul2(&mul2(&Basic::int(2), &Basic::pi())?, b)?, &Basic::half())?,
+            ])?,
+            w,
+        )?));
+    }
+    if is_limit(&sigma) || sigma.has(z) || !(yes(&sigma, Predicate::finite) && yes(&sigma, Predicate::real)) {
+        return Ok(None);
+    }
+    let half: Basic = div(a, &Basic::int(2))?;
+    if is_number(&sigma, 0) {
+        return Ok(Some(div(
+            &crate::core::mul::mul(&[pow(b, &half)?, pow(&Basic::int(2), &sub(&half, &one)?)?, gamma(&half)?])?,
+            &gamma(a)?,
+        )?));
+    }
+    let one_half: Basic = Basic::half();
+    let argument: Basic = div(&pow(&sigma, &Basic::int(2))?, &Basic::int(2))?;
+    let upper: Basic = add2(&half, &one_half)?;
+    let integral: Basic = mul2(
+        &pow(&Basic::int(2), &sub(&half, &one)?)?,
+        &add2(
+            &mul2(
+                &gamma(&half)?,
+                &hyper(std::slice::from_ref(&half), std::slice::from_ref(&one_half), &argument)?,
+            )?,
+            &crate::core::mul::mul(&[
+                pow(&Basic::int(2), &Basic::half())?,
+                sigma.clone(),
+                gamma(&upper)?,
+                hyper(
+                    std::slice::from_ref(&upper),
+                    &[Basic::from_rational(crate::numbers::rat(3, 2))],
+                    &argument,
+                )?,
+            ])?,
+        )?,
+    )?;
+    Ok(Some(div(&mul2(&pow(b, &half)?, &integral)?, &gamma(a)?)?))
 }
 
 /// `e` with its hypergeometric functions of `z` (in the argument only)

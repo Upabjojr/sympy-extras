@@ -79,3 +79,48 @@ def test_polynomials(rust: Any, seed: int) -> None:
                 assert (ve is None) == (vr is None), (e, prec)
                 if ve is not None:
                     assert close(vr, ve, prec), (e, prec)
+
+
+def test_hermite_series_of_an_argument_which_is_not_meromorphic() -> None:
+    # the Python work of 7f7aa689: hermite(m, sqrt(x)) by its Taylor series in the argument (the expansion by
+    # the derivatives in x took zoo*m*hermite(m - 1, 0) for a coefficient)
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.functions import hermite, hermite_prob
+    rc = load("sympy_extras_rs.core")
+    x, m = Symbol('x'), Symbol('m')
+
+    def said(f: Any) -> str:
+        try:
+            return str(f())
+        except NotImplementedError as e:
+            return 'SKIP' if 'not ported' in str(e) else 'NotImplementedError'
+        except Exception as e:
+            return type(e).__name__
+
+    expressions: list[Any] = []
+    for function in (hermite, hermite_prob):
+        for degree, shift in ((Rational(1, 3), 0), (Rational(-7, 3), 1), (m, 0)):
+            expressions.append(function(degree, shift + sqrt(x)))
+    expressions.append(hermite(m, x))
+    for e in expressions:
+        for n in (1, 2):
+            py = said(lambda: e.series(x, 0, n))
+            rs = said(lambda: rc.logic_call('series', [Symbol('series'), e, x, Integer(0), Integer(n), Symbol('+')]))
+            assert py != 'SKIP' and rs == py, (e, n)
+
+
+def test_hermite_values_of_a_noninteger_degree() -> None:
+    # the limit of hermite(1/3, sqrt(x))/sqrt(x) at 0 is oo*sign(hermite(1/3, 0)): the Rust core had no value
+    # of Hermite's functions of a non-integer degree and left the sign unevaluated
+    from sympy_extras.core import I, Integer, Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import hermite, hermite_prob
+    rc = load("sympy_extras_rs.core")
+    for function in (hermite, hermite_prob):
+        for degree in (Rational(1, 3), Rational(-7, 3), Rational(5, 2) + I):
+            for point in (Integer(0), Rational(1, 2), Integer(-3), 1 + I):
+                e = function(degree, point)
+                for prec in (53, 120):
+                    vr = rc.numeric_value(rc.roundtrip(e), prec)
+                    ve = finite(numeric_value(e, prec + 200))
+                    assert vr is not None and ve is not None and close(vr, ve, prec), (e, prec)

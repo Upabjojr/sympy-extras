@@ -547,6 +547,20 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
             super::series_inverse::leading_term(e, *f, x, logx, cdir)
         }
         Head::Function(_) => {
+            // the class methods _eval_as_leading_term of LerchPhi and PolyLog (that of PolyLog is its arm of
+            // leading_term_rule; Zeta, whose SymPy class has a method, goes there below)
+            if matches!(e.head(), Head::Function(Function::LerchPhi)) {
+                if let Some(found) =
+                    crate::functions::special::zeta_functions::leading_term_at_the_argument_one(e, x, logx, cdir)?
+                {
+                    return Ok(found);
+                }
+            }
+            if matches!(e.head(), Head::Function(Function::PolyLog)) {
+                if let Some(found) = crate::functions::leading_terms::leading_term_rule(e, x, logx, cdir)? {
+                    return Ok(found);
+                }
+            }
             let name: String = class_name(e);
             if OWN_LEADING_TERM.contains(&name.as_str()) {
                 // the ported rules of the classes without a method of their own
@@ -1566,6 +1580,14 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             super::series_inverse::nseries_of(e, *f, x, n, logx, cdir)
         }
         Head::Function(_) => {
+            // the class methods _eval_nseries of Zeta, PolyLog, LerchPhi, Hermite and HermiteProb, before
+            // DefinedFunction._eval_nseries
+            if let Some(found) = crate::functions::special::zeta_functions::zeta_class_nseries(e, x, n, logx, cdir)? {
+                return Ok(found);
+            }
+            if let Some(found) = crate::functions::special::polynomials::hermite_nseries(e, x, n, logx, cdir)? {
+                return Ok(found);
+            }
             let name: String = class_name(e);
             if OWN_NSERIES.contains(&name.as_str()) {
                 if let Some(found) = crate::functions::series_rules::series_rule(e, x, n, logx, cdir)? {

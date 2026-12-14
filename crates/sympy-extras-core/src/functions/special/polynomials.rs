@@ -996,6 +996,14 @@ pub fn orthogonal_value(
             let h: Complex = hyper_value(&[mn, &(&(n + a) + b) + &one], &[a + &one], &half_one_minus(x), prec)?;
             Some(&k * &h)
         }
+        Function::Hermite => hermite_value(n, &values[1], prec),
+        Function::HermiteProb => {
+            // hermite_prob(n, x) = 2**(-n/2)*hermite(n, x/sqrt(2))
+            let root_two: Complex = crate::core::evalf::complex_sqrt(&c(2, 1), wp);
+            let h: Complex = hermite_value(n, &(&values[1] / &root_two), prec)?;
+            let scale: Complex = (&(&mn / &c(2, 1)) * &c(2, 1).ln()).exp();
+            Some(&scale * &h)
+        }
         Function::Laguerre => hyper_value(&[mn], std::slice::from_ref(&one), &values[1], prec),
         Function::AssocLaguerre => {
             let (a, z) = (&values[1], &values[2]);
@@ -1005,4 +1013,148 @@ pub fn orthogonal_value(
         }
         _ => None,
     }
+}
+
+/// The value of Hermite's function `hermite(n, z)` of any degree (mpmath's
+/// `hermite`), by its two Kummer functions (DLMF 12.7.2, 12.4.1 through
+/// `H_n(z) = 2**(n/2)*U(-n - 1/2, sqrt(2)*z)`): `2**n*sqrt(pi)*(M(-n/2, 1/2,
+/// z**2)/gamma((1 - n)/2) - 2*z*M((1 - n)/2, 3/2, z**2)/gamma(-n/2))`;
+/// `None` at the poles of the gamma functions (an integer degree is a
+/// polynomial) or where the series is not ported.
+fn hermite_value(
+    n: &crate::core::evalf::Complex,
+    z: &crate::core::evalf::Complex,
+    prec: usize,
+) -> Option<crate::core::evalf::Complex> {
+    use crate::core::evalf::{complex_real, real_rat, Complex, Real};
+    use crate::functions::special::gamma_numeric::gamma;
+    use crate::functions::special::hyper::hyper_value;
+    let wp: usize = prec + 20;
+    let c = |p: i64, q: i64| -> Complex { complex_real(real_rat(&crate::numbers::rat(p, q), wp), wp) };
+    let square: Complex = z * z;
+    let half_n: Complex = n / &c(2, 1);
+    let first_top: Complex = -&half_n;
+    let second_top: Complex = &c(1, 2) - &half_n;
+    let first: Complex = hyper_value(std::slice::from_ref(&first_top), &[c(1, 2)], &square, prec)?;
+    let second: Complex = hyper_value(std::slice::from_ref(&second_top), &[c(3, 2)], &square, prec)?;
+    let g_first: Complex = gamma(&second_top, wp)?;
+    let g_second: Complex = gamma(&first_top, wp)?;
+    if g_first.is_zero() || g_second.is_zero() {
+        return None;
+    }
+    let bracket: Complex = &(&first / &g_first) - &(&(&(&c(2, 1) * z) * &second) / &g_second);
+    let root_pi: Complex = crate::core::evalf::complex_sqrt(&complex_real(Real::pi(wp), wp), wp);
+    let power: Complex = (n * &c(2, 1).ln()).exp();
+    Some(&(&power * &root_pi) * &bracket)
+}
+
+/// Whether `e` is one of the errors which the expansions of this module
+/// catch (`ValueError`, `NotImplementedError`, `PoleError`); a gap of the
+/// port is not one of them.
+fn expansion_refused(e: &crate::error::PolyError) -> bool {
+    match e {
+        crate::error::PolyError::Value(_) | crate::error::PolyError::Pole(_) => true,
+        crate::error::PolyError::NotImplemented(m) => !m.starts_with(crate::error::NOT_PORTED_PREFIX),
+        _ => false,
+    }
+}
+
+/// The number of terms `k` with `k*exponent < max(n, 1)` and one more:
+/// `-((-max(n, 1)*q)//p) + 1` for `exponent = p/q > 0`.
+pub(crate) fn terms_for(n: i64, exponent: &crate::numbers::Rat) -> Option<i64> {
+    let p: i64 = i64::try_from(&numer(exponent)).ok()?;
+    let q: i64 = i64::try_from(&denom(exponent)).ok()?;
+    let top: i64 = n.max(1).checked_mul(q)?;
+    Some(-((-top).div_euclid(p)) + 1)
+}
+
+/// The expansion to `O(x**n)` of `f(degree, argument)`, a function which is
+/// entire in its argument for any degree (Hermite's functions), where the
+/// argument has a finite limit `c` at `x = 0` without being meromorphic
+/// there (`sqrt(x)`): the Taylor series in `argument - c`, by the
+/// derivatives in the argument. `None` in another case (the generic
+/// expansion by the derivatives in `x` is right there).
+///
+/// The generic expansion differentiates in `x`: the derivative of
+/// `hermite(m, sqrt(x))` is `m*hermite(m - 1, sqrt(x))/sqrt(x)`, whose
+/// value at 0, `zoo*m*hermite(m - 1, 0)`, is not known to be infinite for a
+/// symbol `m` and was taken for a coefficient (and so on to the order 129
+/// for Gruntz's algorithm: 19 s for the limit of
+/// `exp(-s*t)*hermite(m, sqrt(t))/sqrt(t)` at 0, which came out as
+/// `oo*(zoo*2**m*m/gamma(1 - m/2) + ...)`) (`_taylor_in_the_argument`).
+fn taylor_in_the_argument(
+    f: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    let Head::Function(class) = f.head() else {
+        return Ok(None);
+    };
+    let (degree, argument) = (&f.args()[0], &f.args()[1]);
+    if degree.free_symbols().contains(x) || !argument.free_symbols().contains(x) {
+        return Ok(None);
+    }
+    if crate::core::meromorphic::is_meromorphic(argument, x, &Basic::zero())? == Some(true) {
+        return Ok(None);
+    }
+    let attempt = || -> PolyResult<Option<(Basic, Basic)>> {
+        let mut at: Basic = crate::core::subs::subs(argument, x, &Basic::zero())?;
+        if matches!(at.head(), Head::NaN) {
+            let direction: &str = if is(cdir, Predicate::negative) == Some(true) {
+                "-"
+            } else {
+                "+"
+            };
+            at = crate::core::limits::limit(argument, x, &Basic::zero(), direction)?;
+        }
+        if matches!(at.head(), Head::Limit) || at.has(x) || is(&at, Predicate::finite) != Some(true) {
+            return Ok(None);
+        }
+        let (_, exponent) = crate::core::series::leadterm(&sub(argument, &at)?, x, logx, cdir)?;
+        Ok(Some((at, exponent)))
+    };
+    let (at, exponent) = match attempt() {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(None),
+        Err(e) if expansion_refused(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let Some(ratio) = exponent.as_rational().filter(|r| **r > crate::numbers::Rat::ZERO) else {
+        return Ok(None);
+    };
+    let Some(terms) = terms_for(n, ratio) else {
+        return Ok(None);
+    };
+    let y: Basic = crate::core::symbol::Dummy::new("y", &[]).0;
+    let mut derivative: Basic = orthogonal(*class, &[degree.clone(), y.clone()])?;
+    let distance: Basic = sub(argument, &at)?;
+    let mut parts: Vec<Basic> = Vec::new();
+    let mut factorial: Int = Int::ONE;
+    for k in 0..terms {
+        if k != 0 {
+            derivative = crate::core::function::diff(&derivative, &[(y.clone(), 1)])?;
+            factorial *= Int::from(k);
+        }
+        parts.push(div(
+            &mul(&[crate::core::subs::subs(&derivative, &y, &at)?, pow(&distance, &int(k))?])?,
+            &Basic::integer(factorial.clone()),
+        )?);
+    }
+    let expanded: Basic = crate::core::series::eval_nseries(&add(&parts)?, x, n, logx, cdir)?;
+    Ok(Some(add(&[
+        expanded,
+        crate::core::order::order_at_zero(&pow(x, &int(n))?, x)?,
+    ])?))
+}
+
+/// `Hermite._eval_nseries` and `HermiteProb._eval_nseries`: the generic
+/// expansion, but the Taylor series in the argument where that is not
+/// meromorphic ([`taylor_in_the_argument`]); `None` for the generic one.
+pub fn hermite_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(f.head(), Head::Function(Function::Hermite | Function::HermiteProb)) {
+        return Ok(None);
+    }
+    taylor_in_the_argument(f, x, n, logx, cdir)
 }
