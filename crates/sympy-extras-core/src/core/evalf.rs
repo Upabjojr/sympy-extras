@@ -443,7 +443,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             | super::basic::Function::Laguerre
             | super::basic::Function::AssocLaguerre
             | super::basic::Function::Jacobi
-            | super::basic::Function::Gegenbauer),
+            | super::basic::Function::Gegenbauer
+            | super::basic::Function::Hermite
+            | super::basic::Function::HermiteProb),
         ) => {
             // mpmath's hypergeometric definitions (a non-integer order)
             let mut values: Vec<Complex> = Vec::new();

@@ -6,8 +6,10 @@
 //! constants [`Function::Stieltjes`]: evaluation, derivatives, facts and
 //! values (zeta and eta by Euler-Maclaurin, xi through them, polylog by its
 //! series inside `|z| < 3/4`; mpmath's other polylog formulas, lerchphi and
-//! stieltjes have no value here). Not ported, as in Python: the polar
-//! arguments of polylog, the expansions.
+//! stieltjes have no value here); the expansions of polylog and lerchphi
+//! where the argument tends to 1 and of zeta at its pole, with their
+//! leading terms. Not ported, as in Python: the polar arguments of
+//! polylog.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
@@ -586,5 +588,376 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
             ))
         }
         _ => None,
+    }
+}
+
+// -- the expansions at the argument 1 and at the pole
+
+/// Whether `e` is one of the errors which the expansions of this module
+/// catch (`ValueError`, `NotImplementedError`, `PoleError`); a gap of the
+/// port is not one of them.
+fn expansion_refused(e: &crate::error::PolyError) -> bool {
+    match e {
+        crate::error::PolyError::Value(_) | crate::error::PolyError::Pole(_) => true,
+        crate::error::PolyError::NotImplemented(m) => !m.starts_with(crate::error::NOT_PORTED_PREFIX),
+        _ => false,
+    }
+}
+
+fn not_implemented(message: &str) -> crate::error::PolyError {
+    crate::error::PolyError::NotImplemented(message.to_string())
+}
+
+fn yes(e: &Basic, p: Predicate) -> bool {
+    is(e, p) == Some(true)
+}
+
+fn minus(e: &Basic) -> PolyResult<Basic> {
+    mul(&[int(-1), e.clone()])
+}
+
+fn integer_factorial(k: i64) -> Basic {
+    let mut f: Int = Int::ONE;
+    for i in 2..=k {
+        f *= Int::from(i);
+    }
+    Basic::integer(f)
+}
+
+fn order_term(x: &Basic, n: i64) -> PolyResult<Basic> {
+    crate::core::order::order_at_zero(&pow(x, &int(n))?, x)
+}
+
+/// The number of powers of `distance` needed for `O(x**n)`, from the
+/// exponent of its leading term (`-((-max(n, 1)*q)//p) + 1`); `message`
+/// when the exponent is not a positive rational number.
+fn terms_of_distance(
+    distance: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+    message: &str,
+) -> PolyResult<i64> {
+    let exponent: Basic = match crate::core::series::leadterm(distance, x, logx, cdir) {
+        Ok((_, exponent)) => exponent,
+        Err(e) if expansion_refused(&e) => return Err(not_implemented(message)),
+        Err(e) => return Err(e),
+    };
+    let Some(ratio) = exponent.as_rational().filter(|r| **r > Rat::ZERO) else {
+        return Err(not_implemented(message));
+    };
+    super::polynomials::terms_for(n, ratio).ok_or_else(|| not_implemented(message))
+}
+
+/// `s - 1` when `s` depends on `x` and tends to the pole 1 at `x = 0` while
+/// `a` is a positive constant (`Zeta._pole_distance`).
+fn zeta_pole_distance(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    let s: &Basic = &f.args()[0];
+    let a: Basic = if f.args().len() > 1 {
+        f.args()[1].clone()
+    } else {
+        int(1)
+    };
+    if a.free_symbols().contains(x) || !yes(&a, Predicate::positive) {
+        return Ok(None);
+    }
+    if !argument_at_one(&int(0), &a, s, x, cdir)? {
+        return Ok(None);
+    }
+    Ok(Some(sub(s, &int(1))?))
+}
+
+/// `Zeta._eval_as_leading_term` at the pole `s = 1`: the leading term of
+/// `1/(s - 1)` (the limit of `zeta(x)` at 1 was `zoo` from either side, and
+/// that of `(x - 1)*zeta(x)` was not found); `None` elsewhere (SymPy's
+/// rule).
+pub fn zeta_leading_term_at_pole(
+    f: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if !matches!(f.head(), Head::Function(Function::Zeta)) {
+        return Ok(None);
+    }
+    let Some(distance) = zeta_pole_distance(f, x, cdir)? else {
+        return Ok(None);
+    };
+    let inverse: Basic = pow(&distance, &int(-1))?;
+    Ok(Some(crate::core::series::as_leading_term(
+        &inverse,
+        std::slice::from_ref(x),
+        logx,
+        cdir,
+    )?))
+}
+
+/// `Zeta._eval_nseries` at the pole `s = 1`: the Laurent series
+/// `1/(s - 1) + sum((-1)**k*stieltjes(k, a)*(s - 1)**k/k!)` (DLMF 25.2.4, 25.11;
+/// `stieltjes(0, a) = -digamma(a)`); `None` elsewhere (the generic
+/// expansion).
+fn zeta_nseries_at_pole(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::digamma;
+    let Some(distance) = zeta_pole_distance(f, x, cdir)? else {
+        return Ok(None);
+    };
+    let a: Basic = if f.args().len() > 1 {
+        f.args()[1].clone()
+    } else {
+        int(1)
+    };
+    let terms: i64 = terms_of_distance(&distance, x, n, logx, cdir, "no series at the pole for this argument")?;
+    let mut parts: Vec<Basic> = vec![pow(&distance, &int(-1))?];
+    for k in 0..terms {
+        let mut constant: Basic = if a == int(1) {
+            stieltjes(&int(k), None)?
+        } else {
+            stieltjes(&int(k), Some(&a))?
+        };
+        if k == 0 && a != int(1) {
+            constant = mul(&[int(-1), digamma(&a)?])?;
+        }
+        let sign: i64 = if k % 2 == 0 { 1 } else { -1 };
+        parts.push(div(
+            &mul(&[int(sign), constant, pow(&distance, &int(k))?])?,
+            &integer_factorial(k),
+        )?);
+    }
+    let expanded: Basic = crate::core::series::eval_nseries(&add(&parts)?, x, n, logx, cdir)?;
+    Ok(Some(add(&[expanded, order_term(x, n)?])?))
+}
+
+/// The expansion of `w**a*lerchphi(w, s, a)` at `w = 1` in `mu = log(w)`,
+/// with the powers `mu**k` for `k < terms` and the singular term whole
+/// (Erdelyi, Higher Transcendental Functions, vol. 1, 1.11 (8), (9); for
+/// `a = 1` the function is `polylog(s, w)`):
+///
+/// - `gamma(1 - s)*(-mu)**(s - 1) + sum(zeta(s - k, a)*mu**k/k!)` when `s`
+///   is not a positive integer,
+/// - `sum(zeta(m - k, a)*mu**k/k!, k != m - 1) + (digamma(m) - digamma(a)
+///   - log(-mu))*mu**(m - 1)/(m - 1)!` when it is one, `m`,
+///
+/// for `abs(mu) < 2*pi`, the principal branches being those of the
+/// function on its cut `w > 1`. `None` when `s` is not known to be a
+/// positive integer or not one, or `a` is not known to be positive
+/// (`lerch_expansion_at_one`).
+///
+/// The series `sum(w**n/(n + a)**s)` converges at `w = 1` only for `re(s) >
+/// 1`: the singular term leads for `re(s) < 1` (and the logarithm at `s =
+/// 1`), where the function is unbounded.
+pub fn lerch_expansion_at_one(s: &Basic, a: &Basic, w: &Basic, terms: i64) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::{digamma, gamma};
+    if !yes(a, Predicate::positive) {
+        return Ok(None);
+    }
+    let mu: Basic = log(w)?;
+    let m: Option<i64> = as_int(s);
+    let mut parts: Vec<Basic> = Vec::new();
+    if let Some(m) = m.filter(|m| *m >= 1) {
+        for k in 0..terms {
+            if k != m - 1 {
+                parts.push(div(
+                    &mul(&[hurwitz(&sub(s, &int(k))?, a)?, pow(&mu, &int(k))?])?,
+                    &integer_factorial(k),
+                )?);
+            }
+        }
+        let bracket: Basic = sub(&sub(&digamma(s)?, &digamma(a)?)?, &log(&minus(&mu)?)?)?;
+        parts.push(div(
+            &mul(&[bracket, pow(&mu, &int(m - 1))?])?,
+            &integer_factorial(m - 1),
+        )?);
+        return Ok(Some(add(&parts)?));
+    }
+    if !(is(s, Predicate::integer) == Some(false)
+        || is(s, Predicate::positive) == Some(false)
+        || yes(&sub(s, &int(1))?, Predicate::negative))
+    {
+        return Ok(None);
+    }
+    parts.push(mul(&[
+        gamma(&sub(&int(1), s)?)?,
+        pow(&minus(&mu)?, &sub(s, &int(1))?)?,
+    ])?);
+    for k in 0..terms {
+        parts.push(div(
+            &mul(&[hurwitz(&sub(s, &int(k))?, a)?, pow(&mu, &int(k))?])?,
+            &integer_factorial(k),
+        )?);
+    }
+    Ok(Some(add(&parts)?))
+}
+
+/// `zeta(s)` for `a = 1`, else `zeta(s, a)` (`_hurwitz`).
+fn hurwitz(s: &Basic, a: &Basic) -> PolyResult<Basic> {
+    if *a == int(1) {
+        zeta(s, None)
+    } else {
+        zeta(s, Some(a))
+    }
+}
+
+/// Whether `w` depends on `x` and tends to 1 at `x = 0` while `s` and `a`
+/// do not depend on it (`_argument_at_one`).
+fn argument_at_one(s: &Basic, a: &Basic, w: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    if s.free_symbols().contains(x) || a.free_symbols().contains(x) || !w.free_symbols().contains(x) {
+        return Ok(false);
+    }
+    let mut at: Basic = crate::core::subs::subs(w, x, &int(0))?;
+    if matches!(at.head(), Head::NaN) {
+        let direction: &str = if yes(cdir, Predicate::negative) { "-" } else { "+" };
+        at = match crate::core::limits::limit(w, x, &int(0), direction) {
+            Ok(found) => found,
+            Err(e) if expansion_refused(&e) => return Ok(false),
+            Err(e) => return Err(e),
+        };
+    }
+    Ok(at == int(1))
+}
+
+/// The leading term of `lerchphi(w, s, a)` where `w` tends to 1: `zeta(s,
+/// a)` for `re(s) > 1` only, the singular term of
+/// [`lerch_expansion_at_one`] for `re(s) < 1` and at `s = 1`; `None` when
+/// `w` does not tend to 1. With the sign of `re(s) - 1` unknown
+/// `UnknownSignError` is raised (the limits under assumptions make the
+/// cases from it) (`_leading_term_at_one`).
+fn leading_term_at_one(
+    s: &Basic,
+    a: &Basic,
+    w: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::gamma;
+    if !argument_at_one(s, a, w, x, cdir)? {
+        return Ok(None);
+    }
+    if !yes(a, Predicate::positive) {
+        return Err(not_implemented("no leading term at 1 for this parameter"));
+    }
+    let excess: Basic = sub(&crate::functions::elementary::complexes::re(s)?, &int(1))?;
+    if yes(&excess, Predicate::positive) {
+        return Ok(Some(hurwitz(s, a)?));
+    }
+    let mut singular: Option<Basic> = None;
+    if *s == int(1) {
+        singular = if *a == int(1) {
+            Some(minus(&log(&sub(&int(1), w)?)?)?)
+        } else {
+            lerch_expansion_at_one(s, a, w, 1)?
+        };
+    } else if yes(&excess, Predicate::negative) {
+        singular = Some(mul(&[
+            gamma(&sub(&int(1), s)?)?,
+            pow(&minus(&log(w)?)?, &sub(s, &int(1))?)?,
+        ])?);
+    } else if yes(&excess, Predicate::zero) {
+        return Err(not_implemented("no leading term at 1 on the line re(s) = 1"));
+    }
+    let Some(singular) = singular else {
+        return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", excess)));
+    };
+    Ok(Some(crate::core::series::as_leading_term(
+        &singular,
+        std::slice::from_ref(x),
+        logx,
+        cdir,
+    )?))
+}
+
+/// The expansion of `w**a*lerchphi(w, s, a)` in `x` to `O(x**n)` where `w`
+/// tends to 1, from [`lerch_expansion_at_one`] (not expanded yet: the
+/// caller multiplies it); `None` when `w` does not tend to 1
+/// (`_nseries_at_one`).
+fn nseries_at_one(
+    s: &Basic,
+    a: &Basic,
+    w: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    if !argument_at_one(s, a, w, x, cdir)? {
+        return Ok(None);
+    }
+    let terms: i64 = terms_of_distance(&sub(w, &int(1))?, x, n, logx, cdir, "no series at 1 for this argument")?;
+    if *s == int(1) && *a == int(1) {
+        // the function is -log(1 - w): whole, so that it cancels where it is subtracted
+        return Ok(Some(minus(&log(&sub(&int(1), w)?)?)?));
+    }
+    let Some(expansion) = lerch_expansion_at_one(s, a, w, terms)? else {
+        let excess: Basic = sub(&crate::functions::elementary::complexes::re(s)?, &int(1))?;
+        if yes(a, Predicate::positive)
+            && is(&excess, Predicate::positive).is_none()
+            && is(&excess, Predicate::negative).is_none()
+            && is(&excess, Predicate::zero).is_none()
+        {
+            // (Gruntz's algorithm asks for the series where the leading term was refused)
+            return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", excess)));
+        }
+        return Err(not_implemented("no series at 1 for these parameters"));
+    };
+    Ok(Some(expansion))
+}
+
+/// The class methods `_eval_as_leading_term` of `PolyLog` (its part at the
+/// argument 1: at the argument 1 the function is `zeta(s)` for `re(s) > 1`
+/// only; `polylog(1/2, x)` had the limit `zeta(1/2) = -1.46` at 1 from
+/// below, where it grows like `sqrt(pi)/sqrt(1 - x)`) and of `LerchPhi`
+/// (`zeta(s, a)` for `re(s) > 1` only, else the singular term;
+/// `lerchphi(x, 1/2, 2)` had the limit `lerchphi(1, 1/2, 2)` at 1 and is
+/// unbounded there); `None` where the rule of functions follows.
+pub fn leading_term_at_the_argument_one(
+    f: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    match f.head() {
+        Head::Function(Function::PolyLog) => leading_term_at_one(&f.args()[0], &int(1), &f.args()[1], x, logx, cdir),
+        Head::Function(Function::LerchPhi) => {
+            let (z, s, a) = (&f.args()[0], &f.args()[1], &f.args()[2]);
+            leading_term_at_one(s, a, z, x, logx, cdir)
+        }
+        _ => Ok(None),
+    }
+}
+
+/// The class methods `_eval_nseries` of `Zeta` (the Laurent series at the
+/// pole), `PolyLog` (SymPy's expansion, but where the argument tends to 1:
+/// the one of [`lerch_expansion_at_one`] there; the expansion by the
+/// derivatives took `zeta(s)` for the value and `zeta(s - 1)` for the
+/// derivative, whatever `s`) and `LerchPhi` (the same); `None` where the
+/// expansion of `DefinedFunction` follows.
+pub fn zeta_class_nseries(
+    f: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    match f.head() {
+        Head::Function(Function::Zeta) => zeta_nseries_at_pole(f, x, n, logx, cdir),
+        Head::Function(Function::PolyLog) => {
+            let (s, z) = (&f.args()[0], &f.args()[1]);
+            let Some(expansion) = nseries_at_one(s, &int(1), z, x, n, logx, cdir)? else {
+                return Ok(None);
+            };
+            let expanded: Basic = crate::core::series::eval_nseries(&expansion, x, n, logx, cdir)?;
+            Ok(Some(add(&[expanded, order_term(x, n)?])?))
+        }
+        Head::Function(Function::LerchPhi) => {
+            let (z, s, a) = (&f.args()[0], &f.args()[1], &f.args()[2]);
+            let Some(expansion) = nseries_at_one(s, a, z, x, n, logx, cdir)? else {
+                return Ok(None);
+            };
+            let whole: Basic = mul(&[pow(z, &minus(a)?)?, expansion])?;
+            let expanded: Basic = crate::core::series::eval_nseries(&whole, x, n, logx, cdir)?;
+            Ok(Some(add(&[expanded, order_term(x, n)?])?))
+        }
+        _ => Ok(None),
     }
 }

@@ -594,7 +594,13 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
         "PolyGamma" => polygamma(f, x, logx)?,
         "DiGamma" => digamma(f, x, 0)?,
         "TriGamma" => digamma(f, x, 1)?,
-        "Zeta" => zeta(f, x, logx)?,
+        "Zeta" => {
+            // Zeta._eval_as_leading_term: at the pole s = 1 the leading term of 1/(s - 1), else SymPy's rule
+            match crate::functions::special::zeta_functions::zeta_leading_term_at_pole(f, x, logx, cdir)? {
+                Some(found) => found,
+                None => zeta(f, x, logx)?,
+            }
+        }
         "Erf" => erf_like(f, x, logx, cdir, Function::Erf)?,
         "Erfc" => erf_like(f, x, logx, cdir, Function::Erfc)?,
         "Erfi" => erf_like(f, x, logx, cdir, Function::Erfi)?,
@@ -633,7 +639,9 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
                     ));
                 }
             }
-            return Ok(None);
+            // not SymPy's: at the argument 1 the function is zeta(s) for re(s) > 1 only (polylog(1/2, x) had
+            // the limit zeta(1/2) = -1.46 at 1 from below, where it grows like sqrt(pi)/sqrt(1 - x))
+            return crate::functions::special::zeta_functions::leading_term_at_the_argument_one(f, x, logx, cdir);
         }
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_as_leading_term

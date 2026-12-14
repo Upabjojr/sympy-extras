@@ -252,3 +252,90 @@ def test_expansion_limit(i: int) -> None:
 
 def test_expansion_cases_count() -> None:
     assert len(_expansion_cases()) == 84
+
+
+# the Python work of 7f7aa689, bdabee9e and c785d46d: polylog, lerchphi and
+# zeta at their singular points, Kummer functions of a non-integer upper
+# parameter with both arguments moving, sums which vanish identically, the
+# tail of an incomplete gamma function against gamma by Stirling's formula
+# and Hermite functions of sqrt(x)
+def _special_cases() -> list[tuple[Expr, Expr, str]]:
+    from sympy_extras.core import EulerGamma, pi
+    from sympy_extras.functions import (atanh, digamma, hermite, hermite_prob, lerchphi, lowergamma, polylog,
+                                        uppergamma, zeta)
+    half, third, quarter, sixth = Rational(1, 2), Rational(1, 3), Rational(1, 4), Rational(1, 6)
+    one, zero = Integer(1), Integer(0)
+    a = Symbol('a')
+    q = Symbol('q', positive=True)
+    s, t, m = Symbol('s'), Symbol('t'), Symbol('m')
+    near = x - x**(3*quarter)
+    return [
+        # polylog and lerchphi where the series diverges at 1
+        (polylog(half, x), one, '-'), (polylog(-half, x), one, '-'), (polylog(1, x), one, '-'),
+        (polylog(Rational(3, 2), x), one, '-'), (polylog(2, x), one, '-'), (polylog(q + 1, x), one, '-'),
+        (polylog(1 - q, x), one, '-'), (polylog(a, x), one, '-'), (lerchphi(x, a, 2), one, '-'),
+        (polylog(half, x)*sqrt(1 - x), one, '-'), (polylog(half, x) - sqrt(pi)/sqrt(1 - x), one, '-'),
+        (polylog(Rational(-5, 2), x)*(1 - x)**Rational(7, 2), one, '-'), (polylog(-3, x)*(1 - x)**4, one, '-'),
+        (polylog(1, x) + log(1 - x), one, '-'), (polylog(1, x)/log(1 - x), one, '-'),
+        ((polylog(Rational(3, 2), x) - zeta(Rational(3, 2)))/sqrt(1 - x), one, '-'),
+        ((polylog(2, x) - pi**2/6)/((1 - x)*log(1 - x)), one, '-'),
+        ((polylog(3, x) - zeta(3))/(1 - x), one, '-'), (x*polylog(half, 1 - x**2), zero, '+'),
+        (lerchphi(x, half, 2), one, '-'), (lerchphi(x, 2, 2), one, '-'), (lerchphi(x, 3, half), one, '-'),
+        (lerchphi(x, half, 2)*sqrt(1 - x), one, '-'), (lerchphi(x, 1, 2)/log(1 - x), one, '-'),
+        # zeta at its pole
+        (zeta(x), one, '+'), (zeta(x), one, '-'), ((x - 1)*zeta(x), one, '+'), ((x - 1)*zeta(x, 2), one, '+'),
+        (zeta(x) - 1/(x - 1), one, '+'), ((zeta(x) - 1/(x - 1) - EulerGamma)/(x - 1), one, '-'),
+        (zeta(x, third) - 1/(x - 1) + digamma(third), one, '-'), ((1 - 2**(1 - x))*zeta(x), one, '+'),
+        (zeta(x), Integer(2), '+'), (zeta(x), oo, '+'), (zeta(x, 2), one, '-'),
+        # Kummer functions of a non-integer upper parameter with both arguments moving
+        (hyper((third,), (x,), x), oo, '+'), (hyper((third,), (x,), x)/x**sixth, oo, '+'),
+        (hyper((third,), (x + 1,), x)/x**sixth, oo, '+'), (hyper((third,), (2*x,), x), oo, '+'),
+        (hyper((third,), (x,), x - x**(3*quarter))/x**Rational(1, 12), oo, '+'),
+        (hyper((third,), (x,), 2*x)*exp(-x*(1 - log(2)))*x**sixth, oo, '+'),
+        (hyper((Rational(5, 2),), (x,), x + sqrt(x))/x**Rational(5, 4), oo, '+'),
+        (hyper((Rational(5, 2),), (x,), x - 2*sqrt(x))/x**Rational(5, 4), oo, '+'),
+        (hyper((-third,), (x,), x), oo, '+'),
+        # sums which vanish identically
+        (x*hyper((half, 1), (3*half,), x**2) - log((x + 1)/(1 - x))/2, one, '-'),
+        (atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3, one, '-'),
+        ((atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**3)/(1 - x)**3, one, '-'),
+        # the tail of an incomplete gamma function against gamma
+        (lowergamma(x, near)/gamma(x), oo, '+'), (uppergamma(x, x + x**(3*quarter))/gamma(x), oo, '+'),
+        (lowergamma(x, near), oo, '+'),
+        (x**quarter*exp(x**quarter/3 + sqrt(x)/2)*lowergamma(x, near)/gamma(x), oo, '+'),
+        (sqrt(x)*exp(x*(1 - log(2)))*uppergamma(x, 2*x)/gamma(x), oo, '+'),
+        # Hermite functions of sqrt(x)
+        (hermite(third, sqrt(x))/sqrt(x), zero, '+'), (hermite_prob(third, sqrt(x))/sqrt(x), zero, '+'),
+        (exp(-s*x)*hermite(m, sqrt(x))/sqrt(x), zero, '+'), (hermite(Rational(-7, 3), 1 + sqrt(x)), zero, '+'),
+        (t*hermite(m, x), zero, '+'),
+    ]
+
+
+@pytest.mark.parametrize('i', range(57))
+def test_special_limit(i: int) -> None:
+    e, p, d = _special_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert rs == py, (e, p, d)
+
+
+def test_special_cases_count() -> None:
+    assert len(_special_cases()) == 57
+
+
+def test_vanishes_on_the_way() -> None:
+    from sympy_extras.core.limits import _vanishes_on_the_way
+    from sympy_extras.functions import atanh, cosh, sinh
+    half = Rational(1, 2)
+    one = Integer(1)
+    cases: list[tuple[Expr, Expr, str]] = [
+        (x*hyper((half, 1), (3*half,), x**2) - log((x + 1)/(1 - x))/2, one, '-'),
+        (atanh(x) - log((x + 1)/(1 - x))/2, one, '-'), (cosh(x)**2 - sinh(x)**2 - 1 + exp(-x) - 1/exp(x), oo, '-'),
+        (atanh(x) - log((x + 1)/(1 - x))/2, one, '+'), (exp(-1/(1 - x)**2) + x - x, one, '-'),
+        (exp(-1/(1 - x)**2) + exp(-2/(1 - x)**2), one, '-'),
+        (atanh(x) - log((x + 1)/(1 - x))/2 + (1 - x)**70, one, '-'),
+    ]
+    for e, p, d in cases:
+        py = outcome(lambda: _vanishes_on_the_way(e, x, p, d))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('vanishes_on_the_way'), e, x, p, Symbol(d)]))
+        assert py != 'SKIP' and rs == py, (e, p, d)

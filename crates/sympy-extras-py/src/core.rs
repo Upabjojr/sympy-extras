@@ -3498,6 +3498,27 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     sr::aseries(&a[1], &a[2], n, bound, a[5].to_string() == "True").map_err(e)?
                 }
                 "limit" => sympy_extras_core::core::limits::limit(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?,
+                // (vanishes_on_the_way, e, z, z0, dir) -> true | false
+                "vanishes_on_the_way" => {
+                    if sympy_extras_core::core::limits::vanishes_on_the_way(&a[1], &a[2], &a[3], &a[4].to_string())
+                        .map_err(e)?
+                    {
+                        sympy_extras_core::core::logic::true_()
+                    } else {
+                        sympy_extras_core::core::logic::false_()
+                    }
+                }
+                // (lerch_expansion_at_one, s, a, w, terms) -> the expansion or Tuple()
+                "lerch_expansion_at_one" => {
+                    sympy_extras_core::functions::special::zeta_functions::lerch_expansion_at_one(
+                        &a[1],
+                        &a[2],
+                        &a[3],
+                        small(&a[4])?,
+                    )
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![]))
+                }
                 "residue" => sympy_extras_core::series::residues::residue(&a[1], &a[2], &a[3]).map_err(e)?,
                 "gruntz" => {
                     sympy_extras_core::core::limits::gruntz(&a[1], &a[2], &a[3], &a[4].to_string()).map_err(e)?
