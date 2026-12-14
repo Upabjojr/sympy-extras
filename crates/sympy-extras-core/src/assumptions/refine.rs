@@ -756,12 +756,24 @@ impl Refiner {
     }
 }
 
+/// A node which Python takes for a `Boolean` here: the Boolean nodes, and
+/// the symbols, which are `Boolean` as well as `Expr` in the Python core
+/// (as in SymPy).
+fn boolean_node(e: &Basic) -> bool {
+    is_boolean(e) || e.is_symbol()
+}
+
+/// Whether a node of `e` is a `Boolean` for Python (`_has_boolean`): with
+/// a symbol in it, the core's `refine` is applied to its symbol-free
+/// subexpressions alone (the bug: the core's refine wrote
+/// `1/(1 - a)` as `-1/(a - 1)` here and Python did not, and the value of
+/// `1/sqrt(a - cos(t))` over `(0, pi)` came out in another form).
 fn has_boolean(e: &Basic) -> bool {
-    e.preorder().iter().any(is_boolean)
+    e.preorder().iter().any(boolean_node)
 }
 
 fn refine_around_booleans(expr: &Basic, predicates: &Basic) -> R {
-    if is_boolean(expr) {
+    if boolean_node(expr) {
         return Ok(expr.clone());
     }
     if has_boolean(expr) {

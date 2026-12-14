@@ -43,6 +43,9 @@ REFINE: list[tuple[Basic, list[Basic], Optional[Basic]]] = [
     (mod(n**2 + n, 2), [element(n, Integers)], None), (abs_(x**2 - 1), [x > 1], None),
     (piecewise((x, x > 0), (-x, True)), [x > 1], None), (sqrt(x**2), [], Reals),
     (ForAll(y, x*y**2 >= 0), [x > 0], None), (abs_(x*y), [x < 0, y > 0], None),
+    # the core's refine only on the subexpressions without a symbol (a
+    # symbol is a Boolean for Python): 1/(1 - x), not -1/(x - 1)
+    (1/(1 - x), [x > -1, x < 1], None), (1/sqrt(x**2 - 2*x + 1), [x > -1, x < 1], None),
 ]
 
 RESOLVE: list[tuple[Basic, list[Basic], Optional[Basic]]] = [

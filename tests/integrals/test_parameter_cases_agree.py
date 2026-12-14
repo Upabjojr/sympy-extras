@@ -292,4 +292,4 @@ def test_ei_of_a_real_argument() -> None:
 
 
 def test_counts() -> None:
-    assert len(DEFINITE) == 33 and len(BY_PARTS) == 15 and len(KERNELS) == 10
+    assert len(DEFINITE) == 35 and len(BY_PARTS) == 15 and len(KERNELS) == 10
