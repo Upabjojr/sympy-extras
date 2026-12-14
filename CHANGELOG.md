@@ -4152,6 +4152,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `refine` (and every `ask` which ends in the consistency check of
+  `assumptions.satask`) is cheaper on values with radicals of a
+  parameter: `predicates_consistent` keeps its answer for a formula and
+  the clauses of the class facts for an expression (pure functions,
+  cleared with `clear_cache`). `refine` of a case of `Integral(1/sqrt(t**3
+  - a), (t, 1, oo))` under `a < 0` asked for 302 consistencies, 136 of
+  them different, and translated the facts of the same terms each time:
+  6.2 s before and 3.5 s now on the same loaded machine (3.4 s before on an
+  idle one), with the same (unchanged) result. The rest of
+  the time is in the sign analysis of `ask`, not in the check.
+
 - `definite_integral(log(a*t + 1)/(t + 1), (t, 0, 1))` with a real `a`
   has its value, `log(2)*log(1 - a) + polylog(2, a/(a - 1)) - polylog(2,
   2*a/(a - 1))` for `a < 1` (complex for `a < -1`, where the logarithm

@@ -10,7 +10,11 @@ from sympy_extras.core import I, Integer, Q, Rational, Symbol, pi, sqrt
 from sympy_extras.core.assume import Predicate
 from sympy_extras.core.logic import Boolean, and_, not_, or_
 from sympy_extras.functions import Abs
+from sympy_extras.assumptions import satask
+from sympy_extras.assumptions.refine import refine
 from sympy_extras.assumptions.satask import predicates_consistent
+from sympy_extras.core.cache import clear_cache
+from sympy_extras.functions import acos, elliptic_f, elliptic_k
 
 x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
 
@@ -115,3 +119,34 @@ def test_sympy_issue_31275_zero_power_and_abs_of_infinite_arguments() -> None:
     assert predicates_consistent(not_(Q.nonnegative(Abs(x))))
     assert not predicates_consistent(not_(Q.extended_nonnegative(Abs(x))))
     assert not predicates_consistent(and_(Q.complex(x), not_(Q.nonnegative(Abs(x)))))
+
+
+def test_consistency_is_computed_once_for_a_formula() -> None:
+    # the bug: refine of a value with (-a)**(1/3) under a < 0 (a case of
+    # Integral(1/sqrt(t**3 - a), (t, 1, oo))) asked for the consistency of
+    # 302 formulas, 136 of them different, each with the class facts of the
+    # same terms translated to clauses again, took 3.4 s and changed
+    # nothing; the answers are kept for the formula, the clauses of the
+    # class facts for the expression
+    clear_cache()
+    formula = and_(Q.positive(x), Q.positive(y), Q.negative(x + y))
+    assert not satask._consistent.cache and not satask._class_fact_clauses.cache
+    assert predicates_consistent(formula) is False
+    assert len(satask._consistent.cache) == 1
+    kept = dict(satask._class_fact_clauses.cache)
+    assert kept
+    assert predicates_consistent(formula) is False
+    assert len(satask._consistent.cache) == 1 and satask._class_fact_clauses.cache == kept
+    # (the kept answers are those of the computation)
+    for other in (and_(Q.positive(x), Q.positive(y), Q.positive(x + y)), and_(Q.zero(x*y), not_(Q.zero(x))),
+                  and_(Q.zero(x*y), not_(Q.zero(x)), not_(Q.zero(y)))):
+        first = predicates_consistent(other)
+        assert predicates_consistent(other) is first and satask._consistent.function(other) is first
+    a = Symbol('a', real=True)
+    r = (-a)**Rational(1, 3)
+    value = -3**Rational(3, 4)*(elliptic_f(acos((-r + sqrt(3)*r - 1)/(r + sqrt(3)*r + 1)), sqrt(3)/4 + Rational(1, 2))
+                                - 2*elliptic_k(sqrt(3)/4 + Rational(1, 2)))/(3*(-a)**Rational(1, 6))
+    clear_cache()
+    assert refine(value, [a < 0]) == value
+    # (302 questions, each of them computed, before: the different ones are computed)
+    assert 0 < len(satask._consistent.cache) < 200, len(satask._consistent.cache)

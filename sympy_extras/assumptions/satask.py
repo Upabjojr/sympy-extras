@@ -49,6 +49,7 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.ask import Q
 from sympy_extras.core.assume import AppliedPredicate, Predicate
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.cache import cacheit
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.kind import NumberKind, UndefinedKind
 from sympy_extras.core.logic import Boolean, and_, equivalent, implies, not_, or_, to_boolean
@@ -298,6 +299,16 @@ def _arguments(cnf: Clauses) -> list[Basic]:
     return list(found)
 
 
+@cacheit
+def _class_fact_clauses(expr: Basic) -> tuple[Clauses, ...]:
+    """The facts of the class of ``expr`` as clauses. They are a function
+    of the expression alone and are kept (:func:`~sympy_extras.core.cache.cacheit`):
+    a question about a sum of radicals asked them of the same terms some
+    thirty times for each of its hundreds of consistency checks."""
+    return tuple(_clauses(fact) for fact in _class_facts(expr))
+
+
+@cacheit
 def _number_facts_of(expr: Basic) -> Clauses:
     """The known number facts instantiated on ``expr``."""
     atoms = [AppliedPredicate(_known(name), expr) for name in _NUMBER_PREDICATES]
@@ -328,7 +339,18 @@ def predicates_consistent(predicates: Boolean) -> bool:
     >>> predicates_consistent(Q.even(x) & Q.prime(x) & Q.composite(x)), predicates_consistent(Q.zero(x**2) & Q.positive(x))
     (False, False)
     """
-    cnf = _clauses(to_boolean(predicates))
+    return _consistent(to_boolean(predicates))
+
+
+@cacheit
+def _consistent(predicates: Boolean) -> bool:
+    """:func:`predicates_consistent`, kept for the formula (it is a
+    function of the formula alone): the last step of ``ask`` asks it of
+    the assumptions with the proposition and with its negation, and the
+    questions of a refinement come back (the bug: ``refine`` of a value
+    with ``(-a)**(1/3)`` under ``a < 0`` asked 302 times, 136 of them
+    different, took three and a half seconds and changed nothing)."""
+    cnf = _clauses(predicates)
     if cnf.is_false:
         return False
     parts: list[Clauses] = [cnf]
@@ -339,8 +361,7 @@ def predicates_consistent(predicates: Boolean) -> bool:
         for e in exprs:
             seen.setdefault(e, None)
         for e in exprs:
-            for fact in _class_facts(e):
-                fact_cnf = _clauses(fact)
+            for fact_cnf in _class_fact_clauses(e):
                 parts.append(fact_cnf)
                 for atom in fact_cnf.atoms:
                     if isinstance(atom, AppliedPredicate):
