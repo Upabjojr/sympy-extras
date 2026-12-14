@@ -13,11 +13,12 @@ from sympy_extras.core import I, Integer, Rational, S, Symbol, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import (Sin, asin, besseli, besselj, besselk, cos, elliptic_e, elliptic_f, elliptic_k,
-                                    exp, exp_polar, gamma, log, lowergamma, sin)
-from sympy_extras.integrals.marichev import (_legendre_reduction, bessel_k_forms, checked_tidy, evaluate_quotient,
-                                             exponential_form, integrate_product, mellin_integrate, polar_elliptic,
-                                             polar_lowergamma, real_logarithms, reduce_positive_powers,
-                                             right_half_plane_powers, tidy)
+                                    exp, exp_polar, gamma, log, lowergamma, polylog, sin)
+from sympy_extras.integrals.marichev import (SharedTime, _legendre_reduction, bessel_k_forms, checked_tidy,
+                                             evaluate_quotient, exponential_form, integrate_product,
+                                             mellin_integrate, polar_elliptic, polar_lowergamma, real_logarithms,
+                                             reduce_positive_powers, right_half_plane_powers, takes_time, tidy)
+from sympy_extras.settings import configure, settings
 from sympy_extras.integrals.mellin import GammaQuotient, decompose_integrand
 
 x, k = Symbol('x'), Symbol('k')
@@ -148,3 +149,46 @@ def test_a_large_value_in_elliptic_integrals_is_not_tidied() -> None:
     for n in range(1, 40):
         large = large + (r**2 - n * r + sqrt(3) * n) / (r + n) * log(r + n)
     assert not _legendre_reduction(large)
+
+
+def test_the_cases_share_the_time_of_their_last_step() -> None:
+    # (the bug: the cases of Integral(1/sqrt(t**3 - a), (t, 1, oo)) were
+    # tidied one after the other for eleven seconds, each simplification
+    # of each under a quarter of the time limit, after the twenty which
+    # finding them took of a limit of thirty.) The time is divided among
+    # the cases to come, in the units of the settings
+    with configure(time_scale=1.0):
+        shared = SharedTime(8.0, 4)
+        shared.next_case()
+        assert 1.9 < shared.left() <= 2.0
+        # (what a case leaves is for the ones after it)
+        shared.next_case()
+        assert 2.5 < shared.left() <= 8.0 / 3
+    with configure(time_scale=3.0):
+        shared = SharedTime(8.0, 2)
+        shared.next_case()
+        assert 3.9 < shared.left() <= 4.0
+    # the cases which take no time have no share
+    assert not takes_time(Integer(2)) and not takes_time(a) and takes_time(a**2 + 1)
+    r = a**Rational(1, 3)
+    value: Expr = Integer(0)
+    for n in range(1, 9):
+        m = (n + sqrt(3) * r) / (2 * n + 4)
+        phi = asin(sqrt((r**2 + n) / (r**2 + n + 1)))
+        value = value + (r**2 - n * r + sqrt(3) * n) / (r + n) * (elliptic_f(phi, m) - n * elliptic_e(phi, m))
+    assert not takes_time(value)
+    # once the time is spent the simplifications are skipped, the
+    # rewritings which a value needs to be read (no polar numbers) are
+    # not, and without a shared time everything is as before
+    spent = SharedTime(0.0, 1)
+    spent.next_case()
+    assert spent.left() == 0.0
+    f = gamma(a + 1) / gamma(a) + sqrt(a**2)
+    assert tidy(f) == 2 * a and checked_tidy(f) == 2 * a
+    assert tidy(f, None, S.true, spent) == f and checked_tidy(f, None, S.true, spent) == f
+    assert tidy(-polylog(2, -k * exp_polar(I * pi)), None, S.true, spent) == -polylog(2, k)
+    # with time left the simplifications run within it
+    plenty = SharedTime(20.0, 1)
+    plenty.next_case()
+    assert checked_tidy(f, None, S.true, plenty) == 2 * a
+    assert settings.timeout is not None

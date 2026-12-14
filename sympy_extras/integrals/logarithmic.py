@@ -65,11 +65,13 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, abs_
 from sympy_extras.functions.elementary.exponential import Log, exp, log
 from sympy_extras.functions.elementary.trigonometric import Atan, atan
+from sympy_extras.functions.special.zeta_functions import polylog
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, factor_list
 
-__all__ = ['logarithm_times_rational', 'rational_antiderivative', 'limit_at_infinity', 'limit_at_point']
+__all__ = ['logarithm_times_rational', 'logarithm_power_times_rational', 'rational_antiderivative',
+           'limit_at_infinity', 'limit_at_point']
 
 #: the degree of a binomial denominator beyond which its roots are not written
 _MAX_BINOMIAL: int = 6
@@ -309,6 +311,141 @@ def logarithm_times_rational(f: Expr, x: Symbol, sample: Sample = None) -> Optio
             return None
         total = total - piece
     return total
+
+
+def _logarithm_power(f: Expr, x: Symbol) -> Optional[tuple[Log, int, Expr]]:
+    """``f`` as ``(log(L), n, R)`` for ``f = log(L)**n*R`` with one
+    logarithm of ``x`` at a positive integer power and no ``x`` outside
+    it but in the rational function ``R``."""
+    found: Optional[tuple[Log, int]] = None
+    rest: Expr = S.One
+    for factor in Mul.make_args(f):
+        node: Optional[Log] = None
+        power = 1
+        if isinstance(factor, Log):
+            node = factor
+        elif isinstance(factor, Pow) and isinstance(factor.base, Log) and isinstance(factor.exp, Integer) \
+                and factor.exp.p > 0:
+            node, power = factor.base, int(factor.exp.p)
+        if node is not None and node.has(x):
+            if found is not None:
+                return None
+            found = (node, power)
+        else:
+            rest = rest * factor
+    if found is None or rest.has(Log) or not rest.is_rational_function(x):
+        return None
+    return found[0], found[1], rest
+
+
+def _polylogarithms(R: Expr, n: int, node: Log, alpha: Expr, beta: Expr, x: Symbol) -> Optional[Expr]:
+    """``Integral(log(L)**n*R, x)`` for ``L = alpha*x + beta`` (``node``
+    is ``log(L)``) and a rational function ``R`` whose denominator has
+    linear factors only, over the field of its coefficients."""
+    if n == 0:
+        return rational_antiderivative(R, x)
+    terms = _terms(R, x)
+    if terms is None:
+        return None
+    L = alpha * x + beta
+    primitive: Expr = S.Zero
+    total: Expr = S.Zero
+    for numerator, D, k in terms:
+        if k == 0:
+            piece = _polynomial_primitive(numerator, x)
+            if piece is None:
+                return None
+            primitive = primitive + piece
+            continue
+        d = _poly(D, x)
+        if d is None or d.degree() != 1 or numerator.has(x):
+            return None
+        if k > 1:
+            primitive = primitive + numerator * D**(1 - k) / ((1 - k) * d.nth(1))
+            continue
+        # a simple pole at r with the residue A, and c = L(r)
+        A = numerator / d.nth(1)
+        r = cancel(-d.nth(0) / d.nth(1))
+        c = cancel(alpha * r + beta)
+        if c == 0:
+            total = total + A * node**(n + 1) / (n + 1)
+        elif n == 1 and c.is_positive is True:
+            # (log(L/c) is log(L) - log(c) for a positive c: the form
+            # which is real for a positive L)
+            total = total + A * (log(c) * log(x - r) - polylog(2, cancel(1 - L / c)))
+        else:
+            u = cancel(L / c)
+            piece = node**n * log(1 - u)
+            coefficient = 1
+            for j in range(1, n + 1):
+                coefficient = coefficient * (n - j + 1)
+                piece = piece + (-1)**(j - 1) * coefficient * node**(n - j) * polylog(j + 1, u)
+            total = total + A * piece
+    if primitive != 0:
+        # by parts: Integral(log(L)**n*S', x) = S*log(L)**n - n*Integral(log(L)**(n - 1)*S*alpha/L, x)
+        rest = _polylogarithms(cancel(primitive * alpha / L), n - 1, node, alpha, beta, x)
+        if rest is None:
+            return None
+        total = total + primitive * node**n - n * rest
+    return total
+
+
+def logarithm_power_times_rational(f: Expr, x: Symbol) -> Optional[Expr]:
+    """An antiderivative of ``f = c*log(alpha*x + beta)**n*R(x)`` for a
+    positive integer ``n`` and a rational function ``R`` whose
+    denominator has linear factors only, over the field of its
+    coefficients, in polylogarithms; ``None`` for another shape.
+
+    The partial fractions of ``R`` leave polynomials and higher poles,
+    which are integrated by parts and lower ``n``, and simple poles
+    ``A/(x - r)``: with ``L = alpha*x + beta``, ``c = L(r)`` and ``u =
+    L/c``, so that ``1 - u = -alpha*(x - r)/c``,
+
+    .. math::
+
+        \\int \\frac{\\log^n L}{x - r}\\,dx = \\log^n(L)\\log(1 - u)
+        + \\sum_{j=1}^{n} (-1)^{j-1} \\frac{n!}{(n - j)!}
+        \\log^{n-j}(L)\\,\\mathrm{Li}_{j+1}(u),
+
+    as the derivative shows (``Li_{j+1}(u)' = Li_j(u)*u'/u`` and
+    ``Li_1(u) = -log(1 - u)``); for ``c = 0`` it is ``log(L)**(n +
+    1)/(n + 1)``, and for ``n = 1`` and a positive ``c`` the form
+    ``log(c)*log(x - r) - Li_2(1 - u)``, which is real for ``L > 0``, is
+    written instead. The identity is one of analytic functions off the
+    cuts of the logarithms: no branch is chosen.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.integrals.logarithmic import logarithm_power_times_rational
+    >>> x, a = symbols('x a')
+    >>> logarithm_power_times_rational(log(x)/(x + 1), x)
+    log(x)*log(x + 1) + polylog(2, -x)
+    >>> logarithm_power_times_rational(log(1 - a*x)/x, x)
+    -polylog(2, a*x)
+    >>> logarithm_power_times_rational(log(x)**2/(x - 1), x)
+    log(x)**2*log(1 - x) + 2*log(x)*polylog(2, x) - 2*polylog(3, x)
+    >>> logarithm_power_times_rational(log(x**2 + 1)/(x + 1), x) is None
+    True
+    """
+    parts = _logarithm_power(f, x)
+    if parts is None:
+        return None
+    node, n, R = parts
+    argument = node.args[0]
+    if not isinstance(argument, Expr):
+        return None
+    linear = _poly(argument, x)
+    if linear is None or linear.degree() != 1:
+        return None
+    constant: Expr = S.One
+    rational: Expr = S.One
+    for factor in Mul.make_args(R):
+        if factor.has(x):
+            rational = rational * factor
+        else:
+            constant = constant * factor
+    found = _polylogarithms(cancel(rational), n, node, linear.nth(1), linear.nth(0), x)
+    return None if found is None else constant * found
 
 
 def _distributed(term: Expr, x: Symbol) -> list[Expr]:

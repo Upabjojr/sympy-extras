@@ -4268,6 +4268,32 @@ remove public functions. Breaking changes are listed here when they happen.
   of the intervals among the sorted points by bisection
   (`solvers/tests/_grid.py`, compared with `Set.contains`), with the
   same values of the parameter and the same points.
+- Integrals in **polylogarithms**: a power of a logarithm of a linear
+  function times a rational function whose denominator has linear
+  factors (`logarithmic.logarithm_power_times_rational`, a method of
+  `indefinite_integral` after the Risch algorithm and of the
+  antiderivatives of `definite_integral`). `log(t)/(t**2 - 1)` had no
+  antiderivative and its integrals over `(1, 2)` and `(0, 2)` came back
+  unevaluated; `log(t)**2/((t - 1)*(t + 2))` over `(0, oo)` is
+  `2*(polylog(3, -1/2) - polylog(3, -2))/3`. `indefinite_integral(log(1
+  - a*t)/t, t)` is `-polylog(2, a*t)`, where it was `-polylog(2,
+  a*t*exp_polar(2*I*pi))`: the polylogarithms of the Meijer route come
+  back on the plane in indefinite integrals too, and are checked there.
+  For a definite integral the antiderivative in polylogarithms is used
+  on bounded ranges only (`antiderivative(..., bounded=False)` leaves it
+  out): its limits at infinity are not found.
+
+- `definite_integral`: the cases of the square root of a binomial cubic
+  beside a monomial stay **within the time limit** (`1/sqrt(t**3 - a)`
+  over `(1, oo)` and `t/sqrt(t**3 - a)` over `(2, 3)` took about forty
+  seconds of a limit of thirty). The methods on the whole line of the
+  parameter get an eighth of the limit there, not half (the reduction at
+  the real cube root has the cells they leave), and the last
+  simplification of the cases runs within what the limit has left,
+  shared by the cases (`marichev.SharedTime`; `tidy` and `checked_tidy`
+  take it as `shared`), where every simplification of every case had a
+  quarter of the limit of its own. The cases are the same; a
+  simplification which no longer fits leaves its case as it was found.
 
 - `Piecewise`: a substitution (`subs`, the evaluating `xreplace` of the
   package, `doit`) looks at the **conditions first**, as SymPy's

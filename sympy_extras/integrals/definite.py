@@ -180,7 +180,7 @@ from .antiderivative import real_candidates, singularities
 from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
                          with_symbol_facts)
 from .integral import Integral, is_unevaluated
-from .marichev import checked_tidy, mellin_integrate, tidy
+from .marichev import SharedTime, checked_tidy, mellin_integrate, takes_time, tidy
 from .mellin import mellin_transform, monomial
 from .parameterline import (Cell, ParameterLine, merged_condition, parameter_line, removable_polynomials,
                             singular_polynomials)
@@ -380,6 +380,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     f_ = to_expr(f)
+    started = clock()
     if conds not in ('piecewise', 'none'):
         raise ValueError("conds must be 'piecewise' or 'none', got %r" % (conds,))
     found: Optional[ConditionalValue]
@@ -403,7 +404,25 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     # the last step, checked like the ones before it: the simplification
     # is kept unless it is found to change the value (case by case for
     # the cases of the parameters)
-    found = found.mapped(lambda value, condition: checked_tidy(value, assumptions, condition))
+    # (within what the time limit has left, shared by the cases, a tenth
+    # of it at least and a tenth of it kept for the checks of the tidied
+    # forms and for the isolated values: the rewritings which a value
+    # needs to be read take no time, the simplifications of a case took
+    # seconds each)
+    shared: Optional[SharedTime] = None
+    if settings.timeout is not None:
+        cases = found.cases()
+        values = [found.value] if cases is None else [value for value, _ in cases]
+        spent = (clock() - started) / settings.time_scale
+        shared = SharedTime(max(settings.timeout * 9 / 10 - spent, settings.timeout / 10),
+                            sum(1 for value in values if takes_time(value)))
+
+    def tidied(value: Expr, condition: Boolean) -> Expr:
+        if shared is not None and takes_time(value):
+            shared.next_case()
+        return checked_tidy(value, assumptions, condition, shared)
+
+    found = found.mapped(tidied)
     result = found.value if conds == 'none' else found.as_piecewise(Integral(f_, x, a, b))
     if not special_values:
         return result
@@ -1071,7 +1090,7 @@ class _ParameterCases(_Timed):
             return None
         budget = self._budget(8)
         start = clock()
-        F = self._attempt(lambda: antiderivative(g, self.x, None))
+        F = self._attempt(lambda: antiderivative(g, self.x, None, False, self._bounded()))
         if F is None and budget is not None and (clock() - start) / settings.time_scale > 0.8 * budget:
             self._slow = True
         return _usable_antiderivative(F, g)
@@ -1083,8 +1102,13 @@ class _ParameterCases(_Timed):
         from .antiderivative import antiderivative
         if not self._shared:
             self._shared.append(_usable_antiderivative(
-                self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions), 4), self.f))
+                self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions, False, self._bounded()), 4),
+                self.f))
         return self._shared[0]
+
+    def _bounded(self) -> bool:
+        """Whether both ends of the range are finite."""
+        return not any(end in (oo, -oo) for end in (self.a, self.b))
 
     def _has_half_powers(self) -> bool:
         return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2
@@ -1261,21 +1285,11 @@ class _ParameterCases(_Timed):
         if inside is not None:
             yield from self._limit_values(self._shared_antiderivative(), under, inside)
 
-    def _cube_root_candidates(self, state: _CellState, granted: bool = False) -> Iterator[Expr]:
-        """The candidates of Legendre's reduction for a binomial cubic
-        ``c*x**3 + alpha*p + beta`` under a square root (``c``, ``alpha``
-        and ``beta`` rational), which has no factor over the rational
-        functions of the parameter: in a cell of the line its constant
-        term keeps its sign ``sigma``, the real root is ``sigma*r`` with
-        the positive ``r = (sigma*(-(alpha*p + beta)/c))**(1/3)``, and in
-        the symbol ``r`` the cubic is ``c*(x - sigma*r)*(x**2 +
-        sigma*r*x + r**2)``, one real root and a complex pair, whose
-        position against the range the relations of the cell decide
-        (Byrd–Friedman 240, 241; the bug: ``1/sqrt(t**3 - a)`` over ``(2,
-        3)`` came back unevaluated for ``a < 27``, the cubic having no
-        root :func:`.elliptic.elliptic_integral` could order)."""
-        from .elliptic import elliptic_integral
-        sample = state.cell.samples[0]
+    def _binomial_cubics(self) -> list[tuple[Rational, Expr, Rational, Rational]]:
+        """The binomial cubics ``c*x**3 + alpha*p + beta`` among the
+        polynomials of the line, with rational ``c``, ``alpha`` and
+        ``beta``: ``(c, alpha*p + beta, alpha, beta)`` for each."""
+        found: list[tuple[Rational, Expr, Rational, Rational]] = []
         for polynomial in self.line.polynomials:
             try:
                 poly = Poly(_xr(polynomial, {self.q: self.p}), self.x)
@@ -1292,6 +1306,25 @@ class _ParameterCases(_Timed):
             if inner.degree() != 1 or not isinstance(lead, Rational) or not isinstance(alpha, Rational) \
                     or not isinstance(beta, Rational):
                 continue
+            found.append((lead, constant, alpha, beta))
+        return found
+
+    def _cube_root_candidates(self, state: _CellState, granted: bool = False) -> Iterator[Expr]:
+        """The candidates of Legendre's reduction for a binomial cubic
+        ``c*x**3 + alpha*p + beta`` under a square root (``c``, ``alpha``
+        and ``beta`` rational), which has no factor over the rational
+        functions of the parameter: in a cell of the line its constant
+        term keeps its sign ``sigma``, the real root is ``sigma*r`` with
+        the positive ``r = (sigma*(-(alpha*p + beta)/c))**(1/3)``, and in
+        the symbol ``r`` the cubic is ``c*(x - sigma*r)*(x**2 +
+        sigma*r*x + r**2)``, one real root and a complex pair, whose
+        position against the range the relations of the cell decide
+        (Byrd–Friedman 240, 241; the bug: ``1/sqrt(t**3 - a)`` over ``(2,
+        3)`` came back unevaluated for ``a < 27``, the cubic having no
+        root :func:`.elliptic.elliptic_integral` could order)."""
+        from .elliptic import elliptic_integral
+        sample = state.cell.samples[0]
+        for lead, constant, alpha, beta in self._binomial_cubics():
             cube = -constant / lead
             at = _xr(cube, {self.p: sample})
             if not isinstance(at, Rational) or at == 0:
@@ -1460,6 +1493,24 @@ class _ParameterCases(_Timed):
                 found.append(state.value)
         return found
 
+    def _whole_line(self, generic: Callable[[], Optional[ConditionalValue]], share: Optional[int]) -> list[Expr]:
+        """The values of the methods on the whole line (``generic``) as
+        candidates for the cells, with their principal forms; under the
+        time limit divided by ``share`` when one is given (the limit of
+        ``generic`` itself otherwise). Their time is not that of the
+        cells, which keep a quarter of the limit for the checks of these
+        values and for the cuts."""
+        before = clock()
+        timeout = settings.timeout
+        if share is None or timeout is None:
+            found = generic()
+        else:
+            found = attempt(generic, timeout / share, native=True)
+        self._elsewhere += clock() - before
+        if timeout is not None and self._left(timeout) < timeout / 4:
+            self._elsewhere += (timeout / 4 - self._left(timeout)) * settings.time_scale
+        return [] if found is None else _with_principal_forms(_value_branches(found.value))
+
     def complete(self, generic: Callable[[], Optional[ConditionalValue]]) -> Optional[ConditionalValue]:
         """The cases of the parameter: a value in every cell where one is
         found and confirmed, none where the integral diverges; ``None``
@@ -1488,21 +1539,25 @@ class _ParameterCases(_Timed):
                     break
                 if state.value is None:
                     self._settle(state, self._interval_candidates(state, 2))
+        # the square root of a binomial cubic, which has no rational
+        # factor, beside a monomial: the methods on the whole line have
+        # their short forms in a moment or not at all (gamma functions
+        # for 1/sqrt(t**3 + a) over (0, oo) in half a second, nothing
+        # for 1/sqrt(t**3 - a) over (1, oo) in forty), and the reduction
+        # at the real cube root has the cells they leave: an eighth of
+        # the limit for them, not the half which the cells without
+        # another method wait for (the bug: 1/sqrt(t**3 - a) over (1, oo)
+        # and t/sqrt(t**3 - a) over (2, 3) took forty seconds of a limit
+        # of thirty, fifteen of them in the methods on the whole line,
+        # which gave nothing)
+        cubic = not first and self._has_half_powers() and bool(self._binomial_cubics())
         if any(state.value is None for state in intervals) and not (first and self._reduced()):
-            before = clock()
-            found = generic()
-            self._elsewhere += clock() - before
-            if settings.timeout is not None and self._left(settings.timeout) < settings.timeout / 4:
-                # (a quarter of the limit to check its values in the cells,
-                # and for the cuts)
-                self._elsewhere += (settings.timeout / 4 - self._left(settings.timeout)) * settings.time_scale
-            branches = [] if found is None else _with_principal_forms(_value_branches(found.value))
+            branches = self._whole_line(generic, 8 if cubic else None)
             for state in intervals:
                 if state.value is None:
                     self._settle(state, iter(branches + self._known_values(state)))
         if any(state.value is None for state in intervals) and self._has_half_powers() and not first:
-            # the square root of a binomial cubic, which has no rational
-            # factor: at the real cube root of its constant term
+            # at the real cube root of the constant term of the cubic
             # (an eighth of the limit for each cell, whatever the methods
             # on the whole line took: the reduction takes a second)
             for state in intervals:
@@ -1958,7 +2013,8 @@ class _ParameterRegions(_Timed):
             F = logarithm_times_rational(self.f, self.x, values)
         if F is None:
             if not self._shared:
-                self._shared.append(antiderivative(self.f, self.x, self.assumptions))
+                self._shared.append(antiderivative(self.f, self.x, self.assumptions, False,
+                                                   not any(end in (oo, -oo) for end in (self.a, self.b))))
             F = self._shared[0]
         return _usable_antiderivative(F, self.f)
 
@@ -4638,7 +4694,7 @@ class _Integrator:
         if not cases:
             return None
         # the antiderivative once for every case (its limits differ)
-        known = antiderivative(f, x, self.assumptions)
+        known = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
         budget = None if settings.timeout is None else settings.timeout / 4
         results: list[tuple[Boolean, Expr]] = []
         for condition, inside, reversed_ in cases:
@@ -5137,7 +5193,7 @@ class _Integrator:
         from .antiderivative import antiderivative, generic_antiderivative
         if a.has(x) or b.has(x):
             return None
-        F = antiderivative(f, x, self.assumptions, False)
+        F = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
         if F is None:
             return None
         generic = generic_antiderivative(F, x)

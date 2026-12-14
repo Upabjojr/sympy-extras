@@ -155,7 +155,8 @@ def _budget(share: int) -> Optional[float]:
     return None if settings.timeout is None else settings.timeout / share
 
 
-def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bool = False) -> Optional[Expr]:
+def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bool = False,
+                   bounded: bool = True) -> Optional[Expr]:
     """An antiderivative of ``f`` by the radical table, by :func:`elementary_antiderivative`
     for a polynomial in elementary functions, and by the verified methods
     of :mod:`.indefinite` otherwise, under an eighth of the time limit;
@@ -164,7 +165,12 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     (``1/(cosh(n*t)**2 + 1)`` has an antiderivative for ``n > 0``, none
     that checks for a general ``n``). With ``late`` the heuristic methods
     are tried instead, under a quarter of the time limit (the second pass
-    of the definite driver, after its slow methods).
+    of the definite driver, after its slow methods). ``bounded`` says
+    that the antiderivative is for a range with finite ends: the
+    polylogarithms of a logarithm over linear factors
+    (:func:`.logarithmic.logarithm_power_times_rational`) are offered
+    then only, their limits at infinity, which need the inversion
+    formulas, not being found.
 
     The radical table, :func:`elementary_antiderivative` and
     :mod:`.indefinite` are native; the last methods of :mod:`.indefinite`
@@ -214,8 +220,18 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
         # of the step, the rational integrator taking five seconds on
         # 2*t/((t**2 + a)*(t + 1)), and the integral over (0, oo) came
         # back unevaluated)
-        from .logarithmic import logarithm_times_rational
+        from .logarithmic import logarithm_power_times_rational, logarithm_times_rational
         found = logarithm_times_rational(f, x)
+        if found is not None:
+            return found
+        # a power of a logarithm of a linear function times a rational
+        # function with simple poles: polylogarithms (the bug:
+        # log(t)/(t**2 - 1) over (1, 2) and over (0, 2) came back
+        # unevaluated, no method having its antiderivative); not for an
+        # infinite end (the bug it would make: log(t)/((t + a)*(t + 1))
+        # over (0, oo) lost its value log(a)**2/(2*(a - 1)), the cells
+        # spending their time on the limits of the dilogarithms at oo)
+        found = logarithm_power_times_rational(f, x) if bounded else None
         if found is not None:
             return found
     # the exact typed methods of indefinite integration in their order
@@ -980,7 +996,7 @@ def _prepared(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, la
     elif step is not None:
         F = step(f, x, assumptions, late)
     else:
-        F = antiderivative(f, x, assumptions, late)
+        F = antiderivative(f, x, assumptions, late, not any(end in (oo, -oo) for end in (a, b)))
     if F is None:
         return None
     F = cancelled_logarithms(F, x)

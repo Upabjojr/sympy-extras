@@ -1,6 +1,8 @@
 """Tests of the Marichev–Adamchik integrator over (0, oo), (0, 1) and (1, oo)."""
 from __future__ import annotations
 
+from typing import Optional
+
 import pytest
 from sympy import (symbols, exp, sin, cos, log, sqrt, besselj, oo, gamma, pi, S, Rational,
                    EulerGamma, simplify, zeta, Integer, I, erf, Eq, re, exp_polar)
@@ -11,6 +13,7 @@ from sympy_extras._testing import untyped
 from sympy_extras._typing_sympy import ExprLike, as_expr
 from sympy_extras.assumptions.facts_sympy import element
 from sympy_extras.integrals import marichev
+from sympy_extras.integrals.marichev import SharedTime
 from sympy_extras.integrals.conditions_sympy import ConditionalValue, numerical_verdict, numerically_equal
 from sympy_extras.integrals.marichev_sympy import (mellin_integrate, evaluate_quotient, reduce_positive_powers,
                                              integrate_product, checked_tidy)
@@ -307,7 +310,8 @@ def test_a_tidied_value_which_differs_is_refused(monkeypatch: object) -> None:
     from sympy_extras.core.expr import Expr as CoreExpr
     from sympy_extras.core.logic import Boolean as CoreBoolean, true as core_true
 
-    def wrong(value: CoreExpr, assumptions: CoreAssumptions = None, condition: CoreBoolean = core_true) -> CoreExpr:
+    def wrong(value: CoreExpr, assumptions: CoreAssumptions = None, condition: CoreBoolean = core_true,
+              shared: Optional[SharedTime] = None) -> CoreExpr:
         return value + 1
 
     monkeypatch.setattr(marichev, 'tidy', wrong)
