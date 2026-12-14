@@ -4108,6 +4108,61 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `integrals.elliptic`: **the constants of the reduction are elements of
+  a typed field**, and no longer expressions cancelled over placeholder
+  symbols. `definite_integral(sqrt(t**3 - 1/2)/(t + 2)**3, (t, 1, oo))`
+  stayed unevaluated: the reduction took 135 s against the limit of 30,
+  80% of them in the cancellation (`cancel`, `factor_terms`) of the
+  partial fractions over the placeholders of the algebraic numbers. The
+  new module `integrals._ellipticfractions` picks the field of the
+  constants (`constant_field`: the rational numbers, the number field of
+  the radicals, **the number field of the real root of an irreducible
+  cubic**, the rational functions of one parameter or of several
+  symbols, each with the square roots of the cosine map adjoined as
+  `K[A]/(A**2 - N)`) and computes in it the partial fractions (the
+  Taylor coefficients at the roots, which are divided out as the known
+  images of the poles: a greatest common divisor is only taken when a
+  factor of a denominator is left), the reduction of a multiple pole and
+  the even and odd parts of the cosine map. The value above now takes 3 s
+  and prints in 3100 characters (13800 before).
+- `integrals.elliptic`: **a cubic with its real root as the parameter**.
+  `sqrt((t - r)*(t**2 + r*t + r**2))/(t + 2)**3` over `(1, oo)` had no
+  value under `0 < r < 1` or `-2 < r < 0`: each decision on `r` and the
+  radical `A` of the map (`A**2 = 3*r**2`: the positions of the poles
+  against the range) took the cylindrical decomposition minutes. An
+  inequality between functions of one parameter on an interval with
+  rational ends and of such radicals is now decided by
+  `_ellipticfractions.sign_on_interval`: the function vanishes only at
+  real roots of its norm, which are isolated, and has the sign of a
+  rational point in between. The image of an end of the range may
+  change its side of the middle of the cosine map inside the interval
+  (at `r = 1/(1 + sqrt(3))` above): the value is then written in the
+  one form which holds on both sides, with the amplitude `acos(tau)` in
+  `(0, pi)`. A value which holds off isolated points of the parameter
+  (the pole `-2` is sent to infinity by the map at `r = 1 - sqrt(3)`)
+  comes with the condition `Ne(r, 1 - sqrt(3))`.
+- `integrals.definite`: `t/sqrt(t**3 + t + a)` over `(0, 1)` and
+  `sqrt(t**3 + t + a)/(t + 3)**3` over `(0, oo)` stayed unevaluated with
+  the real parameter `a`. After the change of the parameter to the real
+  root of the cubic, the cells of the line of the root now get their
+  values from the faster reduction, and three things were missing
+  around them: a case which holds at one value of the root alone (`Eq(r,
+  0)`) was confirmed by no sample, which left the whole integral without
+  a value (the bounds of the cases are now samples too); a value of the
+  parameter between two cases at which neither holds had no case (`a =
+  -2` for the first integral, where the root is the end 1: it now gets
+  one from the integral at that number, checked against the
+  quadrature); and a value which holds off isolated points of its cell
+  (`Ne(r, -1)` for the second integral) is kept, the points leaving the
+  condition of the case. The first integral has its five cases (`a >
+  0`, `a = 0`, `-2 < a < 0`, `a = -2`, `a < -2`); the second one has
+  its value for `0 <= a < 30` and at `a = 30`, and stays unevaluated
+  for `a < 0` (the root is inside the range) and for `a > 30` (the
+  mirror image of the pole `-3` under the even-odd split of the cosine
+  map lies in the range). `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)`
+  gets its cases on the line of `a` in the same way when the reductions
+  of its cells end within their share of the time limit.
+
 - `functions.special.hyper`, `core.limits`: **every term of a
   hypergeometric function at its singular point 1 for `p > 2`**.
   `Hyper.expansion_at_one` gave the derivatives at 1 below the excess,
