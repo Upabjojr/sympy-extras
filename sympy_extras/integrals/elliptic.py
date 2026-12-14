@@ -63,7 +63,13 @@ For `dx/\\sqrt{P}` alone the cosine map gives the one form
 `g\\,(F(\\arccos t_0 \\mid m) - F(\\arccos t_1 \\mid m))` with the amplitudes in
 `(0, \\pi)` (Byrd–Friedman 240.00, 241.00), which needs no sign of the
 images `t_0`, `t_1` of the ends: it is used when the assumptions do not
-settle them (an end or the real root in a parameter).
+settle them (an end or the real root in a parameter). With a rational
+prefactor the same holds part by part: in `\\theta = \\arccos t \\in (0,
+\\pi)` the antiderivative of the even part is Legendre's integrals at
+the amplitude `\\theta` itself, which continue beyond `\\pi/2`, with the
+boundary terms `\\sin^{2k-1}\\theta \\cos\\theta \\sqrt{1 - m \\sin^2\\theta}`
+carrying the sign of `\\cos\\theta = t`, and the odd part is a function
+of `s` as it is; this needs no pole of the parts in `0 < s \\le 1`.
 
 A range on which the radicand is negative, or changes its sign, is cut
 at the real roots inside it; on each piece every square root of a
@@ -107,11 +113,27 @@ variable that bring the Carlson arguments to Legendre's; the results
 are written with the core's ``elliptic_k``, ``elliptic_e``, ``elliptic_f``
 and ``elliptic_pi`` (:mod:`sympy_extras.functions.special.elliptic_integrals`).
 
+The constants of a reduction (the modulus, the images of the poles, the
+radical `A` of the cosine map) are elements of a typed field, chosen by
+:func:`~sympy_extras.integrals._ellipticfractions.constant_field`: the
+rational numbers, a number field (that of the real root of an
+irreducible numeric cubic, which travels as a dummy), the rational
+functions of the parameters, with `A` adjoined as `K[A]/(A^2 - N)`. The
+partial fractions, the reductions of the multiple poles and the even
+and odd parts are computed there
+(:mod:`sympy_extras.integrals._ellipticfractions`), not by the
+cancellation of expressions. With one real parameter in an interval
+with rational ends, the inequalities which place the poles and the ends
+are decided by the real roots of polynomials in the parameter
+(:func:`~sympy_extras.integrals._ellipticfractions.sign_on_interval`);
+a value which holds off isolated points of the interval (a pole sent to
+infinity by the map) comes with the condition which leaves them out.
+
 The module is native: it works on the expressions of the core with the
 native polynomials (factorisations over ``ZZ`` and the polynomial rings
-of the parameters, the irrational constants of the coefficients held by
-placeholders; the partial fractions from the Laurent coefficients at the
-linear factors; the real roots as indexed roots), the native ``ask`` and
+of the parameters; the partial fractions from the Laurent coefficients
+at the linear factors over the field of the constants; the real roots
+as indexed roots), the native ``ask`` and
 the numerical values of :mod:`sympy_extras._numeric`, and imports no
 SymPy. The rational antiderivative of the elementary odd part of the
 two-pairs case is the native ``ratint`` of
@@ -153,7 +175,6 @@ References
 """
 from __future__ import annotations
 
-import itertools
 from fractions import Fraction
 from typing import Callable, Final, Optional, Sequence
 
@@ -164,16 +185,16 @@ from sympy_extras.core._precision import working_precision
 from sympy_extras._numeric import reliable_value
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
-from sympy_extras.core.add import Add, add
+from sympy_extras.assumptions.facts import element
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
-from sympy_extras.core.logic import Boolean, to_boolean, true
-from sympy_extras.core.mul import Mul, mul
+from sympy_extras.core.logic import And, Boolean, and_, to_boolean, true
+from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, im
@@ -182,31 +203,20 @@ from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, 
 from sympy_extras.functions.special.elliptic_integrals import (EllipticE, EllipticF, EllipticK, EllipticPi, elliptic_e,
                                                                elliptic_f, elliptic_k, elliptic_pi)
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
-from sympy_extras.polys.domains.algebraicfield import AlgebraicField
-from sympy_extras.polys.factortools import dup_ext_factor
-from sympy_extras.polys.numberfields.qqbar import Algebraic, primitive_element
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, cancel, factor_list, resultant, sqf_list
+from sympy_extras.polys.polytools import Poly, cancel, resultant, sqf_list
 from sympy_extras.polys.rootisolation import dup_count_real_roots
+from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
+from ._ellipticfractions import (VARIES, Fractions, _coefficients, _expr, _factor_list, _fresh, _Placeholders,
+                                 constant_field, sign_on_interval)
 from .conditions import ConditionalValue, plain_symbols, with_symbol_facts
 
 __all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution']
 
 _TRIGONOMETRIC = (Sin, Cos, Tan, Cot, Sec, Csc)
-
-
-_COUNTER = itertools.count()
-
-
-def _fresh(name: str, **assumptions: bool) -> Dummy:
-    """A dummy with a name of its own: the typed polynomials map their
-    symbols by name, so two dummies ``A`` (the radicals ``A`` and ``B`` of
-    the cosine map) or a dummy ``y`` beside a parameter ``y`` would be
-    taken for one symbol."""
-    return Dummy('%s%d' % (name, next(_COUNTER)), **assumptions)
 
 
 def _budget() -> Optional[float]:
@@ -222,17 +232,160 @@ def _ask(query: Boolean, assumptions: Assumptions) -> Optional[bool]:
     values are the equalities ``Eq(dummy, value)`` among the assumptions:
     a query on them alone is decided numerically, at sixty digits with a
     margin (``None`` within it), and the equalities are dropped for the
-    CAD."""
+    CAD. A query on one parameter restricted to an interval with rational
+    ends, and on the radicals ``A`` with a fact ``Eq(A**2, N)``, is
+    decided by the real roots of polynomials in the parameter
+    (:func:`_decide_on_interval`), which costs nothing next to the CAD
+    in the parameter and the radicals."""
     values, rest = _numeric_values(assumptions)
     symbols = query.free_symbols
     if values and symbols and symbols <= set(values):
         return _decide_numerically(query, values)
+    decided = _decide_on_interval(query, rest)
+    if decided is not None:
+        return decided.answer
     plain = plain_symbols(symbols)
     if not plain:
         return attempt(lambda: ask(query, rest), _budget(), native=True)
     rule: dict[Basic, Basic] = {s: p for s, p in plain.items()}
     on_plain = to_boolean(query._xreplace_evaluated(rule))
     return attempt(lambda: ask(on_plain, with_symbol_facts(rest, symbols, plain)), _budget(), native=True)
+
+
+class _Exceptional:
+    """The points of the parameter which the decisions of a call of
+    :func:`elliptic_integral` left out: the value holds off them."""
+
+    __slots__ = ('conditions',)
+
+    def __init__(self) -> None:
+        self.conditions: Final[dict[Boolean, None]] = {}
+
+
+#: the collectors of the calls of :func:`elliptic_integral` under way
+_EXCEPTIONAL: Final[list[_Exceptional]] = []
+
+
+def _flat(statements: Sequence[Boolean]) -> list[Boolean]:
+    """The statements with the conjunctions among them opened."""
+    result: list[Boolean] = []
+    for statement in statements:
+        if isinstance(statement, And):
+            result.extend(_flat([to_boolean(a) for a in statement.args]))
+        else:
+            result.append(statement)
+    return result
+
+
+class _Decided:
+    """An answer of :func:`_decide_on_interval`: ``True``, ``False``, or
+    ``None`` for a statement which holds on a part of the interval only."""
+
+    __slots__ = ('answer',)
+
+    def __init__(self, answer: Optional[bool]) -> None:
+        self.answer: Final[Optional[bool]] = answer
+
+
+def _decide_on_interval(query: Boolean, assumptions: Assumptions) -> Optional[_Decided]:
+    """The inequality ``query`` between rational functions of one real
+    parameter and of radicals ``A`` (dummies with ``Eq(A**2, N)`` among
+    the assumptions, ``A`` the positive root) under assumptions which
+    put the parameter in an open interval with rational ends: decided by
+    :func:`~sympy_extras.integrals._ellipticfractions.sign_on_interval`.
+    ``None`` when the query or the assumptions are not of this kind or
+    that function does not tell: the caller asks the general procedure.
+    A sign which holds on the interval but for isolated points, where
+    the function is not defined or vanishes, is an answer when a call of
+    :func:`elliptic_integral` collects these points for its condition.
+    (The bug: with the parameter, the positions of the poles of
+    ``sqrt(t**3 - a)/(t + 2)**3`` against the range took the cylindrical
+    decomposition in the parameter and the radical minutes each.)"""
+    if not isinstance(query, (Gt, Ge, Lt, Le)):
+        return None
+    if assumptions is None or isinstance(assumptions, (Basic, bool)):
+        statements: list[Boolean] = [] if assumptions is None else [to_boolean(assumptions)]
+    else:
+        statements = [to_boolean(item) for item in assumptions]
+    statements = _flat(statements)
+    squares: list[tuple[Symbol, Expr]] = []
+    others: list[Boolean] = []
+    for statement in statements:
+        if isinstance(statement, Eq) and isinstance(statement.lhs, Pow) and statement.lhs.exp == 2 \
+                and isinstance(statement.lhs.base, Dummy):
+            squares.append((statement.lhs.base, statement.rhs))
+        else:
+            others.append(statement)
+    difference = query.lhs - query.rhs
+    radicals = {symbol for symbol, _ in squares}
+    needed: set[Basic] = set(difference.free_symbols)
+    for symbol, square in reversed(squares):
+        if symbol in needed:
+            needed |= square.free_symbols
+    parameters = [symbol for symbol in needed if symbol not in radicals]
+    if len(parameters) != 1:
+        return None
+    parameter = parameters[0]
+    if not isinstance(parameter, Symbol):
+        return None
+    used = [(symbol, square) for symbol, square in squares if symbol in needed]
+    lower: Optional[Fraction] = None
+    upper: Optional[Fraction] = None
+    if parameter.is_positive:
+        lower = Fraction(0)
+    elif parameter.is_negative:
+        upper = Fraction(0)
+    elif parameter.is_nonnegative or parameter.is_nonpositive or parameter.is_nonzero:
+        return None
+    later: list[Boolean] = []
+    real = parameter.is_extended_real is True
+    for statement in others:
+        if statement == element(parameter, Reals):
+            real = True
+            continue
+        if parameter not in statement.free_symbols:
+            continue
+        bound: Optional[Rational] = None
+        above = False
+        if isinstance(statement, (Gt, Lt)):
+            if statement.lhs == parameter and isinstance(statement.rhs, Rational):
+                bound, above = statement.rhs, isinstance(statement, Gt)
+            elif statement.rhs == parameter and isinstance(statement.lhs, Rational):
+                bound, above = statement.lhs, isinstance(statement, Lt)
+        if bound is None:
+            later.append(statement)
+            continue
+        value = Fraction(bound.p, bound.q)
+        if above:
+            lower = value if lower is None else max(lower, value)
+        else:
+            upper = value if upper is None else min(upper, value)
+    if lower is None and upper is None and not real:
+        # (nothing says that the parameter is real)
+        return None
+    # the other statements must follow from the interval (the facts on
+    # the radicals do): the interval is then all that is assumed
+    for statement in later:
+        if not isinstance(statement, (Gt, Ge, Lt, Le)) or not statement.free_symbols <= needed:
+            return None
+        implied = sign_on_interval(statement.lhs - statement.rhs, parameter, lower, upper, used)
+        if implied != (1 if isinstance(statement, (Gt, Ge)) else -1):
+            return None
+    points: list[Expr] = []
+    sign = sign_on_interval(difference, parameter, lower, upper, used, points if _EXCEPTIONAL else None)
+    if sign is None:
+        return None
+    if sign == VARIES:
+        return _Decided(None)
+    for point in points:
+        _EXCEPTIONAL[-1].conditions[Ne(parameter, point)] = None
+    if isinstance(query, Gt):
+        return _Decided(sign == 1)
+    if isinstance(query, Ge):
+        return _Decided(sign >= 0)
+    if isinstance(query, Lt):
+        return _Decided(sign == -1)
+    return _Decided(sign <= 0)
 
 
 def _numeric_values(assumptions: Assumptions) -> tuple[dict[Symbol, Expr], Assumptions]:
@@ -263,12 +416,6 @@ def _numeric(e: Expr, values: dict[Symbol, Expr], evaluated: bool = True) -> Exp
         replaced = result._xreplace_evaluated(rule) if evaluated else result.xreplace(rule)
         result = _expr(replaced)
     return result
-
-
-def _expr(b: Basic) -> Expr:
-    if not isinstance(b, Expr):
-        raise TypeError("expected an expression, got %s" % (b,))
-    return b
 
 
 def _decide_numerically(query: Boolean, values: dict[Symbol, Expr]) -> Optional[bool]:
@@ -309,80 +456,6 @@ _HALF: Final[Expr] = S.Half
 _MAX_DEPTH = 4
 
 
-# ---------------------------------------------------------------------------
-# Polynomials with irrational constants in their coefficients
-
-class _Placeholders:
-    """The irrational constants of expressions (``sqrt(3)``, ``pi``, an
-    indexed root) replaced by dummies, so that the typed polynomials,
-    which have no domain ``EX``, take them as parameters (SymPy's
-    ``cancel`` takes them as generators too); :meth:`restore` puts them
-    back, the rebuilt nodes evaluated. With a ``variable``, every
-    subexpression free of it which is not a polynomial in symbols
-    (``sqrt(a)``) is a placeholder too, a parameter of the polynomials in
-    the variable."""
-
-    def __init__(self, variable: Optional[Symbol] = None) -> None:
-        self.variable: Final[Optional[Symbol]] = variable
-        self.forward: Final[dict[Expr, Dummy]] = {}
-        self.back: Final[dict[Basic, Basic]] = {}
-
-    def hide(self, e: Expr) -> Expr:
-        if isinstance(e, (Rational, Symbol)):
-            return e
-        if isinstance(e, Add):
-            return add(*[self.hide(a) for a in e.args])
-        if isinstance(e, Mul):
-            return mul(*[self.hide(a) for a in e.args])
-        if isinstance(e, Pow) and isinstance(e.exp, Integer):
-            return pow(self.hide(e.base), e.exp)
-        if e.has(self.variable) if self.variable is not None else e.free_symbols:
-            return e
-        if isinstance(e, Pow) and isinstance(e.exp, Rational) and e.exp.p != 1:
-            # a**(p/q) is (a**(1/q))**p, as SymPy's generators are
-            return pow(self._placeholder(pow(e.base, Rational(1, e.exp.q))), Integer(e.exp.p))
-        return self._placeholder(e)
-
-    def _placeholder(self, e: Expr) -> Expr:
-        found = self.forward.get(e)
-        if found is None:
-            found = _fresh('c')
-            self.forward[e] = found
-            self.back[found] = e
-        return found
-
-    def restore(self, e: Expr) -> Expr:
-        if not self.back:
-            return e
-        return _expr(e._xreplace_evaluated(self.back))
-
-
-def _coefficients(e: Expr, s: Symbol) -> Optional[dict[int, Expr]]:
-    """The coefficients of the polynomial ``e`` in ``s`` by degree, read
-    from its expansion (``None`` when ``e`` is not a polynomial in
-    ``s``); the zero coefficients are left out."""
-    collected: dict[int, list[Expr]] = {}
-    for term in Add.make_args(expand(e)):
-        if term == 0:
-            continue
-        coefficient, power = term.as_independent(s, as_Add=False)
-        if power == 1:
-            degree = 0
-        elif power == s:
-            degree = 1
-        elif isinstance(power, Pow) and power.base == s and isinstance(power.exp, Integer) and power.exp.p > 0:
-            degree = power.exp.p
-        else:
-            return None
-        collected.setdefault(degree, []).append(coefficient)
-    result: dict[int, Expr] = {}
-    for degree, parts in collected.items():
-        total = add(*parts)
-        if total != 0:
-            result[degree] = total
-    return result
-
-
 def _degree(e: Expr, s: Symbol) -> Optional[int]:
     """The degree of the polynomial ``e`` in ``s`` (``-1`` for zero),
     ``None`` when it is not a polynomial."""
@@ -390,23 +463,6 @@ def _degree(e: Expr, s: Symbol) -> Optional[int]:
     if coefficients is None:
         return None
     return max(coefficients, default=-1)
-
-
-def _factor_list(e: Expr, s: Symbol) -> Optional[tuple[Expr, list[tuple[Expr, int]]]]:
-    """``factor_list(e, s)`` over the integers and the polynomial rings of
-    the parameters, the irrational constants held by placeholders;
-    ``None`` when the native factorisation does not take ``e``."""
-    hidden = _Placeholders(s)
-    try:
-        coefficient, factors = factor_list(hidden.hide(e), s)
-    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
-        return None
-    result: list[tuple[Expr, int]] = []
-    for factor_, multiplicity in factors:
-        if not isinstance(multiplicity, Integer):
-            return None
-        result.append((hidden.restore(factor_), multiplicity.p))
-    return (hidden.restore(coefficient), result)
 
 
 def _rational_coefficients(e: Expr, s: Symbol) -> Optional[list[Fraction]]:
@@ -482,186 +538,6 @@ class Reduction:
         return "Reduction(%s, m=%s, (%s, %s, %s))" % (self.Q, self.m, self.s, self.lower, self.upper)
 
 
-
-#: the largest degree of the number field of the constants of a
-#: denominator factored over it (beyond it they stay placeholders)
-_MAX_FIELD_DEGREE = 32
-
-
-def _algebraic(atom: Expr) -> Optional[Algebraic]:
-    """The algebraic number ``atom`` (``I`` or a radical ``r**(p/q)`` of a
-    rational number), checked against its numerical value; ``None`` for
-    another constant."""
-    value: Optional[Algebraic] = None
-    if atom == I:
-        value = Algebraic.imaginary_unit()
-    elif isinstance(atom, Pow) and isinstance(atom.base, Rational) and isinstance(atom.exp, Rational) \
-            and atom.exp.q > 1:
-        base = Algebraic.from_rational(Fraction(atom.base.p, atom.base.q))
-        value = base.nth_root(atom.exp.q)**atom.exp.p
-    if value is None:
-        return None
-    numeric = numeric_value(atom, 100)
-    if numeric is None or abs(complex(value) - complex(numeric)) > 1e-9 * (1 + abs(complex(numeric))):
-        return None
-    return value
-
-
-def _horner(coefficients: Sequence[Fraction], point: list[Fraction], K: AlgebraicField) -> list[Fraction]:
-    """The polynomial (rational coefficients, highest degree first) at the
-    element ``point`` of ``K``."""
-    result = K.zero
-    for c in coefficients:
-        result = K.add(K.mul(result, point), K.from_rational(Fraction(c)))
-    return result
-
-
-class _NumberField:
-    """``QQ(theta)`` generated by algebraic constants, each one a
-    polynomial in the symbol ``theta`` (:attr:`forms`) and ``theta`` an
-    expression in them (:attr:`theta_expr`, ``a_1 + c_2 a_2 + ...``, the
-    primitive elements of
-    :func:`~sympy_extras.polys.numberfields.qqbar.primitive_element`);
-    ``ArithmeticError`` beyond :data:`_MAX_FIELD_DEGREE`."""
-
-    __slots__ = ('theta', 'field', 'theta_expr', 'forms', '_powers')
-
-    def __init__(self, atoms: Sequence[Expr], values: Sequence[Algebraic]) -> None:
-        theta = _fresh('theta')
-        self.theta: Final[Dummy] = theta
-        gamma = values[0]
-        gamma_expr = atoms[0]
-        coordinates: list[list[Fraction]] = [[Fraction(1), Fraction(0)]]
-        for atom, value in zip(atoms[1:], values[1:]):
-            new, p, q = primitive_element(gamma, value)
-            if new.degree > _MAX_FIELD_DEGREE:
-                raise ArithmeticError('the field of the constants is too large')
-            K = AlgebraicField([Fraction(c, new.minpoly[0]) for c in new.minpoly], theta)
-            gamma_in_new = _horner(p, K.alpha, K)
-            coordinates = [_horner(c, gamma_in_new, K) for c in coordinates] + [_horner(q, K.alpha, K)]
-            c = next(k for k in range(1, 4 * gamma.degree * value.degree + 2) if gamma + k * value == new)
-            gamma, gamma_expr = new, gamma_expr + c * atom
-        self.field: Final[AlgebraicField] = AlgebraicField([Fraction(c, gamma.minpoly[0]) for c in gamma.minpoly],
-                                                           theta)
-        self.theta_expr: Final[Expr] = gamma_expr
-        self.forms: Final[dict[Basic, Basic]] = {atom: self.field.to_expr(element)
-                                                 for atom, element in zip(atoms, coordinates)}
-        #: the powers of theta expanded in the constants, as the rational
-        #: coefficients of their terms
-        self._powers: Final[list[dict[Expr, Fraction]]] = []
-
-    def _power(self, k: int) -> dict[Expr, Fraction]:
-        while len(self._powers) <= k:
-            terms: dict[Expr, Fraction] = {}
-            for term in Add.make_args(expand(self.theta_expr**len(self._powers))):
-                c, rest = term.as_coeff_Mul()
-                if not isinstance(c, Rational):
-                    c, rest = Integer(1), term
-                terms[rest] = terms.get(rest, Fraction(0)) + Fraction(c.p, c.q)
-            self._powers.append(terms)
-        return self._powers[k]
-
-    def expression(self, element: list[Fraction]) -> Expr:
-        """An element of the field written in the constants (expanded)."""
-        n = len(element) - 1
-        terms: dict[Expr, Fraction] = {}
-        for i, c in enumerate(element):
-            if c:
-                for term, d in self._power(n - i).items():
-                    terms[term] = terms.get(term, Fraction(0)) + c * d
-        return add(*[Rational(c.numerator, c.denominator) * term for term, c in terms.items() if c])
-
-
-#: the number fields of the constants met, by their generators
-_FIELDS: dict[tuple[Expr, ...], _NumberField] = {}
-
-
-class _ConstantField:
-    """The number field of the algebraic constants (radicals of rational
-    numbers, ``I``) of some expressions, in which the polynomials of one
-    variable with such coefficients are factored and their coefficients
-    written canonically (SymPy's ``apart`` works with ``extension=True``).
-    :attr:`field` is ``None`` when a constant is not algebraic, the
-    expressions have parameters, or there is no constant."""
-
-    __slots__ = ('rule', 'field')
-
-    def __init__(self, exprs: Sequence[Expr], s: Symbol) -> None:
-        hidden = _Placeholders()
-        for e in exprs:
-            hidden.hide(expand(e))
-        field: Optional[_NumberField] = None
-        free: set[Symbol] = set()
-        for e in exprs:
-            free |= e.free_symbols
-        atoms: list[Expr] = []
-        values: list[Algebraic] = []
-        for constant in hidden.forward:
-            value = _algebraic(constant)
-            if value is None:
-                atoms = []
-                break
-            atoms.append(constant)
-            values.append(value)
-        if atoms and not free - {s}:
-            key = tuple(atoms)
-            field = _FIELDS.get(key)
-            if field is None:
-                try:
-                    field = _NumberField(atoms, values)
-                except ArithmeticError:
-                    field = None
-                if field is not None:
-                    if len(_FIELDS) > 64:
-                        _FIELDS.clear()
-                    _FIELDS[key] = field
-        self.field: Final[Optional[_NumberField]] = field
-        self.rule: Final[dict[Basic, Basic]] = {} if field is None else dict(field.forms)
-
-    def element(self, c: Expr) -> Optional[list[Fraction]]:
-        """The constant ``c`` as an element of the field (``None`` when it
-        is not one)."""
-        field = self.field
-        if field is None:
-            return None
-        written = _expr(c._xreplace_evaluated(self.rule))
-        if written.free_symbols - {field.theta}:
-            return None
-        try:
-            return field.field.from_expr(expand(written))
-        except (ValueError, ZeroDivisionError, BasePolynomialError):
-            return None
-
-    def canonical(self, c: Expr) -> Expr:
-        """The constant ``c`` in the canonical form of the field (``c``
-        itself when it is not an element)."""
-        element = self.element(c)
-        if element is None or self.field is None:
-            return c
-        return self.field.expression(element)
-
-    def factor_list(self, e: Expr, s: Symbol) -> Optional[tuple[Expr, list[tuple[Expr, int]]]]:
-        """The factorisation of the polynomial ``e`` in ``s`` over the
-        field; ``None`` when a coefficient is not an element."""
-        field = self.field
-        coefficients = _coefficients(e, s)
-        if field is None or not coefficients:
-            return None
-        dense: list[list[Fraction]] = []
-        for degree in range(max(coefficients), -1, -1):
-            element = self.element(coefficients.get(degree, Integer(0)))
-            if element is None:
-                return None
-            dense.append(element)
-        try:
-            lead, factors = dup_ext_factor(dense, field.field)
-        except (ValueError, ZeroDivisionError, BasePolynomialError):
-            return None
-        result: list[tuple[Expr, int]] = []
-        for factor_, multiplicity in factors:
-            n = len(factor_) - 1
-            result.append((add(*[field.expression(c) * s**(n - i) for i, c in enumerate(factor_)]), multiplicity))
-        return (field.expression(lead), result)
 
 # ---------------------------------------------------------------------------
 # Reading the integrand
@@ -1048,10 +924,15 @@ class _Radical:
     def W(self, s: Expr) -> Expr:
         raise NotImplementedError
 
+    def root(self, s: Expr) -> Expr:
+        """``sqrt(W(s))`` at a point of the range."""
+        return sqrt(self.W(s))
+
     def power(self, j: int, upper: Expr) -> Expr:
         raise NotImplementedError
 
-    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions) -> Optional[Expr]:
+    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions) -> Optional[Expr]:
         raise NotImplementedError
 
 
@@ -1084,14 +965,14 @@ class _Legendre(_Radical):
         ``0`` up to those powers, and the difference of two values is
         the integral between the points."""
         m = self.m
-        if upper == 1:
+        phi = self.amplitude(upper)
+        if phi is None:
             F = _cached(elliptic_k, (m,))
             E = _cached(elliptic_e, (m,))
         else:
-            phi = asin(sqrt(upper))
             F, E = _cached(elliptic_f, (phi, m)), _cached(elliptic_e, (phi, m))
         # sin(phi)**(2k-1) cos(phi) sqrt(1 - m sin(phi)**2) = s**(k-1) sqrt(W(s))
-        boundary = sqrt(self.W(upper))
+        boundary = self.root(upper)
         values: dict[int, Expr] = {0: F, 1: (F - E) / m}
         for k in range(1, j):
             values[k + 1] = (2 * k * (1 + m) * values[k] - (2 * k - 1) * values[k - 1]
@@ -1101,13 +982,43 @@ class _Legendre(_Radical):
                              + upper**(k - 1) * boundary) / (2 * k - 1)
         return 2 * values[j]
 
-    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions) -> Optional[Expr]:
+    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions) -> Optional[Expr]:
         """``c/(alpha s + beta) = (c/beta)/(1 - n s)`` with ``n = -alpha/beta``:
         the third kind, ``2 (c/beta) Pi(n; phi | m)``."""
-        n = cancel(-alpha / beta)
-        if upper == 1:
+        n = field.normal(-alpha / beta)
+        phi = self.amplitude(upper)
+        if phi is None:
             return 2 * c / beta * _cached(elliptic_pi, (n, self.m))
-        return 2 * c / beta * _cached(elliptic_pi, (n, asin(sqrt(upper)), self.m))
+        return 2 * c / beta * _cached(elliptic_pi, (n, phi, self.m))
+
+    def amplitude(self, s: Expr) -> Optional[Expr]:
+        """The amplitude ``phi`` in ``(0, pi/2)`` with ``sin(phi)**2 == s``;
+        ``None`` for the complete integrals (``s = 1``)."""
+        return None if s == 1 else asin(sqrt(s))
+
+
+class _LegendreCosine(_Legendre):
+    """The antiderivatives of :class:`_Legendre` at the point ``s = 1 -
+    tau**2`` of the cosine map as functions of ``theta = acos(tau)`` in
+    ``(0, pi)``: the amplitude is ``acos(tau)`` on both sides of ``tau =
+    0``, where Legendre's integrals continue (``F(phi | m) = 2 K(m) -
+    F(pi - phi | m)`` beyond ``pi/2``), and the boundary terms
+    ``sin(theta)**(2k-1) cos(theta) sqrt(1 - m sin(theta)**2)`` carry the
+    sign of ``cos(theta) = tau``: ``sqrt(W(s))`` is ``tau sqrt(s (1 - m
+    s))``. One form for an end whose side of ``tau = 0`` is not known."""
+
+    __slots__ = ('tau',)
+
+    def __init__(self, m: Expr, tau: Expr) -> None:
+        super().__init__(m)
+        self.tau: Final[Expr] = tau
+
+    def root(self, s: Expr) -> Expr:
+        return self.tau * sqrt(s * (1 - self.m * s))
+
+    def amplitude(self, s: Expr) -> Optional[Expr]:
+        return acos(self.tau)
 
 
 class _Elementary(_Radical):
@@ -1135,7 +1046,8 @@ class _Elementary(_Radical):
             values[k] = ((k + 1) * m * values[k + 1] + upper**k * boundary) / (k + _HALF)
         return values[j]
 
-    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions) -> Optional[Expr]:
+    def simple_pole(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions) -> Optional[Expr]:
         """``Integral(c/((alpha s + beta) sqrt(s (1 - m s))), (s, 0, u))``
         through ``t = 1/(s - p)``, ``p = -beta/alpha`` (outside the range):
         ``ds/((s - p) sqrt(W)) = -sign(s - p) dt/sqrt(A t**2 + B t + C)`` with
@@ -1146,9 +1058,9 @@ class _Elementary(_Radical):
         that at ``0``): it is used in differences of points on the same
         side."""
         m = self.m
-        p = cancel(-beta / alpha)
-        A = cancel(self.W(p))
-        B = 1 - 2 * m * p
+        p = field.normal(-beta / alpha)
+        A = field.normal(self.W(p))
+        B = field.normal(1 - 2 * m * p)
         # sign(s - p) at the point
         far = _ask(upper > p, assumptions)
         if far is None:
@@ -1162,9 +1074,9 @@ class _Elementary(_Radical):
         # SymPy does not see is 0 left log(-(-1 + 2 sqrt(A) epsilon)) for
         # the later rationalisation to trip over, giving log(-1) or zoo at
         # random from the random points of the factorisation inside it)
-        W_upper = cancel(self.W(upper))
+        W_upper = field.normal(self.W(upper))
         radical: Expr = Integer(0) if W_upper == 0 else sqrt(W_upper)
-        linear = 2 * A + B * (upper - p)
+        linear = field.normal(2 * A + B * (upper - p))
         if _ask(A > 0, assumptions) is True:
             # 0 < p < 1/m: (2 A t + B)**2 - 4 A (A t**2 + B t - m) = 1 makes
             # log|2 A t + B + 2 sqrt(A) sqrt(...)| the primitive, and 2 A t + B
@@ -1172,12 +1084,12 @@ class _Elementary(_Radical):
             # log((2 A + B (s - p) + 2 sigma sqrt(A) sqrt(W(s)))/(sigma (s - p)))
             # /sqrt(A), continued through the pole with sigma the sign of
             # s - p at the point, and 0 at s = 0
-            at_upper = log((linear + 2 * sigma * sqrt(A) * radical) / (sigma * (upper - p))) / sqrt(A)
+            at_upper = log((linear + 2 * sigma * sqrt(A) * radical) / field.normal(sigma * (upper - p))) / sqrt(A)
             at_zero: Expr = Integer(0)
         elif _ask(A < 0, assumptions) is True:
             # -asin(2 A t + B)/sqrt(-A), which is asin(1)/sqrt(-A) at s = 0
-            at_upper = -asin(linear / (upper - p)) / sqrt(-A)
-            at_zero = pi / (2 * sqrt(-A))
+            at_upper = -asin(field.normal(linear / (upper - p))) / sqrt(field.normal(-A))
+            at_zero = pi / (2 * sqrt(field.normal(-A)))
         else:
             return None
         return -sigma * c / alpha * (at_upper - at_zero)
@@ -1203,132 +1115,29 @@ def legendre_reduction(reduction: Reduction, assumptions: Assumptions = None) ->
     """
     Q, m, s = reduction.Q, reduction.m, reduction.s
     lower, upper = reduction.lower, reduction.upper
-    if lower == 0 and _pole_at_zero(Q, s):
+    field = constant_field([Q, m, lower, upper], [s])
+    if lower == 0 and _pole_at_zero(Q, s, field):
         return None
     total: Expr = Integer(0)
     radical = _Legendre(m)
     for bound, sign in ((upper, 1), (lower, -1)):
-        value = _from_zero(Q, s, bound, radical, assumptions, lower, upper)
+        value = _from_zero(Q, s, bound, radical, assumptions, lower, upper, field)
         if value is None:
             return None
         total = total + sign * value
     return _reveal(total)
 
 
-def _pole_at_zero(Q: Expr, s: Symbol) -> bool:
+def _pole_at_zero(Q: Expr, s: Symbol, field: Fractions) -> bool:
+    found = field.has_pole(Q, Integer(0))
+    if found is not None:
+        return found
     _, denominator = cancel(Q).as_numer_denom()
     return denominator.subs(s, 0) == 0
 
 
-class _PartialFractions:
-    """The partial fractions of a rational function of ``s`` whose
-    denominator splits into linear factors: the polynomial part by
-    degree, and for each factor ``alpha s + beta`` the numerators of its
-    powers, ``{k: c}`` for ``c/(alpha s + beta)**k``."""
-
-    __slots__ = ('polynomial', 'poles')
-
-    def __init__(self, polynomial: dict[int, Expr], poles: list[tuple[Expr, Expr, dict[int, Expr]]]) -> None:
-        self.polynomial: Final[dict[int, Expr]] = polynomial
-        self.poles: Final[list[tuple[Expr, Expr, dict[int, Expr]]]] = poles
-
-
-#: the partial fractions computed, by function and variable (the same
-#: rational function is decomposed at both ends of every piece)
-_FRACTIONS: dict[tuple[Expr, Symbol], Optional[_PartialFractions]] = {}
-
-
-def _partial_fractions(Q: Expr, s: Symbol) -> Optional[_PartialFractions]:
-    """:func:`_decomposed`, remembered."""
-    key = (Q, s)
-    if key in _FRACTIONS:
-        return _FRACTIONS[key]
-    found = _decomposed(Q, s)
-    if len(_FRACTIONS) > 256:
-        _FRACTIONS.clear()
-    _FRACTIONS[key] = found
-    return found
-
-
-def _decomposed(Q: Expr, s: Symbol) -> Optional[_PartialFractions]:
-    """SymPy's ``apart(Q, s)`` for a denominator which is a product of
-    linear factors over the integers and the polynomial rings of the
-    parameters (``None`` otherwise: the terms of an irreducible factor of
-    higher degree are not reduced anyway): the numerator of
-    ``1/L**(k - n)`` at a factor ``L = alpha s + beta`` of multiplicity
-    ``k`` is the ``n``-th Taylor coefficient in ``L`` of ``Q L**k``, the
-    polynomial part the quotient of the division of the numerator by
-    the denominator."""
-    numerator, denominator = cancel(Q).as_numer_denom()
-    constants = _ConstantField([numerator, denominator], s)
-    factored = constants.factor_list(denominator, s)
-    if factored is None:
-        factored = _factor_list(denominator, s)
-    if factored is None:
-        return None
-    lead, factors = factored
-    linear: list[tuple[Expr, Expr, int]] = []
-    for factor_, multiplicity in factors:
-        if not factor_.has(s):
-            lead = lead * factor_**multiplicity
-            continue
-        coefficients = _coefficients(factor_, s)
-        if coefficients is None or max(coefficients) != 1:
-            return None
-        linear.append((coefficients[1], coefficients.get(0, Integer(0)), multiplicity))
-    numerator_coefficients = _coefficients(numerator, s)
-    denominator_coefficients = _coefficients(denominator, s)
-    if numerator_coefficients is None or denominator_coefficients is None:
-        return None
-    polynomial = {j: constants.canonical(c)
-                  for j, c in _quotient(numerator_coefficients, denominator_coefficients).items()}
-    poles: list[tuple[Expr, Expr, dict[int, Expr]]] = []
-    u = _fresh('u')
-    for i, (alpha, beta, k) in enumerate(linear):
-        rest: Expr = lead
-        for j, (alpha_j, beta_j, k_j) in enumerate(linear):
-            if j != i:
-                rest = rest * (alpha_j * s + beta_j)**k_j
-        # s = (u - beta)/alpha: Q L**k = A(u)/B(u) with B(0) != 0
-        at_u = (u - beta) / alpha
-        A = _coefficients(cancel(_expr(numerator.subs(s, at_u))), u)
-        B = _coefficients(cancel(_expr(rest.subs(s, at_u))), u)
-        if A is None or B is None or 0 not in B:
-            return None
-        taylor: list[Expr] = []
-        for n in range(k):
-            term = A.get(n, Integer(0))
-            for j in range(1, n + 1):
-                term = term - B.get(j, Integer(0)) * taylor[n - j]
-            taylor.append(constants.canonical(cancel(term / B[0])))
-        powers = {k - n: c for n, c in enumerate(taylor) if c != 0}
-        poles.append((alpha, beta, powers))
-    return _PartialFractions(polynomial, poles)
-
-
-def _quotient(numerator: dict[int, Expr], denominator: dict[int, Expr]) -> dict[int, Expr]:
-    """The quotient of the division of two polynomials given by their
-    coefficients, over the rational functions of the parameters."""
-    remainder = dict(numerator)
-    d = max(denominator)
-    lead = denominator[d]
-    quotient: dict[int, Expr] = {}
-    while remainder and max(remainder) >= d:
-        top = max(remainder)
-        q = cancel(remainder[top] / lead)
-        quotient[top - d] = q
-        for j, c in denominator.items():
-            degree = j + top - d
-            value = cancel(remainder.get(degree, Integer(0)) - q * c)
-            if value == 0 or degree == top:
-                remainder.pop(degree, None)
-            else:
-                remainder[degree] = value
-    return {j: c for j, c in quotient.items() if c != 0}
-
-
 def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: Assumptions,
-               lower: Expr, upper: Expr) -> Optional[Expr]:
+               lower: Expr, upper: Expr, field: Fractions) -> Optional[Expr]:
     """The antiderivative of ``Q(s)/sqrt(W(s))`` at ``s = point``,
     normalised to vanish at ``s = 0``: the integral from ``0`` when it
     converges, and with a pole of ``Q`` at ``0`` the regularised value
@@ -1336,10 +1145,12 @@ def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: 
     two points, ``lower`` and ``upper``: ``None`` when a pole of ``Q``
     other than ``0`` may lie between them (a divergent integral); a
     pole between ``0`` and ``lower`` is allowed, the antiderivatives
-    continue through it with the same constant on the far side."""
+    continue through it with the same constant on the far side. The
+    partial fractions of ``Q`` are those of the ``field`` of the
+    constants."""
     if point == 0:
         return Integer(0)
-    parts = _partial_fractions(Q, s)
+    parts = field.partial_fractions(Q)
     if parts is None:
         return None
     total: Expr = Integer(0)
@@ -1347,15 +1158,16 @@ def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: 
         total = total + c * radical.power(j, point)
     for alpha, beta, powers in parts.poles:
         for k, c in sorted(powers.items()):
-            value = _pole_from_zero(c, alpha, beta, k, s, point, radical, assumptions, lower, upper)
+            value = _pole_from_zero(c, alpha, beta, k, s, point, radical, assumptions, lower, upper, field)
             if value is None:
                 return None
             total = total + value
-    return total
+    return field.collect(total)
 
 
 def _pole_from_zero(c: Expr, alpha: Expr, beta: Expr, k: int, s: Symbol, upper: Expr, radical: _Radical,
-                    assumptions: Assumptions, range_lower: Expr, range_upper: Expr) -> Optional[Expr]:
+                    assumptions: Assumptions, range_lower: Expr, range_upper: Expr,
+                    field: Fractions) -> Optional[Expr]:
     """``c/(alpha s + beta)**k`` from :func:`_from_zero`: a multiple pole
     reduced to lower ones by integrating ``d/ds (sqrt(W)/D**(k-1))``,
     ``D = alpha s + beta``:
@@ -1370,20 +1182,18 @@ def _pole_from_zero(c: Expr, alpha: Expr, beta: Expr, k: int, s: Symbol, upper: 
     # the pole is at infinity)
     if _ask((alpha * range_lower + beta) * (alpha * range_upper + beta) > 0, assumptions) is not True:
         return None
-    pole = -beta / alpha
     if k == 1:
-        return radical.simple_pole(c, alpha, beta, upper, assumptions)
-    W = radical.W(s)
-    D = alpha * s + beta
-    N = W.diff(s) * D - 2 * (k - 1) * alpha * W
-    leading = cancel(_expr(N.subs(s, pole)))
+        return radical.simple_pole(c, alpha, beta, upper, assumptions, field)
+    reduced = field.pole_reduction(radical.W(s), alpha, beta, k)
+    if reduced is None:
+        return None
+    leading, rest = reduced
     if leading == 0:
         return None
-    rest = cancel((N - leading) / D**k)
-    lower_orders = _from_zero(rest, s, upper, radical, assumptions, range_lower, range_upper)
+    lower_orders = _from_zero(rest, s, upper, radical, assumptions, range_lower, range_upper, field)
     if lower_orders is None:
         return None
-    boundary = 2 * sqrt(radical.W(upper)) / _expr(D.subs(s, upper))**(k - 1)
+    boundary = 2 * radical.root(upper) / field.normal(alpha * upper + beta)**(k - 1)
     return c / leading * (boundary - lower_orders)
 
 
@@ -1422,9 +1232,19 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     _forget_functions()
     if f_.has(*_TRIGONOMETRIC):
         return _trigonometric(f_, x, a_, b_, assumptions)
-    found = _reduce(f_, x, a_, b_, assumptions, 0)
-    if found is None:
-        found = _by_signs(f_, x, a_, b_, assumptions)
+    collector = _Exceptional()
+    _EXCEPTIONAL.append(collector)
+    try:
+        found = _reduce(f_, x, a_, b_, assumptions, 0)
+        if found is None:
+            found = _by_signs(f_, x, a_, b_, assumptions)
+    finally:
+        _EXCEPTIONAL.remove(collector)
+    if found is not None and collector.conditions:
+        # the isolated values of the parameter at which a quantity of the
+        # reduction is not defined (a pole of the integrand sent to
+        # infinity by the substitution): the value holds off them
+        return ConditionalValue(found.value, and_(found.condition, *collector.conditions))
     return found
 
 
@@ -1624,15 +1444,21 @@ class _ComplexFactors:
     values of the dummies standing for algebraic numbers (see
     :func:`_ask`)."""
 
-    __slots__ = ('lam', 'roots', 'p', 'q2', 'facts')
+    __slots__ = ('lam', 'roots', 'p', 'q2', 'facts', 'algebraic')
 
     def __init__(self, lam: Expr, roots_: list[Expr], p: Expr, q2: Expr,
-                 facts: Optional[list[Boolean]] = None) -> None:
+                 facts: Optional[list[Boolean]] = None,
+                 algebraic: Optional[tuple[Symbol, list[Fraction]]] = None) -> None:
         self.lam: Final[Expr] = lam
         self.roots: Final[list[Expr]] = roots_
         self.p: Final[Expr] = p
         self.q2: Final[Expr] = q2
         self.facts: Final[list[Boolean]] = [] if facts is None else facts
+        #: the dummy of the real root of an irreducible numeric cubic with
+        #: its minimal polynomial (monic, dense): ``p`` and ``q2`` are
+        #: polynomials in it, and the constants of the reduction elements
+        #: of its number field
+        self.algebraic: Final[Optional[tuple[Symbol, list[Fraction]]]] = algebraic
 
 
 #: the size (in characters of the printed form, with the algebraic
@@ -1683,6 +1509,7 @@ def _complex_factors(P: Expr, x: Symbol, assumptions: Assumptions) -> Optional[_
     quadratic: Optional[tuple[Expr, Expr]] = None
     pair: Optional[tuple[Expr, Expr]] = None
     facts: list[Boolean] = []
+    algebraic: Optional[tuple[Symbol, list[Fraction]]] = None
     for factor_, multiplicity in factors:
         if not factor_.has(x):
             lam = lam * factor_**multiplicity
@@ -1699,6 +1526,25 @@ def _complex_factors(P: Expr, x: Symbol, assumptions: Assumptions) -> Optional[_
         elif degree == 2 and quadratic is None:
             c1, c0 = coefficients.get(1, Integer(0)) / lead, coefficients.get(0, Integer(0)) / lead
             quadratic = (cancel(c1), cancel(c0))
+        elif degree == 3 and quadratic is None and pair is None and not roots_ \
+                and not factor_.free_symbols - {x}:
+            # an irreducible numeric cubic x**3 + c2 x**2 + c1 x + c0 with
+            # one real root r: its quadratic cofactor is
+            # x**2 + (c2 + r) x + c1 + r (c2 + r), so that the centre and
+            # the height of the conjugate pair are polynomials in r, and
+            # every constant of the reduction is an element of QQ(r)
+            monic = cancel(factor_ / lead)
+            dense = _rational_coefficients(monic, x)
+            reals = _real_roots_rational(monic, x)
+            if dense is None or reals is None or len(reals) != 1:
+                return None
+            r = _fresh('r', real=True)
+            facts = [Eq(r, reals[0])]
+            b = Rational(dense[1].numerator, dense[1].denominator) + r
+            p = -b / 2
+            pair = (p, expand(Rational(dense[2].numerator, dense[2].denominator) + r * b - p**2))
+            roots_.append(r)
+            algebraic = (r, dense)
         elif degree in (3, 4) and quadratic is None and pair is None and not roots_ \
                 and not factor_.free_symbols - {x}:
             # an irreducible numeric factor: its real roots and the
@@ -1727,7 +1573,7 @@ def _complex_factors(P: Expr, x: Symbol, assumptions: Assumptions) -> Optional[_
             return None
         if not below:
             roots_.reverse()
-    return _ComplexFactors(cancel(lam), roots_, p, q2, facts)
+    return _ComplexFactors(cancel(lam), roots_, p, q2, facts, algebraic)
 
 
 class _CosineMap:
@@ -1739,10 +1585,13 @@ class _CosineMap:
     the map, so that the sign questions are polynomial: the values are
     restored in the result."""
 
-    __slots__ = ('X', 'm', 'g2', 'sigma', 't', '_preimage', '_infinite', 'radicals', 'facts')
+    __slots__ = ('X', 'm', 'g2', 'sigma', 't', '_preimage', '_infinite', 'radicals', 'facts', 'squares')
 
     def __init__(self, X: Expr, m: Expr, g2: Expr, sigma: Expr, t: Symbol, preimage: Expr,
-                 infinite: Optional[Expr], radicals: dict[Symbol, Expr], facts: list[Boolean]) -> None:
+                 infinite: Optional[Expr], radicals: dict[Symbol, Expr], facts: list[Boolean],
+                 squares: dict[Symbol, Expr]) -> None:
+        #: the squares of the symbols of the radicals, ``{A: (a - p)**2 + q**2}``
+        self.squares: Final[dict[Symbol, Expr]] = squares
         self.X: Final[Expr] = X
         self.m: Final[Expr] = m
         self.g2: Final[Expr] = g2
@@ -1768,45 +1617,52 @@ def _cosine_map(factors: _ComplexFactors, cell: int, t: Symbol, x: Symbol) -> Op
     p, q2 = factors.p, factors.q2
     radicals: dict[Symbol, Expr] = {}
     facts: list[Boolean] = []
+    squares: dict[Symbol, Expr] = {}
     if len(factors.roots) == 2:
         if cell != 1:
             return None
         b, a = factors.roots
-        A = _radical((a - p)**2 + q2, radicals, facts)
-        B = _radical((b - p)**2 + q2, radicals, facts)
+        A = _radical((a - p)**2 + q2, radicals, facts, squares)
+        B = _radical((b - p)**2 + q2, radicals, facts, squares)
         if radicals:
             # the sides a - b, A, B of the triangle with the complex root
             facts.extend([(a - b)**2 > (A - B)**2, (a - b)**2 < (A + B)**2])
         X = (a * B + b * A - t * (a * B - b * A)) / (A + B + t * (A - B))
         m = cancel(((a - b)**2 - (A - B)**2) / (4 * A * B))
         preimage = (a * B + b * A - x * (A + B)) / (a * B - b * A + x * (A - B))
-        return _CosineMap(X, m, 1 / (A * B), Integer(-1), t, preimage, None, radicals, facts)
+        return _CosineMap(X, m, 1 / (A * B), Integer(-1), t, preimage, None, radicals, facts, squares)
     a = factors.roots[0]
-    A = _radical((a - p)**2 + q2, radicals, facts)
+    A = _radical((a - p)**2 + q2, radicals, facts, squares)
     if radicals:
         facts.append(A**2 > (a - p)**2)
     if cell == 1:
         # (a, oo): x = a + A (1 - t)/(1 + t), decreasing from oo to a
         r = (x - a) / A
         return _CosineMap(a + A * (1 - t) / (1 + t), cancel((A - (a - p)) / (2 * A)), 1 / A,
-                          Integer(-1), t, (1 - r) / (1 + r), oo, radicals, facts)
+                          Integer(-1), t, (1 - r) / (1 + r), oo, radicals, facts, squares)
     if cell == -1:
         # (-oo, a): x = a - A (1 - t)/(1 + t), increasing from -oo to a
         r = (a - x) / A
         return _CosineMap(a - A * (1 - t) / (1 + t), cancel((A + (a - p)) / (2 * A)), 1 / A,
-                          Integer(1), t, (1 - r) / (1 + r), -oo, radicals, facts)
+                          Integer(1), t, (1 - r) / (1 + r), -oo, radicals, facts, squares)
     return None
 
 
-def _radical(square: Expr, radicals: dict[Symbol, Expr], facts: list[Boolean]) -> Expr:
+def _radical(square: Expr, radicals: dict[Symbol, Expr], facts: list[Boolean],
+             squares: Optional[dict[Symbol, Expr]] = None) -> Expr:
     """``sqrt(square)``: a positive symbol recorded in ``radicals`` when
     the square has symbols, its value among the ``facts`` (for the
-    numeric decisions of :func:`_ask`)."""
+    numeric decisions of :func:`_ask`) and its square in ``squares``."""
     if not square.free_symbols:
         return sqrt(square)
     symbol = _fresh('A', positive=True)
     radicals[symbol] = sqrt(square)
     facts.append(Eq(symbol, sqrt(square)))
+    if squares is not None:
+        squares[symbol] = square
+        # the polynomial relation, which the decision procedure can use
+        # (the value above is only read for the numeric decisions)
+        facts.append(Eq(symbol**2, square))
     return symbol
 
 
@@ -1869,21 +1725,42 @@ def _complex_reduction(R: Expr, P: Expr, e: Expr, x: Symbol, a: Expr, b: Expr, a
     t0, t1 = mapping.preimage(a, x), mapping.preimage(b, x)
     # P(X)^e = (lam/g2)^e (sigma X')^(2e) ((1 - t^2)(1 - m + m t^2))^e, the
     # rest of the integrand is R(X) X' dt
+    # the constant sqrt(lam/g2) stays outside: G is a rational function of
+    # t over the field of the roots and of the radicals of the map alone
     Xp = X.diff(t)
     root = sqrt(lam / mapping.g2)
     R_X = _expr(R.subs(x, X))
     if e == -_HALF:
-        G = R_X * Xp / (root * mapping.sigma * Xp)
+        G = R_X * mapping.sigma
+        scale = 1 / root
     else:
-        G = R_X * Xp * root * mapping.sigma * Xp * (1 - t**2) * (1 - m + m * t**2)
-    G = cancel(G)
-    if not G.is_rational_function(t):
-        return None
-    parts = _CosineParts(G, t, m, assumptions)
-    value = parts.between(t0, t1)
+        G = R_X * Xp * mapping.sigma * Xp * (1 - t**2) * (1 - m + m * t**2)
+        scale = root
+    s = _fresh('s', positive=True)
+    ends = [end for end in (t0, t1) if not isinstance(end, (Infinity, NegativeInfinity))]
+    value: Optional[Expr] = None
+    # the field of the constants: with the relations of the root and of
+    # the radicals of the map, and when a computation fails there (the
+    # square of a radical is a square in the field), with all of them
+    # independent symbols
+    for related in (True, False):
+        if related:
+            field = constant_field([G, m] + ends, [t, s], mapping.squares, factors.algebraic)
+        else:
+            field = constant_field([G, m] + ends, [t, s])
+        # the poles of G: the images of those of R, and t = -1 (x infinite)
+        images: list[Expr] = [Integer(-1), Integer(1)]
+        for pole in field.poles_of(R, x) or []:
+            image = mapping.preimage(pole, x)
+            if image.is_finite is not False:
+                images.append(image)
+        parts = _CosineParts(G, t, s, m, assumptions, field, images)
+        value = parts.between(t0, t1)
+        if value is not None or not field.failed or not (mapping.squares or factors.algebraic):
+            break
     if value is None:
         return None
-    restored = _restore(_reveal(value), mapping.radicals, factors.facts + mapping.facts)
+    restored = _restore(scale * _reveal(value), mapping.radicals, factors.facts + mapping.facts)
     return None if restored is None else ConditionalValue(restored)
 
 
@@ -1905,27 +1782,23 @@ class _CosineParts:
     half-integer powers of ``s`` from both. At the end where ``G``
     itself has the pole the integral diverges."""
 
-    __slots__ = ('m', 'assumptions', 's', 'valid', 'Q_e', 'Q_o', 'poles')
+    __slots__ = ('m', 'assumptions', 's', 'valid', 'Q_e', 'Q_o', 'poles', 'field')
 
-    def __init__(self, G: Expr, t: Symbol, m: Expr, assumptions: Assumptions) -> None:
+    def __init__(self, G: Expr, t: Symbol, s: Symbol, m: Expr, assumptions: Assumptions, field: Fractions,
+                 images: Sequence[Expr]) -> None:
         self.m: Final[Expr] = m
         self.assumptions: Final[Assumptions] = assumptions
-        s = _fresh('s', positive=True)
         self.s: Final[Symbol] = s
-        w = _fresh('w', positive=True)
-        parts = _parity_parts(G, t, w)
+        #: the field of the constants, in which the parts of ``G`` and
+        #: their partial fractions are computed (``images``: values of
+        #: ``t`` among which the poles of ``G`` are)
+        self.field: Final[Fractions] = field
+        parts = field.cosine_parts(G, t, images)
         self.valid: Final[bool] = parts is not None
-        Q_e: Expr = Integer(0)
-        Q_o: Expr = Integer(0)
-        if parts is not None:
-            Q_e = cancel(_expr(parts[0].subs(w, 1 - s)) / 2)
-            Q_o = cancel(_expr(parts[1].subs(w, 1 - s)) / 2)
-        self.Q_e: Final[Expr] = Q_e
-        self.Q_o: Final[Expr] = Q_o
-        _, denominator = cancel(G).as_numer_denom()
+        self.Q_e: Final[Expr] = Integer(0) if parts is None else parts.even
+        self.Q_o: Final[Expr] = Integer(0) if parts is None else parts.odd
         #: the ends of the cell where G has a pole, and the integral diverges
-        self.poles: Final[list[Expr]] = [end for end in (Integer(1), Integer(-1))
-                                         if denominator.subs(t, end) == 0]
+        self.poles: Final[list[Expr]] = [] if parts is None else parts.poles
 
     def between(self, t0: Expr, t1: Expr) -> Optional[Expr]:
         if not self.valid or t0 in self.poles or t1 in self.poles:
@@ -1937,7 +1810,8 @@ class _CosineParts:
         signs = [self._sign(t0), self._sign(t1)]
         first_sign, second_sign = signs
         if first_sign is None or second_sign is None:
-            return self._first_kind(t0, t1)
+            value = self._first_kind(t0, t1)
+            return self._one_form(t0, t1) if value is None else value
         if first_sign == 0 or second_sign == 0 or first_sign == second_sign:
             sigma: Expr = Integer(1) if Integer(1) in signs else Integer(-1)
             return self._piece(sigma * t0, sigma * t1, sigma)
@@ -1971,6 +1845,49 @@ class _CosineParts:
 
         return 2 * self.Q_e * (at(t0) - at(t1))
 
+    def _one_form(self, t0: Expr, t1: Expr) -> Optional[Expr]:
+        """The integral in the one form which holds on both sides of
+        ``t = 0``, for the ends whose side the assumptions do not settle
+        (the bug: ``t/sqrt((t - r)*(t**2 + r*t + r**2 + 1))`` over ``(0,
+        1)`` had no value for ``-1 < r < 0``, the image of the end
+        ``1`` changing its sign inside): with ``theta = acos(t)`` in
+        ``(0, pi)`` the even part is ``Phi(t0) - Phi(t1)`` for the
+        antiderivative ``Phi`` in ``theta`` normalised at ``theta = 0``
+        (:class:`_LegendreCosine`; twice the complete integral at ``t =
+        -1``), and the odd part is a function of ``s = 1 - t**2`` as it
+        is. On the way from ``theta = 0`` the point ``s`` leaves ``0`` and
+        may pass through ``1`` and come back: no pole of a part may lie
+        in ``(0, 1]``, nor at ``s = 0`` when an end is ``1`` or ``-1``
+        (``None`` then)."""
+        field = self.field
+        total: Expr = Integer(0)
+        for tau, weight in ((t0, 1), (t1, -1)):
+            at_end = tau == -1
+            if (at_end or tau == 1) and (field.has_pole(self.Q_e, Integer(0)) is not False
+                                         or field.has_pole(self.Q_o, Integer(0)) is not False):
+                return None
+            if tau == 1:
+                continue
+            point: Expr = Integer(0) if at_end else field.normal(cancel(1 - tau**2))
+            if self.Q_e != 0:
+                if at_end:
+                    complete = _from_zero(self.Q_e, self.s, Integer(1), _Legendre(self.m), self.assumptions,
+                                          Integer(0), Integer(1), field)
+                    even = None if complete is None else 2 * complete
+                else:
+                    even = _from_zero(self.Q_e, self.s, point, _LegendreCosine(self.m, tau), self.assumptions,
+                                      Integer(0), Integer(1), field)
+                if even is None:
+                    return None
+                total = total + weight * even
+            if self.Q_o != 0 and not at_end:
+                odd = _from_zero(self.Q_o, self.s, point, _Elementary(self.m), self.assumptions,
+                                 Integer(0), Integer(1), field)
+                if odd is None:
+                    return None
+                total = total + weight * odd
+        return total
+
     def _sign(self, tau: Expr) -> Optional[Expr]:
         if tau == 0:
             return Integer(0)
@@ -1983,7 +1900,7 @@ class _CosineParts:
     def _piece(self, u0: Expr, u1: Expr, sigma: Expr, even_only: bool = False) -> Optional[Expr]:
         """The integral over ``t`` from ``sigma u0`` to ``sigma u1``, with
         ``u0, u1`` in ``[0, 1]`` (of the even part alone when asked)."""
-        s0, s1 = cancel(1 - u0**2), cancel(1 - u1**2)
+        s0, s1 = self.field.normal(cancel(1 - u0**2)), self.field.normal(cancel(1 - u1**2))
         if s0 == s1:
             return Integer(0)
         increasing = _ask(s0 < s1, self.assumptions)
@@ -1996,8 +1913,8 @@ class _CosineParts:
         for Q, radical, weight, legendre in pieces:
             if Q == 0 or (even_only and not legendre):
                 continue
-            at_s0 = _from_zero(Q, self.s, s0, radical, self.assumptions, lower, upper)
-            at_s1 = _from_zero(Q, self.s, s1, radical, self.assumptions, lower, upper)
+            at_s0 = _from_zero(Q, self.s, s0, radical, self.assumptions, lower, upper, self.field)
+            at_s1 = _from_zero(Q, self.s, s1, radical, self.assumptions, lower, upper, self.field)
             if at_s0 is None or at_s1 is None:
                 return None
             total = total + weight * (at_s0 - at_s1)
@@ -2331,7 +2248,7 @@ def _two_pairs_reduction(R: Expr, P: Expr, e: Expr, x: Symbol, a: Expr, b: Expr,
         C0 = lam_ * root
         Q = cancel(C0 * G_e * (1 - m * s) / (2 * (1 - s)**2))
         H = cancel(C0 * lam_ * G_o * (1 - m * s) / (2 * (1 - s)**3))
-    parts_ = _TangentParts(Q, H, s, m, lam_, assumptions)
+    parts_ = _TangentParts(Q, H, s, m, lam_, assumptions, constant_field([Q, m, lam_], [s]))
     total: Expr = Integer(0)
     for lo, hi in pieces:
         t0: Expr = -oo if lo == pole else mapping.preimage(lo, x)
@@ -2378,9 +2295,11 @@ class _TangentParts:
     ``H(s)/sqrt(1 - m s)``, elementary through ``v = sqrt(1 - m s)``; a
     range of both signs is cut at ``t = 0``."""
 
-    __slots__ = ('Q', 'H', 's', 'm', 'lam_', 'assumptions')
+    __slots__ = ('Q', 'H', 's', 'm', 'lam_', 'assumptions', 'field')
 
-    def __init__(self, Q: Expr, H: Expr, s: Symbol, m: Expr, lam_: Expr, assumptions: Assumptions) -> None:
+    def __init__(self, Q: Expr, H: Expr, s: Symbol, m: Expr, lam_: Expr, assumptions: Assumptions,
+                 field: Fractions) -> None:
+        self.field: Final[Fractions] = field
         self.Q: Final[Expr] = Q
         self.H: Final[Expr] = H
         self.s: Final[Symbol] = s
@@ -2430,8 +2349,8 @@ class _TangentParts:
         lower, upper = (s0, s1) if increasing else (s1, s0)
         total: Expr = Integer(0)
         if self.Q != 0:
-            at_s0 = _from_zero(self.Q, self.s, s0, _Legendre(self.m), self.assumptions, lower, upper)
-            at_s1 = _from_zero(self.Q, self.s, s1, _Legendre(self.m), self.assumptions, lower, upper)
+            at_s0 = _from_zero(self.Q, self.s, s0, _Legendre(self.m), self.assumptions, lower, upper, self.field)
+            at_s1 = _from_zero(self.Q, self.s, s1, _Legendre(self.m), self.assumptions, lower, upper, self.field)
             if at_s0 is None or at_s1 is None:
                 return None
             total = total + sigma * (at_s1 - at_s0)

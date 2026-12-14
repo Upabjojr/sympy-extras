@@ -464,8 +464,12 @@ sympy_extras/
         elliptic.py          elliptic_integral, radicand, real_roots, legendre_reduction, Reduction, cosine_substitution:
                              square roots of cubics and quartics reduced to Legendre's integrals, a range cut where the
                              radicand changes its sign (native: the native factorisations, the partial
-                             fractions over the number field of the constants, indexed roots, the native ask, the
+                             fractions over the typed field of the constants, indexed roots, the native ask, the
                              native ratint)
+        _ellipticfractions.py the typed fields of the constants of elliptic (constant_field: QQ, a number field,
+                             QQ(r), the square roots of the maps adjoined), the partial fractions by Taylor
+                             coefficients at the known roots (decompose), sign_on_interval (the sign of an
+                             element on an interval of the one parameter, by real root isolation)
         elliptic_sympy.py    the SymPy face of elliptic, used by definite
         tests/
     solvers/                 solvers extending sympy.solvers (exports nothing: import the modules)
