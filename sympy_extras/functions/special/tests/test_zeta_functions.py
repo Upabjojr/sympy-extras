@@ -74,3 +74,45 @@ def test_derivatives_numbers_and_bernoulli() -> None:
     for k in range(30):
         b = bernoulli_number(k)
         assert sympy.bernoulli(k) == sympy.Rational(b.numerator, b.denominator), k
+
+
+def test_expansions_at_the_argument_one_and_at_the_pole() -> None:
+    # polylog(s, x) was expanded at x = 1 by its derivatives, zeta(s) + zeta(s - 1)*(x - 1) + ..., whatever s:
+    # the series sum(x**n/n**s) converges at 1 only for re(s) > 1, and the function has the singular term
+    # gamma(1 - s)*(-log(x))**(s - 1) there (Erdélyi 1.11 (8), (9)); checked against mpmath near 1
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions import lerchphi
+    from sympy_extras.functions.special.zeta_functions import lerch_expansion_at_one
+    w = Symbol('w')
+    one = Integer(1)
+    for order in (Rational(1, 2), Rational(-5, 2), Integer(-3), Integer(1), Integer(2), Integer(3), Rational(7, 3)):
+        for shift in (Integer(1), Rational(5, 2)):
+            expansion = lerch_expansion_at_one(order, shift, w, 12)
+            assert expansion is not None
+            for point in (Rational(9, 10), Rational(11, 10), Rational(21, 20) + I/10, Rational(21, 20) - I/10):
+                found = reliable_complex(expansion, 30, {w: point})
+                z = complex(mpmath.mpmathify(str(point.evalf(20)).replace('*I', 'j').replace(' ', '')))
+                exact = mpmath.polylog(float(order), z) if shift == one \
+                    else z**float(shift)*mpmath.lerchphi(z, float(order), float(shift))
+                assert found is not None and abs(found - complex(exact)) < 1e-9*max(1.0, abs(exact))
+    # (not for an order which may or may not be a positive integer, nor for a shift not known positive)
+    assert lerch_expansion_at_one(s, one, w, 2) is None and lerch_expansion_at_one(Rational(1, 2), s, w, 2) is None
+    assert lerch_expansion_at_one(-p, one, w, 2) is not None
+    half = Rational(1, 2)
+    series = polylog(half, 1 - x).series(x, 0, 2).removeO()
+    for small in (Rational(1, 100), Rational(1, 1000)):
+        value = reliable_complex(series, 30, {x: small})
+        assert value is not None and abs(value - complex(mpmath.polylog(0.5, 1 - float(small)))) < 30*float(small)**2
+    series = lerchphi(1 - x, 2, half).series(x, 0, 2).removeO()
+    value = reliable_complex(series, 30, {x: Rational(1, 1000)})
+    assert value is not None and abs(value - complex(mpmath.lerchphi(0.999, 2, 0.5))) < 1e-4
+    # zeta(x) had no series at its pole (the limits there were zoo or not found): the Laurent series with the
+    # Stieltjes constants
+    series = zeta(1 + x).series(x, 0, 3).removeO()
+    for small in (Rational(1, 50), Rational(-1, 50)):
+        value = reliable_complex(series, 30, {x: small})
+        assert value is not None and abs(value - complex(mpmath.zeta(1 + float(small)))) < 1e-5
+    series = zeta(1 + x, Rational(1, 3)).series(x, 0, 2).removeO()
+    value = reliable_complex(series, 30, {x: Rational(1, 100)})
+    assert value is not None and abs(value - complex(mpmath.zeta(1.01, mpmath.mpf(1)/3))) < 1e-3

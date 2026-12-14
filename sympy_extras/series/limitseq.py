@@ -781,8 +781,8 @@ def _riemann_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opt
 
 def _riemann_sum_with_poles(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
     """The sums of ``factor(n)*g(k/n)/n`` over the points ``k/n`` from ``a
-    + c/n`` to ``b - d/n`` when ``g`` has a simple pole at an end which
-    the points keep off (``c > 0`` at ``a``, ``d > 0`` at ``b``) and is
+    + c/n`` to ``b - d/n`` when ``g`` has a pole at an end which the
+    points keep off (``c > 0`` at ``a``, ``d > 0`` at ``b``) and is
     continuous elsewhere on ``[a, b]`` but for removable singularities:
     with the residues ``r`` at ``a`` and ``s`` at ``b``,
 
@@ -796,11 +796,30 @@ def _riemann_sum_with_poles(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Sym
 
     ``factor*((r - s)*log(n) + r*(log(b - a) - psi(c)) - s*(log(b - a) - psi(d)) + integral(h) + o(1))``.
 
-    ``Sum(cos(k/n)/k, (k, 1, n))`` is ``log(n) + Ci(1) + o(1)``."""
+    ``Sum(cos(k/n)/k, (k, 1, n))`` is ``log(n) + Ci(1) + o(1)``.
+
+    A pole of the order ``m = 2, 3, 4`` likewise, its part ``r/(x -
+    a)**m`` subtracted too (then those of the lower orders): its sums are
+    ``n**(m - 1)`` times the sums of ``1/j**m`` over ``j = c, ..., N`` with
+    ``N = (b - a)*n - d``, which are ``zeta(m, c) - zeta(m, N + 1)``, and
+    ``zeta(m, N + 1) = N**(1 - m)/(m - 1) + O(N**(-m))`` (the tail of the
+    series against its integral; [DLMF]_ 25.11.43), so that they are
+
+    ``r*(zeta(m, c)*n**(m - 1) - (b - a)**(1 - m)/(m - 1)) + o(1)``
+
+    (at ``b``, where ``x - b`` is negative, times ``(-1)**m``, with
+    ``d``). ``Sum(n*cos(k/n)/k**2, (k, 1, n))`` is ``pi**2*n/6 - cos(1) -
+    Si(1) + o(1)``.
+
+    References
+    ==========
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 25.11.43.
+    """
     from sympy_extras.assumptions.analysis import _continuous_on
-    from sympy_extras.core.limits import limit
     from sympy_extras.functions.elementary.exponential import log
     from sympy_extras.functions.special.gamma_functions import digamma
+    from sympy_extras.functions.special.zeta_functions import zeta
     from sympy_extras.polys.rationaltools import together
     from sympy_extras.sets.sets import interval
     shape = _riemann_shape(f, k, lower, upper, n)
@@ -815,20 +834,36 @@ def _riemann_sum_with_poles(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Sym
     h = g
     logarithm: Expr = Integer(0)
     constant: Expr = Integer(0)
+    #: the coefficients of n**(m - 1), m = 2, 3, ...
+    powers: dict[int, Expr] = {}
     for point, margin, side in ((a, below, 1), (b, above, -1)):
         if margin.is_positive is not True:
             continue
-        scaled = (x - point)*g
-        try:
-            residue = limit(scaled, x, point, '+' if side == 1 else '-')
-        except (NotImplementedError, ValueError, PoleError):
-            continue
-        if isinstance(residue, Limit) or residue.has(x) or residue.is_finite is not True or residue.is_zero is True:
-            continue
-        h = h - residue/(x - point)
-        logarithm = logarithm + side*residue
-        constant = constant + side*residue*(log(b - a) - digamma(margin))
-    if logarithm == 0 and constant == 0:
+        direction = '+' if side == 1 else '-'
+        order = 0
+        for m in range(1, _MAX_POLE_ORDER + 1):
+            leading = _coefficient_at(g, x, point, direction, m)
+            if leading is not None:
+                order = m if leading.is_zero is not True else 0
+                break
+        rest = g
+        for m in range(order, 0, -1):
+            coefficient = _coefficient_at(rest, x, point, direction, m)
+            if coefficient is None:
+                return None
+            if coefficient.is_zero is True:
+                continue
+            part = coefficient/(x - point)**m
+            rest = rest - part
+            h = h - part
+            if m == 1:
+                logarithm = logarithm + side*coefficient
+                constant = constant + side*coefficient*(log(b - a) - digamma(margin))
+                continue
+            signed = side**m*coefficient
+            powers[m] = powers.get(m, Integer(0)) + signed*zeta(Integer(m), margin)
+            constant = constant - signed*(b - a)**(1 - m)/(m - 1)
+    if logarithm == 0 and constant == 0 and not powers:
         return None
     h = together(h).cancel()
     if attempt(lambda: _continuous_on(h, x, interval(a, b)), settings.timeout, native=True) is not True \
@@ -840,7 +875,27 @@ def _riemann_sum_with_poles(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Sym
     pieces = [_MovingSum(factor, value + constant)]
     if logarithm != 0:
         pieces.append(_MovingSum(factor*log(n), logarithm, True))
+    for m in sorted(powers):
+        if powers[m] != 0:
+            pieces.append(_MovingSum(factor*n**(m - 1), powers[m], True))
     return pieces
+
+
+#: the highest order of a pole at an end of a Riemann sum
+_MAX_POLE_ORDER: Final[int] = 4
+
+
+def _coefficient_at(g: Expr, x: Dummy, point: Expr, direction: str, m: int) -> Optional[Expr]:
+    """The limit of ``(x - point)**m*g`` at ``point`` when it is a finite
+    number, else ``None``."""
+    from sympy_extras.core.limits import limit
+    try:
+        found = limit((x - point)**m*g, x, point, direction)
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    if isinstance(found, Limit) or found.has(x) or found.is_finite is not True:
+        return None
+    return found
 
 
 def _improper_riemann_sum(g: Expr, x: Dummy, a: Expr, b: Expr, below: Expr, above: Expr) -> bool:

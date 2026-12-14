@@ -57,7 +57,8 @@ from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import log
 
 __all__ = ['Zeta', 'DirichletEta', 'PolyLog', 'LerchPhi', 'RiemannXi', 'Stieltjes', 'zeta', 'dirichlet_eta', 'polylog',
-           'lerchphi', 'riemann_xi', 'stieltjes', 'bernoulli_number', 'bernoulli_polynomial']
+           'lerchphi', 'riemann_xi', 'stieltjes', 'bernoulli_number', 'bernoulli_polynomial',
+           'lerch_expansion_at_one']
 
 ONE = Integer(1)
 ZERO = Integer(0)
@@ -161,6 +162,52 @@ class Zeta(DefinedFunction):
             return mul(Integer(-1), s, zeta(add(s, ONE), a))
         return DefinedFunction.fdiff(self, argindex)
 
+    def _pole_distance(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
+        """``s - 1`` when ``s`` depends on ``x`` and tends to the pole 1
+        at ``x = 0`` while ``a`` is a positive constant."""
+        s = self._args[0]
+        a: Expr = self._args[1] if len(self._args) > 1 else ONE
+        if x in a.free_symbols or a.is_positive is not True:
+            return None
+        if not _argument_at_one(ZERO, a, s, x, cdir):
+            return None
+        return sub(s, ONE)
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """SymPy's rule, but at the pole ``s = 1``: the leading term of
+        ``1/(s - 1)`` (the limit of ``zeta(x)`` at 1 was ``zoo`` from
+        either side, and that of ``(x - 1)*zeta(x)`` was not found)."""
+        distance = self._pole_distance(x, cdir)
+        if distance is not None:
+            return pow(distance, Integer(-1)).as_leading_term(x, logx=logx, cdir=cdir)
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The generic expansion, but at the pole ``s = 1``: the Laurent
+        series ``1/(s - 1) + sum((-1)**k*stieltjes(k, a)*(s - 1)**k/k!)``
+        (DLMF 25.2.4, 25.11; ``stieltjes(0, a) = -digamma(a)``)."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.order import order
+        from sympy_extras.functions.special.gamma_functions import digamma
+        distance = self._pole_distance(x, cdir)
+        if distance is None:
+            return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
+        a: Expr = self._args[1] if len(self._args) > 1 else ONE
+        try:
+            _, exponent = distance.leadterm(x, logx=logx, cdir=cdir)
+        except (ValueError, NotImplementedError, PoleError):
+            raise NotImplementedError('no series at the pole for this argument')
+        if not isinstance(exponent, Rational) or exponent <= 0:
+            raise NotImplementedError('no series at the pole for this argument')
+        terms = -((-max(n, 1)*exponent.q)//exponent.p) + 1
+        parts: list[Expr] = [pow(distance, Integer(-1))]
+        for k in range(terms):
+            constant = stieltjes(Integer(k)) if a == ONE else stieltjes(Integer(k), a)
+            if k == 0 and a != ONE:
+                constant = mul(Integer(-1), digamma(a))
+            parts.append(div(mul(Integer((-1)**k), constant, pow(distance, Integer(k))), Integer(integer_factorial(k))))
+        return add(add(*parts)._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s = values[0]
         a = values[1] if len(values) > 1 else mpmath.mpc(1)
@@ -251,6 +298,145 @@ def _dilogarithm_table() -> dict[Expr, Expr]:
     }
 
 
+def lerch_expansion_at_one(s: Expr, a: Expr, w: Expr, terms: int) -> Optional[Expr]:
+    """The expansion of ``w**a*lerchphi(w, s, a)`` at ``w = 1`` in ``mu =
+    log(w)``, with the powers ``mu**k`` for ``k < terms`` and the singular
+    term whole ([Erdelyi]_ 1.11 (8), (9); for ``a = 1`` the function is
+    ``polylog(s, w)``):
+
+    - ``gamma(1 - s)*(-mu)**(s - 1) + sum(zeta(s - k, a)*mu**k/k!)`` when
+      ``s`` is not a positive integer,
+    - ``sum(zeta(m - k, a)*mu**k/k!, k != m - 1) + (digamma(m) -
+      digamma(a) - log(-mu))*mu**(m - 1)/(m - 1)!`` when it is one, ``m``,
+
+    for ``abs(mu) < 2*pi``, the principal branches being those of the
+    function on its cut ``w > 1``. ``None`` when ``s`` is not known to be
+    a positive integer or not one, or ``a`` is not known to be positive.
+
+    The series ``sum(w**n/(n + a)**s)`` converges at ``w = 1`` only for
+    ``re(s) > 1``: the singular term leads for ``re(s) < 1`` (and the
+    logarithm at ``s = 1``), where the function is unbounded.
+
+    References
+    ==========
+
+    .. [Erdelyi] A. Erdélyi et al., Higher Transcendental Functions, vol.
+       1, McGraw-Hill, 1953, section 1.11.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, Rational, Integer
+    >>> from sympy_extras.functions.special.zeta_functions import lerch_expansion_at_one
+    >>> w = Symbol('w')
+    >>> lerch_expansion_at_one(Rational(1, 2), Integer(1), w, 1)
+    zeta(1/2) + sqrt(pi)/sqrt(-log(w))
+    >>> lerch_expansion_at_one(Integer(1), Integer(1), w, 1)
+    -log(-log(w))
+    """
+    from sympy_extras.functions.special.gamma_functions import digamma, gamma
+    if a.is_positive is not True:
+        return None
+    mu = log(w)
+    m = _int(s)
+    parts: list[Expr] = []
+    if m is not None and m >= 1:
+        for k in range(terms):
+            if k != m - 1:
+                parts.append(div(mul(_hurwitz(sub(s, Integer(k)), a), pow(mu, Integer(k))),
+                                 Integer(integer_factorial(k))))
+        bracket = sub(sub(digamma(s), digamma(a)), log(mul(Integer(-1), mu)))
+        parts.append(div(mul(bracket, pow(mu, Integer(m - 1))), Integer(integer_factorial(m - 1))))
+        return add(*parts)
+    if not (s.is_integer is False or s.is_positive is False or sub(s, ONE).is_negative is True):
+        return None
+    parts.append(mul(gamma(sub(ONE, s)), pow(mul(Integer(-1), mu), sub(s, ONE))))
+    for k in range(terms):
+        parts.append(div(mul(_hurwitz(sub(s, Integer(k)), a), pow(mu, Integer(k))), Integer(integer_factorial(k))))
+    return add(*parts)
+
+
+def _hurwitz(s: Expr, a: Expr) -> Expr:
+    return zeta(s) if a == ONE else zeta(s, a)
+
+
+def _argument_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, cdir: Expr) -> bool:
+    """Whether ``w`` depends on ``x`` and tends to 1 at ``x = 0`` while
+    ``s`` and ``a`` do not depend on it."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import limit
+    if x in s.free_symbols or x in a.free_symbols or x not in w.free_symbols:
+        return False
+    at = w.subs(x, ZERO)
+    if isinstance(at, NaN):
+        try:
+            at = limit(w, x, ZERO, '-' if cdir.is_negative is True else '+')
+        except (NotImplementedError, ValueError, PoleError):
+            return False
+    return at == ONE
+
+
+def _leading_term_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``lerchphi(w, s, a)`` where ``w`` tends to 1:
+    ``zeta(s, a)`` for ``re(s) > 1`` only, the singular term of
+    :func:`lerch_expansion_at_one` for ``re(s) < 1`` and at ``s = 1``;
+    ``None`` when ``w`` does not tend to 1. With the sign of ``re(s) - 1``
+    unknown ``UnknownSignError`` is raised (the limits under assumptions
+    make the cases from it)."""
+    from sympy_extras.core.coreerrors import UnknownSignError
+    from sympy_extras.functions.elementary.complexes import re
+    from sympy_extras.functions.special.gamma_functions import gamma
+    if not _argument_at_one(s, a, w, x, cdir):
+        return None
+    if a.is_positive is not True:
+        raise NotImplementedError('no leading term at 1 for this parameter')
+    excess = sub(re(s), ONE)
+    if excess.is_positive is True:
+        return _hurwitz(s, a)
+    singular: Optional[Expr] = None
+    if s == ONE:
+        singular = mul(Integer(-1), log(sub(ONE, w))) if a == ONE else lerch_expansion_at_one(s, a, w, 1)
+    elif excess.is_negative is True:
+        singular = mul(gamma(sub(ONE, s)), pow(mul(Integer(-1), log(w)), sub(s, ONE)))
+    elif excess.is_zero is True:
+        raise NotImplementedError('no leading term at 1 on the line re(s) = 1')
+    if singular is None:
+        raise UnknownSignError('Not sure of sign of %s' % (excess,))
+    return singular.as_leading_term(x, logx=logx, cdir=cdir)
+
+
+def _nseries_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, n: int, logx: Optional[Expr],
+                    cdir: Expr) -> Optional[Expr]:
+    """The expansion of ``w**a*lerchphi(w, s, a)`` in ``x`` to ``O(x**n)``
+    where ``w`` tends to 1, from :func:`lerch_expansion_at_one` (not
+    expanded yet: the caller multiplies it); ``None`` when ``w`` does not
+    tend to 1."""
+    from sympy_extras.core.coreerrors import PoleError, UnknownSignError
+    from sympy_extras.functions.elementary.complexes import re
+    if not _argument_at_one(s, a, w, x, cdir):
+        return None
+    try:
+        _, exponent = sub(w, ONE).leadterm(x, logx=logx, cdir=cdir)
+    except (ValueError, NotImplementedError, PoleError):
+        raise NotImplementedError('no series at 1 for this argument')
+    if not isinstance(exponent, Rational) or exponent <= 0:
+        raise NotImplementedError('no series at 1 for this argument')
+    terms = -((-max(n, 1)*exponent.q)//exponent.p) + 1
+    if s == ONE and a == ONE:
+        # the function is -log(1 - w): whole, so that it cancels where it is subtracted
+        return mul(Integer(-1), log(sub(ONE, w)))
+    expansion = lerch_expansion_at_one(s, a, w, terms)
+    if expansion is None:
+        excess = sub(re(s), ONE)
+        if a.is_positive is True and excess.is_positive is None and excess.is_negative is None \
+                and excess.is_zero is None:
+            # (Gruntz's algorithm asks for the series where the leading term was refused)
+            raise UnknownSignError('Not sure of sign of %s' % (excess,))
+        raise NotImplementedError('no series at 1 for these parameters')
+    return expansion
+
+
+
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:polylog
 class PolyLog(DefinedFunction):
     """The polylogarithm ``polylog(s, z)``, unevaluated (``polylog``
@@ -272,7 +458,27 @@ class PolyLog(DefinedFunction):
             at = limit(z, x, Integer(0), '-' if cdir.is_negative is True else '+')
             if at.is_finite is not True:
                 raise NotImplementedError('polylog has no leading term where its argument is infinite')
+        # not SymPy's: at the argument 1 the function is zeta(s) for re(s) > 1 only (polylog(1/2, x) had the
+        # limit zeta(1/2) = -1.46 at 1 from below, where it grows like sqrt(pi)/sqrt(1 - x))
+        s = self._args[0]
+        if isinstance(s, Expr) and isinstance(z, Expr):
+            leading = _leading_term_at_one(s, ONE, z, x, logx, cdir)
+            if leading is not None:
+                return leading
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """SymPy's expansion, but where the argument tends to 1: the one
+        of :func:`lerch_expansion_at_one` there (the expansion by the
+        derivatives took ``zeta(s)`` for the value and ``zeta(s - 1)`` for
+        the derivative, whatever ``s``)."""
+        from sympy_extras.core.order import order
+        s, z = self._args
+        if isinstance(s, Expr) and isinstance(z, Expr):
+            expansion = _nseries_at_one(s, ONE, z, x, n, logx, cdir)
+            if expansion is not None:
+                return add(expansion._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
+        return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -369,6 +575,30 @@ class LerchPhi(DefinedFunction):
         if argindex == 1:
             return div(sub(lerchphi(z, sub(s, ONE), a), mul(a, lerchphi(z, s, a))), z)
         return DefinedFunction.fdiff(self, argindex)
+
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """SymPy's rule of functions, but where the argument tends to 1:
+        ``zeta(s, a)`` for ``re(s) > 1`` only, else the singular term
+        (:func:`lerch_expansion_at_one`; ``lerchphi(x, 1/2, 2)`` had the
+        limit ``lerchphi(1, 1/2, 2)`` at 1 and is unbounded there)."""
+        z, s, a = self._args
+        if isinstance(s, Expr) and isinstance(z, Expr) and isinstance(a, Expr):
+            leading = _leading_term_at_one(s, a, z, x, logx, cdir)
+            if leading is not None:
+                return leading
+        return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        """The generic expansion, but where the argument tends to 1: the
+        one of :func:`lerch_expansion_at_one` there."""
+        from sympy_extras.core.order import order
+        z, s, a = self._args
+        if isinstance(s, Expr) and isinstance(z, Expr) and isinstance(a, Expr):
+            expansion = _nseries_at_one(s, a, z, x, n, logx, cdir)
+            if expansion is not None:
+                whole = mul(pow(z, mul(Integer(-1), a)), expansion)
+                return add(whole._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
+        return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
