@@ -56,19 +56,6 @@ def _value_at(value: Expr, values: _Values) -> Optional[complex]:
     return complex(number)
 
 
-def _case_at(value: Expr, values: _Values) -> Optional[complex]:
-    """:func:`_value_at` of the case of a ``Piecewise`` whose condition
-    holds at the values, the other cases left alone (a substitution in
-    the whole ``Piecewise`` evaluates every case, and the value of a
-    cell at a cut on its edge, where it divides by a hidden zero, takes
-    minutes to be found undefined)."""
-    assert isinstance(value, Piecewise)
-    for pair in value.args:
-        if isinstance(pair, ExprCondPair) and pair.cond.subs(dict(values)) is true:
-            return _value_at(pair.expr, values)
-    return None
-
-
 def _close(found: Optional[complex], expected: complex, where: object) -> None:
     assert found is not None, where
     assert abs(found - expected) < 1e-7 * (1 + abs(expected)), (where, found, expected)
@@ -413,7 +400,9 @@ def test_cube_root_radicand_times_a_rational_function_with_a_pole() -> None:
         nodes = sorted({mpmath.mpf(1), root, root + 20, root + 300}) + [mpmath.inf]
         with mpmath.workdps(25):
             expected = complex(mpmath.quad(lambda u: mpmath.sqrt(mpmath.mpc(u**3 - c)) / (u + 2)**3, nodes))
-        found = _case_at(value, {a: number})
+        # (a plain substitution: the cases whose condition fails at the number are not evaluated there,
+        # where the value of a cell at a cut on its edge divides by a hidden zero and took minutes)
+        found = _value_at(value, {a: number})
         assert found is not None and abs(found - expected) < 1e-8 * (1 + abs(expected)), (number, found, expected)
     # the reduction is not the first method where the methods on the
     # whole line have the short forms: a monomial beside the root

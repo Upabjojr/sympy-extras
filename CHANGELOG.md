@@ -4152,6 +4152,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `Piecewise`: a substitution (`subs`, the evaluating `xreplace` of the
+  package, `doit`) looks at the **conditions first**, as SymPy's
+  `Piecewise._eval_subs` does: the expression of a case whose condition
+  became false is not substituted, nor any case after a condition which
+  became true; a condition which stays undecided keeps its case. Every
+  expression was substituted before, so the value at `a = 1` of the seven
+  cases of the integral of `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` did
+  not come in five minutes (the cases of `a < 0` evaluate elliptic
+  integrals at complex arguments there); it takes milliseconds. The
+  results are the same; an error raised by the expression of a case which
+  does not apply is no longer raised.
+
 - `limit_seq(Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n, n)` was `None`
   after 40 s (a Riemann sum with a double pole at the upper end and a
   trigonometric numerator; `pi**2*cos(1)/6`): the integrand without its

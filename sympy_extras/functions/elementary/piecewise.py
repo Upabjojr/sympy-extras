@@ -8,7 +8,10 @@ the relations canonical with their leading coefficient divided out
 (``-2*x + 1 < 0`` is ``x > 1/2``), drops repeated conditions and the
 redundant parts of a conjunction, collapses a nested ``Piecewise`` with
 the same condition, and merges successive pairs with the same expression
-(their conditions joined by ``Or``). Substitution re-evaluates. The
+(their conditions joined by ``Or``). Substitution re-evaluates, the
+conditions first (SymPy's ``_eval_subs``): the expression of a pair
+whose condition became false is not substituted, nor a pair after a
+condition which became true. The
 derivative and the conjugate apply to the expressions; the facts are
 those all the expressions agree on. :func:`piecewise_fold` brings the
 ``Piecewise`` of a sum, product or function to the top. Not ported:
@@ -45,7 +48,7 @@ from typing import Callable, Final, Optional, Union
 
 from sympy_extras.core.add import sub
 from sympy_extras.core.assumptions import facts_of
-from sympy_extras.core.basic import Basic, NodePrinter
+from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Or, and_, or_,
                                      false, to_boolean, true)
@@ -206,6 +209,64 @@ class Piecewise(Expr):
                 raise TypeError("Piecewise takes (expr, cond) pairs")
             pairs.append(a)
         return _evaluate_pairs(pairs)
+
+    # PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_subs
+    def _reachable(self, f: Callable[[Basic], Basic], shortcut: bool) -> Optional[Expr]:
+        """The ``Piecewise`` of the pairs with ``f`` applied, evaluated,
+        the conditions first: the expression of a pair whose condition
+        became false is left alone (it may be expensive or singular
+        there), and so is every pair after a condition which became
+        true; a condition which stays undecided keeps its pair. This is
+        what ``f`` on every pair followed by the evaluation gives.
+
+        With ``shortcut``: the node itself when ``f`` changes nothing,
+        and ``None`` when it changes nothing in the pairs which were
+        looked at while others were not (a node which was not evaluated,
+        with a false or a true condition: the caller applies ``f`` to
+        all of it, as before)."""
+        pairs: list[ExprCondPair] = []
+        changed = False
+        skipped = False
+        for position, pair in enumerate(self._args):
+            cond = f(pair.cond)
+            if not isinstance(cond, Boolean):
+                raise TypeError("ExprCondPair takes an expression and a condition")
+            if isinstance(cond, BooleanFalse):
+                changed = changed or cond is not pair.cond
+                skipped = True
+                continue
+            expr = f(pair.expr)
+            if not isinstance(expr, Expr):
+                raise TypeError("ExprCondPair takes an expression and a condition")
+            if cond is pair.cond and expr is pair.expr:
+                pairs.append(pair)
+            else:
+                changed = True
+                pairs.append(ExprCondPair(expr, cond))
+            if isinstance(cond, BooleanTrue):
+                skipped = skipped or position + 1 < len(self._args)
+                break
+        if shortcut and not changed:
+            return None if skipped else self
+        return _evaluate_pairs(pairs)
+
+    def _subs_partial(self, old: Basic, new: Basic) -> Optional[Basic]:
+        return self._reachable(lambda part: part._subs(old, new), True)
+
+    def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
+        if self in rule:
+            return rule[self]
+        value = self._reachable(lambda part: part._xreplace_evaluated(rule), True)
+        if value is None:
+            return Basic._xreplace_evaluated(self, rule)
+        return value
+
+    def doit(self) -> Expr:
+        """The pairs evaluated, the conditions first: the expressions
+        of the pairs which cannot apply are not evaluated."""
+        value = self._reachable(lambda part: part.doit(), False)
+        assert value is not None
+        return value
 
     def _sympystr(self, printer: NodePrinter) -> str:
         return 'Piecewise(%s)' % ', '.join(printer.doprint(p) for p in self._args)
