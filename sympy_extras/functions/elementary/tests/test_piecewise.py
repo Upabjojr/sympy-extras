@@ -207,3 +207,25 @@ def test_unevaluated_relation_between_numbers_is_decided() -> None:
     assert piecewise((n, Eq(Integer(1), Integer(1))), (Integer(5), True)) == n
     assert piecewise((n, Ne(Integer(1), Integer(1))), (Integer(5), True)) == 5
     assert piecewise((n, Lt(Integer(1), Integer(2))), (Integer(5), True)) == n
+
+
+def test_value_of_a_node_which_was_not_evaluated() -> None:
+    # the bug: Piecewise((sqrt(2), 1 < 0), (sqrt(3), True)), built without evaluation, had no numeric_value
+    # (None), and its evalf() was the symbolic sqrt(3), not a float
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.numbers import Float
+    from sympy_extras.core.power import sqrt as sqrt_
+    from sympy_extras.core.relational import Lt as Lt_
+    node = Piecewise((sqrt_(2), Lt_(Integer(1), Integer(0))), (sqrt_(3), true))
+    assert isinstance(node, Piecewise) and len(node.args) == 2
+    value = numeric_value(node, 120)
+    assert value is not None and abs(value - mpmath.sqrt(3)) < 1e-15
+    assert isinstance(node.evalf(), Float) and abs(float(node.evalf()) - 3**0.5) < 1e-14
+    # the first condition which holds decides, a numerical comparison too
+    first = Piecewise((sqrt_(2), Lt_(sqrt_(2), sqrt_(3))), (sqrt_(3), true))
+    value = numeric_value(first, 120)
+    assert value is not None and abs(value - mpmath.sqrt(2)) < 1e-15
+    # no value under an undecided condition, nor when no condition holds
+    assert numeric_value(Piecewise((sqrt_(2), Lt_(Symbol('x'), Integer(0))), (sqrt_(3), true)), 120) is None
+    assert numeric_value(Piecewise((sqrt_(2), Lt_(Integer(1), Integer(0)))), 120) is None

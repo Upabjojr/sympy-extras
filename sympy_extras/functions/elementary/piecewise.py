@@ -46,6 +46,8 @@ from __future__ import annotations
 
 from typing import Callable, Final, Optional, Union
 
+import mpmath
+
 from sympy_extras.core.add import sub
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
@@ -267,6 +269,22 @@ class Piecewise(Expr):
         value = self._reachable(lambda part: part.doit(), False)
         assert value is not None
         return value
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value of the first pair whose condition holds, for a
+        node which was not evaluated (``Piecewise((sqrt(2), 1 < 0),
+        (sqrt(3), True))``): the conditions are evaluated in turn, and
+        there is no value when one of them stays undecided before one
+        which holds, or when none holds."""
+        from sympy_extras.core.evalf import numeric_value
+        for pair in self._args:
+            cond = pair.cond if isinstance(pair.cond, (BooleanTrue, BooleanFalse)) else pair.cond.doit()
+            if isinstance(cond, BooleanFalse):
+                continue
+            if not isinstance(cond, BooleanTrue):
+                return None
+            return numeric_value(pair.expr, prec)
+        return None
 
     def _sympystr(self, printer: NodePrinter) -> str:
         return 'Piecewise(%s)' % ', '.join(printer.doprint(p) for p in self._args)
