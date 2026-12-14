@@ -3,6 +3,22 @@
 //! decomposition of a rational matrix, the right singular vectors
 //! orthogonalised in the extension `QQ[t]/(factor)` and the real roots of
 //! cubics in trigonometric form.
+//!
+//! A matrix with symbols is decomposed by cases: where the formulas of the
+//! generic decomposition fail on the zeros of an irreducible polynomial,
+//! the matrix is decomposed again there, with a symbol which the factor
+//! gives as a polynomial in the others replaced by it, at the real roots
+//! of a polynomial in the one symbol over their number field
+//! (`svd_numberfield`), and on any other zeros (a curve which is not a
+//! graph, `a**2 + b**2 = 1`; an irrational number in a matrix with another
+//! symbol) over the field of the fractions of the polynomials modulo the
+//! factor (`svd_locus`), with the equation as the condition of the case,
+//! and at the points where that decomposition fails (the minimal primes of
+//! the ideal of two polynomials; a factor which does not change its sign
+//! at its singular points only). A matrix with `I` is decomposed with the
+//! Hermitian matrix `M^* M` over the rational functions of the symbols and
+//! `I`; expressions in the entries which are real at all the real values
+//! of the symbols (`exp(x)`, `sin(x)`, `sqrt(2)`) are new real symbols.
 
 use crate::core::basic::Basic;
 use crate::error::{PolyError, PolyResult};
@@ -11,6 +27,7 @@ use crate::matrices::eigen::{
     characteristic_factors, column, eigenvalues, extension, field_nullspace, fresh_symbol, shifted, sqrt, Ext, ExtElem,
     Field, RationalEntries,
 };
+use crate::matrices::svd_locus::LocusField;
 use crate::numbers::{Int, Rat};
 use crate::polys::domains::domain::Domain;
 
@@ -532,15 +549,128 @@ fn symbolic_svd(m: &ExprMatrix) -> PolyResult<Triple> {
         return match two_column_svd(m) {
             Err(error) if is_refusal(&error) => {
                 // the cases which the formulas of two columns do not write: by the general method, where it applies
-                match general_svd(m, generic, &mut Cache::default()) {
-                    Err(other) if is_refusal(&other) => Err(error),
+                match kernel_svd(m, generic) {
+                    Err(other) if is_not_polynomial(&other) => Err(error),
                     found => found,
                 }
             }
             found => found,
         };
     }
-    general_svd(m, generic, &mut Cache::default())
+    kernel_svd(m, generic)
+}
+
+/// Collects the largest subexpressions of an expanded entry which are not
+/// made of rational numbers, `I` and symbols by sums, products and powers
+/// with a positive integer as exponent (`_kernels`).
+fn kernels(e: &Basic, found: &mut Vec<Basic>) {
+    use crate::core::basic::Head;
+    if crate::core::logic::is_boolean(e)
+        || e.is_rational_class()
+        || e.is_symbol()
+        || matches!(e.head(), Head::ImaginaryUnit)
+    {
+        return;
+    }
+    let positive_power: bool =
+        e.is_pow() && e.args()[1].is_integer_value() && e.args()[1].as_rational().is_some_and(|r| *r > Rat::ZERO);
+    if e.is_add() || e.is_mul() {
+        for arg in e.args() {
+            kernels(arg, found);
+        }
+    } else if positive_power {
+        kernels(&e.args()[0], found);
+    } else if !found.contains(e) {
+        found.push(e.clone());
+    }
+}
+
+/// The general method ([`general_svd`]), also for entries which are
+/// polynomials in the symbols and in other expressions (`exp(x)`,
+/// `sin(x)`, `sqrt(2)`) which are real at all the real values of the
+/// symbols: each of them is replaced by a new real symbol, of the sign
+/// which is known of it, and the decomposition of that matrix holds at all
+/// the real values of its symbols, among which are those which the
+/// expressions take. The relations between them (`sin(x)**2 + cos(x)**2 =
+/// 1`) are not used: nothing depends on them, but for cases which do not
+/// happen and for a shape which may be larger than the generic rank. The
+/// refusal of [`polynomial_matrix`] for an expression which is not known to
+/// be real (`sqrt(x)`, `exp(I*x)`, `1/x`) (`_kernel_svd`).
+#[allow(clippy::mutable_key_type)]
+fn kernel_svd(m: &ExprMatrix, size: usize) -> PolyResult<Triple> {
+    use crate::core::assumptions::Predicate;
+    use crate::core::symbol::Dummy;
+    let error: PolyError = match general_svd(m, size, &mut Cache::default(), None) {
+        Err(error) if is_not_polynomial(&error) => error,
+        found => return found,
+    };
+    let mut found: Vec<Basic> = Vec::new();
+    let entries: Vec<Basic> = m.entries.iter().map(expand).collect::<PolyResult<_>>()?;
+    for e in &entries {
+        kernels(e, &mut found);
+    }
+    let mut real: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for e in &entries {
+        real.extend(real_dummies(e));
+    }
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut stands: Vec<Basic> = Vec::new();
+    for (index, kernel) in found.iter().enumerate() {
+        let seen: Basic = kernel.xreplace(&real);
+        if crate::core::logic::is_boolean(&seen) || holds(&seen, Predicate::real) != Some(true) {
+            return Err(error);
+        }
+        let name: String = format!("kernel{}", index);
+        let assumptions: Vec<(Predicate, bool)> = if holds(&seen, Predicate::positive) == Some(true) {
+            vec![(Predicate::positive, true)]
+        } else if holds(&seen, Predicate::negative) == Some(true) {
+            vec![(Predicate::negative, true)]
+        } else if holds(&seen, Predicate::nonnegative) == Some(true) {
+            vec![(Predicate::nonnegative, true)]
+        } else if holds(&seen, Predicate::nonpositive) == Some(true) {
+            vec![(Predicate::nonpositive, true)]
+        } else if holds(&seen, Predicate::zero) == Some(false) {
+            vec![(Predicate::real, true), (Predicate::nonzero, true)]
+        } else {
+            vec![(Predicate::real, true)]
+        };
+        let stand: Basic = Dummy::new(&name, &assumptions).0;
+        rule.insert(kernel.clone(), stand.clone());
+        back.insert(stand.clone(), kernel.clone());
+        stands.push(stand);
+    }
+    if rule.is_empty() {
+        return Err(error);
+    }
+    let mut replaced: Vec<Basic> = Vec::new();
+    for e in &entries {
+        let written: Basic = e.xreplace(&rule);
+        if crate::core::logic::is_boolean(&written) {
+            return Err(error);
+        }
+        replaced.push(written);
+    }
+    let standing: ExprMatrix = ExprMatrix::new(m.rows, m.cols, replaced)?;
+    let generic: usize = crate::matrices::linalg::rank(&standing)?;
+    let (u, s, v) = general_svd(&standing, size.max(generic), &mut Cache::default(), None)?;
+    let mut restored: Vec<ExprMatrix> = Vec::new();
+    for x in [&u, &s, &v] {
+        let mut values: Vec<Basic> = Vec::new();
+        for e in &x.entries {
+            let value: Basic = e.xreplace(&back);
+            if crate::core::logic::is_boolean(&value) || stands.iter().any(|stand| value.free_symbols().contains(stand))
+            {
+                return Err(error);
+            }
+            values.push(value);
+        }
+        restored.push(ExprMatrix::new(x.rows, x.cols, values)?);
+    }
+    let v: ExprMatrix = restored.pop().expect("V");
+    let s: ExprMatrix = restored.pop().expect("S");
+    let u: ExprMatrix = restored.pop().expect("U");
+    Ok((u, s, v))
 }
 
 /// `M = x*y^*` of generic rank 1: `V = r^*/|r|` for a row `r` which is not
@@ -760,6 +890,9 @@ impl Split {
 struct Cache {
     splits: Vec<(Basic, Split)>,
     nonzero: Vec<(Basic, bool)>,
+    /// the irreducible factors which are known not to change their sign at
+    /// real values ([`one_sign`])
+    definite: Vec<Basic>,
 }
 
 impl Cache {
@@ -814,16 +947,37 @@ fn matrix_symbols(m: &ExprMatrix) -> Vec<Basic> {
     found
 }
 
+/// The beginning of the message of the refusal of a matrix whose entries
+/// are not polynomials (`_NotPolynomial`, a `NotImplementedError` which
+/// the general method tells from its other refusals).
+const NOT_POLYNOMIAL: &str =
+    "the singular value decomposition of a matrix with symbols by cases is written for entries which are polynomials";
+
+/// Whether the error is the refusal of a matrix whose entries are not
+/// polynomials (`_NotPolynomial`).
+fn is_not_polynomial(error: &PolyError) -> bool {
+    matches!(error, PolyError::NotImplemented(message) if message.starts_with(NOT_POLYNOMIAL))
+}
+
 /// The matrix with expanded entries, which must be polynomials in symbols
-/// with rational coefficients (`_polynomial_matrix`).
+/// whose coefficients are rational numbers, or rational numbers and `I`
+/// (`_polynomial_matrix`).
+#[allow(clippy::mutable_key_type)]
 fn polynomial_matrix(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
+    use crate::core::basic::Head;
+    let unit: Basic = crate::core::symbol::Dummy::new("i", &[]).0;
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    rule.insert(Basic::atom(Head::ImaginaryUnit), unit.clone());
     let mut entries: Vec<Basic> = Vec::new();
     for e in &m.entries {
         let expanded: Basic = expand(e)?;
         let symbols: Vec<Basic> = symbols_of(&expanded);
+        let written: Basic = expanded.xreplace(&rule);
         let mut coefficients: Option<Vec<Basic>> = Some(vec![expanded.clone()]);
-        if !symbols.is_empty() {
-            coefficients = match crate::polys::polytools::Poly::new(&expanded, &symbols).and_then(|p| p.coeffs()) {
+        if !crate::core::logic::is_boolean(&written) && (!symbols.is_empty() || written.has(&unit)) {
+            let mut gens: Vec<Basic> = symbols.clone();
+            gens.push(unit.clone());
+            coefficients = match crate::polys::polytools::Poly::new(&written, &gens).and_then(|p| p.coeffs()) {
                 Ok(found) => Some(found),
                 Err(PolyError::Polys(_, _)) => None,
                 Err(other) => return Err(other),
@@ -835,8 +989,8 @@ fn polynomial_matrix(m: &ExprMatrix) -> PolyResult<ExprMatrix> {
         };
         if !polynomial {
             return Err(not_done(format!(
-                "the singular value decomposition of a matrix with symbols by cases is written for entries which are polynomials in the symbols with rational coefficients: {}",
-                e
+                "{} in the symbols with rational coefficients (or rational numbers and I): {}",
+                NOT_POLYNOMIAL, e
             )));
         }
         entries.push(expanded);
@@ -998,12 +1152,40 @@ fn linear_case(factor: &Basic, symbols: &[Basic], terms: &Terms, candidates: &[B
     Ok(None)
 }
 
+/// Records the irreducible factors of an odd multiplicity of a polynomial
+/// which does not change its sign at the real values of its symbols (the
+/// discriminant of a polynomial whose roots are all real, the product of
+/// eigenvalues which are not negative): none of them changes its sign
+/// either (where one did, across a regular point of its zeros, the
+/// polynomial would), so that each of its real zeros is an extremum, where
+/// its derivatives vanish too. The real zeros of such a factor in several
+/// symbols are among its singular points: in the plane, finitely many
+/// points instead of a curve (`_one_sign`).
+fn one_sign(polynomial: Basic, cache: &mut Cache) -> R {
+    let expanded: Basic = expand(&polynomial)?;
+    let symbols: Vec<Basic> = symbols_of(&expanded);
+    if symbols.len() > 1 {
+        for (factor, multiplicity) in crate::polys::polytools::factor_list(&expanded, &symbols)?.1 {
+            let odd: bool = multiplicity.is_integer_value()
+                && multiplicity
+                    .as_rational()
+                    .is_some_and(|r| crate::numbers::mod_floor(&crate::numbers::numer(r), &Int::from(2)) == Int::ONE);
+            if odd && symbols_of(&factor).len() > 1 && !cache.definite.contains(&factor) {
+                cache.definite.push(factor);
+            }
+        }
+    }
+    Ok(polynomial)
+}
+
 fn refused(m: &ExprMatrix, blocking: &[Basic]) -> PolyError {
     let shown: Vec<String> = blocking.iter().map(|f| f.to_string()).collect();
     not_done(format!(
-        "the singular vectors of {} may change where {} vanishes: the cases are written where a symbol is a polynomial in the others there (declare the symbols positive or nonzero when that excludes it)",
+        "the singular vectors of {} may change where {} vanishes: the cases are written on the zeros of a polynomial of a degree up to {} in one of its symbols and {} in all, and at the numbers of the field of one real root (declare the symbols positive or nonzero when that excludes the zeros)",
         m.repr(),
-        shown.join(" or ")
+        shown.join(" or "),
+        MAIN_DEGREE,
+        TOTAL_DEGREE
     ))
 }
 
@@ -1525,18 +1707,20 @@ fn generic_block(m: &ExprMatrix, cache: &mut Cache) -> PolyResult<Generic> {
     // the choice of the columns, which splits many polynomials
     let needed = |polynomial: Basic, cache: &mut Cache| -> R {
         let blocking: Vec<Basic> = split(&polynomial, cache)?.blocking;
-        if !blocking.is_empty() && !numbers_only(&symbols, &blocking) {
-            return Err(refused(m, &blocking));
+        for f in &blocking {
+            if *f == int(0) || too_large(f, Some(&*cache))? {
+                return Err(refused(m, &blocking));
+            }
         }
         Ok(polynomial)
     };
-    // the cheapest first: the trailing coefficients, the resultants, the discriminants
+    // the cheapest first: the trailing coefficients, the resultants, the discriminants; a trailing coefficient
+    // is, up to its sign, a product of eigenvalues of the Gram matrix, and a discriminant that of the squares of
+    // the differences of real roots: they do not change their signs
     let mut trailing: Vec<Basic> = Vec::new();
     for (factor, _) in &factors {
-        trailing.push(needed(
-            expand(&crate::core::subs::subs(factor, &unknown, &zero)?)?,
-            cache,
-        )?);
+        let polynomial: Basic = one_sign(expand(&crate::core::subs::subs(factor, &unknown, &zero)?)?, cache)?;
+        trailing.push(needed(polynomial, cache)?);
     }
     let mut resultants: Vec<Vec<Basic>> = Vec::new();
     for (index, (factor, _)) in factors.iter().enumerate() {
@@ -1552,10 +1736,8 @@ fn generic_block(m: &ExprMatrix, cache: &mut Cache) -> PolyResult<Generic> {
     let mut discriminants: Vec<Vec<Basic>> = Vec::new();
     for (factor, _) in &factors {
         if degree_in(factor, &unknown)? > 1 {
-            discriminants.push(vec![needed(
-                crate::polys::polytools::discriminant_expr(factor, unknowns)?,
-                cache,
-            )?]);
+            let polynomial: Basic = one_sign(crate::polys::polytools::discriminant_expr(factor, unknowns)?, cache)?;
+            discriminants.push(vec![needed(polynomial, cache)?]);
         } else {
             discriminants.push(Vec::new());
         }
@@ -1829,77 +2011,41 @@ fn completion(m: &ExprMatrix, count: usize) -> PolyResult<(Vec<ExprMatrix>, Basi
 }
 
 /// `(U, S, V)` with `size` columns, at least the generic rank, which holds
-/// at all the real values of the symbols: the formulas of the generic
-/// rank, completed with orthonormal vectors of the null spaces of `M` and
-/// `M^T` for the singular values which are 0 identically, and, where a
-/// polynomial which the formulas need not to vanish does, the
-/// decomposition of the matrix with a symbol replaced by its value there,
-/// as cases (`_general_svd`).
-fn general_svd(m: &ExprMatrix, size: usize, cache: &mut Cache) -> PolyResult<Triple> {
-    use crate::matrices::svd_numberfield::{real_embeddings, real_field_svd, Embedding, RealField};
+/// at all the real values of the symbols (with `relation`, an irreducible
+/// polynomial: at all those where it vanishes): the formulas of the
+/// generic rank ([`generic_svd`]; on the zeros of a relation and for a
+/// matrix with `I`, [`field_parts`]), completed with orthonormal vectors
+/// of the null spaces of `M` and `M^*` for the singular values which are 0
+/// identically, and, where a polynomial which the formulas need not to
+/// vanish does, the decomposition of the matrix there, as cases
+/// ([`cases`]). `NotImplementedError` when the zeros of such a polynomial
+/// are not covered by these cases (`_general_svd`).
+fn general_svd(m: &ExprMatrix, size: usize, cache: &mut Cache, relation: Option<&Basic>) -> PolyResult<Triple> {
     let m: ExprMatrix = polynomial_matrix(m)?;
-    let mut generic: Generic = generic_svd(&m, cache)?;
     let zero: Basic = int(0);
-    let missing: usize = size.saturating_sub(generic.sigma.len());
-    let mut exceptional: Vec<Basic> = generic.exceptional.clone();
-    if missing > 0 {
-        let (right, first) = completion(&m, missing)?;
-        let (left, second) = completion(&m.transpose(), missing)?;
-        generic.left.extend(left);
-        generic.sigma.extend(std::iter::repeat(zero.clone()).take(missing));
-        generic.right.extend(right);
-        generic.exceptional = Vec::new();
-        exceptional.push(first);
-        exceptional.push(second);
-    }
-    let mut cases: Vec<Case> = Vec::new();
-    let mut blocking: Vec<Basic> = Vec::new();
-    for polynomial in &exceptional {
-        let found: Split = split(polynomial, cache)?;
-        for f in found.blocking {
-            if !blocking.contains(&f) {
-                blocking.push(f);
-            }
+    let generic: Generic;
+    let exceptional: Vec<Basic>;
+    if relation.is_some() || m.has(&imaginary_unit()) {
+        generic = field_parts(&m, size, relation)?;
+        exceptional = generic.exceptional.clone();
+    } else {
+        let mut found: Generic = generic_svd(&m, cache)?;
+        let missing: usize = size.saturating_sub(found.sigma.len());
+        let mut polynomials: Vec<Basic> = found.exceptional.clone();
+        if missing > 0 {
+            let (right, first) = completion(&m, missing)?;
+            let (left, second) = completion(&m.transpose(), missing)?;
+            found.left.extend(left);
+            found.sigma.extend(std::iter::repeat(zero.clone()).take(missing));
+            found.right.extend(right);
+            found.exceptional = Vec::new();
+            polynomials.push(first);
+            polynomials.push(second);
         }
-        for c in found.cases {
-            if !cases.iter().any(|k| c.symbol == k.symbol && c.value == k.value) {
-                cases.push(c);
-            }
-        }
+        generic = found;
+        exceptional = polynomials;
     }
-    let symbols: Vec<Basic> = matrix_symbols(&m);
-    if !blocking.is_empty() && !numbers_only(&symbols, &blocking) {
-        return Err(refused(&m, &blocking));
-    }
-    let mut found: Vec<(Basic, Triple)> = Vec::new();
-    for case in &cases {
-        let decomposition: Triple = general_svd(&m.subs(&[(case.symbol.clone(), case.value.clone())])?, size, cache)?;
-        found.push((case.condition.clone(), decomposition));
-    }
-    for factor in &blocking {
-        // the real roots of an irreducible polynomial in the one symbol: the matrix of numbers of their field
-        let x: &Basic = &symbols[0];
-        let field: RealField = real_embeddings(factor, x)?;
-        let admitted_roots: Vec<Embedding> = field
-            .embeddings
-            .iter()
-            .filter(|embedding| admitted(x, &embedding.value))
-            .cloned()
-            .collect();
-        let restricted: RealField = RealField {
-            generator: x.clone(),
-            polynomial: field.polynomial.clone(),
-            embeddings: admitted_roots.clone(),
-        };
-        let decompositions: Vec<Triple> = match real_field_svd(&m, &restricted, Some(size)) {
-            Ok(d) => d,
-            Err(error) if is_refusal(&error) => return Err(refused(&m, std::slice::from_ref(factor))),
-            Err(error) => return Err(error),
-        };
-        for (embedding, decomposition) in admitted_roots.iter().zip(decompositions) {
-            found.push((crate::core::relational::eq(x, &embedding.value)?, decomposition));
-        }
-    }
+    let mut found: Vec<(Basic, Triple)> = cases(&m, size, &exceptional, relation, cache)?;
     let s: Vec<Basic> = (0..size * size)
         .map(|k| {
             if k / size == k % size {
@@ -1921,6 +2067,1176 @@ fn general_svd(m: &ExprMatrix, size: usize, cache: &mut Cache) -> PolyResult<Tri
     let ss: Vec<(Basic, ExprMatrix)> = found.iter().map(|(c, (_, s, _))| (c.clone(), s.clone())).collect();
     let vs: Vec<(Basic, ExprMatrix)> = found.iter().map(|(c, (_, _, v))| (c.clone(), v.clone())).collect();
     Ok((by_cases(&us)?, by_cases(&ss)?, by_cases(&vs)?))
+}
+
+fn imaginary_unit() -> Basic {
+    Basic::atom(crate::core::basic::Head::ImaginaryUnit)
+}
+
+/// A decomposition with the condition under which it holds.
+type Conditional = (Basic, Triple);
+
+/// The value of `f()` within `seconds` (no limit for `None` or a value which
+/// is not positive): `None` when that time is up, the errors of `f` as they
+/// are, the expiry of an enclosing limit too (the `with time_limit(...) as
+/// deadline` of the Python, `TimeLimitExceeded.expired(deadline)`).
+fn within_time_limit<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
+    let limit: Option<f64> = seconds.filter(|s| *s > 0.0);
+    let found: Option<PolyResult<T>> = crate::timeout::attempt_within(limit, || match f() {
+        Err(PolyError::TimeLimit(message)) => Err(PolyError::TimeLimit(message)),
+        other => Ok(other),
+    })?;
+    match found {
+        None => Ok(None),
+        Some(result) => result.map(Some),
+    }
+}
+
+/// The decompositions of the matrix where one of the polynomials
+/// `exceptional` vanishes (on the zeros of `relation`, when it is given),
+/// with their conditions: the most special ones are inside (each
+/// decomposition has its own cases) (`_cases`).
+fn cases(
+    m: &ExprMatrix,
+    size: usize,
+    exceptional: &[Basic],
+    relation: Option<&Basic>,
+    cache: &mut Cache,
+) -> PolyResult<Vec<Conditional>> {
+    let mut cases: Vec<Case> = Vec::new();
+    let mut blocking: Vec<Basic> = Vec::new();
+    for polynomial in exceptional {
+        let found: Split = split(polynomial, cache)?;
+        for f in found.blocking {
+            if !blocking.contains(&f) {
+                blocking.push(f);
+            }
+        }
+        for c in found.cases {
+            if !cases.iter().any(|k| c.symbol == k.symbol && c.value == k.value) {
+                cases.push(c);
+            }
+        }
+    }
+    let symbols: Vec<Basic> = matrix_symbols(m);
+    for f in &blocking {
+        if *f == int(0) || too_large(f, Some(&*cache))? {
+            return Err(refused(m, &blocking));
+        }
+    }
+    let mut found: Vec<Conditional> = Vec::new();
+    if let Some(relation) = relation {
+        // the zeros of each factor on those of the relation: the irreducible components of their intersection
+        let mut seen: Vec<Basic> = Vec::new();
+        let mut factors: Vec<Basic> = Vec::new();
+        for case in &cases {
+            factors.push(expand(&s2(&case.symbol, &case.value)?)?);
+        }
+        factors.extend(blocking.iter().cloned());
+        for factor in &factors {
+            for (condition, decomposition) in prime_cases(m, size, &[relation.clone(), factor.clone()], cache)? {
+                if !seen.contains(&condition) {
+                    seen.push(condition.clone());
+                    found.push((condition, decomposition));
+                }
+            }
+        }
+        return Ok(found);
+    }
+    if !blocking.is_empty() && !(numbers_only(&symbols, &blocking) && !m.has(&imaginary_unit())) {
+        // the decompositions on curves and at their special points, within the time limit of the settings (the
+        // minimal primes of the singular points of a discriminant of a high degree may take very long)
+        let timeout: Option<f64> = crate::settings::settings().timeout;
+        if let Some(found) = within_time_limit(timeout, || cases_within(m, size, &cases, &blocking, &symbols, cache))? {
+            return Ok(found);
+        }
+        let shown: Vec<String> = blocking.iter().map(|f| f.to_string()).collect();
+        return Err(not_done(format!(
+            "the singular vectors of {} may change where {} vanishes: the decomposition of the matrix there was not found within the time limit of the settings ({} seconds)",
+            m.repr(),
+            shown.join(" or "),
+            match timeout {
+                Some(t) => format!("{:?}", t),
+                None => "None".to_string(),
+            }
+        )));
+    }
+    cases_within(m, size, &cases, &blocking, &symbols, cache)
+}
+
+/// The cases of [`cases`] without a relation: the symbols which are
+/// polynomials in the others, the real roots of polynomials in the one
+/// symbol, the other zeros of the `blocking` factors (`_cases_within`).
+fn cases_within(
+    m: &ExprMatrix,
+    size: usize,
+    cases: &[Case],
+    blocking: &[Basic],
+    symbols: &[Basic],
+    cache: &mut Cache,
+) -> PolyResult<Vec<Conditional>> {
+    use crate::matrices::svd_numberfield::{real_embeddings, real_field_svd, Embedding, RealField};
+    let mut found: Vec<Conditional> = Vec::new();
+    for case in cases {
+        let decomposition: Triple = general_svd(
+            &m.subs(&[(case.symbol.clone(), case.value.clone())])?,
+            size,
+            cache,
+            None,
+        )?;
+        found.push((case.condition.clone(), decomposition));
+    }
+    if !blocking.is_empty() && numbers_only(symbols, blocking) && !m.has(&imaginary_unit()) {
+        for factor in blocking {
+            // the real roots of an irreducible polynomial in the one symbol: the matrix of numbers of their field
+            let x: &Basic = &symbols[0];
+            let field: RealField = real_embeddings(factor, x)?;
+            let admitted_roots: Vec<Embedding> = field
+                .embeddings
+                .iter()
+                .filter(|embedding| admitted(x, &embedding.value))
+                .cloned()
+                .collect();
+            let restricted: RealField = RealField {
+                generator: x.clone(),
+                polynomial: field.polynomial.clone(),
+                embeddings: admitted_roots.clone(),
+            };
+            let decompositions: Vec<Triple> = match real_field_svd(m, &restricted, Some(size)) {
+                Ok(d) => d,
+                Err(error) if is_refusal(&error) => return Err(refused(m, std::slice::from_ref(factor))),
+                Err(error) => return Err(error),
+            };
+            for (embedding, decomposition) in admitted_roots.iter().zip(decompositions) {
+                found.push((crate::core::relational::eq(x, &embedding.value)?, decomposition));
+            }
+        }
+        return Ok(found);
+    }
+    for factor in blocking {
+        if cache.definite.contains(factor) {
+            // the real zeros of a factor which does not change its sign: its singular points
+            let mut generators: Vec<Basic> = vec![factor.clone()];
+            for x in symbols_of(factor) {
+                generators.push(expand(&crate::core::function::derivative(factor, &x)?)?);
+            }
+            found.extend(prime_cases(m, size, &generators, cache)?);
+        } else {
+            found.extend(prime_cases(m, size, std::slice::from_ref(factor), cache)?);
+        }
+    }
+    Ok(found)
+}
+
+// -- the cases on the zeros of polynomials which give no symbol as a polynomial in the others
+
+/// The largest degree, in its main symbol and in all of them, of a
+/// polynomial on whose zeros a matrix is decomposed (`_MAIN_DEGREE`,
+/// `_TOTAL_DEGREE`).
+const MAIN_DEGREE: i64 = 4;
+const TOTAL_DEGREE: i64 = 8;
+
+/// Whether the polynomial is beyond the degrees on whose zeros a matrix is
+/// decomposed (the field of its zeros has the degree of the polynomial in
+/// its main symbol over the rational functions of the others, and each
+/// division there is a linear system of that size). A factor which does
+/// not change its sign is not: the matrix is decomposed at its singular
+/// points only (`_too_large`).
+fn too_large(factor: &Basic, cache: Option<&Cache>) -> PolyResult<bool> {
+    let symbols: Vec<Basic> = symbols_of(factor);
+    if symbols.len() < 2 || cache.is_some_and(|c| c.definite.contains(factor)) {
+        return Ok(false);
+    }
+    let polynomial: crate::polys::polytools::Poly = crate::polys::polytools::Poly::new(factor, &symbols)?;
+    let mut smallest: i64 = i64::MAX;
+    for i in 0..symbols.len() {
+        smallest = smallest.min(polynomial.degree(i)?);
+    }
+    Ok(polynomial.total_degree() > TOTAL_DEGREE || smallest > MAIN_DEGREE)
+}
+
+/// A symbol with its value, a polynomial in the other symbols.
+type Substitution = (Basic, Basic);
+
+/// `(x, value)` when the polynomial is `c*x - c*value` with a number `c`
+/// and `value` a polynomial in the other symbols (`_solved`).
+fn solved(generator: &Basic) -> PolyResult<Option<Substitution>> {
+    let symbols: Vec<Basic> = symbols_of(generator);
+    if symbols.is_empty() {
+        return Ok(None);
+    }
+    let terms: Terms = crate::polys::polytools::Poly::new(generator, &symbols)?.terms()?;
+    let zero: Basic = int(0);
+    for (index, x) in symbols.iter().enumerate() {
+        let mine: Vec<&(crate::polys::rings::Monomial, Basic)> =
+            terms.iter().filter(|(monomial, _)| monomial[index] > 0).collect();
+        if mine.len() == 1 && mine[0].0.iter().sum::<u32>() == 1 && mine[0].1.is_rational_class() {
+            let value: Basic = expand(&d2(
+                &crate::core::mul::neg(&crate::core::subs::subs(generator, x, &zero)?)?,
+                &mine[0].1,
+            )?)?;
+            return Ok(Some((x.clone(), value)));
+        }
+    }
+    Ok(None)
+}
+
+/// A prime ideal after the elimination of the symbols which are
+/// polynomials in the others: `substitutions` in their order, and the
+/// generators `remaining` (`empty`: no zeros at all) (`_Reduced`).
+#[derive(Debug, Clone)]
+struct Reduced {
+    substitutions: Vec<Substitution>,
+    remaining: Vec<Basic>,
+    empty: bool,
+}
+
+/// The generators with each symbol which one of them gives as a polynomial
+/// in the others replaced by it (`_eliminated`).
+fn eliminated(generators: &[Basic], substitutions: &[Substitution]) -> PolyResult<Reduced> {
+    let zero: Basic = int(0);
+    let mut done: Vec<Substitution> = substitutions.to_vec();
+    let mut remaining: Vec<Basic> = Vec::new();
+    for g in generators {
+        let expanded: Basic = expand(g)?;
+        if expanded != zero {
+            remaining.push(expanded);
+        }
+    }
+    let mut progress: bool = true;
+    while progress {
+        progress = false;
+        if remaining.iter().any(|g| g.free_symbols().is_empty()) {
+            return Ok(Reduced {
+                substitutions: done,
+                remaining,
+                empty: true,
+            });
+        }
+        for position in 0..remaining.len() {
+            let Some((x, value)) = solved(&remaining[position])? else {
+                continue;
+            };
+            let mut next: Vec<Basic> = Vec::new();
+            for (k, g) in remaining.iter().enumerate() {
+                if k != position {
+                    let substituted: Basic = expand(&crate::core::subs::subs(g, &x, &value)?)?;
+                    if substituted != zero {
+                        next.push(substituted);
+                    }
+                }
+            }
+            done.push((x, value));
+            remaining = next;
+            progress = true;
+            break;
+        }
+    }
+    Ok(Reduced {
+        substitutions: done,
+        remaining,
+        empty: false,
+    })
+}
+
+/// The permutations of `0..n` in lexicographic order
+/// (`itertools.permutations(range(n))`).
+fn permutations(n: usize) -> Vec<Vec<usize>> {
+    let mut out: Vec<Vec<usize>> = Vec::new();
+    let mut current: Vec<usize> = (0..n).collect();
+    loop {
+        out.push(current.clone());
+        // the next permutation in lexicographic order
+        let Some(i) = (0..n.saturating_sub(1)).rev().find(|i| current[*i] < current[i + 1]) else {
+            return out;
+        };
+        let j: usize = (i + 1..n)
+            .rev()
+            .find(|j| current[*j] > current[i])
+            .expect("a larger element");
+        current.swap(i, j);
+        current[i + 1..].reverse();
+    }
+}
+
+/// The prime ideal as substitutions and at most one generator: directly,
+/// or from a lexicographic Groebner basis for an order of the symbols in
+/// which it has this shape (a point whose coordinates are polynomials in
+/// one of them, the last symbol; a curve of the space which is a graph
+/// over a plane curve). `None` when no order gives it (`_reduced_prime`).
+fn reduced_prime(generators: &[Basic]) -> PolyResult<Option<Reduced>> {
+    use crate::polys::ideals::Ideal;
+    use crate::polys::rings::MonomialOrder;
+    let first: Reduced = eliminated(generators, &[])?;
+    if first.empty || first.remaining.len() <= 1 {
+        return Ok(Some(first));
+    }
+    let mut symbols: Vec<Basic> = Vec::new();
+    for g in &first.remaining {
+        for x in symbols_of(g) {
+            if !symbols.contains(&x) {
+                symbols.push(x);
+            }
+        }
+    }
+    symbols.sort_by_key(symbol_name);
+    for (tried, order) in permutations(symbols.len()).into_iter().enumerate() {
+        if tried >= 24 {
+            break;
+        }
+        let ordered: Vec<Basic> = order.iter().map(|k| symbols[*k].clone()).collect();
+        let ideal = Ideal::new(
+            &first.remaining,
+            &ordered,
+            crate::polys::domains::QQ,
+            MonomialOrder::Lex,
+        )?;
+        let basis: Vec<Basic> = ideal
+            .groebner_basis(None)?
+            .iter()
+            .map(|g| ideal.to_expr(g))
+            .collect::<PolyResult<_>>()?;
+        let candidate: Reduced = eliminated(&basis, &first.substitutions)?;
+        if candidate.empty || candidate.remaining.len() <= 1 {
+            return Ok(Some(candidate));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether the polynomial is known to have no real zeros within the
+/// assumptions of its symbols ([`split`]) (`_never_vanishes`).
+fn never_vanishes(polynomial: &Basic, cache: &mut Cache) -> PolyResult<bool> {
+    let found: Split = split(polynomial, cache)?;
+    Ok(found.cases.is_empty() && found.blocking.is_empty())
+}
+
+/// `polynomial = 0` with the constant term on the right
+/// (`_curve_equation`).
+fn curve_equation(polynomial: &Basic) -> R {
+    let constant: Basic = crate::core::expr::as_coeff_add(polynomial).0;
+    crate::core::relational::eq(&s2(polynomial, &constant)?, &crate::core::mul::neg(&constant)?)
+}
+
+/// The decompositions of the matrix on the real zeros of the polynomials
+/// `generators`: one for each irreducible component (a minimal prime of
+/// their ideal over the rational numbers) which has real points, see
+/// [`prime_case`] (`_prime_cases`).
+fn prime_cases(m: &ExprMatrix, size: usize, generators: &[Basic], cache: &mut Cache) -> PolyResult<Vec<Conditional>> {
+    use crate::polys::ideals::Ideal;
+    use crate::polys::rings::MonomialOrder;
+    let primes: Vec<Vec<Basic>> = if generators.len() == 1 {
+        vec![generators.to_vec()]
+    } else {
+        let mut symbols: Vec<Basic> = Vec::new();
+        for g in generators {
+            for x in symbols_of(g) {
+                if !symbols.contains(&x) {
+                    symbols.push(x);
+                }
+            }
+        }
+        symbols.sort_by_key(symbol_name);
+        let ideal = Ideal::new(generators, &symbols, crate::polys::domains::QQ, MonomialOrder::Lex)?;
+        if ideal.is_whole_ring()? {
+            return Ok(Vec::new());
+        }
+        let mut primes: Vec<Vec<Basic>> = Vec::new();
+        for prime in ideal.minimal_primes()? {
+            if !prime.is_whole_ring()? {
+                primes.push(prime.exprs()?);
+            }
+        }
+        primes
+    };
+    let mut found: Vec<Conditional> = Vec::new();
+    for prime in &primes {
+        found.extend(prime_case(m, size, prime, cache)?);
+    }
+    Ok(found)
+}
+
+/// The decompositions of the matrix on the real zeros of a prime ideal.
+/// The symbols which the generators give as polynomials in the others are
+/// replaced by them; what is left is
+///
+/// * nothing: the matrix with fewer symbols is decomposed;
+/// * an irreducible polynomial in one symbol: each of its real roots which
+///   the assumptions admit is a case, where a real matrix in this symbol
+///   alone is decomposed over the number field (`real_field_svd`), and
+///   another matrix modulo the polynomial, the root being substituted in
+///   the result;
+/// * an irreducible polynomial in several symbols (a curve): the matrix is
+///   decomposed modulo the polynomial, and the case has the equation of
+///   the curve as its condition.
+///
+/// `NotImplementedError` for the other ideals (`_prime_case`).
+fn prime_case(m: &ExprMatrix, size: usize, generators: &[Basic], cache: &mut Cache) -> PolyResult<Vec<Conditional>> {
+    use crate::matrices::svd_numberfield::{real_embeddings, real_field_svd, Embedding, RealField};
+    for g in generators {
+        if never_vanishes(g, cache)? {
+            return Ok(Vec::new());
+        }
+    }
+    let Some(reduced) = reduced_prime(generators)? else {
+        let shown: Vec<String> = generators.iter().map(|g| g.to_string()).collect();
+        return Err(not_done(format!(
+            "the singular vectors of {} may change where {} vanish together: the cases are written at the points whose coordinates are polynomials in one of them, and on the curves which are given by one equation after the symbols which are polynomials in the others are replaced",
+            m.repr(),
+            shown.join(" and ")
+        )));
+    };
+    if reduced.empty {
+        return Ok(Vec::new());
+    }
+    let mut inner: ExprMatrix = m.clone();
+    for (x, value) in &reduced.substitutions {
+        if value.free_symbols().is_empty() && !admitted(x, value) {
+            return Ok(Vec::new());
+        }
+        inner = inner.subs(&[(x.clone(), value.clone())])?;
+    }
+    if reduced.remaining.is_empty() {
+        let mut conditions: Vec<Basic> = Vec::new();
+        for (x, value) in &reduced.substitutions {
+            conditions.push(crate::core::relational::eq(x, value)?);
+        }
+        return Ok(vec![(
+            crate::core::logic::and_(&conditions),
+            general_svd(&inner, size, cache, None)?,
+        )]);
+    }
+    let relation: Basic = reduced.remaining[0].clone();
+    if never_vanishes(&relation, cache)? {
+        return Ok(Vec::new());
+    }
+    if too_large(&relation, None)? {
+        return Err(refused(m, std::slice::from_ref(&relation)));
+    }
+    let own: Vec<Basic> = symbols_of(&relation);
+    let mut inside: Vec<Basic> = Vec::new();
+    for e in &inner.entries {
+        for x in symbols_of(e) {
+            if !inside.contains(&x) {
+                inside.push(x);
+            }
+        }
+    }
+    if own.len() > 1 {
+        let mut conditions: Vec<Basic> = Vec::new();
+        for (x, value) in &reduced.substitutions {
+            conditions.push(crate::core::relational::eq(x, value)?);
+        }
+        conditions.push(curve_equation(&relation)?);
+        return Ok(vec![(
+            crate::core::logic::and_(&conditions),
+            general_svd(&inner, size, cache, Some(&relation))?,
+        )]);
+    }
+    let y: &Basic = &own[0];
+    let field: RealField = real_embeddings(&relation, y)?;
+    let admitted_roots: Vec<Embedding> = field
+        .embeddings
+        .iter()
+        .filter(|embedding| admitted(y, &embedding.value))
+        .cloned()
+        .collect();
+    if admitted_roots.is_empty() {
+        return Ok(Vec::new());
+    }
+    let decompositions: Vec<Triple> = if inside.is_empty() {
+        let decomposition: Triple = general_svd(&inner, size, cache, None)?;
+        vec![decomposition; admitted_roots.len()]
+    } else if inside.len() == 1 && inside[0] == *y && !inner.has(&imaginary_unit()) {
+        let restricted: RealField = RealField {
+            generator: y.clone(),
+            polynomial: field.polynomial.clone(),
+            embeddings: admitted_roots.clone(),
+        };
+        match real_field_svd(&inner, &restricted, Some(size)) {
+            Ok(d) => d,
+            Err(error) if is_refusal(&error) => return Err(refused(m, std::slice::from_ref(&relation))),
+            Err(error) => return Err(error),
+        }
+    } else {
+        let (u, s, v) = general_svd(&inner, size, cache, Some(&relation))?;
+        let mut found: Vec<Triple> = Vec::new();
+        for embedding in &admitted_roots {
+            let at: [(Basic, Basic); 1] = [(y.clone(), embedding.value.clone())];
+            found.push((u.subs(&at)?, s.subs(&at)?, v.subs(&at)?));
+        }
+        found
+    };
+    let mut found: Vec<Conditional> = Vec::new();
+    for (embedding, decomposition) in admitted_roots.iter().zip(decompositions) {
+        let mut conditions: Vec<Basic> = Vec::new();
+        for (x, value) in &reduced.substitutions {
+            conditions.push(crate::core::relational::eq(
+                x,
+                &expr(crate::core::subs::subs(value, y, &embedding.value)?)?,
+            )?);
+        }
+        conditions.push(crate::core::relational::eq(y, &embedding.value)?);
+        found.push((crate::core::logic::and_(&conditions), decomposition));
+    }
+    Ok(found)
+}
+
+fn expr(value: Basic) -> R {
+    if crate::core::logic::is_boolean(&value) {
+        return Err(PolyError::Type(format!("not an expression: {}", value)));
+    }
+    Ok(value)
+}
+
+// -- the decomposition on the zeros of an irreducible polynomial, and of a matrix with I
+
+/// What [`field_block`] finds for a block `M` with at least as many rows
+/// as columns, over a field: the singular vectors of the singular values
+/// which are not zero there, the polynomials `exceptional` where they
+/// fail, and the product `cofactor` of the monic factors of the
+/// characteristic polynomial of `M^* M` without its root 0, of the
+/// multiplicity `nullity` (`_Spectrum`).
+struct Spectrum<'a> {
+    m: ExprMatrix,
+    field: &'a LocusField,
+    left: Vec<ExprMatrix>,
+    sigma: Vec<Basic>,
+    right: Vec<ExprMatrix>,
+    exceptional: Vec<Basic>,
+    cofactor: Vec<Basic>,
+    nullity: usize,
+}
+
+impl<'a> Spectrum<'a> {
+    fn new(m: ExprMatrix, field: &'a LocusField) -> Spectrum<'a> {
+        Spectrum {
+            m,
+            field,
+            left: Vec::new(),
+            sigma: Vec::new(),
+            right: Vec::new(),
+            exceptional: Vec::new(),
+            cofactor: vec![int(1)],
+            nullity: 0,
+        }
+    }
+
+    /// Records the denominator of an element of the field which a formula
+    /// is written with.
+    fn used(&mut self, e: &Basic) -> R {
+        let denominator: Basic =
+            crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(e, false, true)?)?.1;
+        if !denominator.free_symbols().is_empty() && !self.exceptional.contains(&denominator) {
+            self.exceptional.push(denominator);
+        }
+        Ok(e.clone())
+    }
+
+    /// Records an element of the field, not zero, which a formula needs not
+    /// to vanish.
+    fn fails(&mut self, e: &Basic) -> PolyResult<()> {
+        let (numerator, denominator): (Basic, Basic) =
+            crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(e, false, true)?)?;
+        if numerator == int(0) {
+            return Err(PolyError::Arithmetic(format!(
+                "an element which vanishes on the zeros of {}",
+                self.field
+                    .relation
+                    .as_ref()
+                    .map(|r| r.to_string())
+                    .unwrap_or_else(|| "None".to_string())
+            )));
+        }
+        for part in [numerator, denominator] {
+            if !part.free_symbols().is_empty() && !self.exceptional.contains(&part) {
+                self.exceptional.push(part);
+            }
+        }
+        Ok(())
+    }
+
+    /// `M^* M`, or `M M^*`.
+    fn gram(&self, right: bool) -> PolyResult<ExprMatrix> {
+        let (field, m) = (self.field, &self.m);
+        let mut entries: Vec<Basic> = Vec::new();
+        if right {
+            for i in 0..m.cols {
+                for j in 0..m.cols {
+                    let mut terms: Vec<Basic> = Vec::new();
+                    for k in 0..m.rows {
+                        terms.push(m2(&field.conjugate(m.at(k, i))?, m.at(k, j))?);
+                    }
+                    entries.push(field.normal(&crate::core::add::add(&terms)?)?);
+                }
+            }
+            return ExprMatrix::new(m.cols, m.cols, entries);
+        }
+        for i in 0..m.rows {
+            for j in 0..m.rows {
+                let mut terms: Vec<Basic> = Vec::new();
+                for k in 0..m.cols {
+                    terms.push(m2(m.at(i, k), &field.conjugate(m.at(j, k))?)?);
+                }
+                entries.push(field.normal(&crate::core::add::add(&terms)?)?);
+            }
+        }
+        ExprMatrix::new(m.rows, m.rows, entries)
+    }
+
+    /// `count` orthonormal vectors of the null space of `M` (`right`) or of
+    /// `M^*`: from columns of the projector `q(H)/q(0)` on the null space
+    /// of `H = M^* M` (or `M M^*`), `q` being the cofactor, which holds
+    /// where the roots of `q` are distinct and not zero; the Gram
+    /// determinant of the columns is the other polynomial which must not
+    /// vanish.
+    fn nulls(&mut self, count: usize, right: bool) -> PolyResult<Vec<ExprMatrix>> {
+        let field: &LocusField = self.field;
+        let h: ExprMatrix = self.gram(right)?;
+        let size: usize = h.rows;
+        let zero: Basic = int(0);
+        let mut projector: Vec<Vec<Basic>> = (0..size)
+            .map(|i| {
+                (0..size)
+                    .map(|k| if i == k { self.cofactor[0].clone() } else { zero.clone() })
+                    .collect()
+            })
+            .collect();
+        for coefficient in &self.cofactor[1..] {
+            let mut next: Vec<Vec<Basic>> = Vec::new();
+            for (i, current) in projector.iter().enumerate() {
+                let mut row: Vec<Basic> = Vec::new();
+                for k in 0..size {
+                    let mut terms: Vec<Basic> = Vec::new();
+                    for (l, entry) in current.iter().enumerate() {
+                        terms.push(m2(entry, h.at(l, k))?);
+                    }
+                    let shift: Basic = if i == k { coefficient.clone() } else { zero.clone() };
+                    row.push(field.normal(&a2(&crate::core::add::add(&terms)?, &shift)?)?);
+                }
+                next.push(row);
+            }
+            projector = next;
+        }
+        let scale: Basic = self.cofactor[self.cofactor.len() - 1].clone();
+        let mut chosen: Option<Vec<usize>> = None;
+        let mut failing: Basic = zero.clone();
+        let mut weight: i64 = 0;
+        for trial in combinations(size, count) {
+            let mut entries: Vec<Basic> = Vec::new();
+            for i in &trial {
+                for k in &trial {
+                    entries.push(projector[*i][*k].clone());
+                }
+            }
+            let minor: Basic =
+                field.normal(&crate::matrices::linalg::det(&ExprMatrix::new(count, count, entries)?)?)?;
+            if minor == zero {
+                continue;
+            }
+            let measure: i64 = weight_of(&minor)?;
+            if chosen.is_none() || measure < weight {
+                chosen = Some(trial.clone());
+                failing = minor;
+                weight = measure;
+            }
+            if measure == 0 {
+                break;
+            }
+        }
+        let Some(chosen) = chosen else {
+            return Err(not_done(format!(
+                "the null space of {} has not {} dimensions",
+                self.m.repr(),
+                count
+            )));
+        };
+        self.fails(&failing)?;
+        let vectors: Vec<Vec<Basic>> = chosen
+            .iter()
+            .map(|k| (0..size).map(|i| projector[i][*k].clone()).collect())
+            .collect();
+        let selected: Vec<Vec<Basic>> = chosen
+            .iter()
+            .map(|i| chosen.iter().map(|k| projector[*i][*k].clone()).collect())
+            .collect();
+        let mut found: Vec<ExprMatrix> = Vec::new();
+        for (combined, squared) in orthogonalised(&vectors, &selected, &|e: &Basic| field.normal(e))? {
+            let length: Basic = sqrt(&factored(&self.used(&field.normal(&m2(&squared, &scale)?)?)?)?)?;
+            let mut entries: Vec<Basic> = Vec::new();
+            for e in &combined {
+                if *e == zero {
+                    entries.push(zero.clone());
+                } else {
+                    let unit_entry: Basic = d2(&self.used(e)?, &length)?;
+                    entries.push(crate::polys::rationaltools::together(
+                        &normal(&unit_entry)?,
+                        false,
+                        true,
+                    )?);
+                }
+            }
+            found.push(ExprMatrix::new(size, 1, entries)?);
+        }
+        Ok(found)
+    }
+}
+
+/// A measure of the zeros of an element of a field: 0 for a number, the
+/// degrees of its numerator and denominator otherwise (`_weight`).
+fn weight_of(e: &Basic) -> PolyResult<i64> {
+    let (numerator, denominator): (Basic, Basic) =
+        crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(e, false, true)?)?;
+    let mut total: i64 = 0;
+    for part in [numerator, denominator] {
+        let symbols: Vec<Basic> = symbols_of(&part);
+        if !symbols.is_empty() {
+            total += crate::polys::polytools::Poly::new(&part, &symbols)?.total_degree();
+        }
+    }
+    Ok(total)
+}
+
+/// The polynomial in `unknown` with these coefficients (the highest degree
+/// first) multiplied by their denominators (`_cleared`).
+fn cleared(polynomial: &[Basic], unknown: &Basic) -> R {
+    let top: usize = polynomial.len() - 1;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, c) in polynomial.iter().enumerate() {
+        terms.push(m2(c, &crate::core::power::pow(unknown, &int((top - k) as i64))?)?);
+    }
+    let together: Basic =
+        crate::polys::rationaltools::together(&normal(&crate::core::add::add(&terms)?)?, false, true)?;
+    expand(&crate::core::expr::as_numer_denom(&together)?.0)
+}
+
+/// The singular vectors of a block `M` with at least as many rows as
+/// columns, over a field ([`LocusField`]): as in [`generic_block`], with
+/// the polynomials taken in the field. With a relation, the factors of the
+/// characteristic polynomial of `G = M^* M` are those of its square-free
+/// factorisation in the field (the roots of a factor have one
+/// multiplicity; nothing is factored over the field): where the
+/// denominators of their coefficients, their discriminants, their
+/// resultants and their trailing coefficients do not vanish, the
+/// characteristic polynomial at that point has these roots with these
+/// multiplicities, and the projectors hold. Without a relation they are
+/// the irreducible factors over the rational numbers (`_field_block`).
+fn field_block<'a>(m: &ExprMatrix, field: &'a LocusField, unknown: &Basic) -> PolyResult<Spectrum<'a>> {
+    let n: usize = m.cols;
+    let zero: Basic = int(0);
+    let mut result: Spectrum<'a> = Spectrum::new(m.clone(), field);
+    for e in &m.entries {
+        result.used(e)?;
+    }
+    let g: ExprMatrix = result.gram(true)?;
+    let mut shifted: Vec<Basic> = Vec::new();
+    for i in 0..n {
+        for k in 0..n {
+            let diagonal: Basic = if i == k { unknown.clone() } else { zero.clone() };
+            shifted.push(s2(&diagonal, g.at(i, k))?);
+        }
+    }
+    let characteristic: Vec<Basic> = field.coefficients(
+        &crate::matrices::linalg::det(&ExprMatrix::new(n, n, shifted)?)?,
+        unknown,
+    )?;
+    let mut classes: Vec<(Vec<Basic>, usize)> = Vec::new();
+    if field.relation.is_none() {
+        let mut symbols: Vec<Basic> = Vec::new();
+        for c in &characteristic {
+            for x in symbols_of(c) {
+                if !symbols.contains(&x) {
+                    symbols.push(x);
+                }
+            }
+        }
+        symbols.sort_by_key(symbol_name);
+        let mut gens: Vec<Basic> = vec![unknown.clone()];
+        gens.extend(symbols);
+        for (factor, exponent) in
+            crate::polys::polytools::factor_list(&field.value(&characteristic, unknown)?, &gens)?.1
+        {
+            if !factor.has(unknown) {
+                continue;
+            }
+            let Some(multiplicity) = exponent.as_rational().filter(|_| exponent.is_integer_value()) else {
+                return Err(PolyError::Type(format!(
+                    "a multiplicity which is not an integer: {}",
+                    exponent
+                )));
+            };
+            let multiplicity: usize = usize::try_from(&crate::numbers::numer(multiplicity))
+                .map_err(|_| PolyError::Type(format!("a multiplicity which is not an integer: {}", exponent)))?;
+            let coefficients: Vec<Basic> = field.coefficients(&factor, unknown)?;
+            if !coefficients[0].is_rational_class() {
+                return Err(not_done(format!(
+                    "a factor of the characteristic polynomial which is not monic: {}",
+                    factor
+                )));
+            }
+            classes.push((field.monic_polynomial(&coefficients)?, multiplicity));
+        }
+    } else {
+        classes = field.classes(&characteristic)?;
+    }
+    let mut factors: Vec<(Vec<Basic>, usize)> = Vec::new();
+    for (coefficients, multiplicity) in classes {
+        let mut coefficients: Vec<Basic> = coefficients;
+        if coefficients[coefficients.len() - 1] == zero {
+            result.nullity = multiplicity;
+            coefficients.pop();
+        }
+        if coefficients.len() > 1 {
+            for c in &coefficients {
+                result.used(c)?;
+            }
+            factors.push((coefficients, multiplicity));
+        }
+    }
+    for (coefficients, _) in &factors {
+        result.cofactor = field.multiply(&result.cofactor, coefficients)?;
+    }
+    let mut squarefree: Vec<Basic> = result.cofactor.clone();
+    if result.nullity > 0 {
+        squarefree.push(zero.clone());
+    }
+    let ascending: Vec<Basic> = squarefree.iter().rev().cloned().collect();
+    let degree: usize = ascending.len() - 1;
+    // the polynomials which must not vanish: the trailing coefficients, the resultants, the discriminants
+    for (index, (coefficients, _)) in factors.iter().enumerate() {
+        result.fails(&coefficients[coefficients.len() - 1])?;
+        if coefficients.len() > 2 {
+            let discriminant: Basic = field.norm(&field.derivative(coefficients)?, coefficients)?;
+            result.fails(&discriminant)?;
+        }
+        for (other, _) in &factors[index + 1..] {
+            let resultant: Basic = field.norm(other, coefficients)?;
+            result.fails(&resultant)?;
+        }
+    }
+    if factors.is_empty() {
+        return Ok(result);
+    }
+    // N = sum(b_j*G**j) with the quotient s/(t - l) = sum(b_j*t**j) by synthetic division
+    let mut quotient: Vec<Basic> = vec![zero.clone(); degree];
+    quotient[degree - 1] = ascending[degree].clone();
+    for j in (1..degree).rev() {
+        quotient[j - 1] = a2(&ascending[j], &m2(unknown, &quotient[j])?)?;
+    }
+    let mut power: ExprMatrix = ExprMatrix::eye(n);
+    let mut total: Vec<Vec<Basic>> = vec![vec![zero.clone(); n]; n];
+    for (j, coefficient) in quotient.iter().enumerate() {
+        for (i, row) in total.iter_mut().enumerate() {
+            for (k, entry) in row.iter_mut().enumerate() {
+                *entry = a2(entry, &m2(coefficient, power.at(i, k))?)?;
+            }
+        }
+        if j + 1 < degree {
+            power = power.matmul(&g)?.applyfunc(&|e: &Basic| field.normal(e))?;
+        }
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, c) in ascending.iter().enumerate().skip(1) {
+        terms.push(m2(
+            &m2(&int(k as i64), c)?,
+            &crate::core::power::pow(unknown, &int(k as i64 - 1))?,
+        )?);
+    }
+    let derivative: Basic = crate::core::add::add(&terms)?;
+    let mut pending: Vec<(Vec<Basic>, usize)> = factors;
+    while !pending.is_empty() {
+        let (coefficients, multiplicity) = pending.remove(0);
+        let size: usize = coefficients.len() - 1;
+        let reduce = |e: &Basic| -> R {
+            field.value(
+                &field.divide(&field.coefficients(e, unknown)?, &coefficients)?.1,
+                unknown,
+            )
+        };
+        let big_n: Vec<Vec<Basic>> = total
+            .iter()
+            .map(|row| row.iter().map(&reduce).collect::<PolyResult<Vec<Basic>>>())
+            .collect::<PolyResult<_>>()?;
+        let scale: Basic = reduce(&derivative)?;
+        let mut chosen: Option<Vec<usize>> = None;
+        let mut weight: i64 = 0;
+        let mut failing: Basic = zero.clone();
+        let mut divisor: Vec<Basic> = Vec::new();
+        for trial in combinations(n, multiplicity) {
+            let minor: Basic = if multiplicity == 1 {
+                big_n[trial[0]][trial[0]].clone()
+            } else {
+                let mut entries: Vec<Basic> = Vec::new();
+                for i in &trial {
+                    for k in &trial {
+                        entries.push(big_n[*i][*k].clone());
+                    }
+                }
+                reduce(&crate::matrices::linalg::det(&ExprMatrix::new(
+                    multiplicity,
+                    multiplicity,
+                    entries,
+                )?)?)?
+            };
+            if minor == zero {
+                continue;
+            }
+            let value: Basic = field.norm(&field.coefficients(&minor, unknown)?, &coefficients)?;
+            if value == zero {
+                // the minor vanishes at some of the roots only: the factor is not irreducible over the field
+                divisor = field.gcd(&coefficients, &field.coefficients(&minor, unknown)?)?;
+                continue;
+            }
+            let measure: i64 = weight_of(&value)?;
+            if chosen.is_none() || measure < weight {
+                chosen = Some(trial.clone());
+                failing = value;
+                weight = measure;
+            }
+            if measure == 0 {
+                break;
+            }
+        }
+        let Some(chosen) = chosen else {
+            if !(1 < divisor.len() && divisor.len() < coefficients.len()) {
+                return Err(not_done(format!(
+                    "the eigenspace of the factor {}",
+                    field.value(&coefficients, unknown)?
+                )));
+            }
+            // no columns hold at all the roots: the two factors of the factor one after the other
+            let other: Vec<Basic> = field.divide(&coefficients, &divisor)?.0;
+            for part in [divisor, other] {
+                for c in &part {
+                    result.used(c)?;
+                }
+                pending.push((part, multiplicity));
+            }
+            continue;
+        };
+        result.fails(&failing)?;
+        let vectors: Vec<Vec<Basic>> = chosen
+            .iter()
+            .map(|k| (0..n).map(|i| big_n[i][*k].clone()).collect())
+            .collect();
+        let selected: Vec<Vec<Basic>> = chosen
+            .iter()
+            .map(|i| chosen.iter().map(|k| big_n[*i][*k].clone()).collect())
+            .collect();
+        let mut formulas: Vec<SingularPair> = Vec::new();
+        for (combined, squared) in orthogonalised(&vectors, &selected, &reduce)? {
+            let mut images: Vec<Basic> = Vec::new();
+            for i in 0..m.rows {
+                let parts: Vec<Basic> = (0..n)
+                    .map(|k| m2(m.at(i, k), &combined[k]))
+                    .collect::<PolyResult<_>>()?;
+                images.push(reduce(&crate::core::add::add(&parts)?)?);
+            }
+            let weighted: Basic = m2(&squared, &scale)?;
+            let pair: SingularPair = SingularPair {
+                right: combined,
+                squared: reduce(&weighted)?,
+                left: images,
+                scaled: reduce(&m2(&weighted, unknown)?)?,
+            };
+            for e in pair
+                .right
+                .iter()
+                .chain(pair.left.iter())
+                .chain([&pair.squared, &pair.scaled])
+            {
+                result.used(e)?;
+            }
+            formulas.push(pair);
+        }
+        let factor: Basic = if size < 4 {
+            field.value(&coefficients, unknown)?
+        } else {
+            cleared(&coefficients, unknown)?
+        };
+        let unit_vector = |entries: &[Basic], length: &Basic| -> PolyResult<ExprMatrix> {
+            Ok(ExprMatrix::column(
+                entries
+                    .iter()
+                    .map(|e| crate::polys::rationaltools::together(&normal(&d2(e, length)?)?, false, true))
+                    .collect::<PolyResult<_>>()?,
+            ))
+        };
+        for value in roots_of_factor(&factor, unknown)? {
+            for pair in &formulas {
+                let (vector, image): (ExprMatrix, ExprMatrix) = if size == 1 {
+                    let length: Basic = sqrt(&factored(&pair.squared)?)?;
+                    let vector: ExprMatrix = unit_vector(&pair.right, &length)?;
+                    let longer: Basic = sqrt(&factored(&pair.scaled)?)?;
+                    (vector, unit_vector(&pair.left, &longer)?)
+                } else {
+                    let length: Basic = sqrt(&at(&pair.squared, unknown, &value)?)?;
+                    let vector: ExprMatrix = ExprMatrix::column(
+                        pair.right
+                            .iter()
+                            .map(|e| d2(&at(e, unknown, &value)?, &length))
+                            .collect::<PolyResult<_>>()?,
+                    );
+                    let longer: Basic = sqrt(&at(&pair.scaled, unknown, &value)?)?;
+                    let image: ExprMatrix = ExprMatrix::column(
+                        pair.left
+                            .iter()
+                            .map(|e| d2(&at(e, unknown, &value)?, &longer))
+                            .collect::<PolyResult<_>>()?,
+                    );
+                    (vector, image)
+                };
+                result.left.push(image);
+                result
+                    .sigma
+                    .push(sqrt(&if size == 1 { factored(&value)? } else { value.clone() })?);
+                result.right.push(vector);
+            }
+        }
+    }
+    Ok(result)
+}
+
+/// The conjugate transpose, in the field (`_star`).
+fn star(m: &ExprMatrix, field: &LocusField) -> PolyResult<ExprMatrix> {
+    let mut entries: Vec<Basic> = Vec::new();
+    for j in 0..m.cols {
+        for i in 0..m.rows {
+            entries.push(field.conjugate(m.at(i, j))?);
+        }
+    }
+    ExprMatrix::new(m.cols, m.rows, entries)
+}
+
+/// The decomposition with `size` columns of a matrix of polynomials (with
+/// rational coefficients, or rational numbers and `I`) at the generic
+/// point of the zeros of `relation` (of the space of the symbols, without
+/// a relation): block by block ([`field_block`]), with orthonormal vectors
+/// of the null spaces for the singular values which are zero there, and
+/// the polynomials where it fails (`_field_parts`).
+#[allow(clippy::mutable_key_type)]
+fn field_parts(m: &ExprMatrix, size: usize, relation: Option<&Basic>) -> PolyResult<Generic> {
+    let zero: Basic = int(0);
+    let mut unit_symbol: Option<Basic> = None;
+    let mut inner: ExprMatrix = m.clone();
+    let mut back: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    let mut names: Vec<String> = Vec::new();
+    for e in &m.entries {
+        for s in e.free_symbols() {
+            if s.is_symbol() {
+                names.push(symbol_name(&s));
+            }
+        }
+    }
+    if let Some(relation) = relation {
+        names.extend(symbols_of(relation).iter().map(symbol_name));
+    }
+    let fresh = |base: &str| -> String {
+        let (mut name, mut k): (String, usize) = (base.to_string(), 0);
+        while names.contains(&name) {
+            name = format!("{}{}", base, k);
+            k += 1;
+        }
+        name
+    };
+    if m.has(&imaginary_unit()) {
+        let symbol: Basic = crate::core::symbol::Symbol::new(&fresh("_i"), &[]).0;
+        let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+        rule.insert(imaginary_unit(), symbol.clone());
+        inner = m.xreplace(&rule);
+        back.insert(symbol.clone(), imaginary_unit());
+        unit_symbol = Some(symbol);
+    }
+    let field: LocusField = LocusField::new(relation, unit_symbol.as_ref())?;
+    inner = inner.applyfunc(&|e: &Basic| field.normal(e))?;
+    let unknown: Basic = crate::core::symbol::Symbol::new(&fresh("_lambda"), &[]).0;
+    let mut result: Generic = Generic::default();
+    let mut spectra: Vec<(Spectrum, bool, Vec<usize>, Vec<usize>)> = Vec::new();
+    let mut in_rows: Vec<usize> = Vec::new();
+    let mut in_cols: Vec<usize> = Vec::new();
+    for (rows, cols) in blocks(&inner) {
+        in_rows.extend(rows.iter().cloned());
+        in_cols.extend(cols.iter().cloned());
+        let mut entries: Vec<Basic> = Vec::new();
+        for i in &rows {
+            for j in &cols {
+                entries.push(inner.at(*i, *j).clone());
+            }
+        }
+        let block: ExprMatrix = ExprMatrix::new(rows.len(), cols.len(), entries)?;
+        let flipped: bool = block.cols > block.rows;
+        let decomposed: ExprMatrix = if flipped { star(&block, &field)? } else { block };
+        let spectrum: Spectrum = field_block(&decomposed, &field, &unknown)?;
+        let (left, right) = if flipped {
+            (&spectrum.right, &spectrum.left)
+        } else {
+            (&spectrum.left, &spectrum.right)
+        };
+        result.left.extend(left.iter().map(|u| embedded(u, &rows, m.rows)));
+        result.sigma.extend(spectrum.sigma.iter().cloned());
+        result.right.extend(right.iter().map(|v| embedded(v, &cols, m.cols)));
+        spectra.push((spectrum, flipped, rows, cols));
+    }
+    if result.sigma.len() > size {
+        return Err(PolyError::Arithmetic(format!(
+            "{} singular values which are not zero for {} columns",
+            result.sigma.len(),
+            size
+        )));
+    }
+    let missing: usize = size - result.sigma.len();
+    // the null spaces: the unit vectors of the rows and columns of zeros, then vectors of the blocks
+    let mut left_null: Vec<ExprMatrix> = (0..m.rows)
+        .filter(|i| !in_rows.contains(i))
+        .map(|i| unit(m.rows, i))
+        .take(missing)
+        .collect();
+    let mut right_null: Vec<ExprMatrix> = (0..m.cols)
+        .filter(|j| !in_cols.contains(j))
+        .map(|j| unit(m.cols, j))
+        .take(missing)
+        .collect();
+    for (spectrum, flipped, rows, cols) in spectra.iter_mut() {
+        let (block_rows, block_cols): (usize, usize) = (spectrum.m.rows, spectrum.m.cols);
+        let rank_here: usize = block_cols - spectrum.nullity;
+        for of_block in [true, false] {
+            // of the block as it was decomposed: its null space, or that of its conjugate transpose
+            let (target, indices, total): (&mut Vec<ExprMatrix>, &Vec<usize>, usize) = if of_block != *flipped {
+                (&mut right_null, &*cols, m.cols)
+            } else {
+                (&mut left_null, &*rows, m.rows)
+            };
+            let available: usize = (if of_block { block_cols } else { block_rows }) - rank_here;
+            let count: usize = available.min(missing - target.len());
+            if count > 0 {
+                for v in spectrum.nulls(count, of_block)? {
+                    target.push(embedded(&v, indices, total));
+                }
+            }
+        }
+    }
+    if left_null.len() < missing || right_null.len() < missing {
+        return Err(PolyError::Arithmetic(format!(
+            "null spaces of {} without {} dimensions",
+            m.repr(),
+            missing
+        )));
+    }
+    result.left.extend(left_null);
+    result.sigma.extend(std::iter::repeat(zero).take(missing));
+    result.right.extend(right_null);
+    for (spectrum, _, _, _) in &spectra {
+        for e in &spectrum.exceptional {
+            if !result.exceptional.contains(e) {
+                result.exceptional.push(e.clone());
+            }
+        }
+    }
+    if !back.is_empty() {
+        result.left = result.left.iter().map(|u| u.xreplace(&back)).collect();
+        result.right = result.right.iter().map(|v| v.xreplace(&back)).collect();
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -1956,13 +3272,50 @@ mod tests {
     }
 
     #[test]
+    fn cases_on_a_curve_which_is_not_a_graph() {
+        // svd raised NotImplementedError: the rank is 1 on the circle a**2 + b**2 = 1, which is not the graph of
+        // a polynomial (the doctest of svd)
+        let (_, s, _) = svd(&matrix(2, 2, &["a", "b - 1", "b + 1", "-a"])).unwrap();
+        assert_eq!(s.at(1, 1).args()[1].to_string(), "(0, Eq(a**2 + b**2, 1))");
+    }
+
+    #[test]
+    fn cases_with_symbols_and_the_imaginary_unit() {
+        // svd of a matrix with symbols and I raised NotImplementedError: the Hermitian matrix M^* M over the
+        // rational functions of the symbols and I; the singular values at a = 0 are sqrt(2) and 0
+        let (_, s, _) = svd(&matrix(2, 2, &["a", "I", "0", "1"])).unwrap();
+        let a: Basic = crate::core::symbol::Symbol::new("a", &[]).0;
+        let at_zero: ExprMatrix = s.subs(&[(a, int(0))]).unwrap();
+        assert_eq!(at_zero.repr(), "ExprMatrix([[sqrt(2), 0], [0, 0]])");
+    }
+
+    #[test]
+    fn real_expressions_as_symbols() {
+        // svd raised NotImplementedError: sin(x) of a real x is a new real symbol, with its cases
+        let x: Basic = crate::core::symbol::Symbol::new("x", &[(crate::core::assumptions::Predicate::real, true)]).0;
+        let sine: Basic = crate::functions::elementary::trigonometric::sin(&x).unwrap();
+        let m: ExprMatrix = ExprMatrix::new(2, 2, vec![sine, int(1), int(0), int(1)]).unwrap();
+        let (u, s, v) = svd(&m).unwrap();
+        let shown: String = format!("{} {} {}", u.repr(), s.repr(), v.repr());
+        assert!(shown.contains("Eq(sin(x), 0)"), "{}", shown);
+        // an expression which is not known to be real is refused
+        match svd(&matrix(2, 2, &["sqrt(x)", "x", "0", "1"])) {
+            Err(PolyError::NotImplemented(_)) => {}
+            other => panic!("{:?}", other.map(|_| ())),
+        }
+    }
+
+    #[test]
     fn refusals_of_the_general_method() {
         for (entries, expected) in [
             (
                 ["1/a", "1", "0", "0", "1", "a", "1", "0", "1"],
                 "polynomials in the symbols",
             ),
-            (["a", "b", "1", "1", "a", "b", "b", "1", "a"], "may change where"),
+            (
+                ["b", "a - b", "b", "b**2", "b", "-a", "a**2", "a + b", "0"],
+                "may change where",
+            ),
         ] {
             match svd(&matrix(3, 3, &entries)) {
                 Err(PolyError::NotImplemented(message)) => assert!(message.contains(expected), "{}", message),

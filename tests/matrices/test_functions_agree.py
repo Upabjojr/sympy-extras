@@ -14,6 +14,7 @@ from sympy_extras.core import Integer, Symbol, Tuple
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.parsing import parse
+from sympy_extras.functions import cos, exp, log, sin
 import sympy_extras.matrices.decompositions as DC
 import sympy_extras.matrices.eigen as EG
 import sympy_extras.matrices.functions as FN
@@ -88,6 +89,12 @@ _x = Symbol('x')
 _ROOT = rootof(_x**3 - _x - 1, 0)
 _COMPLEX_ROOT = rootof(_x**3 - _x - 1, 1)
 _INDEXED = indexed_root(_x**3 - 3*_x + 1, _x, 1)
+#: a real and a positive symbol, with expressions which are real at their real values (the parser reads no
+#: assumptions)
+_REAL = Symbol('x', real=True)
+_POSITIVE = Symbol('p', positive=True)
+_EXP, _LOG = exp(_REAL), log(_POSITIVE)
+_SIN, _COS = sin(_REAL), cos(_REAL)
 
 
 CASES: list[tuple[str, list[object]]] = [
@@ -179,6 +186,35 @@ CASES: list[tuple[str, list[object]]] = [
     ('svd', [[2, 2, ['sqrt(2)', 'sqrt(3)', '1', 'sqrt(2)']]]),
     ('svd', [[2, 2, [_COMPLEX_ROOT, '1', '1', '2']]]),
     ('svd', [[1, 3, ['-2', '0', '0']]]),
+    # cases at an irrational value of a symbol beside another symbol (a**2 = 2), which were refused
+    ('svd', [[3, 3, ['a', '1', '0', '2', 'a', '0', '0', '0', 'b']]]),
+    # cases on curves which are not graphs, which were refused
+    ('svd', [[2, 2, ['a', 'b - 1', 'b + 1', '-a']]]),
+    ('svd', [[2, 2, ['1', 'a', 'b', '1']]]),
+    ('svd', [[2, 2, ['a', '1', '1', 'b']]]),
+    ('svd', [[2, 2, ['a', 'b', 'b**2', 'a']]]),
+    ('svd', [[3, 3, ['a', 'b - 1', '0', 'b + 1', '-a', '0', '0', '0', '1']]]),
+    # symbols and I, which were refused
+    ('svd', [[2, 2, ['a', 'I', '0', '1']]]),
+    ('svd', [[2, 2, ['1', 'I*a', 'a', '1']]]),
+    ('svd', [[2, 2, ['a + I', '1', '1', 'a - I']]]),
+    ('svd', [[3, 3, ['a', 'I', '0', '0', '1', 'I', '1', '0', 'a']]]),
+    ('svd', [[2, 2, ['a', 'I*b', 'b', 'a']]]),
+    ('svd', [[2, 2, ['a + I*b', '1', '0', '1']]]),
+    # expressions which are real at the real values of the symbols as new real symbols, which were refused
+    ('svd', [[2, 2, [_EXP, _REAL, '0', '1']]]),
+    ('svd', [[2, 2, [_COS, _SIN, '0', '1']]]),
+    ('svd', [[2, 2, [_SIN, '1', '0', '1']]]),
+    ('svd', [[3, 3, [_SIN, '1', '0', '0', '1', '0', '0', '0', _COS]]]),
+    ('svd', [[2, 2, ['a', 'sqrt(2)', '1', 'a']]]),
+    ('svd', [[2, 2, ['a', 'pi', '1', 'a']]]),
+    ('svd', [[2, 2, [_LOG, '1', '0', '1']]]),
+    # refusals: expressions which are not known to be real, curves of too high a degree
+    ('svd', [[2, 2, ['sqrt(x)', 'x', '0', '1']]]),
+    ('svd', [[2, 2, ['exp(I*x)', 'x', '0', '1']]]),
+    ('svd', [[3, 3, ['1/x', '1', '0', '0', '1', 'x', '1', '0', '1']]]),
+    ('svd', [[3, 3, ['b', 'a - b', 'b', 'b**2', 'b', '-a', 'a**2', 'a + b', '0']]]),
+    ('svd', [[4, 4, ['0', 'a + b', '2*a', 'a - b', 'b', 'b', '1', '0', 'a + 1', 'a + b', 'a', '1', '1', 'a + 1', 'a - b', '0']]]),
     ('generalized_eigenspaces', [[2, 2, ['0', '1/2', '1', '2']], [2, 2, ['0', '-1', '2', '1/2']], 'x']),
     ('generalized_eigenspaces', [[2, 2, ['1/2', '1/2', '-1', '1']], [2, 2, ['1/2', '0', '1', '0']], 'x']),
     ('generalized_eigenspaces', [[1, 1, ['1/2']], [1, 1, ['1']], 'x']),

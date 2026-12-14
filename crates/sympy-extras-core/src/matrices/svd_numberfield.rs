@@ -56,8 +56,11 @@ type R = PolyResult<Basic>;
 type Extended = Vec<AlgebraicElement>;
 
 /// The isolating intervals are refined down to the width `2**-BITS`
-/// before a comparison is given up (`_BITS`).
-const BITS: u64 = 1 << 14;
+/// before a comparison is given up (`_BITS`; it was `1 << 14`: the
+/// bisections of one root down to that width took more than ten minutes,
+/// and each comparison refines two of them; numbers of the degrees and
+/// sizes met here which differ are apart by far more than `2**-4096`).
+const BITS: u64 = 1 << 12;
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -680,6 +683,36 @@ mod tests {
 
     fn parse(s: &str) -> Basic {
         crate::core::parsing::parse(s, true).expect("parsed")
+    }
+
+    #[test]
+    fn comparison_of_roots_which_are_not_separated_is_given_up_in_time() {
+        // two roots which are equal (of polynomials which are not the same) were bisected down to the width
+        // 2**-16384 before the comparison was given up: the width is 2**-4096
+        assert_eq!(BITS, 1 << 12);
+        let q = |n: i64| Rat::from(crate::numbers::Int::from(n));
+        let first: Vec<Rat> = vec![q(1), q(0), q(-2)];
+        let second: Vec<Rat> = vec![q(1), q(0), q(-3), q(0), q(2)]; // (x**2 - 2)*(x**2 - 1)
+        let root = |polynomial: &Vec<Rat>, k: usize| -> RealRoot {
+            let (low, high) = dup_isolate_real_roots_sqf(polynomial, None)[k].clone();
+            RealRoot {
+                polynomial: polynomial.clone(),
+                low,
+                high,
+                index: k,
+            }
+        };
+        let started = std::time::Instant::now();
+        match compare(&mut root(&first, 1), &mut root(&second, 3)) {
+            Err(PolyError::NotImplemented(message)) => assert!(message.contains("not separated"), "{}", message),
+            other => panic!("{:?}", other),
+        }
+        assert!(started.elapsed().as_secs() < 60);
+        // roots which differ are told apart as before
+        assert_eq!(
+            compare(&mut root(&first, 1), &mut root(&second, 2)).unwrap(),
+            std::cmp::Ordering::Greater
+        );
     }
 
     #[test]
