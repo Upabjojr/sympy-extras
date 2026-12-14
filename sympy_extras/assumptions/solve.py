@@ -779,6 +779,14 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
         elif value is None:
             where = _real_where(e, x, condition, facts)
             if where is None:
+                # a root of unity times a principal root (the candidates of x**3 = a) on the half-line of
+                # the parameter where it is real, written in real terms there: -(-a)**(1/3) under a < 0
+                # for x < 0 (the condition was written on atan2(im(a), re(a))/3 and the candidate was
+                # left as -a**(1/3)/2 + sqrt(3)*I*a**(1/3)/2)
+                rotated = _on_its_real_ray(condition, x, e, facts)
+                if rotated is not None:
+                    where, e = rotated
+            if where is None:
                 # the assumptions on the unknown at the candidate, as a condition on the parameters (the
                 # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
                 # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a), with a domain
@@ -801,6 +809,38 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     if undecided:
         result = union(result, condition_set(x, condition, finite_set(*undecided)))
     return result
+
+
+def _on_its_real_ray(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optional[tuple[Boolean, Expr]]:
+    """The condition on the parameters under which the candidate ``e``,
+    a number which is not real times a principal root, is a real number
+    at which the assumptions ``condition`` on the unknown hold, and the
+    candidate in real terms under it
+    (:func:`~sympy_extras.solvers.solvers.real_root_form`: exact, the
+    values of the parameter at the end of the half-line included). Only
+    for assumptions which make the unknown real; ``None`` for another
+    candidate."""
+    if not any((isinstance(c, Contains) and c.args[0] == x and isinstance(c.args[1], RealsClass))
+               or (isinstance(c, (Gt, Ge, Lt, Le)) and x in c.free_symbols) for c in conjuncts(condition)) \
+            and x not in facts.real:
+        return None
+    from sympy_extras.solvers.solvers import real_root_form
+    forward, back = _signed_stand_ins(e.free_symbols, facts)
+    found = real_root_form(as_expr(e._xreplace_evaluated(forward)))
+    if found is None:
+        return None
+    on_ray, form = to_boolean(found[0]._xreplace_evaluated(back)), as_expr(found[1]._xreplace_evaluated(back))
+    if on_ray is false:
+        return None
+    there = _condition_at(condition, x, form, facts)
+    if there is None:
+        return None
+    where = and_(on_ray, there)
+    if where is not true and where is not false:
+        from sympy_extras.solvers.transcendental import _tidy
+        forward, back = _signed_stand_ins(where.free_symbols, facts)
+        where = to_boolean(_tidy(to_boolean(where._xreplace_evaluated(forward)))._xreplace_evaluated(back))
+    return where, form
 
 
 def _pinned_value(where: Boolean) -> Optional[tuple[Symbol, Expr]]:
@@ -1010,11 +1050,15 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
     on_x = and_(*[c for c in facts.conjuncts if x in c.free_symbols
                   and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == dom)])
     others = and_(*[c for c in facts.conjuncts if x not in c.free_symbols])
+    # (the unknown is real by the facts given: those about the parameters alone, kept below, do not say it
+    # any more, and a statement x >= 0 beside a real parameter was not read as a region of the real line)
+    real_unknown = x in facts.real
     if others is not true:
         # the facts about the parameters are used when deciding the solutions
         facts = Facts([others]) if others.free_symbols else facts
     parameters = formula.free_symbols - {x}
-    polynomial_on_x = to_polynomial(on_x, facts.real) if on_x.free_symbols <= {x} else None
+    polynomial_on_x = to_polynomial(on_x, facts.real | {x} if real_unknown else facts.real) \
+        if on_x.free_symbols <= {x} else None
     polynomial_formula = to_polynomial(formula, facts.real) if not parameters and x in facts.real else None
     if polynomial_on_x is not None and polynomial_formula is not None:
         real = _radicals(_solution_set(and_(polynomial_formula, polynomial_on_x), x))

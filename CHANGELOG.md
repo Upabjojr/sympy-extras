@@ -4152,6 +4152,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` over the reals: roots under a statement on the unknown,
+  quadratic inequalities with a parameter, and a lost solution.**
+  (1) `solve(x**3 - a, x, x < 0, domain=Reals)` gave the candidate
+  `-a**(1/3)/2 + sqrt(3)*I*a**(1/3)/2` under a condition written on
+  `atan2(im(a), re(a))/3`; it is `ConditionSet(x, a < 0,
+  {-(-a)**(1/3)})` now, and `x >= 1` gives `a >= 1` with `a**(1/3)`:
+  a root of unity times a principal root is kept on the half-line of the
+  parameter where it is real, in real terms
+  (`solvers.solvers.real_root_form`, new: the power of the root of unity
+  is proved real exactly, its argument is then one of finitely many).
+  (2) **A wrong answer**: `solve(x**2 - 2*a, x, x >= 0, domain=Reals)`
+  was empty at `a = 0` (the sign of `sqrt(2)*sqrt(a)` was written on
+  `atan2(im(a), re(a))/2`, which is not a number there):
+  `sign_statement` takes real factors which are not rational off, and
+  compares `c*w**(1/n) + d` with zero for any order `n`, for `d` an
+  expression in real parameters, and two roots with each other.
+  (3) An inequality quadratic in the unknown with a real parameter
+  (`x**2 - 1 < a` was `ConditionSet(x, a > x**2 - 1, Reals)`) is solved
+  by cases on the discriminant, and with it the inequalities with `Abs`
+  beside a quadratic: `Abs(x**2 - 1) < a`, `x**2 - Abs(x) - a > 0`,
+  `Abs(x)**2 - 3*Abs(x) + a < 0`, `Abs(x**2 - a) < 1` (the regions of
+  the cases may depend on the parameter). (4) `interval_cases` compared
+  a finite end with an infinite one by the sign of `end - oo`, which
+  was false: the intersections with a half-line were lost (found by the
+  new cases, no released answer changed). (5) A statement `x >= 0`
+  beside a real parameter was not read as a region of the real line
+  (the facts about the parameters alone no longer said that the unknown
+  is real).
+
 - **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
   `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and
   `limit(polylog(a, x), x, 1, '-')` was `zeta(a)` for any symbol `a`: the

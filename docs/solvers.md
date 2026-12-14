@@ -155,6 +155,44 @@ Union(Interval.Ropen(1, a + 1), Interval.open(1 - a, 1))
 
 ```
 
+An inequality which is quadratic in the unknown with a real parameter in
+the other coefficients (the leading one a number) is solved by cases on
+the sign of the discriminant, with the roots in their order where the
+discriminant is the square of a polynomial in the parameter; with `Abs`
+of the unknown or of a quadratic beside it, on each region where the
+absolute values are one expression (the regions may depend on the
+parameter, as for `Abs(x**2 - a)`):
+
+```python
+>>> solve(x**2 - 1 < a, x, domain=S.Reals)
+ConditionSet(x, a > -1, Interval.open(-sqrt(a + 1), sqrt(a + 1)))
+>>> solve(x**2 - a*x < 0, x, domain=S.Reals)
+Union(ConditionSet(x, a > 0, Interval.open(0, a)), ConditionSet(x, a < 0, Interval.open(a, 0)))
+>>> solve(Abs(x**2 - 1) < a, x, domain=S.Reals)
+Union(ConditionSet(x, (a > 0) & (a < 1), Interval.open(-1, -sqrt(1 - a))), ConditionSet(x, (a > 0) & (a < 1), Interval.open(sqrt(1 - a), 1)), ConditionSet(x, Eq(a, 1), Interval.open(-1, 0)), ConditionSet(x, Eq(a, 1), Interval.open(0, 1)), ConditionSet(x, a > 0, Interval.Ropen(1, sqrt(a + 1))), ConditionSet(x, a > 0, Interval.Lopen(-sqrt(a + 1), -1)), ConditionSet(x, a > 1, Interval.open(-1, 1)))
+
+```
+
+The candidates of `x**n = a` are the principal root times the roots of
+unity. Under a statement which makes the unknown real each is kept on
+the half-line of the parameter where it is a real number, written in
+real terms there (`sympy_extras.solvers.solvers.real_root_form`: the
+power of the root of unity is proved real exactly, and its argument,
+a multiple of `pi/n`, is then read from a numerical value), and the
+statement is a condition on the parameter:
+
+```python
+>>> solve(x**3 - a, x, x > 0, domain=S.Reals)
+ConditionSet(x, a > 0, {a**(1/3)})
+>>> solve(x**3 - a, x, x < 0, domain=S.Reals)
+ConditionSet(x, a < 0, {-(-a)**(1/3)})
+>>> solve(x**3 - a, x, x >= 1, domain=S.Reals)
+ConditionSet(x, a >= 1, {a**(1/3)})
+>>> solve(x**4 - a, x, x < 0, domain=S.Reals)
+ConditionSet(x, a > 0, {-a**(1/4)})
+
+```
+
 Over the reals, a system of polynomial inequalities in several unknowns
 (with or without equations), and a system of equations with infinitely
 many solutions, are described cylindrically, as Mathematica's `Reduce`

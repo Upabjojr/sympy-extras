@@ -915,6 +915,115 @@ def _linear_solution(relation: Relational, x: Symbol) -> Optional[Set]:
     return interval(NegativeInfinity(), root, True, op == '<')
 
 
+def _polynomial_square_root(d: Expr) -> Optional[Expr]:
+    """``q`` with ``d = q**2`` for a polynomial ``d`` in its symbols
+    with rational coefficients which is a square of one (``r - 1`` for
+    ``r**2 - 2*r + 1``); ``None`` otherwise."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    if not d.free_symbols or not d.is_polynomial(*sorted(d.free_symbols, key=lambda s: s.name)):
+        return None
+    try:
+        constant, factors = factor_list(d)
+    except (BasePolynomialError, NotImplementedError, TypeError, ValueError):
+        return None
+    if not isinstance(constant, Rational) or constant.is_positive is not True:
+        return None
+    root = pow(constant, Rational(1, 2))
+    if not isinstance(root, Rational):
+        return None
+    found: Expr = root
+    for base, multiplicity in factors:
+        if not isinstance(multiplicity, Integer) or multiplicity.p % 2:
+            return None
+        found = found*pow(base, Integer(multiplicity.p//2))
+    return expand(found)
+
+
+def _quadratic_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality which is quadratic in ``x``
+    with real parameters in the other coefficients and a number of known
+    sign for the leading one, by cases on the sign of the discriminant:
+    for ``x**2 + b*x + c`` and ``d = b**2/4 - c``, the polynomial is
+    negative between the roots ``-b/2 - sqrt(d)`` and ``-b/2 + sqrt(d)``
+    where ``d > 0`` and nowhere otherwise, and it vanishes at the roots
+    where ``d >= 0``. Where ``d`` is the square of a polynomial ``q`` in
+    the parameters the roots are ``-b/2 - q`` and ``-b/2 + q``, in this
+    order for ``q > 0`` and in the other for ``q < 0``. ``None`` for
+    another formula. (These inequalities were left unsolved: ``x**2 - 1
+    < r`` was ``ConditionSet(x, r > x**2 - 1, Reals)``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    coefficients = _coefficients(formula.lhs - formula.rhs, x)
+    if coefficients is None or set(coefficients) - {0, 1, 2} or 2 not in coefficients:
+        return None
+    lead = coefficients[2]
+    if lead.free_symbols or lead.is_real is not True:
+        return None
+    op = formula.rel_op
+    if lead.is_negative is True:
+        op = {'<': '>', '<=': '>=', '>': '<', '>=': '<='}[op]
+    elif lead.is_positive is not True:
+        return None
+    zero = Integer(0)
+    b, c = expand(coefficients.get(1, zero)/lead), expand(coefficients.get(0, zero)/lead)
+    if not (b.free_symbols or c.free_symbols) or b.is_real is not True or c.is_real is not True:
+        return None
+    middle, quarter = expand(-b/2), expand(b**2/4 - c)
+
+    def statement(op_: str, e: Expr) -> Boolean:
+        return _tidy(_parameter_statement(_relation(op_, e, zero)))
+
+    # the conditions under which there are two roots, with the roots in their order; one root; none
+    two: list[tuple[Boolean, Expr, Expr]]
+    double: Boolean = false
+    none: Boolean = false
+    q = _polynomial_square_root(quarter)
+    if not quarter.free_symbols:
+        if quarter.is_positive is not True:
+            # (no real root, or a double one, for every value of the parameters: left to the others)
+            return None
+        root = pow(quarter, Rational(1, 2))
+        two = [(true, expand(middle - root), expand(middle + root))]
+    elif q is not None:
+        two = [(statement('>', q), expand(middle - q), expand(middle + q)),
+               (statement('<', q), expand(middle + q), expand(middle - q))]
+        double = statement('==', q)
+    else:
+        root = pow(quarter, Rational(1, 2))
+        two = [(statement('>', quarter), middle - root, middle + root)]
+        double, none = statement('==', quarter), statement('<', quarter)
+    below, above = NegativeInfinity(), oo
+    pieces: list[tuple[Boolean, Set]] = []
+    try:
+        for condition, low, high in two:
+            if op == '<':
+                pieces.append((condition, interval(low, high, True, True)))
+            elif op == '<=':
+                pieces.append((condition, interval(low, high)))
+            elif op == '>':
+                pieces.append((condition, union(interval(below, low, True, True), interval(high, above, True, True))))
+            else:
+                pieces.append((condition, union(interval(below, low, True, False), interval(high, above, False, True))))
+        if op == '<=':
+            pieces.append((double, finite_set(middle)))
+        elif op == '>':
+            pieces.append((double, union(interval(below, middle, True, True), interval(middle, above, True, True))))
+            pieces.append((none, Reals))
+        elif op == '>=':
+            pieces.append((_tidy(or_(double, none)) if q is not None or not quarter.free_symbols
+                           else statement('<=', quarter), Reals))
+    except ValueError:
+        return None
+    found: list[Set] = []
+    for condition, members in pieces:
+        truth = ctx.truth(condition)
+        if truth is False or isinstance(members, EmptySetClass):
+            continue
+        found.append(members if truth is True else condition_set(x, condition, members))
+    return union(*found) if found else EmptySet
+
+
 def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     """The real solutions of a formula in ``x``: by the cylindrical
     algebraic decomposition when polynomial with rational coefficients,
@@ -931,6 +1040,9 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         return in_radicals(solution_set(formula, x))
     if all((a.lhs - a.rhs).is_polynomial(x) for a in _atoms(formula)):
         # polynomial in x with transcendental constants or parameters
+        quadratic = _quadratic_inequality(formula, x, ctx)
+        if quadratic is not None:
+            return quadratic
         if ctx.solver is not None:
             return ctx.solver(formula, x)
         if isinstance(formula, Relational):
@@ -1106,7 +1218,9 @@ def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
 
 
 def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
-    found = _solve_reduced(formula, x, ctx)
+    found = _quadratic_inequality(formula, x, ctx)
+    if found is None:
+        found = _solve_reduced(formula, x, ctx)
     if found is None:
         # one function of the unknown equal to a value free of it: asin(u) = c, Abs(u) = c, u**b = c
         found = _inverse_function(formula, x, ctx)
@@ -1651,12 +1765,24 @@ def _parameter_statement(formula: Boolean) -> Boolean:
     return _map_atoms(formula, statement)
 
 
-def _region_set(region: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
-    """The real ``x`` of a region, ``None`` when it is not solved."""
+def _region_cases(region: Boolean, x: Symbol, ctx: _Context) -> Optional[list[tuple[Boolean, Set]]]:
+    """The real ``x`` of a region as sets under conditions on the
+    parameters (a region with a parameter, ``x**2 - r >= 0`` for
+    ``Abs(x**2 - r)``, is the real line for ``r <= 0`` and two
+    half-lines for ``r > 0``); ``None`` when it is not solved."""
     found = _solve_real(region, x, ctx)
-    if found is None or found.has(ConditionSet):
+    if found is None:
         return None
-    return found
+    cases: list[tuple[Boolean, Set]] = []
+    for member in (found.args if isinstance(found, SetUnion) else (found,)):
+        part = _set(member)
+        condition: Boolean = true
+        if isinstance(part, ConditionSet) and part.sym == x and x not in part.condition.free_symbols:
+            condition, part = part.condition, part.base_set
+        if part.has(ConditionSet):
+            return None
+        cases.append((condition, part))
+    return cases
 
 
 def _at_element(region: Boolean, x: Symbol, e: Expr, real: bool) -> Boolean:
@@ -1784,10 +1910,11 @@ def _within(solved: Set, region: Boolean, x: Symbol, ctx: _Context) -> Optional[
         return None
     if isinstance(region, BooleanTrue):
         return [(true, solved)]
-    inside = _region_set(region, x, ctx)
-    if inside is None:
+    regions = _region_cases(region, x, ctx)
+    if regions is None:
         return None
-    return interval_cases(intersection(solved, inside))
+    return [(and_(where, condition), members) for where, inside in regions
+            for condition, members in interval_cases(intersection(solved, inside))]
 
 
 def _winning_end(first: Expr, first_open: bool, second: Expr, second_open: bool,
@@ -1798,6 +1925,13 @@ def _winning_end(first: Expr, first_open: bool, second: Expr, second_open: bool,
     ends is not known."""
     if first == second:
         return [(true, first, first_open or second_open)]
+    # an infinite end beside another one (the ends with parameters are real numbers where their sets are
+    # kept: sqrt(r + 1) < oo was asked as the sign of sqrt(r + 1) - oo, and was false)
+    unbounded = NegativeInfinity() if lower else oo
+    if second == unbounded:
+        return [(true, first, first_open)]
+    if first == unbounded:
+        return [(true, second, second_open)]
     difference = as_expr(first - second) if lower else as_expr(second - first)
     if difference.is_extended_positive is True:
         return [(true, first, first_open)]
@@ -1862,8 +1996,14 @@ def interval_cases(s: Set) -> list[tuple[Boolean, Set]]:
         if start.is_infinite is not True and end.is_infinite is not True and condition is not true:
             # an interval which is empty wherever its condition holds: (1, -a) under a > 0
             ordered = _relation('<=' if not (left_open or right_open) else '<', start, end)
-            if _tidy(and_(condition, _parameter_statement(ordered))) is false:
+            conjunction = and_(condition, _parameter_statement(ordered))
+            nonempty = _tidy(conjunction)
+            if nonempty is false:
                 continue
+            if nonempty is not conjunction:
+                # where the interval is not empty, when this is a plain condition on the parameter: r > 0
+                # for [1, sqrt(r + 1)) under r >= -1
+                condition = nonempty
         found.append((condition, members))
     return found
 
@@ -1896,10 +2036,10 @@ def _by_cases(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     found: list[tuple[Boolean, Set]] = []
     for region, there in leaves:
         if not there.has(x):
-            members = _region_set(region, x, ctx)
-            if members is None:
+            regions = _region_cases(region, x, ctx)
+            if regions is None:
                 return None
-            found.append((_parameter_statement(there), members))
+            found.extend([(and_(_parameter_statement(there), where), members) for where, members in regions])
             continue
         solved = _solve_real(there, x, ctx.deeper())
         if solved is None:
