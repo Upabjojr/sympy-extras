@@ -1359,6 +1359,11 @@ class _ParameterCases(_Timed):
         found: list[Expr] = []
         for state in sorted(self.states, key=lambda other: abs(other.index - but.index)):
             if state is not but and state.value is not None and state.value not in found:
+                if _off_isolated_points(state.value):
+                    # the points off which it holds are known in its own
+                    # cell only: in another one the samples would confirm
+                    # it with no case at the points where it has no value
+                    continue
                 found.append(state.value)
         return found
 
@@ -2474,6 +2479,16 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
     if len(cases) == 1:
         return ConditionalValue(cases[0][0], cases[0][1])
     return ConditionalValue(Piecewise(*cases), or_(*[condition for _, condition in cases]))
+
+
+def _off_isolated_points(value: Expr) -> bool:
+    """Whether ``value`` is the one branch of a ``Piecewise`` under
+    conditions ``Ne(parameter, point)``: a value which holds off isolated
+    points of the cell it was found in."""
+    if not isinstance(value, Piecewise) or len(value.args) != 1:
+        return False
+    branch = value.args[0]
+    return isinstance(branch, ExprCondPair) and all(isinstance(part, Ne) for part in And.make_args(branch.cond))
 
 
 def _rational_key(e: Expr) -> Fraction:

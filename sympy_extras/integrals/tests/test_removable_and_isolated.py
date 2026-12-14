@@ -335,11 +335,15 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     # the bug: sqrt(t**3 + t + a)/(t + 3)**3 over (0, oo) came back
     # unevaluated; the value of its case holds off the root -1 (a = 2),
     # where the reduction sends the pole -3 to infinity: that point
-    # leaves the condition of the case and gets one of its own
+    # leaves the condition of the case and gets one of its own. (Such a
+    # value is not offered to the other cells: on the cell of the positive
+    # roots the samples confirmed it, with no case at the root 1 where it
+    # has no value, and the check at that root then left no value at all.)
     value = definite_integral(sqrt(first) / (t + 3)**3, (t, 0, oo))
     assert isinstance(value, Piecewise)
     conditions = {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)}
     assert eq(a, 2) in conditions, conditions
+    assert _value_at(value, {a: Integer(-2)}) is None
     for number in (Rational(1, 2), Integer(0), Integer(2), Integer(3), Integer(29), Integer(30)):
         c = _float(number)
         expected = complex(mpmath.quad(lambda u: mpmath.sqrt(increasing(u, c)) / (u + 3)**3, [0, 1, 10, mpmath.inf]))
