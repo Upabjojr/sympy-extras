@@ -70,9 +70,9 @@ References
 """
 from __future__ import annotations
 
-from typing import Final, Optional
+from typing import Callable, Final, Optional
 
-from sympy_extras._timeout import attempt
+from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.refine import refine
@@ -109,7 +109,8 @@ from .conditions import ConditionalValue, decide, numerical_verdict
 from .mellin import BETA_LOWER, GammaQuotient, Match, Product, _beta_kernel, decompose_integrand, monomial
 from .slater import expand_meijerg, line_conditions, mellin_barnes
 
-__all__ = ['mellin_integrate', 'integrate_product', 'evaluate_quotient', 'tidy', 'checked_tidy', 'real_logarithms',
+__all__ = ['mellin_integrate', 'integrate_product', 'evaluate_quotient', 'tidy', 'checked_tidy', 'SharedTime', 'takes_time',
+           'real_logarithms',
            'polar_elliptic', 'polar_lowergamma', 'projected_sums', 'real_constant', 'right_half_plane_powers', 'bessel_k_forms', 'exponential_form',
            'reduce_positive_powers']
 
@@ -164,10 +165,58 @@ def _facts(assumptions: Assumptions, condition: Boolean) -> list[Boolean]:
     return facts
 
 
-def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true) -> Expr:
+class SharedTime:
+    """The time which the cases of one value share for their last step
+    (:func:`checked_tidy`): ``seconds`` in all, in the units of the
+    settings, divided among the ``cases`` which are still to come, so
+    that what a case does not use is left to the ones after it. Each
+    simplification of a case runs within what is left of its share (the
+    bug: the cases of ``Integral(1/sqrt(t**3 - a), (t, 1, oo))`` were
+    tidied one after the other for eleven seconds, each step of each
+    under a quarter of the time limit, after the twenty which finding
+    them took of a limit of thirty).
+
+    >>> from sympy_extras.integrals.marichev import SharedTime
+    >>> shared = SharedTime(8.0, 2)
+    >>> shared.next_case()
+    >>> 3.9 < shared.left() <= 4.0
+    True
+    """
+
+    def __init__(self, seconds: float, cases: int) -> None:
+        self._end: Final[float] = clock() + seconds * settings.time_scale
+        self._cases: int = max(cases, 1)
+        self._case_end: float = self._end
+
+    def next_case(self) -> None:
+        """The share of the next case: what is left, divided among the
+        cases to come."""
+        now = clock()
+        self._case_end = now + max(self._end - now, 0.0) / self._cases
+        self._cases = max(self._cases - 1, 1)
+
+    def left(self) -> float:
+        """The seconds left of the share of the current case."""
+        return max(self._case_end - clock(), 0.0) / settings.time_scale
+
+
+def _step_time(shared: Optional[SharedTime]) -> Optional[float]:
+    """The time of one simplification: a quarter of the time limit of
+    the settings, within what is left of the time the cases share."""
+    budget = None if settings.timeout is None else settings.timeout / 4
+    if shared is None:
+        return budget
+    return shared.left() if budget is None else min(budget, shared.left())
+
+
+def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true,
+         shared: Optional[SharedTime] = None) -> Expr:
     """The value with polar numbers removed and simplified, under the
     time limit of the settings; ``refine`` uses the assumptions and the
-    condition under which the value holds.
+    condition under which the value holds. With ``shared`` every
+    simplification runs within what is left of that time too, and is
+    skipped once it is spent (the rewritings which take no time are
+    always done).
 
     >>> from sympy_extras.core import Symbol, sqrt
     >>> from sympy_extras.functions import gamma
@@ -178,10 +227,16 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
     """
     if _legendre_reduction(value):
         return value
+
+    def within(compute: Callable[[], Expr]) -> Optional[Expr]:
+        # a quarter of the budget for each simplification: ``trigsimp`` of a
+        # sine of a complex argument factors over Q(i) for half a minute
+        budget = _step_time(shared)
+        if budget is not None and budget <= 0:
+            return None
+        return attempt(compute, budget, native=True)
+
     result = value
-    # a quarter of the budget for each simplification: ``trigsimp`` of a
-    # sine of a complex argument factors over Q(i) for half a minute
-    budget = None if settings.timeout is None else settings.timeout / 4
     if result.has(LowerGamma) and result.has(ExpPolar):
         result = polar_lowergamma(result)
     if result.has(ExpPolar) and result.has(EllipticK, EllipticE, EllipticF, EllipticPi):
@@ -190,7 +245,7 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         result = projected_sums(result)
     if result.has(ExpPolar, PolarLift, PrincipalBranch):
         current = result
-        unpolar = attempt(lambda: unpolarify(current), budget, native=True)
+        unpolar = within(lambda: unpolarify(current))
         if unpolar is not None:
             result = unpolar
     if result.has(PolyLog) and result.has(ExpPolar, PolarLift):
@@ -201,21 +256,21 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         result = bessel_k_forms(result)
     if result.has(PolyGamma):
         current = result
-        expanded = attempt(lambda: expand_func(current), budget, native=True)
+        expanded = within(lambda: expand_func(current))
         if expanded is not None and _size(expanded) < _size(result):
             result = expanded
     if result.has(LerchPhi, DirichletEta):
         # the Dirichlet functions at integers are logarithms and constants
         current = result
-        expanded = attempt(lambda: simplify(expand_func(current)), budget, native=True)
+        expanded = within(lambda: simplify(expand_func(current)))
         if expanded is not None and not expanded.has(LerchPhi, DirichletEta):
             result = expanded
     current = result
-    simpler = attempt(lambda: simplify(gammasimp(current)), budget, native=True)
+    simpler = within(lambda: simplify(gammasimp(current)))
     if simpler is not None and _size(simpler) <= _size(result):
         result = simpler
     current = result
-    factored = attempt(lambda: factor_terms(factor(current)), budget, native=True)
+    factored = within(lambda: factor_terms(factor(current)))
     if factored is not None and _size(factored) < _size(result):
         result = factored
     facts = _facts(assumptions, condition)
@@ -225,12 +280,12 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         result = right_half_plane_powers(result, facts)
     if not result.free_symbols and _has_complex_unit(result):
         current = result
-        real = attempt(lambda: real_constant(current), budget, native=True)
+        real = within(lambda: real_constant(current))
         if real is not None:
             result = real
     if facts:
         current = result
-        refined = attempt(lambda: _expr(refine(current, facts)), budget, native=True)
+        refined = within(lambda: _expr(refine(current, facts)))
         if refined is not None and _size(refined) <= _size(result):
             result = refined
     if result.has(LowerGamma) and result.has(ExpPolar):
@@ -242,6 +297,21 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
 #: the size (:func:`_size`) from which a value in Legendre's elliptic
 #: integrals is left as the reduction wrote it
 _LEGENDRE_SIZE: Final = 100
+
+
+def takes_time(value: Expr) -> bool:
+    """Whether :func:`tidy` runs its simplifications on ``value``: not
+    on a number or a symbol, nor on a large value of Legendre's
+    reduction, which it leaves as it is. (The cases which take no time
+    get no share of the time the cases have together,
+    :class:`SharedTime`.)
+
+    >>> from sympy_extras.core import Integer, Symbol
+    >>> from sympy_extras.integrals.marichev import takes_time
+    >>> takes_time(Integer(2)), takes_time(Symbol('a')**2 + 1)
+    (False, True)
+    """
+    return bool(value.args) and not _legendre_reduction(value)
 
 
 def _legendre_reduction(value: Expr) -> bool:
@@ -259,7 +329,8 @@ def _legendre_reduction(value: Expr) -> bool:
     return value.has(EllipticF, EllipticPi, EllipticE, EllipticK) and _size(value) >= _LEGENDRE_SIZE
 
 
-def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true) -> Expr:
+def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true,
+                 shared: Optional[SharedTime] = None) -> Expr:
     """:func:`tidy` with a safety net: the tidied value when it cannot be
     told from ``value`` numerically, ``value`` itself when the two differ
     at values of the parameters satisfying the assumptions and the
@@ -272,7 +343,11 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     Only a difference which was seen rejects the tidied form; when nothing
     could be compared, or not within a quarter of the time limit of the
     settings, it is kept, and so it is when the numerical checks of the
-    settings are off.
+    settings are off. With ``shared`` (the time the cases of a value
+    have together, :class:`SharedTime`) the simplifications and the
+    check run within it, and a tidied form whose check that time cut
+    short, before the quarter of the limit it has otherwise, is not
+    kept: ``value`` was checked, the form was not.
 
     Examples
     ========
@@ -284,11 +359,13 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     >>> checked_tidy(sqrt(a**2) + log(a*exp_polar(Integer(0))), a > 0)
     a + log(a)
     """
-    tidied = tidy(value, assumptions, condition)
+    tidied = tidy(value, assumptions, condition, shared)
     if tidied == value or not settings.numerical_checks:
         return tidied
     # under a time limit, as the simplifications are: the sampling asks
     # the solver for an instance of the assumptions and the condition
+    # (the check is not within the time the cases share: a form which was
+    # not compared is not to be kept for want of time, nor dropped)
     budget = None if settings.timeout is None else settings.timeout / 4
     verdict = attempt(lambda: numerical_verdict(value, tidied, assumptions, condition), budget, native=True)
     if verdict is False:

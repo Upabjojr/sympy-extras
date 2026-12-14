@@ -738,9 +738,11 @@ def test_the_last_simplification_is_checked(monkeypatch: object) -> None:
     from sympy_extras.core.logic import Boolean, true
     # the face runs the native checked_tidy, which calls the native tidy
     from sympy_extras.integrals import marichev
+    from sympy_extras.integrals.marichev import SharedTime
     assert isinstance(monkeypatch, pytest.MonkeyPatch)
 
-    def wrong(value: Expr, assumptions: Assumptions = None, condition: Boolean = true) -> Expr:
+    def wrong(value: Expr, assumptions: Assumptions = None, condition: Boolean = true,
+              shared: Optional[SharedTime] = None) -> Expr:
         return value + 1
 
     monkeypatch.setattr(marichev, 'tidy', wrong)

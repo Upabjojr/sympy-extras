@@ -9,6 +9,7 @@ from typing import Callable, Mapping, Optional, Sequence
 
 import mpmath
 
+from sympy_extras._timeout import clock, remaining_time
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.basic import Basic
@@ -16,12 +17,16 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import nan, zoo
+from sympy_extras.core.relational import eq
 from sympy_extras.functions import Piecewise, cos, elliptic_e, elliptic_k, exp_polar, sin
+from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.functions.special.hyper import hyper
+from sympy_extras.integrals.conditions import ConditionalValue
 from sympy_extras.integrals.definite import _parameter_cases, _with_principal_forms, definite_integral
 from sympy_extras.integrals.elliptic import cosine_substitution, elliptic_integral
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
 from sympy_extras.integrals.integral import Integral
+from sympy_extras.settings import settings
 
 t = Symbol('t')
 a = Symbol('a', real=True)
@@ -317,6 +322,55 @@ def test_binomial_cubic_at_its_real_cube_root() -> None:
         assert len(candidates) == 1 and line.agrees(state, candidates[0]), state.cell
 
 
+def test_whole_line_methods_beside_a_binomial_cubic_get_an_eighth_of_the_limit() -> None:
+    # the bug: Integral(1/sqrt(t**3 - a), (t, 1, oo)) and Integral(t/
+    # sqrt(t**3 - a), (t, 2, 3)) took forty seconds of a time limit of
+    # thirty: the methods on the whole line ran for half of the limit
+    # before the reduction at the real cube root, which has every cell
+    # they leave, and gave nothing
+    assert settings.timeout is not None
+    for f, lower, upper in ((1 / sqrt(t**3 - a), Integer(1), oo), (t / sqrt(t**3 - a), Integer(2), Integer(3))):
+        line = _parameter_cases(f, t, lower, upper, None)
+        assert line is not None and not line._legendre_first() and len(line._binomial_cubics()) == 1
+        allowed: list[Optional[float]] = []
+
+        def generic() -> Optional[ConditionalValue]:
+            allowed.append(remaining_time())
+            return None
+
+        completed = line.complete(generic)
+        assert completed is not None
+        assert len(allowed) == 1 and allowed[0] is not None and allowed[0] <= settings.timeout / 8 + 0.01, allowed
+        # (every cell has its value without them)
+        assert all(state.value is not None for state in line.states if state.cell.point is None)
+    # a cubic which is not a binomial, or no square root: their own limit, as before
+    for g in (1 / sqrt(t**3 + t - a), 1 / (t**3 - a)):
+        other = _parameter_cases(g, t, Integer(1), oo, None)
+        assert other is not None and not (other._has_half_powers() and other._binomial_cubics())
+
+
+def test_monomial_times_cube_root_radicand_within_the_time_limit() -> None:
+    # Integral(t/sqrt(t**3 - a), (t, 2, 3)): the cases of the whole line
+    # of a, each cut a case of its own, within the time limit (the bug:
+    # thirty-seven to forty-two seconds of thirty)
+    assert settings.timeout is not None
+    started = clock()
+    value = definite_integral(t / sqrt(t**3 - a), (t, 2, 3))
+    assert (clock() - started) / settings.time_scale <= settings.timeout, clock() - started
+    assert isinstance(value, Piecewise)
+    conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)][:-1]
+    assert set(conditions) == {a < 0, eq(a, 0), (a > 0) & (a < 8), eq(a, 8), (a > 8) & (a < 27), eq(a, 27), a > 27}, \
+        conditions
+
+    def nodes(c: mpmath.mpf) -> list[mpmath.mpf]:
+        root = mpmath.cbrt(c) if c > 0 else mpmath.mpf(0)
+        return [mpmath.mpf(2), root, mpmath.mpf(3)] if 2 < root < 3 else [mpmath.mpf(2), mpmath.mpf(3)]
+
+    _check(value, lambda u, c: u / mpmath.sqrt(mpmath.mpc(u**3 - c)), nodes,
+           _points((-30, 1), (-1, 1), (-1, 10), (0, 1), (1, 10), (1, 1), (79, 10), (8, 1), (81, 10), (20, 1),
+                   (269, 10), (27, 1), (271, 10), (40, 1), (500, 1)))
+
+
 def test_cube_root_radicand_over_the_half_line() -> None:
     # #53: the cases of Integral(1/sqrt(t**3 - a), (t, 1, oo)) on the
     # whole line of a real a (fixed in 872cdb4 with a test of the cells
@@ -325,7 +379,16 @@ def test_cube_root_radicand_over_the_half_line() -> None:
     # real a satisfies): real for a <= 1, complex for a > 1, where the
     # radicand is negative below the cube root of a, with 2 at a = 0 and
     # sqrt(pi)*gamma(1/6)/(3*gamma(2/3)) at a = 1
+    started = clock()
     value = definite_integral(1 / sqrt(t**3 - a), (t, 1, oo))
+    # (the bug: forty seconds of a time limit of thirty, fifteen of them
+    # in the methods on the whole line, which have nothing for it, and
+    # eleven in the simplifications of the cases one after the other)
+    assert settings.timeout is not None
+    assert (clock() - started) / settings.time_scale <= settings.timeout, clock() - started
+    assert isinstance(value, Piecewise)
+    assert [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)][:-1] \
+        == [a < 0, eq(a, 0), (a <= 1) & (a > 0), a > 1]
 
     def nodes(c: mpmath.mpf) -> list[mpmath.mpf]:
         root = mpmath.cbrt(c) if c > 1 else mpmath.mpf(1)
