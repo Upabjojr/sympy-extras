@@ -12,6 +12,7 @@ import pytest
 from sympy_extras.core import Symbol, Tuple
 from sympy_extras.core.logic import false, true
 from sympy_extras.core.parsing import parse
+from sympy_extras.sets.sets import Set
 import sympy_extras.integrals.antiderivative as ad
 
 from ..conftest import load
@@ -195,3 +196,32 @@ def test_agree(case: tuple[str, ...]) -> None:
     if rust == 'SKIP':
         pytest.skip('not ported')
     assert rust == outcome(lambda: python_call(case))
+
+
+def _zero_sets() -> list[Set]:
+    """The sets of zeros which real_candidates reads (461b4b70): those of
+    the native solve over the reals, under conditions on the parameters
+    from the statements on the unknown, nested ones too."""
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.sets import Reals
+    from sympy_extras.sets.conditionset import condition_set
+    from sympy_extras.sets.sets import FiniteSet, Union
+    x, c = Symbol('x'), Symbol('c')
+    under_bounds = solve(x - c, x, [x > 0, x < 1], domain=Reals)
+    return [solve(x**3 - c**3, x, None, domain=Reals), under_bounds,
+            condition_set(x, c > 0, condition_set(x, c < 1, FiniteSet(c))),
+            solve((x - c) * (x - 2 * c), x, [x > 0, x < 1], domain=Reals),
+            solve(x**2 - c, x, None, domain=Reals), solve(x**2 - 4, x, None, domain=Reals),
+            Union(FiniteSet(c), condition_set(x, c > 0, Union(FiniteSet(2 * c), condition_set(x, c < 1, FiniteSet(3 * c))))),
+            condition_set(x, x > c, FiniteSet(c)), Reals]
+
+
+ZERO_SETS: list[Set] = _zero_sets()
+
+
+@pytest.mark.parametrize('i', range(len(ZERO_SETS)))
+def test_real_candidates(i: int) -> None:
+    zeros, x = ZERO_SETS[i], Symbol('x')
+    rust = outcome(lambda: rc.logic_call('antiderivative', [Symbol('real_candidates'), zeros, x]))
+    assert rust != 'SKIP', zeros
+    assert rust == outcome(lambda: ad.real_candidates(zeros, x)), zeros

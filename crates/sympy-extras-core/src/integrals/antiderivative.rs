@@ -577,10 +577,12 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
 
 /// The candidates for the real elements of a set of solutions of the
 /// native `solve` over the reals: the points of a finite set, those of
-/// `Intersection({...}, Reals)` and of `ConditionSet(x, c, {...})` with a
-/// condition `c` on the parameters (solutions which are real numbers at
-/// some values of the parameters only), and those of the parts of a union;
-/// `None` for another set (`real_candidates`).
+/// `Intersection({...}, Reals)` and of a set under a condition `c` on the
+/// parameters, `ConditionSet(x, c, {...})` (solutions which are real
+/// numbers, or satisfy the statements on the unknown, at some values of
+/// the parameters only: `sqrt(a)` under `a >= 0` for `x**2 = a`, `c` under
+/// `(c > 0) & (c < 1)` for `x = c` on `(0, 1)`), and those of the parts of
+/// a union; `None` for another set (`real_candidates`).
 pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
     if *zeros == crate::sets::sets::empty_set() {
         return Some(Vec::new());
@@ -604,8 +606,8 @@ pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
         Head::ConditionSet => {
             // ConditionSet(sym, condition, base_set)
             let (condition, base) = (&zeros.args()[1], &zeros.args()[2]);
-            if matches!(base.head(), Head::FiniteSet) && !condition.free_symbols().contains(x) {
-                return Some(base.args().to_vec());
+            if !condition.free_symbols().contains(x) {
+                return real_candidates(base, x);
             }
             None
         }
