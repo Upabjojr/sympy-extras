@@ -2287,24 +2287,6 @@ class _ParameterRegions(_Timed):
                 found.append((branch, and_(*parts)))
         return found
 
-    def _whole_line(self, generic: Callable[[], Optional[ConditionalValue]], share: Optional[int]) -> list[Expr]:
-        """The values of the methods on the whole line (``generic``) as
-        candidates for the cells, with their principal forms; under the
-        time limit divided by ``share`` when one is given (the limit of
-        ``generic`` itself otherwise). Their time is not that of the
-        cells, which keep a quarter of the limit for the checks of these
-        values and for the cuts."""
-        before = clock()
-        timeout = settings.timeout
-        if share is None or timeout is None:
-            found = generic()
-        else:
-            found = attempt(generic, timeout / share, native=True)
-        self._elsewhere += clock() - before
-        if timeout is not None and self._left(timeout) < timeout / 4:
-            self._elsewhere += (timeout / 4 - self._left(timeout)) * settings.time_scale
-        return [] if found is None else _with_principal_forms(_value_branches(found.value))
-
     def complete(self, generic: Callable[[], Optional[ConditionalValue]]) -> Optional[ConditionalValue]:
         """The cases of the parameters: a value in every region where
         one is found and confirmed, none where the integral diverges or
