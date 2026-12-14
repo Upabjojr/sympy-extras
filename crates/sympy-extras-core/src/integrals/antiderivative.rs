@@ -217,6 +217,9 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -
     if let Some(found) = error_function_by_parts(f, x)? {
         return Ok(Some(found));
     }
+    if let Some(found) = integral_function_by_parts(f, x)? {
+        return Ok(Some(found));
+    }
     if !late {
         // log(P)*R with a rational antiderivative of R, by parts onto a rational integrand, the parameters of P
         // kept (the bug: log(t**2 + a)/(t + 1)**2 had no antiderivative within the time of the step)
@@ -402,10 +405,73 @@ fn logarithm_by_parts(f: &Basic, x: &Basic) -> OptR {
     let Some(big_g) = elementary_antiderivative(&g, &plain, share)? else {
         return Ok(None);
     };
+    // (with a parameter in the exponent: the branch of its generic values; the bug: exp(a*x)*log(x) had no
+    // antiderivative, the rules giving Piecewise((x, Eq(a, 0)), (exp(a*x)/a, True)) for the exponential, which
+    // they do not divide by x and integrate again)
+    let big_g: Basic = generic_antiderivative(&big_g, &plain)?;
     let Some(big_h) = elementary_antiderivative(&cancel(&d2(&big_g, &plain)?)?, &plain, share)? else {
         return Ok(None);
     };
+    let big_h: Basic = generic_antiderivative(&big_h, &plain)?;
     Ok(Some(subs(&s2(&m2(&big_g, &log(&plain)?)?, &big_h)?, &plain, x)?))
+}
+
+/// The integral functions whose derivatives are elementary
+/// (`_INTEGRAL_FUNCTIONS`).
+const INTEGRAL_FUNCTIONS: [Function; 5] = [Function::Ei, Function::Si, Function::Ci, Function::Shi, Function::Chi];
+
+/// `g(x)*S(k*x + c)` for one of the integral functions `S` (`Ei`, `Si`,
+/// `Ci`, `Shi`, `Chi`) of an argument linear in `x` and a polynomial `g` in
+/// `x` and in elementary functions of linear arguments, by parts: `G*S -
+/// Integral(G*S')` with `G` the antiderivative of `g` (the branch of the
+/// generic values of the parameters) and `S'` elementary,
+/// `k*exp(k*x + c)/(k*x + c)` for `Ei`; `Ei(a*x)` gives `x*Ei(a*x) -
+/// exp(a*x)/a` (the bug: it had no antiderivative with a parameter `a`, and
+/// its integral over `(0, 1)` came back unevaluated). `None` for another
+/// shape (`_integral_function_by_parts`).
+fn integral_function_by_parts(f: &Basic, x: &Basic) -> OptR {
+    let nodes: Vec<Basic> = mul_args(f)
+        .into_iter()
+        .filter(|n| is_fn(n, &INTEGRAL_FUNCTIONS) && n.has(x))
+        .collect();
+    if nodes.len() != 1 || !linear(&nodes[0].args()[0], x)? {
+        return Ok(None);
+    }
+    let g: Basic = d2(f, &nodes[0])?;
+    if has_fn(&g, &INTEGRAL_FUNCTIONS) || !elementary_polynomial(&g, x)? {
+        return Ok(None);
+    }
+    let plain: Basic = fresh(&symbol_name(x), &[]);
+    let node: Basic = subs(&nodes[0], x, &plain)?;
+    let share: Option<f64> = budget(8.0);
+    let argument: Basic = node.args()[0].clone();
+    // (for a constant g the antiderivative which vanishes with the argument: (k*x + c)/k, which cancels the
+    // denominator of S')
+    let big_g: Option<Basic> = if g.has(x) {
+        elementary_antiderivative(&subs(&g, x, &plain)?, &plain, share)?
+    } else {
+        Some(m2(
+            &g,
+            &d2(
+                &argument,
+                &crate::core::function::diff(&argument, &[(plain.clone(), 1)])?,
+            )?,
+        )?)
+    };
+    let Some(big_g) = big_g else {
+        return Ok(None);
+    };
+    let big_g: Basic = generic_antiderivative(&big_g, &plain)?;
+    let derivative: Basic = crate::core::function::diff(&node, &[(plain.clone(), 1)])?;
+    let remainder: Basic = expand(&cancel(&m2(&big_g, &derivative)?)?)?;
+    let mut big_h: Basic = zero();
+    for term in crate::core::expr::terms_of(&remainder) {
+        let Some(piece) = elementary_antiderivative(&term, &plain, share)? else {
+            return Ok(None);
+        };
+        big_h = a2(&big_h, &generic_antiderivative(&piece, &plain)?)?;
+    }
+    Ok(Some(subs(&s2(&m2(&big_g, &node)?, &big_h)?, &plain, x)?))
 }
 
 /// Whether `p` is not real once the parameters the assumptions make real
@@ -525,7 +591,11 @@ pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
             if zeros.args().len() != 2 {
                 return None;
             }
-            let finite: Vec<&Basic> = zeros.args().iter().filter(|p| matches!(p.head(), Head::FiniteSet)).collect();
+            let finite: Vec<&Basic> = zeros
+                .args()
+                .iter()
+                .filter(|p| matches!(p.head(), Head::FiniteSet))
+                .collect();
             if finite.len() == 1 && zeros.args().iter().any(|p| matches!(p.head(), Head::Reals)) {
                 return Some(finite[0].args().to_vec());
             }
@@ -762,8 +832,9 @@ fn equalities_of_parameters(condition: &Basic, x: &Basic) -> bool {
 }
 
 /// `F` with each `Piecewise` whose cases before the last are isolated
-/// values of the parameters replaced by its last branch
-/// (`generic_antiderivative`).
+/// values of the parameters replaced by its last branch (and each
+/// `Piecewise((generic, Ne(b, 0)), (special, True))`, the form of the rules
+/// for a single value, by its first) (`generic_antiderivative`).
 pub fn generic_antiderivative(big_f: &Basic, x: &Basic) -> R {
     let mut replacement: Vec<(Basic, Basic)> = Vec::new();
     for node in atoms_where(big_f, &|n| matches!(n.head(), Head::Piecewise)) {
@@ -784,6 +855,14 @@ pub fn generic_antiderivative(big_f: &Basic, x: &Basic) -> R {
             .all(|p| equalities_of_parameters(&p.args()[1], x))
         {
             replacement.push((node.clone(), pairs[pairs.len() - 1].args()[0].clone()));
+        } else if pairs.len() == 2
+            && matches!(
+                pairs[0].args()[1].head(),
+                Head::Relational(crate::core::basic::RelOp::Ne)
+            )
+            && !pairs[0].args()[1].has(x)
+        {
+            replacement.push((node.clone(), pairs[0].args()[0].clone()));
         }
     }
     if replacement.is_empty() {
@@ -797,11 +876,33 @@ pub fn generic_antiderivative(big_f: &Basic, x: &Basic) -> R {
 }
 
 /// Whether `F`, as a function of a real `x`, is proved continuous at
-/// `x = point` under the assumptions, by its tree (`continuous_at`).
-pub fn continuous_at(big_f: &Basic, x: &Basic, point: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+/// `x = point` under the assumptions, by its tree: sums, products, `Abs`,
+/// the entire functions (`Si` and `Shi` among them), `atan`, `tanh` and
+/// `asinh` of a real argument, integer powers of a base nonzero at the
+/// point, other powers and logarithms of a base positive there,
+/// `log(Abs(u))`, `Ei(u)`, `Ci(u)` and `Chi(u)` with a real `u` nonzero
+/// there. With `generic` a real `u` which is at the point a polynomial in
+/// the parameters, not the zero one, counts as nonzero: the claim is then
+/// for the generic values of the parameters (`continuous_at`).
+pub fn continuous_at(
+    big_f: &Basic,
+    x: &Basic,
+    point: &Basic,
+    assumptions: &[Basic],
+    generic: bool,
+) -> PolyResult<bool> {
     let nonzero = |u: &Basic| -> PolyResult<bool> {
         let at: Basic = subs(u, x, point)?;
-        Ok(ask(&gt(&at, &zero())?, assumptions)? == Some(true) || ask(&lt(&at, &zero())?, assumptions)? == Some(true))
+        if ask(&gt(&at, &zero())?, assumptions)? == Some(true) || ask(&lt(&at, &zero())?, assumptions)? == Some(true) {
+            return Ok(true);
+        }
+        let mut symbols: Vec<Basic> = at.free_symbols().into_iter().filter(|q| q.is_symbol()).collect();
+        symbols.sort_by_key(symbol_name);
+        Ok(generic
+            && !symbols.is_empty()
+            && is_polynomial_in(&at, &symbols)
+            && expand(&at)? != zero()
+            && ask(&crate::assumptions::facts::element(&at, &reals())?, assumptions)? == Some(true))
     };
     let positive =
         |u: &Basic| -> PolyResult<bool> { Ok(ask(&gt(&subs(u, x, point)?, &zero())?, assumptions)? == Some(true)) };
@@ -848,6 +949,8 @@ pub fn continuous_at(big_f: &Basic, x: &Basic, point: &Basic, assumptions: &[Bas
             e,
             &[
                 Function::Abs,
+                Function::Si,
+                Function::Shi,
                 Function::Exp,
                 Function::Sin,
                 Function::Cos,
@@ -859,6 +962,9 @@ pub fn continuous_at(big_f: &Basic, x: &Basic, point: &Basic, assumptions: &[Bas
         }
         if is_fn(e, &[Function::Atan, Function::Tanh, Function::Asinh]) {
             return real(u);
+        }
+        if is_fn(e, &[Function::Ei, Function::Ci, Function::Chi]) {
+            return Ok(real(u)? && nonzero(u)?);
         }
         if e.is_function(Function::Log) {
             if u.is_function(Function::Abs) {
@@ -882,7 +988,21 @@ pub fn one_sided_limit(big_f: &Basic, x: &Basic, point: &Basic, direction: &str,
     let has_limit = |v: &Basic| has_any(v, &|n| matches!(n.head(), Head::Limit));
     let value: Option<Basic> = if *point == oo() || *point == neg_oo() {
         attempt(timeout(), || limit(big_f, x, point, "+", assumptions))?
-    } else if !is_number(point) && continuous_at(big_f, x, point, assumptions)? {
+    } else if !is_number(point) && continuous_at(big_f, x, point, assumptions, false)? {
+        Some(subs(big_f, x, point)?)
+    } else if is_number(point)
+        && big_f.free_symbols().iter().any(|s| s != x)
+        && continuous_at(big_f, x, point, assumptions, true)?
+        && !has_any(&subs(big_f, x, point)?, &|n| {
+            matches!(
+                n.head(),
+                Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+            )
+        })
+    {
+        // a number at which F is continuous for the generic values of its parameters: its value there (the limit
+        // under the assumptions took ten seconds for exp(a*x)*log(x)/a - Ei(a*x)/a at x = 1 with a real a, case
+        // by case on its sign, and the integral over (0, 1) ran out of its time)
         Some(subs(big_f, x, point)?)
     } else {
         let v: Option<Basic> = attempt(timeout(), || limit(big_f, x, point, direction, assumptions))?;
@@ -891,6 +1011,12 @@ pub fn one_sided_limit(big_f: &Basic, x: &Basic, point: &Basic, direction: &str,
         } else {
             v
         }
+    };
+    let value: Option<Basic> = match value {
+        Some(cases) if matches!(cases.head(), Head::Piecewise) => {
+            generic_limit(big_f, x, point, direction, &cases, assumptions)?
+        }
+        other => other,
     };
     let Some(value) = value else {
         return Ok(None);
@@ -922,6 +1048,94 @@ pub fn one_sided_limit(big_f: &Basic, x: &Basic, point: &Basic, direction: &str,
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+/// The one expression for a limit which the limit under the assumptions
+/// gives case by case on the parameters (the sign of a real `a`): the limit
+/// of the core, taken for the generic values of the parameters, when it
+/// agrees with every case which is not an isolated value of them, at a
+/// sample of the parameters in the case (the bug: `exp(a*x)*log(x)/a -
+/// Ei(a*x)/a` at `0` from above is `(-log(Abs(a)) - EulerGamma)/a` for a
+/// real `a`, which the cases `a > 0`, `a < 0` and `Eq(a, 0)` hid, and the
+/// integrals of `exp(a*x)*log(x)` and `Ei(a*x)` over `(0, 1)` came back
+/// unevaluated); `None` otherwise. The isolated values are left to the
+/// cases of the special values of the driver (`_generic_limit`).
+fn generic_limit(
+    big_f: &Basic,
+    x: &Basic,
+    point: &Basic,
+    direction: &str,
+    cases: &Basic,
+    assumptions: &[Basic],
+) -> OptR {
+    let pairs: Vec<(Basic, Basic)> = cases
+        .args()
+        .iter()
+        .filter(|p| matches!(p.head(), Head::ExprCondPair))
+        .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+        .collect();
+    let kept: Vec<(Basic, Basic)> = pairs
+        .iter()
+        .filter(|(_, c)| !equalities_of_parameters(c, x))
+        .cloned()
+        .collect();
+    if kept.is_empty() || pairs.len() != cases.args().len() {
+        return Ok(None);
+    }
+    let bad = |e: &Basic| {
+        has_any(e, &|n| {
+            matches!(
+                n.head(),
+                Head::Infinity
+                    | Head::NegativeInfinity
+                    | Head::ComplexInfinity
+                    | Head::NaN
+                    | Head::Limit
+                    | Head::Piecewise
+                    | Head::AccumBounds
+            )
+        })
+    };
+    let generic: Option<Basic> = if *point == oo() || *point == neg_oo() {
+        attempt(budget(8.0), || crate::core::limits::limit(big_f, x, point, "+"))?
+    } else {
+        attempt(budget(8.0), || crate::core::limits::limit(big_f, x, point, direction))?
+    };
+    let Some(generic) = generic else {
+        return Ok(None);
+    };
+    if bad(&generic) {
+        return Ok(None);
+    }
+    let mut symbols: Vec<Basic> = big_f
+        .free_symbols()
+        .into_iter()
+        .chain(point.free_symbols())
+        .filter(|q| q.is_symbol() && q != x)
+        .collect();
+    symbols.sort_by_key(symbol_name);
+    symbols.dedup();
+    let mut rng: crate::random::PyRandom =
+        crate::random::PyRandom::from_string(&format!("({}, {}, '{}')", big_f, point, direction));
+    for (value, condition) in &kept {
+        if bad(value) {
+            return Ok(None);
+        }
+        let mut under: Vec<Basic> = vec![condition.clone()];
+        under.extend(assumptions.iter().cloned());
+        let Some(values) = crate::integrals::conditions::sample_values(&symbols, &under, &mut rng)? else {
+            return Ok(None);
+        };
+        let Some(difference) = crate::numeric::reliable_value(&s2(&generic, value)?, 20, &values) else {
+            return Ok(None);
+        };
+        let (re, im) = crate::core::evalf::parts(&difference);
+        let size: f64 = re.to_f64().value().hypot(im.to_f64().value());
+        if !size.is_finite() || size > 1e-12 {
+            return Ok(None);
+        }
+    }
+    Ok(Some(generic))
 }
 
 /// The antiderivative on its branch of the range (`_prepared`).

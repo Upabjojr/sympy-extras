@@ -146,6 +146,19 @@ CASES: list[tuple[str, ...]] = [
     ('integral', 'abs(x - 1)', 'x', '0', '3'),
     ('pv', 'abs(x - 1)', 'x', '0', '3'),
     ('fp', 'abs(x - 1)', 'x', '0', '3'),
+    # the integral functions by parts with a parameter (test_removable_and_isolated.py)
+    ('antiderivative', 'exp(a*t)*log(t)', 't'),
+    ('antiderivative', 'Ei(a*t)', 't'),
+    ('antiderivative', 't*Ei(a*t)', 't'),
+    ('antiderivative', 'Si(a*t)', 't'),
+    ('antiderivative', 'Ci(a*t)', 't'),
+    ('antiderivative', 'Shi(a*t)', 't'),
+    ('antiderivative', 'exp(2*t)*Ei(a*t)', 't'),
+    ('continuous', 'Ei(a*t)', 't', '1'),
+    ('continuous', 'Si(a*t)', 't', '0'),
+    ('limit', 't*Ei(a*t) - exp(a*t)/a', 't', '1', '-'),
+    ('limit', 'Ei(t)', 't', '2', '+'),
+    ('integral', 'Ei(a*x)', 'x', '1', '2'),
 ]
 
 

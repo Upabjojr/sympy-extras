@@ -548,7 +548,11 @@ fn grows_like_a_pole_with(g: &Basic, x: &Basic, point: &Basic, right: bool, comp
     if infinite(point) || !crate::core::assumptions::is_number(point) {
         return Ok(false);
     }
-    let prec: usize = if complex_values { crate::numeric::dps_to_prec(30) } else { PREC };
+    let prec: usize = if complex_values {
+        crate::numeric::dps_to_prec(30)
+    } else {
+        PREC
+    };
     let mut sizes: Vec<f64> = Vec::new();
     for k in [3u32, 5, 7] {
         let h: Basic = Basic::from_rational(Rat::from_parts(
@@ -681,7 +685,10 @@ pub fn with(assumptions: &[Basic], extra: &[Basic]) -> Vec<Basic> {
 /// The regions of the parameters in which each branch of a `Piecewise`
 /// value is taken (`_branch_regions`).
 pub fn branch_regions(value: &Basic, parameters: &[Basic]) -> PolyResult<Vec<Basic>> {
-    Ok(branches(value, parameters)?.into_iter().map(|(region, _)| region).collect())
+    Ok(branches(value, parameters)?
+        .into_iter()
+        .map(|(region, _)| region)
+        .collect())
 }
 
 /// The regions of [`branch_regions`] with the values of their branches
@@ -1177,7 +1184,13 @@ fn parametric_polynomial_zeros(u: &Basic, x: &Basic) -> PolyResult<Option<Vec<Ba
         None => {
             let reals: Basic = crate::sets::sets::reals();
             let found = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
-                crate::assumptions::solve::solve(std::slice::from_ref(u), Some(std::slice::from_ref(x)), &[], Some(&reals), false)
+                crate::assumptions::solve::solve(
+                    std::slice::from_ref(u),
+                    Some(std::slice::from_ref(x)),
+                    &[],
+                    Some(&reals),
+                    false,
+                )
             });
             let found = match found {
                 Ok(found) => found,
@@ -5415,7 +5428,16 @@ impl crate::integrals::parametric::ParametricIntegrator for DefiniteIntegrator {
         b: &Basic,
         condition: &Basic,
     ) -> PolyResult<Option<bool>> {
-        verify_numerically(value, f, x, a, b, &with(&self.assumptions, std::slice::from_ref(condition)), 2, &[])
+        verify_numerically(
+            value,
+            f,
+            x,
+            a,
+            b,
+            &with(&self.assumptions, std::slice::from_ref(condition)),
+            2,
+            &[],
+        )
     }
 }
 
@@ -5584,12 +5606,72 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         None,
         true,
         None,
-        false,
+        true,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
-    value
+    exhausted_by_points(&value?, assumptions)
+}
+
+/// The cases after the isolated values which may exhaust the others
+/// together (`_EXHAUSTING_CASES`).
+const EXHAUSTING_CASES: usize = 4;
+
+/// A value whose cases are isolated values of the parameters (`Eq(p, v)`)
+/// followed by a case whose condition holds everywhere else under the
+/// assumptions (or a few cases whose conditions do together), with that
+/// case as the last one, without a condition, and the cases after it (the
+/// unevaluated integral) left out: `Piecewise((0, Eq(a, 0)), (v, a**(-2) >
+/// 0), (Integral(...), True))` for a real `a` is `Piecewise((0, Eq(a, 0)),
+/// (v, True))` (`_exhausted_by_points`).
+fn exhausted_by_points(value: &Basic, assumptions: &[Basic]) -> R {
+    if !matches!(value.head(), Head::Piecewise) {
+        return Ok(value.clone());
+    }
+    let pairs_found: Vec<(Basic, Basic)> = pairs(value);
+    let mut points: Vec<Basic> = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, (e, condition)) in pairs_found.iter().enumerate() {
+        if is_true_b(condition) {
+            return Ok(value.clone());
+        }
+        if start.is_none() && crate::special_values::condition_point(condition)?.is_some_and(|p| !p.is_empty()) {
+            points.push(condition.clone());
+            continue;
+        }
+        if points.is_empty() || !gives_a_value(e) {
+            return Ok(value.clone());
+        }
+        let first: usize = *start.get_or_insert(i);
+        if i - first >= EXHAUSTING_CASES {
+            return Ok(value.clone());
+        }
+        // (the cases together: b < 0 and b > 0 after Eq(b, 0))
+        let together: Basic = crate::core::logic::or_(
+            &pairs_found[first..=i]
+                .iter()
+                .map(|(_, c)| c.clone())
+                .collect::<Vec<Basic>>(),
+        );
+        let negated: Vec<Basic> = points.iter().map(crate::core::logic::not_).collect();
+        let under: Vec<Basic> = with(assumptions, &negated);
+        let verdict: Option<bool> =
+            match crate::timeout::attempt_within(Some(2.0), || crate::assumptions::ask::ask(&together, &under, None)) {
+                Ok(found) => found.flatten(),
+                Err(PolyError::Type(_)) => None,
+                Err(e) => return Err(e),
+            };
+        if verdict == Some(true) {
+            let mut kept: Vec<Basic> = pairs_found[..i]
+                .iter()
+                .map(|(v, c)| crate::functions::elementary::piecewise::expr_cond_pair(v, c))
+                .collect();
+            kept.push(crate::functions::elementary::piecewise::expr_cond_pair(e, &true_b()));
+            return Ok(crate::functions::elementary::piecewise::piecewise_node(kept));
+        }
+    }
+    Ok(value.clone())
 }
 
 trait NanCheck {
@@ -5711,9 +5793,89 @@ pub fn conditional_integral(
     regularize: bool,
 ) -> OptCV {
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
+    let special: bool = principal_value || finite_part || regularize;
+    if !special {
+        if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(rooted));
+        }
+    }
+    let mut found: Option<ConditionalValue> =
+        conditional_integral_on_range(&f, x, &a, &b, assumptions, principal_value, finite_part, regularize)?;
+    let symbolic_ends: bool = !a.free_symbols().is_empty() || !b.free_symbols().is_empty();
+    let checked: bool = symbolic_ends
+        && !special
+        && crate::settings::settings().numerical_checks
+        && real_bounds(&a, &b)
+        && !nested_complex_powers(&f);
+    if !found.as_ref().is_some_and(|value| is_true_b(&value.condition)) && checked {
+        // ends with parameters, where the methods have no value: the regions of the space of the parameters of
+        // the integrand and of the ends (the bug: 1/(t**2 - a) over (0, b) came back unevaluated; the pole
+        // sqrt(a) lies in the range, where the integral diverges, for b**2 >= a > 0 only); or have one under a
+        // condition, which leaves out the walls where a singularity is at an end: the cases of the regions come
+        // first, and the value of the methods where they claim nothing (the bug: 1/sqrt(t - a) over (0, b) had
+        // its value for Ne(a, 0) & Ne(a, b) alone, and the unevaluated integral at a = 0 and a = b, where the
+        // singularity is integrable and the same formula holds)
+        if let Some(mut regions) = parameter_cases::parameter_regions(&f, x, &a, &b, assumptions, true)? {
+            let first: Option<ConditionalValue> = regions.complete(&mut || Ok(None))?;
+            found = parameter_cases::cases_before(first, found)?;
+        }
+    } else if found.as_ref().is_some_and(|value| value.cases().is_none()) && checked {
+        // a value of the methods for every value of the parameters of the ends: checked in each region of their
+        // space, the samples of the other checks falling in some of them only, and replaced by the cases of the
+        // regions when one refutes it (the bug: log(t) over (0, b) with a real b was b*log(Abs(b)) - b, the
+        // integral of log(Abs(t)), which lacks I*pi*b for b < 0; log(b - t) over (0, b) was b*(log(-b) - 1 -
+        // I*pi), right for b > 0 alone)
+        if let Some(mut regions) = parameter_cases::parameter_regions(&f, x, &a, &b, assumptions, true)? {
+            let value: Basic = found.as_ref().expect("found").value.clone();
+            if regions.refutes(&value)? {
+                let kept: Option<ConditionalValue> = found.clone();
+                found = regions.complete(&mut || Ok(kept.clone()))?;
+            }
+        }
+    }
+    if !special {
+        found = parameter_cases::with_removable_singularities(found, &f, x, &a, &b, assumptions)?;
+    }
+    if let Some(value) = &found {
+        if !is_true_b(&value.condition)
+            && value.cases().is_none()
+            && has_head(&value.condition, &|h| matches!(h, Head::Function(Function::Arg)))
+        {
+            // a condition on an argument which the last method leaves as it is, in its real form under the
+            // assumptions (Abs(arg(a**(-2))) <= 0 for a real a is a**(-2) > 0)
+            let condition: Basic = value.condition.clone();
+            let settled: Option<Basic> = crate::timeout::attempt_within(Some(2.0), || {
+                crate::integrals::conditions::decide(&condition, assumptions)
+            })?
+            .flatten();
+            if let Some(settled) = settled {
+                found = Some(ConditionalValue::new(value.value.clone(), settled));
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// [`conditional_integral`] by the methods on the range as it is given, the
+/// equalities of the assumptions applied (`_conditional_integral`).
+#[allow(clippy::too_many_arguments)]
+fn conditional_integral_on_range(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    principal_value: bool,
+    finite_part: bool,
+    regularize: bool,
+) -> OptCV {
+    let (f, a, b) = (f.clone(), a.clone(), b.clone());
     let integrator: Integrator = Integrator::new(assumptions, true, principal_value, finite_part, regularize, true);
     if !real_bounds(&a, &b) || nested_complex_powers(&f) {
         return integrator.last(&f, x, &a, &b, 0);
+    }
+    if a == b {
+        return Ok(Some(ConditionalValue::new(Basic::zero(), true_b())));
     }
     let mut computed: Option<Option<ConditionalValue>> = None;
     let mut generic = || -> OptCV {
@@ -5733,8 +5895,16 @@ pub fn conditional_integral(
     // case on the line of the parameter, cut where a singularity enters or leaves the range (the bug: 1/(t**2 -
     // a) over (0, 1) had the value for a < 0 only, and was left unevaluated for a > 1, where it converges)
     let special: bool = principal_value || finite_part || regularize;
-    let mut line: Option<parameter_cases::ParameterCases> =
-        if special { None } else { parameter_cases::parameter_cases(&f, x, &a, &b, assumptions)? };
+    if !special {
+        if let Some(mapped) = cosine_cases(&f, x, &a, &b, assumptions)? {
+            return Ok(Some(mapped));
+        }
+    }
+    let mut line: Option<parameter_cases::ParameterCases> = if special {
+        None
+    } else {
+        parameter_cases::parameter_cases(&f, x, &a, &b, assumptions)?
+    };
     if let Some(cases) = line.as_mut() {
         if cases.admissible.len() > 1 {
             if let Some(completed) = cases.complete(&mut generic)? {
@@ -5748,7 +5918,7 @@ pub fn conditional_integral(
     let regions: Option<parameter_cases::ParameterRegions> = if line.is_some() || special {
         None
     } else {
-        parameter_cases::parameter_regions(&f, x, &a, &b, assumptions)?
+        parameter_cases::parameter_regions(&f, x, &a, &b, assumptions, false)?
     };
     if let Some(mut regions) = regions {
         if crate::settings::settings().numerical_checks {
@@ -5796,6 +5966,53 @@ pub fn conditional_integral(
         }
     }
     Ok(found)
+}
+
+/// A function of `cos(x)` alone with parameters under a square root, over a
+/// range within `[0, pi]` at whose ends the cosine is rational, as the
+/// algebraic integral in `u = cos(x)` ([`crate::integrals::elliptic::cosine_substitution`]),
+/// whose cases on the line of the parameter are those of the position of the
+/// zeros of the radicand against the range (the bug: `1/sqrt(a - cos(t))`
+/// over `(0, pi)` had the value for `a > 1` alone, where the radicand is
+/// positive; for `-1 < a < 1` it changes its sign at `acos(a)` and the
+/// integral is complex, for `a < -1` it is negative). `None` when the
+/// integrand is of another kind or the algebraic integral has no value
+/// (`_cosine_cases`).
+fn cosine_cases(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> OptCV {
+    let half_root = |node: &Basic| {
+        node.is_pow()
+            && node.args()[1].is_number_node()
+            && node.args()[1]
+                .as_rational()
+                .is_some_and(|r| crate::numbers::denom(r) == Int::from(2))
+            && node.has(x)
+    };
+    if !has_function(f, &[Function::Cos])
+        || f.free_symbols().iter().all(|s| s == x)
+        || !f.preorder().iter().any(half_root)
+    {
+        return Ok(None);
+    }
+    let Some((h, u, lower, upper)) = crate::integrals::elliptic::cosine_substitution(f, x, a, b, assumptions)? else {
+        return Ok(None);
+    };
+    let rational = |e: &Basic| e.is_number_node() && e.as_rational().is_some();
+    if !rational(&lower) || !rational(&upper) {
+        return Ok(None);
+    }
+    let Some(mut line) = parameter_cases::parameter_cases(&h, &u, &lower, &upper, assumptions)? else {
+        return Ok(None);
+    };
+    if line.admissible.len() < 2 {
+        return Ok(None);
+    }
+    let Some(value) = line.complete(&mut || Ok(None))? else {
+        return Ok(None);
+    };
+    if value.value.has(&u) || value.condition.has(&u) || is_unevaluated(&value.value) {
+        return Ok(None);
+    }
+    Ok(Some(value))
 }
 
 /// The condition on the parameters which keeps out of `[a, b]` the
@@ -5887,8 +6104,9 @@ fn pole_guard(
 /// when the assumptions refute it (`_guarded`).
 fn guarded(found: Option<ConditionalValue>, guard: &Basic, assumptions: &[Basic]) -> OptCV {
     let Some(found) = found else { return Ok(None) };
-    let infinite: bool =
-        has_head(&found.value, &|h| matches!(h, Head::Infinity | Head::ComplexInfinity | Head::NaN));
+    let infinite: bool = has_head(&found.value, &|h| {
+        matches!(h, Head::Infinity | Head::ComplexInfinity | Head::NaN)
+    });
     if is_true_b(guard) || infinite {
         return Ok(Some(found));
     }
@@ -5920,7 +6138,10 @@ fn refuted(
     }
     let plain: bool = is_true_b(&found.condition) && !has_head(&found.value, &|h| matches!(h, Head::Piecewise));
     let infinities: bool = has_head(&found.value, &|h| {
-        matches!(h, Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN)
+        matches!(
+            h,
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
     });
     if plain && (!continued || infinities) {
         return Ok(false);
@@ -5929,9 +6150,10 @@ fn refuted(
         return Ok(false);
     }
     let under: Vec<Basic> = with(assumptions, std::slice::from_ref(&found.condition));
-    let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / if plain { 8.0 } else { 4.0 });
-    let verdict = crate::timeout::attempt_within(budget, || {
-        verify_numerically(&found.value, f, x, a, b, &under, 2, &[])
-    })?;
+    let budget: Option<f64> = crate::settings::settings()
+        .timeout
+        .map(|t| t / if plain { 8.0 } else { 4.0 });
+    let verdict =
+        crate::timeout::attempt_within(budget, || verify_numerically(&found.value, f, x, a, b, &under, 2, &[]))?;
     Ok(verdict == Some(Some(false)))
 }

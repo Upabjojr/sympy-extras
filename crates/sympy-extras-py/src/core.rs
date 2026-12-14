@@ -7873,7 +7873,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (integral | pv | fp, f, x, a, b) -> the value or NONE; (antiderivative, f, x); (singularities, f, x)
             // and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
             // (select, F, x, a, b); (generic, F, x); (continuous, F, x, p); (limit, F, x, p, dir);
-            // (cancelled, F, x); (real_logs, F, x)
+            // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x)
             use sympy_extras_core::integrals::antiderivative as ad;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -7908,7 +7908,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "generic" => ad::generic_antiderivative(&a[1], &a[2]).map_err(e)?,
-                "continuous" => b(ad::continuous_at(&a[1], &a[2], &a[3], &[]).map_err(e)?),
+                "continuous" => b(ad::continuous_at(&a[1], &a[2], &a[3], &[], false).map_err(e)?),
+                "continuous_generic" => b(ad::continuous_at(&a[1], &a[2], &a[3], &[], true).map_err(e)?),
                 "limit" => ad::one_sided_limit(&a[1], &a[2], &a[3], &a[4].to_string(), &[])
                     .map_err(e)?
                     .unwrap_or_else(none),
@@ -8076,6 +8077,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 },
                 "radicand" => match el::radicand(&a[1], &a[2]).map_err(e)? {
                     Some((r, p, x)) => tuple(vec![r, p, x]),
+                    None => none(),
+                },
+                // ("cosine", f, x, a, b, facts) -> Tuple(h, u, lower, upper) | NONE
+                "cosine" => match el::cosine_substitution(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
+                    Some((h, u, lower, upper)) => tuple(vec![h, u, lower, upper]),
                     None => none(),
                 },
                 _ => {

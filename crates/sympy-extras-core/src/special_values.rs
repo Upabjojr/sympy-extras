@@ -260,7 +260,7 @@ fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Ba
             // the logarithmic singularity at 0 (the bug: Ei(a) - Ei(2*a) + log(2), the value of
             // Integral((exp(a*t) - exp(2*a*t))/t, (t, 0, 1)), had no case at a = 0, where it is nan)
             Head::Function(Function::Ei | Function::Ci | Function::Chi) => push(node.args()[0].clone()),
-            Head::Function(Function::Expint) => push(node.args()[1].clone()),
+            Head::Function(Function::Expint) if node.args().len() == 2 => push(node.args()[1].clone()),
             Head::Function(Function::LogIntegral) => push(crate::core::add::sub(&node.args()[0], &Basic::one())?),
             _ => {}
         }

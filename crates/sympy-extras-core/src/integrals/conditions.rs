@@ -292,6 +292,28 @@ pub fn real_form(condition: &Basic, assumptions: &[Basic]) -> R {
     let e: Basic = lhs.args()[0].args()[0].clone();
     let bound: Basic = condition.args()[1].clone();
     let pi: Basic = Basic::pi();
+    if bound == int(0) {
+        // |arg e| <= 0: the argument is zero, e is positive (the bug: the condition Abs(arg(a**(-2))) <= 0 of the
+        // Meijer G-function theorems was left as it was for a real a, and a positive one)
+        if op == Some(RelOp::Lt) {
+            return Ok(boolean(false));
+        }
+        if is(&e, Predicate::positive) == Some(true) {
+            return Ok(boolean(true));
+        }
+        if positive(&e, assumptions)? {
+            // (positive wherever it is defined and not zero)
+            let mut parts: Vec<Basic> = Vec::new();
+            for u in vanishing_factors(&e, assumptions)? {
+                parts.push(rl::ne(&u, &int(0))?);
+            }
+            return Ok(and_(&parts));
+        }
+        if is_real(&e, assumptions)? {
+            return rl::gt(&e, &int(0));
+        }
+        return Ok(condition.clone());
+    }
     let bound_positive: bool = is(&bound, Predicate::positive) == Some(true);
     if bound_positive && positive(&e, assumptions)? {
         return Ok(boolean(true));
@@ -328,6 +350,44 @@ pub fn real_form(condition: &Basic, assumptions: &[Basic]) -> R {
         }
     }
     Ok(condition.clone())
+}
+
+/// The factors of a product which [`positive`] takes for positive at whose
+/// zeros it is zero or undefined: the bases of the even powers of real
+/// numbers and the arguments of the absolute values, those which are not
+/// known to be nonzero (`_vanishing_factors`).
+fn vanishing_factors(e: &Basic, assumptions: &[Basic]) -> PolyResult<Vec<Basic>> {
+    if e.is_mul() {
+        let mut found: Vec<Basic> = Vec::new();
+        for factor in e.args() {
+            for u in vanishing_factors(factor, assumptions)? {
+                if !found.contains(&u) {
+                    found.push(u);
+                }
+            }
+        }
+        return Ok(found);
+    }
+    if e.is_pow() {
+        let base: &Basic = &e.args()[0];
+        if positive(base, assumptions)? {
+            return vanishing_factors(base, assumptions);
+        }
+        return Ok(if is(base, Predicate::nonzero) == Some(true) {
+            Vec::new()
+        } else {
+            vec![base.clone()]
+        });
+    }
+    if matches!(e.head(), Head::Function(Function::Abs)) {
+        let inner: &Basic = &e.args()[0];
+        return Ok(if is(inner, Predicate::nonzero) != Some(true) {
+            vec![inner.clone()]
+        } else {
+            Vec::new()
+        });
+    }
+    Ok(Vec::new())
 }
 
 /// Whether `e` is positive under the assumptions, factor by factor
@@ -535,8 +595,11 @@ pub fn satisfiable_region(symbols: &[Basic], assumptions: &[Basic]) -> PolyResul
     }
     // beyond the solver: a statement which the others refute (s**2/Abs(k**2) <= 1 under k > 0, s > k)
     for (i, statement) in assumptions.iter().enumerate() {
-        let others: Vec<Basic> =
-            assumptions[..i].iter().chain(assumptions[i + 1..].iter()).cloned().collect();
+        let others: Vec<Basic> = assumptions[..i]
+            .iter()
+            .chain(assumptions[i + 1..].iter())
+            .cloned()
+            .collect();
         let verdict = crate::timeout::attempt_within(Some(EXACT_SECONDS), || ask(statement, &others, None))?;
         if verdict == Some(Some(false)) {
             return Ok(Some(false));
@@ -586,7 +649,12 @@ fn breakpoints(statements: &[Basic]) -> Vec<Rat> {
                 continue;
             }
             let written: Rat = number.clone();
-            for v in [written.clone(), -written.clone(), Rat::ONE / written.clone(), -(Rat::ONE / written)] {
+            for v in [
+                written.clone(),
+                -written.clone(),
+                Rat::ONE / written.clone(),
+                -(Rat::ONE / written),
+            ] {
                 if !found.contains(&v) {
                     found.push(v);
                 }
