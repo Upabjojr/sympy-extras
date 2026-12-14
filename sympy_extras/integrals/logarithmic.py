@@ -65,7 +65,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, abs_
 from sympy_extras.functions.elementary.exponential import Log, exp, log
 from sympy_extras.functions.elementary.trigonometric import Atan, atan
-from sympy_extras.functions.special.zeta_functions import polylog
+from sympy_extras.functions.special.zeta_functions import PolyLog, polylog
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, factor_list
@@ -449,11 +449,11 @@ def logarithm_power_times_rational(f: Expr, x: Symbol) -> Optional[Expr]:
 
 
 def _distributed(term: Expr, x: Symbol) -> list[Expr]:
-    """The term as a list of products without a sum of logarithms or
-    arctangents of ``x`` among their factors."""
+    """The term as a list of products without a sum of logarithms,
+    arctangents or polylogarithms of ``x`` among their factors."""
     factors = Mul.make_args(term)
     for i, factor in enumerate(factors):
-        if isinstance(factor, Add) and factor.has(x) and factor.has(Log, Atan):
+        if isinstance(factor, Add) and factor.has(x) and factor.has(Log, Atan, PolyLog):
             rest = Mul(*(factors[:i] + factors[i + 1:]))
             found: list[Expr] = []
             for part in factor.args:
@@ -559,22 +559,96 @@ def _generic_sign(z: Expr, sample: Sample) -> Optional[int]:
     return None
 
 
+#: the expansion of a factor at infinity: the coefficients of the powers
+#: of ``log(x)``, up to terms which vanish there
+_LogPolynomial = dict[int, Expr]
+
+
+def _log_product(p: _LogPolynomial, q: _LogPolynomial) -> _LogPolynomial:
+    product: _LogPolynomial = {}
+    for i, c in p.items():
+        for j, d in q.items():
+            product[i + j] = product.get(i + j, S.Zero) + c * d
+    return product
+
+
+def _log_power(p: _LogPolynomial, n: int) -> _LogPolynomial:
+    power: _LogPolynomial = {0: S.One}
+    for _ in range(n):
+        power = _log_product(power, p)
+    return power
+
+
+def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[_LogPolynomial]:
+    """The expansion at ``oo`` of a logarithm of a polynomial (or of its
+    absolute value), of a dilogarithm or a trilogarithm of a polynomial,
+    of an arctangent of a polynomial of degree one, or of a positive
+    integer power of one of them, in powers of ``log(x)`` up to terms
+    which vanish; ``None`` for another factor."""
+    if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p > 0:
+        base = _expansion_at_infinity(factor.base, x, sample)
+        return None if base is None else _log_power(base, int(factor.exp.p))
+    if isinstance(factor, Log):
+        argument = factor.args[0]
+        absolute = isinstance(argument, Abs)
+        inner = argument.args[0] if absolute else argument
+        top = _leading(inner, x) if isinstance(inner, Expr) else None
+        if top is None or top[1] < 1:
+            return None
+        return {1: Integer(top[1]), 0: log(abs_(top[0]) if absolute else top[0])}
+    if isinstance(factor, PolyLog):
+        order, argument = factor.args[0], factor.args[1]
+        top = _leading(argument, x) if isinstance(argument, Expr) else None
+        if top is None or top[1] < 1 or order not in (Integer(2), Integer(3)):
+            return None
+        # the inversion formulas, Li_s(1/u) vanishing at infinity: with
+        # w = log(-u), the principal value, which is log(-c) + n*log(x)
+        # for u ~ c*x**n and a positive x, whatever the argument of c,
+        #     Li_2(u) = -pi**2/6 - w**2/2 - Li_2(1/u),
+        #     Li_3(u) = -pi**2*w/6 - w**3/6 + Li_3(1/u)
+        # off the segment [0, 1] (on u > 1 the values of the principal
+        # branches, continuous from below, on both sides)
+        w: _LogPolynomial = {1: Integer(top[1]), 0: log(-top[0])}
+        if order == 2:
+            square = _log_power(w, 2)
+            inverted: _LogPolynomial = {k: -c / 2 for k, c in square.items()}
+            inverted[0] = inverted.get(0, S.Zero) - pi**2 / 6
+            return inverted
+        cube = _log_power(w, 3)
+        inverted = {k: -c / 6 for k, c in cube.items()}
+        for k, c in w.items():
+            inverted[k] = inverted.get(k, S.Zero) - pi**2 * c / 6
+        return inverted
+    if isinstance(factor, Atan):
+        argument = factor.args[0]
+        top = _leading(argument, x) if isinstance(argument, Expr) else None
+        if top is None or top[1] != 1:
+            return None
+        z = top[0]
+        sign = _generic_sign(z, sample)
+        return {0: pi / 2 * (z / sqrt(z**2) if sign is None else sign)}
+    return None
+
+
 def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Expr]:
     """The limit at ``oo`` of a sum of rational functions of ``x`` times
-    at most one logarithm of a polynomial (or of its absolute value) or
-    one arctangent of a polynomial of degree one, such as the
-    antiderivatives of this module, with parameters in the coefficients:
-    ``log(D) = n*log(x) + log(A) + o(1)`` for ``D`` of degree ``n`` and
-    leading coefficient ``A``, the coefficients of ``log(x)`` must cancel
-    and the constants are summed. ``None`` when the limit is not finite
-    or ``F`` is of another shape. The limit of ``atan(z*x + w)`` is
-    ``pi/2`` times the sign of ``z``: read at the ``sample`` of the
-    parameters when one is given, and otherwise with the square roots
-    taken positive, the generic value: the result is a candidate for the
-    callers, which check it against the quadrature.
+    logarithms of polynomials (or of their absolute values), dilogarithms
+    and trilogarithms of polynomials and arctangents of polynomials of
+    degree one, such as the antiderivatives of this module, with
+    parameters in the coefficients: ``log(D) = n*log(x) + log(A) + o(1)``
+    for ``D`` of degree ``n`` and leading coefficient ``A``, the
+    polylogarithms by their inversion formulas (``polylog(2, u) =
+    -pi**2/6 - log(-u)**2/2 - polylog(2, 1/u)``), the coefficients of the
+    powers of ``log(x)`` must cancel and the constants are summed.
+    ``None`` when the limit is not finite or ``F`` is of another shape.
+    The limit of ``atan(z*x + w)`` is ``pi/2`` times the sign of ``z``:
+    read at the ``sample`` of the parameters when one is given, and
+    otherwise with the square roots taken positive, the generic value:
+    the result is a candidate for the callers, which check it against
+    the quadrature.
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.functions import log, atan
+    >>> from sympy_extras.functions import log, atan, polylog
     >>> from sympy_extras.integrals.logarithmic import limit_at_infinity
     >>> x = symbols('x')
     >>> s = symbols('s', positive=True)
@@ -582,56 +656,38 @@ def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Exp
     log(s)/2 + pi/2
     >>> limit_at_infinity(log(x + 1), x) is None
     True
+    >>> limit_at_infinity(log(x)*log(x + 1) + polylog(2, -x) - log(x)*log(1 + x/s) - polylog(2, -x/s), x)
+    log(1/s)**2/2
     """
-    constant: Expr = S.Zero
-    logarithmic: Expr = S.Zero
+    total: _LogPolynomial = {}
     for outer in Add.make_args(F):
         for term in _distributed(outer, x):
             if not term.has(x):
-                constant = constant + term
+                total[0] = total.get(0, S.Zero) + term
                 continue
-            special = [factor for factor in Mul.make_args(term) if isinstance(factor, (Log, Atan)) and factor.has(x)]
-            if len(special) > 1:
-                return None
-            R = term / special[0] if special else term
-            if R.has(Log, Atan) and R.has(x) and not R.is_rational_function(x):
-                return None
-            if not R.is_rational_function(x):
-                return None
+            R: Expr = S.One
+            expansion: _LogPolynomial = {0: S.One}
+            for factor in Mul.make_args(term):
+                if not factor.has(x) or factor.is_rational_function(x):
+                    R = R * factor
+                    continue
+                expanded = _expansion_at_infinity(factor, x, sample)
+                if expanded is None:
+                    return None
+                expansion = _log_product(expansion, expanded)
             growth = _growth(R, x)
             if growth is None:
                 return None
             c, n = growth
             if n > 0:
                 return None
-            if not special:
-                if n == 0:
-                    constant = constant + c
-                continue
-            node = special[0]
-            argument = node.args[0]
-            if not isinstance(argument, Expr):
-                return None
-            if isinstance(node, Log):
-                absolute = isinstance(argument, Abs)
-                inner = argument.args[0] if absolute else argument
-                top = _leading(inner, x) if isinstance(inner, Expr) else None
-                if top is None or top[1] < 1:
-                    return None
-                if n == 0:
-                    logarithmic = logarithmic + c * top[1]
-                    constant = constant + c * log(abs_(top[0]) if absolute else top[0])
-                continue
-            top = _leading(argument, x)
-            if top is None or top[1] != 1:
-                return None
             if n == 0:
-                z = top[0]
-                sign = _generic_sign(z, sample)
-                constant = constant + c * pi / 2 * (z / sqrt(z**2) if sign is None else sign)
-    if _vanishes(logarithmic, sample) is not True:
-        return None
-    return constant
+                for k, coefficient in expansion.items():
+                    total[k] = total.get(k, S.Zero) + c * coefficient
+    for k, coefficient in total.items():
+        if k > 0 and _vanishes(coefficient, sample) is not True:
+            return None
+    return total.get(0, S.Zero)
 
 
 def limit_at_point(F: Expr, x: Symbol, point: Expr, direction: str, sample: Sample = None) -> Optional[Expr]:

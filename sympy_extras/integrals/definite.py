@@ -1090,7 +1090,7 @@ class _ParameterCases(_Timed):
             return None
         budget = self._budget(8)
         start = clock()
-        F = self._attempt(lambda: antiderivative(g, self.x, None, False, self._bounded()))
+        F = self._attempt(lambda: antiderivative(g, self.x, None))
         if F is None and budget is not None and (clock() - start) / settings.time_scale > 0.8 * budget:
             self._slow = True
         return _usable_antiderivative(F, g)
@@ -1102,13 +1102,8 @@ class _ParameterCases(_Timed):
         from .antiderivative import antiderivative
         if not self._shared:
             self._shared.append(_usable_antiderivative(
-                self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions, False, self._bounded()), 4),
-                self.f))
+                self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions), 4), self.f))
         return self._shared[0]
-
-    def _bounded(self) -> bool:
-        """Whether both ends of the range are finite."""
-        return not any(end in (oo, -oo) for end in (self.a, self.b))
 
     def _has_half_powers(self) -> bool:
         return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2
@@ -2013,8 +2008,7 @@ class _ParameterRegions(_Timed):
             F = logarithm_times_rational(self.f, self.x, values)
         if F is None:
             if not self._shared:
-                self._shared.append(antiderivative(self.f, self.x, self.assumptions, False,
-                                                   not any(end in (oo, -oo) for end in (self.a, self.b))))
+                self._shared.append(antiderivative(self.f, self.x, self.assumptions))
             F = self._shared[0]
         return _usable_antiderivative(F, self.f)
 
@@ -4694,7 +4688,7 @@ class _Integrator:
         if not cases:
             return None
         # the antiderivative once for every case (its limits differ)
-        known = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
+        known = antiderivative(f, x, self.assumptions)
         budget = None if settings.timeout is None else settings.timeout / 4
         results: list[tuple[Boolean, Expr]] = []
         for condition, inside, reversed_ in cases:
@@ -5193,7 +5187,7 @@ class _Integrator:
         from .antiderivative import antiderivative, generic_antiderivative
         if a.has(x) or b.has(x):
             return None
-        F = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
+        F = antiderivative(f, x, self.assumptions, False)
         if F is None:
             return None
         generic = generic_antiderivative(F, x)

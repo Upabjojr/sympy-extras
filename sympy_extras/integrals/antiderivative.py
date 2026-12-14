@@ -93,7 +93,7 @@ from sympy_extras.core.function import Application, count_ops, expand
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.logic import And, Boolean, Or, to_boolean, true
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import Integer, Rational, nan, oo, pi, zoo
+from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.singleton import S
@@ -106,6 +106,7 @@ from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Cot, Csc, Sec, Sin, Tan, cos, sin
 from sympy_extras.functions.special.delta_functions import Heaviside
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Erf, ShiNode, SiNode, erf
+from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Intersection, Reals, Set, Union
 from sympy_extras.settings import settings
@@ -155,8 +156,7 @@ def _budget(share: int) -> Optional[float]:
     return None if settings.timeout is None else settings.timeout / share
 
 
-def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bool = False,
-                   bounded: bool = True) -> Optional[Expr]:
+def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bool = False) -> Optional[Expr]:
     """An antiderivative of ``f`` by the radical table, by :func:`elementary_antiderivative`
     for a polynomial in elementary functions, and by the verified methods
     of :mod:`.indefinite` otherwise, under an eighth of the time limit;
@@ -165,12 +165,7 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     (``1/(cosh(n*t)**2 + 1)`` has an antiderivative for ``n > 0``, none
     that checks for a general ``n``). With ``late`` the heuristic methods
     are tried instead, under a quarter of the time limit (the second pass
-    of the definite driver, after its slow methods). ``bounded`` says
-    that the antiderivative is for a range with finite ends: the
-    polylogarithms of a logarithm over linear factors
-    (:func:`.logarithmic.logarithm_power_times_rational`) are offered
-    then only, their limits at infinity, which need the inversion
-    formulas, not being found.
+    of the definite driver, after its slow methods).
 
     The radical table, :func:`elementary_antiderivative` and
     :mod:`.indefinite` are native; the last methods of :mod:`.indefinite`
@@ -227,11 +222,8 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
         # a power of a logarithm of a linear function times a rational
         # function with simple poles: polylogarithms (the bug:
         # log(t)/(t**2 - 1) over (1, 2) and over (0, 2) came back
-        # unevaluated, no method having its antiderivative); not for an
-        # infinite end (the bug it would make: log(t)/((t + a)*(t + 1))
-        # over (0, oo) lost its value log(a)**2/(2*(a - 1)), the cells
-        # spending their time on the limits of the dilogarithms at oo)
-        found = logarithm_power_times_rational(f, x) if bounded else None
+        # unevaluated, no method having its antiderivative)
+        found = logarithm_power_times_rational(f, x)
         if found is not None:
             return found
     # the exact typed methods of indefinite integration in their order
@@ -905,7 +897,19 @@ def one_sided_limit(F: Expr, x: Symbol, point: Expr, direction: str,
     >>> one_sided_limit(sin(x), x, oo, '-') is None
     True
     """
-    if point == oo or point == -oo:
+    if point == oo and F.has(PolyLog) and not F.has(I) \
+            and all(s.is_extended_real is True for s in F.free_symbols - {x}):
+        # polylogarithms at infinity, which the limits do not expand: the
+        # inversion formulas (the bug: log(t + 1)/((t + 1)*(t + 2)) over
+        # (0, oo), pi**2/12, came back unevaluated, its antiderivative
+        # log(t + 1)**2/2 - log(t + 1)*log(t + 2) - polylog(2, -t - 1)
+        # having no limit); with real coefficients, so that no argument
+        # tends to a cut from a side its lower terms choose
+        from .logarithmic import limit_at_infinity
+        value = limit_at_infinity(F, x)
+        if value is None:
+            value = attempt(lambda: limit(F, x, point, assumptions=assumptions), settings.timeout, native=True)
+    elif point == oo or point == -oo:
         value = attempt(lambda: limit(F, x, point, assumptions=assumptions), settings.timeout, native=True)
     elif not point.is_number and continuous_at(F, x, point, assumptions):
         # a symbolic point at which F is continuous: its value there,
@@ -996,7 +1000,7 @@ def _prepared(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, la
     elif step is not None:
         F = step(f, x, assumptions, late)
     else:
-        F = antiderivative(f, x, assumptions, late, not any(end in (oo, -oo) for end in (a, b)))
+        F = antiderivative(f, x, assumptions, late)
     if F is None:
         return None
     F = cancelled_logarithms(F, x)
