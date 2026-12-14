@@ -4152,6 +4152,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Wrong sign**: `limit(exp(x)*gamma(-1/3), x, oo)` was `oo` (SymPy 1.14
+  too): a constant gamma function was rewritten `exp(loggamma(-1/3))`
+  for Gruntz's algorithm, where an exponential counts as positive, and
+  `gamma(-1/3)` is -4.06. A gamma function of a constant which is not
+  known to be positive stays as it is; the limit is `-oo`.
+- `limit(hyper((-1/3,), (x,), x), x, oo)` stayed a `Limit`: Kummer's
+  function with its lower parameter and its argument tending to
+  infinity has the three equivalents of a positive upper parameter for
+  a negative one which is not an integer too (`0` here,
+  `2**(-7/6)*gamma(-1/6)/gamma(-1/3)` after the division by
+  `x**(-1/6)`; `limit(hyper((-1/3,), (x,), 2*x), x, oo)` is `-oo`, the
+  sign of `1/gamma(a)`). Checked against `mpmath.hyp1f1` up to
+  `x = 25600`.
 - `sympy_extras.assumptions.limits.limit`: **a comparison of a parameter
   with a number other than 0 reaches the core**. `limit(polylog(a, x), x,
   1, '-')` stayed a `Limit` (the core asks for the sign of `re(a) - 1`,

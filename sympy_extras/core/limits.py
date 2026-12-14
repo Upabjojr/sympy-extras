@@ -921,7 +921,8 @@ def _moving_gamma_equivalent(f: Expr, z: Symbol, z0: Expr, dir: str, with_gamma:
         if len(f.ap) != 1 or len(f.bq) != 1:
             return None
         top = f.ap[0]
-        if not isinstance(top, Integer) and not top.free_symbols and top.is_positive is True:
+        if not top.free_symbols and (top.is_positive is True and not isinstance(top, Integer)
+                                     or top.is_negative is True and top.is_integer is False):
             return _moving_kummer_equivalent(top, f.bq[0], f.argument, z, z0, dir)
         if not isinstance(top, Integer) or not 1 <= top.p <= 32:
             return None
@@ -1015,11 +1016,26 @@ def _moving_kummer_equivalent(a: Expr, b: Expr, w: Expr, z: Symbol, z0: Expr, di
     gamma(1/3)*x**(1/6)`` (its limit at infinity stayed unevaluated).
     ``None`` when ``sigma`` is not found.
 
+    A negative number ``a`` which is not an integer has the same three
+    equivalents: they are analytic in ``a`` (the second one is
+    ``b**(a/2)*exp(sigma**2/4)*D(-a, -sigma)`` with the parabolic
+    cylinder function ``D``), and the relation between the functions
+    contiguous in ``a`` ([DLMF]_ 13.3.1), ``(b - a)*M(a - 1) = a*M(a + 1)
+    - (2*a - b + w)*M(a)``, carries them from ``a + 1`` and ``a + 2`` to
+    ``a`` wherever the equivalent found is not 0: the second one has
+    zeros in ``sigma`` for ``a < 0`` (``None`` at them), the third one
+    has the sign of ``1/gamma(a)``, and beside it the end ``t = 0`` gives
+    ``(b/(b - w))**a``, smaller by ``sigma**(2*a - 1)*exp(sigma**2/2)``.
+    ``hyper((-1/3,), (x,), x)`` is equivalent to ``2**(-7/6)*gamma(-1/6)/
+    gamma(-1/3)/x**(1/6)`` (checked against ``mpmath.hyp1f1`` like the
+    others).
+
     References
     ==========
 
-    .. [DLMF] NIST Digital Library of Mathematical Functions, 13.4.1, 13.8.
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 13.3.1, 13.4.1, 13.8.
     """
+    from sympy_extras._numeric import reliable_complex
     from sympy_extras.functions.elementary.exponential import exp, log
     from sympy_extras.functions.special.gamma_functions import gamma
     from sympy_extras.functions.special.hyper import hyper
@@ -1047,6 +1063,11 @@ def _moving_kummer_equivalent(a: Expr, b: Expr, w: Expr, z: Symbol, z0: Expr, di
     integral = 2**(half - 1)*(gamma(half)*hyper((half,), (one_half,), sigma**2/2)
                               + sqrt(Integer(2))*sigma*gamma(half + one_half)
                               * hyper((half + one_half,), (Rational(3, 2),), sigma**2/2))
+    if a.is_positive is not True:
+        # the integral is positive for a > 0; its continuation has zeros in sigma
+        value = reliable_complex(integral, 30)
+        if value is None or abs(value) < 1e-20:
+            return None
     return b**half*integral/gamma(a)
 
 
