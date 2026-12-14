@@ -280,7 +280,11 @@ the parameter (`x**3 + x + r`: the root is not a rational function of
 real line, and the value is written with the root as
 `IndexedRoot(r + x**3 + x, x, 0)`; the cases on the line of the root
 are intervals of the parameter (`r >= 0` and `r < 0` for
-`1/sqrt(x**3 + x + r)` over `(0, oo)`).
+`1/sqrt(x**3 + x + r)` over `(0, oo)`). A value of the parameter
+between two cases at which neither holds gets a case of its own from
+the integral at that number (`x/sqrt(x**3 + x + r)` over `(0, 1)` at
+`r = -2`, where the root is the end 1), and a value which holds off
+isolated points of its case leaves them out of its condition.
 
 A logarithm of a polynomial times a rational function with a rational
 antiderivative is integrated by parts onto a rational integrand, the
@@ -525,7 +529,21 @@ The driver tries, after the Mellin method and the residues:
   a cubic with a complex pair of roots and an end in a parameter is
   written with the amplitude `acos(...)` in `(0, pi)` (Byrd–Friedman
   240.00, 241.00), and a binomial cubic `x**3 - a` is reduced in each
-  cell of the line of `a` at its real cube root.
+  cell of the line of `a` at its real cube root. The constants of a
+  reduction are elements of a typed field
+  (`sympy_extras.integrals._ellipticfractions`: the rational numbers, a
+  number field, the number field of the real root of an irreducible
+  cubic, the rational functions of the parameters, with the square root
+  of the cosine map adjoined), in which the partial fractions are
+  computed: `sqrt(x**3 - 1/2)/(x + 2)**3` over `(1, oo)` takes seconds.
+  With the real root `r` of the cubic as a parameter in an interval with
+  rational ends, the positions of the poles and of the ends are decided
+  by the real roots of polynomials in `r` (`sign_on_interval`), and a
+  value which holds off isolated points comes with their condition:
+  `sqrt((x - r)*(x**2 + r*x + r**2))/(x + 2)**3` over `(1, oo)` has one
+  value for `0 < r < 1` and one for `-2 < r < 0` under `Ne(r, 1 -
+  sqrt(3))`. A pole of the prefactor whose mirror image under the
+  even-odd split lies in the range is not reduced (`r < -2` there).
 - **Elliptic kernels** (`sympy_extras.integrals.elliptickernels`):
   `p(x)*elliptic_k(c*x) + q(x)*elliptic_e(c*x)` with polynomials `p` and
   `q` over a finite range, from the antiderivative `A*K + B*E` with

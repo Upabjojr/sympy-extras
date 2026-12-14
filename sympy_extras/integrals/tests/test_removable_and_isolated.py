@@ -312,6 +312,39 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     value = definite_integral(1 / sqrt(first), (t, 0, oo))
     assert isinstance(value, Piecewise) and {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)} \
         == {a >= 0, a < 0}
+    # the bugs: t/sqrt(t**3 + t + a) over (0, 1) came back unevaluated
+    # (the reduction to Legendre's integrals with the root as the
+    # parameter did not end in the time of its cell); then, with the
+    # case Eq(r, 0) found on the line of the root, which no sample
+    # between the bounds of the cases confirms, it had no value at all;
+    # and a = -2, where the root is the end 1, had no case
+    value = definite_integral(t / sqrt(first), (t, 0, 1))
+    assert isinstance(value, Piecewise)
+    conditions = {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)}
+    assert eq(a, 0) in conditions and eq(a, -2) in conditions, conditions
+    for number in (Integer(10), Rational(10, 27), Integer(0), Rational(-5, 8), Integer(-2), Rational(-100, 27),
+                   Integer(-30)):
+        c = _float(number)
+        at_root = mpmath.findroot(lambda u: increasing(u, c), (-100, 100), solver='bisect')
+        nodes = [mpmath.mpf(0), mpmath.mpf(1)]
+        if 0 < at_root < 1:
+            nodes.insert(1, at_root)
+        expected = complex(mpmath.quad(lambda u: u / mpmath.sqrt(mpmath.mpc(increasing(u, c))), nodes))
+        found = _value_at(value, {a: number})
+        assert found is not None and abs(found - expected) < 1e-6, (number, found, expected)
+    # the bug: sqrt(t**3 + t + a)/(t + 3)**3 over (0, oo) came back
+    # unevaluated; the value of its case holds off the root -1 (a = 2),
+    # where the reduction sends the pole -3 to infinity: that point
+    # leaves the condition of the case and gets one of its own
+    value = definite_integral(sqrt(first) / (t + 3)**3, (t, 0, oo))
+    assert isinstance(value, Piecewise)
+    conditions = {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)}
+    assert eq(a, 2) in conditions, conditions
+    for number in (Rational(1, 2), Integer(0), Integer(2), Integer(3), Integer(29), Integer(30)):
+        c = _float(number)
+        expected = complex(mpmath.quad(lambda u: mpmath.sqrt(increasing(u, c)) / (u + 3)**3, [0, 1, 10, mpmath.inf]))
+        found = _value_at(value, {a: number})
+        assert found is not None and abs(found - expected) < 1e-6, (number, found, expected)
     # a cubic with three real roots for some values of the parameter, a
     # root which is a radical of it, a parameter in another coefficient
     assert _monotone_cubic(x**3 + x + p, x, p) is not None

@@ -6,12 +6,12 @@ from typing import Callable, Optional
 
 import mpmath
 
-from sympy_extras.core import Integer, Rational, S, Symbol, oo, pi, sqrt
+from sympy_extras.core import Integer, Ne, Rational, S, Symbol, oo, pi, sqrt, true
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import elliptic_e, elliptic_f, elliptic_k, elliptic_pi, sin
-from sympy_extras.integrals.elliptic import (Reduction, _ConstantField, _partial_fractions, elliptic_integral,
-                                             legendre_reduction, radicand, real_roots)
+from sympy_extras.integrals._ellipticfractions import constant_field
+from sympy_extras.integrals.elliptic import Reduction, elliptic_integral, legendre_reduction, radicand, real_roots
 from sympy_extras.polys.cad.indexedroot import IndexedRoot
 
 x, theta = Symbol('x'), Symbol('theta')
@@ -68,12 +68,12 @@ def test_partial_fractions_over_the_field_of_the_constants() -> None:
     # which only the factorisation over QQ(sqrt(2)) sees
     s = Symbol('s')
     Q = 1 / ((-340 + 240 * sqrt(2)) * s**2 + (640 - 480 * sqrt(2)) * s - 640)
-    found = _partial_fractions(Q, s)
+    found = constant_field([Q], [s]).partial_fractions(Q)
     assert found is not None and len(found.poles) == 1
     alpha, beta, powers = found.poles[0]
     assert alpha == 1 and beta == 16 + 12 * sqrt(2) and set(powers) == {2}
-    field = _ConstantField([sqrt(2) + sqrt(3)], s)
-    assert field.canonical(1 / (1 + sqrt(2))) == -1 + sqrt(2)
+    field = constant_field([sqrt(2) + sqrt(3)], [s])
+    assert field.normal(1 / (1 + sqrt(2))) == -1 + sqrt(2)
 
 
 def test_values_against_quadrature() -> None:
@@ -137,3 +137,47 @@ def test_symbolic_radicals_are_distinct_symbols() -> None:
         reference = _quadrature(lambda u: g(u) / mpmath.sqrt((2 - u) * (u + 1) * ((u - mpmath.mpf(1) / 3)**2 + 2.25)),
                                 -1, 2)
         assert abs(value - reference) < 1e-10, (R, value, reference)
+
+
+def _against(found: Expr, f: Callable[[mpmath.mpf], mpmath.mpf], a: float, b: float) -> None:
+    with mpmath.workdps(25):
+        expected = mpmath.quad(f, [a, 2, 10, b] if b == mpmath.inf else [a, b])
+    assert abs(_value(found) - complex(expected)) < 1e-12, (found, expected)
+
+
+def test_cubic_with_one_irrational_real_root() -> None:
+    # (the bug: sqrt(t**3 - 1/2)/(t + 2)**3 over (1, oo) took 135 s, 80% of
+    # them in the cancellation of expressions over the placeholders of
+    # the algebraic numbers; the constants are now the elements of the
+    # number field of the root with the radical of the map adjoined)
+    found = elliptic_integral(sqrt(x**3 - S.Half) / (x + 2)**3, x, 1, oo)
+    assert found is not None and found.condition is true
+    _against(found.value, lambda u: mpmath.sqrt(u**3 - 0.5) / (u + 2)**3, 1, mpmath.inf)
+    assert len(str(found.value)) < 6000
+    found = elliptic_integral(x / sqrt(x**3 + x + 1), x, 0, 1)
+    assert found is not None and found.condition is true
+    _against(found.value, lambda u: u / mpmath.sqrt(u**3 + u + 1), 0, 1)
+
+
+def test_cubic_with_its_real_root_as_the_parameter() -> None:
+    # (the bug: no value with the parameter; the decisions on the root r
+    # and the radical A of the map, A**2 = 3*r**2, took the cylindrical
+    # decomposition minutes each, and the image of the end 1 changes its
+    # side of 0 inside the interval, at r = 1/(1 + sqrt(3)))
+    r = Symbol('r', real=True)
+    f = sqrt((x - r) * (x**2 + r * x + r**2)) / (x + 2)**3
+    found = elliptic_integral(f, x, 1, oo, [r > 0, r < 1])
+    assert found is not None and found.condition is true
+    for at in (Rational(1, 7), S.Half, Rational(9, 10)):
+        number = float(at.p) / at.q
+        _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
+    # the pole -2 is sent to infinity by the map at r = 1 - sqrt(3), where
+    # the value has no number: it holds off that point
+    found = elliptic_integral(f, x, 1, oo, [(r > -2) & (r < 0)])
+    assert found is not None and found.condition == Ne(r, 1 - sqrt(3))
+    for at in (Rational(-1, 10), Rational(-1, 2), Rational(-4, 5), Rational(-7, 5), Rational(-19, 10)):
+        number = float(at.p) / at.q
+        _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
+    # below -2 the range holds the mirror image of the pole -2 under the
+    # even-odd split: no value, found before any part is integrated
+    assert elliptic_integral(f, x, 1, oo, [r < -2]) is None

@@ -1149,6 +1149,11 @@ class _ParameterCases(_Timed):
             reduced = self._attempt(lambda: elliptic_integral(self.f, self.x, self.a, self.b, within), 4)
             if reduced is not None and reduced.condition is true:
                 yield reduced.value
+            elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
+                # a value which holds off isolated points of the cell (a
+                # pole of the integrand sent to infinity by the
+                # substitution of the reduction): no value at them
+                yield Piecewise((reduced.value, reduced.condition))
         substitution = self._substitution(state.cell)
         if substitution is not None:
             s, forward, backward = substitution
@@ -1226,6 +1231,9 @@ class _ParameterCases(_Timed):
             reduced = self._attempt(lambda: elliptic_integral(g, self.x, self.a, self.b, bounds), 4)
             if reduced is not None and reduced.condition is true:
                 yield _xr(reduced.value, {r: (sigma * cube)**_rational(1, 3)})
+            elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
+                # (off isolated points of the cell, as above)
+                yield _xr(Piecewise((reduced.value, reduced.condition)), {r: (sigma * cube)**_rational(1, 3)})
 
     def _cut_candidates(self, state: _CellState, cut: Expr) -> Iterator[Expr]:
         """The candidates for the value at a cut at which no value of a
@@ -2382,9 +2390,19 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
                 relations[atom] = lt(p, bound) if strict else le(p, bound)
         return to_boolean(condition.xreplace(relations))
 
-    pairs = inner.cases()
-    if pairs is None:
-        pairs = [(inner.value, inner.condition)]
+    found_pairs = inner.cases()
+    if found_pairs is None:
+        found_pairs = [(inner.value, inner.condition)]
+    # a value which holds off isolated points of its case (the one branch
+    # of a Piecewise under conditions Ne(r, c)): the points leave the
+    # condition of the case, and are bounds of the cases as the others
+    pairs: list[tuple[Expr, Boolean]] = []
+    for value, condition in found_pairs:
+        if isinstance(value, Piecewise) and len(value.args) == 1:
+            branch = value.args[0]
+            if isinstance(branch, ExprCondPair) and all(isinstance(part, Ne) for part in And.make_args(branch.cond)):
+                value, condition = branch.expr, and_(condition, branch.cond)
+        pairs.append((value, condition))
     cases: list[tuple[Expr, Boolean]] = []
     for value, condition in pairs:
         if value.has(Integral):
@@ -2409,6 +2427,11 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
             samples.append(Rational(low.p * high.q + high.p * low.q, 2 * low.q * high.q))
         samples.append(Rational(3 * marks[-1].p + marks[-1].q, 3 * marks[-1].q))
         samples.append(Rational(marks[-1].p + 2 * marks[-1].q, marks[-1].q))
+        # and the bounds themselves, for the cases which hold at one of
+        # them alone (the bug: with a case Eq(r, 0) among those on the
+        # line of the root, which no sample between the bounds confirms,
+        # t/sqrt(t**3 + t + a) over (0, 1) had no value at all)
+        samples.extend(marks)
     confirmed = [0] * len(cases)
     for sample in samples:
         at_p = as_expr(-cubic.as_expr().subs(x, sample) / B)
@@ -2427,6 +2450,27 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
         confirmed[which[0]] += 1
     if not all(confirmed):
         return None
+    # the values of p at the bounds of the cases at which none of them
+    # holds: the integral at that number, a case of its own when it has
+    # a value which the quadrature confirms (the bug: t/sqrt(t**3 + t +
+    # a) over (0, 1) had no value at a = 0 and at a = -2, where the root
+    # of the cubic is an end of the range)
+    for mark in marks:
+        at_p = as_expr(-cubic.as_expr().subs(x, mark) / B)
+        values = {p: at_p}
+        if any(_xr_boolean(condition, values) is true for _, condition in cases):
+            continue
+        lower, upper = _xr(a, values), _xr(b, values)
+        if lower.free_symbols or upper.free_symbols or lower.has(IndexedRoot) or upper.has(IndexedRoot):
+            continue
+        g_at = _xr(f, values)
+        isolated = conditional_integral(g_at, x, lower, upper)
+        if isolated is None or isolated.condition is not true or isolated.value.has(Integral):
+            continue
+        expected = _quadrature(g_at, x, lower, upper, [mark], True)
+        if expected is None or _agrees(isolated.value, expected, {}) is not True:
+            continue
+        cases.append((isolated.value, eq(p, at_p)))
     if len(cases) == 1:
         return ConditionalValue(cases[0][0], cases[0][1])
     return ConditionalValue(Piecewise(*cases), or_(*[condition for _, condition in cases]))
