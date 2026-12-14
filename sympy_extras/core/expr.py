@@ -1233,6 +1233,12 @@ class Expr(Basic):
         its polynomial in a variable); ``None`` for the structural rule."""
         return None
 
+    def _open_interval(self) -> Optional[tuple[Fraction, Fraction]]:
+        """An open interval of rational ends in which the node is known
+        to lie (a real number), ``None`` when none is known: the sign of
+        ``k*node + c`` follows from it (:func:`~sympy_extras.core.assumptions.add_facts`)."""
+        return None
+
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
         """The value of a numerical node of a class the core's evaluation
         does not know (``hyper``, ``meijerg``) at ``prec`` bits; ``None``
@@ -1931,9 +1937,11 @@ class Expr(Basic):
 
     def _ask(self, name: str) -> Truth:
         cached = self._facts_cache
-        if cached is None:
+        if cached is None or 'numeric pending' in cached:
+            # (whether the node commutes does not depend on its value: the sign of the value of a
+            # numerical function is not looked for, assumptions.NUMERIC_PENDING marks the facts)
             from .assumptions import facts_of
-            cached = facts_of(self)
+            cached = facts_of(self, name != 'commutative')
         return cached.get(name)
 
     def _eval_facts(self) -> dict[str, bool]:
