@@ -179,5 +179,59 @@ def test_cubic_with_its_real_root_as_the_parameter() -> None:
         number = float(at.p) / at.q
         _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
     # below -2 the range holds the mirror image of the pole -2 under the
-    # even-odd split: no value, found before any part is integrated
-    assert elliptic_integral(f, x, 1, oo, [r < -2]) is None
+    # even-odd split (the bug: no value there): the finite parts of the
+    # two parts, real, with the same reduction as in the cell above
+    found = elliptic_integral(f, x, 1, oo, [r < -2])
+    assert found is not None and found.condition is true
+    for at in (Rational(-201, 100), Rational(-21, 10), Rational(-5, 2), Integer(-3), Integer(-10), Integer(-40)):
+        number = float(at.p) / at.q
+        value = found.value.subs(r, at)
+        assert abs(_value(value).imag) < 1e-15, at
+        _against(value, lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
+
+
+def test_mirror_image_of_a_pole_in_the_range() -> None:
+    # (the bug: sqrt(x**3 + 27)/(x + 2)**3 over (1, oo) had no value: the
+    # pole -2 lies beyond the real root -3, its image under the cosine
+    # map at tau in (0, 1), and the range holds -tau, where the even and
+    # the odd part of the integrand both have the pole and the integrand
+    # none)
+    for cube in (Integer(27), Integer(64), Integer(9), Rational(25, 2), Integer(1000)):
+        number = float(cube.p) / cube.q
+        found = elliptic_integral(sqrt(x**3 + cube) / (x + 2)**3, x, 1, oo)
+        assert found is not None and found.condition is true, cube
+        assert abs(_value(found.value).imag) < 1e-15, cube
+        _against(found.value, lambda u: mpmath.sqrt(u**3 + number) / (u + 2)**3, 1, mpmath.inf)
+    # the same with the pole itself in the range: the integral diverges
+    assert elliptic_integral(sqrt(x**3 + 27) / (x + 2)**3, x, Rational(-5, 2), 1) is None
+    assert elliptic_integral(sqrt(x**3 + 27) / (x + 2)**3, x, -2, 1) is None
+    assert elliptic_integral(sqrt(x**3 + 27) / (x + 2)**3, x, -3, oo) is None
+    # (a simple pole in the range: divergent, whatever its principal value)
+    assert elliptic_integral(1 / ((x + 2) * sqrt(x**3 + 27)), x, -3, 5) is None
+    assert elliptic_integral(1 / ((x + 2) * sqrt(x**3 + 27)), x, -2, 5) is None
+    # a range beyond the mirror image, on its side: the antiderivatives
+    # of the parts continue through their pole, in principal values
+    found = elliptic_integral(sqrt(x**3 + 27) / (x + 2)**3, x, 30, oo)
+    assert found is not None and abs(_value(found.value).imag) < 1e-15
+    with mpmath.workdps(25):
+        expected = mpmath.quad(lambda u: mpmath.sqrt(u**3 + 27) / (u + 2)**3, [30, 100, 1000, mpmath.inf])
+    assert abs(_value(found.value) - complex(expected)) < 1e-12
+
+
+def test_third_kind_beyond_its_pole() -> None:
+    # Integral(1/((1 - n*s)*sqrt(s*(1 - s)*(1 - m*s))), (s, lower, 1)) with
+    # the pole 1/n below the range: the principal values of Pi(n; phi | m)
+    # at both ends, real (the elliptic function there is the principal
+    # value less an imaginary constant, which the difference lost only up
+    # to the rounding)
+    s = Symbol('s', positive=True)
+    for n, m, lower in ((Integer(2), Rational(3, 10), Rational(3, 4)), (Rational(5, 4), S.Half, Rational(9, 10)),
+                        (Integer(7), Rational(1, 9), Rational(1, 5))):
+        found = legendre_reduction(Reduction(1 / (1 - n * s), m, s, lower, 1))
+        assert found is not None, (n, m)
+        assert not found.has(elliptic_pi(n, m)), found
+        cn, cm = mpmath.mpf(n.p) / n.q, mpmath.mpf(m.p) / m.q
+        expected = _quadrature(lambda u: 1 / ((1 - cn * u) * mpmath.sqrt(u * (1 - u) * (1 - cm * u))),
+                               float(lower.p) / lower.q, 1)
+        value = _value(found)
+        assert value.imag == 0 and abs(value.real - expected) < 1e-10, (n, m, value, expected)
