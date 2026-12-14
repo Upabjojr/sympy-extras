@@ -13,6 +13,7 @@ pub mod deltafunctions;
 pub mod dfinite;
 pub mod dirichlet;
 pub mod elliptic;
+pub mod ellipticfractions;
 pub mod elliptickernels;
 pub mod evalf;
 pub mod exponential;

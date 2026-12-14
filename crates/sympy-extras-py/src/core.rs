@@ -8119,6 +8119,147 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
             }
         }
+        "ellipticfractions" => {
+            // the typed fields of the constants of the elliptic reduction:
+            // (op, exprs, variables, squares, algebraic, ...) with squares a
+            // Tuple of Tuple(A, N) and algebraic Tuple() or Tuple(r, *minimal)
+            // ("partial_fractions", ..., candidates, Q) -> Tuple(polynomial, poles, failed) | NONE
+            // ("normal", ..., e) -> the reduced form
+            // ("pole_reduction", ..., W, alpha, beta, k) -> Tuple(leading, rest) | NONE
+            // ("cosine_parts", ..., G, t, points) -> Tuple(even, odd, poles, failed) | NONE
+            // ("poles_of", ..., R, x) -> Tuple(poles) | NONE
+            // ("sign", e, parameter, lower | NONE, upper | NONE, squares, collect) -> Tuple(sign | NONE, points)
+            // ("decompose", numerator, denominator, roots) over QQ -> Tuple(polynomial, poles)
+            use sympy_extras_core::integrals::ellipticfractions as ef;
+            use sympy_extras_core::numbers::Rat;
+            let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let truth = |b: bool| if b { lg::true_() } else { lg::false_() };
+            let rational = |b: &Basic| -> PyResult<Rat> {
+                b.as_rational()
+                    .cloned()
+                    .ok_or_else(|| pyo3::exceptions::PyValueError::new_err(format!("not a rational number: {}", b)))
+            };
+            let rationals = |b: &Basic| -> PyResult<Vec<Rat>> { b.args().iter().map(rational).collect() };
+            let pairs = |b: &Basic| -> Vec<(Basic, Basic)> {
+                b.args()
+                    .iter()
+                    .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+                    .collect()
+            };
+            let small = |b: &Basic| -> i64 {
+                b.as_rational()
+                    .and_then(|v| i64::try_from(v.numerator()).ok())
+                    .unwrap_or(0)
+            };
+            let kind: String = a[0].to_string();
+            match kind.as_str() {
+                "sign" => {
+                    let bound = |b: &Basic| -> PyResult<Option<Rat>> {
+                        if *b == none() {
+                            Ok(None)
+                        } else {
+                            rational(b).map(Some)
+                        }
+                    };
+                    let (lower, upper) = (bound(&a[3])?, bound(&a[4])?);
+                    let mut points: Vec<Basic> = Vec::new();
+                    let collect: bool = lg::truth(&a[6]) == Some(true);
+                    let sign = ef::sign_on_interval(
+                        &a[1],
+                        &a[2],
+                        lower.as_ref(),
+                        upper.as_ref(),
+                        &pairs(&a[5]),
+                        if collect { Some(&mut points) } else { None },
+                    )
+                    .map_err(e)?;
+                    tuple(vec![sign.map(Basic::int).unwrap_or_else(none), tuple(points)])
+                }
+                "decompose" => {
+                    use sympy_extras_core::polys::domains::rationalfield::QQ;
+                    let roots: Vec<ef::Root<Rat>> = a[3]
+                        .args()
+                        .iter()
+                        .map(|p| {
+                            Ok(ef::Root {
+                                point: rational(&p.args()[0])?,
+                                multiplicity: small(&p.args()[1]) as usize,
+                            })
+                        })
+                        .collect::<PyResult<_>>()?;
+                    let found = ef::decompose(&QQ, &rationals(&a[1])?, &rationals(&a[2])?, &roots).map_err(e)?;
+                    let as_tuple = |v: &[Rat]| tuple(v.iter().map(|q| Basic::from_rational(q.clone())).collect());
+                    let poles: Vec<Basic> = found
+                        .poles
+                        .iter()
+                        .map(|p| tuple(vec![Basic::from_rational(p.point.clone()), as_tuple(&p.numerators)]))
+                        .collect();
+                    tuple(vec![as_tuple(&found.polynomial), tuple(poles)])
+                }
+                _ => {
+                    let algebraic: Option<ef::AlgebraicRoot> = if a[4].args().is_empty() {
+                        None
+                    } else {
+                        Some(ef::AlgebraicRoot {
+                            symbol: a[4].args()[0].clone(),
+                            minimal: a[4].args()[1..].iter().map(rational).collect::<PyResult<_>>()?,
+                        })
+                    };
+                    let field =
+                        ef::constant_field(a[1].args(), a[2].args(), &pairs(&a[3]), algebraic.as_ref()).map_err(e)?;
+                    match kind.as_str() {
+                        "partial_fractions" => {
+                            field.add_candidates(a[5].args()).map_err(e)?;
+                            match field.partial_fractions(&a[6]).map_err(e)? {
+                                Some(parts) => {
+                                    let polynomial: Vec<Basic> = parts
+                                        .polynomial
+                                        .iter()
+                                        .map(|(j, c)| tuple(vec![Basic::int(*j), c.clone()]))
+                                        .collect();
+                                    let poles: Vec<Basic> = parts
+                                        .poles
+                                        .iter()
+                                        .map(|p| {
+                                            let powers: Vec<Basic> = p
+                                                .powers
+                                                .iter()
+                                                .map(|(k, c)| tuple(vec![Basic::int(*k), c.clone()]))
+                                                .collect();
+                                            tuple(vec![p.alpha.clone(), p.beta.clone(), tuple(powers)])
+                                        })
+                                        .collect();
+                                    tuple(vec![tuple(polynomial), tuple(poles), truth(field.failed())])
+                                }
+                                None => tuple(vec![none(), truth(field.failed())]),
+                            }
+                        }
+                        "normal" => field.normal(&a[5]).map_err(e)?,
+                        "pole_reduction" => match field.pole_reduction(&a[5], &a[6], &a[7], small(&a[8])).map_err(e)? {
+                            Some(found) => tuple(vec![found.leading, found.rest]),
+                            None => none(),
+                        },
+                        "cosine_parts" => match field.cosine_parts(&a[5], &a[6], a[7].args()).map_err(e)? {
+                            Some(parts) => {
+                                tuple(vec![parts.even, parts.odd, tuple(parts.poles), truth(field.failed())])
+                            }
+                            None => none(),
+                        },
+                        "poles_of" => match field.poles_of(&a[5], &a[6]).map_err(e)? {
+                            Some(poles) => tuple(poles),
+                            None => none(),
+                        },
+                        _ => {
+                            return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                                "unknown ellipticfractions op {}",
+                                kind
+                            )))
+                        }
+                    }
+                }
+            }
+        }
         "heurisch" => {
             // ("antiderivative", f, x, hints, degree_offset, retries) | ("cases", f, x): the antiderivative or NONE
             use sympy_extras_core::integrals::heurisch as hr;

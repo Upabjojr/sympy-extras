@@ -8,8 +8,7 @@
 #![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::mutable_key_type)]
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -17,10 +16,11 @@ use crate::core::evalf::{numeric_value, parts, real_rat, Complex, Real};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::ConditionalValue;
+use crate::integrals::ellipticfractions::{
+    coefficients, constant_field, factor_list_, fresh, get, gives_up, sign_on_interval, top, AlgebraicRoot, Fractions,
+    Placeholders, VARIES,
+};
 use crate::numbers::{denom, numer, Int, Rat};
-use crate::polys::domains::algebraicfield::{AlgebraicElement, AlgebraicField};
-use crate::polys::domains::domain::Domain;
-use crate::polys::numberfields::qqbar::Algebraic;
 
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
@@ -54,9 +54,6 @@ fn pwi(a: &Basic, k: i64) -> R {
 }
 fn sqrt(a: &Basic) -> R {
     pw(a, &half())
-}
-fn mul_all(v: &[Basic]) -> R {
-    crate::core::mul::mul(v)
 }
 /// A product built from the left as Python's `a * b * c` (`Mul` of two
 /// factors distributes a number over a sum).
@@ -159,18 +156,6 @@ fn relop(e: &Basic) -> Option<RelOp> {
         _ => None,
     }
 }
-fn gives_up(e: &PolyError) -> bool {
-    matches!(e, PolyError::Polys(..) | PolyError::Value(_) | PolyError::Type(_))
-        || matches!(e, PolyError::NotImplemented(m) if !m.starts_with("not ported"))
-}
-
-static COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-/// A dummy of a new name (`_fresh`).
-fn fresh(name: &str, assumptions: &[(Predicate, bool)]) -> Basic {
-    let k: usize = COUNTER.fetch_add(1, Ordering::Relaxed);
-    crate::core::symbol::Dummy::new(&format!("{}{}", name, k), assumptions).0
-}
 fn positive_dummy(name: &str) -> Basic {
     fresh(name, &[(Predicate::positive, true)])
 }
@@ -183,12 +168,19 @@ fn budget() -> Option<f64> {
 }
 
 /// `ask` with the numeric values of the dummies decided numerically and the
-/// symbols with assumptions answered on plain symbols (`_ask`).
+/// symbols with assumptions answered on plain symbols (`_ask`). A query on
+/// one parameter restricted to an interval with rational ends, and on the
+/// radicals `A` with a fact `Eq(A**2, N)`, is decided by the real roots of
+/// polynomials in the parameter ([`decide_on_interval`]), which costs
+/// nothing next to the CAD in the parameter and the radicals.
 fn ask_(query: &Basic, assumptions: &[Basic]) -> PolyResult<Option<bool>> {
     let (values, rest) = numeric_values(assumptions);
     let symbols: Vec<Basic> = free(query);
     if !values.is_empty() && !symbols.is_empty() && symbols.iter().all(|s| values.iter().any(|(k, _)| k == s)) {
         return decide_numerically(query, &values);
+    }
+    if let Some(decided) = decide_on_interval(query, &rest)? {
+        return Ok(decided.answer);
     }
     let plain: Vec<(Basic, Basic)> = crate::integrals::conditions::plain_symbols(&symbols);
     if plain.is_empty() {
@@ -199,6 +191,229 @@ fn ask_(query: &Basic, assumptions: &[Basic]) -> PolyResult<Option<bool>> {
     let facts: Vec<Basic> = crate::integrals::conditions::with_symbol_facts(&rest, &symbols, &plain)?;
     let found = crate::timeout::attempt_within(budget(), || crate::assumptions::ask::ask(&on_plain, &facts, None))?;
     Ok(found.flatten())
+}
+
+thread_local! {
+    /// the points of the parameter which the decisions of the calls of
+    /// [`elliptic_integral`] under way left out, one list for each call
+    /// (`_EXCEPTIONAL`, the `_Exceptional` collectors): the value holds off
+    /// them
+    static EXCEPTIONAL: RefCell<Vec<Vec<Basic>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The collector of a call of [`elliptic_integral`], taken off the stack
+/// when the call is left (by an error too).
+struct Exceptional;
+
+impl Exceptional {
+    fn open() -> Exceptional {
+        EXCEPTIONAL.with(|stack| stack.borrow_mut().push(Vec::new()));
+        Exceptional
+    }
+
+    fn conditions(&self) -> Vec<Basic> {
+        EXCEPTIONAL.with(|stack| stack.borrow().last().cloned().unwrap_or_default())
+    }
+}
+
+impl Drop for Exceptional {
+    fn drop(&mut self) {
+        EXCEPTIONAL.with(|stack| {
+            stack.borrow_mut().pop();
+        });
+    }
+}
+
+/// The statements with the conjunctions among them opened (`_flat`).
+fn flat(statements: &[Basic]) -> Vec<Basic> {
+    let mut result: Vec<Basic> = Vec::new();
+    for statement in statements {
+        if matches!(statement.head(), Head::And) {
+            result.extend(flat(statement.args()));
+        } else {
+            result.push(statement.clone());
+        }
+    }
+    result
+}
+
+/// An answer of [`decide_on_interval`]: `True`, `False`, or `None` for a
+/// statement which holds on a part of the interval only (`_Decided`).
+struct Decided {
+    answer: Option<bool>,
+}
+
+/// The inequality `query` between rational functions of one real parameter
+/// and of radicals `A` (dummies with `Eq(A**2, N)` among the assumptions,
+/// `A` the positive root) under assumptions which put the parameter in an
+/// open interval with rational ends: decided by [`sign_on_interval`].
+/// `None` when the query or the assumptions are not of this kind or that
+/// function does not tell: the caller asks the general procedure. A sign
+/// which holds on the interval but for isolated points, where the function
+/// is not defined or vanishes, is an answer when a call of
+/// [`elliptic_integral`] collects these points for its condition. (The
+/// bug: with the parameter, the positions of the poles of `sqrt(t**3 -
+/// a)/(t + 2)**3` against the range took the cylindrical decomposition in
+/// the parameter and the radical minutes each.) (`_decide_on_interval`)
+fn decide_on_interval(query: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Decided>> {
+    let Some(op) = relop(query) else { return Ok(None) };
+    if !matches!(op, RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le) {
+        return Ok(None);
+    }
+    let statements: Vec<Basic> = flat(assumptions);
+    let mut squares: Vec<(Basic, Basic)> = Vec::new();
+    let mut others: Vec<Basic> = Vec::new();
+    for statement in statements {
+        let lhs: Option<&Basic> = if relop(&statement) == Some(RelOp::Eq) {
+            Some(&statement.args()[0])
+        } else {
+            None
+        };
+        match lhs {
+            Some(lhs) if lhs.is_pow() && lhs.args()[1] == int(2) && is_dummy(&lhs.args()[0]) => {
+                squares.push((lhs.args()[0].clone(), statement.args()[1].clone()));
+            }
+            _ => others.push(statement),
+        }
+    }
+    let difference: Basic = s2(&query.args()[0], &query.args()[1])?;
+    let radicals: Vec<Basic> = squares.iter().map(|(symbol, _)| symbol.clone()).collect();
+    let mut needed: std::collections::BTreeSet<Basic> = difference.free_symbols();
+    for (symbol, square) in squares.iter().rev() {
+        if needed.contains(symbol) {
+            needed.extend(square.free_symbols());
+        }
+    }
+    let parameters: Vec<Basic> = needed
+        .iter()
+        .filter(|symbol| !radicals.contains(symbol))
+        .cloned()
+        .collect();
+    if parameters.len() != 1 {
+        return Ok(None);
+    }
+    let parameter: Basic = parameters[0].clone();
+    if !parameter.is_symbol() {
+        return Ok(None);
+    }
+    let used: Vec<(Basic, Basic)> = squares
+        .iter()
+        .filter(|(symbol, _)| needed.contains(symbol))
+        .cloned()
+        .collect();
+    let mut lower: Option<Rat> = None;
+    let mut upper: Option<Rat> = None;
+    if is(&parameter, Predicate::positive) == Some(true) {
+        lower = Some(Rat::ZERO);
+    } else if is(&parameter, Predicate::negative) == Some(true) {
+        upper = Some(Rat::ZERO);
+    } else if is(&parameter, Predicate::nonnegative) == Some(true)
+        || is(&parameter, Predicate::nonpositive) == Some(true)
+        || is(&parameter, Predicate::nonzero) == Some(true)
+    {
+        return Ok(None);
+    }
+    let mut later: Vec<Basic> = Vec::new();
+    let mut real: bool = is(&parameter, Predicate::extended_real) == Some(true);
+    let in_reals: Basic = crate::assumptions::facts::element(&parameter, &crate::sets::sets::reals())?;
+    for statement in others {
+        if statement == in_reals {
+            real = true;
+            continue;
+        }
+        if !statement.free_symbols().contains(&parameter) {
+            continue;
+        }
+        let mut bound: Option<Rat> = None;
+        let mut above: bool = false;
+        let op: Option<RelOp> = relop(&statement);
+        if matches!(op, Some(RelOp::Gt | RelOp::Lt)) {
+            let (lhs, rhs) = (&statement.args()[0], &statement.args()[1]);
+            if *lhs == parameter && rhs.is_rational_class() {
+                bound = rhs.as_rational().cloned();
+                above = op == Some(RelOp::Gt);
+            } else if *rhs == parameter && lhs.is_rational_class() {
+                bound = lhs.as_rational().cloned();
+                above = op == Some(RelOp::Lt);
+            }
+        }
+        let Some(value) = bound else {
+            later.push(statement);
+            continue;
+        };
+        if above {
+            lower = Some(match lower {
+                Some(l) if l > value => l,
+                _ => value,
+            });
+        } else {
+            upper = Some(match upper {
+                Some(u) if u < value => u,
+                _ => value,
+            });
+        }
+    }
+    if lower.is_none() && upper.is_none() && !real {
+        // (nothing says that the parameter is real)
+        return Ok(None);
+    }
+    // the other statements must follow from the interval (the facts on
+    // the radicals do): the interval is then all that is assumed
+    for statement in &later {
+        let op: Option<RelOp> = relop(statement);
+        if !matches!(op, Some(RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le))
+            || !statement.free_symbols().iter().all(|symbol| needed.contains(symbol))
+        {
+            return Ok(None);
+        }
+        let implied: Option<i64> = sign_on_interval(
+            &s2(&statement.args()[0], &statement.args()[1])?,
+            &parameter,
+            lower.as_ref(),
+            upper.as_ref(),
+            &used,
+            None,
+        )?;
+        let expected: i64 = if matches!(op, Some(RelOp::Gt | RelOp::Ge)) {
+            1
+        } else {
+            -1
+        };
+        if implied != Some(expected) {
+            return Ok(None);
+        }
+    }
+    let collecting: bool = EXCEPTIONAL.with(|stack| !stack.borrow().is_empty());
+    let mut points: Vec<Basic> = Vec::new();
+    let sign: Option<i64> = sign_on_interval(
+        &difference,
+        &parameter,
+        lower.as_ref(),
+        upper.as_ref(),
+        &used,
+        if collecting { Some(&mut points) } else { None },
+    )?;
+    let Some(sign) = sign else { return Ok(None) };
+    if sign == VARIES {
+        return Ok(Some(Decided { answer: None }));
+    }
+    for point in points {
+        let condition: Basic = rel(RelOp::Ne, &parameter, &point)?;
+        EXCEPTIONAL.with(|stack| {
+            if let Some(conditions) = stack.borrow_mut().last_mut() {
+                if !conditions.contains(&condition) {
+                    conditions.push(condition);
+                }
+            }
+        });
+    }
+    let answer: bool = match op {
+        RelOp::Gt => sign == 1,
+        RelOp::Ge => sign >= 0,
+        RelOp::Lt => sign == -1,
+        _ => sign <= 0,
+    };
+    Ok(Some(Decided { answer: Some(answer) }))
 }
 
 fn ask_rel(op: RelOp, a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<Option<bool>> {
@@ -271,140 +486,10 @@ fn with_facts(assumptions: &[Basic], facts: &[Basic]) -> Vec<Basic> {
 
 const MAX_DEPTH: usize = 4;
 
-/// The constants of an expression as dummies (`_Placeholders`).
-struct Placeholders {
-    variable: Option<Basic>,
-    forward: Vec<(Basic, Basic)>,
-    back: Vec<(Basic, Basic)>,
-}
-
-impl Placeholders {
-    fn new(variable: Option<&Basic>) -> Placeholders {
-        Placeholders {
-            variable: variable.cloned(),
-            forward: Vec::new(),
-            back: Vec::new(),
-        }
-    }
-
-    fn hide(&mut self, e: &Basic) -> R {
-        if e.is_rational_class() || e.is_symbol() {
-            return Ok(e.clone());
-        }
-        if e.is_add() {
-            let v: Vec<Basic> = e.args().iter().map(|a| self.hide(a)).collect::<PolyResult<_>>()?;
-            return add_all(&v);
-        }
-        if e.is_mul() {
-            let v: Vec<Basic> = e.args().iter().map(|a| self.hide(a)).collect::<PolyResult<_>>()?;
-            return mul_all(&v);
-        }
-        if e.is_pow() && e.args()[1].is_integer_value() {
-            let base: Basic = self.hide(&e.args()[0])?;
-            return pw(&base, &e.args()[1]);
-        }
-        let depends: bool = match &self.variable {
-            Some(v) => e.has(v),
-            None => !free(e).is_empty(),
-        };
-        if depends {
-            return Ok(e.clone());
-        }
-        if e.is_pow() {
-            if let Some(r) = e.args()[1].as_rational() {
-                let p: Int = numer(r);
-                if p != Int::from(1) {
-                    let root: Basic = pw(
-                        &e.args()[0],
-                        &Basic::from_rational(Rat::from(Int::from(1)) / Rat::from(denom(r))),
-                    )?;
-                    let placeholder: Basic = self.placeholder(&root);
-                    return pw(&placeholder, &Basic::from_rational(Rat::from(p)));
-                }
-            }
-        }
-        Ok(self.placeholder(e))
-    }
-
-    fn placeholder(&mut self, e: &Basic) -> Basic {
-        if let Some((_, d)) = self.forward.iter().find(|(k, _)| k == e) {
-            return d.clone();
-        }
-        let d: Basic = fresh("c", &[]);
-        self.forward.push((e.clone(), d.clone()));
-        self.back.push((d.clone(), e.clone()));
-        d
-    }
-
-    fn restore(&self, e: &Basic) -> R {
-        replaced(e, &self.back)
-    }
-}
-
-type Coefficients = BTreeMap<i64, Basic>;
-
-/// The coefficients of a polynomial in `s` (`_coefficients`).
-fn coefficients(e: &Basic, s: &Basic) -> PolyResult<Option<Coefficients>> {
-    let mut collected: BTreeMap<i64, Vec<Basic>> = BTreeMap::new();
-    for term in crate::core::expr::terms_of(&expand(e)?) {
-        if term == int(0) {
-            continue;
-        }
-        let (coefficient, power) = crate::core::expr::as_independent(&term, s, false)?;
-        let degree: i64 = if power == int(1) {
-            0
-        } else if power == *s {
-            1
-        } else if power.is_pow()
-            && power.args()[0] == *s
-            && power.args()[1].is_integer_value()
-            && power.args()[1].as_rational().is_some_and(|r| *r > Rat::ZERO)
-        {
-            i64::try_from(&numer(power.args()[1].as_rational().expect("an integer"))).unwrap_or(i64::MAX)
-        } else {
-            return Ok(None);
-        };
-        collected.entry(degree).or_default().push(coefficient);
-    }
-    let mut result: Coefficients = Coefficients::new();
-    for (degree, parts_) in collected {
-        let total: Basic = add_all(&parts_)?;
-        if total != int(0) {
-            result.insert(degree, total);
-        }
-    }
-    Ok(Some(result))
-}
-
-fn get(c: &Coefficients, k: i64) -> Basic {
-    c.get(&k).cloned().unwrap_or_else(|| int(0))
-}
-
-fn top(c: &Coefficients) -> i64 {
-    c.keys().next_back().copied().unwrap_or(-1)
-}
-
+/// The degree of the polynomial `e` in `s` (`-1` for zero), `None` when it
+/// is not a polynomial (`_degree`).
 fn degree(e: &Basic, s: &Basic) -> PolyResult<Option<i64>> {
     Ok(coefficients(e, s)?.map(|c| top(&c)))
-}
-
-fn factor_list_(e: &Basic, s: &Basic) -> PolyResult<Option<(Basic, Vec<(Basic, i64)>)>> {
-    let mut hidden: Placeholders = Placeholders::new(Some(s));
-    let hid: Basic = hidden.hide(e)?;
-    let (coefficient, factors) = match crate::polys::polytools::factor_list(&hid, std::slice::from_ref(s)) {
-        Ok(found) => found,
-        Err(err) if gives_up(&err) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    let mut result: Vec<(Basic, i64)> = Vec::new();
-    for (factor, multiplicity) in factors {
-        if !multiplicity.is_integer_value() {
-            return Ok(None);
-        }
-        let k: i64 = i64::try_from(&numer(multiplicity.as_rational().expect("an integer"))).unwrap_or(1);
-        result.push((hidden.restore(&factor)?, k));
-    }
-    Ok(Some((hidden.restore(&coefficient)?, result)))
 }
 
 fn rational_coefficients(e: &Basic, s: &Basic) -> PolyResult<Option<Vec<Rat>>> {
@@ -461,249 +546,6 @@ pub struct Reduction {
     pub s: Basic,
     pub lower: Basic,
     pub upper: Basic,
-}
-
-const MAX_FIELD_DEGREE: usize = 32;
-
-fn algebraic(atom: &Basic) -> PolyResult<Option<Algebraic>> {
-    let value: Option<Algebraic> = if matches!(atom.head(), Head::ImaginaryUnit) {
-        Some(Algebraic::imaginary_unit())
-    } else if atom.is_pow() {
-        match (atom.args()[0].as_rational(), atom.args()[1].as_rational()) {
-            (Some(b), Some(e)) if denom(e) > Int::from(1) => {
-                let q: usize = usize::try_from(&denom(e)).unwrap_or(1);
-                let p: i64 = i64::try_from(&numer(e)).unwrap_or(1);
-                Some(Algebraic::from_rational(b).nth_root(q)?.pow(p)?)
-            }
-            _ => None,
-        }
-    } else {
-        None
-    };
-    let Some(value) = value else { return Ok(None) };
-    let Some(number) = numeric_value(atom, 100) else {
-        return Ok(None);
-    };
-    let (re, im) = parts(&number);
-    let (nr, ni) = (re.to_f64().value(), im.to_f64().value());
-    let (vr, vi) = value.to_complex()?;
-    let size: f64 = (nr * nr + ni * ni).sqrt();
-    if ((vr - nr).powi(2) + (vi - ni).powi(2)).sqrt() > 1e-9 * (1.0 + size) {
-        return Ok(None);
-    }
-    Ok(Some(value))
-}
-
-fn horner(coefficients_: &[Rat], point: &AlgebraicElement, k: &AlgebraicField) -> AlgebraicElement {
-    let mut result: AlgebraicElement = k.zero();
-    for c in coefficients_ {
-        result = k.add(&k.mul(&result, point), &k.from_rational(c));
-    }
-    result
-}
-
-fn monic(minpoly: &[Int]) -> Vec<Rat> {
-    let lead: Rat = Rat::from(minpoly[0].clone());
-    minpoly.iter().map(|c| Rat::from(c.clone()) / lead.clone()).collect()
-}
-
-/// The field `QQ(theta)` of algebraic constants (`_NumberField`).
-struct NumberField {
-    theta: Basic,
-    field: AlgebraicField,
-    theta_expr: Basic,
-    forms: Vec<(Basic, Basic)>,
-    powers: RefCell<Vec<Vec<(Basic, Rat)>>>,
-}
-
-impl NumberField {
-    fn new(atoms: &[Basic], values: &[Algebraic]) -> PolyResult<NumberField> {
-        let theta: Basic = fresh("theta", &[]);
-        let mut gamma: Algebraic = values[0].clone();
-        let mut gamma_expr: Basic = atoms[0].clone();
-        let mut coordinates: Vec<AlgebraicElement> = vec![vec![Rat::from(Int::from(1)), Rat::ZERO]];
-        for (atom, value) in atoms[1..].iter().zip(values[1..].iter()) {
-            let (new, p, q) = crate::polys::numberfields::qqbar::primitive_element(&gamma, value)?;
-            if new.degree() > MAX_FIELD_DEGREE {
-                return Err(PolyError::Arithmetic(
-                    "the field of the constants is too large".to_string(),
-                ));
-            }
-            let k: AlgebraicField = AlgebraicField::new(monic(&new.minpoly()), theta.clone())?;
-            let gamma_in_new: AlgebraicElement = horner(&p, &k.alpha(), &k);
-            let mut next: Vec<AlgebraicElement> = coordinates.iter().map(|c| horner(c, &gamma_in_new, &k)).collect();
-            next.push(horner(&q, &k.alpha(), &k));
-            coordinates = next;
-            let limit: i64 = (4 * gamma.degree() * value.degree() + 2) as i64;
-            let mut found: Option<i64> = None;
-            for c in 1..limit {
-                let shifted: Algebraic = gamma.add(&Algebraic::from_rational(&Rat::from(Int::from(c))).mul(value)?)?;
-                if shifted.equals(&new)? {
-                    found = Some(c);
-                    break;
-                }
-            }
-            let c: i64 = found.ok_or_else(|| crate::error::value_error("no primitive combination".to_string()))?;
-            gamma = new;
-            gamma_expr = a2(&gamma_expr, &m2(&int(c), atom)?)?;
-        }
-        let field: AlgebraicField = AlgebraicField::new(monic(&gamma.minpoly()), theta.clone())?;
-        let forms: Vec<(Basic, Basic)> = atoms
-            .iter()
-            .zip(coordinates.iter())
-            .map(|(a, e)| Ok((a.clone(), field.to_expr(e)?)))
-            .collect::<PolyResult<_>>()?;
-        Ok(NumberField {
-            theta,
-            field,
-            theta_expr: gamma_expr,
-            forms,
-            powers: RefCell::new(Vec::new()),
-        })
-    }
-
-    fn power(&self, k: usize) -> PolyResult<Vec<(Basic, Rat)>> {
-        loop {
-            let n: usize = self.powers.borrow().len();
-            if n > k {
-                break;
-            }
-            let mut terms: Vec<(Basic, Rat)> = Vec::new();
-            for term in crate::core::expr::terms_of(&expand(&pwi(&self.theta_expr, n as i64)?)?) {
-                let (c, rest) = crate::core::expr::as_coeff_mul(&term);
-                let (c, rest) = match c.as_rational() {
-                    Some(r) => (r.clone(), rest),
-                    None => (Rat::from(Int::from(1)), term.clone()),
-                };
-                match terms.iter_mut().find(|(t, _)| *t == rest) {
-                    Some(entry) => entry.1 = entry.1.clone() + c,
-                    None => terms.push((rest, c)),
-                }
-            }
-            self.powers.borrow_mut().push(terms);
-        }
-        Ok(self.powers.borrow()[k].clone())
-    }
-
-    fn expression(&self, element: &AlgebraicElement) -> R {
-        let n: usize = element.len().saturating_sub(1);
-        let mut terms: Vec<(Basic, Rat)> = Vec::new();
-        for (i, c) in element.iter().enumerate() {
-            if *c == Rat::ZERO {
-                continue;
-            }
-            for (term, d) in self.power(n - i)? {
-                let value: Rat = c.clone() * d;
-                match terms.iter_mut().find(|(t, _)| *t == term) {
-                    Some(entry) => entry.1 = entry.1.clone() + value,
-                    None => terms.push((term, value)),
-                }
-            }
-        }
-        let parts_: Vec<Basic> = terms
-            .into_iter()
-            .filter(|(_, c)| *c != Rat::ZERO)
-            .map(|(t, c)| m2(&Basic::from_rational(c), &t))
-            .collect::<PolyResult<_>>()?;
-        add_all(&parts_)
-    }
-}
-
-/// The number field of the constants of some expressions (`_ConstantField`).
-struct ConstantField {
-    rule: Vec<(Basic, Basic)>,
-    field: Option<NumberField>,
-}
-
-impl ConstantField {
-    fn new(exprs: &[Basic], s: &Basic) -> PolyResult<ConstantField> {
-        let mut hidden: Placeholders = Placeholders::new(None);
-        for e in exprs {
-            hidden.hide(&expand(e)?)?;
-        }
-        let mut free_: Vec<Basic> = Vec::new();
-        for e in exprs {
-            for f in free(e) {
-                if !free_.contains(&f) {
-                    free_.push(f);
-                }
-            }
-        }
-        let mut atoms: Vec<Basic> = Vec::new();
-        let mut values: Vec<Algebraic> = Vec::new();
-        for (constant, _) in &hidden.forward {
-            match algebraic(constant)? {
-                Some(value) => {
-                    atoms.push(constant.clone());
-                    values.push(value);
-                }
-                None => {
-                    atoms.clear();
-                    break;
-                }
-            }
-        }
-        let mut field: Option<NumberField> = None;
-        if !atoms.is_empty() && free_.iter().all(|f| f == s) {
-            field = match NumberField::new(&atoms, &values) {
-                Ok(f) => Some(f),
-                Err(PolyError::Arithmetic(_)) => None,
-                Err(e) => return Err(e),
-            };
-        }
-        let rule: Vec<(Basic, Basic)> = field.as_ref().map(|f| f.forms.clone()).unwrap_or_default();
-        Ok(ConstantField { rule, field })
-    }
-
-    fn element(&self, c: &Basic) -> PolyResult<Option<AlgebraicElement>> {
-        let Some(field) = &self.field else { return Ok(None) };
-        let written: Basic = replaced(c, &self.rule)?;
-        if free(&written).iter().any(|f| *f != field.theta) {
-            return Ok(None);
-        }
-        match field.field.from_expr(&expand(&written)?) {
-            Ok(e) => Ok(Some(e)),
-            Err(PolyError::Value(_) | PolyError::ZeroDivision(_) | PolyError::Polys(..)) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    fn canonical(&self, c: &Basic) -> R {
-        match (self.element(c)?, &self.field) {
-            (Some(element), Some(field)) => field.expression(&element),
-            _ => Ok(c.clone()),
-        }
-    }
-
-    fn factor_list(&self, e: &Basic, s: &Basic) -> PolyResult<Option<(Basic, Vec<(Basic, i64)>)>> {
-        let Some(field) = &self.field else { return Ok(None) };
-        let Some(c) = coefficients(e, s)? else { return Ok(None) };
-        if c.is_empty() {
-            return Ok(None);
-        }
-        let mut dense: Vec<AlgebraicElement> = Vec::new();
-        for d in (0..=top(&c)).rev() {
-            match self.element(&get(&c, d))? {
-                Some(element) => dense.push(element),
-                None => return Ok(None),
-            }
-        }
-        let (lead, factors) = match crate::polys::factortools::dup_ext_factor(&dense, &field.field) {
-            Ok(found) => found,
-            Err(PolyError::Value(_) | PolyError::ZeroDivision(_) | PolyError::Polys(..)) => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let mut result: Vec<(Basic, i64)> = Vec::new();
-        for (factor, multiplicity) in factors {
-            let n: usize = factor.len() - 1;
-            let mut terms: Vec<Basic> = Vec::new();
-            for (i, coefficient) in factor.iter().enumerate() {
-                terms.push(m2(&field.expression(coefficient)?, &pwi(s, (n - i) as i64)?)?);
-            }
-            result.push((add_all(&terms)?, multiplicity as i64));
-        }
-        Ok(Some((field.expression(&lead)?, result)))
-    }
 }
 
 /// `(R, P, e)` with `f = R(x) * P(x)**e`, `e = +-1/2`, `P` of degree three
@@ -1144,46 +986,81 @@ fn forget_functions() {
     }
 }
 
-/// The radical `sqrt(W(s))` of a normal form (`_Legendre`, `_Elementary`).
+/// The radical `sqrt(W(s))` of a normal form (`_Legendre`,
+/// `_LegendreCosine`, `_Elementary`).
 #[derive(Clone)]
 enum Radical {
+    /// `W = s (1 - s)(1 - m s)`: `ds/sqrt(W) = 2 dtheta/sqrt(1 - m
+    /// sin(theta)**2)` with `s = sin(theta)**2` (`_Legendre`).
     Legendre(Basic),
+    /// The antiderivatives of `Legendre` at the point `s = 1 - tau**2` of
+    /// the cosine map as functions of `theta = acos(tau)` in `(0, pi)`: the
+    /// amplitude is `acos(tau)` on both sides of `tau = 0`, where Legendre's
+    /// integrals continue (`F(phi | m) = 2 K(m) - F(pi - phi | m)` beyond
+    /// `pi/2`), and the boundary terms
+    /// `sin(theta)**(2k-1) cos(theta) sqrt(1 - m sin(theta)**2)` carry the
+    /// sign of `cos(theta) = tau`: `sqrt(W(s))` is `tau sqrt(s (1 - m s))`.
+    /// One form for an end whose side of `tau = 0` is not known
+    /// (`_LegendreCosine`).
+    LegendreCosine { m: Basic, tau: Basic },
+    /// `W = s (1 - m s)`, the radicand left by the odd part of the cosine
+    /// map: the integrals are elementary (`_Elementary`).
     Elementary(Basic),
 }
 
 impl Radical {
     fn m(&self) -> &Basic {
         match self {
-            Radical::Legendre(m) | Radical::Elementary(m) => m,
+            Radical::Legendre(m) | Radical::LegendreCosine { m, .. } | Radical::Elementary(m) => m,
         }
     }
 
     fn w(&self, s: &Basic) -> R {
         match self {
-            Radical::Legendre(m) => chain(&[s.clone(), s2(&int(1), s)?, s2(&int(1), &m2(m, s)?)?]),
+            Radical::Legendre(m) | Radical::LegendreCosine { m, .. } => {
+                chain(&[s.clone(), s2(&int(1), s)?, s2(&int(1), &m2(m, s)?)?])
+            }
             Radical::Elementary(m) => m2(s, &s2(&int(1), &m2(m, s)?)?),
+        }
+    }
+
+    /// `sqrt(W(s))` at a point of the range.
+    fn root(&self, s: &Basic) -> R {
+        match self {
+            Radical::LegendreCosine { m, tau } => m2(tau, &sqrt(&m2(s, &s2(&int(1), &m2(m, s)?)?)?)?),
+            _ => sqrt(&self.w(s)?),
+        }
+    }
+
+    /// The amplitude `phi` in `(0, pi/2)` with `sin(phi)**2 == s`; `None`
+    /// for the complete integrals (`s = 1`); `acos(tau)` for the cosine
+    /// form.
+    fn amplitude(&self, s: &Basic) -> OptR {
+        match self {
+            Radical::LegendreCosine { tau, .. } => Ok(Some(apply(Function::Acos, std::slice::from_ref(tau))?)),
+            _ if *s == int(1) => Ok(None),
+            _ => Ok(Some(asin(&sqrt(s)?)?)),
         }
     }
 
     /// `int_0^upper s**j / sqrt(W(s)) ds`.
     fn power(&self, j: i64, upper: &Basic) -> R {
         let m: &Basic = self.m();
-        let boundary: Basic = sqrt(&self.w(upper)?)?;
         let mut values: HashMap<i64, Basic> = HashMap::new();
         match self {
-            Radical::Legendre(_) => {
-                let (f, e) = if *upper == int(1) {
-                    (
+            Radical::Legendre(_) | Radical::LegendreCosine { .. } => {
+                let (f, e) = match self.amplitude(upper)? {
+                    None => (
                         cached(Function::EllipticK, std::slice::from_ref(m))?,
                         cached(Function::EllipticE, std::slice::from_ref(m))?,
-                    )
-                } else {
-                    let phi: Basic = asin(&sqrt(upper)?)?;
-                    (
+                    ),
+                    Some(phi) => (
                         cached(Function::EllipticF, &[phi.clone(), m.clone()])?,
                         cached(Function::EllipticE, &[phi, m.clone()])?,
-                    )
+                    ),
                 };
+                // sin(phi)**(2k-1) cos(phi) sqrt(1 - m sin(phi)**2) = s**(k-1) sqrt(W(s))
+                let boundary: Basic = self.root(upper)?;
                 values.insert(0, f.clone());
                 values.insert(1, d2(&s2(&f, &e)?, m)?);
                 let one_plus_m: Basic = a2(&int(1), m)?;
@@ -1214,6 +1091,7 @@ impl Radical {
                 m2(&int(2), &values[&j])
             }
             Radical::Elementary(_) => {
+                let boundary: Basic = sqrt(&self.w(upper)?)?;
                 values.insert(0, d2(&m2(&int(2), &asin(&sqrt(&m2(m, upper)?)?)?)?, &sqrt(m)?)?);
                 let k_half = |k: i64| Basic::from_rational(crate::numbers::rat(2 * k + 1, 2));
                 for k in 0..j {
@@ -1241,44 +1119,52 @@ impl Radical {
     }
 
     /// `int_0^upper c / ((alpha s + beta) sqrt(W(s))) ds`.
-    fn simple_pole(&self, c: &Basic, alpha: &Basic, beta: &Basic, upper: &Basic, assumptions: &[Basic]) -> OptR {
+    fn simple_pole(
+        &self,
+        c: &Basic,
+        alpha: &Basic,
+        beta: &Basic,
+        upper: &Basic,
+        assumptions: &[Basic],
+        field: &dyn Fractions,
+    ) -> OptR {
         match self {
-            Radical::Legendre(m) => {
-                let n: Basic = cancel(&d2(&neg(alpha)?, beta)?)?;
+            Radical::Legendre(m) | Radical::LegendreCosine { m, .. } => {
+                // c/(alpha s + beta) = (c/beta)/(1 - n s) with n = -alpha/beta:
+                // the third kind, 2 (c/beta) Pi(n; phi | m)
+                let n: Basic = field.normal(&d2(&neg(alpha)?, beta)?)?;
                 let factor: Basic = d2(&m2(&int(2), c)?, beta)?;
-                if *upper == int(1) {
-                    return Ok(Some(m2(&factor, &cached(Function::EllipticPi, &[n, m.clone()])?)?));
+                match self.amplitude(upper)? {
+                    None => Ok(Some(m2(&factor, &cached(Function::EllipticPi, &[n, m.clone()])?)?)),
+                    Some(phi) => Ok(Some(m2(&factor, &cached(Function::EllipticPi, &[n, phi, m.clone()])?)?)),
                 }
-                Ok(Some(m2(
-                    &factor,
-                    &cached(Function::EllipticPi, &[n, asin(&sqrt(upper)?)?, m.clone()])?,
-                )?))
             }
             Radical::Elementary(m) => {
-                let p: Basic = cancel(&d2(&neg(beta)?, alpha)?)?;
-                let big_a: Basic = cancel(&self.w(&p)?)?;
-                let big_b: Basic = s2(&int(1), &chain(&[int(2), m.clone(), p.clone()])?)?;
+                let p: Basic = field.normal(&d2(&neg(beta)?, alpha)?)?;
+                let big_a: Basic = field.normal(&self.w(&p)?)?;
+                let big_b: Basic = field.normal(&s2(&int(1), &chain(&[int(2), m.clone(), p.clone()])?)?)?;
+                // sign(s - p) at the point
                 let Some(far) = ask_rel(RelOp::Gt, upper, &p, assumptions)? else {
                     return Ok(None);
                 };
                 let sigma: Basic = int(if far { 1 } else { -1 });
-                let w_upper: Basic = cancel(&self.w(upper)?)?;
+                let w_upper: Basic = field.normal(&self.w(upper)?)?;
                 let radical: Basic = if w_upper == int(0) { int(0) } else { sqrt(&w_upper)? };
                 let distance: Basic = s2(upper, &p)?;
-                let linear: Basic = a2(&m2(&int(2), &big_a)?, &m2(&big_b, &distance)?)?;
+                let linear: Basic = field.normal(&a2(&m2(&int(2), &big_a)?, &m2(&big_b, &distance)?)?)?;
                 let (at_upper, at_zero) = if ask_rel(RelOp::Gt, &big_a, &int(0), assumptions)? == Some(true) {
                     let inside: Basic = d2(
                         &a2(
                             &linear,
                             &chain(&[int(2), sigma.clone(), sqrt(&big_a)?, radical.clone()])?,
                         )?,
-                        &m2(&sigma, &distance)?,
+                        &field.normal(&m2(&sigma, &distance)?)?,
                     )?;
                     (d2(&log(&inside)?, &sqrt(&big_a)?)?, int(0))
                 } else if ask_rel(RelOp::Lt, &big_a, &int(0), assumptions)? == Some(true) {
-                    let root: Basic = sqrt(&neg(&big_a)?)?;
+                    let root: Basic = sqrt(&field.normal(&neg(&big_a)?)?)?;
                     (
-                        d2(&neg(&asin(&d2(&linear, &distance)?)?)?, &root)?,
+                        d2(&neg(&asin(&field.normal(&d2(&linear, &distance)?)?)?)?, &root)?,
                         d2(&pi(), &m2(&int(2), &root)?)?,
                     )
                 } else {
@@ -1297,13 +1183,19 @@ impl Radical {
 pub fn legendre_reduction(reduction: &Reduction, assumptions: &[Basic]) -> OptR {
     let (q, m, s) = (&reduction.q, &reduction.m, &reduction.s);
     let (lower, upper) = (&reduction.lower, &reduction.upper);
-    if *lower == int(0) && pole_at_zero(q, s)? {
+    let field: Box<dyn Fractions> = constant_field(
+        &[q.clone(), m.clone(), lower.clone(), upper.clone()],
+        std::slice::from_ref(s),
+        &[],
+        None,
+    )?;
+    if *lower == int(0) && pole_at_zero(q, s, field.as_ref())? {
         return Ok(None);
     }
     let mut total: Basic = int(0);
     let radical: Radical = Radical::Legendre(m.clone());
     for (bound, sign) in [(upper, 1i64), (lower, -1)] {
-        let Some(value) = from_zero(q, s, bound, &radical, assumptions, lower, upper)? else {
+        let Some(value) = from_zero(q, s, bound, &radical, assumptions, lower, upper, field.as_ref())? else {
             return Ok(None);
         };
         total = a2(&total, &m2(&int(sign), &value)?)?;
@@ -1311,106 +1203,23 @@ pub fn legendre_reduction(reduction: &Reduction, assumptions: &[Basic]) -> OptR 
     Ok(Some(reveal(&total)?))
 }
 
-fn pole_at_zero(q: &Basic, s: &Basic) -> PolyResult<bool> {
+fn pole_at_zero(q: &Basic, s: &Basic, field: &dyn Fractions) -> PolyResult<bool> {
+    if let Some(found) = field.has_pole(q, &int(0))? {
+        return Ok(found);
+    }
     let (_, denominator) = numer_denom(&cancel(q)?)?;
     Ok(subs(&denominator, s, &int(0))? == int(0))
 }
 
-struct PartialFractions {
-    polynomial: Coefficients,
-    poles: Vec<(Basic, Basic, Coefficients)>,
-}
-
-fn decomposed(q: &Basic, s: &Basic) -> PolyResult<Option<PartialFractions>> {
-    let (numerator, denominator) = numer_denom(&cancel(q)?)?;
-    let constants: ConstantField = ConstantField::new(&[numerator.clone(), denominator.clone()], s)?;
-    let factored = match constants.factor_list(&denominator, s)? {
-        Some(found) => Some(found),
-        None => factor_list_(&denominator, s)?,
-    };
-    let Some((mut lead, factors)) = factored else {
-        return Ok(None);
-    };
-    let mut linear: Vec<(Basic, Basic, i64)> = Vec::new();
-    for (factor, multiplicity) in factors {
-        if !factor.has(s) {
-            lead = m2(&lead, &pwi(&factor, multiplicity)?)?;
-            continue;
-        }
-        let Some(c) = coefficients(&factor, s)? else {
-            return Ok(None);
-        };
-        if top(&c) != 1 {
-            return Ok(None);
-        }
-        linear.push((c[&1].clone(), get(&c, 0), multiplicity));
-    }
-    let (Some(nc), Some(dc)) = (coefficients(&numerator, s)?, coefficients(&denominator, s)?) else {
-        return Ok(None);
-    };
-    let mut polynomial: Coefficients = Coefficients::new();
-    for (j, c) in quotient(&nc, &dc)? {
-        polynomial.insert(j, constants.canonical(&c)?);
-    }
-    let mut poles: Vec<(Basic, Basic, Coefficients)> = Vec::new();
-    let u: Basic = fresh("u", &[]);
-    for (i, (alpha, beta, k)) in linear.iter().enumerate() {
-        let mut rest: Basic = lead.clone();
-        for (j, (alpha_j, beta_j, k_j)) in linear.iter().enumerate() {
-            if j != i {
-                rest = m2(&rest, &pwi(&a2(&m2(alpha_j, s)?, beta_j)?, *k_j)?)?;
-            }
-        }
-        let at_u: Basic = d2(&s2(&u, beta)?, alpha)?;
-        let big_a = coefficients(&cancel(&subs(&numerator, s, &at_u)?)?, &u)?;
-        let big_b = coefficients(&cancel(&subs(&rest, s, &at_u)?)?, &u)?;
-        let (Some(big_a), Some(big_b)) = (big_a, big_b) else {
-            return Ok(None);
-        };
-        if !big_b.contains_key(&0) {
-            return Ok(None);
-        }
-        let mut taylor: Vec<Basic> = Vec::new();
-        for n in 0..*k {
-            let mut term: Basic = get(&big_a, n);
-            for j in 1..=n {
-                term = s2(&term, &m2(&get(&big_b, j), &taylor[(n - j) as usize])?)?;
-            }
-            taylor.push(constants.canonical(&cancel(&d2(&term, &big_b[&0])?)?)?);
-        }
-        let mut powers: Coefficients = Coefficients::new();
-        for (n, c) in taylor.into_iter().enumerate() {
-            if c != int(0) {
-                powers.insert(k - n as i64, c);
-            }
-        }
-        poles.push((alpha.clone(), beta.clone(), powers));
-    }
-    Ok(Some(PartialFractions { polynomial, poles }))
-}
-
-fn quotient(numerator: &Coefficients, denominator: &Coefficients) -> PolyResult<Coefficients> {
-    let mut remainder: Coefficients = numerator.clone();
-    let d: i64 = top(denominator);
-    let lead: Basic = denominator[&d].clone();
-    let mut result: Coefficients = Coefficients::new();
-    while !remainder.is_empty() && top(&remainder) >= d {
-        let t: i64 = top(&remainder);
-        let q: Basic = cancel(&d2(&remainder[&t], &lead)?)?;
-        result.insert(t - d, q.clone());
-        for (j, c) in denominator {
-            let degree_: i64 = j + t - d;
-            let value: Basic = cancel(&s2(&get(&remainder, degree_), &m2(&q, c)?)?)?;
-            if value == int(0) || degree_ == t {
-                remainder.remove(&degree_);
-            } else {
-                remainder.insert(degree_, value);
-            }
-        }
-    }
-    Ok(result.into_iter().filter(|(_, c)| *c != int(0)).collect())
-}
-
+/// The antiderivative of `Q(s)/sqrt(W(s))` at `s = point`, normalised to
+/// vanish at `s = 0`: the integral from `0` when it converges, and with a
+/// pole of `Q` at `0` the regularised value of [`Radical::power`]. The
+/// value is used in the difference of two points, `lower` and `upper`:
+/// `None` when a pole of `Q` other than `0` may lie between them (a
+/// divergent integral); a pole between `0` and `lower` is allowed, the
+/// antiderivatives continue through it with the same constant on the far
+/// side. The partial fractions of `Q` are those of the `field` of the
+/// constants (`_from_zero`).
 fn from_zero(
     q: &Basic,
     s: &Basic,
@@ -1419,28 +1228,62 @@ fn from_zero(
     assumptions: &[Basic],
     lower: &Basic,
     upper: &Basic,
+    field: &dyn Fractions,
 ) -> OptR {
     if *point == int(0) {
         return Ok(Some(int(0)));
     }
-    let Some(parts_) = decomposed(q, s)? else {
+    let Some(parts_) = field.partial_fractions(q)? else {
         return Ok(None);
     };
+    for pole in &parts_.poles {
+        // (every pole against the range before any of them is reduced:
+        // a range with the mirror image of a pole is given up at once)
+        if pole.beta != int(0) && !outside(&pole.alpha, &pole.beta, lower, upper, assumptions)? {
+            return Ok(None);
+        }
+    }
     let mut total: Basic = int(0);
     for (j, c) in &parts_.polynomial {
         total = a2(&total, &m2(c, &radical.power(*j, point)?)?)?;
     }
-    for (alpha, beta, powers) in &parts_.poles {
-        for (k, c) in powers {
-            let Some(value) = pole_from_zero(c, alpha, beta, *k, s, point, radical, assumptions, lower, upper)? else {
+    for pole in &parts_.poles {
+        for (k, c) in &pole.powers {
+            let Some(value) = pole_from_zero(
+                c,
+                &pole.alpha,
+                &pole.beta,
+                *k,
+                s,
+                point,
+                radical,
+                assumptions,
+                lower,
+                upper,
+                field,
+            )?
+            else {
                 return Ok(None);
             };
             total = a2(&total, &value)?;
         }
     }
-    Ok(Some(total))
+    Ok(Some(field.collect(&total)?))
 }
 
+/// Whether `D = alpha s + beta` has no zero on `[lower, upper]`: `D(lower)
+/// D(upper) > 0`, a question without division (alpha may vanish for
+/// symbolic parameters, when the pole is at infinity).
+fn outside(alpha: &Basic, beta: &Basic, lower: &Basic, upper: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    let at = |t: &Basic| a2(&m2(alpha, t)?, beta);
+    Ok(ask_rel(RelOp::Gt, &m2(&at(lower)?, &at(upper)?)?, &int(0), assumptions)? == Some(true))
+}
+
+/// `c/(alpha s + beta)**k` from [`from_zero`]: a multiple pole reduced to
+/// lower ones by integrating `d/ds (sqrt(W)/D**(k-1))`, `D = alpha s +
+/// beta`: `Integral(N/(D**k sqrt(W)), (s, 0, u)) = 2 sqrt(W(u))/D(u)**(k-1)`
+/// with `N = W' D - 2 (k - 1) alpha W`, whose leading partial fraction is
+/// `N(p)/D**k` at the pole `p` (`_pole_from_zero`).
 fn pole_from_zero(
     c: &Basic,
     alpha: &Basic,
@@ -1452,41 +1295,32 @@ fn pole_from_zero(
     assumptions: &[Basic],
     range_lower: &Basic,
     range_upper: &Basic,
+    field: &dyn Fractions,
 ) -> OptR {
     if *beta == int(0) {
+        // c/(alpha s)**k: the negative powers, regularised at s = 0
         return Ok(Some(m2(&d2(c, &pwi(alpha, k)?)?, &radical.power(-k, upper)?)?));
     }
-    let at = |t: &Basic| a2(&m2(alpha, t)?, beta);
-    if ask_rel(
-        RelOp::Gt,
-        &m2(&at(range_lower)?, &at(range_upper)?)?,
-        &int(0),
-        assumptions,
-    )? != Some(true)
-    {
+    // no zero of D on [lower, upper]
+    if !outside(alpha, beta, range_lower, range_upper, assumptions)? {
         return Ok(None);
     }
-    let pole: Basic = d2(&neg(beta)?, alpha)?;
     if k == 1 {
-        return radical.simple_pole(c, alpha, beta, upper, assumptions);
+        return radical.simple_pole(c, alpha, beta, upper, assumptions, field);
     }
-    let w: Basic = radical.w(s)?;
-    let big_d: Basic = at(s)?;
-    let big_n: Basic = s2(
-        &m2(&diff(&w, s)?, &big_d)?,
-        &chain(&[int(2 * (k - 1)), alpha.clone(), w.clone()])?,
-    )?;
-    let leading: Basic = cancel(&subs(&big_n, s, &pole)?)?;
+    let Some(reduced) = field.pole_reduction(&radical.w(s)?, alpha, beta, k)? else {
+        return Ok(None);
+    };
+    let (leading, rest) = (reduced.leading, reduced.rest);
     if leading == int(0) {
         return Ok(None);
     }
-    let rest: Basic = cancel(&d2(&s2(&big_n, &leading)?, &pwi(&big_d, k)?)?)?;
-    let Some(lower_orders) = from_zero(&rest, s, upper, radical, assumptions, range_lower, range_upper)? else {
+    let Some(lower_orders) = from_zero(&rest, s, upper, radical, assumptions, range_lower, range_upper, field)? else {
         return Ok(None);
     };
     let boundary: Basic = d2(
-        &m2(&int(2), &sqrt(&radical.w(upper)?)?)?,
-        &pwi(&subs(&big_d, s, upper)?, k - 1)?,
+        &m2(&int(2), &radical.root(upper)?)?,
+        &pwi(&field.normal(&a2(&m2(alpha, upper)?, beta)?)?, k - 1)?,
     )?;
     Ok(Some(m2(&d2(c, &leading)?, &s2(&boundary, &lower_orders)?)?))
 }
@@ -1516,9 +1350,25 @@ pub fn elliptic_integral(
     {
         return trigonometric(f, x, a, b, assumptions);
     }
-    let found: Option<ConditionalValue> = reduce(f, x, a, b, assumptions, 0)?;
+    let collector: Exceptional = Exceptional::open();
+    let mut found: Option<ConditionalValue> = reduce(f, x, a, b, assumptions, 0)?;
     if found.is_none() {
-        return by_signs(f, x, a, b, assumptions);
+        found = by_signs(f, x, a, b, assumptions)?;
+    }
+    let conditions: Vec<Basic> = collector.conditions();
+    drop(collector);
+    if let Some(value) = &found {
+        if !conditions.is_empty() {
+            // the isolated values of the parameter at which a quantity of the
+            // reduction is not defined (a pole of the integrand sent to
+            // infinity by the substitution): the value holds off them
+            let mut all: Vec<Basic> = vec![value.condition.clone()];
+            all.extend(conditions);
+            return Ok(Some(ConditionalValue::new(
+                value.value.clone(),
+                crate::core::logic::and_(&all),
+            )));
+        }
     }
     Ok(found)
 }
@@ -1753,6 +1603,10 @@ struct ComplexFactors {
     p: Basic,
     q2: Basic,
     facts: Vec<Basic>,
+    /// the dummy of the real root of an irreducible numeric cubic with its
+    /// minimal polynomial (monic, dense): `p` and `q2` are polynomials in
+    /// it, and the constants of the reduction elements of its number field
+    algebraic: Option<AlgebraicRoot>,
 }
 
 fn inverted_reduction(
@@ -1807,6 +1661,7 @@ fn inverted_reduction(
                 p: p_u_,
                 q2: q2_u,
                 facts: f.facts.clone(),
+                algebraic: None,
             });
             value
         }
@@ -1896,6 +1751,7 @@ fn complex_factors(p: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Op
     let mut quadratic: Option<(Basic, Basic)> = None;
     let mut pair: Option<(Basic, Basic)> = None;
     let mut facts: Vec<Basic> = Vec::new();
+    let mut algebraic: Option<AlgebraicRoot> = None;
     for (factor, multiplicity) in factors {
         if !factor.has(x) {
             lam = m2(&lam, &pwi(&factor, multiplicity)?)?;
@@ -1913,6 +1769,40 @@ fn complex_factors(p: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Op
             roots.push(cancel(&d2(&neg(&get(&c, 0))?, &lead)?)?);
         } else if d == 2 && quadratic.is_none() {
             quadratic = Some((cancel(&d2(&get(&c, 1), &lead)?)?, cancel(&d2(&get(&c, 0), &lead)?)?));
+        } else if d == 3
+            && quadratic.is_none()
+            && pair.is_none()
+            && roots.is_empty()
+            && free(&factor).iter().all(|s| s == x)
+        {
+            // an irreducible numeric cubic x**3 + c2 x**2 + c1 x + c0 with
+            // one real root r: its quadratic cofactor is
+            // x**2 + (c2 + r) x + c1 + r (c2 + r), so that the centre and
+            // the height of the conjugate pair are polynomials in r, and
+            // every constant of the reduction is an element of QQ(r)
+            let monic_: Basic = cancel(&d2(&factor, &lead)?)?;
+            let dense = rational_coefficients(&monic_, x)?;
+            let reals = real_roots_rational(&monic_, x)?;
+            let (Some(dense), Some(reals)) = (dense, reals) else {
+                return Ok(None);
+            };
+            if reals.len() != 1 {
+                return Ok(None);
+            }
+            let r: Basic = real_dummy("r");
+            facts = vec![rel(RelOp::Eq, &r, &reals[0])?];
+            let b: Basic = a2(&Basic::from_rational(dense[1].clone()), &r)?;
+            let p_: Basic = d2(&neg(&b)?, &int(2))?;
+            let q2: Basic = expand(&s2(
+                &a2(&Basic::from_rational(dense[2].clone()), &m2(&r, &b)?)?,
+                &pwi(&p_, 2)?,
+            )?)?;
+            pair = Some((p_, q2));
+            roots.push(r.clone());
+            algebraic = Some(AlgebraicRoot {
+                symbol: r,
+                minimal: dense,
+            });
         } else if (d == 3 || d == 4)
             && quadratic.is_none()
             && pair.is_none()
@@ -1959,6 +1849,7 @@ fn complex_factors(p: &Basic, x: &Basic, assumptions: &[Basic]) -> PolyResult<Op
         p: p_,
         q2,
         facts,
+        algebraic,
     }))
 }
 
@@ -1972,6 +1863,8 @@ struct CosineMap {
     infinite: Option<Basic>,
     radicals: Vec<(Basic, Basic)>,
     facts: Vec<Basic>,
+    /// the squares of the symbols of the radicals, `{A: (a - p)**2 + q**2}`
+    squares: Vec<(Basic, Basic)>,
 }
 
 impl CosineMap {
@@ -1983,7 +1876,15 @@ impl CosineMap {
     }
 }
 
-fn radical(square: &Basic, radicals: &mut Vec<(Basic, Basic)>, facts: &mut Vec<Basic>) -> R {
+/// `sqrt(square)`: a positive symbol recorded in `radicals` when the square
+/// has symbols, its value among the `facts` (for the numeric decisions of
+/// [`ask_`]) and its square in `squares` (`_radical`).
+fn radical(
+    square: &Basic,
+    radicals: &mut Vec<(Basic, Basic)>,
+    facts: &mut Vec<Basic>,
+    squares: Option<&mut Vec<(Basic, Basic)>>,
+) -> R {
     if free(square).is_empty() {
         return sqrt(square);
     }
@@ -1991,6 +1892,12 @@ fn radical(square: &Basic, radicals: &mut Vec<(Basic, Basic)>, facts: &mut Vec<B
     let root: Basic = sqrt(square)?;
     radicals.push((symbol.clone(), root.clone()));
     facts.push(rel(RelOp::Eq, &symbol, &root)?);
+    if let Some(squares) = squares {
+        squares.push((symbol.clone(), square.clone()));
+        // the polynomial relation, which the decision procedure can use
+        // (the value above is only read for the numeric decisions)
+        facts.push(rel(RelOp::Eq, &pwi(&symbol, 2)?, square)?);
+    }
     Ok(symbol)
 }
 
@@ -1998,14 +1905,15 @@ fn cosine_map(factors: &ComplexFactors, cell: i64, t: &Basic, x: &Basic) -> Poly
     let (p, q2) = (&factors.p, &factors.q2);
     let mut radicals: Vec<(Basic, Basic)> = Vec::new();
     let mut facts: Vec<Basic> = Vec::new();
+    let mut squares: Vec<(Basic, Basic)> = Vec::new();
     let square = |r: &Basic| a2(&pwi(&s2(r, p)?, 2)?, q2);
     if factors.roots.len() == 2 {
         if cell != 1 {
             return Ok(None);
         }
         let (b, a) = (&factors.roots[0], &factors.roots[1]);
-        let big_a: Basic = radical(&square(a)?, &mut radicals, &mut facts)?;
-        let big_b: Basic = radical(&square(b)?, &mut radicals, &mut facts)?;
+        let big_a: Basic = radical(&square(a)?, &mut radicals, &mut facts, Some(&mut squares))?;
+        let big_b: Basic = radical(&square(b)?, &mut radicals, &mut facts, Some(&mut squares))?;
         let gap: Basic = pwi(&s2(a, b)?, 2)?;
         if !radicals.is_empty() {
             facts.push(rel(RelOp::Gt, &gap, &pwi(&s2(&big_a, &big_b)?, 2)?)?);
@@ -2035,10 +1943,11 @@ fn cosine_map(factors: &ComplexFactors, cell: i64, t: &Basic, x: &Basic) -> Poly
             infinite: None,
             radicals,
             facts,
+            squares,
         }));
     }
     let a: &Basic = &factors.roots[0];
-    let big_a: Basic = radical(&square(a)?, &mut radicals, &mut facts)?;
+    let big_a: Basic = radical(&square(a)?, &mut radicals, &mut facts, Some(&mut squares))?;
     let shift: Basic = s2(a, p)?;
     if !radicals.is_empty() {
         facts.push(rel(RelOp::Gt, &pwi(&big_a, 2)?, &pwi(&shift, 2)?)?);
@@ -2057,6 +1966,7 @@ fn cosine_map(factors: &ComplexFactors, cell: i64, t: &Basic, x: &Basic) -> Poly
             infinite: Some(oo()),
             radicals,
             facts,
+            squares,
         }));
     }
     if cell == -1 {
@@ -2073,6 +1983,7 @@ fn cosine_map(factors: &ComplexFactors, cell: i64, t: &Basic, x: &Basic) -> Poly
             infinite: Some(neg(&oo())?),
             radicals,
             facts,
+            squares,
         }));
     }
     Ok(None)
@@ -2160,71 +2071,112 @@ fn complex_reduction(
     let (big_x, m) = (&mapping.x, &mapping.m);
     let assumptions: Vec<Basic> = with_facts(&assumptions, &mapping.facts);
     let (t0, t1) = (mapping.preimage(a, x)?, mapping.preimage(b, x)?);
+    // P(X)^e = (lam/g2)^e (sigma X')^(2e) ((1 - t^2)(1 - m + m t^2))^e, the
+    // rest of the integrand is R(X) X' dt
+    // the constant sqrt(lam/g2) stays outside: G is a rational function of
+    // t over the field of the roots and of the radicals of the map alone
     let xp: Basic = diff(big_x, &t)?;
     let root: Basic = sqrt(&d2(&lam, &mapping.g2)?)?;
     let r_x: Basic = subs(r, x, big_x)?;
-    let g: Basic = if *e == neg(&half())? {
-        d2(
-            &m2(&r_x, &xp)?,
-            &chain(&[root.clone(), mapping.sigma.clone(), xp.clone()])?,
-        )?
+    let (g, scale): (Basic, Basic) = if *e == neg(&half())? {
+        (m2(&r_x, &mapping.sigma)?, d2(&int(1), &root)?)
     } else {
-        chain(&[
-            r_x.clone(),
-            xp.clone(),
+        (
+            chain(&[
+                r_x.clone(),
+                xp.clone(),
+                mapping.sigma.clone(),
+                xp.clone(),
+                s2(&int(1), &pwi(&t, 2)?)?,
+                a2(&s2(&int(1), m)?, &m2(m, &pwi(&t, 2)?)?)?,
+            ])?,
             root.clone(),
-            mapping.sigma.clone(),
-            xp.clone(),
-            s2(&int(1), &pwi(&t, 2)?)?,
-            a2(&s2(&int(1), m)?, &m2(m, &pwi(&t, 2)?)?)?,
-        ])?
+        )
     };
-    let g: Basic = cancel(&g)?;
-    if !is_rational_function(&g, &t) {
-        return Ok(None);
+    let s: Basic = positive_dummy("s");
+    let mut exprs: Vec<Basic> = vec![g.clone(), m.clone()];
+    exprs.extend(
+        [&t0, &t1]
+            .into_iter()
+            .filter(|end| !is_oo(end) && !is_neg_oo(end))
+            .cloned(),
+    );
+    let variables: [Basic; 2] = [t.clone(), s.clone()];
+    let mut value: Option<Basic> = None;
+    // the field of the constants: with the relations of the root and of
+    // the radicals of the map, and when a computation fails there (the
+    // square of a radical is a square in the field), with all of them
+    // independent symbols
+    for related in [true, false] {
+        let field: Box<dyn Fractions> = if related {
+            constant_field(&exprs, &variables, &mapping.squares, factors.algebraic.as_ref())?
+        } else {
+            constant_field(&exprs, &variables, &[], None)?
+        };
+        // the poles of G: the images of those of R, and t = -1 (x infinite)
+        let mut images: Vec<Basic> = vec![int(-1), int(1)];
+        for pole in field.poles_of(r, x)?.unwrap_or_default() {
+            let image: Basic = mapping.preimage(&pole, x)?;
+            if is(&image, Predicate::finite) != Some(false) {
+                images.push(image);
+            }
+        }
+        let parts_: CosineParts = CosineParts::new(&g, &t, &s, m, &assumptions, field, &images)?;
+        value = parts_.between(&t0, &t1)?;
+        if value.is_some() || !parts_.field.failed() || (mapping.squares.is_empty() && factors.algebraic.is_none()) {
+            break;
+        }
     }
-    let parts_: CosineParts = CosineParts::new(&g, &t, m, &assumptions)?;
-    let Some(value) = parts_.between(&t0, &t1)? else {
+    let Some(value) = value else {
         return Ok(None);
     };
     let mut all_facts: Vec<Basic> = factors.facts.clone();
     all_facts.extend(mapping.facts.iter().cloned());
-    Ok(restore(&reveal(&value)?, &mapping.radicals, &all_facts)?.map(plain_value))
+    Ok(restore(&m2(&scale, &reveal(&value)?)?, &mapping.radicals, &all_facts)?.map(plain_value))
 }
 
-/// The even and odd parts of the integrand after the cosine map (`_CosineParts`).
+/// The integral over `t` from `t0` to `t1` of the even and odd parts of the
+/// integrand after the cosine map, `G(t) = 2 Q_e(s) + 2 t Q_o(s)` with `s
+/// = 1 - t**2` (`_CosineParts`): on a range of one sign `sigma`, with `u =
+/// |t|`, the even part is a Legendre form and the odd part elementary in
+/// `s`; a range of both signs is cut at `t = 0`. At the end where `G`
+/// itself has the pole the integral diverges.
 struct CosineParts {
     m: Basic,
     assumptions: Vec<Basic>,
     s: Basic,
+    /// the field of the constants, in which the parts of `G` and their
+    /// partial fractions are computed
+    field: Box<dyn Fractions>,
     valid: bool,
     q_e: Basic,
     q_o: Basic,
+    /// the ends of the cell where G has a pole, and the integral diverges
     poles: Vec<Basic>,
 }
 
 impl CosineParts {
-    fn new(g: &Basic, t: &Basic, m: &Basic, assumptions: &[Basic]) -> PolyResult<CosineParts> {
-        let s: Basic = positive_dummy("s");
-        let w: Basic = positive_dummy("w");
-        let found = parity_parts(g, t, &w)?;
-        let (mut q_e, mut q_o) = (int(0), int(0));
-        let one_minus_s: Basic = s2(&int(1), &s)?;
-        if let Some((even, odd)) = &found {
-            q_e = cancel(&d2(&subs(even, &w, &one_minus_s)?, &int(2))?)?;
-            q_o = cancel(&d2(&subs(odd, &w, &one_minus_s)?, &int(2))?)?;
-        }
-        let (_, denominator) = numer_denom(&cancel(g)?)?;
-        let mut poles: Vec<Basic> = Vec::new();
-        for end in [int(1), int(-1)] {
-            if subs(&denominator, t, &end)? == int(0) {
-                poles.push(end);
-            }
-        }
+    /// The parts of `G` in the `field` (`images`: values of `t` among which
+    /// the poles of `G` are).
+    fn new(
+        g: &Basic,
+        t: &Basic,
+        s: &Basic,
+        m: &Basic,
+        assumptions: &[Basic],
+        field: Box<dyn Fractions>,
+        images: &[Basic],
+    ) -> PolyResult<CosineParts> {
+        let found = field.cosine_parts(g, t, images)?;
+        let (q_e, q_o, poles) = match &found {
+            Some(parts_) => (parts_.even.clone(), parts_.odd.clone(), parts_.poles.clone()),
+            None => (int(0), int(0), Vec::new()),
+        };
         Ok(CosineParts {
             m: m.clone(),
             assumptions: assumptions.to_vec(),
-            s,
+            s: s.clone(),
+            field,
             valid: found.is_some(),
             q_e,
             q_o,
@@ -2238,24 +2190,67 @@ impl CosineParts {
         }
         let ends: bool = (*t0 == int(1) && *t1 == int(-1)) || (*t0 == int(-1) && *t1 == int(1));
         if ends {
+            // the whole cell: twice the complete integral of the even part
             let Some(value) = self.piece(&int(0), &int(1), &int(1), true)? else {
                 return Ok(None);
             };
             return Ok(Some(chain(&[int(2), t1.clone(), value])?));
         }
         let (Some(first_sign), Some(second_sign)) = (self.sign(t0)?, self.sign(t1)?) else {
-            return self.first_kind(t0, t1);
+            let value: Option<Basic> = self.first_kind(t0, t1)?;
+            return match value {
+                None => self.one_form(t0, t1),
+                found => Ok(found),
+            };
         };
         if first_sign == 0 || second_sign == 0 || first_sign == second_sign {
             let sigma: i64 = if first_sign == 1 || second_sign == 1 { 1 } else { -1 };
             return self.piece(&m2(&int(sigma), t0)?, &m2(&int(sigma), t1)?, &int(sigma), false);
         }
-        let first = self.piece(&m2(&int(first_sign), t0)?, &int(0), &int(first_sign), false)?;
-        let second = self.piece(&int(0), &m2(&int(second_sign), t1)?, &int(second_sign), false)?;
-        match (first, second) {
-            (Some(a), Some(b)) => Ok(Some(a2(&a, &b)?)),
-            _ => Ok(None),
+        // a range of both signs, cut at t = 0 (a piece which holds a
+        // pole of the parts, the mirror image of one of the integrand,
+        // is found before the other one is computed)
+        let (start, end) = (m2(&int(first_sign), t0)?, m2(&int(second_sign), t1)?);
+        if self.blocked(&start, &int(0))? || self.blocked(&int(0), &end)? {
+            return Ok(None);
         }
+        let Some(first) = self.piece(&start, &int(0), &int(first_sign), false)? else {
+            return Ok(None);
+        };
+        let Some(second) = self.piece(&int(0), &end, &int(second_sign), false)? else {
+            return Ok(None);
+        };
+        Ok(Some(a2(&first, &second)?))
+    }
+
+    /// Whether [`CosineParts::piece`] has no value on this range for a
+    /// pole of a part which is not known to lie outside it (what
+    /// [`from_zero`] asks of every pole, asked before the work)
+    /// (`_blocked`).
+    fn blocked(&self, u0: &Basic, u1: &Basic) -> PolyResult<bool> {
+        let s0: Basic = self.field.normal(&cancel(&s2(&int(1), &pwi(u0, 2)?)?)?)?;
+        let s1: Basic = self.field.normal(&cancel(&s2(&int(1), &pwi(u1, 2)?)?)?)?;
+        if s0 == s1 {
+            return Ok(false);
+        }
+        let Some(increasing) = ask_rel(RelOp::Lt, &s0, &s1, &self.assumptions)? else {
+            return Ok(true);
+        };
+        let (lower, upper) = if increasing { (&s0, &s1) } else { (&s1, &s0) };
+        for q in [&self.q_e, &self.q_o] {
+            if *q == int(0) {
+                continue;
+            }
+            let Some(parts_) = self.field.partial_fractions(q)? else {
+                return Ok(true);
+            };
+            for pole in &parts_.poles {
+                if pole.beta != int(0) && !outside(&pole.alpha, &pole.beta, lower, upper, &self.assumptions)? {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
     }
 
     /// The integral of a constant `G` in the one form which holds on both
@@ -2284,6 +2279,93 @@ impl CosineParts {
         Ok(Some(chain(&[int(2), self.q_e.clone(), s2(&at(t0)?, &at(t1)?)?])?))
     }
 
+    /// The integral in the one form which holds on both sides of `t = 0`,
+    /// for the ends whose side the assumptions do not settle (the bug:
+    /// `t/sqrt((t - r)*(t**2 + r*t + r**2 + 1))` over `(0, 1)` had no value
+    /// for `-1 < r < 0`, the image of the end `1` changing its sign
+    /// inside): with `theta = acos(t)` in `(0, pi)` the even part is
+    /// `Phi(t0) - Phi(t1)` for the antiderivative `Phi` in `theta`
+    /// normalised at `theta = 0` ([`Radical::LegendreCosine`]; twice the
+    /// complete integral at `t = -1`), and the odd part is a function of `s
+    /// = 1 - t**2` as it is. On the way from `theta = 0` the point `s`
+    /// leaves `0` and may pass through `1` and come back: no pole of a part
+    /// may lie in `(0, 1]`, nor at `s = 0` when an end is `1` or `-1`
+    /// (`None` then) (`_one_form`).
+    fn one_form(&self, t0: &Basic, t1: &Basic) -> OptR {
+        let field: &dyn Fractions = self.field.as_ref();
+        let mut total: Basic = int(0);
+        for (tau, weight) in [(t0, 1i64), (t1, -1)] {
+            let at_end: bool = *tau == int(-1);
+            if (at_end || *tau == int(1))
+                && (field.has_pole(&self.q_e, &int(0))? != Some(false)
+                    || field.has_pole(&self.q_o, &int(0))? != Some(false))
+            {
+                return Ok(None);
+            }
+            if *tau == int(1) {
+                continue;
+            }
+            let point: Basic = if at_end {
+                int(0)
+            } else {
+                field.normal(&cancel(&s2(&int(1), &pwi(tau, 2)?)?)?)?
+            };
+            if self.q_e != int(0) {
+                let even: Option<Basic> = if at_end {
+                    let complete: Option<Basic> = from_zero(
+                        &self.q_e,
+                        &self.s,
+                        &int(1),
+                        &Radical::Legendre(self.m.clone()),
+                        &self.assumptions,
+                        &int(0),
+                        &int(1),
+                        field,
+                    )?;
+                    match complete {
+                        None => None,
+                        Some(complete) => Some(m2(&int(2), &complete)?),
+                    }
+                } else {
+                    from_zero(
+                        &self.q_e,
+                        &self.s,
+                        &point,
+                        &Radical::LegendreCosine {
+                            m: self.m.clone(),
+                            tau: tau.clone(),
+                        },
+                        &self.assumptions,
+                        &int(0),
+                        &int(1),
+                        field,
+                    )?
+                };
+                let Some(even) = even else {
+                    return Ok(None);
+                };
+                total = a2(&total, &m2(&int(weight), &even)?)?;
+            }
+            if self.q_o != int(0) && !at_end {
+                let Some(odd) = from_zero(
+                    &self.q_o,
+                    &self.s,
+                    &point,
+                    &Radical::Elementary(self.m.clone()),
+                    &self.assumptions,
+                    &int(0),
+                    &int(1),
+                    field,
+                )?
+                else {
+                    return Ok(None);
+                };
+                total = a2(&total, &m2(&int(weight), &odd)?)?;
+            }
+        }
+        Ok(Some(total))
+    }
+
     fn sign(&self, tau: &Basic) -> PolyResult<Option<i64>> {
         if *tau == int(0) {
             return Ok(Some(0));
@@ -2297,9 +2379,11 @@ impl CosineParts {
         Ok(None)
     }
 
+    /// The integral over `t` from `sigma u0` to `sigma u1`, with `u0, u1`
+    /// in `[0, 1]` (of the even part alone when asked) (`_piece`).
     fn piece(&self, u0: &Basic, u1: &Basic, sigma: &Basic, even_only: bool) -> OptR {
-        let s0: Basic = cancel(&s2(&int(1), &pwi(u0, 2)?)?)?;
-        let s1: Basic = cancel(&s2(&int(1), &pwi(u1, 2)?)?)?;
+        let s0: Basic = self.field.normal(&cancel(&s2(&int(1), &pwi(u0, 2)?)?)?)?;
+        let s1: Basic = self.field.normal(&cancel(&s2(&int(1), &pwi(u1, 2)?)?)?)?;
         if s0 == s1 {
             return Ok(Some(int(0)));
         }
@@ -2316,8 +2400,9 @@ impl CosineParts {
             if *q == int(0) || (even_only && !legendre) {
                 continue;
             }
-            let at_s0 = from_zero(q, &self.s, &s0, &radical_, &self.assumptions, lower, upper)?;
-            let at_s1 = from_zero(q, &self.s, &s1, &radical_, &self.assumptions, lower, upper)?;
+            let field: &dyn Fractions = self.field.as_ref();
+            let at_s0 = from_zero(q, &self.s, &s0, &radical_, &self.assumptions, lower, upper, field)?;
+            let at_s1 = from_zero(q, &self.s, &s1, &radical_, &self.assumptions, lower, upper, field)?;
             let (Some(at_s0), Some(at_s1)) = (at_s0, at_s1) else {
                 return Ok(None);
             };
@@ -2588,6 +2673,7 @@ fn tangent_map(
             &cancel(&s2(&pwi(&u, 2)?, &m2(&int(4), &v)?)?)?,
             &mut radicals,
             &mut facts,
+            None,
         )?;
         if !radicals.is_empty() {
             facts.push(rel(RelOp::Gt, &pwi(&d, 2)?, &pwi(&s2(&u, &m2(&int(2), p1)?)?, 2)?)?);
@@ -2629,7 +2715,7 @@ fn tangent_map(
             return Ok(None);
         }
     }
-    let lam_: Basic = radical(&cancel(&d2(&big_b[0], &big_a[0])?)?, &mut radicals, &mut facts)?;
+    let lam_: Basic = radical(&cancel(&d2(&big_b[0], &big_a[0])?)?, &mut radicals, &mut facts, None)?;
     let m: Basic = cancel(&s2(
         &int(1),
         &d2(&m2(&big_a[1], &big_b[0])?, &m2(&big_a[0], &big_b[1])?)?,
@@ -2685,7 +2771,7 @@ fn two_pairs_reduction(
     }
     let (lam_, m) = (mapping.lam_.clone(), mapping.m.clone());
     let product: Basic = cancel(&m2(&factors.lam, &mapping.b1b2)?)?;
-    let root: Basic = radical(&product, &mut mapping.radicals, &mut mapping.facts)?;
+    let root: Basic = radical(&product, &mut mapping.radicals, &mut mapping.facts, None)?;
     let assumptions: Vec<Basic> = with_facts(&assumptions, &mapping.facts);
     let mut g: Basic = m2(&subs(r, x, &mapping.x)?, &mapping.xp)?;
     if mapping.bilinear {
@@ -2727,7 +2813,14 @@ fn two_pairs_reduction(
             )?)?,
         )
     };
+    let field: Box<dyn Fractions> = constant_field(
+        &[q.clone(), m.clone(), lam_.clone()],
+        std::slice::from_ref(&s),
+        &[],
+        None,
+    )?;
     let parts_ = TangentParts {
+        field,
         q,
         h,
         s,
@@ -2784,6 +2877,7 @@ fn position_of(point: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> Po
 
 /// The parts of the integrand after the tangent map (`_TangentParts`).
 struct TangentParts {
+    field: Box<dyn Fractions>,
     q: Basic,
     h: Basic,
     s: Basic,
@@ -2848,8 +2942,9 @@ impl TangentParts {
         let mut total: Basic = int(0);
         if self.q != int(0) {
             let legendre: Radical = Radical::Legendre(self.m.clone());
-            let at_s0 = from_zero(&self.q, &self.s, &s0, &legendre, &self.assumptions, lower, upper)?;
-            let at_s1 = from_zero(&self.q, &self.s, &s1, &legendre, &self.assumptions, lower, upper)?;
+            let field: &dyn Fractions = self.field.as_ref();
+            let at_s0 = from_zero(&self.q, &self.s, &s0, &legendre, &self.assumptions, lower, upper, field)?;
+            let at_s1 = from_zero(&self.q, &self.s, &s1, &legendre, &self.assumptions, lower, upper, field)?;
             let (Some(at_s0), Some(at_s1)) = (at_s0, at_s1) else {
                 return Ok(None);
             };
