@@ -178,3 +178,6 @@ def test_cubic_with_its_real_root_as_the_parameter() -> None:
     for at in (Rational(-1, 10), Rational(-1, 2), Rational(-4, 5), Rational(-7, 5), Rational(-19, 10)):
         number = float(at.p) / at.q
         _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
+    # below -2 the range holds the mirror image of the pole -2 under the
+    # even-odd split: no value, found before any part is integrated
+    assert elliptic_integral(f, x, 1, oo, [r < -2]) is None

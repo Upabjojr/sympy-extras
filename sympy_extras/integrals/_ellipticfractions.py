@@ -391,10 +391,18 @@ class Constants(Generic[T]):
 
     def compact(self) -> bool:
         """Whether the reduced forms of the field are the short ones (a
-        number field, one parameter): the values are then collected in
-        them. Over several symbols the reduced form is one fraction,
-        larger than the nested forms it comes from."""
+        number field, one parameter). Over several symbols the reduced
+        form is one fraction, larger than the nested forms it comes
+        from."""
         return True
+
+    def related(self) -> bool:
+        """Whether the generators of the field satisfy relations (an
+        algebraic number, a radical): the values are then collected in
+        the reduced forms, when these are the short ones. In a field of
+        independent symbols the values stay as the reduction builds
+        them."""
+        return False
 
     def convert(self, e: Expr) -> T:
         """:meth:`element`, raising ``ValueError`` (``ZeroDivisionError``
@@ -518,6 +526,9 @@ class AlgebraicConstants(Constants[list[Fraction]]):
         self.number_field: Final[_NumberField] = field
         self.field: Final[AlgebraicField] = field.field
 
+    def related(self) -> bool:
+        return True
+
     def rational(self, q: Fraction) -> list[Fraction]:
         return self.field.from_rational(q)
 
@@ -543,6 +554,9 @@ class RootConstants(Constants[list[Fraction]]):
         super().__init__(field)
         self.symbol: Final[Symbol] = symbol
         self.field: Final[AlgebraicField] = field
+
+    def related(self) -> bool:
+        return True
 
     def rational(self, q: Fraction) -> list[Fraction]:
         return self.field.from_rational(q)
@@ -616,6 +630,9 @@ class FunctionConstants(Constants[FracElement[T]], Generic[T]):
 
     def compact(self) -> bool:
         return self.base.compact()
+
+    def related(self) -> bool:
+        return self.base.related()
 
     def fraction(self, a: FracElement[T]) -> Optional[tuple[list[Fraction], list[Fraction]]]:
         found: list[list[Fraction]] = []
@@ -693,6 +710,9 @@ class RadicalConstants(Constants[list[T]], Generic[T]):
 
     def compact(self) -> bool:
         return self.base.compact()
+
+    def related(self) -> bool:
+        return True
 
     def expression(self, a: list[T]) -> Expr:
         return self.base.polynomial(a, self.symbol)
@@ -893,7 +913,7 @@ class _TypedFractions(Fractions, Generic[T]):
         return None if element is None else self.constants.domain.is_zero(element)
 
     def collect(self, e: Expr) -> Expr:
-        if not self.constants.compact():
+        if not (self.constants.compact() and self.constants.related()):
             return e
         try:
             terms = self._terms(e)

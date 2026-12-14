@@ -1153,6 +1153,11 @@ def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: 
     parts = field.partial_fractions(Q)
     if parts is None:
         return None
+    for alpha, beta, _ in parts.poles:
+        # (every pole against the range before any of them is reduced:
+        # a range with the mirror image of a pole is given up at once)
+        if beta != 0 and _ask((alpha * lower + beta) * (alpha * upper + beta) > 0, assumptions) is not True:
+            return None
     total: Expr = Integer(0)
     for j, c in sorted(parts.polynomial.items()):
         total = total + c * radical.power(j, point)
@@ -1815,12 +1820,41 @@ class _CosineParts:
         if first_sign == 0 or second_sign == 0 or first_sign == second_sign:
             sigma: Expr = Integer(1) if Integer(1) in signs else Integer(-1)
             return self._piece(sigma * t0, sigma * t1, sigma)
-        # a range of both signs, cut at t = 0
+        # a range of both signs, cut at t = 0 (a piece which holds a
+        # pole of the parts, the mirror image of one of the integrand,
+        # is found before the other one is computed)
+        if self._blocked(first_sign * t0, Integer(0)) or self._blocked(Integer(0), second_sign * t1):
+            return None
         first = self._piece(first_sign * t0, Integer(0), first_sign)
+        if first is None:
+            return None
         second = self._piece(Integer(0), second_sign * t1, second_sign)
-        if first is None or second is None:
+        if second is None:
             return None
         return first + second
+
+    def _blocked(self, u0: Expr, u1: Expr) -> bool:
+        """Whether :meth:`_piece` has no value on this range for a pole
+        of a part which is not known to lie outside it (what
+        :func:`_from_zero` asks of every pole, asked before the work)."""
+        s0, s1 = self.field.normal(cancel(1 - u0**2)), self.field.normal(cancel(1 - u1**2))
+        if s0 == s1:
+            return False
+        increasing = _ask(s0 < s1, self.assumptions)
+        if increasing is None:
+            return True
+        lower, upper = (s0, s1) if increasing else (s1, s0)
+        for Q in (self.Q_e, self.Q_o):
+            if Q == 0:
+                continue
+            parts = self.field.partial_fractions(Q)
+            if parts is None:
+                return True
+            for alpha, beta, _ in parts.poles:
+                if beta != 0 and _ask((alpha * lower + beta) * (alpha * upper + beta) > 0,
+                                      self.assumptions) is not True:
+                    return True
+        return False
 
     def _first_kind(self, t0: Expr, t1: Expr) -> Optional[Expr]:
         """The integral of a constant ``G`` in the one form which holds
