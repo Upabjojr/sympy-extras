@@ -29,7 +29,7 @@ use crate::numbers::*;
 
 use super::densearith::{dup_div, dup_mul_ground, dup_neg};
 use super::densebasic::{dup_degree, dup_reverse, dup_strip};
-use super::densetools::{dup_diff, dup_eval, dup_mirror, dup_monic_field, dup_scale, dup_shift, dup_sign_variations};
+use super::densetools::{dup_diff, dup_mirror, dup_monic_field, dup_scale, dup_shift, dup_sign_variations};
 use super::domains::{Domain, QQ};
 use super::sqfreetools::{dup_sqf_list, dup_sqf_part};
 
@@ -94,9 +94,35 @@ pub fn dup_fujiwara_bound(f: &[Rat]) -> Rat {
     Rat::from(Int::from(2u8) * best.max(Int::ONE))
 }
 
-/// The sign of `f(a)`.
+/// The sign of `f(a)`: that of the integer `d q**n f(p/q)` for `a = p/q`
+/// and `d` a common denominator of the coefficients, by Horner's rule on
+/// integers. (Horner's rule on fractions reduces every partial sum to
+/// lowest terms: at a point of a bisection with a denominator of 16
+/// thousand bits each of these greatest common divisors is of numbers of
+/// a hundred thousand bits, and the refinement of one root to that width
+/// took an hour.)
 pub fn dup_sign_at(f: &[Rat], a: &Rat) -> i32 {
-    QQ.sign(&dup_eval(f, a, &QQ))
+    if f.is_empty() {
+        return 0;
+    }
+    let (p, q): (Int, Int) = (numer(a), denom(a));
+    let mut common: Int = Int::ONE;
+    for c in f {
+        common = lcm(&common, &denom(c));
+    }
+    let mut total: Int = Int::ZERO;
+    let mut scale: Int = Int::ONE;
+    for c in f {
+        total = total * &p + numer(c) * (&common / denom(c)) * &scale;
+        scale *= &q;
+    }
+    if total > Int::ZERO {
+        1
+    } else if total < Int::ZERO {
+        -1
+    } else {
+        0
+    }
 }
 
 /// `f` divided by the absolute value of its leading coefficient.

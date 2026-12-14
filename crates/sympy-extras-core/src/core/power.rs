@@ -211,11 +211,28 @@ fn rational_pow(b: &Rat, e: &Rat) -> PolyResult<Basic> {
 /// exponent which is not a float is exact; the other powers go through
 /// mpmath in Python, whose last bits are not reproduced.
 fn float_pow(vb: &Rat, ve: &Rat, float_exponent: bool, prec: u32) -> PolyResult<Basic> {
-    if ve.is_int() && !float_exponent {
+    let exact_bits: Int = abs(&numer(ve)) * Int::from(bits(&numer(vb)) + bits(&denom(vb)));
+    if ve.is_int() && !float_exponent && exact_bits <= Int::from(EXACT_FLOAT_POWER) {
+        // (exactly, then rounded; a power whose exact value is long is
+        // computed numerically below: 2.5**(10**12) exactly is 10**12
+        // bits before the rounding)
         let n: Int = numer(ve);
         let k: usize = usize::try_from(abs(&n)).map_err(|_| not_ported("a float to a huge integer power"))?;
         let power: Rat = rat_from_parts(numer(vb).pow(k), denom(vb).pow(k));
         return Ok(Basic::float(&if is_negative(&n) { recip(&power) } else { power }, prec));
+    }
+    // mpmath's value is exact again (_mpf_to_fraction): OverflowError when
+    // its binary exponent, about e*log2(|b|), is above the size allowed
+    let log2_base: f64 = log2_abs(vb);
+    let exponent: f64 = ve.to_f64().value() * log2_base;
+    if exponent.is_finite() && exponent.abs() > (crate::error::MAX_EXACT_BITS + (1 << 20)) as f64 {
+        return Err(crate::error::overflow(format!(
+            "a floating point number with the binary exponent {} is an exact number of about {} bits, more than \
+             the {} bits allowed",
+            exponent as i128,
+            exponent.abs() as u128,
+            crate::error::MAX_EXACT_BITS
+        )));
     }
     Err(not_ported("a power of floats (mpmath.power)"))
 }
@@ -353,6 +370,11 @@ pub fn number_pow(b: &Basic, e: &Basic) -> PolyResult<Basic> {
     }
     if ve.is_int() {
         let n: Int = numer(ve);
+        check_power_size(vb, &n)?;
+        if abs(&numer(vb)) == Int::ONE && denom(vb) == Int::ONE {
+            // (-1)**n by the parity of n, whatever its size (Python's power of the integer)
+            return Ok(if rat_is_negative(vb) && bit(&n, 0) { Basic::negative_one() } else { Basic::one() });
+        }
         let k: usize = usize::try_from(abs(&n)).map_err(|_| not_ported("a rational to a huge integer power"))?;
         let power: Rat = rat_from_parts(numer(vb).pow(k), denom(vb).pow(k));
         return Ok(Basic::from_rational(if is_negative(&n) {
@@ -361,8 +383,54 @@ pub fn number_pow(b: &Basic, e: &Basic) -> PolyResult<Basic> {
             power
         }));
     }
+    check_power_size(vb, &floor_rat(&rat_from_parts(abs(&numer(ve)), denom(ve))))?;
     rational_pow(vb, ve)
 }
+
+/// `OverflowError` when `base**exponent` is an exact number above the
+/// size allowed (`_check_power_size`, [`crate::error::check_exact_size`]:
+/// `3**(10**10)` is 2 GB of digits).
+fn check_power_size(base: &Rat, exponent: &Int) -> PolyResult<()> {
+    let size: u64 = bits(&numer(base)).max(bits(&denom(base))) - 1;
+    let magnitude: Int = abs(exponent);
+    if size > 0 && magnitude > Int::from(64u8) {
+        let shown_base: String = if denom(base) == Int::ONE {
+            shown(&numer(base))
+        } else {
+            format!("({}/{})", shown(&numer(base)), shown(&denom(base)))
+        };
+        crate::error::check_exact_size(
+            &(Int::from(size) * &magnitude),
+            &format!("the power {}**{}", shown_base, shown(exponent)),
+        )?;
+    }
+    Ok(())
+}
+
+/// A possibly huge integer for a message (`_shown`: its decimal form may
+/// not be affordable either).
+fn shown(n: &Int) -> String {
+    let size: u64 = bits(n);
+    if size < 200 {
+        n.to_string()
+    } else {
+        format!("an integer of {} bits", size)
+    }
+}
+
+/// `log2(|v|)` for a nonzero rational of any size.
+fn log2_abs(v: &Rat) -> f64 {
+    let direct: f64 = v.to_f64().value().abs();
+    if direct.is_finite() && direct > 0.0 {
+        return direct.log2();
+    }
+    // (beyond the range of an f64: by the lengths of its terms)
+    bits(&numer(v)) as f64 - bits(&denom(v)) as f64
+}
+
+/// The bits of the exact value of a float to an integer power above which
+/// the power is computed numerically (`_EXACT_FLOAT_POWER`).
+const EXACT_FLOAT_POWER: u64 = 1 << 20;
 
 fn imaginary_unit_power(n: &Int) -> PolyResult<Basic> {
     let i: Basic = Basic::imaginary_unit();

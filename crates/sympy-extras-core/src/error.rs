@@ -86,7 +86,7 @@ impl fmt::Display for PolyError {
             PolyError::ZeroDivision(message) => write!(f, "{}", message),
             PolyError::Value(message) => write!(f, "{}", message),
             PolyError::HeuristicGCDFailed(message) => write!(f, "{}", message),
-            PolyError::Arithmetic(message) => write!(f, "{}", message),
+            PolyError::Arithmetic(message) => write!(f, "{}", without_marker(message)),
             PolyError::Polys(_, message) => write!(f, "{}", message),
             PolyError::Type(message) => write!(f, "{}", message),
             PolyError::Recursion(message) => write!(f, "{}", message),
@@ -137,7 +137,43 @@ pub fn is_unknown_sign(e: &PolyError) -> bool {
 
 /// The message of a `NotImplementedError` as Python prints it.
 pub fn without_marker(message: &str) -> &str {
-    message.strip_prefix(UNKNOWN_SIGN_MARKER).unwrap_or(message)
+    message
+        .strip_prefix(UNKNOWN_SIGN_MARKER)
+        .or_else(|| message.strip_prefix(OVERFLOW_MARKER))
+        .unwrap_or(message)
+}
+
+/// The marker of an `OverflowError` (an `ArithmeticError` in Python: every
+/// handler of `ArithmeticError` catches it, as every match on
+/// [`PolyError::Arithmetic`] does here), left out of the printed message.
+pub const OVERFLOW_MARKER: &str = "\u{1}overflow\u{1}";
+
+/// An `OverflowError`.
+pub fn overflow(message: String) -> PolyError {
+    PolyError::Arithmetic(format!("{}{}", OVERFLOW_MARKER, message))
+}
+
+/// Whether `e` is an `OverflowError` ([`overflow`]).
+pub fn is_overflow(e: &PolyError) -> bool {
+    matches!(e, PolyError::Arithmetic(m) if m.starts_with(OVERFLOW_MARKER))
+}
+
+/// The size, in bits, of the largest exact number made from a floating
+/// point value or by a power of numbers, 16 MB (`numbers.MAX_EXACT_BITS`).
+pub const MAX_EXACT_BITS: u64 = 1 << 27;
+
+/// `OverflowError` when an exact number of about `bits` bits is about to
+/// be built, `what` saying from what (`numbers.check_exact_size`). The
+/// numbers of the core are exact: `3**(10**10)` is 2 GB of digits, which
+/// no time limit interrupts while it is computed.
+pub fn check_exact_size(bits: &crate::numbers::Int, what: &str) -> PolyResult<()> {
+    if *bits > crate::numbers::Int::from(MAX_EXACT_BITS) {
+        return Err(overflow(format!(
+            "{} is an exact number of about {} bits, more than the {} bits allowed",
+            what, bits, MAX_EXACT_BITS
+        )));
+    }
+    Ok(())
 }
 
 pub fn not_ported(message: &str) -> PolyError {

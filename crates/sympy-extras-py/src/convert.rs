@@ -22,7 +22,10 @@ pub fn err(e: PolyError) -> PyErr {
         PolyError::ZeroDivision(message) => PyZeroDivisionError::new_err(message),
         PolyError::Value(message) => PyValueError::new_err(message),
         PolyError::HeuristicGCDFailed(message) => crate::polyerrors::HeuristicGCDFailed::new_err(message),
-        PolyError::Arithmetic(message) => pyo3::exceptions::PyArithmeticError::new_err(message),
+        PolyError::Arithmetic(message) => match message.strip_prefix(sympy_extras_core::error::OVERFLOW_MARKER) {
+            Some(message) => pyo3::exceptions::PyOverflowError::new_err(message.to_string()),
+            None => pyo3::exceptions::PyArithmeticError::new_err(message),
+        },
         PolyError::NotImplemented(message) => pyo3::exceptions::PyNotImplementedError::new_err(
             sympy_extras_core::error::without_marker(&message).to_string(),
         ),

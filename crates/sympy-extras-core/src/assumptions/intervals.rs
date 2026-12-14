@@ -348,6 +348,20 @@ pub fn range_on_box(expr: &Basic, b: &Box) -> PolyResult<Option<Basic>> {
     let Some(value) = evaluate(expr, b) else {
         return Ok(None);
     };
+    // an end too large or too small to be written as an exact number (the
+    // OverflowError of Python's conversion of an mpmath end)
+    let too_large = |end: &E| -> bool {
+        match end {
+            E::F(r) => {
+                crate::numbers::bits(&crate::numbers::numer(r)).max(crate::numbers::bits(&crate::numbers::denom(r)))
+                    > crate::error::MAX_EXACT_BITS
+            }
+            E::PInf | E::NInf => false,
+        }
+    };
+    if too_large(&value.a) || too_large(&value.b) {
+        return Ok(None);
+    }
     let (lo, hi) = (to_expr(&value.a), to_expr(&value.b));
     if yes(&lo, Predicate::finite) && yes(&hi, Predicate::finite) && greater(&lo, &hi)? {
         return Ok(None);
