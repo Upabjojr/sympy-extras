@@ -119,7 +119,7 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
 from sympy_extras.settings import settings
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
-           'restricted_to', 'truth_alone', 'alternatives']
+           'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -2099,14 +2099,42 @@ def _parameter_statement(formula: Boolean) -> Boolean:
     """A formula free of the unknown as a condition on the parameters
     which no value of them makes an error of the core: the inequalities
     by :func:`~sympy_extras.solvers.solvers.sign_statement`."""
-    from .solvers import sign_statement
+    from .solvers import root_equation, sign_statement
 
     def statement(a: Relational) -> Boolean:
         if a.rel_op in ('<', '<=', '>', '>='):
             return sign_statement(as_expr(a.lhs - a.rhs), a.rel_op)
+        if a.rel_op in ('==', '!='):
+            # (a principal root equal to a number, as the value of the parameter)
+            solved = root_equation(as_expr(a.lhs - a.rhs))
+            if solved is not None:
+                if a.rel_op == '==':
+                    return solved
+                if isinstance(solved, Relational):
+                    return ne(solved.lhs, solved.rhs)
+                return true if isinstance(solved, BooleanFalse) else false
         return a
 
     return _map_atoms(formula, statement)
+
+
+def parameter_condition(condition: Boolean) -> Boolean:
+    """A condition on the parameters written on the parameters
+    themselves: the inequalities as statements which no value of the
+    parameters makes an error of the core, an equation or an inequation
+    between a principal root and a number as the value of the parameter,
+    the relations on one real parameter as the intervals and points of
+    their solution set.
+
+    >>> from sympy_extras.core import Ne, Rational, Symbol, sqrt
+    >>> from sympy_extras.solvers.transcendental import parameter_condition
+    >>> a, r = Symbol('a'), Symbol('r', real=True)
+    >>> parameter_condition(Ne((-a)**Rational(1, 3), -1 + sqrt(3)))
+    Ne(a, 10 - 6*sqrt(3))
+    >>> parameter_condition((r > 0) & (sqrt(r) < 2))
+    (r > 0) & (r < 4)
+    """
+    return _tidy(_parameter_statement(condition))
 
 
 def _region_cases(region: Boolean, x: Symbol, ctx: _Context) -> Optional[list[tuple[Boolean, Set]]]:

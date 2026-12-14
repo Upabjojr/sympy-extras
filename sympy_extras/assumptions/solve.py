@@ -657,6 +657,11 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
                 statement = to_boolean(c._xreplace_evaluated(rule))
             except TypeError:
                 return None
+            if isinstance(statement, (Eq, Ne)):
+                # (a principal root equal to a number as the value of the parameter: Ne(a, 8) for
+                # Ne(a**(1/3), 2))
+                from sympy_extras.solvers.transcendental import _parameter_statement
+                statement = _parameter_statement(statement)
         elif isinstance(c, Contains) and c.args[0] == x and isinstance(c.args[1], Set) \
                 and x not in c.args[1].free_symbols:
             base = c.args[1]

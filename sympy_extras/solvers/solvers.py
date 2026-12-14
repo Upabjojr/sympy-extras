@@ -139,7 +139,8 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
 from sympy_extras.settings import settings
 
-__all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition']
+__all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition',
+           'root_equation']
 
 #: the depth of the recursive calls (equations for the generators, the
 #: inverse functions, the Lambert forms) after which a solve gives up
@@ -1169,6 +1170,50 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if op == 'real':
         return real
     return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def root_equation(e: Expr) -> Optional[Boolean]:
+    """``e = 0`` for ``e = k*w**(1/n) + d`` with real numbers ``k != 0``
+    and ``d`` and a principal root of an expression ``w`` in the
+    parameters, as an equation on ``w``: the principal root is the
+    number ``t = -d/k`` exactly where ``t >= 0`` and ``w = t**n`` (it is
+    no negative number), and the equation is written for the parameter
+    where ``w`` is linear in one symbol with numbers for coefficients:
+    ``Eq(a, 10 - 6*sqrt(3))`` for ``(-a)**(1/3) - (-1 + sqrt(3))``
+    (the exceptional point of a value written with the cube root was
+    left as ``Ne((-a)**(1/3), -1 + sqrt(3))``). ``None`` for another
+    expression, or where the sign of ``t`` is not known.
+
+    >>> from sympy_extras.core import Rational, Symbol, sqrt
+    >>> from sympy_extras.solvers.solvers import root_equation
+    >>> a = Symbol('a')
+    >>> root_equation((-a)**Rational(1, 3) + 1 - sqrt(3))
+    Eq(a, 10 - 6*sqrt(3))
+    >>> root_equation(sqrt(a) + 1)
+    False
+    """
+    terms = [_expr(t) for t in (e.args if isinstance(e, Add) else (e,))]
+    roots = [(t, _root_term(t)) for t in terms]
+    found = [(t, term) for t, term in roots if term is not None]
+    if len(found) != 1:
+        return None
+    term, (_, k, w, n) = found[0]
+    d = add(*[t for t in terms if t is not term])
+    if d.free_symbols or d.is_real is not True:
+        return None
+    t = expand(-d/k)
+    if t.is_negative is True:
+        return false
+    if t.is_nonnegative is not True:
+        return None
+    power = expand(pow(t, Integer(n)))
+    symbols = [symbol for symbol in w.free_symbols if isinstance(symbol, Symbol)]
+    if len(symbols) == 1 and len(w.free_symbols) == 1:
+        coefficients = _coefficients(w, symbols[0])
+        if coefficients is not None and not set(coefficients) - {0, 1} and 1 in coefficients \
+                and not coefficients[1].free_symbols and not coefficients.get(0, _ZERO).free_symbols:
+            return eq(symbols[0], expand((power - coefficients.get(0, _ZERO))/coefficients[1]))
+    return eq(w, power)
 
 
 def _log_compared(e: Expr, op: str) -> Optional[Boolean]:

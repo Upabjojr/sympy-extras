@@ -4152,6 +4152,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **The exceptional point of a root as a value of the parameter.** A
+  condition between a principal root of the parameter and a number
+  named its point by an equation left to the reader: the value of
+  `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` on `-8 < a < 0` came
+  under `Ne((-a)**(1/3), -1 + sqrt(3))`, and `solve(x**3 - a, x, Ne(x,
+  2), domain=Reals)` had `Ne(a**(1/3), 2)`. They are `Ne(a, 10 -
+  6*sqrt(3))` and `Ne(a, 8)`: `solvers.solvers.root_equation` solves
+  `k*w**(1/n) + d = 0` exactly (the principal root is the number `t =
+  -d/k` where `t >= 0` and `w = t**n`, and is no negative number:
+  `sqrt(a) = -1` is `False`), and
+  `solvers.transcendental.parameter_condition` writes a condition on
+  the parameters with it; the conditions of the solutions under a
+  statement on the unknown and of the cube-root cases of the definite
+  integrals go through it. Checked exactly (minimal polynomial of the
+  residual) on 160 random root equations against SymPy's `solve`, and
+  on 160 rational values of the parameter of the solved sets against
+  `solveset`: no disagreement (`solvers/tests/test_root_equations.py`).
+  The integral has no value yet at `a = 10 - 6*sqrt(3)` itself (its
+  case is `nan` there, as before).
 - **`solve` of an inequality without a domain.** An inequality in an
   unknown which is not known to be real was left unsolved over the
   complex numbers: `solve(x**2 - 1 < 0, x)` was `ConditionSet(x, x**2 -
