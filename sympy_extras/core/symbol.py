@@ -16,14 +16,15 @@ from __future__ import annotations
 import inspect
 import itertools
 import re
-from typing import Callable, Final, Iterable, Sequence, Union
+from fractions import Fraction
+from typing import Callable, Final, Iterable, Optional, Sequence, Union
 
 from .basic import Basic, NodePrinter
 from .expr import AtomicExpr, Expr
 from .logic import Boolean
 from .sorting import ArgsKey, ClassKey, CompareItem
 
-__all__ = ['Symbol', 'Dummy', 'Wild', 'symbols', 'var', 'Assumptions']
+__all__ = ['Symbol', 'Dummy', 'BoundedDummy', 'Wild', 'symbols', 'var', 'Assumptions']
 
 #: the assumptions of a symbol, sorted by name (hashable)
 Assumptions = tuple[tuple[str, bool], ...]
@@ -201,6 +202,45 @@ class Dummy(Symbol):
 
     def _sympystr(self, printer: NodePrinter) -> str:
         return '_' + self.name
+
+
+class BoundedDummy(Dummy):
+    """A real dummy known to lie in the open interval ``(low, high)`` of
+    two rational numbers: the facts of a symbol say on which side of zero
+    it is, and nothing of ``d - 1``; this one answers for every ``k*d +
+    c`` with rational ``k`` and ``c`` (:func:`~sympy_extras.core.assumptions.add_facts`
+    asks :meth:`~sympy_extras.core.expr.Expr._open_interval`), and is not
+    an integer when the interval holds none. The limits under assumptions
+    write a parameter confined between two numbers with it.
+
+    Examples
+    ========
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.core.symbol import BoundedDummy
+    >>> d = BoundedDummy('d', Fraction(0), Fraction(1))
+    >>> d.is_positive, (d - 1).is_negative, (1 - 2*d).is_positive, (2*d - 3).is_negative, d.is_integer
+    (True, True, None, True, False)
+    """
+
+    __slots__ = ('low', 'high')
+
+    def __init__(self, name: str, low: Fraction, high: Fraction) -> None:
+        if not low < high:
+            raise ValueError('an empty interval: (%s, %s)' % (low, high))
+        self.low: Final[Fraction] = low
+        self.high: Final[Fraction] = high
+        assumptions: dict[str, bool] = {'real': True}
+        if low >= 0:
+            assumptions['positive'] = True
+        elif high <= 0:
+            assumptions['negative'] = True
+        if low.__floor__() + 1 >= high:
+            assumptions['integer'] = False
+        Dummy.__init__(self, name, **assumptions)
+
+    def _open_interval(self) -> Optional[tuple[Fraction, Fraction]]:
+        return (self.low, self.high)
 
 
 #: a predicate a value must satisfy to be bound to a ``Wild``

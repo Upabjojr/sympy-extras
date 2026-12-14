@@ -462,12 +462,34 @@ class Limit(Expr):
                 found = self.pow_heuristics(e)
                 if found is not None:
                     return found
+            leftward: Optional[tuple[Expr, Expr]] = None
             try:
                 coeff = newe.as_leading_term(newz, cdir=cdir)
                 if coeff != newe and (coeff.has(Exp) or coeff.has(Exp1)):
                     return gruntz(coeff, newz, Integer(0), "-" if re(cdir).is_negative is True else "+")
+                if _is_number(cdir, -1) and coeff.has(newz) and not isinstance(z0, Infinity):
+                    # not SymPy's: from the left the leading term c*(-z)**ex of an exponent with
+                    # parameters is no c*z**ex (leadterm refused it, and the limit of
+                    # sqrt(1 - x)*polylog(q, x) at 1 stayed unevaluated without the sign of q - 1/2
+                    # being asked): written in t = -z > 0
+                    positive = Dummy('t', positive=True)
+                    leftward = as_expr(coeff.subs(newz, -positive)).leadterm(positive)
+                    if leftward[0].has(positive) or not leftward[1].free_symbols \
+                            or leftward[0].has(oo, -oo, zoo, nan):
+                        leftward = None
             except (ValueError, NotImplementedError, PoleError):
-                pass
+                leftward = None
+            if leftward is not None:
+                if leftward[1].is_positive is True:
+                    return Integer(0)
+                if leftward[1].is_zero is True:
+                    return leftward[0]
+                if leftward[1].is_negative is True:
+                    swings = _unbounded_oscillation(leftward[0])
+                    if swings is not None:
+                        return swings
+                    return oo * sign(leftward[0])
+                raise UnknownSignError("Not sure of sign of %s" % (leftward[1],))
         else:
             from .accumbounds import AccumBounds
             if isinstance(coeff, AccumBounds) and _is_number(ex, 0):

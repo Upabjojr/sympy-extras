@@ -4152,6 +4152,62 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Numerical values of the elliptic integral of the third kind**
+  (`elliptic_pi`): Carlson's duplication algorithm is used for `R_J`
+  wherever it gives the values of `mpmath.ellippi` (for real non-negative
+  `x, y, z` and any `p` off the negative axis, as Carlson proves;
+  elsewhere after a check against mpmath's integral at 53 bits), where
+  mpmath integrates numerically. The integral did not end in minutes for
+  a characteristic `n > 1` or an amplitude with `m*sin(phi)**2 = 1` whose
+  imaginary part is rounding noise (a pole or a branch point `1e-49` away
+  from the path), which is what the cases `a < 0` of the integral of
+  `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` are at `a = 1`. The parts of
+  `cos(phi)**2`, `1 - m*sin(phi)**2`, `1 - n*sin(phi)**2` which are
+  rounding noise are taken to be zero: on a cut the value is the one of
+  the real argument (mpmath's convention), no longer the side which the
+  noise chose. The values are mpmath's elsewhere, with all the digits
+  (mpmath's integral has 1e-33 at 45 digits).
+  `functions.special.elliptic_integrals.carlson_rj`, `third_kind_value`.
+- **A product no longer evaluates its numerical factors**: `Mul` asks
+  every factor whether it commutes, and the question filled all the
+  facts of the node, among them the sign of the value of a numerical
+  function, found by evaluating it at 53 and 160 bits. The sign is looked
+  for when a fact which depends on it is asked
+  (`core.assumptions.facts_of(e, numeric=False)`, `NUMERIC_PENDING`).
+  With the two changes the substitution `a = 1` into the case `-8 < a <
+  0` (or `a < -8`) of the integral above takes 2 s (more than 10 minutes
+  before).
+- `assumptions.limits.limit`: a **parameter confined between two
+  numbers** is written with a dummy of its interval
+  (`core.symbol.BoundedDummy`, whose comparisons with rational numbers
+  the core decides: `core.assumptions.open_interval`, a rule of
+  `add_facts`), where one positive dummy forgot one of the bounds and the
+  limit stayed unevaluated: `limit(zeta(a, x), x, 0, '+')` is `oo` for `0
+  < a < 1` (and the whole result has no unevaluated piece left),
+  `limit(sqrt(1 - x)*polylog(a, x), x, 1, '-')` is `Piecewise((0, a >
+  1/2), (sqrt(pi), Eq(a, 1/2)), (oo, a < 1/2))`. The core's limit from
+  the left asks for the sign of the exponent of a leading term
+  `c*(-x)**e` with parameters in `e`.
+- `polylog`, `lerchphi` of a **symbolic order above the terms of the
+  expansion at 1** (`lerch_expansion_at_one`): the powers before the
+  singular term are the same for an integer order and for another one,
+  and the comparisons of the order with the number of terms make the
+  cases: `limit((polylog(a, x) - zeta(a))/(1 - x), x, 1, '-')` is
+  `-zeta(a - 1)` for `a > 2` (the case `a = 3` written apart, with the
+  same value) and `-oo` for `1 < a <= 2`.
+- The **signs of `zeta` and `gamma` on an interval** between two real
+  zeros or poles are known to the limits (`zeta < 0` on `(-2, 1)`,
+  alternating between the trivial zeros; `gamma` between its poles):
+  `limit(x**a*zeta(a, x), x, 0, '+')` is `-oo` for `-2 < a < 0` and `oo`
+  for `-4 < a < -2`, and the conditions of the remaining cases are
+  simplified with the values of the functions as variables (`(zeta(a) <
+  0) & (a < 0)` for seven conjuncts and two negations). `gamma` of a
+  negative non-integer argument has `is_negative` when `is_positive` is
+  known.
+- An unevaluated `Piecewise` with numerical conditions (`Piecewise((sqrt(2),
+  1 < 0), (sqrt(3), True))` built without evaluation) has its numerical
+  value: `numeric_value` gave `None` and `evalf()` the symbolic `sqrt(3)`.
+
 - `Piecewise`: a substitution (`subs`, the evaluating `xreplace` of the
   package, `doit`) looks at the **conditions first**, as SymPy's
   `Piecewise._eval_subs` does: the expression of a case whose condition

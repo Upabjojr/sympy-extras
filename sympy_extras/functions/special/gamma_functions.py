@@ -46,7 +46,7 @@ from typing import Optional, Sequence, Union
 import mpmath
 
 from sympy_extras.core.add import add, sub
-from sympy_extras.core.assumptions import facts_of
+from sympy_extras.core.assumptions import facts_of, open_interval
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
 from sympy_extras.core.mul import div, mul
@@ -137,6 +137,16 @@ class Gamma(DefinedFunction):
             even = floor(x).is_even
             if even is not None:
                 facts['positive'] = even
+                # (not SymPy's, which leaves is_negative open: gamma has no real zero)
+                facts['negative'] = not even
+        if 'positive' not in facts:
+            # not SymPy's: an argument known to lie between two consecutive integers which are not positive
+            # (1 - d for a BoundedDummy d of (1, 2)): the sign of gamma there is the parity of the lower one
+            interval = open_interval(x)
+            if interval is not None and interval[1] <= 0 and interval[0] >= interval[1].__ceil__() - 1:
+                facts['real'] = True
+                facts['positive'] = (interval[1].__ceil__() - 1) % 2 == 0
+                facts['negative'] = not facts['positive']
         return facts
 
 

@@ -33,14 +33,15 @@ from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
+from sympy_extras.core.function import Application
 from sympy_extras.core.limits import Limit, limit as _limit
 from sympy_extras.core.logic import Boolean, BooleanLike, BooleanTrue, and_, not_, or_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, Infinity, Rational, nan, oo, zoo
 from sympy_extras.core.parsing import ParseUnsupported, parse
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, eq
-from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.core.relational import Eq, Gt, Lt, Relational, eq
+from sympy_extras.core.symbol import BoundedDummy, Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Sign
 from sympy_extras.functions.elementary.exponential import Log, exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
@@ -115,34 +116,100 @@ def _abstract(expr: Expr, facts: Facts, x: Symbol) -> tuple[Expr, dict[Basic, Ba
     return _replaced(expr, forward), back
 
 
+def _linear(e: Expr, parameter: Symbol) -> Optional[tuple[Rational, Rational]]:
+    """``(k, m)`` when ``e = k*parameter + m`` with rational numbers
+    ``k != 0`` and ``m``."""
+    if e.free_symbols != {parameter}:
+        return None
+    slope = e.diff(parameter)
+    shift = _replaced(e, {parameter: Integer(0)})
+    if not isinstance(slope, Rational) or slope == 0 or not isinstance(shift, Rational) \
+            or (e - slope*parameter - shift).expand() != 0:
+        return None
+    return slope, shift
+
+
+def _strict_bounds(parameter: Symbol, facts: Facts) -> tuple[Optional[Rational], Optional[Rational]]:
+    """The largest rational ``lo`` and the smallest rational ``hi`` with
+    ``lo < parameter`` and ``parameter < hi`` among the conjuncts of the
+    facts which are strict linear inequalities in the parameter alone
+    (``None`` for a side without one)."""
+    low: Optional[Rational] = None
+    high: Optional[Rational] = None
+    for conjunct in facts.conjuncts:
+        if not isinstance(conjunct, (Gt, Lt)):
+            continue
+        form = _linear(conjunct.lhs - conjunct.rhs, parameter)
+        if form is None:
+            continue
+        slope, shift = form
+        bound = -shift/slope
+        if not isinstance(bound, Rational):
+            continue
+        if (slope > 0) == isinstance(conjunct, Gt):
+            low = bound if low is None or bound > low else low
+        else:
+            high = bound if high is None or bound < high else high
+    return low, high
+
+
 def _pinned(expr: Expr, facts: Facts, x: Symbol, dependency: Expr) -> Optional[tuple[Expr, dict[Basic, Basic]]]:
     """The abstraction of :func:`_abstract` when the facts decide the sign
     of ``dependency = k*p + m`` (one parameter ``p``, numbers ``k`` and
     ``m``) which the engine asked for: a dummy knows the sign of ``p``, and
-    not that of ``p - 1``. The parameter is written ``p = (sigma*q - m)/k``
-    with a positive dummy ``q`` (``sigma`` the sign; the value ``-m/k`` for
-    the sign 0), so that the comparison reaches the core. ``None`` when
-    the sign is not decided or the dependency is not of this form."""
+    not that of ``p - 1``. The parameter is written ``p = c + q`` or ``p =
+    c - q`` with a positive dummy ``q``, so that the comparison reaches
+    the core (the value ``-m/k`` for the sign 0); ``c`` is the zero
+    ``-m/k`` of the dependency, or a bound of the facts on the same side
+    which says more (``a > 2`` when the sign of ``a - 1`` was asked).
+
+    A parameter which the facts confine between two numbers (``0 < a <
+    1``) cannot be written with one positive dummy: ``a = 1 - q`` forgets
+    ``a > 0``, the engine asks for the sign of ``q - 1`` and the limit
+    stayed unevaluated. It is replaced by a
+    :class:`~sympy_extras.core.symbol.BoundedDummy` of its interval,
+    whose comparisons with every rational number the core decides.
+
+    ``None`` when the sign is not decided or the dependency is not of
+    this form."""
     symbols = sorted(dependency.free_symbols, key=lambda s: s.name)
     if len(symbols) != 1 or symbols[0] == x:
         return None
     parameter = symbols[0]
-    slope = dependency.diff(parameter)
-    shift = _replaced(dependency, {parameter: Integer(0)})
-    if slope.free_symbols or not isinstance(slope, Rational) or slope == 0 or not isinstance(shift, Rational) \
-            or (dependency - slope*parameter - shift).expand() != 0:
+    form = _linear(dependency, parameter)
+    if form is None:
         return None
+    slope, shift = form
     sign = _decide_sign(dependency, facts)
     if sign is None:
         return None
+    zero = -shift/slope
     if sign == 0:
-        abstracted, back = _abstract(_replaced(expr, {parameter: -shift/slope}), facts, x)
+        abstracted, back = _abstract(_replaced(expr, {parameter: zero}), facts, x)
         return abstracted, back
-    q = Dummy('q', positive=True)
-    rest, back = _abstract(_replaced(expr, {parameter: (sign*q - shift)/slope}), facts, x)
+    low, high = _strict_bounds(parameter, facts)
+    if isinstance(zero, Rational):
+        if (sign == 1) == (slope > 0):
+            low = zero if low is None or zero > low else low
+        else:
+            high = zero if high is None or zero < high else high
+    q: Symbol
+    if low is not None and high is not None:
+        if not low < high:
+            return None
+        q = BoundedDummy('q', low.as_fraction(), high.as_fraction())
+        rest, back = _abstract(_replaced(expr, {parameter: q}), facts, x)
+        value: Expr = parameter
+    elif low is not None or high is not None:
+        q = Dummy('q', positive=True)
+        written = low + q if low is not None else (high - q if high is not None else q)
+        rest, back = _abstract(_replaced(expr, {parameter: written}), facts, x)
+        value = parameter - low if low is not None else (high - parameter if high is not None else parameter)
+    else:
+        return None
     if parameter in rest.free_symbols:
         return None
-    back[q] = sign*dependency
+    back[q] = value
     return rest, back
 
 
@@ -164,7 +231,7 @@ def _pinned_value(engine: Engine, expr: Expr, x: Symbol, facts: Facts,
         try:
             return (engine(abstracted, x), back), asked[-1]
         except NotImplementedError as error:
-            following = _sign_dependency(str(error), back)
+            following = _dependency(str(error), back, facts)
             if following is None or following in asked:
                 return None, None
             asked.append(following)
@@ -217,6 +284,30 @@ def _sign_dependency(message: str, back: dict[Basic, Basic]) -> Optional[Expr]:
     if isinstance(e, Sign):
         e = e.args[0]
     return _replaced(e, back)
+
+
+def _dependency(message: str, back: dict[Basic, Basic], facts: Facts) -> Optional[Expr]:
+    """:func:`_sign_dependency`, reduced: a quotient whose denominator
+    has a sign which the facts decide is replaced by its numerator with
+    that sign. The engine asks for the sign of ``-1 + 1/q`` when ``a = 1
+    - q`` was written for ``a < 1``: that is ``-1 + 1/(1 - a)``, whose
+    cases ``a*(1 - a) > 0`` gave facts in which the bounds of ``a`` were
+    not read, and it is the sign of ``a``."""
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.simplify.radsimp import fraction
+    found = _sign_dependency(message, back)
+    if found is None or not found.is_rational_function(*sorted(found.free_symbols, key=lambda s: s.name)):
+        return found
+    try:
+        numerator, denominator = fraction(cancel(found))
+    except (ValueError, TypeError, NotImplementedError):
+        return found
+    if not denominator.free_symbols:
+        return found
+    sign = _decide_sign(denominator, facts)
+    if sign is None or sign == 0:
+        return found
+    return numerator if sign == 1 else -numerator
 
 
 def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:
@@ -374,7 +465,7 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
     try:
         value = engine_(abstracted, x)
     except NotImplementedError as error:
-        dependency = _sign_dependency(str(error), back)
+        dependency = _dependency(str(error), back, facts)
         if dependency is None or depth > _MAX_DEPTH:
             return Limit(expr, x, x0, direction)
         pinned, following = _pinned_value(engine_, expr, x, facts, dependency)
@@ -553,6 +644,42 @@ def _decide_sign(e: Expr, facts: Facts) -> Optional[Expr]:
         return Integer(-1)
     if _holds(eq(e, 0), facts):
         return Integer(0)
+    return _bounded_sign(e, facts)
+
+
+def _bounded_sign(e: Expr, facts: Facts) -> Optional[Expr]:
+    """The sign of ``e`` which the core finds once every parameter is
+    written with the dummy of the interval the facts give it (``c + q``,
+    ``c - q`` with a positive dummy, a
+    :class:`~sympy_extras.core.symbol.BoundedDummy` between two bounds):
+    ``gamma(1 - a)`` is negative for ``1 < a < 2``, ``zeta(a)`` for ``-2
+    < a < 1``, which the statements about polynomials do not say.
+    ``None`` when a parameter has no bound or the core does not know."""
+    rule: dict[Basic, Basic] = {}
+    for parameter in sorted(e.free_symbols, key=lambda s: s.name):
+        low, high = _strict_bounds(parameter, facts)
+        if low is not None and high is not None:
+            if not low < high:
+                return None
+            rule[parameter] = BoundedDummy('q', low.as_fraction(), high.as_fraction())
+        elif low is not None:
+            rule[parameter] = low + Dummy('q', positive=True)
+        elif high is not None:
+            rule[parameter] = high - Dummy('q', positive=True)
+        else:
+            return None
+    if not rule:
+        return None
+    try:
+        written = _replaced(e, rule)
+    except (ValueError, TypeError, PoleError):
+        return None
+    if written.is_positive is True:
+        return Integer(1)
+    if written.is_negative is True:
+        return Integer(-1)
+    if written.is_zero is True:
+        return Integer(0)
     return None
 
 
@@ -656,8 +783,35 @@ def _condition(formula: Boolean) -> Boolean:
     """A condition on the parameters simplified over the reals when it is
     polynomial (``(a > 0) & (a > 1)`` is ``a > 1``)."""
     from .resolve import resolve
-    simplified = attempt(lambda: resolve(formula), settings.timeout, native=True)
-    return simplified if isinstance(simplified, Boolean) else formula
+    # the values of functions of the parameters compared with numbers (zeta(a) > 0, the sign the limit of
+    # x**a*zeta(a, x) depends on) are variables of their own for the simplification: what holds for every
+    # real value of them holds for theirs (the conditions were left as the cases had piled them up,
+    # (zeta(a) <= 0) & (zeta(a) < 0) & Ne(zeta(a), 0) & ~(...))
+    names: dict[Basic, Basic] = {}
+    compared: dict[Basic, list[Basic]] = {}
+    for relation in formula.atoms(Relational):
+        if isinstance(relation, Relational):
+            for side, other in ((relation.lhs, relation.rhs), (relation.rhs, relation.lhs)):
+                if isinstance(side, Application) and side.free_symbols and isinstance(other, Rational) \
+                        and side.is_extended_real is not False:
+                    compared.setdefault(side, []).append(relation)
+    for atom in sorted(compared, key=str):
+        # (only a value which is nowhere else: Eq(1/gamma(a), 0) holds at the poles of gamma, and of no
+        # real number)
+        elsewhere = formula.xreplace({relation: true for relation in compared[atom]})
+        if not elsewhere.has(atom):
+            names[atom] = Dummy('v', real=True)
+    abstracted = formula
+    if names:
+        replaced = formula.xreplace(names)
+        abstracted = replaced if isinstance(replaced, Boolean) else formula
+    simplified = attempt(lambda: resolve(abstracted), settings.timeout, native=True)
+    if not isinstance(simplified, Boolean):
+        return formula
+    if names:
+        restored = simplified.xreplace({dummy: atom for atom, dummy in names.items()})
+        return restored if isinstance(restored, Boolean) else formula
+    return simplified
 
 
 def limit_seq(expr: ExprLike, n: Symbol, assumptions: Assumptions = None, domain: Optional[Set] = None) -> Expr:

@@ -45,7 +45,7 @@ from typing import Optional, Sequence
 import mpmath
 
 from sympy_extras.core.add import add, sub
-from sympy_extras.core.assumptions import facts_of
+from sympy_extras.core.assumptions import facts_of, open_interval
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction
@@ -265,6 +265,21 @@ class Zeta(DefinedFunction):
         # a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
         if sub(self.args[0], ONE).is_positive is True and (len(self.args) == 1 or self.args[1].is_positive is True):
             facts['positive'] = True
+        elif len(self.args) == 1:
+            # the Riemann zeta of an argument known to lie between two consecutive zeros or poles of the real
+            # line (a BoundedDummy): negative on (-2, 1), and of alternating sign between the trivial zeros
+            # -2, -4, ..., positive on (-4, -2) (the functional equation, DLMF 25.4.1: the sign of
+            # sin(pi*s/2) for s < 0)
+            interval = open_interval(self.args[0])
+            if interval is not None and interval[1] <= 1:
+                low, high = interval
+                if low >= -2:
+                    facts.update(real=True, negative=True)
+                elif high <= -2:
+                    k = (-high).__floor__()//2
+                    if low >= -2*k - 2:
+                        facts['real'] = True
+                        facts['positive' if k % 2 == 1 else 'negative'] = True
         return facts
 
 
@@ -352,8 +367,13 @@ def lerch_expansion_at_one(s: Expr, a: Expr, w: Expr, terms: int) -> Optional[Ex
       digamma(a) - log(-mu))*mu**(m - 1)/(m - 1)!`` when it is one, ``m``,
 
     for ``abs(mu) < 2*pi``, the principal branches being those of the
-    function on its cut ``w > 1``. ``None`` when ``s`` is not known to be
-    a positive integer or not one, or ``a`` is not known to be positive.
+    function on its cut ``w > 1``. An order which is only known to
+    exceed ``terms`` (``s = 2 + q`` with ``q > 0`` and ``terms = 2``)
+    gives the powers alone, ``sum(zeta(s - k, a)*mu**k/k!)``: whether it
+    is an integer or not, the singular term is ``o(mu**(terms - 1))``
+    and none of the coefficients is at the pole of zeta. ``None`` when
+    ``s`` is not known to be a positive integer, not one, or above
+    ``terms``, or ``a`` is not known to be positive.
 
     The series ``sum(w**n/(n + a)**s)`` converges at ``w = 1`` only for
     ``re(s) > 1``: the singular term leads for ``re(s) < 1`` (and the
@@ -391,6 +411,14 @@ def lerch_expansion_at_one(s: Expr, a: Expr, w: Expr, terms: int) -> Optional[Ex
         parts.append(div(mul(bracket, pow(mu, Integer(m - 1))), Integer(integer_factorial(m - 1))))
         return add(*parts)
     if not (s.is_integer is False or s.is_positive is False or sub(s, ONE).is_negative is True):
+        if sub(s, Integer(terms)).is_positive is True:
+            # an order above the number of terms, an integer or not: the singular term, mu**(s - 1) (times
+            # log(-mu) at an integer), comes after every power which is kept, and the coefficients
+            # zeta(s - k, a) of these have s - k > 1
+            for k in range(terms):
+                parts.append(div(mul(_hurwitz(sub(s, Integer(k)), a), pow(mu, Integer(k))),
+                                 Integer(integer_factorial(k))))
+            return add(*parts)
         return None
     parts.append(mul(gamma(sub(ONE, s)), pow(mul(Integer(-1), mu), sub(s, ONE))))
     for k in range(terms):
@@ -474,6 +502,17 @@ def _nseries_at_one(s: Expr, a: Expr, w: Expr, x: Symbol, n: int, logx: Optional
                 and excess.is_zero is None:
             # (Gruntz's algorithm asks for the series where the leading term was refused)
             raise UnknownSignError('Not sure of sign of %s' % (excess,))
+        if a.is_positive is True and excess.is_positive is True and s.is_real is True:
+            # an order above 1 which may be an integer: the powers before the singular term are known
+            # once the order is compared with their number (the cases s > j, s = j, s < j of the limits
+            # under assumptions; between two integers the order is no integer)
+            for j in range(2, terms + 1):
+                above = sub(s, Integer(j))
+                if above.is_positive is True:
+                    continue
+                if above.is_negative is None and above.is_zero is None:
+                    raise UnknownSignError('Not sure of sign of %s' % (above,))
+                break
         raise NotImplementedError('no series at 1 for these parameters')
     return expansion
 
