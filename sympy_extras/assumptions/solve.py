@@ -870,7 +870,9 @@ def _at_pinned_values(conditional: Sequence[tuple[Boolean, Expr]], kept: Sequenc
     ``0`` for ``c*(-1/2 + sqrt(3)*I/2)`` under ``Eq(sqrt(3)*c/2, 0)``),
     without those which a candidate kept for every value of the
     parameters gives there (``c`` at ``c = 0``: the real solutions of
-    ``x**3 = c**3`` are ``{c}``)."""
+    ``x**3 = c**3`` are ``{c}``), or one kept under a condition which
+    holds at that value (``a**(1/3)`` under ``a >= 0`` beside ``0``
+    under ``Eq(a, 0)``)."""
     found: list[tuple[Boolean, Expr]] = []
     for where, e in conditional:
         pinned = _pinned_value(where)
@@ -881,6 +883,9 @@ def _at_pinned_values(conditional: Sequence[tuple[Boolean, Expr]], kept: Sequenc
         try:
             there = as_expr(e.subs(parameter, value))
             others = [as_expr(k.subs(parameter, value)) for k in kept]
+            for condition, k in conditional:
+                if _pinned_value(condition) is None and condition.subs(parameter, value) is true:
+                    others.append(as_expr(k.subs(parameter, value)))
         except (TypeError, ValueError):
             found.append((where, e))
             continue

@@ -84,6 +84,11 @@ def test_the_real_cube_root_under_a_statement() -> None:
     assert solve(x**3 - a, x, x < 0, domain=Reals) == condition_set(x, a < 0, finite_set(-(-a)**Rational(1, 3)))
     assert solve(x**3 - a, x, x >= 1, domain=Reals) == condition_set(x, a >= 1, finite_set(cube_root))
     assert solve(x**4 - a, x, x < 0, domain=Reals) == condition_set(x, a > 0, finite_set(-a**Rational(1, 4)))
+    # the end of the half-line is kept, once: the other candidates are 0 there too, and gave a case
+    # Eq(a, 0) of their own
+    assert solve(x**3 - a, x, x >= 0, domain=Reals) == condition_set(x, a >= 0, finite_set(cube_root))
+    assert solve(x**3 - a, x, x <= 0, domain=Reals) == condition_set(x, a <= 0, finite_set(-(-a)**Rational(1, 3)))
+    assert solve(x**2 - 2*a, x, x >= 0, domain=Reals) == condition_set(x, a >= 0, finite_set(sqrt(2)*sqrt(a)))
 
 
 def test_roots_under_statements_against_the_real_roots() -> None:
