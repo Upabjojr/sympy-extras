@@ -4152,6 +4152,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Elliptic definite integrals with a parameter: the same cases at any
+  load, within the time limit, and the ranges with the mirror image of
+  a pole**. `integrate(sqrt(t**3 - a)/(t + 2)**3, (t, 1, oo))` for a
+  real `a` had its cases or not as the load of the machine left time
+  for them, and took twice the time limit; it has no value for `a < -8`.
+  It now gives the seven cases `a < -8`, `a = -8`, `-8 < a < 0`, `a = 0`,
+  `0 < a < 1`, `a = 1`, `a > 1` in about 27 s of the 30 s limit, and
+  `integrate(sqrt(t**3 + t + a)/(t + 3)**3, (t, 0, oo))` has the cases
+  `a > 30` and `a = 30` (22 s; `a < 0` is still unevaluated);
+  `integrate(t/sqrt(t**3 + t + a), (t, 0, 1))` takes 6 s where it took
+  70. What changed:
+  - `sympy_extras.integrals.elliptic`: on a range which holds the mirror
+    image of a pole of the rational factor under the even-odd split of
+    the cosine map (and not the pole), the value is the sum of the finite
+    parts of the two parts, with Cauchy's principal value of the integral
+    of the third kind beyond its pole, `F - Pi(m/n; phi | m) + log`
+    (DLMF 19.7.8), real; `elliptic_integral(sqrt(x**3 + 27)/(x + 2)**3,
+    x, 1, oo)` was `None`. The reductions of one integrand under
+    different relations of its parameter share their map, their fields
+    and their partial fractions.
+  - `definite_integral`: for `R(x)*sqrt(P(x))**n` with a cubic or
+    quartic `P` and a rational `R` which is not a monomial, the
+    reduction to Legendre's integrals is the first method of every cell
+    of the parameter, each of its steps under its own quarter of the
+    limit (not under what the cells before it left); where it has the
+    value of a cell the antiderivatives and the methods on the whole
+    line are not tried, and the value at a cut between cells is the
+    integral computed there. **Behaviour change**: a value in elliptic
+    integrals of a hundred nodes or more is returned as the reduction
+    wrote it (`marichev.tidy` no longer simplifies, factors and refines
+    it: these ran to their limits on every case and their output
+    changed with the load).
+
 - **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
   `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and
   `limit(polylog(a, x), x, 1, '-')` was `zeta(a)` for any symbol `a`: the

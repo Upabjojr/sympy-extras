@@ -70,7 +70,7 @@ References
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Final, Optional
 
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
@@ -176,6 +176,8 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
     >>> tidy(gamma(a + 1)/gamma(a) + sqrt(a**2), a > 0)
     2*a
     """
+    if _legendre_reduction(value):
+        return value
     result = value
     # a quarter of the budget for each simplification: ``trigsimp`` of a
     # sine of a complex argument factors over Q(i) for half a minute
@@ -233,6 +235,26 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         # simplify's hyperexpand brings the polar form back
         result = polar_lowergamma(result)
     return result
+
+
+#: the size (:func:`_size`) from which a value in Legendre's elliptic
+#: integrals is left as the reduction wrote it
+_LEGENDRE_SIZE: Final = 100
+
+
+def _legendre_reduction(value: Expr) -> bool:
+    """Whether ``value`` is a large value in Legendre's elliptic
+    integrals, as their reduction writes it
+    (:mod:`sympy_extras.integrals.elliptic`): a sum of products of the
+    integrals with coefficients in the field of the constants, which are
+    in their reduced forms. The simplifications have nothing for it and
+    do not end within their limits, a quarter of the time limit each
+    and for every case of the parameters (the bug: the four cases of
+    ``t/sqrt(t**3 + t + a)`` over ``(0, 1)``, found in sixteen seconds,
+    were tidied for fifty-five, against a time limit of thirty), and
+    what the factorisation and the refinement did within theirs changed
+    with the load of the machine."""
+    return value.has(EllipticF, EllipticPi, EllipticE, EllipticK) and _size(value) >= _LEGENDRE_SIZE
 
 
 def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true) -> Expr:
