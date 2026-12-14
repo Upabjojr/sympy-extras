@@ -4154,9 +4154,12 @@ remove public functions. Breaking changes are listed here when they happen.
   one from the integral at that number, checked against the
   quadrature); and a value which holds off isolated points of its cell
   (`Ne(r, -1)` for the second integral) is kept, the points leaving the
-  condition of the case. The first integral has its five cases (`a >
+  condition of the case (and such a value is not offered to the other
+  cells of the line, where the points at which it has no value are not
+  known). The first integral has its five cases (`a >
   0`, `a = 0`, `-2 < a < 0`, `a = -2`, `a < -2`); the second one has
-  its value for `0 <= a < 30` and at `a = 30`, and stays unevaluated
+  its value for `0 <= a < 30` (a case of its own at `a = 2`) and at `a =
+  30`, and stays unevaluated
   for `a < 0` (the root is inside the range) and for `a > 30` (the
   mirror image of the pole `-3` under the even-odd split of the cosine
   map lies in the range). `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)`
