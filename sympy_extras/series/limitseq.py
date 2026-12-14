@@ -624,9 +624,22 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     # from the other end too: the integral of sin(pi*x)/(1 - x) over (0, 1), whose removable singularity is
     # at the upper end, is not found (in 5 s), that of sin(pi*x)/x is; the end where g is defined first
     mirrored = as_expr(g.subs(x, a + b - x)).expand(trig=True)
-    integrands = [g, mirrored]
+    # (the mirrored one over its denominator first: the terms of (cos(pi*x)**2 - 1)/x**2 have no integral
+    # one by one, and the expanded form was not integrated)
+    # (and with the sines and cosines of sums only expanded: cos(2 - 2*x) as cos(2)*cos(2*x) + sin(2)*sin(2*x),
+    # not in powers of cos(x), which were not integrated over x**2)
+    # (and the products and powers of sines and cosines as sums first: sin(1 - x)**2 and its pole part with
+    # sin(1)**2 and sin(2) have the constants cos(2) and sin(2) in common then)
+    from sympy_extras.simplify.fu import TR8
+    moved = as_expr(g.subs(x, a + b - x))
+    collected = _collected_by_constants(_angle_sums_expanded(TR8(moved), x), x)
+    integrands = [g, collected]
     if _undefined_at(g, x, b) and not _undefined_at(g, x, a):
         integrands.reverse()
+    for other in (_collected_by_constants(_angle_sums_expanded(moved, x), x), _collected_by_constants(mirrored, x),
+                  mirrored):
+        if other not in integrands:
+            integrands.append(other)
     value: Optional[Expr] = None
     for integrand in integrands:
         value = attempt(lambda: definite_integral(integrand, (x, a, b)), settings.timeout, native=True)
@@ -647,6 +660,48 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     if not value.is_number or value.is_finite is not True:
         return None
     return value
+
+
+def _angle_sums_expanded(e: Expr, x: Dummy) -> Expr:
+    """``e`` with ``sin(c + u)`` and ``cos(c + u)``, ``c`` free of ``x``
+    and ``u`` not, written by the addition formulas."""
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Sin) | e.atoms(Cos):
+        if not isinstance(node, (Sin, Cos)):
+            continue
+        argument = node.args[0]
+        if not isinstance(argument, Expr):
+            continue
+        constant, moving = argument.expand().as_independent(x, as_Add=True)
+        if constant == 0 or moving == 0:
+            continue
+        if isinstance(node, Sin):
+            rules[node] = sin(constant)*cos(moving) + cos(constant)*sin(moving)
+        else:
+            rules[node] = cos(constant)*cos(moving) - sin(constant)*sin(moving)
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
+def _collected_by_constants(e: Expr, x: Dummy) -> Expr:
+    """``e`` as ``sum(c*N_c)/D`` with ``N/D`` its numerator and
+    denominator and the terms of ``N`` collected by their constant
+    factors ``c`` which are not rational numbers: ``(cos(1)*(cos(x) - 1) +
+    sin(1)*(sin(x) - x))/x**2``, whose two parts have integrals over ``(0,
+    1)`` (``cos(1)*cos(x)/x**2``, ``sin(1)*sin(x)/x**2``, ``-sin(1)/x``
+    and ``-cos(1)/x**2`` have none)."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(together(e))
+    denominator = denominator.expand()
+    groups: dict[Expr, Expr] = {}
+    for term in Add.make_args(numerator.expand()):
+        constant, moving = term.as_independent(x, as_Add=False)
+        number, rest = constant.as_coeff_Mul()
+        groups[rest] = groups.get(rest, Integer(0)) + number*moving
+    total: Expr = Integer(0)
+    for rest, group in groups.items():
+        total = total + rest*(group/denominator)
+    return total
 
 
 def _undefined_at(g: Expr, x: Dummy, point: Expr) -> bool:

@@ -693,3 +693,64 @@ def test_riemann_sums_with_a_pole_of_a_higher_order_at_an_end() -> None:
     triple = Sum(n**2*cos(k/n)/k**3, (k, 1, n))
     assert limit_seq(triple/n**2, n) == zeta(3)
     assert abs(_partial_sum(lambda j, m: m**2*math.cos(j/m)/j**3, 2000, 2000)/2000**2 - float(mpmath.zeta(3))) < 1e-5
+
+
+def test_riemann_sums_with_a_double_pole_at_the_upper_end_and_a_trigonometric_numerator() -> None:
+    # limit_seq(Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n, n) was None (after 40 s): without its pole part the
+    # function, mirrored for the integral, is (cos(1)*(cos(x) - 1) + sin(1)*(sin(x) - x))/x**2, which was
+    # integrated expanded, term by term (cos(1)*cos(x)/x**2 has no integral). Against the partial sums at n =
+    # 2000 and 64000
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import Ci, Si
+    from sympy_extras.series.limitseq import _angle_sums_expanded, _collected_by_constants
+    from sympy_extras.core.symbol import Dummy
+    x = Dummy('x')
+    collected = _collected_by_constants(cos(1)*cos(x)/x**2 + sin(1)*sin(x)/x**2 - sin(1)/x - cos(1)/x**2, x)
+    assert collected == cos(1)*((cos(x) - 1)/x**2) + sin(1)*((sin(x) - x)/x**2)
+    cosine = Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))
+    assert limit_seq(cosine/n, n) == pi**2*cos(1)/6
+    found = limit_seq(cosine - n*cos(1)*pi**2/6 - sin(1)*log(n), n)
+    exact = -cos(1) + cos(1)*(1 - cos(1) - Si(1)) + sin(1)*(1 - sin(1) + Ci(1))
+    assert found is not None and abs(float((found - exact).evalf(20))) < 1e-12
+    expected = float(exact.evalf(20))
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = math.fsum(size*math.cos(j/size)/(size - j)**2 for j in range(size))
+        assert abs(partial/size - math.pi**2*math.cos(1)/6) < 10/size
+        assert abs(partial - size*math.cos(1)*math.pi**2/6 - math.sin(1)*math.log(size) - expected) < tolerance
+    sine = Sum(n*sin(k/n)/(n - k)**2, (k, 0, n - 1))
+    assert limit_seq(sine/n, n) == pi**2*sin(1)/6
+    found = limit_seq(sine - n*sin(1)*pi**2/6 + cos(1)*log(n), n)
+    exact = -sin(1) + sin(1)*(1 - cos(1) - Si(1)) - cos(1)*(1 - sin(1) + Ci(1))
+    assert found is not None and abs(float((found - exact).evalf(20))) < 1e-12
+    expected = float(exact.evalf(20))
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = math.fsum(size*math.sin(j/size)/(size - j)**2 for j in range(size))
+        assert abs(partial - size*math.sin(1)*math.pi**2/6 + math.cos(1)*math.log(size) - expected) < tolerance
+    # a square of a cosine (the square of the sine, which vanishes at the pole, was found)
+    square = Sum(n*cos(pi*k/n)**2/(n - k)**2, (k, 1, n - 1))
+    assert limit_seq(square/n, n) == pi**2/6
+    found = limit_seq(square - n*pi**2/6, n)
+    assert found is not None and abs(float((found + pi*Si(2*pi) + 1).evalf(20))) < 1e-12
+    expected = float(found.evalf(20))
+    for size, tolerance in ((2000, 3e-3), (64000, 1e-4)):
+        partial = _partial_sum(lambda j, m: m*math.cos(math.pi*j/m)**2/(m - j)**2, size, size - 1)
+        assert abs(partial - size*math.pi**2/6 - expected) < tolerance
+    # another frequency and another last point (cos(2 - 2*x) is not written in powers of cos(x))
+    double = Sum(n*cos(2*k/n)/(n - k)**2, (k, 0, n - 2))
+    found = limit_seq(double - n*cos(2)*(pi**2/6 - 1) - 2*sin(2)*log(n), n)
+    assert found is not None
+    expected = float(found.evalf(20))
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = math.fsum(size*math.cos(2*j/size)/(size - j)**2 for j in range(size - 1))
+        assert abs(partial - size*math.cos(2)*(math.pi**2/6 - 1) - 2*math.sin(2)*math.log(size) - expected) < tolerance
+    # products and powers (as sums of sines and cosines, the constants of the pole part too)
+    assert limit_seq(Sum(n*sin(k/n)*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n, n) == pi**2*sin(1)*cos(1)/6
+    assert abs(math.fsum(math.sin(j/64000)*math.cos(j/64000)/(64000 - j)**2 for j in range(64000))
+               - math.pi**2*math.sin(2)/12) < 1e-4
+    found = limit_seq(Sum(n*sin(k/n)**2/(n - k)**2, (k, 0, n - 1)) - n*sin(1)**2*pi**2/6 + sin(2)*log(n), n)
+    assert found is not None
+    expected = float(found.evalf(20))
+    for size, tolerance in ((2000, 1e-3), (64000, 1e-4)):
+        partial = math.fsum(size*math.sin(j/size)**2/(size - j)**2 for j in range(size))
+        assert abs(partial - size*math.sin(1)**2*math.pi**2/6 + math.sin(2)*math.log(size) - expected) < tolerance
+    assert _angle_sums_expanded(cos(2*(x - 1)), x) == cos(2)*cos(2*x) + sin(2)*sin(2*x)

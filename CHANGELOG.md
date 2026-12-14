@@ -4152,6 +4152,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `limit_seq(Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n, n)` was `None`
+  after 40 s (a Riemann sum with a double pole at the upper end and a
+  trigonometric numerator; `pi**2*cos(1)/6`): the integrand without its
+  pole part, mirrored to the lower end, was integrated expanded term by
+  term. It is given over its denominator with the terms collected by
+  their constants (`cos(1)*(cos(x) - 1)/x**2 + sin(1)*(sin(x) -
+  x)/x**2`), the sines and cosines of sums by the addition formulas
+  only and their products and powers as sums. `cos(pi*k/n)**2`,
+  `cos(2*k/n)`, `sin(k/n)**2`, `sin(k/n)*cos(k/n)` and the poles of the
+  order 3 likewise, with the terms after the leading one (against the
+  partial sums at `n = 64000`).
 - **Wrong sign**: `limit(exp(x)*gamma(-1/3), x, oo)` was `oo` (SymPy 1.14
   too): a constant gamma function was rewritten `exp(loggamma(-1/3))`
   for Gruntz's algorithm, where an exponential counts as positive, and
