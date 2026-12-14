@@ -119,7 +119,7 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
 from sympy_extras.settings import settings
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
-           'restricted_to', 'truth_alone']
+           'restricted_to', 'truth_alone', 'alternatives']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -1018,11 +1018,13 @@ def _quadratic_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     except ValueError:
         return None
     found: list[Set] = []
-    for condition, members in pieces:
-        truth = ctx.truth(condition)
-        if truth is False or isinstance(members, EmptySetClass):
-            continue
-        found.append(members if truth is True else condition_set(x, condition, members))
+    for whole, members in pieces:
+        # (a condition which is a union of intervals of the parameter, r**2/4 - 1 > 0, one by one)
+        for condition in alternatives(whole):
+            truth = ctx.truth(condition)
+            if truth is False or isinstance(members, EmptySetClass):
+                continue
+            found.append(members if truth is True else condition_set(x, condition, members))
     return union(*found) if found else EmptySet
 
 
@@ -1034,6 +1036,13 @@ def _half_line(op: str, bound: Expr) -> Set:
     if op in ('>', '>='):
         return interval(bound, oo, op == '>', True)
     return interval(NegativeInfinity(), bound, True, op == '<')
+
+
+def alternatives(condition: Boolean) -> list[Boolean]:
+    """The conditions of which a condition on the parameters is the
+    disjunction: each is a condition of its own in the answers (``r >
+    2`` and ``r < -2`` for ``(r > 2) | (r < -2)``)."""
+    return [_boolean(c) for c in condition.args] if isinstance(condition, Or) else [condition]
 
 
 def _parameter_on_the_left(condition: Boolean) -> Boolean:
@@ -2254,10 +2263,29 @@ def _tidy(condition: Boolean) -> Boolean:
     # (a union of intervals and points as the disjunction of their relations: Eq(a, 0) | (a >= 1) for
     # (a >= 0) & (-a**2 + a <= 0), which was left as it was)
     members: list[Boolean] = []
-    for member in (solved.args if isinstance(solved, SetUnion) else (solved,)):
+    pieces = [_set(member) for member in (solved.args if isinstance(solved, SetUnion) else (solved,))]
+    index = 0
+    while index < len(pieces):
+        member = pieces[index]
+        index += 1
         if isinstance(member, RealsClass):
             members.append(true)
-        elif isinstance(member, (Interval, FiniteSet)):
+        elif isinstance(member, Interval):
+            # (intervals which meet at an end which neither holds are one interval without the point:
+            # Ne(a, 0) for (a < 0) | (a > 0))
+            start, left_open, end, right_open = member.start, member.left_open, member.end, member.right_open
+            holes: list[Expr] = []
+            while index < len(pieces) and right_open:
+                following = pieces[index]
+                if not isinstance(following, Interval) or following.start != end or not following.left_open:
+                    break
+                holes.append(end)
+                end, right_open = following.end, following.right_open
+                index += 1
+            whole = interval(start, end, left_open, right_open)
+            members.append(and_(true if isinstance(whole, RealsClass) else whole.as_relational(parameter),
+                                *[ne(parameter, hole) for hole in holes]))
+        elif isinstance(member, FiniteSet):
             members.append(member.as_relational(parameter))
         else:
             return condition
@@ -2382,13 +2410,14 @@ def interval_cases(s: Set) -> list[tuple[Boolean, Set]]:
             members = interval(start, end, left_open, right_open)
         except ValueError:
             return [(true, s)]
-        condition = _tidy(condition)
-        if isinstance(members, EmptySetClass) or condition is false:
+        if isinstance(members, EmptySetClass):
             continue
-        condition = _where_not_empty(condition, members)
-        if condition is false:
-            continue
-        found.append((condition, members))
+        for alternative in alternatives(_tidy(condition)):
+            if alternative is false:
+                continue
+            for nonempty in alternatives(_where_not_empty(alternative, members)):
+                if nonempty is not false:
+                    found.append((nonempty, members))
     return found
 
 
@@ -2478,8 +2507,8 @@ def _assembled(found: list[tuple[Boolean, Set]], x: Symbol, ctx: _Context) -> Se
             continue
         tidied = _tidy(whole)
         # (the intervals and the points of a condition which is a union of them one by one)
-        for alternative in (tidied.args if isinstance(tidied, Or) else (tidied,)):
-            condition = _boolean(alternative)
+        for alternative in alternatives(tidied):
+            condition = alternative
             truth = ctx.truth(condition)
             if truth is False:
                 continue
@@ -2489,9 +2518,9 @@ def _assembled(found: list[tuple[Boolean, Set]], x: Symbol, ctx: _Context) -> Se
             # - sqrt(a + 1/4)) under (a > -1/4) & (a < 0), which was left under a > -1/4, empty for a >= 0)
             for part in (members.args if isinstance(members, SetUnion) else (members,)):
                 where = _where_not_empty(condition, _set(part))
-                for nonempty in (where.args if isinstance(where, Or) else (where,)):
+                for nonempty in alternatives(where):
                     if nonempty is not false:
-                        keep(_boolean(nonempty), _set(part))
+                        keep(nonempty, _set(part))
     # a solution at one value of a parameter which another one gives there too: -sqrt(r) at r = 0
     # beside sqrt(r) for r >= 0
     results = [(condition, members) for index, (condition, members) in enumerate(kept)

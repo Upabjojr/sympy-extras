@@ -18,16 +18,16 @@ from fractions import Fraction
 from typing import Callable
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
-from sympy_extras.core.relational import Ge, Gt, Le, Lt
+from sympy_extras.core.relational import Ge, Gt, Le, Lt, Ne, eq
 from sympy_extras.functions import Abs, max_, min_
 from sympy_extras.sets import Reals
-from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import Intersection, Set, interval
+from sympy_extras.sets.conditionset import ConditionSet, condition_set
+from sympy_extras.sets.sets import Intersection, Set, finite_set, interval, union
 from sympy_extras.solvers.tests._grid import members
-from sympy_extras.solvers.transcendental import interval_cases
+from sympy_extras.solvers.transcendental import _tidy, alternatives, interval_cases, truth_alone
 
 x, a = Symbol('x'), Symbol('a')
 r = Symbol('r', real=True)
@@ -113,3 +113,43 @@ def test_interval_cases() -> None:
                 (cases, value, point)
     # another set as it is
     assert interval_cases(Reals) == [(BooleanTrue(), Reals)]
+
+
+def test_conditions_on_one_parameter_as_intervals() -> None:
+    # a condition whose solution set is a union of intervals and points was left as it was, and so was
+    # one with a bound which is not a rational number (the end of a condition solved before)
+    half = Rational(1, 2)
+    root = Rational(3, 2) - sqrt(17)/2
+    assert _tidy((r >= 0) & (-r**2 + r <= 0)) == (eq(r, 0) | (r >= 1))
+    assert _tidy((r > -3) & (r > root)) == (r > root)
+    assert _tidy((r <= 0) & (r < -sqrt(2))) == (r < -sqrt(2))
+    assert _tidy((r > 0) & (r - sqrt(2) >= 0) & (r - 2 <= 0)) == ((r <= 2) & (r >= sqrt(2)))
+    assert _tidy((r > 1) & (r < sqrt(2)) & (r > 5)) == BooleanFalse()
+    # the points which a condition leaves out stay inequations: Ne(a, 0) is not (a < 0) | (a > 0)
+    assert _tidy(Ne(r, 0)) == Ne(r, 0)
+    assert _tidy(Ne(r**2, 1) & (r > -3)) == ((r > -3) & Ne(r, -1) & Ne(r, 1))
+    assert sorted(alternatives(_tidy(r**2 - 4 > 0)), key=str) == [r < -2, r > 2]
+    assert truth_alone(r**2 + 1 > 0) == (True, True)
+    assert truth_alone((r > 1) & (r < sqrt(2)) & (r > 5)) == (True, False)
+    assert truth_alone((r > 1) & (r < sqrt(2))) == (True, None)
+    # (not decided by solving: another parameter, a symbol with a sign)
+    assert truth_alone((r > 1) & (a < 2)) == (False, None)
+    assert truth_alone(Symbol('p', positive=True) - 1 > 0) == (False, None)
+    conditions: list[Boolean] = [
+        (r >= 0) & (-r**2 + r <= 0), (r > -3) & (r > root), (r**2 > 2) | eq(r, half), Ne(r**2, 1) & (r > -3),
+        ((r >= -Rational(1, 4)) & (r < 0)) | ((r > 0) & (r < sqrt(3))), (r**2 - 2 >= 0) & (r <= sqrt(5)) & Ne(r, 2),
+        (r > 0) & (r - 2 <= 0) & (((r < 0) & (r + Rational(1, 4) >= 0)) | ((r > 0) & (r - sqrt(2) < 0))),
+    ]
+    for condition in conditions:
+        tidied = _tidy(condition)
+        assert tidied != condition, condition
+        for value in _VALUES + [Fraction(141, 100), Fraction(142, 100), Fraction(-141, 100), Fraction(-142, 100),
+                                Fraction(173, 100), Fraction(174, 100), Fraction(223, 100), Fraction(224, 100),
+                                Fraction(-56, 100), Fraction(-57, 100)]:
+            assert tidied.subs(r, _rational(value)) == condition.subs(r, _rational(value)), (condition, tidied, value)
+    # the alternatives of a condition are conditions of their own in an answer, an inequation stays one
+    assert solve(x**2 - r*x + 1 < 0, x, domain=Reals) == union(
+        condition_set(x, r > 2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)),
+        condition_set(x, r < -2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)))
+    b = Symbol('b')
+    assert solve(eq(a*x, b), x, domain=Reals) == condition_set(x, Ne(a, 0), finite_set(b/a))

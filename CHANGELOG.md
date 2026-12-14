@@ -4180,7 +4180,9 @@ remove public functions. Breaking changes are listed here when they happen.
   and points is their disjunction (`(a >= 0) & (-a**2 + a <= 0)` was
   left so, and is `Eq(a, 0) | (a >= 1)`, each part a `ConditionSet` of
   its own, the one at a single value left out where another candidate
-  gives it), and the half-line on which a rotated root is real is tidied
+  gives it; the points which a condition leaves out stay inequations,
+  `Ne(a, 0)`; so `x**2 - r*x + 1 < 0` is the interval between the roots
+  under `r > 2` and under `r < -2`, which was under `r**2/4 - 1 > 0`), and the half-line on which a rotated root is real is tidied
   together with the statement (`a < -sqrt(2)` for `(a <= 0) & (a <
   -sqrt(2))`). **A wrong answer fixed**: `solve(x**2 - 1, x, x > r)` was
   `{-1, 1}` for every `r` (the isolation of the real roots, which

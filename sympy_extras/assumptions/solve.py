@@ -1047,6 +1047,9 @@ def _joined(x: Symbol, outer: Boolean, inner: Set, facts: Facts) -> Set:
             pass
         if outer is false:
             return EmptySet
+    if isinstance(outer, Or) and x not in outer.free_symbols:
+        # (a condition which is a union of intervals of the parameter, one by one)
+        return union(*[condition_set(x, to_boolean(part), inner) for part in outer.args])
     return condition_set(x, outer, inner)
 
 
