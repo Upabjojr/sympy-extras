@@ -49,6 +49,7 @@ from __future__ import annotations
 import random
 from typing import Final, Optional, Sequence, Union
 
+from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.evalf import N
@@ -1800,12 +1801,17 @@ def _parametric(statements: Sequence[Boolean], symbols: Sequence[Symbol], facts:
     found_symbols: set[Symbol] = set()
     for c in relations:
         found_symbols |= c.free_symbols
+    hypotheses = [c for c in facts.conjuncts if _informative(c)]
+    for c in hypotheses:
+        # (the parameters of the statements on the unknowns are parameters of the system: x > b beside
+        # x**2 = a was left out of the cases, which gave both roots for every b)
+        if c.free_symbols & set(symbols):
+            found_symbols |= c.free_symbols
     parameters = _sorted_symbols(found_symbols - set(symbols))
     if not parameters:
         return None
     unknown: Basic = symbols[0] if len(symbols) == 1 else Tuple(*symbols)
     dom = _domain_set(facts, symbols, domain)
-    hypotheses = [c for c in facts.conjuncts if _informative(c)]
     pieces: list[Set] = []
     if dom == Reals:
         system = and_(*relations, *[c for c in hypotheses if c.free_symbols <= set(parameters) | set(symbols)])
@@ -2162,8 +2168,127 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     if len(unknowns) == 1:
         x = unknowns[0]
         formula = normalize(and_(*statements))
+        by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
+        if by_cases is not None:
+            return _respecting_flags(by_cases, unknowns, facts)
         return _respecting_flags(_univariate(formula, x, facts, domain), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _pinned_parameter(leading: Expr) -> Optional[tuple[Symbol, Expr]]:
+    """The parameter and its value where a coefficient vanishes, for a
+    coefficient which is linear in one parameter with numbers for
+    coefficients (``(a, 0)`` for ``2*a``, ``(r, 1)`` for ``r - 1``);
+    ``None`` for another coefficient."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    symbols = [symbol for symbol in leading.free_symbols if isinstance(symbol, Symbol)]
+    if len(symbols) != 1 or len(leading.free_symbols) != 1:
+        return None
+    parameter = symbols[0]
+    coefficients = _coefficients(leading, parameter)
+    if coefficients is None or set(coefficients) - {0, 1} or 1 not in coefficients:
+        return None
+    slope, constant = coefficients[1], coefficients.get(0, Integer(0))
+    if slope.free_symbols or constant.free_symbols or slope.is_zero is not False:
+        return None
+    return parameter, -constant/slope
+
+
+def _whole_region(x: Symbol, statements: Sequence[Boolean], domain: Optional[Set]) -> Set:
+    """The real ``x`` at which the statements on it hold (the solutions
+    of an equation which is ``0 = 0`` at a value of the parameters)."""
+    on_x = [c for c in statements
+            if x in c.free_symbols and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == Reals)]
+    if not on_x:
+        return Reals
+    return solve(and_(*on_x), x, [c for c in statements if x not in c.free_symbols], Reals if domain is None else domain)
+
+
+def _where_nonzero(x: Symbol, leading: Expr, solutions: Set, facts: Facts) -> Set:
+    """The solutions written with the leading coefficient in a
+    denominator, under the condition that it is not zero, where their
+    own conditions do not say it (``a*b > 0`` for ``b/a`` under ``x >
+    0`` does)."""
+    if isinstance(solutions, SetUnion):
+        return union(*[_where_nonzero(x, leading, _as_set(part), facts) for part in solutions.sets])
+    if isinstance(solutions, EmptySetClass):
+        return solutions
+    nonzero = to_boolean(Ne(leading, 0))
+    if isinstance(solutions, ConditionSet) and solutions.sym == x and x not in solutions.condition.free_symbols:
+        said: list[Boolean] = []
+        for c in conjuncts(solutions.condition):
+            # (Ne(2*a, 0), which the roots of a quadratic carry, is Ne(a, 0))
+            if isinstance(c, Ne) and c.rhs == 0 and not as_expr(c.lhs/leading).free_symbols:
+                continue
+            said.append(c)
+        rest = and_(*said)
+        known = [c for c in facts.conjuncts if x not in c.free_symbols]
+        try:
+            implied = rest is not true and _evaluate(normalize(nonzero), Facts([rest] + known)) is True
+        except ValueError:
+            implied = False
+        return _joined(x, rest if implied else and_(nonzero, rest), solutions.base_set, facts)
+    return condition_set(x, nonzero, solutions)
+
+
+def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Optional[Set]:
+    """The real solutions of a polynomial equation in ``x`` whose leading
+    coefficient vanishes at some values of the parameters, with these
+    values as cases of their own: the solutions written with the
+    coefficient in a denominator under the condition that it is not
+    zero, and under the condition that it is zero the solutions of the
+    equation of the lower degree (at the value of the parameter, where
+    the coefficient is linear in one parameter with numbers for
+    coefficients); an equation which is ``0 = 0`` there has every real
+    number at which the statements on the unknown hold for solution.
+    ``solve(a*x - b, x, x > 0)`` was ``{b/a}`` under ``a*b > 0`` alone
+    (every positive number is a solution at ``a = b = 0``), and
+    ``solve(a*x**2 + b*x + 1, x, domain=Reals)`` had no case ``a = 0``,
+    where ``-1/b`` is the solution. ``None`` for another formula, over
+    another domain (over the complex numbers the solutions are the
+    generic ones, as the documentation says), or where the coefficient
+    is known not to vanish."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    if not isinstance(_domain_set(facts, [x], domain), RealsClass) or not isinstance(formula, Eq) \
+            or set(x.given_assumptions) - {'real', 'commutative'}:
+        # (an unknown with other flags, an integer, has other solutions where the equation is 0 = 0)
+        return None
+    coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
+    if not coefficients or max(coefficients) < 1:
+        return None
+    degree = max(coefficients)
+    leading = coefficients[degree]
+    if not leading.free_symbols or leading.is_zero is False or x in leading.free_symbols \
+            or any(not isinstance(symbol, Symbol) for symbol in leading.free_symbols):
+        return None
+    if leading.could_extract_minus_sign():
+        leading = -leading
+    nonzero = normalize(to_boolean(Ne(leading, 0)))
+    if nonzero is true or _evaluate(nonzero, facts) is True:
+        return None
+    statements = list(facts.conjuncts)
+    pieces: list[Set] = [_where_nonzero(x, leading, _univariate(formula, x, facts, domain), facts)]
+    pinned = _pinned_parameter(leading)
+    lower: Boolean
+    if pinned is not None:
+        where: Boolean = eq(pinned[0], pinned[1])
+        lower = normalize(to_boolean(formula.subs(pinned[0], pinned[1])))
+        statements = [to_boolean(c.subs(pinned[0], pinned[1])) for c in statements]
+        if any(c is false for c in statements):
+            return union(*pieces)
+        statements = [c for c in statements if c is not true]
+    else:
+        where = eq(leading, 0)
+        lower = normalize(eq(add(*[c*x**k for k, c in coefficients.items() if k != degree]), 0))
+        where = _tidied(where, facts)
+    if lower is false:
+        return union(*pieces)
+    if x not in lower.free_symbols:
+        # (an equation between the parameters alone: every real number of the statements, where it holds)
+        pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
+    else:
+        pieces.append(_joined(x, _tidied(where, facts), solve(lower, x, statements, domain), facts))
+    return union(*pieces)
 
 
 def _float_digits(statements: Sequence[Boolean]) -> Optional[int]:

@@ -4152,6 +4152,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` over the reals: the case in which the leading coefficient
+  vanishes.** An equation which is a polynomial in the unknown, solved
+  over the reals (`domain=Reals`, or a statement on the unknown which
+  makes it real), has the values of the parameters at which its leading
+  coefficient vanishes as an explicit case, and its generic solutions
+  under the inequation: `solve(a*x - b, x, x > 0)` was
+  `ConditionSet(x, Eq(im(b/a), 0) & (re(b/a) > 0), {b/a})` and is
+  `Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Interval.open(0, oo)),
+  ConditionSet(x, a*b > 0, {b/a}))`; `solve(a*x**2 + b*x + 1, x,
+  domain=Reals)` gains `ConditionSet(x, Eq(a, 0) & Ne(b, 0), {-1/b})`
+  beside the roots under `Ne(a, 0) & (-4*a + b**2 >= 0)`, and
+  `solve(a*x**2 + x + 1, x, domain=Reals)` gains `ConditionSet(x,
+  Eq(a, 0), {-1})`. Without a domain and a real unknown the solutions
+  stay the generic ones (`{b/a}`), as documented; an unknown with
+  other flags (`integer=True`, `positive=True`) is not concerned.
+  With `cases=True` a statement on the unknown which mentions another
+  parameter was ignored (`solve(x**2 - a, x, x > b, domain=Reals,
+  cases=True)` was the answer without `x > b`): its parameters are
+  parameters of the cylindrical cases. Audit: 17 forms at 510 rational
+  values of the parameters (among them the points with `a = 0`, a
+  vanishing discriminant, a root equal to the bound) against SymPy's
+  `solveset` over the reals, no disagreement
+  (`solvers/tests/test_vanishing_coefficients.py`).
 - **`solve` with a statement on the unknown whose bound is a function of
   the parameter** (`x > log(r)`, `x < exp(r)`, `x > sqrt(r)`, `x <
   Abs(r)`, `x >= atan(r)`, `x <= 1/r`): the conditions on the parameter

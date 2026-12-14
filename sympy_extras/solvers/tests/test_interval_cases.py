@@ -20,7 +20,7 @@ from typing import Callable
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Ne, eq
 from sympy_extras.functions import Abs, max_, min_
 from sympy_extras.sets import Reals
@@ -152,4 +152,6 @@ def test_conditions_on_one_parameter_as_intervals() -> None:
         condition_set(x, r > 2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)),
         condition_set(x, r < -2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)))
     b = Symbol('b')
-    assert solve(eq(a*x, b), x, domain=Reals) == condition_set(x, Ne(a, 0), finite_set(b/a))
+    # (with the case in which the coefficient vanishes: every real number where b vanishes with it)
+    assert solve(eq(a*x, b), x, domain=Reals) == union(
+        condition_set(x, and_(eq(a, 0), eq(b, 0)), Reals), condition_set(x, Ne(a, 0), finite_set(b/a)))
