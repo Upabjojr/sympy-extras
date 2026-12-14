@@ -127,6 +127,12 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         lx = log(x) if logx is None else logx
         n_o = o.getn()
         assert n_o is not None
+        # not SymPy's: with the logarithm of the coefficient, which is of the same order as the other
+        # terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
+        # limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
+        c, ex = z.as_coeff_exponent(x)
+        if c.is_positive is True and ex == n_o:
+            return log(c) + n_o * lx
         return n_o * lx
     return _same(f, n, z)
 

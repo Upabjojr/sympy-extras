@@ -261,6 +261,11 @@ def _split_sums(expr: Expr, n: Symbol) -> _Sums:
             undecided = True
             continue
         if verdict is False:
+            # a divergent sum of a rational function with a closed form in the polygamma functions:
+            # Sum(1/(k + 1/3), (k, 1, n)) - log(n) (the summation has none)
+            closed_form = _polygamma_sum(f, k, lower, upper, n)
+            if closed_form is not None:
+                rules[node] = closed_form
             continue
         # the terms from the lower limit on: a sum of positive terms is positive
         j = Dummy('j', integer=True, nonnegative=True)
@@ -329,7 +334,197 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     if waves is not None:
         return waves
     found = _squeezed_sum(f, k, lower, upper, n)
-    return None if found is None else [found]
+    if found is not None:
+        return [found]
+    closed = _polygamma_sum(f, k, lower, upper, n)
+    return None if closed is None else [_MovingSum(Integer(1), closed, True)]
+
+
+class _LinearRoot:
+    """A term ``coefficient/(k - root)**order`` of the partial fractions
+    in ``k`` of a summand, ``root = slope*n + shift`` with real numbers
+    ``slope`` and ``shift``."""
+
+    def __init__(self, coefficient: Expr, slope: Expr, shift: Expr, order: int) -> None:
+        self.coefficient: Final[Expr] = coefficient
+        self.slope: Final[Expr] = slope
+        self.shift: Final[Expr] = shift
+        self.order: Final[int] = order
+
+
+def _real_linear(e: Expr, n: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(slope, shift)`` when ``e = slope*n + shift`` with real numbers."""
+    slope = e.diff(n)
+    shift = as_expr(e.subs(n, Integer(0)))
+    if not _is_real_number(slope) or not _is_real_number(shift) or (e - slope*n - shift).expand() != 0:
+        return None
+    return slope, shift
+
+
+def _linear_root(term: Expr, k: Symbol, n: Symbol) -> Optional[_LinearRoot]:
+    """One term ``coefficient/(alpha*k + beta)**order`` with ``-beta/alpha
+    = slope*n + shift``, else ``None``."""
+    numerator, denominator = term.as_numer_denom()
+    if numerator.has(k):
+        return None
+    free, dependent = denominator.as_independent(k, as_Add=False)
+    base, exponent = dependent.as_base_exp()
+    if not isinstance(exponent, Integer) or exponent.p < 1:
+        return None
+    alpha = base.diff(k)
+    if alpha.has(k) or alpha.has(n) or not _is_real_number(alpha) or alpha.is_zero is not False:
+        return None
+    root = _real_linear(-as_expr(base.subs(k, Integer(0)))/alpha, n)
+    if root is None:
+        return None
+    return _LinearRoot(numerator/(free*alpha**exponent.p), root[0], root[1], exponent.p)
+
+
+def _linear_roots(f: Expr, k: Symbol, n: Symbol) -> Optional[list[_LinearRoot]]:
+    """The summand as a sum of terms ``coefficient/(k - root)**order``
+    whose roots are ``slope*n + shift`` with real numbers; ``None`` when
+    it is not one (no rational function of ``k``, a polynomial part, a
+    factor of the denominator of a higher degree)."""
+    from sympy_extras.polys.partfrac import apart
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    if not f.has(k) or not f.is_rational_function(k):
+        return None
+    single = _linear_root(f, k, n)
+    if single is not None:
+        return [single]
+    try:
+        parts = attempt(lambda: apart(f, k), settings.timeout, native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if parts is None:
+        return None
+    found: list[_LinearRoot] = []
+    for term in Add.make_args(parts):
+        root = _linear_root(term, k, n)
+        if root is None:
+            return None
+        found.append(root)
+    return found
+
+
+def _polygamma_at(order: int, argument: Expr, n: Symbol) -> Optional[Expr]:
+    """``polygamma(order, argument)`` for ``argument = slope*n + shift``
+    in a form whose arguments do not tend to ``-oo``: with a negative
+    integer ``slope`` and a ``shift`` which is no integer, by the
+    reflection formula ([DLMF]_ 5.15.6 for the derivatives)
+
+    ``psi^(j)(z) = (-1)**j*psi^(j)(1 - z) - d^j/dz^j (pi*cot(pi*z))``,
+
+    whose last term has the period 1 and is the number at ``z = shift``.
+    ``None`` when a pole of the function is met (an integer ``shift``
+    which is reached) or the slope is negative and no integer (the last
+    term then depends on the class of ``n``:
+    :func:`_classes_of_the_roots`)."""
+    from sympy_extras.core.numbers import pi
+    from sympy_extras.functions.elementary.trigonometric import cot
+    from sympy_extras.functions.special.gamma_functions import polygamma
+    form = _real_linear(argument, n)
+    if form is None:
+        return None
+    slope, shift = form
+    if slope.is_positive is True:
+        return polygamma(Integer(order), argument)
+    if slope.is_zero is True:
+        if shift.is_positive is True or shift.is_integer is False:
+            return _polygamma_number(order, shift)
+        return None
+    if slope.is_negative is not True or not isinstance(slope, Integer) or shift.is_integer is not False:
+        return None
+    y = Dummy('y', real=True)
+    periodic = pi*cot(pi*y)
+    for _ in range(order):
+        periodic = periodic.diff(y)
+    return (-1)**order*polygamma(Integer(order), 1 - argument) - as_expr(periodic.subs(y, shift))
+
+
+def _polygamma_number(order: int, z: Expr) -> Expr:
+    """``polygamma(order, z)`` at a number which is no integer below 1,
+    for a rational one with the argument brought into ``(0, 1]`` by
+    ``psi^(m)(z + 1) = psi^(m)(z) + (-1)**m*m!/z**(m + 1)`` ([DLMF]_
+    5.15.5): one constant for every argument of a class modulo 1, so
+    that ``polygamma(1, 3/2)`` is ``pi**2/2 - 4`` and cancels (the node
+    does not evaluate there, and the limit of ``n`` times a hidden zero
+    was ``nan``)."""
+    from math import factorial
+    from sympy_extras.functions.special.gamma_functions import polygamma
+    if order == 0 or not isinstance(z, Rational) or isinstance(z, Integer):
+        return polygamma(Integer(order), z)
+    steps = z.p//z.q
+    base = z - steps
+    if abs(steps) > 64:
+        return polygamma(Integer(order), z)
+    factor = Integer((-1)**order*factorial(order))
+    terms: list[Expr] = [polygamma(Integer(order), base)]
+    for i in range(steps):
+        terms.append(factor/(base + i)**(order + 1))
+    for i in range(1, -steps + 1):
+        terms.append(-factor/(base - i)**(order + 1))
+    return add(*terms)
+
+
+def _polygamma_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[Expr]:
+    """The sum of a rational function of ``k`` whose partial fractions
+    are terms ``c/(k - root)**m`` with roots ``slope*n + shift``, between
+    limits which are linear in ``n``, in closed form:
+
+    ``sum(1/(k - r)**m, k = L ... U) = (-1)**(m + 1)*(psi^(m - 1)(U + 1 - r) - psi^(m - 1)(L - r))/(m - 1)!``
+
+    with the polygamma functions written by :func:`_polygamma_at`, so
+    that the limit is found from their expansions at ``+oo``. A root
+    between the limits which is no integer is a pole inside the range
+    of the points ``k/n``: ``Sum(1/(k - n + 1/3), (k, 1, 2*n))`` is
+    ``psi(n + 4/3) - psi(n - 1/3) + pi*cot(pi/3)``, which tends to
+    ``pi/sqrt(3)`` (the principal value ``log(1)`` of the integral of
+    ``1/(x - 1)`` over ``(0, 2)`` and the term of the position of the
+    points with respect to the pole). ``None`` when a term of the sum
+    is not defined (an integer root in the range), or the form is not
+    this one."""
+    from math import factorial
+    roots = _linear_roots(f, k, n)
+    width = _real_linear(upper - lower, n)
+    if roots is None or width is None or width[0].is_positive is not True:
+        return None
+    if _real_linear(lower, n) is None:
+        return None
+    terms: list[Expr] = []
+    for root in roots:
+        position = root.slope*n + root.shift
+        above = _polygamma_at(root.order - 1, upper + 1 - position, n)
+        below = _polygamma_at(root.order - 1, lower - position, n)
+        if above is None or below is None:
+            return None
+        terms.append(root.coefficient*Integer((-1)**(root.order + 1))*(above - below)/Integer(factorial(root.order - 1)))
+    return add(*terms)
+
+
+def _classes_of_the_roots(e: Expr, n: Symbol) -> int:
+    """The least ``q`` such that the roots in ``k`` of the summands of
+    the sums of ``e`` (:func:`_linear_roots`) and the limits of these
+    sums have integer slopes in ``N`` once ``n = q*N + j``; 1 when there
+    is no such sum or a slope is irrational or ``q`` is above 12."""
+    from math import lcm
+    from sympy_extras.concrete.expr_with_limits import Sum
+    q = 1
+    for node in e.atoms(Sum):
+        if not isinstance(node, Sum) or len(node.limits) != 1 or not node.function.has(n):
+            continue
+        k, lower, upper = node.limits[0]
+        if _has_sum(node.function):
+            continue
+        roots = _linear_roots(node.function, k, n)
+        low, high = _real_linear(lower, n), _real_linear(upper, n)
+        if roots is None or low is None or high is None:
+            continue
+        for slope in [root.slope for root in roots] + [low[0], high[0]]:
+            if not isinstance(slope, Rational):
+                return 1
+            q = lcm(q, slope.q)
+    return q if q <= 12 else 1
 
 
 def _is_fast_wave(node: Basic, k: Symbol, n: Symbol) -> bool:
@@ -1398,6 +1593,17 @@ def _fourier_series(expr: Expr, n: Symbol) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/series/limitseq.py:_limit_seq
+def _summed(expr: Expr) -> Expr:
+    """``expr.doit()``, or ``expr`` when the summation meets a domain of
+    polynomials which is not ported (a term with ``sqrt(2)`` in a shift:
+    ``CoercionFailed`` came out of ``limit_seq``)."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    try:
+        return as_expr(expr.doit())
+    except BasePolynomialError:
+        return expr
+
+
 def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]:
     if _has_sum(expr):
         # not SymPy's: a trigonometric series by itself, with the cases where it diverges
@@ -1411,7 +1617,7 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
             if result is not None:
                 return result
         # and the sums with a closed form
-        closed = _with_trigonometric_sums(expr).doit()
+        closed = _summed(_with_trigonometric_sums(expr))
         if not _has_sum(closed):
             result = _limit_inf(closed, n)
             if result is not None:
@@ -1421,7 +1627,8 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
         # of convergent sums it gave the limit of the quotient of their terms (oo for
         # Sum(1/k**2)/Sum(1/k**3); SymPy's too), so that nothing else is tried on them
         sums = _split_sums(expr, n)
-        if sums.values:
+        if sums.values or (sums.expr != expr and not _has_sum(sums.expr)):
+            # (every sum may be replaced by a closed form without a constant: _polygamma_sum)
             return None if sums.undecided else _limit_with_constants(sums, n, trials, depth)
         # and a sum which is the only one, a factor, against the rest
         result = _stolz_cesaro(expr, n)
@@ -1440,7 +1647,7 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
 
         num, den = expr.as_numer_denom()
         if not den.has(n) or not num.has(n):
-            result = _limit_inf(expr.doit(), n)
+            result = _limit_inf(_summed(expr), n)
             if result is not None:
                 return result
             return None
@@ -1502,7 +1709,9 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     >>> limit_seq(n**3/2**n, n)
     0
     """
-    return _limit_seq_of(to_expr(expr), n, trials, 0)
+    found = _limit_seq_of(to_expr(expr), n, trials, 0)
+    # (oo times the sign of a constant which is a zero that is not seen: no limit was found)
+    return None if isinstance(found, NaN) else found
 
 
 def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Optional[Expr]:
@@ -1530,6 +1739,22 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
 
     e = _fibonacci_as_golden_ratio(e)
     e = as_expr(e.rewrite(Factorial, Subfactorial, Gamma))
+    classes = _classes_of_the_roots(e, n) if _has_sum(e) else 1
+    if classes > 1:
+        # a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
+        # the class of n modulo 2, and each class has its limit
+        index = Dummy('n', integer=True, positive=True)
+        values: list[Expr] = []
+        for j in range(classes):
+            value = _limit_seq_of(as_expr(e._xreplace_evaluated({n: classes*index + j})), index, trials, depth + 1)
+            if value is None or isinstance(value, Limit):
+                return None
+            values.append(value)
+        if all(value == values[0] for value in values):
+            return values[0]
+        if all(value.is_comparable for value in values):
+            return accum_bounds(min_(*values), max_(*values))
+        return None
     n_ = Dummy("n", integer=True, positive=True)
     n1 = Dummy("n", odd=True, positive=True)
     n2 = Dummy("n", even=True, positive=True)

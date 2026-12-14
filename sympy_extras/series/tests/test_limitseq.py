@@ -16,6 +16,7 @@ from sympy_extras._testing import untyped
 from typing import Callable
 
 from sympy_extras.core import E, EulerGamma, GoldenRatio, I, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.accumbounds import AccumBounds, accum_bounds
 from sympy_extras.core.add import add
@@ -324,7 +325,11 @@ def test_sums_of_nearly_equal_terms() -> None:
     assert limit_seq(Sum(exp(k/n**2)/n, (k, 1, n)), n) == 1
     # the bounds differ (a Riemann sum, log(2)), the summand is not known to be monotone
     assert limit_seq(Sum(1/(n + k), (k, 1, n)), n) == log(2)
-    assert limit_seq(Sum(1/(k - n/2 + Rational(1, 4))**2, (k, 1, n)), n) is None
+    # (was None: a pole inside the range, test_rational_sums_with_a_pole_inside_the_range; the sum over all
+    # the integers j of 1/(j + 1/4)**2 and of 1/(j + 3/4)**2 is pi**2/sin(pi/4)**2)
+    assert limit_seq(Sum(1/(k - n/2 + Rational(1, 4))**2, (k, 1, n)), n) == 2*pi**2
+    for size in (4000, 4001):
+        assert abs(sum(1/(j - size/2 + 0.25)**2 for j in range(1, size + 1)) - 2*math.pi**2) < 2e-3
 
 
 def test_power_sums_with_a_symbolic_exponent() -> None:
@@ -754,3 +759,108 @@ def test_riemann_sums_with_a_double_pole_at_the_upper_end_and_a_trigonometric_nu
         partial = math.fsum(size*math.sin(j/size)**2/(size - j)**2 for j in range(size))
         assert abs(partial - size*math.sin(1)**2*math.pi**2/6 + math.sin(2)*math.log(size) - expected) < tolerance
     assert _angle_sums_expanded(cos(2*(x - 1)), x) == cos(2)*cos(2*x) + sin(2)*sin(2*x)
+
+
+def test_rational_sums_with_a_pole_inside_the_range() -> None:
+    # the bugs: limit_seq(Sum(1/(k - n/2 + 1/3), (k, 1, n)), n) and Sum(1/(k - n + 1/3), (k, 1, 2*n)) were
+    # None (a pole of the summand between the limits, which is no point of the sum). The sum of c/(k -
+    # r)**m is a difference of polygamma functions, those of an argument which tends to -oo written by the
+    # reflection formula: the principal value of the integral and pi*cot(pi*r), the term of the position
+    # of the points with respect to the pole, which depends on the class of n when the slope of the pole
+    # is no integer
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import cot
+
+    def partial(term: Callable[[int, int], mpmath.mpf], first: Callable[[int], int], last: Callable[[int], int],
+                size: int) -> mpmath.mpf:
+        return mpmath.fsum(term(j, size) for j in range(first(size), last(size) + 1))
+
+    def number(e: Expr) -> mpmath.mpf:
+        value = numeric_value(e, 120)
+        assert value is not None
+        return value.real
+
+    third, half = mpmath.mpf(1)/3, mpmath.mpf(1)/2
+    with mpmath.workdps(30):
+        # the slope of the pole is an integer: a limit
+        cases: list[tuple[Expr, Expr, Callable[[int, int], mpmath.mpf], Callable[[int], int],
+                          Callable[[int], int]]] = [
+            (Sum(1/(k - n + Rational(1, 3)), (k, 1, 2*n)), sqrt(3)*pi/3,
+             lambda j, size: 1/(j - size + third), lambda size: 1, lambda size: 2*size),
+            (Sum(n/((k + n)*(k - n + Rational(1, 3))), (k, 1, 2*n)), sqrt(3)*pi/6 - log(3)/2,
+             lambda j, size: size/((j + size)*(j - size + third)), lambda size: 1, lambda size: 2*size),
+            (Sum(1/(k - n + sqrt(2)), (k, 1, 2*n)), pi*cot(sqrt(2)*pi),
+             lambda j, size: 1/(j - size + mpmath.sqrt(2)), lambda size: 1, lambda size: 2*size),
+            (Sum(1/(3*k - 2*n + Rational(1, 2)), (k, n, 2*n)), log(4)/3,
+             lambda j, size: 1/(3*j - 2*size + half), lambda size: size, lambda size: 2*size),
+            # no pole in the range: the Riemann sums of before and their neighbours
+            (Sum(1/(k + n + Rational(1, 3)), (k, 1, n)), log(2),
+             lambda j, size: 1/(j + size + third), lambda size: 1, lambda size: size),
+            (Sum(1/(k - 2*n - Rational(1, 3)), (k, 1, n)), -log(2),
+             lambda j, size: 1/(j - 2*size - third), lambda size: 1, lambda size: size),
+            # a pole at an end with a shift, and a pole of the order 2 at the lower end with one
+            (Sum(1/(k - n - Rational(1, 3)), (k, 1, n)) + log(n), -3*log(3)/2 - sqrt(3)*pi/6 - EulerGamma,
+             lambda j, size: 1/(j - size - third) + mpmath.log(size)/size, lambda size: 1, lambda size: size),
+            (Sum(1/(k + Rational(1, 3)), (k, 1, n)) - log(n), -3 + EulerGamma + sqrt(3)*pi/6 + 3*log(3)/2,
+             lambda j, size: 1/(j + third) - mpmath.log(size)/size, lambda size: 1, lambda size: size),
+            (Sum(n/(k + Rational(1, 2))**2, (k, 1, n)) - n*(pi**2/2 - 4), Integer(-1),
+             lambda j, size: size/(j + half)**2 - (mpmath.pi**2/2 - 4), lambda size: 1, lambda size: size),
+            (Sum(n/k**2, (k, 1, n)) - n*pi**2/6, Integer(-1),
+             lambda j, size: mpmath.mpf(size)/j**2 - mpmath.pi**2/6, lambda size: 1, lambda size: size),
+        ]
+        for e, expected, term, first, last in cases:
+            assert limit_seq(e, n) == expected, e
+            # the partial sums approach the value like 1/size
+            errors = [abs(partial(term, first, last, size) - number(expected)) for size in (500, 4000)]
+            assert errors[1] < errors[0]/4 and errors[1] < 2e-3, (e, errors)
+        # the slope is 1/2 or 1/3: one limit for each class of n, bounds for the sequence
+        classes: list[tuple[Expr, list[Expr], Callable[[int, int], mpmath.mpf]]] = [
+            (Sum(1/(k - n/2 + Rational(1, 3)), (k, 1, n)), [sqrt(3)*pi/3, -sqrt(3)*pi],
+             lambda j, size: 1/(j - mpmath.mpf(size)/2 + third)),
+            (Sum(1/(2*k - n - Rational(1, 3)), (k, 1, n)), [-sqrt(3)*pi/2, sqrt(3)*pi/6],
+             lambda j, size: 1/(2*j - size - third)),
+            (Sum(1/(k - n/2 + Rational(1, 3))**2, (k, 1, n)), [4*pi**2/3, 4*pi**2],
+             lambda j, size: 1/(j - mpmath.mpf(size)/2 + third)**2),
+            (Sum(1/(k - n/3 + Rational(1, 4)), (k, 1, n)),
+             [log(2) + pi, log(2) - pi*(2 + sqrt(3)), log(2) - pi*(2 - sqrt(3))],
+             lambda j, size: 1/(j - mpmath.mpf(size)/3 + mpmath.mpf(1)/4)),
+        ]
+        for e, values, term in classes:
+            numbers = [number(value) for value in values]
+            found = limit_seq(e, n)
+            assert isinstance(found, AccumBounds), e
+            assert abs(number(found.min) - min(numbers)) < mpmath.mpf(10)**-25, e
+            assert abs(number(found.max) - max(numbers)) < mpmath.mpf(10)**-25, e
+            period = len(values)
+            for j in range(period):
+                errors = [abs(partial(term, lambda size: 1, lambda size: size, period*size + j) - numbers[j])
+                          for size in (300, 2400)]
+                assert errors[1] < errors[0]/4 and errors[1] < 5e-3, (e, j, errors)
+    assert limit_seq(Sum(1/(k - n/2 + Rational(1, 3)), (k, 1, n)), n) == accum_bounds(-sqrt(3)*pi, sqrt(3)*pi/3)
+    # a term of the sum is not defined for the n of a class: no limit (an integer pole in the range)
+    assert limit_seq(Sum(1/(k - n/2 + Rational(1, 2)), (k, 1, n)), n) is None
+    assert limit_seq(Sum(1/(k - n/3 + Rational(1, 3)), (k, 1, n)), n) is None
+    assert limit_seq(Sum(1/(k - n/2), (k, 1, n)), n) is None
+    # an irrational slope: the position of the points has no period
+    assert limit_seq(Sum(1/(k - sqrt(2)*n/2 + 1), (k, 1, 2*n)), n) is None      # (CoercionFailed came out)
+    # both classes tend to oo
+    assert limit_seq(Sum(n/(k - n/2 + Rational(1, 3))**2, (k, 1, n)), n) == oo
+
+
+def test_digamma_differences_next_to_a_constant() -> None:
+    # the limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too): the leading term of the
+    # digamma function of an argument which tends to oo was -log(x) without log(3), and once log(x) is a
+    # symbol of its own these terms cancel next to a constant of the same order
+    import mpmath
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions import digamma, polygamma
+    x = Symbol('x', positive=True)
+    assert limit(1 - digamma(3*x) + digamma(x), x, oo) == 1 - log(3)
+    assert limit(1 + polygamma(0, 3*x + 1) - polygamma(0, x + 1), x, oo) == 1 + log(3)
+    assert limit(digamma(3*x) - log(x) + 1, x, oo) == 1 + log(3)
+    assert limit(digamma(3*x) - digamma(x), x, oo) == log(3)
+    assert digamma(3/x).as_leading_term(x) == log(3) - log(x)
+    with mpmath.workdps(30):
+        values = [1 - mpmath.digamma(3*t) + mpmath.digamma(t) for t in (mpmath.mpf(10)**6, mpmath.mpf(10)**12)]
+        assert abs(values[1] - (1 - mpmath.log(3))) < mpmath.mpf(10)**-11 < abs(values[0] - (1 - mpmath.log(3)))

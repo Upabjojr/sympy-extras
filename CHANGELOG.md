@@ -4152,6 +4152,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`limit_seq`: sums of rational functions with a pole inside the range,
+  or shifted off an end**. `limit_seq(Sum(1/(k - n + 1/3), (k, 1, 2*n)),
+  n)` was `None`: it is `sqrt(3)*pi/3`. A summand whose partial fractions
+  in `k` are terms `c/(k - r)**m` with roots `r = slope*n + shift` is
+  summed in polygamma functions, those of an argument which tends to
+  `-oo` by the reflection formula (the principal value of the integral
+  and `pi*cot(pi*r)`, the term of the position of the points with respect
+  to the pole). When the slope of a root is a fraction the classes of `n`
+  have each their limit and the result is their bounds:
+  `limit_seq(Sum(1/(k - n/2 + 1/3), (k, 1, n)), n)` is
+  `AccumBounds(-sqrt(3)*pi, sqrt(3)*pi/3)` (even `n`: `sqrt(3)*pi/3`, odd
+  `n`: `-sqrt(3)*pi`); it stays `None` when a term is not defined for a
+  class (`Sum(1/(k - n/2 + 1/2), (k, 1, n))`). Also found now:
+  `Sum(1/(k + 1/3), (k, 1, n)) - log(n)`, `Sum(n/(k + 1/2)**2, (k, 1, n))
+  - n*(pi**2/2 - 4)` (-1), `Sum(1/(k - n/2 + 1/4)**2, (k, 1, n))`
+  (`2*pi**2`, was `None`). A `CoercionFailed` of the summation (a shift
+  with `sqrt(2)`) no longer comes out of `limit_seq`, nor does `nan`.
+- **Wrong limit of differences of digamma functions next to a
+  constant**: `limit(1 - digamma(3*x) + digamma(x), x, oo)` was 1 (SymPy
+  1.14 too); it is `1 - log(3)`. The leading term of `digamma` of an
+  argument `c*x**e` tending to infinity is `log(c) + e*log(x)`, not
+  `e*log(x)` alone.
 - **Limits which depend on the sign of `zeta(a)`: the zeros are cases**.
   `limit(x**a*zeta(a, x), x, 0, '+', assumptions=a < 0)` kept the case
   `Eq(zeta(a), 0)` as an unevaluated `Limit`. For a real `a` the zeros
