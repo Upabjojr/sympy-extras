@@ -448,3 +448,32 @@ def test_zeta_at_the_negative_integers_given_by_their_properties() -> None:
     assert core_limit(x**(-4*j)*zeta(-4*j, x), x, 0, '+') == oo
     assert core_limit(x**(-4*j0 - 2)*zeta(-4*j0 - 2, x), x, 0, '+') == -oo
     assert core_limit(x**(-4*j)*zeta(-4*j, x + 1), x, 0, '+') == oo      # (was 0)
+
+
+def test_singular_term_of_polylog_of_a_symbolic_order_at_one() -> None:
+    # limit((1 - x)**(1 - a)*polylog(a, x), x, 1, '-') for a symbolic a < 1 is gamma(1 - a) (the singular
+    # term gamma(1 - a)*(-log(x))**(a - 1)), with no other form at the integers a <= 0 (polylog(0, x) =
+    # x/(1 - x): gamma(1) = 1), oo from a = 1 on; and the term after it is zeta(a)
+    from sympy_extras.functions import gamma, polylog, zeta
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    f = (1 - x)**(1 - a)*polylog(a, x)
+    assert limit(f, x, 1, '-', assumptions=a < 1) == gamma(1 - a)
+    assert limit(f, x, 1, '-', assumptions=a < 0) == gamma(1 - a)
+    assert limit(f, x, 1, '-') == piecewise((oo, a >= 1), (gamma(1 - a), True))
+    rest = polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)
+    assert limit(rest, x, 1, '-', assumptions=a < 1) == zeta(a)
+    assert limit((rest - zeta(a))/(1 - x), x, 1, '-', assumptions=a < 1) == -zeta(a - 1)
+    with mpmath.workdps(70):
+        for number in (Rational(1, 2), Rational(9, 10), Integer(0), Rational(-1, 2), Integer(-1), Rational(-3, 2),
+                       Integer(-2)):
+            s = mpmath.mpf(number.p)/number.q
+            assert limit(f.subs(a, number), x, 1, '-') == gamma(1 - number), number
+            assert _tends_to(_approach(lambda t: (1 - t)**(1 - s)*mpmath.polylog(s, t), 1, -1), gamma(1 - number)), number
+        # (0 < a < 1: below, the two terms of the difference cancel beyond 70 digits at 1 - 1e-40)
+        for number in (Rational(1, 2), Rational(9, 10)):
+            s = mpmath.mpf(number.p)/number.q
+            values = _approach(lambda t: mpmath.polylog(s, t) - mpmath.gamma(1 - s)*(-mpmath.log(t))**(s - 1), 1, -1)
+            assert _tends_to(values, zeta(number)), number
+        for number in (Integer(1), Rational(3, 2), Integer(2)):
+            s = mpmath.mpf(number.p)/number.q
+            assert _tends_to(_approach(lambda t: (1 - t)**(1 - s)*mpmath.polylog(s, t), 1, -1), oo), number
