@@ -97,3 +97,20 @@ def test_classes_never_evaluate() -> None:
         assert type(node) is cls and node.args == (argument,), cls
         assert function(argument) != node and node.doit() == function(argument), cls
         assert node.func(*node.args) == node  # rebuilding keeps the node
+
+
+def test_the_arctangent_of_a_real_number_is_real() -> None:
+    # atan(r).is_real was None for a real r (SymPy: True): the bound atan(r) of a statement on an unknown
+    # was not known to be a real number, and its conditions were written on re and im
+    from sympy_extras.functions.elementary.trigonometric import atan
+    cases: list[dict[str, bool]] = [{'real': True}, {'positive': True}, {'negative': True}, {'nonnegative': True},
+                                    {'zero': False}, {'extended_real': True}, {}]
+    for flags in cases:
+        ours, theirs = atan(Symbol('r', **flags)), sympy.atan(sympy.Symbol('r', **flags))
+        for name, sympy_fact in FACTS.items():
+            got = ours._ask(name)
+            if got is not None:
+                assert got == sympy_fact(theirs), (flags, name, got)
+    r = Symbol('r', real=True)
+    assert atan(r).is_real is True and atan(Symbol('p', positive=True)).is_positive is True
+    assert atan(Symbol('z')).is_real is None

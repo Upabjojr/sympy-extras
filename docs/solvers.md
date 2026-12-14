@@ -93,6 +93,18 @@ Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
 
 ```
 
+An inequality is a statement between real numbers: without a domain it
+makes its unknown real, as for SymPy's `solve`, and the cases of a
+parameter which is not known to be real say that it is.
+
+```python
+>>> solve(x**2 - 1 < 0, x)
+Interval.open(-1, 1)
+>>> solve(x**2 - a < 0, x)
+ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))
+
+```
+
 A solution with parameters at which the assumptions on the unknown are
 not decided is a solution for some values of the parameters only: it
 comes under the condition on the parameters that the assumptions hold at
@@ -273,13 +285,25 @@ ConditionSet((x, y), (a > 0) & (x < sqrt(a)) & (x > -sqrt(a)) & (y < sqrt(a - x*
 ### The cases of the parameters
 
 `solve` gives the generic solutions, like `Solve`: `{b/a}` for `a*x = b`.
+Over the reals (`domain=S.Reals`, or a statement which makes the unknown
+real) the values of the parameters at which the leading coefficient of a
+polynomial equation vanishes are a case of their own:
+
+```python
+>>> from sympy.abc import b
+>>> solve(a*x - b, x, domain=S.Reals)
+Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Reals), ConditionSet(x, Ne(a, 0), {b/a}))
+>>> solve(a*x**2 + x + 1, x, domain=S.Reals)
+Union(ConditionSet(x, (a <= 1/4) & Ne(a, 0), {-sqrt(1 - 4*a)/(2*a) - 1/(2*a), sqrt(1 - 4*a)/(2*a) - 1/(2*a)}), ConditionSet(x, Eq(a, 0), {-1}))
+
+```
+
 With `cases=True` the values of the parameters are discussed, like
 `Reduce`, for polynomial relations with rational coefficients, and the
 result is a union of sets `ConditionSet(unknowns, condition on the
 parameters, solutions)`; the assumptions choose among the cases.
 
 ```python
->>> from sympy.abc import b
 >>> solve(a*x - b, x, cases=True)
 Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Complexes), ConditionSet(x, Ne(a, 0), {b/a}))
 >>> solve(a*x - b, x, a > 0, cases=True)

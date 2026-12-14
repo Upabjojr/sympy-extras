@@ -131,11 +131,11 @@ def test_removable_singularities_after_the_cases_of_the_binomials() -> None:
     # gammasimp(binomial(p, q)/(binomial(p - 1, q)*factorial(n - k + 2)*factorial(k - n - 2))) was
     # Piecewise((..., Eq(p, 0)), (p/((p - q)*(k - n - 2)*gamma(k - n)*gamma(n - k + 1)), True)), 1/(0*zoo) at
     # k = n + 2, where the expression is binomial(p, q)/binomial(p - 1, q)
-    from sympy_extras.core import Integer, Rational, Symbol, nan, oo, zoo
+    from sympy_extras.core import Dummy, Integer, Rational, Symbol, nan, oo, zoo
     from sympy_extras.core.basic import Basic
     from sympy_extras.core.expr import Expr, as_expr
     from sympy_extras.core.function import Application
-    from sympy_extras.core.logic import false, true
+    from sympy_extras.core.logic import true
     from sympy_extras.core.relational import eq
     from sympy_extras.functions import binomial, factorial
     from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -146,11 +146,15 @@ def test_removable_singularities_after_the_cases_of_the_binomials() -> None:
     def value(e: Expr, point: dict[Basic, Basic]) -> Expr:
         # every function evaluated on its own: 0*factorial(-4) is nan, not 0
         if isinstance(e, Piecewise):
-            for pair in e.args:
-                condition = pair.cond.subs(point)
-                if condition == true:
+            # the case of the point by the substitution of the core in the conditions (a symbol stands
+            # for each case: the conditions were evaluated one by one by hand here before), every
+            # condition decided
+            markers = [Dummy('case') for _ in e.args]
+            chosen = Piecewise(*[(marker, pair.cond) for marker, pair in zip(markers, e.args)]).subs(point)
+            assert chosen == nan or chosen in markers, (e, point, chosen)
+            for marker, pair in zip(markers, e.args):
+                if chosen == marker:
                     return value(pair.expr, point)
-                assert condition == false
             return nan
         rules: dict[Basic, Basic] = {f: f.subs(point) for f in e.atoms(Application)}
         return as_expr(as_expr(e._xreplace_evaluated(rules)).subs(point))

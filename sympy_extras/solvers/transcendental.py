@@ -119,7 +119,7 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
 from sympy_extras.settings import settings
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
-           'restricted_to', 'truth_alone', 'alternatives']
+           'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -2099,14 +2099,42 @@ def _parameter_statement(formula: Boolean) -> Boolean:
     """A formula free of the unknown as a condition on the parameters
     which no value of them makes an error of the core: the inequalities
     by :func:`~sympy_extras.solvers.solvers.sign_statement`."""
-    from .solvers import sign_statement
+    from .solvers import root_equation, sign_statement
 
     def statement(a: Relational) -> Boolean:
         if a.rel_op in ('<', '<=', '>', '>='):
             return sign_statement(as_expr(a.lhs - a.rhs), a.rel_op)
+        if a.rel_op in ('==', '!='):
+            # (a principal root equal to a number, as the value of the parameter)
+            solved = root_equation(as_expr(a.lhs - a.rhs))
+            if solved is not None:
+                if a.rel_op == '==':
+                    return solved
+                if isinstance(solved, Relational):
+                    return ne(solved.lhs, solved.rhs)
+                return true if isinstance(solved, BooleanFalse) else false
         return a
 
     return _map_atoms(formula, statement)
+
+
+def parameter_condition(condition: Boolean) -> Boolean:
+    """A condition on the parameters written on the parameters
+    themselves: the inequalities as statements which no value of the
+    parameters makes an error of the core, an equation or an inequation
+    between a principal root and a number as the value of the parameter,
+    the relations on one real parameter as the intervals and points of
+    their solution set.
+
+    >>> from sympy_extras.core import Ne, Rational, Symbol, sqrt
+    >>> from sympy_extras.solvers.transcendental import parameter_condition
+    >>> a, r = Symbol('a'), Symbol('r', real=True)
+    >>> parameter_condition(Ne((-a)**Rational(1, 3), -1 + sqrt(3)))
+    Ne(a, 10 - 6*sqrt(3))
+    >>> parameter_condition((r > 0) & (sqrt(r) < 2))
+    (r > 0) & (r < 4)
+    """
+    return _tidy(_parameter_statement(condition))
 
 
 def _region_cases(region: Boolean, x: Symbol, ctx: _Context) -> Optional[list[tuple[Boolean, Set]]]:
@@ -2216,9 +2244,41 @@ def _condition_set(condition: Boolean, parameter: Symbol) -> Optional[Set]:
         found = intersection(*members) if isinstance(condition, And) else union(*members)
     else:
         found = _bound_interval(condition, parameter)
+        if found is None:
+            found = _solved_relation(condition, parameter)
     if found is None or found.has(Intersection) or found.has(ConditionSet):
         return None
     return found
+
+
+@lru_cache(maxsize=2048)
+def _solved_relation(condition: Boolean, parameter: Symbol) -> Optional[Set]:
+    """The set of the real values of the parameter at which a relation
+    which is not polynomial in it holds (``1 - exp(r) > 0``, ``Abs(r) <
+    1``, of a statement on the unknown whose bound is a function of the
+    parameter), for a relation between real expressions with no other
+    symbol: by the real solver, where it gives intervals and points with
+    real numbers for ends; ``None`` otherwise."""
+    if not isinstance(condition, Relational) or condition.free_symbols != {parameter} \
+            or parameter.is_real is not True or (condition.lhs - condition.rhs).is_real is not True:
+        return None
+    solved = attempt(lambda: _solve_transcendental(condition, parameter, _Context(None, None, 0, False)),
+                     settings.timeout, native=True)
+    if solved is None:
+        return None
+    for member in (solved.args if isinstance(solved, SetUnion) else (solved,)):
+        if isinstance(member, (EmptySetClass, RealsClass)):
+            continue
+        if isinstance(member, Interval):
+            ends = [member.start, member.end]
+        elif isinstance(member, FiniteSet):
+            ends = [as_expr(e) for e in member.args]
+        else:
+            return None
+        # (the ends of the real solver are real numbers: tan(1), which the core does not know to be one)
+        if any(end.free_symbols or end.is_extended_real is False for end in ends):
+            return None
+    return solved
 
 
 def _tidy(condition: Boolean) -> Boolean:
@@ -2553,9 +2613,27 @@ def restricted_to(solved: Set, regions: list[Boolean], x: Symbol, solver: Option
     >>> restricted_to(Interval(-2, 2), [x < r], x)
     Union(ConditionSet(x, (r <= 2) & (r > -2), Interval.Ropen(-2, r)), ConditionSet(x, r > 2, Interval(-2, 2)))
     """
+    from .solvers import sign_statement
     ctx = _Context(solver, decide, 0)
-    pieces: list[tuple[Boolean, Set]] = [(true, solved)]
+    # a bound which is a real number at some values of the parameters only (log(r), sqrt(r)): a real
+    # symbol stands for it while the sets are met, and the conditions are written on the parameters
+    # afterwards, with the condition that the bound is a real number (solve(x**2 < 4, x, x < log(r),
+    # domain=Reals) was ConditionSet(x, x < log(r), Interval.open(-2, 2)))
+    back: dict[Basic, Basic] = {}
+    defined: list[Boolean] = []
+    standing: list[Boolean] = []
     for region in regions:
+        bound = _region_bound(region, x)
+        if bound is not None and bound.is_real is not True and bound not in back.values():
+            real = sign_statement(bound, 'real')
+            if not (real.has(Re) or real.has(Im)):
+                stand_in = Dummy('bound', real=True)
+                back[stand_in] = bound
+                defined.append(real)
+        forward: dict[Basic, Basic] = {bound: stand_in for stand_in, bound in back.items()}
+        standing.append(_xreplace(region, forward) if forward else region)
+    pieces: list[tuple[Boolean, Set]] = [(true, solved)]
+    for region in standing:
         inside: list[tuple[Boolean, Set]] = []
         for condition, members in pieces:
             within = _within(members, region, x, ctx)
@@ -2563,7 +2641,36 @@ def restricted_to(solved: Set, regions: list[Boolean], x: Symbol, solver: Option
                 return None
             inside.extend((and_(condition, where), part) for where, part in within)
         pieces = inside
-    return _assembled(pieces, x, ctx)
+    assembled = _assembled(pieces, x, ctx)
+    if not back:
+        return assembled
+    written: list[tuple[Boolean, Set]] = []
+    for member in (assembled.args if isinstance(assembled, SetUnion) else (assembled,)):
+        part = _set(member)
+        where: Boolean = true
+        if isinstance(part, ConditionSet) and part.sym == x and x not in part.condition.free_symbols:
+            where, part = part.condition, part.base_set
+        if isinstance(part, EmptySetClass):
+            continue
+        try:
+            where = and_(*defined, _parameter_statement(_xreplace(where, back)))
+        except TypeError:
+            return None
+        written.append((where, _set(part.xreplace(back))))
+    return _assembled(written, x, ctx)
+
+
+def _region_bound(region: Boolean, x: Symbol) -> Optional[Expr]:
+    """The bound ``b`` of a region ``x op b`` or ``b op x`` (an
+    inequality with the unknown alone on one side and an expression free
+    of it on the other); ``None`` for another region."""
+    if not isinstance(region, Relational) or region.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    if region.lhs == x and x not in region.rhs.free_symbols:
+        return region.rhs
+    if region.rhs == x and x not in region.lhs.free_symbols:
+        return region.lhs
+    return None
 
 
 def _repeated(condition: Boolean, members: Set, others: list[tuple[Boolean, Set]]) -> bool:

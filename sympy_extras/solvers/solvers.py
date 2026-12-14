@@ -139,7 +139,8 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, log
 from sympy_extras.settings import settings
 
-__all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition']
+__all__ = ['solve_equation', 'solve_system', 'invert', 'checksol', 'zero_truth', 'real_condition', 'radical_real_condition',
+           'root_equation']
 
 #: the depth of the recursive calls (equations for the generators, the
 #: inverse functions, the Lambert forms) after which a solve gives up
@@ -1117,6 +1118,11 @@ def sign_statement(e: Expr, op: str) -> Boolean:
             if op == '<=' and p.p > 0:
                 return eq(w, zero)
             return false
+    logarithm = _log_compared(e, op) if c == 1 else None
+    if logarithm is not None:
+        # real terms and one logarithm of a real expression (the bound log(r) of a statement on the
+        # unknown): 1 - log(r) > 0 was written Eq(-arg(r), 0) & (re(1 - log(r)) > 0)
+        return logarithm
     quotient = _real_quotient(rest)
     if quotient is not None:
         # a quotient of real expressions: a number where the denominator is not zero, with the sign of
@@ -1164,6 +1170,89 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if op == 'real':
         return real
     return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def root_equation(e: Expr) -> Optional[Boolean]:
+    """``e = 0`` for ``e = k*w**(1/n) + d`` with real numbers ``k != 0``
+    and ``d`` and a principal root of an expression ``w`` in the
+    parameters, as an equation on ``w``: the principal root is the
+    number ``t = -d/k`` exactly where ``t >= 0`` and ``w = t**n`` (it is
+    no negative number), and the equation is written for the parameter
+    where ``w`` is linear in one symbol with numbers for coefficients:
+    ``Eq(a, 10 - 6*sqrt(3))`` for ``(-a)**(1/3) - (-1 + sqrt(3))``
+    (the exceptional point of a value written with the cube root was
+    left as ``Ne((-a)**(1/3), -1 + sqrt(3))``). ``None`` for another
+    expression, or where the sign of ``t`` is not known.
+
+    >>> from sympy_extras.core import Rational, Symbol, sqrt
+    >>> from sympy_extras.solvers.solvers import root_equation
+    >>> a = Symbol('a')
+    >>> root_equation((-a)**Rational(1, 3) + 1 - sqrt(3))
+    Eq(a, 10 - 6*sqrt(3))
+    >>> root_equation(sqrt(a) + 1)
+    False
+    """
+    terms = [_expr(t) for t in (e.args if isinstance(e, Add) else (e,))]
+    roots = [(t, _root_term(t)) for t in terms]
+    found = [(t, term) for t, term in roots if term is not None]
+    if len(found) != 1:
+        return None
+    term, (_, k, w, n) = found[0]
+    d = add(*[t for t in terms if t is not term])
+    if d.free_symbols or d.is_real is not True:
+        return None
+    t = expand(-d/k)
+    if t.is_negative is True:
+        return false
+    if t.is_nonnegative is not True:
+        return None
+    power = expand(pow(t, Integer(n)))
+    symbols = [symbol for symbol in w.free_symbols if isinstance(symbol, Symbol)]
+    if len(symbols) == 1 and len(w.free_symbols) == 1:
+        coefficients = _coefficients(w, symbols[0])
+        if coefficients is not None and not set(coefficients) - {0, 1} and 1 in coefficients \
+                and not coefficients[1].free_symbols and not coefficients.get(0, _ZERO).free_symbols:
+            return eq(symbols[0], expand((power - coefficients.get(0, _ZERO))/coefficients[1]))
+    return eq(w, power)
+
+
+def _log_compared(e: Expr, op: str) -> Optional[Boolean]:
+    """``k*log(w) + d op 0`` (or "it is a real number", or "it is not
+    zero") for a real number ``k`` of known sign, a real expression
+    ``w`` and a real ``d``, as a statement on ``w``: the logarithm of a
+    real number is a real number for ``w > 0`` only, and grows with
+    ``w`` there, so that ``log(w) > t`` is ``w > exp(t)`` and ``log(w)
+    < t`` is ``0 < w < exp(t)``; no value of the parameters makes an
+    error of the core of these (``1 - log(r) > 0`` is one at a negative
+    ``r``). ``None`` for another expression."""
+    terms = [_expr(t) for t in (e.args if isinstance(e, Add) else (e,))]
+    others = [t for t in terms if t.is_real is not True]
+    if len(others) != 1:
+        return None
+    term = others[0]
+    scaled = _without_real_factor(term)
+    logarithm = term if scaled is None else scaled[1]
+    if not isinstance(logarithm, Log):
+        return None
+    w = _expr(logarithm.args[0])
+    rule: dict[Basic, Basic] = {logarithm: _ONE}
+    k = _expr(term.xreplace(rule))
+    negative = _known_sign(k)
+    d = add(*[t for t in terms if t is not term])
+    if w.is_real is not True or negative is None or term != k*logarithm or d.is_real is not True:
+        return None
+    positive = sign_statement(w, '>')
+    if op == 'real':
+        return positive
+    bound = exp(expand(-d/k))
+    if bound.is_real is not True:
+        return None
+    if op == 'nonzero':
+        return and_(positive, to_boolean(Ne(w, bound)))
+    if negative:
+        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+    compared = sign_statement(w - bound, op)
+    return compared if op in ('>', '>=') else and_(positive, compared)
 
 
 def _known_sign(c: Expr) -> Optional[bool]:

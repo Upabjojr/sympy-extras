@@ -39,14 +39,10 @@ def _expected(g: _Kernel, point: Rational, nodes: Sequence[mpmath.mpf]) -> compl
 def _value_at(value: Expr, point: Rational) -> Optional[complex]:
     """The number the value gives at the point; ``None`` where it is the
     unevaluated integral or an infinity."""
-    at = value
-    if isinstance(value, Piecewise):
-        # the branch taken at the point (the others need not be defined there)
-        for pair in value.args:
-            if pair.cond.subs(a, point) == True:  # noqa: E712
-                at = pair.expr
-                break
-    at = at.subs(a, point)
+    # (a plain substitution: the conditions of the cases are resolved by the core, which does not
+    # evaluate the cases which do not apply; the matching case was picked by hand here before, and a
+    # point at which no condition held was evaluated in the whole Piecewise)
+    at = value.subs(a, point)
     if at.has(Integral, oo, -oo):
         return None
     number = numeric_value(at, 80)

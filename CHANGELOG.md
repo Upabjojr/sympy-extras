@@ -623,6 +623,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Tests which picked their points or their cases by hand:
+  `test_solvers_native.py` checks the conditions of the conditional
+  roots on a grid of 20 Gaussian rational values of the parameter (the
+  axes, the quadrants and their bisectors) with exact zeros (minimal
+  polynomials) instead of five points within `1e-12`;
+  `test_gammasimp.py` and `integrals/tests/test_parameter_cases.py`
+  take the case of a `Piecewise` at a point by the substitution of the
+  core instead of a loop on its conditions.
 - `matrices.svd.svd` of a matrix with symbols: **the cases on curves,
   at irrational values beside another symbol, with `I`, and with real
   expressions in the entries**, which raised `NotImplementedError`.
@@ -4198,6 +4206,115 @@ remove public functions. Breaking changes are listed here when they happen.
   x + 1)` at 0 was 0 for a positive integer `j`; it is `oo`). The
   conditions of the cases of a split are no longer repeated negated in
   the next split.
+- **The exceptional point of a root as a value of the parameter.** A
+  condition between a principal root of the parameter and a number
+  named its point by an equation left to the reader: the value of
+  `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` on `-8 < a < 0` came
+  under `Ne((-a)**(1/3), -1 + sqrt(3))`, and `solve(x**3 - a, x, Ne(x,
+  2), domain=Reals)` had `Ne(a**(1/3), 2)`. They are `Ne(a, 10 -
+  6*sqrt(3))` and `Ne(a, 8)`: `solvers.solvers.root_equation` solves
+  `k*w**(1/n) + d = 0` exactly (the principal root is the number `t =
+  -d/k` where `t >= 0` and `w = t**n`, and is no negative number:
+  `sqrt(a) = -1` is `False`), and
+  `solvers.transcendental.parameter_condition` writes a condition on
+  the parameters with it; the conditions of the solutions under a
+  statement on the unknown and of the cube-root cases of the definite
+  integrals go through it. Checked exactly (minimal polynomial of the
+  residual) on 160 random root equations against SymPy's `solve`, and
+  on 160 rational values of the parameter of the solved sets against
+  `solveset`: no disagreement (`solvers/tests/test_root_equations.py`).
+  The integral has no value yet at `a = 10 - 6*sqrt(3)` itself (its
+  case is `nan` there, as before).
+- **`solve` of an inequality without a domain.** An inequality in an
+  unknown which is not known to be real was left unsolved over the
+  complex numbers: `solve(x**2 - 1 < 0, x)` was `ConditionSet(x, x**2 -
+  1 < 0, Complexes)` and `solve(x**2 - a < 0, x)` was `ConditionSet(x,
+  a - x**2 > 0, Complexes)`. An inequality is a statement between real
+  numbers and makes its unknown real, as for SymPy's `solve` (`(-1 < x)
+  & (x < 1)`): the answers are those of `domain=Reals`,
+  `Interval.open(-1, 1)`, and with a parameter which is not known to be
+  real its real-ness is part of the conditions, in a form which no
+  value of the parameter makes an error: `ConditionSet(x, Eq(im(a), 0)
+  & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))`. The real solutions
+  at the values of the parameter which are not real are given where
+  one relation is linear in the parameter (`a*x < 1` holds at `x = 0`
+  for every `a`: the case `ConditionSet(x, Ne(im(a), 0), {0})`), and
+  are left as a `ConditionSet` of the inequality under the statement
+  that a parameter is not real otherwise (two such parameters). A
+  formula whose atoms do not all make the unknown real (`Abs(x) < 1`,
+  `re(x) > 1`) is left as before. Checked against SymPy's `solve` on
+  60 parameter-free inequalities and against `solveset` over the reals
+  at 275 rational values of the parameters: no wrong answer (25
+  differences, all the unsolved `x**3 - a > 0`, which `domain=Reals`
+  leaves as a `ConditionSet` too)
+  (`solvers/tests/test_inequalities_without_a_domain.py`).
+- **`solve` over the reals: the case in which the leading coefficient
+  vanishes.** An equation which is a polynomial in the unknown, solved
+  over the reals (`domain=Reals`, or a statement on the unknown which
+  makes it real), has the values of the parameters at which its leading
+  coefficient vanishes as an explicit case, and its generic solutions
+  under the inequation: `solve(a*x - b, x, x > 0)` was
+  `ConditionSet(x, Eq(im(b/a), 0) & (re(b/a) > 0), {b/a})` and is
+  `Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Interval.open(0, oo)),
+  ConditionSet(x, Ne(a, 0) & Eq(im(b/a), 0) & (re(b/a) > 0), {b/a}))`
+  (with `domain=Reals`: `ConditionSet(x, a*b > 0, {b/a})` beside the
+  same case); `solve(a*x**2 + b*x + 1, x,
+  domain=Reals)` gains `ConditionSet(x, Eq(a, 0) & Ne(b, 0), {-1/b})`
+  beside the roots under `Ne(a, 0) & (-4*a + b**2 >= 0)`, and
+  `solve(a*x**2 + x + 1, x, domain=Reals)` gains `ConditionSet(x,
+  Eq(a, 0), {-1})`. Without a domain and a real unknown the solutions
+  stay the generic ones (`{b/a}`), as documented; an unknown with
+  other flags (`integer=True`, `positive=True`) is not concerned.
+  With `cases=True` a statement on the unknown which mentions another
+  parameter was ignored (`solve(x**2 - a, x, x > b, domain=Reals,
+  cases=True)` was the answer without `x > b`): its parameters are
+  parameters of the cylindrical cases. A solution for every value of
+  the parameters stays under no condition (`{0}` for `a*x**2 - x`).
+  The zeros which the integrals place against their range
+  (`integrals.antiderivative.real_candidates`) are those of the generic
+  case, as before (`at_fixed_parameters`). Audit: 17 forms at 510 rational
+  values of the parameters (among them the points with `a = 0`, a
+  vanishing discriminant, a root equal to the bound) against SymPy's
+  `solveset` over the reals, no disagreement
+  (`solvers/tests/test_vanishing_coefficients.py`).
+- **`solve` with a statement on the unknown whose bound is a function of
+  the parameter** (`x > log(r)`, `x < exp(r)`, `x > sqrt(r)`, `x <
+  Abs(r)`, `x >= atan(r)`, `x <= 1/r`): the conditions on the parameter
+  are the intervals of its values, as for a bound which is a polynomial
+  (`x > r`). `solve(x**2 - 1, x, x > log(r))` was `{1}` under
+  `Eq(-arg(r), 0) & (re(1 - log(r)) > 0)` and `{-1}` under `Eq(-arg(r),
+  0) & (re(-log(r) - 1) > 0)`, and is `{1}` under `(r > 0) & (r < E)`,
+  `{-1}` under `(r > 0) & (r < exp(-1))`; `x > exp(r)` gave `1 - exp(r)
+  > 0` and gives `r < 0`; `x < Abs(r)` gave `1 - Abs(r) < 0` and gives
+  the two cases `r > 1`, `r < -1`. The sign of a sum of real terms and
+  one logarithm of a real expression is a statement on its argument
+  (`solvers.solvers.sign_statement`: `log(w) > t` is `w > exp(t)`,
+  `log(w) < t` is `0 < w < exp(t)`; no value of the parameter makes an
+  error of the core of them), a relation between real expressions which
+  is not a polynomial in the one parameter is solved for it by the real
+  solver (`solvers.transcendental._solved_relation`), and `atan` of a
+  real number is known to be real (`atan(r).is_real` was `None`; SymPy:
+  `True`). An **inequality** under such a statement was left unsolved
+  (`solve(x**2 < 4, x, x < log(r), domain=Reals)` was `ConditionSet(x, x
+  < log(r), Interval.open(-2, 2))`): a real symbol stands for the bound
+  while the sets are met, and the answer is `(-2, log(r))` under `exp(-2)
+  < r <= exp(2)`, `(-2, 2)` under `r > exp(2)`. **Two wrong answers
+  fixed**: `solve(x**2 - 1, x, x <= 1/r)` gave `{1}` under `(r >= 0) &
+  (r <= 1)` and `{-1}` under `r >= 0`, at `r = 0` too, where the bound
+  is no number (the inequation `Ne(r, 0)` which the cleared denominator
+  leaves was not read; the conditions are `(r > 0) & (r <= 1)` and `r >
+  0` now); `solve(x**2 - s, x, x > log(r), domain=Reals)` had the
+  solution `I*pi` at `s = -pi**2`, `r = -1/2` (the two sides of `sqrt(s)
+  > log(r)` differ by a positive number there: a candidate beside a
+  bound which is not a real number for every value of the parameters
+  comes under the statement that it is real now). With a second
+  parameter in the equation the conditions are exact but still written
+  on real and imaginary parts where two terms may each fail to be real
+  (`sqrt(s) - log(r) > 0`).
+  Checked against SymPy's `solveset` over the reals at 1050 random and
+  boundary values of the parameters (20 equations and inequalities under
+  such statements, with and without `domain=Reals`): no disagreement.
+
 - **Numerical values of the elliptic integral of the third kind**
   (`elliptic_pi`): Carlson's duplication algorithm is used for `R_J`
   wherever it gives the values of `mpmath.ellippi` (for real non-negative

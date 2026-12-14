@@ -18,7 +18,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.logic import true
 from sympy_extras.core.numbers import nan, zoo
-from sympy_extras.core.relational import eq, ne
+from sympy_extras.core.relational import Ne, eq, ne
 from sympy_extras.functions import Ei, Piecewise, Si, cos, exp, log, sin
 from sympy_extras.functions.elementary.complexes import Arg, abs_, arg
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
@@ -391,6 +391,12 @@ def test_cube_root_radicand_times_a_rational_function_with_a_pole() -> None:
     conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)]
     assert conditions[:-1] == [a < -8, eq(a, -8), (a > -8) & (a < 0), eq(a, 0), (a > 0) & (a < 1), eq(a, 1), a > 1], \
         conditions
+    # the exceptional point of the cell -8 < a < 0 (the pole -2 is sent to infinity by the map of the
+    # reduction there) is named as a value of the parameter: it was Ne((-a)**(1/3), -1 + sqrt(3)), and
+    # so is the one of the cell a > 1 (Ne(a**(1/3), 1 + sqrt(3)))
+    excluded = value.atoms(Ne)
+    assert Ne(a, 10 - 6 * sqrt(3)) in excluded and excluded <= {Ne(a, 10 - 6 * sqrt(3)), Ne(a, 10 + 6 * sqrt(3))}, \
+        excluded
     for number in (Integer(-1000), Integer(-109), Integer(-27), Integer(-10), Rational(-17, 2), Rational(-65, 8),
                    Integer(-8), Rational(-63, 8), Rational(-15, 2), Integer(-4), Integer(-1), Rational(-2, 5),
                    Rational(-1, 100), Integer(0), Rational(1, 100), Rational(1, 2), Rational(99, 100), Integer(1),

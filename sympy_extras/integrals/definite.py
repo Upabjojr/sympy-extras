@@ -176,7 +176,7 @@ from sympy_extras.simplify.powsimp import powdenest
 from sympy_extras.simplify.simplify import nsimplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
-from .antiderivative import real_candidates, singularities
+from .antiderivative import at_fixed_parameters, real_candidates, singularities
 from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
                          with_symbol_facts)
 from .integral import Integral, is_unevaluated
@@ -1354,7 +1354,11 @@ class _ParameterCases(_Timed):
                 yield _xr(reduced.value, {r: (sigma * cube)**_rational(1, 3)})
             elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
                 # (off isolated points of the cell, as above)
-                yield _xr(Piecewise((reduced.value, reduced.condition)), {r: (sigma * cube)**_rational(1, 3)})
+                # (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
+                from sympy_extras.solvers.transcendental import parameter_condition
+                back: dict[Symbol, Expr] = {r: (sigma * cube)**_rational(1, 3)}
+                off = and_(*[parameter_condition(_xr_boolean(to_boolean(part), back)) for part in And.make_args(reduced.condition)])
+                yield Piecewise((_xr(reduced.value, back), off))
 
     def _cut_candidates(self, state: _CellState, cut: Expr) -> Iterator[Expr]:
         """The candidates for the value at a cut at which no value of a
@@ -6337,6 +6341,10 @@ def _candidate_points(found: Set, x: Symbol, a: Expr, b: Expr) -> Optional[list[
         intervals = [part for part in found.args if isinstance(part, Interval)]
         if len(finite) == 1 and len(intervals) == 1:
             found = finite[0]
+    if at_fixed_parameters(found, x):
+        # (the case of the solver in which the leading coefficient vanishes: the candidates are those
+        # of the other values of the parameters)
+        return []
     if isinstance(found, ConditionSet) and x not in found.condition.free_symbols:
         return _candidate_points(found.base_set, x, a, b)
     if isinstance(found, ConditionSet) and isinstance(found.base_set, FiniteSet) \
