@@ -173,6 +173,36 @@ Union(ConditionSet(x, (a > 0) & (a < 1), Interval.open(-1, -sqrt(1 - a))), Condi
 
 ```
 
+Where the leading coefficient depends on the parameter the cases are
+those of its sign too: where it vanishes the inequality of the lower
+degree is solved (at each value of the parameter, when it is one
+parameter), and every boundary (the leading coefficient zero, the
+discriminant zero) is a case of its own. A linear inequality with the
+parameter in the coefficient of the unknown is solved so as well. The
+conditions on one parameter are the intervals and points of their
+solution sets; with several parameters they are the signs of the
+coefficients and of the discriminant as they are:
+
+```python
+>>> solve(a*x < 1, x, domain=S.Reals)
+Union(ConditionSet(x, Eq(a, 0), Reals), ConditionSet(x, a > 0, Interval.open(-oo, 1/a)), ConditionSet(x, a < 0, Interval.open(1/a, oo)))
+>>> solve(a*x**2 - 1 < 0, x, domain=S.Reals)
+Union(ConditionSet(x, a <= 0, Reals), ConditionSet(x, a > 0, Interval.open(-1/sqrt(a), 1/sqrt(a))))
+>>> solve((a - 1)*x**2 + a*x + 1 > 0, x, domain=S.Reals)
+Union(ConditionSet(x, (a >= 1) & (a <= 2), Interval.open(-1, oo)), ConditionSet(x, (a > 1) & (a < 2), Interval.open(-oo, -1/(a - 1))), ConditionSet(x, a >= 2, Interval.open(-oo, -1)), ConditionSet(x, a > 2, Interval.open(-1/(a - 1), oo)), ConditionSet(x, a < 1, Interval.open(-1, -1/(a - 1))))
+
+```
+
+An interval under a condition comes under the condition that it is not
+empty as well, where the two together are a plain condition on the
+parameter (an interval without a condition keeps the convention above):
+
+```python
+>>> solve(x**2 - Abs(x) - a > 0, x, x >= 0, domain=S.Reals)
+Union(ConditionSet(x, (a > -1/4) & (a < 0), Interval.Ropen(0, 1/2 - sqrt(a + 1/4))), ConditionSet(x, Eq(a, -1/4), Interval.Ropen(0, 1/2)), ConditionSet(x, Eq(a, -1/4), Interval.open(1/2, oo)), ConditionSet(x, a > -1/4, Interval.open(sqrt(a + 1/4) + 1/2, oo)), ConditionSet(x, a < -1/4, Interval(0, oo)))
+
+```
+
 The candidates of `x**n = a` are the principal root times the roots of
 unity. Under a statement which makes the unknown real each is kept on
 the half-line of the parameter where it is a real number, written in
@@ -190,6 +220,21 @@ ConditionSet(x, a < 0, {-(-a)**(1/3)})
 ConditionSet(x, a >= 1, {a**(1/3)})
 >>> solve(x**4 - a, x, x < 0, domain=S.Reals)
 ConditionSet(x, a > 0, {-a**(1/4)})
+
+```
+
+The bound of the statement may hold the parameter: a root beside
+real terms is compared with them exactly (`sqrt(w) > t` is `w >= 0`
+with `t < 0` or `w > t**2`), and the conditions on one parameter are
+the intervals of their solution set:
+
+```python
+>>> solve(x**3 - a, x, x > a, domain=S.Reals)
+Union(ConditionSet(x, (a > 0) & (a < 1), {a**(1/3)}), ConditionSet(x, a < -1, {-(-a)**(1/3)}))
+>>> solve(x**2 - a, x, x < a - 1, domain=S.Reals)
+Union(ConditionSet(x, a > 3/2 - sqrt(5)/2, {-sqrt(a)}), ConditionSet(x, a > sqrt(5)/2 + 3/2, {sqrt(a)}))
+>>> solve(x**2 - 1, x, x > a, domain=S.Reals)
+Union(ConditionSet(x, a < -1, {-1}), ConditionSet(x, a < 1, {1}))
 
 ```
 

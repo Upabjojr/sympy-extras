@@ -26,12 +26,14 @@ from sympy_extras.functions import Abs, max_, min_
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet
 from sympy_extras.sets.sets import Intersection, Set, interval
+from sympy_extras.solvers.tests._grid import members
 from sympy_extras.solvers.transcendental import interval_cases
 
 x, a = Symbol('x'), Symbol('a')
 r = Symbol('r', real=True)
 
-_POINTS = [Fraction(k, 4) for k in range(-24, 25)]
+_POINTS = sorted(set(
+    [Fraction(k, 4) for k in range(-24, 25)]))
 _VALUES = [Fraction(k, 2) for k in range(-8, 9)] + [Fraction(1, 3), Fraction(-7, 3), Fraction(9, 4)]
 
 _OPERATORS: dict[str, Callable[[Fraction, Fraction], bool]] = {
@@ -42,12 +44,6 @@ def _rational(value: Fraction) -> Rational:
     return Rational(value.numerator, value.denominator)
 
 
-def _member(solutions: Set, point: Fraction) -> bool:
-    inside = solutions.contains(_rational(point))
-    assert isinstance(inside, (BooleanTrue, BooleanFalse)), (solutions, point, inside)
-    return isinstance(inside, BooleanTrue)
-
-
 def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], bool]) -> None:
     """The set at each value of the parameter is the set of the points
     at which ``holds(point, value)``."""
@@ -56,8 +52,9 @@ def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], 
     for value in _VALUES:
         at_value = found.subs(parameter, _rational(value))
         assert isinstance(at_value, Set), (found, value)
-        for point in _POINTS:
-            assert _member(at_value, point) == holds(point, value), (found, value, at_value, point)
+        # (the membership of the sorted points by bisection on the ends of the intervals, exactly: see _grid)
+        for point, inside in zip(_POINTS, members(at_value, _POINTS)):
+            assert inside == holds(point, value), (found, value, at_value, point)
 
 
 _INEQUALITIES: list[tuple[Callable[[Symbol], Expr], Callable[[Fraction], Fraction]]] = [
@@ -107,11 +104,12 @@ def test_interval_cases() -> None:
     # an interval which is empty wherever its condition holds is left out
     cases = interval_cases(Intersection(interval(1, 2), interval(r, r + 5)))
     for value in _VALUES:
-        at_value = [(condition.subs(r, _rational(value)), members.subs(r, _rational(value))) for condition, members in cases]
-        sets = [members for condition, members in at_value if isinstance(condition, BooleanTrue)]
+        at_value = [(condition.subs(r, _rational(value)), piece.subs(r, _rational(value))) for condition, piece in cases]
         assert all(isinstance(condition, (BooleanTrue, BooleanFalse)) for condition, _ in at_value)
-        for point in _POINTS:
-            inside = any(isinstance(members, Set) and _member(members, point) for members in sets)
-            assert inside == (1 <= point <= 2 and value <= point <= value + 5), (cases, value, point)
+        inside = [members(piece, _POINTS) for condition, piece in at_value
+                  if isinstance(condition, BooleanTrue) and isinstance(piece, Set)]
+        for index, point in enumerate(_POINTS):
+            assert any(row[index] for row in inside) == (1 <= point <= 2 and value <= point <= value + 5), \
+                (cases, value, point)
     # another set as it is
     assert interval_cases(Reals) == [(BooleanTrue(), Reals)]
