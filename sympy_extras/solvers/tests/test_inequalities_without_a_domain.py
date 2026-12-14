@@ -1,0 +1,134 @@
+"""Tests of the inequalities solved without a domain for an unknown
+which is not known to be real: ``solve(x**2 - 1 < 0, x)`` was
+``ConditionSet(x, x**2 - 1 < 0, Complexes)`` and ``solve(x**2 - a < 0,
+x)`` was ``ConditionSet(x, a - x**2 > 0, Complexes)``. An inequality is
+a statement between real numbers: its solutions are real numbers, as
+for SymPy's ``solve`` (``(-1 < x) & (x < 1)``), and are those of
+``domain=Reals``. With a parameter which is not known to be real the
+cases of the real parameter say that it is real (``Eq(im(a), 0)``,
+their inequalities on ``re(a)``), and the real solutions at the other
+values of the parameter are given where one relation is linear in it
+(``0`` for ``a*x < 1``), or left as a ``ConditionSet``.
+
+The oracle is independent of the solver: each inequality is a Python
+function of two ``Fraction``, evaluated exactly at the points of a grid
+for each real value of the parameter, on both sides of the values at
+which the answer changes and on them."""
+from __future__ import annotations
+
+from fractions import Fraction
+from typing import Callable
+
+from sympy_extras.assumptions.solve import solve
+from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import Boolean, and_
+from sympy_extras.core.relational import Ne, eq
+from sympy_extras.functions import Abs, Im, Re
+from sympy_extras.sets import Reals
+from sympy_extras.sets.conditionset import ConditionSet, condition_set
+from sympy_extras.sets.fancysets import ComplexesClass
+from sympy_extras.sets.sets import EmptySetClass, RealsClass, Set, finite_set, interval
+from sympy_extras.solvers.tests._grid import members
+
+x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+xr = Symbol('x', real=True)
+r = Symbol('r', real=True)
+
+_POINTS = sorted(set([Fraction(k, 4) for k in range(-24, 25)] + [Fraction(k, 3) for k in (-8, -4, -2, -1, 1, 2, 4, 8)]
+                     + [Fraction(-50), Fraction(50)]))
+_VALUES = [Fraction(k, 2) for k in range(-8, 9)] + [Fraction(-1, 4), Fraction(1, 4), Fraction(-1, 100), Fraction(1, 100),
+                                                   Fraction(9, 4), Fraction(-9, 4)]
+
+_OPERATORS: dict[str, Callable[[Fraction], bool]] = {
+    '<': lambda v: v < 0, '<=': lambda v: v <= 0, '>': lambda v: v > 0, '>=': lambda v: v >= 0}
+
+
+def _rational(value: Fraction) -> Rational:
+    return Rational(value.numerator, value.denominator)
+
+
+def _relation(e: Expr, op: str) -> Boolean:
+    return {'<': e < 0, '<=': e <= 0, '>': e > 0, '>=': e >= 0}[op]
+
+
+#: the left sides ``f(x, p)`` of ``f op 0``, and the same functions of two fractions
+_SIDES: list[tuple[Callable[[Symbol, Symbol], Expr], Callable[[Fraction, Fraction], Fraction]]] = [
+    (lambda u, p: u**2 - p, lambda t, v: t*t - v),
+    (lambda u, p: p*u - 1, lambda t, v: v*t - 1),
+    (lambda u, p: p*u**2 + u - 1, lambda t, v: v*t*t + t - 1),
+    (lambda u, p: (u - p)*(u - 1), lambda t, v: (t - v)*(t - 1)),
+    (lambda u, p: u**2 + p*u + 1, lambda t, v: t*t + v*t + 1),
+    (lambda u, p: p*u**2 - p, lambda t, v: v*t*t - v),
+]
+
+
+def test_an_inequality_without_a_domain_is_solved_over_the_reals() -> None:
+    # was ConditionSet(x, x**2 - 1 < 0, Complexes); SymPy's solve: (-1 < x) & (x < 1)
+    assert solve(x**2 - 1 < 0, x) == interval(-1, 1, True, True)
+    for build, value_at in _SIDES:
+        for op in _OPERATORS:
+            for number in (Fraction(-2), Fraction(0), Fraction(1), Fraction(9, 4)):
+                relation = _relation(build(x, Symbol('p')).subs(Symbol('p'), _rational(number)), op)
+                if not relation.has(x):
+                    continue
+                found = solve(relation, x)
+                assert found == solve(relation, x, domain=Reals), (relation, found)
+                assert members(found, _POINTS) == [_OPERATORS[op](value_at(p, number)) for p in _POINTS], (relation, found)
+
+
+def test_the_cases_of_a_parameter_which_is_not_known_to_be_real() -> None:
+    # was ConditionSet(x, a - x**2 > 0, Complexes): the case of domain=Reals, under the statement that
+    # the parameter is real, which no value of the parameter makes an error of the core
+    found = solve(x**2 - a < 0, x)
+    assert found == condition_set(x, and_(eq(Im(a), 0), Re(a) > 0), interval(-sqrt(a), sqrt(a), True, True))
+    assert found.subs(a, 4) == interval(-2, 2, True, True)
+    assert isinstance(found.subs(a, -1), EmptySetClass) and isinstance(found.subs(a, I), EmptySetClass)
+    assert isinstance(found.subs(a, 1 + I), EmptySetClass)
+    # an unknown with the flag real and no domain: the same (it was ConditionSet(x, a > x**2, Reals))
+    assert solve(xr**2 - a < 0, xr) == condition_set(
+        xr, and_(eq(Im(a), 0), Re(a) > 0), interval(-sqrt(a), sqrt(a), True, True))
+    # a real parameter: nothing to state
+    assert solve(x**2 - r < 0, x) == condition_set(x, r > 0, interval(-sqrt(r), sqrt(r), True, True))
+    for build, value_at in _SIDES:
+        for op in _OPERATORS:
+            found = solve(_relation(build(x, a), op), x)
+            assert not any(isinstance(c, ConditionSet) and c.condition.has(x) for c in found.atoms(ConditionSet)), found
+            for value in _VALUES:
+                at_value = found.subs(a, _rational(value))
+                assert isinstance(at_value, Set), (found, value)
+                expected = [_OPERATORS[op](value_at(p, value)) for p in _POINTS]
+                assert members(at_value, _POINTS) == expected, (found, value, at_value)
+
+
+def test_the_real_solutions_at_a_parameter_which_is_not_real() -> None:
+    # a*x < 1 at a = I: the two sides differ by a real number at x = 0 only (and 0 < 1)
+    found = solve(a*x < 1, x)
+    assert found.subs(a, I) == finite_set(0) and found.subs(a, 2 - 3*I) == finite_set(0)
+    assert isinstance(found.subs(a, 0), RealsClass)
+    assert found.subs(a, -2) == solve(-2*x < 1, x, domain=Reals)
+    # a*x > 1: 0 > 1 is false, no solution there
+    assert isinstance(solve(a*x > 1, x).subs(a, I), EmptySetClass)
+    # a*x**2 - a <= 0: the zeros of x**2 - 1, where 0 <= 0
+    assert solve(a*x**2 - a <= 0, x).subs(a, 1 + I) == finite_set(-1, 1)
+    assert isinstance(solve(a*x**2 - a < 0, x).subs(a, 1 + I), EmptySetClass)
+    # (x - a)*(x - 1) < 0 = x**2 - x - a*(x - 1): x = 1, where 0 < 0 is false
+    assert isinstance(solve((x - a)*(x - 1) < 0, x).subs(a, I), EmptySetClass)
+    # two parameters which are not known to be real: the rest is left as a ConditionSet of the
+    # inequality under the statement that one of them is not real, beside the solved real cases
+    found = solve(a*x < b, x)
+    rest = [c for c in found.atoms(ConditionSet) if isinstance(c, ConditionSet) and c.condition.has(x)]
+    assert len(rest) == 1 and rest[0].condition.has(Im) and isinstance(rest[0].base_set, RealsClass)
+    two: dict[Symbol, Expr] = {a: Integer(2), b: Integer(3)}
+    assert found.subs(two) == solve(2*x < 3, x, domain=Reals)
+
+
+def test_formulas_which_do_not_make_the_unknown_real_are_left() -> None:
+    # Abs(x) < 1 holds on the unit disc: not an interval
+    found = solve(Abs(x) < 1, x)
+    assert isinstance(found, ConditionSet) and isinstance(found.base_set, ComplexesClass)
+    found = solve(Re(x) > 1, x)
+    assert isinstance(found, ConditionSet) and isinstance(found.base_set, ComplexesClass)
+    # an equation beside the inequality in a conjunction: real solutions
+    assert solve(and_(eq(x**2, 4), x > 0), x) == finite_set(2)
+    assert solve(and_(Ne(x, 0), x**2 < 1), x) == solve(and_(Ne(x, 0), x**2 < 1), x, domain=Reals)

@@ -93,6 +93,18 @@ Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
 
 ```
 
+An inequality is a statement between real numbers: without a domain it
+makes its unknown real, as for SymPy's `solve`, and the cases of a
+parameter which is not known to be real say that it is.
+
+```python
+>>> solve(x**2 - 1 < 0, x)
+Interval.open(-1, 1)
+>>> solve(x**2 - a < 0, x)
+ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))
+
+```
+
 A solution with parameters at which the assumptions on the unknown are
 not decided is a solution for some values of the parameters only: it
 comes under the condition on the parameters that the assumptions hold at

@@ -75,7 +75,7 @@ from sympy_extras.settings import settings
 
 from .analysis import _pieces, certified_sign, domain_of
 from .ask import Assumptions, Truth, _evaluate, _facts
-from .facts import Facts, conjuncts, normalize, to_polynomial
+from .facts import Facts, _real_variables, conjuncts, normalize, to_polynomial
 from .refine import _Refiner
 
 __all__ = ['solve', 'Statement']
@@ -2029,7 +2029,12 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     domain : Set, optional
         The set the unknowns belong to (``Reals``, ``Integers``, ...).
         Without it the unknowns are real when the assumptions say so and
-        complex otherwise.
+        complex otherwise; an inequality in the unknown, being a statement
+        between real numbers, makes it real (``solve(x**2 < 1, x)`` is
+        ``Interval.open(-1, 1)``, as SymPy's ``solve`` has it), and the
+        cases of a parameter which is not known to be real say that it is
+        (``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0),
+        Interval.open(-sqrt(a), sqrt(a)))`` for ``x**2 < a``).
     cases : bool
         Whether the values of the parameters are discussed, as
         Mathematica's ``Reduce`` does, for a system of polynomial
@@ -2168,11 +2173,112 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     if len(unknowns) == 1:
         x = unknowns[0]
         formula = normalize(and_(*statements))
+        if domain is None:
+            over_reals = _inequality_over_the_reals(formula, x, facts, statements, assumptions)
+            if over_reals is not None:
+                return over_reals
         by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
         if by_cases is not None:
             return _respecting_flags(by_cases, unknowns, facts)
         return _respecting_flags(_univariate(formula, x, facts, domain), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _makes_real(formula: Boolean, x: Symbol) -> bool:
+    """Whether a formula holds at real values of ``x`` only: an
+    inequality in which ``x`` is met outside ``re``, ``im``, ``Abs``,
+    ``arg`` and ``conjugate`` (an inequality is a statement between real
+    numbers), a conjunction with such a member, a disjunction of such
+    members."""
+    if isinstance(formula, (Gt, Ge, Lt, Le)):
+        return x in _real_variables(formula)
+    if isinstance(formula, And):
+        return any(isinstance(c, Boolean) and _makes_real(c, x) for c in formula.args)
+    if isinstance(formula, Or):
+        return all(isinstance(c, Boolean) and _makes_real(c, x) for c in formula.args)
+    return False
+
+
+def _inequality_over_the_reals(formula: Boolean, x: Symbol, facts: Facts, statements: Sequence[Boolean],
+                               assumptions: Assumptions) -> Optional[Set]:
+    """The solutions of an inequality in an unknown for which no domain
+    is given: an inequality is a statement between real numbers, and its
+    solutions are real numbers, as for SymPy's ``solve`` (``(-1 < x) &
+    (x < 1)`` for ``x**2 - 1 < 0``, which was ``ConditionSet(x, x**2 - 1
+    < 0, Complexes)`` here). They are those which ``domain=Reals``
+    gives. With parameters which are not known to be real, the cases of
+    ``domain=Reals`` are those of real parameters, and say so: each
+    comes under ``Eq(im(a), 0)``, its inequalities written on ``re(a)``
+    (no value of the parameter makes an error of the core of them). At
+    the other values of the parameters the inequality holds at the real
+    ``x`` at which its two sides differ by a real number: for one
+    relation ``A(x) + a*B(x) op 0`` linear in one such parameter, with
+    real ``A`` and ``B``, these are the solutions of ``B(x) = 0`` with
+    ``A(x) op 0`` (none for ``x**2 - a < 0``, ``0`` for ``a*x < 1``);
+    for another formula they are left as a ``ConditionSet`` of the
+    formula under the statement that a parameter is not real. ``None``
+    when the formula does not make the unknown real, or when the
+    unknown and the parameters are real by the facts already."""
+    if not _makes_real(formula, x):
+        return None
+    parameters = _sorted_symbols(formula.free_symbols - {x})
+    unreal = [p for p in parameters if p not in facts.real and p.is_real is not True]
+    if any(p.is_real is False for p in unreal) or (x in facts.real and not unreal):
+        return None
+    real = solve(list(statements), x, assumptions, Reals)
+    if not unreal:
+        return real
+    pieces: list[Set] = []
+    for member in (real.sets if isinstance(real, SetUnion) else (real,)):
+        part = _as_set(member)
+        if isinstance(part, EmptySetClass):
+            continue
+        where: Boolean = true
+        if isinstance(part, ConditionSet) and part.sym == x:
+            where, part = part.condition, part.base_set
+        pieces.append(condition_set(x, _for_real_parameters(where, unreal), part))
+    pieces.append(_at_unreal_parameters(formula, x, facts, unreal, assumptions))
+    return union(*pieces)
+
+
+def _for_real_parameters(condition: Boolean, unreal: Sequence[Symbol]) -> Boolean:
+    """A condition written for real parameters as a condition on
+    parameters which are not known to be real: with ``Eq(im(a), 0)`` for
+    each (but beside an equation ``Eq(a, value)`` with a real value),
+    its inequalities written on ``re(a)``."""
+    on_parts: dict[Basic, Basic] = {p: Re(p) for p in unreal}
+    rule: dict[Basic, Basic] = {}
+    for atom in condition.atoms(Relational):
+        if isinstance(atom, (Gt, Ge, Lt, Le)) and atom.free_symbols & set(unreal):
+            rule[atom] = atom._xreplace_evaluated(on_parts)
+    written = to_boolean(condition._xreplace_evaluated(rule)) if rule else condition
+    pinned = {c.lhs for c in conjuncts(condition) if isinstance(c, Eq) and isinstance(c.lhs, Symbol)
+              and not c.rhs.free_symbols and c.rhs.is_real is True}
+    return and_(*[eq(Im(p), 0) for p in unreal if p not in pinned], written)
+
+
+def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Sequence[Symbol],
+                          assumptions: Assumptions) -> Set:
+    """The real solutions of an inequality at the values of its
+    parameters which are not real numbers (see
+    :func:`_inequality_over_the_reals`)."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    not_real = to_boolean(Ne(Im(unreal[0]), 0)) if len(unreal) == 1 else \
+        to_boolean(Not(and_(*[eq(Im(p), 0) for p in unreal])))
+    if len(unreal) == 1 and isinstance(formula, (Gt, Ge, Lt, Le)):
+        parameter = unreal[0]
+        coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), parameter)
+        if coefficients is not None and not set(coefficients) - {0, 1}:
+            free_part, factor = coefficients.get(0, Integer(0)), coefficients.get(1, Integer(0))
+            as_real: dict[Basic, Basic] = {s: Dummy(s.name, real=True)
+                                           for s in _sorted_symbols(formula.free_symbols - {parameter})
+                                           if s == x or s in facts.real}
+            if all(as_expr(e._xreplace_evaluated(as_real)).is_real is True for e in (free_part, factor)):
+                # the imaginary part of the difference of the sides is im(a)*B(x)
+                relation = to_boolean(formula._evaluated((free_part, Integer(0))))
+                inner = solve(and_(eq(factor, 0), relation), x, assumptions, Reals)
+                return _joined(x, not_real, inner, facts)
+    return condition_set(x, and_(not_real, formula), Reals)
 
 
 def _pinned_parameter(leading: Expr) -> Optional[tuple[Symbol, Expr]]:

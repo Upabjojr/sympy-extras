@@ -4152,6 +4152,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` of an inequality without a domain.** An inequality in an
+  unknown which is not known to be real was left unsolved over the
+  complex numbers: `solve(x**2 - 1 < 0, x)` was `ConditionSet(x, x**2 -
+  1 < 0, Complexes)` and `solve(x**2 - a < 0, x)` was `ConditionSet(x,
+  a - x**2 > 0, Complexes)`. An inequality is a statement between real
+  numbers and makes its unknown real, as for SymPy's `solve` (`(-1 < x)
+  & (x < 1)`): the answers are those of `domain=Reals`,
+  `Interval.open(-1, 1)`, and with a parameter which is not known to be
+  real its real-ness is part of the conditions, in a form which no
+  value of the parameter makes an error: `ConditionSet(x, Eq(im(a), 0)
+  & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))`. The real solutions
+  at the values of the parameter which are not real are given where
+  one relation is linear in the parameter (`a*x < 1` holds at `x = 0`
+  for every `a`: the case `ConditionSet(x, Ne(im(a), 0), {0})`), and
+  are left as a `ConditionSet` of the inequality under the statement
+  that a parameter is not real otherwise (two such parameters). A
+  formula whose atoms do not all make the unknown real (`Abs(x) < 1`,
+  `re(x) > 1`) is left as before. Checked against SymPy's `solve` on
+  60 parameter-free inequalities and against `solveset` over the reals
+  at 275 rational values of the parameters: no wrong answer (25
+  differences, all the unsolved `x**3 - a > 0`, which `domain=Reals`
+  leaves as a `ConditionSet` too)
+  (`solvers/tests/test_inequalities_without_a_domain.py`).
 - **`solve` over the reals: the case in which the leading coefficient
   vanishes.** An equation which is a polynomial in the unknown, solved
   over the reals (`domain=Reals`, or a statement on the unknown which
