@@ -1050,3 +1050,49 @@ def test_the_sign_of_a_constant_gamma_function_of_a_negative_number() -> None:
     assert limit(exp(x)*gamma(-4*third), x, oo) == oo and limit(exp(x)*gamma(third), x, oo) == oo
     assert limit(exp(-x)*gamma(-third), x, oo) == 0
     assert limit(exp(x)*gamma(Symbol('p', positive=True)), x, oo) == oo
+
+
+def test_kummer_function_with_a_moving_lower_parameter_and_an_argument_tending_to_minus_infinity() -> None:
+    # the bug: limit(hyper((sqrt(2),), (x,), -x), x, oo) and limit(hyper((1/3,), (x,), -x), x, oo) stayed
+    # unevaluated (the equivalents of Laplace's method were given for an argument tending to +oo only):
+    # the end t = 0 of Euler's integral leads, (b/(b - w))**a. The same with irrational and negative
+    # non-integer upper parameters, and the cases of an argument tending to +oo which were found before
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.numbers import Rational, oo, pi
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.functions.special.hyper import hyper
+    x = Symbol('x')
+    third = Rational(1, 3)
+    cases: list[tuple[Expr, Expr, Expr, Expr, Expr]] = [
+        (sqrt(2), x, -x, Integer(1), 2**(-sqrt(2))),
+        (third, x, -x, Integer(1), 2**(-third)),
+        (-third, x, -x, Integer(1), 2**third),
+        (Rational(-3, 2), x, -2*x, Integer(1), 3*sqrt(3)),
+        (-sqrt(2), 2*x, -3*x, Integer(1), Rational(5, 2)**sqrt(2)),
+        (pi, x + 5, -x/3, Integer(1), Rational(3, 4)**pi),
+        (third, x**2, -x, Integer(1), Integer(1)),
+        (sqrt(2), x, -x**2, x**sqrt(2), Integer(1)),
+        # (an argument tending to +oo: found before, kept)
+        (sqrt(2), x, x/2, Integer(1), 2**sqrt(2)),
+        (third, x, x/2, Integer(1), 2**third),
+    ]
+
+    def number(e: Expr, at: int) -> mpmath.mpf:
+        value = numeric_value(as_expr(e.subs(x, Integer(at))), 120)
+        assert value is not None
+        return value.real
+
+    with mpmath.workdps(30):
+        for a, b, w, factor, expected in cases:
+            found = limit(hyper((a,), (b,), w)*factor, x, oo)
+            assert (found - expected).simplify() == 0 or abs(number(found - expected, 1)) < mpmath.mpf(10)**-28, (a, w)
+            errors = [abs(mpmath.hyp1f1(number(a, 1), number(b, at), number(w, at), maxterms=10**7)*number(factor, at)
+                          - number(expected, 1)) for at in (100, 1600)]
+            assert errors[1] < errors[0]/3 and errors[1] < 2e-2, (a, w, errors)
+    assert limit(hyper((sqrt(2),), (x,), x), x, oo) == oo and limit(hyper((third,), (x,), x), x, oo) == oo
+    assert limit(hyper((-sqrt(2),), (x,), x), x, oo) == 0
+    # (these approach their limits like 1/sqrt(x): compared at 50 digits where they were added)
+    assert limit(hyper((sqrt(2),), (x,), x)/x**(sqrt(2)/2), x, oo) == 2**(sqrt(2)/2 - 1)*gamma(sqrt(2)/2)/gamma(sqrt(2))
+    assert limit(hyper((third,), (x,), x)/x**Rational(1, 6), x, oo) == 2**Rational(1, 6)*gamma(Rational(1, 6))/(2*gamma(third))

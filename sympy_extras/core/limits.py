@@ -1036,7 +1036,9 @@ def _moving_kummer_equivalent(a: Expr, b: Expr, w: Expr, z: Symbol, z0: Expr, di
     these are the equivalents of :func:`_moving_gamma_equivalent`.
     ``hyper((1/3,), (x,), x)`` is equivalent to ``2**(-5/6)*gamma(1/6)/
     gamma(1/3)*x**(1/6)`` (its limit at infinity stayed unevaluated).
-    ``None`` when ``sigma`` is not found.
+    ``None`` when ``sigma`` is not found. When ``w`` tends to ``-oo``
+    the integrand decreases from ``t = 0`` whatever ``b`` does, and the
+    equivalent is the first one, ``(b/(b - w))**a``.
 
     A negative number ``a`` which is not an integer has the same three
     equivalents: they are analytic in ``a`` (the second one is
@@ -1066,7 +1068,14 @@ def _moving_kummer_equivalent(a: Expr, b: Expr, w: Expr, z: Symbol, z0: Expr, di
     if not b.has(z) or not w.has(z) or (b.free_symbols | w.free_symbols) != {z}:
         return None
     try:
-        if not isinstance(limit(b, z, z0, dir), Infinity) or not isinstance(limit(w, z, z0, dir), Infinity):
+        if not isinstance(limit(b, z, z0, dir), Infinity):
+            return None
+        argument = limit(w, z, z0, dir)
+        if isinstance(argument, NegativeInfinity):
+            # exp(w*t) decreases too: the end t = 0 leads as for sigma = -oo (hyper((1/3,), (x,), -x) tends
+            # to 2**(-1/3); its limit stayed unevaluated)
+            return (b/(b - w))**a
+        if not isinstance(argument, Infinity):
             return None
         sigma = limit((w - b)/sqrt(b), z, z0, dir)
     except (NotImplementedError, ValueError, PoleError):

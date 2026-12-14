@@ -4152,6 +4152,13 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Kummer functions with a moving lower parameter and an argument which
+  tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
+  `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are
+  `2**(-sqrt(2))` and `2**(-1/3)` (the end `t = 0` of Euler's integral
+  leads, `(b/(b - w))**a`, also for irrational and negative non-integer
+  `a`). With the argument `x` the limits were already found (`oo`, and
+  the equivalents `x**(a/2)`).
 - **`limit_seq`: sums of rational functions with a pole inside the range,
   or shifted off an end**. `limit_seq(Sum(1/(k - n + 1/3), (k, 1, 2*n)),
   n)` was `None`: it is `sqrt(3)*pi/3`. A summand whose partial fractions
