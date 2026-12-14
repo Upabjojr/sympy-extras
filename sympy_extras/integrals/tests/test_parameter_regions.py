@@ -17,7 +17,9 @@ from sympy_extras.core.logic import and_, false, or_
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.relational import ne
 from sympy_extras.functions import Piecewise, log
-from sympy_extras.integrals.definite import _parameter_regions, definite_integral
+from sympy_extras._timeout import clock
+from sympy_extras.integrals.definite import _Integrator, _parameter_regions, definite_integral
+from sympy_extras.settings import settings
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterspace import parameter_space
 
@@ -264,3 +266,33 @@ def test_log_over_a_quadratic_with_two_parameters() -> None:
            lambda ca, cb: [mpmath.sqrt(-ca)] if ca < 0 else [])
     found = _value_at(value, (Integer(1), Integer(4)))
     assert found is not None and abs(found - mpmath.pi * mpmath.log(3) / 2) < 1e-12
+
+
+def test_a_vain_search_for_an_antiderivative_is_made_once() -> None:
+    # the bug: the regions of log(t**2 + a)/(t**2 + b) over (0, oo) looked
+    # for an antiderivative for an eighth of the time limit and found
+    # none; the methods on the whole space then made the same search,
+    # under the same assumptions, for another eighth (four seconds of an
+    # integral which took forty-five against a limit of thirty). The
+    # regions say which integrands they searched in vain, and the
+    # integrator of the same call does not search them again.
+    f = log(t**2 + a)/(t**2 + b)
+    regions = _parameter_regions(f, t, Integer(0), oo, None)
+    assert regions is not None and not regions.searched_in_vain
+    values = regions._values(regions.states[0].region.samples[0])
+    assert regions._antiderivative(values) is None
+    assert regions.searched_in_vain == {f}
+    integrator = _Integrator(None)
+    integrator.without_antiderivative = regions.searched_in_vain
+    started = clock()
+    assert integrator._antiderivative(f, t, Integer(0), oo, 0) is None
+    spent = (clock() - started)/settings.time_scale
+    assert settings.timeout is None or spent < settings.timeout/60, spent
+    # (an antiderivative which is known is used all the same, and another
+    # integrand is searched)
+    g = 1/(t**2 + 1)
+    assert integrator._antiderivative(g, t, Integer(0), oo, 0) is not None
+    integrator.without_antiderivative.add(g)
+    assert integrator._antiderivative(g, t, Integer(0), oo, 0) is None
+    from sympy_extras.functions import atan
+    assert integrator._antiderivative(g, t, Integer(0), oo, 0, known=atan(t)) is not None

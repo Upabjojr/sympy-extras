@@ -4152,6 +4152,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `definite_integral` with parameters does not look twice for an
+  antiderivative which is not found: the cases of the parameters (the
+  cells of one parameter, the regions of several) say which integrand
+  they searched in vain, and the methods on the whole space, which
+  made the same search under the same assumptions for another eighth
+  of the time limit, leave it out. `log(t**2 + a)/(t**2 + b)` over `(0,
+  oo)` takes 41 s instead of 45 (it is still over the limit of thirty:
+  the walls `a = b` and `b = 0` of its space take thirteen seconds and
+  give one isolated case).
 - `refine` (and every `ask` which ends in the consistency check of
   `assumptions.satask`) is cheaper on values with radicals of a
   parameter: `predicates_consistent` keeps its answer for a formula and
