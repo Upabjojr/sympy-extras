@@ -3829,7 +3829,97 @@ impl Integrator {
         {
             return Ok(None);
         }
-        self.finish(Some(found))
+        let Some(hidden) = self.hidden_isolated_values(&big_f, &found.value, f, x, a, b)? else {
+            return Ok(None);
+        };
+        if hidden.is_empty() {
+            return self.finish(Some(found));
+        }
+        let mut pieces: Vec<Basic> = hidden
+            .into_iter()
+            .map(|(v, c)| Basic::new(Head::ExprCondPair, vec![v, c]))
+            .collect();
+        pieces.push(Basic::new(Head::ExprCondPair, vec![found.value.clone(), true_b()]));
+        self.finish(Some(ConditionalValue::new(Basic::new(Head::Piecewise, pieces), found.condition)))
+    }
+
+    /// The cases of the isolated values of the parameters which the
+    /// generic branch of the antiderivative `big_f` drops and at which the
+    /// generic `value` of the integral is defined, so that the driver,
+    /// which looks for the points where the value is undefined, does not
+    /// find them; each from `big_f` at its point. Under the flags of an
+    /// integer parameter the value can lose its singular points
+    /// (`-4*sin(pi*n)/(n*(n**2 - 4))` is `0`). `None` when the integral at
+    /// such a point is not found. The bug: the integral of
+    /// `sin(x)**2*cos(n*x)` over `(-pi, pi)` for a positive integer `n` was
+    /// `0`, without its value `-pi/2` at `n = 2`, and the Fourier series of
+    /// `sin(x)**2` had no terms but its constant
+    /// (`_hidden_isolated_values`).
+    fn hidden_isolated_values(
+        &self,
+        big_f: &Basic,
+        value: &Basic,
+        f: &Basic,
+        x: &Basic,
+        a: &Basic,
+        b: &Basic,
+    ) -> PolyResult<Option<Vec<(Basic, Basic)>>> {
+        use crate::special_values::{
+            condition_point, equality_points, point_assumptions, point_condition, undefined_at,
+        };
+        let mut symbols: BTreeSet<Basic> = big_f.free_symbols();
+        symbols.remove(x);
+        let parameters: Vec<Basic> = sorted_symbols(symbols);
+        let mut points: Vec<crate::special_values::Point> = Vec::new();
+        for node in big_f.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Piecewise))) {
+            let mut found: Vec<crate::special_values::Point> = equality_points(&node, &parameters)?;
+            let node_pairs: Vec<(Basic, Basic)> = pairs(&node);
+            if node.args().len() == 2 && node_pairs.len() == 2 {
+                // (the form of the rules for a single value,
+                // Piecewise((generic, Ne(n, 2)), (special, True)))
+                let first: &Basic = &node_pairs[0].1;
+                if matches!(first.head(), Head::Relational(crate::core::basic::RelOp::Ne)) {
+                    let equation: Basic = crate::core::relational::eq(&first.args()[0], &first.args()[1])?;
+                    if let Some(point) = condition_point(&equation)? {
+                        if !point.is_empty() && point.iter().all(|(p, _)| parameters.contains(p)) {
+                            found.push(point);
+                        }
+                    }
+                }
+            }
+            for point in found {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            }
+        }
+        let mut cases: Vec<(Basic, Basic)> = Vec::new();
+        for point in points {
+            if point_assumptions(&point, &self.assumptions)?.is_none() || undefined_at(value, &point)? {
+                continue;
+            }
+            let g: Basic = xr(f, &point)?;
+            let (lower, upper): (Basic, Basic) = (xr(a, &point)?, xr(b, &point)?);
+            let Some(at) = self.evaluated_antiderivative(&xr(big_f, &point)?, &g, x, &lower, &upper)? else {
+                return Ok(None);
+            };
+            if !is_true_b(&at.condition)
+                || has_head(&at.value, &|h| {
+                    matches!(h, Head::Infinity | Head::NegativeInfinity | Head::NaN | Head::ComplexInfinity)
+                })
+            {
+                return Ok(None);
+            }
+            if crate::settings::settings().numerical_checks
+                && verify_numerically(&at.value, &g, x, &lower, &upper, &self.assumptions, 2, &[])? != Some(true)
+            {
+                return Ok(None);
+            }
+            if at.value != xr(value, &point)? {
+                cases.push((at.value, point_condition(&point)?));
+            }
+        }
+        Ok(Some(cases))
     }
 
     #[allow(clippy::too_many_arguments)]

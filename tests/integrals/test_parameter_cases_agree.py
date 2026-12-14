@@ -19,7 +19,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.core.limits import limit
 from sympy_extras.core.relational import ne
-from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, elliptic_k, exp, log
+from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, elliptic_k, exp, log, sin
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
 from sympy_extras.simplify.hyperexpand import hyperexpand
@@ -36,6 +36,7 @@ x = Symbol('x')
 a = Symbol('a', real=True)
 b = Symbol('b', real=True)
 s = Symbol('s', positive=True)
+N = Symbol('N', integer=True, positive=True)
 NONE = Symbol('NONE')
 
 
@@ -101,6 +102,10 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     (1 / sqrt(t**3 + a), Integer(0), oo, []),
     (log(t**2 + a) / (t + 1)**3, Integer(0), oo, []),
     (log(t**2 - a * t + 1) / (t + 1)**2, Integer(0), oo, []),
+    # an isolated value which the generic value of an integer parameter
+    # hides (-4*sin(pi*n)/(n*(n**2 - 4)) is 0), and the plain positive one
+    (sin(x)**2 * cos(N * x), -pi, pi, []),
+    (sin(x)**2 * cos(s * x), -pi, pi, []),
 ]
 
 

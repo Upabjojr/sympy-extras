@@ -19,7 +19,7 @@ from sympy_extras.core.function import diff
 from sympy_extras.core.logic import true
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.relational import eq, ne
-from sympy_extras.functions import Ei, Piecewise, Si, cos, exp, log
+from sympy_extras.functions import Ei, Piecewise, Si, cos, exp, log, sin
 from sympy_extras.functions.elementary.complexes import Arg, abs_, arg
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
@@ -319,3 +319,25 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     assert _monotone_cubic(x**3 + p, x, p) is None
     assert _monotone_cubic(x**3 + p * x + 1, x, p) is None
     assert _monotone_cubic(x**2 + x + p, x, p) is None
+
+
+def test_isolated_values_of_an_integer_parameter() -> None:
+    # sin(x)**2*cos(n*x) over (-pi, pi) for a positive integer n: the
+    # generic value -4*sin(pi*n)/(n*(n**2 - 4)) is 0 under the flags,
+    # which hides its singular point n = 2 from the cases of the driver
+    # (the bug: the value was 0, without -pi/2 at n = 2, and the Fourier
+    # series of sin(x)**2 had no term but its constant)
+    from sympy_extras.series.fourier import FourierSeries, fourier_series
+    n = Symbol('n', integer=True, positive=True)
+    value = definite_integral(sin(x)**2 * cos(n * x), (x, -pi, pi))
+    assert value == Piecewise((-pi / 2, eq(n, 2)), (Integer(0), true))
+    for k in range(1, 6):
+        expected = mpmath.quad(lambda u: mpmath.sin(u)**2 * mpmath.cos(k * u), [-mpmath.pi, mpmath.pi])
+        assert abs(float(value.subs(n, Integer(k))) - float(expected)) < 1e-12, k
+    # the values which the flags leave the parameter keep their cases
+    m = Symbol('m', positive=True)
+    assert definite_integral(sin(x)**2 * cos(m * x), (x, -pi, pi)) \
+        == Piecewise((-pi / 2, eq(m, 2)), (-4 * sin(pi * m) / (m * (m**2 - 4)), true))
+    series = fourier_series(sin(x)**2, (x, -pi, pi), finite=False)
+    assert isinstance(series, FourierSeries)
+    assert series.truncate(2) == Rational(1, 2) - cos(2 * x) / 2
