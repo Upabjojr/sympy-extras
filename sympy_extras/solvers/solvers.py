@@ -1080,7 +1080,11 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if e.is_real is True:
         if op == 'nonzero':
             return to_boolean(Ne(e, zero)) if e.is_zero is None else (false if e.is_zero else true)
-        return true if op == 'real' else _compared(op, e)
+        if op == 'real':
+            return true
+        # (sqrt(p) - 1 > 0 for a positive p as p - 1 > 0)
+        compared = _square_root_compared(e, op)
+        return _compared(op, e) if compared is None else compared
     if e.is_extended_real is False:
         return false
     c, rest = e.as_coeff_Mul()
@@ -1103,6 +1107,18 @@ def sign_statement(e: Expr, op: str) -> Boolean:
             if op == '<=' and p.p > 0:
                 return eq(w, zero)
             return false
+    quotient = _real_quotient(rest)
+    if quotient is not None:
+        # a quotient of real expressions: a number where the denominator is not zero, with the sign of
+        # the product there ((a > 0) & (1/a - 1 < 0) was an error of the core at a = 0: zoo < 0)
+        numerator, denominator = quotient
+        defined = to_boolean(Ne(denominator, zero))
+        if op == 'real':
+            return defined
+        if op == 'nonzero':
+            return and_(defined, to_boolean(Ne(numerator, zero)))
+        product = _compared(op, numerator*denominator)
+        return product if op in ('>', '<') else and_(defined, product)
     radical = radical_real_condition(e) if c == 1 else None
     if radical is not None:
         # real terms and one root: a real number where the root is one, a nonnegative number then
@@ -1120,6 +1136,20 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if op == 'real':
         return real
     return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def _real_quotient(e: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The numerator and the denominator of ``e`` over a common
+    denominator, when both are real for every value of their symbols
+    and the denominator is not a number; ``None`` otherwise."""
+    if not e.free_symbols or any(symbol.is_real is not True for symbol in e.free_symbols):
+        return None
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(together(e))
+    if not denominator.free_symbols or numerator.is_real is not True or denominator.is_real is not True:
+        return None
+    return numerator, denominator
 
 
 def _square_root_compared(e: Expr, op: str) -> Optional[Boolean]:

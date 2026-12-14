@@ -16,12 +16,13 @@ from sympy_extras.assumptions.solve import _flags_condition, _sign_statement, so
 from sympy_extras.assumptions.facts import Facts
 from sympy_extras.core import Eq, I, Integer, Rational, Symbol, Tuple, and_, eq, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import BooleanFalse, BooleanTrue, Not
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, Not
 from sympy_extras.core.relational import Ne
 from sympy_extras.functions import Abs, asin, exp, im, log, re
 from sympy_extras.sets import Integers, Rationals, Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, Set, finite_set, point_set
+from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, PointSet, Set,
+    finite_set, point_set)
 
 a = Symbol('a')
 r = Symbol('r', real=True)
@@ -273,12 +274,29 @@ def test_assumptions_as_statements_agree_with_the_flags() -> None:
     assert solve(x**2 - a, x, x > 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(sqrt(a)))
     assert solve(x**2 - a, x, x < 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(-sqrt(a)))
     assert solve(x**2 - r, x, x > 0) == condition_set(x, r > 0, finite_set(sqrt(r)))
-    # with a domain given the candidates stay under the statements on the unknown, the form which the
-    # definite integrals read (log(Abs(x - c)) over (0, 1) was left unevaluated when the bounds of the range
-    # became (c > 0) & (c - 1 < 0)): the candidate which is positive nowhere is dropped all the same
+    # with a domain given the same form: the candidates stayed under the statements on the unknown there,
+    # ConditionSet(x, x > 0, {sqrt(a)}) and ConditionSet(x, (x > 0) & (x < 1), {c}), the form which the
+    # definite integrals read (they read the conditions on the parameters now)
     c = Symbol('c')
-    assert solve(x**2 - a, x, x > 0, domain=Reals) == condition_set(x, x > 0, finite_set(sqrt(a)))
-    assert solve(x - c, x, [x > 0, x < 1], domain=Reals) == condition_set(x, and_(x > 0, x < 1), finite_set(c))
+    assert solve(x**2 - a, x, x > 0, domain=Reals) == condition_set(x, a > 0, finite_set(sqrt(a)))
+    found = solve(x - c, x, [x > 0, x < 1], domain=Reals)
+    assert isinstance(found, ConditionSet) and not found.condition.has(x) and found.base_set == finite_set(c)
+    assert _solution_sets(found, c, [Rational(1, 2), Integer(0), Integer(1), Integer(2), Integer(-1)]) \
+        == [finite_set(Rational(1, 2)), EmptySet, EmptySet, EmptySet, EmptySet]
+    bounds: list[tuple[list[Boolean], Callable[[complex], bool]]] = [
+        ([x > 0], _positive),
+        ([x > 0, x < 1], lambda number: _positive(number) and number.real < 1 - 1e-12),
+        ([x < 0, x >= -2], lambda number: _negative(number) and number.real > -2 - 1e-12)]
+    for f in (x**2 - a, a*x - 1, x**3 - a, (x - a)*(x - 2*a)):
+        for statements, holds in bounds:
+            with_domain, without = solve(f, x, statements, domain=Reals), solve(f, x, statements)
+            assert not any(isinstance(s, ConditionSet) and s.condition.has(x) for s in with_domain.atoms(ConditionSet))
+            for value in (Integer(4), Rational(1, 9), Integer(0), Integer(-4), Rational(-1, 8)):
+                assert _solutions_at(with_domain, f, x, a, value, holds) == _solutions_at(without, f, x, a, value, holds), \
+                    (f, statements, value, with_domain, without)
+    # the real solutions of x**3 = c**3 were Union({c}, Intersection({c*(-1/2 - sqrt(3)*I/2), ...}, Reals)):
+    # the complex ones are real at c = 0 only, where they are c
+    assert solve(x**3 - c**3, x, domain=Reals) == finite_set(c)
     # two bounds, an inequation, a membership
     found = solve(x**2 - a, x, [x > 1, x < 3])
     assert _solution_sets(found, a, [Integer(4), Integer(1), Integer(9), Integer(16), Rational(1, 4), Integer(-4)]) \
@@ -315,6 +333,25 @@ def test_sign_statement() -> None:
             assert isinstance(statement.subs(a, value), (BooleanTrue, BooleanFalse)), (statement, value)
     assert [isinstance(_sign_statement(sqrt(a) - 1, '>').subs(a, value), BooleanTrue)
             for value in (Integer(4), Integer(1), Rational(1, 4), Integer(-1), I)] == [True, False, False, False, False]
+    # the sign of a quotient of real expressions: 1/r - 1 < 0 raised TypeError at r = 0 (zoo < 0), and so
+    # did the substitution in the solutions under it
+    quotient = _sign_statement(1/r - 1, '<')
+    assert [isinstance(quotient.subs(r, value), BooleanTrue)
+            for value in (Integer(2), Integer(1), Rational(1, 2), Integer(0), Integer(-1))] == [True, False, False, False, True]
+    weak = _sign_statement(1/r - 1, '>=')
+    assert [isinstance(weak.subs(r, value), BooleanTrue)
+            for value in (Integer(2), Integer(1), Rational(1, 2), Integer(0), Integer(-1))] == [False, True, True, False, False]
+    unknown = Symbol('x')
+    found = solve(r*unknown - 1, unknown, [unknown > 0, unknown < 1])
+    assert found == condition_set(unknown, r > 1, finite_set(1/r))
+    assert _solution_sets(found, r, [Integer(2), Integer(1), Integer(0), Integer(-1)]) \
+        == [finite_set(Rational(1, 2)), EmptySet, EmptySet, EmptySet]
+    # a real square root beside a number is compared on the radicand: sqrt(p) - 1 > 0 stayed as it was for a
+    # positive p (solve(Eq(x*Abs(x), a), x, [x > 1, a > 0]) is {sqrt(a)} under a > 1)
+    p = Symbol('p', positive=True)
+    assert _sign_statement(sqrt(p) - 1, '>') == (p - 1 > 0) and _sign_statement(2*sqrt(p) - 3, '<=') == (p - Rational(9, 4) <= 0)
+    assert isinstance(_sign_statement(sqrt(p) + 1, '>'), BooleanTrue) and isinstance(_sign_statement(sqrt(p) + 1, '<='), BooleanFalse)
+    assert solve(Eq(unknown*Abs(unknown), a), unknown, [unknown > 1, a > 0]) == condition_set(unknown, a > 1, finite_set(sqrt(a)))
     # the symbols which the facts make real are real numbers in the condition
     q = Symbol('q', positive=True)
     assert _flags_condition(sqrt(a), q, Facts([a < 5])) == (a > 0)
@@ -338,3 +375,67 @@ def test_flags_of_a_solution_under_a_condition() -> None:
         found = solve(f, q)
         assert isinstance(found, ConditionSet) and not found.condition.has(q), (f, found)
         assert [_solutions_at(found, f, q, a, value, _positive) for value in values] == expected, (f, found)
+
+
+def test_solutions_beside_the_roots_of_a_denominator() -> None:
+    x = Symbol('x')
+    # solve(1/x - a, x, x > 0) was ConditionSet(x, Ne(x, 0), Intersection(Complexes, {1/a}, Interval.open(0, oo))):
+    # the inequation of the denominator stayed a condition on the unknown, and nothing was decided under it
+    assert solve(1/x - a, x, x > 0) == condition_set(x, and_(eq(im(a), 0), re(a) > 0), finite_set(1/a))
+    assert solve(1/x - a, x, x > 0, domain=Reals) == condition_set(x, a > 0, finite_set(1/a))
+    assert solve(1/x - a, x) == finite_set(1/a)
+    values: list[Expr] = [Integer(4), Rational(1, 9), Integer(1), Integer(0), Integer(-1), Integer(-4), I, 1 + I]
+    cases: list[tuple[Expr, list[int]]] = [
+        (1/x - a, [1, 1, 1, 0, 0, 0, 0, 0]),
+        (1/x**2 - a, [1, 1, 1, 0, 0, 0, 0, 0]),
+        ((x**2 - a**2)/(x - 1), [1, 1, 0, 0, 0, 1, 0, 0]),
+        ((x - a)/x, [1, 1, 1, 0, 0, 0, 0, 0]),
+        (a/x - 1, [1, 1, 1, 0, 0, 0, 0, 0]),
+        ((x - a)/(x - a**2), [1, 1, 0, 0, 0, 0, 0, 0]),
+        (x/(x - 2) - a, [1, 0, 0, 0, 1, 1, 0, 0]),
+    ]
+    for f, expected in cases:
+        for domain in (None, Reals):
+            found = solve(f, x, x > 0, domain=domain)
+            assert not any(isinstance(s, ConditionSet) and s.condition.has(x) for s in found.atoms(ConditionSet)), (f, found)
+            assert not found.has(Intersection), (f, found)
+            count = len(values) if domain is None else 6
+            assert [_solutions_at(found, f, x, a, value, _positive) for value in values[:count]] == expected[:count], \
+                (f, domain, found)
+    # without a statement: a solution which is a root of the denominator at some values of the parameter
+    # comes under the condition that it is none (the values 1 and -1 of a for (x**2 - a**2)/(x - 1))
+    anywhere: Callable[[complex], bool] = lambda number: True
+    for f, expected in (((x**2 - a**2)/(x - 1), [2, 2, 1, 1, 1, 2, 2, 2]), ((x - a)/(x - a**2), [1, 1, 0, 0, 1, 1, 1, 1]),
+                        (1/(x - 1) - 1/(a - 2), [1, 1, 1, 1, 1, 1, 1, 1])):
+        found = solve(f, x)
+        assert not any(isinstance(s, ConditionSet) and s.condition.has(x) for s in found.atoms(ConditionSet)), (f, found)
+        assert [_solutions_at(found, f, x, a, value, anywhere) for value in values] == expected, (f, found)
+    found = solve(1/(x - 1) - 1/(a - 2), x)
+    assert found.subs(a, Integer(2)) == EmptySet
+
+
+def test_statements_on_the_solutions_of_an_equation_by_cases() -> None:
+    x = Symbol('x')
+    # solve(Eq(x*Abs(x), a), x, [x > 1, a > 0]) was Intersection({sqrt(a)}, Interval.open(1, oo)), and
+    # under domain=Reals ConditionSet(x, (x > 1) & Eq(a, x*Abs(x)), Complexes)
+    f = x*Abs(x) - a
+    assert solve(Eq(x*Abs(x), a), x, x > 1, domain=Reals) == condition_set(x, a > 1, finite_set(sqrt(a)))
+    assert solve(Eq(x*Abs(x), a), x, x > 1) == condition_set(x, and_(eq(im(a), 0), re(a) > 1), finite_set(sqrt(a)))
+    def above_one(number: complex) -> bool:
+        return abs(number.imag) < 1e-12 and number.real > 1 + 1e-12
+    def below_minus_one(number: complex) -> bool:
+        return abs(number.imag) < 1e-12 and number.real < -1 - 1e-12
+    values: list[Expr] = [Integer(4), Rational(9, 4), Integer(1), Rational(1, 4), Integer(0), Integer(-1), Integer(-4), I, 1 + I]
+    for statement, flag, expected in ((x > 1, above_one, [1, 1, 0, 0, 0, 0, 0, 0, 0]),
+                                      (x < -1, below_minus_one, [0, 0, 0, 0, 0, 0, 1, 0, 0])):
+        variants: list[tuple[list[Boolean], int]] = [([statement], 9)]
+        if flag is above_one:
+            variants.append(([statement, a > 0], 4))
+        for assumptions, count in variants:
+            for domain in (None, Reals):
+                found = solve(Eq(x*Abs(x), a), x, assumptions, domain=domain)
+                assert not found.has(Intersection), (assumptions, domain, found)
+                assert not any(isinstance(s, ConditionSet) and s.condition.has(x) for s in found.atoms(ConditionSet))
+                size = min(count, 7) if domain is not None else count
+                assert [_solutions_at(found, f, x, a, value, flag) for value in values[:size]] == expected[:size], \
+                    (assumptions, domain, found)

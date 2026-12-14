@@ -709,10 +709,54 @@ remove public functions. Breaking changes are listed here when they happen.
   {sqrt(a)})`, as with the flag `positive`: the relations and the
   memberships of the unknown are written at each candidate
   (`sympy_extras.solvers.solvers.sign_statement`, which also writes
-  `c*sqrt(w) + d > 0` as a statement on `w`). With a `domain` given the
-  candidates stay under the statements on the unknown
-  (`ConditionSet(x, (x > 0) & (x < 1), {c})`), the form which the
-  definite integrals read.
+  `c*sqrt(w) + d > 0` as a statement on `w`). (With a `domain` given
+  the candidates stayed under the statements on the unknown; no longer,
+  see the next entry.)
+- `sympy_extras.assumptions.solve.solve`: **the statements on the
+  unknown give conditions on the parameters with a `domain` given too**
+  (behaviour change). `solve(x - c, x, (x > 0) & (x < 1),
+  domain=Reals)` was `ConditionSet(x, (x > 0) & (x < 1), {c})` and is
+  `ConditionSet(x, (c > 0) & (c < 1), {c})`; `solve(x**2 - a, x, x > 0,
+  domain=Reals)` is `ConditionSet(x, a > 0, {sqrt(a)})`;
+  `solve(x**3 - c**3, x, domain=Reals)` was `Union({c},
+  Intersection({c*(-1/2 - sqrt(3)*I/2), c*(-1/2 + sqrt(3)*I/2)},
+  Reals))` and is `{c}` (a candidate which is real at one value of a
+  parameter only, where a solution kept for every value gives it, is
+  left out; one which is a new solution there comes under `Eq(c,
+  value)`, written at the value). The conditions of a candidate are
+  tidied (`(c > 0) & (c < 1)` for `(c > 0) & (c - 1 < 0)`, `a > 1` for
+  `(a > 0) & (1/a - 1 < 0)`). The definite integrals
+  (`integrals.definite._candidate_points`,
+  `integrals.antiderivative.real_candidates`) read the candidates of
+  the sets under conditions on the parameters, nested ones too. Also:
+  (1) **a solution of an equation with denominators** was left under
+  the inequation of the denominator as a condition on the unknown, with
+  nothing decided under it (`solve(1/x - a, x, x > 0)` was
+  `ConditionSet(x, Ne(x, 0), Intersection(Complexes, {1/a},
+  Interval.open(0, oo)))`): it is `ConditionSet(x, Eq(im(a), 0) &
+  (re(a) > 0), {1/a})`, `solve(1/x - a, x)` is `{1/a}`, and a solution
+  which is a root of the denominator at some values of the parameters
+  comes under the condition that it is none (`solve((x**2 - a**2)/(x -
+  1), x)` is `Union(ConditionSet(x, Ne(a, -1), {-a}), ConditionSet(x,
+  Ne(a, 1), {a}))`). (2) **The statements on the unknown are decided at
+  the solutions of an equation solved by cases**: `solve(Eq(x*Abs(x),
+  a), x, (x > 1) & (a > 0))` was `Intersection({sqrt(a)},
+  Interval.open(1, oo))`, and with `x > 1` and `domain=Reals` the
+  equation was not solved at all (`ConditionSet(x, (x > 1) & Eq(a,
+  x*Abs(x)), Complexes)`); both are `{sqrt(a)}` under `a > 1`. (3) **An
+  intersection of intervals with symbolic ends is one interval by cases
+  on the order of the ends**
+  (`sympy_extras.solvers.transcendental.interval_cases`, new):
+  `solve(Abs(x) > a, x, domain=Reals)` was
+  `Union(Intersection(Interval(0, oo), Interval.open(a, oo)),
+  Intersection(Interval.open(-oo, 0), Interval.open(-oo, -a)))` and is
+  `Interval.open(a, oo)` under `a >= 0`, `Interval(0, oo)` under `a <
+  0`, `Interval.open(-oo, 0)` under `a <= 0`, `Interval.open(-oo, -a)`
+  under `a > 0`; the intervals which are empty wherever their condition
+  holds are left out. (4) `sympy_extras.solvers.solvers.sign_statement`:
+  the sign of a quotient of real expressions is that of the product
+  where the denominator is not zero (`(a > 0) & (1/a - 1 < 0)` raised
+  `TypeError` at `a = 0`: `zoo < 0`).
 - `sympy_extras.solvers.solveset`, `sympy_extras.solvers.transcendental`
   over the reals: **equations with `Abs`, `sign`, `Max`, `Min`,
   `Heaviside` or `Piecewise` of real expressions and the unknown beside

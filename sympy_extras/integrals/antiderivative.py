@@ -545,11 +545,12 @@ def _real_zeros(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Expr]
 def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
     """The candidates for the real elements of a set of solutions of the
     native ``solve`` over the reals: the points of a finite set, those of
-    ``Intersection({...}, Reals)`` and of ``ConditionSet(x, c, {...})``
-    with a condition ``c`` on the parameters (solutions which are real
-    numbers at some values of the parameters only: ``c*(-1/2 +
-    sqrt(3)*I/2)`` for ``x**3 = c**3``, ``sqrt(a)`` under ``a >= 0`` for
-    ``x**2 = a``), and those of the parts of a union; ``None`` for
+    ``Intersection({...}, Reals)`` and of a set under a condition ``c``
+    on the parameters, ``ConditionSet(x, c, {...})`` (solutions which
+    are real numbers, or satisfy the statements on the unknown, at some
+    values of the parameters only: ``sqrt(a)`` under ``a >= 0`` for
+    ``x**2 = a``, ``c`` under ``(c > 0) & (c < 1)`` for ``x = c`` on
+    ``(0, 1)``), and those of the parts of a union; ``None`` for
     another set. The callers place the candidates against the range, or
     drop those which are not real for real parameters.
 
@@ -570,9 +571,8 @@ def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
         if len(finite) == 1 and any(part is Reals for part in zeros.args):
             return [as_expr(p) for p in finite[0].args]
         return None
-    if isinstance(zeros, ConditionSet) and isinstance(zeros.base_set, FiniteSet) \
-            and x not in zeros.condition.free_symbols:
-        return [as_expr(p) for p in zeros.base_set.args]
+    if isinstance(zeros, ConditionSet) and x not in zeros.condition.free_symbols:
+        return real_candidates(zeros.base_set, x)
     if isinstance(zeros, Union):
         points: list[Expr] = []
         for part in zeros.args:

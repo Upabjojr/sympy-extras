@@ -6030,13 +6030,19 @@ def _candidate_points(found: Set, x: Symbol, a: Expr, b: Expr) -> Optional[list[
     position against the endpoints left to the placement: those of a
     finite set, none of the empty set, and those of the finite part of
     ``Intersection({0}, Interval.open(a, b))`` or of ``ConditionSet(x, (x
-    > a) & (x < b), {c})`` (the answer of the solver, the condition being
-    the bounds); ``None`` for another kind of set."""
+    > a) & (x < b), {c})`` (the condition being the bounds), and those
+    of a set under a condition on the parameters, ``ConditionSet(x, (c >
+    0) & (c - 1 < 0), {c})`` (the answer of the solver for a zero ``c``
+    on ``(0, 1)``: the bounds at the candidate; the placement finds the
+    cases of the position again, with the points on the endpoints);
+    ``None`` for another kind of set."""
     if isinstance(found, Intersection) and len(found.args) == 2:
         finite = [part for part in found.args if isinstance(part, FiniteSet)]
         intervals = [part for part in found.args if isinstance(part, Interval)]
         if len(finite) == 1 and len(intervals) == 1:
             found = finite[0]
+    if isinstance(found, ConditionSet) and x not in found.condition.free_symbols:
+        return _candidate_points(found.base_set, x, a, b)
     if isinstance(found, ConditionSet) and isinstance(found.base_set, FiniteSet) \
             and not found.condition.free_symbols - {x} - a.free_symbols - b.free_symbols:
         found = found.base_set
