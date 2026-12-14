@@ -1146,6 +1146,20 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if two_roots is not None:
         # (two roots of real bases: sqrt(r) - sqrt(r + 1) < 0, of the ends of two intervals)
         return two_roots
+    over = _over_real_denominator(rest) if c == 1 else None
+    if over is not None:
+        # an expression which is not known to be real over a real denominator (the root (-b + sqrt(d))/(2*a)
+        # of a quadratic with the parameter in its leading coefficient, compared with the end of a
+        # region): a number where the denominator is not zero, with the sign of the numerator where the
+        # denominator is positive and the opposite one where it is negative (it was written on the real
+        # and imaginary parts of the quotient)
+        numerator, denominator = over
+        defined = to_boolean(Ne(denominator, zero))
+        if op in ('real', 'nonzero'):
+            return and_(defined, sign_statement(numerator, op))
+        turned = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+        return or_(and_(_compared('>', denominator), sign_statement(numerator, op)),
+                   and_(_compared('<', denominator), sign_statement(numerator, turned)))
     real = eq(_part(rest, True), zero)
     if op == 'real':
         return real
@@ -1194,6 +1208,24 @@ def _real_quotient(e: Expr) -> Optional[tuple[Expr, Expr]]:
     from sympy_extras.simplify.radsimp import fraction
     numerator, denominator = fraction(together(e))
     if not denominator.free_symbols or numerator.is_real is not True or denominator.is_real is not True:
+        return None
+    return numerator, denominator
+
+
+def _over_real_denominator(e: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The numerator and the denominator of ``e`` over a common
+    denominator, for a denominator which is a polynomial in real symbols
+    (not a number) and a numerator without a denominator of its own;
+    ``None`` otherwise."""
+    if not e.free_symbols or any(symbol.is_real is not True for symbol in e.free_symbols):
+        return None
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(together(e))
+    symbols = sorted(denominator.free_symbols, key=lambda symbol: symbol.name)
+    if not symbols or denominator.is_real is not True or not denominator.is_polynomial(*symbols):
+        return None
+    if fraction(together(numerator))[1] != _ONE:
         return None
     return numerator, denominator
 

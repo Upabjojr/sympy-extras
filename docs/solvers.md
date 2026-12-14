@@ -238,6 +238,19 @@ Union(ConditionSet(x, a < -1, {-1}), ConditionSet(x, a < 1, {1}))
 
 ```
 
+Beside an inequality such a statement is a region of the real line
+which moves with the parameter: the inequality is solved without it and
+its solutions are met with the region by cases on the order of the ends
+(`sympy_extras.solvers.transcendental.restricted_to`):
+
+```python
+>>> solve(x**2 < 4, x, x < a, domain=S.Reals)
+Union(ConditionSet(x, (a <= 2) & (a > -2), Interval.open(-2, a)), ConditionSet(x, a > 2, Interval.open(-2, 2)))
+>>> solve(a*x < 1, x, x > a, domain=S.Reals)
+Union(ConditionSet(x, (a > -1) & (a < 0), Interval.open(a, oo)), ConditionSet(x, (a > 0) & (a < 1), Interval.open(a, 1/a)), ConditionSet(x, Eq(a, 0), Interval.open(0, oo)), ConditionSet(x, a <= -1, Interval.open(1/a, oo)))
+
+```
+
 Over the reals, a system of polynomial inequalities in several unknowns
 (with or without equations), and a system of equations with infinitely
 many solutions, are described cylindrically, as Mathematica's `Reduce`

@@ -1088,15 +1088,17 @@ def _silent_on(facts: Facts, symbols: set[Symbol], unknown: Optional[Symbol] = N
     return True
 
 
-def _decided_condition(with_real: Boolean, condition: Boolean, facts: Facts) -> Truth:
+def _decided_condition(with_real: Boolean, condition: Boolean, facts: Facts,
+                       unknown: Optional[Symbol] = None) -> Truth:
     """The truth of a condition on the parameters under the facts
     (``with_real`` is the condition written with real symbols for the
     parameters which the facts make real). A condition on one parameter
     of which the facts say nothing is decided by solving it
     (:func:`~sympy_extras.solvers.transcendental.truth_alone`): asking
     the facts for it took a tenth of a second each time, most of the
-    time of an inequality solved by cases."""
-    if _silent_on(facts, condition.free_symbols):
+    time of an inequality solved by cases. The statements on the
+    ``unknown`` are no statements on the parameters here."""
+    if _silent_on(facts, condition.free_symbols, unknown):
         from sympy_extras.solvers.transcendental import truth_alone
         solved, truth = truth_alone(with_real)
         if solved:
@@ -1125,13 +1127,28 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         if isinstance(dom, RealsClass):
             return real
         return _intersect(real, dom)
-    if isinstance(dom, RealsClass) and polynomial_on_x is not None:
+    # the statements on the unknown with a parameter in their bound beside an inequality (x < r): the
+    # inequality is solved without them, and its solutions are met with their regions by cases on the
+    # parameters (the whole was left unsolved: ConditionSet(x, (r > x) & (x**2 < 4), Reals))
+    bounds: list[Boolean] = [c for c in conjuncts(on_x) if c.free_symbols - {x}]
+    plain_on_x = on_x
+    plain_polynomial = polynomial_on_x
+    if bounds and any(isinstance(a, (Gt, Lt, Ge, Le)) for a in formula.atoms(Relational)) \
+            and all(isinstance(c, (Gt, Ge, Lt, Le)) and (c.free_symbols - {x}) <= facts.real for c in bounds):
+        plain_on_x = and_(*[c for c in conjuncts(on_x) if c not in bounds])
+        plain_polynomial = to_polynomial(plain_on_x, facts.real | {x} if real_unknown else facts.real) \
+            if plain_on_x.free_symbols <= {x} else None
+        for c in bounds:
+            parameters = parameters | (c.free_symbols - {x})
+    else:
+        bounds = []
+    if isinstance(dom, RealsClass) and plain_polynomial is not None:
         # transcendental formulas reduced to polynomial ones through
         # their kernels (exp, log, sin and cos, roots); the parameters
         # carry their assumptions into the polynomial solving and the
         # inversion of the kernels
         facts_ = facts
-        from sympy_extras.solvers.transcendental import solve_transcendental
+        from sympy_extras.solvers.transcendental import restricted_to, solve_transcendental
         # (the parameters which the facts make real are real symbols while the kernels are inverted: the
         # condition for a value of a kernel to be real is written with them, a >= 0 for sqrt(a))
         real_symbols: dict[Basic, Basic] = {}
@@ -1142,18 +1159,33 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
                 real_symbols[parameter] = real_symbol
                 plain_symbols[real_symbol] = parameter
         with_real = to_boolean(formula._xreplace_evaluated(real_symbols))
-        transcendental = attempt(
-            lambda: solve_transcendental(
-                with_real, x,
-                lambda f, v: _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, facts_, Reals)
-                                     ._xreplace_evaluated(real_symbols)),
-                lambda c: _decided_condition(c, to_boolean(c._xreplace_evaluated(plain_symbols)), facts_)),
-            settings.timeout, native=True)
+        # (the facts without the statements on the unknown, for the formulas solved on the way)
+        # (the parameters which the statements made real stay real)
+        inner_facts = Facts([c for c in facts.conjuncts if x not in c.free_symbols]
+                            + [Contains(p, Reals) for p in _sorted_symbols(parameters) if p in facts.real]) \
+            if bounds else facts
+
+        def solver(f: Boolean, v: Symbol) -> Optional[Set]:
+            return _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, inner_facts, Reals)
+                           ._xreplace_evaluated(real_symbols))
+
+        def decide(c: Boolean) -> Truth:
+            return _decided_condition(c, to_boolean(c._xreplace_evaluated(plain_symbols)), facts_, x)
+
+        transcendental = attempt(lambda: solve_transcendental(with_real, x, solver, decide), settings.timeout,
+                                 native=True)
+        if transcendental is not None and bounds:
+            regions = [to_boolean(c._xreplace_evaluated(real_symbols)) for c in bounds]
+            unrestricted = transcendental
+            transcendental = attempt(lambda: restricted_to(unrestricted, regions, x, solver, decide), settings.timeout,
+                                     native=True)
         if transcendental is not None:
             transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
             # (the statements on the unknown at the solutions with parameters as conditions on them:
             # x*Abs(x) = a under x > 1 and a > 0 was Intersection({sqrt(a)}, Interval.open(1, oo)))
-            return _restrict(transcendental, x, on_x, facts, formula, real=True)
+            return _restrict(transcendental, x, plain_on_x, facts, formula, real=True)
+    if bounds:
+        parameters = formula.free_symbols - {x}
     # the parameters carry their assumptions while the equations are
     # solved; with parameters they are solved over the complex numbers and
     # the membership in the domain is decided afterwards

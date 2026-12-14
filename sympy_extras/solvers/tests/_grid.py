@@ -6,8 +6,9 @@ interval through the core, which is slow where an end is not a rational
 number (a root at a value of the parameter): most of the time of these
 tests went there. Here the points are sorted and each end is placed
 among them by bisection: a rational end by a comparison of fractions,
-another one by the same exact comparisons of the core (``point < end``,
-which has to evaluate), about ``log2(len(points))`` of them instead of
+another one by the same exact comparisons of the core (``point < end``;
+where the core does not decide one, by the sign of a reliable numerical
+value of the difference, clear of zero), about ``log2(len(points))`` of them instead of
 ``len(points)``. The answers are those of ``contains``
 (:func:`slow_members`, with which a test compares them)."""
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Sequence
 
+from sympy_extras._numeric import reliable_value
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue
 from sympy_extras.core.numbers import Rational
@@ -31,6 +33,21 @@ def _decided(statement: object, context: object) -> bool:
     return isinstance(statement, BooleanTrue)
 
 
+def _below(point: Rational, end: Expr, inclusive: bool) -> bool:
+    """``point < end`` (or ``<=``) for a real number ``end``: by the
+    core, and where it does not decide (a point within some millionths
+    of an end with a large radicand) by the sign of a numerical value of
+    the difference which no rounding error decides, clear of zero."""
+    statement = le(point, end) if inclusive else lt(point, end)
+    if isinstance(statement, (BooleanTrue, BooleanFalse)):
+        return isinstance(statement, BooleanTrue)
+    value = reliable_value(end - point, 40)
+    assert value is not None and value.is_real is True, (point, end, value)
+    difference = float(value)
+    assert abs(difference) > 1e-25, (point, end, value)
+    return difference > 0
+
+
 def _count_below(points: Sequence[Fraction], end: Expr, inclusive: bool) -> int:
     """The number of the points (sorted) which are below ``end``, or
     below or equal to it."""
@@ -42,8 +59,7 @@ def _count_below(points: Sequence[Fraction], end: Expr, inclusive: bool) -> int:
     low, high = 0, len(points)
     while low < high:
         middle = (low + high)//2
-        point = rational(points[middle])
-        if _decided(le(point, end) if inclusive else lt(point, end), (point, end)):
+        if _below(rational(points[middle]), end, inclusive):
             low = middle + 1
         else:
             high = middle
