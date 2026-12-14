@@ -1357,7 +1357,7 @@ class _ParameterCases(_Timed):
                 # (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
                 from sympy_extras.solvers.transcendental import parameter_condition
                 back: dict[Symbol, Expr] = {r: (sigma * cube)**_rational(1, 3)}
-                off = and_(*[parameter_condition(_xr_boolean(part, back)) for part in And.make_args(reduced.condition)])
+                off = and_(*[parameter_condition(_xr_boolean(to_boolean(part), back)) for part in And.make_args(reduced.condition)])
                 yield Piecewise((_xr(reduced.value, back), off))
 
     def _cut_candidates(self, state: _CellState, cut: Expr) -> Iterator[Expr]:
