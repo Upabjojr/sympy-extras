@@ -390,7 +390,9 @@ class Limit(Expr):
             return nan
         if e.has(nan, oo, -oo, zoo):
             return self
-        if _vanishes_on_the_way(e, z, z0, dir):
+        if _NESTING.depth == 1 and _has_hypergeometric(e) and _vanishes_on_the_way(e, z, z0, dir):
+            # (for the limit which was asked for and a sum with a hypergeometric function only: the test took
+            # more than half of the time of the limits when every sum of every inner limit went through it)
             return Integer(0)
         if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
             # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
@@ -516,6 +518,11 @@ class Limit(Expr):
         return r
 
 
+def _has_hypergeometric(e: Expr) -> bool:
+    from sympy_extras.functions.special.hyper import Hyper
+    return e.has(Hyper)
+
+
 def _vanishes_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
     """Whether the sum ``e`` is proved to vanish identically next to
     ``z0`` on the side ``dir``: its value at a point on the way is 0 to
@@ -533,18 +540,28 @@ def _vanishes_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
     from sympy_extras.functions.special.hyper import Hyper, MeijerG
     from sympy_extras.simplify.hyperexpand import hyperexpand
     from sympy_extras.simplify.structure import is_zero
+    from .evalf import numeric_value
     from .add import Add
     from .logic import and_
     if not isinstance(e, Add) or e.free_symbols != {z} or dir not in ('+', '-'):
         return False
-    step = Rational(1, 1000)
+    # (a point at some distance: next to a singular point the series of the functions converge slowly,
+    # 37 s for hyper((1, 1, 1), (2, 2), x) at 999/1000)
+    step = Rational(1, 16)
     if isinstance(z0, Infinity):
         point: Expr = Integer(10)
         region = z > 8
     elif z0.is_number and z0.is_real is True and z0.is_finite is True:
         point = z0 + step if dir == '+' else z0 - step
-        region = and_(z > z0, z < z0 + step*125) if dir == '+' else and_(z < z0, z > z0 - step*125)
+        region = and_(z > z0, z < z0 + 2*step) if dir == '+' else and_(z < z0, z > z0 - 2*step)
     else:
+        return False
+    # at the precision of a float first: nearly every sum stops here
+    try:
+        rough = numeric_value(as_expr(e.subs(z, point)), 64)
+        if rough is None or abs(complex(rough)) > 1e-9:
+            return False
+    except (ValueError, TypeError, ArithmeticError, RecursionError):
         return False
     value = reliable_complex(e, 20, {z: point})
     if value is None or abs(value) > 1e-15:

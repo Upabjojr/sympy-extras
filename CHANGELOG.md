@@ -4159,11 +4159,12 @@ remove public functions. Breaking changes are listed here when they happen.
   (`limit(lowergamma(x, x - x**(3/4))/gamma(x), x, oo)`, 0): the tail is
   written `gamma(a)` times an exp-log function (Stirling's formula), and
   `gamma(a)` cancels: 12 s, now 1 s.
-- `limit` of a **sum which vanishes identically** next to the point is 0
-  without the seven expansions which looked for its leading term
-  (`limit(x*hyper((1/2, 1), (3/2,), x**2) - log((x + 1)/(1 - x))/2, x, 1,
-  '-')`: 6 s, now 1 s): when the value at a point on the way is 0 to the
-  precision, the closed form is proved zero by the structure theorem.
+- `limit` of a **sum with hypergeometric functions which vanishes
+  identically** next to the point is 0 without the seven expansions which
+  looked for its leading term (`limit(x*hyper((1/2, 1), (3/2,), x**2) -
+  log((x + 1)/(1 - x))/2, x, 1, '-')`: 8 s, now 1 s): when the value at a
+  point on the way is 0 to the precision, the closed form is proved zero
+  by the structure theorem.
 - `functions.special.hyper`, `core.limits`: **every term of a
   hypergeometric function at its singular point 1 for `p > 2`**.
   `Hyper.expansion_at_one` gave the derivatives at 1 below the excess,
