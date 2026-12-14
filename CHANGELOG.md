@@ -623,6 +623,14 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Tests which picked their points or their cases by hand:
+  `test_solvers_native.py` checks the conditions of the conditional
+  roots on a grid of 20 Gaussian rational values of the parameter (the
+  axes, the quadrants and their bisectors) with exact zeros (minimal
+  polynomials) instead of five points within `1e-12`;
+  `test_gammasimp.py` and `integrals/tests/test_parameter_cases.py`
+  take the case of a `Piecewise` at a point by the substitution of the
+  core instead of a loop on its conditions.
 - `matrices.svd.svd` of a matrix with symbols: **the cases on curves,
   at irrational values beside another symbol, with `I`, and with real
   expressions in the entries**, which raised `NotImplementedError`.

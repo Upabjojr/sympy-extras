@@ -246,8 +246,27 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
     # at a = 2 the case is the root 1/4, at a = -1 it is no number: f(1) = 8
     assert case.subs(a, Integer(2)) == Rational(1, 4) and f.subs({x: Rational(1, 4), a: Integer(2)}) == 0
     assert case.subs(a, Integer(-1)) == nan and f.subs({x: Integer(1), a: Integer(-1)}) == 8
-    # the condition holds exactly where the root solves the equation (a condition which stays an
-    # unevaluated Eq of numbers has its two sides compared numerically here)
+    # the condition holds exactly where the root solves the equation, at every point of a grid of
+    # Gaussian rational values of the parameters (on the real and the imaginary axis, in each quadrant
+    # and on their bisectors, where the principal square roots change their sign). The values are
+    # algebraic numbers, and "zero" is exact: a value clear of zero by a reliable numerical value, the
+    # others by their minimal polynomial. (Five hand-picked points were compared within 1e-12 before.)
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.polys.numberfields.minpoly import minimal_polynomial
+
+    def exactly_zero(e: Expr) -> bool:
+        if e.is_zero is not None:
+            return e.is_zero
+        value = reliable_value(e, 40)
+        if value is not None and abs(to_complex(value)) > 1e-20:
+            return False
+        w = Dummy('w')
+        return minimal_polynomial(e, w) == w
+
+    axis = [Integer(2), Integer(-2), Rational(1, 3), Rational(-1, 3), Integer(1), Integer(-1)]
+    grid = axis + [I*v for v in axis] + [1 + I, 1 - I, -1 + I, -1 - I, Rational(1, 2) + 2*I, -2 - I/3, 3 - 4*I, -3 + 4*I]
+    others = [Integer(3), Rational(-1, 3), 1 + I, -2 - I]
+    compared = 0
     for g in (f, sqrt(x) - a, a*sqrt(x) - b, x - sqrt(a*x), 1/sqrt(x) - a, sqrt(x - 1) - a*x):
         roots = solve_equation(g, x)
         assert roots is not None and any(isinstance(r, Piecewise) for r in roots), g
@@ -256,16 +275,19 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
                 continue
             pair = r.args[0]
             assert isinstance(pair, ExprCondPair)
-            for values in ({a: Integer(2), b: Integer(3)}, {a: Integer(-2), b: Integer(3)}, {a: -I, b: 1 + I},
-                           {a: 1 + I, b: Rational(-1, 3)}, {a: Rational(1, 3), b: -2 - I}):
-                held = pair.cond.subs(values)
-                if isinstance(held, Eq):
-                    claimed = abs(to_complex(as_expr(held.lhs - held.rhs))) < 1e-12
-                else:
-                    assert isinstance(held, (BooleanTrue, BooleanFalse)), (g, r, values)
-                    claimed = isinstance(held, BooleanTrue)
-                solves = abs(to_complex(g.subs(x, pair.expr).subs(values))) < 1e-12
-                assert claimed == solves, (g, r, values)
+            for first in grid:
+                for second in (others if g.has(b) else others[:1]):
+                    values: dict[Symbol, Expr] = {a: first, b: second}
+                    held = pair.cond.subs(values)
+                    if isinstance(held, Eq):
+                        claimed = exactly_zero(as_expr(held.lhs - held.rhs))
+                    else:
+                        assert isinstance(held, (BooleanTrue, BooleanFalse)), (g, r, values)
+                        claimed = isinstance(held, BooleanTrue)
+                    solves = exactly_zero(as_expr(g.subs(x, pair.expr).subs(values)))
+                    assert claimed == solves, (g, r, values)
+                    compared += 1
+    assert compared >= 6*len(grid)
     # the candidates without their conditions, for a caller which verifies its results
     assert solve_equation(f, x, cases=False) == [0, a**(-2)]
     # a root which holds for every value of the parameters stays as it is: the assumptions decide,
