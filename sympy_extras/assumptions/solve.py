@@ -602,7 +602,7 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
     return e
 
 
-def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optional[Boolean]:
+def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true) -> Optional[Boolean]:
     """The condition on the parameters under which the assumptions
     ``condition`` on the unknown ``x`` hold at the candidate ``e``, for
     a conjunction of relations and memberships of ``x``: an inequality
@@ -614,12 +614,14 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Optio
     that ``e`` is real). The symbols which the facts make real are real
     numbers in it, with the signs the facts give them. ``None`` for
     another condition, or when no conjunct becomes a statement free of
-    the unknown."""
-    forward, back = _signed_stand_ins(e.free_symbols | (condition.free_symbols - {x}), facts)
+    the unknown. The condition ``under`` on the parameters is joined
+    with it (that under which the candidate is written so: ``a <= 0``
+    for ``-(-a)**(1/3)``, and the two are tidied together)."""
+    forward, back = _signed_stand_ins(e.free_symbols | (condition.free_symbols - {x}) | under.free_symbols, facts)
     signed = as_expr(e._xreplace_evaluated(forward))
     rule: dict[Basic, Basic] = dict(forward)
     rule[x] = signed
-    statements: list[Boolean] = []
+    statements: list[Boolean] = [] if under is true else [to_boolean(under._xreplace_evaluated(forward))]
     for c in conjuncts(condition):
         if x not in c.free_symbols:
             statements.append(to_boolean(c._xreplace_evaluated(forward)))
@@ -755,6 +757,29 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     kept: list[Expr] = []
     undecided: list[Expr] = []
     conditional: list[tuple[Boolean, Expr]] = []
+    # (the roots of a polynomial equation are roots of it for every value of the parameters: asking the
+    # facts whether the equation holds at a root with a parameter took 10 to 15 s for a complex cube root)
+    polynomial_equation = isinstance(formula, Eq) and as_expr(formula.lhs - formula.rhs).is_polynomial(x)
+
+    def exact(e: Expr) -> tuple[Optional[Boolean], Expr]:
+        where = _real_where(e, x, condition, facts)
+        if where is None:
+            # a root of unity times a principal root (the candidates of x**3 = a) on the half-line of
+            # the parameter where it is real, written in real terms there: -(-a)**(1/3) under a < 0
+            # for x < 0 (the condition was written on atan2(im(a), re(a))/3 and the candidate was
+            # left as -a**(1/3)/2 + sqrt(3)*I*a**(1/3)/2)
+            rotated = _on_its_real_ray(condition, x, e, facts)
+            if rotated is not None:
+                where, e = rotated
+        if where is None:
+            # the assumptions on the unknown at the candidate, as a condition on the parameters (the
+            # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
+            # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a), with a domain
+            # given too (they were kept under the statements on the unknown there, for the definite
+            # integrals, which read the conditions on the parameters now)
+            where = _condition_at(condition, x, e, facts)
+        return where, e
+
     for e in elements:
         if real:
             if _clearly_not_real(e):
@@ -763,42 +788,41 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
             if real_form is None:
                 continue
             e = real_form
-        if formula is not true:
+        if formula is not true and not (polynomial_equation and e.free_symbols):
             at_point = _instance(formula, {x: e})
             if at_point is not None and (_evaluate(at_point, facts) is False or _numeric_root(at_point) is False):
                 continue
-        value = _holds_at(condition, {x: e}, facts)
-        if value is None and real and _not_real_where_condition_fails(e, x, condition, facts):
-            continue
+        where: Optional[Boolean] = None
+        value: Truth = None
+        # a candidate with parameters of which the facts say nothing: the exact condition first (the facts
+        # were asked first, 1 to 3 s for each complex candidate, and decided nothing)
+        quick = bool(e.free_symbols) and _silent_on(facts, (e.free_symbols | condition.free_symbols) - {x}, x)
+        if quick:
+            where, e = exact(e)
+        if where is None:
+            value = _holds_at(condition, {x: e}, facts)
+            if value is None and real and _not_real_where_condition_fails(e, x, condition, facts):
+                continue
         if value is True:
+            where = true
+        elif value is None and where is None and not quick:
+            where, e = exact(e)
+        if value is False:
+            continue
+        if where is None:
+            undecided.append(e)
+        elif where is true:
             # the same number in two radical forms is one solution, and a
             # FiniteSet only merges structurally equal ones
             # (sympy-extras#50)
             if not any(_same_number(e, k) for k in kept):
                 kept.append(e)
-        elif value is None:
-            where = _real_where(e, x, condition, facts)
-            if where is None:
-                # a root of unity times a principal root (the candidates of x**3 = a) on the half-line of
-                # the parameter where it is real, written in real terms there: -(-a)**(1/3) under a < 0
-                # for x < 0 (the condition was written on atan2(im(a), re(a))/3 and the candidate was
-                # left as -a**(1/3)/2 + sqrt(3)*I*a**(1/3)/2)
-                rotated = _on_its_real_ray(condition, x, e, facts)
-                if rotated is not None:
-                    where, e = rotated
-            if where is None:
-                # the assumptions on the unknown at the candidate, as a condition on the parameters (the
-                # candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
-                # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a), with a domain
-                # given too (they were kept under the statements on the unknown there, for the definite
-                # integrals, which read the conditions on the parameters now)
-                where = _condition_at(condition, x, e, facts)
-            if where is None:
-                undecided.append(e)
-            elif where is true:
-                kept.append(e)
-            elif where is not false:
-                conditional.append((where, e))
+        elif isinstance(where, Or):
+            # (each interval and each value of the parameter as a condition of its own: sqrt(a) under
+            # Eq(a, 0) | (a >= 1) for x <= a, and its value 0 at a = 0 is that of -sqrt(a) there)
+            conditional.extend((to_boolean(part), e) for part in where.args)
+        elif where is not false:
+            conditional.append((where, e))
     conditional = _at_pinned_values(conditional, kept)
     result: Set = finite_set(*kept) if kept else EmptySet
     seen: list[Boolean] = []
@@ -832,14 +856,10 @@ def _on_its_real_ray(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Op
     on_ray, form = to_boolean(found[0]._xreplace_evaluated(back)), as_expr(found[1]._xreplace_evaluated(back))
     if on_ray is false:
         return None
-    there = _condition_at(condition, x, form, facts)
-    if there is None:
+    # (with the half-line itself, the two tidied together: a < -sqrt(2) for (a <= 0) & (a < -sqrt(2)))
+    where = _condition_at(condition, x, form, facts, on_ray)
+    if where is None:
         return None
-    where = and_(on_ray, there)
-    if where is not true and where is not false:
-        from sympy_extras.solvers.transcendental import _tidy
-        forward, back = _signed_stand_ins(where.free_symbols, facts)
-        where = to_boolean(_tidy(to_boolean(where._xreplace_evaluated(forward)))._xreplace_evaluated(back))
     return where, form
 
 
@@ -1017,12 +1037,19 @@ def _joined(x: Symbol, outer: Boolean, inner: Set, facts: Facts) -> Set:
         return _joined(x, both, inner.base_set, facts)
     if isinstance(inner, Interval) and inner.start.is_infinite is not True and inner.end.is_infinite is not True \
             and x not in outer.free_symbols:
-        ordered = Le(inner.start, inner.end) if not (inner.left_open or inner.right_open) else Lt(inner.start, inner.end)
+        # (with the condition that the interval is not empty, where the two are a plain condition)
+        from sympy_extras.solvers.transcendental import _where_not_empty
+        forward, back = _signed_stand_ins(outer.free_symbols | inner.free_symbols, facts)
         try:
-            if _tidied(and_(outer, ordered), facts) is false:
-                return EmptySet
+            outer = to_boolean(_where_not_empty(to_boolean(outer._xreplace_evaluated(forward)),
+                                                _as_set(inner._xreplace_evaluated(forward)))._xreplace_evaluated(back))
         except TypeError:
             pass
+        if outer is false:
+            return EmptySet
+    if isinstance(outer, Or) and x not in outer.free_symbols:
+        # (a condition which is a union of intervals of the parameter, one by one)
+        return union(*[condition_set(x, to_boolean(part), inner) for part in outer.args])
     return condition_set(x, outer, inner)
 
 
@@ -1049,6 +1076,39 @@ def _radicals(result: Set) -> Set:
     return in_radicals(result)
 
 
+def _silent_on(facts: Facts, symbols: set[Symbol], unknown: Optional[Symbol] = None) -> bool:
+    """Whether the facts say nothing of the symbols but that they are
+    real numbers (the statements on the ``unknown`` apart: they are the
+    condition which is asked at a candidate)."""
+    if symbols & facts.integer:
+        return False
+    for c in facts.conjuncts:
+        if not (c.free_symbols & symbols) or (unknown is not None and unknown in c.free_symbols):
+            continue
+        if isinstance(c, Contains) and isinstance(c.args[0], Symbol) and isinstance(c.args[1], RealsClass):
+            continue
+        return False
+    return True
+
+
+def _decided_condition(with_real: Boolean, condition: Boolean, facts: Facts,
+                       unknown: Optional[Symbol] = None) -> Truth:
+    """The truth of a condition on the parameters under the facts
+    (``with_real`` is the condition written with real symbols for the
+    parameters which the facts make real). A condition on one parameter
+    of which the facts say nothing is decided by solving it
+    (:func:`~sympy_extras.solvers.transcendental.truth_alone`): asking
+    the facts for it took a tenth of a second each time, most of the
+    time of an inequality solved by cases. The statements on the
+    ``unknown`` are no statements on the parameters here."""
+    if _silent_on(facts, condition.free_symbols, unknown):
+        from sympy_extras.solvers.transcendental import truth_alone
+        solved, truth = truth_alone(with_real)
+        if solved:
+            return truth
+    return _evaluate(normalize(condition), facts)
+
+
 def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
     dom = _domain_set(facts, [x], domain)
     # the membership in the domain is handled by the solvers themselves
@@ -1070,13 +1130,28 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         if isinstance(dom, RealsClass):
             return real
         return _intersect(real, dom)
-    if isinstance(dom, RealsClass) and polynomial_on_x is not None:
+    # the statements on the unknown with a parameter in their bound beside an inequality (x < r): the
+    # inequality is solved without them, and its solutions are met with their regions by cases on the
+    # parameters (the whole was left unsolved: ConditionSet(x, (r > x) & (x**2 < 4), Reals))
+    bounds: list[Boolean] = [c for c in conjuncts(on_x) if c.free_symbols - {x}]
+    plain_on_x = on_x
+    plain_polynomial = polynomial_on_x
+    if bounds and any(isinstance(a, (Gt, Lt, Ge, Le)) for a in formula.atoms(Relational)) \
+            and all(isinstance(c, (Gt, Ge, Lt, Le)) and (c.free_symbols - {x}) <= facts.real for c in bounds):
+        plain_on_x = and_(*[c for c in conjuncts(on_x) if c not in bounds])
+        plain_polynomial = to_polynomial(plain_on_x, facts.real | {x} if real_unknown else facts.real) \
+            if plain_on_x.free_symbols <= {x} else None
+        for c in bounds:
+            parameters = parameters | (c.free_symbols - {x})
+    else:
+        bounds = []
+    if isinstance(dom, RealsClass) and plain_polynomial is not None:
         # transcendental formulas reduced to polynomial ones through
         # their kernels (exp, log, sin and cos, roots); the parameters
         # carry their assumptions into the polynomial solving and the
         # inversion of the kernels
         facts_ = facts
-        from sympy_extras.solvers.transcendental import solve_transcendental
+        from sympy_extras.solvers.transcendental import restricted_to, solve_transcendental
         # (the parameters which the facts make real are real symbols while the kernels are inverted: the
         # condition for a value of a kernel to be real is written with them, a >= 0 for sqrt(a))
         real_symbols: dict[Basic, Basic] = {}
@@ -1087,18 +1162,33 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
                 real_symbols[parameter] = real_symbol
                 plain_symbols[real_symbol] = parameter
         with_real = to_boolean(formula._xreplace_evaluated(real_symbols))
-        transcendental = attempt(
-            lambda: solve_transcendental(
-                with_real, x,
-                lambda f, v: _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, facts_, Reals)
-                                     ._xreplace_evaluated(real_symbols)),
-                lambda c: _evaluate(normalize(to_boolean(c._xreplace_evaluated(plain_symbols))), facts_)),
-            settings.timeout, native=True)
+        # (the facts without the statements on the unknown, for the formulas solved on the way)
+        # (the parameters which the statements made real stay real)
+        inner_facts = Facts([c for c in facts.conjuncts if x not in c.free_symbols]
+                            + [Contains(p, Reals) for p in _sorted_symbols(parameters) if p in facts.real]) \
+            if bounds else facts
+
+        def solver(f: Boolean, v: Symbol) -> Optional[Set]:
+            return _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, inner_facts, Reals)
+                           ._xreplace_evaluated(real_symbols))
+
+        def decide(c: Boolean) -> Truth:
+            return _decided_condition(c, to_boolean(c._xreplace_evaluated(plain_symbols)), facts_, x)
+
+        transcendental = attempt(lambda: solve_transcendental(with_real, x, solver, decide), settings.timeout,
+                                 native=True)
+        if transcendental is not None and bounds:
+            regions = [to_boolean(c._xreplace_evaluated(real_symbols)) for c in bounds]
+            unrestricted = transcendental
+            transcendental = attempt(lambda: restricted_to(unrestricted, regions, x, solver, decide), settings.timeout,
+                                     native=True)
         if transcendental is not None:
             transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
             # (the statements on the unknown at the solutions with parameters as conditions on them:
             # x*Abs(x) = a under x > 1 and a > 0 was Intersection({sqrt(a)}, Interval.open(1, oo)))
-            return _restrict(transcendental, x, on_x, facts, formula, real=True)
+            return _restrict(transcendental, x, plain_on_x, facts, formula, real=True)
+    if bounds:
+        parameters = formula.free_symbols - {x}
     # the parameters carry their assumptions while the equations are
     # solved; with parameters they are solved over the complex numbers and
     # the membership in the domain is decided afterwards
@@ -1106,7 +1196,11 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
     forward: dict[Basic, Basic] = {}
     back_symbols: dict[Basic, Basic] = {}
     for parameter in _sorted_symbols(parameters):
-        dummy = refiner.dummy_for(parameter)
+        if _silent_on(facts, {parameter}) and not set(parameter.given_assumptions) - {'real', 'commutative'}:
+            # (nothing to ask: the sign of a parameter the facts do not speak of is not decided)
+            dummy = refiner.real_dummy_for(parameter) if parameter in facts.real else None
+        else:
+            dummy = refiner.dummy_for(parameter)
         if dummy is not None:
             forward[parameter] = dummy
             back_symbols[dummy] = parameter
@@ -1144,7 +1238,9 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
     result = _solveset(abstracted, x, solving_domain)
     result = _as_set(result._xreplace_evaluated(back_symbols))
     restricted = _restrict(result, x, condition, facts, formula, real=dom.is_subset(Reals) is True)
-    if not parameters and restricted.has(ConditionSet) and dom.is_subset(Reals) is True:
+    if not parameters and restricted.has(ConditionSet) and dom.is_subset(Reals) is True and on_x.free_symbols <= {x}:
+        # (not beside a statement on the unknown with a parameter in it, which the isolation does not read:
+        # solve(x**2 - 1, x, x > r) was {-1, 1} for every r)
         # no closed form: the real roots are isolated instead
         isolated = attempt(lambda: _isolated(formula, x, facts, dom), settings.timeout, native=True)
         if isolated is not None:

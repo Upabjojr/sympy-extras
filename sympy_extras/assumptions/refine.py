@@ -224,6 +224,13 @@ class _Refiner:
         self._dummies[f] = dummy
         return dummy
 
+    def real_dummy_for(self, f: Symbol) -> Optional[Symbol]:
+        """The dummy of a symbol of which the facts say that it is a
+        real number and nothing else: what :meth:`dummy_for` gives for
+        it, without asking the facts for its sign (each question costs
+        some hundredths of a second, and none is decided)."""
+        return self._dummy(f, {'real': True})
+
     def dummy_for(self, f: Expr) -> Optional[Symbol]:
         """A dummy carrying the properties of ``f`` which follow from the
         facts, or ``None`` when there are none."""

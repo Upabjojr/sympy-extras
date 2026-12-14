@@ -18,20 +18,22 @@ from fractions import Fraction
 from typing import Callable
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
-from sympy_extras.core.relational import Ge, Gt, Le, Lt
+from sympy_extras.core.relational import Ge, Gt, Le, Lt, Ne, eq
 from sympy_extras.functions import Abs, max_, min_
 from sympy_extras.sets import Reals
-from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import Intersection, Set, interval
-from sympy_extras.solvers.transcendental import interval_cases
+from sympy_extras.sets.conditionset import ConditionSet, condition_set
+from sympy_extras.sets.sets import Intersection, Set, finite_set, interval, union
+from sympy_extras.solvers.tests._grid import members
+from sympy_extras.solvers.transcendental import _tidy, alternatives, interval_cases, truth_alone
 
 x, a = Symbol('x'), Symbol('a')
 r = Symbol('r', real=True)
 
-_POINTS = [Fraction(k, 4) for k in range(-24, 25)]
+_POINTS = sorted(set(
+    [Fraction(k, 4) for k in range(-24, 25)]))
 _VALUES = [Fraction(k, 2) for k in range(-8, 9)] + [Fraction(1, 3), Fraction(-7, 3), Fraction(9, 4)]
 
 _OPERATORS: dict[str, Callable[[Fraction, Fraction], bool]] = {
@@ -42,12 +44,6 @@ def _rational(value: Fraction) -> Rational:
     return Rational(value.numerator, value.denominator)
 
 
-def _member(solutions: Set, point: Fraction) -> bool:
-    inside = solutions.contains(_rational(point))
-    assert isinstance(inside, (BooleanTrue, BooleanFalse)), (solutions, point, inside)
-    return isinstance(inside, BooleanTrue)
-
-
 def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], bool]) -> None:
     """The set at each value of the parameter is the set of the points
     at which ``holds(point, value)``."""
@@ -56,8 +52,9 @@ def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], 
     for value in _VALUES:
         at_value = found.subs(parameter, _rational(value))
         assert isinstance(at_value, Set), (found, value)
-        for point in _POINTS:
-            assert _member(at_value, point) == holds(point, value), (found, value, at_value, point)
+        # (the membership of the sorted points by bisection on the ends of the intervals, exactly: see _grid)
+        for point, inside in zip(_POINTS, members(at_value, _POINTS)):
+            assert inside == holds(point, value), (found, value, at_value, point)
 
 
 _INEQUALITIES: list[tuple[Callable[[Symbol], Expr], Callable[[Fraction], Fraction]]] = [
@@ -107,11 +104,52 @@ def test_interval_cases() -> None:
     # an interval which is empty wherever its condition holds is left out
     cases = interval_cases(Intersection(interval(1, 2), interval(r, r + 5)))
     for value in _VALUES:
-        at_value = [(condition.subs(r, _rational(value)), members.subs(r, _rational(value))) for condition, members in cases]
-        sets = [members for condition, members in at_value if isinstance(condition, BooleanTrue)]
+        at_value = [(condition.subs(r, _rational(value)), piece.subs(r, _rational(value))) for condition, piece in cases]
         assert all(isinstance(condition, (BooleanTrue, BooleanFalse)) for condition, _ in at_value)
-        for point in _POINTS:
-            inside = any(isinstance(members, Set) and _member(members, point) for members in sets)
-            assert inside == (1 <= point <= 2 and value <= point <= value + 5), (cases, value, point)
+        inside = [members(piece, _POINTS) for condition, piece in at_value
+                  if isinstance(condition, BooleanTrue) and isinstance(piece, Set)]
+        for index, point in enumerate(_POINTS):
+            assert any(row[index] for row in inside) == (1 <= point <= 2 and value <= point <= value + 5), \
+                (cases, value, point)
     # another set as it is
     assert interval_cases(Reals) == [(BooleanTrue(), Reals)]
+
+
+def test_conditions_on_one_parameter_as_intervals() -> None:
+    # a condition whose solution set is a union of intervals and points was left as it was, and so was
+    # one with a bound which is not a rational number (the end of a condition solved before)
+    half = Rational(1, 2)
+    root = Rational(3, 2) - sqrt(17)/2
+    assert _tidy((r >= 0) & (-r**2 + r <= 0)) == (eq(r, 0) | (r >= 1))
+    assert _tidy((r > -3) & (r > root)) == (r > root)
+    assert _tidy((r <= 0) & (r < -sqrt(2))) == (r < -sqrt(2))
+    assert _tidy((r > 0) & (r - sqrt(2) >= 0) & (r - 2 <= 0)) == ((r <= 2) & (r >= sqrt(2)))
+    assert _tidy((r > 1) & (r < sqrt(2)) & (r > 5)) == BooleanFalse()
+    # the points which a condition leaves out stay inequations: Ne(a, 0) is not (a < 0) | (a > 0)
+    assert _tidy(Ne(r, 0)) == Ne(r, 0)
+    assert _tidy(Ne(r**2, 1) & (r > -3)) == ((r > -3) & Ne(r, -1) & Ne(r, 1))
+    assert sorted(alternatives(_tidy(r**2 - 4 > 0)), key=str) == [r < -2, r > 2]
+    assert truth_alone(r**2 + 1 > 0) == (True, True)
+    assert truth_alone((r > 1) & (r < sqrt(2)) & (r > 5)) == (True, False)
+    assert truth_alone((r > 1) & (r < sqrt(2))) == (True, None)
+    # (not decided by solving: another parameter, a symbol with a sign)
+    assert truth_alone((r > 1) & (a < 2)) == (False, None)
+    assert truth_alone(Symbol('p', positive=True) - 1 > 0) == (False, None)
+    conditions: list[Boolean] = [
+        (r >= 0) & (-r**2 + r <= 0), (r > -3) & (r > root), (r**2 > 2) | eq(r, half), Ne(r**2, 1) & (r > -3),
+        ((r >= -Rational(1, 4)) & (r < 0)) | ((r > 0) & (r < sqrt(3))), (r**2 - 2 >= 0) & (r <= sqrt(5)) & Ne(r, 2),
+        (r > 0) & (r - 2 <= 0) & (((r < 0) & (r + Rational(1, 4) >= 0)) | ((r > 0) & (r - sqrt(2) < 0))),
+    ]
+    for condition in conditions:
+        tidied = _tidy(condition)
+        assert tidied != condition, condition
+        for value in _VALUES + [Fraction(141, 100), Fraction(142, 100), Fraction(-141, 100), Fraction(-142, 100),
+                                Fraction(173, 100), Fraction(174, 100), Fraction(223, 100), Fraction(224, 100),
+                                Fraction(-56, 100), Fraction(-57, 100)]:
+            assert tidied.subs(r, _rational(value)) == condition.subs(r, _rational(value)), (condition, tidied, value)
+    # the alternatives of a condition are conditions of their own in an answer, an inequation stays one
+    assert solve(x**2 - r*x + 1 < 0, x, domain=Reals) == union(
+        condition_set(x, r > 2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)),
+        condition_set(x, r < -2, interval(r/2 - sqrt(r**2/4 - 1), r/2 + sqrt(r**2/4 - 1), True, True)))
+    b = Symbol('b')
+    assert solve(eq(a*x, b), x, domain=Reals) == condition_set(x, Ne(a, 0), finite_set(b/a))

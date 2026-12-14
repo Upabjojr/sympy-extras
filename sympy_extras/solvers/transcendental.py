@@ -83,6 +83,7 @@ Union(ImageSet(Lambda(_k, 2*_k*pi), Integers), ImageSet(Lambda(_k, 2*_k*pi + pi/
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import Callable, Final, Optional
 
 from sympy_extras._timeout import attempt
@@ -117,7 +118,8 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
     RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
 
-__all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases']
+__all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
+           'restricted_to', 'truth_alone', 'alternatives']
 
 #: solves a formula, polynomial in the given variable, for it (``None``
 #: when it cannot)
@@ -1016,9 +1018,346 @@ def _quadratic_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     except ValueError:
         return None
     found: list[Set] = []
+    for whole, members in pieces:
+        # (a condition which is a union of intervals of the parameter, r**2/4 - 1 > 0, one by one)
+        for condition in alternatives(whole):
+            truth = ctx.truth(condition)
+            if truth is False or isinstance(members, EmptySetClass):
+                continue
+            found.append(members if truth is True else condition_set(x, condition, members))
+    return union(*found) if found else EmptySet
+
+
+_FLIPPED: Final[dict[str, str]] = {'<': '>', '<=': '>=', '>': '<', '>=': '<='}
+
+
+def _half_line(op: str, bound: Expr) -> Set:
+    """The real ``x`` with ``x op bound``."""
+    if op in ('>', '>='):
+        return interval(bound, oo, op == '>', True)
+    return interval(NegativeInfinity(), bound, True, op == '<')
+
+
+def alternatives(condition: Boolean) -> list[Boolean]:
+    """The conditions of which a condition on the parameters is the
+    disjunction: each is a condition of its own in the answers (``r >
+    2`` and ``r < -2`` for ``(r > 2) | (r < -2)``)."""
+    return [_boolean(c) for c in condition.args] if isinstance(condition, Or) else [condition]
+
+
+def _parameter_on_the_left(condition: Boolean) -> Boolean:
+    """``r >= 2`` for ``2 <= r``."""
+    turned = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
+    return _map_atoms(condition, lambda a: _relation(turned[a.rel_op], a.rhs, a.lhs)
+                      if a.lhs.is_number and not a.rhs.is_number else a)
+
+
+@lru_cache(maxsize=2048)
+def _solved_condition(condition: Boolean, parameter: Symbol) -> Set:
+    """The solution set in the real parameter of a condition made of
+    polynomial relations with rational coefficients in it, in radicals
+    (kept: the same conditions are met again and again, in the cases of
+    one inequality and from one inequality to the next)."""
+    return in_radicals(solution_set(condition, parameter))
+
+
+def truth_alone(condition: Boolean) -> tuple[bool, Truth]:
+    """Whether a condition on the parameters is decided by solving it
+    (polynomial relations with rational coefficients in one parameter,
+    a real symbol without another flag, and bounds of it by real
+    algebraic numbers: :func:`_tidy`), and then whether it holds:
+    ``True`` or ``False`` for every value of the parameter, ``None``
+    when it holds at some values and fails at others. No assumption on
+    the parameter is read: for the conditions which the assumptions say
+    nothing about, which were asked of them at 0.1 s each."""
+    if isinstance(condition, BooleanTrue):
+        return True, True
+    if isinstance(condition, BooleanFalse):
+        return True, False
+    symbols = condition.free_symbols
+    if len(symbols) != 1 or not _relations_only(condition):
+        return False, None
+    parameter = next(iter(symbols))
+    if parameter.is_real is not True or set(parameter.given_assumptions) - {'real', 'commutative'}:
+        return False, None
+    # (with the bounds which are not rational numbers, the ends of the conditions tidied before)
+    tidied = _tidy(condition)
+    if isinstance(tidied, BooleanTrue):
+        return True, True
+    if isinstance(tidied, BooleanFalse):
+        return True, False
+    if tidied is condition:
+        return False, None
+    return True, None
+
+
+def _condition_parts(condition: Boolean) -> list[Boolean]:
+    """A condition on the parameters as conditions which exclude each
+    other and whose disjunction it is: for polynomial relations with
+    rational coefficients in one real parameter, the relations of the
+    intervals and the equations of the points of its solution set
+    (``[r < -2, r > 2]`` for ``r**2 - 4 > 0``, ``[]`` for a
+    contradiction); the condition itself otherwise."""
+    if isinstance(condition, BooleanTrue):
+        return [true]
+    if isinstance(condition, BooleanFalse):
+        return []
+    symbols = condition.free_symbols
+    if len(symbols) != 1 or not _relations_only(condition):
+        return [condition]
+    parameter = next(iter(symbols))
+    if parameter.is_real is not True or not _polynomial(condition, parameter):
+        return [condition]
+    solved = _solved_condition(condition, parameter)
+    parts: list[Boolean] = []
+    for member in (solved.args if isinstance(solved, SetUnion) else (solved,)):
+        if isinstance(member, EmptySetClass):
+            continue
+        if isinstance(member, RealsClass):
+            parts.append(true)
+        elif isinstance(member, FiniteSet):
+            parts.extend(eq(parameter, as_expr(e)) for e in member.args)
+        elif isinstance(member, Interval):
+            parts.append(_parameter_on_the_left(member.as_relational(parameter)))
+        else:
+            return [condition]
+    return parts
+
+
+def _sign_parts(op: str, e: Expr) -> list[Boolean]:
+    """The parts (:func:`_condition_parts`) of the condition ``e op 0``
+    on the parameters."""
+    return _condition_parts(_parameter_statement(_relation(op, e, Integer(0))))
+
+
+def _both(first: Boolean, second: Boolean) -> list[Boolean]:
+    """The parts of a conjunction of two conditions on the parameters."""
+    if isinstance(first, BooleanTrue):
+        return _condition_parts(second)
+    if isinstance(second, BooleanTrue):
+        return _condition_parts(first)
+    return _condition_parts(and_(first, second))
+
+
+def _real_zeros(e: Expr) -> Optional[tuple[Symbol, list[Expr]]]:
+    """The parameter and its real values at which ``e`` vanishes, for a
+    polynomial with rational coefficients in one real parameter whose
+    real roots are written in radicals; ``None`` for another
+    expression."""
+    symbols = e.free_symbols
+    if len(symbols) != 1:
+        return None
+    parameter = next(iter(symbols))
+    equation = eq(e, Integer(0))
+    if parameter.is_real is not True or not isinstance(equation, Relational) or not _polynomial(equation, parameter):
+        return None
+    solved = in_radicals(solution_set(equation, parameter))
+    if isinstance(solved, EmptySetClass):
+        return parameter, []
+    if not isinstance(solved, FiniteSet):
+        return None
+    zeros = [as_expr(v) for v in solved.args]
+    if any(v.free_symbols or v.is_real is not True or not v.is_algebraic for v in zeros):
+        return None
+    return parameter, zeros
+
+
+def _at_zeros(e: Expr, others: list[Expr]) -> Optional[list[tuple[Boolean, list[Expr]]]]:
+    """The cases in which ``e`` vanishes with the other expressions
+    there: at each real zero ``v`` of ``e`` in its one parameter ``p``
+    the condition ``Eq(p, v)`` and the others at ``p = v``
+    (:func:`_real_zeros`); the condition ``Eq(e, 0)`` and the others as
+    they are otherwise. ``None`` when a value there is not a real
+    number."""
+    zeros = _real_zeros(e)
+    if zeros is None:
+        vanishing = _parameter_statement(_relation('==', e, Integer(0)))
+        return [(vanishing, others)] if vanishing is not false else []
+    parameter, values = zeros
+    cases: list[tuple[Boolean, list[Expr]]] = []
+    for value in values:
+        try:
+            there = [as_expr(o.subs(parameter, value)) for o in others]
+        except (TypeError, ValueError):
+            return None
+        if any(o.is_real is not True for o in there):
+            return None
+        cases.append((eq(parameter, value), there))
+    return cases
+
+
+def _linear_pieces(b: Expr, c: Expr, op: str, under: Boolean) -> Optional[list[tuple[Boolean, Set]]]:
+    """The real ``x`` with ``b*x + c op 0`` as sets under conditions on
+    the parameters which exclude each other, each joined with the
+    condition ``under``: the half-line from ``-c/b`` on the side which
+    the sign of ``b`` tells, and where ``b = 0`` the real line under
+    ``c op 0``."""
+    pieces: list[tuple[Boolean, Set]] = []
+    if b != 0:
+        bound = cancel(-c/b)
+        for positive in _sign_parts('>', b):
+            pieces.extend((where, _half_line(op, bound)) for where in _both(under, positive))
+        for negative in _sign_parts('<', b):
+            pieces.extend((where, _half_line(_FLIPPED[op], bound)) for where in _both(under, negative))
+    at_zero = _at_zeros(b, [c])
+    if at_zero is None:
+        return None
+    for vanishing, there in at_zero:
+        for where in _both(under, vanishing):
+            for holds in _sign_parts(op, there[0]):
+                pieces.extend((both, Reals) for both in _both(where, holds))
+    return pieces
+
+
+def _quadratic_pieces(a: Expr, b: Expr, c: Expr, op: str) -> Optional[list[tuple[Boolean, Set]]]:
+    """The real ``x`` with ``a*x**2 + b*x + c op 0`` as sets under
+    conditions on the parameters which exclude each other, by cases on
+    the signs of ``a`` and of the discriminant ``d = b**2 - 4*a*c``:
+    where ``a > 0`` the polynomial is negative between the roots ``(-b
+    - sqrt(d))/(2*a)`` and ``(-b + sqrt(d))/(2*a)`` for ``d > 0`` and
+    nowhere otherwise, and vanishes at ``-b/(2*a)`` for ``d = 0``;
+    where ``a < 0`` the roots are in the other order and the polynomial
+    is positive between them; where ``a = 0`` the inequality is linear
+    (:func:`_linear_pieces`). A discriminant which is the square of a
+    polynomial ``q`` gives the roots ``(-b - q)/(2*a)`` and ``(-b +
+    q)/(2*a)``, ordered by the signs of ``q`` and ``a``."""
+    two, half = Integer(2), Rational(1, 2)
+    d = expand(b**2 - 4*a*c)
+    parameters = sorted(a.free_symbols | b.free_symbols | c.free_symbols, key=lambda s: s.name)
+    q = _polynomial_square_root(d)
+    # the conditions under which there are two roots, with the nonnegative root of the discriminant
+    roots: list[tuple[Boolean, Expr]]
+    double: list[Boolean]
+    none: list[Boolean]
+    if q is not None:
+        roots = [(where, q) for where in _sign_parts('>', q)] + [(where, -q) for where in _sign_parts('<', q)]
+        double, none = _sign_parts('==', q), []
+    else:
+        roots = [(where, pow(d, half)) for where in _sign_parts('>', d)]
+        double, none = _sign_parts('==', d), _sign_parts('<', d)
+    below, above = NegativeInfinity(), oo
+    middle = cancel(-b/(two*a))
+    pieces: list[tuple[Boolean, Set]] = []
+    for positive in (True, False):
+        # (a*x**2 + b*x + c op 0 is x**2 + (b/a)*x + c/a op 0 with the inequality turned for a < 0)
+        turned = op if positive else _FLIPPED[op]
+        for lead in _sign_parts('>' if positive else '<', a):
+            for where, root in roots:
+                if positive:
+                    low, high = (-b - root)/(two*a), (-b + root)/(two*a)
+                else:
+                    low, high = (-b + root)/(two*a), (-b - root)/(two*a)
+                if root.is_polynomial(*parameters):
+                    low, high = cancel(low), cancel(high)
+                members: Set
+                if turned == '<':
+                    members = interval(low, high, True, True)
+                elif turned == '<=':
+                    members = interval(low, high)
+                elif turned == '>':
+                    members = union(interval(below, low, True, True), interval(high, above, True, True))
+                else:
+                    members = union(interval(below, low, True, False), interval(high, above, False, True))
+                pieces.extend((both, members) for both in _both(lead, where))
+            for where in double:
+                if turned == '<=':
+                    members = finite_set(middle)
+                elif turned == '>':
+                    members = union(interval(below, middle, True, True), interval(middle, above, True, True))
+                elif turned == '>=':
+                    members = Reals
+                else:
+                    continue
+                pieces.extend((both, members) for both in _both(lead, where))
+            if turned in ('>', '>='):
+                for where in none:
+                    pieces.extend((both, Reals) for both in _both(lead, where))
+    at_zero = _at_zeros(a, [b, c])
+    if at_zero is None:
+        return None
+    for vanishing, there in at_zero:
+        linear = _linear_pieces(there[0], there[1], op, vanishing)
+        if linear is None:
+            return None
+        pieces.extend(linear)
+    return pieces
+
+
+def _merged_pieces(pieces: list[tuple[Boolean, Set]]) -> list[tuple[Boolean, Set]]:
+    """Sets under conditions on the parameters which exclude each
+    other, those under ``Eq(parameter, value)`` written at that value,
+    and the conditions of equal sets joined where their disjunction is
+    one interval of the parameter (the real line under ``r <= 0`` for
+    the real line under ``r < 0`` and under ``Eq(r, 0)``)."""
+    written: list[tuple[Boolean, Set]] = []
     for condition, members in pieces:
+        at_value = _parameter_value(condition)
+        if at_value is not None:
+            try:
+                members = _set(members.subs(at_value[0], at_value[1]))
+            except (TypeError, ValueError):
+                pass
+        # (the intervals of a union one by one: one of them may be the same under several conditions)
+        for part in (members.args if isinstance(members, SetUnion) else (members,)):
+            if not isinstance(part, EmptySetClass):
+                written.append((condition, _set(part)))
+    merged: list[tuple[Boolean, Set]] = []
+    while written:
+        condition, members = written.pop(0)
+        changed = True
+        while changed:
+            changed = False
+            for index, (other, others) in enumerate(written):
+                if others != members:
+                    continue
+                joined = _condition_parts(or_(condition, other))
+                if len(joined) == 1 and not isinstance(joined[0], Or):
+                    condition = joined[0]
+                    del written[index]
+                    changed = True
+                    break
+        merged.append((condition, members))
+    return merged
+
+
+def _parametric_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality which is linear or quadratic
+    in ``x`` with a leading coefficient which depends on the
+    parameters, the coefficients polynomials in real parameters: by
+    cases on the sign of the leading coefficient (where it vanishes the
+    inequality of the lower degree is solved, at each value of the
+    parameter when it is one parameter) and of the discriminant, each
+    boundary a case of its own (:func:`_quadratic_pieces`,
+    :func:`_linear_pieces`); so is one with a number for leading
+    coefficient and parameters in the others which
+    :func:`_quadratic_inequality` leaves. ``None`` for another formula. (These were
+    left unsolved: ``r*x < 1`` was ``ConditionSet(x, r*x < 1, Reals)``,
+    and so were ``r*x**2 - 1 < 0`` and ``(r - 1)*x**2 + r*x + 1 >
+    0``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    coefficients = _coefficients(formula.lhs - formula.rhs, x)
+    if coefficients is None or set(coefficients) - {0, 1, 2} or not (set(coefficients) & {1, 2}):
+        return None
+    degree = max(coefficients)
+    zero = Integer(0)
+    a, b, c = coefficients.get(2, zero), coefficients.get(1, zero), coefficients.get(0, zero)
+    parameters = sorted(a.free_symbols | b.free_symbols | c.free_symbols, key=lambda s: s.name)
+    # (a leading coefficient which is a number too, where the inequality is not solved before: x > r**2
+    # beside a statement on the unknown, (x + r)**2 > 0, of which the discriminant is zero for every r)
+    if not parameters or any(e.is_real is not True or not e.is_polynomial(*parameters) for e in (a, b, c)):
+        return None
+    try:
+        pieces = _quadratic_pieces(a, b, c, formula.rel_op) if degree == 2 \
+            else _linear_pieces(b, c, formula.rel_op, true)
+    except ValueError:
+        return None
+    if pieces is None:
+        return None
+    found: list[Set] = []
+    for condition, members in _merged_pieces(pieces):
         truth = ctx.truth(condition)
-        if truth is False or isinstance(members, EmptySetClass):
+        if truth is False:
             continue
         found.append(members if truth is True else condition_set(x, condition, members))
     return union(*found) if found else EmptySet
@@ -1043,6 +1382,9 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         quadratic = _quadratic_inequality(formula, x, ctx)
         if quadratic is not None:
             return quadratic
+        parametric = _parametric_inequality(formula, x, ctx)
+        if parametric is not None:
+            return parametric
         if ctx.solver is not None:
             return ctx.solver(formula, x)
         if isinstance(formula, Relational):
@@ -1219,6 +1561,8 @@ def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
 
 def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     found = _quadratic_inequality(formula, x, ctx)
+    if found is None:
+        found = _parametric_inequality(formula, x, ctx)
     if found is None:
         found = _solve_reduced(formula, x, ctx)
     if found is None:
@@ -1826,6 +2170,57 @@ def _at_element(region: Boolean, x: Symbol, e: Expr, real: bool) -> Boolean:
     return and_(sign_statement(e, 'real'), inside) if real else inside
 
 
+def _bound_interval(c: Basic, parameter: Symbol) -> Optional[Set]:
+    """The half-line (or the point) of a relation between the parameter
+    and a real number which is not a rational one, the relation linear
+    in the parameter with a rational coefficient (``r > 3/2 -
+    sqrt(17)/2``, ``r - IndexedRoot(r**3 - r - 1, r, 0) >= 0``);
+    ``None`` for another relation."""
+    if not isinstance(c, Relational) or c.rel_op not in ('<', '<=', '>', '>=', '=='):
+        return None
+    coefficients = _coefficients(c.lhs - c.rhs, parameter)
+    if coefficients is None or set(coefficients) - {0, 1} or 1 not in coefficients:
+        return None
+    slope, constant = coefficients[1], coefficients.get(0, Integer(0))
+    if not isinstance(slope, Rational) or constant.free_symbols or constant.is_real is not True \
+            or constant.is_rational is True:
+        return None
+    bound = -constant/slope
+    if c.rel_op == '==':
+        return finite_set(bound)
+    return _half_line(c.rel_op if slope.is_positive is True else _FLIPPED[c.rel_op], bound)
+
+
+def _condition_set(condition: Boolean, parameter: Symbol) -> Optional[Set]:
+    """The set of the real values of the parameter at which a condition
+    holds: for polynomial relations with rational coefficients their
+    solution set, for a bound by a real number which is not rational its
+    half-line (:func:`_bound_interval`: the ends of conditions solved
+    before), for conjunctions and disjunctions of these the intersection
+    and the union. ``None`` for another condition, or where the ends
+    are not compared."""
+    if isinstance(condition, BooleanTrue):
+        return Reals
+    if isinstance(condition, BooleanFalse):
+        return EmptySet
+    if _polynomial(condition, parameter):
+        return _solved_condition(condition, parameter)
+    found: Optional[Set]
+    if isinstance(condition, (And, Or)):
+        members: list[Set] = []
+        for c in condition.args:
+            member = _condition_set(_boolean(c), parameter)
+            if member is None:
+                return None
+            members.append(member)
+        found = intersection(*members) if isinstance(condition, And) else union(*members)
+    else:
+        found = _bound_interval(condition, parameter)
+    if found is None or found.has(Intersection) or found.has(ConditionSet):
+        return None
+    return found
+
+
 def _tidy(condition: Boolean) -> Boolean:
     """A condition on one real parameter made of polynomial relations
     with rational coefficients as the relations of its solution set
@@ -1855,22 +2250,47 @@ def _tidy(condition: Boolean) -> Boolean:
     if len(symbols) != 1 or not _relations_only(rest):
         return condition
     parameter = next(iter(symbols))
-    if parameter.is_real is not True or not _polynomial(rest, parameter):
+    if parameter.is_real is not True:
         return condition
-    solved = in_radicals(solution_set(rest, parameter))
-    tidied: Boolean
+    # (with the bounds which are not rational numbers, the ends of conditions tidied before: (r > -3) &
+    # (r > 3/2 - sqrt(17)/2) was left so)
+    found = _condition_set(rest, parameter)
+    if found is None:
+        return condition
+    solved = found
     if isinstance(solved, EmptySetClass):
         return false
-    if isinstance(solved, RealsClass):
-        tidied = true
-    elif isinstance(solved, (Interval, FiniteSet)):
-        tidied = solved.as_relational(parameter)
-    else:
-        return condition
+    # (a union of intervals and points as the disjunction of their relations: Eq(a, 0) | (a >= 1) for
+    # (a >= 0) & (-a**2 + a <= 0), which was left as it was)
+    members: list[Boolean] = []
+    pieces = [_set(member) for member in (solved.args if isinstance(solved, SetUnion) else (solved,))]
+    index = 0
+    while index < len(pieces):
+        member = pieces[index]
+        index += 1
+        if isinstance(member, RealsClass):
+            members.append(true)
+        elif isinstance(member, Interval):
+            # (intervals which meet at an end which neither holds are one interval without the point:
+            # Ne(a, 0) for (a < 0) | (a > 0))
+            start, left_open, end, right_open = member.start, member.left_open, member.end, member.right_open
+            holes: list[Expr] = []
+            while index < len(pieces) and right_open:
+                following = pieces[index]
+                if not isinstance(following, Interval) or following.start != end or not following.left_open:
+                    break
+                holes.append(end)
+                end, right_open = following.end, following.right_open
+                index += 1
+            whole = interval(start, end, left_open, right_open)
+            members.append(and_(true if isinstance(whole, RealsClass) else whole.as_relational(parameter),
+                                *[ne(parameter, hole) for hole in holes]))
+        elif isinstance(member, FiniteSet):
+            members.append(member.as_relational(parameter))
+        else:
+            return condition
     # the parameter on the left: r >= 2 for 2 <= r
-    turned = {'<': '>', '<=': '>=', '>': '<', '>=': '<=', '==': '==', '!=': '!='}
-    tidied = _map_atoms(tidied, lambda a: _relation(turned[a.rel_op], a.rhs, a.lhs)
-                        if a.lhs.is_number and not a.rhs.is_number else a)
+    tidied = _parameter_on_the_left(or_(*members))
     return and_(*real, _boolean(tidied.xreplace(back)))
 
 
@@ -1990,22 +2410,36 @@ def interval_cases(s: Set) -> list[tuple[Boolean, Set]]:
             members = interval(start, end, left_open, right_open)
         except ValueError:
             return [(true, s)]
-        condition = _tidy(condition)
-        if isinstance(members, EmptySetClass) or condition is false:
+        if isinstance(members, EmptySetClass):
             continue
-        if start.is_infinite is not True and end.is_infinite is not True and condition is not true:
-            # an interval which is empty wherever its condition holds: (1, -a) under a > 0
-            ordered = _relation('<=' if not (left_open or right_open) else '<', start, end)
-            conjunction = and_(condition, _parameter_statement(ordered))
-            nonempty = _tidy(conjunction)
-            if nonempty is false:
+        for alternative in alternatives(_tidy(condition)):
+            if alternative is false:
                 continue
-            if nonempty is not conjunction:
-                # where the interval is not empty, when this is a plain condition on the parameter: r > 0
-                # for [1, sqrt(r + 1)) under r >= -1
-                condition = nonempty
-        found.append((condition, members))
+            for nonempty in alternatives(_where_not_empty(alternative, members)):
+                if nonempty is not false:
+                    found.append((nonempty, members))
     return found
+
+
+def _where_not_empty(condition: Boolean, members: Set) -> Boolean:
+    """A condition on the parameters joined with the statement that the
+    interval ``members`` is not empty, where the two together are a
+    plain condition on the parameter (``r > 0`` for ``[1, sqrt(r + 1))``
+    under ``r >= -1``; ``false`` for an interval which is empty wherever
+    its condition holds, ``(1, -a)`` under ``a > 0``). The condition
+    itself for another set, for an interval with an infinite end or
+    without a condition, and where the two are not written so."""
+    if not isinstance(members, Interval) or isinstance(condition, (BooleanTrue, BooleanFalse)):
+        return condition
+    start, end = members.start, members.end
+    if start.is_infinite is True or end.is_infinite is True or not (start.free_symbols or end.free_symbols):
+        return condition
+    ordered = _relation('<=' if not (members.left_open or members.right_open) else '<', start, end)
+    conjunction = and_(condition, _parameter_statement(ordered))
+    nonempty = _tidy(conjunction)
+    if nonempty is false:
+        return false
+    return condition if nonempty is conjunction else nonempty
 
 
 def _parameter_value(condition: Boolean) -> Optional[tuple[Symbol, Expr]]:
@@ -2048,21 +2482,45 @@ def _by_cases(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         if inside is None:
             return None
         found.extend(inside)
+    return _assembled(found, x, ctx)
+
+
+def _assembled(found: list[tuple[Boolean, Set]], x: Symbol, ctx: _Context) -> Set:
+    """The union of sets under conditions on the parameters: the
+    conditions tidied and decided, a set under ``Eq(parameter, value)``
+    written at that value, each interval under the condition that it is
+    not empty, the sets of one condition together."""
     kept: list[tuple[Boolean, Set]] = []
-    for condition, members in found:
-        condition = _tidy(condition)
-        truth = ctx.truth(condition)
-        if truth is False or isinstance(members, EmptySetClass):
-            continue
-        if truth is True:
-            condition = true
+
+    def keep(condition: Boolean, members: Set) -> None:
         at_value = _parameter_value(condition)
         if at_value is not None:
             try:
                 members = _set(members.subs(at_value[0], at_value[1]))
             except (TypeError, ValueError):
                 pass
-        kept.append((condition, members))
+        if not isinstance(members, EmptySetClass):
+            kept.append((condition, members))
+
+    for whole, members in found:
+        if isinstance(members, EmptySetClass):
+            continue
+        tidied = _tidy(whole)
+        # (the intervals and the points of a condition which is a union of them one by one)
+        for alternative in alternatives(tidied):
+            condition = alternative
+            truth = ctx.truth(condition)
+            if truth is False:
+                continue
+            if truth is True:
+                condition = true
+            # (each interval under the condition that it is not empty, where this is a plain one: [0, 1/2
+            # - sqrt(a + 1/4)) under (a > -1/4) & (a < 0), which was left under a > -1/4, empty for a >= 0)
+            for part in (members.args if isinstance(members, SetUnion) else (members,)):
+                where = _where_not_empty(condition, _set(part))
+                for nonempty in alternatives(where):
+                    if nonempty is not false:
+                        keep(nonempty, _set(part))
     # a solution at one value of a parameter which another one gives there too: -sqrt(r) at r = 0
     # beside sqrt(r) for r >= 0
     results = [(condition, members) for index, (condition, members) in enumerate(kept)
@@ -2073,6 +2531,39 @@ def _by_cases(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
             conditions.append(condition)
     return union(*[condition_set(x, condition, union(*[members for c, members in results if c == condition]))
                    for condition in conditions]) if conditions else EmptySet
+
+
+def restricted_to(solved: Set, regions: list[Boolean], x: Symbol, solver: Optional[Solver] = None,
+                  decide: Optional[Decider] = None) -> Optional[Set]:
+    """The part of a set of real solutions inside regions of the real
+    line which depend on the parameters (the statements ``x > a``, ``x
+    <= 2*a`` on the unknown beside an inequality), as sets under
+    conditions on the parameters: an element of a finite set under the
+    condition that it is in each region, an interval met with each
+    region by cases on the order of the ends. ``None`` when a region is
+    not solved or a part is not written so. (An inequality under such a
+    statement was left unsolved: ``solve(x**2 < 4, x, x < r,
+    domain=Reals)`` was ``ConditionSet(x, (r > x) & (x**2 < 4),
+    Reals)``.)
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.sets.sets import Interval
+    >>> from sympy_extras.solvers.transcendental import restricted_to
+    >>> x, r = Symbol('x'), Symbol('r', real=True)
+    >>> restricted_to(Interval(-2, 2), [x < r], x)
+    Union(ConditionSet(x, (r <= 2) & (r > -2), Interval.Ropen(-2, r)), ConditionSet(x, r > 2, Interval(-2, 2)))
+    """
+    ctx = _Context(solver, decide, 0)
+    pieces: list[tuple[Boolean, Set]] = [(true, solved)]
+    for region in regions:
+        inside: list[tuple[Boolean, Set]] = []
+        for condition, members in pieces:
+            within = _within(members, region, x, ctx)
+            if within is None:
+                return None
+            inside.extend((and_(condition, where), part) for where, part in within)
+        pieces = inside
+    return _assembled(pieces, x, ctx)
 
 
 def _repeated(condition: Boolean, members: Set, others: list[tuple[Boolean, Set]]) -> bool:

@@ -1146,6 +1146,20 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if two_roots is not None:
         # (two roots of real bases: sqrt(r) - sqrt(r + 1) < 0, of the ends of two intervals)
         return two_roots
+    over = _over_real_denominator(rest) if c == 1 else None
+    if over is not None:
+        # an expression which is not known to be real over a real denominator (the root (-b + sqrt(d))/(2*a)
+        # of a quadratic with the parameter in its leading coefficient, compared with the end of a
+        # region): a number where the denominator is not zero, with the sign of the numerator where the
+        # denominator is positive and the opposite one where it is negative (it was written on the real
+        # and imaginary parts of the quotient)
+        numerator, denominator = over
+        defined = to_boolean(Ne(denominator, zero))
+        if op in ('real', 'nonzero'):
+            return and_(defined, sign_statement(numerator, op))
+        turned = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+        return or_(and_(_compared('>', denominator), sign_statement(numerator, op)),
+                   and_(_compared('<', denominator), sign_statement(numerator, turned)))
     real = eq(_part(rest, True), zero)
     if op == 'real':
         return real
@@ -1198,6 +1212,24 @@ def _real_quotient(e: Expr) -> Optional[tuple[Expr, Expr]]:
     return numerator, denominator
 
 
+def _over_real_denominator(e: Expr) -> Optional[tuple[Expr, Expr]]:
+    """The numerator and the denominator of ``e`` over a common
+    denominator, for a denominator which is a polynomial in real symbols
+    (not a number) and a numerator without a denominator of its own;
+    ``None`` otherwise."""
+    if not e.free_symbols or any(symbol.is_real is not True for symbol in e.free_symbols):
+        return None
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(together(e))
+    symbols = sorted(denominator.free_symbols, key=lambda symbol: symbol.name)
+    if not symbols or denominator.is_real is not True or not denominator.is_polynomial(*symbols):
+        return None
+    if fraction(together(numerator))[1] != _ONE:
+        return None
+    return numerator, denominator
+
+
 def _root_term(term: Expr) -> Optional[tuple[bool, Expr, Expr, int]]:
     """A real number of known sign times a principal root ``w**(1/n)``:
     whether the number is negative, the number, ``w`` and ``n``;
@@ -1229,13 +1261,15 @@ def _square_root_compared(e: Expr, op: str) -> Optional[Boolean]:
     both are real numbers (and the sum is zero where both bases are
     negative and the terms cancel). ``None`` for another expression or
     another ``op``."""
-    if not isinstance(e, Add) or len(e.args) != 2 or op not in ('>', '>=', '<', '<='):
+    if not isinstance(e, Add) or op not in ('>', '>=', '<', '<='):
         return None
     flipped = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}
-    first, second = _expr(e.args[0]), _expr(e.args[1])
-    roots = [(_root_term(first), second), (_root_term(second), first)]
+    terms = [_expr(t) for t in e.args]
+    # (the root beside a sum of several terms too: -sqrt(a) - a + 1 < 0, of the candidate -sqrt(a) under
+    # the statement x < a - 1, was written on atan2(im(a), re(a))/2)
+    roots = [(_root_term(t), add(*[o for o in terms if o is not t])) for t in terms]
     found = [(term, other) for term, other in roots if term is not None]
-    if not found:
+    if not found or len(found) > 2 or (len(found) == 2 and len(terms) != 2):
         return None
     if len(found) == 2:
         (negative, c, u, n), other = found[0]
@@ -1276,9 +1310,12 @@ def _square_root_compared(e: Expr, op: str) -> Optional[Boolean]:
     if d.free_symbols:
         if t.is_real is not True:
             return None
+        # (the sign of t = -d/c on d itself, of which the coefficients are those of the statement: a < 0
+        # for sqrt(2)*a/2 < 0, which the conditions on one parameter with rational coefficients read)
+        side = d if turned else -d
         if op in ('>', '>='):
-            return and_(defined, or_(sign_statement(t, '<' if op == '>' else '<='), sign_statement(w - power, op)))
-        return and_(defined, sign_statement(t, '>' if op == '<' else '>='), sign_statement(w - power, op))
+            return and_(defined, or_(sign_statement(side, '<' if op == '>' else '<='), sign_statement(w - power, op)))
+        return and_(defined, sign_statement(side, '>' if op == '<' else '>='), sign_statement(w - power, op))
     below = _known_sign(d)
     if below is None:
         return None

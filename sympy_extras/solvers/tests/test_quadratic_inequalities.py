@@ -26,14 +26,16 @@ from sympy_extras.core.relational import Ge, Gt, Le, Lt
 from sympy_extras.functions import Abs
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import Intersection, Set, interval
+from sympy_extras.sets.sets import EmptySetClass, Intersection, Interval, Set, Union as SetUnion, interval
 from sympy_extras.solvers.solvers import sign_statement
+from sympy_extras.solvers.tests._grid import members
 
 x, a = Symbol('x'), Symbol('a')
 r = Symbol('r', real=True)
 
-_POINTS = [Fraction(k, 4) for k in range(-16, 17)] + [Fraction(k, 3) for k in (-8, -4, -2, -1, 1, 2, 4, 8)] \
-    + [Fraction(k, 10) for k in (-31, -29, -21, -19, -11, -9, -1, 1, 9, 11, 19, 21, 29, 31)] + [Fraction(-6), Fraction(6)]
+_POINTS = sorted(set(
+    [Fraction(k, 4) for k in range(-16, 17)] + [Fraction(k, 3) for k in (-8, -4, -2, -1, 1, 2, 4, 8)]
+    + [Fraction(k, 10) for k in (-31, -29, -21, -19, -11, -9, -1, 1, 9, 11, 19, 21, 29, 31)] + [Fraction(-6), Fraction(6)]))
 _VALUES = [Fraction(k, 2) for k in range(-8, 9)] + [Fraction(k, 4) for k in (-13, -9, -5, -3, -1, 1, 3, 5, 9, 13)] \
     + [Fraction(1, 3), Fraction(-7, 3), Fraction(-1, 100), Fraction(1, 100), Fraction(99, 100), Fraction(101, 100)]
 
@@ -45,12 +47,6 @@ def _rational(value: Fraction) -> Rational:
     return Rational(value.numerator, value.denominator)
 
 
-def _member(solutions: Set, point: Fraction) -> bool:
-    inside = solutions.contains(_rational(point))
-    assert isinstance(inside, (BooleanTrue, BooleanFalse)), (solutions, point, inside)
-    return isinstance(inside, BooleanTrue)
-
-
 def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], bool]) -> None:
     """The set at each value of the parameter is the set of the points
     at which ``holds(point, value)``."""
@@ -59,8 +55,9 @@ def _check(found: Set, parameter: Symbol, holds: Callable[[Fraction, Fraction], 
     for value in _VALUES:
         at_value = found.subs(parameter, _rational(value))
         assert isinstance(at_value, Set), (found, value)
-        for point in _POINTS:
-            assert _member(at_value, point) == holds(point, value), (found, value, at_value, point)
+        # (the membership of the sorted points by bisection on the ends of the intervals, exactly: see _grid)
+        for point, inside in zip(_POINTS, members(at_value, _POINTS)):
+            assert inside == holds(point, value), (found, value, at_value, point)
 
 
 def _relation(e: Expr, op: str) -> Boolean:
@@ -154,3 +151,27 @@ def test_sign_statements_of_roots() -> None:
                 got = statement.subs(r, _rational(value))
                 assert isinstance(got, (BooleanTrue, BooleanFalse)), (e, op, value, got)
                 assert isinstance(got, BooleanTrue) == expected, (e, op, value, statement)
+
+
+def test_an_interval_under_a_condition_is_not_empty_there() -> None:
+    # [0, 1/2 - sqrt(r + 1/4)) was left under r > -1/4, and is empty for r >= 0: the condition that the
+    # interval is not empty is joined where the two are a plain condition on the parameter
+    quarter, half = Rational(1, 4), Rational(1, 2)
+    found = solve(x**2 - Abs(x) - r > 0, x, domain=Reals)
+    assert condition_set(x, (r > -quarter) & (r < 0), interval(0, half - sqrt(r + quarter), False, True)) in found.args
+    assert condition_set(x, (r > -quarter) & (r < 0), interval(sqrt(r + quarter) - half, 0, True, True)) in found.args
+    # an interval which is empty wherever its condition holds is left out: [0, -sqrt(r + 1/4) - 1/2)
+    found = solve(x**2 - Abs(x) - r > 0, x, x >= 0, domain=Reals)
+    assert not any(isinstance(piece, ConditionSet) and piece.base_set == interval(0, -sqrt(r + quarter) - half, False, True)
+                   for piece in found.args)
+    for build, _ in _QUADRATICS[:5] + _WITH_ABS:
+        for op in ('<', '>='):
+            for found in (solve(_relation(build(r), op), x, domain=Reals),
+                          solve(_relation(build(r), op), x, [x > -2, x <= 1], domain=Reals)):
+                for piece in (found.args if isinstance(found, SetUnion) else (found,)):
+                    if not isinstance(piece, ConditionSet) or not isinstance(piece.base_set, Interval):
+                        continue
+                    for value in _VALUES:
+                        if piece.condition.subs(r, _rational(value)) == BooleanTrue():
+                            assert not isinstance(piece.base_set.subs(r, _rational(value)), EmptySetClass), \
+                                (found, piece, value)

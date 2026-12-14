@@ -4207,6 +4207,67 @@ remove public functions. Breaking changes are listed here when they happen.
 - An unevaluated `Piecewise` with numerical conditions (`Piecewise((sqrt(2),
   1 < 0), (sqrt(3), True))` built without evaluation) has its numerical
   value: `numeric_value` gave `None` and `evalf()` the symbolic `sqrt(3)`.
+- `solve` over the reals, four open points of the real solvers:
+  (1) An inequality which is **linear or quadratic in the unknown with
+  the parameter in the leading coefficient** is solved by cases
+  (`solvers.transcendental._parametric_inequality`): on the sign of the
+  leading coefficient (where it vanishes the inequality of the lower
+  degree is solved, at each value of the parameter when there is one
+  parameter) and of the discriminant, every boundary a case of its own.
+  `solve(r*x < 1, x, domain=Reals)` was `ConditionSet(x, r*x < 1,
+  Reals)` and is `(-oo, 1/r)` under `r > 0`, `(1/r, oo)` under `r < 0`,
+  the real line under `Eq(r, 0)`; `r*x**2 - 1 < 0` is the real line
+  under `r <= 0` and `(-1/sqrt(r), 1/sqrt(r))` under `r > 0`; `(r -
+  1)*x**2 + r*x + 1 > 0` has its roots `-1` and `-1/(r - 1)` in their
+  order on each side of `r = 1` and `r = 2`. With several parameters the
+  conditions are the signs of the coefficients and of the discriminant
+  as they are. (Coefficients which are not polynomials in the
+  parameters are not taken.) A quadratic with a number for leading
+  coefficient whose discriminant has one sign for every value of the
+  parameter is solved too (`(x + r)**2 > 0`, `x**2 + r**2 + 1 > 0` were
+  `ConditionSet`s of themselves).
+  (2) A **statement on the unknown with the parameter in its bound**
+  (`x > a`, `x < a - 1`, `x >= 2*a`) gives plain conditions on the
+  parameter for the root candidates: a root beside several real terms is
+  compared with them exactly (`solvers.solvers.sign_statement`:
+  `-sqrt(a) - a + 1 < 0` was written on `atan2(im(a), re(a))/2`), a
+  condition on one parameter whose solution set is a union of intervals
+  and points is their disjunction (`(a >= 0) & (-a**2 + a <= 0)` was
+  left so, and is `Eq(a, 0) | (a >= 1)`, each part a `ConditionSet` of
+  its own, the one at a single value left out where another candidate
+  gives it; the points which a condition leaves out stay inequations,
+  `Ne(a, 0)`; so `x**2 - r*x + 1 < 0` is the interval between the roots
+  under `r > 2` and under `r < -2`, which was under `r**2/4 - 1 > 0`), and the half-line on which a rotated root is real is tidied
+  together with the statement (`a < -sqrt(2)` for `(a <= 0) & (a <
+  -sqrt(2))`). **A wrong answer fixed**: `solve(x**2 - 1, x, x > r)` was
+  `{-1, 1}` for every `r` (the isolation of the real roots, which
+  replaces an answer left under a condition, did not read a bound with
+  a parameter); it is `{-1}` under `r < -1` and `{1}` under `r < 1`.
+  Beside an **inequality** such a statement is a region which moves
+  with the parameter (`solvers.transcendental.restricted_to`, new): the
+  solutions of the inequality are met with it by cases on the order of
+  the ends. `solve(x**2 < 4, x, x < r, domain=Reals)` was
+  `ConditionSet(x, (r > x) & (x**2 < 4), Reals)` and is `(-2, r)` under
+  `-2 < r <= 2`, `(-2, 2)` under `r > 2`. The sign of a root over a
+  denominator with the parameter (`(-b + sqrt(d))/(2*a)` beside the end
+  of a region) is written on the numerator and the sign of the
+  denominator, not on real and imaginary parts.
+  (3) An **interval under a condition** comes under the condition that
+  it is not empty as well, where the two are a plain condition on the
+  parameter (`[0, 1/2 - sqrt(a + 1/4))` under `(a > -1/4) & (a < 0)` in
+  `x**2 - Abs(x) - a > 0`, which was left under `a > -1/4`), and is left
+  out where it is empty on its whole condition. An interval without a
+  condition keeps the convention "empty where its ends cross".
+  (4) **Speed**: a condition on a parameter of which the assumptions say
+  nothing is decided by solving it instead of asking the facts (0.1 s
+  each time), the solved conditions are kept, the roots of a polynomial
+  equation with parameters are not asked back of the facts (10 to 15 s
+  for a complex cube root), and the exact condition at a candidate comes
+  before the question to the facts: `solve(x**3 - 2*a, x, x > a,
+  domain=Reals)` 37 s -> 0.4 s. The oracles of the tests place the ends
+  of the intervals among the sorted points by bisection
+  (`solvers/tests/_grid.py`, compared with `Set.contains`), with the
+  same values of the parameter and the same points.
 
 - `Piecewise`: a substitution (`subs`, the evaluating `xreplace` of the
   package, `doit`) looks at the **conditions first**, as SymPy's
