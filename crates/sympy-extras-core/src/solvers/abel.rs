@@ -484,6 +484,19 @@ fn quadratic(e: &Basic, x: &Basic) -> PolyResult<bool> {
 
 /// The digits of the numerical check (`_DIGITS`).
 const DIGITS: usize = 30;
+/// The digits of the roots which put the points of the check on curves
+/// (`_ROOT_DIGITS`).
+const ROOT_DIGITS: usize = 60;
+/// The digits of the values compared at these points (`_CHECK_DIGITS`).
+const CHECK_DIGITS: usize = 40;
+/// The points at which a relation which is not proved must agree
+/// (`_CHECK_POINTS`).
+const CHECK_POINTS: usize = 4;
+/// The random points tried for them where the constant of the relation is
+/// isolated (`_LEVEL_TRIES`).
+const LEVEL_TRIES: usize = 64;
+/// The seconds given to the proof of a relation (`_EXACT_SECONDS`).
+const EXACT_SECONDS: f64 = 60.0;
 
 fn real_of(z: &Real) -> Rat {
     let repr = z.repr();
@@ -604,23 +617,15 @@ impl Compiled {
     }
 }
 
-fn evaluate(e: &Basic, y: &Basic, at: &Complex, prec: usize) -> PolyResult<Option<Complex>> {
-    match compiled(e, y, prec).value(at, prec) {
-        Ok(v) => Ok(v),
-        Err(err) if failure(&err) => Ok(None),
-        Err(err) => Err(err),
-    }
-}
-
 fn size(z: &Complex) -> f64 {
     let (a, b) = crate::core::evalf::parts(z);
     a.to_f64().value().hypot(b.to_f64().value())
 }
 
-/// A real root of `e(Y) = 0` near `guess` by mpmath's secant method at 30
-/// digits (`_real_root`).
-fn real_root(e: &Basic, y: &Basic, guess: &Rat) -> PolyResult<Option<Rat>> {
-    let prec: usize = crate::numeric::dps_to_prec(DIGITS) + 20;
+/// A real root of `e(Y) = 0` near `guess` by mpmath's secant method at
+/// `digits` digits (`_real_root`).
+fn real_root(e: &Basic, y: &Basic, guess: &Rat, digits: usize) -> PolyResult<Option<Rat>> {
+    let prec: usize = crate::numeric::dps_to_prec(digits) + 20;
     let evaluator: Compiled = compiled(e, y, prec);
     let value = |at: &Complex| -> PolyResult<Option<Complex>> {
         match evaluator.value(at, prec) {
@@ -682,37 +687,210 @@ fn real_root(e: &Basic, y: &Basic, guess: &Rat) -> PolyResult<Option<Rat>> {
 
 /// Whether `relation = 0` defines solutions of the Abel equation
 /// (`_defines_solution`).
-pub(crate) fn defines_solution(
-    relation: &Basic,
-    c: &Coefficients,
-    x: &Basic,
-    f: &Basic,
-    c1: &Basic,
-) -> PolyResult<bool> {
-    let mut rng = crate::random::PyRandom::from_int(&Int::ZERO);
-    let mut randint = |a: i64, b: i64| a + rng.randbelow((b - a + 1) as u64) as i64;
+///
+/// Along a solution curve `F(x, y, C1) = 0` the derivative is `y' = -F_x /
+/// F_y`, and it must equal `f3 y**3 + f2 y**2 + f1 y + f0` there. Where
+/// the constant is isolated, `G(x, y) = C1`, this is an identity in `x`
+/// and `y`, which is proved ([`defines_exactly`]). Otherwise, or when no
+/// proof is found, it is checked at points put on curves
+/// ([`defines_numerically`]): the relation is accepted when it agrees at
+/// several of them, and rejected on a disagreement or when the points
+/// could not be placed.
+pub fn defines_solution(relation: &Basic, c: &Coefficients, x: &Basic, f: &Basic, c1: &Basic) -> PolyResult<bool> {
     let y: Basic = crate::core::symbol::Dummy::new("Y", &[(crate::core::assumptions::Predicate::real, true)]).0;
     let big_f: Basic = replaced(relation, &[(f.clone(), y.clone())])?;
     if !big_f.has(&y) {
-        // no curve y(x) at all
+        // no curve y(x) at all: y y' = y + x got 0 = C1 - 11**(2/3)*log(x)/9
         return Ok(false);
     }
-    let (f_x, f_y) = (diff(&big_f, x)?, diff(&big_f, &y)?);
     let (f3, f2, f1, f0) = c;
-    let implied: Basic = neg(&div(&f_x, &f_y)?)?;
     let rhs: Basic = add(&[
         mul(&[f3.clone(), pow(&y, &int(3))?])?,
         mul(&[f2.clone(), pow(&y, &int(2))?])?,
         mul(&[f1.clone(), y.clone()])?,
         f0.clone(),
     ])?;
-    let prec: usize = crate::numeric::dps_to_prec(DIGITS);
-    for _ in 0..8 {
-        let (p0, q0) = (randint(1, 9), randint(1, 4));
-        let (p1, q1) = (randint(-5, 5), randint(1, 3));
-        let fixed: Vec<(Basic, Basic)> = vec![(x.clone(), rat(p0, q0)), (c1.clone(), rat(p1, q1))];
-        let on_line: Basic = replaced(&big_f, &fixed)?;
-        if !on_line.has(&y) {
+    if defines_exactly(&big_f, &rhs, x, &y, c1)? {
+        return Ok(true);
+    }
+    defines_numerically(&big_f, &rhs, x, &y, c1)
+}
+
+/// Whether the curves `F(x, Y, C1) = 0` are proved to be solutions of `Y'
+/// = rhs`: for a relation whose numerator is linear in `C1` the constant
+/// is isolated, `G(x, Y) = C1`, and with `G_x + G_Y*rhs = 0` identically
+/// (proved by `proved_identically_zero`) and `G_Y` not zero, `Y' = rhs`.
+/// `false` when this is not proved: nothing is refuted
+/// (`_defines_exactly`).
+pub fn defines_exactly(big_f: &Basic, rhs: &Basic, x: &Basic, y: &Basic, c1: &Basic) -> PolyResult<bool> {
+    let Some(g) = isolated_constant(big_f, y, c1)? else {
+        return Ok(false);
+    };
+    let (g_x, g_y) = (diff(&g, x)?, diff(&g, y)?);
+    if !nonzero_somewhere(&g_y, x, y)? {
+        // (G_Y = 0 and G_x = 0: the relation would say that a constant is C1)
+        return Ok(false);
+    }
+    let residual: Basic = add(&[g_x, mul(&[g_y, rhs.clone()])?])?;
+    let rational: Option<Basic> = radical_as_variable(&residual, y)?;
+    crate::solvers::ode_cases::proved_identically_zero(rational.as_ref().unwrap_or(&residual), EXACT_SECONDS)
+}
+
+/// `G(x, Y)` with `F = 0` the relation `G = C1`, for a relation whose
+/// numerator is linear in `C1` and whose `G` has `Y`; `None` otherwise
+/// (`_isolated_constant`).
+pub fn isolated_constant(big_f: &Basic, y: &Basic, c1: &Basic) -> PolyResult<Option<Basic>> {
+    if !big_f.has(c1) {
+        return Ok(None);
+    }
+    let (numerator, _) =
+        crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(big_f, false, true)?)?;
+    let Some(linear) = all_coeffs(&numerator, c1, false)? else {
+        return Ok(None);
+    };
+    if degree(&linear) != 1 {
+        return Ok(None);
+    }
+    let (lead, constant) = (&linear[0], &linear[1]);
+    let g: Basic = div(&neg(constant)?, lead)?;
+    Ok(if g.has(y) && !g.has(c1) { Some(g) } else { None })
+}
+
+/// Whether the node is a power with a rational exponent which is no
+/// integer and a base with the symbol (`_is_radical`).
+fn is_radical(power: &Basic, symbol: &Basic) -> bool {
+    power.is_pow()
+        && power.args()[1].is_rational_class()
+        && !power.args()[1].is_integer_value()
+        && power.args()[0].has(symbol)
+}
+
+/// The powers of `e` (`e.atoms(Pow)`).
+fn powers_of(e: &Basic) -> Vec<Basic> {
+    e.atoms(Some(&|n: &Basic| n.is_pow()))
+}
+
+/// `e` with `Y` replaced by its value in a new positive variable `s` with
+/// `w(x, Y) = s**q`, for an `e` whose innermost roots (the powers with
+/// exponents `p/q` of bases without roots) have one base `w`, of numerator
+/// linear in `Y`: the roots become powers of `s`, and the normal forms
+/// have a rational function of `x`, `s` and the special functions to
+/// reduce. An `e` which vanishes identically in `x` and `s > 0` vanishes
+/// where `w > 0`, an open set of the `(x, Y)`, and so wherever it is
+/// analytic. `None` when `e` is not of this form (`_radical_as_variable`).
+pub fn radical_as_variable(e: &Basic, y: &Basic) -> PolyResult<Option<Basic>> {
+    let mut radicals: Vec<Basic> = powers_of(e).into_iter().filter(|p| is_radical(p, y)).collect();
+    radicals.sort_by_key(|p| p.to_string());
+    let mut bases: Vec<Basic> = Vec::new();
+    let mut order: Int = Int::ONE;
+    for power in &radicals {
+        if powers_of(&power.args()[0]).iter().any(|inner| is_radical(inner, y)) {
+            continue;
+        }
+        if !bases.contains(&power.args()[0]) {
+            bases.push(power.args()[0].clone());
+        }
+        if let Some(r) = power.args()[1].as_rational() {
+            order = crate::core::intfunc::ilcm(&[order, Int::from(crate::numbers::denom(r))]);
+        }
+    }
+    if bases.is_empty() {
+        return Ok(None);
+    }
+    // (several innermost bases: the same one written in several ways, or the check at the end fails)
+    let s: Basic = crate::core::symbol::Dummy::new("s", &[(crate::core::assumptions::Predicate::positive, true)]).0;
+    let (numerator, _) = crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(
+        &sub(&bases[0], &pow(&s, &Basic::integer(order))?)?,
+        false,
+        true,
+    )?)?;
+    let Some(linear) = all_coeffs(&numerator, y, false)? else {
+        return Ok(None);
+    };
+    if degree(&linear) != 1 {
+        return Ok(None);
+    }
+    let (lead, constant) = (&linear[0], &linear[1]);
+    let mut result: Basic = replaced(e, &[(y.clone(), div(&neg(constant)?, lead)?)])?;
+    for _ in 0..4 {
+        // the radicands in s: expanded, a number times a power of s leaves the root
+        let mut rule: Vec<(Basic, Basic)> = Vec::new();
+        for node in powers_of(&result) {
+            if is_radical(&node, &s) {
+                let rewritten: Basic = pow(
+                    &expand(&crate::polys::polytools::cancel(&node.args()[0], &[])?)?,
+                    &node.args()[1],
+                )?;
+                if rewritten != node {
+                    rule.push((node, rewritten));
+                }
+            }
+        }
+        if rule.is_empty() {
+            break;
+        }
+        result = replaced(&result, &rule)?;
+    }
+    if powers_of(&result).iter().any(|p| is_radical(p, &s)) {
+        // (a radicand did not come out as a power of s)
+        return Ok(None);
+    }
+    Ok(Some(result))
+}
+
+/// Whether `e` has a value which is reliably not zero at one of a few
+/// rational points `(x, Y)`: it does not vanish identically then
+/// (`_nonzero_somewhere`).
+fn nonzero_somewhere(e: &Basic, x: &Basic, y: &Basic) -> PolyResult<bool> {
+    let mut rng = crate::random::PyRandom::from_int(&Int::ONE);
+    let mut randint = |a: i64, b: i64| a + rng.randbelow((b - a + 1) as u64) as i64;
+    for _ in 0..12 {
+        let (p0, q0) = (randint(1, 19), randint(1, 7));
+        let (p1, q1) = (randint(-11, 11), randint(2, 7));
+        let values: Vec<(Basic, Basic)> = vec![(x.clone(), rat(p0, q0)), (y.clone(), rat(p1, q1))];
+        if let Some((a, b)) = crate::numeric::reliable_complex(e, DIGITS, &values) {
+            if a.hypot(b) > 1e-15 {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `-F_x/F_Y` and `rhs` agree on the curves `F(x, Y, C1) = 0` at
+/// `CHECK_POINTS` points in general position: `x` and `C1` random rational
+/// numbers, `Y` a real root of the relation there to `ROOT_DIGITS` digits,
+/// the two sides compared by the reliable values with `CHECK_DIGITS`
+/// digits. `false` on a disagreement, and when fewer points could be
+/// placed on curves. Where the constant is isolated, the level curves are
+/// checked instead ([`level_curves_agree`]) (`_defines_numerically`).
+pub fn defines_numerically(big_f: &Basic, rhs: &Basic, x: &Basic, y: &Basic, c1: &Basic) -> PolyResult<bool> {
+    if let Some(g) = isolated_constant(big_f, y, c1)? {
+        return level_curves_agree(&g, rhs, x, y);
+    }
+    let mut rng = crate::random::PyRandom::from_int(&Int::ZERO);
+    let mut randint = |a: i64, b: i64| a + rng.randbelow((b - a + 1) as u64) as i64;
+    let (f_x, f_y) = (diff(big_f, x)?, diff(big_f, y)?);
+    let implied: Basic = neg(&div(&f_x, &f_y)?)?;
+    let has_constant: bool = big_f.has(c1);
+    let mut placed: Vec<(Basic, Basic)> = Vec::new();
+    for _ in 0..40 {
+        let x0: Basic = {
+            let (p, q) = (randint(1, 19), randint(1, 7));
+            rat(p, q)
+        };
+        let c0: Basic = if has_constant {
+            let (p, q) = (randint(-11, 11), randint(1, 5));
+            rat(p, q)
+        } else {
+            Basic::zero()
+        };
+        if placed.contains(&(x0.clone(), c0.clone())) {
+            continue;
+        }
+        let fixed: Vec<(Basic, Basic)> = vec![(x.clone(), x0.clone()), (c1.clone(), c0.clone())];
+        let on_line: Basic = replaced(big_f, &fixed)?;
+        if !on_line.has(y) {
             continue;
         }
         for guess in [
@@ -721,27 +899,109 @@ pub(crate) fn defines_solution(
             crate::numbers::rat(2, 1),
             crate::numbers::rat(-3, 1),
         ] {
-            let Some(root) = real_root(&on_line, &y, &guess)? else {
+            let Some(root) = real_root(&on_line, y, &guess, ROOT_DIGITS)? else {
                 continue;
             };
-            let point: Complex = crate::core::evalf::complex_real(crate::core::evalf::real_rat(&root, prec), prec);
-            let left = evaluate(&replaced(&implied, &fixed)?, &y, &point, prec)?;
-            let right = evaluate(&replaced(&rhs, &fixed)?, &y, &point, prec)?;
-            let (Some(left), Some(right)) = (left, right) else {
+            let values: Vec<(Basic, Basic)> = vec![
+                (x.clone(), x0.clone()),
+                (c1.clone(), c0.clone()),
+                (y.clone(), Basic::from_rational(root)),
+            ];
+            let Some(agreement) = agree_at(&implied, rhs, &values) else {
                 continue;
             };
-            let real_only = |z: &Complex| crate::core::evalf::parts(z).1.repr().significand().is_zero();
-            if !real_only(&left) || !real_only(&right) {
-                continue;
+            if !agreement {
+                return Ok(false);
             }
-            if !size(&left).is_finite() || !size(&right).is_finite() {
-                continue;
-            }
-            return Ok(size(&(&left - &right)) <= 1e-12 * size(&right).max(1.0));
+            placed.push((x0.clone(), c0.clone()));
+            break;
+        }
+        if placed.len() >= CHECK_POINTS {
+            return Ok(true);
         }
     }
-    // no point could be placed on a curve: nothing was shown either way
-    Ok(true)
+    Ok(false)
+}
+
+/// Whether `-G_x/G_Y` and `rhs` agree at `CHECK_POINTS` random rational
+/// points `(x, Y)` at which `G` is real (points of the real curves `G =
+/// C1`), of several sizes and of both signs; `false` on a disagreement,
+/// and when fewer such points were found in `LEVEL_TRIES` tries
+/// (`_level_curves_agree`).
+pub fn level_curves_agree(g: &Basic, rhs: &Basic, x: &Basic, y: &Basic) -> PolyResult<bool> {
+    let mut rng = crate::random::PyRandom::from_int(&Int::ZERO);
+    let mut randint = |a: i64, b: i64| a + rng.randbelow((b - a + 1) as u64) as i64;
+    let implied: Basic = neg(&div(&diff(g, x)?, &diff(g, y)?)?)?;
+    let mut agreed: usize = 0;
+    for attempt_number in 0..LEVEL_TRIES {
+        let small: bool = attempt_number % 2 == 1;
+        let px: i64 = randint(1, 19);
+        let qx: i64 = if small { randint(8, 23) } else { randint(1, 7) };
+        let py: i64 = randint(1, 23);
+        let qy: i64 = if small { randint(9, 29) } else { randint(1, 9) };
+        // (Rational(p, q) is in lowest terms: the signs flip the reduced numerators)
+        let mut x0: Basic = rat(px, qx);
+        let mut y0: Basic = rat(py, qy);
+        if attempt_number % 4 >= 2 {
+            y0 = neg(&y0)?;
+        }
+        if attempt_number % 8 >= 6 {
+            x0 = neg(&x0)?;
+        }
+        let values: Vec<(Basic, Basic)> = vec![(x.clone(), x0), (y.clone(), y0)];
+        if agree_at(g, g, &values).is_none() {
+            // (no real curve through the point)
+            continue;
+        }
+        let Some(agreement) = agree_at(&implied, rhs, &values) else {
+            continue;
+        };
+        if !agreement {
+            return Ok(false);
+        }
+        agreed += 1;
+        if agreed >= CHECK_POINTS {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether two expressions have the same real value at a point, to
+/// `CHECK_DIGITS - 10` digits; `None` when a value is not reliable, not
+/// finite or not real (`_agree_at`).
+pub fn agree_at(left: &Basic, right: &Basic, values: &[(Basic, Basic)]) -> Option<bool> {
+    use crate::assumptions::ivarith::real_to_rat;
+    let a: Complex = crate::numeric::reliable_value(left, CHECK_DIGITS, values)?;
+    let b: Complex = crate::numeric::reliable_value(right, CHECK_DIGITS, values)?;
+    let (a_re, a_im) = crate::core::evalf::parts(&a);
+    let (b_re, b_im) = crate::core::evalf::parts(&b);
+    let (a_re, a_im, b_re, b_im) = (
+        real_to_rat(&a_re),
+        real_to_rat(&a_im),
+        real_to_rat(&b_re),
+        real_to_rat(&b_im),
+    );
+    let negligible: Rat = Rat::from_parts(Int::ONE, dashu_int::UBig::from(10u8).pow(CHECK_DIGITS - 10));
+    let modulus_b_squared: Rat = &b_re * &b_re + &b_im * &b_im;
+    // |t| <= negligible*(|b| + 1), exactly, from the squares T = |t|**2 and B = |b|**2: true for T <=
+    // eps**2; otherwise (sqrt(T) - eps)**2 <= eps**2*B, that is T + eps**2 - eps**2*B <= 2*eps*sqrt(T)
+    let within = |t_squared: &Rat| -> bool {
+        let eps_squared: Rat = &negligible * &negligible;
+        if *t_squared <= eps_squared {
+            return true;
+        }
+        let left: Rat = t_squared + &eps_squared - &eps_squared * &modulus_b_squared;
+        if left <= Rat::ZERO {
+            return true;
+        }
+        &left * &left <= Rat::from(Int::from(4)) * &eps_squared * t_squared
+    };
+    if !within(&(&a_im * &a_im)) || !within(&(&b_im * &b_im)) {
+        return None;
+    }
+    let (d_re, d_im) = (&a_re - &b_re, &a_im - &b_im);
+    Some(within(&(&d_re * &d_re + &d_im * &d_im)))
 }
 
 /// An implicit solution of an equation of the AIR class through its

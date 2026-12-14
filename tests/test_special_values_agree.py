@@ -148,3 +148,34 @@ def test_agrees(op: str, i: int, j: int) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+def _logarithmic_and_condition_cases() -> list[tuple[Expr, list[Symbol]]]:
+    """The candidates of the functions with a logarithmic singularity
+    (``Ei``, ``Ci``, ``Chi``, ``expint`` at 0, ``li`` at 1; ae48ed24) and
+    of the conditions of the branches (``condition_points``, 39c3418d)."""
+    from sympy_extras.functions import Chi, Ci, Ei, expint, li
+    return [
+        (Ei(a) - Ei(2*a) + log(2), [a]), (Ci(a) + x, [a]), (Chi(a - 1), [a]), (expint(2, a), [a]), (li(a), [a]),
+        (Piecewise((x/a, Ne(a, 0)), (x**2, true)), [a]), (Piecewise((x, a**(-2) > 0), (x**2, true)), [a]),
+        (Piecewise((x + log(a), Ne(a, b)), (x, true)), [a, b]),
+    ]
+
+
+@pytest.mark.parametrize('i', range(len(_logarithmic_and_condition_cases())))
+@pytest.mark.parametrize('condition_points', [False, True])
+def test_logarithmic_singularities_and_condition_points(i: int, condition_points: bool) -> None:
+    value, parameters = _logarithmic_and_condition_cases()[i]
+    alt = x**2 + a
+
+    def compute(point: Point, at: Assumptions) -> Optional[Expr]:
+        replaced = alt._xreplace_evaluated({q: v for q, v in point.items()})
+        assert isinstance(replaced, Expr)
+        return replaced
+    py = outcome(lambda: with_special_values(value, parameters, None, compute, condition_points=condition_points))
+    points = outcome(lambda: Tuple(*[point_tuple(p) for p in special_points(value, parameters, None)]))
+    rs = outcome(lambda: rc.logic_call('special_values', [
+        Symbol('with'), value, Tuple(*parameters), Tuple(), alt, false, true, true if condition_points else false]))
+    rs_points = outcome(lambda: rc.logic_call('special_values', [Symbol('points'), value, Tuple(*parameters), Tuple()]))
+    assert rs != 'SKIP' and rs_points != 'SKIP'
+    assert (py, points) == (rs, rs_points), value

@@ -14,9 +14,12 @@ use crate::special_values::Point;
 
 type R = PolyResult<Basic>;
 
-/// The seconds given to the symbolic check of a solution at a point
-/// (`_CHECK_SECONDS`).
-const CHECK_SECONDS: f64 = 2.0;
+/// The seconds given to the proof that the residual of a solution at a
+/// point vanishes identically (`_PROOF_SECONDS`).
+const PROOF_SECONDS: f64 = 10.0;
+/// The digits of the numerical check of a solution which is not proved
+/// (`_CHECK_DIGITS`).
+const CHECK_DIGITS: usize = 50;
 /// The most equations in a condition which is simplified
 /// (`_MAX_LOGIC_ATOMS`).
 const MAX_LOGIC_ATOMS: usize = 6;
@@ -404,6 +407,21 @@ fn samples() -> [[Basic; 5]; 2] {
     ]
 }
 
+/// The sample values of the variable and of the constants of the
+/// numerical check of a solution: six points in general position
+/// (distinct primes in the numerators and denominators, both signs for the
+/// constants), away from the usual singular points (`_CHECK_SAMPLES`).
+fn check_samples() -> [[Basic; 5]; 6] {
+    [
+        [rat(7, 5), rat(3, 7), rat(5, 11), rat(-2, 3), rat(9, 13)],
+        [rat(23, 9), rat(-4, 5), rat(7, 3), rat(3, 8), rat(-5, 7)],
+        [rat(31, 17), rat(13, 19), rat(-11, 23), rat(29, 6), rat(-17, 4)],
+        [rat(47, 13), rat(-19, 29), rat(37, 31), rat(-41, 43), rat(53, 10)],
+        [rat(59, 37), rat(61, 53), rat(-67, 59), rat(71, 47), rat(-73, 61)],
+        [rat(83, 19), rat(-89, 71), rat(97, 67), rat(101, 73), rat(103, 79)],
+    ]
+}
+
 /// The sample values of `x` and of the other `symbols` (`_values`).
 fn values(x: &Basic, symbols: &[Basic], sample: &[Basic; 5]) -> PolyResult<Point> {
     let mut point: Point = vec![(x.clone(), sample[0].clone())];
@@ -416,7 +434,7 @@ fn values(x: &Basic, symbols: &[Basic], sample: &[Basic; 5]) -> PolyResult<Point
 
 /// Whether `e` is zero at the sample points of its symbols
 /// (`_zero_at_samples`).
-fn zero_at_samples(e: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
+pub fn zero_at_samples(e: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     let mut tested: usize = 0;
     let mut others: BTreeSet<Basic> = symbols_of(e);
     others.remove(x);
@@ -439,8 +457,180 @@ fn zero_at_samples(e: &Basic, x: &Basic) -> PolyResult<Option<bool>> {
     Ok(if tested == all.len() { Some(true) } else { None })
 }
 
-/// Whether `f = solution` satisfies `equation = 0` (`_solves`).
-fn solves(equation: &Basic, f: &Basic, solution: &Basic) -> PolyResult<bool> {
+/// `e` with the Bessel functions `J`, `Y`, `I`, `K` of one argument whose
+/// orders differ by integers written with the two of the lowest orders,
+/// by the recurrences `F(nu + 1) = 2*nu/z*F(nu) - F(nu - 1)` of `J` and
+/// `Y`, `I(nu + 1) = I(nu - 1) - 2*nu/z*I(nu)` and `K(nu + 1) = K(nu - 1)
+/// + 2*nu/z*K(nu)` (NIST DLMF 10.6.1 and 10.29.1). The derivatives of
+/// these functions are written with the orders `nu - 1` and `nu + 1`, so
+/// that an expression which vanishes by Bessel's equation is a rational
+/// function of the two which vanishes identically (`contiguous_bessel`).
+pub fn contiguous_bessel(e: &Basic) -> R {
+    use crate::functions::special::bessel::{besseli, besselj, besselk, bessely};
+    type Make = fn(&Basic, &Basic) -> R;
+    /// A group of Bessel functions of one argument with orders which
+    /// differ by integers: the first order met, the argument, and the
+    /// members with their offsets from the first order.
+    struct Group {
+        first: Basic,
+        z: Basic,
+        members: Vec<(i64, Basic)>,
+    }
+    let families: [(Function, Make, i64, i64); 4] = [
+        (Function::BesselJ, besselj, 1, -1),
+        (Function::BesselY, bessely, 1, -1),
+        (Function::BesselI, besseli, -1, 1),
+        (Function::BesselK, besselk, 1, 1),
+    ];
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (family, function, s1, s2) in families {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut nodes: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_function(family)));
+        nodes.sort_by_key(|n| n.to_string());
+        for node in nodes {
+            if node.args().len() != 2 {
+                continue;
+            }
+            let (order, argument) = (&node.args()[0], &node.args()[1]);
+            if !is_expr(order) || !is_expr(argument) {
+                continue;
+            }
+            let mut placed: bool = false;
+            for group in groups.iter_mut() {
+                let difference: Basic = crate::core::function::expand_default(&sub(order, &group.first)?)?;
+                if group.z == *argument && difference.is_integer_value() {
+                    let offset: i64 = difference
+                        .as_rational()
+                        .and_then(|r| i64::try_from(&crate::numbers::numer(r)).ok())
+                        .ok_or_else(|| PolyError::Value("an offset too large".to_string()))?;
+                    group.members.push((offset, node.clone()));
+                    placed = true;
+                    break;
+                }
+            }
+            if !placed {
+                groups.push(Group {
+                    first: order.clone(),
+                    z: argument.clone(),
+                    members: vec![(0, node.clone())],
+                });
+            }
+        }
+        for group in &groups {
+            let lowest: i64 = group.members.iter().map(|(o, _)| *o).min().expect("a member");
+            let highest: i64 = group.members.iter().map(|(o, _)| *o).max().expect("a member");
+            if highest - lowest < 2 {
+                continue;
+            }
+            let base: Basic = add(&[group.first.clone(), int(lowest)])?;
+            let z: &Basic = &group.z;
+            let (f0, f1): (Basic, Basic) = (function(&base, z)?, function(&add(&[base.clone(), int(1)])?, z)?);
+            // F(base + k) = p[k]*F(base) + q[k]*F(base + 1)
+            let mut p: Vec<Basic> = vec![int(1), int(0)];
+            let mut q: Vec<Basic> = vec![int(0), int(1)];
+            for k in 1..(highest - lowest) as usize {
+                let factor: Basic = mul(&[
+                    int(s1 * 2),
+                    add(&[base.clone(), int(k as i64)])?,
+                    crate::core::power::pow(z, &int(-1))?,
+                ])?;
+                let next_p: Basic = cancel(&add(&[
+                    mul(&[factor.clone(), p[k].clone()])?,
+                    mul(&[int(s2), p[k - 1].clone()])?,
+                ])?)?;
+                let next_q: Basic = cancel(&add(&[
+                    mul(&[factor.clone(), q[k].clone()])?,
+                    mul(&[int(s2), q[k - 1].clone()])?,
+                ])?)?;
+                p.push(next_p);
+                q.push(next_q);
+            }
+            for (offset, node) in &group.members {
+                let k: usize = (offset - lowest) as usize;
+                if k >= 2 {
+                    let value: Basic = add(&[mul(&[p[k].clone(), f0.clone()])?, mul(&[q[k].clone(), f1.clone()])?])?;
+                    rule.push((node.clone(), value));
+                }
+            }
+        }
+    }
+    if rule.is_empty() {
+        return Ok(e.clone());
+    }
+    replaced(e, &rule)
+}
+
+/// Whether `e` is proved to vanish identically in its symbols, within
+/// `seconds` (each step a share of them): with the Bessel functions of
+/// contiguous orders written with two of them ([`contiguous_bessel`]), by
+/// the normal form modulo the relations of the trigonometric functions,
+/// the roots and the exponentials, of the expression and of the expression
+/// over one denominator, and by the normal form of a rational function of
+/// its kernels (`cancel`), with the products of exponentials joined and as
+/// they are; by the structure theorem for the elementary functions (its
+/// `True` only); then by `simplify`, of `e` and of `e` with its special
+/// functions expanded. `false` proves nothing (`proved_identically_zero`).
+pub fn proved_identically_zero(e: &Basic, seconds: f64) -> PolyResult<bool> {
+    use crate::simplify::powsimp::{powsimp, Combine};
+    if *e == Basic::zero() {
+        return Ok(true);
+    }
+    let reduced: Basic =
+        crate::timeout::attempt_within(Some(seconds / 2.0), || contiguous_bessel(e))?.unwrap_or_else(|| e.clone());
+    let zero: Basic = Basic::zero();
+    let count = |x: &Basic| crate::core::function::count_ops(x);
+    // (the share of the seconds each step may take, and the step)
+    let steps: Vec<(f64, Box<dyn Fn() -> PolyResult<bool> + '_>)> = vec![
+        (
+            2.0 / 3.0,
+            Box::new(|| Ok(crate::simplify::normalform::normal_form(&reduced)? == zero)),
+        ),
+        (
+            1.0 / 3.0,
+            Box::new(|| {
+                Ok(
+                    crate::simplify::normalform::normal_form(&crate::polys::rationaltools::together(
+                        &reduced, false, true,
+                    )?)? == zero,
+                )
+            }),
+        ),
+        (
+            1.0 / 2.0,
+            Box::new(|| Ok(cancel(&powsimp(&reduced, true, Combine::Exp, false, &count)?)? == zero)),
+        ),
+        (1.0 / 3.0, Box::new(|| Ok(cancel(&reduced)? == zero))),
+        (
+            1.0 / 2.0,
+            Box::new(|| Ok(crate::simplify::structure::is_zero(e, &[])? == Some(true))),
+        ),
+        (1.0 / 2.0, Box::new(|| Ok(simplify(e)? == zero))),
+        (
+            1.0 / 2.0,
+            Box::new(|| Ok(simplify(&crate::functions::expand_func::expand_func(e, true)?)? == zero)),
+        ),
+    ];
+    // (the clock runs in real seconds, the limits in those of the settings)
+    let time_scale: f64 = crate::settings::settings().time_scale;
+    let scale: f64 = if time_scale > 0.0 { time_scale } else { 1.0 };
+    let started: f64 = crate::timeout::clock();
+    for (share, step) in &steps {
+        let left: f64 = seconds - (crate::timeout::clock() - started) / scale;
+        if left <= 0.0 {
+            return Ok(false);
+        }
+        if crate::timeout::attempt_within(Some(left.min(share * seconds)), step)? == Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `f = solution` satisfies `equation = 0`: its residual proved
+/// to vanish identically ([`proved_identically_zero`]), or, where no proof
+/// is found, negligible at every sample point of the numerical check
+/// ([`vanishes_numerically`]) (`_solves`).
+pub fn solves(equation: &Basic, f: &Basic, solution: &Basic) -> PolyResult<bool> {
     let x: Basic = variable(f)?;
     let substituted: Basic = crate::core::subs::subs(equation, f, solution)?;
     if !is_expr(&substituted) {
@@ -450,11 +640,68 @@ fn solves(equation: &Basic, f: &Basic, solution: &Basic) -> PolyResult<bool> {
     if residual.preorder().iter().any(|n| matches!(n.head(), Head::Derivative)) {
         return Ok(false);
     }
-    let simplified: Option<Basic> = crate::timeout::attempt_within(Some(CHECK_SECONDS), || simplify(&residual))?;
-    if simplified == Some(Basic::zero()) {
+    if proved_identically_zero(&residual, PROOF_SECONDS)? {
         return Ok(true);
     }
-    Ok(zero_at_samples(&residual, &x)? == Some(true))
+    vanishes_numerically(&residual, &x)
+}
+
+/// The square of the modulus of a reliable value, exactly.
+fn squared_modulus(z: &crate::core::evalf::Complex) -> crate::numbers::Rat {
+    let (re_part, im_part) = crate::core::evalf::parts(z);
+    let (a, b) = (
+        crate::assumptions::ivarith::real_to_rat(&re_part),
+        crate::assumptions::ivarith::real_to_rat(&im_part),
+    );
+    &a * &a + &b * &b
+}
+
+/// Whether `e` is negligible at every point of the check samples, by the
+/// reliable values with `CHECK_DIGITS` digits: against the size of its
+/// terms there (a residual which vanishes is lost in their rounding
+/// errors, one which does not stands out by many orders of magnitude). No
+/// proof. `false` when a point cannot be evaluated: nothing is accepted
+/// without all of them (`_vanishes_numerically`).
+pub fn vanishes_numerically(e: &Basic, x: &Basic) -> PolyResult<bool> {
+    use crate::numbers::{Int, Rat};
+    let mut others: BTreeSet<Basic> = symbols_of(e);
+    others.remove(x);
+    let others: Vec<Basic> = sorted(others);
+    // the terms of the expanded sum: the size to compare with is theirs, and never 1 (a residual of
+    // terms of size 1e-45 was negligible beside 1); an expression which is one term cancels nothing,
+    // and is accepted only for a value which is exactly zero
+    let expanded: Basic =
+        crate::timeout::attempt_within(Some(PROOF_SECONDS), || crate::core::function::expand_default(e))?
+            .unwrap_or_else(|| e.clone());
+    if expanded == Basic::zero() {
+        return Ok(true);
+    }
+    let e: Basic = expanded;
+    let terms: Vec<Basic> = if e.is_add() { e.args().to_vec() } else { vec![e.clone()] };
+    let terms: Vec<Basic> = terms.into_iter().filter(is_expr).collect();
+    let negligible: Rat = Rat::from_parts(Int::ONE, dashu_int::UBig::from(10u8).pow(CHECK_DIGITS - 10));
+    for sample in &check_samples() {
+        let point: Point = values(x, &others, sample)?;
+        let Some(number) = crate::numeric::reliable_value(&e, CHECK_DIGITS, &point) else {
+            return Ok(false);
+        };
+        let magnitude: Rat = squared_modulus(&number);
+        // (squares compared: the largest size of a term, squared)
+        let mut scale: Rat = Rat::ZERO;
+        for term in &terms {
+            let Some(size) = crate::numeric::reliable_value(term, CHECK_DIGITS, &point) else {
+                return Ok(false);
+            };
+            let size: Rat = squared_modulus(&size);
+            if size > scale {
+                scale = size;
+            }
+        }
+        if magnitude > scale * &negligible * &negligible {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether the family has all its constants (`_is_general`).
@@ -540,6 +787,7 @@ pub fn general_solution_cases(general: &Basic, equation: &Basic, f: &Basic, solv
         None,
         true,
         Some(&degenerate),
+        false,
     )
 }
 

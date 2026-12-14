@@ -82,7 +82,9 @@ pub struct Region {
 /// The space of the `parameters` cut by the zero sets of the `factors`:
 /// its `regions` within the assumptions, the sign vectors `realised` by the
 /// cells of every dimension, and the `polynomials` in the variable and the
-/// parameters whose zeros are the singularities of the integrand
+/// parameters whose zeros are the singularities of the integrand; the
+/// `points`, the cells of dimension zero within the assumptions, each with
+/// its sign vector and its coordinates (`None` when they are not rational)
 /// (`ParameterSpace`).
 #[derive(Clone, Debug)]
 pub struct ParameterSpace {
@@ -91,6 +93,7 @@ pub struct ParameterSpace {
     pub regions: Vec<Region>,
     pub realised: BTreeSet<Vec<i32>>,
     pub polynomials: Vec<Basic>,
+    pub points: Vec<(Vec<i32>, Option<Sample>)>,
 }
 
 impl ParameterSpace {
@@ -236,8 +239,27 @@ fn weaker(first: &[State], second: &[State]) -> bool {
 }
 
 /// `factor > 0`, `factor < 0` or `Ne(factor, 0)`, written on the parameter
-/// when the factor is `p - c` or `c - p` (`_relation`).
+/// when the factor is `p - c` or `c - p`, and on the two parameters when it
+/// is `p - q` (`Ne(p, q)`, which the case `Eq(p, q)` of the wall completes)
+/// (`_relation`).
 fn relation(factor: &Basic, state: i32) -> R {
+    if factor.is_add() && factor.args().len() == 2 {
+        let plus: Vec<Basic> = factor.args().iter().filter(|term| term.is_symbol()).cloned().collect();
+        let mut minus: Vec<Basic> = Vec::new();
+        for term in factor.args().iter().filter(|term| !term.is_symbol()) {
+            minus.push(crate::core::mul::neg(term)?);
+        }
+        if plus.len() == 1 && minus.len() == 1 && minus[0].is_symbol() {
+            if state == 0 {
+                return rl::ne(&plus[0], &minus[0]);
+            }
+            return if state > 0 {
+                rl::gt(&plus[0], &minus[0])
+            } else {
+                rl::lt(&plus[0], &minus[0])
+            };
+        }
+    }
     let (mut constant, mut rest) = if factor.is_symbol() || !factor.is_add() {
         (Basic::zero(), factor.clone())
     } else {
@@ -336,15 +358,24 @@ fn cut_polynomials(
             return Ok(None);
         };
         in_x.push(poly.clone());
-        if e.free_symbols().iter().all(|s| s == x) {
+        let parametric: bool = e.free_symbols().iter().any(|s| s != x);
+        if is_critical {
+            // (a zero of a polynomial without parameters crosses an end with parameters too)
+            // (one which is at an end for every value of the parameters, as that of log(b - x) over (0, b), cuts
+            // nothing: the space was refused for it)
+            for end in [a, b] {
+                if !infinite(end) && (!end.free_symbols().is_empty() || parametric) {
+                    let at_end: Basic = crate::core::function::expand_default(&crate::core::subs::subs(e, x, end)?)?;
+                    if at_end != Basic::zero() {
+                        cuts.push(at_end);
+                    }
+                }
+            }
+        }
+        if !parametric {
             continue;
         }
         if is_critical {
-            for end in [a, b] {
-                if !infinite(end) {
-                    cuts.push(crate::core::subs::subs(e, x, end)?);
-                }
-            }
             let degree: i64 = poly.degree(0)?;
             if degree >= 2 {
                 cuts.push(expression(poly.discriminant()?)?);
@@ -373,6 +404,10 @@ fn cut_polynomials(
                 cuts.push(expression(first.resultant(second)?)?);
             }
         }
+    }
+    if (!a.free_symbols().is_empty() || !b.free_symbols().is_empty()) && !unbounded {
+        // the ends meet, and the range turns round
+        cuts.push(crate::core::add::sub(b, a)?);
     }
     let singular_factors: Vec<Basic> = critical.into_iter().filter(|e| e.has(x)).collect();
     Ok(Some((cuts, singular_factors)))
@@ -616,15 +651,17 @@ pub fn parameter_space(
         Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
         _ => p.to_string(),
     });
-    if !a.free_symbols().is_empty()
-        || !b.free_symbols().is_empty()
-        || gens.is_empty()
-        || f.free_symbols().iter().any(|s| s != x && !gens.contains(s))
-    {
+    let mut free: BTreeSet<Basic> = f.free_symbols();
+    free.extend(a.free_symbols());
+    free.extend(b.free_symbols());
+    if gens.is_empty() || free.iter().any(|s| s != x && !gens.contains(s)) || a.has(x) || b.has(x) {
         return Ok(None);
     }
     for end in [a, b] {
-        if !infinite(end) && !is_rational_number(end) {
+        if !infinite(end)
+            && !is_rational_number(end)
+            && (end.free_symbols().is_empty() || factors_of(end, &gens)?.is_none())
+        {
             return Ok(None);
         }
     }
@@ -660,6 +697,7 @@ pub fn parameter_space(
         return Ok(None);
     };
     let mut realised: BTreeSet<Vec<i32>> = BTreeSet::new();
+    let mut points: Vec<(Vec<i32>, Option<Sample>)> = Vec::new();
     let mut regions: Vec<Region> = Vec::new();
     let mut full: usize = 0;
     let signed: Option<Vec<Signed>> = signed_relations(statements, &gens, &factors)?;
@@ -669,7 +707,26 @@ pub fn parameter_space(
             // a cell of a wall: within the assumptions unless the signs of
             // the factors refute a statement
             if holds_by_signs(statements, signed.as_deref(), &signs)? != Some(false) {
-                realised.insert(signs);
+                realised.insert(signs.clone());
+                if cell.dimension() == 0 {
+                    let mut at: Option<Sample> = Some(Vec::new());
+                    for (p, coordinate) in gens.iter().zip(cell.point.iter()) {
+                        if at.is_none() || !coordinate.is_rational() {
+                            at = None;
+                            continue;
+                        }
+                        if let Some(at) = at.as_mut() {
+                            at.push((p.clone(), Basic::from_rational(coordinate.rational_value()?)));
+                        }
+                    }
+                    let kept: bool = match &at {
+                        None => true,
+                        Some(at) => holds(statements, at)? != Some(false),
+                    };
+                    if kept {
+                        points.push((signs, at));
+                    }
+                }
             }
             continue;
         }
@@ -690,7 +747,11 @@ pub fn parameter_space(
         realised.insert(signs.clone());
         match regions.iter_mut().find(|region| region.signs == signs) {
             Some(region) => region.samples.push(sample),
-            None => regions.push(Region { signs, samples: vec![sample], cells: 0 }),
+            None => regions.push(Region {
+                signs,
+                samples: vec![sample],
+                cells: 0,
+            }),
         }
     }
     if regions.is_empty() {
@@ -700,11 +761,22 @@ pub fn parameter_space(
         .into_iter()
         .map(|region| {
             let cells: usize = region.samples.len();
-            Region { signs: region.signs, samples: region.samples, cells }
+            Region {
+                signs: region.signs,
+                samples: region.samples,
+                cells,
+            }
         })
         .collect();
     for region in counted.iter_mut() {
         more_samples(region, &gens, &factors, statements)?;
     }
-    Ok(Some(ParameterSpace { parameters: gens, factors, regions: counted, realised, polynomials }))
+    Ok(Some(ParameterSpace {
+        parameters: gens,
+        factors,
+        regions: counted,
+        realised,
+        polynomials,
+        points,
+    }))
 }

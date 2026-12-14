@@ -257,6 +257,11 @@ fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Ba
             Head::Function(Function::Zeta) if node.args().len() == 1 => {
                 push(crate::core::add::sub(&node.args()[0], &Basic::one())?)
             }
+            // the logarithmic singularity at 0 (the bug: Ei(a) - Ei(2*a) + log(2), the value of
+            // Integral((exp(a*t) - exp(2*a*t))/t, (t, 0, 1)), had no case at a = 0, where it is nan)
+            Head::Function(Function::Ei | Function::Ci | Function::Chi) => push(node.args()[0].clone()),
+            Head::Function(Function::Expint) if node.args().len() == 2 => push(node.args()[1].clone()),
+            Head::Function(Function::LogIntegral) => push(crate::core::add::sub(&node.args()[0], &Basic::one())?),
             _ => {}
         }
         for a in node.args() {
@@ -266,6 +271,27 @@ fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Ba
     }
     let mut parts: Vec<Basic> = Vec::new();
     walk(e, parameters, &mut parts)?;
+    Ok(parts)
+}
+
+/// The expressions whose zeros may leave a condition undefined or false at
+/// an isolated point: the parts of the sides of its relations whose zeros
+/// leave them undefined ([`undefined_parts`]), and the difference of the
+/// sides of an inequation `Ne(lhs, rhs)` (`_condition_parts`).
+fn condition_parts(condition: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for atom in condition.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Relational(_)))) {
+        let mut found: Vec<Basic> = undefined_parts(&atom.args()[0], parameters)?;
+        found.extend(undefined_parts(&atom.args()[1], parameters)?);
+        if matches!(atom.head(), Head::Relational(crate::core::basic::RelOp::Ne)) {
+            found.push(crate::core::add::sub(&atom.args()[0], &atom.args()[1])?);
+        }
+        for part in found {
+            if symbols(&part).iter().any(|s| parameters.contains(s)) && !parts.contains(&part) {
+                parts.push(part);
+            }
+        }
+    }
     Ok(parts)
 }
 
@@ -679,6 +705,12 @@ pub fn defined_problem(integrand: &Basic, variables: &[Basic]) -> bool {
 /// `value` with the cases of the special points of the parameters where
 /// it is undefined (or `degenerate` says it degenerates), each computed by
 /// `compute` under the assumptions there (`with_special_values`).
+///
+/// With `condition_points` the isolated values at which the *condition* of
+/// a branch is undefined or excludes a point (a zero of the base of a
+/// negative power in it, `a**(-2) > 0` at `a = 0`; the point of
+/// `Ne(a, 0)`) are candidates as well: the value is left to the fallback
+/// there, and the problem at the point decides.
 pub fn with_special_values(
     value: &Basic,
     parameters: &[Basic],
@@ -689,6 +721,7 @@ pub fn with_special_values(
     budget: Option<f64>,
     keep_unevaluated: bool,
     degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
+    condition_points: bool,
 ) -> R {
     if parameters.is_empty() {
         return Ok(value.clone());
@@ -705,13 +738,26 @@ pub fn with_special_values(
     let bs: Vec<(Basic, Basic)> = branches(value);
     let mut points: Vec<Point> = Vec::new();
     let mut degenerate_at: Vec<(Point, usize)> = Vec::new();
-    for (index, (e, _)) in bs.iter().enumerate() {
+    for (index, (e, holds)) in bs.iter().enumerate() {
         if unevaluated(e) {
             continue;
         }
         for point in special_points_within(e, parameters, assumptions, &deadline)? {
             if !points.contains(&point) {
                 points.push(point);
+            }
+        }
+        if condition_points {
+            let set_of_parameters: BTreeSet<Basic> = parameters.iter().cloned().collect();
+            for point in points_of(
+                &condition_parts(holds, &set_of_parameters)?,
+                parameters,
+                assumptions,
+                &deadline,
+            )? {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
             }
         }
         let seconds: Option<f64> = deadline.left(Some(CANDIDATE_SECONDS));

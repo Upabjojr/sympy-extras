@@ -906,6 +906,7 @@ fn sum_special_values_native(
         None,
         keep_unevaluated,
         None,
+        false,
     )
 }
 

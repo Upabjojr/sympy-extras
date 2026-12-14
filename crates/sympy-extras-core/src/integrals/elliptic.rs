@@ -1516,7 +1516,139 @@ pub fn elliptic_integral(
     {
         return trigonometric(f, x, a, b, assumptions);
     }
-    reduce(f, x, a, b, assumptions, 0)
+    let found: Option<ConditionalValue> = reduce(f, x, a, b, assumptions, 0)?;
+    if found.is_none() {
+        return by_signs(f, x, a, b, assumptions);
+    }
+    Ok(found)
+}
+
+/// The sign of a real number which is not zero: of a number by its value
+/// at sixty digits with a margin, of an expression in the parameters by
+/// the assumptions; `None` when it is not decided (`_sign_of`).
+fn sign_of(value: &Basic, assumptions: &[Basic]) -> PolyResult<Option<i64>> {
+    if free(value).is_empty() {
+        let Some(approximation) = crate::numeric::reliable_value(value, 60, &[]) else {
+            return Ok(None);
+        };
+        let (re, im) = parts(&approximation);
+        if im != Real::ZERO || re.to_f64().value().abs() < 1e-40 {
+            return Ok(None);
+        }
+        return Ok(Some(if re > Real::ZERO { 1 } else { -1 }));
+    }
+    let (positive, negative) = match (rel(RelOp::Gt, value, &int(0)), rel(RelOp::Lt, value, &int(0))) {
+        (Ok(p), Ok(n)) => (p, n),
+        (Err(PolyError::Type(_)), _) | (_, Err(PolyError::Type(_))) => return Ok(None),
+        (Err(e), _) | (_, Err(e)) => return Err(e),
+    };
+    if ask_(&positive, assumptions)? == Some(true) {
+        return Ok(Some(1));
+    }
+    if ask_(&negative, assumptions)? == Some(true) {
+        return Ok(Some(-1));
+    }
+    Ok(None)
+}
+
+/// `Integral(f, (x, a, b))` for `f = R(x) * prod(B_i(x)**(n_i/2))` over a
+/// range on which the polynomials `B_i` under the square roots change their
+/// signs or are negative: the range is cut at the real roots of their
+/// product inside it, and on each piece every root of a negative number is
+/// the principal one, `(-u)**(n/2) = I**n * u**(n/2)` for `u > 0`, so that
+/// the piece is `I**n` times an integral with a positive radicand
+/// ([`reduce`]). `1/sqrt(x**3 - 8)` over `(0, 3)` is `-I` times the
+/// integral of `1/sqrt(8 - x**3)` over `(0, 2)` plus the integral over `(2,
+/// 3)`. `None` when the real roots are not found or not ordered against
+/// the range by the assumptions, a sign is not decided, or a piece has no
+/// reduction (the integral diverges at a pole of `R`) (`_by_signs`).
+fn by_signs(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic]) -> PolyResult<Option<ConditionalValue>> {
+    let (constant, rest) = crate::core::expr::as_independent(f, x, false)?;
+    let Some((_, p, _)) = radicand(&rest, x)? else {
+        return Ok(None);
+    };
+    let roots_: Vec<Basic> = match real_roots(&p, x, assumptions)? {
+        Some(found) => found,
+        None => {
+            let Some(factors) = complex_factors(&p, x, assumptions)? else {
+                return Ok(None);
+            };
+            if !factors.facts.is_empty() {
+                return Ok(None);
+            }
+            factors.roots
+        }
+    };
+    let (Some(lower), Some(upper)) = (position(a, &roots_, assumptions)?, position(b, &roots_, assumptions)?) else {
+        return Ok(None);
+    };
+    if lower > upper || (lower == upper && lower % 2 == 0) {
+        return Ok(None);
+    }
+    let mut points: Vec<Basic> = vec![a.clone()];
+    for (i, r) in roots_.iter().enumerate() {
+        let twice: i64 = 2 * i as i64;
+        if lower < twice && twice < upper {
+            points.push(r.clone());
+        }
+    }
+    points.push(b.clone());
+    let first: i64 = if lower % 2 != 0 { lower } else { lower + 1 };
+    let n: i64 = roots_.len() as i64;
+    let factors: Vec<Basic> = if rest.is_mul() {
+        rest.args().to_vec()
+    } else {
+        vec![rest.clone()]
+    };
+    let mut total: Basic = int(0);
+    for (k, window) in points.windows(2).enumerate() {
+        let (lo, hi) = (&window[0], &window[1]);
+        let cell: i64 = first + 2 * k as i64;
+        // a point inside the cell of the roots which holds the piece
+        let inside: Basic = if cell == -1 {
+            s2(&roots_[0], &int(1))?
+        } else if cell == 2 * n - 1 {
+            a2(&roots_[roots_.len() - 1], &int(1))?
+        } else {
+            d2(
+                &a2(&roots_[((cell - 1) / 2) as usize], &roots_[((cell + 1) / 2) as usize])?,
+                &int(2),
+            )?
+        };
+        let mut phase: Basic = int(1);
+        let mut piece: Basic = int(1);
+        for factor_ in &factors {
+            let exponent: Option<Rat> = if factor_.is_pow() && factor_.has(x) && factor_.args()[1].is_number_node() {
+                factor_.args()[1]
+                    .as_rational()
+                    .filter(|r| denom(r) == Int::from(2))
+                    .cloned()
+            } else {
+                None
+            };
+            if let Some(exponent) = exponent {
+                let base: &Basic = &factor_.args()[0];
+                let Some(sign) = sign_of(&cancel(&subs(base, x, &inside)?)?, assumptions)? else {
+                    return Ok(None);
+                };
+                if sign < 0 {
+                    let numerator: Basic = Basic::from_rational(Rat::from(numer(&exponent)));
+                    phase = m2(&phase, &pw(&Basic::imaginary_unit(), &numerator)?)?;
+                    piece = m2(&piece, &pw(&neg(base)?, &factor_.args()[1])?)?;
+                    continue;
+                }
+            }
+            piece = m2(&piece, factor_)?;
+        }
+        let Some(value) = reduce(&piece, x, lo, hi, assumptions, 0)? else {
+            return Ok(None);
+        };
+        if value.condition != crate::core::logic::true_() {
+            return Ok(None);
+        }
+        total = a2(&total, &m2(&phase, &value.value)?)?;
+    }
+    Ok(Some(plain_value(m2(&constant, &total)?)))
 }
 
 fn plain_value(value: Basic) -> ConditionalValue {
@@ -2112,7 +2244,7 @@ impl CosineParts {
             return Ok(Some(chain(&[int(2), t1.clone(), value])?));
         }
         let (Some(first_sign), Some(second_sign)) = (self.sign(t0)?, self.sign(t1)?) else {
-            return Ok(None);
+            return self.first_kind(t0, t1);
         };
         if first_sign == 0 || second_sign == 0 || first_sign == second_sign {
             let sigma: i64 = if first_sign == 1 || second_sign == 1 { 1 } else { -1 };
@@ -2124,6 +2256,32 @@ impl CosineParts {
             (Some(a), Some(b)) => Ok(Some(a2(&a, &b)?)),
             _ => Ok(None),
         }
+    }
+
+    /// The integral of a constant `G` in the one form which holds on both
+    /// sides of `t = 0`, `G (F(acos(t0) | m) - F(acos(t1) | m))` with the
+    /// amplitude in `(0, pi)` (Byrd–Friedman 240.00, 241.00, where
+    /// `cos(phi)` is the image of the end): for the ends whose side of `t =
+    /// 0` the assumptions do not settle (a symbolic end, a root in a
+    /// parameter), where the forms in `s = 1 - t**2` need the sign of each
+    /// (the bug: `1/sqrt(x**3 - 1)` over `(c, oo)` with `c > 1` and
+    /// `1/sqrt(x**3 - r**3)` over `(2, 3)` with `r < 1` had no value).
+    /// `None` when `G` is not a constant (`_first_kind`).
+    fn first_kind(&self, t0: &Basic, t1: &Basic) -> OptR {
+        if self.q_o != int(0) || self.q_e.has(&self.s) {
+            return Ok(None);
+        }
+        let at = |tau: &Basic| -> R {
+            if *tau == int(1) {
+                return Ok(int(0));
+            }
+            if *tau == int(-1) {
+                return m2(&int(2), &cached(Function::EllipticK, std::slice::from_ref(&self.m))?);
+            }
+            let angle: Basic = apply(Function::Acos, std::slice::from_ref(tau))?;
+            cached(Function::EllipticF, &[angle, self.m.clone()])
+        };
+        Ok(Some(chain(&[int(2), self.q_e.clone(), s2(&at(t0)?, &at(t1)?)?])?))
     }
 
     fn sign(&self, tau: &Basic) -> PolyResult<Option<i64>> {
@@ -2793,25 +2951,79 @@ fn trigonometric(
     b: &Basic,
     assumptions: &[Basic],
 ) -> PolyResult<Option<ConditionalValue>> {
-    let found = trigonometric_squares(f, x, a, b, assumptions)?;
-    if found.is_some() || *a != int(0) {
+    let mut found = trigonometric_squares(f, x, a, b, assumptions)?;
+    if found.is_some() {
         return Ok(found);
     }
     let cosine: Basic = apply(Function::Cos, std::slice::from_ref(x))?;
-    if !f.has(&cosine)
-        || ask_rel(RelOp::Gt, b, &int(0), assumptions)? != Some(true)
-        || ask_rel(RelOp::Le, b, &pi(), assumptions)? != Some(true)
+    if *a == int(0)
+        && f.has(&cosine)
+        && ask_rel(RelOp::Gt, b, &int(0), assumptions)? == Some(true)
+        && ask_rel(RelOp::Le, b, &pi(), assumptions)? == Some(true)
     {
+        let u: Basic = real_dummy("u");
+        let sine: Basic = apply(Function::Sin, std::slice::from_ref(&u))?;
+        let rule: Vec<(Basic, Basic)> = vec![(cosine.clone(), s2(&int(1), &m2(&int(2), &pwi(&sine, 2)?)?)?)];
+        let g: Basic = replaced(f, &rule)?;
+        if !g.has(x) {
+            found = trigonometric_squares(&m2(&int(2), &g)?, &u, a, &d2(b, &int(2))?, assumptions)?;
+        }
+    }
+    if let Some(value) = &found {
+        if value.condition == crate::core::logic::true_() {
+            return Ok(found);
+        }
+    }
+    let Some((h, v, lower, upper)) = cosine_substitution(f, x, a, b, assumptions)? else {
+        return Ok(found);
+    };
+    let mut value: Option<ConditionalValue> = reduce(&h, &v, &lower, &upper, assumptions, 0)?;
+    if value.is_none() {
+        value = by_signs(&h, &v, &lower, &upper, assumptions)?;
+    }
+    Ok(if value.is_none() { found } else { value })
+}
+
+/// `(h, u, lower, upper)` with `Integral(f, (x, a, b)) == Integral(h, (u,
+/// lower, upper))` for a function `f` of `cos(x)` alone over a range with
+/// `0 <= a < b <= pi`, on which `u = cos(x)` decreases from `cos(a)` to
+/// `cos(b)` and `dx = -du/sqrt(1 - u**2)`: `h = f(u)/sqrt(1 - u**2)`,
+/// algebraic when `f` is. The radicand of `f` is not asked to be positive:
+/// `1/sqrt(a - cos(x))` over `(0, pi)` becomes `1/(sqrt(a - u)*sqrt(1 -
+/// u**2))` over `(-1, 1)`, whose cases in `a` are those of the position of
+/// `a` against the range. `None` when `f` is another function of `x` or the
+/// range is not known to lie in `[0, pi]` (`cosine_substitution`).
+pub fn cosine_substitution(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<(Basic, Basic, Basic, Basic)>> {
+    let cosine: Basic = apply(Function::Cos, std::slice::from_ref(x))?;
+    if !f.has(&cosine) || a.has(x) || b.has(x) {
+        return Ok(None);
+    }
+    if *a != int(0) && ask_rel(RelOp::Ge, a, &int(0), assumptions)? != Some(true) {
+        return Ok(None);
+    }
+    if *b != pi() && ask_rel(RelOp::Le, b, &pi(), assumptions)? != Some(true) {
+        return Ok(None);
+    }
+    if ask_rel(RelOp::Lt, a, b, assumptions)? != Some(true) {
         return Ok(None);
     }
     let u: Basic = real_dummy("u");
-    let sine: Basic = apply(Function::Sin, std::slice::from_ref(&u))?;
-    let rule: Vec<(Basic, Basic)> = vec![(cosine, s2(&int(1), &m2(&int(2), &pwi(&sine, 2)?)?)?)];
-    let g: Basic = replaced(f, &rule)?;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    rule.insert(cosine, u.clone());
+    let g: Basic = f.xreplace(&rule);
     if g.has(x) {
         return Ok(None);
     }
-    trigonometric_squares(&m2(&int(2), &g)?, &u, a, &d2(b, &int(2))?, assumptions)
+    let h: Basic = d2(&g, &sqrt(&s2(&int(1), &pwi(&u, 2)?)?)?)?;
+    let upper: Basic = apply(Function::Cos, std::slice::from_ref(a))?;
+    let lower: Basic = apply(Function::Cos, std::slice::from_ref(b))?;
+    Ok(Some((h, u, lower, upper)))
 }
 
 /// `Q(sin(x)**2) (1 - m sin(x)**2)**(+-1/2)` over `(0, phi)` with
@@ -2864,9 +3076,9 @@ fn trigonometric_squares(
         let free = alpha.free_symbols();
         if positive == Some(false)
             || free.is_empty()
-            || free.iter().any(|symbol| {
-                crate::core::expr::is(symbol, Predicate::extended_real) != Some(true)
-            })
+            || free
+                .iter()
+                .any(|symbol| crate::core::expr::is(symbol, Predicate::extended_real) != Some(true))
         {
             return Ok(None);
         }

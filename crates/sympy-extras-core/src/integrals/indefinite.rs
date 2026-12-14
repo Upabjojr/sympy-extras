@@ -821,6 +821,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         None,
         false,
         None,
+        false,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);

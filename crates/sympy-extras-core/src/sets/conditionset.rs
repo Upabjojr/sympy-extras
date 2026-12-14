@@ -82,6 +82,32 @@ pub fn condition_set_as_relational(s: &Basic, x: &Basic) -> PolyResult<Basic> {
     Ok(and_(&[subs(condition, sym, x)?, contains(base, x)?]))
 }
 
+/// The condition with the predicates of `Q` applied to numbers decided
+/// (`Q.prime(2)`, which never evaluates by itself): the condition of a set
+/// at values of its parameters is a truth value where the core knows it.
+/// SymPy's `ConditionSet` keeps `ConditionSet(p, Q.prime(2), {2})`
+/// (`_asked_of_numbers`).
+fn asked_of_numbers(condition: &Basic) -> PolyResult<Basic> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in condition.atoms(Some(&|n: &Basic| matches!(n.head(), Head::AppliedPredicate))) {
+        if !atom.free_symbols().is_empty() {
+            continue;
+        }
+        let truth: Option<bool> = match crate::core::ask::ask_simple(&atom) {
+            Ok(t) => t,
+            Err(PolyError::Type(_) | PolyError::Value(_) | PolyError::NotImplemented(_)) => None,
+            Err(e) => return Err(e),
+        };
+        if let Some(t) = truth {
+            rule.insert(atom, crate::core::logic::boolean(t));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(condition.clone());
+    }
+    xreplace_evaluated(condition, &rule)
+}
+
 /// The set evaluated as SymPy's `ConditionSet` constructor does
 /// (`condition_set`).
 pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyResult<Basic> {
@@ -91,7 +117,7 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
         return Err(value_error("Duplicate symbols detected".to_string()));
     }
     let mut sym: Basic = sym.clone();
-    let mut cond: Basic = condition.clone();
+    let mut cond: Basic = asked_of_numbers(condition)?;
     match truth(&cond) {
         Some(true) => return Ok(base_set.clone()),
         Some(false) => return Ok(empty_set()),

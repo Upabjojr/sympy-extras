@@ -3,8 +3,9 @@
 regions of ``definite``), of ``logarithmic`` (``log(P)*R`` by parts) and of
 ``elliptickernels`` against the Python on the calls of the Python tests
 (``test_parameter_cases.py``, ``test_parameter_regions.py``,
-``test_logarithmic_native.py``, ``test_elliptickernels_native.py``). The
-numbers of the dummies are not compared."""
+``test_logarithmic_native.py``, ``test_elliptickernels_native.py``,
+``test_removable_and_isolated.py``). The numbers of the dummies are not
+compared."""
 from __future__ import annotations
 
 import re
@@ -12,11 +13,16 @@ from typing import Optional
 
 import pytest
 
-from sympy_extras.core import Integer, Rational, Symbol, Tuple, oo, pi, sqrt
+from sympy_extras.core import EulerGamma, Integer, Rational, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import false, true
-from sympy_extras.functions import atan, cos, elliptic_e, elliptic_k, log
+from sympy_extras.core.logic import Boolean, false, true
+from sympy_extras.core.limits import limit
+from sympy_extras.core.relational import ne
+from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, elliptic_k, exp, log, sin
+from sympy_extras.functions.special.hyper import hyper
+from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
+from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.integrals.definite import conditional_integral, definite_integral
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
@@ -30,6 +36,7 @@ x = Symbol('x')
 a = Symbol('a', real=True)
 b = Symbol('b', real=True)
 s = Symbol('s', positive=True)
+N = Symbol('N', integer=True, positive=True)
 NONE = Symbol('NONE')
 
 
@@ -52,7 +59,7 @@ def _python(found: Optional[Basic]) -> str:
 
 # -- definite integrals with real parameters (definite_integral)
 
-DEFINITE: list[tuple[Expr, Expr, Expr, list[Basic]]] = [
+DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     # one parameter: the line of the parameter
     (1 / (t**2 - a), Integer(0), Integer(1), []),
     (1 / (t**2 - a), Integer(0), Integer(2), []),
@@ -73,6 +80,32 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Basic]]] = [
     (elliptic_k(t), Integer(0), Integer(1), []),
     (elliptic_e(t) / sqrt(1 - t), Integer(0), Integer(1), []),
     (elliptic_k(a * t), Integer(0), Integer(1), []),
+    # ends with parameters, the orientation of the range (test_parameter_regions.py,
+    # test_removable_and_isolated.py)
+    (1 / (t**2 - a), Integer(0), b, []),
+    (1 / sqrt(t - a), Integer(0), b, []),
+    (log(t - a), Integer(0), b, []),
+    (1 / sqrt(t), a, b, []),
+    (log(t), Integer(0), b, []),
+    (log(b - t), Integer(0), b, []),
+    # a pole removable at a value of the parameter, on a line of the plane
+    (log(t + a) / (t - 1), Integer(0), Integer(2), []),
+    (log(t**2 + a) / (t**2 + b), Integer(0), oo, []),
+    # a value at a point which a condition leaves out; Ei of a real argument
+    ((1 - cos(a * x)) / x**2, Integer(0), Integer(1), []),
+    (exp(a * x) * log(x), Integer(0), Integer(1), []),
+    (Ei(a * x), Integer(0), Integer(1), []),
+    ((exp(a * t) - 1) / t, Integer(0), Integer(1), []),
+    # a cubic with one real root for every value of the parameter
+    (1 / sqrt(t**3 + t + a), Integer(0), oo, []),
+    # a binomial cubic at its real cube root, the signed divergence at a cut, a cut with a logarithm
+    (1 / sqrt(t**3 + a), Integer(0), oo, []),
+    (log(t**2 + a) / (t + 1)**3, Integer(0), oo, []),
+    (log(t**2 - a * t + 1) / (t + 1)**2, Integer(0), oo, []),
+    # an isolated value which the generic value of an integer parameter
+    # hides (-4*sin(pi*n)/(n*(n**2 - 4)) is 0), and the plain positive one
+    (sin(x)**2 * cos(N * x), -pi, pi, []),
+    (sin(x)**2 * cos(s * x), -pi, pi, []),
 ]
 
 
@@ -89,6 +122,8 @@ CONDITIONAL: list[tuple[Expr, Expr, Expr]] = [
     (1 / (t**2 - a), Integer(0), Integer(1)),
     (log(t**2 - a), Integer(0), Integer(1)),
     (1 / sqrt(t**2 - a), Integer(0), Integer(1)),
+    (1 / (t - a), b, Integer(1)),
+    (1 / sqrt(t - a), Integer(0), b),
 ]
 
 
@@ -145,8 +180,10 @@ def test_rational_antiderivative(case: int) -> None:
 def test_limits() -> None:
     F = logarithm_times_rational(log(a * t**2 + 1) / (t + 1)**2, t, {a: Integer(3)})
     assert F is not None
-    for G, sample in ((F, {a: Integer(3)}), (log(t + 1), None), (t * log(t**2 + 1) - t * log(t**2), None),
-                      (sqrt(t), None), (log(s * t**2 + 1) / 2 - log(t + 1) + atan(t / s) - log(t) / t, None)):
+    at_infinity: list[tuple[Expr, Optional[dict[Symbol, Expr]]]] = [
+        (F, {a: Integer(3)}), (log(t + 1), None), (t * log(t**2 + 1) - t * log(t**2), None),
+        (sqrt(t), None), (log(s * t**2 + 1) / 2 - log(t + 1) + atan(t / s) - log(t) / t, None)]
+    for G, sample in at_infinity:
         found = _rust('logarithmic', [Symbol('infinity'), G, t, _sample(sample)])
         assert found == _python(limit_at_infinity(G, t, sample))
     G = t * log(t**2 - a) - sqrt(a) * log(t - sqrt(a))
@@ -211,5 +248,48 @@ def test_half_angle() -> None:
     assert found == _norm(definite_integral(f, (t, 0, pi)))
 
 
+# -- antiderivatives by parts with a parameter of either sign (antiderivative)
+
+ANTIDERIVATIVES: list[Expr] = [
+    exp(a * t) * log(t), t * exp(a * t) * log(t), Ei(a * t), t * Ei(a * t), Si(a * t), Ei(a * t + b),
+    exp(2 * t) * Ei(a * t),
+]
+
+
+@pytest.mark.parametrize('case', range(len(ANTIDERIVATIVES)))
+def test_antiderivative_with_a_real_parameter(case: int) -> None:
+    f = ANTIDERIVATIVES[case]
+    found = _rust('antiderivative', [Symbol('antiderivative'), f, t])
+    assert found == _python(antiderivative(f, t, None))
+
+
+def test_generic_antiderivative_and_continuity() -> None:
+    F = Piecewise((exp(a * t) / a, ne(a, 0)), (t, true))
+    assert _rust('antiderivative', [Symbol('generic'), F, t]) == _python(generic_antiderivative(F, t))
+    for point in (Integer(1), Integer(0)):
+        for generic in (False, True):
+            op = 'continuous_generic' if generic else 'continuous'
+            found = _rust('antiderivative', [Symbol(op), Ei(a * t), t, point])
+            expected = true if continuous_at(Ei(a * t), t, point, None, generic) else false
+            assert found == _python(expected), (point, generic)
+
+
+# -- Ei of a real multiple of the variable (leading terms, series, hyperexpand)
+
+def test_ei_of_a_real_argument() -> None:
+    q = Symbol('q', positive=True)
+    m = Symbol('m', negative=True)
+    for e, d in ((Ei(a * x) - log(x), '+'), (Ei(q * x) - log(x), '+'), (Ei(m * x) - log(x), '+'),
+                 (Ei(a * x) - log(x) + (1 - exp(a * x)) / x, '+'), (Ei(a * x) - log(-x), '-'),
+                 (Ei(-x) - log(-x), '-'), (Ei(a * x**2) - 2 * log(-x), '-')):
+        found = _rust('series', [Symbol('limit'), e, x, Integer(0), Symbol(d)])
+        assert found == _norm(limit(e, x, 0, d)), (e, d)
+    assert _norm(limit(Ei(a * x) - log(x), x, 0, '+')) == _norm(log(abs(a)) + EulerGamma)
+    for symbol in (a, m, q):
+        e = hyper((1, 1), (2, 2), symbol)
+        found = _rust('hyperexpand', [e, false, Symbol('default'), Symbol('NONE')])
+        assert found == _norm(hyperexpand(e)), symbol
+
+
 def test_counts() -> None:
-    assert len(DEFINITE) == 17 and len(BY_PARTS) == 15 and len(KERNELS) == 10
+    assert len(DEFINITE) == 33 and len(BY_PARTS) == 15 and len(KERNELS) == 10

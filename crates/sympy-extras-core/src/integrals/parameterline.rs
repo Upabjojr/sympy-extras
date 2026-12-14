@@ -164,6 +164,99 @@ pub fn singular_polynomials(f: &Basic, x: &Basic) -> Option<(Vec<Basic>, Vec<Bas
     Some((singular, others))
 }
 
+/// The irreducible polynomials in the parameters of `f = c * log(P)**k *
+/// ...` on whose zero sets the logarithm of the polynomial `P` vanishes at
+/// a zero of a polynomial `D` whose zeros are singularities of `f`: the
+/// factors of the resultants in `x` of `P - 1` and `D`. There a pole of the
+/// other factors can be removable, and the integral converge on a curve of
+/// a region of the space of the parameters in which it diverges
+/// (`log(t**2 + a)/(t**2 + b)` over `(0, oo)` with `b < 0` on `a = b + 1`);
+/// whether it is, the callers decide at the points of the zero set. Empty
+/// when `f` is of another shape (`removable_polynomials`).
+pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut arguments: Vec<Basic> = Vec::new();
+    let factors_of_f: Vec<Basic> = if f.is_mul() { f.args().to_vec() } else { vec![f.clone()] };
+    for factor in &factors_of_f {
+        let positive_power: bool = factor.is_pow()
+            && factor.args()[1].is_number_node()
+            && factor.args()[1].as_rational().is_some_and(|r| numer(r) > Int::ZERO);
+        let node: &Basic = if positive_power { &factor.args()[0] } else { factor };
+        if node.is_function(Function::Log) && node.has(x) {
+            let argument: Basic = node.args()[0].clone();
+            let polynomial: bool = crate::core::expr::polynomial_like(
+                &argument,
+                std::slice::from_ref(x),
+                crate::core::expr::PolynomialKind::Polynomial,
+            ) == Some(true);
+            if polynomial && !arguments.contains(&argument) {
+                arguments.push(argument);
+            }
+        }
+    }
+    let parts: Option<(Vec<Basic>, Vec<Basic>)> = if arguments.is_empty() {
+        None
+    } else {
+        singular_polynomials(f, x)
+    };
+    let Some(parts) = parts else {
+        return Ok(Vec::new());
+    };
+    let mut others: Vec<Basic> = f
+        .free_symbols()
+        .into_iter()
+        .filter(|s| matches!(s.head(), Head::Symbol(_)) && s != x)
+        .collect();
+    others.sort_by_key(|s| s.to_string());
+    if others.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut gens: Vec<Basic> = vec![x.clone()];
+    gens.extend(others.iter().cloned());
+    let found = soft((|| -> PolyResult<Option<Vec<Basic>>> {
+        let mut found: Vec<Basic> = Vec::new();
+        let mut singular: Vec<Basic> = Vec::new();
+        for u in &parts.0 {
+            let poly: Poly = Poly::new(u, &gens)?;
+            if !rational_domain(&poly) {
+                return Ok(None);
+            }
+            for (factor, _) in poly.factor_list()?.1 {
+                let e: Basic = factor.as_expr()?;
+                if e.has(x) && !singular.contains(&e) {
+                    singular.push(e);
+                }
+            }
+        }
+        for argument in &arguments {
+            let shifted: Poly = Poly::new(
+                &crate::core::add::sub(argument, &Basic::one())?,
+                std::slice::from_ref(x),
+            )?;
+            if shifted.degree(0)? < 1 {
+                continue;
+            }
+            for e in &singular {
+                let resultant: Basic = expression(shifted.resultant(&Poly::new(e, std::slice::from_ref(x))?)?)?;
+                if resultant.free_symbols().is_empty() {
+                    continue;
+                }
+                let poly: Poly = Poly::new(&resultant, &others)?;
+                if !rational_domain(&poly) {
+                    return Ok(None);
+                }
+                for (part, _) in poly.factor_list()?.1 {
+                    let locus: Basic = part.as_expr()?;
+                    if !found.contains(&locus) {
+                        found.push(locus);
+                    }
+                }
+            }
+        }
+        Ok(Some(found))
+    })())?;
+    Ok(found.flatten().unwrap_or_default())
+}
+
 /// Whether the polynomial has rational coefficients (`domain='QQ'`).
 fn rational_domain(poly: &Poly) -> bool {
     poly.domain.params.is_empty() && !poly.domain.fraction
@@ -223,7 +316,13 @@ fn infinite(e: &Basic) -> bool {
 /// irreducible polynomials in `x` and `p` whose zeros can be singularities
 /// of `f`; `None` when `f` is not built from polynomials with rational
 /// coefficients (`_cut_polynomials`).
-fn cut_polynomials(f: &Basic, x: &Basic, a: &Basic, b: &Basic, p: &Basic) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
+fn cut_polynomials(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    p: &Basic,
+) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
     let Some((singular, regular)) = singular_polynomials(f, x) else {
         return Ok(None);
     };
@@ -477,7 +576,11 @@ pub fn parameter_line(
     let mut numbers: Vec<Rat> = Vec::new();
     let tolerance: Rat = fraction(1, 1_000_000_000);
     for c in &cuts {
-        let value: Option<Rat> = if c.is_number_node() { c.as_rational().cloned() } else { None };
+        let value: Option<Rat> = if c.is_number_node() {
+            c.as_rational().cloned()
+        } else {
+            None
+        };
         let Some(value) = value.or_else(|| float_of(c)) else {
             return Ok(None);
         };
@@ -494,12 +597,27 @@ pub fn parameter_line(
         let upper: Option<Basic> = cuts.get(i).cloned();
         let low_number: Option<&Rat> = if i > 0 { numbers.get(i - 1) } else { None };
         let high_number: Option<&Rat> = numbers.get(i);
-        cells.push(Cell { lower, upper: upper.clone(), point: None, samples: samples(low_number, high_number) });
+        cells.push(Cell {
+            lower,
+            upper: upper.clone(),
+            point: None,
+            samples: samples(low_number, high_number),
+        });
         if let Some(upper) = upper {
-            cells.push(Cell { lower: None, upper: None, point: Some(upper), samples: Vec::new() });
+            cells.push(Cell {
+                lower: None,
+                upper: None,
+                point: Some(upper),
+                samples: Vec::new(),
+            });
         }
     }
-    Ok(Some(ParameterLine { parameter: p.clone(), cuts, cells, polynomials }))
+    Ok(Some(ParameterLine {
+        parameter: p.clone(),
+        cuts,
+        cells,
+        polynomials,
+    }))
 }
 
 /// The union of the cells of the line with the indices `chosen` as a

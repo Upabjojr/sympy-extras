@@ -193,7 +193,10 @@ CASES: list[tuple[Spec, Query]] = [
     (S('cos(3*pi*x + 4) - sin(4*pi*x)*log(pi*y)', 'x', '-1', '1'), ('coefficients',)),
     (S('sin(x)*cos(x)'), ('coefficients',)),
     (S('x*sin(x)'), ('kind',)),
-    (S('sin(x)**2', finite=False), ('truncate', 3)),
+    # (two nonzero terms, 1/2 - cos(2*x)/2: truncate(3) looks for a third
+    # forever; it ended only while the coefficients were unevaluated)
+    (S('sin(x)**2', finite=False), ('truncate', 2)),
+    (S('sin(x)**2', finite=False), ('term', '2')),
     (S('sin(x)**2', finite=False), ('kind',)),
     (('scale', SIN6, '2'), ('truncate', None)),
     (('scalex', SIN6, '2'), ('truncate', None)),

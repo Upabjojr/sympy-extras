@@ -22,6 +22,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::numbers::{Int, Rat};
 use crate::sets::conditionset::condition_set;
 use crate::sets::sets as st;
+use crate::solvers::solvers::SignOp;
 
 type R = PolyResult<Basic>;
 type Truth = Option<bool>;
@@ -492,9 +493,22 @@ fn with_real_memberships(
 /// the facts make real taken for real numbers with the signs the facts
 /// give them; `None` when none is written (`_real_condition`).
 fn real_condition(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    let (forward, back) = signed_stand_ins(&e.free_symbols(), facts)?;
+    let Some(found) = crate::solvers::solvers::radical_real_condition(&xreplace_evaluated(e, &forward)?)? else {
+        return Ok(None);
+    };
+    Ok(Some(xreplace_evaluated(&found, &back)?))
+}
+
+/// Real symbols to stand for the symbols which the facts make real, with
+/// the signs the facts give them, and the way back (`_signed_stand_ins`).
+fn signed_stand_ins(
+    symbols: &BTreeSet<Basic>,
+    facts: &Facts,
+) -> PolyResult<(HashMap<Basic, Basic>, HashMap<Basic, Basic>)> {
     let mut forward: HashMap<Basic, Basic> = HashMap::new();
     let mut back: HashMap<Basic, Basic> = HashMap::new();
-    for symbol in sorted_symbols(&e.free_symbols()) {
+    for symbol in sorted_symbols(symbols) {
         if !facts.real.contains(&symbol) || is(&symbol, Predicate::real) == Some(true) {
             continue;
         }
@@ -511,10 +525,7 @@ fn real_condition(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
         forward.insert(symbol.clone(), dummy.clone());
         back.insert(dummy, symbol);
     }
-    let Some(found) = crate::solvers::solvers::radical_real_condition(&xreplace_evaluated(e, &forward)?)? else {
-        return Ok(None);
-    };
-    Ok(Some(xreplace_evaluated(&found, &back)?))
+    Ok((forward, back))
 }
 
 /// The condition on the parameters under which the candidate `e` is a
@@ -698,7 +709,15 @@ fn not_real_where_condition_fails(e: &Basic, x: &Basic, condition: &Basic, facts
     Ok(holds_at(&formula, &rule, facts)? == Some(false))
 }
 
-fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts, formula: &Basic, real: bool) -> R {
+fn filter_finite(
+    elements: &[Basic],
+    x: &Basic,
+    condition: &Basic,
+    facts: &Facts,
+    formula: &Basic,
+    real: bool,
+    on_parameters: bool,
+) -> R {
     let mut kept: Vec<Basic> = Vec::new();
     let mut undecided: Vec<Basic> = Vec::new();
     let mut conditional: Vec<(Basic, Basic)> = Vec::new();
@@ -708,7 +727,9 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
             if clearly_not_real(&e)? {
                 continue;
             }
-            let Some(real_form) = real_form(&e, facts)? else { continue };
+            let Some(real_form) = real_form(&e, facts)? else {
+                continue;
+            };
             e = real_form;
         }
         let e: &Basic = &e;
@@ -737,7 +758,7 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
                     kept.push(e.clone());
                 }
             }
-            None => match real_where(e, x, condition, facts)? {
+            None => match undecided_where(e, x, condition, facts, on_parameters)? {
                 None => undecided.push(e.clone()),
                 Some(w) if is_true(&w) => kept.push(e.clone()),
                 Some(w) if is_false(&w) => {}
@@ -764,6 +785,29 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
         result = st::union(&[result, condition_set(x, condition, &st::finite_set(&undecided))?])?;
     }
     Ok(result)
+}
+
+/// The condition on the parameters under which an undecided candidate is a
+/// solution: where only its membership in the reals is undecided
+/// ([`real_where`]), and with `on_parameters` the assumptions on the
+/// unknown at the candidate ([`condition_at`]).
+fn undecided_where(
+    e: &Basic,
+    x: &Basic,
+    condition: &Basic,
+    facts: &Facts,
+    on_parameters: bool,
+) -> PolyResult<Option<Basic>> {
+    let mut where_: Option<Basic> = real_where(e, x, condition, facts)?;
+    if where_.is_none() && on_parameters {
+        // the assumptions on the unknown at the candidate, as a condition on the parameters (the
+        // candidates were left under the condition on the unknown: ConditionSet(x, x > 0,
+        // {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a). Not when a domain
+        // is given (``on_parameters``): the definite integrals read the candidates under the bounds
+        // of their range there, ConditionSet(x, (x > 0) & (x < 1), {c}) over the reals
+        where_ = condition_at(condition, x, e, facts)?;
+    }
+    Ok(where_)
 }
 
 fn numeric_root(instance: &Basic) -> PolyResult<Truth> {
@@ -797,14 +841,22 @@ fn numeric_root(instance: &Basic) -> PolyResult<Truth> {
     Ok(Some(true))
 }
 
-fn restrict(result: &Basic, x: &Basic, condition: &Basic, facts: &Facts, formula: &Basic, real: bool) -> R {
+fn restrict(
+    result: &Basic,
+    x: &Basic,
+    condition: &Basic,
+    facts: &Facts,
+    formula: &Basic,
+    real: bool,
+    on_parameters: bool,
+) -> R {
     match result.head() {
-        Head::FiniteSet => return filter_finite(result.args(), x, condition, facts, formula, real),
+        Head::FiniteSet => return filter_finite(result.args(), x, condition, facts, formula, real, on_parameters),
         Head::Union => {
             let parts: Vec<Basic> = result
                 .args()
                 .iter()
-                .map(|a| restrict(a, x, condition, facts, formula, real))
+                .map(|a| restrict(a, x, condition, facts, formula, real, on_parameters))
                 .collect::<PolyResult<_>>()?;
             return st::union(&parts);
         }
@@ -812,7 +864,7 @@ fn restrict(result: &Basic, x: &Basic, condition: &Basic, facts: &Facts, formula
             let parts: Vec<Basic> = result
                 .args()
                 .iter()
-                .map(|a| restrict(a, x, condition, facts, formula, real))
+                .map(|a| restrict(a, x, condition, facts, formula, real, on_parameters))
                 .collect::<PolyResult<_>>()?;
             return intersect(&parts);
         }
@@ -915,7 +967,7 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
                 if !is_true(pox) {
                     t = intersect(&[t, radicals(&solution_set(pox, x)?)?])?;
                 }
-                return restrict(&t, x, &true_(), facts, formula, true);
+                return restrict(&t, x, &true_(), facts, formula, true, true);
             }
         }
     }
@@ -967,12 +1019,12 @@ fn univariate(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>)
         let periodic: Option<Basic> =
             crate::timeout::attempt_within(timeout(), || periodic_(formula, x, facts, &dom))?.flatten();
         if let Some(p) = periodic {
-            return restrict(&p, x, &condition, facts, formula, true);
+            return restrict(&p, x, &condition, facts, formula, true, domain.is_none());
         }
     }
     let result: Basic = solveset_(&abstracted, x, &solving_domain)?;
     let result: Basic = xreplace_evaluated(&result, &back_symbols)?;
-    let restricted: Basic = restrict(&result, x, &condition, facts, formula, real_dom)?;
+    let restricted: Basic = restrict(&result, x, &condition, facts, formula, real_dom, domain.is_none())?;
     let has_condition_set: bool = restricted
         .preorder()
         .iter()
@@ -1884,6 +1936,10 @@ pub fn solve(
             return Ok(discussed);
         }
     }
+    if unknowns.iter().any(|u| is(u, Predicate::finite) == Some(false)) {
+        // a solution is a number (the unknown was refused by the sets: TypeError)
+        return Ok(empty());
+    }
     if unknowns.len() == 1 {
         let x: &Basic = &unknowns[0];
         let formula: Basic = normalize(&and_(&statements))?;
@@ -1916,58 +1972,485 @@ fn flags(x: &Basic) -> Basic {
     and_(&statements)
 }
 
+/// The solution set without the finitely many solutions which contradict
+/// the flags of the unknowns, as SymPy's `solve` drops those for which
+/// `check_assumptions` is `False` (`1/pi` for `pi*k = 1` with an integer
+/// `k`): the flags are decided at each solution by the native `ask` under
+/// the facts. A solution of one unknown at which they are not decided is a
+/// solution under the condition that it has them ([`flags_condition`]), and
+/// so is a point of a system, for the flags of each unknown at its
+/// coordinate (`_respecting_flags`).
 fn respecting_flags(result: &Basic, unknowns: &[Basic], facts: &Facts) -> R {
     let all: Vec<Basic> = unknowns.iter().map(flags).collect();
     let f: Basic = and_(&all);
     if is_true(&f) {
         return Ok(result.clone());
     }
-    drop_contradicting(result, unknowns, &f, facts)
+    drop_contradicting(result, unknowns, &f, facts, &HashMap::new())
 }
 
-fn contradicts(point: &Basic, unknowns: &[Basic], flags_: &Basic, facts: &Facts) -> PolyResult<bool> {
-    if point.args().len() != unknowns.len() {
-        return Ok(false);
+/// The relation to zero which a flag of a sign states (`_SIGN_FLAGS`).
+fn sign_flag(name: &str) -> Option<SignOp> {
+    Some(match name {
+        "nonzero" | "extended_nonzero" => SignOp::Nonzero,
+        "positive" | "extended_positive" => SignOp::Gt,
+        "negative" | "extended_negative" => SignOp::Lt,
+        "nonnegative" | "extended_nonnegative" => SignOp::Ge,
+        "nonpositive" | "extended_nonpositive" => SignOp::Le,
+        "real" | "extended_real" => SignOp::Real,
+        _ => return None,
+    })
+}
+
+/// The flags which say that the number is real (with the flags of a sign),
+/// set to `True` (`_REAL_FLAGS`).
+const REAL_FLAGS: &[&str] = &[
+    "integer",
+    "rational",
+    "even",
+    "odd",
+    "prime",
+    "composite",
+    "irrational",
+    "noninteger",
+    "hermitian",
+];
+
+/// [`crate::solvers::solvers::sign_statement`]: `e op 0` (or "`e` is a
+/// real number") as a statement which is exact for parameters which are
+/// not known to be real (`_sign_statement`).
+fn sign_statement(e: &Basic, op: SignOp) -> R {
+    crate::solvers::solvers::sign_statement(e, op)
+}
+
+/// `-e` when a minus sign can be taken out of `e`, `e` otherwise.
+fn unsigned(e: &Basic) -> R {
+    if crate::core::printing::could_extract_minus_sign(e) {
+        crate::core::mul::neg(e)
+    } else {
+        Ok(e.clone())
     }
-    let values: HashMap<Basic, Basic> = unknowns.iter().cloned().zip(point.args().iter().cloned()).collect();
-    Ok(holds_at(flags_, &values, facts)? == Some(false))
 }
 
-fn drop_contradicting(result: &Basic, unknowns: &[Basic], flags_: &Basic, facts: &Facts) -> R {
+fn integers() -> Basic {
+    Basic::atom(Head::Integers)
+}
+
+fn rationals() -> Basic {
+    Basic::atom(Head::Rationals)
+}
+
+/// The condition on the parameters under which the candidate `e` has the
+/// flag `name` of the unknown set to `value`. The flags of a sign, `zero`,
+/// `integer`, `rational`, `even` and `odd` are statements (relations and
+/// memberships); so are `irrational` and `noninteger` (a real number which
+/// is not rational, not an integer), `imaginary` (`I*e` is real and not
+/// zero), `hermitian` and `antihermitian` (`e`, `I*e` is real). A solution
+/// is a complex number: `finite` and `complex` hold, `infinite` does not.
+/// `prime` and `composite` are the statements they imply (a positive
+/// integer) with the predicate `Q.prime(e)`, `algebraic` and
+/// `transcendental` the predicate alone (it is decided where the
+/// parameters are numbers, see
+/// [`crate::sets::conditionset::condition_set`]). `None` for a flag which
+/// is none of these and no predicate of `Q` of one argument
+/// (`_flag_statement`).
+fn flag_statement(e: &Basic, name: &str, value: bool) -> PolyResult<Option<Basic>> {
+    use crate::core::logic::not_;
+    let positive_part: Basic = unsigned(e)?;
+    let statement: Basic = if let Some(op) = sign_flag(name) {
+        sign_statement(e, op)?
+    } else {
+        match name {
+            "zero" => crate::core::relational::eq(e, &int(0))?,
+            "integer" => membership(&positive_part, &integers())?,
+            "rational" => membership(&positive_part, &rationals())?,
+            "even" => membership(&crate::core::mul::div(&positive_part, &int(2))?, &integers())?,
+            "odd" => membership(
+                &crate::core::mul::div(&sub(&positive_part, &int(1))?, &int(2))?,
+                &integers(),
+            )?,
+            "irrational" => and_(&[
+                sign_statement(e, SignOp::Real)?,
+                not_(&membership(&positive_part, &rationals())?),
+            ]),
+            "noninteger" => and_(&[
+                sign_statement(e, SignOp::Real)?,
+                not_(&membership(&positive_part, &integers())?),
+            ]),
+            "hermitian" => sign_statement(e, SignOp::Real)?,
+            // I*t for a real t: the square is a real number which is not positive
+            "antihermitian" => sign_statement(&crate::core::power::pow(e, &int(2))?, SignOp::Le)?,
+            "imaginary" => sign_statement(&crate::core::power::pow(e, &int(2))?, SignOp::Lt)?,
+            "finite" | "complex" => true_(),
+            "infinite" => boolean(false),
+            _ => {
+                let arity: Option<usize> = crate::core::ask::PREDICATES_OF_Q
+                    .iter()
+                    .find(|(n, _)| *n == name)
+                    .map(|(_, a)| *a);
+                if arity != Some(1) {
+                    return Ok(None);
+                }
+                let argument: Basic = if name == "algebraic" || name == "transcendental" {
+                    positive_part.clone()
+                } else {
+                    e.clone()
+                };
+                let asked_: Basic = asked(&crate::core::assume::applied(
+                    &crate::core::assume::q(name, 1),
+                    std::slice::from_ref(&argument),
+                ))?;
+                if name == "prime" || name == "composite" {
+                    and_(&[sign_statement(e, SignOp::Gt)?, membership(e, &integers())?, asked_])
+                } else {
+                    asked_
+                }
+            }
+        }
+    };
+    Ok(Some(if value { statement } else { not_(&statement) }))
+}
+
+/// A predicate applied to an expression: its truth where the core decides
+/// it (`Q.prime(2)`), the predicate otherwise (`_asked`).
+fn asked(statement: &Basic) -> R {
+    let truth: Truth = match crate::core::ask::ask_simple(statement) {
+        Ok(t) => t,
+        Err(PolyError::Type(_) | PolyError::Value(_) | PolyError::NotImplemented(_)) => None,
+        Err(e) => return Err(e),
+    };
+    Ok(match truth {
+        None => statement.clone(),
+        Some(t) => boolean(t),
+    })
+}
+
+/// The condition on the parameters under which the candidate `e` has the
+/// flags of the unknown `x`, for a candidate at which the flags are not
+/// decided: `Eq(im(a), 0) & (re(a) > 0)` for `sqrt(a)` and a positive `x`,
+/// `Contains(1/a, Integers)` for `1/a` and an integer `x`, the statements a
+/// prime implies with `Q.prime(e)` ([`flag_statement`]); `true` where no
+/// flag is a statement or a predicate of `Q`. The symbols which the facts
+/// make real are real numbers in it, with the signs the facts give them; so
+/// are the symbols `real`, of which the condition the candidate comes under
+/// says `Eq(im(a), 0)`, written `re(a)` in the statement (it is evaluated
+/// together with that condition, and an inequality of a number which is
+/// not real is an error of the core) (`_flags_condition`).
+fn flags_condition(e: &Basic, x: &Basic, facts: &Facts, real: &HashMap<Basic, Basic>) -> R {
+    use crate::core::relational::{gt, lt};
+    let mut forward: HashMap<Basic, Basic> = HashMap::new();
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    let mut stood_in: bool = false;
+    for symbol in sorted_symbols(&e.free_symbols()) {
+        if is(&symbol, Predicate::real) == Some(true) {
+            continue;
+        }
+        if let Some(stand_in) = real.get(&symbol) {
+            if !facts.real.contains(&symbol) {
+                forward.insert(symbol.clone(), stand_in.clone());
+                back.insert(
+                    stand_in.clone(),
+                    Basic::new(Head::Function(crate::core::basic::Function::Re), vec![symbol.clone()]),
+                );
+                stood_in = true;
+                continue;
+            }
+        }
+        if !facts.real.contains(&symbol) {
+            continue;
+        }
+        let predicate: Predicate = if evaluate(&normalize(&gt(&symbol, &int(0))?)?, facts)? == Some(true) {
+            Predicate::positive
+        } else if evaluate(&normalize(&lt(&symbol, &int(0))?)?, facts)? == Some(true) {
+            Predicate::negative
+        } else {
+            Predicate::real
+        };
+        let dummy: Basic = crate::core::symbol::Dummy::new(&symbol_name(&symbol), &[(predicate, true)]).0;
+        forward.insert(symbol.clone(), dummy.clone());
+        back.insert(dummy, symbol);
+    }
+    let signed: Basic = xreplace_evaluated(e, &forward)?;
+    let given: Vec<(String, bool)> = independent_flags(x);
+    let all_given: usize = match x.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.given.len(),
+        _ => 0,
+    };
+    let implying = |n: &str| sign_flag(n).is_some() || REAL_FLAGS.contains(&n);
+    let mut statements: Vec<Basic> = Vec::new();
+    for (name, value) in &given {
+        if (name == "real" || name == "extended_real")
+            && (all_given == 1 || given.iter().any(|(other, v)| other != name && implying(other) && *v))
+        {
+            // (the only flag: the solvers asked the candidates whether they are real, see _univariate;
+            // or said by another flag)
+            continue;
+        }
+        if let Some(statement) = flag_statement(&signed, name, *value)? {
+            let written: Basic = xreplace_evaluated(&statement, &back)?;
+            statements.push(if stood_in {
+                inequalities_of_real_parts(&written)?
+            } else {
+                written
+            });
+        }
+    }
+    Ok(and_(&statements))
+}
+
+/// The flags given to the symbol without those which the others imply (the
+/// symbols which come from SymPy carry `integer=False`, `rational=False`,
+/// `positive=False`, ... beside `imaginary=True`: each would be a statement
+/// of the condition), sorted by name (`_independent_flags`).
+fn independent_flags(x: &Basic) -> Vec<(String, bool)> {
+    let mut flags: Vec<(Predicate, bool)> = given_assumptions(x);
+    let mut order: Vec<(Predicate, bool)> = flags.clone();
+    order.sort_by(|a, b| (a.1, a.0.name()).cmp(&(b.1, b.0.name())));
+    let name: String = symbol_name(x);
+    for (p, value) in order {
+        let others: Vec<(Predicate, bool)> = flags.iter().filter(|(q, _)| *q != p).cloned().collect();
+        if others.len() == flags.len() {
+            // (already dropped)
+            continue;
+        }
+        if !others.is_empty() && is(&crate::core::symbol::Dummy::new(&name, &others).0, p) == Some(value) {
+            flags = others;
+        }
+    }
+    let mut result: Vec<(String, bool)> = flags.into_iter().map(|(p, v)| (p.name().to_string(), v)).collect();
+    result.sort();
+    result
+}
+
+/// The statement with each inequality written between the real parts of
+/// its sides: the same statement where the sides are real numbers (they
+/// are where the condition it stands beside holds), and no error of the
+/// core where they are not (`log(re(a)) > 0` at `a = -1`)
+/// (`_inequalities_of_real_parts`).
+fn inequalities_of_real_parts(statement: &Basic) -> R {
+    use crate::solvers::solvers::part;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for atom in statement.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Relational(_)))) {
+        let Some(op) = rel(&atom) else { continue };
+        if !matches!(op, RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le) {
+            continue;
+        }
+        let (lhs, rhs) = (part(&atom.args()[0], false)?, part(&atom.args()[1], false)?);
+        if lhs != atom.args()[0] || rhs != atom.args()[1] {
+            rule.insert(atom.clone(), crate::solvers::transcendental::relation(op, &lhs, &rhs)?);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(statement.clone());
+    }
+    xreplace_evaluated(statement, &rule)
+}
+
+/// The symbol `a` of a conjunct `Eq(im(a), 0)`.
+fn imaginary_part_zero(c: &Basic) -> Option<Basic> {
+    if rel(c) == Some(RelOp::Eq) && c.args()[1] == int(0) && c.args()[0].is_function(crate::core::basic::Function::Im) {
+        let symbol: &Basic = &c.args()[0].args()[0];
+        if matches!(symbol.head(), Head::Symbol(_) | Head::Dummy(_, _)) {
+            return Some(symbol.clone());
+        }
+    }
+    None
+}
+
+/// Real symbols to stand for the parameters `a` of which the condition says
+/// `Eq(im(a), 0)`, with the sign which it gives to `re(a)` (`re(a) > 0`,
+/// `re(a) >= 0`, ...) (`_real_stand_ins`).
+fn real_stand_ins(condition: &Basic) -> Vec<(Basic, Basic)> {
+    let parts: Vec<Basic> = conjuncts(condition);
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for c in &parts {
+        let Some(symbol) = imaginary_part_zero(c) else { continue };
+        if found.iter().any(|(s, _)| *s == symbol) {
+            continue;
+        }
+        let real_part: Basic = Basic::new(Head::Function(crate::core::basic::Function::Re), vec![symbol.clone()]);
+        let node = |op: RelOp| Basic::new(Head::Relational(op), vec![real_part.clone(), int(0)]);
+        let predicate: Predicate = if parts.contains(&node(RelOp::Gt)) {
+            Predicate::positive
+        } else if parts.contains(&node(RelOp::Lt)) {
+            Predicate::negative
+        } else if parts.contains(&node(RelOp::Ge)) {
+            Predicate::nonnegative
+        } else if parts.contains(&node(RelOp::Le)) {
+            Predicate::nonpositive
+        } else {
+            Predicate::real
+        };
+        let dummy: Basic = crate::core::symbol::Dummy::new(&symbol_name(&symbol), &[(predicate, true)]).0;
+        found.push((symbol, dummy));
+    }
+    found
+}
+
+/// `ConditionSet(sym, outer, inner)` with the conditions on the parameters
+/// of the parts of `inner` joined to `outer`, without the conjuncts of
+/// `outer` which they repeat or sharpen (`a >= 0` beside `a > 0`)
+/// (`_under_condition`).
+fn under_condition(sym: &Basic, outer: &Basic, inner: &Basic) -> R {
+    if matches!(inner.head(), Head::Union) {
+        let parts: Vec<Basic> = inner
+            .args()
+            .iter()
+            .map(|part| under_condition(sym, outer, part))
+            .collect::<PolyResult<_>>()?;
+        return st::union(&parts);
+    }
+    if matches!(inner.head(), Head::ConditionSet)
+        && inner.args()[0] == *sym
+        && !inner.args()[1].free_symbols().contains(sym)
+    {
+        let sharper: Vec<Basic> = conjuncts(&inner.args()[1]);
+        let strict =
+            |c: &Basic, op: RelOp| Basic::new(Head::Relational(op), vec![c.args()[0].clone(), c.args()[1].clone()]);
+        let mut kept: Vec<Basic> = conjuncts(outer)
+            .into_iter()
+            .filter(|c| {
+                !sharper.contains(c)
+                    && !(rel(c) == Some(RelOp::Ge) && sharper.contains(&strict(c, RelOp::Gt)))
+                    && !(rel(c) == Some(RelOp::Le) && sharper.contains(&strict(c, RelOp::Lt)))
+            })
+            .collect();
+        kept.push(inner.args()[1].clone());
+        return condition_set(sym, &and_(&kept), &inner.args()[2]);
+    }
+    condition_set(sym, outer, inner)
+}
+
+/// A solution under the condition at which it has the flags.
+type Conditional = (Basic, Basic);
+
+fn drop_contradicting(
+    result: &Basic,
+    unknowns: &[Basic],
+    flags_: &Basic,
+    facts: &Facts,
+    real: &HashMap<Basic, Basic>,
+) -> R {
     match result.head() {
         Head::FiniteSet if unknowns.len() == 1 => {
             let x: &Basic = &unknowns[0];
             let mut kept: Vec<Basic> = Vec::new();
+            let mut conditional: Vec<Conditional> = Vec::new();
+            let mut changed: bool = false;
             for e in result.args() {
                 let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
-                if holds_at(flags_, &rule, facts)? != Some(false) {
+                let truth: Truth = holds_at(flags_, &rule, facts)?;
+                if truth == Some(false) {
+                    changed = true;
+                    continue;
+                }
+                // a candidate at which the flags are not decided has them for some values of the parameters
+                // only: it is a solution under the condition that it has them (it was kept for every value:
+                // -sqrt(a) and sqrt(a) for a positive unknown)
+                let condition: Basic = if truth == Some(true) {
+                    true_()
+                } else {
+                    flags_condition(e, x, facts, real)?
+                };
+                if is_true(&condition) {
                     kept.push(e.clone());
+                } else {
+                    changed = true;
+                    if !is_false(&condition) && evaluate_safely(&condition, facts)? != Some(false) {
+                        conditional.push((condition, e.clone()));
+                    }
                 }
             }
-            Ok(if kept.len() == result.args().len() {
-                result.clone()
+            if !changed {
+                return Ok(result.clone());
+            }
+            let mut filtered: Basic = if kept.is_empty() {
+                empty()
             } else {
                 st::finite_set(&kept)
-            })
-        }
-        Head::PointSet => {
-            let mut points: Vec<Basic> = Vec::new();
-            for p in result.args() {
-                if !contradicts(p, unknowns, flags_, facts)? {
-                    points.push(p.clone());
+            };
+            let mut seen: Vec<Basic> = Vec::new();
+            for (condition, _) in &conditional {
+                if !seen.contains(condition) {
+                    seen.push(condition.clone());
+                    let members: Vec<Basic> = conditional
+                        .iter()
+                        .filter(|(c, _)| c == condition)
+                        .map(|(_, e)| e.clone())
+                        .collect();
+                    filtered = st::union(&[filtered, condition_set(x, condition, &st::finite_set(&members))?])?;
                 }
             }
-            if points.len() == result.args().len() {
-                Ok(result.clone())
-            } else {
-                st::point_set(&points)
+            Ok(filtered)
+        }
+        Head::PointSet => {
+            // the points of a system as the solutions of one unknown: a point at which the flags are not
+            // decided is a solution under the condition that its coordinates have them (it was kept for
+            // every value of the parameters)
+            let mut sure: Vec<Basic> = Vec::new();
+            let mut under: Vec<Conditional> = Vec::new();
+            let mut same: bool = true;
+            for point in result.args() {
+                if point.args().len() != unknowns.len() {
+                    sure.push(point.clone());
+                    continue;
+                }
+                let values: HashMap<Basic, Basic> =
+                    unknowns.iter().cloned().zip(point.args().iter().cloned()).collect();
+                let decided: Truth = holds_at(flags_, &values, facts)?;
+                if decided == Some(false) {
+                    same = false;
+                    continue;
+                }
+                let mut where_: Basic = true_();
+                if decided.is_none() {
+                    let mut parts: Vec<Basic> = Vec::new();
+                    for (u, c) in unknowns.iter().zip(point.args().iter()) {
+                        if !is_true(&flags(u)) {
+                            parts.push(flags_condition(c, u, facts, real)?);
+                        }
+                    }
+                    where_ = and_(&parts);
+                }
+                if is_true(&where_) {
+                    sure.push(point.clone());
+                    continue;
+                }
+                same = false;
+                if !is_false(&where_) && evaluate_safely(&where_, facts)? != Some(false) {
+                    under.push((where_, point.clone()));
+                }
             }
+            if same {
+                return Ok(result.clone());
+            }
+            let mut points: Basic = if sure.is_empty() {
+                empty()
+            } else {
+                st::point_set(&sure)?
+            };
+            let mut listed: Vec<Basic> = Vec::new();
+            for (where_, _) in &under {
+                if !listed.contains(where_) {
+                    listed.push(where_.clone());
+                    let members: Vec<Basic> = under
+                        .iter()
+                        .filter(|(w, _)| w == where_)
+                        .map(|(_, q)| q.clone())
+                        .collect();
+                    points = st::union(&[
+                        points,
+                        condition_set(&tuple(unknowns), where_, &st::point_set(&members)?)?,
+                    ])?;
+                }
+            }
+            Ok(points)
         }
         Head::Union => {
             let parts: Vec<Basic> = result
                 .args()
                 .iter()
-                .map(|a| drop_contradicting(a, unknowns, flags_, facts))
+                .map(|a| drop_contradicting(a, unknowns, flags_, facts, real))
                 .collect::<PolyResult<_>>()?;
             st::union(&parts)
         }
@@ -1975,27 +2458,115 @@ fn drop_contradicting(result: &Basic, unknowns: &[Basic], flags_: &Basic, facts:
             let parts: Vec<Basic> = result
                 .args()
                 .iter()
-                .map(|a| drop_contradicting(a, unknowns, flags_, facts))
+                .map(|a| drop_contradicting(a, unknowns, flags_, facts, real))
                 .collect::<PolyResult<_>>()?;
             intersect(&parts)
         }
         Head::Complement => {
             let (a, b) = (&result.args()[0], &result.args()[1]);
-            let kept_a: Basic = drop_contradicting(a, unknowns, flags_, facts)?;
-            if kept_a.ptr_eq(a) || kept_a == *a {
+            let kept_a: Basic = drop_contradicting(a, unknowns, flags_, facts, real)?;
+            if kept_a.ptr_eq(a) {
                 Ok(result.clone())
             } else {
                 evaluated_set(&st::complement(&kept_a, b)?)
             }
         }
         Head::ConditionSet => {
-            let base: Basic = drop_contradicting(&result.args()[2], unknowns, flags_, facts)?;
-            if base == result.args()[2] {
+            // (the parameters of which the condition says Eq(im(a), 0) are real numbers in the base set)
+            let mut inner_real: HashMap<Basic, Basic> = real.clone();
+            for (symbol, stand_in) in real_stand_ins(&result.args()[1]) {
+                inner_real.entry(symbol).or_insert(stand_in);
+            }
+            let base: Basic = drop_contradicting(&result.args()[2], unknowns, flags_, facts, &inner_real)?;
+            if base.ptr_eq(&result.args()[2]) {
                 Ok(result.clone())
             } else {
-                condition_set(&result.args()[0], &result.args()[1], &base)
+                under_condition(&result.args()[0], &result.args()[1], &base)
             }
         }
         _ => Ok(result.clone()),
     }
+}
+
+/// The truth of a condition on the parameters under the facts, `None` when
+/// it is not decided or not a statement the facts read
+/// (`_evaluate_safely`).
+fn evaluate_safely(condition: &Basic, facts: &Facts) -> PolyResult<Truth> {
+    match crate::timeout::attempt_within(timeout(), || evaluate(&normalize(condition)?, facts)) {
+        Ok(found) => Ok(found.flatten()),
+        Err(PolyError::Type(_) | PolyError::Value(_) | PolyError::NotImplemented(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The condition on the parameters under which the assumptions `condition`
+/// on the unknown `x` hold at the candidate `e`, for a conjunction of
+/// relations and memberships of `x`: an inequality `f(x) > g(x)` is the
+/// sign of `f(e) - g(e)` ([`crate::solvers::solvers::sign_statement`]:
+/// exact for parameters which are not known to be real,
+/// `Eq(im(a), 0) & (re(a) > 0)` for `sqrt(a) > 0`), an equation or an
+/// inequation is itself at `e`, and so is a membership (that in the reals
+/// is the statement that `e` is real). The symbols which the facts make
+/// real are real numbers in it, with the signs the facts give them. `None`
+/// for another condition, or when no conjunct becomes a statement free of
+/// the unknown (`_condition_at`).
+fn condition_at(condition: &Basic, x: &Basic, e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    let mut symbols: BTreeSet<Basic> = e.free_symbols();
+    symbols.extend(condition.free_symbols().into_iter().filter(|s| s != x));
+    let (forward, back) = signed_stand_ins(&symbols, facts)?;
+    let signed: Basic = xreplace_evaluated(e, &forward)?;
+    let mut rule: HashMap<Basic, Basic> = forward.clone();
+    rule.insert(x.clone(), signed.clone());
+    let mut statements: Vec<Basic> = Vec::new();
+    for c in conjuncts(condition) {
+        if !c.free_symbols().contains(x) {
+            statements.push(c);
+            continue;
+        }
+        let statement: Basic = match rel(&c) {
+            Some(op @ (RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le)) => {
+                let difference: Basic = xreplace_evaluated(&sub(&c.args()[0], &c.args()[1])?, &rule)?;
+                if difference.has(x) {
+                    return Ok(None);
+                }
+                sign_statement(&difference, SignOp::of(op).expect("an inequality"))?
+            }
+            Some(RelOp::Eq | RelOp::Ne) => match xreplace_evaluated(&c, &rule) {
+                Ok(b) => b,
+                Err(PolyError::Type(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            },
+            _ if matches!(c.head(), Head::Contains)
+                && c.args()[0] == *x
+                && st::is_set(&c.args()[1])
+                && !c.args()[1].free_symbols().contains(x) =>
+            {
+                let base: &Basic = &c.args()[1];
+                match base.head() {
+                    Head::Reals => sign_statement(&signed, SignOp::Real)?,
+                    Head::Integers | Head::Rationals => membership(&unsigned(&signed)?, base)?,
+                    _ => return Ok(None),
+                }
+            }
+            _ => return Ok(None),
+        };
+        if statement.has(x) {
+            return Ok(None);
+        }
+        statements.push(xreplace_evaluated(&statement, &back)?);
+    }
+    let found: Basic = and_(&statements);
+    if is_true(&found) || is_false(&found) {
+        return Ok(Some(found));
+    }
+    // (the statements on real and imaginary parts are not read by the facts, and cost seconds there)
+    let parts: bool = found
+        .preorder()
+        .iter()
+        .any(|n| n.is_function(crate::core::basic::Function::Re) || n.is_function(crate::core::basic::Function::Im));
+    let decided: Truth = if parts { None } else { evaluate_safely(&found, facts)? };
+    Ok(Some(match decided {
+        Some(t) => boolean(t),
+        None => found,
+    }))
 }

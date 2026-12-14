@@ -1281,6 +1281,260 @@ pub fn real_condition(v: &Basic) -> R {
     crate::core::relational::eq(&part(v, true)?, &zero())
 }
 
+/// The statement of [`sign_statement`]: `e op 0` for the four inequalities,
+/// "`e` is a real number" (`'real'`) or "`e` is not zero" (`'nonzero'`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SignOp {
+    Gt,
+    Ge,
+    Lt,
+    Le,
+    Real,
+    Nonzero,
+}
+
+impl SignOp {
+    /// The operator of an inequality (`None` for `==` and `!=`).
+    pub fn of(op: crate::core::basic::RelOp) -> Option<SignOp> {
+        use crate::core::basic::RelOp;
+        match op {
+            RelOp::Gt => Some(SignOp::Gt),
+            RelOp::Ge => Some(SignOp::Ge),
+            RelOp::Lt => Some(SignOp::Lt),
+            RelOp::Le => Some(SignOp::Le),
+            _ => None,
+        }
+    }
+
+    fn is_inequality(self) -> bool {
+        matches!(self, SignOp::Gt | SignOp::Ge | SignOp::Lt | SignOp::Le)
+    }
+
+    /// The inequality with its sides turned (`>` for `<`).
+    fn flipped(self) -> SignOp {
+        match self {
+            SignOp::Gt => SignOp::Lt,
+            SignOp::Ge => SignOp::Le,
+            SignOp::Lt => SignOp::Gt,
+            SignOp::Le => SignOp::Ge,
+            other => other,
+        }
+    }
+}
+
+/// `e op 0` evaluated (`_compared`).
+fn compared(op: SignOp, e: &Basic) -> R {
+    use crate::core::relational::{ge, gt, le, lt};
+    let z: Basic = zero();
+    match op {
+        SignOp::Gt => gt(e, &z),
+        SignOp::Ge => ge(e, &z),
+        SignOp::Lt => lt(e, &z),
+        SignOp::Le => le(e, &z),
+        _ => unreachable!("an inequality"),
+    }
+}
+
+/// `Ne(e, 0)`, the node (`Ne(e, zero)`).
+fn ne_node(e: &Basic) -> Basic {
+    Basic::new(Head::Relational(crate::core::basic::RelOp::Ne), vec![e.clone(), zero()])
+}
+
+/// `e op 0` for `op` among `>`, `>=`, `<`, `<=`, or "`e` is a real number"
+/// for `Real`, as a statement which is exact for parameters which are not
+/// known to be real, and which no value of them makes an error of the core
+/// (`I > 0` is one): `Eq(im(a), 0) & (re(a) > 0)` for `a > 0`. A rational
+/// factor, a reciprocal and a principal root are taken off first:
+/// `sqrt(w) > 0` is `w > 0` (the principal root of a number off the
+/// positive half-line is not real), `-sqrt(w) > 0` is false, `1/w > 0` is
+/// `w > 0` (`sign_statement`).
+pub fn sign_statement(e: &Basic, op: SignOp) -> R {
+    use crate::core::relational::eq;
+    let z: Basic = zero();
+    let mut op: SignOp = op;
+    if is_true(e, Predicate::real) {
+        if op == SignOp::Nonzero {
+            return Ok(match is(e, Predicate::zero) {
+                None => ne_node(e),
+                Some(true) => false_(),
+                Some(false) => true_(),
+            });
+        }
+        return if op == SignOp::Real {
+            Ok(true_())
+        } else {
+            compared(op, e)
+        };
+    }
+    if is(e, Predicate::extended_real) == Some(false) {
+        return Ok(false_());
+    }
+    let (c, rest) = crate::core::expr::as_coeff_mul(e);
+    if is_true(&c, Predicate::negative) && op.is_inequality() {
+        op = op.flipped();
+    }
+    if c != z && rest.is_pow() {
+        if let Some(p) = rest.args()[1].as_rational().cloned() {
+            let w: Basic = rest.args()[0].clone();
+            let (pn, pq) = (numer(&p), Int::from(denom(&p)));
+            if pn == Int::from(-1) && pq == Int::from(1) {
+                if matches!(op, SignOp::Real | SignOp::Nonzero) {
+                    return sign_statement(&w, SignOp::Nonzero);
+                }
+                return sign_statement(
+                    &w,
+                    if matches!(op, SignOp::Gt | SignOp::Ge) {
+                        SignOp::Gt
+                    } else {
+                        SignOp::Lt
+                    },
+                );
+            }
+            if pq > Int::from(1) && &pn * &pn < &pq * &pq {
+                // a principal root: a real number for w >= 0 only (w > 0 under a negative exponent), and
+                // not a negative one
+                let positive: bool = pn > Int::from(0);
+                let defined: Basic = sign_statement(&w, if positive { SignOp::Ge } else { SignOp::Gt })?;
+                if matches!(op, SignOp::Real | SignOp::Ge) {
+                    return Ok(defined);
+                }
+                if matches!(op, SignOp::Gt | SignOp::Nonzero) {
+                    return sign_statement(&w, SignOp::Gt);
+                }
+                if op == SignOp::Le && positive {
+                    return eq(&w, &z);
+                }
+                return Ok(false_());
+            }
+        }
+    }
+    let radical: Option<Basic> = if c == Basic::one() {
+        radical_real_condition(e)?
+    } else {
+        None
+    };
+    if let Some(radical) = radical {
+        // real terms and one root: a real number where the root is one, a nonnegative number then
+        if is_false_node(&radical) || op == SignOp::Real {
+            return Ok(radical);
+        }
+        if let Some(decided) = sign_beside_a_root(e, op)? {
+            return Ok(if decided { radical } else { false_() });
+        }
+        if let Some(found) = square_root_compared(e, op)? {
+            return Ok(found);
+        }
+        let r: Basic = part(e, false)?;
+        return Ok(and2(
+            radical,
+            if op == SignOp::Nonzero {
+                ne_node(&r)
+            } else {
+                compared(op, &r)?
+            },
+        ));
+    }
+    let real: Basic = eq(&part(&rest, true)?, &z)?;
+    if op == SignOp::Real {
+        return Ok(real);
+    }
+    Ok(and2(
+        real,
+        if op == SignOp::Nonzero {
+            ne_node(&rest)
+        } else {
+            compared(op, &part(&rest, false)?)?
+        },
+    ))
+}
+
+/// `c*sqrt(w) + d op 0` for rational numbers `c` and `d` which are not
+/// zero, as a statement on `w`: `sqrt(w)` is compared with `t = -d/c`, and
+/// a square root which is a real number is not negative, so that
+/// `sqrt(w) > t` is `w >= 0` for a negative `t` and `w > t**2` otherwise,
+/// and `sqrt(w) < t` is false for `t <= 0` and `0 <= w < t**2` otherwise.
+/// `None` for another expression or another `op` (`_square_root_compared`).
+fn square_root_compared(e: &Basic, op: SignOp) -> PolyResult<Option<Basic>> {
+    if !e.is_add() || e.args().len() != 2 || !op.is_inequality() {
+        return Ok(None);
+    }
+    let (d, term) = crate::core::expr::as_coeff_add(e);
+    let (c, root) = crate::core::expr::as_coeff_mul(&term);
+    let half: Basic = Basic::rational(Int::ONE, Int::from(2))?;
+    if !(d.as_rational().is_some()
+        && c.as_rational().is_some()
+        && d != zero()
+        && c != zero()
+        && root.is_pow()
+        && root.args()[1] == half)
+    {
+        return Ok(None);
+    }
+    let w: Basic = root.args()[0].clone();
+    let mut op: SignOp = op;
+    if is_true(&c, Predicate::negative) {
+        op = op.flipped();
+    }
+    let t: Basic = neg(&div(&d, &c)?)?;
+    let defined: Basic = sign_statement(&w, SignOp::Ge)?;
+    let shifted: Basic = sub(&w, &pow(&t, &int(2))?)?;
+    if matches!(op, SignOp::Gt | SignOp::Ge) {
+        if is_true(&t, Predicate::negative) {
+            return Ok(Some(defined));
+        }
+        return Ok(Some(sign_statement(&shifted, op)?));
+    }
+    if is_true(&t, Predicate::negative) {
+        return Ok(Some(false_()));
+    }
+    Ok(Some(and2(defined, sign_statement(&shifted, op)?)))
+}
+
+/// Whether `e op 0` for a sum `e` of real terms and of a rational multiple
+/// of one root, where the root is a real number: it is a nonnegative one
+/// then (positive under a negative exponent), and the core decides with a
+/// symbol of that sign in its place; `None` when it does not
+/// (`_sign_beside_a_root`).
+fn sign_beside_a_root(e: &Basic, op: SignOp) -> PolyResult<Option<bool>> {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    let terms: Vec<Basic> = if e.is_add() { e.args().to_vec() } else { vec![e.clone()] };
+    for term in &terms {
+        if is_true(term, Predicate::real) {
+            continue;
+        }
+        let rest: Basic = crate::core::expr::as_coeff_mul(term).1;
+        let exponent: Option<Rat> = if rest.is_pow() {
+            rest.args()[1].as_rational().cloned()
+        } else {
+            None
+        };
+        let Some(exponent) = exponent else { return Ok(None) };
+        if !rule.is_empty() {
+            return Ok(None);
+        }
+        let predicate: Predicate = if numer(&exponent) > Int::from(0) {
+            Predicate::nonnegative
+        } else {
+            Predicate::positive
+        };
+        rule.insert(rest.clone(), Dummy::new("root", &[(predicate, true)]).0);
+    }
+    if rule.is_empty() {
+        return Ok(None);
+    }
+    let signed: Basic = crate::core::function::xreplace_evaluated(e, &rule)?;
+    Ok(is(
+        &signed,
+        match op {
+            SignOp::Gt => Predicate::positive,
+            SignOp::Ge => Predicate::nonnegative,
+            SignOp::Lt => Predicate::negative,
+            SignOp::Le => Predicate::nonpositive,
+            _ => Predicate::nonzero,
+        },
+    ))
+}
+
 /// The condition on `u` of `(u**m)**(1/m) = u`: `u` is zero or
 /// `-pi/m < arg(u) <= pi/m` (`u >= 0` for a real `u`), written on what a
 /// positive factor multiplies and on the base of a reciprocal

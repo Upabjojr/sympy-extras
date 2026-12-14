@@ -121,7 +121,7 @@ from sympy_extras.core._precision import ambient_precision, working_digits
 
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
-                                          point_assumptions, with_special_values)
+                                          point_assumptions, point_condition, undefined_at, with_special_values)
 from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
@@ -5017,7 +5017,54 @@ class _Integrator:
             return None
         if settings.numerical_checks and verify_numerically(found.value, f, x, a, b, self.assumptions) is not True:
             return None
+        hidden = self._hidden_isolated_values(F, found.value, f, x, a, b)
+        if hidden is None:
+            return None
+        if hidden:
+            found = ConditionalValue(Piecewise(*hidden, (found.value, true)), found.condition)
         return self._finish(found)
+
+    def _hidden_isolated_values(self, F: Expr, value: Expr, f: Expr, x: Symbol, a: Expr,
+                                b: Expr) -> Optional[list[tuple[Expr, Boolean]]]:
+        """The cases of the isolated values of the parameters which the
+        generic branch of the antiderivative ``F`` drops and at which the
+        generic ``value`` of the integral is defined, so that the driver,
+        which looks for the points where the value is undefined, does not
+        find them; each from ``F`` at its point. Under the flags of an
+        integer parameter the value can lose its singular points
+        (``-4*sin(pi*n)/(n*(n**2 - 4))`` is ``0``). ``None`` when the
+        integral at such a point is not found. The bug: the integral of
+        ``sin(x)**2*cos(n*x)`` over ``(-pi, pi)`` for a positive integer
+        ``n`` was ``0``, without its value ``-pi/2`` at ``n = 2``, and the
+        Fourier series of ``sin(x)**2`` had no terms but its constant."""
+        parameters = _sorted_symbols(F.free_symbols - {x})
+        points: list[Point] = []
+        for node in F.atoms(Piecewise):
+            found = equality_points(as_expr(node), parameters)
+            first = node.args[0]
+            if len(node.args) == 2 and isinstance(first, ExprCondPair) and isinstance(first.cond, Ne):
+                # (the form of the rules for a single value,
+                # Piecewise((generic, Ne(n, 2)), (special, True)))
+                point = condition_point(eq(first.cond.lhs, first.cond.rhs))
+                if point and set(point) <= set(parameters):
+                    found.append(point)
+            for point in found:
+                if point not in points:
+                    points.append(point)
+        cases: list[tuple[Expr, Boolean]] = []
+        for point in points:
+            if point_assumptions(point, self.assumptions) is None or undefined_at(value, point):
+                continue
+            g = _xr(f, point)
+            at = self._evaluated_antiderivative(_xr(F, point), g, x, _xr(a, point), _xr(b, point))
+            if at is None or at.condition is not true or at.value.has(oo, -oo, nan, zoo):
+                return None
+            if settings.numerical_checks and \
+                    verify_numerically(at.value, g, x, _xr(a, point), _xr(b, point), self.assumptions) is not True:
+                return None
+            if at.value != _xr(value, point):
+                cases.append((at.value, point_condition(point)))
+        return cases
 
     def _antiderivative(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int,
                         late: bool = False, known: Optional[Expr] = None) -> Optional[ConditionalValue]:

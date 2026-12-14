@@ -11,7 +11,7 @@ import pytest
 from sympy_extras.core import Ge, Gt, Le, Lt, Symbol, Tuple
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.parsing import parse
-from sympy_extras.integrals.elliptic import elliptic_integral, radicand, real_roots
+from sympy_extras.integrals.elliptic import cosine_substitution, elliptic_integral, radicand, real_roots
 
 from ..conftest import load
 
@@ -150,6 +150,31 @@ CASES: list[tuple[str, str, str, str, str, list[str]]] = [
     ('integral', 'x/sqrt((x**2 + 1)*(x**2 + 4))', 'x', '-3', '2', []),
     ('integral', 'x**2/sqrt((x**2 - x + 2)*(x**2 + x + 1))', 'x', '-1', '3', []),
     ('integral', '1/(sqrt((x**2 + 1)*(x**2 + 4))*(x - 5))', 'x', '-oo', '2', []),
+    # a range on which the radicand changes its sign: cut at its real roots
+    ('integral', '1/sqrt(x*(1 - x)*(4 - x))', 'x', '0', '2', []),
+    ('integral', '1/sqrt(x*(1 - x)*(4 - x))', 'x', '1', '4', []),
+    ('integral', '1/sqrt((x**2 + 1)*(x + 2)*(x - 3))', 'x', '-2', '3', []),
+    ('integral', '1/sqrt(x*(x - 1)*(x - 2))', 'x', '1/2', '3', []),
+    ('integral', '1/sqrt(x*(x - 1)*(x - 2))', 'x', '5/4', '7/4', []),
+    ('integral', '1/(sqrt(x - 1)*sqrt(x**2 - 4))', 'x', '0', '3', []),
+    ('integral', '1/sqrt(x**3 - r**3)', 'x', '2', '3', ['r > 2', 'r < 3']),
+    ('integral', '1/sqrt(x**3 - r**3)', 'x', '2', '3', ['r > 3']),
+    ('integral', '1/sqrt(x**3 - r**3)', 'x', '2', '3', []),
+    # a cubic with a complex pair and symbolic ends
+    ('integral', '1/sqrt(x**3 - 1)', 'x', 'c', 'oo', ['c > 1']),
+    ('integral', '1/sqrt(x**3 - 1)', 'x', '2', 'c', ['c > 2']),
+    ('integral', '1/sqrt(x**3 - r**3)', 'x', '2', '3', ['r > 0', 'r < 2']),
+    ('integral', '1/sqrt(x**3 + 8)', 'x', '2', '3', []),
+    # a function of cos(x) under a root (cosine_substitution)
+    ('integral', '1/sqrt(1/4 - cos(x))', 'x', '0', 'pi', []),
+    ('integral', '1/sqrt(2 - cos(x))', 'x', '0', 'pi', []),
+    ('integral', '1/sqrt(1/2 - cos(x))', 'x', '0', 'pi', []),
+    ('integral', '1/sqrt(1/4 - cos(x))', 'x', '1', '3', []),
+    ('cosine', 'sin(x)/sqrt(2 - cos(x))', 'x', '0', 'pi', []),
+    ('cosine', '1/sqrt(2 - cos(x))', 'x', '0', '2*pi', []),
+    ('cosine', '1/sqrt(2 - cos(x))', 'x', '-1', '1', []),
+    ('cosine', '1/sqrt(2 - cos(x))', 'x', '0', 'pi', []),
+    ('cosine', '1/sqrt(1/4 - cos(x))', 'x', '1', '3', []),
 ]
 
 
@@ -166,6 +191,18 @@ def test_elliptic(i: int) -> None:
             found = elliptic_integral(f, x, a, b, assumptions or None)
             return None if found is None else Tuple(found.value, found.condition)
         got = outcome(lambda: rc.logic_call('elliptic', [Symbol('integral'), f, x, a, b, Tuple(*assumptions)]))
+    elif kind == 'cosine':
+        a, b = parse(lower), parse(upper)
+
+        def python() -> object:
+            found = cosine_substitution(f, x, a, b, assumptions or None)
+            return None if found is None else Tuple(*found)
+        got = outcome(lambda: rc.logic_call('elliptic', [Symbol('cosine'), f, x, a, b, Tuple(*assumptions)]))
+        # (the fresh variable of the substitution is a dummy whose number is not compared)
+        got = re.sub(r'_u\d+', 'u', got)
+        if got != 'SKIP':
+            assert got == re.sub(r'_u\d+', 'u', outcome(python)), text
+        return
     elif kind == 'real_roots':
         def python() -> object:
             found = real_roots(f, x, assumptions or None)
