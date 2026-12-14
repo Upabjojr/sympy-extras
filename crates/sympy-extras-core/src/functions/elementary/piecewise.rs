@@ -6,7 +6,10 @@
 //! divided out (`-2*x + 1 < 0` is `x > 1/2`), drops repeated conditions and
 //! the redundant parts of a conjunction, collapses a nested `Piecewise`
 //! with the same condition, and merges successive pairs with the same
-//! expression (their conditions joined by `Or`). The derivative, the
+//! expression (their conditions joined by `Or`). Substitution
+//! re-evaluates, the conditions first (SymPy's `_eval_subs`): the
+//! expression of a pair whose condition became false is not substituted,
+//! nor a pair after a condition which became true. The derivative, the
 //! conjugate and a power apply to the expressions; the facts are those all
 //! the expressions agree on. `piecewise_fold` brings the `Piecewise` of a
 //! sum, product or function to the top.
@@ -524,6 +527,79 @@ pub fn map_expressions(e: &Basic, f: &dyn Fn(&Basic) -> PolyResult<Basic>) -> Po
         pairs.push((f(pair_expr(p))?, pair_cond(p).clone()));
     }
     piecewise(&pairs)
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_subs
+/// The `Piecewise` of the pairs with `f` applied, evaluated, the
+/// conditions first: the expression of a pair whose condition became false
+/// is left alone (it may be expensive or singular there), and so is every
+/// pair after a condition which became true; a condition which stays
+/// undecided keeps its pair. This is what `f` on every pair followed by
+/// the evaluation gives.
+///
+/// With `shortcut`: the node itself when `f` changes nothing, and `None`
+/// when it changes nothing in the pairs which were looked at while others
+/// were not (a node which was not evaluated, with a false or a true
+/// condition: the caller applies `f` to all of it, as before)
+/// (`Piecewise._reachable`).
+pub fn reachable(pw: &Basic, f: &dyn Fn(&Basic) -> PolyResult<Basic>, shortcut: bool) -> PolyResult<Option<Basic>> {
+    let mut pairs: Vec<Basic> = Vec::new();
+    let mut changed: bool = false;
+    let mut skipped: bool = false;
+    let given: &[Basic] = pw.args();
+    for (position, pair) in given.iter().enumerate() {
+        let cond: Basic = f(pair_cond(pair))?;
+        if !is_boolean(&cond) {
+            return Err(type_error("ExprCondPair takes an expression and a condition"));
+        }
+        if matches!(cond.head(), Head::BooleanFalse) {
+            changed = changed || !cond.ptr_eq(pair_cond(pair));
+            skipped = true;
+            continue;
+        }
+        let expr: Basic = f(pair_expr(pair))?;
+        if !is_expression(&expr) {
+            return Err(type_error("ExprCondPair takes an expression and a condition"));
+        }
+        if cond.ptr_eq(pair_cond(pair)) && expr.ptr_eq(pair_expr(pair)) {
+            pairs.push(pair.clone());
+        } else {
+            changed = true;
+            pairs.push(expr_cond_pair(&expr, &cond));
+        }
+        if matches!(cond.head(), Head::BooleanTrue) {
+            skipped = skipped || position + 1 < given.len();
+            break;
+        }
+    }
+    if shortcut && !changed {
+        return Ok(if skipped { None } else { Some(pw.clone()) });
+    }
+    Ok(Some(evaluate_pairs(pairs)?))
+}
+
+/// The value of the first pair whose condition holds, for a node which was
+/// not evaluated (`Piecewise((sqrt(2), 1 < 0), (sqrt(3), True))`): the
+/// conditions are evaluated in turn, and there is no value when one of
+/// them stays undecided before one which holds, or when none holds
+/// (`Piecewise._numeric_node`).
+pub fn numeric_node(pw: &Basic, prec: usize) -> Option<crate::core::evalf::Complex> {
+    for pair in pw.args() {
+        let cond: Basic = if matches!(pair_cond(pair).head(), Head::BooleanTrue | Head::BooleanFalse) {
+            pair_cond(pair).clone()
+        } else {
+            // (an error of the evaluation is no value: a numerical value has no error)
+            crate::core::function::doit(pair_cond(pair)).ok()?
+        };
+        if matches!(cond.head(), Head::BooleanFalse) {
+            continue;
+        }
+        if !matches!(cond.head(), Head::BooleanTrue) {
+            return None;
+        }
+        return crate::core::evalf::numeric_value(pair_expr(pair), prec);
+    }
+    None
 }
 
 /// Each piece raised (`Piecewise._eval_power`).

@@ -250,6 +250,17 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
         ];
         return rebuild_evaluated(e, args);
     }
+    if matches!(e.head(), Head::Piecewise) && super::parameters::evaluate() {
+        // the conditions first (Piecewise._xreplace_evaluated)
+        let value: Option<Basic> = crate::functions::elementary::piecewise::reachable(
+            e,
+            &|part: &Basic| xreplace_evaluated(part, rule),
+            true,
+        )?;
+        if let Some(value) = value {
+            return Ok(value);
+        }
+    }
     let mut args: Vec<Basic> = Vec::new();
     for a in e.args() {
         args.push(xreplace_evaluated(a, rule)?);
@@ -1280,6 +1291,12 @@ pub fn doit(e: &Basic) -> PolyResult<Basic> {
     }
     if matches!(e.head(), Head::Integral) {
         return crate::integrals::integral::doit(e);
+    }
+    if matches!(e.head(), Head::Piecewise) && super::parameters::evaluate() {
+        // the pairs evaluated, the conditions first: the expressions of
+        // the pairs which cannot apply are not evaluated (Piecewise.doit)
+        let value: Option<Basic> = crate::functions::elementary::piecewise::reachable(e, &doit, false)?;
+        return Ok(value.expect("reachable without shortcut has a value"));
     }
     let mut args: Vec<Basic> = Vec::new();
     for a in e.args() {

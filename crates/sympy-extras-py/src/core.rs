@@ -2834,6 +2834,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "piecewise_simplify" => {
             sympy_extras_core::functions::elementary::piecewise::piecewise_simplify(&a[0], true).map_err(e)?
         }
+        "xreplace_evaluated" => {
+            // (e, Tuple(Tuple(old, new), ...)): the evaluating xreplace
+            #[allow(clippy::mutable_key_type)]
+            let rule: HashMap<Basic, Basic> = a[1]
+                .args()
+                .iter()
+                .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone()))
+                .collect();
+            sympy_extras_core::core::function::xreplace_evaluated(&a[0], &rule).map_err(e)?
+        }
         "piecewise_fold" | "piecewise_fold_none" | "piecewise_fold_false" => {
             let evaluate: Option<bool> = match name {
                 "piecewise_fold" => Some(true),
@@ -8143,7 +8153,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // ("partial_fractions", ..., candidates, Q) -> Tuple(polynomial, poles, failed) | NONE
             // ("normal", ..., e) -> the reduced form
             // ("pole_reduction", ..., W, alpha, beta, k) -> Tuple(leading, rest) | NONE
-            // ("cosine_parts", ..., G, t, points) -> Tuple(even, odd, poles, failed) | NONE
+            // ("cosine_parts", ..., G, t, points) -> Tuple(even, odd, poles, failed, mirrors) | NONE
+            // ("signature", exprs, variables, squares) -> Tuple(symbols sorted, constants)
             // ("poles_of", ..., R, x) -> Tuple(poles) | NONE
             // ("sign", e, parameter, lower | NONE, upper | NONE, squares, collect) -> Tuple(sign | NONE, points)
             // ("decompose", numerator, denominator, roots) over QQ -> Tuple(polynomial, poles)
@@ -8192,6 +8203,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     )
                     .map_err(e)?;
                     tuple(vec![sign.map(Basic::int).unwrap_or_else(none), tuple(points)])
+                }
+                "signature" => {
+                    let found = ef::constant_signature(a[1].args(), a[2].args(), &pairs(&a[3])).map_err(e)?;
+                    let mut symbols: Vec<Basic> = found.symbols.into_iter().collect();
+                    symbols.sort_by_key(|symbol| symbol.to_string());
+                    tuple(vec![tuple(symbols), tuple(found.constants)])
                 }
                 "decompose" => {
                     use sympy_extras_core::polys::domains::rationalfield::QQ;
@@ -8259,7 +8276,18 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         },
                         "cosine_parts" => match field.cosine_parts(&a[5], &a[6], a[7].args()).map_err(e)? {
                             Some(parts) => {
-                                tuple(vec![parts.even, parts.odd, tuple(parts.poles), truth(field.failed())])
+                                let mirrors: Vec<Basic> = parts
+                                    .mirrors
+                                    .iter()
+                                    .map(|mirror| tuple(vec![mirror.point.clone(), mirror.tau.clone()]))
+                                    .collect();
+                                tuple(vec![
+                                    parts.even,
+                                    parts.odd,
+                                    tuple(parts.poles),
+                                    truth(field.failed()),
+                                    tuple(mirrors),
+                                ])
                             }
                             None => none(),
                         },

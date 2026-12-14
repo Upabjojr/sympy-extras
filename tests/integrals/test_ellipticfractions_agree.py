@@ -15,7 +15,7 @@ from sympy_extras.core import Integer, Rational, Symbol, Tuple, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import false, true
-from sympy_extras.integrals._ellipticfractions import constant_field, decompose, sign_on_interval
+from sympy_extras.integrals._ellipticfractions import constant_field, constant_signature, decompose, sign_on_interval
 from sympy_extras.polys.domains import QQ
 
 from ..conftest import load
@@ -168,6 +168,13 @@ COSINE_PARTS: list[tuple[Expr, Squares, list[Expr]]] = [
     ((t**3 + 2) / ((t - 3)**2 * (2 * t + 5)), {}, [Integer(3), Rational(-5, 2)]),
     ((t + A) / ((t - A / 2)**3 * (t + r)), {A: 3 * r**2}, [A / 2, -r]),
     (1 / (t - 1), {}, []),
+    # the poles of the parts which G has on one side of t = 0 only: the
+    # parts have them on both (the mirror image of a pole of G)
+    (1 / (t - Rational(1, 2))**2, {}, [Rational(1, 2)]),
+    (1 / ((t - Rational(1, 2)) * (t + Rational(1, 2)) * (t - Rational(1, 3))), {},
+     [Rational(1, 2), Rational(-1, 2), Rational(1, 3)]),
+    # (not a pole of G: a point given among the candidates)
+    (1 / (t - Rational(1, 2)), {}, [Rational(1, 3)]),
 ]
 
 
@@ -180,7 +187,8 @@ def test_parts_of_the_cosine_map(i: int) -> None:
         parts = field.cosine_parts(G, t, points)
         if parts is None:
             return NONE
-        return Tuple(parts.even, parts.odd, Tuple(*parts.poles), true if field.failed else false)
+        return Tuple(parts.even, parts.odd, Tuple(*parts.poles), true if field.failed else false,
+                     Tuple(*[Tuple(point, tau) for point, tau in parts.mirrors]))
 
     agree(lambda: rc.logic_call('ellipticfractions', [Symbol('cosine_parts'), *_field_args([G], [t, s], squares, None),
                                                       G, t, Tuple(*points)]), python)
@@ -249,3 +257,25 @@ def test_sign_on_an_interval_of_the_parameter(i: int) -> None:
     agree(lambda: rc.logic_call('ellipticfractions', [Symbol('sign'), e, r, bound(lower), bound(upper),
                                                       _squares(dict(_SQUARES)), true if collect else false]),
           python)
+
+
+SIGNATURES: list[tuple[list[Expr], list[Symbol], Squares]] = [
+    ([r / (s - sqrt(2))], [s], {}),
+    ([r / (s - sqrt(2)), r + 1], [s], {}),
+    ([(t + A) / ((t - A / 2)**3 * (t + r)), sqrt(3) * c], [t, s], {A: 3 * r**2 + sqrt(5)}),
+]
+
+
+@pytest.mark.parametrize('i', range(len(SIGNATURES)))
+def test_constant_signature(i: int) -> None:
+    exprs, variables, squares = SIGNATURES[i]
+
+    def python() -> object:
+        symbols, constants = constant_signature(exprs, variables, squares)
+        return Tuple(Tuple(*sorted(symbols, key=str)), Tuple(*constants))
+
+    agree(lambda: rc.logic_call('ellipticfractions', [Symbol('signature'), Tuple(*exprs), Tuple(*variables),
+                                                      _squares(squares)]), python)
+    # expressions with the same signature have the same field
+    if i == 1:
+        assert constant_signature(*SIGNATURES[0][:2]) == constant_signature(exprs, variables)

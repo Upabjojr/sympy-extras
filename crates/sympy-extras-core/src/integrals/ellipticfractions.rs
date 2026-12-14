@@ -1288,12 +1288,24 @@ pub struct PartialFractions {
 
 /// The even and the odd part of a rational function `G(t)` in `s = 1 -
 /// t**2`, `G(t) = 2 Q_e(s) + 2 t Q_o(s)`, and the ends `t = 1`, `t = -1` at
-/// which `G` has a pole (`CosineParts`).
+/// which `G` has a pole. `mirrors` are the pairs `(1 - tau**2, tau)` of the
+/// points `tau` given to [`Fractions::cosine_parts`] at which `G` has a
+/// pole and has none at `-tau`: the parts both have the pole `s = 1 -
+/// tau**2`, which on the side of `-tau` is not one of `G` (`CosineParts`).
 #[derive(Debug, Clone)]
 pub struct CosineParts {
     pub even: Basic,
     pub odd: Basic,
     pub poles: Vec<Basic>,
+    pub mirrors: Vec<Mirror>,
+}
+
+/// A pole `point = 1 - tau**2` of the parts of the cosine map which `G`
+/// has at `tau` and not at `-tau` (a pair of `CosineParts.mirrors`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Mirror {
+    pub point: Basic,
+    pub tau: Basic,
 }
 
 /// `(N(p), (N - N(p))/D**k)` of [`Fractions::pole_reduction`].
@@ -1393,6 +1405,30 @@ pub struct TypedFractions<C: Constants> {
     /// the quotients of polynomials of the expressions this object made
     known: RefCell<HashMap<Basic, Ratio<El<C>>>>,
     ratios: RefCell<HashMap<(Basic, Basic), Ratio<El<C>>>>,
+    /// the reductions of the multiple poles and the parts of the
+    /// cosine map which were computed (a field is used again for the
+    /// same integrand under other relations of its parameter)
+    reductions: RefCell<HashMap<ReductionKey, Option<PoleReduction>>>,
+    parts: RefCell<HashMap<PartsKey, Option<CosineParts>>>,
+}
+
+/// The arguments `(W, alpha, beta, k)` of [`Fractions::pole_reduction`],
+/// the key of its memory.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ReductionKey {
+    w: Basic,
+    alpha: Basic,
+    beta: Basic,
+    k: i64,
+}
+
+/// The arguments `(G, t, points)` of [`Fractions::cosine_parts`], the key
+/// of its memory.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PartsKey {
+    g: Basic,
+    t: Basic,
+    points: Vec<Basic>,
 }
 
 impl<C: Constants> TypedFractions<C> {
@@ -1407,6 +1443,8 @@ impl<C: Constants> TypedFractions<C> {
             atoms: RefCell::new(Vec::new()),
             known: RefCell::new(HashMap::new()),
             ratios: RefCell::new(HashMap::new()),
+            reductions: RefCell::new(HashMap::new()),
+            parts: RefCell::new(HashMap::new()),
         }
     }
 
@@ -1851,10 +1889,20 @@ impl<C: Constants> TypedFractions<C> {
                 ends.push(end);
             }
         }
+        let mut mirrors: Vec<Mirror> = Vec::new();
+        for tau in &images[2..] {
+            if k.is_zero(&dup_eval(&g_.denom, tau, k)) && !k.is_zero(&dup_eval(&g_.denom, &k.neg(tau), k)) {
+                mirrors.push(Mirror {
+                    point: constants.expression(&k.sub(&k.one(), &k.mul(tau, tau)))?,
+                    tau: constants.expression(tau)?,
+                });
+            }
+        }
         Ok(Some(CosineParts {
             even: self.remember(even)?,
             odd: self.remember(odd)?,
             poles: ends,
+            mirrors,
         }))
     }
 }
@@ -1943,14 +1991,26 @@ impl<C: Constants> Fractions for TypedFractions<C> {
     }
 
     fn pole_reduction(&self, w: &Basic, alpha: &Basic, beta: &Basic, k: i64) -> PolyResult<Option<PoleReduction>> {
-        match self.pole_reduction_(w, alpha, beta, k) {
-            Ok(found) => Ok(found),
+        let key: ReductionKey = ReductionKey {
+            w: w.clone(),
+            alpha: alpha.clone(),
+            beta: beta.clone(),
+            k,
+        };
+        let known: Option<Option<PoleReduction>> = self.reductions.borrow().get(&key).cloned();
+        if let Some(found) = known {
+            return Ok(found);
+        }
+        let found: Option<PoleReduction> = match self.pole_reduction_(w, alpha, beta, k) {
+            Ok(found) => found,
             Err(err) if failure(&err) => {
                 self.failed.set(true);
-                Ok(None)
+                None
             }
-            Err(err) => Err(err),
-        }
+            Err(err) => return Err(err),
+        };
+        self.reductions.borrow_mut().insert(key, found.clone());
+        Ok(found)
     }
 
     fn poles_of(&self, r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
@@ -1977,14 +2037,25 @@ impl<C: Constants> Fractions for TypedFractions<C> {
     }
 
     fn cosine_parts(&self, g: &Basic, t: &Basic, points: &[Basic]) -> PolyResult<Option<CosineParts>> {
-        match self.cosine_parts_(g, t, points) {
-            Ok(found) => Ok(found),
+        let key: PartsKey = PartsKey {
+            g: g.clone(),
+            t: t.clone(),
+            points: points.to_vec(),
+        };
+        let known: Option<Option<CosineParts>> = self.parts.borrow().get(&key).cloned();
+        if let Some(found) = known {
+            return Ok(found);
+        }
+        let found: Option<CosineParts> = match self.cosine_parts_(g, t, points) {
+            Ok(found) => found,
             Err(err) if failure(&err) => {
                 self.failed.set(true);
-                Ok(None)
+                None
             }
-            Err(err) => Err(err),
-        }
+            Err(err) => return Err(err),
+        };
+        self.parts.borrow_mut().insert(key, found.clone());
+        Ok(found)
     }
 }
 
@@ -2401,6 +2472,38 @@ fn constants_of(e: &Basic, variables: &[Basic], found: &mut Vec<Basic>) -> PolyR
         found.push(e.clone());
     }
     Ok(())
+}
+
+/// What [`constant_field`] reads in its arguments to choose the field: the
+/// symbols of the expressions and of the squares, and the other constants
+/// in the order met (`constant_signature`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ConstantSignature {
+    pub symbols: BTreeSet<Basic>,
+    pub constants: Vec<Basic>,
+}
+
+/// What [`constant_field`] reads in its arguments to choose the field: the
+/// symbols of the expressions and of the squares, and the other constants
+/// in the order met. Expressions with the same signature (and the same
+/// squares) have the same field (`constant_signature`).
+pub fn constant_signature(
+    exprs: &[Basic],
+    variables: &[Basic],
+    squares: &[(Basic, Basic)],
+) -> PolyResult<ConstantSignature> {
+    let mut scanned: Vec<Basic> = exprs.to_vec();
+    scanned.extend(squares.iter().map(|(_, square)| square.clone()));
+    let mut found: Vec<Basic> = Vec::new();
+    let mut symbols: BTreeSet<Basic> = BTreeSet::new();
+    for e in &scanned {
+        constants_of(e, variables, &mut found)?;
+        symbols.extend(free(e));
+    }
+    Ok(ConstantSignature {
+        symbols,
+        constants: found,
+    })
 }
 
 /// The field `base` with the square roots `radicals` adjoined in turn
