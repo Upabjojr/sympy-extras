@@ -3724,7 +3724,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "transcendental" => {
             // op: solve(formula, x, lambert) -> set or NONE; polynomialize(formula, x) -> Tuple(formula,
-            // variable, argument, Symbol(family), order, special) or NONE; linear(relation, x)
+            // variable, argument, Symbol(family), order, special) or NONE; linear(relation, x);
+            // interval_cases(set) -> Tuple of Tuple(condition, set)
             use sympy_extras_core::solvers::transcendental as tr;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
@@ -3755,6 +3756,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => none(),
                 },
                 "linear" => tr::linear_solution(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
+                "interval_cases" => tuple(
+                    tr::interval_cases(&a[1])
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|(condition, members)| tuple(vec![condition, members]))
+                        .collect(),
+                ),
                 "solveset" => sympy_extras_core::solvers::solveset::solveset(&a[1], &a[2], &a[3]).map_err(e)?,
                 "inequality" => sympy_extras_core::solvers::inequalities::solve_inequality(&a[1], &a[2]).map_err(e)?,
                 "sign_statement" => {
@@ -7844,6 +7852,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         "asymptotic" => {
             // (integral, f, x, a, b, t, order, uniform); (watson, phi, x, t, order); (laplace, phi, h, x, a, b, t, order);
             // (stationary | uniform, phi, h, x, a, b, t, kind); (steepest, phi, h, x, t);
+            // (stationary_points, h, x, a, b, Tuple(assumptions));
             // (exponential_part | oscillatory_part, f, x, t) -> Tuple; NONE for None
             use sympy_extras_core::integrals::asymptotic as asy;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
@@ -7880,6 +7889,13 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     )
                 }
                 "steepest" => opt(asy::steepest_descent(&a[1], &a[2], &a[3], &a[4], &[]).map_err(e)?),
+                "stationary_points" => {
+                    // (stationary_points, h, x, a, b, Tuple(assumptions)) -> Tuple or NONE
+                    match asy::stationary_points(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
+                        Some(points) => tuple(points),
+                        None => none(),
+                    }
+                }
                 "exponential_part" => match asy::exponential_part(&a[1], &a[2], &a[3]).map_err(e)? {
                     Some((p, h)) => tuple(vec![p, h]),
                     None => none(),
@@ -7894,7 +7910,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (integral | pv | fp, f, x, a, b) -> the value or NONE; (antiderivative, f, x); (singularities, f, x)
             // and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
             // (select, F, x, a, b); (generic, F, x); (continuous, F, x, p); (limit, F, x, p, dir);
-            // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x)
+            // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x); (real_candidates, zeros, x)
             use sympy_extras_core::integrals::antiderivative as ad;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
@@ -7912,6 +7928,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false)
                     .map_err(e)?
                     .unwrap_or_else(none),
+                "real_candidates" => ad::real_candidates(&a[1], &a[2]).map(tuple).unwrap_or_else(none),
                 "singularities" => ad::singularities(&a[1], &a[2], &[], None)
                     .map_err(e)?
                     .map(tuple)

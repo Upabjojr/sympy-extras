@@ -414,7 +414,7 @@ fn points_in(points: &[Basic], a: &Basic, b: &Basic, assumptions: &[Basic]) -> P
 }
 
 /// The zeros of `h'` inside `(a, b)` (`_stationary_points`).
-fn stationary_points(
+pub fn stationary_points(
     h: &Basic,
     x: &Basic,
     a: &Basic,
@@ -446,10 +446,20 @@ fn stationary_points(
     if zeros == crate::sets::sets::empty_set() {
         return Ok(Some(Vec::new()));
     }
-    if !matches!(zeros.head(), Head::FiniteSet) {
+    // (with the zeros which the solver gives under a condition on the parameters, the bounds at the
+    // zero: their position is decided again here, None when it is not)
+    let Some(candidates) = crate::integrals::antiderivative::real_candidates(&zeros, x) else {
+        return Ok(None);
+    };
+    if !matches!(zeros.head(), Head::FiniteSet)
+        && *a == neg_oo()
+        && *b == oo()
+        && candidates.iter().any(|p| !yes(p, Predicate::extended_real))
+    {
+        // (on the whole line no bound tells that a zero under a condition is a real number)
         return Ok(None);
     }
-    points_in(zeros.args(), a, b, assumptions)
+    points_in(&candidates, a, b, assumptions)
 }
 
 /// `(n, sign)` with `h^(n)(x0)` the first derivative of order at least

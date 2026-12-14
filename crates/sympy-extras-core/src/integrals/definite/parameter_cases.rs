@@ -615,8 +615,18 @@ impl ParameterCases {
                 })?
                 .flatten();
             if let Some(reduced) = reduced {
-                if is_true_b(&reduced.condition) && self.offer(i, &reduced.value)? {
-                    return Ok(());
+                if is_true_b(&reduced.condition) {
+                    if self.offer(i, &reduced.value)? {
+                        return Ok(());
+                    }
+                } else if only_inequations(&reduced.condition) {
+                    // a value which holds off isolated points of the cell (a
+                    // pole of the integrand sent to infinity by the
+                    // substitution of the reduction): no value at them
+                    let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
+                    if self.offer(i, &value)? {
+                        return Ok(());
+                    }
                 }
             }
         }
@@ -758,12 +768,19 @@ impl ParameterCases {
                 })?
                 .flatten();
             if let Some(reduced) = reduced {
+                let root: Basic = crate::core::power::pow(
+                    &crate::core::mul::mul(&[Basic::from_rational(sigma.clone()), cube.clone()])?,
+                    &Basic::from_rational(crate::numbers::rat(1, 3)),
+                )?;
                 if is_true_b(&reduced.condition) {
-                    let root: Basic = crate::core::power::pow(
-                        &crate::core::mul::mul(&[Basic::from_rational(sigma.clone()), cube.clone()])?,
-                        &Basic::from_rational(crate::numbers::rat(1, 3)),
-                    )?;
                     let candidate: Basic = xr(&reduced.value, &[(r.clone(), root)])?;
+                    if self.offer(i, &candidate)? {
+                        return Ok(());
+                    }
+                } else if only_inequations(&reduced.condition) {
+                    // (off isolated points of the cell, as above)
+                    let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
+                    let candidate: Basic = xr(&value, &[(r.clone(), root)])?;
                     if self.offer(i, &candidate)? {
                         return Ok(());
                     }
@@ -970,6 +987,12 @@ impl ParameterCases {
             }
             if let Some(value) = &self.states[j].value {
                 if !found.contains(value) {
+                    if off_isolated_points(value) {
+                        // the points off which it holds are known in its own
+                        // cell only: in another one the samples would confirm
+                        // it with no case at the points where it has no value
+                        continue;
+                    }
                     found.push(value.clone());
                 }
             }
@@ -2787,10 +2810,23 @@ pub(super) fn by_the_real_root(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assum
         }
         Ok(condition.xreplace(&relations))
     };
-    let pairs_found: Vec<(Basic, Basic)> = match inner.cases() {
+    let found_pairs: Vec<(Basic, Basic)> = match inner.cases() {
         Some(cases) => cases,
         None => vec![(inner.value.clone(), inner.condition.clone())],
     };
+    // a value which holds off isolated points of its case (the one branch
+    // of a Piecewise under conditions Ne(r, c)): the points leave the
+    // condition of the case, and are bounds of the cases as the others
+    let mut pairs_found: Vec<(Basic, Basic)> = Vec::new();
+    for (value, condition) in found_pairs {
+        if off_isolated_points(&value) {
+            let branch: &Basic = &value.args()[0];
+            let joined: Basic = crate::core::logic::and_(&[condition.clone(), branch.args()[1].clone()]);
+            pairs_found.push((branch.args()[0].clone(), joined));
+        } else {
+            pairs_found.push((value, condition));
+        }
+    }
     let mut cases: Vec<(Basic, Basic)> = Vec::new();
     for (value, condition) in &pairs_found {
         if has_integral(value) {
@@ -2840,6 +2876,11 @@ pub(super) fn by_the_real_root(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assum
         }
         samples.push(last + &third);
         samples.push(last + &two);
+        // and the bounds themselves, for the cases which hold at one of
+        // them alone (the bug: with a case Eq(r, 0) among those on the
+        // line of the root, which no sample between the bounds confirms,
+        // t/sqrt(t**3 + t + a) over (0, 1) had no value at all)
+        samples.extend(marks.iter().cloned());
     }
     let mut confirmed: Vec<usize> = vec![0; cases.len()];
     for sample in samples {
@@ -2874,6 +2915,47 @@ pub(super) fn by_the_real_root(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assum
     if confirmed.contains(&0) {
         return Ok(None);
     }
+    // the values of p at the bounds of the cases at which none of them
+    // holds: the integral at that number, a case of its own when it has
+    // a value which the quadrature confirms (the bug: t/sqrt(t**3 + t +
+    // a) over (0, 1) had no value at a = 0 and at a = -2, where the root
+    // of the cubic is an end of the range)
+    for mark in &marks {
+        let at_p: Basic = crate::core::mul::div(
+            &crate::core::mul::neg(&crate::core::subs::subs(&cubic_expr, x, &number(mark.clone()))?)?,
+            &big_b_expr,
+        )?;
+        let values: Values = vec![(p.clone(), at_p.clone())];
+        let mut holds: bool = false;
+        for (_, condition) in &cases {
+            if is_true_b(&xr(condition, &values)?) {
+                holds = true;
+                break;
+            }
+        }
+        if holds {
+            continue;
+        }
+        let (lower, upper) = (xr(a, &values)?, xr(b, &values)?);
+        let indexed = |e: &Basic| has_head(e, &|h| matches!(h, Head::IndexedRoot));
+        if !lower.free_symbols().is_empty() || !upper.free_symbols().is_empty() || indexed(&lower) || indexed(&upper) {
+            continue;
+        }
+        let g_at: Basic = xr(f, &values)?;
+        let Some(isolated) = conditional_integral(&g_at, x, &lower, &upper, &[], false, false, false)? else {
+            continue;
+        };
+        if !is_true_b(&isolated.condition) || has_integral(&isolated.value) {
+            continue;
+        }
+        let Some(expected) = quadrature_with(&g_at, x, &lower, &upper, &[number(mark.clone())], true)? else {
+            continue;
+        };
+        if agrees(&isolated.value, expected, &Vec::new()) != Some(true) {
+            continue;
+        }
+        cases.push((isolated.value.clone(), crate::core::relational::eq(&p, &at_p)?));
+    }
     if cases.len() == 1 {
         let (value, condition) = cases.remove(0);
         return Ok(Some(ConditionalValue::new(value, condition)));
@@ -2883,6 +2965,30 @@ pub(super) fn by_the_real_root(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assum
         unevaluated_piecewise(&cases),
         crate::core::logic::or_(&conditions),
     )))
+}
+
+/// Whether a condition is a conjunction of inequations `Ne(...)`
+/// (`all(isinstance(part, Ne) for part in And.make_args(condition))`).
+fn only_inequations(condition: &Basic) -> bool {
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    parts
+        .iter()
+        .all(|part| matches!(part.head(), Head::Relational(crate::core::basic::RelOp::Ne)))
+}
+
+/// Whether `value` is the one branch of a `Piecewise` under conditions
+/// `Ne(parameter, point)`: a value which holds off isolated points of the
+/// cell it was found in (`_off_isolated_points`).
+fn off_isolated_points(value: &Basic) -> bool {
+    if !matches!(value.head(), Head::Piecewise) || value.args().len() != 1 {
+        return false;
+    }
+    let branch: &Basic = &value.args()[0];
+    matches!(branch.head(), Head::ExprCondPair) && only_inequations(&branch.args()[1])
 }
 
 /// The unevaluated `Piecewise` of the pairs (the class `Piecewise`).

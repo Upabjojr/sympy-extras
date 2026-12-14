@@ -2,7 +2,7 @@
 :mod:`sympy_extras.integrals.definite` against the Rust port, as strings."""
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 import pytest
 
@@ -14,6 +14,8 @@ from sympy_extras.functions import (Abs, Piecewise, abs_, arg, asinh, cos, cosh,
                                     sign, sin, tan, zeta)
 from sympy_extras.integrals import definite as d
 from sympy_extras.integrals.integral import Integral
+from sympy_extras.core.expr import Expr
+from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets import FiniteSet, Interval, Intersection, Union, EmptySet
 from ..conftest import load
 
@@ -28,6 +30,15 @@ B = lambda v: true if v else false  # noqa: E731
 
 def _none(v: object) -> object:
     return 'NONE' if v is None else v
+
+
+def _points(v: Optional[list[Expr]]) -> object:
+    return 'NONE' if v is None else Tuple(*v)
+
+
+_UNDER_BOUNDS = condition_set(x, (c > 0) & (c < 1), FiniteSet(c))
+_NESTED = condition_set(x, c > 0, condition_set(x, c < 1, FiniteSet(c)))
+_TWO = Union(condition_set(x, (c > 0) & (c < 1), FiniteSet(c)), condition_set(x, (c > 0) & (2*c < 1), FiniteSet(2*c)))
 
 
 CASES: list[tuple[str, list[Basic], Callable[[], Any]]] = [
@@ -73,6 +84,10 @@ CASES: list[tuple[str, list[Basic], Callable[[], Any]]] = [
     ('candidates', [Union(FiniteSet(a), FiniteSet(b)), x, Integer(0), Integer(1)],
      lambda: _none(Tuple(*d._candidate_points(Union(FiniteSet(a), FiniteSet(b)), x, Integer(0), Integer(1))))),
     ('candidates', [EmptySet, x, Integer(0), Integer(1)], lambda: Tuple(*d._candidate_points(EmptySet, x, Integer(0), Integer(1)))),
+    # 461b4b70: the candidates of a set under a condition on the parameters, nested ones too
+    ('candidates', [_UNDER_BOUNDS, x, Integer(0), Integer(1)], lambda: _points(d._candidate_points(_UNDER_BOUNDS, x, Integer(0), Integer(1)))),
+    ('candidates', [_NESTED, x, Integer(0), Integer(1)], lambda: _points(d._candidate_points(_NESTED, x, Integer(0), Integer(1)))),
+    ('candidates', [_TWO, x, Integer(0), Integer(1)], lambda: _points(d._candidate_points(_TWO, x, Integer(0), Integer(1)))),
     ('flattened', [((-sin(x))**a)**(1/a) + ((x + 1)**Rational(1, 2))**Rational(2, 3), x, Integer(0), Integer(1)],
      lambda: d._flattened_powers(((-sin(x))**a)**(1/a) + ((x + 1)**Rational(1, 2))**Rational(2, 3), x, Integer(0), Integer(1))),
     ('algebraic', [sqrt(x**2 + 1)/(x + 1), x], lambda: B(d._algebraic(sqrt(x**2 + 1)/(x + 1), x))),

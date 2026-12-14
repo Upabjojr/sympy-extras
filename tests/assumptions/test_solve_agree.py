@@ -176,3 +176,47 @@ def test_flag_conditions(i: int) -> None:
     assert (given is None) == (assumptions is None) and (region is None) == (domain is None)
     expected = outcome(lambda: solve(statements, symbols_, given, region, cases))
     assert got == expected, (items, unknowns, assumptions, domain, cases)
+
+
+def _contract_cases() -> list[Case]:
+    """The statements on the unknown as conditions on the parameters with a
+    domain too, the solutions beside the roots of a denominator, the
+    statements at the solutions of an equation solved by cases (461b4b70;
+    sympy_extras/assumptions/tests/test_solve_flag_conditions.py)."""
+    from sympy_extras.functions import Abs
+    r = Symbol('r', real=True)
+    cases: list[Case] = [([x**3 - c**3], [x], None, Reals, False), ([x**2 - a], [x], x > 0, Reals, False),
+                         ([x - c], [x], (x > 0) & (x < 1), Reals, False),
+                         ([(x - c)*(x - 2*c)], [x], (x > 0) & (x < 1), Reals, False),
+                         ([r*x - 1], [x], (x > 0) & (x < 1), None, False)]
+    bounds: list[Basic] = [x > 0, (x > 0) & (x < 1), (x < 0) & (x >= -2)]
+    for f in (x**2 - a, a*x - 1, x**3 - a, (x - a)*(x - 2*a)):
+        for statement in bounds:
+            for domain in (None, Reals):
+                cases.append(([f], [x], statement, domain, False))
+    for f in (1/x - a, 1/x**2 - a, (x**2 - a**2)/(x - 1), (x - a)/x, a/x - 1, (x - a)/(x - a**2), x/(x - 2) - a):
+        for domain in (None, Reals):
+            cases.append(([f], [x], x > 0, domain, False))
+    for f in ((x**2 - a**2)/(x - 1), (x - a)/(x - a**2), 1/(x - 1) - 1/(a - 2)):
+        cases.append(([f], [x], None, None, False))
+    for statement in (x > 1, (x > 1) & (a > 0), x < -1):
+        for domain in (None, Reals):
+            cases.append(([Eq(x*Abs(x), a)], [x], statement, domain, False))
+    return cases
+
+
+@pytest.mark.parametrize('i', range(len(_contract_cases())))
+def test_statements_as_conditions_on_the_parameters(i: int) -> None:
+    items, unknowns, assumptions, domain, cases = _contract_cases()[i]
+    got = outcome(lambda: rc.logic_call('assume_solve', [
+        Tuple(*items), Tuple(*unknowns), Tuple(*([assumptions] if assumptions is not None else [])),
+        domain if domain is not None else Symbol('NONE'), true if cases else false]))
+    assert got != 'SKIP', (items, unknowns, assumptions, domain)
+    statements = [s for s in items if isinstance(s, (Expr, Boolean))]
+    symbols_ = [u for u in unknowns if isinstance(u, Symbol)]
+    given = assumptions if isinstance(assumptions, Boolean) else None
+    region = domain if isinstance(domain, Set) else None
+    assert len(statements) == len(items) and len(symbols_) == len(unknowns)
+    assert (given is None) == (assumptions is None) and (region is None) == (domain is None)
+    expected = outcome(lambda: solve(statements, symbols_, given, region, cases))
+    assert got == expected, (items, unknowns, assumptions, domain, cases)

@@ -1360,10 +1360,13 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
                 Some(false) => true_(),
             });
         }
-        return if op == SignOp::Real {
-            Ok(true_())
-        } else {
-            compared(op, e)
+        if op == SignOp::Real {
+            return Ok(true_());
+        }
+        // (sqrt(p) - 1 > 0 for a positive p as p - 1 > 0)
+        return match square_root_compared(e, op)? {
+            Some(found) => Ok(found),
+            None => compared(op, e),
         };
     }
     if is(e, Predicate::extended_real) == Some(false) {
@@ -1408,6 +1411,23 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
             }
         }
     }
+    if let Some((numerator, denominator)) = real_quotient(&rest)? {
+        // a quotient of real expressions: a number where the denominator is not zero, with the sign of
+        // the product there ((a > 0) & (1/a - 1 < 0) was an error of the core at a = 0: zoo < 0)
+        let defined: Basic = ne_node(&denominator);
+        if op == SignOp::Real {
+            return Ok(defined);
+        }
+        if op == SignOp::Nonzero {
+            return Ok(and2(defined, ne_node(&numerator)));
+        }
+        let product: Basic = compared(op, &crate::core::mul::mul(&[numerator, denominator])?)?;
+        return Ok(if matches!(op, SignOp::Gt | SignOp::Lt) {
+            product
+        } else {
+            and2(defined, product)
+        });
+    }
     let radical: Option<Basic> = if c == Basic::one() {
         radical_real_condition(e)?
     } else {
@@ -1446,6 +1466,25 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
             compared(op, &part(&rest, false)?)?
         },
     ))
+}
+
+/// The numerator and the denominator of `e` over a common denominator,
+/// when both are real for every value of their symbols and the
+/// denominator is not a number; `None` otherwise (`_real_quotient`).
+fn real_quotient(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let symbols = e.free_symbols();
+    if symbols.is_empty() || symbols.iter().any(|symbol| !is_true(symbol, Predicate::real)) {
+        return Ok(None);
+    }
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)?;
+    if denominator.free_symbols().is_empty()
+        || !is_true(&numerator, Predicate::real)
+        || !is_true(&denominator, Predicate::real)
+    {
+        return Ok(None);
+    }
+    Ok(Some((numerator, denominator)))
 }
 
 /// `c*sqrt(w) + d op 0` for rational numbers `c` and `d` which are not

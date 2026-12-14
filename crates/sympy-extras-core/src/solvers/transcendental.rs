@@ -2456,7 +2456,7 @@ fn negated(b: &Basic) -> R {
 
 /// A function of `x` defined by cases in the formula, none other inside it
 /// (`_case_function`).
-fn case_function(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+pub(crate) fn case_function(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     let mut found: Vec<(i64, Basic)> = Vec::new();
     for a in formula.atoms(Some(&is_case_function)) {
         if a.has(x) {
@@ -2535,7 +2535,7 @@ fn leaves(formula: &Basic, x: &Basic) -> PolyResult<Option<Vec<Leaf>>> {
 /// A formula free of the unknown as a condition on the parameters which no
 /// value of them makes an error of the core: the inequalities by
 /// [`super::solvers::sign_statement`] (`_parameter_statement`).
-fn parameter_statement(formula: &Basic) -> R {
+pub(crate) fn parameter_statement(formula: &Basic) -> R {
     use super::solvers::{sign_statement, SignOp};
     map_atoms(formula, &mut |a| {
         let (op, l, r) = rel_parts(a);
@@ -2615,7 +2615,7 @@ fn at_element(region: &Basic, x: &Basic, e: &Basic, real: bool) -> R {
 /// rational coefficients as the relations of its solution set (`r >= 2`
 /// for `(r/2 - 1 >= 0) & (r/2 + 1 >= 0)`); the same on `re(a)` beside
 /// `Eq(im(a), 0)`. Another condition as it is (`_tidy`).
-fn tidy(condition: &Basic) -> R {
+pub(crate) fn tidy(condition: &Basic) -> R {
     let parts: Vec<Basic> = conjuncts_of(condition);
     let mut real: Vec<Basic> = Vec::new();
     let mut of_real: Vec<Basic> = Vec::new();
@@ -2681,7 +2681,7 @@ fn tidy(condition: &Basic) -> R {
 }
 
 /// A set under a condition on the parameters.
-type ConditionedSet = (Basic, Basic);
+pub type ConditionedSet = (Basic, Basic);
 
 /// The part of a solution set inside a region of the real line, as sets
 /// under conditions on the parameters: the elements of a finite set at
@@ -2755,7 +2755,127 @@ fn within(solved: &Basic, region: &Basic, x: &Basic, ctx: &Context) -> PolyResul
     let Some(inside) = region_set(region, x, ctx)? else {
         return Ok(None);
     };
-    Ok(Some(vec![(true_(), intersection(&[solved, inside])?)]))
+    Ok(Some(interval_cases(&intersection(&[solved, inside])?)?))
+}
+
+/// An end of an interval under a condition on the parameters.
+struct EndCase {
+    condition: Basic,
+    end: Basic,
+    open: bool,
+}
+
+/// An interval under a condition on the parameters, by its ends.
+struct IntervalCase {
+    condition: Basic,
+    start: Basic,
+    left_open: bool,
+    end: Basic,
+    right_open: bool,
+}
+
+/// The lower (upper) end of the intersection of two intervals from their
+/// lower (upper) ends: the larger (smaller) one, an open one when they are
+/// equal; by cases on the parameters when the order of the ends is not
+/// known (`_winning_end`).
+fn winning_end(first: &Basic, first_open: bool, second: &Basic, second_open: bool, lower: bool) -> PolyResult<Vec<EndCase>> {
+    if first == second {
+        return Ok(vec![EndCase { condition: true_(), end: first.clone(), open: first_open || second_open }]);
+    }
+    let difference: Basic = if lower { sub(first, second)? } else { sub(second, first)? };
+    if yes(&difference, Predicate::extended_positive) {
+        return Ok(vec![EndCase { condition: true_(), end: first.clone(), open: first_open }]);
+    }
+    if yes(&difference, Predicate::extended_negative) {
+        return Ok(vec![EndCase { condition: true_(), end: second.clone(), open: second_open }]);
+    }
+    // at equal ends the open one is the end
+    let at_equality: bool = first_open || !second_open;
+    let (wins, loses): (Basic, Basic) = if lower {
+        (
+            relation(if at_equality { RelOp::Ge } else { RelOp::Gt }, first, second)?,
+            relation(if at_equality { RelOp::Lt } else { RelOp::Le }, first, second)?,
+        )
+    } else {
+        (
+            relation(if at_equality { RelOp::Le } else { RelOp::Lt }, first, second)?,
+            relation(if at_equality { RelOp::Gt } else { RelOp::Ge }, first, second)?,
+        )
+    };
+    Ok(vec![
+        EndCase { condition: parameter_statement(&wins)?, end: first.clone(), open: first_open },
+        EndCase { condition: parameter_statement(&loses)?, end: second.clone(), open: second_open },
+    ])
+}
+
+/// A set as sets under conditions on the parameters, with every
+/// intersection of intervals with symbolic ends written as one interval by
+/// cases on the order of the ends: `Interval.open(a, oo)` under `a >= 0`
+/// and `Interval(0, oo)` under `a < 0` for `Intersection(Interval(0, oo),
+/// Interval.open(a, oo))` (an interval whose lower end is above its upper
+/// end at some values of the parameters is empty there). The members of a
+/// union separately; another set as it is, under `true`
+/// (`interval_cases`).
+pub fn interval_cases(s: &Basic) -> PolyResult<Vec<ConditionedSet>> {
+    if matches!(s.head(), Head::Union) {
+        let mut parts: Vec<ConditionedSet> = Vec::new();
+        for member in s.args() {
+            parts.extend(interval_cases(member)?);
+        }
+        return Ok(parts);
+    }
+    if !matches!(s.head(), Head::Intersection) || !s.args().iter().all(|m| matches!(m.head(), Head::Interval)) {
+        return Ok(vec![(true_(), s.clone())]);
+    }
+    let intervals: Vec<(Basic, Basic, bool, bool)> = s.args().iter().map(interval_parts).collect();
+    let (start, end, left_open, right_open) = intervals[0].clone();
+    let mut cases: Vec<IntervalCase> = vec![IntervalCase { condition: true_(), start, left_open, end, right_open }];
+    for (other_start, other_end, other_left_open, other_right_open) in &intervals[1..] {
+        let mut met: Vec<IntervalCase> = Vec::new();
+        for case in &cases {
+            for below in winning_end(&case.start, case.left_open, other_start, *other_left_open, true)? {
+                for above in winning_end(&case.end, case.right_open, other_end, *other_right_open, false)? {
+                    let both: Basic = crate::core::logic::and_(&[
+                        case.condition.clone(),
+                        below.condition.clone(),
+                        above.condition.clone(),
+                    ]);
+                    if !is_false(&both) {
+                        met.push(IntervalCase {
+                            condition: both,
+                            start: below.end.clone(),
+                            left_open: below.open,
+                            end: above.end.clone(),
+                            right_open: above.open,
+                        });
+                    }
+                }
+            }
+        }
+        cases = met;
+    }
+    let mut found: Vec<ConditionedSet> = Vec::new();
+    for case in cases {
+        let members: Basic = match interval(&case.start, &case.end, case.left_open, case.right_open) {
+            Ok(members) => members,
+            Err(crate::error::PolyError::Value(_)) => return Ok(vec![(true_(), s.clone())]),
+            Err(error) => return Err(error),
+        };
+        let condition: Basic = tidy(&case.condition)?;
+        if matches!(members.head(), Head::EmptySet) || is_false(&condition) {
+            continue;
+        }
+        if !yes(&case.start, Predicate::infinite) && !yes(&case.end, Predicate::infinite) && !is_true(&condition) {
+            // an interval which is empty wherever its condition holds: (1, -a) under a > 0
+            let op: RelOp = if !(case.left_open || case.right_open) { RelOp::Le } else { RelOp::Lt };
+            let ordered: Basic = relation(op, &case.start, &case.end)?;
+            if is_false(&tidy(&crate::core::logic::and_(&[condition.clone(), parameter_statement(&ordered)?]))?) {
+                continue;
+            }
+        }
+        found.push((condition, members));
+    }
+    Ok(found)
 }
 
 /// The parameter and its value for a condition `Eq(parameter, value)`

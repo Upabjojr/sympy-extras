@@ -10,6 +10,8 @@ import pytest
 
 from sympy_extras.core import I, Integer, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import Boolean
 from sympy_extras.functions import cos, cosh, exp, log, sin
 import sympy_extras.integrals.asymptotic as asy
 
@@ -110,3 +112,26 @@ def test_agree(case: tuple[str, tuple[Basic, ...]]) -> None:
     if rust == 'SKIP':
         pytest.skip('not ported')
     assert rust == outcome(lambda: python_call(kind, args))
+
+
+_c = Symbol('c')
+STATIONARY: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
+    # 461b4b70: the zeros which the solver gives under conditions on the parameters (the bounds of the
+    # range at the zero) are placed against the range again (test_asymptotic_native.py)
+    ((x - _c)**2, Integer(0), Integer(1), [_c > 0, _c < 1]), ((x - _c)**2, Integer(0), Integer(1), [_c > 2]),
+    ((x - _c)**2, Integer(0), Integer(1), []), (x**3/3 - _c*x, -oo, oo, []), (x**3/3 - _c*x, Integer(0), oo, [_c > 0]),
+    (x**2 - 2*x, Integer(0), Integer(3), []), ((x - a)**2, -oo, oo, []),
+]
+
+
+@pytest.mark.parametrize('i', range(len(STATIONARY)))
+def test_stationary_points(i: int) -> None:
+    h, lower, upper, assumptions = STATIONARY[i]
+    rust = outcome(lambda: rc.logic_call('asymptotic', [Symbol('stationary_points'), h, x, lower, upper, Tuple(*assumptions)]))
+    assert rust != 'SKIP', STATIONARY[i]
+    python = outcome(lambda: _python_points(asy._stationary_points(h, x, lower, upper, assumptions or None)))
+    assert rust == python, STATIONARY[i]
+
+
+def _python_points(points: object) -> object:
+    return Tuple(*points) if isinstance(points, list) else points

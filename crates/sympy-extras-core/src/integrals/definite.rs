@@ -1299,6 +1299,12 @@ pub fn candidate_points(found: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyR
             found = finite[0].clone();
         }
     }
+    if matches!(found.head(), Head::ConditionSet) && !found.args()[1].free_symbols().contains(x) {
+        // a set under a condition on the parameters, ConditionSet(x, (c > 0) & (c - 1 < 0), {c}) (the
+        // answer of the solver for a zero c on (0, 1): the bounds at the candidate; the placement finds
+        // the cases of the position again, with the points on the endpoints)
+        return candidate_points(&found.args()[2], x, a, b);
+    }
     if matches!(found.head(), Head::ConditionSet) && matches!(found.args()[2].head(), Head::FiniteSet) {
         let mut free: BTreeSet<Basic> = found.args()[1].free_symbols();
         free.remove(x);

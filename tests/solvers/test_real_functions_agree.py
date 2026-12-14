@@ -102,6 +102,13 @@ SIGNS: list[tuple[Expr, str]] = [
     (sqrt(a), '>='), (sqrt(a), 'real'), (-sqrt(a), '>'), (-sqrt(a), '>='), (-sqrt(a), '<='), (1/a, '>'),
     (1/a, 'real'), (1/a, 'nonzero'), (a**Rational(-1, 3), '>'), (r, 'nonzero'), (a + 1, '<'), (a**2, '<'),
     (sqrt(a) + r, '>'), (I, '>'), (Integer(2), 'real'), (log(a), '>'), (a*I, 'real'),
+    # 461b4b70: the sign of a quotient of real expressions is that of the product where the denominator is
+    # not zero (1/r - 1 < 0 was an error of the core at r = 0), a real square root beside a number is
+    # compared on the radicand (sqrt(p) - 1 > 0 for a positive p as p - 1 > 0)
+    (1/r - 1, '<'), (1/r - 1, '>='), (1/r - 1, '>'), (1/r - 1, '<='), (1/r - 1, 'real'), (1/r - 1, 'nonzero'),
+    (r/(r - 1), '<='), (r/(r - 1) + s, '>'), (1/(r*s) + 1, '<'),
+    (sqrt(Symbol('p', positive=True)) - 1, '>'), (2*sqrt(Symbol('p', positive=True)) - 3, '<='),
+    (sqrt(Symbol('p', positive=True)) + 1, '>'), (sqrt(Symbol('p', positive=True)) + 1, '<='),
 ]
 
 
