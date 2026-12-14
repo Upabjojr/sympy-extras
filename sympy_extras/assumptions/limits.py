@@ -35,7 +35,8 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.limits import Limit, limit as _limit
-from sympy_extras.core.logic import Boolean, BooleanLike, BooleanTrue, and_, not_, or_, true
+from sympy_extras.core.logic import And, Boolean, BooleanLike, BooleanTrue, and_, not_, or_, true
+from sympy_extras.core.mod import Mod
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, Infinity, Rational, nan, oo, zoo
 from sympy_extras.core.parsing import ParseUnsupported, parse
@@ -45,6 +46,7 @@ from sympy_extras.core.symbol import BoundedDummy, Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Sign
 from sympy_extras.functions.elementary.exponential import Log, exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.sets.sets import Reals, Set
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
@@ -96,6 +98,12 @@ def _abstract(expr: Expr, facts: Facts, x: Symbol) -> tuple[Expr, dict[Basic, Ba
             # a parameter known to equal a constant is replaced by it
             forward[parameter] = value
             continue
+        zero = _trivial_zero(parameter, facts)
+        if zero is not None:
+            # a parameter at the trivial zeros of zeta of one class modulo 4
+            forward[parameter] = zero[0]
+            back[zero[1]] = zero[2]
+            continue
         if _is_base(parameter, expr, x):
             # a parameter compared with 1 in the base of a power: p = exp(q)
             # with q of known sign carries the comparison into the core
@@ -114,6 +122,82 @@ def _abstract(expr: Expr, facts: Facts, x: Symbol) -> tuple[Expr, dict[Basic, Ba
             forward[parameter] = dummy
             back[dummy] = parameter
     return _replaced(expr, forward), back
+
+
+def _trivial_zero(parameter: Symbol, facts: Facts) -> Optional[tuple[Expr, Dummy, Expr]]:
+    """When the facts say ``u < 0`` and ``Eq(Mod(u, 4), r)`` with ``r =
+    0`` or ``2`` for ``u = k*parameter + m`` (the cases of
+    :func:`_zeta_cases`: ``u`` is a negative even integer, a trivial zero
+    of zeta): the parameter written with an integer dummy ``j``, ``u =
+    -4*j`` with ``j > 0`` or ``u = -4*j - 2`` with ``j >= 0``, the dummy
+    and its value in the parameter."""
+    for conjunct in facts.conjuncts:
+        if not isinstance(conjunct, Eq):
+            continue
+        for side, other in ((conjunct.lhs, conjunct.rhs), (conjunct.rhs, conjunct.lhs)):
+            if not isinstance(side, Mod) or side.args[1] != Integer(4) or other not in (Integer(0), Integer(2)):
+                continue
+            u = as_expr(side.args[0])
+            form = _linear(u, parameter)
+            if form is None or not _holds(u < 0, facts):
+                continue
+            slope, shift = form
+            j: Dummy
+            if other == Integer(0):
+                j = Dummy('j', integer=True, positive=True)
+                return (-4*j - shift)/slope, j, -u/4
+            j = Dummy('j', integer=True, nonnegative=True)
+            return (-4*j - 2 - shift)/slope, j, -(u + 2)/4
+    return None
+
+
+#: the trivial zeros of zeta in a range are cases of their own up to this number
+_MAX_ZEROS = 8
+
+
+def _zeta_cases(e: Expr, facts: Facts) -> Optional[tuple[Boolean, ...]]:
+    """The sign cases of ``zeta(u)`` for ``u = k*p + m`` with a real
+    parameter ``p``: on the real line the zeros are the trivial ones, the
+    negative even integers (and ``zeta < 0`` on ``(-2, 1)``), so the case
+    ``Eq(zeta(u), 0)``, from which nothing can be computed, is
+
+    - each zero ``Eq(p, value)`` when the facts keep ``u`` above a
+      number and at most ``_MAX_ZEROS`` of them are in the range (none
+      for ``u > -2``),
+    - the two classes ``Eq(Mod(u, 4), 0)`` and ``Eq(Mod(u, 4), 2)`` of
+      the negative ``u`` otherwise (with ``u < 0`` when the facts do not
+      say so): the next term of an expansion has the sign of ``zeta(u +
+      1)``, which depends on the class.
+
+    ``None`` for another expression."""
+    if not isinstance(e, Zeta) or len(e.args) != 1:
+        return None
+    u = e.args[0]
+    symbols = sorted(u.free_symbols, key=lambda s: s.name)
+    if len(symbols) != 1 or symbols[0] not in facts.real:
+        return None
+    parameter = symbols[0]
+    form = _linear(u, parameter)
+    if form is None:
+        return None
+    slope, shift = form
+    low, high = _strict_bounds(parameter, facts)
+    if slope < 0:
+        low, high = high, low
+    below = slope*low + shift if low is not None else None
+    above = slope*high + shift if high is not None else None
+    zeros: list[Boolean] = []
+    if below is not None:
+        z = -2
+        while z > below and len(zeros) <= _MAX_ZEROS:
+            if above is None or z < above:
+                zeros.append(eq(parameter, (Integer(z) - shift)/slope))
+            z -= 2
+    if below is None or len(zeros) > _MAX_ZEROS:
+        zeros = [eq(Mod(u, Integer(4)), 0), eq(Mod(u, Integer(4)), 2)]
+        if not _holds(u < 0, facts):
+            zeros = [and_(zero, u < 0) for zero in zeros]
+    return (e > 0, *zeros, e < 0)
 
 
 def _linear(e: Expr, parameter: Symbol) -> Optional[tuple[Rational, Rational]]:
@@ -322,6 +406,9 @@ def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:
         # conditions compare an AccumBounds with zero
         return []
     candidates: tuple[Boolean, ...] = (e > 0, eq(e, 0), e < 0)
+    of_zeta = _zeta_cases(e, facts)
+    if of_zeta is not None:
+        candidates = of_zeta
     if isinstance(e, Log):
         # the sign of log(u) is the position of u with respect to 1, and
         # only for u > 0: a power of a non-positive base is not covered by
@@ -696,7 +783,18 @@ def _split(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, assump
         pieces.append((value, case))
     if not pieces:
         return Limit(expr, x, x0, direction)
-    return _piecewise(pieces)
+    result = _piecewise(pieces)
+    if isinstance(result, Piecewise):
+        if len(_EXCLUSIVE) > 256:
+            _EXCLUSIVE.clear()
+        _EXCLUSIVE.add(result)
+    return result
+
+
+#: the results of :func:`_split`: their conditions exclude one another (unions of sign cases), which
+#: :func:`_piecewise` need not say again when one of them is a piece of the next split. (A node which is not
+#: here gets the conditions of an ordered ``Piecewise``, which are right for every one.)
+_EXCLUSIVE: set[Expr] = set()
 
 
 def _verified_piece(value: Expr, case: Boolean, expr: Expr, x: Symbol, x0: Expr, direction: str,
@@ -735,7 +833,7 @@ def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict
     """Up to ``count`` rational points of the parameters at which the case
     holds, spread over the candidate values."""
     candidates: list[Expr] = [Integer(2), Rational(1, 2), Integer(-1), Integer(3), Rational(-5, 2), Integer(0),
-                              Integer(1), Integer(5), Integer(-3)]
+                              Integer(1), Integer(5), Integer(-3), Integer(-2), Integer(-4)]
     found: list[dict[Basic, Basic]] = []
     for choice in itertools.product(candidates, repeat=len(parameters)):
         point: dict[Basic, Basic] = dict(zip(parameters, choice))
@@ -759,11 +857,16 @@ def _piecewise(pieces: list[tuple[Expr, Boolean]]) -> Expr:
         if isinstance(value, Piecewise):
             # the pieces of a Piecewise are ordered: a condition holds
             # when the previous ones fail
+            # (the cases of a split exclude one another, and so do their unions; saying so again left
+            # ~((zeta(a) > 0) | Eq(Mod(a, 4), 0)) next to (zeta(a) < 0) | Eq(Mod(a, 4), 2), which no
+            # simplification of the formulas removes)
+            ordered = value not in _EXCLUSIVE
             previous: list[Boolean] = []
             for pair in value.args:
                 exclusive = and_(condition, pair.cond, *[not_(p) for p in previous])
                 flat.append((pair.expr, exclusive))
-                previous.append(pair.cond)
+                if ordered:
+                    previous.append(pair.cond)
         else:
             flat.append((value, condition))
     merged: list[tuple[Expr, list[Boolean]]] = []
@@ -808,6 +911,16 @@ def _condition(formula: Boolean) -> Boolean:
     simplified = attempt(lambda: resolve(abstracted), settings.timeout, native=True)
     if not isinstance(simplified, Boolean):
         return formula
+    if simplified == abstracted and isinstance(abstracted, And) and names:
+        # nothing came of the whole formula ((a < 0) & (a < 1) & (Eq(v, 0) | (w > 0)) with two values of
+        # functions): the statements on the parameters alone are simplified together
+        dummies = set(names.values())
+        alone = [c for c in abstracted.args if isinstance(c, Boolean) and not c.free_symbols & dummies]
+        others = [c for c in abstracted.args if isinstance(c, Boolean) and c.free_symbols & dummies]
+        if len(alone) > 1:
+            together = attempt(lambda: resolve(and_(*alone)), settings.timeout, native=True)
+            if isinstance(together, Boolean):
+                simplified = and_(together, *others)
     if names:
         restored = simplified.xreplace({dummy: atom for atom, dummy in names.items()})
         return restored if isinstance(restored, Boolean) else formula

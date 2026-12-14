@@ -361,15 +361,90 @@ def test_signs_of_zeta_in_the_conditions() -> None:
             s = mpmath.mpf(order.p)/order.q
             expected = oo if -4 < order < -2 else -oo
             assert _tends_to(_approach(lambda t: t**s*mpmath.zeta(s, t), 0, 1), expected), order
-    # with the zeros of zeta in the range the cases stay: each condition says one thing
+    # with the zeros of zeta in the range the cases stay: each condition says one thing (the zeros are the
+    # classes of the negative even integers modulo 4: test_the_real_zeros_of_zeta_are_cases)
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.mod import Mod
     below = limit(f, x, 0, '+', assumptions=a < 0)
     assert isinstance(below, Piecewise)
-    assert [pair.cond for pair in below.args] == [zeta(a) > 0, eq(zeta(a), 0), zeta(a) < 0]
+    assert [pair.cond for pair in below.args] == [or_(zeta(a) > 0, eq(Mod(a, 4), 0)), or_(zeta(a) < 0, eq(Mod(a, 4), 2))]
     assert below.subs(a, Rational(-5, 2)) == oo and below.subs(a, Rational(-1, 2)) == -oo
     whole = limit(f, x, 0, '+')
     assert isinstance(whole, Piecewise)
     conditions = [pair.cond for pair in whole.args]
-    assert and_(zeta(a) > 0, a < 0) in conditions and and_(zeta(a) < 0, a < 0) in conditions
-    assert and_(eq(zeta(a), 0), a < 0) in conditions
+    assert and_(a < 0, or_(zeta(a) > 0, eq(Mod(a, 4), 0))) in conditions
+    assert and_(a < 0, or_(zeta(a) < 0, eq(Mod(a, 4), 2))) in conditions
     assert whole.subs(a, Rational(-5, 2)) == oo and whole.subs(a, Rational(-1, 2)) == -oo
     assert whole.subs(a, Rational(1, 2)) == 1 and whole.subs(a, 3) == 1 and whole.subs(a, 0) == Rational(1, 2)
+
+
+def test_the_real_zeros_of_zeta_are_cases() -> None:
+    # the bug: a limit which depends on the sign of zeta(a) kept the case Eq(zeta(a), 0) as an unevaluated
+    # Limit: limit(x**a*zeta(a, x), x, 0, '+', assumptions=a < 0) was Piecewise((oo, zeta(a) > 0),
+    # (Limit(x**a*zeta(a, x), x, 0, dir='+'), Eq(zeta(a), 0)), (-oo, zeta(a) < 0)). For a real a the zeros
+    # are the negative even integers: each one a case of its own in a bounded range, the two classes
+    # modulo 4 otherwise (there the next term, 2*m*zeta(1 - 2*m)*x at a = -2*m, has the sign (-1)**m)
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions import zeta
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    f = x**a*zeta(a, x)
+    below = limit(f, x, 0, '+', assumptions=a < 0)
+    assert below == piecewise((oo, or_(zeta(a) > 0, eq(Mod(a, 4), 0))), (-oo, or_(zeta(a) < 0, eq(Mod(a, 4), 2))))
+    assert not below.has(Limit) and not limit(f, x, 0, '+').subs(a, 2).has(Limit)
+    whole = limit(f, x, 0, '+')
+    with mpmath.workdps(70):
+        for order in (-2, -4, -6, -8, -10, -12):
+            expected = oo if order % 4 == 0 else -oo
+            assert below.subs(a, order) == expected and whole.subs(a, order) == expected, order
+            assert limit(f.subs(a, order), x, 0, '+') == expected, order
+            assert _tends_to(_approach(lambda t: t**order*mpmath.zeta(order, t), 0, 1), expected), order
+        # between the zeros, on both sides of each
+        for number in (Rational(-21, 10), Rational(-19, 10), Rational(-41, 10), Rational(-39, 10), Rational(-61, 10),
+                       Rational(-59, 10), Integer(-3), Integer(-5)):
+            s = mpmath.mpf(number.p)/number.q
+            value = below.subs(a, number)
+            assert value in (oo, -oo) and _tends_to(_approach(lambda t: t**s*mpmath.zeta(s, t), 0, 1), value), number
+    # a bounded range: the zeros in it, one by one
+    assert limit(f, x, 0, '+', assumptions=and_(a > -5, a < 0)) == piecewise(
+        (oo, or_(zeta(a) > 0, eq(a, -4))), (-oo, or_(zeta(a) < 0, eq(a, -2))))
+    assert limit(f, x, 0, '+', assumptions=and_(a > -7, a < -3)) == piecewise(
+        (oo, or_(zeta(a) > 0, eq(a, -4))), (-oo, or_(zeta(a) < 0, eq(a, -6))))
+    assert limit(f, x, 0, '+', assumptions=and_(a > -3, a < -1)) == piecewise(
+        (oo, zeta(a) > 0), (-oo, or_(zeta(a) < 0, eq(a, -2))))
+    # ranges without a zero: no case (a > 1, 0 < a < 1, -2 < a < 0)
+    assert limit(f, x, 0, '+', assumptions=a > 1) == 1 and limit(f, x, 0, '+', assumptions=and_(a > 0, a < 1)) == 1
+    assert limit(f, x, 0, '+', assumptions=and_(a > -2, a < 0)) == -oo
+    # the value at the zeros where the function is linear in zeta(a)
+    assert limit(x*zeta(a), x, oo, assumptions=a > -5) == piecewise(
+        (oo, zeta(a) > 0), (0, or_(eq(a, -4), eq(a, -2))), (-oo, zeta(a) < 0))
+    assert limit(x*zeta(1 - 2*a), x, oo, assumptions=and_(a > 0, a < 4)) == piecewise(
+        (oo, zeta(1 - 2*a) > 0), (0, or_(eq(a, Rational(3, 2)), eq(a, Rational(5, 2)), eq(a, Rational(7, 2)))),
+        (-oo, zeta(1 - 2*a) < 0))
+
+
+def test_zeta_at_the_negative_integers_given_by_their_properties() -> None:
+    # zeta(-4*j) for a positive integer j is 0, and zeta at the negative odd integers has the sign of
+    # their class modulo 4: the limit of x**(-4*j)*zeta(-4*j, x) at 0 was oo*sign(zeta(-4*j))
+    from sympy_extras.core.limits import limit as core_limit
+    from sympy_extras.functions import zeta
+    from sympy_extras.functions.special.zeta_functions import Zeta
+    j, j0 = Symbol('j', integer=True, positive=True), Symbol('j0', integer=True, nonnegative=True)
+    assert zeta(-4*j) == 0 and zeta(-4*j0 - 2) == 0 and zeta(-2*j) == 0
+    assert zeta(-4*j0) != 0                          # (-1/2 at j0 = 0)
+    assert zeta(1 - 4*j).is_positive is True and zeta(-1 - 4*j0).is_negative is True
+    assert zeta(-3 - 4*j0).is_positive is True and zeta(1 - 2*j).is_zero is False
+    assert zeta(1 - 4*j0).is_positive is None        # (the pole at j0 = 0)
+    for order in range(-1, -40, -2):
+        assert (mpmath.zeta(order) > 0) == (order % 4 == 1), order
+    assert Zeta(-4*j, x + 1).as_leading_term(x) == 4*j*x*zeta(1 - 4*j)
+    for instance in (1, 2, 5):
+        with mpmath.workdps(80):
+            # (the value at 1 + h is of the order h: about half of the digits are left in the quotient)
+            h = mpmath.mpf(10)**-35
+            slope = mpmath.zeta(-4*instance, 1 + h)/h
+            assert abs(slope - 4*instance*mpmath.zeta(1 - 4*instance)) < mpmath.mpf(10)**-30*abs(slope), instance
+    assert core_limit(x**(-4*j)*zeta(-4*j, x), x, 0, '+') == oo
+    assert core_limit(x**(-4*j0 - 2)*zeta(-4*j0 - 2, x), x, 0, '+') == -oo
+    assert core_limit(x**(-4*j)*zeta(-4*j, x + 1), x, 0, '+') == oo      # (was 0)

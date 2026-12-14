@@ -117,6 +117,16 @@ def _has_zeta(e: Basic) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:zeta
+def _residue_modulo_four(e: Expr) -> Optional[int]:
+    """The residue modulo 4 of an integer expression ``c + 4*(an integer
+    expression)`` with a number ``c``; ``None`` when it is not of this
+    form."""
+    constant, rest = e.as_coeff_Add()
+    if not isinstance(constant, Integer) or div(rest, Integer(4)).is_integer is not True:
+        return None
+    return constant.p % 4
+
+
 class Zeta(DefinedFunction):
     """The Riemann zeta ``zeta(s)`` and the Hurwitz zeta ``zeta(s, a)``,
     unevaluated (``zeta`` evaluates)."""
@@ -145,6 +155,10 @@ class Zeta(DefinedFunction):
         if n is not None and n <= 0:
             return div(bernoulli_polynomial(1 - n, a), sub(s, ONE))
         if a == ONE:
+            if n is None and s.is_even is True and s.is_negative is True:
+                # a trivial zero given by its properties (-4*j with a positive integer j): the expansions
+                # took zeta(-4*j) for the leading term of zeta(-4*j, 1 + x)
+                return ZERO
             if n is not None and n % 2 == 0:
                 coefficient = -Fraction(bernoulli_number(n)) / (2*integer_factorial(n))
                 return mul(number_from_fraction(coefficient), pow(mul(Integer(2), pi, I), s))
@@ -216,7 +230,35 @@ class Zeta(DefinedFunction):
         shifted = self._without_singular_terms(x, cdir)
         if shifted is not None:
             return shifted.as_leading_term(x, logx=logx, cdir=cdir)
+        vanishing = self._first_term_at_a_zero(x)
+        if vanishing is not None:
+            return vanishing.as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _first_term_at_a_zero(self, x: Symbol) -> Optional[Expr]:
+        """The first term of Taylor's series in ``a`` which is not zero,
+        ``(-1)**k*rf(s, k)*zeta(s + k, a0)*(a - a0)**k/k!``, when ``a``
+        tends to ``a0`` at ``x = 0`` and the value ``zeta(s, a0)`` is
+        known to vanish (``zeta(-4*j, 1 + x)`` with a positive integer
+        ``j``: the value was taken for the leading term, and the limit of
+        ``x**(-4*j)*zeta(-4*j, 1 + x)`` at 0 was 0). ``None`` otherwise."""
+        if len(self._args) < 2:
+            return None
+        s, a = self._args[0], self._args[1]
+        if x in s.free_symbols or x not in a.free_symbols:
+            return None
+        at = a.subs(x, ZERO)
+        if at.is_finite is not True or zeta(s, at).is_zero is not True:
+            return None
+        factor: Expr = ONE
+        for k in range(1, 9):
+            factor = div(mul(Integer(-1), factor, add(s, Integer(k - 1))), Integer(k))
+            value = mul(factor, zeta(add(s, Integer(k)), at))
+            if value.is_zero is False:
+                return mul(value, pow(sub(a, at), Integer(k)))
+            if value.is_zero is not True:
+                break
+        raise NotImplementedError('the first term of zeta at a zero is not known')
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         """The generic expansion, but at the pole ``s = 1``: the Laurent
@@ -265,6 +307,15 @@ class Zeta(DefinedFunction):
         # a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
         if sub(self.args[0], ONE).is_positive is True and (len(self.args) == 1 or self.args[1].is_positive is True):
             facts['positive'] = True
+        elif len(self.args) == 1 and _residue_modulo_four(self.args[0]) in (1, 3) \
+                and self.args[0].is_negative is True:
+            # at a negative odd integer 1 - 2*m the value is -B(2*m)/(2*m), of the sign (-1)**m: positive at
+            # the integers which are 1 modulo 4 (zeta(-3) = 1/120), negative at the others (zeta(-1) = -1/12)
+            facts['real'] = True
+            facts['positive' if _residue_modulo_four(self.args[0]) == 1 else 'negative'] = True
+        elif len(self.args) == 1 and self.args[0].is_odd is True and self.args[0].is_negative is True:
+            # -B(2*m)/(2*m) at 1 - 2*m, and no Bernoulli number of an even index vanishes
+            facts.update(real=True, zero=False)
         elif len(self.args) == 1:
             # the Riemann zeta of an argument known to lie between two consecutive zeros or poles of the real
             # line (a BoundedDummy): negative on (-2, 1), and of alternating sign between the trivial zeros

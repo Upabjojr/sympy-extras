@@ -4152,6 +4152,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Limits which depend on the sign of `zeta(a)`: the zeros are cases**.
+  `limit(x**a*zeta(a, x), x, 0, '+', assumptions=a < 0)` kept the case
+  `Eq(zeta(a), 0)` as an unevaluated `Limit`. For a real `a` the zeros
+  are the negative even integers: in a range bounded below each of them
+  is a case of its own (`Eq(a, -2)`, `Eq(a, -4)`; none for `a > -2`),
+  otherwise the two classes `Eq(Mod(a, 4), 0)` and `Eq(Mod(a, 4), 2)`
+  (with `a < 0` where the assumptions do not say it), in which the
+  parameter is written `-4*j` and `-4*j - 2` with an integer dummy. The
+  result is now `Piecewise((oo, (zeta(a) > 0) | Eq(Mod(a, 4), 0)), (-oo,
+  (zeta(a) < 0) | Eq(Mod(a, 4), 2)))`. For this `zeta(s)` of a symbolic
+  negative even integer is 0, `zeta` at a symbolic negative odd integer
+  has the sign of its class modulo 4 (and is not zero), and the leading
+  term of `zeta(s, a)` where its value vanishes is the first term of
+  Taylor's series in `a` which does not (the limit of `x**(-4*j)*zeta(-4*j,
+  x + 1)` at 0 was 0 for a positive integer `j`; it is `oo`). The
+  conditions of the cases of a split are no longer repeated negated in
+  the next split.
 - **Numerical values of the elliptic integral of the third kind**
   (`elliptic_pi`): Carlson's duplication algorithm is used for `R_J`
   wherever it gives the values of `mpmath.ellippi` (for real non-negative
