@@ -611,8 +611,9 @@ def test_riemann_sums_with_a_pole_at_an_end() -> None:
         near = _partial_sum(lambda j, m: math.cos(v*j/m)/j, 20000, 20000) - math.log(20000)
         value = complex(as_expr(found.subs(x, at)).evalf(20))
         assert abs(value.imag) < 1e-12 and abs(value.real - near) < 1e-3
-    # a pole of the order 2 stays
-    assert limit_seq(Sum(n*cos(k/n)/k**2, (k, 1, n))/n**2, n) is None
+    # (a pole of the order 2 stayed, None: test_riemann_sums_with_a_pole_of_a_higher_order_at_an_end; one
+    # inside the interval stays)
+    assert limit_seq(Sum(1/(k - n/2), (k, 1, n)), n) is None
 
 
 def test_riemann_sums_whose_integral_was_not_taken() -> None:
