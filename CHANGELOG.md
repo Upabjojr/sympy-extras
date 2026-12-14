@@ -4152,6 +4152,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Integrals in **polylogarithms**: a power of a logarithm of a linear
+  function times a rational function whose denominator has linear
+  factors (`logarithmic.logarithm_power_times_rational`, a method of
+  `indefinite_integral` after the Risch algorithm and of the
+  antiderivatives of `definite_integral`). `log(t)/(t**2 - 1)` had no
+  antiderivative and its integrals over `(1, 2)` and `(0, 2)` came back
+  unevaluated; `log(t)**2/((t - 1)*(t + 2))` over `(0, oo)` is
+  `2*(polylog(3, -1/2) - polylog(3, -2))/3`. `indefinite_integral(log(1
+  - a*t)/t, t)` is `-polylog(2, a*t)`, where it was `-polylog(2,
+  a*t*exp_polar(2*I*pi))`: the polylogarithms of the Meijer route come
+  back on the plane in indefinite integrals too, and are checked there.
+
 - `definite_integral`: the cases of the square root of a binomial cubic
   beside a monomial stay **within the time limit** (`1/sqrt(t**3 - a)`
   over `(1, oo)` and `t/sqrt(t**3 - a)` over `(2, 3)` took about forty

@@ -25,7 +25,9 @@ The order of the methods:
    rational functions and their products with polynomials, exponentials
    and inverse functions (:mod:`.trigonometric`);
 5. the transcendental Risch algorithm (:mod:`.risch`), which also proves
-   non-elementarity;
+   non-elementarity, and after it the polylogarithms of a power of a
+   logarithm of a linear function times a rational function with linear
+   factors (:func:`.logarithmic.logarithm_power_times_rational`);
 6. Trager's algorithm for one square root or one root of any index of a
    rational function, and on the curve of several or nested radicals
    (:mod:`.trager`, :mod:`.curves`), and right after it the Gauss
@@ -100,6 +102,7 @@ from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, A
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
+from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import logcombine, simplify
@@ -492,6 +495,18 @@ def _trager(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     return attempt(lambda: trager_antiderivative(f, x), _budget(), native=True)
 
 
+def _polylogarithms(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
+    """A power of a logarithm of a linear function times a rational
+    function with linear factors, in polylogarithms (the bug:
+    ``log(t)/(t**2 - 1)`` had no antiderivative, and ``log(1 - a*t)/t``
+    had ``-polylog(2, a*t*exp_polar(2*I*pi))``, the form of the Meijer
+    route on the Riemann surface of the logarithm)."""
+    from .logarithmic import logarithm_power_times_rational
+    if not f.has(Log):
+        return None
+    return attempt(lambda: logarithm_power_times_rational(f, x), _budget(), native=True)
+
+
 def _binomial(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .algebraic import binomial_hypergeometric_antiderivative
     return attempt(lambda: binomial_hypergeometric_antiderivative(f, x), _budget(), native=True)
@@ -633,7 +648,7 @@ def _meijer(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
 #: the methods in the order they are tried
 METHODS: list[tuple[str, Method]] = [
     ('rational', _rational), ('radicals', _radicals), ('exponential', _exponential), ('trigonometric', _trigonometric),
-    ('risch', _risch), ('trager', _trager), ('binomial', _binomial),
+    ('risch', _risch), ('polylogarithms', _polylogarithms), ('trager', _trager), ('binomial', _binomial),
     ('rewriting', _rewriting), ('heurisch', _heurisch), ('rewritten heurisch', _rewritten_heurisch),
     ('manual', _manual), ('meijer', _meijer)]
 
@@ -667,6 +682,12 @@ def verified_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = N
         if found.free_symbols - f_.free_symbols - {x}:
             # a constant of integration or a dummy leaked
             continue
+        if found.has(PolyLog) and found.has(ExpPolar, PolarLift):
+            # a polylogarithm of an argument on the Riemann surface of
+            # the logarithm (the Meijer route): on the plane, as the
+            # definite integrals have it, and checked like any other form
+            from .marichev import principal_polylogarithms
+            found = principal_polylogarithms(found)
         found = real_form(found, f_, x, assumptions)
         if is_antiderivative(found, f_, x, assumptions) is True:
             return (found, name)

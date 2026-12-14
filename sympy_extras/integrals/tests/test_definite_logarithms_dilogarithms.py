@@ -12,7 +12,15 @@ dilogarithm:
   only (elsewhere the pole at 1 has the residue ``log(a + 1)/2``): the
   value there is a case, the other values of ``a`` claim nothing;
 - ``log(1 - a*t)/t`` over ``(0, 1)`` was ``-polylog(2,
-  -a*exp_polar(I*pi))``, a polar number in a dilogarithm.
+  -a*exp_polar(I*pi))``, a polar number in a dilogarithm;
+- ``log(t)/(t**2 - 1)`` had no antiderivative, and its integrals over
+  ``(1, 2)`` and ``(0, 2)`` came back unevaluated; the antiderivative of
+  ``log(1 - a*t)/t`` was ``-polylog(2, a*t*exp_polar(2*I*pi))``; and
+  ``log(t)**2/((t - 1)*(t + 2))`` over ``(0, oo)``, which folds onto
+  ``log(u)**2/(2*u**2 + 5*u + 2)`` over ``(0, 1)``, a difference of
+  trilogarithms, was unevaluated (a power of a logarithm of a linear
+  function times a rational function with linear factors is integrated
+  in polylogarithms).
 
 Every value is compared with mpmath's quadrature, on both sides of
 every case and at the isolated values."""
@@ -25,14 +33,21 @@ import mpmath
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import diff, expand, expand_func
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.functions import ExpPolar, Piecewise, PolarLift, exp_polar, log, polylog
+from sympy_extras.integrals.antiderivative import antiderivative
 from sympy_extras.integrals.definite import definite_integral
+from sympy_extras.integrals.indefinite import indefinite_integral, is_antiderivative, verified_antiderivative
 from sympy_extras.integrals.integral import Integral
+from sympy_extras.integrals.logarithmic import logarithm_power_times_rational
 from sympy_extras.integrals.marichev import principal_polylogarithms
+from sympy_extras.polys.polytools import cancel
 
 t = Symbol('t')
 a = Symbol('a', real=True)
+b = Symbol('b')
+c = Symbol('c')
 
 
 def _float(point: Rational) -> mpmath.mpf:
@@ -131,3 +146,120 @@ def test_principal_polylogarithms() -> None:
     assert principal_polylogarithms(polylog(3, a*exp_polar(2*I*pi)) + 1) == polylog(3, a) + 1
     # nothing polar: as it is
     assert principal_polylogarithms(polylog(2, a)) == polylog(2, a)
+
+
+def _differentiates_to(F: Expr, f: Expr, exactly: bool = True) -> None:
+    """``F' = f``: exactly (the polylogarithms of order one of the
+    derivative written as logarithms, the difference cancelled), and at
+    complex points off the cuts."""
+    difference = diff(F, t) - f
+    if exactly:
+        assert cancel(expand_func(difference)) == 0, (F, f)
+    values = {b: Rational(3, 7) + I/3, c: Rational(-5, 4) + 2*I/7}
+    for point in (Rational(1, 3) + I/5, Rational(-7, 4) + I/2, Rational(5, 2) - I/3, Rational(-1, 5) - 3*I/4):
+        number = numeric_value(difference.subs(values).subs(t, point), 40)
+        assert number is not None and abs(complex(number)) < 1e-9, (F, f, point, number)
+
+
+def test_logarithm_power_times_rational_antiderivatives() -> None:
+    # the forms
+    assert logarithm_power_times_rational(log(t)/(t + 1), t) == log(t)*log(t + 1) + polylog(2, -t)
+    assert logarithm_power_times_rational(log(1 - b*t)/t, t) == -polylog(2, b*t)
+    assert logarithm_power_times_rational(log(t)/(t - 1), t) == -polylog(2, 1 - t)
+    assert logarithm_power_times_rational(log(t)/(t**2 - 1), t) \
+        == -log(t)*log(t + 1)/2 - polylog(2, -t)/2 - polylog(2, 1 - t)/2
+    assert logarithm_power_times_rational(log(t)**2/(t - 1), t) \
+        == log(t)**2*log(1 - t) + 2*log(t)*polylog(2, t) - 2*polylog(3, t)
+    # a pole at the zero of the argument of the logarithm, and one of a higher order (by parts)
+    assert logarithm_power_times_rational(log(t + 1)/(t + 1), t) == log(t + 1)**2/2
+    assert logarithm_power_times_rational(log(t + 1)**2/(3*t + 3), t) == log(t + 1)**3/9
+    # every one differentiates to its integrand, exactly
+    for f in (log(t)/(t + 1), log(1 - b*t)/t, log(t)/(t - 1), log(t)/(t**2 - 1), log(t)**2/(t - 1),
+              log(t)**2/((t - 1)*(t + 2)), log(t)**2/(2*t**2 + 5*t + 2), t**2*log(t)/(t + 1),
+              log(b*t + c)/(t - 1), log(t)**3/(t + 1)**2, 3*log(t)/(b*t + 1), log(t + 1)**2/(3*t + 3),
+              log(t)/(t - b), log(t - c)**2/((t - b)*(t + 1))):
+        F = logarithm_power_times_rational(f, t)
+        assert F is not None and not F.has(Integral), f
+        _differentiates_to(F, f)
+    # a positive value c of the linear function at the pole: the form
+    # log(c)*log(t - r) - polylog(2, 1 - L/c), which is real where the
+    # logarithm is (log(L/c) is log(L) - log(c) there, which the exact
+    # test does not expand)
+    assert logarithm_power_times_rational(log(t)/(t - 2), t) == log(2)*log(t - 2) - polylog(2, 1 - t/2)
+    for f in (log(t)/(t - 2), log(2*t + 3)/(t*(t - 1)**2), log(5 - t)/(t**2 - 4), log(2 - 3*t)**2/(t**2*(t + 1))):
+        F = logarithm_power_times_rational(f, t)
+        assert F is not None, f
+        _differentiates_to(F, f, False)
+    # other shapes are declined: a quadratic factor, a logarithm of a
+    # quadratic, two logarithms, no logarithm
+    for f in (log(t)/(t**2 + 1), log(t**2 + 1)/(t + 1), log(t)*log(t + 1)/t, 1/(t + 1), log(b)/(t + 1)):
+        assert logarithm_power_times_rational(f, t) is None, f
+
+
+def test_indefinite_integrals_in_polylogarithms() -> None:
+    # the bug: unevaluated
+    f = log(t)/(t**2 - 1)
+    F = indefinite_integral(f, t)
+    assert F == -log(t)*log(t + 1)/2 - polylog(2, -t)/2 - polylog(2, 1 - t)/2
+    _differentiates_to(F, f)
+    assert antiderivative(f, t) == F
+    # the bug: -polylog(2, a*t*exp_polar(2*I*pi)), for a real parameter and for a complex one
+    for p in (a, b):
+        f = log(1 - p*t)/t
+        F = indefinite_integral(f, t)
+        assert F == -polylog(2, p*t), F
+        assert not F.has(ExpPolar, PolarLift)
+        _differentiates_to(F.subs(p, b), f.subs(p, b))
+    for f in (log(t)/(t + 1), log(t)/(1 - t), log(t)**2/((t - 1)*(t + 2))):
+        F = indefinite_integral(f, t)
+        assert not F.has(Integral, ExpPolar, PolarLift), (f, F)
+        _differentiates_to(F, f)
+    # the Meijer route, which a quadratic argument is left to, comes
+    # back on the plane too, and is checked like the other forms
+    f = log(b*t**2 + 1)/t
+    found = verified_antiderivative(f, t)
+    assert found is not None and found[0] == -polylog(2, -b*t**2)/2, found
+    assert is_antiderivative(found[0], f, t) is True
+    _differentiates_to(found[0], f)
+    # an elementary antiderivative keeps its form
+    assert indefinite_integral(log(t)/t, t) == log(t)**2/2
+
+
+def test_logarithm_over_a_removable_pole_on_a_bounded_range() -> None:
+    # the bug: unevaluated over (1, 2) and over (0, 2) (the pole at 1 is
+    # removable, and inside the second range)
+    integrand: Callable[[mpmath.mpf], mpmath.mpf] = lambda u: mpmath.log(u)/(u**2 - 1)
+    found = definite_integral(log(t)/(t**2 - 1), (t, 1, 2))
+    assert expand(found + (polylog(2, -2) + log(2)*log(3))/2) == 0, found
+    _close(_value_at(found), complex(mpmath.quad(integrand, [1, 1.5, 2])), found)
+    found = definite_integral(log(t)/(t**2 - 1), (t, 0, 2))
+    assert not found.has(Integral), found
+    _close(_value_at(found), complex(mpmath.quad(integrand, [0, 0.5, 1, 2])), found)
+    _close(_value_at(found), complex(_value_at(pi**2/8 - (polylog(2, -2) + log(2)*log(3))/2) or 0), found)
+    # the ranges which had their values keep them
+    assert definite_integral(log(t)/(t**2 - 1), (t, 0, 1)) == pi**2/8
+    assert definite_integral(log(t)/(t**2 - 1), (t, 0, oo)) == pi**2/4
+    # other ranges and poles, against the quadrature
+    for f, lower, upper, kernel, nodes in (
+            (log(t)/(t + 1), Integer(1), Integer(3), lambda u: mpmath.log(u)/(u + 1), [1, 2, 3]),
+            (log(t)/(t - 1), Rational(1, 2), Integer(3), lambda u: mpmath.log(u)/(u - 1), [0.5, 1, 3]),
+            (log(t + 2)/(t + 1), Integer(0), Integer(1), lambda u: mpmath.log(u + 2)/(u + 1), [0, 0.5, 1]),
+            (log(t)/(t - 3), Integer(1), Integer(2), lambda u: mpmath.log(u)/(u - 3), [1, 1.5, 2]),
+            (log(2 - t)/(t*(t + 1)), Rational(1, 2), Integer(1), lambda u: mpmath.log(2 - u)/(u*(u + 1)),
+             [0.5, 0.75, 1])):
+        found = definite_integral(f, (t, lower, upper))
+        assert not found.has(Integral), (f, found)
+        _close(_value_at(found), complex(mpmath.quad(kernel, nodes)), (f, found))
+
+
+def test_squared_logarithm_in_trilogarithms() -> None:
+    # the bug: unevaluated (the range folded onto (0, 1) at the removable pole 1)
+    value = 2*(polylog(3, Rational(-1, 2)) - polylog(3, -2))/3
+    integrand: Callable[[mpmath.mpf], mpmath.mpf] = lambda u: mpmath.log(u)**2/((u - 1)*(u + 2))
+    found = definite_integral(log(t)**2/((t - 1)*(t + 2)), (t, 0, oo))
+    assert expand(found - value) == 0, found
+    _close(_value_at(found), complex(mpmath.quad(integrand, [0, 0.5, 1, 2, 10, 100, mpmath.inf])), found)
+    folded: Callable[[mpmath.mpf], mpmath.mpf] = lambda u: mpmath.log(u)**2/(2*u**2 + 5*u + 2)
+    found = definite_integral(log(t)**2/(2*t**2 + 5*t + 2), (t, 0, 1))
+    assert expand(found - value) == 0, found
+    _close(_value_at(found), complex(mpmath.quad(folded, [0, 0.5, 1])), found)

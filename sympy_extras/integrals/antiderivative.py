@@ -214,8 +214,15 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
         # of the step, the rational integrator taking five seconds on
         # 2*t/((t**2 + a)*(t + 1)), and the integral over (0, oo) came
         # back unevaluated)
-        from .logarithmic import logarithm_times_rational
+        from .logarithmic import logarithm_power_times_rational, logarithm_times_rational
         found = logarithm_times_rational(f, x)
+        if found is not None:
+            return found
+        # a power of a logarithm of a linear function times a rational
+        # function with simple poles: polylogarithms (the bug:
+        # log(t)/(t**2 - 1) over (1, 2) and over (0, 2) came back
+        # unevaluated, no method having its antiderivative)
+        found = logarithm_power_times_rational(f, x)
         if found is not None:
             return found
     # the exact typed methods of indefinite integration in their order
