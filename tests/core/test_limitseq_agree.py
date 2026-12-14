@@ -11,6 +11,7 @@ import pytest
 
 from sympy_extras.core import Integer, Symbol
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.parsing import parse
 from sympy_extras.series.limitseq import difference_delta, dominant, limit_seq
 
@@ -235,3 +236,51 @@ def test_wave_sums_agree(i: int) -> None:
 
 def test_wave_cases_count() -> None:
     assert len(_wave_cases()) == 37
+
+
+def _pole_cases() -> list[Expr]:
+    """The Python work of 4b50039e and 068d8b5a: Riemann sums of integrands
+    with removable singularities, integrals taken from the other end, a
+    simple pole at an end (harmonic numbers), conditions which only exclude
+    a value of a real parameter, closed forms checked on each side of a
+    parameter."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Rational, pi
+    from sympy_extras.functions import atan, cos, exp, log, sin, sinh, sqrt
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    x, p, a = Symbol('x', real=True), Symbol('p', positive=True), Symbol('a', real=True)
+    c, half = 1/sqrt(2), Rational(1, 2)
+    return [
+        # removable singularities
+        Sum(sin(k*x/n)/k, (k, 1, n)), Sum(sin(k*x/n)/k, (k, 1, 2*n)), Sum(sinh(k*x/n)/k, (k, 1, n)),
+        Sum((1 - cos(k/n))/k, (k, 1, n)), Sum((exp(k/n) - 1)/k, (k, 1, n)), Sum(log(1 + k/n)/k, (k, 1, n)),
+        Sum(atan(k/n)/k, (k, 1, n)), Sum(n*(1 - cos(k/n))/k**2, (k, 1, n)),
+        Sum(sin(k/n - c)/(k/n - c)/n, (k, 1, n)), Sum(sin(k*x/n)/k, (k, 0, n)),
+        Sum(sin(k/n - half)/(k/n - half)/n, (k, 1, n)), Sum((k/n)/((k/n)**2 + x**2)/n, (k, 1, n)),
+        # a closed form which holds on one side of a parameter
+        Sum((exp(k*x/n) - 1)/k, (k, 1, n)), Sum((exp(k*p/n) - 1)/k, (k, 1, n)),
+        # a pole at an end
+        Sum(cos(k/n)/k, (k, 1, n)), Sum(cos(k/n)/k, (k, 1, n)) - log(n), Sum(exp(k/n)/k, (k, 1, n)) - log(n),
+        Sum(exp(k/n)/k, (k, 2, 3*n))/log(n), Sum(cos(k/n)/k, (k, 3, 2*n)) - log(n),
+        Sum(cos(k/n)/(n - k), (k, 1, n - 1)) - cos(1)*log(n), n*Sum(1/(k*(n - k)), (k, 1, n - 1))/log(n),
+        n*Sum(1/(k*(n - k)), (k, 1, n - 1)) - 2*log(n), Sum(cos(k*x/n)/k, (k, 1, n)) - log(n),
+        Sum(n*cos(k/n)/k**2, (k, 1, n))/n**2,
+        # integrals which were not taken
+        Sum(n*(cos(k*a/n) - 1)/k**2, (k, 1, n)), Sum(sin(a*k/n)*cos(k/n)/k, (k, 1, n)),
+        Sum(sin(pi*k/n)/(n - k), (k, 1, n - 1)), Sum(sin(pi*k/n)/(n - k), (k, 0, n - 1)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(28))
+def test_pole_sums_agree(i: int) -> None:
+    e = _pole_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+
+
+def test_pole_cases_count() -> None:
+    assert len(_pole_cases()) == 28

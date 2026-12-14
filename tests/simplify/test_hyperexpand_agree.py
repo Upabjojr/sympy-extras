@@ -157,3 +157,16 @@ def test_hyperexpand(i: int) -> None:
                                                        Symbol('NONE') if where is None else where]))
     if got != 'SKIP':
         assert got == outcome(lambda: hyperexpand(e, allow_hyper, None if rewrite == 'None' else rewrite, where)), text
+
+
+def test_ei_basis_on_the_real_line() -> None:
+    """The Python work of ae48ed24: the basis function Ei(z) - log(z) of
+    2F2(1, 1; 2, 2; z) is Ei(z) - log(Abs(z)) on the real line (it was off
+    by I*pi/a for a negative a)."""
+    from sympy_extras.core import Integer, Rational
+    for a in (Symbol('a', real=True), Symbol('a', negative=True), Symbol('a', positive=True), Symbol('a'),
+              Integer(-2), Rational(3, 2)):
+        e = hyper((1, 1), (2, 2), a)
+        got = outcome(lambda: rc.logic_call('hyperexpand', [e, false, Symbol('default'), Symbol('NONE')]))
+        assert got != 'SKIP'
+        assert got == outcome(lambda: hyperexpand(e)), a

@@ -621,7 +621,9 @@ enum NearZero {
 /// side of the limit.
 fn equation_near_zero(c: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<NearZero> {
     use crate::core::basic::RelOp;
-    let Head::Relational(op) = c.head() else { return Ok(NearZero::Other) };
+    let Head::Relational(op) = c.head() else {
+        return Ok(NearZero::Other);
+    };
     let op: RelOp = *op;
     if !c.free_symbols().contains(x) {
         return Ok(NearZero::Other);
@@ -639,10 +641,18 @@ fn equation_near_zero(c: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<NearZero
     let simplified: Basic =
         crate::simplify::simplify::simplify(&difference, &crate::simplify::simplify::Options::default())?;
     if simplified == Basic::zero() {
-        return Ok(if matches!(op, RelOp::Eq | RelOp::Ge | RelOp::Le) { NearZero::Holds } else { NearZero::Fails });
+        return Ok(if matches!(op, RelOp::Eq | RelOp::Ge | RelOp::Le) {
+            NearZero::Holds
+        } else {
+            NearZero::Fails
+        });
     }
     if equation {
-        return Ok(if op == RelOp::Eq { NearZero::Fails } else { NearZero::Holds });
+        return Ok(if op == RelOp::Eq {
+            NearZero::Fails
+        } else {
+            NearZero::Holds
+        });
     }
     if is(cdir, Predicate::zero) != Some(false) {
         return Ok(NearZero::Other);
@@ -661,7 +671,11 @@ fn equation_near_zero(c: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<NearZero
         return Ok(NearZero::Other);
     }
     let positive: bool = is(&side, Predicate::positive) == Some(true);
-    Ok(if positive == matches!(op, RelOp::Gt | RelOp::Ge) { NearZero::Holds } else { NearZero::Fails })
+    Ok(if positive == matches!(op, RelOp::Gt | RelOp::Ge) {
+        NearZero::Holds
+    } else {
+        NearZero::Fails
+    })
 }
 
 /// The leading term of a piecewise expression: that of the first piece
@@ -681,7 +695,10 @@ fn piecewise_leading_term(e: &Basic, x: &Basic, cdir: &Basic) -> R {
             )));
         }
         let holds_at_zero = || -> PolyResult<bool> {
-            Ok(matches!(crate::core::subs::subs(c, x, &Basic::zero())?.head(), Head::BooleanTrue))
+            Ok(matches!(
+                crate::core::subs::subs(c, x, &Basic::zero())?.head(),
+                Head::BooleanTrue
+            ))
         };
         if near == NearZero::Holds || (near == NearZero::Other && holds_at_zero()?) {
             return as_leading_term(expr, std::slice::from_ref(x), None, &Basic::zero());
@@ -751,12 +768,15 @@ fn hyper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) 
         // is zoo (the value is 2), that of sqrt(1 - x)*hyper((1, 1), (3/2,), x) is 0 (pi/2)
         let w: Option<Basic> = distance_from_one(e, x, logx, cdir)?;
         let s: Basic = crate::core::add::sub(&add(e.args()[1].args())?, &add(e.args()[0].args())?)?;
-        let behaviour: Option<Basic> = match w {
+        let mut behaviour: Option<Basic> = match w {
             Some(w) if is(&s, Predicate::zero) != Some(true) => {
                 crate::functions::special::hyper::behaviour_at_one(e, &w)?
             }
             _ => None,
         };
+        if behaviour.is_none() {
+            behaviour = crate::functions::special::hyper::leading_term_at_one(e, x, logx, cdir)?;
+        }
         return behaviour.ok_or_else(|| {
             PolyError::NotImplemented("hyper has no leading term at the singular point 1 here".to_string())
         });
@@ -907,20 +927,40 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
         };
     }
     let x0: Basic = crate::core::limits::limit(arg, x, &zero, "+")?;
-    if !crate::functions::special::hyper::parameters_depend(e, x) && crate::functions::special::hyper::singular_at(e, &x0)? {
+    if !crate::functions::special::hyper::parameters_depend(e, x)
+        && crate::functions::special::hyper::singular_at(e, &x0)?
+    {
         // not SymPy's: the expansion by the derivatives at the singular point 1 (hyper((1, 1), (3,), 1 + x)
         // was 2 + zoo*x + O(x**2)); that of the closed form, from below
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
         let closed: Basic = hyperexpand(e, false, Rewrite::Default, None)?;
         let unusable: bool = closed.preorder().iter().any(|n| {
-            matches!(n.head(), Head::Hyper | Head::MeijerG | Head::NaN | Head::ComplexInfinity)
+            matches!(
+                n.head(),
+                Head::Hyper
+                    | Head::MeijerG
+                    | Head::NaN
+                    | Head::ComplexInfinity
+                    | Head::Function(Function::EllipticK | Function::EllipticE)
+            )
         }) || crate::functions::special::hyper::has_polar(&closed);
-        if distance_from_one(e, x, logx, cdir)?.is_none() || unusable {
-            // (the value at 1 with an order term for the rest is not given: where the value cancels, the limit
-            // of (hyper((1/3, 1/2), (2,), x) - value)/(1 - x) was then taken for 0)
-            return Err(PolyError::NotImplemented("hyper has no series at the singular point 1".to_string()));
+        if !(distance_from_one(e, x, logx, cdir)?.is_none() || unusable) {
+            match eval_nseries(&closed, x, n, logx, cdir) {
+                Ok(series) => return Ok(series),
+                Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => {}
+                Err(PolyError::Pole(_) | PolyError::Value(_)) => {}
+                Err(err) => return Err(err),
+            }
         }
-        return eval_nseries(&closed, x, n, logx, cdir);
+        // the terms of the expansion at 1 which are known, to the order asked or not at all (the value
+        // at 1 with an order term for the rest was once given: where the value cancels, the limit of
+        // (hyper((1/3, 1/2), (2,), x) - value)/(1 - x) was then taken for 0; it is minus the derivative)
+        return match crate::functions::special::hyper::nseries_at_one(e, x, n, logx, cdir)? {
+            Some(expansion) => Ok(expansion),
+            None => Err(PolyError::NotImplemented(
+                "hyper has no series at the singular point 1".to_string(),
+            )),
+        };
     }
     if !(arg == x && x0 == zero) {
         use crate::functions::special::hyper::{has_polar, with_parameter_derivatives};

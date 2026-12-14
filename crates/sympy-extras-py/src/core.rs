@@ -2884,8 +2884,21 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
             ei::elliptic(f, &a).map_err(e)?
         }
-        "hyper" | "meijerg" | "appellf1" | "hyper_radius" | "hyper_eta" | "hyper_convergence" | "meijerg_nu"
-        | "meijerg_delta" | "meijerg_period" => {
+        "hyper"
+        | "meijerg"
+        | "appellf1"
+        | "hyper_radius"
+        | "hyper_eta"
+        | "hyper_convergence"
+        | "meijerg_nu"
+        | "meijerg_delta"
+        | "meijerg_period"
+        | "hyper_value_at_one"
+        | "hyper_expansion_at_one"
+        | "hyper_frobenius_at_one"
+        | "hyper_wave_at_minus_infinity"
+        | "hyper_oscillation_at_minus_infinity"
+        | "hyper_behaviour_at_minus_infinity" => {
             use sympy_extras_core::functions::special::hyper as hy;
             let wrong = || pyo3::exceptions::PyTypeError::new_err("wrong arguments");
             let tuple_of = |b: &Basic| -> PyResult<Vec<Basic>> {
@@ -2917,6 +2930,60 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 ("meijerg_delta", 1) if matches!(a[0].head(), Head::MeijerG) => hy::meijerg_delta(&a[0]).map_err(e)?,
                 ("meijerg_period", 1) if matches!(a[0].head(), Head::MeijerG) => {
                     hy::meijerg_get_period(&a[0]).map_err(e)?
+                }
+                // the methods of Hyper which answer None: the symbol NONE then
+                ("hyper_value_at_one", 1) if matches!(a[0].head(), Head::Hyper) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    hy::value_at_one(&a[0]).map_err(e)?.unwrap_or_else(none)
+                }
+                ("hyper_expansion_at_one", 3) if matches!(a[0].head(), Head::Hyper) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    let n = a[2].as_rational().cloned().ok_or_else(wrong)?;
+                    hy::expansion_at_one(&a[0], &a[1], &n).map_err(e)?.unwrap_or_else(none)
+                }
+                ("hyper_frobenius_at_one", 4) => {
+                    // the terms, then whether the rest is logarithmic
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    let n = a[3].as_rational().cloned().ok_or_else(wrong)?;
+                    match sympy_extras_core::functions::special::hyper_at_one::frobenius_at_one(
+                        &tuple_of(&a[0])?,
+                        &tuple_of(&a[1])?,
+                        &a[2],
+                        &n,
+                    )
+                    .map_err(e)?
+                    {
+                        None => none(),
+                        Some(found) => Basic::new(
+                            Head::Tuple,
+                            vec![
+                                found.terms,
+                                Basic::atom(if found.logarithmic {
+                                    Head::BooleanTrue
+                                } else {
+                                    Head::BooleanFalse
+                                }),
+                            ],
+                        ),
+                    }
+                }
+                ("hyper_wave_at_minus_infinity", 2) if matches!(a[0].head(), Head::Hyper) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    hy::wave_at_minus_infinity(&a[0], &a[1])
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                ("hyper_oscillation_at_minus_infinity", 2) if matches!(a[0].head(), Head::Hyper) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    hy::oscillation_at_minus_infinity(&a[0], &a[1])
+                        .map_err(e)?
+                        .unwrap_or_else(none)
+                }
+                ("hyper_behaviour_at_minus_infinity", 2) if matches!(a[0].head(), Head::Hyper) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    hy::behaviour_at_minus_infinity(&a[0], &a[1])
+                        .map_err(e)?
+                        .unwrap_or_else(none)
                 }
                 _ => return Err(wrong()),
             }

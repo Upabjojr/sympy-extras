@@ -9,6 +9,7 @@ pub mod error_functions;
 pub mod gamma_functions;
 pub mod gamma_numeric;
 pub mod hyper;
+pub mod hyper_at_one;
 pub mod hyperrep;
 pub mod mathieu_functions;
 pub mod polynomials;

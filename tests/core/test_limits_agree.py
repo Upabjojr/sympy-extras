@@ -10,6 +10,7 @@ import pytest
 
 from sympy_extras.core import Integer, Rational, Symbol, oo
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import limit
 from sympy_extras.functions import Abs, asin, atan, cos, cosh, exp, log, sign, sin, sqrt, tan, tanh
 
@@ -156,3 +157,98 @@ def test_singular_cases_count() -> None:
 def test_polylog_at_minus_infinity() -> None:
     from sympy_extras.functions import polylog
     assert str(rc.logic_call('polylog', [Integer(2), -oo])) == str(polylog(2, -oo)) == '-oo'
+
+
+# the Python work of 4b50039e, 17bc2dbc and e1aa048d: the next terms of
+# hyper at 1 (Hyper.expansion_at_one, every term of a 3F2 from the
+# differential equation), the cut beyond 1, waves at -oo, unbounded
+# oscillations, Kummer functions and incomplete gamma functions with both
+# arguments moving, Ei of a real multiple of the variable at 0, and no
+# retry where no variable helps
+def _expansion_cases() -> list[tuple[Expr, Expr, str]]:
+    from sympy_extras.core import E, Function, pi
+    from sympy_extras.functions import Ei, elliptic_e, elliptic_k, lowergamma, uppergamma
+    half, third, quarter = Rational(1, 2), Rational(1, 3), Rational(1, 4)
+    one, zero = Integer(1), Integer(0)
+    a = Symbol('a', real=True)
+    q = Symbol('q', positive=True)
+    m = Symbol('m', negative=True)
+    f = Function('f')
+    h = hyper((third, half), (2,), x)
+    gauss = gamma(2)*gamma(Rational(7, 6))/(gamma(Rational(3, 2))*gamma(Rational(5, 3)))
+    p4 = hyper((1, 1, 1, 1), (2, 2, 2), x)
+    g = hyper((third, half, 1), (Rational(5, 4), 2), x)
+    a5, b5 = (Integer(2), third, Rational(5, 4)), (3*half, Rational(25, 12))
+    quotient = gamma(b5[0])*gamma(b5[1])/(gamma(a5[0])*gamma(a5[1])*gamma(a5[2]))
+    w = hyper((1,), (half, 3*half), -x)
+    near = x - x**Rational(3, 4)
+    return [
+        # the next terms at 1
+        (hyper((half, half), (1,), 1 - 1/x) - log(x)/pi, oo, '+'),
+        (hyper((half, half), (1,), x**2) + log(1 - x)/pi, one, '-'),
+        (elliptic_k(x) + log(1 - x)/2, one, '-'), ((elliptic_e(x) - 1)/((1 - x)*log(1 - x)), one, '-'),
+        ((elliptic_e(x) - 1 + (1 - x)*log(1 - x)/4)/(1 - x), one, '-'),
+        ((h - gauss)/(1 - x), one, '-'), ((h - hyper((third, half), (2,), 1))/(1 - x), one, '-'),
+        ((hyper((half, 3*half), (5*half,), x) - 3*pi/4)/sqrt(1 - x), one, '-'),
+        ((hyper((1, 1), (3,), x) - 2)/((1 - x)*log(1 - x)), one, '-'),
+        ((hyper((1, 1), (3,), x) - 2 - 2*(1 - x)*log(1 - x))/(1 - x), one, '-'),
+        (hyper((1, 1), (3*half,), x) - pi/(2*sqrt(1 - x)), one, '-'),
+        (hyper((half, 3*half), (1,), x) - 2/(pi*(1 - x)) + log(1 - x)/(2*pi), one, '-'),
+        ((p4 - hyper((1, 1, 1, 1), (2, 2, 2), 1))/(1 - x), one, '-'),
+        ((p4 - hyper((1, 1, 1, 1), (2, 2, 2), 1))/(1 - x)**2, one, '-'),
+        ((g - hyper((third, half, 1), (Rational(5, 4), 2), 1))/(1 - x)**Rational(5, 12), one, '-'),
+        (hyper(a5, b5, x) + quotient*log(1 - x), one, '-'),
+        ((hyper((1, 1, 1), (2, 2), x) - pi**2/6)/(1 - x), one, '-'),
+        ((hyper((1, 1, 1), (2, 2), x) - pi**2/6 - (1 - x)*log(1 - x))/(1 - x), one, '-'),
+        ((hyper((half, half, 1), (1, 1), x) + log(1 - x)/pi - 4*log(2)/pi)/((1 - x)*log(1 - x)), one, '-'),
+        (hyper((1, 1, 1, 1), (Rational(4, 3),)*3, x) + gamma(Rational(4, 3))**3*log(1 - x), one, '-'),
+        (hyper((1, 1, 1), (3*half, 3*half), x) + pi*log(1 - x)/4, one, '-'),
+        # on the cut beyond 1
+        (hyper((1, 1, 1), (2, 2), x), one, '+'), (hyper((1, 1, 1, 1), (2, 2, 2), x), one, '+'),
+        (hyper((third, quarter), (1,), x), one, '+'), (hyper((half, half), (1,), x) + log(x - 1)/pi, one, '+'),
+        (sqrt(x - 1)*hyper((1, 1), (3*half,), x), one, '+'),
+        ((hyper((third, half), (1,), x) - hyper((third, half), (1,), 1))/(x - 1)**Rational(1, 6), one, '+'),
+        ((h - hyper((third, half), (2,), 1))/(1 - x), one, '+'),
+        # waves at -oo
+        (x**Rational(1, 8)*w, oo, '+'), (w + 1/x, oo, '+'), (hyper((1,), (half, 3*half), -x**2), oo, '+'),
+        (x**quarter*w, oo, '+'), (sqrt(x)*w**2, oo, '+'), (x*w, oo, '+'),
+        (hyper((), (Rational(7, 3),), -x), oo, '+'), (hyper((), (half,), -x), oo, '+'),
+        (hyper((), (quarter,), -x), oo, '+'), (x**quarter*hyper((quarter,), (half, 3*quarter), -x), oo, '+'),
+        (hyper((), (1, 1), -x), oo, '+'), (exp(-2*x**third)*hyper((), (1, 1), -x), oo, '+'),
+        (w/cos(2*sqrt(x) - pi/4), oo, '+'),
+        # unbounded oscillations
+        (x*cos(x), oo, '+'), (x*cos(sqrt(x)), oo, '+'), (exp(x)*cos(x), oo, '+'), (x*(cos(x) + 2), oo, '+'),
+        (-x*(cos(x) + 2), oo, '+'), (x**2*sin(x)**2, oo, '+'), (cos(x)/x, oo, '+'), (cos(x), oo, '+'),
+        # Kummer functions and incomplete gamma functions with both arguments moving
+        (hyper((1,), (x,), x), oo, '+'), (hyper((1,), (x,), x)/sqrt(x), oo, '+'),
+        (hyper((1,), (x + 1,), x)/sqrt(x), oo, '+'), (hyper((1,), (2*x,), 2*x)/sqrt(x), oo, '+'),
+        (hyper((1,), (x,), x + sqrt(x))/sqrt(x), oo, '+'), (exp(-x)*hyper((1,), (x,), 2*x), oo, '+'),
+        (hyper((1,), (2*x,), x), oo, '+'), (lowergamma(x, x)/gamma(x), oo, '+'),
+        (uppergamma(x, x)/gamma(x), oo, '+'), (uppergamma(x, x + sqrt(x))/gamma(x), oo, '+'),
+        (lowergamma(x, 2*x)/gamma(x), oo, '+'), (hyper((2,), (x,), x), oo, '+'), (hyper((2,), (x,), x)/x, oo, '+'),
+        (hyper((3,), (x,), x)/x**(3*half), oo, '+'),
+        (uppergamma(x, 2*x)/gamma(x), oo, '+'), (lowergamma(x, x/2)/gamma(x), oo, '+'),
+        (uppergamma(x, x/2)/gamma(x), oo, '+'), (uppergamma(x, 2*x)*x*exp(2*x)/(2*x)**x, oo, '+'),
+        (lowergamma(x, x/2)*x*exp(x/2)/(x/2)**x, oo, '+'), (uppergamma(x, 3*x)*exp(3*x)/(3*x)**x, oo, '+'),
+        (lowergamma(x, near)*exp(near)*x**Rational(3, 4)/near**x, oo, '+'),
+        (hyper((1,), (x,), x - x**Rational(3, 4))/x**quarter, oo, '+'),
+        # Ei of a real multiple of the variable at 0
+        (Ei(a*x) - log(x), zero, '+'), (Ei(q*x) - log(x), zero, '+'), (Ei(m*x) - log(x), zero, '+'),
+        (Ei(a*x) - log(x) + (1 - exp(a*x))/x, zero, '+'), (Ei(a*x) - log(-x), zero, '-'),
+        (Ei(q*x) - log(-x), zero, '-'), (Ei(-x) - log(-x), zero, '-'), (Ei(a*x**2) - 2*log(-x), zero, '-'),
+        # no retry where no variable helps; the retries
+        (f(x) + sin(x)/x, zero, '+'), (sqrt(1 - x)*f(x) + f(x)*log(1 - x), one, '-'), (f(y) + sin(x)/x, zero, '+'),
+        (1 - hyper((1,), (2*x,), x)/2 + pi*(1 - x)**half, one, '-'), (E - hyper((1,), (2,), x), one, '-'),
+    ]
+
+
+@pytest.mark.parametrize('i', range(84))
+def test_expansion_limit(i: int) -> None:
+    e, p, d = _expansion_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert rs == py, (e, p, d)
+
+
+def test_expansion_cases_count() -> None:
+    assert len(_expansion_cases()) == 84

@@ -141,3 +141,16 @@ def test_special_function_series(i: int) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs, e
+
+
+def test_ei_of_a_real_multiple_series() -> None:
+    """The Python work of ae48ed24: the series of Ei(a*x) at 0 for a real a
+    of unknown sign has log(Abs(a)) (it had log(a), off by I*pi for a < 0)."""
+    from sympy_extras.functions import Ei
+    a, q = Symbol('a', real=True), Symbol('q', positive=True)
+    for e in (Ei(a*x), Ei(q*x), Ei(-x), Ei(a*x**2)):
+        for d in ('+', '-'):
+            py = outcome(lambda: e.series(x, 0, 3, dir=d))
+            rs = outcome(lambda: rc.logic_call('series', [Symbol('series'), e, x, Integer(0), Integer(3), Symbol(d)]))
+            assert rs != 'SKIP', e
+            assert py == rs, (e, d)

@@ -215,7 +215,53 @@ fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = lead(&arg_of(f, 0), x, None, cdir)?;
     let direction: Basic = crate::core::series::dir(&arg, x, cdir)?;
     if yes(&x0, Predicate::zero) {
+        let (c, ex) = crate::solvers::solvers::as_coeff_exponent(&arg, x)?;
+        let polar: bool = c
+            .preorder()
+            .iter()
+            .any(|m| matches!(m.head(), Head::Function(Function::ExpPolar | Function::PolarLift)));
+        if yes(&c, Predicate::extended_real)
+            && is(&c, Predicate::nonnegative) != Some(true)
+            && is(&c, Predicate::negative) != Some(true)
+            && !polar
+            && yes(&ex, Predicate::integer)
+        {
+            // not SymPy's: a real coefficient whose sign is not known
+            // (Ei(a*x) with a real a). Ei is real on both half-lines,
+            // EulerGamma + log(Abs(z)) + ..., where log(c) has the I*pi of
+            // a negative c which nothing takes out (the bug: the limit of
+            // Ei(a*x) - log(x) at 0 was EulerGamma + log(a) for every real
+            // a, and Integral((exp(a*x) - 1)/x, (x, 0, 1)) came out as
+            // Ei(a) - log(a) - EulerGamma, off by I*pi for a < 0; SymPy
+            // 1.14 has the same). The I*pi of log(x) on the negative side
+            // of x is taken out as for a known sign.
+            let lx: Basic = match logx {
+                Some(l) => l.clone(),
+                None => log(x)?,
+            };
+            let shift: Basic = if re_negative(cdir)? {
+                crate::core::mul::mul(&[ex.clone(), imaginary(), pi()])?
+            } else {
+                int(0)
+            };
+            let first: Basic = crate::core::add::add(&[
+                log(&crate::functions::elementary::complexes::abs_(&c)?)?,
+                m2(&ex, &lx)?,
+                euler_gamma(),
+            ])?;
+            return s2(&first, &shift);
+        }
         let term: Basic = log_term(&arg, x, logx)?;
+        if yes(&c, Predicate::negative) && yes(&ex, Predicate::integer) && yes(cdir, Predicate::negative) {
+            // not SymPy's: a negative coefficient on the negative side of
+            // x, where log(c) and each log(x) have their I*pi (SymPy takes
+            // none out: limit(Ei(-x) - log(-x), x, 0, '-') is EulerGamma +
+            // 2*I*pi there, and EulerGamma)
+            return s2(&term, &crate::core::mul::mul(&[a2(&ex, &int(1))?, imaginary(), pi()])?);
+        }
+        if yes(&c, Predicate::positive) && yes(&ex, Predicate::integer) && yes(cdir, Predicate::negative) {
+            return s2(&term, &crate::core::mul::mul(&[ex.clone(), imaginary(), pi()])?);
+        }
         let shift: Basic = if re_negative(&direction)? {
             m2(&imaginary(), &pi())?
         } else {
@@ -574,11 +620,12 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
             // limit of polylog(2, -x)/log(x)**2 at infinity was 0 (SymPy 1.14 answers the same) and is -1/2
             let z: &Basic = &f.args()[1];
             if z.free_symbols().contains(x) {
-                let d: &str = if crate::core::expr::is(cdir, crate::core::assumptions::Predicate::negative) == Some(true) {
-                    "-"
-                } else {
-                    "+"
-                };
+                let d: &str =
+                    if crate::core::expr::is(cdir, crate::core::assumptions::Predicate::negative) == Some(true) {
+                        "-"
+                    } else {
+                        "+"
+                    };
                 let at: Basic = crate::core::limits::limit(z, x, &Basic::zero(), d)?;
                 if crate::core::expr::is(&at, crate::core::assumptions::Predicate::finite) != Some(true) {
                     return Err(crate::error::PolyError::NotImplemented(

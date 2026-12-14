@@ -1808,7 +1808,35 @@ fn hyperexpand_hyper(
             let simp = make_simp(&z0);
             c = c.applyfunc(&|e| simp(e))?;
         }
-        let r: Basic = m2(&closed_form(&c, &f.b.subs(&to_z0)?)?, premult)?;
+        let mut b: ExprMatrix = f.b.subs(&to_z0)?;
+        let polar: bool = z
+            .preorder()
+            .iter()
+            .any(|m| matches!(m.head(), Head::Function(Function::ExpPolar | Function::PolarLift)));
+        if yes(&z, Predicate::extended_real) && is(&z, Predicate::nonnegative) != Some(true) && !polar {
+            // not SymPy's: the basis function Ei(z) - log(z) of 2F2(1, 1;
+            // 2, 2; z) is entire with the logarithm and Ei on one sheet,
+            // where Ei of a negative number is real and its logarithm has
+            // I*pi: on the real line it is Ei(z) - log(Abs(z)) (the bug:
+            // hyperexpand(hyper((1, 1), (2, 2), a)) for a real or a
+            // negative symbol a was (Ei(a) - log(a) - EulerGamma)/a, off
+            // by I*pi/a for a < 0, and Integral((exp(a*x) - 1)/x, (x, -1,
+            // 1)) came out with an imaginary part -pi for a < 0; SymPy
+            // 1.14 has the same)
+            use crate::functions::elementary::exponential::log;
+            let ei_z0: Basic =
+                crate::functions::special::error_functions::integral_function(Function::Ei, std::slice::from_ref(&z0))?;
+            let entire: Basic = crate::core::add::sub(&ei_z0, &log(&z0)?)?;
+            let on_the_line: Basic =
+                crate::core::add::sub(&ei_z0, &log(&crate::functions::elementary::complexes::abs_(&z)?)?)?;
+            let entries: Vec<Basic> = b
+                .entries
+                .iter()
+                .map(|e| if *e == entire { on_the_line.clone() } else { e.clone() })
+                .collect();
+            b = ExprMatrix::new(b.rows, b.cols, entries)?;
+        }
+        let r: Basic = m2(&closed_form(&c, &b)?, premult)?;
         rewrite_with(&subs(&r, &z0, &z)?, rewrite)
     };
     let d = |f: &Basic| m2(&z0, &diff(f, &z0)?);

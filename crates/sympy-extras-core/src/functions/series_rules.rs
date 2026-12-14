@@ -310,7 +310,7 @@ fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
     generic(f, x, n, logx)
 }
 
-fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
+fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let z: Basic = arg(f, 0);
     if yes(&limit0(&z, x)?, Predicate::zero) {
         let polar: bool = z
@@ -318,6 +318,32 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
             .iter()
             .any(|m| matches!(m.head(), Head::Function(Function::ExpPolar | Function::PolarLift)));
         let negative: bool = yes(&z, Predicate::negative) && !polar;
+        let leading: Basic = crate::core::series::as_leading_term(&z, std::slice::from_ref(x), None, cdir)?;
+        let c: Basic = crate::solvers::solvers::as_coeff_exponent(&leading, x)?.0;
+        if !negative
+            && !polar
+            && yes(&c, Predicate::extended_real)
+            && is(&c, Predicate::nonnegative) != Some(true)
+            && is(&c, Predicate::negative) != Some(true)
+        {
+            // not SymPy's: a real coefficient whose sign is not known (a*x
+            // with a real a). Ei is real on both half-lines, where Shi(z)
+            // + Chi(z) has the I*pi of log(c) for a negative c: the
+            // expansion is the one of a positive coefficient with Abs(c)
+            // under the logarithm (the bug: the limit of Ei(a*x) - log(x)
+            // at 0 was EulerGamma + log(a) for every real a, and
+            // Integral((exp(a*x) - 1)/x, (x, 0, 1)) came out as Ei(a) -
+            // log(a) - EulerGamma, off by I*pi for a < 0; SymPy 1.14 has
+            // the same)
+            use crate::functions::elementary::exponential::log;
+            let g: Basic = add_all(&[
+                integral(Function::Shi, &z)?,
+                integral(Function::Chi, &z)?,
+                neg(&log(&c)?)?,
+                log(&crate::functions::elementary::complexes::abs_(&c)?)?,
+            ])?;
+            return Ok(Some(ns0(&g, x, n, logx)?));
+        }
         let base: Basic = a2(&integral(Function::Shi, &z)?, &integral(Function::Chi, &z)?)?;
         let g: Basic = if negative {
             s2(&base, &m2(&imaginary(), &pi())?)?
@@ -727,7 +753,7 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         "Gamma" => gamma_rule(f, x, n, logx),
         "LogGamma" => loggamma_rule(f, x, n, logx),
         "Expint" => expint_rule(f, x, n, logx),
-        "EiNode" => ei_rule(f, x, n, logx),
+        "EiNode" => ei_rule(f, x, n, logx, cdir),
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_nseries
             let z: Basic = arg(f, 0);

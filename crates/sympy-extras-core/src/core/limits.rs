@@ -199,10 +199,70 @@ fn pow_heuristics(e: &Basic, z: &Basic, z0: &Basic) -> PolyResult<Option<Basic>>
     Ok(None)
 }
 
+thread_local! {
+    /// How many limits are being computed inside one another (`_NESTING`).
+    static NESTING: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The depth of [`NESTING`] taken back when the limit is left, by an error
+/// or an unwinding time limit too (Python's `finally`).
+struct Nested;
+
+impl Nested {
+    fn enter() -> (Nested, usize) {
+        let depth: usize = NESTING.with(|n| {
+            n.set(n.get() + 1);
+            n.get()
+        });
+        (Nested, depth)
+    }
+}
+
+impl Drop for Nested {
+    fn drop(&mut self) {
+        NESTING.with(|n| n.set(n.get().saturating_sub(1)));
+    }
+}
+
 /// `Limit.doit`: the limit, the node itself when it is not found.
 pub fn doit(node: &Basic, deep: bool) -> R {
-    let found: Basic = doit_inner(node, deep)?;
+    let (_nested, depth) = Nested::enter();
+    doit_or_rewrite(node, deep, depth == 1)
+}
+
+/// The refusal kept while the rewritings are tried: `NotImplementedError`
+/// (not a gap of the port).
+fn refusal(e: &PolyError) -> bool {
+    matches!(e, PolyError::NotImplemented(m) if !m.starts_with(crate::error::NOT_PORTED_PREFIX))
+}
+
+/// `Limit._doit_or_rewrite`: [`doit_inner`], then the rewritings of the
+/// functions which have no series at the point; the retries which are the
+/// whole search again (the distance from the point as the variable, the
+/// terms of a sum one by one) for the `outermost` limit only (in the limits
+/// which these and the heuristics ask for they multiplied: 50 s for a limit
+/// which is not found).
+fn doit_or_rewrite(node: &Basic, deep: bool, outermost: bool) -> R {
     let (e, z, z0, dir) = parts(node);
+    let mut refused: Option<PolyError> = None;
+    let found: Basic = match doit_inner(node, deep) {
+        Ok(found) => found,
+        Err(err) if refusal(&err) => {
+            // (Gruntz's algorithm has no mrv set for a function of several arguments, lowergamma(x, x))
+            if dir == "+-" {
+                return Err(err);
+            }
+            refused = Some(err);
+            node.clone()
+        }
+        Err(err) => return Err(err),
+    };
+    let give_back = |refused: Option<PolyError>, found: Basic| -> R {
+        match refused {
+            Some(err) => Err(err),
+            None => Ok(found),
+        }
+    };
     if is_limit(&found) && dir != "+-" {
         let e: Basic = if deep { crate::core::function::doit(&e)? } else { e };
         let e: Basic = elementary_hypergeometric(&e, &z, &z0, &dir)?;
@@ -229,13 +289,84 @@ pub fn doit(node: &Basic, deep: bool) -> R {
         .flatten()
         {
             // (the series of elliptic_k at 1, the closed form of a 2F1, is that of the function)
-            let Some(through) = soft(limit(&rewritten, &z, &z0, &dir))? else { continue };
+            let Some(through) = soft(limit(&rewritten, &z, &z0, &dir))? else {
+                continue;
+            };
             if !is_limit(&through) && !through.has(&z) {
                 return Ok(through);
             }
         }
+        if !outermost || no_series_whatever_the_variable(&e, &z) {
+            return give_back(refused, found);
+        }
+        if yes(&z0, Predicate::finite)
+            && yes(&z0, Predicate::real)
+            && !z0.has(&z)
+            && !(yes(&z0, Predicate::zero) && dir == "+" && yes(&z, Predicate::positive))
+        {
+            // in the positive distance t from the point: (1 - x)**(5/12) is t**(5/12), where the powers of
+            // -x, x going to 0 from the left, have no leading term
+            let distance: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+            let shifted: Basic = if dir == "+" {
+                add2(&z0, &distance)?
+            } else {
+                sub(&z0, &distance)?
+            };
+            let moved: Basic = subs(&e, &z, &shifted)?;
+            let through: Option<Basic> =
+                soft(limit_node(&moved, &distance, &Basic::zero(), "+").and_then(|l| doit_inner(&l, false)))?;
+            if let Some(through) = through {
+                if !is_limit(&through) && !through.has(&distance) {
+                    return Ok(through);
+                }
+            }
+        }
+        if e.is_add() {
+            // term by term, when every term has a finite limit
+            let mut total: Vec<Basic> = Vec::new();
+            for term in e.args() {
+                let through: Option<Basic> = soft(limit(term, &z, &z0, &dir))?;
+                let Some(through) = through else {
+                    return give_back(refused, found);
+                };
+                if is_limit(&through)
+                    || through.has(&z)
+                    || !crate::core::assumptions::is_number(&through)
+                    || !yes(&through, Predicate::finite)
+                {
+                    return give_back(refused, found);
+                }
+                total.push(through);
+            }
+            return crate::core::add::add(&total);
+        }
     }
-    Ok(found)
+    give_back(refused, found)
+}
+
+/// Whether the search for the limit of `e` fails for a reason which
+/// another variable or the terms taken one by one do not change: an
+/// infinity or `nan` in `e` (the search stops at once), or a node with `z`
+/// which has no expansion at all (an undefined function, an unevaluated
+/// derivative, substitution, limit, sum, product or integral). The
+/// retries of [`doit_or_rewrite`] are the whole search again, twice
+/// (`_no_series_whatever_the_variable`).
+pub fn no_series_whatever_the_variable(e: &Basic, z: &Basic) -> bool {
+    if has_infinities(e) {
+        return true;
+    }
+    e.preorder().iter().any(|node| {
+        matches!(
+            node.head(),
+            Head::Undefined(_)
+                | Head::Derivative
+                | Head::Subs
+                | Head::Limit
+                | Head::Sum
+                | Head::Product
+                | Head::Integral
+        ) && node.has(z)
+    })
 }
 
 /// The errors after which a rewriting is given up: `NotImplementedError`
@@ -346,6 +477,9 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                     return Ok(coeff);
                 }
                 if is_number(&cdir, 1) || (int_of(&ex)? % Int::from(2u8)) == Int::ZERO {
+                    if let Some(swings) = unbounded_oscillation(&coeff)? {
+                        return Ok(swings);
+                    }
                     return mul2(&oo(), &sign_fn(&coeff)?);
                 }
                 if is_number(&cdir, -1) {
@@ -418,6 +552,9 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                 }
                 if yes(&ex, Predicate::negative) {
                     if is_number(&cdir, 1) {
+                        if let Some(swings) = unbounded_oscillation(&coeff)? {
+                            return Ok(swings);
+                        }
                         return mul2(&oo(), &sign_fn(&coeff)?);
                     }
                     if is_number(&cdir, -1) {
@@ -441,13 +578,15 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
             &crate::core::rewriting::RewriteHints::default(),
         )?;
     }
-    let result: PolyResult<Basic> = gruntz(&e, &z, &z0, &dir).and_then(|r| {
-        if matches!(r.head(), Head::NaN) {
-            Err(pole_error(""))
-        } else {
-            Ok(r)
-        }
-    });
+    let result: PolyResult<Basic> = gruntz(&e, &z, &z0, &dir)
+        .and_then(|r| signed_infinity(&r))
+        .and_then(|r| {
+            if matches!(r.head(), Head::NaN) {
+                Err(pole_error(""))
+            } else {
+                Ok(r)
+            }
+        });
     match result {
         Ok(r) => Ok(r),
         Err(PolyError::Pole(_)) | Err(PolyError::Value(_)) => match heuristics(&e, &z, &z0, &dir)? {
@@ -494,14 +633,94 @@ fn terminating_hypergeometric(e: &Basic, z: &Basic) -> R {
         if h.args()[0].has(z) || h.args()[1].has(z) {
             continue;
         }
-        if let Some(value) = crate::functions::special::hyper::terminating_value(&h)? {
-            rules.insert(h, value);
+        let mut value: Option<Basic> = crate::functions::special::hyper::terminating_value(&h)?;
+        if value.is_none() && !h.has(z) {
+            // the value at 1 in the form of the constant term of the expansion there, which it cancels:
+            // the limit of (hyper((1/3, 1/2), (2,), x) - hyper((1/3, 1/2), (2,), 1))/(1 - x) at 1 was
+            // oo*sign(...) of a difference which is zero
+            value = crate::functions::special::hyper::value_at_one(&h)?;
+        }
+        if let Some(value) = value {
+            if value != h {
+                rules.insert(h, value);
+            }
         }
     }
     if rules.is_empty() {
         return Ok(e.clone());
     }
     crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// The limit of `coeff*t` as `t` tends to `+oo` when `coeff` is a positive
+/// or negative number times the set `AccumBounds(a, b)` of the values a
+/// bounded continuous oscillation keeps taking: `oo` or `-oo` when the set
+/// lies on one side of 0, else the set of the accumulation points,
+/// `AccumBounds(-oo, oo)` when 0 lies inside (`_unbounded_oscillation`).
+///
+/// `limit(x*cos(x), x, oo)` was `oo*sign(AccumBounds(-1, 1))` (SymPy 1.14
+/// answers the same), `limit(x*(cos(x) + 2), x, oo)` was
+/// `oo*sign(AccumBounds(1, 3))`, which is `oo`.
+fn unbounded_oscillation(coeff: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::accumbounds::{accum_bounds, is_bounds};
+    let made: Vec<Basic> = if coeff.is_mul() {
+        coeff.args().to_vec()
+    } else {
+        vec![coeff.clone()]
+    };
+    let bounds: Vec<&Basic> = made.iter().filter(|f| is_bounds(f)).collect();
+    if bounds.len() != 1 {
+        return Ok(None);
+    }
+    let others: Vec<Basic> = made.iter().filter(|f| !is_bounds(f)).cloned().collect();
+    let rest: Basic = crate::core::mul::mul(&others)?;
+    if !crate::core::assumptions::is_number(&rest) || !yes(&rest, Predicate::finite) {
+        return Ok(None);
+    }
+    let (mut low, mut high) = (bounds[0].args()[0].clone(), bounds[0].args()[1].clone());
+    if yes(&rest, Predicate::negative) {
+        (low, high) = (neg(&high)?, neg(&low)?);
+    } else if !yes(&rest, Predicate::positive) {
+        return Ok(None);
+    }
+    if yes(&low, Predicate::positive) {
+        return Ok(Some(oo()));
+    }
+    if yes(&high, Predicate::negative) {
+        return Ok(Some(Basic::negative_oo()));
+    }
+    if yes(&low, Predicate::negative) && yes(&high, Predicate::positive) {
+        return Ok(Some(accum_bounds(&Basic::negative_oo(), &oo())?));
+    }
+    if yes(&low, Predicate::zero) && yes(&high, Predicate::positive) {
+        return Ok(Some(accum_bounds(&Basic::zero(), &oo())?));
+    }
+    if yes(&high, Predicate::zero) && yes(&low, Predicate::negative) {
+        return Ok(Some(accum_bounds(&Basic::negative_oo(), &Basic::zero())?));
+    }
+    Ok(None)
+}
+
+/// `oo*sign(c)` and `-oo*sign(c)` with `c` the values of a bounded
+/// oscillation (Gruntz's algorithm on `exp(x)*cos(x)`) as
+/// [`unbounded_oscillation`] writes them (`_signed_infinity`).
+fn signed_infinity(r: &Basic) -> R {
+    let factors: Vec<Basic> = if r.is_mul() { r.args().to_vec() } else { vec![r.clone()] };
+    if factors.len() != 2 {
+        return Ok(r.clone());
+    }
+    for (infinite, other) in [(&factors[0], &factors[1]), (&factors[1], &factors[0])] {
+        if matches!(infinite.head(), Head::Infinity | Head::NegativeInfinity) && other.is_function(Function::Sign) {
+            if let Some(swings) = unbounded_oscillation(&other.args()[0])? {
+                return if matches!(infinite.head(), Head::Infinity) {
+                    Ok(swings)
+                } else {
+                    neg(&swings)
+                };
+            }
+        }
+    }
+    Ok(r.clone())
 }
 
 /// Whether a function of `e` has `z` in an argument which is not an
@@ -550,8 +769,10 @@ fn unbounded_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Poly
 const NUMERIC_SECONDS: f64 = 3.0;
 
 fn timed_value(e: &Basic, at: &[(Basic, Basic)]) -> PolyResult<Option<(f64, f64)>> {
-    Ok(crate::timeout::attempt_within(Some(NUMERIC_SECONDS), || Ok(crate::numeric::reliable_complex(e, 20, at)))?
-        .flatten())
+    Ok(crate::timeout::attempt_within(Some(NUMERIC_SECONDS), || {
+        Ok(crate::numeric::reliable_complex(e, 20, at))
+    })?
+    .flatten())
 }
 
 /// Three points on the way of the variable to `z0` from `dir`
@@ -601,9 +822,8 @@ fn elementary_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     let Some(points) = approach_points(z0, dir)? else {
         return Ok(e.clone());
     };
-    let positive_on_the_way = |d: &Basic| -> bool {
-        d.free_symbols().iter().all(|s| s == z) && real_positive_at(d, z, &points)
-    };
+    let positive_on_the_way =
+        |d: &Basic| -> bool { d.free_symbols().iter().all(|s| s == z) && real_positive_at(d, z, &points) };
     let half: Basic = Basic::from_rational(rat(1, 2));
     let mut rules: HashMap<Basic, Basic> = HashMap::new();
     for k in e.preorder() {
@@ -611,9 +831,16 @@ fn elementary_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
         if !elliptic || k.args().len() != 1 || rules.contains_key(&k) || !tends_to_one(&k.args()[0], z, z0, dir)? {
             continue;
         }
-        let first: Basic = if k.is_function(Function::EllipticK) { half.clone() } else { Basic::from_rational(rat(-1, 2)) };
+        let first: Basic = if k.is_function(Function::EllipticK) {
+            half.clone()
+        } else {
+            Basic::from_rational(rat(-1, 2))
+        };
         let h: Basic = hyper_node(vec![first, half.clone()], vec![Basic::one()], k.args()[0].clone());
-        rules.insert(k.clone(), crate::core::mul::mul(&[div(&Basic::pi(), &Basic::int(2))?, h])?);
+        rules.insert(
+            k.clone(),
+            crate::core::mul::mul(&[div(&Basic::pi(), &Basic::int(2))?, h])?,
+        );
     }
     for h in e.preorder() {
         if !matches!(h.head(), Head::Hyper) || rules.contains_key(&h) {
@@ -626,7 +853,10 @@ fn elementary_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
         if ap.len() == 1 && bq.is_empty() {
             let rest: Basic = crate::core::add::sub(&Basic::one(), w)?;
             if positive_on_the_way(&rest) {
-                rules.insert(h.clone(), crate::core::power::pow(&rest, &crate::core::mul::neg(&ap[0])?)?);
+                rules.insert(
+                    h.clone(),
+                    crate::core::power::pow(&rest, &crate::core::mul::neg(&ap[0])?)?,
+                );
             }
         } else if ap.len() == 2 && bq.len() == 1 && is_number(w, 1) {
             let (a, b, c) = (&ap[0], &ap[1], &bq[0]);
@@ -634,7 +864,9 @@ fn elementary_hypergeometric(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
             if !positive_on_the_way(&excess) {
                 continue;
             }
-            let Some(at) = soft(limit(&excess, z, z0, dir))? else { continue };
+            let Some(at) = soft(limit(&excess, z, z0, dir))? else {
+                continue;
+            };
             if matches!(at.head(), Head::Infinity) || (!at.has(z) && yes(&at, Predicate::nonnegative)) {
                 let value: Basic = div(
                     &crate::core::mul::mul(&[gamma(c)?, gamma(&excess)?])?,
@@ -670,15 +902,27 @@ fn hypergeometric_equivalents(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Po
     }
     let made: Vec<Basic> = if e.is_mul() { e.args().to_vec() } else { vec![e.clone()] };
     let mut factors: Vec<Basic> = Vec::new();
+    let mut equivalents: Vec<Basic> = Vec::new();
     let mut replaced: bool = false;
+    let mut waves: bool = false;
     for factor in made {
         let (base, exponent) = crate::core::expr::as_base_exp(&factor)?;
         let real_exponent: bool = !exponent.has(z) && yes(&exponent, Predicate::real);
+        if let Some(moving) = moving_gamma_equivalent(&base, z, z0, dir)? {
+            if real_exponent {
+                factors.push(crate::core::power::pow(&moving, &exponent)?);
+                replaced = true;
+                equivalents.push(factors[factors.len() - 1].clone());
+                continue;
+            }
+        }
         if base.is_function(Function::PolyLog) && real_exponent {
             // polylog(s, -t) ~ -log(t)**s/gamma(s + 1) as t -> oo for a positive number s (DLMF 25.12.12)
             let (order, argument) = (&base.args()[0], &base.args()[1]);
             if order.free_symbols().is_empty() && yes(order, Predicate::positive) && argument.has(z) {
-                let Some(at) = soft(limit(argument, z, z0, dir))? else { return Ok(None) };
+                let Some(at) = soft(limit(argument, z, z0, dir))? else {
+                    return Ok(None);
+                };
                 if matches!(at.head(), Head::NegativeInfinity) {
                     use crate::functions::elementary::exponential::log;
                     let lead: Basic = crate::core::mul::neg(&div(
@@ -703,9 +947,27 @@ fn hypergeometric_equivalents(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Po
             continue;
         }
         let argument: &Basic = &base.args()[2];
-        let Some(at) = soft(limit(argument, z, z0, dir))? else { return Ok(None) };
+        let Some(at) = soft(limit(argument, z, z0, dir))? else {
+            return Ok(None);
+        };
         let behaviour: Option<Basic> = if matches!(at.head(), Head::NegativeInfinity) {
-            hy::behaviour_at_minus_infinity(&base, &crate::core::mul::neg(argument)?)?
+            let t: Basic = crate::core::mul::neg(argument)?;
+            let mut behaviour: Option<Basic> = hy::behaviour_at_minus_infinity(&base, &t)?;
+            let positive_integer: bool = exponent.as_rational().is_some_and(|r| r.is_int() && *r > Rat::ZERO)
+                && matches!(
+                    exponent.head(),
+                    Head::Rational {
+                        integer_class: true,
+                        ..
+                    }
+                );
+            if behaviour.is_none() && positive_integer {
+                // the waves lead: the function is wave + o(envelope), and so is its product with the other
+                // factors when none of them is unbounded on a bounded range (see below)
+                behaviour = hy::wave_at_minus_infinity(&base, &t)?;
+                waves = waves || behaviour.is_some();
+            }
+            behaviour
         } else if matches!(at.head(), Head::Infinity) {
             hy::behaviour_at_plus_infinity(&base, argument)?
         } else if is_number(&at, 1) {
@@ -724,10 +986,206 @@ fn hypergeometric_equivalents(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> Po
             Some(b) => {
                 factors.push(crate::core::power::pow(&b, &exponent)?);
                 replaced = true;
+                equivalents.push(factors[factors.len() - 1].clone());
             }
         }
     }
-    Ok(if replaced { Some(crate::core::mul::mul(&factors)?) } else { None })
+    if waves {
+        for factor in &factors {
+            if !equivalents.contains(factor) && !is_exp_log(factor, z) {
+                // a factor like 1/cos(2*sqrt(z)) would cancel the wave, and not the rest of the function
+                return Ok(None);
+            }
+        }
+    }
+    Ok(if replaced {
+        Some(crate::core::mul::mul(&factors)?)
+    } else {
+        None
+    })
+}
+
+/// Whether `e` is built from `z` and constants by the arithmetic
+/// operations, real constant powers, `exp` and `log` (a function of a Hardy
+/// field in `z`: it is monotone from some point on) (`_is_exp_log`).
+fn is_exp_log(e: &Basic, z: &Basic) -> bool {
+    if !e.has(z) || e == z {
+        return true;
+    }
+    if e.is_add() || e.is_mul() {
+        return e.args().iter().all(|a| is_exp_log(a, z));
+    }
+    if e.is_pow() {
+        let (base, exponent) = (&e.args()[0], &e.args()[1]);
+        return !exponent.has(z) && yes(exponent, Predicate::real) && is_exp_log(base, z);
+    }
+    if e.is_function(Function::Exp) || e.is_function(Function::Log) {
+        return is_exp_log(&e.args()[0], z);
+    }
+    false
+}
+
+/// The limit of `e` as `z` tends to `z0`, `None` where it raises
+/// `NotImplementedError`, `ValueError` or `PoleError`.
+fn soft_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    soft(limit(e, z, z0, dir))
+}
+
+/// The coefficients `(P, Q)` of `hyper((k,), (b,), w) = P*hyper((1,), (b,),
+/// w) + Q` in the relation between three functions contiguous in the
+/// upper parameter.
+struct Contiguous {
+    p: Basic,
+    q: Basic,
+}
+
+/// A function equivalent to `f` as `z` tends to `z0` (the quotient tends
+/// to 1) when `f` is an incomplete gamma function `lowergamma(a, w)` or
+/// `uppergamma(a, w)` whose two arguments tend to `+oo`, by the uniform
+/// behaviour of the regularised functions: with `tau` the limit of `(w -
+/// a)/sqrt(2*a)`, finite or infinite,
+///
+/// `lowergamma(a, w)/gamma(a) -> (1 + erf(tau))/2`, `uppergamma(a, w)/gamma(a) -> (1 - erf(tau))/2`
+///
+/// (the central limit theorem for the gamma distribution; DLMF
+/// 8.12.3-8.12.7); `gamma(a)` times the limit when it is not 0, the tail
+/// `w**a*exp(-w)/|w - a|` when `tau` is infinite on the side of the tail.
+/// Kummer's `hyper((n,), (b,), w)` with `b` and `w` tending to `+oo`
+/// likewise, by `(b - 1)*exp(w)*w**(1 - b)*lowergamma(b - 1, w)` (DLMF
+/// 13.6.5) and the relation between three functions contiguous in the
+/// upper parameter for a positive integer `n` (DLMF 13.3.1). `None` for
+/// another function or when the limit is 0 or unknown
+/// (`_moving_gamma_equivalent`).
+fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::error_functions::erf;
+    use crate::functions::special::gamma_functions::gamma;
+    let mut lower: bool = true;
+    let mut kummer: i64 = 0;
+    let (a, w): (Basic, Basic) = if matches!(f.head(), Head::Hyper) {
+        let (ap, bq) = (f.args()[0].args(), f.args()[1].args());
+        if ap.len() != 1 || bq.len() != 1 {
+            return Ok(None);
+        }
+        let top: &Basic = &ap[0];
+        let Some(value) = top.as_rational().filter(|_| {
+            matches!(
+                top.head(),
+                Head::Rational {
+                    integer_class: true,
+                    ..
+                }
+            )
+        }) else {
+            return Ok(None);
+        };
+        let Some(value) = i64::try_from(&numer(value)).ok().filter(|v| (1..=32).contains(v)) else {
+            return Ok(None);
+        };
+        kummer = value;
+        (sub(&bq[0], &Basic::one())?, f.args()[2].clone())
+    } else if f.is_function(Function::LowerGamma) || f.is_function(Function::UpperGamma) {
+        lower = f.is_function(Function::LowerGamma);
+        (f.args()[0].clone(), f.args()[1].clone())
+    } else {
+        return Ok(None);
+    };
+    let single: BTreeSet<Basic> = std::iter::once(z.clone()).collect();
+    let mut symbols: BTreeSet<Basic> = a.free_symbols();
+    symbols.extend(w.free_symbols());
+    if !a.has(z) || !w.has(z) || symbols != single {
+        return Ok(None);
+    }
+    let infinite = |e: &Basic| -> PolyResult<Option<bool>> {
+        Ok(soft_limit(e, z, z0, dir)?.map(|l| matches!(l.head(), Head::Infinity)))
+    };
+    match infinite(&a)? {
+        None => return Ok(None),
+        Some(false) => return Ok(None),
+        Some(true) => {}
+    }
+    match infinite(&w)? {
+        None => return Ok(None),
+        Some(false) => return Ok(None),
+        Some(true) => {}
+    }
+    let two_a: Basic = mul2(&Basic::int(2), &a)?;
+    let scaled: Basic = div(&sub(&w, &a)?, &pow(&two_a, &Basic::half())?)?;
+    let Some(tau) = soft_limit(&scaled, z, z0, dir)? else {
+        return Ok(None);
+    };
+    let tau_infinite: bool = matches!(tau.head(), Head::Infinity | Head::NegativeInfinity);
+    if is_limit(&tau) || tau.has(z) || !((yes(&tau, Predicate::finite) && yes(&tau, Predicate::real)) || tau_infinite) {
+        return Ok(None);
+    }
+    let one: Basic = Basic::one();
+    let tail: bool = if lower {
+        matches!(tau.head(), Head::NegativeInfinity)
+    } else {
+        matches!(tau.head(), Head::Infinity)
+    };
+    let mut equivalent: Basic = if tail {
+        // the tail: the integral of exp(-|w - a|*t) over (0, oo)
+        let gap: Basic = if lower { sub(&a, &w)? } else { sub(&w, &a)? };
+        div(&mul2(&pow(&w, &a)?, &exp(&neg(&w)?)?)?, &gap)?
+    } else {
+        let share: Basic = if lower {
+            div(&add2(&one, &erf(&tau)?)?, &Basic::int(2))?
+        } else {
+            div(&sub(&one, &erf(&tau)?)?, &Basic::int(2))?
+        };
+        if !yes(&share, Predicate::positive) {
+            return Ok(None);
+        }
+        mul2(&gamma(&a)?, &share)?
+    };
+    if kummer == 0 {
+        return Ok(Some(equivalent));
+    }
+    // hyper((1,), (a + 1,), w) = a*exp(w)*w**(-a)*lowergamma(a, w) (DLMF 13.6.5)
+    // (with Stirling's formula for gamma(a), sqrt(2*pi/a)*(a/e)**a: no gamma function is left)
+    equivalent = if matches!(tau.head(), Head::NegativeInfinity) {
+        div(&a, &sub(&a, &w)?)?
+    } else {
+        let root: Basic = pow(&mul2(&mul2(&Basic::int(2), &Basic::pi())?, &a)?, &Basic::half())?;
+        let power: Basic = exp(&add2(&sub(&w, &a)?, &mul2(&a, &log(&div(&a, &w)?)?)?)?)?;
+        div(&mul2(&mul2(&root, &power)?, &add2(&one, &erf(&tau)?)?)?, &Basic::int(2))?
+    };
+    if kummer == 1 {
+        return Ok(Some(equivalent));
+    }
+    // hyper((n,), (b,), w) = P*hyper((1,), (b,), w) + Q by the relation between three functions contiguous in
+    // the upper parameter, k*M(k + 1) = (2*k - b + w)*M(k) + (b - k)*M(k - 1), M(0) = 1 (DLMF 13.3.1)
+    let b: Basic = add2(&a, &one)?;
+    let mut before: Contiguous = Contiguous {
+        p: Basic::zero(),
+        q: Basic::one(),
+    };
+    let mut current: Contiguous = Contiguous {
+        p: Basic::one(),
+        q: Basic::zero(),
+    };
+    for k in 1..kummer {
+        let kk: Basic = Basic::int(k);
+        let slope: Basic = add2(&sub(&Basic::int(2 * k), &b)?, &w)?;
+        let back: Basic = sub(&b, &kk)?;
+        let following: Contiguous = Contiguous {
+            p: div(&add2(&mul2(&slope, &current.p)?, &mul2(&back, &before.p)?)?, &kk)?,
+            q: div(&add2(&mul2(&slope, &current.q)?, &mul2(&back, &before.q)?)?, &kk)?,
+        };
+        before = current;
+        current = following;
+    }
+    let leading: Basic = mul2(&crate::core::function::expand_method(&current.p)?, &equivalent)?;
+    let total: Basic = add2(&leading, &crate::core::function::expand_method(&current.q)?)?;
+    // equivalent to the function when the term which is known up to a factor tending to 1 is not
+    // cancelled: it stays within a constant multiple of the sum
+    let Some(weight) = soft_limit(&div(&leading, &total)?, z, z0, dir)? else {
+        return Ok(None);
+    };
+    if is_limit(&weight) || weight.has(z) || !yes(&weight, Predicate::finite) {
+        return Ok(None);
+    }
+    Ok(Some(total))
 }
 
 /// `e` with its hypergeometric functions of `z` (in the argument only)

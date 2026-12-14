@@ -566,6 +566,8 @@ struct Sums {
 struct MovingSum {
     factor: Basic,
     value: Basic,
+    /// the sequence is `value` itself, not only its limit
+    exact: bool,
 }
 
 fn sum_atoms(e: &Basic) -> Vec<Basic> {
@@ -604,6 +606,11 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
             };
             let mut pieces: Vec<Basic> = Vec::new();
             for piece in moving {
+                if piece.exact {
+                    // (the logarithm of a sum with a pole: it cancels a log(n) outside)
+                    pieces.push(m2(&piece.factor, &piece.value)?);
+                    continue;
+                }
                 let limit_value: Basic = crate::core::symbol::Dummy::new("s", &[]).0;
                 pieces.push(m2(&piece.factor, &limit_value)?);
                 values.push((limit_value, piece.value));
@@ -679,7 +686,10 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
 
 fn has_infinities(e: &Basic) -> bool {
     e.preorder().iter().any(|p| {
-        matches!(p.head(), Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN)
+        matches!(
+            p.head(),
+            Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity | Head::NaN
+        )
     })
 }
 
@@ -701,10 +711,11 @@ fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> 
         return Ok(Some(vec![MovingSum {
             factor: Basic::one(),
             value: Basic::zero(),
+            exact: false,
         }]));
     }
-    if let Some(found) = riemann_sum(f, k, lower, upper, n)? {
-        return Ok(Some(vec![found]));
+    if let Some(found_pieces) = riemann_sum(f, k, lower, upper, n)? {
+        return Ok(Some(found_pieces));
     }
     if let Some(waves) = oscillating_sum(f, k, lower, upper, n)? {
         return Ok(Some(waves));
@@ -773,7 +784,13 @@ fn mean_of_wave(wave: &crate::concrete::fouriersums::Wave) -> OptR {
 /// of waves are written as sums of waves `w`, and `sum(w(k)*g(k/n))/n`
 /// tends to `mean(w)*integral(g)` (Abel's summation: the wave less its mean
 /// has bounded partial sums). `None` when `f` is not of this kind.
-fn oscillating_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<Vec<MovingSum>>> {
+fn oscillating_sum(
+    f: &Basic,
+    k: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    n: &Basic,
+) -> PolyResult<Option<Vec<MovingSum>>> {
     use crate::concrete::fouriersums::{alternating_sign, waves_of_product};
     let mut trigonometric: Vec<Basic> = Vec::new();
     let mut alternating: Vec<Basic> = Vec::new();
@@ -797,13 +814,18 @@ fn oscillating_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic
     if waves.is_empty() {
         return Ok(None);
     }
-    let names: Vec<Basic> = waves.iter().map(|_| crate::core::symbol::Dummy::new("w", &[]).0).collect();
-    let hidden: std::collections::HashMap<Basic, Basic> =
-        waves.iter().cloned().zip(names.iter().cloned()).collect();
-    let shown: std::collections::HashMap<Basic, Basic> =
-        names.iter().cloned().zip(waves.iter().cloned()).collect();
+    let names: Vec<Basic> = waves
+        .iter()
+        .map(|_| crate::core::symbol::Dummy::new("w", &[]).0)
+        .collect();
+    let hidden: std::collections::HashMap<Basic, Basic> = waves.iter().cloned().zip(names.iter().cloned()).collect();
+    let shown: std::collections::HashMap<Basic, Basic> = names.iter().cloned().zip(waves.iter().cloned()).collect();
     let polynomial: Basic = expanded(&crate::core::function::xreplace_evaluated(f, &hidden)?)?;
-    let terms: Vec<Basic> = if polynomial.is_add() { polynomial.args().to_vec() } else { vec![polynomial] };
+    let terms: Vec<Basic> = if polynomial.is_add() {
+        polynomial.args().to_vec()
+    } else {
+        vec![polynomial]
+    };
     let mut by_monomial: Vec<(Basic, Basic)> = Vec::new();
     for term in terms {
         let mut coefficient: Vec<Basic> = Vec::new();
@@ -837,28 +859,48 @@ fn oscillating_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic
                 factors.push(factor);
             }
         }
-        let Some(product) = waves_of_product(&factors, k)? else { return Ok(None) };
+        let Some(product) = waves_of_product(&factors, k)? else {
+            return Ok(None);
+        };
         let mut means: Vec<Basic> = Vec::new();
         for (weight, wave) in product {
             match wave {
                 None => means.push(weight),
                 Some(wave) => {
-                    let Some(mean) = mean_of_wave(&wave)? else { return Ok(None) };
+                    let Some(mean) = mean_of_wave(&wave)? else {
+                        return Ok(None);
+                    };
                     means.push(m2(&weight, &mean)?);
                 }
             }
         }
         let mean_value: Basic = crate::core::add::add(&means)?;
-        let Some(data) = riemann_data(&h, k, lower, upper, n)? else { return Ok(None) };
+        let Some(data) = riemann_data(&h, k, lower, upper, n)? else {
+            return Ok(None);
+        };
         if mean_value == Basic::zero() && data.proper {
-            found.push(MovingSum { factor: data.factor, value: Basic::zero() });
+            found.push(MovingSum {
+                factor: data.factor,
+                value: Basic::zero(),
+                exact: false,
+            });
             continue;
         }
-        let Some(value) = riemann_value(&data)? else { return Ok(None) };
-        found.push(MovingSum { factor: data.factor, value: m2(&mean_value, &value)? });
+        let Some(value) = riemann_value(&data)? else {
+            return Ok(None);
+        };
+        found.push(MovingSum {
+            factor: data.factor,
+            value: m2(&mean_value, &value)?,
+            exact: false,
+        });
     }
     if found.is_empty() {
-        found.push(MovingSum { factor: Basic::one(), value: Basic::zero() });
+        found.push(MovingSum {
+            factor: Basic::one(),
+            value: Basic::zero(),
+            exact: false,
+        });
     }
     Ok(Some(found))
 }
@@ -913,6 +955,7 @@ fn squeezed_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -
     Ok(Some(MovingSum {
         factor: m2(&count, &first)?,
         value: Basic::one(),
+        exact: false,
     }))
 }
 
@@ -925,10 +968,128 @@ fn is_real_number(e: &Basic) -> bool {
 /// integral of `g` over `[a, b]` for `lower/n` and `upper/n` tending to
 /// `a <= b` and `g` continuous on a neighbourhood of `[a, b]` (on `[a, b]`
 /// when every `k/n` lies in it).
-fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<MovingSum>> {
-    let Some(data) = riemann_data(f, k, lower, upper, n)? else { return Ok(None) };
-    let Some(value) = riemann_value(&data)? else { return Ok(None) };
-    Ok(Some(MovingSum { factor: data.factor, value }))
+fn riemann_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<Vec<MovingSum>>> {
+    let Some(data) = riemann_data(f, k, lower, upper, n)? else {
+        return riemann_sum_with_poles(f, k, lower, upper, n);
+    };
+    let Some(value) = riemann_value(&data)? else {
+        // (an improper integral which diverges: a pole at an end)
+        return if data.proper {
+            Ok(None)
+        } else {
+            riemann_sum_with_poles(f, k, lower, upper, n)
+        };
+    };
+    Ok(Some(vec![MovingSum {
+        factor: data.factor,
+        value,
+        exact: false,
+    }]))
+}
+
+/// The sums of `factor(n)*g(k/n)/n` over the points `k/n` from `a + c/n`
+/// to `b - d/n` when `g` has a simple pole at an end which the points keep
+/// off (`c > 0` at `a`, `d > 0` at `b`) and is continuous elsewhere on
+/// `[a, b]` but for removable singularities: with the residues `r` at `a`
+/// and `s` at `b`,
+///
+/// `h(x) = g(x) - r/(x - a) - s/(x - b)`
+///
+/// has Riemann sums which tend to its integral, and the sums of the poles
+/// are those of the harmonic series: `1/(k/n - a)/n = 1/(k - a*n)` over
+/// `k - a*n = c, c + 1, ..., (b - a)*n - d` is `psi((b - a)*n - d + 1) -
+/// psi(c) = log(n) + log(b - a) - psi(c) + o(1)`, and likewise at `b` with
+/// the other sign. The sum is
+///
+/// `factor*((r - s)*log(n) + r*(log(b - a) - psi(c)) - s*(log(b - a) - psi(d)) + integral(h) + o(1))`.
+///
+/// `Sum(cos(k/n)/k, (k, 1, n))` is `log(n) + Ci(1) + o(1)`
+/// (`_riemann_sum_with_poles`).
+fn riemann_sum_with_poles(
+    f: &Basic,
+    k: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    n: &Basic,
+) -> PolyResult<Option<Vec<MovingSum>>> {
+    use crate::functions::elementary::exponential::log;
+    use crate::functions::special::gamma_functions::digamma;
+    let Some(shape) = riemann_shape(f, k, lower, upper, n)? else {
+        return Ok(None);
+    };
+    let RiemannData { factor, g, x, a, b, .. } = shape;
+    if is(&s2(&b, &a)?, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let below: Basic = expanded(&s2(lower, &m2(&a, n)?)?)?;
+    let above: Basic = expanded(&s2(&m2(&b, n)?, upper)?)?;
+    if [&below, &above]
+        .iter()
+        .any(|m| !is_real_number(m) || is(m, Predicate::nonnegative) != Some(true))
+    {
+        return Ok(None);
+    }
+    let mut h: Basic = g.clone();
+    let mut logarithm: Basic = Basic::zero();
+    let mut constant: Basic = Basic::zero();
+    for (point, margin, side) in [(&a, &below, 1i64), (&b, &above, -1i64)] {
+        if is(margin, Predicate::positive) != Some(true) {
+            continue;
+        }
+        let scaled: Basic = m2(&s2(&x, point)?, &g)?;
+        let residue: Basic = match crate::core::limits::limit(&scaled, &x, point, if side == 1 { "+" } else { "-" }) {
+            Ok(r) => r,
+            Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => continue,
+            Err(PolyError::Value(_) | PolyError::Pole(_)) => continue,
+            Err(err) => return Err(err),
+        };
+        if matches!(residue.head(), Head::Limit)
+            || residue.has(&x)
+            || is(&residue, Predicate::finite) != Some(true)
+            || is(&residue, Predicate::zero) == Some(true)
+        {
+            continue;
+        }
+        h = s2(&h, &d2(&residue, &s2(&x, point)?)?)?;
+        let signed: Basic = m2(&Basic::int(side), &residue)?;
+        logarithm = a2(&logarithm, &signed)?;
+        constant = a2(&constant, &m2(&signed, &s2(&log(&s2(&b, &a)?)?, &digamma(margin)?)?)?)?;
+    }
+    if logarithm == Basic::zero() && constant == Basic::zero() {
+        return Ok(None);
+    }
+    h = crate::polys::polytools::cancel(&crate::polys::rationaltools::together(&h, false, true)?, &[])?;
+    let interval: Basic = crate::sets::sets::interval(&a, &b, false, false)?;
+    let continuous: Option<bool> = crate::timeout::attempt_within(budget(), || {
+        crate::assumptions::analysis::continuous_on(&h, &x, &interval)
+    })?;
+    if continuous != Some(true) && !removable_singularities(&h, &x, &a, &b, &below, &above)? {
+        return Ok(None);
+    }
+    let data: RiemannData = RiemannData {
+        factor: Basic::one(),
+        g: h,
+        x,
+        a,
+        b,
+        proper: true,
+    };
+    let Some(value) = riemann_value(&data)? else {
+        return Ok(None);
+    };
+    let mut pieces: Vec<MovingSum> = vec![MovingSum {
+        factor: factor.clone(),
+        value: a2(&value, &constant)?,
+        exact: false,
+    }];
+    if logarithm != Basic::zero() {
+        pieces.push(MovingSum {
+            factor: m2(&factor, &log(n)?)?,
+            value: logarithm,
+            exact: true,
+        });
+    }
+    Ok(Some(pieces))
 }
 
 /// A summand `f(k, n) = factor(n)*g(k/n)/n` whose sums over the points
@@ -943,8 +1104,11 @@ struct RiemannData {
     proper: bool,
 }
 
-/// The Riemann sum of `moving_sum`, before its integral (`_riemann_data`).
-fn riemann_data(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<RiemannData>> {
+/// The summand as `factor(n)*g(k/n)/n` and the limits `a <= b` of the
+/// ends of the points `k/n`, `g` with real parameters only; nothing is
+/// said of the convergence of the sums (`proper` is not meant)
+/// (`_riemann_shape`).
+fn riemann_shape(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<RiemannData>> {
     let (Some(a), Some(b)) = (limit_inf(&d2(lower, n)?, n)?, limit_inf(&d2(upper, n)?, n)?) else {
         return Ok(None);
     };
@@ -970,13 +1134,28 @@ fn riemann_data(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -
         return Ok(None);
     };
     // real parameters: the sums converge at every value of them when g is continuous in x at every one
-    let parameters: bool = g.free_symbols().iter().any(|s| *s != x);
-    let real_symbol = |s: &Basic| {
-        matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)) && is(s, Predicate::real) == Some(true)
-    };
+    let real_symbol =
+        |s: &Basic| matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)) && is(s, Predicate::real) == Some(true);
     if g.free_symbols().iter().any(|s| *s != x && !real_symbol(s)) {
         return Ok(None);
     }
+    Ok(Some(RiemannData {
+        factor,
+        g,
+        x,
+        a,
+        b,
+        proper: false,
+    }))
+}
+
+/// The Riemann sum of `moving_sum`, before its integral (`_riemann_data`).
+fn riemann_data(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> PolyResult<Option<RiemannData>> {
+    let Some(shape) = riemann_shape(f, k, lower, upper, n)? else {
+        return Ok(None);
+    };
+    let RiemannData { factor, g, x, a, b, .. } = shape;
+    let parameters: bool = g.free_symbols().iter().any(|s| *s != x);
     // the points k/n of the sum lie in [a, b], or in a neighbourhood of it from some n on
     let below: Basic = s2(lower, &m2(&a, n)?)?;
     let above: Basic = s2(&m2(&b, n)?, upper)?;
@@ -998,12 +1177,30 @@ fn riemann_data(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -
     })?;
     let mut proper: bool = true;
     if continuous != Some(true) {
+        if inside && removable_singularities(&g, &x, &a, &b, &below, &above)? {
+            // g is continuous on [a, b] once it has its limits at these points, which no k/n is
+            return Ok(Some(RiemannData {
+                factor,
+                g,
+                x,
+                a,
+                b,
+                proper: true,
+            }));
+        }
         if parameters || !improper_riemann_sum(&g, &x, &a, &b, &below, &above)? {
             return Ok(None);
         }
         proper = false;
     }
-    Ok(Some(RiemannData { factor, g, x, a, b, proper }))
+    Ok(Some(RiemannData {
+        factor,
+        g,
+        x,
+        a,
+        b,
+        proper,
+    }))
 }
 
 /// The integral of the Riemann sum, `None` when it is not found (or is not
@@ -1013,30 +1210,410 @@ fn riemann_value(data: &RiemannData) -> OptR {
     if a == b {
         return Ok(Some(Basic::zero()));
     }
-    let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
-        crate::integrals::definite::definite_integral(
-            g,
-            x,
-            a,
-            b,
-            &[],
-            &crate::integrals::definite::Options::default(),
-        )
-    })?;
-    let Some(value) = value else {
+    // from the other end too: the integral of sin(pi*x)/(1 - x) over (0, 1), whose removable singularity is
+    // at the upper end, is not found (in 5 s), that of sin(pi*x)/x is; the end where g is defined first
+    let reflected: Basic = subs(g, x, &s2(&a2(a, b)?, x)?)?;
+    let mirrored: Basic = crate::core::function::expand_with(
+        &reflected,
+        true,
+        crate::core::function::Hints {
+            log: false,
+            trig: true,
+            ..crate::core::function::Hints::DEFAULT
+        },
+    )?;
+    let mut integrands: Vec<Basic> = vec![g.clone(), mirrored];
+    if undefined_at(g, x, b)? && !undefined_at(g, x, a)? {
+        integrands.reverse();
+    }
+    let mut found: Option<Basic> = None;
+    for integrand in &integrands {
+        let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
+            crate::integrals::definite::definite_integral(
+                integrand,
+                x,
+                a,
+                b,
+                &[],
+                &crate::integrals::definite::Options::default(),
+            )
+        })?;
+        let value: Option<Basic> = match value {
+            Some(v) => Some(cases_of_a_real_parameter(&v, integrand, x, a, b)?),
+            None => None,
+        };
+        if let Some(v) = value {
+            if !crate::integrals::definite::is_unevaluated(&v) && !v.has(x) {
+                found = Some(v);
+                break;
+            }
+        }
+    }
+    let Some(value) = found else {
         return Ok(None);
     };
-    if crate::integrals::definite::is_unevaluated(&value) || value.has(x) || has_infinities(&value) {
+    if has_infinities(&value) {
         return Ok(None);
     }
     if g.free_symbols().iter().any(|s| s != x) {
         // the integral of a function which is continuous on [a, b] at every value of the parameters
-        return Ok(if data.proper { Some(value) } else { None });
+        if !data.proper || !agrees_on_every_side(&value, g, x, a, b)? {
+            return Ok(None);
+        }
+        return Ok(Some(value));
     }
     if !crate::core::assumptions::is_number(&value) || is(&value, Predicate::finite) != Some(true) {
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+fn undefined_at(g: &Basic, x: &Basic, point: &Basic) -> PolyResult<bool> {
+    Ok(has_infinities(&subs(g, x, point)?))
+}
+
+/// The values of the real symbol `t` at which `condition` fails when it is
+/// a conjunction of `Abs(arg(E**m)) <= 0` with `E` real and linear in `t`
+/// and `m` an even integer which is not 0 (the power is positive unless
+/// `E` is 0, where it is 0 or infinite): the zeros of the `E`; `None` for
+/// another condition (`_nonzero_points`).
+fn nonzero_points(condition: &Basic, t: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    let mut points: Vec<Basic> = Vec::new();
+    for part in &parts {
+        if !matches!(part.head(), Head::Relational(crate::core::basic::RelOp::Le)) || part.args()[1] != Basic::zero() {
+            return Ok(None);
+        }
+        let modulus: &Basic = &part.args()[0];
+        if !modulus.is_function(Function::Abs) || !modulus.args()[0].is_function(Function::Arg) {
+            return Ok(None);
+        }
+        let power: &Basic = &modulus.args()[0].args()[0];
+        if !power.is_pow() {
+            return Ok(None);
+        }
+        let Some(m) = power.args()[1].as_rational().filter(|_| {
+            matches!(
+                power.args()[1].head(),
+                Head::Rational {
+                    integer_class: true,
+                    ..
+                }
+            )
+        }) else {
+            return Ok(None);
+        };
+        let m: crate::numbers::Int = crate::numbers::numer(m);
+        if m == crate::numbers::Int::ZERO || (m.clone() % crate::numbers::Int::from(2)) != crate::numbers::Int::ZERO {
+            return Ok(None);
+        }
+        let base: &Basic = &power.args()[0];
+        let slope: Basic = crate::core::function::diff(base, &[(t.clone(), 1)])?;
+        let single: std::collections::BTreeSet<Basic> = std::iter::once(t.clone()).collect();
+        if is(base, Predicate::real) != Some(true)
+            || base.free_symbols() != single
+            || slope.has(t)
+            || is(&slope, Predicate::zero) != Some(false)
+        {
+            return Ok(None);
+        }
+        let point: Basic = crate::core::mul::neg(&d2(&subs(base, t, &Basic::zero())?, &slope)?)?;
+        if crate::core::function::expand_method(&subs(base, t, &point)?)? != Basic::zero() {
+            return Ok(None);
+        }
+        points.push(point);
+    }
+    Ok(Some(points))
+}
+
+/// `value`, an integral of `g` over `(a, b)`, without its unevaluated last
+/// case when the cases before it cover every value of the one real
+/// parameter `t` of `g`: equations `t = c` and then a case which only asks
+/// that real linear expressions of `t` are not 0 ([`nonzero_points`]). A
+/// zero which has no case of its own gets the integral at that value of
+/// the parameter, unless the general case has that value there.
+///
+/// The integral of `(cos(t*x) - 1)/x**2` over `(0, 1)` comes as `-t*Si(t)
+/// - cos(t) + 1` under `Abs(arg(t**(-2))) <= 0` and unevaluated otherwise,
+/// that is at `t = 0`, where it is 0 (`_cases_of_a_real_parameter`).
+fn cases_of_a_real_parameter(value: &Basic, g: &Basic, x: &Basic, a: &Basic, b: &Basic) -> R {
+    use crate::integrals::definite::is_unevaluated;
+    let parameters: Vec<Basic> = g
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s != x && matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)))
+        .collect();
+    if !matches!(value.head(), Head::Piecewise) || parameters.len() != 1 || value.args().len() < 2 {
+        return Ok(value.clone());
+    }
+    let t: &Basic = &parameters[0];
+    let pairs: Vec<&Basic> = value
+        .args()
+        .iter()
+        .filter(|p| matches!(p.head(), Head::ExprCondPair))
+        .collect();
+    if pairs.len() != value.args().len() {
+        return Ok(value.clone());
+    }
+    let last: &Basic = pairs[pairs.len() - 1];
+    if !matches!(last.args()[1].head(), Head::BooleanTrue) || !is_unevaluated(&last.args()[0]) {
+        return Ok(value.clone());
+    }
+    let general: &Basic = pairs[pairs.len() - 2];
+    let (general_expr, general_cond) = (&general.args()[0], &general.args()[1]);
+    let Some(points) = nonzero_points(general_cond, t)? else {
+        return Ok(value.clone());
+    };
+    if is_unevaluated(general_expr) {
+        return Ok(value.clone());
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    let mut covered: Vec<Basic> = Vec::new();
+    for pair in &pairs[..pairs.len() - 2] {
+        let (expr, condition) = (&pair.args()[0], &pair.args()[1]);
+        if !matches!(condition.head(), Head::Relational(crate::core::basic::RelOp::Eq))
+            || condition.args()[0] != *t
+            || is_unevaluated(expr)
+        {
+            return Ok(value.clone());
+        }
+        let point: &Basic = &condition.args()[1];
+        if crate::core::logic::is_boolean(point) || !point.free_symbols().is_empty() {
+            return Ok(value.clone());
+        }
+        covered.push(point.clone());
+        cases.push((expr.clone(), condition.clone()));
+    }
+    for point in &points {
+        if covered.contains(point) {
+            continue;
+        }
+        let at_point: Basic = subs(g, t, point)?;
+        let special: Option<Basic> = crate::timeout::attempt_within(budget(), || {
+            crate::integrals::definite::definite_integral(
+                &at_point,
+                x,
+                a,
+                b,
+                &[],
+                &crate::integrals::definite::Options::default(),
+            )
+        })?;
+        let Some(special) = special else {
+            return Ok(value.clone());
+        };
+        if is_unevaluated(&special) || special.has(x) || is(&special, Predicate::finite) != Some(true) {
+            return Ok(value.clone());
+        }
+        let there: Basic = subs(general_expr, t, point)?;
+        if there != special {
+            cases.push((special, crate::core::relational::eq(t, point)?));
+        }
+        covered.push(point.clone());
+    }
+    if cases.is_empty() {
+        return Ok(general_expr.clone());
+    }
+    cases.push((general_expr.clone(), Basic::atom(Head::BooleanTrue)));
+    crate::functions::elementary::piecewise::piecewise(&cases)
+}
+
+/// Whether `value` has the values of a quadrature of `g` over `(a, b)` at
+/// samples of the parameters on each side of 0 which their assumptions
+/// allow.
+///
+/// The integral of `(exp(t*x) - 1)/x` over `(0, 1)` for a real `t` came as
+/// `Ei(t) - log(t) - EulerGamma`, which is right for a positive `t` only
+/// (`log(Abs(t))`; SymPy 1.14 answers the same): a closed form in a
+/// parameter is not taken where it was not compared
+/// (`_agrees_on_every_side`).
+fn agrees_on_every_side(value: &Basic, g: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let mut parameters: Vec<Basic> = g
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s != x && matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)))
+        .collect();
+    let name = |s: &Basic| -> String {
+        match s.head() {
+            Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+            _ => s.to_string(),
+        }
+    };
+    parameters.sort_by_key(|s| name(s));
+    let undecided: Vec<Basic> = parameters
+        .into_iter()
+        .filter(|s| is(s, Predicate::positive).is_none() && is(s, Predicate::negative).is_none())
+        .collect();
+    if undecided.len() > 3 {
+        return Ok(false);
+    }
+    for mask in 0..(1usize << undecided.len()) {
+        let mut sides: Vec<Basic> = Vec::new();
+        for (i, s) in undecided.iter().enumerate() {
+            sides.push(if (mask >> i) & 1 == 1 {
+                crate::core::relational::gt(s, &Basic::zero())?
+            } else {
+                crate::core::relational::lt(s, &Basic::zero())?
+            });
+        }
+        let verdict: Option<bool> = crate::timeout::attempt_within(budget(), || {
+            crate::integrals::definite::verify_numerically(value, g, x, a, b, &sides, 2, &[])
+        })?
+        .flatten();
+        if verdict != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether `g` is continuous on `[a, b]` but for removable singularities at
+/// points which no `k/n` of the sum is, at every value of its real
+/// parameters: `sin(t*x)/x` at `x = 0` for the sums over `k` from 1 on
+/// (`Sum(sin(k*t/n)/k, (k, 1, n))` tends to `Si(t)`).
+///
+/// `g = N/D` with `N` and its first derivatives continuous on `[a, b]`;
+/// the factors of `D` do not vanish there, or are powers of polynomials in
+/// `x` with numerical coefficients, whose real zeros `c` in `[a, b]`, of
+/// the multiplicity `m` in `D`, are found; `N` and its derivatives of the
+/// orders below `m` vanish at `c` identically in the parameters, so that
+/// `N/(x - c)**m` is continuous there by Taylor's formula with the
+/// integral remainder (`N` has `m` continuous derivatives). A point `c` is
+/// an end which the points of the sum keep off (a positive distance over
+/// `n`) or an irrational number inside (the `k/n` are rational; at a
+/// rational point the summand is undefined for some `n`). The Riemann sums
+/// of the continuous extension of `g` tend to its integral
+/// (`_removable_singularities`).
+fn removable_singularities(
+    g: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    below: &Basic,
+    above: &Basic,
+) -> PolyResult<bool> {
+    use crate::assumptions::analysis::{continuous_on, is_rational_in, real_zeros_in};
+    if is(&s2(b, a)?, Predicate::positive) != Some(true) {
+        return Ok(false);
+    }
+    let margins: [Basic; 2] = [expanded(below)?, expanded(above)?];
+    if margins
+        .iter()
+        .any(|m| !is_real_number(m) || is(m, Predicate::nonnegative) != Some(true))
+    {
+        return Ok(false);
+    }
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(g, false, true)?)?;
+    let closed: Basic = crate::sets::sets::interval(a, b, false, false)?;
+    let mut orders: Vec<(Basic, i64)> = Vec::new();
+    let made: Vec<Basic> = if denominator.is_mul() {
+        denominator.args().to_vec()
+    } else {
+        vec![denominator.clone()]
+    };
+    for factor in &made {
+        let reciprocal: Basic = d2(&Basic::one(), factor)?;
+        if crate::timeout::attempt_within(budget(), || continuous_on(&reciprocal, x, &closed))? == Some(true) {
+            continue;
+        }
+        let (base, exponent) = crate::core::expr::as_base_exp(factor)?;
+        let single: std::collections::BTreeSet<Basic> = std::iter::once(x.clone()).collect();
+        let power: Option<i64> = exponent
+            .as_rational()
+            .filter(|_| {
+                matches!(
+                    exponent.head(),
+                    Head::Rational {
+                        integer_class: true,
+                        ..
+                    }
+                )
+            })
+            .and_then(|r| i64::try_from(&crate::numbers::numer(r)).ok());
+        let Some(power) = power.filter(|p| *p > 0) else {
+            return Ok(false);
+        };
+        if base.free_symbols() != single || !is_rational_in(&base, x) {
+            return Ok(false);
+        }
+        let (known, zeros) = real_zeros_in(&base, x, &closed)?;
+        if !known || zeros.is_empty() {
+            return Ok(false);
+        }
+        for c in &zeros {
+            let mut multiplicity: i64 = 0;
+            let mut derivative: Basic = base.clone();
+            loop {
+                let at: Basic = crate::core::function::expand_method(&subs(&derivative, x, c)?)?;
+                if is(&at, Predicate::zero) != Some(true) {
+                    if is(&at, Predicate::zero).is_some() {
+                        break;
+                    }
+                    let Some(number) = crate::numeric::reliable_value(&at, 20, &[]) else {
+                        return Ok(false);
+                    };
+                    let (re, im) = crate::core::evalf::parts(&number);
+                    let zero = crate::core::evalf::Real::ZERO;
+                    if re == zero && im == zero {
+                        return Ok(false);
+                    }
+                    break;
+                }
+                multiplicity += 1;
+                derivative = crate::core::function::diff(&derivative, &[(x.clone(), 1)])?;
+            }
+            if multiplicity == 0 {
+                return Ok(false);
+            }
+            match orders.iter_mut().find(|(point, _)| point == c) {
+                Some(entry) => entry.1 += multiplicity * power,
+                None => orders.push((c.clone(), multiplicity * power)),
+            }
+        }
+    }
+    if orders.is_empty() {
+        return Ok(false);
+    }
+    for (c, _) in &orders {
+        if c == a {
+            if is(&margins[0], Predicate::positive) != Some(true) {
+                return Ok(false);
+            }
+        } else if c == b {
+            if is(&margins[1], Predicate::positive) != Some(true) {
+                return Ok(false);
+            }
+        } else if is(c, Predicate::rational) != Some(false) {
+            return Ok(false);
+        }
+    }
+    let highest: i64 = orders.iter().map(|(_, m)| *m).max().unwrap_or(0);
+    let mut derivative: Basic = numerator;
+    for j in 0..=highest {
+        if crate::timeout::attempt_within(budget(), || continuous_on(&derivative, x, &closed))? != Some(true) {
+            return Ok(false);
+        }
+        for (c, m) in &orders {
+            if j < *m {
+                let at: Basic = subs(&derivative, x, c)?;
+                if is(&at, Predicate::zero) != Some(true)
+                    && is(
+                        &crate::simplify::simplify::simplify(&at, &crate::simplify::simplify::Options::default())?,
+                        Predicate::zero,
+                    ) != Some(true)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        derivative = crate::core::function::diff(&derivative, &[(x.clone(), 1)])?;
+    }
+    Ok(true)
 }
 
 /// Whether the sums of `g(k/n)/n` over the points `k/n` from `a + below/n`
@@ -1252,16 +1829,29 @@ fn limit_with_constants(sums: &Sums, n: &Basic, trials: usize, depth: usize) -> 
         let quotient: Basic = d2(&crate::core::add::add(&above)?, &limit_below)?;
         return Ok(Some(crate::core::function::xreplace_evaluated(&quotient, &rules)?));
     }
-    if top.len() == 1 && bottom.len() == 1 {
-        let (m1, c1) = &top[0];
+    if bottom.len() == 1 {
+        // one term with an infinite coefficient, the others with finite ones (log(n) + s, the sums of
+        // cos(k/n)/k: the sums with a pole at an end of the points k/n)
         let (m2_, c2) = &bottom[0];
-        let found: Option<Basic> = limit_seq_of(&d2(c1, c2)?, Some(n), trials, depth + 1)?;
-        if let Some(f) = found {
-            if matches!(f.head(), Head::Infinity | Head::NegativeInfinity) {
-                let sign: i32 = constant_sign(m1, &sums.values)? * constant_sign(m2_, &sums.values)?;
-                if sign != 0 {
-                    return Ok(Some(if sign > 0 { f } else { crate::core::mul::neg(&f)? }));
+        let mut infinite: Vec<(Basic, Basic)> = Vec::new();
+        for (m1, c1) in &top {
+            let found: Option<Basic> = limit_seq_of(&d2(c1, c2)?, Some(n), trials, depth + 1)?;
+            match &found {
+                Some(f) if matches!(f.head(), Head::Infinity | Head::NegativeInfinity) => {
+                    infinite.push((m1.clone(), f.clone()));
                 }
+                _ => {
+                    if !is_finite_limit(&found, n) {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
+        if infinite.len() == 1 {
+            let (m1, f) = &infinite[0];
+            let sign: i32 = constant_sign(m1, &sums.values)? * constant_sign(m2_, &sums.values)?;
+            if sign != 0 {
+                return Ok(Some(if sign > 0 { f.clone() } else { crate::core::mul::neg(f)? }));
             }
         }
     }

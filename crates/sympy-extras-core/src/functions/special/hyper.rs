@@ -3040,7 +3040,9 @@ fn has_undefined(e: &Basic, infinities: bool) -> bool {
 }
 
 fn has_hypergeometric(e: &Basic) -> bool {
-    e.preorder().iter().any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
+    e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Hyper | Head::MeijerG))
 }
 
 /// A function `g(w)` with `hyper(ap, bq, 1 - w)/g(w) -> 1` as `w` tends to
@@ -3098,7 +3100,11 @@ pub fn behaviour_at_one(e: &Basic, w: &Basic) -> PolyResult<Option<Basic>> {
     }
     if yes(&s, Predicate::negative) {
         let minus: Basic = crate::core::mul::neg(&s)?;
-        return Ok(Some(mul(&[gamma_quotient(e)?, gamma(&minus)?, crate::core::power::pow(w, &s)?])?));
+        return Ok(Some(mul(&[
+            gamma_quotient(e)?,
+            gamma(&minus)?,
+            crate::core::power::pow(w, &s)?,
+        ])?));
     }
     Ok(None)
 }
@@ -3108,6 +3114,29 @@ pub fn behaviour_at_one(e: &Basic, w: &Basic) -> PolyResult<Option<Basic>> {
 /// Barnes integral at its first pole (DLMF 15.8.2, 16.11(ii));
 /// `None` when this does not apply (`Hyper.behaviour_at_minus_infinity`).
 pub fn behaviour_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    let (p, q) = (ap.len(), bq.len());
+    if p + 1 == q && p > 0 && constant_parameters(e) {
+        let nu: Basic = div(
+            &add(&[
+                sub(&add(ap)?, &add(bq)?)?,
+                Basic::from_rational(crate::numbers::rat(1, 2)),
+            ])?,
+            &int(2),
+        )?;
+        for a in ap {
+            if !yes(&add(&[nu.clone(), a.clone()])?, Predicate::negative) {
+                return Ok(None);
+            }
+        }
+    }
+    algebraic_at_minus_infinity(e, t)
+}
+
+/// The leading term of the algebraic part of the expansion at `-oo`
+/// ([`behaviour_at_minus_infinity`], which gives it where it leads)
+/// (`Hyper._algebraic_at_minus_infinity`).
+fn algebraic_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::combinatorial::factorials::factorial;
     use crate::functions::special::gamma_functions::gamma;
     let (ap, bq) = (hyper_ap(e), hyper_bq(e));
@@ -3130,15 +3159,6 @@ pub fn behaviour_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Ba
             None => return Ok(None),
             Some(true) => m += 1,
             Some(false) => others.push(a.clone()),
-        }
-    }
-    if p + 1 == q {
-        let nu: Basic = div(
-            &add(&[sub(&add(ap)?, &add(bq)?)?, Basic::from_rational(crate::numbers::rat(1, 2))])?,
-            &int(2),
-        )?;
-        if !yes(&add(&[nu, least.clone()])?, Predicate::negative) {
-            return Ok(None);
         }
     }
     let gaps: Vec<Basic> = bq.iter().map(|b| sub(b, &least)).collect::<PolyResult<_>>()?;
@@ -3182,4 +3202,696 @@ pub fn behaviour_at_plus_infinity(e: &Basic, z: &Basic) -> PolyResult<Option<Bas
         crate::functions::elementary::exponential::exp(&exponent)?,
         pow(z, &div(&nu, &kappa)?)?,
     ])?))
+}
+
+/// The leading term of the exponential part of the expansion of
+/// `hyper(ap, bq, -t)` as `t` tends to `+oo`, for constant parameters and
+/// `p <= q - 1`: with `kappa = q - p + 1`,
+/// `nu = sum(ap) - sum(bq) + (kappa - 1)/2` and `theta = pi/kappa`, the sum of the two conjugate
+/// exponential expansions (DLMF 16.11.8, 16.11.9, with 16.11.3),
+///
+/// `2*C*(2*pi)**((1 - kappa)/2)*kappa**(-1/2)*t**(nu/kappa)*exp(kappa*t**(1/kappa)*cos(theta))*cos(kappa*t**(1/kappa)*sin(theta) + nu*theta)`
+///
+/// (`C*t**(nu/2)*cos(2*sqrt(t) + pi*nu/2)/sqrt(pi)` for `p = q - 1`, a
+/// wave: `gamma(b)*t**((1 - b)/2)*besselj(b - 1, 2*sqrt(t))` for a 0F1).
+/// The function is this plus its algebraic part
+/// ([`behaviour_at_minus_infinity`], of the order `t**(-a)` with `a` the
+/// least upper parameter) plus terms of a lower order than the envelope
+/// `t**(nu/kappa)*exp(...)` of the wave
+/// (`Hyper.oscillation_at_minus_infinity`).
+pub fn oscillation_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::power::pow;
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    let (p, q) = (ap.len(), bq.len());
+    if p + 1 > q || !constant_parameters(e) {
+        return Ok(None);
+    }
+    let kappa: Basic = int((q - p + 1) as i64);
+    let half_less: Basic = div(&sub(&kappa, &int(1))?, &int(2))?;
+    let nu: Basic = add(&[sub(&add(ap)?, &add(bq)?)?, half_less])?;
+    let theta: Basic = div(&Basic::pi(), &kappa)?;
+    let root: Basic = pow(t, &div(&int(1), &kappa)?)?;
+    let kappa_root: Basic = mul(&[kappa.clone(), root])?;
+    let two_pi: Basic = mul(&[int(2), Basic::pi()])?;
+    Ok(Some(mul(&[
+        int(2),
+        gamma_quotient(e)?,
+        pow(&two_pi, &div(&sub(&int(1), &kappa)?, &int(2))?)?,
+        pow(&kappa, &Basic::from_rational(crate::numbers::rat(-1, 2)))?,
+        pow(t, &div(&nu, &kappa)?)?,
+        crate::functions::elementary::exponential::exp(&mul(&[kappa_root.clone(), cos(&theta)?])?)?,
+        cos(&add(&[mul(&[kappa_root, sin(&theta)?])?, mul(&[nu, theta])?])?)?,
+    ])?))
+}
+
+/// A function `g(t)` with `hyper(ap, bq, -t) = g(t) + o(E(t))` as `t`
+/// tends to `+oo`, `E` the envelope of the exponential part
+/// ([`oscillation_at_minus_infinity`]), where that part is not of a lower
+/// order than the algebraic one: the exponential part for `p <= q - 2` (it
+/// grows) and for `p = q - 1` when `nu/2 > -a`, `a` the least upper
+/// parameter (or there is none); the sum of both for `nu/2 = -a` and a
+/// simple `a`. `None` otherwise (the algebraic part leads, see
+/// [`behaviour_at_minus_infinity`]) (`Hyper.wave_at_minus_infinity`).
+pub fn wave_at_minus_infinity(e: &Basic, t: &Basic) -> PolyResult<Option<Basic>> {
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    let (p, q) = (ap.len(), bq.len());
+    let Some(wave) = oscillation_at_minus_infinity(e, t)? else {
+        return Ok(None);
+    };
+    if p + 1 < q || p == 0 {
+        return Ok(Some(wave));
+    }
+    let nu: Basic = add(&[sub(&add(ap)?, &add(bq)?)?, Basic::half()])?;
+    let mut least: Basic = ap[0].clone();
+    for a in &ap[1..] {
+        match crate::core::expr::is(&sub(&least, a)?, Predicate::positive) {
+            None => return Ok(None),
+            Some(true) => least = a.clone(),
+            Some(false) => {}
+        }
+    }
+    let above: Basic = add(&[div(&nu, &int(2))?, least.clone()])?;
+    if yes(&above, Predicate::positive) {
+        return Ok(Some(wave));
+    }
+    if yes(&above, Predicate::zero) {
+        let mut simple: usize = 0;
+        for a in ap {
+            if crate::core::expr::is(&sub(a, &least)?, Predicate::zero) != Some(false) {
+                simple += 1;
+            }
+        }
+        if simple == 1 {
+            return Ok(match algebraic_at_minus_infinity(e, t)? {
+                None => None,
+                Some(algebraic) => Some(add(&[algebraic, wave])?),
+            });
+        }
+    }
+    Ok(None)
+}
+
+// -- the expansion at the singular point 1
+
+/// Whether `e` is an `Integer` node which is not positive
+/// (`_nonpositive_integer`).
+fn nonpositive_integer_node(e: &Basic) -> bool {
+    integer_of(e).is_some_and(|v| v <= Int::ZERO)
+}
+
+/// `1/gamma(e)`, which is 0 at the poles of the gamma function
+/// (`_reciprocal_gamma`).
+fn reciprocal_gamma(e: &Basic) -> PolyResult<Basic> {
+    use crate::functions::special::gamma_functions::gamma;
+    if nonpositive_integer_node(e) {
+        return Ok(int(0));
+    }
+    div(&Basic::one(), &gamma(e)?)
+}
+
+/// The parameters without those common to the two lists (`_cancelled`).
+fn cancelled(ap: &[Basic], bq: &[Basic]) -> (Vec<Basic>, Vec<Basic>) {
+    let mut upper: Vec<Basic> = ap.to_vec();
+    let mut lower: Vec<Basic> = Vec::new();
+    for b in bq {
+        if let Some(k) = upper.iter().position(|a| a == b) {
+            upper.remove(k);
+        } else {
+            lower.push(b.clone());
+        }
+    }
+    (upper, lower)
+}
+
+/// The parameters of a value at 1 which was asked (`_UNIT_VALUES`'s keys).
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct UnitKey {
+    ap: Vec<Basic>,
+    bq: Vec<Basic>,
+}
+
+thread_local! {
+    /// The values at 1 which were asked (the closed forms are searched
+    /// within a time, once) (`_UNIT_VALUES`).
+    static UNIT_VALUES: std::cell::RefCell<std::collections::HashMap<UnitKey, Basic>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// `hyper(ap, bq, 1)` for `p = q + 1` and a positive excess: by Gauss's
+/// theorem for a 2F1, in the closed form of `hyperexpand` when it has one
+/// with the value of the series, else the node at 1 (`_unit_value`).
+pub(crate) fn unit_value(ap: &[Basic], bq: &[Basic]) -> PolyResult<Basic> {
+    let key: UnitKey = UnitKey {
+        ap: ap.to_vec(),
+        bq: bq.to_vec(),
+    };
+    if let Some(known) = UNIT_VALUES.with(|u| u.borrow().get(&key).cloned()) {
+        return Ok(known);
+    }
+    let known: Basic = unit_value_uncached(ap, bq)?;
+    UNIT_VALUES.with(|u| {
+        let mut u = u.borrow_mut();
+        if u.len() > 1024 {
+            u.clear();
+        }
+        u.insert(key, known.clone());
+    });
+    Ok(known)
+}
+
+fn unit_value_uncached(ap: &[Basic], bq: &[Basic]) -> PolyResult<Basic> {
+    use crate::functions::special::gamma_functions::gamma;
+    if ap.iter().any(|a| yes(a, Predicate::zero)) {
+        return Ok(Basic::one());
+    }
+    let (ap, bq) = cancelled(ap, bq);
+    if ap.len() == 1 {
+        // (1 - z)**(-a) with a < 0
+        return Ok(int(0));
+    }
+    if ap.len() == 2 && bq.len() == 1 {
+        let (a, b, c) = (&ap[0], &ap[1], &bq[0]);
+        let gauss: Basic = mul(&[
+            gamma(c)?,
+            gamma(&sub(c, &add(&[a.clone(), b.clone()])?)?)?,
+            reciprocal_gamma(&sub(c, a)?)?,
+            reciprocal_gamma(&sub(c, b)?)?,
+        ])?;
+        // (a quotient of gamma functions which is a rational number as this number: gamma(2/3)/gamma(5/3))
+        let simpler: Basic = crate::simplify::gammasimp::gammasimp(&gauss)?;
+        return Ok(if rational_of(&simpler).is_some() {
+            simpler
+        } else {
+            gauss
+        });
+    }
+    let node: Basic = hyper_node(ap, bq, Basic::one());
+    if let Some(polynomial) = terminating_value(&node)? {
+        return Ok(polynomial);
+    }
+    // (within a time: the plans of hyperexpand between parameters far apart take 4 s each, and find nothing)
+    let value: Option<Basic> = crate::timeout::attempt_within(Some(1.5), || {
+        crate::simplify::hyperexpand::hyperexpand(&node, false, crate::simplify::hyperexpand::Rewrite::Default, None)
+    })?;
+    let Some(value) = value else {
+        return Ok(node);
+    };
+    if value == node || has_hypergeometric(&value) || has_undefined(&value, true) || has_polar(&value) {
+        return Ok(node);
+    }
+    // (within a time: mpmath sums the series at 1 by extrapolation)
+    let number: Option<(f64, f64)> =
+        crate::timeout::attempt_within(Some(3.0), || Ok(crate::numeric::reliable_complex(&node, 20, &[])))?.flatten();
+    let other: Option<(f64, f64)> =
+        crate::timeout::attempt_within(Some(3.0), || Ok(crate::numeric::reliable_complex(&value, 20, &[])))?.flatten();
+    match (number, other) {
+        (Some(number), Some(other)) => {
+            let difference: f64 = (number.0 - other.0).hypot(number.1 - other.1);
+            if difference > 1e-12 * (1.0 + number.0.hypot(number.1)) {
+                Ok(node)
+            } else {
+                Ok(value)
+            }
+        }
+        _ => Ok(node),
+    }
+}
+
+/// `ceiling(n)` (`_ceiling`).
+fn ceiling(n: &crate::numbers::Rat) -> i64 {
+    let floor: Int = crate::numbers::div_floor(&(-numer(n)), &denom(n));
+    i64::try_from(&(-floor)).expect("a small integer")
+}
+
+use crate::functions::special::hyper_at_one::Expansion;
+
+/// The terms of the exponents below `n` of the expansion of `hyper((a,
+/// b), (c,), 1 - w)` at `w = 0` ([`expansion_at_one`]), `a` and `b` no
+/// nonpositive integers (`_gauss_at_one`).
+fn gauss_at_one(a: &Basic, b: &Basic, c: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Expansion>> {
+    use crate::core::power::pow;
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    use crate::functions::elementary::exponential::log;
+    use crate::functions::special::gamma_functions::{digamma, gamma};
+    let one: Basic = Basic::one();
+    let s: Basic = sub(c, &add(&[a.clone(), b.clone()])?)?;
+    let top: i64 = ceiling(n);
+    let n_basic: Basic = Basic::from_rational(n.clone());
+    let mut terms: Vec<Basic> = Vec::new();
+    if crate::core::expr::is(&s, Predicate::integer) == Some(false) {
+        // DLMF 15.8.4 (the connection formula between the solutions at 0 and at 1)
+        let regular: Basic = if yes(&s, Predicate::positive) {
+            unit_value(&[a.clone(), b.clone()], std::slice::from_ref(c))?
+        } else {
+            mul(&[
+                gamma(c)?,
+                gamma(&s)?,
+                reciprocal_gamma(&sub(c, a)?)?,
+                reciprocal_gamma(&sub(c, b)?)?,
+            ])?
+        };
+        let singular: Basic = div(
+            &mul(&[gamma(c)?, gamma(&crate::core::mul::neg(&s)?)?])?,
+            &mul(&[gamma(a)?, gamma(b)?])?,
+        )?;
+        for k in 0..top.max(0) {
+            let index: Basic = int(k);
+            terms.push(mul(&[
+                regular.clone(),
+                rf(a, &index)?,
+                rf(b, &index)?,
+                pow(w, &index)?,
+                div(&one, &mul(&[rf(&sub(&one, &s)?, &index)?, factorial(&index)?])?)?,
+            ])?);
+        }
+        for k in 0..65 {
+            let index: Basic = int(k);
+            let fits: Option<bool> =
+                crate::core::expr::is(&sub(&n_basic, &add(&[s.clone(), index.clone()])?)?, Predicate::positive);
+            match fits {
+                None => return Ok(None),
+                Some(false) => {
+                    return Ok(Some(Expansion {
+                        terms: add(&terms)?,
+                        logarithmic: false,
+                    }))
+                }
+                Some(true) => {}
+            }
+            terms.push(mul(&[
+                singular.clone(),
+                rf(&sub(c, a)?, &index)?,
+                rf(&sub(c, b)?, &index)?,
+                pow(w, &add(&[s.clone(), index.clone()])?)?,
+                div(
+                    &one,
+                    &mul(&[rf(&add(&[one.clone(), s.clone()])?, &index)?, factorial(&index)?])?,
+                )?,
+            ])?);
+        }
+        return Ok(None);
+    }
+    if !is_integer_node(&s) {
+        return Ok(None);
+    }
+    let m: i64 = match integer_of(&s).and_then(|v| i64::try_from(&v).ok()) {
+        Some(m) => m,
+        None => return Ok(None),
+    };
+    if m < 0 {
+        // Euler's transformation: (1 - z)**s*hyper((c - a, c - b), (c,), z), of the excess -s
+        let (first, second) = (sub(c, a)?, sub(c, b)?);
+        if nonpositive_integer_node(&first) || nonpositive_integer_node(&second) {
+            let node: Basic = hyper_node(vec![first, second], vec![c.clone()], sub(&one, w)?);
+            return Ok(match terminating_value(&node)? {
+                None => None,
+                Some(polynomial) => Some(Expansion {
+                    terms: crate::core::function::expand_method(&mul(&[pow(w, &int(m))?, polynomial])?)?,
+                    logarithmic: false,
+                }),
+            });
+        }
+        let shifted: crate::numbers::Rat = n.clone() - crate::numbers::rat(m, 1);
+        return Ok(match gauss_at_one(&first, &second, c, w, &shifted)? {
+            None => None,
+            Some(inner) => Some(Expansion {
+                terms: crate::core::function::expand_method(&mul(&[pow(w, &int(m))?, inner.terms])?)?,
+                logarithmic: inner.logarithmic,
+            }),
+        });
+    }
+    // DLMF 15.8.10: the excess is the integer m >= 0
+    let start: Basic = div(
+        &gamma(c)?,
+        &mul(&[
+            gamma(&add(&[a.clone(), s.clone()])?)?,
+            gamma(&add(&[b.clone(), s.clone()])?)?,
+        ])?,
+    )?;
+    for k in 0..m.min(top).max(0) {
+        let index: Basic = int(k);
+        terms.push(mul(&[
+            start.clone(),
+            rf(a, &index)?,
+            rf(b, &index)?,
+            factorial(&int(m - k - 1))?,
+            pow(&crate::core::mul::neg(w)?, &index)?,
+            div(&one, &factorial(&index)?)?,
+        ])?);
+    }
+    let coefficient: Basic = div(&gamma(c)?, &mul(&[gamma(a)?, gamma(b)?])?)?;
+    for k in 0..(top - m).max(0) {
+        let index: Basic = int(k);
+        let bracket: Basic = add(&[
+            log(w)?,
+            crate::core::mul::neg(&digamma(&int(k + 1))?)?,
+            crate::core::mul::neg(&digamma(&int(k + m + 1))?)?,
+            digamma(&add(&[a.clone(), int(k + m)])?)?,
+            digamma(&add(&[b.clone(), int(k + m)])?)?,
+        ])?;
+        terms.push(mul(&[
+            int(if m % 2 == 0 { -1 } else { 1 }),
+            coefficient.clone(),
+            rf(&add(&[a.clone(), s.clone()])?, &index)?,
+            rf(&add(&[b.clone(), s.clone()])?, &index)?,
+            pow(w, &int(m + k))?,
+            bracket,
+            div(&one, &mul(&[factorial(&index)?, factorial(&int(k + m))?])?)?,
+        ])?);
+    }
+    Ok(Some(Expansion {
+        terms: add(&terms)?,
+        logarithmic: true,
+    }))
+}
+
+/// The value of the function when its argument is 1, `p = q + 1`, the
+/// parameters are constant and the excess `sum(bq) - sum(ap)` is positive
+/// (the series converges): Gauss's sum for a 2F1, the closed form of
+/// `hyperexpand` when it has one, else the node itself; `None` otherwise.
+/// The constant term of [`expansion_at_one`] in the same form
+/// (`Hyper.value_at_one`).
+pub fn value_at_one(e: &Basic) -> PolyResult<Option<Basic>> {
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    if e.args()[2] != Basic::one() || ap.len() != bq.len() + 1 || !constant_parameters(e) {
+        return Ok(None);
+    }
+    if !yes(&excess(e)?, Predicate::positive) {
+        return Ok(None);
+    }
+    Ok(Some(unit_value(ap, bq)?))
+}
+
+/// The terms `c*w**e*log(w)**j` with `e < n` of the expansion of
+/// `hyper(ap, bq, 1 - w)` at `w = 0`, for `p = q + 1` and constant
+/// parameters (the rest is of the order `w**n*log(w)`, of the order `w**n`
+/// when the excess is no integer); `None` when they are not all known
+/// (`Hyper.expansion_at_one`; see the Python docstring for the formulas:
+/// DLMF 15.8.4 and 15.8.10 for a 2F1, the derivatives at 1 and Bühring's
+/// constant for `p > 2`, the differential equation for rational
+/// parameters in `hyper_at_one`). With a negative `w` (the argument on the
+/// cut beyond 1) the powers and logarithms of `w` have their principal
+/// values: the function there is the limit from below the cut.
+pub fn expansion_at_one(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Basic>> {
+    Ok(expansion_at_one_of(e, w, n)?.map(|expansion| expansion.terms))
+}
+
+/// [`expansion_at_one`] with the kind of the rest. At `n = s` for an
+/// integer excess `s >= 0` and `p > 2` the term of `w**s*log(w)` is given
+/// too, the rest being of the order `w**s` (`Hyper._expansion_at_one`).
+fn expansion_at_one_of(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Expansion>> {
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    if ap.len() != bq.len() + 1 || !constant_parameters(e) {
+        return Ok(None);
+    }
+    let (upper, lower) = cancelled(ap, bq);
+    if upper.len() < ap.len() {
+        if upper.len() == 1 {
+            // (1 - z)**(-a)
+            let minus: Basic = crate::core::mul::neg(&upper[0])?;
+            let fits: bool = yes(&sub(&Basic::from_rational(n.clone()), &minus)?, Predicate::positive);
+            let terms: Basic = if fits {
+                crate::core::power::pow(w, &minus)?
+            } else {
+                int(0)
+            };
+            return Ok(Some(Expansion {
+                terms,
+                logarithmic: false,
+            }));
+        }
+        return expansion_at_one_of(&hyper_node(upper, lower, e.args()[2].clone()), w, n);
+    }
+    let mut expansion: Option<Expansion> = first_terms_at_one(e, w, n)?;
+    if expansion.is_none() && ap.len() > 2 {
+        let rational_upper: Vec<Basic> = ap.iter().filter(|a| rational_of(a).is_some()).cloned().collect();
+        let rational_lower: Vec<Basic> = bq.iter().filter(|b| rational_of(b).is_some()).cloned().collect();
+        if rational_upper.len() == ap.len() && rational_lower.len() == bq.len() {
+            // every term, from the differential equation
+            expansion =
+                crate::functions::special::hyper_at_one::frobenius_at_one(&rational_upper, &rational_lower, w, n)?;
+        }
+    }
+    Ok(expansion)
+}
+
+/// The terms of [`expansion_at_one_of`] which have a formula of their own
+/// (`Hyper._first_terms_at_one`).
+fn first_terms_at_one(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Expansion>> {
+    use crate::core::power::pow;
+    use crate::functions::combinatorial::factorials::{factorial, rf};
+    use crate::functions::elementary::exponential::log;
+    use crate::functions::special::gamma_functions::{digamma, gamma};
+    let (ap, bq) = (hyper_ap(e), hyper_bq(e));
+    if ap.len() != bq.len() + 1 || !constant_parameters(e) {
+        return Ok(None);
+    }
+    if ap.len() == 2 {
+        return gauss_at_one(&ap[0], &ap[1], &bq[0], w, n);
+    }
+    let one: Basic = Basic::one();
+    let n_basic: Basic = Basic::from_rational(n.clone());
+    let s: Basic = excess(e)?;
+    let top: i64 = ceiling(n);
+    let quotient: Basic = gamma_quotient(e)?;
+    let mut terms: Vec<Basic> = Vec::new();
+    let mut taylor: bool = false;
+    let mut logarithmic: bool = false;
+    if crate::core::expr::is(&s, Predicate::integer) == Some(false) {
+        let fits: Option<bool> = crate::core::expr::is(&sub(&n_basic, &s)?, Predicate::positive);
+        let positive: Option<bool> = crate::core::expr::is(&s, Predicate::positive);
+        let (Some(positive), Some(fits)) = (positive, fits) else {
+            return Ok(None);
+        };
+        if positive {
+            // the first term which is not known is the one of w**(floor(s) + 1) of R
+            if !yes(&sub(&add(&[s.clone(), one.clone()])?, &int(top))?, Predicate::positive) {
+                return Ok(None);
+            }
+            taylor = true;
+        } else if !(numer(n) <= Int::ZERO
+            && yes(
+                &sub(&add(&[s.clone(), one.clone()])?, &n_basic)?,
+                Predicate::nonnegative,
+            ))
+        {
+            // w**(s + 1) of S, or the constant of R
+            return Ok(None);
+        }
+        if fits {
+            terms.push(mul(&[
+                quotient.clone(),
+                gamma(&crate::core::mul::neg(&s)?)?,
+                pow(w, &s)?,
+            ])?);
+        }
+    } else if is_integer_node(&s) {
+        let Some(m) = integer_of(&s).and_then(|v| i64::try_from(&v).ok()) else {
+            return Ok(None);
+        };
+        if m >= 0 && n_basic == s {
+            terms.push(mul(&[
+                int(if m % 2 == 0 { -1 } else { 1 }),
+                quotient.clone(),
+                pow(w, &int(m))?,
+                log(w)?,
+                div(&one, &factorial(&s)?)?,
+            ])?);
+            taylor = true;
+        } else if m > 0 {
+            if top > m {
+                return Ok(None);
+            }
+            taylor = true;
+            logarithmic = true;
+        } else if m == 0 {
+            if top > 1 {
+                return Ok(None);
+            }
+            logarithmic = true;
+            if top == 1 {
+                if ap.len() != 3 {
+                    return Ok(None);
+                }
+                let mut last: Basic = ap[0].clone();
+                for a in &ap[1..] {
+                    if yes(&sub(a, &last)?, Predicate::positive) {
+                        last = a.clone();
+                    }
+                }
+                if !yes(&last, Predicate::positive) {
+                    return Ok(None);
+                }
+                let mut others: Vec<Basic> = ap.to_vec();
+                let position: usize = others.iter().position(|a| *a == last).expect("an element");
+                others.remove(position);
+                let (u, v) = (sub(&bq[0], &last)?, sub(&bq[1], &last)?);
+                let mut series: Basic = int(0);
+                if !yes(&u, Predicate::zero) && !yes(&v, Predicate::zero) {
+                    let value: Basic = unit_value(
+                        &[
+                            add(&[u.clone(), one.clone()])?,
+                            add(&[v.clone(), one.clone()])?,
+                            one.clone(),
+                            one.clone(),
+                        ],
+                        &[
+                            add(&[others[0].clone(), one.clone()])?,
+                            add(&[others[1].clone(), one.clone()])?,
+                            int(2),
+                        ],
+                    )?;
+                    series = mul(&[u, v, value, div(&one, &mul(&[others[0].clone(), others[1].clone()])?)?])?;
+                }
+                let constant: Basic = add(&[
+                    mul(&[int(2), digamma(&one)?])?,
+                    crate::core::mul::neg(&digamma(&others[0])?)?,
+                    crate::core::mul::neg(&digamma(&others[1])?)?,
+                    series,
+                ])?;
+                terms.push(mul(&[
+                    quotient.clone(),
+                    add(&[crate::core::mul::neg(&log(w)?)?, constant])?,
+                ])?);
+            }
+        } else {
+            if top > m + 1 {
+                return Ok(None);
+            }
+            logarithmic = true;
+            if top == m + 1 {
+                terms.push(mul(&[
+                    quotient.clone(),
+                    gamma(&crate::core::mul::neg(&s)?)?,
+                    pow(w, &s)?,
+                ])?);
+            }
+        }
+    } else {
+        return Ok(None);
+    }
+    if taylor {
+        for k in 0..top.max(0) {
+            let index: Basic = int(k);
+            let upper: Vec<Basic> = ap
+                .iter()
+                .map(|a| add(&[a.clone(), index.clone()]))
+                .collect::<PolyResult<_>>()?;
+            let lower: Vec<Basic> = bq
+                .iter()
+                .map(|b| add(&[b.clone(), index.clone()]))
+                .collect::<PolyResult<_>>()?;
+            let value: Basic = unit_value(&upper, &lower)?;
+            let mut factors: Vec<Basic> = vec![value, pow(&crate::core::mul::neg(w)?, &index)?];
+            for a in ap {
+                factors.push(rf(a, &index)?);
+            }
+            let mut bottom: Vec<Basic> = vec![factorial(&index)?];
+            for b in bq {
+                bottom.push(rf(b, &index)?);
+            }
+            factors.push(div(&one, &mul(&bottom)?)?);
+            terms.push(mul(&factors)?);
+        }
+    }
+    Ok(Some(Expansion {
+        terms: add(&terms)?,
+        logarithmic,
+    }))
+}
+
+/// The series in `x` where the argument tends to the singular point 1,
+/// from the expansion in `w = 1 - argument` ([`expansion_at_one`]) to the
+/// order asked, `O(x**n)` or `O(x**n*log(x))` (never less: a caller which
+/// asks for more terms until they do not cancel gets them or the refusal);
+/// `None` when the terms are not known that far (`Hyper._nseries_at_one`).
+pub(crate) fn nseries_at_one(
+    e: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::core::power::pow;
+    let w: Basic = sub(&Basic::one(), &e.args()[2])?;
+    let exponent: Basic = match crate::core::series::leadterm(&w, x, logx, cdir) {
+        Ok((_, exponent)) => exponent,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let Some(exponent) = rational_of(&exponent) else {
+        return Ok(None);
+    };
+    if numer(&exponent) <= Int::ZERO {
+        return Ok(None);
+    }
+    let bound: crate::numbers::Rat = crate::numbers::rat_from_parts(Int::from(n) * denom(&exponent), numer(&exponent));
+    let v: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+    let Some(expansion) = expansion_at_one_of(e, &v, &bound)? else {
+        return Ok(None);
+    };
+    let power: Basic = pow(x, &int(n))?;
+    let rest: Basic = if expansion.logarithmic && logx.is_none() {
+        let log_x: Basic = crate::functions::elementary::exponential::log(x)?;
+        crate::core::order::order(&mul(&[power, log_x])?, &[(x.clone(), int(0))])?
+    } else {
+        crate::core::order::order(&power, &[(x.clone(), int(0))])?
+    };
+    let terms: Basic = crate::core::subs::subs(&expansion.terms, &v, &w)?;
+    if !terms.free_symbols().contains(x) {
+        return Ok(Some(add(&[terms, rest])?));
+    }
+    let series: Basic = crate::core::series::eval_nseries(&terms, x, n, logx, cdir)?;
+    Ok(Some(add(&[series, rest])?))
+}
+
+/// The leading term in `x` where the argument tends to 1, from the first
+/// terms of [`expansion_at_one`] (the logarithm and the constant for the
+/// excess 0; on the cut beyond 1 too); `None` when they are not known or
+/// vanish (`Hyper._leading_term_at_one`).
+pub(crate) fn leading_term_at_one(
+    e: &Basic,
+    x: &Basic,
+    logx: Option<&Basic>,
+    cdir: &Basic,
+) -> PolyResult<Option<Basic>> {
+    let s: Basic = excess(e)?;
+    let bound: Basic = if yes(&s, Predicate::nonnegative) {
+        Basic::one()
+    } else if yes(&s, Predicate::negative) {
+        let next: Basic = add(&[s.clone(), Basic::one()])?;
+        if yes(&next, Predicate::positive) {
+            int(0)
+        } else {
+            next
+        }
+    } else {
+        return Ok(None);
+    };
+    let Some(bound) = rational_of(&bound) else {
+        return Ok(None);
+    };
+    let v: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+    let Some(expansion) = expansion_at_one(e, &v, &bound)? else {
+        return Ok(None);
+    };
+    if yes(&expansion, Predicate::zero) {
+        return Ok(None);
+    }
+    let terms: Basic = crate::core::subs::subs(&expansion, &v, &sub(&Basic::one(), &e.args()[2])?)?;
+    if !terms.free_symbols().contains(x) {
+        return Ok(if crate::core::expr::is(&terms, Predicate::zero) != Some(false) {
+            None
+        } else {
+            Some(terms)
+        });
+    }
+    Ok(Some(crate::core::series::as_leading_term(
+        &terms,
+        std::slice::from_ref(x),
+        logx,
+        cdir,
+    )?))
 }

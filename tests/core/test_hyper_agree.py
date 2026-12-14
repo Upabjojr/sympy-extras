@@ -286,3 +286,96 @@ def test_appellf1_values(rust: Any) -> None:
             vr = rc.numeric_value(r, prec)
             ve = finite(numeric_value(e, prec + 200))
             assert vr is not None and ve is not None and close(vr, ve, prec), (e, prec, vr, ve)
+
+
+def _expansion_cases() -> list[tuple[tuple[Any, ...], tuple[Any, ...], Any]]:
+    """The Python work of 4b50039e and 17bc2dbc: ``Hyper.expansion_at_one``
+    (DLMF 15.8.4, 15.8.10 for a 2F1; the derivatives at 1, Bühring's
+    constant and the differential equation for ``p > 2``): parameters,
+    lower parameters, order."""
+    from sympy_extras.core import Integer, Rational as R
+    one, two = Integer(1), Integer(2)
+    return [
+        ((R(1, 2), R(1, 2)), (one,), Integer(2)), ((R(1, 3), R(1, 2)), (two,), Integer(2)),
+        ((one, one), (Integer(3),), Integer(3)), ((one, one), (R(3, 2),), one), ((R(1, 2), R(3, 2)), (one,), one),
+        ((R(-1, 2), R(1, 2)), (one,), two), ((R(1, 3), R(1, 4)), (R(1, 5),), one), ((R(5, 2), R(3, 2)), (two,), one),
+        ((R(1, 2), R(3, 2)), (R(5, 2),), two), ((R(-1, 2), R(1, 3)), (R(5, 6),), two), ((one, two), (two,), one),
+        ((R(1, 2), R(1, 2)), (one,), one), ((one, one, one), (two, two), R(1, 2)), ((one, one, one), (two, two), one),
+        ((one, one, one), (two, two), two), ((R(1, 3), R(1, 2), one), (two, R(5, 2)), Integer(3)),
+        ((R(1, 3), R(1, 2), one), (two, R(5, 2)), Integer(4)),
+        ((one, one, one, one), (R(3, 2), R(3, 2), one), one), ((one, one, one), (R(3, 2), R(3, 2)), one),
+        ((one, one, one, one), (R(4, 3), R(4, 3), R(4, 3)), one),
+        ((one, one, one), (two, two), Integer(3)), ((one, one, R(1, 2)), (R(3, 2), one), two),
+        ((R(1, 2), R(1, 3), one), (R(11, 6), two), Integer(4)), ((R(1, 2), one, R(3, 2)), (two, Integer(4)), Integer(5)),
+        ((two, R(3, 2), R(5, 2)), (Integer(3), two), one), ((R(1, 2), R(-1, 2), R(3, 2)), (R(-1, 2), one), one),
+        ((R(1, 2), R(1, 2), one), (R(4, 3), one), two), ((two, R(3, 2), R(2, 3)), (one, two), one),
+        ((R(1, 3), R(1, 2), one), (two, two), Integer(4)), ((R(1, 2), R(-1, 2), R(3, 2)), (R(-1, 3), R(11, 6)), two),
+        ((one, two, R(3, 2), two), (one, R(5, 2), R(3, 2)), one), ((one, one, R(1, 2)), (two, R(3, 2)), two),
+        ((one, one, one, one), (two, two, two), two), ((one, one, one, one), (two, two, two), Integer(3)),
+        ((one, one, R(3, 2), R(3, 2)), (two, R(5, 4), R(3, 4)), Integer(0)),
+        ((one, one, R(3, 2), R(3, 2)), (two, R(5, 4), R(3, 4)), one),
+    ]
+
+
+@pytest.mark.parametrize('i', range(36))
+def test_expansion_at_one_agree(i: int) -> None:
+    from sympy_extras.core import Symbol
+    from sympy_extras.functions.special.hyper import Hyper
+    rc = load("sympy_extras_rs.core")
+    ap, bq, order = _expansion_cases()[i]
+    w = Symbol('w')
+    node = Hyper(ap, bq, 1 - w)
+    py = str(node.expansion_at_one(w, order)).replace('None', 'NONE')
+    rs = str(rc.logic_call('hyper_expansion_at_one', [node, w, order]))
+    assert rs == py, (ap, bq, order)
+
+
+def test_frobenius_at_one_agree() -> None:
+    from sympy_extras.core import Integer, Rational as R, Symbol
+    from sympy_extras.functions.special._hyper_at_one import frobenius_at_one
+    from sympy_extras.core.containers import Tuple
+    rc = load("sympy_extras_rs.core")
+    w = Symbol('w')
+    one, two = Integer(1), Integer(2)
+    for ap, bq, order in [((one, one, R(3, 2), R(3, 2)), (two, R(5, 4), R(3, 4)), Integer(0)),
+                          ((one, one, one), (two, two), Integer(3)), ((one, one, one, one), (two, two, two), two)]:
+        found = frobenius_at_one(ap, bq, w, order)
+        py = 'NONE' if found is None else f'({found.terms}, {found.logarithmic})'
+        rs = str(rc.logic_call('hyper_frobenius_at_one', [Tuple(*ap), Tuple(*bq), w, order]))
+        assert rs == py, (ap, bq, order)
+
+
+def test_value_at_one_agree() -> None:
+    from sympy_extras.core import Integer, Rational as R
+    from sympy_extras.functions.special.hyper import Hyper
+    rc = load("sympy_extras_rs.core")
+    for node in [Hyper((1, 1), (3,), 1), Hyper((1, 1, 1), (2, 2), 1), Hyper((1, 1), (2,), 1), Hyper((1, 1), (3,), R(1, 2)),
+                 Hyper((Integer(1), Integer(1), R(1, 2)), (Integer(2), R(3, 2)), 1), Hyper((1, 1, 1, 1), (2, 2, 2), 1),
+                 Hyper((R(1, 3), R(1, 2)), (Integer(2),), 1)]:
+        py = str(node.value_at_one()).replace('None', 'NONE')
+        assert str(rc.logic_call('hyper_value_at_one', [node])) == py, node
+
+
+def test_waves_at_minus_infinity_agree() -> None:
+    """``Hyper.wave_at_minus_infinity`` and ``oscillation_at_minus_infinity``
+    (DLMF 16.11.8, 16.11.9), and ``behaviour_at_minus_infinity`` where the
+    waves lead (``None``)."""
+    from sympy_extras.core import Integer, Rational as R, Symbol
+    from sympy_extras.functions.special.hyper import Hyper
+    rc = load("sympy_extras_rs.core")
+    t = Symbol('t', positive=True)
+    half, third, quarter = R(1, 2), R(1, 3), R(1, 4)
+    for ap, bq in [((Integer(1),), (half, 3*half)), ((Integer(2),), (third, half)), ((), (R(7, 3),)),
+                   ((quarter,), (half, 3*quarter)), ((), (Integer(1), Integer(1))), ((half,), (third, Integer(1), R(5, 4))),
+                   ((third,), (5*quarter, Integer(2))), ((Integer(1), Integer(2)), (5*half,)), ((), (half,)),
+                   ((3*half, half), (half,)), ((third, R(1, 5)), (R(1, 7),))]:
+        node = Hyper(ap, bq, -t)
+        for name, method in [('hyper_wave_at_minus_infinity', node.wave_at_minus_infinity),
+                             ('hyper_oscillation_at_minus_infinity', node.oscillation_at_minus_infinity),
+                             ('hyper_behaviour_at_minus_infinity', node.behaviour_at_minus_infinity)]:
+            py = str(method(t)).replace('None', 'NONE')
+            assert str(rc.logic_call(name, [node, t])) == py, (name, ap, bq)
+
+
+def test_expansion_cases_count() -> None:
+    assert len(_expansion_cases()) == 36
