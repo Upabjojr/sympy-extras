@@ -176,7 +176,7 @@ from sympy_extras.simplify.powsimp import powdenest
 from sympy_extras.simplify.simplify import nsimplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
-from .antiderivative import real_candidates, singularities
+from .antiderivative import at_fixed_parameters, real_candidates, singularities
 from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
                          with_symbol_facts)
 from .integral import Integral, is_unevaluated
@@ -6341,6 +6341,10 @@ def _candidate_points(found: Set, x: Symbol, a: Expr, b: Expr) -> Optional[list[
         intervals = [part for part in found.args if isinstance(part, Interval)]
         if len(finite) == 1 and len(intervals) == 1:
             found = finite[0]
+    if at_fixed_parameters(found, x):
+        # (the case of the solver in which the leading coefficient vanishes: the candidates are those
+        # of the other values of the parameters)
+        return []
     if isinstance(found, ConditionSet) and x not in found.condition.free_symbols:
         return _candidate_points(found.base_set, x, a, b)
     if isinstance(found, ConditionSet) and isinstance(found.base_set, FiniteSet) \

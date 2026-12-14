@@ -4210,7 +4210,9 @@ remove public functions. Breaking changes are listed here when they happen.
   under the inequation: `solve(a*x - b, x, x > 0)` was
   `ConditionSet(x, Eq(im(b/a), 0) & (re(b/a) > 0), {b/a})` and is
   `Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Interval.open(0, oo)),
-  ConditionSet(x, a*b > 0, {b/a}))`; `solve(a*x**2 + b*x + 1, x,
+  ConditionSet(x, Ne(a, 0) & Eq(im(b/a), 0) & (re(b/a) > 0), {b/a}))`
+  (with `domain=Reals`: `ConditionSet(x, a*b > 0, {b/a})` beside the
+  same case); `solve(a*x**2 + b*x + 1, x,
   domain=Reals)` gains `ConditionSet(x, Eq(a, 0) & Ne(b, 0), {-1/b})`
   beside the roots under `Ne(a, 0) & (-4*a + b**2 >= 0)`, and
   `solve(a*x**2 + x + 1, x, domain=Reals)` gains `ConditionSet(x,
@@ -4220,7 +4222,11 @@ remove public functions. Breaking changes are listed here when they happen.
   With `cases=True` a statement on the unknown which mentions another
   parameter was ignored (`solve(x**2 - a, x, x > b, domain=Reals,
   cases=True)` was the answer without `x > b`): its parameters are
-  parameters of the cylindrical cases. Audit: 17 forms at 510 rational
+  parameters of the cylindrical cases. A solution for every value of
+  the parameters stays under no condition (`{0}` for `a*x**2 - x`).
+  The zeros which the integrals place against their range
+  (`integrals.antiderivative.real_candidates`) are those of the generic
+  case, as before (`at_fixed_parameters`). Audit: 17 forms at 510 rational
   values of the parameters (among them the points with `a = 0`, a
   vanishing discriminant, a root equal to the bound) against SymPy's
   `solveset` over the reals, no disagreement

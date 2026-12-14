@@ -114,7 +114,7 @@ from sympy_extras.simplify.powsimp import powsimp
 from .conditions import ConditionalValue, _items, sample_values
 
 __all__ = ['AntiderivativeStep', 'antiderivative', 'elementary_antiderivative', 'elementary_polynomial', 'quick_shape', 'by_parts_shape',
-           'singularities', 'real_candidates', 'discontinuities', 'antiderivative_integral', 'one_sided_limit', 'continuous_at', 'cancelled_logarithms', 'select_branch',
+           'singularities', 'real_candidates', 'at_fixed_parameters', 'discontinuities', 'antiderivative_integral', 'one_sided_limit', 'continuous_at', 'cancelled_logarithms', 'select_branch',
            'generic_antiderivative',
            'real_logarithms', 'principal_value_integral', 'finite_part_integral']
 
@@ -558,6 +558,21 @@ def _real_zeros(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Expr]
     return real_candidates(zeros, x)
 
 
+def at_fixed_parameters(zeros: Set, x: Symbol) -> bool:
+    """Whether a part of a set of zeros is the case of the solver at
+    values of the parameters which an equation fixes: ``ConditionSet(x,
+    Eq(a, 0) & Eq(b, 0), Reals)`` beside ``b/a`` for the zeros of ``a*x
+    - b``, ``ConditionSet(x, Eq(a, 0), {-1})`` beside the two roots of
+    ``a*x**2 + x + 1`` (the case in which the leading coefficient
+    vanishes, which the solver gives over the reals). The candidates to
+    place against a range are those of the other values of the
+    parameters: such a part gives none (the statement that a solution
+    is real, ``Eq(im(...), 0)``, is no such equation)."""
+    if not isinstance(zeros, ConditionSet) or x in zeros.condition.free_symbols:
+        return False
+    return any(isinstance(c, Eq) and not c.atoms(Application) for c in And.make_args(zeros.condition))
+
+
 def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
     """The candidates for the real elements of a set of solutions of the
     native ``solve`` over the reals: the points of a finite set, those of
@@ -566,8 +581,9 @@ def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
     are real numbers, or satisfy the statements on the unknown, at some
     values of the parameters only: ``sqrt(a)`` under ``a >= 0`` for
     ``x**2 = a``, ``c`` under ``(c > 0) & (c < 1)`` for ``x = c`` on
-    ``(0, 1)``), and those of the parts of a union; ``None`` for
-    another set. The callers place the candidates against the range, or
+    ``(0, 1)``), and those of the parts of a union (none for a part
+    at fixed values of the parameters, :func:`at_fixed_parameters`);
+    ``None`` for another set. The callers place the candidates against the range, or
     drop those which are not real for real parameters.
 
     >>> from sympy_extras.core import Symbol
@@ -578,7 +594,7 @@ def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
     >>> real_candidates(solve(x**2 - a, x, None, domain=Reals), x)
     [-sqrt(a), sqrt(a)]
     """
-    if zeros is EmptySet:
+    if zeros is EmptySet or at_fixed_parameters(zeros, x):
         return []
     if isinstance(zeros, FiniteSet):
         return [as_expr(p) for p in zeros.args]

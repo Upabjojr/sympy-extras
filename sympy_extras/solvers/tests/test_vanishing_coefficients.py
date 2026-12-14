@@ -22,10 +22,11 @@ from fractions import Fraction
 from typing import Callable, Optional, Sequence
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, and_
-from sympy_extras.core.relational import eq
+from sympy_extras.core.relational import Ne, eq
+from sympy_extras.functions import Im, Re
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Interval, RealsClass, Set, finite_set, interval, union
@@ -184,3 +185,36 @@ def test_the_cases_read_the_parameter_of_a_statement() -> None:
     found = solve(x**2 - a, x, x > b, domain=Reals, cases=True)
     assert found.has(b), found
     _check(found, a, b, lambda u, v: (-u, Fraction(0), Fraction(1)), '>', lambda u, v: v, nonnegative)
+
+
+def test_a_solution_at_every_value_of_the_parameters_is_under_no_condition() -> None:
+    # solve(a*x**2 - x, x, domain=Reals) was Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, Ne(a, 0),
+    # {0}), ConditionSet(x, Ne(a, 0), {1/a})) with the case of the vanishing coefficient: 0 is a solution
+    # in both cases
+    assert solve(a*x**2 - x, x, domain=Reals) == union(condition_set(x, Ne(a, 0), finite_set(1/a)), finite_set(0))
+    found = solve(a*x**3 - x, x, domain=Reals)
+    assert found == union(condition_set(x, a > 0, finite_set(-sqrt(1/a), sqrt(1/a))), finite_set(0))
+    assert solve((a - 1)*x**2 - x*(x - 1)*a, x, domain=Reals) == finite_set(0, a)
+    # a real unknown without a domain, as the regions of the integrals solve for a parameter
+    p, real = Symbol('p', real=True), Symbol('t', real=True)
+    assert solve(eq(real*p**2 - p, 0), p) == union(condition_set(p, Ne(real, 0), finite_set(1/real)), finite_set(0))
+    # an inequation which the conditions imply is not repeated
+    assert solve(a*x**2 - x, x, x >= 0) == union(
+        condition_set(x, and_(eq(Im(a), 0), Re(a) > 0), finite_set(1/a)), finite_set(0))
+
+
+def test_the_candidates_of_the_integrals_are_those_of_the_generic_case() -> None:
+    # the zeros which the definite integrals place against their range are read from these sets: the
+    # case of the vanishing coefficient (every point of the range at a = b = 0, -1 at a = 0) is no
+    # candidate at the other values of the parameters, and without it the sets were not read at all
+    from sympy_extras.integrals.antiderivative import at_fixed_parameters, real_candidates
+    from sympy_extras.integrals.definite import _candidate_points
+    found = solve(r*x - s, x, [x > 0, x < 1], domain=Reals)
+    assert any(isinstance(part, ConditionSet) and at_fixed_parameters(part, x) for part in found.args)
+    assert real_candidates(found, x) == [s/r]
+    assert _candidate_points(found, x, Integer(0), Integer(1)) == [s/r]
+    found = solve(r*x**2 + x + 1, x, domain=Reals)
+    listed = real_candidates(found, x)
+    assert listed is not None and len(listed) == 2 and Integer(-1) not in listed
+    # (the statement that a solution is real is no value of a parameter)
+    assert not at_fixed_parameters(condition_set(x, eq(Im(a), 0), finite_set(a)), x)

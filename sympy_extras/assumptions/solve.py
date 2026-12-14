@@ -685,19 +685,7 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
         # (an inequation which the other statements imply is not written: Ne(a, 0) beside re(a) > 0)
         if isinstance(found, And) and c in found.args:
             rest = and_(*[to_boolean(other) for other in found.args if other != c])
-            # (a parameter which the statements make real, Eq(im(a), 0), as a real symbol)
-            as_real: dict[Basic, Basic] = {}
-            for other in conjuncts(rest):
-                if isinstance(other, Eq) and other.rhs == 0 and isinstance(other.lhs, Im) \
-                        and isinstance(other.lhs.args[0], Symbol):
-                    stand_in = Dummy(other.lhs.args[0].name, real=True)
-                    as_real.update({Re(other.lhs.args[0]): stand_in, other.lhs: Integer(0), other.lhs.args[0]: stand_in})
-            try:
-                implied = _evaluate(normalize(to_boolean(c._xreplace_evaluated(as_real))),
-                                    Facts([to_boolean(rest._xreplace_evaluated(as_real))])) is True
-            except (TypeError, ValueError):
-                implied = False
-            if implied:
+            if _implied(c, rest, []):
                 found = rest
     found = to_boolean(found._xreplace_evaluated(back))
     if found is true or found is false:
@@ -707,6 +695,24 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
     if decided is not None:
         return true if decided else false
     return found
+
+
+def _implied(c: Boolean, rest: Boolean, known: Sequence[Boolean]) -> bool:
+    """Whether the statements ``rest`` (and the ``known`` ones) imply the
+    statement ``c`` on the parameters, a parameter which they make real
+    (``Eq(im(a), 0)``) taken as a real symbol: ``Ne(a, 0)`` beside
+    ``Eq(im(a), 0) & (re(a) > 0)``."""
+    as_real: dict[Basic, Basic] = {}
+    for other in conjuncts(rest):
+        if isinstance(other, Eq) and other.rhs == 0 and isinstance(other.lhs, Im) \
+                and isinstance(other.lhs.args[0], Symbol):
+            stand_in = Dummy(other.lhs.args[0].name, real=True)
+            as_real.update({Re(other.lhs.args[0]): stand_in, other.lhs: Integer(0), other.lhs.args[0]: stand_in})
+    try:
+        return _evaluate(normalize(to_boolean(c._xreplace_evaluated(as_real))),
+                         Facts([to_boolean(rest._xreplace_evaluated(as_real))] + list(known))) is True
+    except (TypeError, ValueError):
+        return False
 
 
 def _signed_stand_ins(symbols: set[Symbol], facts: Facts) -> tuple[dict[Basic, Basic], dict[Basic, Basic]]:
@@ -2334,10 +2340,7 @@ def _where_nonzero(x: Symbol, leading: Expr, solutions: Set, facts: Facts) -> Se
             said.append(c)
         rest = and_(*said)
         known = [c for c in facts.conjuncts if x not in c.free_symbols]
-        try:
-            implied = rest is not true and _evaluate(normalize(nonzero), Facts([rest] + known)) is True
-        except ValueError:
-            implied = False
+        implied = rest is not true and _implied(nonzero, rest, known)
         return _joined(x, rest if implied else and_(nonzero, rest), solutions.base_set, facts)
     return condition_set(x, nonzero, solutions)
 
@@ -2378,7 +2381,8 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
     if nonzero is true or _evaluate(nonzero, facts) is True:
         return None
     statements = list(facts.conjuncts)
-    pieces: list[Set] = [_where_nonzero(x, leading, _univariate(formula, x, facts, domain), facts)]
+    generic = _univariate(formula, x, facts, domain)
+    pieces: list[Set] = [_where_nonzero(x, leading, generic, facts)]
     pinned = _pinned_parameter(leading)
     lower: Boolean
     if pinned is not None:
@@ -2398,7 +2402,21 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
         # (an equation between the parameters alone: every real number of the statements, where it holds)
         pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
     else:
-        pieces.append(_joined(x, _tidied(where, facts), solve(lower, x, statements, domain), facts))
+        degenerate = solve(lower, x, statements, domain)
+        # a solution for every value of the parameters, with the coefficient zero or not, is under no
+        # condition: {0} for a*x**2 - x, not {0} under Eq(a, 0) beside {0} under Ne(a, 0)
+        plain = [part for part in (generic.sets if isinstance(generic, SetUnion) else (generic,))
+                 if isinstance(part, FiniteSet)]
+        always = [e for part in plain for e in part.elements
+                  if isinstance(degenerate, FiniteSet) and e in degenerate.elements
+                  and not e.free_symbols & leading.free_symbols]
+        if always and isinstance(degenerate, FiniteSet):
+            kept: list[Set] = [part for part in (generic.sets if isinstance(generic, SetUnion) else (generic,))
+                               if isinstance(part, Set) and not isinstance(part, FiniteSet)]
+            kept.extend(finite_set(*[e for e in part.elements if e not in always]) for part in plain)
+            pieces = [finite_set(*always), _where_nonzero(x, leading, union(*kept), facts)]
+            degenerate = finite_set(*[e for e in degenerate.elements if e not in always])
+        pieces.append(_joined(x, _tidied(where, facts), degenerate, facts))
     return union(*pieces)
 
 
