@@ -56,7 +56,7 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import diff, expand
+from sympy_extras.core.function import DefinedFunction, diff, expand
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
@@ -514,6 +514,31 @@ def _vanishes(e: Expr, sample: Sample) -> Optional[bool]:
         return bool(abs(number) < mpmath.mpf(10)**(-20))
 
 
+def _zero_argument(node: Log, x: Symbol, point: Expr, sample: Sample) -> bool:
+    """Whether the argument of the logarithm, a polynomial in ``x`` or
+    its absolute value, is zero at ``x = point``."""
+    argument = node.args[0]
+    inner = argument.args[0] if isinstance(argument, Abs) else argument
+    return isinstance(inner, Expr) and inner.is_polynomial(x) is True \
+        and _vanishes(inner.subs(x, point), sample) is True
+
+
+def _vanishes_with_derivative(R: Expr, x: Symbol, point: Expr, sample: Sample) -> bool:
+    """Whether ``R``, built from rational functions, logarithms and
+    polylogarithms, is zero at ``x = point`` and has a finite derivative
+    there, both written without a singularity: ``R = O(x - point)``."""
+    if R.atoms(DefinedFunction) - R.atoms(Log, PolyLog):
+        return False
+    try:
+        value = R.subs(x, point)
+        slope = diff(R, x).subs(x, point)
+    except (ZeroDivisionError, ValueError, TypeError):
+        return False
+    if value.has(nan, zoo, oo, -oo) or slope.has(nan, zoo, oo, -oo):
+        return False
+    return _vanishes(value, sample) is True
+
+
 def _deflated(D: Expr, x: Symbol, point: Expr) -> Optional[Expr]:
     """``D/(x - point)`` at ``x = point`` for a polynomial ``D`` in ``x``
     which vanishes there: the value of the quotient of Horner's scheme,
@@ -724,6 +749,9 @@ def limit_at_point(F: Expr, x: Symbol, point: Expr, direction: str, sample: Samp
                 constant = constant + term
                 continue
             special = [factor for factor in Mul.make_args(term) if isinstance(factor, Log) and factor.has(x)]
+            if len(special) > 1:
+                # (the logarithms at a zero of their arguments)
+                special = [node for node in special if _zero_argument(node, x, point, sample)]
             if len(special) == 1:
                 node = special[0]
                 argument = node.args[0]
@@ -731,6 +759,12 @@ def limit_at_point(F: Expr, x: Symbol, point: Expr, direction: str, sample: Samp
                 inner = argument.args[0] if absolute else argument
                 if isinstance(inner, Expr) and inner.is_polynomial(x) and _vanishes(inner.subs(x, point), sample):
                     R = term / node
+                    if not R.is_rational_function(x) and _vanishes_with_derivative(R, x, point, sample):
+                        # a factor which is zero at the point and has a
+                        # derivative there is O(h), and h*log(h) tends to 0
+                        # (log(L)*log(1 - L/c) beside polylog(2, L/c), the
+                        # antiderivative of log(L)/(x - r), at a zero of L)
+                        continue
                     slope = _deflated(inner, x, point)
                     if slope is None or not R.is_rational_function(x) or _vanishes(slope, sample) is not False:
                         return None

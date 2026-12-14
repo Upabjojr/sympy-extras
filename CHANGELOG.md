@@ -4152,6 +4152,21 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `definite_integral(log(a*t + 1)/(t + 1), (t, 0, 1))` with a real `a`
+  has its value, `log(2)*log(1 - a) + polylog(2, a/(a - 1)) - polylog(2,
+  2*a/(a - 1))` for `a < 1` (complex for `a < -1`, where the logarithm
+  has its zero in the range), `log(2)**2/2` at `a = 1` and
+  `log(2*a/(a - 1))*log(a + 1) + polylog(2, (-a - 1)/(a - 1)) -
+  polylog(2, -1/(a - 1))` for `a > 1`, in eight seconds: it came back
+  unevaluated after thirty-five. The limits of the antiderivative in
+  dilogarithms at the zero of the logarithm, where the argument of the
+  dilogarithm is the branch point 1, were not found in the time of a
+  step, four times over, and the cell `a < -1` took the time of all the
+  cells. `logarithmic.limit_at_point` takes the logarithm at its zero
+  among several, and a factor beside it which vanishes there with a
+  finite derivative (`log(L)*log(1 - L/c)`); the driver uses it for the
+  antiderivatives in polylogarithms.
+
 - `definite_integral`: **the polylogarithms of an antiderivative have
   their limits at infinity** (`logarithmic.limit_at_infinity` expands the
   dilogarithms and trilogarithms of polynomials by the inversion

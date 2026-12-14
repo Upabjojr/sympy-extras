@@ -42,7 +42,7 @@ from sympy_extras.integrals.antiderivative import antiderivative, one_sided_limi
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.indefinite import indefinite_integral, is_antiderivative, verified_antiderivative
 from sympy_extras.integrals.integral import Integral
-from sympy_extras.integrals.logarithmic import limit_at_infinity, logarithm_power_times_rational
+from sympy_extras.integrals.logarithmic import limit_at_infinity, limit_at_point, logarithm_power_times_rational
 from sympy_extras.integrals.marichev import principal_polylogarithms
 from sympy_extras.polys.polytools import cancel
 
@@ -348,3 +348,31 @@ def test_logarithm_over_linear_factors_on_a_half_line_without_parameters() -> No
     # (complex coefficients, where a lower term chooses the side of a cut, are left to the limits)
     assert one_sided_limit(polylog(2, -t), t, oo, '-') in (None, -oo)
 
+
+def test_logarithm_with_a_parameter_in_its_slope_over_a_linear_factor() -> None:
+    # the bug: log(a*t + 1)/(t + 1) over (0, 1) came back unevaluated
+    # after thirty-five seconds (with the case a = 0 alone): in the cell
+    # a < -1 the limits of the antiderivative log(s + 2)*log(t + 1) -
+    # polylog(2, (s + 1)*(t + 1)/(s + 2)) at the zero 1/(s + 1) of the
+    # logarithm, where the argument of the dilogarithm is 1, were not
+    # found in the time of a step, four times over, and the other cells
+    # were not reached
+    s = Symbol('s', positive=True)
+    F = log(s + 2)*log(t + 1) - polylog(2, (s*t + s + t + 1)/(s + 2))
+    for direction in ('+', '-'):
+        assert limit_at_point(F, t, 1/(s + 1), direction) == log(1 + 1/(s + 1))*log(s + 2) - pi**2/6
+    # a logarithm at its zero beside a factor which vanishes there
+    G = log(t)*log(1 + t) + polylog(2, -t)
+    assert limit_at_point(G, t, Integer(0), '+') == 0
+    assert limit_at_point(log(t)*log(2 + t), t, Integer(0), '+') is None
+    started = clock()
+    found = definite_integral(log(a*t + 1)/(t + 1), (t, 0, 1))
+    spent = (clock() - started)/settings.time_scale
+    assert isinstance(found, Piecewise), found
+    for point in (Integer(-3), Rational(-3, 2), Integer(-1), Rational(-1, 2), Rational(-1, 10), Integer(0),
+                  Rational(1, 10), Rational(1, 2), Integer(1), Rational(3, 2), Integer(3)):
+        number = _float(point)
+        breaks = [0, 1] if number >= -1 else [0, -1/number, 1]
+        expected = complex(mpmath.quad(lambda u: mpmath.log(number*u + 1)/(u + 1), breaks))
+        _close(_value_at(found, point), expected, (found, point))
+    assert settings.timeout is None or spent < settings.timeout/2, spent

@@ -160,7 +160,7 @@ from sympy_extras.functions.special.elliptic_integrals import EllipticE, Ellipti
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
-from sympy_extras.functions.special.zeta_functions import Zeta, stieltjes
+from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
 from sympy_extras.polys.complexrootof import real_roots
@@ -3018,9 +3018,16 @@ def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assum
         structural = limit_at_infinity(F, x, sample)
         if structural is not None and not structural.has(nan, zoo, oo, -oo):
             return structural
-    if sample is not None and point not in (oo, -oo):
+    if (sample is not None or F.has(PolyLog)) and point not in (oo, -oo):
         # logarithms which cancel at a zero of their polynomials: at a
-        # singular point inside the range (sqrt(a) for log(t**2 - a)*R)
+        # singular point inside the range (sqrt(a) for log(t**2 - a)*R);
+        # and the antiderivatives in polylogarithms, at a point where an
+        # argument reaches the branch point 1 or a logarithm beside a
+        # vanishing factor its zero (the bug: the limits of log(s +
+        # 2)*log(t + 1) - polylog(2, (s + 1)*(t + 1)/(s + 2)) at t = 1/(s
+        # + 1) were not found in the time of a step, four times over,
+        # the cell a < -1 of log(a*t + 1)/(t + 1) over (0, 1) took the
+        # time of all the cells, and the integral came back unevaluated)
         from .logarithmic import limit_at_point
         structural = limit_at_point(F, x, point, direction, sample)
         if structural is not None and not structural.has(nan, zoo, oo, -oo):
