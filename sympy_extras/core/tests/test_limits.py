@@ -888,8 +888,8 @@ def test_kummer_function_with_a_noninteger_upper_parameter_and_both_arguments_mo
         found = limit(hyper((Rational(5, 2),), (x,), x + shift*sqrt(x))/x**Rational(5, 4), x, oo)
         assert not isinstance(found, Limit) and not found.has(x)
         assert close(found, [kummer(mpmath.mpf(5)/2, v, v + shift*mpmath.sqrt(v))/v**1.25 for v in points])
-    # (a negative upper parameter is not covered by the integral: the limit stays)
-    assert isinstance(limit(hyper((-third,), (x,), x), x, oo), Limit)
+    # (a negative upper parameter which is not an integer: see the test below)
+    assert limit(hyper((-third,), (x,), x), x, oo) == 0
 
 
 def test_a_sum_which_vanishes_identically_is_not_expanded() -> None:
@@ -944,3 +944,109 @@ def test_tail_of_a_regularised_incomplete_gamma_function_is_fast() -> None:
     v = mpmath.mpf(4000)
     near = mpmath.sqrt(v)*mpmath.exp(v*(1 - mpmath.log(2)))*mpmath.gammainc(v, 2*v, regularized=True)
     assert abs(near - 1/mpmath.sqrt(2*mpmath.pi)) < 1e-3
+
+
+def test_hurwitz_zeta_where_its_second_argument_tends_to_a_nonpositive_integer() -> None:
+    # limit(zeta(2, x), x, 0, '+') stayed a Limit: zeta(s, a) = sum((a + k)**(-s), k = 0 ... n) + zeta(s, a + n
+    # + 1) (DLMF 25.11.3) has the singular term (a + n)**(-s) apart where a tends to -n
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi
+    from sympy_extras.core.coreerrors import UnknownSignError
+    from sympy_extras.functions import zeta
+    from sympy.testing.pytest import raises
+    x = Symbol('x')
+    half = Rational(1, 2)
+    assert limit(zeta(2, x), x, 0, '+') == oo and limit(zeta(2, x), x, 0, '-') == oo
+    assert limit(zeta(3, x), x, 0, '+') == oo and limit(zeta(3, x), x, 0, '-') == -oo
+    assert limit(zeta(half, x), x, 0, '+') == oo
+    assert limit(x**2*zeta(2, x), x, 0, '+') == 1 and limit(x**Rational(3, 2)*zeta(Rational(3, 2), x), x, 0, '+') == 1
+    assert limit(zeta(2, x) - 1/x**2, x, 0, '+') == pi**2/6
+    assert limit((zeta(2, x) - 1/x**2 - pi**2/6)/x, x, 0, '+') == -2*zeta(3)
+    assert limit(zeta(2, x), x, -1, '+') == oo and limit(zeta(3, x), x, -2, '-') == -oo
+    assert limit(zeta(2, x) - 1/(x + 1)**2, x, -1, '+') == 1 + pi**2/6
+    assert limit(zeta(2, x**2), x, 0, '+') == oo
+    # no singular term for re(s) < 0, and none away from the non-positive integers
+    assert limit(zeta(-half, x), x, 0, '+') == zeta(-half)
+    assert limit(zeta(2, x), x, half, '+') == zeta(2, half)
+    # zeta(1, a) is infinite whatever a: the position of the order with respect to 1 is asked for
+    raises(UnknownSignError, lambda: limit(zeta(Symbol('s'), x), x, 0, '+'))
+    mpmath.mp.dps = 50
+    try:
+        h = mpmath.mpf(10)**-12
+        assert mpmath.zeta(2, h) > 10**23 and mpmath.zeta(2, -h) > 10**23 and mpmath.zeta(3, -h) < -10**35
+        assert abs(mpmath.zeta(2, h)*h**2 - 1) < 1e-20
+        assert abs(mpmath.zeta(2, h) - 1/h**2 - mpmath.pi**2/6) < 1e-11
+        assert abs((mpmath.zeta(2, h) - 1/h**2 - mpmath.pi**2/6)/h + 2*mpmath.zeta(3)) < 1e-10
+        assert abs(mpmath.zeta(2, -1 + h) - 1/h**2 - 1 - mpmath.pi**2/6) < 1e-11
+        assert mpmath.zeta(3, -2 - h) < -10**35
+        assert abs(mpmath.zeta(-0.5, h) - mpmath.zeta(-0.5)) < 1e-5
+    finally:
+        mpmath.mp.dps = 15
+
+
+def test_kummer_function_with_a_negative_noninteger_upper_parameter_and_both_arguments_moving() -> None:
+    # limit(hyper((-1/3,), (x,), x), x, oo) stayed a Limit: the three equivalents of a positive parameter are
+    # analytic in it and hold for a negative one which is not an integer (the contiguous relation carries
+    # them down); against mpmath.hyp1f1 at x = 100 ... 25600
+    import mpmath
+    from sympy_extras.core import Rational, oo, pi, sqrt
+    from sympy_extras.functions import exp, gamma, hyper, log
+    x = Symbol('x')
+    points = [mpmath.mpf(v) for v in (100, 400, 1600, 6400, 25600)]
+
+    def values(top: Rational, bottom: Expr, argument: Expr, norm: Expr) -> list[mpmath.mpf]:
+        found: list[mpmath.mpf] = []
+        for v in points:
+            at = {x: Integer(int(v))}
+            b, w = mpmath.mpf(str(bottom.subs(at).evalf(30))), mpmath.mpf(str(argument.subs(at).evalf(30)))
+            scale = mpmath.mpf(str(norm.subs(at).evalf(30)))
+            found.append(mpmath.hyp1f1(mpmath.mpf(top.p)/top.q, b, w, maxterms=10**7)/scale)
+        return found
+
+    def close(found: Expr, numbers: list[mpmath.mpf]) -> bool:
+        exact = mpmath.mpf(str(found.evalf(20)))
+        errors = [abs(value - exact) for value in numbers]
+        return all(later < earlier for earlier, later in zip(errors, errors[1:])) and errors[-1] < 0.05*abs(exact)
+
+    mpmath.mp.dps = 30
+    try:
+        for top in (Rational(-1, 3), Rational(-3, 2), Rational(-7, 4)):
+            # sigma = 0 and finite
+            norm = x**(top/2)
+            found = limit(hyper((top,), (x,), x)/norm, x, oo)
+            assert found == 2**(top/2 - 1)*gamma(top/2)/gamma(top)
+            assert close(found, values(top, x, x, norm))
+            assert limit(hyper((top,), (x,), x), x, oo) == 0
+            assert limit(hyper((top,), (x + 1,), x)/norm, x, oo) == found
+            for argument in (x + sqrt(x), x - 2*sqrt(x)):
+                found = limit(hyper((top,), (x,), argument)/norm, x, oo)
+                assert not isinstance(found, Limit) and close(found, values(top, x, argument, norm))
+            # sigma = -oo
+            assert limit(hyper((top,), (2*x,), x), x, oo) == 2**top
+            assert close(2**top, values(top, 2*x, x, Integer(1)))
+            # sigma = +oo: the maximum inside, with the sign of 1/gamma(a)
+            beta = x - top - 1
+            norm = x**top*(1 - x/(2*x))**(top - 1)*exp(2*x - beta + beta*log(beta/(2*x)))*sqrt(x)/(2*x)
+            found = limit(hyper((top,), (x,), 2*x)/norm, x, oo)
+            assert found == sqrt(2*pi)/gamma(top)
+            assert close(found, values(top, x, 2*x, norm))
+            sign = 1 if mpmath.gamma(mpmath.mpf(top.p)/top.q) > 0 else -1
+            assert limit(hyper((top,), (x,), 2*x), x, oo) == sign*oo
+            assert all(sign*value > 10**9 for value in values(top, x, 2*x, Integer(1)))
+    finally:
+        mpmath.mp.dps = 15
+
+
+def test_the_sign_of_a_constant_gamma_function_of_a_negative_number() -> None:
+    # limit(exp(x)*gamma(-1/3), x, oo) was oo (SymPy 1.14 too): the constant was rewritten exp(loggamma(-1/3))
+    # for Gruntz's algorithm, where an exponential counts as positive; gamma(-1/3) = -4.06
+    import mpmath
+    from sympy_extras.core import Rational, oo
+    from sympy_extras.functions import exp, gamma
+    x = Symbol('x')
+    third = Rational(1, 3)
+    assert mpmath.gamma(-mpmath.mpf(1)/3) < -4 and mpmath.gamma(-mpmath.mpf(4)/3) > 3
+    assert limit(exp(x)*gamma(-third), x, oo) == -oo and limit(exp(x)/gamma(-third), x, oo) == -oo
+    assert limit(exp(x)*gamma(-4*third), x, oo) == oo and limit(exp(x)*gamma(third), x, oo) == oo
+    assert limit(exp(-x)*gamma(-third), x, oo) == 0
+    assert limit(exp(x)*gamma(Symbol('p', positive=True)), x, oo) == oo

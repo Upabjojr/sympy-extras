@@ -173,13 +173,49 @@ class Zeta(DefinedFunction):
             return None
         return sub(s, ONE)
 
+    def _without_singular_terms(self, x: Symbol, cdir: Expr) -> Optional[Expr]:
+        """``zeta(s, a)`` written ``sum((a + k)**(-s), k = 0 ... n) +
+        zeta(s, a + n + 1)`` when ``a`` depends on ``x`` and tends to a
+        non-positive integer ``-n`` at ``x = 0`` while ``s`` does not
+        depend on it (DLMF 25.11.3): the term ``(a + n)**(-s)`` is
+        singular there for ``re(s) > 0``, the rest is regular. ``None``
+        otherwise."""
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        if len(self._args) < 2:
+            return None
+        s, a = self._args[0], self._args[1]
+        if x in s.free_symbols or x not in a.free_symbols:
+            return None
+        at = a.subs(x, ZERO)
+        if isinstance(at, NaN):
+            try:
+                at = limit(a, x, ZERO, '-' if cdir.is_negative is True else '+')
+            except (NotImplementedError, ValueError, PoleError):
+                return None
+        n = _int(at)
+        if n is None or n > 0 or n < -64:
+            return None
+        if sub(s, ONE).is_zero is not False:
+            # zeta(1, a) is infinite whatever a: the cases are made from the sign (as for x**s at 0)
+            from sympy_extras.core.coreerrors import UnknownSignError
+            raise UnknownSignError('Not sure of sign of %s' % (sub(s, ONE),))
+        terms: list[Expr] = [pow(add(a, Integer(k)), mul(Integer(-1), s)) for k in range(-n + 1)]
+        return add(*terms, Zeta(s, add(a, Integer(1 - n))))
+
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         """SymPy's rule, but at the pole ``s = 1``: the leading term of
         ``1/(s - 1)`` (the limit of ``zeta(x)`` at 1 was ``zoo`` from
-        either side, and that of ``(x - 1)*zeta(x)`` was not found)."""
+        either side, and that of ``(x - 1)*zeta(x)`` was not found), and
+        where ``a`` tends to a non-positive integer: the terms ``(a +
+        k)**(-s)`` apart (the limit of ``zeta(2, x)`` at 0 stayed
+        unevaluated)."""
         distance = self._pole_distance(x, cdir)
         if distance is not None:
             return pow(distance, Integer(-1)).as_leading_term(x, logx=logx, cdir=cdir)
+        shifted = self._without_singular_terms(x, cdir)
+        if shifted is not None:
+            return shifted.as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -191,6 +227,9 @@ class Zeta(DefinedFunction):
         from sympy_extras.functions.special.gamma_functions import digamma
         distance = self._pole_distance(x, cdir)
         if distance is None:
+            shifted = self._without_singular_terms(x, cdir)
+            if shifted is not None:
+                return shifted._eval_nseries(x, n, logx, cdir)
             return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
         a: Expr = self._args[1] if len(self._args) > 1 else ONE
         try:
@@ -223,6 +262,9 @@ class Zeta(DefinedFunction):
         pole = sub(self.args[0], ONE).is_zero
         if pole is not None:
             facts['finite'] = not pole
+        # a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
+        if sub(self.args[0], ONE).is_positive is True and (len(self.args) == 1 or self.args[1].is_positive is True):
+            facts['positive'] = True
         return facts
 
 

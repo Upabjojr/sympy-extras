@@ -276,6 +276,10 @@ def _tractable_special(e: Expr, args: tuple[Basic, ...], limitvar: Optional[Symb
 
     if isinstance(e, Gamma) and isinstance(args[0], Expr):
         # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:gamma._eval_rewrite_as_tractable
+        if limitvar is not None and not args[0].has(limitvar) and args[0].is_positive is not True:
+            # (not in SymPy: a constant gamma(-1/3) became exp(loggamma(-1/3)), an exponential, which counts
+            # as positive, and limit(exp(x)*gamma(-1/3), x, oo) was oo; SymPy 1.14 too, sympy-extras#25)
+            return e._evaluated(args)
         return exp(loggamma(args[0]))
     if isinstance(e, (RisingFactorial, FallingFactorial)) and isinstance(args[0], Expr) \
             and isinstance(args[1], Expr):

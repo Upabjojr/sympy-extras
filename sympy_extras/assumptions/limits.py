@@ -115,6 +115,64 @@ def _abstract(expr: Expr, facts: Facts, x: Symbol) -> tuple[Expr, dict[Basic, Ba
     return _replaced(expr, forward), back
 
 
+def _pinned(expr: Expr, facts: Facts, x: Symbol, dependency: Expr) -> Optional[tuple[Expr, dict[Basic, Basic]]]:
+    """The abstraction of :func:`_abstract` when the facts decide the sign
+    of ``dependency = k*p + m`` (one parameter ``p``, numbers ``k`` and
+    ``m``) which the engine asked for: a dummy knows the sign of ``p``, and
+    not that of ``p - 1``. The parameter is written ``p = (sigma*q - m)/k``
+    with a positive dummy ``q`` (``sigma`` the sign; the value ``-m/k`` for
+    the sign 0), so that the comparison reaches the core. ``None`` when
+    the sign is not decided or the dependency is not of this form."""
+    symbols = sorted(dependency.free_symbols, key=lambda s: s.name)
+    if len(symbols) != 1 or symbols[0] == x:
+        return None
+    parameter = symbols[0]
+    slope = dependency.diff(parameter)
+    shift = _replaced(dependency, {parameter: Integer(0)})
+    if slope.free_symbols or not isinstance(slope, Rational) or slope == 0 or not isinstance(shift, Rational) \
+            or (dependency - slope*parameter - shift).expand() != 0:
+        return None
+    sign = _decide_sign(dependency, facts)
+    if sign is None:
+        return None
+    if sign == 0:
+        abstracted, back = _abstract(_replaced(expr, {parameter: -shift/slope}), facts, x)
+        return abstracted, back
+    q = Dummy('q', positive=True)
+    rest, back = _abstract(_replaced(expr, {parameter: (sign*q - shift)/slope}), facts, x)
+    if parameter in rest.free_symbols:
+        return None
+    back[q] = sign*dependency
+    return rest, back
+
+
+def _pinned_value(engine: Engine, expr: Expr, x: Symbol, facts: Facts,
+                  dependency: Expr) -> tuple[Optional[tuple[Expr, dict[Basic, Basic]]], Optional[Expr]]:
+    """The value of the engine on the abstraction of :func:`_pinned` with
+    the substitution which undoes it, and the dependency. Without a value
+    (``None``) the dependency is the one whose sign cases are to be made:
+    the given one when the facts do not decide it, or the next one the
+    engine asked for with the first decided (the sign of ``a - 1/2`` after
+    that of ``a - 1``, at most twice); ``None`` for it when the engine
+    fails otherwise."""
+    asked = [dependency]
+    for _ in range(3):
+        pinned = _pinned(expr, facts, x, asked[-1])
+        if pinned is None:
+            return None, asked[-1]
+        abstracted, back = pinned
+        try:
+            return (engine(abstracted, x), back), asked[-1]
+        except NotImplementedError as error:
+            following = _sign_dependency(str(error), back)
+            if following is None or following in asked:
+                return None, None
+            asked.append(following)
+        except (ValueError, TypeError, PoleError):
+            return None, None
+    return None, None
+
+
 def _is_base(parameter: Symbol, expr: Expr, x: Symbol) -> bool:
     """Whether the parameter is the base of a power whose exponent
     contains the variable."""
@@ -131,6 +189,14 @@ def _known_value(parameter: Symbol, facts: Facts) -> Optional[Expr]:
                 return rhs
             if rhs == parameter and not lhs.free_symbols:
                 return lhs
+            # k*p + m = 0 (the case "the sign of p - 1 is 0" of a split)
+            difference = lhs - rhs
+            if difference.free_symbols == {parameter}:
+                slope = difference.diff(parameter)
+                shift = _replaced(difference, {parameter: Integer(0)})
+                if isinstance(slope, Rational) and slope != 0 and isinstance(shift, Rational) \
+                        and (difference - slope*parameter - shift).expand() == 0:
+                    return -shift/slope
     return None
 
 
@@ -311,7 +377,12 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         dependency = _sign_dependency(str(error), back)
         if dependency is None or depth > _MAX_DEPTH:
             return Limit(expr, x, x0, direction)
-        return _split(expr, x, x0, direction, facts, assumptions, dependency, depth, engine)
+        pinned, following = _pinned_value(engine_, expr, x, facts, dependency)
+        if pinned is None:
+            if following is None:
+                return Limit(expr, x, x0, direction)
+            return _split(expr, x, x0, direction, facts, assumptions, following, depth, engine)
+        value, back = pinned
     except (ValueError, TypeError, PoleError):
         return Limit(expr, x, x0, direction)
     result = _replaced(value, back)
@@ -323,6 +394,10 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         decided = _decide_sign(undecided, facts)
         if decided is not None:
             result = _replaced(result, {Sign(undecided): decided})
+            if decided == 0 and result.has(nan):
+                # oo*sign(u) where u vanishes says nothing: the leading term the engine found is not there
+                # (x/gamma(a) at a = 0 is 0, and the limit at infinity was nan)
+                return Limit(expr, x, x0, direction)
             return _finish(result, undecided, decided, expr, x, x0, direction, facts, assumptions, depth, engine)
         return _split(expr, x, x0, direction, facts, assumptions, undecided, depth, engine)
     if undecided is not None:
@@ -511,7 +586,9 @@ def _verified_piece(value: Expr, case: Boolean, expr: Expr, x: Symbol, x0: Expr,
     # several points of the case: one can agree with a wrong piece by
     # accident (a = b = 2 satisfies both b and max(a, b))
     wrong = False
-    for point in _points_of(case, parameters, 4):
+    # (points of the case which the assumptions exclude say nothing: a*(1 - a) < 0 under a < 1 is a < 0)
+    under: Boolean = and_(case, assumptions) if isinstance(assumptions, Boolean) else case
+    for point in _points_of(under, parameters, 4):
         instance = _engine_value(engine_, _replaced(expr, point), x)
         if instance is None:
             continue
@@ -535,7 +612,12 @@ def _points_of(case: Boolean, parameters: list[Symbol], count: int) -> list[dict
     found: list[dict[Basic, Basic]] = []
     for choice in itertools.product(candidates, repeat=len(parameters)):
         point: dict[Basic, Basic] = dict(zip(parameters, choice))
-        if isinstance(case._xreplace_evaluated(point), BooleanTrue):
+        try:
+            holds = isinstance(case._xreplace_evaluated(point), BooleanTrue)
+        except TypeError:
+            # (1/b > 0 at b = 0: no comparison with zoo)
+            continue
+        if holds:
             found.append(point)
             if len(found) >= count:
                 break
