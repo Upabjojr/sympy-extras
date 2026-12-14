@@ -99,7 +99,7 @@ from sympy_extras.functions.special.bessel import BesselI, besseli, besselk
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.gamma_functions import LowerGamma, PolyGamma
 from sympy_extras.functions.special.hyper import MeijerG as MeijerGFunction, hyper
-from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi
+from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, PolyLog, polylog
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
@@ -193,6 +193,8 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         unpolar = attempt(lambda: unpolarify(current), budget, native=True)
         if unpolar is not None:
             result = unpolar
+    if result.has(PolyLog) and result.has(ExpPolar, PolarLift):
+        result = principal_polylogarithms(result)
     if result.has(MeijerGFunction):
         return result
     if result.has(BesselI):
@@ -292,6 +294,35 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     if verdict is False:
         return value
     return tidied
+
+
+def principal_polylogarithms(value: Expr) -> Expr:
+    """The polylogarithms of an argument written on the Riemann surface
+    of the logarithm with its projection on the complex plane as the
+    argument: ``-polylog(2, a)`` for ``-polylog(2,
+    -a*exp_polar(I*pi))``, the value of ``Integral(log(1 - a*t)/t, (t,
+    0, 1))`` by Slater's theorem. The polar factors record the path of
+    the continuation and ``unpolarify`` keeps them in a function with a
+    branch cut; the numerical value of the function, which the checks
+    compare with the quadrature, is that of the projection, and
+    :func:`checked_tidy` compares the two forms once more.
+
+    >>> from sympy_extras.core import I, Symbol, pi
+    >>> from sympy_extras.functions import exp_polar, polylog
+    >>> from sympy_extras.integrals.marichev import principal_polylogarithms
+    >>> a = Symbol('a')
+    >>> principal_polylogarithms(-polylog(2, -a*exp_polar(I*pi)))
+    -polylog(2, a)
+    """
+    rule: dict[Basic, Basic] = {}
+    for node in value.atoms(PolyLog):
+        order, argument = _expr(node.args[0]), _expr(node.args[1])
+        if not argument.has(ExpPolar, PolarLift) or order.has(ExpPolar, PolarLift):
+            continue
+        projected = _projected(argument)
+        if not projected.has(ExpPolar, PolarLift):
+            rule[node] = polylog(order, projected)
+    return _expr(value.xreplace(rule)) if rule else value
 
 
 def _projected(e: Expr) -> Expr:

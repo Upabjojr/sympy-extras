@@ -133,7 +133,7 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value, to_float
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import (Application, DefinedFunction, count_ops, expand, expand_func, expand_log,
+from sympy_extras.core.function import (Application, DefinedFunction, count_ops, diff, expand, expand_func, expand_log,
                                         expand_power_base, expand_trig)
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Not, Or, and_, false, not_, or_,
@@ -3877,6 +3877,8 @@ class _Integrator:
         f = _combined_exponentials(f, x)
         f = _sums_to_products(f, x)
         f = self._arctangent_pairs(f, x, a, b)
+        if f.has(Log) and self.ask(a >= 0) is True and (b == oo or self.ask(b >= 0) is True):
+            f = _logarithms_of_powers(f, x)
         # constants out, the common factors of sums pulled first
         # (log(t + 1)/(a**2*t**2 + a**2) is log(t + 1)/(t**2 + 1) over a**2)
         constant, rest = factor_terms(f).as_independent(x, as_Add=False)
@@ -3916,6 +3918,17 @@ class _Integrator:
             found = self._partial_period(f, x, a, b, depth)
             if found is not None:
                 return found
+        if depth == 0 and (a, b) == (S.Zero, oo) and f.has(Log) and not (self.finite_part or self.principal_value):
+            # a logarithm over a denominator with a zero at 1 which the numerator removes: the part
+            # over (1, oo) folded onto (0, 1) by x = 1/u, the two as one integrand, before the range
+            # is cut at 1 (log(t)/(t**2 - 1) over (0, oo) is 2*log(u)/(u**2 - 1) over (0, 1),
+            # pi**2/4: the pieces of the cut spent the budget, and it came back unevaluated)
+            u = _fresh('u', positive=True)
+            folded = _folded_at_one(f, x, u)
+            if folded is not None:
+                found = self.integrate(folded, u, S.Zero, S.One, depth, fallback, mapped)
+                if found is not None:
+                    return found
         singular, found = self._split_singularities(f, x, a, b, depth)
         if singular and depth == 0 and (self.finite_part or self.principal_value) \
                 and (found is None or found.value.has(oo, -oo, zoo)):
@@ -4963,7 +4976,13 @@ class _Integrator:
         u = _fresh('u', positive=True)
         g = _denest(_subs(f, x, 1 / u) / u**2, self.assumptions)
         cutoff = 'lower' if b == oo else 'upper'
-        return self._finish(self._mellin_on(g, u, cutoff))
+        found = self._finish(self._mellin_on(g, u, cutoff))
+        if found is None and b == oo:
+            # the other methods on (0, 1), where the Mellin transform is not found: log(t)/(t**2 - 1)
+            # over (1, oo) is log(u)/(u**2 - 1) over (0, 1), pi**2/8 (it came back unevaluated, and
+            # with it the integral over (0, oo), cut at the removable singularity 1)
+            found = self.integrate(g, u, S.Zero, S.One, depth + 1, False, True)
+        return found
 
     def _trigonometric(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         """Trigonometric integrands over ranges with endpoints at multiples
@@ -6924,6 +6943,50 @@ def _hermite_as_kummer(node: Basic, assumptions: Assumptions) -> Basic:
         return (S.NegativeOne**n * gamma(2 * n + 2) / gamma(n + 1) * 2 * u * exp(u**2)
                 * hyper([n + _rational(3, 2)], [_rational(3, 2)], -u**2))
     return node
+
+
+def _folded_at_one(f: Expr, x: Symbol, u: Symbol) -> Optional[Expr]:
+    """``f(u) + f(1/u)/u**2`` for a positive ``u``, whose integral over
+    ``(0, 1)`` is that of ``f`` over ``(0, oo)``, when the denominator
+    of ``f`` has a simple zero at 1 and its numerator vanishes there
+    (a removable singularity); ``None`` otherwise. Only then: at a pole
+    the two halves diverge and the sum need not (it is the principal
+    value, which is not the integral)."""
+    numerator, denominator = together(f).as_numer_denom()
+    try:
+        above, below = as_expr(numerator.subs(x, S.One)), as_expr(denominator.subs(x, S.One))
+        slope = as_expr(diff(denominator, x).subs(x, S.One))
+    except (TypeError, ValueError):
+        return None
+    if above.is_zero is not True or below.is_zero is not True or slope.is_zero is not False:
+        return None
+    # no other zero of the denominator on the half-line: two poles at t and 1/t can cancel in the sum
+    if denominator.free_symbols != {x} or not denominator.is_polynomial(x):
+        return None
+    try:
+        others = [r for r in real_roots(denominator, x) if r != S.One]
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+    if any(r.is_positive is not False for r in others):
+        return None
+    inverted = as_expr(expand_log(_subs(f, x, 1/u)))/u**2
+    try:
+        return cancel(_subs(f, x, u) + inverted)
+    except (BasePolynomialError, NotImplementedError, TypeError, ValueError):
+        return None
+
+
+def _logarithms_of_powers(f: Expr, x: Symbol) -> Expr:
+    """``log(x**n)`` as ``n*log(x)`` for a rational ``n``, on a range of
+    positive ``x`` (there the identity holds: ``log(t**2)/(t**2 - 1)``
+    over ``(0, 1)`` is twice ``log(t)/(t**2 - 1)``, and came back
+    unevaluated)."""
+    rule: dict[Basic, Basic] = {}
+    for node in f.atoms(Log):
+        argument = node.args[0]
+        if isinstance(argument, Pow) and argument.base == x and isinstance(argument.exp, Rational):
+            rule[node] = argument.exp*log(x)
+    return as_expr(f.xreplace(rule)) if rule else f
 
 
 def _combined_exponentials(f: Expr, x: Optional[Symbol] = None) -> Expr:

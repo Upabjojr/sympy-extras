@@ -4227,6 +4227,48 @@ remove public functions. Breaking changes are listed here when they happen.
     wrote it (`marichev.tidy` no longer simplifies, factors and refines
     it: these ran to their limits on every case and their output
     changed with the load).
+- **`solve` over the reals: roots under a statement on the unknown,
+  quadratic inequalities with a parameter, and a lost solution.**
+  (1) `solve(x**3 - a, x, x < 0, domain=Reals)` gave the candidate
+  `-a**(1/3)/2 + sqrt(3)*I*a**(1/3)/2` under a condition written on
+  `atan2(im(a), re(a))/3`; it is `ConditionSet(x, a < 0,
+  {-(-a)**(1/3)})` now, and `x >= 1` gives `a >= 1` with `a**(1/3)`:
+  a root of unity times a principal root is kept on the half-line of the
+  parameter where it is real, in real terms
+  (`solvers.solvers.real_root_form`, new: the power of the root of unity
+  is proved real exactly, its argument is then one of finitely many).
+  (2) **A wrong answer**: `solve(x**2 - 2*a, x, x >= 0, domain=Reals)`
+  was empty at `a = 0` (the sign of `sqrt(2)*sqrt(a)` was written on
+  `atan2(im(a), re(a))/2`, which is not a number there):
+  `sign_statement` takes real factors which are not rational off, and
+  compares `c*w**(1/n) + d` with zero for any order `n`, for `d` an
+  expression in real parameters, and two roots with each other.
+  (3) An inequality quadratic in the unknown with a real parameter
+  (`x**2 - 1 < a` was `ConditionSet(x, a > x**2 - 1, Reals)`) is solved
+  by cases on the discriminant, and with it the inequalities with `Abs`
+  beside a quadratic: `Abs(x**2 - 1) < a`, `x**2 - Abs(x) - a > 0`,
+  `Abs(x)**2 - 3*Abs(x) + a < 0`, `Abs(x**2 - a) < 1` (the regions of
+  the cases may depend on the parameter). (4) `interval_cases` compared
+  a finite end with an infinite one by the sign of `end - oo`, which
+  was false: the intersections with a half-line were lost (found by the
+  new cases, no released answer changed). (5) A statement `x >= 0`
+  beside a real parameter was not read as a region of the real line
+  (the facts about the parameters alone no longer said that the unknown
+  is real).
+
+- **Definite integrals of a logarithm over a denominator which vanishes
+  at 1**: `log(t**2)/(t**2 - 1)` over `(0, 1)` (`pi**2/4`) and `(0, oo)`
+  (`pi**2/2`), `log(t)/(t**2 - 1)` over `(1, oo)` (`pi**2/8`) and `(0,
+  oo)` (`pi**2/4`) came back unevaluated: `log(x**n)` is `n*log(x)` on a
+  range of positive numbers, the change of variable `t = 1/u` goes on
+  with the other methods when the Mellin transform is not found, and
+  over `(0, oo)` an integrand with a removable singularity at 1 (and no
+  other zero of its denominator on the half-line) is folded onto `(0,
+  1)`. `log(t**2 + a)/(t**2 - 1)` with a real `a`
+  converges at `a = 0` only, and has that value as its case now.
+  `log(1 - a*t)/t` over `(0, 1)` was `-polylog(2, -a*exp_polar(I*pi))`
+  and is `-polylog(2, a)` (`integrals.marichev.principal_polylogarithms`,
+  new, in `tidy`).
 
 - **Wrong limits of `polylog` and `lerchphi` at the argument 1**:
   `limit(polylog(1/2, x), x, 1, '-')` was `zeta(1/2)` (-1.46) and

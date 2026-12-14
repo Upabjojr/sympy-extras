@@ -1036,6 +1036,10 @@ def radical_real_condition(v: Expr) -> Optional[Boolean]:
     others = [t for t in (v.args if isinstance(v, Add) else (v,)) if isinstance(t, Expr) and t.is_real is not True]
     if len(others) == 1:
         c, rest = others[0].as_coeff_Mul()
+        scaled = _without_real_factor(others[0])
+        if scaled is not None:
+            # (a real number which is not rational as the factor: sqrt(2)*sqrt(a))
+            c, rest = _ONE, scaled[1]
         if c != _ZERO and isinstance(rest, Pow) and isinstance(rest.exp, Rational) and rest.exp.q > 1 \
                 and abs(rest.exp.p) < rest.exp.q and isinstance(rest.base, Expr):
             base, positive = rest.base, rest.exp.p > 0
@@ -1087,9 +1091,15 @@ def sign_statement(e: Expr, op: str) -> Boolean:
         return _compared(op, e) if compared is None else compared
     if e.is_extended_real is False:
         return false
+    scaled = _without_real_factor(e)
+    if scaled is not None:
+        # a real number which is not zero as a factor (not only a rational one: sqrt(2)*sqrt(a) >= 0 was
+        # written on atan2(im(a), re(a))/2, which is not a number at a = 0, and the solution 0 of
+        # x**2 = 2*a under x >= 0 was lost there)
+        if scaled[0] and op in ('>', '>=', '<', '<='):
+            op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+        return sign_statement(scaled[1], op)
     c, rest = e.as_coeff_Mul()
-    if c.is_negative is True and op in ('>', '>=', '<', '<='):
-        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
     if c != 0 and isinstance(rest, Pow) and isinstance(rest.exp, Rational) and isinstance(rest.base, Expr):
         w, p = rest.base, rest.exp
         if p == -1:
@@ -1132,10 +1142,46 @@ def sign_statement(e: Expr, op: str) -> Boolean:
             return compared
         r = _part(e, False)
         return and_(radical, Ne(r, zero) if op == 'nonzero' else _compared(op, r))
+    two_roots = _square_root_compared(e, op) if c == 1 else None
+    if two_roots is not None:
+        # (two roots of real bases: sqrt(r) - sqrt(r + 1) < 0, of the ends of two intervals)
+        return two_roots
     real = eq(_part(rest, True), zero)
     if op == 'real':
         return real
     return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def _known_sign(c: Expr) -> Optional[bool]:
+    """Whether the number ``c`` is negative, for a real number which the
+    core knows to be positive or negative; ``None`` for another
+    expression."""
+    if c.free_symbols or c.is_real is not True:
+        return None
+    if c.is_positive is True:
+        return False
+    if c.is_negative is True:
+        return True
+    return None
+
+
+def _without_real_factor(e: Expr) -> Optional[tuple[bool, Expr]]:
+    """A product without its factors which are real numbers of a known
+    sign, and whether their product is negative; ``None`` when there is
+    no such factor (or nothing else)."""
+    if not isinstance(e, Mul):
+        return None
+    negative = False
+    rest: list[Expr] = []
+    for factor_ in e.args:
+        sign = _known_sign(_expr(factor_))
+        if sign is None:
+            rest.append(_expr(factor_))
+        elif sign:
+            negative = not negative
+    if not rest or len(rest) == len(e.args):
+        return None
+    return negative, mul(*rest)
 
 
 def _real_quotient(e: Expr) -> Optional[tuple[Expr, Expr]]:
@@ -1152,33 +1198,169 @@ def _real_quotient(e: Expr) -> Optional[tuple[Expr, Expr]]:
     return numerator, denominator
 
 
+def _root_term(term: Expr) -> Optional[tuple[bool, Expr, Expr, int]]:
+    """A real number of known sign times a principal root ``w**(1/n)``:
+    whether the number is negative, the number, ``w`` and ``n``;
+    ``None`` for another term."""
+    scaled = _without_real_factor(term)
+    root = term if scaled is None else scaled[1]
+    if not (isinstance(root, Pow) and isinstance(root.exp, Rational) and root.exp.p == 1 and root.exp.q > 1
+            and isinstance(root.base, Expr) and root.free_symbols):
+        return None
+    rule: dict[Basic, Basic] = {root: _ONE}
+    c = _expr(term.xreplace(rule))
+    negative = _known_sign(c)
+    if negative is None or term != c*root:
+        return None
+    return negative, c, root.base, root.exp.q
+
+
 def _square_root_compared(e: Expr, op: str) -> Optional[Boolean]:
-    """``c*sqrt(w) + d op 0`` for rational numbers ``c`` and ``d`` which
-    are not zero, as a statement on ``w``: ``sqrt(w)`` is compared with
-    ``t = -d/c``, and a square root which is a real number is not
-    negative, so that ``sqrt(w) > t`` is ``w >= 0`` for a negative
-    ``t`` and ``w > t**2`` otherwise, and ``sqrt(w) < t`` is false for
-    ``t <= 0`` and ``0 <= w < t**2`` otherwise. ``None`` for another
-    expression or another ``op``."""
+    """``c*w**(1/n) + d op 0`` for a real number ``c`` of known sign, a
+    principal root (``sqrt(w)``, the cube root, ...) and a real ``d``
+    (a number of known sign, or an expression in real parameters), as a
+    statement on ``w``: the root is compared with ``t = -d/c``, and a
+    principal root which is a real number is not negative (it is one
+    for ``w >= 0`` only) and grows with ``w`` there, so that ``w**(1/n)
+    > t`` is ``w >= 0`` for a negative ``t`` and ``w > t**n`` otherwise,
+    and ``w**(1/n) < t`` is false for ``t <= 0`` and ``0 <= w < t**n``
+    otherwise. Two roots of the same order with real bases, ``c*u**(1/n)
+    + k*v**(1/n) op 0``, are compared by their ``n``-th powers where
+    both are real numbers (and the sum is zero where both bases are
+    negative and the terms cancel). ``None`` for another expression or
+    another ``op``."""
     if not isinstance(e, Add) or len(e.args) != 2 or op not in ('>', '>=', '<', '<='):
         return None
-    d, term = e.as_coeff_Add()
-    c, root = term.as_coeff_Mul()
-    if not (isinstance(d, Rational) and isinstance(c, Rational) and d != _ZERO and c != _ZERO
-            and isinstance(root, Pow) and root.exp == Rational(1, 2)):
+    flipped = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}
+    first, second = _expr(e.args[0]), _expr(e.args[1])
+    roots = [(_root_term(first), second), (_root_term(second), first)]
+    found = [(term, other) for term, other in roots if term is not None]
+    if not found:
         return None
-    w = root.base
-    if c.is_negative is True:
-        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
-    t = -d/c
+    if len(found) == 2:
+        (negative, c, u, n), other = found[0]
+        beside = found[1][0]
+        v = beside[2]
+        if beside[3] != n or u.is_real is not True or v.is_real is not True:
+            return None
+        if negative:
+            op = flipped[op]
+        k = beside[1]
+        defined = and_(sign_statement(u, '>='), sign_statement(v, '>='))
+        if not beside[0] ^ negative:
+            # two terms of the same sign: a sum which is not negative
+            if op == '>=':
+                return defined
+            if op == '>':
+                return and_(defined, or_(sign_statement(u, '>'), sign_statement(v, '>')))
+            if op == '<=':
+                return and_(eq(u, _ZERO), eq(v, _ZERO))
+            return false
+        difference = expand(pow(c, Integer(n))*u - pow(-k if n % 2 else k, Integer(n))*v) if not negative \
+            else expand(pow(-c if n % 2 else c, Integer(n))*u - pow(k, Integer(n))*v)
+        compared = and_(defined, sign_statement(difference, op))
+        if op in ('>=', '<=') and n == 2:
+            # (two imaginary numbers which cancel)
+            compared = or_(compared, and_(sign_statement(u, '<'), sign_statement(v, '<'), eq(difference, _ZERO)))
+        elif op in ('>=', '<='):
+            return None
+        return compared
+    (turned, c, w, n), d = found[0]
+    if d.is_real is not True:
+        return None
+    if turned:
+        op = flipped[op]
+    t = expand(-d/c)
+    power = expand(pow(t, Integer(n)))
     defined = sign_statement(w, '>=')
+    if d.free_symbols:
+        if t.is_real is not True:
+            return None
+        if op in ('>', '>='):
+            return and_(defined, or_(sign_statement(t, '<' if op == '>' else '<='), sign_statement(w - power, op)))
+        return and_(defined, sign_statement(t, '>' if op == '<' else '>='), sign_statement(w - power, op))
+    below = _known_sign(d)
+    if below is None:
+        return None
+    # t = -d/c, of the sign opposite to that of d*c
+    negative = below == turned
     if op in ('>', '>='):
-        if t.is_negative is True:
+        if negative:
             return defined
-        return sign_statement(w - t**2, op)
-    if t.is_negative is True:
+        return sign_statement(w - power, op)
+    if negative:
         return false
-    return and_(defined, sign_statement(w - t**2, op))
+    return and_(defined, sign_statement(w - power, op))
+
+
+def real_root_form(v: Expr) -> Optional[tuple[Boolean, Expr]]:
+    """Where a number times a principal root is a real number, and what
+    it is there: for ``v = z*w**(1/n)`` with a number ``z`` which is not
+    real and of which the ``n``-th power is a real number ``c`` (a root
+    of unity times a real number: the candidates of ``x**n = w``), the
+    condition on ``w`` under which ``v`` is real and ``v`` written in
+    real terms under it.
+
+    ``v**n = c*w`` is real for a real ``v``, so that ``w`` is real, and
+    it is not positive (``w**(1/n)`` is positive for a positive ``w``
+    and ``z`` is not real). For a negative ``w`` the principal root is
+    ``(-w)**(1/n)*exp(I*pi/n)``, and ``u = z*exp(I*pi/n)`` is an
+    ``n``-th root of the real number ``-c``: these have arguments which
+    are multiples of ``pi/n``, so that a numerical value tells for sure
+    whether ``u`` is real, and with which sign. The answer is ``(w <=
+    0, s*abs(c)**(1/n)*(-w)**(1/n))`` when it is (``s`` the sign of
+    ``u``), ``(Eq(w, 0), 0)`` otherwise. ``None`` for another form, or
+    when ``z**n`` is not proved real.
+
+    >>> from sympy_extras.core import I, Rational, Symbol, sqrt
+    >>> from sympy_extras.solvers.solvers import real_root_form
+    >>> a = Symbol('a', real=True)
+    >>> real_root_form(-a**Rational(1, 3)/2 + sqrt(3)*I*a**Rational(1, 3)/2)
+    (a <= 0, -(-a)**(1/3))
+    >>> real_root_form(-a**Rational(1, 3)/2 - sqrt(3)*I*a**Rational(1, 3)/2)
+    (Eq(a, 0), 0)
+    """
+    from sympy_extras._numeric import proved_zero, reliable_complex
+    from sympy_extras.core.numbers import I, pi
+    from sympy_extras.functions.elementary.complexes import im, re
+    roots = [p for p in v.atoms(Pow)
+             if isinstance(p, Pow) and isinstance(p.exp, Rational) and p.exp.q > 1 and p.free_symbols]
+    if len(roots) != 1:
+        return None
+    root = roots[0]
+    exponent, w = root.exp, root.base
+    if not isinstance(exponent, Rational) or exponent.p != 1 or not isinstance(w, Expr):
+        return None
+    n = exponent.q
+    rule: dict[Basic, Basic] = {root: _ONE}
+    z = expand(_expr(v.xreplace(rule)))
+    if z.free_symbols or z.is_real is True or expand(v - z*root) != _ZERO:
+        return None
+    c = expand(pow(z, Integer(n)))
+    if c.is_real is not True:
+        # (the fifth roots of unity in radicals: the power expands into nested roots)
+        imaginary = expand(im(c))
+        if not proved_zero(imaginary):
+            return None
+        c = expand(re(c))
+    if c.is_real is not True or c.is_zero is not False:
+        return None
+    digits = 30
+    turned = reliable_complex(z*exp(I*pi/n), digits)
+    plain = reliable_complex(z, digits)
+    if turned is None or plain is None or abs(plain) == 0:
+        return None
+    # the arguments of the n-th roots of a real number are multiples of pi/n
+    gap = abs(plain)*math.sin(math.pi/n)/4
+    if abs(plain.imag) < gap:
+        # z is real, in a form which does not show it
+        return None
+    if abs(turned.imag) > gap:
+        return eq(w, _ZERO), _ZERO
+    modulus = pow(c if c.is_positive is True else -c, Rational(1, n))
+    if c.is_positive is not True and c.is_negative is not True:
+        return None
+    return sign_statement(w, '<='), (modulus if turned.real > 0 else -modulus)*pow(-w, Rational(1, n))
 
 
 def _sign_beside_a_root(e: Expr, op: str) -> Truth:
@@ -1192,6 +1374,9 @@ def _sign_beside_a_root(e: Expr, op: str) -> Truth:
         if not isinstance(term, Expr) or term.is_real is True:
             continue
         rest = term.as_coeff_Mul()[1]
+        scaled = _without_real_factor(term)
+        if scaled is not None:
+            rest = scaled[1]
         if not isinstance(rest, Pow) or not isinstance(rest.exp, Rational) or rule:
             return None
         rule[rest] = Dummy('root', nonnegative=True) if rest.exp.p > 0 else Dummy('root', positive=True)
