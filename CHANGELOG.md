@@ -4163,6 +4163,9 @@ remove public functions. Breaking changes are listed here when they happen.
   - a*t)/t, t)` is `-polylog(2, a*t)`, where it was `-polylog(2,
   a*t*exp_polar(2*I*pi))`: the polylogarithms of the Meijer route come
   back on the plane in indefinite integrals too, and are checked there.
+  For a definite integral the antiderivative in polylogarithms is used
+  on bounded ranges only (`antiderivative(..., bounded=False)` leaves it
+  out): its limits at infinity are not found.
 
 - `definite_integral`: the cases of the square root of a binomial cubic
   beside a monomial stay **within the time limit** (`1/sqrt(t**3 - a)`

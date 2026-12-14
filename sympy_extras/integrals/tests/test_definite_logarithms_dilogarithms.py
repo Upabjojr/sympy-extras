@@ -263,3 +263,18 @@ def test_squared_logarithm_in_trilogarithms() -> None:
     found = definite_integral(log(t)**2/(2*t**2 + 5*t + 2), (t, 0, 1))
     assert expand(found - value) == 0, found
     _close(_value_at(found), complex(mpmath.quad(folded, [0, 0.5, 1])), found)
+
+
+def test_polylogarithms_are_not_offered_for_an_infinite_end() -> None:
+    # the limits of the dilogarithms at infinity are not found: the
+    # antiderivative in polylogarithms is for bounded ranges (with it
+    # log(t)/((t + a)*(t + 1)) over (0, oo) lost its value for a > 0,
+    # the cells of the parameter spending their time on those limits;
+    # that integral is not computed here: it takes the whole time limit,
+    # and under pytest it has no value for a > 0 where a plain script
+    # has one, with or without this change)
+    f = log(t)/(t**2 - 1)
+    bounded = antiderivative(f, t)
+    assert bounded is not None and bounded.has(polylog(2, -t))
+    unbounded = antiderivative(f, t, None, False, False)
+    assert unbounded is None or not unbounded.has(polylog(2, -t))
