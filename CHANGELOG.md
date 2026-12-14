@@ -4161,6 +4161,12 @@ remove public functions. Breaking changes are listed here when they happen.
   oo)` takes 41 s instead of 45 (it is still over the limit of thirty:
   the walls `a = b` and `b = 0` of its space take thirteen seconds and
   give one isolated case).
+- The check of a value against a quadrature substitutes the sample of
+  the parameter once in each different subexpression
+  (`_numeric.reliable_value`): the value of an elliptic integral with a
+  parameter is a tree of four thousand nodes, six hundred of them
+  different (0.55 s for a sample before, 0.3 s now, the same result).
+
 - `refine` (and every `ask` which ends in the consistency check of
   `assumptions.satask`) is cheaper on values with radicals of a
   parameter: `predicates_consistent` keeps its answer for a formula and

@@ -423,6 +423,35 @@ def _accurate(e: Expr, digits: int) -> Optional[mpmath.mpc]:
     return value
 
 
+def _substituted(e: Basic, rule: dict[Basic, Basic], done: dict[Basic, Basic]) -> Basic:
+    """``e._xreplace_evaluated(rule)``, each different subexpression
+    substituted once (``done``): the value of an elliptic integral with
+    a parameter is a tree of four thousand nodes, six hundred of them
+    different, and its check against a quadrature substitutes each
+    sample of the parameter in it. The classes with a substitution of
+    their own (``Piecewise``, the roots) keep it.
+
+    >>> from sympy_extras.core import Integer, sqrt, symbols
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras._numeric import _substituted
+    >>> x = symbols('x')
+    >>> _substituted(sqrt(x) + log(sqrt(x) + 1)/sqrt(x), {x: Integer(4)}, {})
+    log(3)/2 + 2
+    """
+    if e in rule:
+        return rule[e]
+    if not e.args:
+        return e
+    if type(e)._xreplace_evaluated is not Basic._xreplace_evaluated:
+        return e._xreplace_evaluated(rule)
+    found = done.get(e)
+    if found is None:
+        args = tuple([_substituted(arg, rule, done) for arg in e.args])
+        found = e if all(u is v for u, v in zip(args, e.args)) else e._evaluated(args)
+        done[e] = found
+    return found
+
+
 def reliable_value(e: Expr, digits: int, values: Optional[Mapping[Symbol, Expr]] = None) -> Optional[Expr]:
     """The numerical value with ``digits`` digits of ``e`` at the
     ``values`` of its symbols, or ``None`` when it depends on a rounding
@@ -450,7 +479,7 @@ def reliable_value(e: Expr, digits: int, values: Optional[Mapping[Symbol, Expr]]
     if form is not None and values:
         rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
         try:
-            substituted = form._xreplace_evaluated(rule)
+            substituted = _substituted(form, rule, {})
         except (RecursionError, TypeError, ValueError, ArithmeticError):
             return None
         if not isinstance(substituted, Expr):

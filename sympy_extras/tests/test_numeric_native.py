@@ -100,3 +100,35 @@ def test_a_value_which_is_zero_is_not_refined_forever() -> None:
     value = reliable_complex(x * gamma(x) - gamma(x + 1), 40, {x: Rational(-7, 50)})
     assert value is not None and abs(value) < 1e-40
     assert clock() - start < 1.0
+
+
+def test_substitution_of_a_sample_shares_the_subexpressions() -> None:
+    # the check of a value against a quadrature substituted the sample of
+    # the parameter in every occurrence of every subexpression (four
+    # thousand nodes for the value of an elliptic integral, six hundred
+    # of them different, half a second for each sample): each different
+    # subexpression is substituted once, with the result of the
+    # substitution of the core, and the classes with a substitution of
+    # their own keep it
+    from sympy_extras._numeric import _substituted, reliable_value
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.functions import Piecewise, elliptic_f, log
+    u = Symbol('u', real=True)
+    r = (-u)**Rational(1, 3)
+    part = elliptic_f(sqrt(r + 1)/(r + 2), Rational(1, 2)) + log(r**2 + 3)/sqrt(r + 1)
+    for e in (part*(r + part)**2 + part/(1 + part), Piecewise((part, u < -1), (part**2 + r, True)) + part,
+              sqrt(r + 1)):
+        for point in (Integer(-8), Rational(-3, 2), Rational(-1, 7)):
+            rule: dict[Basic, Basic] = {u: point}
+            done: dict[Basic, Basic] = {}
+            assert _substituted(e, rule, done) == e._xreplace_evaluated(rule)
+            assert all(key._xreplace_evaluated(rule) == value for key, value in done.items())
+    # (each different node once)
+    done = {}
+    _substituted(part*(r + part)**2 + part/(1 + part), {u: Integer(-8)}, done)
+    assert part in done and r in done
+    at = part._xreplace_evaluated({u: Integer(-8)})
+    assert isinstance(at, Expr)
+    expected = reliable_value(at, 15)
+    assert expected is not None and reliable_value(part, 15, {u: Integer(-8)}) == expected
