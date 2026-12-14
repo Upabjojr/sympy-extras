@@ -602,7 +602,8 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
     return e
 
 
-def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true) -> Optional[Boolean]:
+def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true,
+                  real: bool = False) -> Optional[Boolean]:
     """The condition on the parameters under which the assumptions
     ``condition`` on the unknown ``x`` hold at the candidate ``e``, for
     a conjunction of relations and memberships of ``x``: an inequality
@@ -616,12 +617,23 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
     another condition, or when no conjunct becomes a statement free of
     the unknown. The condition ``under`` on the parameters is joined
     with it (that under which the candidate is written so: ``a <= 0``
-    for ``-(-a)**(1/3)``, and the two are tidied together)."""
+    for ``-(-a)**(1/3)``, and the two are tidied together). For
+    ``real`` solutions the statement that the candidate is a real number
+    is part of it (the statements on the unknown do not say it where
+    their bound is not a real number: ``sqrt(s) > log(r)`` holds at ``s
+    = -pi**2``, ``r = -1/2``, where both sides have the imaginary part
+    ``pi``). The inequations of the facts on the parameters of the
+    condition are part of it too (``Ne(r, 0)``, which the statement ``x
+    <= 1/r`` leaves beside ``r*(r*x - 1) <= 0`` when its denominator is
+    cleared: the candidate ``1`` came under ``(r >= 0) & (r <= 1)``)."""
     forward, back = _signed_stand_ins(e.free_symbols | (condition.free_symbols - {x}) | under.free_symbols, facts)
     signed = as_expr(e._xreplace_evaluated(forward))
     rule: dict[Basic, Basic] = dict(forward)
     rule[x] = signed
     statements: list[Boolean] = [] if under is true else [to_boolean(under._xreplace_evaluated(forward))]
+    parameters = (e.free_symbols | condition.free_symbols) - {x}
+    inequations = [to_boolean(c._xreplace_evaluated(forward)) for c in facts.conjuncts
+                   if isinstance(c, Ne) and c.free_symbols and c.free_symbols <= parameters]
     for c in conjuncts(condition):
         if x not in c.free_symbols:
             statements.append(to_boolean(c._xreplace_evaluated(forward)))
@@ -632,6 +644,13 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
             if not isinstance(difference, Expr) or difference.has(x):
                 return None
             statement = _sign_statement(difference, c.rel_op)
+            if real and signed.is_real is not True:
+                # (a bound which is not a real number for every value of the parameters does not make
+                # the candidate real: the statement that it is one beside it)
+                beside: dict[Basic, Basic] = dict(forward)
+                beside[x] = Dummy(x.name, real=True)
+                if as_expr(as_expr(c.lhs - c.rhs)._xreplace_evaluated(beside)).is_real is not True:
+                    statement = and_(_sign_statement(signed, 'real'), statement)
         elif isinstance(c, (Eq, Ne)):
             try:
                 statement = to_boolean(c._xreplace_evaluated(rule))
@@ -651,11 +670,29 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
         if statement.has(x):
             return None
         statements.append(statement)
-    found = and_(*statements)
+    found = and_(*statements, *inequations)
     if found is not true and found is not false:
         # ((c > 0) & (c < 1) for (c > 0) & (c - 1 < 0), a > 1 for (a > 0) & (a*(1 - a) < 0))
         from sympy_extras.solvers.transcendental import _tidy
         found = _tidy(found)
+    for c in inequations:
+        # (an inequation which the other statements imply is not written: Ne(a, 0) beside re(a) > 0)
+        if isinstance(found, And) and c in found.args:
+            rest = and_(*[to_boolean(other) for other in found.args if other != c])
+            # (a parameter which the statements make real, Eq(im(a), 0), as a real symbol)
+            as_real: dict[Basic, Basic] = {}
+            for other in conjuncts(rest):
+                if isinstance(other, Eq) and other.rhs == 0 and isinstance(other.lhs, Im) \
+                        and isinstance(other.lhs.args[0], Symbol):
+                    stand_in = Dummy(other.lhs.args[0].name, real=True)
+                    as_real.update({Re(other.lhs.args[0]): stand_in, other.lhs: Integer(0), other.lhs.args[0]: stand_in})
+            try:
+                implied = _evaluate(normalize(to_boolean(c._xreplace_evaluated(as_real))),
+                                    Facts([to_boolean(rest._xreplace_evaluated(as_real))])) is True
+            except (TypeError, ValueError):
+                implied = False
+            if implied:
+                found = rest
     found = to_boolean(found._xreplace_evaluated(back))
     if found is true or found is false:
         return found
@@ -777,7 +814,7 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
             # {-sqrt(a), sqrt(a)}) for x**2 = a, and -sqrt(a) is positive for no a), with a domain
             # given too (they were kept under the statements on the unknown there, for the definite
             # integrals, which read the conditions on the parameters now)
-            where = _condition_at(condition, x, e, facts)
+            where = _condition_at(condition, x, e, facts, real=real)
         return where, e
 
     for e in elements:

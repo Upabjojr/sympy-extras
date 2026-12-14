@@ -1213,8 +1213,22 @@ class Atan(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.atan(values[0]))
 
+    # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:atan (_eval_is_real, _eval_is_positive,
+    # _eval_is_nonnegative, _eval_is_zero)
     def _eval_facts(self) -> dict[str, bool]:
-        return _inverse_trig_facts(self.args[0], True)
+        facts = _inverse_trig_facts(self.args[0], True)
+        a = facts_of(self.args[0])
+        if a.get('extended_real'):
+            # (the arctangent of a real number is a real number, with the sign of the number: atan(r) was
+            # not known to be real, and the bound atan(r) of a statement was written on re and im)
+            facts['real'] = True
+            for name in ('positive', 'nonnegative'):
+                known = a.get('extended_' + name)
+                if known is not None:
+                    facts[name] = known
+        if a.get('zero') is not None:
+            facts['zero'] = a['zero']
+        return facts
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:acot

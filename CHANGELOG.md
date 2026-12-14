@@ -4152,6 +4152,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` with a statement on the unknown whose bound is a function of
+  the parameter** (`x > log(r)`, `x < exp(r)`, `x > sqrt(r)`, `x <
+  Abs(r)`, `x >= atan(r)`, `x <= 1/r`): the conditions on the parameter
+  are the intervals of its values, as for a bound which is a polynomial
+  (`x > r`). `solve(x**2 - 1, x, x > log(r))` was `{1}` under
+  `Eq(-arg(r), 0) & (re(1 - log(r)) > 0)` and `{-1}` under `Eq(-arg(r),
+  0) & (re(-log(r) - 1) > 0)`, and is `{1}` under `(r > 0) & (r < E)`,
+  `{-1}` under `(r > 0) & (r < exp(-1))`; `x > exp(r)` gave `1 - exp(r)
+  > 0` and gives `r < 0`; `x < Abs(r)` gave `1 - Abs(r) < 0` and gives
+  the two cases `r > 1`, `r < -1`. The sign of a sum of real terms and
+  one logarithm of a real expression is a statement on its argument
+  (`solvers.solvers.sign_statement`: `log(w) > t` is `w > exp(t)`,
+  `log(w) < t` is `0 < w < exp(t)`; no value of the parameter makes an
+  error of the core of them), a relation between real expressions which
+  is not a polynomial in the one parameter is solved for it by the real
+  solver (`solvers.transcendental._solved_relation`), and `atan` of a
+  real number is known to be real (`atan(r).is_real` was `None`; SymPy:
+  `True`). An **inequality** under such a statement was left unsolved
+  (`solve(x**2 < 4, x, x < log(r), domain=Reals)` was `ConditionSet(x, x
+  < log(r), Interval.open(-2, 2))`): a real symbol stands for the bound
+  while the sets are met, and the answer is `(-2, log(r))` under `exp(-2)
+  < r <= exp(2)`, `(-2, 2)` under `r > exp(2)`. **Two wrong answers
+  fixed**: `solve(x**2 - 1, x, x <= 1/r)` gave `{1}` under `(r >= 0) &
+  (r <= 1)` and `{-1}` under `r >= 0`, at `r = 0` too, where the bound
+  is no number (the inequation `Ne(r, 0)` which the cleared denominator
+  leaves was not read; the conditions are `(r > 0) & (r <= 1)` and `r >
+  0` now); `solve(x**2 - s, x, x > log(r), domain=Reals)` had the
+  solution `I*pi` at `s = -pi**2`, `r = -1/2` (the two sides of `sqrt(s)
+  > log(r)` differ by a positive number there: a candidate beside a
+  bound which is not a real number for every value of the parameters
+  comes under the statement that it is real now). With a second
+  parameter in the equation the conditions are exact but still written
+  on real and imaginary parts where two terms may each fail to be real
+  (`sqrt(s) - log(r) > 0`).
+  Checked against SymPy's `solveset` over the reals at 1050 random and
+  boundary values of the parameters (20 equations and inequalities under
+  such statements, with and without `domain=Reals`): no disagreement.
+
 - **Numerical values of the elliptic integral of the third kind**
   (`elliptic_pi`): Carlson's duplication algorithm is used for `R_J`
   wherever it gives the values of `mpmath.ellippi` (for real non-negative

@@ -1117,6 +1117,11 @@ def sign_statement(e: Expr, op: str) -> Boolean:
             if op == '<=' and p.p > 0:
                 return eq(w, zero)
             return false
+    logarithm = _log_compared(e, op) if c == 1 else None
+    if logarithm is not None:
+        # real terms and one logarithm of a real expression (the bound log(r) of a statement on the
+        # unknown): 1 - log(r) > 0 was written Eq(-arg(r), 0) & (re(1 - log(r)) > 0)
+        return logarithm
     quotient = _real_quotient(rest)
     if quotient is not None:
         # a quotient of real expressions: a number where the denominator is not zero, with the sign of
@@ -1164,6 +1169,45 @@ def sign_statement(e: Expr, op: str) -> Boolean:
     if op == 'real':
         return real
     return and_(real, Ne(rest, zero) if op == 'nonzero' else _compared(op, _part(rest, False)))
+
+
+def _log_compared(e: Expr, op: str) -> Optional[Boolean]:
+    """``k*log(w) + d op 0`` (or "it is a real number", or "it is not
+    zero") for a real number ``k`` of known sign, a real expression
+    ``w`` and a real ``d``, as a statement on ``w``: the logarithm of a
+    real number is a real number for ``w > 0`` only, and grows with
+    ``w`` there, so that ``log(w) > t`` is ``w > exp(t)`` and ``log(w)
+    < t`` is ``0 < w < exp(t)``; no value of the parameters makes an
+    error of the core of these (``1 - log(r) > 0`` is one at a negative
+    ``r``). ``None`` for another expression."""
+    terms = [_expr(t) for t in (e.args if isinstance(e, Add) else (e,))]
+    others = [t for t in terms if t.is_real is not True]
+    if len(others) != 1:
+        return None
+    term = others[0]
+    scaled = _without_real_factor(term)
+    logarithm = term if scaled is None else scaled[1]
+    if not isinstance(logarithm, Log):
+        return None
+    w = _expr(logarithm.args[0])
+    rule: dict[Basic, Basic] = {logarithm: _ONE}
+    k = _expr(term.xreplace(rule))
+    negative = _known_sign(k)
+    d = add(*[t for t in terms if t is not term])
+    if w.is_real is not True or negative is None or term != k*logarithm or d.is_real is not True:
+        return None
+    positive = sign_statement(w, '>')
+    if op == 'real':
+        return positive
+    bound = exp(expand(-d/k))
+    if bound.is_real is not True:
+        return None
+    if op == 'nonzero':
+        return and_(positive, to_boolean(Ne(w, bound)))
+    if negative:
+        op = {'>': '<', '>=': '<=', '<': '>', '<=': '>='}[op]
+    compared = sign_statement(w - bound, op)
+    return compared if op in ('>', '>=') else and_(positive, compared)
 
 
 def _known_sign(c: Expr) -> Optional[bool]:
