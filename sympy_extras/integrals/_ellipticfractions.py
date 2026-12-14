@@ -110,7 +110,8 @@ from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import factor_list
 
 __all__ = ['Fractions', 'PartialFractions', 'Constants', 'RationalConstants', 'AlgebraicConstants',
-           'SymbolConstants', 'FunctionConstants', 'RadicalConstants', 'constant_field', 'decompose', 'sign_on_interval', 'VARIES']
+           'SymbolConstants', 'FunctionConstants', 'RadicalConstants', 'constant_field', 'constant_signature', 'decompose',
+           'sign_on_interval', 'VARIES']
 
 T = TypeVar('T')
 
@@ -784,14 +785,20 @@ class PartialFractions:
 class CosineParts:
     """The even and the odd part of a rational function ``G(t)`` in
     ``s = 1 - t**2``, ``G(t) = 2 Q_e(s) + 2 t Q_o(s)``, and the ends
-    ``t = 1``, ``t = -1`` at which ``G`` has a pole."""
+    ``t = 1``, ``t = -1`` at which ``G`` has a pole. ``mirrors`` are the
+    pairs ``(1 - tau**2, tau)`` of the points ``tau`` given to
+    :meth:`Fractions.cosine_parts` at which ``G`` has a pole and has
+    none at ``-tau``: the parts both have the pole ``s = 1 - tau**2``,
+    which on the side of ``-tau`` is not one of ``G``."""
 
-    __slots__ = ('even', 'odd', 'poles')
+    __slots__ = ('even', 'odd', 'poles', 'mirrors')
 
-    def __init__(self, even: Expr, odd: Expr, poles: list[Expr]) -> None:
+    def __init__(self, even: Expr, odd: Expr, poles: list[Expr],
+                 mirrors: Optional[list[tuple[Expr, Expr]]] = None) -> None:
         self.even: Final[Expr] = even
         self.odd: Final[Expr] = odd
         self.poles: Final[list[Expr]] = poles
+        self.mirrors: Final[list[tuple[Expr, Expr]]] = [] if mirrors is None else mirrors
 
 
 class Fractions:
@@ -903,6 +910,11 @@ class _TypedFractions(Fractions, Generic[T]):
         #: the quotients of polynomials of the expressions this object made
         self._known: Final[dict[Expr, _Ratio[T]]] = {}
         self._ratios: Final[dict[tuple[Symbol, Expr], _Ratio[T]]] = {}
+        #: the reductions of the multiple poles and the parts of the
+        #: cosine map which were computed (a field is used again for the
+        #: same integrand under other relations of its parameter)
+        self._reductions: Final[dict[tuple[Expr, Expr, Expr, int], Optional[tuple[Expr, Expr]]]] = {}
+        self._parts: Final[dict[tuple[Expr, Symbol, tuple[Expr, ...]], Optional[CosineParts]]] = {}
 
     def normal(self, e: Expr) -> Expr:
         element = self.constants.element(e)
@@ -1162,11 +1174,17 @@ class _TypedFractions(Fractions, Generic[T]):
             return None
 
     def pole_reduction(self, W: Expr, alpha: Expr, beta: Expr, k: int) -> Optional[tuple[Expr, Expr]]:
+        key = (W, alpha, beta, k)
+        if key in self._reductions:
+            return self._reductions[key]
+        found: Optional[tuple[Expr, Expr]]
         try:
-            return self._pole_reduction(W, alpha, beta, k)
+            found = self._pole_reduction(W, alpha, beta, k)
         except _FAILURES:
             self.failed = True
-            return None
+            found = None
+        self._reductions[key] = found
+        return found
 
     def _pole_reduction(self, W: Expr, alpha: Expr, beta: Expr, k: int) -> Optional[tuple[Expr, Expr]]:
         constants = self.constants
@@ -1204,11 +1222,17 @@ class _TypedFractions(Fractions, Generic[T]):
             return []
 
     def cosine_parts(self, G: Expr, t: Symbol, points: Sequence[Expr]) -> Optional[CosineParts]:
+        key = (G, t, tuple(points))
+        if key in self._parts:
+            return self._parts[key]
+        found: Optional[CosineParts]
         try:
-            return self._cosine_parts(G, t, points)
+            found = self._cosine_parts(G, t, points)
         except _FAILURES:
             self.failed = True
-            return None
+            found = None
+        self._parts[key] = found
+        return found
 
     def _cosine_parts(self, G: Expr, t: Symbol, points: Sequence[Expr]) -> Optional[CosineParts]:
         constants = self.constants
@@ -1239,7 +1263,11 @@ class _TypedFractions(Fractions, Generic[T]):
         odd, _ = self._coprime(_Ratio(dup_mul_ground(parts[1], half, K), parts[2]), self._candidates)
         ends: list[Expr] = [end for end, value in ((Integer(1), K.one), (Integer(-1), K.neg(K.one)))
                             if K.is_zero(dup_eval(g.denom, value, K))]
-        return CosineParts(self._remember(even), self._remember(odd), ends)
+        mirrors: list[tuple[Expr, Expr]] = []
+        for tau in images[2:]:
+            if K.is_zero(dup_eval(g.denom, tau, K)) and not K.is_zero(dup_eval(g.denom, K.neg(tau), K)):
+                mirrors.append((constants.expression(K.sub(K.one, K.mul(tau, tau))), constants.expression(tau)))
+        return CosineParts(self._remember(even), self._remember(odd), ends, mirrors)
 
 
 # ---------------------------------------------------------------------------
@@ -1493,6 +1521,28 @@ def _constants_of(e: Expr, variables: Sequence[Symbol], found: dict[Expr, bool])
         _constants_of(pow(e.base, Rational(1, e.exp.q)), variables, found)
         return
     found[e] = True
+
+
+def constant_signature(exprs: Sequence[Expr], variables: Sequence[Symbol],
+                       squares: Optional[dict[Symbol, Expr]] = None) -> tuple[frozenset[Symbol], tuple[Expr, ...]]:
+    """What :func:`constant_field` reads in its arguments to choose the
+    field: the symbols of the expressions and of the squares, and the
+    other constants in the order met. Expressions with the same
+    signature (and the same squares) have the same field.
+
+    >>> from sympy_extras.core import Symbol, sqrt
+    >>> from sympy_extras.integrals._ellipticfractions import constant_signature
+    >>> s, r = Symbol('s'), Symbol('r')
+    >>> constant_signature([r/(s - sqrt(2))], [s]) == constant_signature([r/(s - sqrt(2)), r + 1], [s])
+    True
+    """
+    scanned: list[Expr] = list(exprs) + list(({} if squares is None else squares).values())
+    found: dict[Expr, bool] = {}
+    symbols: set[Symbol] = set()
+    for e in scanned:
+        _constants_of(e, variables, found)
+        symbols |= {symbol for symbol in e.free_symbols if isinstance(symbol, Symbol)}
+    return (frozenset(symbols), tuple(found))
 
 
 def _with_radicals(base: Constants[T], radicals: Sequence[tuple[Symbol, Expr]], s: Symbol) -> Optional[Fractions]:

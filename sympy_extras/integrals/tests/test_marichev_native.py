@@ -12,11 +12,12 @@ import mpmath
 from sympy_extras.core import I, Integer, Rational, S, Symbol, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import (Sin, besseli, besselj, besselk, cos, elliptic_k, exp, exp_polar, gamma, log,
-                                    lowergamma, sin)
-from sympy_extras.integrals.marichev import (bessel_k_forms, checked_tidy, evaluate_quotient, exponential_form,
-                                             integrate_product, mellin_integrate, polar_elliptic, polar_lowergamma,
-                                             real_logarithms, reduce_positive_powers, right_half_plane_powers, tidy)
+from sympy_extras.functions import (Sin, asin, besseli, besselj, besselk, cos, elliptic_e, elliptic_f, elliptic_k,
+                                    exp, exp_polar, gamma, log, lowergamma, sin)
+from sympy_extras.integrals.marichev import (_legendre_reduction, bessel_k_forms, checked_tidy, evaluate_quotient,
+                                             exponential_form, integrate_product, mellin_integrate, polar_elliptic,
+                                             polar_lowergamma, real_logarithms, reduce_positive_powers,
+                                             right_half_plane_powers, tidy)
 from sympy_extras.integrals.mellin import GammaQuotient, decompose_integrand
 
 x, k = Symbol('x'), Symbol('k')
@@ -120,3 +121,30 @@ def test_the_face_agrees() -> None:
         assert theirs is not None
         assert sympy_expr(native.value) == theirs.value and sympy_boolean(native.condition) == theirs.condition
 
+
+
+def test_a_large_value_in_elliptic_integrals_is_not_tidied() -> None:
+    # (the bug: the cases of t/sqrt(t**3 + t + a) over (0, 1), found in
+    # sixteen seconds, were tidied for fifty-five against a time limit of
+    # thirty: the simplification and the factorisation of every case ran
+    # to their limits, a quarter of the time limit each, and what the
+    # factorisation and the refinement did within theirs changed with the
+    # load of the machine.) A value as Legendre's reduction writes it,
+    # sums of the integrals with coefficients in a field of radicals, is
+    # returned as it is; a short one is simplified as before
+    r = a**Rational(1, 3)
+    value: Expr = Integer(0)
+    for n in range(1, 9):
+        m = (n + sqrt(3) * r) / (2 * n + 4)
+        phi = asin(sqrt((r**2 + n) / (r**2 + n + 1)))
+        value = value + (r**2 - n * r + sqrt(3) * n) / (r + n) * (elliptic_f(phi, m) - n * elliptic_e(phi, m))
+    assert _legendre_reduction(value)
+    assert tidy(value, [a > 0]) is value and checked_tidy(value, [a > 0]) is value
+    short = elliptic_k(a / (a + 1)) * (a**2 + 2 * a + 1) / (a + 1)
+    assert not _legendre_reduction(short)
+    assert tidy(short) == (a + 1) * elliptic_k(a / (a + 1))
+    # (not a value in elliptic integrals: tidied whatever its size)
+    large: Expr = Integer(0)
+    for n in range(1, 40):
+        large = large + (r**2 - n * r + sqrt(3) * n) / (r + n) * log(r + n)
+    assert not _legendre_reduction(large)

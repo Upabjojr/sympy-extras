@@ -290,9 +290,17 @@ def test_complex_roots_with_poles() -> None:
     # divergent: a pole inside the range
     assert elliptic_integral(1 / ((x - 1) * sqrt(P)), x, 0, 2) is None
     assert elliptic_integral(1 / (x**2 * sqrt(x**3 + 1)), x, -1, 1) is None
-    # the mirror image of the pole inside the range is not handled
-    assert elliptic_integral(1 / ((x - 1)**2 * sqrt(P)), x, -2, 0) is None
-    assert elliptic_integral(1 / (x**2 * sqrt(x**3 + 1)), x, 1, oo) is None
+    # the mirror image of the pole inside the range (it was not handled:
+    # None): the finite parts of the even and of the odd part
+    _verified(1 / ((x - 1)**2 * sqrt(P)), S(-2), S.Zero)
+    _verified(1 / ((x - 1) * sqrt(P)), S(-2), S.Zero)
+    _verified(1 / ((x - 1)**3 * sqrt(P)), S(-2), S.Half)
+    _verified(sqrt(P) / (x - 2)**2, S(-2), S.One)
+    _verified(1 / ((x - 1)**2 * sqrt(P)), Rational(3, 2), S(3))
+    _verified(1 / ((x + 3)**2 * sqrt(x**3 + 8)), S(-1), oo)
+    _verified(1 / ((x - 1)**2 * sqrt(8 - x**3)), S(-30), S(-1))
+    _verified(1 / (x**2 * sqrt(x**3 + 1)), S.One, oo)
+    _verified(1 / (x**2 * sqrt(x**3 + 1)), Rational(1, 3), S(4))
 
 
 def test_complex_roots_are_read_from_the_factors() -> None:

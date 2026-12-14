@@ -156,7 +156,7 @@ from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise,
 from sympy_extras.functions.elementary.trigonometric import (Asin, Atan, Cos, Cot, Csc, Sec, Sin, Tan, asin, cos,
                                                              sin, tan)
 from sympy_extras.functions.special.delta_functions import DiracDelta, Heaviside
-from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticK
+from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
@@ -885,6 +885,12 @@ class _ParameterCases(_Timed):
         self._shared: Final[list[Optional[Expr]]] = []
         #: whether an antiderivative was not found within the time of a step
         self._slow: bool = False
+        #: the candidates of Legendre's reduction which were given for a cell
+        self._legendre: Final[list[Expr]] = []
+        #: the positive symbols of the real cube roots, by the cube they
+        #: are the root of (one for the cells of the same sign: their
+        #: reductions are the same computation under other relations)
+        self._cube_roots: Final[dict[Expr, Dummy]] = {}
 
     # -- the singularities at a value of the parameter -------------------------
 
@@ -1114,16 +1120,110 @@ class _ParameterCases(_Timed):
             if total is not None:
                 yield total
 
-    def _interval_candidates(self, state: _CellState) -> Iterator[Expr]:
+    def _legendre_first(self) -> bool:
+        """Whether the integrand is ``R(x)*P(x)**(n/2)`` with one cubic
+        or quartic ``P`` under the half powers and a rational ``R``
+        which is not a monomial ``c*x**k``: Legendre's reduction is then
+        the method of the cells, tried before the others, and where it
+        has the value of a cell the others are not tried in the cells it
+        leaves (the bug: ``sqrt(t**3 - a)/(t + 2)**3`` over ``(1, oo)``
+        had its cells or not as the antiderivatives and the methods on
+        the whole line, which have nothing for such an integrand and
+        took three quarters of the time limit before the reduction,
+        left time for them). With a monomial ``R`` the methods on the
+        whole line have the short hypergeometric forms, and the order is
+        theirs first."""
+        radicands: set[Expr] = set()
+        rule: dict[Basic, Basic] = {}
+        for node in self.f.atoms(Pow):
+            if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2 and node.base.has(self.x):
+                radicands.add(node.base)
+                rule[node] = S.One
+        if len(radicands) != 1:
+            return False
+        (radicand,) = radicands
+        rest = as_expr(self.f.xreplace(rule))
+        try:
+            if Poly(radicand, self.x).degree() not in (3, 4):
+                return False
+            numerator, denominator = cancel(rest).as_numer_denom()
+            return len(Poly(numerator, self.x).monoms()) > 1 or len(Poly(denominator, self.x).monoms()) > 1
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            return False
+
+    def _reduced(self) -> bool:
+        """Whether a cell has a value of Legendre's reduction."""
+        return any(state.value is candidate for state in self.states for candidate in self._legendre)
+
+    def _legendre_step(self) -> None:
+        """A quarter of the time limit for the next step of Legendre's
+        reduction in a cell (the reduction, the check of its value),
+        whatever the cells before it took, while the cells together are
+        within the whole time limit: the reductions are the method of
+        such an integrand, the methods on the whole line (whose half of
+        the limit this is) are not run where they have a value, and a
+        cell does not lose its value to the time of the cells before it
+        (the bug: which of the cells of ``sqrt(t**3 - a)/(t + 2)**3``
+        over ``(1, oo)`` had their values changed with the load of the
+        machine, each step running under what the half of the limit of
+        the cells had left)."""
+        timeout = settings.timeout
+        if timeout is None:
+            return
+        left = self._left(timeout)
+        allowed = min(timeout / 4, timeout - (clock() - self._start) / settings.time_scale)
+        if allowed > left:
+            self._elsewhere += (allowed - left) * settings.time_scale
+
+    def _legendre_candidates(self, state: _CellState, cube_roots: bool) -> Iterator[Expr]:
+        """The candidates of Legendre's reduction in a cell: of the
+        integrand under the relations of the cell, and (``cube_roots``)
+        of a binomial cubic at its real cube root."""
+        # a square root of a cubic or a quartic whose roots the
+        # relations of the cell order: Legendre's elliptic integrals
+        # (the bug: 1/sqrt((1 - t**2)*(1 - a*t**2)) over (0, 1), which
+        # is elliptic_k(a) for 0 < a < 1, came back unevaluated, the
+        # roots having no order on the whole line of the parameter)
+        from .elliptic import elliptic_integral
+        within = _with(self.assumptions, [state.cell.condition(self.p)])
+        if cube_roots:
+            self._legendre_step()
+        reduced = self._attempt(lambda: elliptic_integral(self.f, self.x, self.a, self.b, within), 4)
+        value: Optional[Expr] = None
+        if reduced is not None and reduced.condition is true:
+            value = reduced.value
+        elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
+            # a value which holds off isolated points of the cell (a
+            # pole of the integrand sent to infinity by the
+            # substitution of the reduction): no value at them
+            value = Piecewise((reduced.value, reduced.condition))
+        if value is not None:
+            self._legendre.append(value)
+            if cube_roots:
+                self._legendre_step()
+            yield value
+        if cube_roots:
+            for value in self._cube_root_candidates(state, True):
+                self._legendre.append(value)
+                self._legendre_step()
+                yield value
+
+    def _interval_candidates(self, state: _CellState, part: int = 0) -> Iterator[Expr]:
         """The candidates for the value in an interval of the line, in
         the parameter. On a half-line, in a positive symbol: by the
         antiderivative of the integrand in that symbol, then by the
         antiderivative in the parameter written in it. Then the values
         of the other cells, and the antiderivative in the parameter under
-        the condition of the cell."""
+        the condition of the cell. With ``part`` 1 the candidates of
+        Legendre's reduction alone (:meth:`_legendre_first`), with 2 the
+        others."""
         sample = state.cell.samples[0]
         located = self._inside(state, sample)
         expected = None if located is None else len(located)
+        if part == 1:
+            if expected is not None:
+                yield from self._legendre_candidates(state, True)
+            return
         if expected is not None:
             # a logarithm of a polynomial times a rational function, by
             # parts in the forms of this cell, the singular points inside
@@ -1138,22 +1238,8 @@ class _ParameterCases(_Timed):
             if quick is not None:
                 yield from self._limit_values(sampled, _with(self.assumptions, [state.cell.condition(self.p)]),
                                               quick, here)
-        if expected is not None and self._has_half_powers():
-            # a square root of a cubic or a quartic whose roots the
-            # relations of the cell order: Legendre's elliptic integrals
-            # (the bug: 1/sqrt((1 - t**2)*(1 - a*t**2)) over (0, 1), which
-            # is elliptic_k(a) for 0 < a < 1, came back unevaluated, the
-            # roots having no order on the whole line of the parameter)
-            from .elliptic import elliptic_integral
-            within = _with(self.assumptions, [state.cell.condition(self.p)])
-            reduced = self._attempt(lambda: elliptic_integral(self.f, self.x, self.a, self.b, within), 4)
-            if reduced is not None and reduced.condition is true:
-                yield reduced.value
-            elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
-                # a value which holds off isolated points of the cell (a
-                # pole of the integrand sent to infinity by the
-                # substitution of the reduction): no value at them
-                yield Piecewise((reduced.value, reduced.condition))
+        if expected is not None and self._has_half_powers() and part == 0:
+            yield from self._legendre_candidates(state, False)
         substitution = self._substitution(state.cell)
         if substitution is not None:
             s, forward, backward = substitution
@@ -1175,7 +1261,7 @@ class _ParameterCases(_Timed):
         if inside is not None:
             yield from self._limit_values(self._shared_antiderivative(), under, inside)
 
-    def _cube_root_candidates(self, state: _CellState) -> Iterator[Expr]:
+    def _cube_root_candidates(self, state: _CellState, granted: bool = False) -> Iterator[Expr]:
         """The candidates of Legendre's reduction for a binomial cubic
         ``c*x**3 + alpha*p + beta`` under a square root (``c``, ``alpha``
         and ``beta`` rational), which has no factor over the rational
@@ -1211,7 +1297,7 @@ class _ParameterCases(_Timed):
             if not isinstance(at, Rational) or at == 0:
                 continue
             sigma = Integer(1) if at.p > 0 else Integer(-1)
-            r = _fresh('r', positive=True)
+            r = self._cube_roots.setdefault(sigma * cube, _fresh('r', positive=True))
             forward = (-lead * sigma * r**3 - beta) / alpha
             # the cell in r: sigma*r**3 = cube is linear in the parameter
             # (the bounds at the cubes of rational numbers are linear in r)
@@ -1228,6 +1314,8 @@ class _ParameterCases(_Timed):
                 elif limit_.is_positive:
                     bounds.append(gt(r**3, limit_) if increasing else lt(r**3, limit_))
             g = _xr(self.f, {self.p: forward})
+            if granted:
+                self._legendre_step()
             reduced = self._attempt(lambda: elliptic_integral(g, self.x, self.a, self.b, bounds), 4)
             if reduced is not None and reduced.condition is true:
                 yield _xr(reduced.value, {r: (sigma * cube)**_rational(1, 3)})
@@ -1260,6 +1348,11 @@ class _ParameterCases(_Timed):
         for other in sorted(self.states, key=lambda other: abs(other.index - state.index)):
             value = other.value
             if other is state or value is None or abs(other.index - state.index) != 1:
+                continue
+            if value.has(EllipticF, EllipticPi):
+                # (a value of Legendre's reduction with incomplete
+                # integrals: its limit at a cut is not found, and took
+                # the time of two steps at every cut)
                 continue
             direction = '-' if other.index < state.index else '+'
             found = self._attempt(lambda: limit(value, self.p, cut, direction))
@@ -1383,11 +1476,19 @@ class _ParameterCases(_Timed):
         points = [state for state in self.states if state.cell.point is not None and state.divergent is False]
         if not intervals:
             return None
+        first = self._legendre_first()
         for state in intervals:
             if self._spent():
                 break
-            self._settle(state, self._interval_candidates(state))
-        if any(state.value is None for state in intervals):
+            self._settle(state, self._interval_candidates(state, 1 if first else 0))
+        if first and not self._reduced():
+            # (no cell has a value of Legendre's reduction: the other candidates)
+            for state in intervals:
+                if self._spent():
+                    break
+                if state.value is None:
+                    self._settle(state, self._interval_candidates(state, 2))
+        if any(state.value is None for state in intervals) and not (first and self._reduced()):
             before = clock()
             found = generic()
             self._elsewhere += clock() - before
@@ -1399,7 +1500,7 @@ class _ParameterCases(_Timed):
             for state in intervals:
                 if state.value is None:
                     self._settle(state, iter(branches + self._known_values(state)))
-        if any(state.value is None for state in intervals) and self._has_half_powers():
+        if any(state.value is None for state in intervals) and self._has_half_powers() and not first:
             # the square root of a binomial cubic, which has no rational
             # factor: at the real cube root of its constant term
             # (an eighth of the limit for each cell, whatever the methods
@@ -1415,10 +1516,22 @@ class _ParameterCases(_Timed):
             # (the value of a neighbour at a cut is checked in a moment:
             # the cuts are not left out because the cells took long)
             self._grant(16)
+            if first:
+                # (the integral at the cut is the method there, a
+                # Legendre reduction at numbers: its step whole)
+                self._grant(8)
             # (a value of a neighbouring cell which is defined at the cut as
             # it is written: 2*sqrt(-a)*atan(1/sqrt(-a)) has the limit 0 at
             # a = 0 and no value there)
-            defined = [value for value in self._known_values(state) if self._defined_at(value, cut)]
+            # (nor a value of Legendre's reduction where it is the method
+            # of the cells: at a cut a pole or an end meets a root of the
+            # radicand, the value written for the cell divides by zero or
+            # takes the logarithm of zero there behind hidden zeros, and
+            # the substitution, which resolves them, does not end; the
+            # integral at the cut is computed)
+            defined = [value for value in self._known_values(state)
+                       if not (first and any(value is candidate for candidate in self._legendre))
+                       and self._defined_at(value, cut)]
             if self._settle(state, iter(defined)) or self._spent():
                 continue
             if self._settle(state, self._cut_candidates(state, cut)) or self._spent():
@@ -1426,6 +1539,8 @@ class _ParameterCases(_Timed):
             g = self._at(self.f, cut)
             direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
             if direct is not None and direct.condition is true:
+                if first:
+                    self._grant(16)
                 self._settle(state, iter([direct.value]))
         for state in self.states:
             # a cut at which the integral of a root diverges to a signed

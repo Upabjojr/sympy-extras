@@ -145,6 +145,17 @@ def test_parts_of_the_cosine_map() -> None:
         assert field.partial_fractions(parts.even) is not None and field.partial_fractions(parts.odd) is not None
     at_end = constant_field([1 / (t - 1)], [t, s]).cosine_parts(1 / (t - 1), t, [])
     assert at_end is not None and at_end.poles == [1]
+    # the poles of the parts which G has on one side of t = 0 only: the
+    # parts have them on both (the mirror image of a pole of G)
+    half = Rational(1, 2)
+    one_side = constant_field([1 / (t - half)**2], [t, s]).cosine_parts(1 / (t - half)**2, t, [half])
+    assert one_side is not None and one_side.mirrors == [(Rational(3, 4), half)]
+    G = 1 / ((t - half) * (t + half) * (t - Rational(1, 3)))
+    both = constant_field([G], [t, s]).cosine_parts(G, t, [half, -half, Rational(1, 3)])
+    assert both is not None and both.mirrors == [(Rational(8, 9), Rational(1, 3))]
+    # (not a pole of G: a point given among the candidates)
+    none = constant_field([1 / (t - half)], [t, s]).cosine_parts(1 / (t - half), t, [Rational(1, 3)])
+    assert none is not None and none.mirrors == []
 
 
 def test_sign_on_an_interval_of_the_parameter() -> None:

@@ -23,8 +23,8 @@ from sympy_extras.functions import Ei, Piecewise, Si, cos, exp, log, sin
 from sympy_extras.functions.elementary.complexes import Arg, abs_, arg
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
-from sympy_extras.integrals.conditions import real_form
-from sympy_extras.integrals.definite import _monotone_cubic, definite_integral
+from sympy_extras.integrals.conditions import ConditionalValue, real_form
+from sympy_extras.integrals.definite import _monotone_cubic, _parameter_cases, definite_integral
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import removable_polynomials
 from sympy_extras.integrals.parameterspace import parameter_space
@@ -54,6 +54,19 @@ def _value_at(value: Expr, values: _Values) -> Optional[complex]:
     number = numeric_value(at, 80)
     assert number is not None, (value, values)
     return complex(number)
+
+
+def _case_at(value: Expr, values: _Values) -> Optional[complex]:
+    """:func:`_value_at` of the case of a ``Piecewise`` whose condition
+    holds at the values, the other cases left alone (a substitution in
+    the whole ``Piecewise`` evaluates every case, and the value of a
+    cell at a cut on its edge, where it divides by a hidden zero, takes
+    minutes to be found undefined)."""
+    assert isinstance(value, Piecewise)
+    for pair in value.args:
+        if isinstance(pair, ExprCondPair) and pair.cond.subs(dict(values)) is true:
+            return _value_at(pair.expr, values)
+    return None
 
 
 def _close(found: Optional[complex], expected: complex, where: object) -> None:
@@ -344,7 +357,12 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     conditions = {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)}
     assert eq(a, 2) in conditions, conditions
     assert _value_at(value, {a: Integer(-2)}) is None
-    for number in (Rational(1, 2), Integer(0), Integer(2), Integer(3), Integer(29), Integer(30)):
+    # (the bug: no value for a > 30, where the root lies below the pole -3
+    # and the range holds the mirror image of the pole under the cosine
+    # map; the cut a = 30 is a case of its own)
+    assert (a > 30) in conditions and eq(a, 30) in conditions, conditions
+    for number in (Rational(1, 2), Integer(0), Integer(2), Integer(3), Integer(29), Rational(59, 2), Integer(30),
+                   Rational(61, 2), Integer(31), Integer(40), Integer(130), Integer(1000)):
         c = _float(number)
         expected = complex(mpmath.quad(lambda u: mpmath.sqrt(increasing(u, c)) / (u + 3)**3, [0, 1, 10, mpmath.inf]))
         found = _value_at(value, {a: number})
@@ -356,6 +374,52 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     assert _monotone_cubic(x**3 + p, x, p) is None
     assert _monotone_cubic(x**3 + p * x + 1, x, p) is None
     assert _monotone_cubic(x**2 + x + p, x, p) is None
+
+
+def test_cube_root_radicand_times_a_rational_function_with_a_pole() -> None:
+    # the bugs: sqrt(t**3 - a)/(t + 2)**3 over (1, oo) had its cases or
+    # not as the load of the machine left time for them (the reductions
+    # to Legendre's integrals ran after the antiderivatives and the
+    # methods on the whole line, which have nothing for it, under what
+    # these had left of the time of the cells), no value for a < -8
+    # (the mirror image of the pole -2 in the range), and took twice the
+    # time limit. Every cell and every cut is a case, in this order of
+    # the line
+    f = sqrt(t**3 - a) / (t + 2)**3
+    line = _parameter_cases(f, t, Integer(1), oo, None)
+    assert line is not None and line._legendre_first()
+    whole: list[int] = []
+
+    def generic() -> Optional[ConditionalValue]:
+        whole.append(1)
+        return None
+
+    completed = line.complete(generic)
+    # (the methods on the whole line are not run: every cell has its value)
+    assert completed is not None and not whole
+    assert all(state.value is not None for state in line.states)
+    assert sum(1 for state in line.states if any(state.value is c for c in line._legendre)) == 4
+    value = definite_integral(f, (t, 1, oo))
+    assert isinstance(value, Piecewise)
+    conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)]
+    assert conditions[:-1] == [a < -8, eq(a, -8), (a > -8) & (a < 0), eq(a, 0), (a > 0) & (a < 1), eq(a, 1), a > 1], \
+        conditions
+    for number in (Integer(-1000), Integer(-109), Integer(-27), Integer(-10), Rational(-17, 2), Rational(-65, 8),
+                   Integer(-8), Rational(-63, 8), Rational(-15, 2), Integer(-4), Integer(-1), Rational(-2, 5),
+                   Rational(-1, 100), Integer(0), Rational(1, 100), Rational(1, 2), Rational(99, 100), Integer(1),
+                   Rational(101, 100), Integer(2), Integer(8), Integer(27), Integer(1000)):
+        c = _float(number)
+        root = mpmath.cbrt(c) if c > 1 else mpmath.mpf(1)
+        nodes = sorted({mpmath.mpf(1), root, root + 20, root + 300}) + [mpmath.inf]
+        with mpmath.workdps(25):
+            expected = complex(mpmath.quad(lambda u: mpmath.sqrt(mpmath.mpc(u**3 - c)) / (u + 2)**3, nodes))
+        found = _case_at(value, {a: number})
+        assert found is not None and abs(found - expected) < 1e-8 * (1 + abs(expected)), (number, found, expected)
+    # the reduction is not the first method where the methods on the
+    # whole line have the short forms: a monomial beside the root
+    for g in (1 / sqrt(t**3 - a), t**2 * sqrt(t**3 - a), sqrt(t**2 - a) / (t + 2)**3, log(t**2 + a) / (t + 2)**2):
+        other = _parameter_cases(g, t, Integer(1), oo, None)
+        assert other is not None and not other._legendre_first(), g
 
 
 def test_isolated_values_of_an_integer_parameter() -> None:
