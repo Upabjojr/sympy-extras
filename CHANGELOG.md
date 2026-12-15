@@ -4373,6 +4373,80 @@ remove public functions. Breaking changes are listed here when they happen.
   values given is the empty set. The error is the subclass
   `core.basic.NonRealComparison` of `TypeError`; a relation alone
   raises it as before.
+- `definite_integral`: a wall of the space of the parameters which the
+  assumptions leave out is not integrated: `1/(x**2 - 1)` over `(p, q)`
+  under `p < q` would have had the case `(0, Eq(p, q))` now that the
+  walls on which the integral diverges no longer take the places of the
+  walls which are computed (the assumption on the wall, `q < q`, is not
+  written false for symbols which are not declared real).
+- **`log(t**2 + a)/(t**2 + b)` over `(0, oo)` takes 17 s instead of 29
+  to 45** (the time limit is 30), with the same cases. A cell of a wall
+  of the space of the parameters on which the integral diverges (at the
+  samples of its two sides moved onto the wall, two at least) is not
+  integrated: the wall `a = b` took a quarter of the limit for its half
+  `a = b < 0`, where the pole of the range is not removable. And an
+  integral with one parameter which diverges in every cell of its line
+  is not given to the methods on the whole line (the wall `b = 0`,
+  `log(t**2 + a)/t**2`: 0.7 s instead of 7; `sqrt(t**2 + a)/t**2` and
+  `log(t + a)/t**2` over `(0, 1)`: at once instead of 17 and 20 s); the
+  isolated values where the singularity is removable (`a = 1`) are
+  found as before.
+- **`sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` has its values at `a = 10
+  - 6*sqrt(3)` and `a = 10 + 6*sqrt(3)`**, where the reduction in `a`
+  sends the pole `-2` to infinity: the two cases held `Piecewise((v,
+  Ne(a, 10 - 6*sqrt(3))))` and the integral had no value at the points.
+  A value which holds off isolated points of its cell now leaves them
+  out in the condition of its case, and each point is a case of its own
+  before it (`Eq(a, 10 - 6*sqrt(3))`), with the integral computed at
+  that number and confirmed by the quadrature there (the unevaluated
+  integral when it is not found). For that, `elliptic_integral` reduces
+  a cubic `x**3 - c` whose constant is the cube of `u + v*sqrt(d)`
+  (new `elliptic.quadratic_cube_root`: `10 - 6*sqrt(3) = (1 -
+  sqrt(3))**3`), in the variable `x/|root|`, where the cubic is `y**3 -
+  1` or `y**3 + 1`; these integrals had no reduction.
+- The check of a value against a quadrature is cheaper (a seventh of the
+  operations fewer on the cases of the integral above): `reliable_form` looks
+  at each different subexpression once, and a `Piecewise` is substituted
+  with the shared subexpressions, its cases which the conditions rule
+  out left alone. With the checks taken up again, the case `a > 1` of
+  the integral above is found at half the speed of the machine which
+  lost it.
+- **`definite_integral`: the cases of a parameter no longer depend
+  silently on the load of the machine.** A cell of the line (or a region
+  of the space) of the parameters whose check against the quadrature ran
+  out of its slice of the time limit was dropped, and the result looked
+  complete: `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` lost its case
+  `a > 1` on a machine half as fast, and three of its four interval
+  cases at a third of the speed. Three changes:
+  - a check which was cut is **taken up again** where it stopped (the
+    reductions which were completed, the quadratures and the verdicts of
+    the samples already made are kept), the cell nearest to its end
+    first, on an overdraft of at most an eighth of the time limit in
+    all; the limit itself is not raised;
+  - the reductions of Legendre of the cells of one line are kept by the
+    line, so a cell which is taken up again does not compute its
+    candidates again;
+  - a cell in which the integral converges and which is **left without
+    a value is a case of its own**, with the unevaluated integral:
+    `Piecewise((v, a < 0), (Integral(...), a > 1), (Integral(...),
+    True))` where the case `a > 1` was missing. The set of the
+    conditions is the same on a slow and on a fast machine; which of
+    them carry a value can be read from the result. This also names the
+    cells for which no method exists (`a < 0` in `sqrt(t**3 + t +
+    a)/(t + 3)**3` over `(0, oo)`). The cells where the integral
+    diverges, or where its convergence is not decided, are left to the
+    last case as before.
+  A budget by a count of work instead of the clock was weighed and not
+  taken: the core has no counter which follows the cost (the misses of
+  its cache are 214 for a reduction of twenty seconds, and the time of
+  a check is in mpmath and in the polynomial arithmetic, which build no
+  node). `_timeout.attempt` gained `on_expiry`, called when its own
+  limit ends the computation.
+- `definite_integral`: the exact number of a negative mpmath float lost
+  its sign in the numerical checks (`_fraction` read the mantissa, which
+  mpmath keeps unsigned): an inner integrand of a nested check was
+  evaluated at `-x` for a negative `x`, and the sign of an integrand at a
+  cut was read at the mirror image of a point of a negative range.
 - **Kummer functions with a moving lower parameter and an argument which
   tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
   `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are

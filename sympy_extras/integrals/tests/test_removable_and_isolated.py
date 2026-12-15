@@ -389,14 +389,25 @@ def test_cube_root_radicand_times_a_rational_function_with_a_pole() -> None:
     value = definite_integral(f, (t, 1, oo))
     assert isinstance(value, Piecewise)
     conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)]
-    assert conditions[:-1] == [a < -8, eq(a, -8), (a > -8) & (a < 0), eq(a, 0), (a > 0) & (a < 1), eq(a, 1), a > 1], \
-        conditions
-    # the exceptional point of the cell -8 < a < 0 (the pole -2 is sent to infinity by the map of the
-    # reduction there) is named as a value of the parameter: it was Ne((-a)**(1/3), -1 + sqrt(3)), and
-    # so is the one of the cell a > 1 (Ne(a**(1/3), 1 + sqrt(3)))
-    excluded = value.atoms(Ne)
-    assert Ne(a, 10 - 6 * sqrt(3)) in excluded and excluded <= {Ne(a, 10 - 6 * sqrt(3)), Ne(a, 10 + 6 * sqrt(3))}, \
-        excluded
+    # the bug: the exceptional points of the cells -8 < a < 0 and a > 1 (the pole -2 is sent to
+    # infinity by the map of the reduction there) were left out of the values of these cells, inside
+    # them (Piecewise((v, Ne(a, 10 - 6*sqrt(3)))), and the integral had no value at them: they are
+    # cases of their own, each before its cell, with the integral at the point (the cubic in the
+    # variable t/|r|, r its real root 1 - sqrt(3) or 1 + sqrt(3), has rational roots)
+    low, high = 10 - 6 * sqrt(3), 10 + 6 * sqrt(3)
+    assert conditions[:-1] == [a < -8, eq(a, -8), eq(a, low), (a > -8) & (a < 0), eq(a, 0), (a > 0) & (a < 1),
+                               eq(a, 1), eq(a, high), a > 1], conditions
+    assert not value.atoms(Ne)
+    assert not any(isinstance(pair.expr, (Integral, Piecewise)) for pair in value.args[:-1])
+    for point in (low, high):
+        with mpmath.workdps(40):
+            c = 10 - 6 * mpmath.sqrt(3) if point == low else 10 + 6 * mpmath.sqrt(3)
+            # (in w = 1/sqrt(u), where the integrand is analytic at the infinite end w = 0; a node at
+            # the root of the cubic when it is in the range)
+            nodes = [mpmath.mpf(0)] + ([1 / mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]
+            expected = mpmath.quad(lambda w: 2 * mpmath.sqrt(mpmath.mpc(w**-6 - c)) / (w**-2 + 2)**3 / w**3, nodes)
+            at_point = numeric_value(value.subs(a, point), 200)
+            assert at_point is not None and abs(at_point - expected) < mpmath.mpf(10)**(-30), (point, at_point, expected)
     for number in (Integer(-1000), Integer(-109), Integer(-27), Integer(-10), Rational(-17, 2), Rational(-65, 8),
                    Integer(-8), Rational(-63, 8), Rational(-15, 2), Integer(-4), Integer(-1), Rational(-2, 5),
                    Rational(-1, 100), Integer(0), Rational(1, 100), Rational(1, 2), Rational(99, 100), Integer(1),

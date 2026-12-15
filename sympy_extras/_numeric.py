@@ -280,8 +280,14 @@ def _on_a_cut(e: Expr, digits: int) -> bool:
     there); any part for the inverse functions, whose cuts lie on both
     axes."""
     stack: list[Basic] = [e]
+    # (each different subexpression once: the value of an elliptic
+    # integral with a parameter has six occurrences of each)
+    seen: set[Basic] = set()
     while stack:
         node = stack.pop()
+        if node in seen:
+            continue
+        seen.add(node)
         stack.extend(node.args)
         argument: Expr
         if isinstance(node, Pow):
@@ -319,17 +325,27 @@ def _on_a_cut(e: Expr, digits: int) -> bool:
     return False
 
 
-def _walk(node: Expr, exposed: bool, digits: int) -> Expr:
+def _walk(node: Expr, exposed: bool, digits: int, done: dict[tuple[Expr, bool], Optional[Expr]]) -> Expr:
     """``node`` with the constant sums under a function or a fractional
     power resolved (:func:`_resolved_sum`), rebuilt with the evaluating
-    functions where an argument changed."""
+    functions where an argument changed; each different subexpression
+    once (``done``, by the node and whether it is ``exposed``: the sums
+    of a value of four thousand nodes, six hundred of them different,
+    were resolved at every occurrence, each with the numbers of all its
+    terms). A subexpression which is left as it is is recorded as
+    ``None``, and the node asked about is returned: an equal node which
+    is another object would read as a change to the nodes above it."""
     if not node.args:
         return node
+    key = (node, exposed)
+    if key in done:
+        known = done[key]
+        return node if known is None else known
     inside = exposed or _is_function(node) or (isinstance(node, Pow) and not node.exp.is_integer)
     changed = False
     args: list[Basic] = []
     for argument in node.args:
-        new = _walk(argument, inside, digits) if isinstance(argument, Expr) else argument
+        new = _walk(argument, inside, digits, done) if isinstance(argument, Expr) else argument
         changed = changed or new is not argument
         args.append(new)
     rebuilt = node
@@ -339,7 +355,8 @@ def _walk(node: Expr, exposed: bool, digits: int) -> Expr:
             raise TypeError("expected an expression, got %s" % (evaluated,))
         rebuilt = evaluated
     if exposed and isinstance(rebuilt, Add) and _is_constant(rebuilt):
-        return _resolved_sum(rebuilt, digits)
+        rebuilt = _resolved_sum(rebuilt, digits)
+    done[key] = None if rebuilt is node else rebuilt
     return rebuilt
 
 
@@ -371,7 +388,7 @@ def reliable_form(e: Expr, digits: int = 20) -> Optional[Expr]:
     False
     """
     try:
-        resolved = e if e.has(Float) else _walk(e, False, digits)
+        resolved = e if e.has(Float) else _walk(e, False, digits, {})
         if _on_a_cut(resolved, digits):
             return None
     except (_Undecided, RecursionError, TypeError, ValueError, ArithmeticError):
@@ -437,11 +454,22 @@ def _substituted(e: Basic, rule: dict[Basic, Basic], done: dict[Basic, Basic]) -
     >>> x = symbols('x')
     >>> _substituted(sqrt(x) + log(sqrt(x) + 1)/sqrt(x), {x: Integer(4)}, {})
     log(3)/2 + 2
+    >>> from sympy_extras.functions import Piecewise
+    >>> _substituted(Piecewise((1/(x - 4), x > 5), (sqrt(x), True)), {x: Integer(4)}, {})
+    2
     """
     if e in rule:
         return rule[e]
     if not e.args:
         return e
+    if isinstance(e, Piecewise):
+        # the cases which the conditions leave, by the substitution of
+        # the class (the conditions first), each different subexpression
+        # of their values once too (the bug: a value which holds off an
+        # isolated point of its cell, the one case of a Piecewise, was
+        # substituted occurrence by occurrence, half a second a sample)
+        reached = e._reachable(lambda part: _substituted(part, rule, done), True)
+        return e._xreplace_evaluated(rule) if reached is None else reached
     if type(e)._xreplace_evaluated is not Basic._xreplace_evaluated:
         return e._xreplace_evaluated(rule)
     found = done.get(e)

@@ -389,3 +389,187 @@ def test_cases_do_not_depend_on_the_load_of_the_machine() -> None:
     conditions = [pair.cond for pair in free.args]
     assert conditions == [a < 0, a > 1, true]
     assert verify_numerically(free, f, t, Integer(0), Integer(1)) is True
+
+
+def test_a_check_cut_short_is_taken_up_again() -> None:
+    # the bug: a cell whose check ran out of the time of the cells was
+    # left without its value, with the candidate found and confirmed at
+    # the samples before (the case a > 1 of sqrt(t**3 - a)/(t + 2)**3
+    # over (1, oo) on a loaded machine, at its third sample), and the
+    # cell then took the value of another cell or of the methods on the
+    # whole line, or none: the cases changed with the load. Here the
+    # time cuts the check of every candidate of the cell a > 1 at its
+    # third sample, once: the check goes on from that sample when the
+    # cells have had their turn, the samples before it are not computed
+    # again, and the value is that of a free machine
+    from sympy_extras._timeout import TimeLimitExceeded
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.integrals import definite
+    f = 1/(t**2 - a)
+    clear_cache()
+    free = definite_integral(f, (t, 0, 1))
+    genuine = definite._agrees
+    calls: list[tuple[int, Expr]] = []
+
+    def cut_once(value: Expr, expected: complex, values: dict[Symbol, Expr]) -> Optional[bool]:
+        v = values.get(a)
+        if isinstance(v, Rational) and v > 1:
+            calls.append((id(value), v))
+            if v == 12 and calls.count((id(value), v)) == 1:
+                raise TimeLimitExceeded()
+        return genuine(value, expected, values)
+
+    clear_cache()
+    definite._agrees = cut_once
+    try:
+        cut = definite_integral(f, (t, 0, 1))
+    finally:
+        definite._agrees = genuine
+    assert any(v == 12 for _, v in calls), calls
+    assert all(calls.count(call) == 1 for call in calls if call[1] != 12), calls
+    assert cut == free
+    assert isinstance(free, Piecewise) and [pair.cond for pair in free.args] == [a < 0, a > 1, true]
+
+
+def test_a_cell_left_without_its_value_is_a_named_case() -> None:
+    # the bug: a cell whose computation ran out of its time was left
+    # out without a trace: the same integral had more or fewer cases as
+    # the machine was loaded, and the last case (the unevaluated integral
+    # without a condition) did not tell a cell which was not finished
+    # from one where the integral diverges (0 <= a <= 1 here). With no
+    # time at all for the checks of the cell a > 1 the cell is a case
+    # with the unevaluated integral, and the case a < 0 keeps its value
+    from sympy_extras._timeout import TimeLimitExceeded
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.integrals import definite
+    f = 1/(t**2 - a)
+    genuine = definite._agrees
+
+    def never(value: Expr, expected: complex, values: dict[Symbol, Expr]) -> Optional[bool]:
+        v = values.get(a)
+        if isinstance(v, Rational) and v > 1:
+            raise TimeLimitExceeded()
+        return genuine(value, expected, values)
+
+    clear_cache()
+    definite._agrees = never
+    try:
+        cut = definite_integral(f, (t, 0, 1))
+    finally:
+        definite._agrees = genuine
+    clear_cache()
+    assert isinstance(cut, Piecewise)
+    unevaluated = Integral(f, t, Integer(0), Integer(1))
+    pairs = [(pair.expr, pair.cond) for pair in cut.args]
+    assert [condition for _, condition in pairs] == [a < 0, a > 1, true], pairs
+    assert pairs[1][0] == unevaluated and pairs[2][0] == unevaluated
+    assert verify_numerically(pairs[0][0], f, t, Integer(0), Integer(1), a < 0) is True
+    # (no case for the cells where the integral diverges, nor for a cell with its value)
+    free = definite_integral(f, (t, 0, 1))
+    assert isinstance(free, Piecewise) and [pair.cond for pair in free.args] == [a < 0, a > 1, true]
+    assert not any(isinstance(pair.expr, Integral) for pair in free.args[:-1])
+
+
+def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
+    # the bugs: sqrt(t**3 - a)/(t + 2)**3 over (1, oo) lost its case
+    # a > 1 on a machine half as fast (the third sample of its check ran
+    # out of the time of the cells), and the cases a < -8, 0 < a < 1 and
+    # a > 1 on one three times slower, the others being returned as if
+    # they were all. With the time limits a third of those of the
+    # machine this was written on (whatever the scale of the session)
+    # every cell and every cut of the line is a case, with its value or
+    # with the unevaluated integral, and every value given is right
+    from sympy_extras.core import Ne
+    from sympy_extras.core import sqrt as sqrt_
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.settings import configure
+    f = sqrt_(t**3 - a)/(t + 2)**3
+    clear_cache()
+    with configure(time_scale=0.35):
+        slow = definite_integral(f, (t, 1, oo))
+    clear_cache()
+    if isinstance(slow, Integral):
+        # (a machine on which no cell has its time: nothing is claimed)
+        return
+    assert isinstance(slow, Piecewise)
+    conditions = [pair.cond for pair in slow.args]
+    cells = [a < -8, eq(a, -8), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1), eq(a, 1), a > 1]
+    # (the two isolated points at which the values of the cells -8 < a < 0
+    # and a > 1 do not hold are cases when, and only when, their cells
+    # have their values)
+    low, high = 10 - 6*sqrt_(3), 10 + 6*sqrt_(3)
+    assert set(cells) | {true} <= set(conditions) <= set(cells) | {true, eq(a, low), eq(a, high)}, conditions
+    assert len(set(conditions)) == len(conditions)
+    assert conditions[-1] is true and isinstance(slow.args[-1].expr, Integral)
+    assert not slow.atoms(Ne)
+    by_condition = {pair.cond: pair.expr for pair in slow.args}
+    for point, cell in ((low, cells[2]), (high, cells[6])):
+        assert (eq(a, point) in by_condition) is (not isinstance(by_condition[cell], Integral)), conditions
+    samples = {cells[0]: Integer(-27), cells[1]: Integer(-8), cells[2]: Integer(-4), cells[3]: Integer(0),
+               cells[4]: Rational(1, 2), cells[5]: Integer(1), cells[6]: Integer(8),
+               eq(a, low): low, eq(a, high): high}
+    valued = 0
+    for pair in slow.args[:-1]:
+        if isinstance(pair.expr, Integral):
+            assert pair.expr == slow.args[-1].expr
+            continue
+        valued += 1
+        number = samples[pair.cond]
+        with mpmath.workdps(40):
+            exact = numeric_value(number, 200)
+            assert exact is not None
+            c = mpmath.mpf(exact.real)
+            # (in w = 1/sqrt(u), where the integrand is analytic at the
+            # infinite end w = 0; a node at the root of the cubic in the range)
+            nodes = [mpmath.mpf(0)] + ([1/mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]
+            expected = mpmath.quad(lambda w: 2*mpmath.sqrt(mpmath.mpc(w**-6 - c))/(w**-2 + 2)**3/w**3, nodes)
+            found = numeric_value(pair.expr.subs(a, number), 200)
+            assert found is not None and abs(found - expected) < mpmath.mpf(10)**(-30), (number, found, expected)
+    assert valued >= 1
+
+
+def test_an_integral_which_diverges_in_every_cell_is_not_integrated() -> None:
+    # the bug: log(t**2 + a)/t**2 over (0, oo) (the wall b = 0 of
+    # log(t**2 + a)/(t**2 + b)) diverges at 0 for every a but the
+    # isolated a = 1, where the singularity is removable; the cells of
+    # the line say so at once, and the methods on the whole line were
+    # run all the same, for an eighth of the time limit and a second of
+    # the last method (seven seconds for this integral, seventeen to
+    # twenty for sqrt(t**2 + a)/t**2 and log(t + a)/t**2 over (0, 1)),
+    # for values which the guard of the cells then left out
+    from sympy_extras.core.cache import clear_cache
+    f = log(t**2 + a)/t**2
+    line = _parameter_cases(f, t, Integer(0), oo, None)
+    assert line is not None and line.diverges_everywhere()
+    other = _parameter_cases(1/(t**2 - a), t, Integer(0), Integer(1), None)
+    assert other is not None and not other.diverges_everywhere()
+    # (the methods on the whole line took an eighth of the time limit and
+    # the last method a second more; the cells alone take a tenth of a second)
+    from sympy_extras._timeout import clock
+    from sympy_extras.integrals.definite import _conditional_integral
+    from sympy_extras.settings import settings
+    clear_cache()
+    started = clock()
+    assert _conditional_integral(f, t, Integer(0), oo, None, False, False, False) is None
+    spent = (clock() - started)/settings.time_scale
+    assert settings.timeout is None or spent < settings.timeout/20, spent
+    value = definite_integral(f, (t, 0, oo))
+    assert value == Piecewise((pi, eq(a, 1)), (Integral(f, t, Integer(0), oo), true))
+    for g, upper in ((sqrt(t**2 + a)/t**2, Integer(1)), (1/(t*(t + a)), Integer(1))):
+        assert definite_integral(g, (t, 0, upper)) == Integral(g, t, Integer(0), upper)
+
+
+def test_the_exact_number_of_a_negative_float_keeps_its_sign() -> None:
+    # the bug: _fraction read the mantissa of an mpmath number, which has
+    # no sign: the exact number of -2 was 2. An inner integrand of a
+    # numerical check was evaluated at -x for a negative x, and the sign
+    # of the integrand at a cut was read at the mirror image of the
+    # middle of a piece of a negative range
+    from fractions import Fraction
+
+    from sympy_extras.core import I
+    from sympy_extras.integrals.definite import _fraction, _number_of
+    assert _fraction(mpmath.mpf(-2)) == Fraction(-2)
+    assert _fraction(mpmath.mpf('-0.75')) == Fraction(-3, 4)
+    assert _fraction(mpmath.mpf('0.75')) == Fraction(3, 4) and _fraction(mpmath.mpf(0)) == 0
+    assert _number_of(mpmath.mpc('-0.75', '-0.5')) == Rational(-3, 4) - I/2

@@ -381,6 +381,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     f_ = to_expr(f)
     started = clock()
+    open_cells: list[Boolean] = []
     if conds not in ('piecewise', 'none'):
         raise ValueError("conds must be 'piecewise' or 'none', got %r" % (conds,))
     found: Optional[ConditionalValue]
@@ -388,7 +389,8 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         from .summability import summable_integral
         found = summable_integral(f_, x, a, b, summability, assumptions)
     else:
-        found = conditional_integral(f_, x, a, b, assumptions, principal_value, finite_part, regularize)
+        found = conditional_integral(f_, x, a, b, assumptions, principal_value, finite_part, regularize,
+                                     open_cells)
     if (found is None or found.value.has(nan)) and recognize:
         from .recognize import recognize_integral
         guessed = recognize_integral(f_, (x, a, b), assumptions)
@@ -425,7 +427,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     found = found.mapped(tidied)
     result = found.value if conds == 'none' else found.as_piecewise(Integral(f_, x, a, b))
     if not special_values:
-        return result
+        return _with_open_cases(result, open_cells)
     parameters = _sorted_symbols((f_.free_symbols | a.free_symbols | b.free_symbols) - {x})
 
     def at_point(point: Point, at: Assumptions) -> Optional[Expr]:
@@ -442,8 +444,44 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     def defined(point: Point) -> bool:
         return defined_problem(_xr(f_, point), [x]) and not any(_xr(e, point).has(nan, zoo) for e in (a, b))
 
-    return _exhausted_by_points(with_special_values(result, parameters, assumptions, at_point, defined,
-                                                    condition_points=True), assumptions)
+    return _with_open_cases(_exhausted_by_points(with_special_values(result, parameters, assumptions, at_point,
+                                                                     defined, condition_points=True),
+                                                 assumptions), open_cells)
+
+
+def _with_open_cases(value: Expr, open_cells: Sequence[Boolean]) -> Expr:
+    """The cases of ``value`` with those of the cells in which the
+    integral converges and no value was found (``open_cells``, as
+    conditions on the parameters), each with the unevaluated integral of
+    the last case, before that case: ``Piecewise((v, a < 0),
+    (Integral(...), a > 1), (Integral(...), True))`` says that the case
+    ``a > 1`` is one of the integral and has no value yet, which the
+    last case alone does not (it holds where the integral diverges
+    too). A value whose last case is not the unevaluated integral
+    without a condition is left as it is, as is a cell whose condition
+    has a case already. (The class, not the function ``piecewise``,
+    which gives the cases of one value one case.)
+
+    The bug: a cell whose computation ran out of its time was left out
+    without a trace, so that the same integral had more or fewer cases
+    as the machine was loaded, and nothing in the value told a cell
+    which was not finished from one where the integral diverges.
+    """
+    if not open_cells or not isinstance(value, Piecewise):
+        return value
+    pairs = _pairs(value)
+    otherwise, last = pairs[-1]
+    if last is not true or not isinstance(otherwise, Integral):
+        return value
+    named = [condition for _, condition in pairs]
+    added: list[tuple[Expr, Boolean]] = []
+    for condition in open_cells:
+        if condition not in named:
+            named.append(condition)
+            added.append((otherwise, condition))
+    if not added:
+        return value
+    return Piecewise(*(pairs[:-1] + added + [pairs[-1]]))
 
 
 #: the cases after the isolated values which may exhaust the others together
@@ -512,9 +550,15 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
                          assumptions: Assumptions = None,
                          principal_value: bool = False,
                          finite_part: bool = False,
-                         regularize: bool = False) -> Optional[ConditionalValue]:
+                         regularize: bool = False,
+                         open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """The value of ``Integral(f, (x, a, b))`` with the condition on the
     parameters under which it holds, or ``None``.
+
+    ``open_cells``, when a list is given, receives the cells of the
+    case analysis on the real parameters in which the integral
+    converges and no value was found, as conditions on the parameters
+    (:func:`definite_integral` names them in its cases).
 
     The methods of this package run under half of the time limit of the
     settings, so that the last method (the Meijer G-function theorems and
@@ -531,10 +575,10 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     """
     f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
     if not (principal_value or finite_part or regularize):
-        rooted = _by_the_real_root(f, x, a, b, assumptions)
+        rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells)
         if rooted is not None:
             return rooted
-    found = _conditional_integral(f, x, a, b, assumptions, principal_value, finite_part, regularize)
+    found = _conditional_integral(f, x, a, b, assumptions, principal_value, finite_part, regularize, open_cells)
     if (found is None or found.condition is not true) and (a.free_symbols or b.free_symbols) \
             and not (principal_value or finite_part or regularize) \
             and settings.numerical_checks and _real_bounds(a, b) and not _nested_complex_powers(f):
@@ -580,7 +624,8 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
 
 
 def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
-                          principal_value: bool, finite_part: bool, regularize: bool) -> Optional[ConditionalValue]:
+                          principal_value: bool, finite_part: bool, regularize: bool,
+                          open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """:func:`conditional_integral` by the methods on the range as it
     is given, the equalities of the assumptions applied."""
     integrator = _Integrator(assumptions, principal_value=principal_value, finite_part=finite_part,
@@ -619,7 +664,19 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     if line is not None and len(line.admissible) > 1:
         completed = line.complete(generic)
         if completed is not None:
+            if open_cells is not None:
+                open_cells.extend(line.open_cells)
             return completed
+        if line.diverges_everywhere():
+            # the integral diverges in every cell of the line and at
+            # every cut: the methods on the whole line have no value,
+            # and what they found was left out by the guard of the cells
+            # (the bug: log(t**2 + a)/t**2 over (0, oo), the wall b = 0 of
+            # log(t**2 + a)/(t**2 + b), spent an eighth of the time limit
+            # in them and a second in the last method before its one
+            # value, at the isolated a = 1 where the singularity is
+            # removable, which the caller finds)
+            return None
     # several real parameters: the integral region by region of their
     # space, cut by the same polynomials (the bug: 1/(a*t + b) over (0, 1)
     # was log((a + b)/b)/a for every real a and b, a finite complex value
@@ -630,7 +687,10 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         else _parameter_regions(f, x, a, b, assumptions)
     if regions is not None and settings.numerical_checks:
         integrator.without_antiderivative = regions.searched_in_vain
-        return regions.complete(generic)
+        in_regions = regions.complete(generic)
+        if in_regions is not None and open_cells is not None:
+            open_cells.extend(regions.open_cells)
+        return in_regions
     found = generic()
     parametric = integrator._parametric_points(f, x, a, b)
     guard = _pole_guard(integrator, f, x, a, b, assumptions, line)
@@ -814,9 +874,13 @@ class _CellState:
     parameter: whether it diverges there (``None`` when that is not
     known), the singular points strictly inside the range, whether there
     are any in the closed range and the quadrature at each sample, and
-    the value found."""
+    the value found. What the time cut short is kept to be taken up
+    again: whether a step of the cell ran out of its time (``cut``), the
+    candidates whose check did (``pending``), and the verdicts of the
+    samples a check reached (``verdicts``, by candidate)."""
 
-    __slots__ = ('index', 'cell', 'divergent', 'inside', 'singular', 'expected', 'value')
+    __slots__ = ('index', 'cell', 'divergent', 'inside', 'singular', 'expected', 'value', 'cut', 'pending',
+                 'verdicts')
 
     def __init__(self, index: int, cell: Cell) -> None:
         self.index: Final[int] = index
@@ -826,6 +890,25 @@ class _CellState:
         self.singular: Final[dict[Expr, bool]] = {}
         self.expected: Final[dict[Expr, Optional[complex]]] = {}
         self.value: Optional[Expr] = None
+        self.cut: bool = False
+        self.pending: Final[list[Expr]] = []
+        self.verdicts: Final[list[tuple[Expr, dict[Expr, Optional[bool]]]]] = []
+
+    def checked(self, value: Expr) -> dict[Expr, Optional[bool]]:
+        """The verdicts of the samples at which ``value`` (this very
+        object) was compared with the quadrature."""
+        for candidate, verdicts in self.verdicts:
+            if candidate is value:
+                return verdicts
+        fresh: dict[Expr, Optional[bool]] = {}
+        self.verdicts.append((value, fresh))
+        return fresh
+
+    def progress(self) -> int:
+        """The most samples at which a candidate whose check was cut is
+        confirmed."""
+        return max((sum(1 for verdict in self.checked(value).values() if verdict) for value in self.pending),
+                   default=0)
 
     def points(self) -> list[Expr]:
         """The values of the parameter at which the cell is checked."""
@@ -847,6 +930,13 @@ class _Timed:
         self._start: Final[float] = clock()
         #: the time of the methods on the whole line, which is not that of the cases
         self._elsewhere: float = 0.0
+        #: the steps which ran out of their time, or were not begun for want of it
+        self._cuts: int = 0
+        #: the time taken beyond that of the cases to finish the checks which were cut short
+        self._overdraft: float = 0.0
+        #: the cells or regions in which the integral converges and no
+        #: value was found, as conditions on the parameters (:meth:`complete`)
+        self.open_cells: Final[list[Boolean]] = []
 
     def _budget(self, share: int) -> Optional[float]:
         """A share of the time limit for one step, within what is left of
@@ -869,14 +959,42 @@ class _Timed:
         if timeout is not None and self._left(timeout) < timeout / share:
             self._elsewhere += (timeout / share - self._left(timeout)) * settings.time_scale
 
+    def _grant_seconds(self, seconds: float) -> None:
+        """``seconds`` at least (of the settings) for the next step."""
+        timeout = settings.timeout
+        if timeout is not None and self._left(timeout) < seconds:
+            self._elsewhere += (seconds - self._left(timeout)) * settings.time_scale
+
+    def _cut(self) -> None:
+        self._cuts += 1
+
     def _attempt(self, compute: Callable[[], _T], share: int = 8) -> Optional[_T]:
         """One step under an eighth of the time limit (the limit divided
         by ``share``), within the time of the cases; ``None`` when that
-        is spent."""
+        is spent. A step which the time cut short, or which was not
+        begun for want of it, is counted (``_cuts``): its ``None`` is
+        not that of a method which has nothing."""
         budget = self._budget(share)
         if budget is not None and budget <= 0:
+            self._cuts += 1
             return None
-        return attempt(compute, budget, native=True)
+        return attempt(compute, budget, native=True, on_expiry=self._cut)
+
+    def _allowance(self, timeout: float) -> float:
+        """What is left of the time beyond that of the cases: an eighth
+        of the time limit in all, for the checks which were cut short."""
+        return max(timeout / 8 - self._overdraft, 0.0)
+
+    def _overdrawn(self, timeout: float, step: Callable[[], bool]) -> bool:
+        """``step`` with the allowance at least (:meth:`_allowance`),
+        beyond the time of the cases when that is spent; the time of the
+        cases which the step takes is not taken from the allowance."""
+        left = max(self._left(timeout), 0.0)
+        self._grant_seconds(self._allowance(timeout))
+        started = clock()
+        verdict = step()
+        self._overdraft += max((clock() - started) / settings.time_scale - left, 0.0)
+        return verdict
 
 
 class _ParameterCases(_Timed):
@@ -916,6 +1034,21 @@ class _ParameterCases(_Timed):
         #: are the root of (one for the cells of the same sign: their
         #: reductions are the same computation under other relations)
         self._cube_roots: Final[dict[Expr, Dummy]] = {}
+        #: the candidates of Legendre's reduction which were computed, by
+        #: cell and reduction (``None``: the reduction has nothing)
+        self._reductions: Final[dict[tuple[int, int], Optional[Expr]]] = {}
+
+    def _reduction(self, key: tuple[int, int], compute: Callable[[], Optional[Expr]]) -> Optional[Expr]:
+        """The candidate of a Legendre reduction of a cell, computed
+        once under a quarter of the time limit; one which the time cut
+        short is computed again when the cell is taken up again."""
+        if key not in self._reductions:
+            cuts = self._cuts
+            found = self._attempt(compute, 4)
+            if found is None and self._cuts > cuts:
+                return None
+            self._reductions[key] = found
+        return self._reductions[key]
 
     # -- the singularities at a value of the parameter -------------------------
 
@@ -982,6 +1115,12 @@ class _ParameterCases(_Timed):
                     divergent = True
             state.divergent = divergent
 
+    def diverges_everywhere(self) -> bool:
+        """Whether the integral diverges in every cell of the line which
+        the assumptions admit, the cuts among them."""
+        self.classify()
+        return all(state.divergent is True for state in self.states)
+
     def guard(self) -> Optional[Boolean]:
         """The cells in which the integral does not diverge, as a
         condition on the parameter; ``None`` when a cell is not
@@ -1017,26 +1156,41 @@ class _ParameterCases(_Timed):
         time limit (the quadratures of a cell are computed once)."""
         if value.free_symbols - {self.p} or value.has(Integral, nan, zoo, oo):
             return False
-        return self._attempt(lambda: self._confirmed(state, value), 4) is True
+        cuts = self._cuts
+        verdict = self._attempt(lambda: self._confirmed(state, value), 4)
+        waiting = any(value is other for other in state.pending)
+        if verdict is None and self._cuts > cuts:
+            # (cut short: the samples it reached are kept, and the check
+            # is taken up again when the cells have had their time)
+            if not waiting:
+                state.pending.append(value)
+        elif waiting:
+            state.pending[:] = [other for other in state.pending if other is not value]
+        return verdict is True
 
     def _confirmed(self, state: _CellState, value: Expr) -> bool:
         points = state.points()
+        known = state.checked(value)
         confirmed = 0
         for v in points:
-            if v not in state.expected:
-                inside = self._inside(state, v)
-                state.expected[v] = None if inside is None else _quadrature(
-                    self._at(self.f, v), self.x, self.a, self.b, inside, state.singular.get(v, False))
-            expected = state.expected[v]
-            if expected is None:
-                continue
-            try:
-                verdict = _agrees(value, expected, {self.p: v})
-            except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
-                verdict = None
-            if verdict is False:
+            if v not in known:
+                if v not in state.expected:
+                    inside = self._inside(state, v)
+                    state.expected[v] = None if inside is None else _quadrature(
+                        self._at(self.f, v), self.x, self.a, self.b, inside, state.singular.get(v, False))
+                expected = state.expected[v]
+                verdict: Optional[bool] = None
+                if expected is not None:
+                    try:
+                        verdict = _agrees(value, expected, {self.p: v})
+                    except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
+                        verdict = None
+                # (kept: a check which the time cuts short goes on from
+                # the sample it had reached)
+                known[v] = verdict
+            if known[v] is False:
                 return False
-            if verdict:
+            if known[v]:
                 confirmed += 1
         return confirmed >= min(_CELL_AGREEMENTS, len(points))
 
@@ -1217,23 +1371,29 @@ class _ParameterCases(_Timed):
         within = _with(self.assumptions, [state.cell.condition(self.p)])
         if cube_roots:
             self._legendre_step()
-        reduced = self._attempt(lambda: elliptic_integral(self.f, self.x, self.a, self.b, within), 4)
-        value: Optional[Expr] = None
-        if reduced is not None and reduced.condition is true:
-            value = reduced.value
-        elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
-            # a value which holds off isolated points of the cell (a
-            # pole of the integrand sent to infinity by the
-            # substitution of the reduction): no value at them
-            value = Piecewise((reduced.value, reduced.condition))
+
+        def plain() -> Optional[Expr]:
+            reduced = elliptic_integral(self.f, self.x, self.a, self.b, within)
+            if reduced is not None and reduced.condition is true:
+                return reduced.value
+            if reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
+                # a value which holds off isolated points of the cell (a
+                # pole of the integrand sent to infinity by the
+                # substitution of the reduction): no value at them
+                return Piecewise((reduced.value, reduced.condition))
+            return None
+
+        value = self._reduction((state.index, 0), plain)
         if value is not None:
-            self._legendre.append(value)
+            if not any(value is other for other in self._legendre):
+                self._legendre.append(value)
             if cube_roots:
                 self._legendre_step()
             yield value
         if cube_roots:
             for value in self._cube_root_candidates(state, True):
-                self._legendre.append(value)
+                if not any(value is other for other in self._legendre):
+                    self._legendre.append(value)
                 self._legendre_step()
                 yield value
 
@@ -1329,7 +1489,7 @@ class _ParameterCases(_Timed):
         root :func:`.elliptic.elliptic_integral` could order)."""
         from .elliptic import elliptic_integral
         sample = state.cell.samples[0]
-        for lead, constant, alpha, beta in self._binomial_cubics():
+        for number, (lead, constant, alpha, beta) in enumerate(self._binomial_cubics()):
             cube = -constant / lead
             at = _xr(cube, {self.p: sample})
             if not isinstance(at, Rational) or at == 0:
@@ -1354,16 +1514,24 @@ class _ParameterCases(_Timed):
             g = _xr(self.f, {self.p: forward})
             if granted:
                 self._legendre_step()
-            reduced = self._attempt(lambda: elliptic_integral(g, self.x, self.a, self.b, bounds), 4)
-            if reduced is not None and reduced.condition is true:
-                yield _xr(reduced.value, {r: (sigma * cube)**_rational(1, 3)})
-            elif reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
-                # (off isolated points of the cell, as above)
-                # (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
-                from sympy_extras.solvers.transcendental import parameter_condition
-                back: dict[Symbol, Expr] = {r: (sigma * cube)**_rational(1, 3)}
-                off = and_(*[parameter_condition(_xr_boolean(to_boolean(part), back)) for part in And.make_args(reduced.condition)])
-                yield Piecewise((_xr(reduced.value, back), off))
+            back: dict[Symbol, Expr] = {r: (sigma * cube)**_rational(1, 3)}
+
+            def at_the_root() -> Optional[Expr]:
+                reduced = elliptic_integral(g, self.x, self.a, self.b, bounds)
+                if reduced is not None and reduced.condition is true:
+                    return _xr(reduced.value, back)
+                if reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
+                    # (off isolated points of the cell, as above)
+                    # (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
+                    from sympy_extras.solvers.transcendental import parameter_condition
+                    off = and_(*[parameter_condition(_xr_boolean(to_boolean(part), back))
+                                 for part in And.make_args(reduced.condition)])
+                    return Piecewise((_xr(reduced.value, back), off))
+                return None
+
+            value = self._reduction((state.index, number + 1), at_the_root)
+            if value is not None:
+                yield value
 
     def _cut_candidates(self, state: _CellState, cut: Expr) -> Iterator[Expr]:
         """The candidates for the value at a cut at which no value of a
@@ -1482,13 +1650,44 @@ class _ParameterCases(_Timed):
         return number is not None and bool(mpmath.isfinite(number))
 
     def _settle(self, state: _CellState, candidates: Iterator[Expr]) -> bool:
+        cuts = self._cuts
         for candidate in candidates:
             if self.agrees(state, candidate):
                 state.value = candidate
                 return True
             if self._spent():
                 break
+        if self._cuts > cuts or self._spent():
+            # (a step of the cell did not have its time, or the cell its turn)
+            state.cut = True
         return False
+
+    def _resume(self, intervals: Sequence[_CellState], first: bool) -> None:
+        """The cells which the time cut short, taken up again where they
+        stopped before they are left without a value: the cells nearest
+        to their value first (a candidate confirmed at the most samples),
+        the checks which were cut go on from the sample they had reached,
+        with an eighth of the time limit in all beyond the time of the
+        cells when that is spent; then (``first``: the cells of Legendre's
+        reduction) the candidates again, those found being kept, within
+        the time of the cells (the bug: the cell ``a > 1`` of
+        ``sqrt(t**3 - a)/(t + 2)**3`` over ``(1, oo)`` was lost on a
+        loaded machine with its value found and confirmed at two samples,
+        the third running out of the time of the cells)."""
+        timeout = settings.timeout
+        unfinished = [state for state in intervals if state.value is None and state.cut]
+        if timeout is None or not unfinished:
+            return
+        unfinished.sort(key=lambda state: -state.progress())
+        for state in unfinished:
+            for candidate in list(state.pending):
+                if self._allowance(timeout) <= 0 and self._spent():
+                    break
+                if self._overdrawn(timeout, lambda: self.agrees(state, candidate)):
+                    state.value = candidate
+                    break
+            if state.value is None and first and not state.pending:
+                self._settle(state, self._interval_candidates(state, 1))
 
     def _known_values(self, but: _CellState) -> list[Expr]:
         found: list[Expr] = []
@@ -1539,8 +1738,15 @@ class _ParameterCases(_Timed):
         first = self._legendre_first()
         for state in intervals:
             if self._spent():
-                break
+                # (not begun: taken up again like the cells which were cut short)
+                state.cut = True
+                continue
             self._settle(state, self._interval_candidates(state, 1 if first else 0))
+        # (before the reduction is taken to have nothing for a cell, and
+        # before the values of the other cells and of the methods on the
+        # whole line are offered to a cell whose own candidate waits for
+        # the end of its check: the form of a case is that of a free machine)
+        self._resume(intervals, first)
         if first and not self._reduced():
             # (no cell has a value of Legendre's reduction: the other candidates)
             for state in intervals:
@@ -1573,6 +1779,7 @@ class _ParameterCases(_Timed):
                 if state.value is None:
                     self._grant(8)
                     self._settle(state, self._cube_root_candidates(state))
+        self._resume(intervals, False)
         for state in points:
             cut = state.cell.point
             if cut is None:
@@ -1630,11 +1837,127 @@ class _ParameterCases(_Timed):
             return None
         if len(groups) == 1 and len(groups[0][1]) == len(self.states):
             return ConditionalValue(groups[0][0])
-        pairs = [(value, self._condition(indices)) for value, indices in groups]
+        # the cells in which the integral converges and which are left
+        # without a value: named, each with the unevaluated integral,
+        # by the caller which gives the cases (which cells have their
+        # value may change with the time the machine leaves them: the
+        # cases which are given do not)
+        self.open_cells.extend(self._condition([state.index]) for state in self.states
+                               if state.value is None and state.divergent is False)
+        pairs: list[tuple[Expr, Boolean]] = []
+        for value, indices in groups:
+            condition = self._condition(indices)
+            exceptional = self._exceptional_points(value)
+            if exceptional:
+                # a value which holds off isolated points of its cells:
+                # the points leave the condition of the case and are
+                # cases of their own, before it, with the integral at
+                # the point (the unevaluated one when it is not found)
+                branch = value.args[0]
+                if isinstance(branch, ExprCondPair):
+                    value = branch.expr
+                condition = and_(condition, *[ne(self.p, point) for point in exceptional])
+                for point in exceptional:
+                    at_point = self._at_exceptional_point(point)
+                    if at_point is None:
+                        self.open_cells.append(eq(self.p, point))
+                    else:
+                        pairs.append((at_point, eq(self.p, point)))
+            pairs.append((value, condition))
         if len(pairs) == 1:
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+    def _exceptional_points(self, value: Expr) -> list[Expr]:
+        """The numbers ``c`` of a value which is the one branch of a
+        ``Piecewise`` under conditions ``Ne(p, c)`` alone (a value of
+        Legendre's reduction which holds off isolated points of its
+        cell); none for any other value."""
+        if not _off_isolated_points(value):
+            return []
+        branch = value.args[0]
+        if not isinstance(branch, ExprCondPair):
+            return []
+        points: list[Expr] = []
+        for part in And.make_args(branch.cond):
+            if not isinstance(part, Ne):
+                return []
+            point = part.rhs if part.lhs == self.p else part.lhs
+            if (part.lhs != self.p and part.rhs != self.p) or point.free_symbols:
+                return []
+            points.append(point)
+        return points
+
+    def _singular_numbers(self, point: Expr) -> Optional[tuple[list[Expr], list[Expr]]]:
+        """The real zeros of the polynomials of the line at the number
+        ``point`` of the parameter (not a rational one: their
+        coefficients are algebraic numbers) in the closed range and
+        strictly inside it, as numbers of thirty digits for the nodes
+        of a quadrature; ``None`` when they are not found, a polynomial
+        vanishes, or a zero is not told from an end of the range."""
+        lo, hi = _mpf(self.a), _mpf(self.b)
+        if lo is None or hi is None:
+            return None
+        points: list[Expr] = []
+        with working_digits(40):
+            for polynomial in self.line.polynomials:
+                u = _xr(polynomial, {self.q: point})
+                if not u.has(self.x):
+                    if u == 0:
+                        return None
+                    continue
+                by_power = _coefficients(u, self.x)
+                if by_power is None:
+                    return None
+                # (the leading coefficient first)
+                coefficients = [numeric_value(c, mpmath.mp.prec) for c in reversed(by_power)]
+                numbers: list[mpmath.mpc] = [c for c in coefficients if c is not None]
+                if len(numbers) != len(coefficients) or not numbers or numbers[0] == 0:
+                    return None
+                try:
+                    zeros = mpmath.polyroots(numbers, maxsteps=200, extraprec=200)
+                except (mpmath.libmp.NoConvergence, ValueError, ZeroDivisionError):
+                    return None
+                for zero in zeros:
+                    if abs(mpmath.im(zero)) > mpmath.mpf('1e-25') * (1 + abs(zero)):
+                        continue
+                    real = mpmath.mpf(mpmath.re(zero))
+                    if any(abs(real - end) < mpmath.mpf('1e-20') * (1 + abs(real)) for end in (lo, hi)
+                           if mpmath.isfinite(end)):
+                        return None
+                    points.append(_number_of(mpmath.mpc(real)))
+        return _points_in_range(points, self.a, self.b)
+
+    def _at_exceptional_point(self, point: Expr) -> Optional[Expr]:
+        """The integral at an isolated value ``point`` of the parameter
+        at which the value of its cell is not defined, by the methods on
+        the integral at that number (an eighth of the time limit,
+        whatever the cells took), confirmed by the quadrature there;
+        ``None`` when it is not found (the bug: ``sqrt(t**3 - a)/(t +
+        2)**3`` over ``(1, oo)`` had no value at ``a = 10 - 6*sqrt(3)``
+        and ``a = 10 + 6*sqrt(3)``, which the conditions of two cases
+        left out inside their values)."""
+        g = self._at(self.f, point)
+        if g.has(nan, zoo):
+            return None
+        self._grant(8)
+        direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
+        if direct is None or direct.condition is not true or is_unevaluated(direct.value):
+            return None
+        self._grant(16)
+        located = self._singular_numbers(point)
+        if located is None:
+            return None
+        closed, inside = located
+        value = direct.value
+        nothing: dict[Symbol, Expr] = {}
+
+        def confirmed() -> bool:
+            expected = _quadrature(g, self.x, self.a, self.b, inside, bool(closed))
+            return expected is not None and _agrees(value, expected, nothing) is True
+
+        return value if self._attempt(confirmed) is True else None
 
 
 def _rational_cube_root(q: Expr) -> Optional[Rational]:
@@ -1800,7 +2123,7 @@ class _RegionState:
     the singular points strictly inside the range, whether there are any
     in the closed range and the quadrature; the value found."""
 
-    __slots__ = ('index', 'region', 'divergent', 'inside', 'singular', 'expected', 'value')
+    __slots__ = ('index', 'region', 'divergent', 'inside', 'singular', 'expected', 'value', 'pending', 'verdicts')
 
     def __init__(self, index: int, region: Region) -> None:
         self.index: Final[int] = index
@@ -1810,6 +2133,26 @@ class _RegionState:
         self.singular: Final[dict[int, bool]] = {}
         self.expected: Final[dict[int, Optional[complex]]] = {}
         self.value: Optional[Expr] = None
+        #: the candidates whose check the time cut short, and the
+        #: verdicts of the samples a check reached, by candidate
+        self.pending: Final[list[Expr]] = []
+        self.verdicts: Final[list[tuple[Expr, dict[int, Optional[bool]]]]] = []
+
+    def checked(self, value: Expr) -> dict[int, Optional[bool]]:
+        """The verdicts of the samples (by their index) at which
+        ``value`` (this very object) was compared with the quadrature."""
+        for candidate, verdicts in self.verdicts:
+            if candidate is value:
+                return verdicts
+        fresh: dict[int, Optional[bool]] = {}
+        self.verdicts.append((value, fresh))
+        return fresh
+
+    def progress(self) -> int:
+        """The most samples at which a candidate whose check was cut is
+        confirmed."""
+        return max((sum(1 for verdict in self.checked(value).values() if verdict) for value in self.pending),
+                   default=0)
 
 
 class _ParameterRegions(_Timed):
@@ -1940,7 +2283,16 @@ class _ParameterRegions(_Timed):
         quadratures of a region are computed once)."""
         if value.free_symbols - set(self.parameters) or value.has(Integral, nan, zoo, oo):
             return False
-        return self._attempt(lambda: self._confirmed(state, value), 2) is True
+        cuts = self._cuts
+        verdict = self._attempt(lambda: self._confirmed(state, value), 2)
+        waiting = any(value is other for other in state.pending)
+        if verdict is None and self._cuts > cuts:
+            # (cut short: taken up again from the sample it had reached)
+            if not waiting:
+                state.pending.append(value)
+        elif waiting:
+            state.pending[:] = [other for other in state.pending if other is not value]
+        return verdict is True
 
     def refutes(self, value: Expr) -> bool:
         """Whether a value given for the whole space is wrong in one of
@@ -1980,30 +2332,33 @@ class _ParameterRegions(_Timed):
         if i in state.expected:
             return
         ends = self._ends(values)
-        state.expected[i] = None
+        found: Optional[complex] = None
         if ends is not None and self._locate(state, i):
             oriented = _quadrature(_xr(self.f, values), self.x, ends[0], ends[1], state.inside[i],
                                    state.singular[i])
-            state.expected[i] = None if oriented is None else ends[2] * oriented
+            found = None if oriented is None else ends[2] * oriented
+        # (once it is computed: a quadrature which the time cuts short
+        # is not one which has no value)
+        state.expected[i] = found
 
     def _confirmed(self, state: _RegionState, value: Expr) -> bool:
         confirmed = 0
+        known = state.checked(value)
         for i, sample in enumerate(state.region.samples):
             values = self._values(sample)
-            if i not in state.expected:
-                ends = self._ends(values)
-                state.expected[i] = None
-                if ends is not None and self._locate(state, i):
-                    oriented = _quadrature(_xr(self.f, values), self.x, ends[0], ends[1], state.inside[i],
-                                           state.singular[i])
-                    state.expected[i] = None if oriented is None else ends[2] * oriented
-            expected = state.expected[i]
-            verdict: Optional[bool] = None
-            if expected is not None:
-                try:
-                    verdict = _agrees(value, expected, values)
-                except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
-                    verdict = None
+            if i not in known:
+                self._expect(state, i, values)
+                expected = state.expected[i]
+                reached: Optional[bool] = None
+                if expected is not None:
+                    try:
+                        reached = _agrees(value, expected, values)
+                    except (TypeError, ValueError, ZeroDivisionError, OverflowError, RecursionError):
+                        reached = None
+                # (kept: a check which the time cuts short goes on from
+                # the sample it had reached)
+                known[i] = reached
+            verdict = known[i]
             if verdict is False or (verdict is None and i < state.region.cells):
                 return False
             if verdict:
@@ -2124,7 +2479,17 @@ class _ParameterRegions(_Timed):
                 sides = [by_signs.get(signs[:position] + (side,) + signs[position + 1:]) for side in (1, -1)]
                 above, below = sides
                 if above is None or below is None or above.value is None or above.value != below.value:
-                    every = False
+                    # a cell of the wall on which the integral diverges
+                    # (at the samples of its two sides moved onto it):
+                    # there is nothing to compute there (the bug: the
+                    # wall a = b of log(t**2 + a)/(t**2 + b) over (0, oo),
+                    # on which the value of the regions b > 0 holds, was
+                    # integrated for a quarter of the time limit for its
+                    # half a = b < 0, where the pole of the range is not
+                    # removable, and nothing came of it)
+                    beside = [sample for side in sides if side is not None for sample in side.region.samples]
+                    if not self._diverges_on(wall, signs, beside):
+                        every = False
                     continue
                 value, samples = above.value, above.region.samples + below.region.samples
                 # (an eighth of the time limit for each cell of a wall,
@@ -2158,6 +2523,66 @@ class _ParameterRegions(_Timed):
                        native=True) is True:
                 verified.append(signs)
         return verified, covered
+
+    def _diverges_on(self, wall: tuple[Symbol, Expr], signs: tuple[int, ...],
+                     samples: Sequence[Mapping[Symbol, Expr]]) -> bool:
+        """Whether the integral diverges on the cell ``signs`` of the
+        ``wall``: at every one of the ``samples`` moved onto the wall
+        which falls in the cell, two of them at least (the singularities
+        keep their positions in a cell, as in a region)."""
+        q, g = wall
+        divergent = 0
+        seen: list[dict[Symbol, Expr]] = []
+        for sample in samples:
+            moved: dict[Symbol, Expr] = dict(sample)
+            moved[q] = _xr(g, sample)
+            if moved in seen or any(not isinstance(v, Rational) for v in moved.values()):
+                continue
+            seen.append(moved)
+            at = tuple((v.p > 0) - (v.p < 0) for v in (_xr(factor_, moved) for factor_ in self.space.factors)
+                       if isinstance(v, Rational))
+            if at != signs:
+                continue
+            if self._diverges_where(moved) is not True:
+                return False
+            divergent += 1
+        return divergent >= 2
+
+    def _diverges_where(self, sample: Mapping[Symbol, Expr]) -> Optional[bool]:
+        """Whether the integral diverges at a point of the space of the
+        parameters (as :meth:`_diverges_at` at a sample of a region)."""
+        values = self._values(sample)
+        g = _xr(self.f, values)
+        ends = self._ends(values)
+        if g.has(nan, zoo) or ends is None:
+            return None
+        points: list[Expr] = []
+        try:
+            for polynomial in self.space.polynomials:
+                u = _xr(polynomial, sample)
+                if u.has(self.x):
+                    points.extend(r for r in real_roots(u, self.x) if r not in points)
+                elif u == 0:
+                    return None
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            return None
+        lower, upper, _ = ends
+        located = _points_in_range(points, lower, upper)
+        if located is None:
+            return None
+        closed = list(located[1])
+        if located[0]:
+            for end in (lower, upper):
+                if end not in (oo, -oo) and end not in closed:
+                    closed.append(end)
+        for r in closed:
+            if (r != upper and _grows_like_a_pole(g, self.x, r, '+', True)) \
+                    or (r != lower and _grows_like_a_pole(g, self.x, r, '-', True)):
+                return True
+        for end, direction in ((lower, -1), (upper, 1)):
+            if end in (oo, -oo) and _decays_slowly(g, self.x, direction):
+                return True
+        return False
 
     def _holds_at(self, value: Expr, moved: Mapping[Symbol, Expr]) -> bool:
         """Whether ``value`` is the integral at the point ``moved`` of
@@ -2264,7 +2689,17 @@ class _ParameterRegions(_Timed):
                         return 0
             return 1
 
-        walls = [wall for wall in self.space.linear_walls() if wall not in covered]
+        def excluded(wall: tuple[Symbol, Expr]) -> bool:
+            # a wall which the assumptions leave out has no case (the
+            # bug: 1/(x**2 - 1) over (p, q) under p < q had the case
+            # (0, Eq(p, q)) once its wall p = q was among those which
+            # are computed: the assumption on the wall, q < q, is not
+            # written false for symbols which are not declared real)
+            on_wall = eq(self.back.get(wall[0], wall[0]),
+                         _xr(wall[1], {other: self.back.get(other, other) for other in self.space.parameters}))
+            return ask(on_wall, self.assumptions) is False
+
+        walls = [wall for wall in self.space.linear_walls() if wall not in covered and not excluded(wall)]
         for q, g in sorted(walls, key=between_values)[:_MAX_WALLS]:
             p = self.back.get(q, q)
             at = _xr(g, {other: self.back.get(other, other) for other in self.space.parameters})
@@ -2334,6 +2769,18 @@ class _ParameterRegions(_Timed):
             for state in convergent:
                 if state.value is None:
                     self._settle(state, iter(branches + self._known_values(state)))
+        # the checks which the time cut short, taken up again from the
+        # sample they had reached, the nearest to their end first, with
+        # an eighth of the time limit in all beyond the time of the
+        # regions (as the cells of one parameter, _ParameterCases._resume)
+        timeout = settings.timeout
+        if timeout is not None:
+            for state in sorted(convergent, key=lambda state: -state.progress()):
+                for candidate in list(state.pending):
+                    if state.value is not None or (self._allowance(timeout) <= 0 and self._spent()):
+                        break
+                    if self._overdrawn(timeout, lambda: self.agrees(state, candidate)):
+                        state.value = candidate
         self._unify(convergent)
         groups: list[tuple[Expr, list[int]]] = []
         for state in convergent:
@@ -2347,6 +2794,10 @@ class _ParameterRegions(_Timed):
                 groups.append((state.value, [state.index]))
         if not groups:
             return None
+        # (the regions in which the integral converges and which are left
+        # without a value, named by the caller which gives the cases)
+        self.open_cells.extend(self._on_parameters(self.space.condition([state.index])) for state in convergent
+                               if state.value is None)
         verified, covered = self._continued()
         pairs = self._walls({self.states[i].region.signs for _, indices in groups for i in indices}, covered)
         for value, indices in groups:
@@ -2482,7 +2933,8 @@ def _monotone_cubic(P: Expr, x: Symbol, p: Symbol) -> Optional[tuple[Poly, Ratio
     return cubic, B
 
 
-def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) -> Optional[ConditionalValue]:
+def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                      open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """``Integral(f, (x, a, b))`` for an ``f`` with the square root of a
     cubic ``P = A(x) + B*p`` in ``x`` which has one real root for every
     value of the one real parameter ``p`` (``A`` strictly monotone:
@@ -2499,7 +2951,9 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
     function of ``a``, and the cubic has no factor to order the range
     against.) The cases are checked against the quadrature at samples of
     ``p``; ``None`` when there is no such cubic, the parameter has other
-    assumptions than being real, or there is no value."""
+    assumptions than being real, or there is no value. ``open_cells``
+    receives the cells of the line of the root in which the integral
+    converges and no value was found, as conditions on ``p``."""
     from sympy_extras.polys.cad.indexedroot import indexed_root
     parameters = (f.free_symbols | a.free_symbols | b.free_symbols) - {x}
     if len(parameters) != 1 or not settings.numerical_checks:
@@ -2543,7 +2997,8 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
             ends.append(end)
     if g.has(p):
         g = g.subs(p, -A_r / B)
-    inner = conditional_integral(g, x, ends[0], ends[1])
+    inner_open: list[Boolean] = []
+    inner = conditional_integral(g, x, ends[0], ends[1], open_cells=inner_open)
     if inner is None:
         return None
     # r rel c for a rational c is a relation of p: A is monotone
@@ -2660,6 +3115,8 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
         if expected is None or _agrees(isolated.value, expected, {}) is not True:
             continue
         cases.append((isolated.value, eq(p, at_p)))
+    if open_cells is not None:
+        open_cells.extend(on_parameter(condition) for condition in inner_open)
     if len(cases) == 1:
         return ConditionalValue(cases[0][0], cases[0][1])
     return ConditionalValue(Piecewise(*cases), or_(*[condition for _, condition in cases]))
@@ -3240,8 +3697,10 @@ def _number_of(z: mpmath.mpc) -> Expr:
 def _fraction(x: mpmath.mpf) -> Fraction:
     if not mpmath.isfinite(x):
         raise ValueError("no exact value of %s" % (x,))
+    # (the mantissa of mpmath has no sign)
     man, exp = mpmath.mpf(x).man_exp
-    return Fraction(int(man)) * Fraction(2)**int(exp)
+    magnitude = Fraction(int(man)) * Fraction(2)**int(exp)
+    return -magnitude if x < 0 else magnitude
 
 
 def _integral_parts(e: Expr) -> Optional[tuple[Expr, Symbol, Expr, Expr]]:

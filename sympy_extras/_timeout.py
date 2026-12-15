@@ -460,7 +460,8 @@ def _complete_sympy_tables() -> None:
     _tables_complete = True
 
 
-def attempt(f: Callable[[], T], seconds: Optional[float], native: bool = False) -> Optional[T]:
+def attempt(f: Callable[[], T], seconds: Optional[float], native: bool = False,
+            on_expiry: Optional[Callable[[], None]] = None) -> Optional[T]:
     """The value of ``f()`` computed within ``seconds``, or ``None`` when
     the time is up or SymPy gives up (``NotImplementedError``,
     ``ValueError``, ``TypeError``, a ``PolynomialError`` raised on an
@@ -473,11 +474,18 @@ def attempt(f: Callable[[], T], seconds: Optional[float], native: bool = False) 
     being up: its :class:`TimeLimitExceeded` goes on to the code which
     set it. ``native`` is that of :func:`time_limit`; the polynomial
     errors of the core (:mod:`sympy_extras.polys.polyerrors`) are given
-    up on as SymPy's are.
+    up on as SymPy's are. ``on_expiry`` is called when the time of
+    ``f`` itself was up, before ``None`` is returned: the caller which
+    must tell a computation it did not finish from one which gave up
+    (the cases of an integral: a cell whose step was cut is taken up
+    again, one whose method has nothing is not).
 
     >>> from sympy_extras._timeout import attempt
     >>> attempt(lambda: 1/0, 1) is None
     True
+    >>> cut: list[bool] = []
+    >>> attempt(lambda: 1/0, 1, on_expiry=lambda: cut.append(True)), cut
+    (None, [])
     >>> def slow() -> int:
     ...     while True:
     ...         pass
@@ -485,6 +493,8 @@ def attempt(f: Callable[[], T], seconds: Optional[float], native: bool = False) 
     (None, 'went on')
     >>> attempt(lambda: (attempt(slow, 5), 'went on'), 0.2) is None
     True
+    >>> attempt(slow, 0.1, on_expiry=lambda: cut.append(True)), cut
+    (None, [True])
     """
     from sympy_extras.polys.polyerrors import BasePolynomialError
     deadline: Optional[Deadline] = None
@@ -493,6 +503,8 @@ def attempt(f: Callable[[], T], seconds: Optional[float], native: bool = False) 
             return f()
     except TimeLimitExceeded as expiry:
         if expiry.expired(deadline):
+            if on_expiry is not None:
+                on_expiry()
             return None
         raise
     except (NotImplementedError, ValueError, TypeError, RecursionError,

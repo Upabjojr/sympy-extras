@@ -132,3 +132,41 @@ def test_substitution_of_a_sample_shares_the_subexpressions() -> None:
     assert isinstance(at, Expr)
     expected = reliable_value(at, 15)
     assert expected is not None and reliable_value(part, 15, {u: Integer(-8)}) == expected
+
+
+def test_cases_and_repeated_sums_are_looked_at_once() -> None:
+    # the bugs: a value which holds off an isolated point of its cell,
+    # the one case of a Piecewise, was substituted occurrence by
+    # occurrence (the substitution of the class, half a second for each
+    # sample of the value of an elliptic integral), and the sums under a
+    # function or a root were resolved at every occurrence, each with
+    # the numbers of all its terms. The cases which the conditions leave
+    # are substituted with each different subexpression once, the case
+    # which does not apply is left alone, and a form with nothing to
+    # resolve is returned as it is, whichever of its equal nodes is met
+    # first
+    from sympy_extras._numeric import _substituted
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.relational import ne
+    from sympy_extras.functions import Piecewise, elliptic_f
+    u = Symbol('u', real=True)
+    r = (-u)**Rational(1, 3)
+    part = elliptic_f(sqrt(r + 1)/(r + 2), Rational(1, 2)) + log(r**2 + 3)/sqrt(r + 1)
+    guarded = Piecewise((part*(r + part)**2 + part/(1 + part), ne(u, -27)))
+    for point in (Integer(-8), Rational(-3, 2)):
+        rule: dict[Basic, Basic] = {u: point}
+        done: dict[Basic, Basic] = {}
+        assert _substituted(guarded, rule, done) == guarded._xreplace_evaluated(rule)
+        assert part in done and r in done
+    # (the case which does not apply is not evaluated: 1/0 here)
+    singular = Piecewise((1/(u + 8), u > 0), (sqrt(-u), True))
+    assert _substituted(singular, {u: Integer(-8)}, {}) == 2*sqrt(2)
+    # equal nodes which are different objects: the form is the expression itself
+    first = sqrt(sqrt(2) + sqrt(3) + 1)
+    second = sqrt(sqrt(2) + sqrt(3) + 1)
+    assert first is not second
+    e = log(first + 2)*first + sin(second)/second
+    assert reliable_form(e) is e
+    # and the hidden zeros are still written 0, at every occurrence
+    hidden = log(sqrt(Z) + 2)*sqrt(Z) + sin(sqrt(Z) + 1)
+    assert reliable_form(hidden) == sin(Integer(1))
