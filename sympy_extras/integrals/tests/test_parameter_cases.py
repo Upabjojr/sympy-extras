@@ -528,6 +528,37 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     assert valued >= 1
 
 
+def test_an_integral_which_diverges_in_every_cell_is_not_integrated() -> None:
+    # the bug: log(t**2 + a)/t**2 over (0, oo) (the wall b = 0 of
+    # log(t**2 + a)/(t**2 + b)) diverges at 0 for every a but the
+    # isolated a = 1, where the singularity is removable; the cells of
+    # the line say so at once, and the methods on the whole line were
+    # run all the same, for an eighth of the time limit and a second of
+    # the last method (seven seconds for this integral, seventeen to
+    # twenty for sqrt(t**2 + a)/t**2 and log(t + a)/t**2 over (0, 1)),
+    # for values which the guard of the cells then left out
+    from sympy_extras.core.cache import clear_cache
+    f = log(t**2 + a)/t**2
+    line = _parameter_cases(f, t, Integer(0), oo, None)
+    assert line is not None and line.diverges_everywhere()
+    other = _parameter_cases(1/(t**2 - a), t, Integer(0), Integer(1), None)
+    assert other is not None and not other.diverges_everywhere()
+    # (the methods on the whole line took an eighth of the time limit and
+    # the last method a second more; the cells alone take a tenth of a second)
+    from sympy_extras._timeout import clock
+    from sympy_extras.integrals.definite import _conditional_integral
+    from sympy_extras.settings import settings
+    clear_cache()
+    started = clock()
+    assert _conditional_integral(f, t, Integer(0), oo, None, False, False, False) is None
+    spent = (clock() - started)/settings.time_scale
+    assert settings.timeout is None or spent < settings.timeout/20, spent
+    value = definite_integral(f, (t, 0, oo))
+    assert value == Piecewise((pi, eq(a, 1)), (Integral(f, t, Integer(0), oo), true))
+    for g, upper in ((sqrt(t**2 + a)/t**2, Integer(1)), (1/(t*(t + a)), Integer(1))):
+        assert definite_integral(g, (t, 0, upper)) == Integral(g, t, Integer(0), upper)
+
+
 def test_the_exact_number_of_a_negative_float_keeps_its_sign() -> None:
     # the bug: _fraction read the mantissa of an mpmath number, which has
     # no sign: the exact number of -2 was 2. An inner integrand of a

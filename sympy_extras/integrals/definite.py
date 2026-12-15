@@ -667,6 +667,16 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
             if open_cells is not None:
                 open_cells.extend(line.open_cells)
             return completed
+        if line.diverges_everywhere():
+            # the integral diverges in every cell of the line and at
+            # every cut: the methods on the whole line have no value,
+            # and what they found was left out by the guard of the cells
+            # (the bug: log(t**2 + a)/t**2 over (0, oo), the wall b = 0 of
+            # log(t**2 + a)/(t**2 + b), spent an eighth of the time limit
+            # in them and a second in the last method before its one
+            # value, at the isolated a = 1 where the singularity is
+            # removable, which the caller finds)
+            return None
     # several real parameters: the integral region by region of their
     # space, cut by the same polynomials (the bug: 1/(a*t + b) over (0, 1)
     # was log((a + b)/b)/a for every real a and b, a finite complex value
@@ -1104,6 +1114,12 @@ class _ParameterCases(_Timed):
                 if end in (oo, -oo) and _decays_slowly(g, self.x, direction):
                     divergent = True
             state.divergent = divergent
+
+    def diverges_everywhere(self) -> bool:
+        """Whether the integral diverges in every cell of the line which
+        the assumptions admit, the cuts among them."""
+        self.classify()
+        return all(state.divergent is True for state in self.states)
 
     def guard(self) -> Optional[Boolean]:
         """The cells in which the integral does not diverge, as a
@@ -2463,7 +2479,17 @@ class _ParameterRegions(_Timed):
                 sides = [by_signs.get(signs[:position] + (side,) + signs[position + 1:]) for side in (1, -1)]
                 above, below = sides
                 if above is None or below is None or above.value is None or above.value != below.value:
-                    every = False
+                    # a cell of the wall on which the integral diverges
+                    # (at the samples of its two sides moved onto it):
+                    # there is nothing to compute there (the bug: the
+                    # wall a = b of log(t**2 + a)/(t**2 + b) over (0, oo),
+                    # on which the value of the regions b > 0 holds, was
+                    # integrated for a quarter of the time limit for its
+                    # half a = b < 0, where the pole of the range is not
+                    # removable, and nothing came of it)
+                    beside = [sample for side in sides if side is not None for sample in side.region.samples]
+                    if not self._diverges_on(wall, signs, beside):
+                        every = False
                     continue
                 value, samples = above.value, above.region.samples + below.region.samples
                 # (an eighth of the time limit for each cell of a wall,
@@ -2497,6 +2523,66 @@ class _ParameterRegions(_Timed):
                        native=True) is True:
                 verified.append(signs)
         return verified, covered
+
+    def _diverges_on(self, wall: tuple[Symbol, Expr], signs: tuple[int, ...],
+                     samples: Sequence[Mapping[Symbol, Expr]]) -> bool:
+        """Whether the integral diverges on the cell ``signs`` of the
+        ``wall``: at every one of the ``samples`` moved onto the wall
+        which falls in the cell, two of them at least (the singularities
+        keep their positions in a cell, as in a region)."""
+        q, g = wall
+        divergent = 0
+        seen: list[dict[Symbol, Expr]] = []
+        for sample in samples:
+            moved: dict[Symbol, Expr] = dict(sample)
+            moved[q] = _xr(g, sample)
+            if moved in seen or any(not isinstance(v, Rational) for v in moved.values()):
+                continue
+            seen.append(moved)
+            at = tuple((v.p > 0) - (v.p < 0) for v in (_xr(factor_, moved) for factor_ in self.space.factors)
+                       if isinstance(v, Rational))
+            if at != signs:
+                continue
+            if self._diverges_where(moved) is not True:
+                return False
+            divergent += 1
+        return divergent >= 2
+
+    def _diverges_where(self, sample: Mapping[Symbol, Expr]) -> Optional[bool]:
+        """Whether the integral diverges at a point of the space of the
+        parameters (as :meth:`_diverges_at` at a sample of a region)."""
+        values = self._values(sample)
+        g = _xr(self.f, values)
+        ends = self._ends(values)
+        if g.has(nan, zoo) or ends is None:
+            return None
+        points: list[Expr] = []
+        try:
+            for polynomial in self.space.polynomials:
+                u = _xr(polynomial, sample)
+                if u.has(self.x):
+                    points.extend(r for r in real_roots(u, self.x) if r not in points)
+                elif u == 0:
+                    return None
+        except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+            return None
+        lower, upper, _ = ends
+        located = _points_in_range(points, lower, upper)
+        if located is None:
+            return None
+        closed = list(located[1])
+        if located[0]:
+            for end in (lower, upper):
+                if end not in (oo, -oo) and end not in closed:
+                    closed.append(end)
+        for r in closed:
+            if (r != upper and _grows_like_a_pole(g, self.x, r, '+', True)) \
+                    or (r != lower and _grows_like_a_pole(g, self.x, r, '-', True)):
+                return True
+        for end, direction in ((lower, -1), (upper, 1)):
+            if end in (oo, -oo) and _decays_slowly(g, self.x, direction):
+                return True
+        return False
 
     def _holds_at(self, value: Expr, moved: Mapping[Symbol, Expr]) -> bool:
         """Whether ``value`` is the integral at the point ``moved`` of

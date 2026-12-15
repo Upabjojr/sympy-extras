@@ -296,3 +296,57 @@ def test_a_vain_search_for_an_antiderivative_is_made_once() -> None:
     assert integrator._antiderivative(g, t, Integer(0), oo, 0) is None
     from sympy_extras.functions import atan
     assert integrator._antiderivative(g, t, Integer(0), oo, 0, known=atan(t)) is not None
+
+
+def test_a_wall_on_which_the_integral_diverges_is_not_integrated() -> None:
+    # the bug: log(t**2 + a)/(t**2 + b) over (0, oo) took thirty seconds
+    # and more against a time limit of thirty (and lost cases on a loaded
+    # machine): the wall a = b, onto whose half a = b > 0 the value of
+    # the regions b > 0 continues, was integrated for a quarter of the
+    # limit for its other half a = b < 0, where the pole sqrt(-b) of the
+    # range is not removable and the integral diverges, and nothing came
+    # of it. A cell of a wall on which the integral diverges at the
+    # samples of its sides moved onto it needs no integral
+    f = log(t**2 + a)/(t**2 + b)
+    regions = _parameter_regions(f, t, Integer(0), oo, None)
+    assert regions is not None
+    walls = regions.space.linear_walls()
+    diagonal = [wall for wall in walls if wall[1].free_symbols]
+    assert len(diagonal) == 1
+    position = regions.space.wall_position(diagonal[0])
+    assert position is not None
+    by_signs = {state.region.signs: state for state in regions.states}
+    seen = 0
+    for signs in regions.space.realised:
+        if signs[position] != 0 or any(sign == 0 for i, sign in enumerate(signs) if i != position):
+            continue
+        sides = [by_signs.get(signs[:position] + (side,) + signs[position + 1:]) for side in (1, -1)]
+        beside = [sample for side in sides if side is not None for sample in side.region.samples]
+        on_wall = dict(beside[0])
+        on_wall[diagonal[0][0]] = diagonal[0][1].subs(on_wall)
+        negative = all(isinstance(v, Rational) and v < 0 for v in on_wall.values())
+        # (a = b < 0: divergent; a = b > 0: not)
+        assert regions._diverges_on(diagonal[0], signs, beside) is negative, (signs, on_wall)
+        seen += 1
+    assert seen == 2
+    assert regions._diverges_where({q_: Integer(-1) for q_ in regions.space.parameters}) is True
+    assert regions._diverges_where({q_: Integer(1) for q_ in regions.space.parameters}) is False
+    # the whole integral, within its time limit (seventeen seconds of the
+    # thirty where it took thirty to forty-five), with the same cases
+    started = clock()
+    value = definite_integral(f, (t, 0, oo))
+    spent = (clock() - started)/settings.time_scale
+    assert settings.timeout is None or spent < settings.timeout, spent
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: mpmath.log(u * u + ca) / (u * u + cb), (0, mpmath.inf),
+           _points((1, 1, 1, 1), (2, 1, 1, 2), (-1, 1, 1, 1), (0, 1, 3, 1), (2, 1, 2, 1), (1, 1, 4, 1), (3, 1, 3, 1)),
+           _points((1, 1, -1, 1), (-1, 1, -1, 1), (2, 1, 0, 1), (-2, 1, -4, 1), (-2, 1, -2, 1)),
+           lambda ca, cb: [mpmath.sqrt(-ca)] if ca < 0 else [])
+    # (on the wall a = b > 0 the value of the regions: pi*log(2*sqrt(b))/sqrt(b))
+    found = _value_at(value, (Integer(4), Integer(4)))
+    assert found is not None and abs(found - mpmath.pi*mpmath.log(4)/2) < 1e-12
+    # (the isolated cases: the line a = b + 1 for b < 0, the point (1, 0), a = 0)
+    found = _value_at(value, (Integer(1), Integer(0)))
+    assert found is not None and abs(found - mpmath.pi) < 1e-12
+    found = _value_at(value, (Integer(0), Integer(4)))
+    assert found is not None and abs(found - mpmath.pi*mpmath.log(4)/4) < 1e-12

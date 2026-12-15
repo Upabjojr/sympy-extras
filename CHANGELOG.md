@@ -4160,6 +4160,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`log(t**2 + a)/(t**2 + b)` over `(0, oo)` takes 17 s instead of 29
+  to 45** (the time limit is 30), with the same cases. A cell of a wall
+  of the space of the parameters on which the integral diverges (at the
+  samples of its two sides moved onto the wall, two at least) is not
+  integrated: the wall `a = b` took a quarter of the limit for its half
+  `a = b < 0`, where the pole of the range is not removable. And an
+  integral with one parameter which diverges in every cell of its line
+  is not given to the methods on the whole line (the wall `b = 0`,
+  `log(t**2 + a)/t**2`: 0.7 s instead of 7; `sqrt(t**2 + a)/t**2` and
+  `log(t + a)/t**2` over `(0, 1)`: at once instead of 17 and 20 s); the
+  isolated values where the singularity is removable (`a = 1`) are
+  found as before.
 - **`sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` has its values at `a = 10
   - 6*sqrt(3)` and `a = 10 + 6*sqrt(3)`**, where the reduction in `a`
   sends the pole `-2` to infinity: the two cases held `Piecewise((v,
