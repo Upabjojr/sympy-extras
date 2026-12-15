@@ -1363,6 +1363,58 @@ def _parametric_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Option
     return union(*found) if found else EmptySet
 
 
+def _monotone_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality ``q(x) + c op 0`` with ``q``
+    a polynomial of odd degree at least 3 with rational coefficients
+    which is monotone on the real line (its derivative has one sign: no
+    real number satisfies ``q'(x) < 0``, or none ``q'(x) > 0``, which
+    the cylindrical decomposition decides) and ``c`` a real expression
+    in the parameters: the half-line from the one real root of ``q(x) +
+    c``, on the side which the direction of ``q`` tells. The root of a
+    binomial ``k*x**n + c`` is the real ``n``-th root of ``t = -c/k``,
+    written by cases on its sign as the roots of the equation are
+    (``t**(1/n)`` under ``t >= 0``, ``-(-t)**(1/n)`` under ``t < 0``:
+    the principal root of a negative number is not real); that of
+    another polynomial is :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`,
+    its only real root, for every value of the parameters. ``None`` for
+    another formula. (These were left unsolved: ``ConditionSet(x, r -
+    x**3 < 0, Reals)`` for ``x**3 - r > 0``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    coefficients = _coefficients(formula.lhs - formula.rhs, x)
+    if coefficients is None:
+        return None
+    degree = max(coefficients) if coefficients else 0
+    if degree < 3 or degree % 2 == 0:
+        return None
+    constant = coefficients.get(0, Integer(0))
+    powers = {k: c for k, c in coefficients.items() if k != 0}
+    if not constant.free_symbols or constant.is_real is not True or any(not isinstance(c, Rational) for c in powers.values()):
+        return None
+    derivative = add(*[mul(Integer(k), c, pow(x, k - 1)) for k, c in powers.items()])
+    if isinstance(solution_set(lt(derivative, 0), x), EmptySetClass):
+        op = formula.rel_op
+    elif isinstance(solution_set(gt(derivative, 0), x), EmptySetClass):
+        op = _FLIPPED[formula.rel_op]
+    else:
+        return None
+    if set(powers) == {degree}:
+        t = cancel(-constant/powers[degree])
+        exponent = Rational(1, degree)
+        cases: list[tuple[Boolean, Expr]] = [(where, pow(t, exponent)) for where in _sign_parts('>=', t)]
+        cases.extend((where, -pow(-t, exponent)) for where in _sign_parts('<', t))
+        found: list[Set] = []
+        for condition, root in cases:
+            truth = ctx.truth(condition)
+            if truth is False:
+                continue
+            members = _half_line(op, root)
+            found.append(members if truth is True else condition_set(x, condition, members))
+        return union(*found) if found else EmptySet
+    from sympy_extras.polys.cad.indexedroot import indexed_root
+    return _half_line(op, indexed_root(_polynomial_expr(coefficients, x), x, 0))
+
+
 def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     """The real solutions of a formula in ``x``: by the cylindrical
     algebraic decomposition when polynomial with rational coefficients,
@@ -1385,6 +1437,9 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         parametric = _parametric_inequality(formula, x, ctx)
         if parametric is not None:
             return parametric
+        monotone = _monotone_inequality(formula, x, ctx)
+        if monotone is not None:
+            return monotone
         if ctx.solver is not None:
             return ctx.solver(formula, x)
         if isinstance(formula, Relational):
@@ -1563,6 +1618,8 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     found = _quadratic_inequality(formula, x, ctx)
     if found is None:
         found = _parametric_inequality(formula, x, ctx)
+    if found is None:
+        found = _monotone_inequality(formula, x, ctx)
     if found is None:
         found = _solve_reduced(formula, x, ctx)
     if found is None:

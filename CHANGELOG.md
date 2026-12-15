@@ -4160,6 +4160,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` of an inequality with a monotone polynomial of odd degree and
+  a parameter.** `solve(x**3 - a > 0, x, domain=Reals)` was
+  `ConditionSet(x, a - x**3 < 0, Reals)`, and so were `x**3 + x - a > 0`
+  and `x**5 - a < 0`. An inequality `q(x) + c op 0` with `q` a polynomial
+  of odd degree with rational coefficients whose derivative has one
+  sign on the real line (decided by the cylindrical decomposition) and
+  `c` a real expression in the parameters is the half-line from the one
+  real root: for a binomial the real `n`-th root by cases on the sign of
+  its radicand, as the roots of the equation are written
+  (`Union(ConditionSet(x, a >= 0, Interval.open(a**(1/3), oo)),
+  ConditionSet(x, a < 0, Interval.open(-(-a)**(1/3), oo)))`: the
+  principal cube root of a negative number is not real), for another
+  polynomial the indexed real root, as `cases=True` writes it
+  (`Interval.open(IndexedRoot(-a + x**3 + x, x, 0), oo)`). Also under a
+  statement on the unknown (`x < 2`) and without a domain. A polynomial
+  which is not monotone (`x**3 - 3*x - a`), an even degree and a
+  parameter in the other coefficients are left as before. Checked at
+  192 rational values of the parameters on 12 forms against SymPy's
+  `solveset` and `reduce_inequalities`: no disagreement
+  (`solvers/tests/test_monotone_inequalities.py`).
 - **`solve` of an inequality with several parameters which are not known
   to be real: the solutions at the values which are not real.**
   `solve(a*x < b, x)` left `ConditionSet(x, (b > a*x) & ~(Eq(im(a), 0) &
