@@ -52,7 +52,7 @@ from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, GoldenRatio, Infinity, Integer, NaN, NegativeInfinity,
-                                       Rational)
+                                       Rational, pi)
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -61,7 +61,7 @@ from sympy_extras.functions.combinatorial.numbers import Fibonacci
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
 from sympy_extras.functions.elementary.piecewise import piecewise
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, cos, sin
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, cot, csc, sec, sin, tan
 from sympy_extras.functions.special.gamma_functions import Gamma
 from sympy_extras._numeric import reliable_value
 from sympy_extras.concrete.fouriersums import Wave, alternating_sign, waves_of_product
@@ -525,6 +525,63 @@ def _classes_of_the_roots(e: Expr, n: Symbol) -> int:
                 return 1
             q = lcm(q, slope.q)
     return q if q <= 12 else 1
+
+
+class _PeriodicWave:
+    """A node ``f(slope*n + shift)`` of a trigonometric function with
+    ``slope`` a rational multiple of ``pi`` and ``shift`` free of ``n``:
+    over the integers it has the period ``period`` in ``n``."""
+
+    def __init__(self, node: Expr, slope: Expr, shift: Expr, period: int) -> None:
+        self.node: Final[Expr] = node
+        self.slope: Final[Expr] = slope
+        self.shift: Final[Expr] = shift
+        self.period: Final[int] = period
+
+    def at(self, residue: int) -> Expr:
+        """The value of the node at every ``n`` of the class ``residue``
+        modulo a multiple of the period."""
+        argument = self.slope*Integer(residue % self.period) + self.shift
+        node = self.node
+        if isinstance(node, Sin):
+            return sin(argument)
+        if isinstance(node, Cos):
+            return cos(argument)
+        if isinstance(node, Tan):
+            return tan(argument)
+        if isinstance(node, Cot):
+            return cot(argument)
+        if isinstance(node, Sec):
+            return sec(argument)
+        return csc(argument)
+
+
+def _periodic_waves(e: Expr, n: Symbol) -> list[_PeriodicWave]:
+    """The trigonometric nodes of ``e`` which are periodic sequences of
+    the integer ``n`` (outside the sums over an index: their summands are
+    not sequences of ``n`` alone)."""
+    from math import gcd
+    from sympy_extras.concrete.expr_with_limits import Sum
+    inside: set[Basic] = set()
+    for node in e.atoms(Sum):
+        inside |= node.atoms(Sin, Cos, Tan, Cot, Sec, Csc)
+    found: list[_PeriodicWave] = []
+    for node in sorted(e.atoms(Sin, Cos, Tan, Cot, Sec, Csc) - inside, key=str):
+        if not isinstance(node, (Sin, Cos, Tan, Cot, Sec, Csc)) or len(node.args) != 1 or not node.has(n):
+            continue
+        argument = node.args[0]
+        slope = argument.diff(n)
+        ratio = slope/pi
+        if not isinstance(ratio, Rational) or ratio == 0:
+            continue
+        shift = (argument - slope*n).expand()
+        if shift.has(n):
+            continue
+        # the least N with slope*N a multiple of the period of the function (pi or 2*pi)
+        half = isinstance(node, (Tan, Cot))
+        whole = ratio.q if half else 2*ratio.q
+        found.append(_PeriodicWave(node, slope, shift, whole//gcd(whole, abs(ratio.p))))
+    return found
 
 
 def _is_fast_wave(node: Basic, k: Symbol, n: Symbol) -> bool:
@@ -1678,6 +1735,27 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
     return None
 
 
+#: a sequence is not split into more classes of its index than this
+_MAX_CLASSES: Final[int] = 24
+
+
+def _bounds_of_the_classes(values: list[Expr]) -> Optional[Expr]:
+    """The limit of a sequence whose classes of the index have the
+    limits ``values``: the common one, else the bounds of all of them
+    (bounds of a class included); ``None`` when they are not compared."""
+    if all(value == values[0] for value in values):
+        return values[0]
+    lows: list[Expr] = []
+    highs: list[Expr] = []
+    for value in values:
+        low, high = (value.min, value.max) if isinstance(value, AccumBounds) else (value, value)
+        if low.is_comparable is not True or high.is_comparable is not True:
+            return None
+        lows.append(low)
+        highs.append(high)
+    return accum_bounds(min_(*lows), max_(*highs))
+
+
 def _fibonacci_as_golden_ratio(e: Expr) -> Expr:
     """SymPy's ``rewrite(fibonacci, GoldenRatio)``: Binet's formula."""
     rules: dict[Basic, Basic] = {}
@@ -1739,22 +1817,34 @@ def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Opti
 
     e = _fibonacci_as_golden_ratio(e)
     e = as_expr(e.rewrite(Factorial, Subfactorial, Gamma))
-    classes = _classes_of_the_roots(e, n) if _has_sum(e) else 1
-    if classes > 1:
+    from math import lcm
+    of_roots = _classes_of_the_roots(e, n) if _has_sum(e) else 1
+    # not SymPy's: sin, cos, tan, ... of pi*n*p/q + c take finitely many values over the integers, one for
+    # each class of n modulo the period (cot(pi*n - pi/3) is the constant -sqrt(3)/3, and the limit of the
+    # function of a real variable, AccumBounds(-oo, oo), was returned; the even and the odd terms alone do
+    # not separate the values of sin(pi*n/2))
+    waves = _periodic_waves(e, n)
+    classes = lcm(of_roots, *[wave.period for wave in waves])
+    if classes > _MAX_CLASSES:
+        waves = []
+        classes = of_roots
+    if classes > 1 or waves:
         # a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
         # the class of n modulo 2, and each class has its limit
         index = Dummy('n', integer=True, positive=True)
         values: list[Expr] = []
         for j in range(classes):
-            value = _limit_seq_of(as_expr(e._xreplace_evaluated({n: classes*index + j})), index, trials, depth + 1)
+            rules: dict[Basic, Basic] = {wave.node: wave.at(j) for wave in waves}
+            of_class = as_expr(e._xreplace_evaluated(rules)) if rules else e
+            if any(isinstance(node, (NaN, ComplexInfinity)) for node in rules.values()):
+                # a pole of a wave at every term of the class: the sequence is not defined
+                return None
+            value = _limit_seq_of(as_expr(of_class._xreplace_evaluated({n: classes*index + j})), index, trials,
+                                  depth + (1 if of_roots > 1 else 0))
             if value is None or isinstance(value, Limit):
                 return None
             values.append(value)
-        if all(value == values[0] for value in values):
-            return values[0]
-        if all(value.is_comparable for value in values):
-            return accum_bounds(min_(*values), max_(*values))
-        return None
+        return _bounds_of_the_classes(values)
     n_ = Dummy("n", integer=True, positive=True)
     n1 = Dummy("n", odd=True, positive=True)
     n2 = Dummy("n", even=True, positive=True)

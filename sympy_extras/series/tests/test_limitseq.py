@@ -864,3 +864,47 @@ def test_digamma_differences_next_to_a_constant() -> None:
     with mpmath.workdps(30):
         values = [1 - mpmath.digamma(3*t) + mpmath.digamma(t) for t in (mpmath.mpf(10)**6, mpmath.mpf(10)**12)]
         assert abs(values[1] - (1 - mpmath.log(3))) < mpmath.mpf(10)**-11 < abs(values[0] - (1 - mpmath.log(3)))
+
+
+def test_periodic_waves_by_the_classes_of_the_index() -> None:
+    # the bug: limit_seq(cot(pi*n - pi/3), n) was AccumBounds(-oo, oo), the limit of the function of a real
+    # variable, although the sequence is the constant -sqrt(3)/3: a trigonometric function of pi*n*p/q + c
+    # takes one value on each class of n modulo its period
+    import mpmath
+    from sympy_extras.functions import cot, sec, tan
+    c = Symbol('c', real=True)
+
+    def bounds(e: Expr) -> AccumBounds:
+        found = limit_seq(e, n)
+        assert isinstance(found, AccumBounds), e
+        return found
+
+    def number(e: Expr) -> mpmath.mpf:
+        value = numeric_value(e, 120)
+        assert value is not None
+        return mpmath.re(value)
+
+    assert limit_seq(cot(pi*n - pi/3), n) == -sqrt(3)/3
+    assert limit_seq(sin(pi*n/2)**2 + cos(pi*n/2)**2, n) == 1
+    assert limit_seq(n*cot(pi*n + c)/(2*n + 1), n) == cot(c)/2
+    assert limit_seq(sin(pi*n/2), n) == accum_bounds(-1, 1)
+    assert limit_seq(cos(2*pi*n/3) + sin(n)/n, n) == accum_bounds(Rational(-1, 2), 1)
+    assert limit_seq(n*sin(pi*n/3)/(n + 1), n) == accum_bounds(-sqrt(3)/2, sqrt(3)/2)
+    assert limit_seq(tan(pi*n/4 + pi/8), n) == accum_bounds(-1 - sqrt(2), 1 + sqrt(2))
+    # the bounds of a class which has bounds of its own
+    assert limit_seq(sin(pi*n/2) + cos(n), n) == accum_bounds(-2, 2)
+    assert limit_seq(n*sin(pi*n/2), n) == accum_bounds(-oo, oo)
+    # a pole on a class (tan(pi*n/2) at the odd n), values which are not compared: no limit
+    assert limit_seq(tan(pi*n/2), n) is None
+    assert limit_seq(cos(pi*n/2 + c), n) is None
+    # against the terms themselves, over two periods far out
+    with mpmath.workdps(30):
+        for e in (cot(pi*n - pi/3) + 1/n, n*sin(pi*n/3)/(n + 1), tan(pi*n/4 + pi/8), sec(pi*n/7),
+                  cos(2*pi*n/3) + sin(n)/n):
+            found = limit_seq(e, n)
+            assert found is not None
+            low, high = (found.min, found.max) if isinstance(found, AccumBounds) else (found, found)
+            terms = [number(as_expr(e.subs(n, Integer(10**6 + j)))) for j in range(28)]
+            assert abs(min(terms) - number(low)) < 1e-5 and abs(max(terms) - number(high)) < 1e-5, e
+    assert bounds(sec(pi*n/7)).max == sec(3*pi/7)
+

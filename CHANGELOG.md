@@ -4160,6 +4160,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`limit_seq`: trigonometric functions of `pi*n*p/q + c` by the classes
+  of the index**. `limit_seq(cot(pi*n - pi/3), n)` was `AccumBounds(-oo,
+  oo)`, the limit of the function of a real variable, although the
+  sequence is the constant `-sqrt(3)/3`. `sin`, `cos`, `tan`, `cot`,
+  `sec`, `csc` of an argument whose slope in `n` is a rational multiple of
+  `pi` take one value on each class of `n` modulo their period (up to 24
+  classes, together with those of the poles of a summand): the limit is
+  taken on each class, the common value or the bounds of all of them are
+  returned (`sin(pi*n/2)` gives `AccumBounds(-1, 1)`, `tan(pi*n/4 +
+  pi/8)` gives `AccumBounds(-1 - sqrt(2), 1 + sqrt(2))`, `sec(pi*n/7)`
+  bounds instead of `AccumBounds(-oo, oo)`), `None` when a class meets a
+  pole (`tan(pi*n/2)`) or its values are not compared.
+
 - **Kummer functions with a moving lower parameter and an argument which
   tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
   `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are
