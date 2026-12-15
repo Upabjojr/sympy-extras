@@ -119,3 +119,28 @@ def test_union_of_an_open_interval_with_a_finite_set_with_a_symbol() -> None:
     both = union(union(interval(-1, 1, True, True), finite_set(x, Rational(1, 2), -1)),
                  union(finite_set(1), interval(0, 2)))
     assert both == union(finite_set(x), interval(-1, 2))
+
+
+def test_a_condition_between_numbers_which_are_not_real_is_no_error() -> None:
+    # ((a >= 0) & (b < -sqrt(a))).subs(a, -1) raised TypeError('invalid comparison of non-real -I'): the
+    # conditions of the cylindrical cases of solve(..., cases=True) could not be substituted outside
+    # their cylinder. A false member decides a conjunction (a true one a disjunction) whatever the others
+    from sympy_extras.core.basic import Basic, NonRealComparison
+    from sympy_extras.core.logic import and_, or_
+    from sympy.testing.pytest import raises
+    b = Symbol('b')
+    rules: list[dict[Basic, Basic]] = [{a: Integer(-1)}, {a: Integer(-1), b: Integer(0)}]
+    for guarded in (and_(a >= 0, b < -sqrt(a)), and_(b < -sqrt(a), a >= 0), and_(a >= 0, b < sqrt(a), b >= -sqrt(a))):
+        assert guarded.subs(a, -1) is false
+        assert guarded.subs({a: Integer(-1), b: Integer(0)}) is false
+        assert guarded._xreplace_evaluated(rules[0]) is false
+    assert or_(a < 0, b < -sqrt(a)).subs(a, -1) is true
+    assert and_(a >= 0, b < -sqrt(a)).subs({a: Integer(4), b: Integer(-3)}) is true
+    # (the relation alone is the error of SymPy still)
+    raises(NonRealComparison, lambda: (b < -sqrt(a)).subs(a, -1))
+    raises(TypeError, lambda: and_(b > 0, b < -sqrt(a)).subs(a, -1))
+    # a set whose condition is such a relation is empty there: no number satisfies it
+    for values in rules:
+        assert condition_set(x, b < -sqrt(a), finite_set(-sqrt(a), sqrt(a))).subs(values) == EmptySet
+        assert condition_set(x, b < -sqrt(a), finite_set(-sqrt(a), sqrt(a)))._xreplace_evaluated(values) == EmptySet
+    assert condition_set(x, b < -sqrt(a), Reals).subs({a: Integer(4), b: Integer(-3)}) == Reals

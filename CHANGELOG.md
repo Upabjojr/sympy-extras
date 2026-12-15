@@ -4263,6 +4263,116 @@ remove public functions. Breaking changes are listed here when they happen.
   bounds instead of `AccumBounds(-oo, oo)`), `None` when a class meets a
   pole (`tan(pi*n/2)`) or its values are not compared.
 
+- **`solve` over the reals, tidier and faster conditions.**
+  `solve(a*x**2 + b*x, x, domain=Reals)` listed `{0}` under `Eq(a, 0) &
+  Ne(b, 0)` and under `Ne(a, 0)` beside `Reals` at `a = b = 0`: a
+  solution which satisfies the equation of the lower degree for every
+  value of the parameters is under no condition
+  (`Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Reals), ConditionSet(x,
+  Ne(a, 0), {-b/a}), {0})`). A statement on the unknown with a bound
+  which is not a polynomial, at a candidate with another parameter, was
+  written on real and imaginary parts (`(s >= 0) & Eq(im(sqrt(s) -
+  log(r)), 0) & (re(sqrt(s) - log(r)) > 0)` for `solve(x**2 - s, x, x >
+  log(r))`): it is a relation between real numbers under the statements
+  that the candidate and the bound are real, `(s >= 0) & (r > 0) &
+  (sqrt(s) - log(r) > 0)`; a parameter which the candidate makes real
+  is real in it (`solve(x**2 - a, x, x > sqrt(r))` is `{sqrt(a)}` under
+  `(r >= 0) & Eq(im(a), 0) & (re(a) >= 0) & (-r + re(a) > 0)`, and the
+  case of `-sqrt(a)`, which held nowhere, is gone). `solve(x - a, x, x <
+  exp(r), domain=Reals)` took 6 s and `solve(x**2 - a, x, x > exp(r),
+  domain=Reals)` 11 s, both 0.1 s now: a condition with a function of
+  the parameters in which a parameter the facts say nothing of is free
+  (`a - exp(r) < 0`) is not asked of the facts, whose decomposition ran
+  to its time limit and decided nothing. Checked at 224 rational values
+  of the parameters on 16 forms against SymPy's `solveset`: no
+  disagreement.
+- **`solve` of an inequality with a monotone polynomial of odd degree and
+  a parameter.** `solve(x**3 - a > 0, x, domain=Reals)` was
+  `ConditionSet(x, a - x**3 < 0, Reals)`, and so were `x**3 + x - a > 0`
+  and `x**5 - a < 0`. An inequality `q(x) + c op 0` with `q` a polynomial
+  of odd degree with rational coefficients whose derivative has one
+  sign on the real line (decided by the cylindrical decomposition) and
+  `c` a real expression in the parameters is the half-line from the one
+  real root: for a binomial the real `n`-th root by cases on the sign of
+  its radicand, as the roots of the equation are written
+  (`Union(ConditionSet(x, a >= 0, Interval.open(a**(1/3), oo)),
+  ConditionSet(x, a < 0, Interval.open(-(-a)**(1/3), oo)))`: the
+  principal cube root of a negative number is not real), for another
+  polynomial the indexed real root, as `cases=True` writes it
+  (`Interval.open(IndexedRoot(-a + x**3 + x, x, 0), oo)`). Also under a
+  statement on the unknown (`x < 2`) and without a domain. A polynomial
+  which is not monotone (`x**3 - 3*x - a`), an even degree and a
+  parameter in the other coefficients are left as before. Checked at
+  192 rational values of the parameters on 12 forms against SymPy's
+  `solveset` and `reduce_inequalities`: no disagreement
+  (`solvers/tests/test_monotone_inequalities.py`).
+- **`solve` of an inequality with several parameters which are not known
+  to be real: the solutions at the values which are not real.**
+  `solve(a*x < b, x)` left `ConditionSet(x, (b > a*x) & ~(Eq(im(a), 0) &
+  Eq(im(b), 0)), Reals)` beside the cases of real parameters. Each
+  parameter is written `u + I*v` with real `u`, `v`: an inequality
+  between real numbers holds where the imaginary part of the difference
+  of its sides vanishes and the real part has the sign, and the formula
+  in the real parts is solved over the reals, by cases on the first
+  parameter which is not real. `a*x < b` holds at `x = im(b)/im(a)`
+  under `Ne(im(a), 0) & ((re(a)*im(b) - re(b)*im(a))*im(a) < 0)`, and at
+  no `x` where `a` is real and `b` is not; `x**2 + a**2 < 0` holds on
+  `(-2, 2)` at `a = 2*I`. So are the formulas which are not linear in
+  one parameter, left before. A member of a conjunction which is a
+  relation between the parameters alone is a condition under which the
+  rest is solved (`solve(Eq(r, 1) & (x**2 < r + 3), x)` was left
+  unsolved). Checked at 384 Gaussian rational values of the parameters
+  on 16 forms against the real and imaginary parts solved by SymPy's
+  `solveset`: no disagreement
+  (`solvers/tests/test_inequalities_without_a_domain.py`).
+- **Wrong answers of `solve` over the reals: a root beside a statement
+  which is not linear in the unknown, and an equation beside an
+  inequality with a parameter.** `solve(x**2 + r, x, x**2 < 4,
+  domain=Reals)` was `ConditionSet(x, r > -4, {-sqrt(-r), sqrt(-r)})`:
+  the statement at the candidate, `-r < 4`, holds at a positive `r` too,
+  where `sqrt(-r)` is no real number (and `solve(x - I*r, x, x**2 < r,
+  domain=Reals)` had `I*r` under `(r > 0) | (r < -1)`). A statement
+  makes its candidate real only where the difference of its sides is
+  `k*x + c` with real `k != 0` and `c`; beside another one the
+  statement that the candidate is real is part of the condition: `(r <=
+  0) & (r > -4)`. `solve(Eq(x**2, 4) & (x + a < 0), x, domain=Reals)`
+  was `{-2, 2}` for every `a` (the end `-a` of the region, not known to
+  be finite for a parameter which is not known to be real, was read as
+  an infinite end), and with a real parameter the unevaluated
+  `Intersection({-2, 2}, Interval.open(-oo, -r))`: a conjunction of
+  equations and inequalities with a parameter is solved as the
+  equations under the inequalities as statements, `{-2}` under `r < 2`
+  beside `{2}` under `r < -2`. Found by the random audit of the
+  disjunctions (`solvers/tests/test_statement_bounds.py`).
+- **`solve` of a disjunction of an inequality and an equation, without a
+  domain.** `solve((x > 1) | Eq(x, I), x)` raised `TypeError('invalid
+  comparison of non-real I')` (the union asked the set of the inequality
+  whether it contains `I`), and `solve((x > 1) | Eq(x, 0), x)` was
+  `Union(ConditionSet(x, x > 1, Complexes), {0})`. A formula with a
+  disjunction in which some alternatives only have an inequality in the
+  unknown is solved by the alternatives of its disjunctive normal form,
+  each over the reals where it has an inequality and over the complex
+  numbers otherwise: `Union({I}, Interval.open(1, oo))`, `Union({0},
+  Interval.open(1, oo))`, `{2, -I}` for `((x > 1) | Eq(x**2 + 1, 0)) &
+  (Eq(x**2, 4) | Eq(x, -I))`. `ConditionSet(x, x > 1,
+  Complexes).contains(I)` is `False` (it raised: an inequality holds
+  between real numbers), and an equation or inequation between a real
+  unknown and a number which is not real is decided (`solve((x > 1) &
+  Ne(x, I), x, domain=Reals)` was `ConditionSet(x, Ne(x, I),
+  Interval.open(1, oo))`). Checked on 756 random formulas and values of
+  a parameter against SymPy's `solveset`, alternative by alternative:
+  no disagreement (`solvers/tests/test_inequalities_without_a_domain.py`).
+- **A condition substituted where its inequalities compare numbers which
+  are not real.** `solve(x**2 - a, x, x > b, domain=Reals,
+  cases=True).subs({a: -1, b: 0})` raised `TypeError('invalid comparison
+  of non-real -I')`: the cylindrical case `(a >= 0) & (b < -sqrt(a))` was
+  substituted member by member. A member which becomes false decides a
+  conjunction (a true one a disjunction) whatever the others become
+  (`LatticeOp._subs`, in any order of the members), and a `ConditionSet` whose
+  condition is an inequality between numbers which are not real at the
+  values given is the empty set. The error is the subclass
+  `core.basic.NonRealComparison` of `TypeError`; a relation alone
+  raises it as before.
 - **Kummer functions with a moving lower parameter and an argument which
   tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
   `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are

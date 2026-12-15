@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Final
 
 from .add import sub
-from .basic import Basic, NodePrinter
+from .basic import Basic, NodePrinter, NonRealComparison
 from .expr import Expr, ExprLike, to_expr
 from .kind import BooleanKind, Kind
 from .logic import Boolean, false, true
@@ -297,7 +297,7 @@ def _compare(a: ExprLike, b: ExprLike, accepted: tuple[int, ...], cls: type[Rela
         return cls(lhs, rhs)
     for side in (lhs, rhs):
         if side.is_real is False and side.is_extended_real is not True:
-            raise TypeError("invalid comparison of non-real %s" % (side,))
+            raise NonRealComparison("invalid comparison of non-real %s" % (side,))
     order = 2
     if isinstance(lhs, Number) and isinstance(rhs, Number):
         order = _order(lhs, rhs)
