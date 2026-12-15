@@ -396,6 +396,23 @@ pub fn gamma_facts(f: Function, args: &[Basic]) -> FactList {
                     .and_then(|fl| is(&fl, P::even))
                 {
                     facts.set(P::positive, even);
+                    if known(a, P::negative) == Some(true) && known(a, P::finite) == Some(true) {
+                        // (not SymPy's, which leaves is_negative open: gamma has no real zero)
+                        facts.set(P::negative, !even);
+                    }
+                }
+            }
+            if !facts.contains(P::positive) {
+                // not SymPy's: an argument known to lie between two consecutive integers which are not positive
+                // (1 - d for a BoundedDummy d of (1, 2)): the sign of gamma there is the parity of the lower one
+                if let Some((low, high)) = crate::core::assumptions::open_interval(x) {
+                    let below: Int = crate::numbers::rat_ceil(&high) - Int::ONE;
+                    if high <= Rat::ZERO && low >= crate::numbers::rat_from_int(&below) {
+                        facts.set(P::real, true);
+                        let even: bool = crate::numbers::mod_floor(&below, &Int::from(2)) == Int::ZERO;
+                        facts.set(P::positive, even);
+                        facts.set(P::negative, !even);
+                    }
                 }
             }
             facts

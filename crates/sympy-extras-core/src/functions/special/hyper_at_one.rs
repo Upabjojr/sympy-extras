@@ -45,6 +45,28 @@
 //! terms which do not depend on `kappa` are given: those of the exponents
 //! below `max(s, 0)`, with every logarithmic one.
 //!
+//! Why `kappa` is not given for `p > 3`: Bühring's method writes the
+//! function as a series of Gauss functions (Gauss's sum turns
+//! `gamma(a + n)/(gamma(b + n)*gamma(c + n))` into
+//! `sum((b - a)_k*(c - a)_k/(k!*gamma(b + c - a + n + k)))`, once for each upper parameter beyond the second),
+//! and the constant of the function of the excess 0 is
+//!
+//! `2*psi(1) - psi(a1) - psi(a2) + sum(A(k)*(k - 1)!/((a1)_k*(a2)_k), (k, 1, oo))`
+//!
+//! with `A(k) = (b1 - a3)_k*(b2 - a3)_k/k!` for `p = 3`, which makes the
+//! series a 4F3 at 1 (the formula above), but for `p = 4`
+//!
+//! `A(k) = sum((b3 - a4)_j*(b2 - a4)_j*(b2 + b3 - a4 - a3 + j)_(k - j)*(b1 - a3)_(k - j)/(j!*(k - j)!), (j, 0, k))`,
+//!
+//! a sum of `k + 1` terms (`p - 3` nested sums in general): the constant is
+//! a double hypergeometric series at `(1, 1)`, which no node of the package
+//! stands for (it is no value of a `hyper` at 1), and whose terms decrease
+//! like `k**(-1 - a)` only, `a` the smallest of the parameters left out: no
+//! reliable number comes from it for the numerical tests of the limits
+//! (for `hyper((1/2, 1/3, 3/4, 5/4), (7/6, 1, 2/3), 1 - w)` the partial
+//! sums to 200, 400, 800 terms are 3.94006, 3.93924, 3.93874 for the
+//! constant 3.937987 found from the function itself).
+//!
 //! References: F. Beukers, G. Heckman, Monodromy for the hypergeometric
 //! function nFn-1, Invent. Math. 95 (1989); N. E. Nørlund, Hypergeometric
 //! functions, Acta Math. 94 (1955); W. Bühring, Generalized hypergeometric

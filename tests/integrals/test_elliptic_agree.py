@@ -8,11 +8,12 @@ from typing import Callable
 
 import pytest
 
-from sympy_extras.core import Ge, Gt, Integer, Le, Lt, S, Symbol, Tuple, oo, sqrt
+from sympy_extras.core import Ge, Gt, Integer, Le, Lt, Rational, S, Symbol, Tuple, oo, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.parsing import parse
-from sympy_extras.integrals.elliptic import cosine_substitution, elliptic_integral, radicand, real_roots
+from sympy_extras.integrals.elliptic import (Reduction, cosine_substitution, elliptic_integral, legendre_reduction,
+                                             radicand, real_roots)
 
 from ..conftest import load
 
@@ -143,6 +144,15 @@ CASES: list[tuple[str, str, str, str, str, list[str]]] = [
     ('integral', '1/(x**2*sqrt(x**3 + 1))', 'x', '-1', '1', []),
     ('integral', '1/(sqrt((3 - x)*(x + 2)*(x**2 + 1))*(x - 1)**2)', 'x', '-2', '0', []),
     ('integral', '1/(x**2*sqrt(x**3 + 1))', 'x', '1', 'oo', []),
+    # the mirror image of the pole inside the range (it was not handled:
+    # None): the finite parts of the even and of the odd part
+    ('integral', '1/(sqrt((3 - x)*(x + 2)*(x**2 + 1))*(x - 1))', 'x', '-2', '0', []),
+    ('integral', '1/(sqrt((3 - x)*(x + 2)*(x**2 + 1))*(x - 1)**3)', 'x', '-2', '1/2', []),
+    ('integral', 'sqrt((3 - x)*(x + 2)*(x**2 + 1))/(x - 2)**2', 'x', '-2', '1', []),
+    ('integral', '1/(sqrt((3 - x)*(x + 2)*(x**2 + 1))*(x - 1)**2)', 'x', '3/2', '3', []),
+    ('integral', '1/((x + 3)**2*sqrt(x**3 + 8))', 'x', '-1', 'oo', []),
+    ('integral', '1/((x - 1)**2*sqrt(8 - x**3))', 'x', '-30', '-1', []),
+    ('integral', '1/(x**2*sqrt(x**3 + 1))', 'x', '1/3', '4', []),
     ('integral', '1/sqrt((1 - x**2)*(c + x**2))', 'x', '-1', '1', ['c > 0']),
     ('integral', '1/sqrt((1 - x**2)*(c + x**2))', 'x', '-1', '1', []),
     ('integral', 'x/sqrt((3 - x)*(x + 2)*(x**2 + 1))', 'x', '-2/5', '1/2', []),
@@ -221,6 +231,7 @@ def test_elliptic(i: int) -> None:
 _r = Symbol('r', real=True)
 _x = Symbol('x')
 _cubic = sqrt((_x - _r) * (_x**2 + _r * _x + _r**2)) / (_x + 2)**3
+_below = sqrt((_x - _r) * (_x**2 + _r * _x + _r**2 + 1)) / (_x + 3)**3
 #: the cases of the typed fields of the constants (the real root of an
 #: irreducible cubic, the root as the parameter with the decisions on an
 #: interval of it, a value off an isolated point of the parameter, a range
@@ -232,6 +243,29 @@ NATIVE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     (_cubic, Integer(1), oo, [to_boolean((_r > -2) & (_r < 0))]),
     (_cubic, Integer(1), oo, [_r < -2]),
     (_x / sqrt((_x - _r) * (_x**2 + _r * _x + _r**2 + 1)), Integer(0), Integer(1), [_r > -1, _r < 0]),
+    # the mirror image of a pole in the range (the bug: sqrt(x**3 + 27)/(x + 2)**3
+    # over (1, oo) had no value: the image of the pole -2 under the cosine
+    # map is at tau in (0, 1), and the range holds -tau)
+    *[(sqrt(_x**3 + cube) / (_x + 2)**3, Integer(1), oo, [])
+      for cube in (Integer(27), Integer(64), Integer(9), Rational(25, 2), Integer(1000))],
+    # the same with the pole itself in the range: the integral diverges
+    (sqrt(_x**3 + 27) / (_x + 2)**3, Rational(-5, 2), Integer(1), []),
+    (sqrt(_x**3 + 27) / (_x + 2)**3, Integer(-2), Integer(1), []),
+    (sqrt(_x**3 + 27) / (_x + 2)**3, Integer(-3), oo, []),
+    # (a simple pole in the range: divergent, whatever its principal value)
+    (1 / ((_x + 2) * sqrt(_x**3 + 27)), Integer(-3), Integer(5), []),
+    (1 / ((_x + 2) * sqrt(_x**3 + 27)), Integer(-2), Integer(5), []),
+    # a range beyond the mirror image, on its side: principal values
+    (sqrt(_x**3 + 27) / (_x + 2)**3, Integer(30), oo, []),
+    # below the real root r > 0 by the position of the pole -3: its image
+    # changes its side at r = 4, its mirror image is in the range for
+    # 1/2 < r < 1 (this one had no value); on r > 0 as a whole the sign
+    # varies and there is none
+    (_below, Integer(0), _r, [_r > 0]),
+    (_below, Integer(0), _r, [_r > 0, _r < S.Half]),
+    (_below, Integer(0), _r, [_r > S.Half, _r < 1]),
+    (_below, Integer(0), _r, [_r > 1, _r < 4]),
+    (_below, Integer(0), _r, [_r > 4]),
 ]
 
 
@@ -245,3 +279,28 @@ def test_elliptic_native(i: int) -> None:
     got = outcome(lambda: rc.logic_call('elliptic', [Symbol('integral'), f, _x, a, b, Tuple(*assumptions)]))
     assert got != 'SKIP', 'not ported'
     assert got == outcome(python), f
+
+
+_s = Symbol('s', positive=True)
+#: Integral(1/((1 - n*s)*sqrt(s*(1 - s)*(1 - m*s))), (s, lower, 1)) with the
+#: pole 1/n below the range: the principal values of Pi(n; phi | m) at both
+#: ends, real (the elliptic function there is the principal value less an
+#: imaginary constant)
+THIRD_KIND: list[tuple[Expr, Expr, Expr]] = [
+    (Integer(2), Rational(3, 10), Rational(3, 4)),
+    (Rational(5, 4), S.Half, Rational(9, 10)),
+    (Integer(7), Rational(1, 9), Rational(1, 5)),
+]
+
+
+@pytest.mark.parametrize('i', range(len(THIRD_KIND)))
+def test_third_kind_beyond_its_pole(i: int) -> None:
+    n, m, lower = THIRD_KIND[i]
+    Q = 1 / (1 - n * _s)
+
+    def python() -> object:
+        return legendre_reduction(Reduction(Q, m, _s, lower, Integer(1)))
+    got = outcome(lambda: rc.logic_call('elliptic', [Symbol('legendre'), Q, m, _s, lower, Integer(1), Tuple()]))
+    assert got != 'SKIP', 'not ported'
+    assert got == outcome(python), (n, m, lower)
+    assert 'elliptic_pi(%s, %s)' % (n, m) not in got

@@ -1,6 +1,6 @@
-//! Port of the classes of `sympy_extras/core/symbol.py`: `Symbol`, `Dummy`
-//! and `Wild`, as atoms of the tree, and the typed views [`Symbol`],
-//! [`Dummy`], [`Wild`].
+//! Port of the classes of `sympy_extras/core/symbol.py`: `Symbol`, `Dummy`,
+//! `BoundedDummy` and `Wild`, as atoms of the tree, and the typed views
+//! [`Symbol`], [`Dummy`], [`BoundedDummy`], [`Wild`].
 //!
 //! A symbol is identified by its name and the closure of its assumptions
 //! (`Symbol('p', positive=True, real=True) == Symbol('p', positive=True)`);
@@ -14,14 +14,18 @@ use std::sync::Arc;
 use super::assumptions::{closure, Facts, Predicate};
 use super::basic::{Basic, Head};
 use super::sorting::CompareItem;
+use crate::error::{value_error, PolyResult};
+use crate::numbers::{rat_floor, rat_from_int, Int, Rat};
 
 /// The data of a symbol: its name, the assumptions as given and their
-/// closure (with `commutative = true` by default).
+/// closure (with `commutative = true` by default), and for a
+/// [`BoundedDummy`] the open interval it lies in.
 #[derive(Debug, Clone)]
 pub struct SymbolData {
     pub name: String,
     pub given: Vec<(Predicate, bool)>,
     pub assumptions: Facts,
+    pub interval: Option<(Rat, Rat)>,
 }
 
 impl SymbolData {
@@ -35,6 +39,7 @@ impl SymbolData {
             name: name.to_string(),
             given,
             assumptions: closed,
+            interval: None,
         }
     }
 
@@ -136,6 +141,41 @@ impl Dummy {
             Head::Dummy(_, index) => *index,
             _ => unreachable!("a Dummy node"),
         }
+    }
+}
+
+/// A real dummy known to lie in the open interval `(low, high)` of two
+/// rational numbers: the facts of a symbol say on which side of zero it
+/// is, and nothing of `d - 1`; this one answers for every `k*d + c` with
+/// rational `k` and `c` ([`crate::core::assumptions::add_facts`] asks
+/// [`crate::core::assumptions::own_open_interval`]), and is not an integer
+/// when the interval holds none. The limits under assumptions write a
+/// parameter confined between two numbers with it (a `Dummy` node whose
+/// data carries the interval: the printers and the comparisons are those
+/// of `Dummy`).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct BoundedDummy(pub Basic);
+
+impl BoundedDummy {
+    /// `BoundedDummy(name, low, high)`; a `ValueError` for an empty
+    /// interval.
+    pub fn new(name: &str, low: &Rat, high: &Rat) -> PolyResult<BoundedDummy> {
+        if low >= high {
+            return Err(value_error(format!("an empty interval: ({}, {})", low, high)));
+        }
+        let mut assumptions: Vec<(Predicate, bool)> = vec![(Predicate::real, true)];
+        if *low >= Rat::ZERO {
+            assumptions.push((Predicate::positive, true));
+        } else if *high <= Rat::ZERO {
+            assumptions.push((Predicate::negative, true));
+        }
+        if rat_from_int(&(rat_floor(low) + Int::ONE)) >= *high {
+            assumptions.push((Predicate::integer, false));
+        }
+        let mut data: SymbolData = SymbolData::new(name, &assumptions);
+        data.interval = Some((low.clone(), high.clone()));
+        let index: u64 = DUMMY_COUNTER.fetch_add(1, Ordering::Relaxed);
+        Ok(BoundedDummy(Basic::atom(Head::Dummy(Arc::new(data), index))))
     }
 }
 

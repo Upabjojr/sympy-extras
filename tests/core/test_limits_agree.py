@@ -8,7 +8,7 @@ from typing import Callable
 
 import pytest
 
-from sympy_extras.core import Integer, Rational, Symbol, oo
+from sympy_extras.core import Integer, Rational, Symbol, Tuple, oo
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import limit
@@ -339,3 +339,93 @@ def test_vanishes_on_the_way() -> None:
         py = outcome(lambda: _vanishes_on_the_way(e, x, p, d))
         rs = outcome(lambda: rc.logic_call('series', [Symbol('vanishes_on_the_way'), e, x, p, Symbol(d)]))
         assert py != 'SKIP' and rs == py, (e, p, d)
+
+
+# the Python work of 41d90fe4, 836cf272, 6f9546e9 and bf7a74a6: the Hurwitz
+# zeta function where its second argument tends to a non-positive integer,
+# Kummer functions of a negative non-integer upper parameter with both
+# arguments moving, the sign of a constant gamma function of a negative
+# number, a leading term c*(-x)**e from the left with a parameter in the
+# exponent (BoundedDummy)
+def _hurwitz_kummer_cases() -> list[tuple[Expr, Expr, str]]:
+    from fractions import Fraction
+
+    from sympy_extras.core import pi
+    from sympy_extras.core.symbol import BoundedDummy
+    from sympy_extras.functions import gamma, polylog, zeta
+    half, third = Rational(1, 2), Rational(1, 3)
+    one, zero = Integer(1), Integer(0)
+    found: list[tuple[Expr, Expr, str]] = [
+        (zeta(2, x), zero, '+'), (zeta(2, x), zero, '-'), (zeta(3, x), zero, '+'), (zeta(3, x), zero, '-'),
+        (zeta(half, x), zero, '+'), (x**2*zeta(2, x), zero, '+'),
+        (x**Rational(3, 2)*zeta(Rational(3, 2), x), zero, '+'), (zeta(2, x) - 1/x**2, zero, '+'),
+        ((zeta(2, x) - 1/x**2 - pi**2/6)/x, zero, '+'), (zeta(2, x), -one, '+'), (zeta(3, x), Integer(-2), '-'),
+        (zeta(2, x) - 1/(x + 1)**2, -one, '+'), (zeta(2, x**2), zero, '+'), (zeta(-half, x), zero, '+'),
+        (zeta(2, x), half, '+'),
+        # the sign of a constant gamma function of a negative number
+        (exp(x)*gamma(-third), oo, '+'), (exp(x)/gamma(-third), oo, '+'), (exp(x)*gamma(-4*third), oo, '+'),
+        (exp(x)*gamma(third), oo, '+'), (exp(-x)*gamma(-third), oo, '+'),
+        (exp(x)*gamma(Symbol('p', positive=True)), oo, '+'),
+        # from the left with a parameter between two numbers in the exponent
+        (sqrt(1 - x)*polylog(BoundedDummy('d', Fraction(0), Fraction(1, 2)), x), one, '-'),
+        (sqrt(1 - x)*polylog(BoundedDummy('d', Fraction(1, 2), Fraction(1)), x), one, '-'),
+        (sqrt(1 - x)*polylog(half, x), one, '-'),
+    ]
+    for top in (-third, Rational(-3, 2), Rational(-7, 4)):
+        norm = x**(top/2)
+        beta = x - top - 1
+        inside = x**top*(1 - x/(2*x))**(top - 1)*exp(2*x - beta + beta*log(beta/(2*x)))*sqrt(x)/(2*x)
+        found += [
+            (hyper((top,), (x,), x)/norm, oo, '+'), (hyper((top,), (x,), x), oo, '+'),
+            (hyper((top,), (x + 1,), x)/norm, oo, '+'), (hyper((top,), (x,), x + sqrt(x))/norm, oo, '+'),
+            (hyper((top,), (x,), x - 2*sqrt(x))/norm, oo, '+'), (hyper((top,), (2*x,), x), oo, '+'),
+            (hyper((top,), (x,), 2*x)/inside, oo, '+'), (hyper((top,), (x,), 2*x), oo, '+'),
+        ]
+    return found
+
+
+@pytest.mark.parametrize('i', range(48))
+def test_hurwitz_kummer_limit(i: int) -> None:
+    e, p, d = _hurwitz_kummer_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert py != 'SKIP' and rs == py, (e, p, d)
+
+
+def test_hurwitz_kummer_cases_count() -> None:
+    assert len(_hurwitz_kummer_cases()) == 48
+
+
+def _message(f: Callable[[], object]) -> str:
+    try:
+        return 'value ' + str(f())
+    except NotImplementedError as e:
+        return 'NotImplementedError ' + str(e)
+
+
+def test_the_sign_which_is_asked_for() -> None:
+    # zeta(1, a) is infinite whatever a: the position of the order with respect to 1 is asked for; from the
+    # left the sign of the exponent d - 1/2 of the leading term gamma(1 - d)*(1 - x)**(d - 1/2)
+    from fractions import Fraction
+
+    from sympy_extras.core.symbol import BoundedDummy
+    from sympy_extras.functions import polylog, zeta
+    d = BoundedDummy('d', Fraction(0), Fraction(1))
+    for e, p, side in ((zeta(Symbol('s'), x), Integer(0), '+'), (sqrt(1 - x)*polylog(d, x), Integer(1), '-')):
+        py = _message(lambda: limit(e, x, p, side))
+        rs = _message(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(side)]))
+        assert py.startswith('NotImplementedError Not sure of sign of') and re_dummies(rs) == re_dummies(py), e
+
+
+def re_dummies(text: str) -> str:
+    import re
+    return re.sub(r'\b_?([a-zA-Z]+)\d+\b', r'\1', text)
+
+
+def test_leading_term_of_hurwitz_zeta_at_zero() -> None:
+    # (not in SymPy: the leading term of zeta(3, x) at 0 is x**(-3), DLMF 25.11.3)
+    from sympy_extras.functions import zeta
+    for e in (zeta(3, x), zeta(2, x + 1), zeta(Rational(1, 2), x**2), zeta(2, x - 2)):
+        py = outcome(lambda: e.as_leading_term(x))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert rs == py, e

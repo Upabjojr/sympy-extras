@@ -147,6 +147,16 @@ pub fn recip(a: &Rat) -> Rat {
     Rat::ONE / a
 }
 
+/// The largest integer not above `a` (Python's `Fraction.__floor__`).
+pub fn rat_floor(a: &Rat) -> Int {
+    div_floor(&numer(a), &denom(a))
+}
+
+/// The smallest integer not below `a` (Python's `Fraction.__ceil__`).
+pub fn rat_ceil(a: &Rat) -> Int {
+    -div_floor(&-numer(a), &denom(a))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

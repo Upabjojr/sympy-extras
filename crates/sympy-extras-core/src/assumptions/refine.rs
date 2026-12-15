@@ -234,6 +234,14 @@ impl Refiner {
         Ok(found)
     }
 
+    /// The dummy of a symbol of which the facts say that it is a real
+    /// number and nothing else: what [`Self::dummy_for`] gives for it,
+    /// without asking the facts for its sign (each question costs some
+    /// hundredths of a second, and none is decided) (`real_dummy_for`).
+    pub(crate) fn real_dummy_for(&self, f: &Basic) -> Option<Basic> {
+        self.dummy(f, &vec![(Predicate::real, true)])
+    }
+
     /// A dummy carrying the properties of `f` which follow from the facts
     /// (`dummy_for`).
     pub(crate) fn dummy_for(&self, f: &Basic) -> PolyResult<Option<Basic>> {

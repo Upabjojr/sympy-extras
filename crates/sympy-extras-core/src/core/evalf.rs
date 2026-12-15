@@ -229,6 +229,8 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         Head::Piecewise if crate::integrals::evalf::binding_active(e) => {
             crate::integrals::evalf::piecewise_value(e, prec)
         }
+        // a node which was not evaluated (Piecewise._numeric_node)
+        Head::Piecewise => crate::functions::elementary::piecewise::numeric_node(e, prec),
         Head::Integral => crate::integrals::evalf::integral_value(e, prec),
         Head::Sum => crate::concrete::evalf::sum_value(e, prec),
         Head::Rational { value, .. } | Head::Float { value, .. } => real(real_rat(value, wp)),

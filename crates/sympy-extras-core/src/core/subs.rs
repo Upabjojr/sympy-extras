@@ -169,6 +169,12 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
         }
         Head::Derivative => derivative_subs(e, old, new),
         Head::Subs => subs_subs(e, old, new),
+        // the conditions first (Piecewise._subs_partial); under
+        // evaluate(False) the rebuild of a Piecewise does not evaluate:
+        // the substitution in every pair
+        Head::Piecewise if crate::core::parameters::evaluate() => {
+            crate::functions::elementary::piecewise::reachable(e, &|part: &Basic| subs_node_rec(part, old, new), true)
+        }
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::subs_partial(e, old, new),
         Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::subs_partial(e, old, new),
         // a bound variable is not substituted

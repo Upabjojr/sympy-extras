@@ -109,6 +109,15 @@ SIGNS: list[tuple[Expr, str]] = [
     (r/(r - 1), '<='), (r/(r - 1) + s, '>'), (1/(r*s) + 1, '<'),
     (sqrt(Symbol('p', positive=True)) - 1, '>'), (2*sqrt(Symbol('p', positive=True)) - 3, '<='),
     (sqrt(Symbol('p', positive=True)) + 1, '>'), (sqrt(Symbol('p', positive=True)) + 1, '<='),
+    # 0c9e7fb5, 6bfda19b, d1b8b3f7: a real factor which is not rational, a root of any order beside a real
+    # term with parameters, two roots, a root over a real denominator
+    (sqrt(2)*sqrt(r) - 1, '>'), (r**Rational(1, 3) - 1, '>='), (sqrt(r) - sqrt(r + 1), '>'),
+    (sqrt(2)*sqrt(a), '>='), (sqrt(2)*sqrt(a), 'real'), (-sqrt(3)*a**Rational(1, 3), '<'),
+    (-sqrt(a) - a + 1, '<'), (sqrt(r) - r, '<='), (3 - 2**Rational(1, 3)*r**Rational(1, 3), '>'),
+    (r/2 - sqrt(r**2/4 - 1), '>='), (2*sqrt(r) - sqrt(r + 3), '<'), (-sqrt(2)*sqrt(r) + sqrt(3 - r), '<='),
+    (sqrt(r) + sqrt(r + 1), '<='), (sqrt(r) + sqrt(r + 1), '>'),
+    ((r + sqrt(12 - 3*r**2) + 2)/(2*r**2 + 2*r - 4), '<'), ((r + sqrt(12 - 3*r**2) + 2)/(2*r**2 + 2*r - 4), '>='),
+    ((r + sqrt(12 - 3*r**2) + 2)/(2*r**2 + 2*r - 4), 'nonzero'),
 ]
 
 
@@ -118,3 +127,27 @@ def test_sign_statement(i: int) -> None:
     got = outcome(lambda: rc.logic_call('transcendental', [Symbol('sign_statement'), e, Symbol(op)]))
     assert got != 'SKIP', (e, op)
     assert got == outcome(lambda: sign_statement(e, op)), (e, op)
+
+
+#: candidates of x**n = w which are real on a half-line of the parameter (0c9e7fb5, real_root_form)
+ROOT_FORMS: list[Expr] = [
+    -r**Rational(1, 3)/2 + sqrt(3)*I*r**Rational(1, 3)/2, -r**Rational(1, 3)/2 - sqrt(3)*I*r**Rational(1, 3)/2,
+    -r**Rational(1, 3), (1 + I)*r**Rational(1, 3), I*r**Rational(1, 4),
+    -sqrt(5)*r**Rational(1, 5)/4 - r**Rational(1, 5)/4 + I*r**Rational(1, 5)*sqrt(Rational(5, 8) - sqrt(5)/8),
+    -sqrt(5)*r**Rational(1, 5)/4 - r**Rational(1, 5)/4 - I*r**Rational(1, 5)*sqrt(Rational(5, 8) - sqrt(5)/8),
+    -(2*r)**Rational(1, 3)/2 + sqrt(3)*I*(2*r)**Rational(1, 3)/2,
+]
+
+
+@pytest.mark.parametrize('i', range(len(ROOT_FORMS)))
+def test_real_root_form(i: int) -> None:
+    from sympy_extras.core import Tuple
+    from sympy_extras.solvers.solvers import real_root_form
+    v = ROOT_FORMS[i]
+    got = outcome(lambda: rc.logic_call('transcendental', [Symbol('real_root_form'), v]))
+    assert got != 'SKIP', v
+
+    def expected() -> Expr | Tuple | Symbol:
+        found = real_root_form(v)
+        return Symbol('NONE') if found is None else Tuple(found[0], found[1])
+    assert got == outcome(expected), v

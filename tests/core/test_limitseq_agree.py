@@ -315,3 +315,60 @@ def test_higher_pole_sums_agree(i: int) -> None:
 
 def test_higher_pole_cases_count() -> None:
     assert len(_higher_pole_cases()) == 6
+
+
+def _trigonometric_pole_cases() -> list[Expr]:
+    """The Python work of 5fc96fa5: Riemann sums with a pole of a higher
+    order at the upper end and a trigonometric numerator (the mirrored
+    integrand over its denominator, its terms collected by their constant
+    factors, the sines and cosines of sums by the addition formulas)."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import pi
+    from sympy_extras.functions import cos, log, sin
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    cosine = Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))
+    sine = Sum(n*sin(k/n)/(n - k)**2, (k, 0, n - 1))
+    square = Sum(n*cos(pi*k/n)**2/(n - k)**2, (k, 1, n - 1))
+    double = Sum(n*cos(2*k/n)/(n - k)**2, (k, 0, n - 2))
+    return [
+        cosine/n, cosine - n*cos(1)*pi**2/6 - sin(1)*log(n), sine/n, sine - n*sin(1)*pi**2/6 + cos(1)*log(n),
+        square/n, square - n*pi**2/6, double - n*cos(2)*(pi**2/6 - 1) - 2*sin(2)*log(n),
+        Sum(n*sin(k/n)*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n,
+        Sum(n*sin(k/n)**2/(n - k)**2, (k, 0, n - 1)) - n*sin(1)**2*pi**2/6 + sin(2)*log(n),
+    ]
+
+
+@pytest.mark.parametrize('i', range(9))
+def test_trigonometric_pole_sums_agree(i: int) -> None:
+    # (the bug: limit_seq(Sum(n*cos(k/n)/(n - k)**2, (k, 0, n - 1))/n, n) was None after 40 s, the mirrored
+    # integrand being integrated expanded, term by term)
+    e = _trigonometric_pole_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+
+
+def test_trigonometric_pole_cases_count() -> None:
+    assert len(_trigonometric_pole_cases()) == 9
+
+
+def test_collected_by_constants_and_angle_sums() -> None:
+    from sympy_extras.core.symbol import Dummy
+    from sympy_extras.functions import cos, sin
+    from sympy_extras.series.limitseq import _angle_sums_expanded, _collected_by_constants
+    x = Dummy('x')
+    cases: list[Expr] = [
+        cos(1)*cos(x)/x**2 + sin(1)*sin(x)/x**2 - sin(1)/x - cos(1)/x**2,
+        (cos(2 - 2*x) - 1)/x**2 + 3*sin(1)/x, cos(1)*x/(x + 1) + 2*cos(1)/(x + 1) + sin(2)*x,
+    ]
+    for e in cases:
+        py = outcome(lambda: _collected_by_constants(e, x))
+        rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('collected_by_constants'), e, x]))
+        assert py == rs, e
+    for e in [cos(2*(x - 1)), sin(1 - x)**2 + cos(x + 3), sin(x)*cos(2*x + 1) + sin(5)]:
+        py = outcome(lambda: _angle_sums_expanded(e, x))
+        rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('angle_sums_expanded'), e, x]))
+        assert py == rs, e

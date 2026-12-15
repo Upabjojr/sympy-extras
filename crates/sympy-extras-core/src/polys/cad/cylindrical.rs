@@ -130,7 +130,7 @@ fn root_sequence(parent: &CadCell, polys: &[Poly], gens: &[Basic]) -> PolyResult
 fn root_function(root: &Root, parent: &CadCell, gens: &[Basic]) -> PolyResult<Basic> {
     let x: &Basic = gens.last().expect("a generator");
     if gens.len() == 1 {
-        return real_number(&root.value, &x.to_string());
+        return real_number(&root.value, &super::indexedroot::variable_name(x));
     }
     let (degree, cs, signs) = degree_over(&root.poly, parent, gens)?;
     if degree == 1 {
