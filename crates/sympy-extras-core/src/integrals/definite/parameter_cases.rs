@@ -235,6 +235,23 @@ pub(super) struct ParameterCases {
     shared: Option<Option<Basic>>,
     /// whether an antiderivative was not found within the time of a step
     slow: bool,
+    /// the candidates of Legendre's reduction which were given for a cell
+    legendre: Vec<Basic>,
+    /// the positive symbols of the real cube roots, by the cube they are the
+    /// root of (one for the cells of the same sign: their reductions are the
+    /// same computation under other relations)
+    cube_roots: HashMap<Basic, Basic>,
+}
+
+/// A binomial cubic `c*x**3 + alpha*p + beta` among the polynomials of the
+/// line, with rational `c`, `alpha` and `beta` (an item of
+/// `_binomial_cubics`).
+pub(super) struct BinomialCubic {
+    lead: Rat,
+    /// `alpha*p + beta`
+    constant: Basic,
+    alpha: Rat,
+    beta: Rat,
 }
 
 impl ParameterCases {
@@ -468,10 +485,11 @@ impl ParameterCases {
         let budget: Option<f64> = self.timed.budget(8.0);
         let start: f64 = clock();
         let x: Basic = self.x.clone();
+        let bounded: bool = self.bounded();
         let found: Option<Basic> = self
             .timed
             .attempt(8.0, || {
-                crate::integrals::antiderivative::antiderivative(g, &x, &[], false)
+                crate::integrals::antiderivative::antiderivative(g, &x, &[], false, bounded)
             })?
             .flatten();
         if found.is_none() && budget.is_some_and(|b| (clock() - start) / time_scale() > 0.8 * b) {
@@ -486,10 +504,11 @@ impl ParameterCases {
     fn shared_antiderivative(&mut self) -> OptR {
         if self.shared.is_none() {
             let (f, x, assumptions) = (self.f.clone(), self.x.clone(), self.assumptions.clone());
+            let bounded: bool = self.bounded();
             let found: Option<Basic> = self
                 .timed
                 .attempt(4.0, || {
-                    crate::integrals::antiderivative::antiderivative(&f, &x, &assumptions, false)
+                    crate::integrals::antiderivative::antiderivative(&f, &x, &assumptions, false, bounded)
                 })?
                 .flatten();
             self.shared = Some(usable_antiderivative(found, &self.f));
@@ -497,7 +516,12 @@ impl ParameterCases {
         Ok(self.shared.clone().flatten())
     }
 
-    fn has_half_powers(&self) -> bool {
+    /// Whether both ends of the range are finite (`_bounded`).
+    fn bounded(&self) -> bool {
+        !infinite(&self.a) && !infinite(&self.b)
+    }
+
+    pub(super) fn has_half_powers(&self) -> bool {
         self.f.preorder().iter().any(|node| {
             node.is_pow()
                 && node.args()[1].is_number_node()
@@ -568,12 +592,149 @@ impl ParameterCases {
         Ok(self.timed.spent())
     }
 
-    /// The candidates for the value in an interval of the line, offered in
-    /// turn (`_interval_candidates`).
-    fn interval_candidates(&mut self, i: usize) -> PolyResult<()> {
+    /// Whether the integrand is `R(x)*P(x)**(n/2)` with one cubic or
+    /// quartic `P` under the half powers and a rational `R` which is not a
+    /// monomial `c*x**k`: Legendre's reduction is then the method of the
+    /// cells, tried before the others, and where it has the value of a cell
+    /// the others are not tried in the cells it leaves (the bug:
+    /// `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` had its cells or not as
+    /// the antiderivatives and the methods on the whole line, which have
+    /// nothing for such an integrand and took three quarters of the time
+    /// limit before the reduction, left time for them). With a monomial `R`
+    /// the methods on the whole line have the short hypergeometric forms,
+    /// and the order is theirs first (`_legendre_first`).
+    pub(super) fn legendre_first(&self) -> bool {
+        let mut radicands: Vec<Basic> = Vec::new();
+        let mut rule: Vec<(Basic, Basic)> = Vec::new();
+        for node in self.f.preorder() {
+            if node.is_pow()
+                && node.args()[1].is_number_node()
+                && node.args()[1]
+                    .as_rational()
+                    .is_some_and(|r| crate::numbers::denom(r) == crate::numbers::Int::from(2))
+                && node.args()[0].has(&self.x)
+            {
+                if !radicands.contains(&node.args()[0]) {
+                    radicands.push(node.args()[0].clone());
+                }
+                if !rule.iter().any(|(k, _)| *k == node) {
+                    rule.push((node.clone(), Basic::one()));
+                }
+            }
+        }
+        if radicands.len() != 1 {
+            return false;
+        }
+        let radicand: &Basic = &radicands[0];
+        let decided = || -> PolyResult<bool> {
+            // (Python's xreplace: the rebuilt nodes are not evaluated)
+            let map: HashMap<Basic, Basic> = rule.iter().cloned().collect();
+            let rest: Basic = self.f.xreplace(&map);
+            let gens: &[Basic] = std::slice::from_ref(&self.x);
+            let degree: i64 = Poly::new(radicand, gens)?.degree(0)?;
+            if degree != 3 && degree != 4 {
+                return Ok(false);
+            }
+            let (numerator, denominator) =
+                crate::core::expr::as_numer_denom(&crate::polys::polytools::cancel(&rest, &[])?)?;
+            Ok(Poly::new(&numerator, gens)?.monoms()?.len() > 1 || Poly::new(&denominator, gens)?.monoms()?.len() > 1)
+        };
+        // (BasePolynomialError, ValueError, TypeError, NotImplementedError: no)
+        decided().unwrap_or(false)
+    }
+
+    /// Whether a cell has a value of Legendre's reduction (`_reduced`; the
+    /// Python's identity of the candidates is their equality here).
+    fn reduced(&self) -> bool {
+        self.states
+            .iter()
+            .any(|state| state.value.as_ref().is_some_and(|value| self.legendre.contains(value)))
+    }
+
+    /// A quarter of the time limit for the next step of Legendre's
+    /// reduction in a cell (the reduction, the check of its value), whatever
+    /// the cells before it took, while the cells together are within the
+    /// whole time limit: the reductions are the method of such an
+    /// integrand, the methods on the whole line (whose half of the limit
+    /// this is) are not run where they have a value, and a cell does not
+    /// lose its value to the time of the cells before it (the bug: which of
+    /// the cells of `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` had their
+    /// values changed with the load of the machine, each step running under
+    /// what the half of the limit of the cells had left) (`_legendre_step`).
+    fn legendre_step(&mut self) {
+        let Some(timeout) = timeout() else {
+            return;
+        };
+        let left: f64 = self.timed.left(timeout);
+        let allowed: f64 = (timeout / 4.0).min(timeout - (clock() - self.timed.start) / time_scale());
+        if allowed > left {
+            self.timed.elsewhere += (allowed - left) * time_scale();
+        }
+    }
+
+    /// The candidates of Legendre's reduction in a cell, offered in turn:
+    /// of the integrand under the relations of the cell, and (`cube_roots`)
+    /// of a binomial cubic at its real cube root (`_legendre_candidates`);
+    /// `true` when the offers end.
+    fn legendre_candidates(&mut self, i: usize, cube_roots: bool) -> PolyResult<bool> {
+        // a square root of a cubic or a quartic whose roots the relations of the cell order: Legendre's elliptic
+        // integrals (the bug: 1/sqrt((1 - t**2)*(1 - a*t**2)) over (0, 1), which is elliptic_k(a) for 0 < a < 1,
+        // came back unevaluated, the roots having no order on the whole line of the parameter)
+        let cell_condition: Basic = self.states[i].cell.condition(&self.p)?;
+        let within: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(&cell_condition));
+        if cube_roots {
+            self.legendre_step();
+        }
+        let (f, x, a, b) = (self.f.clone(), self.x.clone(), self.a.clone(), self.b.clone());
+        let reduced = self
+            .timed
+            .attempt(4.0, || {
+                crate::integrals::elliptic::elliptic_integral(&f, &x, &a, &b, &within)
+            })?
+            .flatten();
+        let mut value: Option<Basic> = None;
+        if let Some(reduced) = reduced {
+            if is_true_b(&reduced.condition) {
+                value = Some(reduced.value);
+            } else if only_inequations(&reduced.condition) {
+                // a value which holds off isolated points of the cell (a pole of the integrand sent to infinity by
+                // the substitution of the reduction): no value at them
+                value = Some(unevaluated_piecewise(&[(reduced.value, reduced.condition)]));
+            }
+        }
+        if let Some(value) = value {
+            self.legendre.push(value.clone());
+            if cube_roots {
+                self.legendre_step();
+            }
+            if self.offer(i, &value)? {
+                return Ok(true);
+            }
+        }
+        if cube_roots {
+            return self.cube_root_candidates(i, true);
+        }
+        Ok(false)
+    }
+
+    /// The candidates for the value in an interval of the line, in the
+    /// parameter, offered in turn. On a half-line, in a positive symbol: by
+    /// the antiderivative of the integrand in that symbol, then by the
+    /// antiderivative in the parameter written in it. Then the values of
+    /// the other cells, and the antiderivative in the parameter under the
+    /// condition of the cell. With `part` 1 the candidates of Legendre's
+    /// reduction alone ([`Self::legendre_first`]), with 2 the others
+    /// (`_interval_candidates`).
+    fn interval_candidates(&mut self, i: usize, part: u8) -> PolyResult<()> {
         let sample: Basic = self.states[i].cell.samples[0].clone();
         let located: Option<Vec<Basic>> = self.inside(i, &sample)?;
         let expected: Option<usize> = located.as_ref().map(Vec::len);
+        if part == 1 {
+            if expected.is_some() {
+                self.legendre_candidates(i, true)?;
+            }
+            return Ok(());
+        }
         let cell_condition: Basic = self.states[i].cell.condition(&self.p)?;
         let within: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(&cell_condition));
         if let Some(expected) = expected {
@@ -604,31 +765,8 @@ impl ParameterCases {
                 return Ok(());
             }
         }
-        if expected.is_some() && self.has_half_powers() {
-            // a square root of a cubic or a quartic whose roots the relations of the cell order: Legendre's
-            // elliptic integrals
-            let (f, x, a, b) = (self.f.clone(), self.x.clone(), self.a.clone(), self.b.clone());
-            let reduced = self
-                .timed
-                .attempt(4.0, || {
-                    crate::integrals::elliptic::elliptic_integral(&f, &x, &a, &b, &within)
-                })?
-                .flatten();
-            if let Some(reduced) = reduced {
-                if is_true_b(&reduced.condition) {
-                    if self.offer(i, &reduced.value)? {
-                        return Ok(());
-                    }
-                } else if only_inequations(&reduced.condition) {
-                    // a value which holds off isolated points of the cell (a
-                    // pole of the integrand sent to infinity by the
-                    // substitution of the reduction): no value at them
-                    let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
-                    if self.offer(i, &value)? {
-                        return Ok(());
-                    }
-                }
-            }
+        if expected.is_some() && self.has_half_powers() && part == 0 && self.legendre_candidates(i, false)? {
+            return Ok(());
         }
         let cell: Cell = self.states[i].cell.clone();
         if let Some((s, forward, backward)) = self.substitution(&cell)? {
@@ -674,25 +812,15 @@ impl ParameterCases {
         Ok(())
     }
 
-    /// The candidates of Legendre's reduction for a binomial cubic `c*x**3 +
-    /// alpha*p + beta` under a square root (`c`, `alpha` and `beta`
-    /// rational), which has no factor over the rational functions of the
-    /// parameter: in a cell of the line its constant term keeps its sign
-    /// `sigma`, the real root is `sigma*r` with the positive `r =
-    /// (sigma*(-(alpha*p + beta)/c))**(1/3)`, and in the symbol `r` the
-    /// cubic is `c*(x - sigma*r)*(x**2 + sigma*r*x + r**2)`, one real root
-    /// and a complex pair, whose position against the range the relations
-    /// of the cell decide (Byrd–Friedman 240, 241; the bug: `1/sqrt(t**3 -
-    /// a)` over `(2, 3)` came back unevaluated for `a < 27`, the cubic having
-    /// no root [`crate::integrals::elliptic::elliptic_integral`] could
-    /// order) (`_cube_root_candidates`); each offered to the cell.
-    fn cube_root_candidates(&mut self, i: usize) -> PolyResult<()> {
-        use crate::core::relational as rl;
-        let sample: Basic = self.states[i].cell.samples[0].clone();
+    /// The binomial cubics `c*x**3 + alpha*p + beta` among the polynomials
+    /// of the line, with rational `c`, `alpha` and `beta`
+    /// (`_binomial_cubics`).
+    pub(super) fn binomial_cubics(&self) -> PolyResult<Vec<BinomialCubic>> {
         let rational = |e: &Basic| -> Option<Rat> { e.as_rational().filter(|_| e.is_number_node()).cloned() };
-        for polynomial in self.line.polynomials.clone() {
-            let found = soft((|| -> PolyResult<Option<(Basic, Rat, Rat, Rat)>> {
-                let moved: Basic = xr(&polynomial, &[(self.q.clone(), self.p.clone())])?;
+        let mut found: Vec<BinomialCubic> = Vec::new();
+        for polynomial in &self.line.polynomials {
+            let cubic = soft((|| -> PolyResult<Option<BinomialCubic>> {
+                let moved: Basic = xr(polynomial, &[(self.q.clone(), self.p.clone())])?;
                 let poly = crate::polys::polytools::Poly::new(&moved, std::slice::from_ref(&self.x))?;
                 if poly.degree(0)? != 3 || poly.nth(&[2])? != Basic::zero() || poly.nth(&[1])? != Basic::zero() {
                     return Ok(None);
@@ -706,12 +834,47 @@ impl ParameterCases {
                 if inner.degree(0)? != 1 {
                     return Ok(None);
                 }
-                Ok(Some((constant, lead, alpha, beta)))
+                Ok(Some(BinomialCubic {
+                    lead,
+                    constant,
+                    alpha,
+                    beta,
+                }))
             })())?
             .flatten();
-            let Some((constant, lead, alpha, beta)) = found else {
-                continue;
-            };
+            if let Some(cubic) = cubic {
+                found.push(cubic);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The candidates of Legendre's reduction for a binomial cubic `c*x**3 +
+    /// alpha*p + beta` under a square root (`c`, `alpha` and `beta`
+    /// rational), which has no factor over the rational functions of the
+    /// parameter: in a cell of the line its constant term keeps its sign
+    /// `sigma`, the real root is `sigma*r` with the positive `r =
+    /// (sigma*(-(alpha*p + beta)/c))**(1/3)`, and in the symbol `r` the
+    /// cubic is `c*(x - sigma*r)*(x**2 + sigma*r*x + r**2)`, one real root
+    /// and a complex pair, whose position against the range the relations
+    /// of the cell decide (Byrd–Friedman 240, 241; the bug: `1/sqrt(t**3 -
+    /// a)` over `(2, 3)` came back unevaluated for `a < 27`, the cubic having
+    /// no root [`crate::integrals::elliptic::elliptic_integral`] could
+    /// order) (`_cube_root_candidates`); each offered to the cell (with
+    /// `granted`, as the candidates of Legendre's reduction of
+    /// [`Self::legendre_candidates`], each step under its own quarter of the
+    /// limit); `true` when the offers end.
+    fn cube_root_candidates(&mut self, i: usize, granted: bool) -> PolyResult<bool> {
+        use crate::core::relational as rl;
+        let sample: Basic = self.states[i].cell.samples[0].clone();
+        let rational = |e: &Basic| -> Option<Rat> { e.as_rational().filter(|_| e.is_number_node()).cloned() };
+        for BinomialCubic {
+            lead,
+            constant,
+            alpha,
+            beta,
+        } in self.binomial_cubics()?
+        {
             let cube: Basic =
                 crate::core::mul::neg(&crate::core::mul::div(&constant, &Basic::from_rational(lead.clone()))?)?;
             let at: Basic = self.at(&cube, &sample)?;
@@ -722,7 +885,9 @@ impl ParameterCases {
                 continue;
             }
             let sigma: Rat = if at_value > Rat::ZERO { Rat::ONE } else { -Rat::ONE };
-            let r: Basic = fresh("r", &[(Predicate::positive, true)]);
+            let key: Basic = crate::core::mul::mul(&[Basic::from_rational(sigma.clone()), cube.clone()])?;
+            let made: Basic = fresh("r", &[(Predicate::positive, true)]);
+            let r: Basic = self.cube_roots.entry(key).or_insert(made).clone();
             let r3: Basic = crate::core::power::pow(&r, &super::int(3))?;
             // forward = (-lead*sigma*r**3 - beta)/alpha
             let forward: Basic = crate::core::mul::div(
@@ -761,6 +926,9 @@ impl ParameterCases {
             }
             let g: Basic = self.at(&self.f, &forward)?;
             let (x, a, b) = (self.x.clone(), self.a.clone(), self.b.clone());
+            if granted {
+                self.legendre_step();
+            }
             let reduced = self
                 .timed
                 .attempt(4.0, || {
@@ -772,22 +940,28 @@ impl ParameterCases {
                     &crate::core::mul::mul(&[Basic::from_rational(sigma.clone()), cube.clone()])?,
                     &Basic::from_rational(crate::numbers::rat(1, 3)),
                 )?;
-                if is_true_b(&reduced.condition) {
-                    let candidate: Basic = xr(&reduced.value, &[(r.clone(), root)])?;
-                    if self.offer(i, &candidate)? {
-                        return Ok(());
-                    }
+                let candidate: Option<Basic> = if is_true_b(&reduced.condition) {
+                    Some(xr(&reduced.value, &[(r.clone(), root)])?)
                 } else if only_inequations(&reduced.condition) {
                     // (off isolated points of the cell, as above)
                     let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
-                    let candidate: Basic = xr(&value, &[(r.clone(), root)])?;
+                    Some(xr(&value, &[(r.clone(), root)])?)
+                } else {
+                    None
+                };
+                if let Some(candidate) = candidate {
+                    if granted {
+                        // (a candidate of Legendre's reduction, its check under a step of its own)
+                        self.legendre.push(candidate.clone());
+                        self.legendre_step();
+                    }
                     if self.offer(i, &candidate)? {
-                        return Ok(());
+                        return Ok(true);
                     }
                 }
             }
         }
-        Ok(())
+        Ok(false)
     }
 
     /// The candidates for the value at a cut at which no value of a
@@ -836,6 +1010,16 @@ impl ParameterCases {
                 continue;
             };
             if j == i || (self.states[j].index as i64 - index as i64).abs() != 1 {
+                continue;
+            }
+            if has_head(&value, &|h| {
+                matches!(
+                    h,
+                    Head::Function(Function::EllipticF) | Head::Function(Function::EllipticPi)
+                )
+            }) {
+                // (a value of Legendre's reduction with incomplete integrals: its limit at a cut is not found, and
+                // took the time of two steps at every cut)
                 continue;
             }
             let direction: &str = if self.states[j].index < index { "-" } else { "+" };
@@ -1000,9 +1184,33 @@ impl ParameterCases {
         found
     }
 
+    /// The values of the methods on the whole line (`generic`) as
+    /// candidates for the cells, with their principal forms; under the time
+    /// limit divided by `share` when one is given (the limit of `generic`
+    /// itself otherwise). Their time is not that of the cells, which keep a
+    /// quarter of the limit for the checks of these values and for the cuts
+    /// (`_whole_line`).
+    fn whole_line(&mut self, generic: &mut dyn FnMut() -> OptCV, share: Option<f64>) -> PolyResult<Vec<Basic>> {
+        let before: f64 = clock();
+        let found: Option<ConditionalValue> = match (share, timeout()) {
+            (Some(share), Some(timeout)) => crate::timeout::attempt_within(Some(timeout / share), generic)?.flatten(),
+            _ => generic()?,
+        };
+        // (and a quarter of the limit to check its values in the cells, and for the cuts)
+        self.timed.account_elsewhere(before);
+        match &found {
+            None => Ok(Vec::new()),
+            Some(found) => with_principal_forms(&value_branches(&found.value)?),
+        }
+    }
+
     /// The cases of the parameter: a value in every cell where one is found
     /// and confirmed, none where the integral diverges; `None` when no
-    /// interval of the line has a value (`complete`).
+    /// interval of the line has a value. The values of the methods on the
+    /// whole line (`generic`, run only when a cell is left without a value)
+    /// are candidates in every cell, as are the values of the other cells;
+    /// the value at a cut is that of a neighbouring cell when it holds
+    /// there, or the integral at the cut (`complete`).
     pub(super) fn complete(&mut self, generic: &mut dyn FnMut() -> OptCV) -> OptCV {
         if !crate::settings::settings().numerical_checks {
             return Ok(None);
@@ -1017,20 +1225,34 @@ impl ParameterCases {
         if intervals.is_empty() {
             return Ok(None);
         }
+        let first: bool = self.legendre_first();
         for &i in &intervals {
             if self.timed.spent() {
                 break;
             }
-            self.interval_candidates(i)?;
+            self.interval_candidates(i, if first { 1 } else { 0 })?;
         }
-        if intervals.iter().any(|i| self.states[*i].value.is_none()) {
-            let before: f64 = clock();
-            let found: Option<ConditionalValue> = generic()?;
-            self.timed.account_elsewhere(before);
-            let branches: Vec<Basic> = match &found {
-                None => Vec::new(),
-                Some(found) => with_principal_forms(&value_branches(&found.value)?)?,
-            };
+        if first && !self.reduced() {
+            // (no cell has a value of Legendre's reduction: the other candidates)
+            for &i in &intervals {
+                if self.timed.spent() {
+                    break;
+                }
+                if self.states[i].value.is_none() {
+                    self.interval_candidates(i, 2)?;
+                }
+            }
+        }
+        // the square root of a binomial cubic, which has no rational factor, beside a monomial: the methods on the
+        // whole line have their short forms in a moment or not at all (gamma functions for 1/sqrt(t**3 + a) over
+        // (0, oo) in half a second, nothing for 1/sqrt(t**3 - a) over (1, oo) in forty), and the reduction at the
+        // real cube root has the cells they leave: an eighth of the limit for them, not the half which the cells
+        // without another method wait for (the bug: 1/sqrt(t**3 - a) over (1, oo) and t/sqrt(t**3 - a) over (2,
+        // 3) took forty seconds of a limit of thirty, fifteen of them in the methods on the whole line, which gave
+        // nothing)
+        let cubic: bool = !first && self.has_half_powers() && !self.binomial_cubics()?.is_empty();
+        if intervals.iter().any(|i| self.states[*i].value.is_none()) && !(first && self.reduced()) {
+            let branches: Vec<Basic> = self.whole_line(generic, if cubic { Some(8.0) } else { None })?;
             for &i in &intervals {
                 if self.states[i].value.is_none() {
                     let mut candidates: Vec<Basic> = branches.clone();
@@ -1039,14 +1261,13 @@ impl ParameterCases {
                 }
             }
         }
-        if intervals.iter().any(|i| self.states[*i].value.is_none()) && self.has_half_powers() {
-            // the square root of a binomial cubic, which has no rational factor: at the real cube root of its
-            // constant term (an eighth of the limit for each cell, whatever the methods on the whole line took:
-            // the reduction takes a second)
+        if intervals.iter().any(|i| self.states[*i].value.is_none()) && self.has_half_powers() && !first {
+            // at the real cube root of the constant term of the cubic (an eighth of the limit for each cell,
+            // whatever the methods on the whole line took: the reduction takes a second)
             for &i in &intervals {
                 if self.states[i].value.is_none() {
                     self.timed.grant(8.0);
-                    self.cube_root_candidates(i)?;
+                    self.cube_root_candidates(i, false)?;
                 }
             }
         }
@@ -1057,12 +1278,20 @@ impl ParameterCases {
             // (the value of a neighbour at a cut is checked in a moment: the cuts are not left out because the
             // cells took long)
             self.timed.grant(16.0);
+            if first {
+                // (the integral at the cut is the method there, a Legendre reduction at numbers: its step whole)
+                self.timed.grant(8.0);
+            }
             // (a value of a neighbouring cell which is defined at the cut as it is written: 2*sqrt(-a)*atan(1/
             // sqrt(-a)) has the limit 0 at a = 0 and no value there)
+            // (nor a value of Legendre's reduction where it is the method of the cells: at a cut a pole or an end
+            // meets a root of the radicand, the value written for the cell divides by zero or takes the logarithm
+            // of zero there behind hidden zeros, and the substitution, which resolves them, does not end; the
+            // integral at the cut is computed)
             let defined: Vec<Basic> = self
                 .known_values(i)
                 .into_iter()
-                .filter(|value| self.defined_at(value, &cut))
+                .filter(|value| !(first && self.legendre.contains(value)) && self.defined_at(value, &cut))
                 .collect();
             if self.settle(i, &defined)? || self.timed.spent() {
                 continue;
@@ -1079,6 +1308,9 @@ impl ParameterCases {
                 .flatten();
             if let Some(direct) = direct {
                 if is_true_b(&direct.condition) {
+                    if first {
+                        self.timed.grant(16.0);
+                    }
                     self.settle(i, std::slice::from_ref(&direct.value))?;
                 }
             }
@@ -1385,6 +1617,8 @@ pub(super) fn parameter_cases(
         timed: Timed::new(0.5),
         shared: None,
         slow: false,
+        legendre: Vec::new(),
+        cube_roots: HashMap::new(),
     }))
 }
 
@@ -1725,11 +1959,13 @@ impl ParameterRegions {
         };
         if found.is_none() {
             if self.shared.is_none() {
+                let bounded: bool = !infinite(&self.a) && !infinite(&self.b);
                 self.shared = Some(crate::integrals::antiderivative::antiderivative(
                     &self.f,
                     &self.x,
                     &self.assumptions,
                     false,
+                    bounded,
                 )?);
             }
             found = self.shared.clone().flatten();

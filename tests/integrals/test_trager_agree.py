@@ -84,6 +84,9 @@ CASES: list[tuple[str, str, str]] = [
     ('antiderivative', 'sqrt(-x**5/b)', 'x'),
     ('antiderivative', 'x**(1/3)*sqrt(a + x**2)', 'x'),
     ('antiderivative', 'x**(1/3)*sqrt(x**2)', 'x'),
+    # the roots of the product split again: _parse recursed until the
+    # RecursionError in Python and overflowed the stack in the Rust
+    ('antiderivative', '1/(sqrt(x)*sqrt(1 - a*x**3))', 'x'),
 ]
 
 

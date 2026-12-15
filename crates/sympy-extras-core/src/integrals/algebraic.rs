@@ -837,7 +837,7 @@ fn transformed(
     else {
         return Ok(None);
     };
-    let value: Basic = crate::integrals::marichev::tidy(&found.value, assumptions, &found.condition)?;
+    let value: Basic = crate::integrals::marichev::tidy(&found.value, assumptions, &found.condition, None)?;
     if crate::settings::settings().numerical_checks
         && crate::integrals::definite::verify_numerically(&value, f, x, a, b, assumptions, 2, &[])? == Some(false)
     {

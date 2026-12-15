@@ -2144,6 +2144,106 @@ pub fn hermite_as_kummer(node: &Basic, assumptions: &[Basic]) -> R {
     Ok(node.clone())
 }
 
+/// Whether an error is one of `BasePolynomialError`, `ValueError`,
+/// `TypeError` and `NotImplementedError` (`polynomial`) or one of
+/// `TypeError` and `ValueError`, which the Python catches: a time limit
+/// and a gap of the port go on.
+fn caught(e: &PolyError, polynomial: bool) -> bool {
+    match e {
+        PolyError::Value(_) | PolyError::Type(_) => true,
+        PolyError::NotImplemented(m) => polynomial && !m.starts_with(crate::error::NOT_PORTED_PREFIX),
+        PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_) => polynomial,
+        _ => false,
+    }
+}
+
+/// `f(u) + f(1/u)/u**2` for a positive `u`, whose integral over `(0, 1)`
+/// is that of `f` over `(0, oo)`, when the denominator of `f` has a simple
+/// zero at 1 and its numerator vanishes there (a removable singularity);
+/// `None` otherwise. Only then: at a pole the two halves diverge and the
+/// sum need not (it is the principal value, which is not the integral)
+/// (`_folded_at_one`).
+pub fn folded_at_one(f: &Basic, x: &Basic, u: &Basic) -> PolyResult<Option<Basic>> {
+    let (numerator, denominator) =
+        crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(f, false, true)?)?;
+    let one: Basic = Basic::one();
+    let at_one = || -> PolyResult<(Basic, Basic, Basic)> {
+        let above: Basic = subs(&numerator, x, &one)?;
+        let below: Basic = subs(&denominator, x, &one)?;
+        let slope: Basic = subs(&crate::core::function::diff(&denominator, &[(x.clone(), 1)])?, x, &one)?;
+        Ok((above, below, slope))
+    };
+    let (above, below, slope) = match at_one() {
+        Ok(found) => found,
+        Err(e) if caught(&e, false) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if is(&above, Predicate::zero) != Some(true)
+        || is(&below, Predicate::zero) != Some(true)
+        || is(&slope, Predicate::zero) != Some(false)
+    {
+        return Ok(None);
+    }
+    // no other zero of the denominator on the half-line: two poles at t and 1/t can cancel in the sum
+    let free: BTreeSet<Basic> = denominator.free_symbols();
+    if free.len() != 1
+        || !free.contains(x)
+        || crate::core::expr::polynomial_like(
+            &denominator,
+            std::slice::from_ref(x),
+            crate::core::expr::PolynomialKind::Polynomial,
+        ) != Some(true)
+    {
+        return Ok(None);
+    }
+    let others: Vec<Basic> = match crate::polys::complexrootof::real_roots(&denominator, Some(x), true) {
+        Ok(roots) => roots.into_iter().filter(|r| *r != one).collect(),
+        Err(e) if caught(&e, true) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if others.iter().any(|r| is(r, Predicate::positive) != Some(false)) {
+        return Ok(None);
+    }
+    let inverted: Basic = d2(
+        &crate::core::function::expand_log(&subs(f, x, &d2(&one, u)?)?, true, false, false)?,
+        &p2(u, &int(2))?,
+    )?;
+    let sum = || -> R { crate::polys::polytools::cancel(&a2(&subs(f, x, u)?, &inverted)?, &[]) };
+    match sum() {
+        Ok(folded) => Ok(Some(folded)),
+        Err(e) if caught(&e, true) || matches!(e, PolyError::ZeroDivision(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// `log(x**n)` as `n*log(x)` for a rational `n`, on a range of positive
+/// `x` (there the identity holds: `log(t**2)/(t**2 - 1)` over `(0, 1)` is
+/// twice `log(t)/(t**2 - 1)`, and came back unevaluated)
+/// (`_logarithms_of_powers`).
+pub fn logarithms_of_powers(f: &Basic, x: &Basic) -> R {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in f.preorder() {
+        if !node.is_function(Function::Log) || rule.iter().any(|(k, _)| *k == node) {
+            continue;
+        }
+        let argument: &Basic = &node.args()[0];
+        if argument.is_pow()
+            && argument.args()[0] == *x
+            && argument.args()[1].is_number_node()
+            && argument.args()[1].as_rational().is_some()
+        {
+            let value: Basic = m2(&argument.args()[1], &log(x)?)?;
+            rule.push((node.clone(), value));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(f.clone());
+    }
+    // (Python's xreplace: the rebuilt nodes are not evaluated)
+    let map: HashMap<Basic, Basic> = rule.into_iter().collect();
+    Ok(f.xreplace(&map))
+}
+
 /// The exponential factors of each product combined into one
 /// (`_combined_exponentials`).
 pub fn combined_exponentials(f: &Basic, x: Option<&Basic>) -> R {
@@ -3141,7 +3241,13 @@ impl Integrator {
         if cases.is_empty() {
             return Ok(None);
         }
-        let known: Option<Basic> = crate::integrals::antiderivative::antiderivative(f, x, &self.assumptions, false)?;
+        let known: Option<Basic> = crate::integrals::antiderivative::antiderivative(
+            f,
+            x,
+            &self.assumptions,
+            false,
+            !infinite(a) && !infinite(b),
+        )?;
         let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
         let mut results: Vec<(Basic, Basic)> = Vec::new();
         for (condition, inside, reversed) in &cases {
@@ -3629,7 +3735,7 @@ impl Integrator {
         }
     }
 
-    fn inversion(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, _depth: usize) -> OptCV {
+    fn inversion(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
         let (zero, one) = (Basic::zero(), Basic::one());
         if !((*a == one && *b == oo()) || (*a == zero && *b == one)) {
             return Ok(None);
@@ -3637,7 +3743,14 @@ impl Integrator {
         let u: Basic = fresh("u", &[(Predicate::positive, true)]);
         let g: Basic = denest(&d2(&subs(f, x, &d2(&one, &u)?)?, &p2(&u, &int(2))?)?, &self.assumptions)?;
         let cutoff: &str = if *b == oo() { "lower" } else { "upper" };
-        self.finish(self.mellin_on(&g, &u, Some(cutoff))?)
+        let mut found: Option<ConditionalValue> = self.finish(self.mellin_on(&g, &u, Some(cutoff))?)?;
+        if found.is_none() && *b == oo() {
+            // the other methods on (0, 1), where the Mellin transform is not found: log(t)/(t**2 - 1) over (1, oo)
+            // is log(u)/(u**2 - 1) over (0, 1), pi**2/8 (it came back unevaluated, and with it the integral over
+            // (0, oo), cut at the removable singularity 1)
+            found = self.integrate(&g, &u, &zero, &one, depth + 1, false, true)?;
+        }
+        Ok(found)
     }
 
     fn trigonometric(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic, depth: usize) -> OptCV {
@@ -3817,7 +3930,14 @@ impl Integrator {
         if a.has(x) || b.has(x) {
             return Ok(None);
         }
-        let Some(big_f) = crate::integrals::antiderivative::antiderivative(f, x, &self.assumptions, false)? else {
+        let Some(big_f) = crate::integrals::antiderivative::antiderivative(
+            f,
+            x,
+            &self.assumptions,
+            false,
+            !infinite(a) && !infinite(b),
+        )?
+        else {
             return Ok(None);
         };
         let generic: Basic = crate::integrals::antiderivative::generic_antiderivative(&big_f, x)?;
@@ -3846,7 +3966,10 @@ impl Integrator {
             .map(|(v, c)| Basic::new(Head::ExprCondPair, vec![v, c]))
             .collect();
         pieces.push(Basic::new(Head::ExprCondPair, vec![found.value.clone(), true_b()]));
-        self.finish(Some(ConditionalValue::new(Basic::new(Head::Piecewise, pieces), found.condition)))
+        self.finish(Some(ConditionalValue::new(
+            Basic::new(Head::Piecewise, pieces),
+            found.condition,
+        )))
     }
 
     /// The cases of the isolated values of the parameters which the
@@ -3911,7 +4034,10 @@ impl Integrator {
             };
             if !is_true_b(&at.condition)
                 || has_head(&at.value, &|h| {
-                    matches!(h, Head::Infinity | Head::NegativeInfinity | Head::NaN | Head::ComplexInfinity)
+                    matches!(
+                        h,
+                        Head::Infinity | Head::NegativeInfinity | Head::NaN | Head::ComplexInfinity
+                    )
                 })
             {
                 return Ok(None);
@@ -4875,7 +5001,7 @@ impl Integrator {
                     continue;
                 }
             }
-            let mut tidied: Basic = crate::integrals::marichev::tidy(&found.value, &self.assumptions, &true_b())?;
+            let mut tidied: Basic = crate::integrals::marichev::tidy(&found.value, &self.assumptions, &true_b(), None)?;
             if tidied != found.value
                 && crate::settings::settings().numerical_checks
                 && !delta
@@ -5046,6 +5172,12 @@ impl Integrator {
         f = combined_exponentials(&f, Some(x))?;
         f = sums_to_products(&f, x)?;
         f = self.arctangent_pairs(&f, x, a, b)?;
+        if has_any_function(&f, &[Function::Log])
+            && self.holds(rl::ge(a, &Basic::zero()))? == Some(true)
+            && (*b == oo() || self.holds(rl::ge(b, &Basic::zero()))? == Some(true))
+        {
+            f = logarithms_of_powers(&f, x)?;
+        }
         let (constant, rest) = crate::core::expr::as_independent(
             // Python's factor_terms(f): radical, clear and fraction off, sign on
             &crate::core::exprtools::factor_terms(&f, false, false, false, true)?,
@@ -5084,6 +5216,25 @@ impl Integrator {
             // before the range is cut at poles which move with it
             if let Some(found) = self.partial_period(&f, x, a, b, depth)? {
                 return Ok(Some(found));
+            }
+        }
+        if depth == 0
+            && *a == Basic::zero()
+            && *b == oo()
+            && has_any_function(&f, &[Function::Log])
+            && !(self.finite_part || self.principal_value)
+        {
+            // a logarithm over a denominator with a zero at 1 which the numerator removes: the part over (1, oo)
+            // folded onto (0, 1) by x = 1/u, the two as one integrand, before the range is cut at 1
+            // (log(t)/(t**2 - 1) over (0, oo) is 2*log(u)/(u**2 - 1) over (0, 1), pi**2/4: the pieces of the cut
+            // spent the budget, and it came back unevaluated)
+            let u: Basic = fresh("u", &[(Predicate::positive, true)]);
+            if let Some(folded) = folded_at_one(&f, x, &u)? {
+                if let Some(found) =
+                    self.integrate(&folded, &u, &Basic::zero(), &Basic::one(), depth, fallback, mapped)?
+                {
+                    return Ok(Some(found));
+                }
             }
         }
         let (singular, found) = self.split_singularities(&f, x, a, b, depth)?;
@@ -5582,9 +5733,37 @@ impl Default for Options {
     }
 }
 
+/// How the cases of the line of the one real parameter of an integral
+/// begin (for the tests: `_parameter_cases(...)._legendre_first()`,
+/// `len(..._binomial_cubics())`, `..._has_half_powers()`).
+pub struct LineMethods {
+    pub legendre_first: bool,
+    pub binomial_cubics: usize,
+    pub half_powers: bool,
+}
+
+/// [`LineMethods`] of `Integral(f, (x, a, b))`; `None` when it has no line
+/// of one real parameter (`_parameter_cases` is `None`).
+pub fn line_methods(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+) -> PolyResult<Option<LineMethods>> {
+    let Some(line) = parameter_cases::parameter_cases(f, x, a, b, assumptions)? else {
+        return Ok(None);
+    };
+    Ok(Some(LineMethods {
+        legendre_first: line.legendre_first(),
+        binomial_cubics: line.binomial_cubics()?.len(),
+        half_powers: line.has_half_powers(),
+    }))
+}
+
 /// The value with `function` applied, case by case for a `Piecewise` of
 /// cases (`ConditionalValue.mapped`).
-fn mapped(found: &ConditionalValue, function: &dyn Fn(&Basic, &Basic) -> R) -> PolyResult<ConditionalValue> {
+fn mapped(found: &ConditionalValue, function: &mut dyn FnMut(&Basic, &Basic) -> R) -> PolyResult<ConditionalValue> {
     match found.cases() {
         None => Ok(ConditionalValue::new(
             function(&found.value, &found.condition)?,
@@ -5612,6 +5791,7 @@ fn has_nan(e: &Basic) -> bool {
 /// (`definite_integral`).
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
+    let started: f64 = crate::timeout::clock();
     let mut found: Option<ConditionalValue> = match &options.summability {
         Some(method) => crate::integrals::summability::summable_integral(f, x, a, b, method, assumptions)?,
         None => conditional_integral(
@@ -5644,9 +5824,33 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         return unevaluated();
     }
     let found_value: ConditionalValue = found.take().expect("found");
-    let found_value: ConditionalValue = mapped(&found_value, &|value, condition| {
-        crate::integrals::marichev::checked_tidy(value, assumptions, condition)
-    })?;
+    // the last step, checked like the ones before it: the simplification is kept unless it is found to change
+    // the value (case by case for the cases of the parameters) (within what the time limit has left, shared by
+    // the cases, a tenth of it at least and a tenth of it kept for the checks of the tidied forms and for the
+    // isolated values: the rewritings which a value needs to be read take no time, the simplifications of a case
+    // took seconds each)
+    use crate::integrals::marichev::{takes_time, SharedTime};
+    let mut shared: Option<SharedTime> = None;
+    if let Some(timeout) = crate::settings::settings().timeout {
+        let values: Vec<Basic> = match found_value.cases() {
+            None => vec![found_value.value.clone()],
+            Some(cases) => cases.into_iter().map(|(value, _)| value).collect(),
+        };
+        let spent: f64 = (crate::timeout::clock() - started) / crate::settings::settings().time_scale;
+        shared = Some(SharedTime::new(
+            (timeout * 9.0 / 10.0 - spent).max(timeout / 10.0),
+            values.iter().filter(|value| takes_time(value)).count(),
+        ));
+    }
+    let mut tidied = |value: &Basic, condition: &Basic| -> R {
+        if let Some(shared) = shared.as_mut() {
+            if takes_time(value) {
+                shared.next_case();
+            }
+        }
+        crate::integrals::marichev::checked_tidy(value, assumptions, condition, shared.as_ref())
+    };
+    let found_value: ConditionalValue = mapped(&found_value, &mut tidied)?;
     let result: Basic = if options.piecewise {
         found_value.as_piecewise(&unevaluated()?)?
     } else {

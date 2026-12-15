@@ -23,7 +23,7 @@ from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, ell
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
 from sympy_extras.simplify.hyperexpand import hyperexpand
-from sympy_extras.integrals.definite import conditional_integral, definite_integral
+from sympy_extras.integrals.definite import _parameter_cases, conditional_integral, definite_integral
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
                                                 rational_antiderivative)
@@ -98,6 +98,8 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     ((exp(a * t) - 1) / t, Integer(0), Integer(1), []),
     # a cubic with one real root for every value of the parameter
     (1 / sqrt(t**3 + t + a), Integer(0), oo, []),
+    # its cases in the order of the Python, Legendre's reduction first in the cells of the real root
+    (t / sqrt(t**3 + t + a), Integer(0), Integer(1), []),
     # a binomial cubic at its real cube root, the signed divergence at a cut, a cut with a logarithm
     (1 / sqrt(t**3 + a), Integer(0), oo, []),
     (log(t**2 + a) / (t + 1)**3, Integer(0), oo, []),
@@ -116,6 +118,31 @@ def test_definite_integral(case: int) -> None:
     found = _rust('definite', [Symbol('integral'), f, variable, lower, upper, Tuple(*assumptions), Tuple()])
     expected = _norm(definite_integral(f, (variable, lower, upper), assumptions or None))
     assert found == expected
+
+
+# Legendre's reduction first in the cells of a parameter, the binomial cubics beside a monomial
+# (test_removable_and_isolated.py, test_elliptickernels_native.py)
+LINE_METHODS: list[tuple[Expr, Expr, Expr]] = [
+    (sqrt(t**3 - a) / (t + 2)**3, Integer(1), oo),
+    (1 / sqrt(t**3 - a), Integer(1), oo),
+    (t**2 * sqrt(t**3 - a), Integer(1), oo),
+    (sqrt(t**2 - a) / (t + 2)**3, Integer(1), oo),
+    (log(t**2 + a) / (t + 2)**2, Integer(1), oo),
+    (t / sqrt(t**3 - a), Integer(2), Integer(3)),
+    (1 / sqrt(t**3 + t - a), Integer(1), oo),
+    (1 / (t**3 - a), Integer(1), oo),
+]
+
+
+@pytest.mark.parametrize('case', range(len(LINE_METHODS)))
+def test_line_methods(case: int) -> None:
+    f, lower, upper = LINE_METHODS[case]
+    found = _rust('definite', [Symbol('helper'), Symbol('line_methods'), f, t, lower, upper, Tuple()])
+    line = _parameter_cases(f, t, lower, upper, None)
+    expected = NONE if line is None else Tuple(true if line._legendre_first() else false,
+                                               Integer(len(line._binomial_cubics())),
+                                               true if line._has_half_powers() else false)
+    assert found == _python(expected)
 
 
 CONDITIONAL: list[tuple[Expr, Expr, Expr]] = [
@@ -292,4 +319,4 @@ def test_ei_of_a_real_argument() -> None:
 
 
 def test_counts() -> None:
-    assert len(DEFINITE) == 35 and len(BY_PARTS) == 15 and len(KERNELS) == 10
+    assert len(DEFINITE) == 36 and len(BY_PARTS) == 15 and len(KERNELS) == 10 and len(LINE_METHODS) == 8

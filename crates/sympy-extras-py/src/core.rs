@@ -6703,9 +6703,22 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "marichev" => {
             // integrate(f, x, Tuple(facts), cutoff | NONE, regularize) -> Tuple(value, condition) | NONE;
-            // tidy(value, Tuple(facts), condition), checked_tidy(...) -> expr
+            // tidy(value, Tuple(facts), condition[, seconds, cases]), checked_tidy(...) -> expr (with whole seconds and
+            // cases a SharedTime(seconds, cases) on its first case); takes_time(value), legendre_reduction(value) ->
+            // bool; principal_polylogarithms(value) -> expr
             use sympy_extras_core::integrals::marichev as mr;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
+            let shared = || -> Option<mr::SharedTime> {
+                if a.len() < 6 {
+                    return None;
+                }
+                // (whole seconds)
+                let seconds: f64 = a[4].as_rational().and_then(|v| i64::try_from(v.numerator()).ok())? as f64;
+                let cases: usize = a[5].as_rational().and_then(|v| usize::try_from(v.numerator()).ok())?;
+                let mut time = mr::SharedTime::new(seconds, cases);
+                time.next_case();
+                Some(time)
+            };
             match a[0].to_string().as_str() {
                 "integrate" => {
                     let cutoff: Option<String> = if a[4].to_string() == "NONE" {
@@ -6720,8 +6733,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         None => none(),
                     }
                 }
-                "tidy" => mr::tidy(&a[1], a[2].args(), &a[3]).map_err(e)?,
-                _ => mr::checked_tidy(&a[1], a[2].args(), &a[3]).map_err(e)?,
+                "tidy" => mr::tidy(&a[1], a[2].args(), &a[3], shared().as_ref()).map_err(e)?,
+                "takes_time" => sympy_extras_core::core::logic::boolean(mr::takes_time(&a[1])),
+                "legendre_reduction" => sympy_extras_core::core::logic::boolean(mr::legendre_reduction(&a[1])),
+                "principal_polylogarithms" => mr::principal_polylogarithms(&a[1]).map_err(e)?,
+                _ => mr::checked_tidy(&a[1], a[2].args(), &a[3], shared().as_ref()).map_err(e)?,
             }
         }
         "slater" => {
@@ -7709,8 +7725,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "logarithmic" => {
             // (by_parts, f, x, Tuple(sample)) | (rational, f, x, logarithms, Tuple(sample)) | (infinity, F, x,
-            // Tuple(sample)) | (point, F, x, point, direction, Tuple(sample)) -> the expression or NONE; a sample
-            // is a Tuple of Tuple(symbol, value) pairs, NONE for none
+            // Tuple(sample)) | (point, F, x, point, direction, Tuple(sample)) | (power, f, x) -> the expression or
+            // NONE; a sample is a Tuple of Tuple(symbol, value) pairs, NONE for none
             use sympy_extras_core::integrals::logarithmic as lg;
             let none = || sympy_extras_core::core::Symbol::new("NONE", &[]).0;
             let is_none = |b: &Basic| b.to_string() == "NONE";
@@ -7735,6 +7751,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let logarithms: bool = matches!(a[3].head(), Head::BooleanTrue);
                     lg::rational_antiderivative(&a[1], &a[2], logarithms, s.as_deref()).map_err(e)?
                 }
+                "power" => lg::logarithm_power_times_rational(&a[1], &a[2]).map_err(e)?,
                 "infinity" => {
                     let s = sample(&a[3]);
                     lg::limit_at_infinity(&a[1], &a[2], s.as_deref()).map_err(e)?
@@ -7900,6 +7917,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                             Some(c) => tuple(vec![c.value, c.condition]),
                         },
                         "even" => truth(df::even(&b[0])),
+                        "folded_at_one" => opt(df::folded_at_one(&b[0], &b[1], &b[2]).map_err(e)?),
+                        "logarithms_of_powers" => df::logarithms_of_powers(&b[0], &b[1]).map_err(e)?,
+                        "line_methods" => match df::line_methods(&b[0], &b[1], &b[2], &b[3], b[4].args()).map_err(e)? {
+                            // (legendre_first, number of binomial cubics, half powers)
+                            None => none(),
+                            Some(m) => tuple(vec![
+                                truth(m.legendre_first),
+                                Basic::int(m.binomial_cubics as i64),
+                                truth(m.half_powers),
+                            ]),
+                        },
                         _ => {
                             let _ = n;
                             return Err(e(sympy_extras_core::error::not_ported("unknown helper")));
@@ -7981,7 +8009,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "antiderivative" => {
             // (integral | pv | fp, f, x, a, b) -> the value or NONE; (antiderivative, f, x); (singularities, f, x)
-            // and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
+            // (antiderivative, f, x[, bounded]); and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
             // (select, F, x, a, b); (generic, F, x); (continuous, F, x, p); (limit, F, x, p, dir);
             // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x); (real_candidates, zeros, x)
             use sympy_extras_core::integrals::antiderivative as ad;
@@ -7998,7 +8026,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "pv" => value(ad::principal_value_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
                 "fp" => value(ad::finite_part_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
-                "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false)
+                "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false, a.len() < 4 || a[3] == b(true))
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "real_candidates" => ad::real_candidates(&a[1], &a[2]).map(tuple).unwrap_or_else(none),

@@ -412,6 +412,7 @@ pub fn laplace_rules(f: &Basic, t: &Basic, s: &Basic, assumptions: &[Basic]) -> 
                 &real_arguments(&found.value, assumptions)?,
                 assumptions,
                 &found.condition,
+                None,
             )?;
             return Ok(Some(ConditionalValue::new(value, found.condition)));
         }

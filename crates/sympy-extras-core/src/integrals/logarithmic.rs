@@ -10,6 +10,10 @@
 //! `4*A*C - B**2` is known to be negative), and a binomial `A*x**n + C` by
 //! the logarithms at its roots.
 //!
+//! A power of a logarithm of a linear function times a rational function
+//! with linear factors is integrated in polylogarithms
+//! ([`logarithm_power_times_rational`]).
+//!
 //! References: Gradshteyn–Ryzhik 2.103, 2.728; Bronstein, *Symbolic
 //! Integration I*, chapter 2.
 
@@ -108,7 +112,9 @@ fn is_fn(e: &Basic, f: Function) -> bool {
     matches!(e.head(), Head::Function(g) if *g == f)
 }
 fn has_fn(e: &Basic, fs: &[Function]) -> bool {
-    e.preorder().iter().any(|n| matches!(n.head(), Head::Function(g) if fs.contains(g)))
+    e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Function(g) if fs.contains(g)))
 }
 fn has_infinities(e: &Basic) -> bool {
     e.preorder().iter().any(|n| {
@@ -290,15 +296,7 @@ fn polynomial_primitive(numerator: &Basic, x: &Basic) -> OptR {
 
 /// `Integral((B*x + C)/(a*x**2 + b*x + c), x)` (`_quadratic`).
 #[allow(clippy::too_many_arguments)]
-fn quadratic(
-    big_b: &Basic,
-    big_c: &Basic,
-    a: &Basic,
-    b: &Basic,
-    c: &Basic,
-    x: &Basic,
-    sample: Sample,
-) -> R {
+fn quadratic(big_b: &Basic, big_c: &Basic, a: &Basic, b: &Basic, c: &Basic, x: &Basic, sample: Sample) -> R {
     let two_a: Basic = m2(&int(2), a)?;
     let quadratic: Basic = add(&[m2(a, &pw(x, &int(2))?)?, m2(b, x)?, c.clone()])?;
     let rest: Basic = cancel(&s2(big_c, &d2(&m2(big_b, b)?, &two_a)?)?)?;
@@ -480,6 +478,185 @@ pub fn logarithm_times_rational(f: &Basic, x: &Basic, sample: Sample) -> OptR {
         total = s2(&total, &piece)?;
     }
     Ok(Some(total))
+}
+
+/// `f` as `log(L)**n*R` with one logarithm of `x` at a positive integer
+/// power and no `x` outside it but in the rational function `R`
+/// (`_logarithm_power`).
+struct LogarithmPower {
+    /// the logarithm `log(L)`
+    node: Basic,
+    /// its power `n`
+    power: i64,
+    /// the rational function `R`
+    rest: Basic,
+}
+
+/// `f` as a [`LogarithmPower`] (`_logarithm_power`).
+fn logarithm_power(f: &Basic, x: &Basic) -> PolyResult<Option<LogarithmPower>> {
+    let mut found: Option<(Basic, i64)> = None;
+    let mut rest: Basic = Basic::one();
+    for factor in mul_args(f) {
+        let mut node: Option<Basic> = None;
+        let mut power: i64 = 1;
+        if is_fn(&factor, Function::Log) {
+            node = Some(factor.clone());
+        } else if factor.is_pow() && is_fn(&factor.args()[0], Function::Log) {
+            if let Some(exponent) = small_int(&factor.args()[1]).filter(|n| *n > 0) {
+                node = Some(factor.args()[0].clone());
+                power = exponent;
+            }
+        }
+        match node {
+            Some(node) if node.has(x) => {
+                if found.is_some() {
+                    return Ok(None);
+                }
+                found = Some((node, power));
+            }
+            _ => rest = m2(&rest, &factor)?,
+        }
+    }
+    let Some((node, power)) = found else {
+        return Ok(None);
+    };
+    if has_fn(&rest, &[Function::Log]) || !is_rational_function(&rest, x) {
+        return Ok(None);
+    }
+    Ok(Some(LogarithmPower { node, power, rest }))
+}
+
+/// `Integral(log(L)**n*R, x)` for `L = alpha*x + beta` (`node` is
+/// `log(L)`) and a rational function `R` whose denominator has linear
+/// factors only, over the field of its coefficients (`_polylogarithms`).
+fn polylogarithms(big_r: &Basic, n: i64, node: &Basic, alpha: &Basic, beta: &Basic, x: &Basic) -> OptR {
+    use crate::functions::special::zeta_functions::polylog;
+    if n == 0 {
+        return rational_antiderivative(big_r, x, true, None);
+    }
+    let Some(found) = terms(big_r, x)? else {
+        return Ok(None);
+    };
+    let big_l: Basic = a2(&m2(alpha, x)?, beta)?;
+    let mut primitive: Basic = Basic::zero();
+    let mut total: Basic = Basic::zero();
+    for (numerator, big_d, k) in found {
+        if k == 0 {
+            let Some(piece) = polynomial_primitive(&numerator, x)? else {
+                return Ok(None);
+            };
+            primitive = a2(&primitive, &piece)?;
+            continue;
+        }
+        let d: Poly = match poly(&big_d, x)? {
+            Some(d) if d.degree(0)? == 1 && !numerator.has(x) => d,
+            _ => return Ok(None),
+        };
+        if k > 1 {
+            let piece: Basic = d2(
+                &m2(&numerator, &pw(&big_d, &int(1 - k))?)?,
+                &m2(&int(1 - k), &d.nth(&[1])?)?,
+            )?;
+            primitive = a2(&primitive, &piece)?;
+            continue;
+        }
+        // a simple pole at r with the residue A, and c = L(r)
+        let big_a: Basic = d2(&numerator, &d.nth(&[1])?)?;
+        let r: Basic = cancel(&ng(&d2(&d.nth(&[0])?, &d.nth(&[1])?)?)?)?;
+        let c: Basic = cancel(&a2(&m2(alpha, &r)?, beta)?)?;
+        if is_zero(&c) {
+            total = a2(&total, &d2(&m2(&big_a, &pw(node, &int(n + 1))?)?, &int(n + 1))?)?;
+        } else if n == 1 && is(&c, Predicate::positive) == Some(true) {
+            // (log(L/c) is log(L) - log(c) for a positive c: the form which is real for a positive L)
+            let dilogarithm: Basic = polylog(&int(2), &cancel(&s2(&Basic::one(), &d2(&big_l, &c)?)?)?)?;
+            let piece: Basic = s2(&m2(&log(&c)?, &log(&s2(x, &r)?)?)?, &dilogarithm)?;
+            total = a2(&total, &m2(&big_a, &piece)?)?;
+        } else {
+            let u: Basic = cancel(&d2(&big_l, &c)?)?;
+            let mut piece: Basic = m2(&pw(node, &int(n))?, &log(&s2(&Basic::one(), &u)?)?)?;
+            let mut coefficient: i64 = 1;
+            for j in 1..=n {
+                coefficient *= n - j + 1;
+                let sign: i64 = if (j - 1) % 2 == 0 { 1 } else { -1 };
+                let term: Basic = crate::core::mul::mul(&[
+                    int(sign * coefficient),
+                    pw(node, &int(n - j))?,
+                    polylog(&int(j + 1), &u)?,
+                ])?;
+                piece = a2(&piece, &term)?;
+            }
+            total = a2(&total, &m2(&big_a, &piece)?)?;
+        }
+    }
+    if !is_zero(&primitive) {
+        // by parts: Integral(log(L)**n*S', x) = S*log(L)**n - n*Integral(log(L)**(n - 1)*S*alpha/L, x)
+        let Some(rest) = polylogarithms(
+            &cancel(&d2(&m2(&primitive, alpha)?, &big_l)?)?,
+            n - 1,
+            node,
+            alpha,
+            beta,
+            x,
+        )?
+        else {
+            return Ok(None);
+        };
+        total = s2(
+            &a2(&total, &m2(&primitive, &pw(node, &int(n))?)?)?,
+            &m2(&int(n), &rest)?,
+        )?;
+    }
+    Ok(Some(total))
+}
+
+/// An antiderivative of `f = c*log(alpha*x + beta)**n*R(x)` for a positive
+/// integer `n` and a rational function `R` whose denominator has linear
+/// factors only, over the field of its coefficients, in polylogarithms;
+/// `None` for another shape (`logarithm_power_times_rational`).
+///
+/// The partial fractions of `R` leave polynomials and higher poles, which
+/// are integrated by parts and lower `n`, and simple poles `A/(x - r)`:
+/// with `L = alpha*x + beta`, `c = L(r)` and `u = L/c`, so that `1 - u =
+/// -alpha*(x - r)/c`,
+///
+/// `∫ log(L)**n/(x - r) dx = log(L)**n*log(1 - u) + Σ_{j=1}^{n} (-1)**(j-1)
+/// n!/(n - j)! log(L)**(n-j) Li_{j+1}(u)`,
+///
+/// as the derivative shows (`Li_{j+1}(u)' = Li_j(u)*u'/u` and `Li_1(u) =
+/// -log(1 - u)`); for `c = 0` it is `log(L)**(n + 1)/(n + 1)`, and for `n =
+/// 1` and a positive `c` the form `log(c)*log(x - r) - Li_2(1 - u)`, which
+/// is real for `L > 0`, is written instead. The identity is one of
+/// analytic functions off the cuts of the logarithms: no branch is chosen.
+pub fn logarithm_power_times_rational(f: &Basic, x: &Basic) -> OptR {
+    let Some(parts) = logarithm_power(f, x)? else {
+        return Ok(None);
+    };
+    let argument: &Basic = &parts.node.args()[0];
+    let linear: Poly = match poly(argument, x)? {
+        Some(linear) if linear.degree(0)? == 1 => linear,
+        _ => return Ok(None),
+    };
+    let mut constant: Basic = Basic::one();
+    let mut rational: Basic = Basic::one();
+    for factor in mul_args(&parts.rest) {
+        if factor.has(x) {
+            rational = m2(&rational, &factor)?;
+        } else {
+            constant = m2(&constant, &factor)?;
+        }
+    }
+    let found: Option<Basic> = polylogarithms(
+        &cancel(&rational)?,
+        parts.power,
+        &parts.node,
+        &linear.nth(&[1])?,
+        &linear.nth(&[0])?,
+        x,
+    )?;
+    match found {
+        None => Ok(None),
+        Some(found) => Ok(Some(m2(&constant, &found)?)),
+    }
 }
 
 /// The term as a list of products without a sum of logarithms or

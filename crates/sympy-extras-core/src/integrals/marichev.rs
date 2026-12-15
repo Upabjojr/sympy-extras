@@ -145,11 +145,80 @@ fn facts_of(assumptions: &[Basic], condition: &Basic) -> Vec<Basic> {
     facts
 }
 
+/// The time which the cases of one value share for their last step
+/// ([`checked_tidy`]): `seconds` in all, in the units of the settings,
+/// divided among the `cases` which are still to come, so that what a case
+/// does not use is left to the ones after it. Each simplification of a
+/// case runs within what is left of its share (the bug: the cases of
+/// `Integral(1/sqrt(t**3 - a), (t, 1, oo))` were tidied one after the
+/// other for eleven seconds, each step of each under a quarter of the time
+/// limit, after the twenty which finding them took of a limit of thirty)
+/// (`SharedTime`).
+pub struct SharedTime {
+    end: f64,
+    cases: usize,
+    case_end: f64,
+}
+
+impl SharedTime {
+    pub fn new(seconds: f64, cases: usize) -> SharedTime {
+        let end: f64 = crate::timeout::clock() + seconds * crate::settings::settings().time_scale;
+        SharedTime {
+            end,
+            cases: cases.max(1),
+            case_end: end,
+        }
+    }
+
+    /// The share of the next case: what is left, divided among the cases
+    /// to come (`next_case`).
+    pub fn next_case(&mut self) {
+        let now: f64 = crate::timeout::clock();
+        self.case_end = now + (self.end - now).max(0.0) / self.cases as f64;
+        self.cases = (self.cases - 1).max(1);
+    }
+
+    /// The seconds left of the share of the current case (`left`).
+    pub fn left(&self) -> f64 {
+        (self.case_end - crate::timeout::clock()).max(0.0) / crate::settings::settings().time_scale
+    }
+}
+
+/// The time of one simplification: a quarter of the time limit of the
+/// settings, within what is left of the time the cases share
+/// (`_step_time`).
+fn step_time(shared: Option<&SharedTime>) -> Option<f64> {
+    let budget: Option<f64> = timeout().map(|t| t / 4.0);
+    let Some(shared) = shared else {
+        return budget;
+    };
+    Some(match budget {
+        None => shared.left(),
+        Some(budget) => budget.min(shared.left()),
+    })
+}
+
 /// The value made readable: the polar numbers resolved, the Bessel and
-/// gamma forms simplified, the logarithms of negative numbers made real
-/// (`tidy`).
-pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
+/// gamma forms simplified, the logarithms of negative numbers made real,
+/// under the time limit of the settings; `refine` uses the assumptions
+/// and the condition under which the value holds. With `shared` every
+/// simplification runs within what is left of that time too, and is
+/// skipped once it is spent (the rewritings which take no time are always
+/// done) (`tidy`).
+pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Option<&SharedTime>) -> R {
     use Function as F;
+    if legendre_reduction(value) {
+        return Ok(value.clone());
+    }
+    // a quarter of the budget for each simplification: `trigsimp` of a sine of a complex argument factors over
+    // Q(i) for half a minute
+    let within = |compute: &dyn Fn() -> R| -> PolyResult<Option<Basic>> {
+        let budget: Option<f64> = step_time(shared);
+        if budget.is_some_and(|b| b <= 0.0) {
+            return Ok(None);
+        }
+        attempt(budget, compute)
+    };
     let mut result: Basic = value.clone();
     if has_fn(&result, &[F::LowerGamma]) && has_fn(&result, &[F::ExpPolar]) {
         result = polar_lowergamma(&result)?;
@@ -162,11 +231,12 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
     }
     if has_fn(&result, &[F::ExpPolar, F::PolarLift, F::PrincipalBranch]) {
         let current: Basic = result.clone();
-        if let Some(u) = attempt(budget(), || {
-            crate::functions::elementary::polar::unpolarify(&current, false)
-        })? {
+        if let Some(u) = within(&|| crate::functions::elementary::polar::unpolarify(&current, false))? {
             result = u;
         }
+    }
+    if has_fn(&result, &[F::PolyLog]) && has_fn(&result, &[F::ExpPolar, F::PolarLift]) {
+        result = principal_polylogarithms(&result)?;
     }
     if has_head(&result, &|n| matches!(n.head(), Head::MeijerG)) {
         return Ok(result);
@@ -176,7 +246,7 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
     }
     if has_fn(&result, &[F::PolyGamma]) {
         let current: Basic = result.clone();
-        if let Some(expanded) = attempt(budget(), || crate::functions::expand_func::expand_func(&current, true))? {
+        if let Some(expanded) = within(&|| crate::functions::expand_func::expand_func(&current, true))? {
             if size(&expanded) < size(&result) {
                 result = expanded;
             }
@@ -184,22 +254,20 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
     }
     if has_fn(&result, &[F::LerchPhi, F::DirichletEta]) {
         let current: Basic = result.clone();
-        if let Some(expanded) = attempt(budget(), || {
-            simplify(&crate::functions::expand_func::expand_func(&current, true)?)
-        })? {
+        if let Some(expanded) = within(&|| simplify(&crate::functions::expand_func::expand_func(&current, true)?))? {
             if !has_fn(&expanded, &[F::LerchPhi, F::DirichletEta]) {
                 result = expanded;
             }
         }
     }
     let current: Basic = result.clone();
-    if let Some(simpler) = attempt(budget(), || simplify(&crate::simplify::gammasimp::gammasimp(&current)?))? {
+    if let Some(simpler) = within(&|| simplify(&crate::simplify::gammasimp::gammasimp(&current)?))? {
         if size(&simpler) <= size(&result) {
             result = simpler;
         }
     }
     let current: Basic = result.clone();
-    let factored = attempt(budget(), || {
+    let factored = within(&|| {
         crate::core::exprtools::factor_terms(
             &crate::polys::polytools::factor(&current, &[], false, true)?,
             false,
@@ -222,13 +290,13 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
     }
     if result.free_symbols().is_empty() && has_complex_unit(&result) {
         let current: Basic = result.clone();
-        if let Some(real) = attempt(budget(), || real_constant(&current))? {
+        if let Some(real) = within(&|| real_constant(&current))? {
             result = real;
         }
     }
     if !facts.is_empty() {
         let current: Basic = result.clone();
-        if let Some(refined) = attempt(budget(), || crate::assumptions::refine::refine(&current, &facts, None))? {
+        if let Some(refined) = within(&|| crate::assumptions::refine::refine(&current, &facts, None))? {
             if size(&refined) <= size(&result) {
                 result = refined;
             }
@@ -240,12 +308,52 @@ pub fn tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
     Ok(result)
 }
 
-/// `tidy`, kept only when it agrees numerically with the value (`checked_tidy`).
-pub fn checked_tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> R {
-    let tidied: Basic = tidy(value, assumptions, condition)?;
+/// The size (`_size`) from which a value in Legendre's elliptic integrals
+/// is left as the reduction wrote it (`_LEGENDRE_SIZE`).
+const LEGENDRE_SIZE: i64 = 100;
+
+/// Whether [`tidy`] runs its simplifications on `value`: not on a number
+/// or a symbol, nor on a large value of Legendre's reduction, which it
+/// leaves as it is. (The cases which take no time get no share of the time
+/// the cases have together, [`SharedTime`]) (`takes_time`).
+pub fn takes_time(value: &Basic) -> bool {
+    !value.args().is_empty() && !legendre_reduction(value)
+}
+
+/// Whether `value` is a large value in Legendre's elliptic integrals, as
+/// their reduction writes it ([`crate::integrals::elliptic`]): a sum of
+/// products of the integrals with coefficients in the field of the
+/// constants, which are in their reduced forms. The simplifications have
+/// nothing for it and do not end within their limits, a quarter of the
+/// time limit each and for every case of the parameters (the bug: the four
+/// cases of `t/sqrt(t**3 + t + a)` over `(0, 1)`, found in sixteen
+/// seconds, were tidied for fifty-five, against a time limit of thirty),
+/// and what the factorisation and the refinement did within theirs changed
+/// with the load of the machine (`_legendre_reduction`).
+pub fn legendre_reduction(value: &Basic) -> bool {
+    use Function as F;
+    has_fn(value, &[F::EllipticF, F::EllipticPi, F::EllipticE, F::EllipticK]) && size(value) >= LEGENDRE_SIZE
+}
+
+/// [`tidy`] with a safety net: the tidied value when it cannot be told
+/// from `value` numerically, `value` itself when the two differ at values
+/// of the parameters satisfying the assumptions and the condition. Only a
+/// difference which was seen rejects the tidied form; when nothing could
+/// be compared, or not within a quarter of the time limit of the settings,
+/// it is kept, and so it is when the numerical checks of the settings are
+/// off. With `shared` (the time the cases of a value have together,
+/// [`SharedTime`]) the simplifications run within it; the check keeps its
+/// own limit, so that a form is neither kept unchecked nor dropped for
+/// want of time (it takes a fraction of a second where the simplifications
+/// take seconds) (`checked_tidy`).
+pub fn checked_tidy(value: &Basic, assumptions: &[Basic], condition: &Basic, shared: Option<&SharedTime>) -> R {
+    let tidied: Basic = tidy(value, assumptions, condition, shared)?;
     if tidied == *value || !crate::settings::settings().numerical_checks {
         return Ok(tidied);
     }
+    // under a time limit, as the simplifications are: the sampling asks the solver for an instance of the
+    // assumptions and the condition (the check is not within the time the cases share: a form which was not
+    // compared is not to be kept for want of time, nor dropped)
     let verdict = attempt(budget(), || {
         crate::integrals::conditions::numerical_verdict(value, &tidied, assumptions, condition, 3)
     })?;
@@ -255,6 +363,44 @@ pub fn checked_tidy(value: &Basic, assumptions: &[Basic], condition: &Basic) -> 
     Ok(tidied)
 }
 
+/// The polylogarithms of an argument written on the Riemann surface of the
+/// logarithm with its projection on the complex plane as the argument:
+/// `-polylog(2, a)` for `-polylog(2, -a*exp_polar(I*pi))`, the value of
+/// `Integral(log(1 - a*t)/t, (t, 0, 1))` by Slater's theorem. The polar
+/// factors record the path of the continuation and `unpolarify` keeps them
+/// in a function with a branch cut; the numerical value of the function,
+/// which the checks compare with the quadrature, is that of the
+/// projection, and [`checked_tidy`] compares the two forms once more
+/// (`principal_polylogarithms`).
+pub fn principal_polylogarithms(value: &Basic) -> R {
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for node in atoms_of(value, &|n| func(n) == Some(Function::PolyLog)) {
+        let (order, argument) = (&node.args()[0], &node.args()[1]);
+        if !has_fn(argument, &[Function::ExpPolar, Function::PolarLift])
+            || has_fn(order, &[Function::ExpPolar, Function::PolarLift])
+        {
+            continue;
+        }
+        let projected: Basic = projected(argument)?;
+        if !has_fn(&projected, &[Function::ExpPolar, Function::PolarLift]) {
+            rule.push((
+                node.clone(),
+                crate::functions::special::zeta_functions::polylog(order, &projected)?,
+            ));
+        }
+    }
+    if rule.is_empty() {
+        return Ok(value.clone());
+    }
+    // (Python's xreplace: the rebuilt nodes are not evaluated)
+    let map: HashMap<Basic, Basic> = rule.into_iter().collect();
+    Ok(value.xreplace(&map))
+}
+
+/// A summand with its polar factors replaced by their projections on the
+/// complex plane (the projection of a product is the product of the
+/// projections, of an integer power the power of the projection)
+/// (`_projected`).
 fn projected(e: &Basic) -> R {
     match func(e) {
         Some(Function::PolarLift) => return projected(&e.args()[0]),
@@ -788,7 +934,7 @@ pub fn mellin_integrate(
     let Some(condition) = crate::integrals::conditions::decide(&total.condition, assumptions)? else {
         return Ok(None);
     };
-    let value: Basic = tidy(&total.value, assumptions, &condition)?;
+    let value: Basic = tidy(&total.value, assumptions, &condition, None)?;
     if has_fn(
         &value,
         &[Function::ExpPolar, Function::PolarLift, Function::PrincipalBranch],
