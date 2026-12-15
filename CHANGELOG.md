@@ -4160,6 +4160,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`definite_integral`: the cases of a parameter no longer depend
+  silently on the load of the machine.** A cell of the line (or a region
+  of the space) of the parameters whose check against the quadrature ran
+  out of its slice of the time limit was dropped, and the result looked
+  complete: `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` lost its case
+  `a > 1` on a machine half as fast, and three of its four interval
+  cases at a third of the speed. Three changes:
+  - a check which was cut is **taken up again** where it stopped (the
+    reductions which were completed, the quadratures and the verdicts of
+    the samples already made are kept), the cell nearest to its end
+    first, on an overdraft of at most an eighth of the time limit in
+    all; the limit itself is not raised;
+  - the reductions of Legendre of the cells of one line are kept by the
+    line, so a cell which is taken up again does not compute its
+    candidates again;
+  - a cell in which the integral converges and which is **left without
+    a value is a case of its own**, with the unevaluated integral:
+    `Piecewise((v, a < 0), (Integral(...), a > 1), (Integral(...),
+    True))` where the case `a > 1` was missing. The set of the
+    conditions is the same on a slow and on a fast machine; which of
+    them carry a value can be read from the result. This also names the
+    cells for which no method exists (`a < 0` in `sqrt(t**3 + t +
+    a)/(t + 3)**3` over `(0, oo)`). The cells where the integral
+    diverges, or where its convergence is not decided, are left to the
+    last case as before.
+  A budget by a count of work instead of the clock was weighed and not
+  taken: the core has no counter which follows the cost (the misses of
+  its cache are 214 for a reduction of twenty seconds, and the time of
+  a check is in mpmath and in the polynomial arithmetic, which build no
+  node). `_timeout.attempt` gained `on_expiry`, called when its own
+  limit ends the computation.
 - `definite_integral`: the exact number of a negative mpmath float lost
   its sign in the numerical checks (`_fraction` read the mantissa, which
   mpmath keeps unsigned): an inner integrand of a nested check was
