@@ -524,3 +524,31 @@ def test_poles_of_a_gamma_function_in_a_parameter_are_cases() -> None:
     # the piece Eq(a, 1) of x**a*zeta(a, x) at 0 was Limit(zoo*x, x, 0, dir='+'): zeta(1, x) is zoo for every x
     assert limit(x**a*zeta(a, x), x, 0, '+').subs(a, 1) == zoo
     assert limit(x**a*zeta(a, x), x, 0, '+', assumptions=eq(a, 1)) == zoo
+
+
+def test_sign_cases_of_a_function_value_reach_the_engine() -> None:
+    # limit(exp(x*zeta(a)), x, oo, assumptions=a < 0) kept Limit(exp(x*zeta(a)), x, oo, dir='-') in the two
+    # sign cases (zeta(a) > 0) | (zeta(a) < 0): no dummy for a has the sign of zeta(a); the value of the
+    # function is replaced by a dummy of the sign which the case states
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.mod import Mod
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions import gamma, zeta
+    found = limit(exp(x*zeta(a)), x, oo, assumptions=a < 0)
+    assert found == Piecewise((oo, zeta(a) > 0), (Integer(1), or_(eq(Mod(a, 4), 0), eq(Mod(a, 4), 2))),
+                              (Integer(0), zeta(a) < 0))
+    assert found.subs(a, -3) == oo and found.subs(a, -5) == 0 and found.subs(a, -4) == 1
+    assert found.subs(a, Rational(-5, 2)) == oo and found.subs(a, Rational(-1, 2)) == 0
+    # the sign which the bounds of the parameter decide: one case, and no Piecewise
+    assert limit(exp(x*zeta(a)), x, oo, assumptions=and_(a < 0, a > -2)) == 0
+    assert limit(exp(x*zeta(a)), x, oo, assumptions=and_(a < -2, a > -4)) == oo
+    with mpmath.workdps(30):
+        for order in (-3, -5, Rational(-5, 2), Rational(-1, 2), Rational(-9, 2)):
+            value = mpmath.zeta(mpmath.mpf(order.p)/order.q if isinstance(order, Rational) else order)
+            expected = found.subs(a, order)
+            assert (value > 0) == (expected == oo) and (value < 0) == (expected == 0), order
+    # gamma has no zero: between its signs are its poles, where the expression is not defined
+    cases = limit(exp(x*gamma(a)), x, oo)
+    assert isinstance(cases, Piecewise) and [pair.cond for pair in cases.args] == \
+        [gamma(a) > 0, and_(element(a, Integers), a <= 0), gamma(a) < 0]
+    assert cases.args[0].expr == oo and cases.args[2].expr == 0 and isinstance(cases.args[1].expr, Limit)

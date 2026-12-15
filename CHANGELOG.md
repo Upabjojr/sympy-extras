@@ -4228,6 +4228,16 @@ remove public functions. Breaking changes are listed here when they happen.
   and `Sum(cos(k/n)/(k - n + 1/3), (k, 1, 2*n))` tends to `sqrt(3)*pi*
   cos(1)/3 - 2*sin(1)*Si(1)`. A number times bounds plus a number is
   returned as bounds.
+- **Limits: the sign cases of the value of a function reach the
+  engine**. `limit(exp(x*zeta(a)), x, oo, assumptions=a < 0)` kept
+  `Limit(exp(x*zeta(a)), x, oo)` for `(zeta(a) > 0) | (zeta(a) < 0)`: it
+  is `Piecewise((oo, zeta(a) > 0), (1, Eq(Mod(a, 4), 0) | Eq(Mod(a, 4),
+  2)), (0, zeta(a) < 0))`. A value `f(a)` whose sign the assumptions of a
+  case state is replaced by a dummy of that sign; a sign which the bounds
+  of the parameter decide gives one case (`0` under `-2 < a < 0`); the
+  cases of the sign of `gamma(a)` are its two signs and its poles
+  (`Eq(gamma(a), 0)` was one of them).
+
 - **`limit_seq` returns within the time limit**. `limit_seq(sin(pi*n/2)*
   log(n)/n + cos(pi*n/2), n)` did not return within 100 s: it is
   `AccumBounds(-1, 1)` (the classes of `n` modulo 4). The cause was the

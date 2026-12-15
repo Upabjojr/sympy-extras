@@ -88,6 +88,22 @@ def _abstract(expr: Expr, facts: Facts, x: Symbol) -> tuple[Expr, dict[Basic, Ba
     refiner = _Refiner(facts)
     forward: dict[Basic, Basic] = {}
     back: dict[Basic, Basic] = {}
+    # the values of functions of the parameters whose sign the facts state (zeta(a) > 0, a case of a split
+    # on the sign of zeta(a)): a dummy of that sign, which no dummy for the parameter gives
+    # (limit(exp(x*zeta(a)), x, oo) under a < 0 kept the unevaluated limit in the two sign cases)
+    signed: dict[Basic, Basic] = {}
+    for conjunct in facts.conjuncts:
+        if not isinstance(conjunct, (Gt, Lt)):
+            continue
+        for side, other, positive in ((conjunct.lhs, conjunct.rhs, isinstance(conjunct, Gt)),
+                                      (conjunct.rhs, conjunct.lhs, isinstance(conjunct, Lt))):
+            if other == 0 and isinstance(side, Application) and side.free_symbols and x not in side.free_symbols \
+                    and side not in signed and expr.has(side):
+                of_sign = Dummy('v', positive=True) if positive else Dummy('v', negative=True)
+                signed[side] = of_sign
+                back[of_sign] = side
+    if signed:
+        expr = as_expr(expr.xreplace(signed))
     for parameter in _parameters(expr, x):
         if _holds(eq(parameter, 0), facts):
             # a parameter known to vanish is replaced by zero
@@ -406,9 +422,21 @@ def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:
         # conditions compare an AccumBounds with zero
         return []
     candidates: tuple[Boolean, ...] = (e > 0, eq(e, 0), e < 0)
+    if isinstance(e, Application) and e.free_symbols:
+        # the value of a function whose sign the bounds of the parameter decide (zeta(a) < 0 for -2 < a <
+        # 0): the one case, as a statement, which gives the value a dummy of its sign
+        bounded = _bounded_sign(e, facts)
+        if bounded == 1:
+            return [normalize(e > 0)]
+        if bounded == -1:
+            return [normalize(e < 0)]
     of_zeta = _zeta_cases(e, facts)
     if of_zeta is not None:
         candidates = of_zeta
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    if isinstance(e, Gamma):
+        # gamma has no zero: between its two signs are its poles
+        candidates = (e > 0, *[pole.condition for pole in _pole_classes(e, Dummy('x'), facts)], e < 0)
     if isinstance(e, Log):
         # the sign of log(u) is the position of u with respect to 1, and
         # only for u > 0: a power of a non-positive base is not covered by
@@ -659,6 +687,13 @@ def _pole_classes(expr: Expr, x: Symbol, facts: Facts) -> list[_PoleClass]:
         if high is not None:
             upper = slope*high + shift
             above = upper if isinstance(upper, Rational) else None
+        for other in sorted(expr.atoms(Gamma), key=str):
+            # a gamma function of the same parameter whose sign the facts state (a case of a split on it)
+            # is at no pole: gamma(a) > 0 keeps a + 1 off the integers below 2
+            if isinstance(other, Gamma) and (_holds(other > 0, facts) or _holds(other < 0, facts)):
+                difference = (as_expr(other.args[0]) - u).expand()
+                if isinstance(difference, Integer) and (below is None or below < -difference):
+                    below = Integer(-difference.p)
         # the largest pole below the upper bound
         top = 0
         if above is not None and not above > 0:
