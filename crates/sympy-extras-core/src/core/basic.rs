@@ -1253,6 +1253,10 @@ pub struct Node {
     hash: u64,
     compare_key: OnceLock<CompareKey>,
     facts: OnceLock<Facts>,
+    /// the facts of the structure of a numerical function whose sign has
+    /// not been looked for yet (Python's `_facts_cache` marked with
+    /// `NUMERIC_PENDING`)
+    pending_facts: OnceLock<Facts>,
 }
 
 /// A shared immutable node of the expression tree (Python's `Basic`).
@@ -1341,6 +1345,7 @@ impl Basic {
             hash,
             compare_key: OnceLock::new(),
             facts: OnceLock::new(),
+            pending_facts: OnceLock::new(),
         }))
     }
 
@@ -1465,6 +1470,23 @@ impl Basic {
     /// `_facts_cache`).
     pub fn cached_facts(&self, compute: impl FnOnce() -> Facts) -> &Facts {
         self.0.facts.get_or_init(compute)
+    }
+
+    /// The closed facts of the node if they have been computed.
+    pub fn known_facts(&self) -> Option<&Facts> {
+        self.0.facts.get()
+    }
+
+    /// The facts of the structure of a numerical function, computed once
+    /// by `compute`, before the sign of its value is looked for (Python's
+    /// `_facts_cache` marked with `NUMERIC_PENDING`).
+    pub fn cached_pending_facts(&self, compute: impl FnOnce() -> Facts) -> &Facts {
+        self.0.pending_facts.get_or_init(compute)
+    }
+
+    /// The facts of the structure if they have been computed.
+    pub fn known_pending_facts(&self) -> Option<&Facts> {
+        self.0.pending_facts.get()
     }
 
     // -- ordering

@@ -6,16 +6,18 @@
 //! conjugates off the cut `m > 1` and the values (mpmath's: `K` by the
 //! complex AGM with principal square roots, the complete `E` by mpmath's
 //! finite difference of `K`, the incomplete `F` and `E` by Carlson's `RF`
-//! and `RD`).
+//! and `RD`, `elliptic_pi` by `RF` and `RJ` as `third_kind_value`).
 //!
-//! Not ported: the values of `elliptic_pi` (mpmath's `RJ` integrates
-//! around the singularities of general arguments).
+//! Not ported: the values of `elliptic_pi` where Python takes mpmath's
+//! `RJ` integrated around the singularities first (arguments outside the
+//! region where Carlson's duplication is proved or which mpmath's
+//! conditions admit: no numerical quadrature here).
 
 // PORTED FROM SYMPY: sympy/functions/special/elliptic_integrals.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 // see sympy_extras/LICENSE-SymPy.
 // The values follow mpmath (BSD license): libhyper.mpc_ellipk, mpc_ellipe,
-// libelefun.mpc_agm, functions.elliptic.ellipf, ellipe, RF_calc, RJ_calc.
+// libelefun.mpc_agm, functions.elliptic.ellipf, ellipe, ellippi, RF_calc, RJ_calc.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{FactList, Predicate};
@@ -604,19 +606,88 @@ fn rc(x: &Complex, y: &Complex, wp: usize) -> Option<Complex> {
     Some(&series / &complex_sqrt(&am, wp))
 }
 
+/// mpmath's `RC_calc` of complex arguments (the type of `1 + em` in its
+/// `RJ_calc`): the Cauchy principal value for a negative real `y`, else
+/// `acos(sqrt(x)/sqrt(y))/(sqrt(1 - x/y)*sqrt(y))`; `None` for an infinite
+/// value.
+fn rc_complex(x: &Complex, y: &Complex, wp: usize) -> Option<Complex> {
+    if is_zero(y) {
+        return None;
+    }
+    if is_zero(x) {
+        return Some(&(&pi_complex(wp) / &complex_sqrt(y, wp)) / &c_int(2, wp));
+    }
+    // Cauchy principal value
+    let (yr, yi) = parts(y);
+    if yi == Real::ZERO && yr < Real::ZERO {
+        let factor: Complex = complex_sqrt(&(x / &(x - y)), wp);
+        return Some(&factor * &rc_complex(&(x - y), &(-y), wp)?);
+    }
+    if x == y {
+        return Some(&c_int(1, wp) / &complex_sqrt(x, wp));
+    }
+    // (mpmath's extra precision for x next to y: the acos and the square root lose half of the digits there)
+    // (capped: `mag` goes through f64, whose underflow would ask for unbounded precision)
+    let extra: usize = ((2 * (mag(x) - mag(&(x - y))).max(0)) as usize).min(8 * wp);
+    let wp2: usize = wp + extra;
+    let (x, y) = (raise(x, wp2), raise(y, wp2));
+    let (sx, sy) = (complex_sqrt(&x, wp2), complex_sqrt(&y, wp2));
+    let angle: Complex = crate::functions::elementary::inverse::inverse_value(Function::Acos, &(&sx / &sy), wp2)?;
+    let below: Complex = &complex_sqrt(&(&c_int(1, wp2) - &(&x / &y)), wp2) * &sy;
+    if is_zero(&below) {
+        return None;
+    }
+    Some(raise(&(&angle / &below), wp))
+}
+
 /// Carlson's `RD(x, y, z) = RJ(x, y, z, z)` (mpmath's `RJ_calc`; with
 /// `p = z` no integration is needed).
 fn rd(x: &Complex, y: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
-    if is_zero(z) || (is_zero(x) as u8 + is_zero(y) as u8 + is_zero(z) as u8) > 1 {
+    rj_calc(x, y, z, z, wp, true)
+}
+
+/// Carlson's `RJ(x, y, z, p)` (mpmath's `RJ_calc`): with `integration`
+/// mpmath's conditions are checked first, and `None` is returned where
+/// mpmath integrates around the singularities before the duplication (not
+/// ported: no quadrature here); without it the duplication algorithm alone
+/// (mpmath's `integration=0`, "may be wrong for some values"). `None` for
+/// an infinite value.
+fn rj_calc(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize, integration: bool) -> Option<Complex> {
+    if is_zero(p) || (is_zero(x) as u8 + is_zero(y) as u8 + is_zero(z) as u8) > 1 {
         return None;
     }
-    let p: Complex = z.clone();
+    if integration {
+        // Check conditions and fall back on integration for argument reduction if needed (mpmath's; the
+        // integration is not ported)
+        let re = |w: &Complex| parts(w).0;
+        let im = |w: &Complex| parts(w).1;
+        let conj = |w: &Complex| complex(parts(w).0, -parts(w).1);
+        let mut ok: bool = re(x) >= Real::ZERO && re(y) >= Real::ZERO && re(z) >= Real::ZERO && re(p) > Real::ZERO;
+        if !ok && (x == p || y == p || z == p) {
+            ok = true;
+        }
+        if !ok && (im(p) != Real::ZERO || re(p) >= Real::ZERO) {
+            if im(x) == Real::ZERO && re(x) >= Real::ZERO && conj(y) == *z {
+                ok = true;
+            }
+            if im(y) == Real::ZERO && re(y) >= Real::ZERO && conj(x) == *z {
+                ok = true;
+            }
+            if im(z) == Real::ZERO && re(z) >= Real::ZERO && conj(x) == *y {
+                ok = true;
+            }
+        }
+        if !ok {
+            return None;
+        }
+    }
     let quarter: Complex = &c_int(1, wp) / &c_int(4, wp);
-    let a0: Complex = &(&(&(x + y) + z) + &(&p * &c_int(2, wp))) / &c_int(5, wp);
+    let a0: Complex = &(&(&(x + y) + z) + &(p * &c_int(2, wp))) / &c_int(5, wp);
+    let delta: Complex = &(&(p - x) * &(p - y)) * &(p - z);
     let spread: f64 = modulus(&(&a0 - x))
         .max(modulus(&(&a0 - y)))
         .max(modulus(&(&a0 - z)))
-        .max(modulus(&(&a0 - &p)));
+        .max(modulus(&(&a0 - p)));
     // Q = (r/4)**(-1/6)*spread
     let log_q: f64 = ((wp as f64) - 10.0 + 2.0) / 6.0 + spread.max(f64::MIN_POSITIVE).log2();
     let (mut xm, mut ym, mut zm, mut pm) = (x.clone(), y.clone(), z.clone(), p.clone());
@@ -624,6 +695,7 @@ fn rd(x: &Complex, y: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
     let mut pow4: Complex = c_int(1, wp);
     let mut log_pow4: f64 = 0.0;
     let mut sum: Complex = c_int(0, wp);
+    let one: Complex = c_int(1, wp);
     for _ in 0..(wp + 100) {
         let (sx, sy, sz, sp) = (
             complex_sqrt(&xm, wp),
@@ -638,14 +710,31 @@ fn rd(x: &Complex, y: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
         zm = &(&zm + &lm) * &quarter;
         pm = &(&pm + &lm) * &quarter;
         let dm: Complex = &(&(&sp + &sx) * &(&sp + &sy)) * &(&sp + &sz);
+        if is_zero(&dm) {
+            return None;
+        }
+        // em = delta*4**(-3*m)/dm**2
+        let em: Complex = &(&delta * &(&pow4 * &(&pow4 * &pow4))) / &(&dm * &dm);
         if spread == 0.0 || log_pow4 + log_q < modulus(&am).log2() {
             break;
         }
-        // delta = 0: RC(1, 1 + em) = RC(1, 1) = 1
-        sum = &sum + &(&pow4 / &dm);
+        // `1 + em` within rounding noise of zero (exactly zero for x = 0 and a
+        // p on the negative real axis with em = -1, like n = 1 + sqrt(3)/2,
+        // m = 1/4): the side of the logarithmic singularity of RC is the one
+        // the rounding picks, and mpmath's value there is the one of its own
+        // rounding; refused rather than a value on another side
+        let shifted: Complex = &one + &em;
+        if modulus(&shifted) < (-(wp as f64) / 2.0).exp2() {
+            return None;
+        }
+        let t: Complex = &rc_complex(&one, &shifted, wp)? * &(&pow4 / &dm);
+        sum = &sum + &t;
         pow4 = &pow4 * &quarter;
         log_pow4 -= 2.0;
         am = am1;
+    }
+    if is_zero(&am) {
+        return None;
     }
     let t: Complex = &pow4 / &am;
     let xx: Complex = &(&a0 - x) * &t;
@@ -731,7 +820,229 @@ fn ellipe_incomplete(phi: &Complex, m: &Complex, wp: usize) -> Option<Complex> {
     Some(&(&first + &second) + &p)
 }
 
-/// The value (`numeric`); `None` for `elliptic_pi`.
+/// The bits of an argument which are taken for rounding noise: an
+/// imaginary part smaller than the modulus by the working precision less
+/// these bits is the one of a real number (`_NOISE_BITS`).
+const NOISE_BITS: usize = 16;
+
+/// The precision of the check of Carlson's algorithm outside the region
+/// where it is proved (`_CHECK_PRECISION`), and the agreement asked of it,
+/// `2**(-30)` (`_CHECK_TOLERANCE`).
+const CHECK_PRECISION: usize = 53;
+const CHECK_TOLERANCE_BITS: i64 = 30;
+
+/// `2**(-k)` at `wp` bits.
+fn power_of_two(k: i64, wp: usize) -> Real {
+    Real::ONE.with_precision(wp).value() * Real::from(2).powi((-k).into())
+}
+
+fn abs_real(x: &Real) -> Real {
+    if *x < Real::ZERO {
+        -x.clone()
+    } else {
+        x.clone()
+    }
+}
+
+/// The modulus of `z` at `wp` bits.
+fn abs_complex(z: &Complex, wp: usize) -> Real {
+    let (a, b) = parts(z);
+    let square: Real = &a * &a + &b * &b;
+    if square == Real::ZERO {
+        return zero_real(wp);
+    }
+    parts(&complex_sqrt(&complex_real(square, wp), wp)).0
+}
+
+fn max_one(x: Real) -> Real {
+    if x < Real::ONE {
+        Real::ONE
+    } else {
+        x
+    }
+}
+
+/// `v` with the real and the imaginary part which are rounding noise
+/// (below `noise`, the precision times the size of the terms whose
+/// difference `v` is) removed (`_without_noise`).
+fn without_noise(v: &Complex, noise: &Real, wp: usize) -> Complex {
+    let (a, b) = parts(v);
+    let real: Real = if abs_real(&a) <= *noise { zero_real(wp) } else { a };
+    let imaginary: Real = if abs_real(&b) <= *noise { zero_real(wp) } else { b };
+    complex(real, imaginary)
+}
+
+/// Carlson's integral `R_J(x, y, z, p)` with the values of
+/// `mpmath.elliprj`, by the duplication algorithm wherever it gives them
+/// (`carlson_rj`).
+///
+/// mpmath runs the algorithm when the real parts of `x, y, z` are not
+/// negative and the one of `p` is positive, or two of `x, y, z` are
+/// conjugate and the third is real and not negative, and integrates
+/// numerically over a segment first otherwise; the integral is slow, and
+/// does not end in minutes for a pole or a branch point next to the path,
+/// which is where a characteristic `n > 1` with an imaginary part of
+/// rounding noise puts it. Carlson proves more (B. C. Carlson, Numerical
+/// computation of real or complex elliptic integrals, Numerical Algorithms
+/// 10 (1995), 13-26, section 2): the algorithm is right for `x, y, z` real
+/// and not negative, at most one of them zero, with any `p` off the
+/// negative real axis (on it, its square roots are those of `p + 0*I`, the
+/// side mpmath's path takes). Elsewhere the algorithm is run at the
+/// working precision and checked against mpmath's integral at 53 bits,
+/// which tells a wrong branch from the right one; mpmath's integral at the
+/// working precision is the value only when they differ.
+///
+/// mpmath's integral is not ported: `None` where Python takes it (`wp` is
+/// the working precision, mpmath's `ctx.prec`).
+fn carlson_rj(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize) -> Option<Complex> {
+    let triple: [&Complex; 3] = [x, y, z];
+    let reals: bool = triple
+        .iter()
+        .all(|v| parts(v).1 == Real::ZERO && parts(v).0 >= Real::ZERO)
+        && triple.iter().filter(|v| is_zero(v)).count() <= 1;
+    if reals && !is_zero(p) {
+        return rj_calc(x, y, z, p, wp, false);
+    }
+    let proved: bool =
+        triple.iter().all(|v| parts(v).0 >= Real::ZERO) && (parts(p).0 > Real::ZERO || triple.contains(&p));
+    // (every value here is finite and not a NaN: mpmath's isnormal(v) or v == 0 holds)
+    if proved || wp <= CHECK_PRECISION + 20 {
+        return rj_calc(x, y, z, p, wp, true);
+    }
+    let fast: Complex = rj_calc(x, y, z, p, wp, false)?;
+    let safe: Option<Complex> = rj_calc(
+        &raise(x, CHECK_PRECISION),
+        &raise(y, CHECK_PRECISION),
+        &raise(z, CHECK_PRECISION),
+        &raise(p, CHECK_PRECISION),
+        CHECK_PRECISION,
+        true,
+    );
+    let agree: bool = safe.is_some_and(|safe| {
+        let size: Real = abs_complex(&safe, wp);
+        size != Real::ZERO
+            && abs_complex(&(&raise(&fast, wp) - &raise(&safe, wp)), wp)
+                <= power_of_two(CHECK_TOLERANCE_BITS, wp) * size
+    });
+    if agree {
+        return Some(fast);
+    }
+    rj_calc(x, y, z, p, wp, true)
+}
+
+/// mpmath's `ellippi(n, m)` (no amplitude) and `ellippi(n, phi, m)` with
+/// its own `elliprj`: `s*RF(c**2, 1 - m*s**2, 1) + n*s**3*RJ(c**2, 1 -
+/// m*s**2, 1, 1 - n*s**2)/3` at the amplitude reduced into `|Re phi| <=
+/// pi/2`, plus `2*d` complete integrals; `None` where it is infinite or
+/// mpmath integrates for `RJ` (not ported).
+fn ellippi(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) -> Option<Complex> {
+    let one: Complex = c_int(1, wp);
+    let Some(phi) = phi else {
+        let (n, m) = (raise(n, wp), raise(m, wp));
+        if is_zero(&m) {
+            if n == one {
+                return None;
+            }
+            return Some(&pi_complex(wp) / &(&c_int(2, wp) * &complex_sqrt(&(&one - &n), wp)));
+        }
+        if is_zero(&n) {
+            return ellipk(&m, wp);
+        }
+        if m == one {
+            return None;
+        }
+        let zero: Complex = c_int(0, wp);
+        let y: Complex = &one - &m;
+        let first: Complex = rf(&zero, &y, &one, wp)?;
+        let second: Complex = &(&n * &rj_calc(&zero, &y, &one, &(&one - &n), wp, true)?) / &c_int(3, wp);
+        return Some(&first + &second);
+    };
+    if is_zero(phi) {
+        return Some(c_int(0, wp));
+    }
+    let wp: usize = wp + mag(&complex_real(parts(phi).0, wp)).max(0) as usize;
+    let (n, phi, m) = (raise(n, wp), raise(phi, wp), raise(m, wp));
+    let (z, d) = reduce(&phi, wp);
+    let one: Complex = c_int(1, wp);
+    let p: Complex = if d != 0 {
+        &ellippi(&n, None, &m, wp)? * &c_int(2 * d, wp)
+    } else {
+        c_int(0, wp)
+    };
+    let (c, s) = cos_sin(&z, wp);
+    let s2: Complex = &s * &s;
+    let (x, y) = (&c * &c, &one - &(&m * &s2));
+    let first: Complex = &s * &rf(&x, &y, &one, wp)?;
+    let rj_value: Complex = rj_calc(&x, &y, &one, &(&one - &(&n * &s2)), wp, true)?;
+    let second: Complex = &(&(&n * &(&s2 * &s)) * &rj_value) / &c_int(3, wp);
+    Some(&(&first + &second) + &p)
+}
+
+/// The value of `elliptic_pi(n, phi, m)`, of the complete `elliptic_pi(n,
+/// m)` without `phi`, at the working precision `wp` (`third_kind_value`):
+/// mpmath's `ellippi` with [`carlson_rj`] for its `R_J` (the reduction of
+/// the amplitude to `(-pi/2, pi/2)` and the sum
+/// `s*R_F(c**2, 1 - m*s**2, 1) + n*s**3*R_J(c**2, 1 - m*s**2, 1, 1 - n*s**2)/3`
+/// are mpmath's; the
+/// sum is taken at the working precision, where mpmath's `sum_accurately`
+/// raises it until the sum is stable).
+///
+/// The real and imaginary parts of `c**2`, `1 - m*s**2` and `1 - n*s**2`
+/// which are rounding noise (within 16 bits of the working precision, for
+/// the size of the terms) are taken to be zero: the value is the one at
+/// arguments within the rounding error of those given, and on a cut or at
+/// a branch point it is the one of the real argument, not the one of the
+/// side which the noise chooses (an amplitude with `m*sin(phi)**2 = 1` left
+/// a branch point `1e-49` away from the path of mpmath's integral, which
+/// did not end). `None` for an infinite value and where mpmath's integral
+/// is taken (not ported).
+fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) -> Option<Complex> {
+    let one: Complex = c_int(1, wp);
+    // (every value here is finite: mpmath's isnormal is "not zero")
+    let special: bool = is_zero(n) || is_zero(m) || phi.is_some_and(is_zero) || raise(m, wp) == one;
+    if special {
+        // (zeros, infinities, m = 1: no R_J)
+        return ellippi(n, phi, m, wp);
+    }
+    let noise: Real = power_of_two((wp - NOISE_BITS) as i64, wp);
+    let mut amplitude: Option<Complex> = phi.cloned();
+    let mut period: Complex = c_int(0, wp);
+    let extra: usize = match phi {
+        Some(phi) if parts(phi).0 != Real::ZERO => mag(&complex_real(parts(phi).0, wp)).max(0) as usize,
+        _ => 0,
+    };
+    let wp2: usize = wp + extra;
+    let (n, m) = (raise(n, wp2), raise(m, wp2));
+    if let Some(phi) = phi {
+        let phi: Complex = raise(phi, wp2);
+        let half_pi: Real = Real::pi(wp2) / Real::from(2);
+        if abs_real(&parts(&phi).0) > half_pi {
+            let ratio: Real = parts(&phi).0 / Real::pi(wp2);
+            let turns: i64 = ratio.round().to_int().value().try_into().ok()?;
+            amplitude = Some(&phi - &(&pi_complex(wp2) * &c_int(turns, wp2)));
+            period = &c_int(2 * turns, wp2) * &third_kind_value(&n, None, &m, wp2)?;
+        } else {
+            amplitude = Some(phi);
+        }
+    }
+    let (c, s) = match &amplitude {
+        None => (c_int(0, wp2), c_int(1, wp2)),
+        Some(amplitude) => cos_sin(amplitude, wp2),
+    };
+    let one: Complex = c_int(1, wp2);
+    let s2: Complex = &s * &s;
+    let x: Complex = without_noise(&(&c * &c), &(&noise * &max_one(abs_complex(&(&c * &c), wp2))), wp2);
+    let ms2: Complex = &m * &s2;
+    let y: Complex = without_noise(&(&one - &ms2), &(&noise * &max_one(abs_complex(&ms2, wp2))), wp2);
+    let ns2: Complex = &n * &s2;
+    let p: Complex = without_noise(&(&one - &ns2), &(&noise * &max_one(abs_complex(&ns2, wp2))), wp2);
+    let first: Complex = &s * &rf(&x, &y, &one, wp2)?;
+    let second: Complex = &(&(&n * &(&s2 * &s)) * &carlson_rj(&x, &y, &one, &p, wp2)?) / &c_int(3, wp2);
+    Some(&(&first + &second) + &period)
+}
+
+/// The value (`numeric`); `None` for an `elliptic_pi` whose `R_J` Python
+/// takes from mpmath's integral (not ported).
 pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 40;
     let value: Complex = match (f, values.len()) {
@@ -739,6 +1050,8 @@ pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
         (Function::EllipticE, 1) => ellipe(&values[0], wp)?,
         (Function::EllipticF, _) => ellipf(&values[0], &values[1], wp)?,
         (Function::EllipticE, _) => ellipe_incomplete(&values[0], &values[1], wp)?,
+        (Function::EllipticPi, 3) => third_kind_value(&values[0], Some(&values[1]), &values[2], wp)?,
+        (Function::EllipticPi, _) => third_kind_value(&values[0], None, &values[1], wp)?,
         _ => return None,
     };
     let (re, im) = parts(&value);

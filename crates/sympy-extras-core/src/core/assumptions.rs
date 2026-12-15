@@ -859,6 +859,26 @@ pub fn add_facts(args: &[Basic]) -> FactList {
             }
         }
     }
+    // not SymPy's: a rational constant and a rational multiple of a node known to lie in an open interval
+    // (BoundedDummy: d - 1 < 0 for d in (0, 1)); the interval of the sum on one side of zero is its sign
+    if args.len() == 2 && (!facts.contains(positive) && !facts.contains(negative) || !facts.contains(integer)) {
+        let ends: Option<(Rat, Rat)> = affine_interval(args);
+        if let Some((low, high)) = &ends {
+            if !facts.contains(positive) && !facts.contains(negative) {
+                if *low >= Rat::ZERO {
+                    facts.update(&[(positive, true), (negative, false), (zero, false), (real, true)]);
+                } else if *high <= Rat::ZERO {
+                    facts.update(&[(negative, true), (positive, false), (zero, false), (real, true)]);
+                }
+            }
+            if !facts.contains(integer)
+                && crate::numbers::rat_from_int(&(crate::numbers::rat_floor(low) + Int::ONE)) >= *high
+            {
+                // (no integer in the interval)
+                facts.update(&[(integer, false), (real, true)]);
+            }
+        }
+    }
     // the real terms are numbers: the sum is not imaginary (SymPy answers
     // None when a symbol is among them)
     if facts.get(imaginary) == Some(false)
@@ -871,6 +891,59 @@ pub fn add_facts(args: &[Basic]) -> FactList {
         facts.remove(imaginary);
     }
     facts
+}
+
+/// The open interval of `c + k*t` for the two terms `c` (a rational
+/// number) and `k*t` (`k` rational, `t` in a known open interval) of a sum
+/// (`_affine_interval`).
+fn affine_interval(args: &[Basic]) -> Option<(Rat, Rat)> {
+    let constant: Vec<&Basic> = args.iter().filter(|a| a.is_rational_class()).collect();
+    if args.len() != 2 || constant.len() != 1 {
+        return None;
+    }
+    let other: &Basic = if args[0] == *constant[0] { &args[1] } else { &args[0] };
+    let (low, high) = open_interval(other)?;
+    let c: &Rat = constant[0].as_rational()?;
+    Some((c + &low, c + &high))
+}
+
+/// An open interval of rational ends in which the node is known to lie
+/// (a real number), `None` when none is known: the sign of `k*node + c`
+/// follows from it ([`add_facts`]); the one of a [`crate::core::symbol::BoundedDummy`]
+/// (`Expr._open_interval`).
+pub fn own_open_interval(e: &Basic) -> Option<(Rat, Rat)> {
+    match e.head() {
+        Head::Dummy(data, _) => data.interval.clone(),
+        _ => None,
+    }
+}
+
+/// An open interval `(low, high)` of rational ends in which `e` is known
+/// to lie, for a node which says so ([`own_open_interval`], a
+/// [`crate::core::symbol::BoundedDummy`]) and for `k*t + c` of such a `t`
+/// with rational `k != 0` and `c`; `None` otherwise (`open_interval`).
+pub fn open_interval(e: &Basic) -> Option<(Rat, Rat)> {
+    if let Some(own) = own_open_interval(e) {
+        return Some(own);
+    }
+    if e.is_mul() {
+        let (k, term) = super::expr::as_coeff_mul(e);
+        let k: &Rat = k.as_rational()?;
+        if *k == Rat::ZERO || *k == Rat::ONE {
+            return None;
+        }
+        let (low, high) = open_interval(&term)?;
+        let (first, second) = (k * &low, k * &high);
+        return Some(if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        });
+    }
+    if e.is_add() {
+        return affine_interval(e.args());
+    }
+    None
 }
 
 fn abs_real(x: &Real) -> Real {
@@ -1321,7 +1394,13 @@ fn eval_facts(e: &Basic) -> FactList {
         Head::Add => add_facts(e.args()),
         Head::Mul => mul_facts(e.args()),
         Head::Pow => pow_facts(&e.args()[0], &e.args()[1]),
-        Head::Function(f) => function_facts(e, *f),
+        Head::Function(f) => {
+            let (mut facts, pending) = function_facts(e, *f, true);
+            if pending {
+                numeric_part(e, &mut facts);
+            }
+            facts
+        }
         Head::Undefined(u) => {
             // AppliedUndef._eval_facts: the given assumptions, commutative
             // from the arguments; then facts_of's rule of the functions
@@ -1365,9 +1444,10 @@ fn eval_facts(e: &Basic) -> FactList {
 }
 
 /// The facts of an applied function: its class's, then (as Python's
-/// `facts_of`) not commutative with a noncommutative argument, and the sign
-/// of a real numerical value found by evaluating it.
-fn function_facts(e: &Basic, f: super::basic::Function) -> FactList {
+/// `facts_of`) not commutative with a noncommutative argument (the facts of
+/// the arguments asked `numeric` or not), and whether the sign of a real
+/// numerical value is to be found by evaluating it ([`numeric_part`]).
+fn function_facts(e: &Basic, f: super::basic::Function, numeric: bool) -> (FactList, bool) {
     use crate::functions::elementary::exponential::{exp_facts, log_facts};
     let mut facts: FactList = match f {
         super::basic::Function::Exp => exp_facts(&e.args()[0]),
@@ -1541,28 +1621,77 @@ fn function_facts(e: &Basic, f: super::basic::Function) -> FactList {
         }
         other => crate::functions::elementary::complexes::complexes_facts(other, &e.args()[0]),
     };
-    if facts.get(commutative) == Some(true) && e.args().iter().any(|a| no(facts_of(a), commutative)) {
+    if facts.get(commutative) == Some(true) && e.args().iter().any(|a| no(facts_of_numeric(a, numeric), commutative)) {
         facts.set(commutative, false);
     }
-    if ![positive, negative, zero].iter().any(|p| facts.contains(*p)) && is_number(e) {
-        let found: FactList = numeric_facts(e);
-        if found.get(real) == Some(true) {
-            for (name, known) in found.0.iter() {
-                facts.set_default(*name, *known);
-            }
+    // SymPy decides the sign of a numerical function value by evaluating
+    // it (Expr._eval_is_extended_positive_negative): sin(1) > 0
+    // (only the sign of a real value: SymPy leaves is_real of gamma(I) open)
+    let pending: bool = ![positive, negative, zero].iter().any(|p| facts.contains(*p)) && is_number(e);
+    (facts, pending)
+}
+
+/// The facts found by evaluating a numerical function, added to `facts`
+/// where they say more (the sign of a real value).
+fn numeric_part(e: &Basic, facts: &mut FactList) {
+    let found: FactList = numeric_facts(e);
+    if found.get(real) == Some(true) {
+        for (name, known) in found.0.iter() {
+            facts.set_default(*name, *known);
         }
     }
-    facts
 }
 
 /// The closed facts of `e`, computed once and cached on the node.
 pub fn facts_of(e: &Basic) -> &Facts {
-    e.cached_facts(|| closure(eval_facts(e).items()))
+    facts_of_numeric(e, true)
 }
 
-/// `True`, `False` or `None` for the predicate on `e`.
+/// The closed facts of `e` (`facts_of(e, numeric)`).
+///
+/// Without `numeric` the sign of the value of a numerical function
+/// (`elliptic_pi(2, 1/3)`) is not looked for: the facts are those of the
+/// structure, kept apart (Python marks them with `NUMERIC_PENDING` in the
+/// cache) until a call with `numeric` completes them. What does not depend
+/// on the value asks so: whether the node commutes, which every product
+/// asks of every factor (the bug: a substitution into a product evaluated
+/// every elliptic integral in it at 160 bits, minutes for one of the third
+/// kind next to its cut).
+pub fn facts_of_numeric(e: &Basic, numeric: bool) -> &Facts {
+    if let Some(cached) = e.known_facts() {
+        return cached;
+    }
+    let Head::Function(f) = e.head() else {
+        return e.cached_facts(|| closure(eval_facts(e).items()));
+    };
+    if let Some(structural) = e.known_pending_facts() {
+        if !numeric {
+            return structural;
+        }
+        return e.cached_facts(|| {
+            let mut facts: FactList = FactList(structural.iter().map(|(p, v)| (*p, *v)).collect());
+            numeric_part(e, &mut facts);
+            closure(facts.items())
+        });
+    }
+    let (facts, pending) = function_facts(e, *f, numeric);
+    if pending && !numeric {
+        return e.cached_pending_facts(|| closure(facts.items()));
+    }
+    e.cached_facts(|| {
+        let mut facts: FactList = facts;
+        if pending {
+            numeric_part(e, &mut facts);
+        }
+        closure(facts.items())
+    })
+}
+
+/// `True`, `False` or `None` for the predicate on `e` (whether the node
+/// commutes does not depend on its value: the sign of the value of a
+/// numerical function is not looked for then, as Python's `Expr._ask`).
 pub fn ask_structural(e: &Basic, name: Predicate) -> Option<bool> {
-    facts_of(e).get(&name).copied()
+    facts_of_numeric(e, name != commutative).get(&name).copied()
 }
 
 #[cfg(test)]
@@ -1637,6 +1766,40 @@ mod structural_tests {
         assert_eq!(ask_structural(&Basic::oo(), extended_positive), Some(true));
         assert_eq!(ask_structural(&Basic::int(7), prime), Some(true));
         assert_eq!(ask_structural(&Basic::int(-3), odd), Some(true));
+    }
+
+    #[test]
+    fn commutativity_does_not_evaluate() {
+        // (the bug of a12f2911: a product asks every factor whether it commutes, and the question filled all the
+        // facts of a numerical function, its sign found by evaluating it at 53 and 160 bits)
+        let node = Basic::new(Head::Function(super::super::basic::Function::Sin), vec![Basic::one()]);
+        assert_eq!(ask_structural(&node, commutative), Some(true));
+        assert!(node.known_facts().is_none() && node.known_pending_facts().is_some());
+        // the sign is found when it is asked, and the facts are complete then
+        assert_eq!(ask_structural(&node, positive), Some(true));
+        assert!(node.known_facts().is_some());
+        assert_eq!(ask_structural(&node, commutative), Some(true));
+        // a symbolic argument has nothing pending
+        let symbolic = Basic::new(
+            Head::Function(super::super::basic::Function::Sin),
+            vec![Symbol::new("x", &[]).0],
+        );
+        assert_eq!(ask_structural(&symbolic, commutative), Some(true));
+        assert!(symbolic.known_facts().is_some() && symbolic.known_pending_facts().is_none());
+    }
+
+    #[test]
+    fn open_intervals() {
+        use crate::core::symbol::BoundedDummy;
+        use crate::numbers::rat;
+        let d = BoundedDummy::new("d", &rat(1, 1), &rat(2, 1)).unwrap().0;
+        assert_eq!(open_interval(&d), Some((rat(1, 1), rat(2, 1))));
+        let one_minus = add(vec![Basic::one(), mul(vec![Basic::int(-1), d.clone()])]);
+        assert_eq!(open_interval(&one_minus), Some((rat(-1, 1), rat(0, 1))));
+        assert_eq!(ask_structural(&one_minus, negative), Some(true));
+        assert_eq!(ask_structural(&one_minus, integer), Some(false));
+        assert_eq!(open_interval(&Symbol::new("x", &[]).0), None);
+        assert!(BoundedDummy::new("d", &rat(1, 1), &rat(1, 1)).is_err());
     }
 }
 

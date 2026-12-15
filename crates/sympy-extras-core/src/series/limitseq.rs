@@ -1303,9 +1303,27 @@ fn riemann_value(data: &RiemannData) -> OptR {
             ..crate::core::function::Hints::DEFAULT
         },
     )?;
-    let mut integrands: Vec<Basic> = vec![g.clone(), mirrored];
+    // (the mirrored one over its denominator first: the terms of (cos(pi*x)**2 - 1)/x**2 have no integral
+    // one by one, and the expanded form was not integrated)
+    // (and with the sines and cosines of sums only expanded: cos(2 - 2*x) as cos(2)*cos(2*x) + sin(2)*sin(2*x),
+    // not in powers of cos(x), which were not integrated over x**2)
+    // (and the products and powers of sines and cosines as sums first: sin(1 - x)**2 and its pole part with
+    // sin(1)**2 and sin(2) have the constants cos(2) and sin(2) in common then)
+    let moved: Basic = reflected;
+    let collected: Basic =
+        collected_by_constants(&angle_sums_expanded(&crate::simplify::fu::tr8(&moved, true)?, x)?, x)?;
+    let mut integrands: Vec<Basic> = vec![g.clone(), collected];
     if undefined_at(g, x, b)? && !undefined_at(g, x, a)? {
         integrands.reverse();
+    }
+    for other in [
+        collected_by_constants(&angle_sums_expanded(&moved, x)?, x)?,
+        collected_by_constants(&mirrored, x)?,
+        mirrored,
+    ] {
+        if !integrands.contains(&other) {
+            integrands.push(other);
+        }
     }
     let mut found: Option<Basic> = None;
     for integrand in &integrands {
@@ -1347,6 +1365,69 @@ fn riemann_value(data: &RiemannData) -> OptR {
         return Ok(None);
     }
     Ok(Some(value))
+}
+
+/// `e` with `sin(c + u)` and `cos(c + u)`, `c` free of `x` and `u` not,
+/// written by the addition formulas (`_angle_sums_expanded`).
+pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.preorder() {
+        let is_sin: bool = node.is_function(Function::Sin);
+        if !is_sin && !node.is_function(Function::Cos) {
+            continue;
+        }
+        let argument: &Basic = &node.args()[0];
+        let (constant, moving) =
+            crate::core::expr::as_independent(&crate::core::function::expand_default(argument)?, x, true)?;
+        if constant == Basic::zero() || moving == Basic::zero() {
+            continue;
+        }
+        let value: Basic = if is_sin {
+            a2(
+                &m2(&sin(&constant)?, &cos(&moving)?)?,
+                &m2(&cos(&constant)?, &sin(&moving)?)?,
+            )?
+        } else {
+            s2(
+                &m2(&cos(&constant)?, &cos(&moving)?)?,
+                &m2(&sin(&constant)?, &sin(&moving)?)?,
+            )?
+        };
+        rules.insert(node, value);
+    }
+    if rules.is_empty() {
+        return Ok(e.clone());
+    }
+    crate::core::function::xreplace_evaluated(e, &rules)
+}
+
+/// `e` as `sum(c*N_c)/D` with `N/D` its numerator and denominator and the
+/// terms of `N` collected by their constant factors `c` which are not
+/// rational numbers: `(cos(1)*(cos(x) - 1) + sin(1)*(sin(x) - x))/x**2`,
+/// whose two parts have integrals over `(0, 1)` (`cos(1)*cos(x)/x**2`,
+/// `sin(1)*sin(x)/x**2`, `-sin(1)/x` and `-cos(1)/x**2` have none)
+/// (`_collected_by_constants`).
+pub fn collected_by_constants(e: &Basic, x: &Basic) -> R {
+    let (numerator, denominator) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)?;
+    let denominator: Basic = crate::core::function::expand_default(&denominator)?;
+    // (the groups in the order of their first term, as Python's dict)
+    let mut groups: Vec<(Basic, Basic)> = Vec::new();
+    for term in crate::core::expr::terms_of(&crate::core::function::expand_default(&numerator)?) {
+        let (constant, moving) = crate::core::expr::as_independent(&term, x, false)?;
+        let (number, rest) = crate::core::expr::as_coeff_mul(&constant);
+        let part: Basic = m2(&number, &moving)?;
+        match groups.iter_mut().find(|(r, _)| *r == rest) {
+            Some(entry) => entry.1 = a2(&entry.1, &part)?,
+            None => groups.push((rest, a2(&Basic::zero(), &part)?)),
+        }
+    }
+    let mut total: Basic = Basic::zero();
+    for (rest, group) in &groups {
+        total = a2(&total, &m2(rest, &d2(group, &denominator)?)?)?;
+    }
+    Ok(total)
 }
 
 fn undefined_at(g: &Basic, x: &Basic, point: &Basic) -> PolyResult<bool> {

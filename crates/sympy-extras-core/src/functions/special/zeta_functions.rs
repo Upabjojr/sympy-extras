@@ -504,8 +504,33 @@ pub fn zeta_facts(f: Function, args: &[Basic]) -> FactList {
     facts.set(Predicate::commutative, true);
     match f {
         Function::Zeta => {
-            if let Some(pole) = sub(&args[0], &Basic::one()).ok().and_then(|d| is(&d, Predicate::zero)) {
+            let excess: Option<Basic> = sub(&args[0], &Basic::one()).ok();
+            if let Some(pole) = excess.as_ref().and_then(|d| is(d, Predicate::zero)) {
                 facts.set(Predicate::finite, !pole);
+            }
+            // a sum of positive terms for s > 1 and a > 0 (not in SymPy: the sign of zeta(q + 1)*oo was asked for)
+            if excess.as_ref().is_some_and(|d| yes(d, Predicate::positive))
+                && (args.len() == 1 || yes(&args[1], Predicate::positive))
+            {
+                facts.set(Predicate::positive, true);
+            } else if args.len() == 1 {
+                // the Riemann zeta of an argument known to lie between two consecutive zeros or poles of the real
+                // line (a BoundedDummy): negative on (-2, 1), and of alternating sign between the trivial zeros
+                // -2, -4, ..., positive on (-4, -2) (the functional equation, DLMF 25.4.1: the sign of
+                // sin(pi*s/2) for s < 0)
+                let interval: Option<(Rat, Rat)> = crate::core::assumptions::open_interval(&args[0]);
+                if let Some((low, high)) = interval.filter(|(_, high)| *high <= Rat::ONE) {
+                    if low >= crate::numbers::rat(-2, 1) {
+                        facts.update(&[(Predicate::real, true), (Predicate::negative, true)]);
+                    } else if high <= crate::numbers::rat(-2, 1) {
+                        let k: Int = crate::numbers::div_floor(&crate::numbers::rat_floor(&-high), &Int::from(2));
+                        if low >= crate::numbers::rat_from_int(&(Int::from(-2) * &k - Int::from(2))) {
+                            facts.set(Predicate::real, true);
+                            let odd: bool = crate::numbers::mod_floor(&k, &Int::from(2)) == Int::ONE;
+                            facts.set(if odd { Predicate::positive } else { Predicate::negative }, true);
+                        }
+                    }
+                }
             }
         }
         Function::PolyLog if facts_of(&args[1]).get(&Predicate::zero) == Some(&true) => {
@@ -668,10 +693,53 @@ fn zeta_pole_distance(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<B
     Ok(Some(sub(s, &int(1))?))
 }
 
-/// `Zeta._eval_as_leading_term` at the pole `s = 1`: the leading term of
-/// `1/(s - 1)` (the limit of `zeta(x)` at 1 was `zoo` from either side, and
-/// that of `(x - 1)*zeta(x)` was not found); `None` elsewhere (SymPy's
-/// rule).
+/// `zeta(s, a)` written `sum((a + k)**(-s), k = 0 ... n) + zeta(s, a + n +
+/// 1)` when `a` depends on `x` and tends to a non-positive integer `-n` at
+/// `x = 0` while `s` does not depend on it (DLMF 25.11.3): the term `(a +
+/// n)**(-s)` is singular there for `re(s) > 0`, the rest is regular.
+/// `None` otherwise (`Zeta._without_singular_terms`).
+fn zeta_without_singular_terms(f: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<Option<Basic>> {
+    if f.args().len() < 2 {
+        return Ok(None);
+    }
+    let (s, a) = (&f.args()[0], &f.args()[1]);
+    if s.free_symbols().contains(x) || !a.free_symbols().contains(x) {
+        return Ok(None);
+    }
+    let mut at: Basic = crate::core::subs::subs(a, x, &int(0))?;
+    if matches!(at.head(), Head::NaN) {
+        let direction: &str = if yes(cdir, Predicate::negative) { "-" } else { "+" };
+        at = match crate::core::limits::limit(a, x, &int(0), direction) {
+            Ok(found) => found,
+            Err(e) if expansion_refused(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+    }
+    let Some(n) = as_int(&at) else {
+        return Ok(None);
+    };
+    if !(-64..=0).contains(&n) {
+        return Ok(None);
+    }
+    let excess: Basic = sub(s, &int(1))?;
+    if is(&excess, Predicate::zero) != Some(false) {
+        // zeta(1, a) is infinite whatever a: the cases are made from the sign (as for x**s at 0)
+        return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", excess)));
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..(-n + 1) {
+        terms.push(pow(&add(&[a.clone(), int(k)])?, &mul(&[int(-1), s.clone()])?)?);
+    }
+    terms.push(node(Function::Zeta, vec![s.clone(), add(&[a.clone(), int(1 - n)])?]));
+    Ok(Some(add(&terms)?))
+}
+
+/// `Zeta._eval_as_leading_term` before SymPy's rule: at the pole `s = 1`
+/// the leading term of `1/(s - 1)` (the limit of `zeta(x)` at 1 was `zoo`
+/// from either side, and that of `(x - 1)*zeta(x)` was not found), and
+/// where `a` tends to a non-positive integer: the terms `(a + k)**(-s)`
+/// apart (the limit of `zeta(2, x)` at 0 stayed unevaluated); `None`
+/// elsewhere (SymPy's rule).
 pub fn zeta_leading_term_at_pole(
     f: &Basic,
     x: &Basic,
@@ -682,6 +750,14 @@ pub fn zeta_leading_term_at_pole(
         return Ok(None);
     }
     let Some(distance) = zeta_pole_distance(f, x, cdir)? else {
+        if let Some(shifted) = zeta_without_singular_terms(f, x, cdir)? {
+            return Ok(Some(crate::core::series::as_leading_term(
+                &shifted,
+                std::slice::from_ref(x),
+                logx,
+                cdir,
+            )?));
+        }
         return Ok(None);
     };
     let inverse: Basic = pow(&distance, &int(-1))?;
@@ -695,11 +771,15 @@ pub fn zeta_leading_term_at_pole(
 
 /// `Zeta._eval_nseries` at the pole `s = 1`: the Laurent series
 /// `1/(s - 1) + sum((-1)**k*stieltjes(k, a)*(s - 1)**k/k!)` (DLMF 25.2.4, 25.11;
-/// `stieltjes(0, a) = -digamma(a)`); `None` elsewhere (the generic
-/// expansion).
+/// `stieltjes(0, a) = -digamma(a)`), and the one of
+/// [`zeta_without_singular_terms`] where `a` tends to a non-positive
+/// integer; `None` elsewhere (the generic expansion).
 fn zeta_nseries_at_pole(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::special::gamma_functions::digamma;
     let Some(distance) = zeta_pole_distance(f, x, cdir)? else {
+        if let Some(shifted) = zeta_without_singular_terms(f, x, cdir)? {
+            return Ok(Some(crate::core::series::eval_nseries(&shifted, x, n, logx, cdir)?));
+        }
         return Ok(None);
     };
     let a: Basic = if f.args().len() > 1 {
@@ -739,8 +819,12 @@ fn zeta_nseries_at_pole(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir
 ///   - log(-mu))*mu**(m - 1)/(m - 1)!` when it is one, `m`,
 ///
 /// for `abs(mu) < 2*pi`, the principal branches being those of the
-/// function on its cut `w > 1`. `None` when `s` is not known to be a
-/// positive integer or not one, or `a` is not known to be positive
+/// function on its cut `w > 1`. An order which is only known to exceed
+/// `terms` (`s = 2 + q` with `q > 0` and `terms = 2`) gives the powers
+/// alone, `sum(zeta(s - k, a)*mu**k/k!)`: whether it is an integer or not,
+/// the singular term is `o(mu**(terms - 1))` and none of the coefficients
+/// is at the pole of zeta. `None` when `s` is not known to be a positive
+/// integer, not one, or above `terms`, or `a` is not known to be positive
 /// (`lerch_expansion_at_one`).
 ///
 /// The series `sum(w**n/(n + a)**s)` converges at `w = 1` only for `re(s) >
@@ -774,6 +858,18 @@ pub fn lerch_expansion_at_one(s: &Basic, a: &Basic, w: &Basic, terms: i64) -> Po
         || is(s, Predicate::positive) == Some(false)
         || yes(&sub(s, &int(1))?, Predicate::negative))
     {
+        if yes(&sub(s, &int(terms))?, Predicate::positive) {
+            // an order above the number of terms, an integer or not: the singular term, mu**(s - 1) (times
+            // log(-mu) at an integer), comes after every power which is kept, and the coefficients
+            // zeta(s - k, a) of these have s - k > 1
+            for k in 0..terms {
+                parts.push(div(
+                    &mul(&[hurwitz(&sub(s, &int(k))?, a)?, pow(&mu, &int(k))?])?,
+                    &integer_factorial(k),
+                )?);
+            }
+            return Ok(Some(add(&parts)?));
+        }
         return Ok(None);
     }
     parts.push(mul(&[
@@ -897,6 +993,21 @@ fn nseries_at_one(
         {
             // (Gruntz's algorithm asks for the series where the leading term was refused)
             return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", excess)));
+        }
+        if yes(a, Predicate::positive) && yes(&excess, Predicate::positive) && yes(s, Predicate::real) {
+            // an order above 1 which may be an integer: the powers before the singular term are known
+            // once the order is compared with their number (the cases s > j, s = j, s < j of the limits
+            // under assumptions; between two integers the order is no integer)
+            for j in 2..(terms + 1) {
+                let above: Basic = sub(s, &int(j))?;
+                if yes(&above, Predicate::positive) {
+                    continue;
+                }
+                if is(&above, Predicate::negative).is_none() && is(&above, Predicate::zero).is_none() {
+                    return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", above)));
+                }
+                break;
+            }
         }
         return Err(not_implemented("no series at 1 for these parameters"));
     };

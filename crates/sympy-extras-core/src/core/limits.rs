@@ -625,6 +625,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                     return Ok(found);
                 }
             }
+            let mut leftward: Option<(Basic, Basic)> = None;
             match as_leading_term(&newe, std::slice::from_ref(&newz), None, &cdir) {
                 Ok(coeff) => {
                     let has_exp = has_any(&coeff, &|n| {
@@ -641,9 +642,45 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
                         };
                         return gruntz(&coeff, &newz, &Basic::zero(), d);
                     }
+                    if is_number(&cdir, -1) && coeff.has(&newz) && !matches!(z0.head(), Head::Infinity) {
+                        // not SymPy's: from the left the leading term c*(-z)**ex of an exponent with
+                        // parameters is no c*z**ex (leadterm refused it, and the limit of
+                        // sqrt(1 - x)*polylog(q, x) at 1 stayed unevaluated without the sign of q - 1/2
+                        // being asked): written in t = -z > 0
+                        let positive: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+                        match subs(&coeff, &newz, &neg(&positive)?)
+                            .and_then(|c| leadterm(&c, &positive, None, &Basic::zero()))
+                        {
+                            Ok(found) => {
+                                if !(found.0.has(&positive)
+                                    || found.1.free_symbols().is_empty()
+                                    || has_infinities(&found.0))
+                                {
+                                    leftward = Some(found);
+                                }
+                            }
+                            Err(err) if caught(&err, true, true, true) => leftward = None,
+                            Err(err) => return Err(err),
+                        }
+                    }
                 }
-                Err(err) if caught(&err, true, true, true) => {}
+                Err(err) if caught(&err, true, true, true) => leftward = None,
                 Err(err) => return Err(err),
+            }
+            if let Some((c, x)) = leftward {
+                if yes(&x, Predicate::positive) {
+                    return Ok(Basic::zero());
+                }
+                if yes(&x, Predicate::zero) {
+                    return Ok(c);
+                }
+                if yes(&x, Predicate::negative) {
+                    if let Some(swings) = unbounded_oscillation(&c)? {
+                        return Ok(swings);
+                    }
+                    return mul2(&oo(), &sign_fn(&c)?);
+                }
+                return Err(crate::error::unknown_sign(format!("Not sure of sign of {}", x)));
             }
         }
         Err(err) => return Err(err),
@@ -1192,7 +1229,10 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str, with_gam
                 ..
             }
         );
-        if !integer_class && top.free_symbols().is_empty() && yes(top, Predicate::positive) {
+        if top.free_symbols().is_empty()
+            && (yes(top, Predicate::positive) && !integer_class
+                || yes(top, Predicate::negative) && is(top, Predicate::integer) == Some(false))
+        {
             return moving_kummer_equivalent(top, &bq[0], &f.args()[2], z, z0, dir);
         }
         let Some(value) = top.as_rational().filter(|_| {
@@ -1349,6 +1389,19 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str, with_gam
 /// is equivalent to `2**(-5/6)*gamma(1/6)/gamma(1/3)*x**(1/6)` (its limit at
 /// infinity stayed unevaluated). `None` when `sigma` is not found
 /// (`_moving_kummer_equivalent`).
+///
+/// A negative number `a` which is not an integer has the same three
+/// equivalents: they are analytic in `a` (the second one is
+/// `b**(a/2)*exp(sigma**2/4)*D(-a, -sigma)` with the parabolic cylinder
+/// function `D`), and the relation between the functions contiguous in
+/// `a` (DLMF 13.3.1), `(b - a)*M(a - 1) = a*M(a + 1) - (2*a - b +
+/// w)*M(a)`, carries them from `a + 1` and `a + 2` to `a` wherever the
+/// equivalent found is not 0: the second one has zeros in `sigma` for `a
+/// < 0` (`None` at them), the third one has the sign of `1/gamma(a)`, and
+/// beside it the end `t = 0` gives `(b/(b - w))**a`, smaller by
+/// `sigma**(2*a - 1)*exp(sigma**2/2)`. `hyper((-1/3,), (x,), x)` is
+/// equivalent to `2**(-7/6)*gamma(-1/6)/gamma(-1/3)/x**(1/6)` (checked
+/// against `mpmath.hyp1f1` like the others).
 fn moving_kummer_equivalent(
     a: &Basic,
     b: &Basic,
@@ -1424,6 +1477,13 @@ fn moving_kummer_equivalent(
             ])?,
         )?,
     )?;
+    if !yes(a, Predicate::positive) {
+        // the integral is positive for a > 0; its continuation has zeros in sigma
+        match crate::numeric::reliable_complex(&integral, 30, &[]) {
+            Some((re, im)) if re.hypot(im) >= 1e-20 => {}
+            _ => return Ok(None),
+        }
+    }
     Ok(Some(div(&mul2(&pow(b, &half)?, &integral)?, &gamma(a)?)?))
 }
 
@@ -1670,7 +1730,14 @@ fn tractable_special(e: &Basic, f: Function, args: &[Basic], limitvar: Option<&B
     let tractable = |b: &Basic, var: Option<&Basic>| rewrite_tractable_at(b, var, false);
     Ok(match f {
         // PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:gamma._eval_rewrite_as_tractable
-        Function::Gamma => Some(exp(&loggamma(&args[0])?)?),
+        Function::Gamma => {
+            if limitvar.is_some_and(|v| !args[0].has(v)) && !yes(&args[0], Predicate::positive) {
+                // (not in SymPy: a constant gamma(-1/3) became exp(loggamma(-1/3)), an exponential, which counts
+                // as positive, and limit(exp(x)*gamma(-1/3), x, oo) was oo; SymPy 1.14 too, sympy-extras#25)
+                return Ok(Some(crate::core::function::rebuild_evaluated(e, args.to_vec())?));
+            }
+            Some(exp(&loggamma(&args[0])?)?)
+        }
         // PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:RisingFactorial._eval_rewrite_as_tractable,
         // FallingFactorial._eval_rewrite_as_tractable
         Function::RisingFactorial | Function::FallingFactorial => {

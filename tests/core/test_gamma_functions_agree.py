@@ -104,3 +104,29 @@ def test_factorials_through_gamma(rust: Any) -> None:
                 assert g_ == outcome(lambda: diff(e, v)), (e, v)
     for n, k in [(Rational(5), Rational(1, 2)), (sqrt(2), Rational(1, 3)), (Rational(-1, 2), sqrt(3))]:
         assert outcome(lambda: rc.logic_call('binomial', [n, k])) == outcome(lambda: f.binomial(n, k)), (n, k)
+
+
+def test_signs_of_gamma(rust: Any) -> None:
+    # the Python work of bf7a74a6 and e7b1e316: gamma has no real zero (negative where it is not positive, for
+    # a finite negative argument only: gamma(oo) was negative), and its sign between two of its poles is known
+    # from an argument in an open interval (a BoundedDummy, through an affine argument too)
+    from fractions import Fraction
+
+    from sympy_extras.core import Rational, Symbol, oo
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.symbol import BoundedDummy
+    from sympy_extras.functions import gamma
+    rc = load("sympy_extras_rs.core")
+    nodes: list[Any] = [gamma(oo), gamma(Rational(-1, 3)), gamma(Rational(-4, 3)),
+                        gamma(Symbol('r', negative=True, noninteger=True)),
+                        gamma(Symbol('t', noninteger=True)), gamma(Symbol('u', negative=True, integer=False)),
+                        gamma(BoundedDummy('w', Fraction(-2), Fraction(0))),
+                        gamma(BoundedDummy('p', Fraction(0), Fraction(1))),
+                        gamma(BoundedDummy('h', Fraction(-1, 2), Fraction(-1, 3)))]
+    for low in range(-6, 0):
+        d = BoundedDummy('d', Fraction(low), Fraction(low + 1))
+        e = BoundedDummy('e', Fraction(-low), Fraction(1 - low))
+        nodes += [gamma(d), gamma(1 - e), gamma(2*d), gamma(d/2 - 1)]
+    for e in nodes:
+        r = rc.roundtrip(e)
+        assert rc.facts(r) == dict(facts_of(e)), e

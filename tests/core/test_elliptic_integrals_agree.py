@@ -4,8 +4,10 @@
 ``elliptic_pi`` (complete and incomplete) of random arguments (numbers,
 infinities, multiples of ``pi/2``, symbols, negated ones), compared by
 structure (or the error), facts, conjugates, derivatives and values
-(mpmath at 200 more bits; ``elliptic_pi`` has no Rust value: there the
-values and the facts Python takes from them are not compared)."""
+(mpmath at 200 more bits; ``elliptic_pi`` has a Rust value by Carlson's
+duplication where Python's ``third_kind_value`` takes it, none where
+Python integrates ``R_J`` with mpmath: there the values and the facts
+Python takes from them are not compared)."""
 
 from __future__ import annotations
 
@@ -89,3 +91,63 @@ def test_values(rust: Any) -> None:
             assert (ve is None) == (vr is None), (e, prec)
             if ve is not None:
                 assert close(vr, ve, prec), (e, prec, vr, ve)
+
+
+def test_elliptic_pi_values(rust: Any) -> None:
+    # the Python work of a12f2911: the values of elliptic_pi by Carlson's R_F and R_J (third_kind_value; the
+    # duplication proved for real non-negative x, y, z and any p, checked at 53 bits elsewhere); None where
+    # Python takes mpmath's integral (not ported)
+    from sympy_extras.core import I, Integer, Rational, pi, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special import elliptic_integrals as ei
+    rc = load("sympy_extras_rs.core")
+    ns: list[Any] = [Rational(1, 3), Integer(-2), Rational(1, 2) + I, Rational(-1, 10), 1 + sqrt(3)/2, Integer(3),
+                     Rational(5, 2) + I, Rational(7, 4)]
+    ms: list[Any] = [Rational(1, 3), Rational(-5, 2), Rational(9, 10), 2 + 3*I, (2 + sqrt(3))/4, Rational(1, 4)]
+    zs: list[Any] = [Rational(1, 7), Integer(1), Integer(-2), Integer(5), 7*pi/3, Rational(1, 3) - 2*I,
+                     Rational(9, 2)]
+    nodes: list[Any] = []
+    for n in ns:
+        nodes += [ei.EllipticPi(n, m) for m in ms]
+        nodes += [ei.EllipticPi(n, z, m) for z in zs for m in ms[:3]]
+    compared = 0
+    for e in nodes:
+        for prec in (30, 53, 100):
+            vr = rc.numeric_value(rc.roundtrip(e), prec)
+            if vr is None:
+                continue
+            ve = finite(numeric_value(e, prec + 200))
+            assert ve is not None, (e, prec)
+            assert close(vr, ve, prec), (e, prec, vr, ve)
+            compared += 1
+    assert compared >= 300, compared
+    # n = 1 + sqrt(3)/2, m = 1/4: 1 + e_m of the duplication is exactly zero, mpmath's value there is the one of
+    # its rounding noise (5 digits at 53 bits); refused in Rust instead of the value of another rounding
+    singular = ei.EllipticPi(1 + sqrt(3)/2, Rational(1, 4))
+    assert finite(numeric_value(singular, 53)) is not None
+    assert all(rc.numeric_value(rc.roundtrip(singular), prec) is None for prec in (30, 53, 100))
+
+
+def test_elliptic_pi_in_a_product(rust: Any) -> None:
+    # the node of the bug of a12f2911: n > 1 and m with m*sin(phi)**2 = 1 next to it, in a product; its value
+    # (mpmath integrated R_J next to a pole for minutes) and the facts of the product
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import asin
+    from sympy_extras.functions.special import elliptic_integrals as ei
+    rc = load("sympy_extras_rs.core")
+    x = Symbol('x')
+    n, m = 1 + sqrt(3)/2, (2 + sqrt(3))/4
+    node = ei.elliptic_pi(n, m)
+    product = (x*node*sqrt(3)).subs(x, Integer(2)) + Rational(1, 3)*ei.elliptic_pi(Rational(1, 2), asin(Rational(1, 3)), m)
+    for e in (node, product):
+        r = rc.roundtrip(e)
+        vr = rc.numeric_value(r, 120)
+        ve = finite(numeric_value(e, 320))
+        assert vr is not None and ve is not None and close(vr, ve, 120), (e, vr, ve)
+        assert rc.facts(r) == dict(facts_of(e)), e
+    # (at the branch point of the amplitude, c**2 < 0: Python checks the duplication against mpmath's integral
+    # at 53 bits, which is not ported; the Rust core has no value there)
+    for e in (ei.elliptic_pi(Rational(1, 2), asin(1/sqrt(m)), m), ei.elliptic_pi(n, asin(1/sqrt(m)), m)):
+        assert rc.numeric_value(rc.roundtrip(e), 120) is None and finite(numeric_value(e, 320)) is not None, e

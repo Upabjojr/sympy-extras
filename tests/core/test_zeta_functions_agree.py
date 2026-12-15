@@ -184,3 +184,62 @@ def test_expansions_at_the_argument_one_and_at_the_pole() -> None:
         py = _said(lambda: e.as_leading_term(x))
         rs = _said(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
         assert py != 'SKIP' and rs == py, e
+
+
+def test_signs_of_zeta(rust: Any) -> None:
+    # the Python work of 41d90fe4 and bf7a74a6: zeta(s, a) is positive for s > 1 and a > 0 (the sign of
+    # zeta(q + 1)*oo was asked for), and the Riemann zeta of a BoundedDummy between two of its real zeros (or
+    # the pole) has the sign of the functional equation; the Hurwitz zeta is another function
+    from fractions import Fraction
+
+    from sympy_extras.core import Symbol
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.symbol import BoundedDummy
+    from sympy_extras.functions import zeta
+    rc = load("sympy_extras_rs.core")
+    q, p = Symbol('q', positive=True), Symbol('p', positive=True)
+    nodes: list[Any] = [zeta(q + 1), zeta(q + 1, p), zeta(q), zeta(q + 1, Symbol('c')), zeta(q + 2, 3)]
+    for low, high in ((0, 1), (-2, 0), (-2, 1), (-1, 1), (-4, -2), (-6, -4), (-8, -6), (-10, -8), (-4, -3), (-3, -1),
+                      (-5, -3), (0, 2), (-6, 0), (1, 2)):
+        d = BoundedDummy('d', Fraction(low), Fraction(high))
+        nodes += [zeta(d), zeta(1 - d) if high <= 1 else zeta(d - 1), zeta(d, Symbol('x'))]
+    for e in nodes:
+        r = rc.roundtrip(e)
+        assert rc.facts(r) == dict(facts_of(e)), e
+
+
+def test_lerch_expansion_above_the_number_of_terms() -> None:
+    # the Python work of bf7a74a6: an order only known to exceed the number of terms gives the powers alone
+    from fractions import Fraction
+
+    from sympy_extras.core import Integer, Symbol, Tuple
+    from sympy_extras.core.symbol import BoundedDummy, Dummy
+    from sympy_extras.functions.special.zeta_functions import lerch_expansion_at_one
+    rc = load("sympy_extras_rs.core")
+    w = Symbol('w')
+    q = Dummy('q', positive=True)
+    d = BoundedDummy('d', Fraction(5, 2), Fraction(3))
+    one = Integer(1)
+    for order, shift, terms in ((q + 2, one, 2), (q + 2, one, 3), (Symbol('s'), one, 1), (q + 3, Integer(2), 3),
+                                (d, one, 2), (d, one, 3), (q + 1, one, 1)):
+        py = _said(lambda: lerch_expansion_at_one(order, shift, w, terms))
+        rs = _said(lambda: rc.logic_call('series', [Symbol('lerch_expansion_at_one'), order, shift, w,
+                                                    Integer(terms)]))
+        assert py != 'SKIP' and rs == (py if py != 'None' else str(Tuple())), (order, shift, terms)
+
+
+def test_hurwitz_zeta_without_its_singular_terms() -> None:
+    # the Python work of 41d90fe4: the series of zeta(s, a) where a tends to a non-positive integer has the
+    # terms (a + k)**(-s) apart (DLMF 25.11.3)
+    from sympy_extras.core import Integer, Rational, Symbol, Tuple
+    from sympy_extras.functions import zeta
+    rc = load("sympy_extras_rs.core")
+    x = Symbol('x')
+    for e in (zeta(2, x), zeta(3, x - 1), zeta(Rational(1, 2), x), zeta(2, x**2), zeta(Rational(-1, 2), x)):
+        for n in (1, 2, 3):
+            py = _said(lambda: e.series(x, 0, n))
+            rs = _said(lambda: rc.logic_call('series', [Symbol('series'), e, x, Integer(0), Integer(n), Symbol('+')]))
+            assert py != 'SKIP' and rs == py, (e, n)
+        py = _said(lambda: e.as_leading_term(x))
+        rs = _said(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert py != 'SKIP' and rs == py, e

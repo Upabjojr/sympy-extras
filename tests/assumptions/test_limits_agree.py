@@ -129,6 +129,40 @@ CASES: list[list[Any]] = [
     ['limit', '-a*(-I*log(-I*a + sqrt(-_t**2*a**2 + a**2)/(_t + 1))/2 + I*log(I*a + sqrt(-_t**2*a**2 + a**2)/(_t + 1))/2)', '_t', '0', '+', ['a > 0']],
 ]
 
+#: the Python work of 41d90fe4 and bf7a74a6: cases over a symbolic order of
+#: polylog, lerchphi and zeta (the parameter written with a positive dummy
+#: or a BoundedDummy of its interval), the signs of zeta and gamma on
+#: intervals, the conditions with the values of functions as variables
+ORDER_CASES: list[list[Any]] = [
+    ['limit', 'polylog(a, x)', 'x', '1', '-', []],
+    ['limit', 'polylog(a, x)', 'x', '1', '-', ['a > 1']],
+    ['limit', 'polylog(a, x)', 'x', '1', '-', ['a < 1']],
+    ['limit', 'polylog(a, x)', 'x', '1', '-', ['Eq(a, 1)']],
+    ['limit', 'polylog(a, x)', 'x', '1', '-', ['a > 3']],
+    ['limit', 'polylog(2*a, x)', 'x', '1', '-', []],
+    ['limit', 'lerchphi(x, a, 2)', 'x', '1', '-', []],
+    ['limit', 'lerchphi(x, a, b)', 'x', '1', '-', ['b > 0']],
+    ['limit', 'polylog(a, x)*(1 - x)**(1 - a)', 'x', '1', '-', []],
+    ['limit', 'zeta(a, x)', 'x', '0', '+', []],
+    ['limit', 'zeta(a, x)', 'x', '0', '+', ['a > 1']],
+    ['limit', 'zeta(a, x)', 'x', '0', '+', ['a < 0']],
+    ['limit', 'zeta(a, x)', 'x', '0', '+', ['a < 1']],
+    ['limit', 'zeta(a, x)', 'x', '0', '+', ['(a > 0) & (a < 1)']],
+    ['limit', 'x/gamma(a)', 'x', 'oo', '+', []],
+    ['limit', 'sqrt(1 - x)*polylog(a, x)', 'x', '1', '-', ['(a > 0) & (a < 1)']],
+    ['limit', 'sqrt(1 - x)*polylog(a, x)', 'x', '1', '-', []],
+    ['limit', '(polylog(a, x) - zeta(a))/(1 - x)', 'x', '1', '-', ['a > 2']],
+    ['limit', '(polylog(a, x) - zeta(a))/(1 - x)', 'x', '1', '-', ['(a > 1) & (a < 2)']],
+    ['limit', '(polylog(a, x) - zeta(a))/(1 - x)', 'x', '1', '-', ['a > 1']],
+    ['limit', '(polylog(a, x) - zeta(a) - zeta(a - 1)*log(x))/(1 - x)**2', 'x', '1', '-', ['a > 3']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -2) & (a < 0)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -4) & (a < -2)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['a < 0']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', []],
+]
+
+CASES = CASES + ORDER_CASES
+
 
 @pytest.mark.parametrize('case', CASES)
 def test_agrees(case: list[Any]) -> None:
@@ -151,3 +185,44 @@ def test_agrees(case: list[Any]) -> None:
     if rs == 'SKIP':
         pytest.skip('not ported')
     assert py == rs
+
+
+def test_order_cases_count() -> None:
+    assert len(ORDER_CASES) == 25
+
+
+#: (the helper, the expression, the assumptions): the bounds of a parameter
+#: which the facts give and the signs decided with them (gamma between its
+#: poles, zeta between its real zeros)
+SIGN_CASES: list[tuple[str, str, list[str]]] = [
+    ('strict_bounds', 'a', ['(a > 0) & (a < 1)']),
+    ('strict_bounds', 'a', ['(2*a - 1 > 0) & (3 > a) & (a > -5) & (a < 7)']),
+    ('strict_bounds', 'a', ['a > 2']), ('strict_bounds', 'a', ['-a > 2']),
+    ('strict_bounds', 'a', ['(a >= 0) & (a < 1)']), ('strict_bounds', 'a', ['(a > b) & (a < 1)']),
+    ('decide_sign', 'gamma(1 - a)', ['(a > 1) & (a < 2)']), ('decide_sign', 'a - 1', ['(a > 1) & (a < 2)']),
+    ('bounded_sign', 'a - 3/2', ['(a > 1) & (a < 2)']),
+] + [('decide_sign', 'zeta(a)', ['(a > %s) & (a < %s)' % (low, high)])
+     for low, high in (('0', '1'), ('-2', '0'), ('-2', '1'), ('-4', '-2'), ('-6', '-4'), ('-8', '-6'),
+                       ('-7/2', '-5/2'), ('1', '2'), ('-3', '-1'), ('-5', '0'), ('0', '2'), ('-4', '-1'))]
+
+
+@pytest.mark.parametrize('case', SIGN_CASES)
+def test_signs_agree(case: tuple[str, str, list[str]]) -> None:
+    from sympy_extras.assumptions.ask import _facts
+    from sympy_extras.assumptions.limits import _bounded_sign, _decide_sign, _strict_bounds
+    from sympy_extras.sets import Reals
+    which, text, assumptions = case
+    e = expr(text)
+    facts = booleans(assumptions)
+    symbols = set(e.free_symbols).union(*[f.free_symbols for f in facts])
+    known = _facts(facts, Reals, symbols)
+    py: object
+    if which == 'strict_bounds':
+        assert isinstance(e, Symbol)
+        low, high = _strict_bounds(e, known)
+        py = Tuple(Symbol('NONE') if low is None else low, Symbol('NONE') if high is None else high)
+    else:
+        found = (_decide_sign if which == 'decide_sign' else _bounded_sign)(e, known)
+        py = Symbol('NONE') if found is None else found
+    rs = outcome(lambda: rc.logic_call('assumption_limits', [Symbol(which), e, Tuple(*facts)]))
+    assert rs == outcome(lambda: py), case
