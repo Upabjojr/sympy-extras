@@ -2233,6 +2233,16 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             by_disjuncts = _by_disjuncts(formula, x, facts, assumptions)
             if by_disjuncts is not None:
                 return by_disjuncts
+        apart = _conditions_on_the_parameters(formula, x)
+        if apart is not None:
+            rest = apart[1]
+            for c in conjuncts(apart[0]):
+                # (at the value which the condition gives a parameter)
+                pinned = _pinned_value(c)
+                if pinned is not None:
+                    rest = to_boolean(rest.subs(pinned[0], pinned[1]))
+            inner = solve(rest, x, _with_statements(assumptions, [apart[0]]), domain)
+            return _joined(x, _tidied(apart[0], facts), inner, facts)
         bounded = _equations_under_inequalities(formula, x, facts, domain)
         if bounded is not None:
             return solve(bounded[0], x, _with_statements(assumptions, bounded[1]), domain)
@@ -2267,6 +2277,20 @@ def _with_statements(assumptions: Assumptions, statements: Sequence[Boolean]) ->
         items.extend(assumptions)
     items.extend(statements)
     return items
+
+
+def _conditions_on_the_parameters(formula: Boolean, x: Symbol) -> Optional[tuple[Boolean, Boolean]]:
+    """The members of a conjunction which are relations free of the
+    unknown, and the rest of it: the first are a condition on the
+    parameters under which the rest is solved (``solve(Eq(r, 0) & (x**2
+    < s), x, domain=Reals)`` was ``ConditionSet(x, Eq(r, 0) & (x**2 <
+    s), Reals)``). ``None`` for another formula."""
+    if not isinstance(formula, And):
+        return None
+    free = [c for c in formula.args if isinstance(c, Relational) and x not in c.free_symbols]
+    if not free or len(free) == len(formula.args):
+        return None
+    return and_(*free), and_(*[c for c in formula.args if c not in free])
 
 
 def _equations_under_inequalities(formula: Boolean, x: Symbol, facts: Facts,
@@ -2398,7 +2422,90 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
                 relation = to_boolean(formula._evaluated((free_part, Integer(0))))
                 inner = solve(and_(eq(factor, 0), relation), x, assumptions, Reals)
                 return _joined(x, not_real, inner, facts)
+    if not any(c.free_symbols & set(unreal) for c in facts.conjuncts):
+        pieces: list[Set] = []
+        for position in range(len(unreal)):
+            piece = _with_complex_parameters(formula, x, facts, unreal, position, assumptions)
+            if piece is None:
+                break
+            pieces.append(piece)
+        else:
+            return union(*pieces)
     return condition_set(x, and_(not_real, formula), Reals)
+
+
+def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Sequence[Symbol], position: int,
+                             assumptions: Assumptions) -> Optional[Set]:
+    """The real solutions of a formula at the values of its parameters
+    at which the parameter ``unreal[position]`` is not a real number and
+    those before it are (the cases exclude each other, and cover the
+    values at which one parameter is not real). The parameters which may
+    not be real are written ``u + I*v`` with real ``u`` and ``v``: an
+    inequality ``d op 0`` between real numbers holds where ``im(d) = 0``
+    and ``re(d) op 0``, an equation where both parts vanish, and the
+    formula in the real unknown and the real parameters ``u``, ``v`` is
+    solved over the reals under ``v != 0`` for the parameter of the
+    case; the answer is written back on ``re`` and ``im`` of the
+    parameters. ``b > a*x`` with ``im(a) != 0`` holds at ``x =
+    im(b)/im(a)`` where ``re(b) - re(a)*im(b)/im(a) > 0``, and at no
+    ``x`` where ``a`` is real and ``b`` is not. ``None`` when a side is
+    not written on real and imaginary parts so, or when the formula
+    written so is not solved."""
+    from sympy_extras.core.function import expand
+    real_parts: dict[Symbol, Dummy] = {p: Dummy('re_' + p.name, real=True) for p in unreal}
+    imaginary_parts: dict[Symbol, Dummy] = {p: Dummy('im_' + p.name, real=True) for p in unreal[position:]}
+    rule: dict[Basic, Basic] = {}
+    back: dict[Basic, Basic] = {}
+    for index, p in enumerate(unreal):
+        rule[p] = real_parts[p] if index < position else real_parts[p] + I*imaginary_parts[p]
+    for symbol in _sorted_symbols(formula.free_symbols - set(unreal)):
+        if symbol.is_real is not True:
+            if symbol != x and symbol not in facts.real:
+                return None
+            stand_in = Dummy(symbol.name, real=True)
+            rule[symbol] = stand_in
+            back[stand_in] = symbol
+    written: dict[Basic, Basic] = {}
+    zero = Integer(0)
+    for atom in formula.atoms(Relational):
+        if not isinstance(atom, Relational):
+            continue
+        difference = expand(as_expr(as_expr(atom.lhs - atom.rhs)._xreplace_evaluated(rule)))
+        re_part, im_part = difference.as_real_imag()
+        if any(part.has(Re) or part.has(Im) or part.has(I) or part.is_real is not True for part in (re_part, im_part)):
+            return None
+        re_part, im_part = as_expr(re_part._xreplace_evaluated(back)), as_expr(im_part._xreplace_evaluated(back))
+        if isinstance(atom, (Gt, Ge, Lt, Le)):
+            written[atom] = and_(eq(im_part, 0), to_boolean(atom._evaluated((re_part, zero))))
+        elif isinstance(atom, Eq):
+            written[atom] = and_(eq(re_part, 0), eq(im_part, 0))
+        elif isinstance(atom, Ne):
+            written[atom] = to_boolean(Not(and_(eq(re_part, 0), eq(im_part, 0))).doit())
+        else:
+            return None
+    parameter = unreal[position]
+    in_parts = to_boolean(formula._xreplace_evaluated(written))
+    inner = solve(in_parts, x, _with_statements(assumptions, [to_boolean(Ne(imaginary_parts[parameter], 0))]), Reals)
+    on_parameters: dict[Basic, Basic] = {}
+    for index, p in enumerate(unreal):
+        on_parameters[real_parts[p]] = p if index < position else Re(p)
+        if index >= position:
+            on_parameters[imaginary_parts[p]] = Im(p)
+    not_real = to_boolean(Ne(Im(parameter), 0))
+    pieces: list[Set] = []
+    for member in (inner.sets if isinstance(inner, SetUnion) else (inner,)):
+        part = _as_set(member)
+        if isinstance(part, EmptySetClass):
+            continue
+        where: Boolean = true
+        if isinstance(part, ConditionSet) and part.sym == x:
+            where, part = part.condition, part.base_set
+        if x in where.free_symbols or any(isinstance(c, ConditionSet) for c in part.atoms(ConditionSet)):
+            return None
+        where = to_boolean(where._xreplace_evaluated(on_parameters))
+        part = _as_set(part._xreplace_evaluated(on_parameters))
+        pieces.append(condition_set(x, and_(not_real, _for_real_parameters(where, unreal[:position])), part))
+    return union(*pieces)
 
 
 def _pinned_parameter(leading: Expr) -> Optional[tuple[Symbol, Expr]]:

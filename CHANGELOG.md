@@ -4160,6 +4160,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` of an inequality with several parameters which are not known
+  to be real: the solutions at the values which are not real.**
+  `solve(a*x < b, x)` left `ConditionSet(x, (b > a*x) & ~(Eq(im(a), 0) &
+  Eq(im(b), 0)), Reals)` beside the cases of real parameters. Each
+  parameter is written `u + I*v` with real `u`, `v`: an inequality
+  between real numbers holds where the imaginary part of the difference
+  of its sides vanishes and the real part has the sign, and the formula
+  in the real parts is solved over the reals, by cases on the first
+  parameter which is not real. `a*x < b` holds at `x = im(b)/im(a)`
+  under `Ne(im(a), 0) & ((re(a)*im(b) - re(b)*im(a))*im(a) < 0)`, and at
+  no `x` where `a` is real and `b` is not; `x**2 + a**2 < 0` holds on
+  `(-2, 2)` at `a = 2*I`. So are the formulas which are not linear in
+  one parameter, left before. A member of a conjunction which is a
+  relation between the parameters alone is a condition under which the
+  rest is solved (`solve(Eq(r, 1) & (x**2 < r + 3), x)` was left
+  unsolved). Checked at 384 Gaussian rational values of the parameters
+  on 16 forms against the real and imaginary parts solved by SymPy's
+  `solveset`: no disagreement
+  (`solvers/tests/test_inequalities_without_a_domain.py`).
 - **Wrong answers of `solve` over the reals: a root beside a statement
   which is not linear in the unknown, and an equation beside an
   inequality with a parameter.** `solve(x**2 + r, x, x**2 < 4,

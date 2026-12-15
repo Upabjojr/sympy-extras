@@ -114,13 +114,40 @@ def test_the_real_solutions_at_a_parameter_which_is_not_real() -> None:
     assert isinstance(solve(a*x**2 - a < 0, x).subs(a, 1 + I), EmptySetClass)
     # (x - a)*(x - 1) < 0 = x**2 - x - a*(x - 1): x = 1, where 0 < 0 is false
     assert isinstance(solve((x - a)*(x - 1) < 0, x).subs(a, I), EmptySetClass)
-    # two parameters which are not known to be real: the rest is left as a ConditionSet of the
-    # inequality under the statement that one of them is not real, beside the solved real cases
+
+
+def _gaussian(real: Fraction, imaginary: Fraction) -> Expr:
+    return _rational(real) + _rational(imaginary)*I
+
+
+def test_two_parameters_which_are_not_known_to_be_real() -> None:
+    # solve(a*x < b, x) left ConditionSet(x, (b > a*x) & ~(Eq(im(a), 0) & Eq(im(b), 0)), Reals) beside the
+    # real cases. With a = u + I*v, b = s + I*t the sides differ by a real number where v*x = t: at
+    # x = t/v for v != 0 (where u*t/v < s is asked), at no x for v = 0 and t != 0
     found = solve(a*x < b, x)
-    rest = [c for c in found.atoms(ConditionSet) if isinstance(c, ConditionSet) and c.condition.has(x)]
-    assert len(rest) == 1 and rest[0].condition.has(Im) and isinstance(rest[0].base_set, RealsClass)
-    two: dict[Symbol, Expr] = {a: Integer(2), b: Integer(3)}
-    assert found.subs(two) == solve(2*x < 3, x, domain=Reals)
+    assert not any(isinstance(c, ConditionSet) and c.condition.has(x) for c in found.atoms(ConditionSet)), found
+    parts = [Fraction(k, 2) for k in range(-4, 5)]
+    for u in parts[::2]:
+        for v in parts:
+            for s in parts[::3]:
+                for t in parts[::2]:
+                    values: dict[Symbol, Expr] = {a: _gaussian(u, v), b: _gaussian(s, t)}
+                    at_values = found.subs(values)
+                    assert isinstance(at_values, Set), (found, values)
+                    if v != 0:
+                        expected = finite_set(_rational(t/v)) if u*t/v < s else finite_set()
+                        assert at_values == expected, (values, at_values)
+                    elif t != 0:
+                        assert isinstance(at_values, EmptySetClass), (values, at_values)
+                    else:
+                        assert members(at_values, _POINTS) == [u*p < s for p in _POINTS], (values, at_values)
+    # a parameter which is not linear: a**2 is real on the imaginary axis too
+    found = solve(x**2 + a**2 < 0, x)
+    assert found.subs(a, 2*I) == interval(-2, 2, True, True) and isinstance(found.subs(a, 1 + I), EmptySetClass)
+    assert isinstance(found.subs(a, 2), EmptySetClass)
+    # a member of a conjunction which is a condition on the parameters alone
+    # (was ConditionSet(x, Eq(r, 0) & (x**2 < b), Reals))
+    assert solve(and_(eq(r, 1), x**2 < r + 3), x) == condition_set(x, eq(r, 1), interval(-2, 2, True, True))
 
 
 def test_formulas_which_do_not_make_the_unknown_real_are_left() -> None:
