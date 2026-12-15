@@ -105,6 +105,24 @@ ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))
 
 ```
 
+The alternatives of a disjunction are solved one by one, those without
+an inequality over the complex numbers. An inequality with a polynomial
+of odd degree which is monotone on the real line and a parameter is the
+half-line from its one real root: the real root of a binomial by cases
+on the sign of its radicand (the principal cube root of a negative
+number is not real), the indexed real root of another polynomial.
+
+```python
+>>> from sympy import I, Eq
+>>> solve((x > 1) | Eq(x, I), x)
+Union({I}, Interval.open(1, oo))
+>>> solve(x**3 - a > 0, x, domain=S.Reals)
+Union(ConditionSet(x, a >= 0, Interval.open(a**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-(-a)**(1/3), oo)))
+>>> solve(x**3 + x - a > 0, x, domain=S.Reals)
+Interval.open(IndexedRoot(-a + x**3 + x, x, 0), oo)
+
+```
+
 A solution with parameters at which the assumptions on the unknown are
 not decided is a solution for some values of the parameters only: it
 comes under the condition on the parameters that the assumptions hold at

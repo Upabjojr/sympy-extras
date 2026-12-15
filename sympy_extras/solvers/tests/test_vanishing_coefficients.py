@@ -29,7 +29,8 @@ from sympy_extras.core.relational import Ne, eq
 from sympy_extras.functions import Im, Re
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Interval, RealsClass, Set, finite_set, interval, union
+from sympy_extras.sets.sets import (EmptySetClass, FiniteSet, Interval, RealsClass, Set, Union as SetUnion, finite_set,
+    interval, union)
 from sympy_extras.solvers.tests._grid import members
 
 x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
@@ -231,3 +232,33 @@ def test_the_candidates_of_the_integrals_are_those_of_the_generic_case() -> None
     assert listed is not None and len(listed) == 2 and Integer(-1) not in listed
     # (the statement that a solution is real is no value of a parameter)
     assert not at_fixed_parameters(condition_set(x, eq(Im(a), 0), finite_set(a)), x)
+
+
+def test_a_solution_of_every_case_of_the_lower_equation_is_under_no_condition() -> None:
+    # solve(a*x**2 + b*x, x, domain=Reals) was Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Reals),
+    # ConditionSet(x, Eq(a, 0) & Ne(b, 0), {0}), ConditionSet(x, Ne(a, 0), {0}), ConditionSet(x, Ne(a, 0),
+    # {-b/a})): 0 is a solution at every value of the parameters (the equation b*x = 0 of the lower degree
+    # has its solutions by cases, and 0 is one in each)
+    found = solve(a*x**2 + b*x, x, domain=Reals)
+    assert found == union(condition_set(x, and_(eq(a, 0), eq(b, 0)), Reals),
+                          condition_set(x, Ne(a, 0), finite_set(-b/a)), finite_set(0))
+    forms: list[tuple[Expr, Callable[[Fraction, Fraction, Fraction], Fraction]]] = [
+        (a*x**2 + b*x, lambda u, v, p: u*p*p + v*p),
+        (a*x**3 + b*x, lambda u, v, p: u*p**3 + v*p),
+        ((a - 1)*x**2 + b*x, lambda u, v, p: (u - 1)*p*p + v*p),
+        (a*x**2 - b*x**2 + x, lambda u, v, p: (u - v)*p*p + p),
+    ]
+    for equation, value_at in forms:
+        found = solve(equation, x, domain=Reals)
+        assert finite_set(0) in (found.args if isinstance(found, SetUnion) else (found,)), found
+        for u in _VALUES:
+            for v in _VALUES:
+                at_values = found.subs({a: _rational(u), b: _rational(v)})
+                assert isinstance(at_values, Set), (found, u, v)
+                assert members(at_values, _POINTS) == [value_at(u, v, p) == 0 for p in _POINTS], (found, u, v, at_values)
+    # under a statement on the unknown which 0 satisfies, and one which it does not
+    found = solve(a*x**2 + b*x, x, x >= 0, domain=Reals)
+    assert finite_set(0) in found.args and found.subs({a: Integer(0), b: Integer(0)}) == interval(0, oo)
+    found = solve(a*x**2 + b*x, x, x > 1, domain=Reals)
+    assert found.subs({a: Integer(1), b: Integer(-2)}) == finite_set(2)
+    assert isinstance(found.subs({a: Integer(1), b: Integer(2)}), EmptySetClass)

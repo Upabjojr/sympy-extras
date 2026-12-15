@@ -157,7 +157,8 @@ class ConditionSet(Set):
         if base_cond is false:
             return false
         # (an inequality holds between real numbers: ConditionSet(x, x > 1, Complexes) does not contain
-        # I, where SymPy raises TypeError)
+        # I; the substitution raised TypeError here, and SymPy leaves Contains(I, ConditionSet(x, x > 1,
+        # Complexes)) unevaluated)
         try:
             holds = to_boolean(self._condition.subs(self._sym, other))
         except NonRealComparison:

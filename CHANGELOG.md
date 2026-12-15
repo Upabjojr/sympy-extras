@@ -4160,6 +4160,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` over the reals, tidier and faster conditions.**
+  `solve(a*x**2 + b*x, x, domain=Reals)` listed `{0}` under `Eq(a, 0) &
+  Ne(b, 0)` and under `Ne(a, 0)` beside `Reals` at `a = b = 0`: a
+  solution which satisfies the equation of the lower degree for every
+  value of the parameters is under no condition
+  (`Union(ConditionSet(x, Eq(a, 0) & Eq(b, 0), Reals), ConditionSet(x,
+  Ne(a, 0), {-b/a}), {0})`). A statement on the unknown with a bound
+  which is not a polynomial, at a candidate with another parameter, was
+  written on real and imaginary parts (`(s >= 0) & Eq(im(sqrt(s) -
+  log(r)), 0) & (re(sqrt(s) - log(r)) > 0)` for `solve(x**2 - s, x, x >
+  log(r))`): it is a relation between real numbers under the statements
+  that the candidate and the bound are real, `(s >= 0) & (r > 0) &
+  (sqrt(s) - log(r) > 0)`; a parameter which the candidate makes real
+  is real in it (`solve(x**2 - a, x, x > sqrt(r))` is `{sqrt(a)}` under
+  `(r >= 0) & Eq(im(a), 0) & (re(a) >= 0) & (-r + re(a) > 0)`, and the
+  case of `-sqrt(a)`, which held nowhere, is gone). `solve(x - a, x, x <
+  exp(r), domain=Reals)` took 6 s and `solve(x**2 - a, x, x > exp(r),
+  domain=Reals)` 11 s, both 0.1 s now: a condition with a function of
+  the parameters in which a parameter the facts say nothing of is free
+  (`a - exp(r) < 0`) is not asked of the facts, whose decomposition ran
+  to its time limit and decided nothing. Checked at 224 rational values
+  of the parameters on 16 forms against SymPy's `solveset`: no
+  disagreement.
 - **`solve` of an inequality with a monotone polynomial of odd degree and
   a parameter.** `solve(x**3 - a > 0, x, domain=Reals)` was
   `ConditionSet(x, a - x**3 < 0, Reals)`, and so were `x**3 + x - a > 0`
@@ -4242,8 +4265,7 @@ remove public functions. Breaking changes are listed here when they happen.
   of non-real -I')`: the cylindrical case `(a >= 0) & (b < -sqrt(a))` was
   substituted member by member. A member which becomes false decides a
   conjunction (a true one a disjunction) whatever the others become
-  (`LatticeOp._subs`, the order of the members does not matter, where
-  SymPy's `And._eval_subs` depends on it), and a `ConditionSet` whose
+  (`LatticeOp._subs`, in any order of the members), and a `ConditionSet` whose
   condition is an inequality between numbers which are not real at the
   values given is the empty set. The error is the subclass
   `core.basic.NonRealComparison` of `TypeError`; a relation alone

@@ -123,9 +123,9 @@ class LatticeOp(Basic):
         ``(a >= 0) & (b < -sqrt(a))`` is ``False`` at ``a = -1``, where
         the second relation alone is an invalid comparison of numbers
         which are not real (it raised ``TypeError`` here; SymPy's
-        ``And._eval_subs`` returns ``False`` when the false argument
-        happens to come first). The error is raised when no argument
-        decides."""
+        ``And._eval_subs`` stops at the first argument which becomes
+        false, and its ``xreplace`` raises). The error is raised when no
+        argument decides."""
         args: list[Basic] = []
         error: Optional[NonRealComparison] = None
         for a in items:

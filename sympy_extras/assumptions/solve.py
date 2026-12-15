@@ -606,7 +606,7 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
 
 
 def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true,
-                  real: bool = False) -> Optional[Boolean]:
+                  real: bool = False, candidate_is_real: bool = False) -> Optional[Boolean]:
     """The condition on the parameters under which the assumptions
     ``condition`` on the unknown ``x`` hold at the candidate ``e``, for
     a conjunction of relations and memberships of ``x``: an inequality
@@ -647,7 +647,13 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
             if not isinstance(difference, Expr) or difference.has(x):
                 return None
             statement = _sign_statement(difference, c.rel_op)
-            if real and signed.is_real is not True:
+            # (where the sign is written on the parts of an expression, not of a parameter alone)
+            between_real = _between_real_numbers(c, x, signed, forward, candidate_is_real) \
+                if (real or candidate_is_real) and any(not isinstance(part.args[0], Symbol)
+                                                       for part in statement.atoms(Re, Im)) else None
+            if between_real is not None:
+                statement = between_real
+            elif real and signed.is_real is not True:
                 # (a bound which is not a real number for every value of the parameters does not make
                 # the candidate real: the statement that it is one beside it)
                 beside: dict[Basic, Basic] = dict(forward)
@@ -694,10 +700,88 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
     if found is true or found is false:
         return found
     # (the statements on real and imaginary parts are not read by the facts, and cost seconds there)
-    decided = _evaluate_safely(found, facts) if not found.has(Re) and not found.has(Im) else None
+    decided = _evaluate_safely(found, facts) if not found.has(Re) and not found.has(Im) \
+        and not _open_in_a_parameter(found, facts, x) else None
     if decided is not None:
         return true if decided else false
     return found
+
+
+def _open_in_a_parameter(found: Boolean, facts: Facts, x: Symbol) -> bool:
+    """Whether a condition on the parameters with a function of them
+    (``exp(r)``, ``log(r)``) has, among the members of its conjunction,
+    a relation ``k*p + c op 0`` in a parameter ``p`` of which the facts
+    say nothing, with a number ``k != 0`` and ``c`` free of ``p``: such
+    a relation fails at some real ``p``, the condition is not true for
+    every value of the parameters, and asking the facts for it decides
+    nothing (the decomposition with the bounds of the functions ran to
+    its time limit, 5 s for each: ``a - exp(r) < 0`` of ``solve(x - a,
+    x, x < exp(r), domain=Reals)`` took 6 s, ``(a >= 0) & (a - exp(2*r)
+    > 0)`` 11 s). The condition is returned as it is."""
+    from sympy_extras.core.function import DefinedFunction
+    from sympy_extras.solvers.transcendental import _coefficients
+    if not found.has(DefinedFunction):
+        return False
+    for c in conjuncts(found):
+        if not isinstance(c, Relational):
+            continue
+        difference = as_expr(c.lhs - c.rhs)
+        for p in _sorted_symbols(difference.free_symbols):
+            if not _silent_on(facts, {p}, x) or set(p.given_assumptions) - {'real', 'commutative'}:
+                continue
+            coefficients = _coefficients(difference, p)
+            if coefficients is not None and not set(coefficients) - {0, 1} and 1 in coefficients \
+                    and not coefficients[1].free_symbols and coefficients[1].is_zero is False:
+                return True
+    return False
+
+
+def _between_real_numbers(c: Relational, x: Symbol, candidate: Expr, forward: dict[Basic, Basic],
+                          known_real: bool) -> Optional[Boolean]:
+    """The statement ``c``, ``k*x + bound op 0`` with a real ``k`` and a
+    bound in real parameters, at a real candidate, as a
+    statement between real numbers: the candidate is a real number, the
+    bound is one, and the relation holds between them. The sign of the
+    difference was written on its real and imaginary parts where both
+    have a term which is not real everywhere (``Eq(im(sqrt(s) -
+    log(r)), 0) & (re(sqrt(s) - log(r)) > 0)`` for ``x > log(r)`` at
+    ``sqrt(s)``, which is ``(s >= 0) & (r > 0) & (sqrt(s) - log(r) >
+    0)``: the first two members decide the conjunction where the third
+    one compares numbers which are not real). A parameter of the
+    candidate which the statement that it is real makes real
+    (``Eq(im(a), 0) & (re(a) >= 0)`` for ``sqrt(a)``) is a real number
+    in the relation, which is written on ``re(a)``. A candidate which is
+    ``known_real`` (under the condition of its half-line: ``-(-s)**(1/3)``
+    under ``s <= 0``) needs no statement of its own. ``None`` where a
+    statement is not written without real and imaginary parts so."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    coefficients = _coefficients(as_expr(as_expr(c.lhs - c.rhs)._xreplace_evaluated(forward)), x)
+    if coefficients is None or set(coefficients) - {0, 1} or 1 not in coefficients:
+        return None
+    slope, bound = coefficients[1], coefficients.get(0, Integer(0))
+    if slope.is_real is not True or any(symbol.is_real is not True for symbol in slope.free_symbols | bound.free_symbols):
+        return None
+    candidate_real = true if known_real else _sign_statement(candidate, 'real')
+    as_real: dict[Basic, Basic] = {}
+    on_parts: dict[Basic, Basic] = {}
+    for symbol in _sorted_symbols(candidate.free_symbols):
+        if symbol.is_real is True:
+            continue
+        if eq(Im(symbol), 0) not in conjuncts(candidate_real):
+            return None
+        stand_in = Dummy(symbol.name, real=True)
+        as_real[symbol] = stand_in
+        on_parts[stand_in] = Re(symbol)
+    real_candidate = as_expr(candidate._xreplace_evaluated(as_real))
+    difference = as_expr(slope*real_candidate + bound)
+    relation = _sign_statement(difference, c.rel_op)
+    if relation.has(Re) or relation.has(Im):
+        bound_real = _sign_statement(bound, 'real')
+        relation = and_(true if known_real else _sign_statement(real_candidate, 'real'), bound_real,
+                        to_boolean(c._evaluated((difference, Integer(0)))))
+    if relation.has(Re) or relation.has(Im) or (not as_real and (candidate_real.has(Re) or candidate_real.has(Im))):
+        return None
+    return and_(candidate_real, to_boolean(relation._xreplace_evaluated(on_parts)))
 
 
 def _real_only_at_real(difference: Expr, x: Symbol) -> bool:
@@ -925,7 +1009,7 @@ def _on_its_real_ray(condition: Boolean, x: Symbol, e: Expr, facts: Facts) -> Op
     if on_ray is false:
         return None
     # (with the half-line itself, the two tidied together: a < -sqrt(2) for (a <= 0) & (a < -sqrt(2)))
-    where = _condition_at(condition, x, form, facts, on_ray)
+    where = _condition_at(condition, x, form, facts, on_ray, candidate_is_real=True)
     if where is None:
         return None
     return where, form
@@ -2561,6 +2645,19 @@ def _where_nonzero(x: Symbol, leading: Expr, solutions: Set, facts: Facts) -> Se
     return condition_set(x, nonzero, solutions)
 
 
+def _without_elements(solutions: Set, listed: Sequence[Expr], x: Symbol) -> Set:
+    """A set of solutions by cases without the elements ``listed`` in
+    its finite sets (they are solutions under no condition, written
+    apart)."""
+    if isinstance(solutions, FiniteSet):
+        return finite_set(*[e for e in solutions.elements if e not in listed])
+    if isinstance(solutions, SetUnion):
+        return union(*[_without_elements(_as_set(part), listed, x) for part in solutions.sets])
+    if isinstance(solutions, ConditionSet) and solutions.sym == x and x not in solutions.condition.free_symbols:
+        return condition_set(x, solutions.condition, _without_elements(solutions.base_set, listed, x))
+    return solutions
+
+
 def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Optional[Set]:
     """The real solutions of a polynomial equation in ``x`` whose leading
     coefficient vanishes at some values of the parameters, with these
@@ -2623,15 +2720,19 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
         # condition: {0} for a*x**2 - x, not {0} under Eq(a, 0) beside {0} under Ne(a, 0)
         plain = [part for part in (generic.sets if isinstance(generic, SetUnion) else (generic,))
                  if isinstance(part, FiniteSet)]
+        # (or which satisfies the equation of the lower degree for every value of the parameters, where
+        # its solutions are sets by cases: 0 for a*x**2 + b*x, of which b*x = 0 has every real number at
+        # b = 0 and {0} elsewhere; {0} was listed under Eq(a, 0) & Ne(b, 0) and under Ne(a, 0))
         always = [e for part in plain for e in part.elements
-                  if isinstance(degenerate, FiniteSet) and e in degenerate.elements
-                  and not e.free_symbols & leading.free_symbols]
-        if always and isinstance(degenerate, FiniteSet):
+                  if not e.free_symbols & leading.free_symbols
+                  and ((isinstance(degenerate, FiniteSet) and e in degenerate.elements)
+                       or to_boolean(lower.subs(x, e)) is true)]
+        if always:
             kept: list[Set] = [part for part in (generic.sets if isinstance(generic, SetUnion) else (generic,))
                                if isinstance(part, Set) and not isinstance(part, FiniteSet)]
             kept.extend(finite_set(*[e for e in part.elements if e not in always]) for part in plain)
             pieces = [finite_set(*always), _where_nonzero(x, leading, union(*kept), facts)]
-            degenerate = finite_set(*[e for e in degenerate.elements if e not in always])
+            degenerate = _without_elements(degenerate, always, x)
         pieces.append(_joined(x, _tidied(where, facts), degenerate, facts))
     return union(*pieces)
 
