@@ -160,7 +160,7 @@ from sympy_extras.functions.special.elliptic_integrals import EllipticE, Ellipti
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
-from sympy_extras.functions.special.zeta_functions import Zeta, stieltjes
+from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
 from sympy_extras.polys.complexrootof import real_roots
@@ -614,6 +614,8 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         if mapped is not None:
             return mapped
     line = None if principal_value or finite_part or regularize else _parameter_cases(f, x, a, b, assumptions)
+    if line is not None:
+        integrator.without_antiderivative = line.searched_in_vain
     if line is not None and len(line.admissible) > 1:
         completed = line.complete(generic)
         if completed is not None:
@@ -627,6 +629,7 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     regions = None if line is not None or principal_value or finite_part or regularize \
         else _parameter_regions(f, x, a, b, assumptions)
     if regions is not None and settings.numerical_checks:
+        integrator.without_antiderivative = regions.searched_in_vain
         return regions.complete(generic)
     found = generic()
     parametric = integrator._parametric_points(f, x, a, b)
@@ -902,6 +905,9 @@ class _ParameterCases(_Timed):
         _Timed.__init__(self, 0.5)
         #: the antiderivative of the integrand, once it was looked for
         self._shared: Final[list[Optional[Expr]]] = []
+        #: the integrand, once no antiderivative of it was found (the
+        #: methods on the whole line do not look for it again)
+        self.searched_in_vain: Final[set[Expr]] = set()
         #: whether an antiderivative was not found within the time of a step
         self._slow: bool = False
         #: the candidates of Legendre's reduction which were given for a cell
@@ -1090,7 +1096,7 @@ class _ParameterCases(_Timed):
             return None
         budget = self._budget(8)
         start = clock()
-        F = self._attempt(lambda: antiderivative(g, self.x, None, False, self._bounded()))
+        F = self._attempt(lambda: antiderivative(g, self.x, None))
         if F is None and budget is not None and (clock() - start) / settings.time_scale > 0.8 * budget:
             self._slow = True
         return _usable_antiderivative(F, g)
@@ -1101,14 +1107,13 @@ class _ParameterCases(_Timed):
         limit."""
         from .antiderivative import antiderivative
         if not self._shared:
-            self._shared.append(_usable_antiderivative(
-                self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions, False, self._bounded()), 4),
-                self.f))
+            budget = self._budget(4)
+            F = self._attempt(lambda: antiderivative(self.f, self.x, self.assumptions), 4)
+            if F is None and (budget is None or settings.timeout is None or budget >= settings.timeout / 8):
+                # (the search had the eighth of the time limit which it takes)
+                self.searched_in_vain.add(self.f)
+            self._shared.append(_usable_antiderivative(F, self.f))
         return self._shared[0]
-
-    def _bounded(self) -> bool:
-        """Whether both ends of the range are finite."""
-        return not any(end in (oo, -oo) for end in (self.a, self.b))
 
     def _has_half_powers(self) -> bool:
         return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2
@@ -1833,6 +1838,9 @@ class _ParameterRegions(_Timed):
         self._classified: bool = False
         #: the antiderivative by the general methods, once it was looked for
         self._shared: Final[list[Optional[Expr]]] = []
+        #: the integrand, once no antiderivative of it was found (the
+        #: methods on the whole space do not look for it again)
+        self.searched_in_vain: Final[set[Expr]] = set()
 
     def _values(self, sample: Mapping[Symbol, Expr]) -> dict[Symbol, Expr]:
         """The sample on the parameters of the integrand."""
@@ -2017,8 +2025,9 @@ class _ParameterRegions(_Timed):
             F = logarithm_times_rational(self.f, self.x, values)
         if F is None:
             if not self._shared:
-                self._shared.append(antiderivative(self.f, self.x, self.assumptions, False,
-                                                   not any(end in (oo, -oo) for end in (self.a, self.b))))
+                self._shared.append(antiderivative(self.f, self.x, self.assumptions))
+                if self._shared[0] is None:
+                    self.searched_in_vain.add(self.f)
             F = self._shared[0]
         return _usable_antiderivative(F, self.f)
 
@@ -3028,9 +3037,16 @@ def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assum
         structural = limit_at_infinity(F, x, sample)
         if structural is not None and not structural.has(nan, zoo, oo, -oo):
             return structural
-    if sample is not None and point not in (oo, -oo):
+    if (sample is not None or F.has(PolyLog)) and point not in (oo, -oo):
         # logarithms which cancel at a zero of their polynomials: at a
-        # singular point inside the range (sqrt(a) for log(t**2 - a)*R)
+        # singular point inside the range (sqrt(a) for log(t**2 - a)*R);
+        # and the antiderivatives in polylogarithms, at a point where an
+        # argument reaches the branch point 1 or a logarithm beside a
+        # vanishing factor its zero (the bug: the limits of log(s +
+        # 2)*log(t + 1) - polylog(2, (s + 1)*(t + 1)/(s + 2)) at t = 1/(s
+        # + 1) were not found in the time of a step, four times over,
+        # the cell a < -1 of log(a*t + 1)/(t + 1) over (0, 1) took the
+        # time of all the cells, and the integral came back unevaluated)
         from .logarithmic import limit_at_point
         structural = limit_at_point(F, x, point, direction, sample)
         if structural is not None and not structural.has(nan, zoo, oo, -oo):
@@ -3881,6 +3897,10 @@ class _Integrator:
         #: a Mellin transform taken at a point): such a value is checked
         #: numerically even when it holds without a condition
         self.continued: bool = False
+        #: the integrands of which the cases of the parameters found no
+        #: antiderivative under these assumptions (their own set, which
+        #: they fill while their cells are computed)
+        self.without_antiderivative: set[Expr] = set()
 
     def ask(self, query: Boolean) -> Optional[bool]:
         return ask(query, self.assumptions)
@@ -4698,7 +4718,7 @@ class _Integrator:
         if not cases:
             return None
         # the antiderivative once for every case (its limits differ)
-        known = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
+        known = None if f in self.without_antiderivative else antiderivative(f, x, self.assumptions)
         budget = None if settings.timeout is None else settings.timeout / 4
         results: list[tuple[Boolean, Expr]] = []
         for condition, inside, reversed_ in cases:
@@ -5197,7 +5217,7 @@ class _Integrator:
         from .antiderivative import antiderivative, generic_antiderivative
         if a.has(x) or b.has(x):
             return None
-        F = antiderivative(f, x, self.assumptions, False, not any(end in (oo, -oo) for end in (a, b)))
+        F = antiderivative(f, x, self.assumptions, False)
         if F is None:
             return None
         generic = generic_antiderivative(F, x)
@@ -5268,6 +5288,12 @@ class _Integrator:
         ``known`` already."""
         from .antiderivative import antiderivative_integral
         if a.has(x) or b.has(x):
+            return None
+        if known is None and not late and f in self.without_antiderivative:
+            # the cases of the parameters looked for it under the same
+            # assumptions, an eighth of the time limit ago (the bug: the
+            # search which failed for the regions of log(t**2 + a)/(t**2 +
+            # b) over (0, oo) was made again here, four seconds each)
             return None
         found = antiderivative_integral(f, x, a, b, self.assumptions, late, known)
         if found is None:

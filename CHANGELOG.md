@@ -4314,6 +4314,70 @@ remove public functions. Breaking changes are listed here when they happen.
   Checked against SymPy's `solveset` over the reals at 1050 random and
   boundary values of the parameters (20 equations and inequalities under
   such statements, with and without `domain=Reals`): no disagreement.
+- `definite_integral` with parameters does not look twice for an
+  antiderivative which is not found: the cases of the parameters (the
+  cells of one parameter, the regions of several) say which integrand
+  they searched in vain, and the methods on the whole space, which
+  made the same search under the same assumptions for another eighth
+  of the time limit, leave it out. `log(t**2 + a)/(t**2 + b)` over `(0,
+  oo)` takes 41 s instead of 45 (it is still over the limit of thirty:
+  the walls `a = b` and `b = 0` of its space take thirteen seconds and
+  give one isolated case).
+- The check of a value against a quadrature substitutes the sample of
+  the parameter once in each different subexpression
+  (`_numeric.reliable_value`): the value of an elliptic integral with a
+  parameter is a tree of four thousand nodes, six hundred of them
+  different (0.55 s for a sample before, 0.3 s now, the same result).
+
+- `refine` (and every `ask` which ends in the consistency check of
+  `assumptions.satask`) is cheaper on values with radicals of a
+  parameter: `predicates_consistent` keeps its answer for a formula and
+  the clauses of the class facts for an expression (pure functions,
+  cleared with `clear_cache`). `refine` of a case of `Integral(1/sqrt(t**3
+  - a), (t, 1, oo))` under `a < 0` asked for 302 consistencies, 136 of
+  them different, and translated the facts of the same terms each time:
+  6.2 s before and 3.5 s now on the same loaded machine (3.4 s before on an
+  idle one), with the same (unchanged) result. The rest of
+  the time is in the sign analysis of `ask`, not in the check.
+
+- `definite_integral(log(a*t + 1)/(t + 1), (t, 0, 1))` with a real `a`
+  has its value, `log(2)*log(1 - a) + polylog(2, a/(a - 1)) - polylog(2,
+  2*a/(a - 1))` for `a < 1` (complex for `a < -1`, where the logarithm
+  has its zero in the range), `log(2)**2/2` at `a = 1` and
+  `log(2*a/(a - 1))*log(a + 1) + polylog(2, (-a - 1)/(a - 1)) -
+  polylog(2, -1/(a - 1))` for `a > 1`, in eight seconds: it came back
+  unevaluated after thirty-five. The limits of the antiderivative in
+  dilogarithms at the zero of the logarithm, where the argument of the
+  dilogarithm is the branch point 1, were not found in the time of a
+  step, four times over, and the cell `a < -1` took the time of all the
+  cells. `logarithmic.limit_at_point` takes the logarithm at its zero
+  among several, and a factor beside it which vanishes there with a
+  finite derivative (`log(L)*log(1 - L/c)`); the driver uses it for the
+  antiderivatives in polylogarithms.
+
+- `definite_integral`: **the polylogarithms of an antiderivative have
+  their limits at infinity** (`logarithmic.limit_at_infinity` expands the
+  dilogarithms and trilogarithms of polynomials by the inversion
+  formulas, `polylog(2, u) = -pi**2/6 - log(-u)**2/2 - polylog(2, 1/u)`,
+  with products and powers of logarithms; `antiderivative.one_sided_limit`
+  uses it at `oo` for real coefficients), and the antiderivative of a
+  power of a logarithm of a linear function over linear factors is used
+  on the ranges with an infinite end again (`antiderivative` has no
+  argument `bounded` any more). `log(t)/((t + a)*(t + 1))` over `(0,
+  oo)` with a real `a` had its value `log(a)**2/(2*(a - 1))` for `a > 0`
+  or the case `a = -1` alone **as the machine was loaded, or as the call
+  ran in a script or under pytest**: three searches for an antiderivative
+  took eleven of the thirty seconds, and the case `a > 0` of the methods
+  on the whole line took six of the seven and a half of a case. It takes
+  six seconds now (two for the cells). `log(t + 1)/((t + 1)*(t + 2))`
+  over `(0, oo)` is `pi**2/12` (unevaluated after eighteen seconds
+  before), `log(t)**2/((t + a)*(t + 1))`, `log(t + 1)/((t + a)*(t + 2))`
+  and `log(2*t + 1)/((t + a)*(t + 3))` over `(0, oo)` have their values
+  for the `a` at which they converge (the case `a = -1` alone, or
+  nothing, in 27 to 49 seconds before). The value of `log(t)/((t +
+  a)*(t + 1))` over `(1, oo)` is written `(log(1/a)**2/2 + polylog(2,
+  -1/a) + pi**2/12)/(a - 1)` with a case at `a = 0`, where it was
+  `(-polylog(2, -a) - pi**2/12)/(a - 1)`.
 
 - **Numerical values of the elliptic integral of the third kind**
   (`elliptic_pi`): Carlson's duplication algorithm is used for `R_J`
@@ -4442,9 +4506,6 @@ remove public functions. Breaking changes are listed here when they happen.
   - a*t)/t, t)` is `-polylog(2, a*t)`, where it was `-polylog(2,
   a*t*exp_polar(2*I*pi))`: the polylogarithms of the Meijer route come
   back on the plane in indefinite integrals too, and are checked there.
-  For a definite integral the antiderivative in polylogarithms is used
-  on bounded ranges only (`antiderivative(..., bounded=False)` leaves it
-  out): its limits at infinity are not found.
 
 - `definite_integral`: the cases of the square root of a binomial cubic
   beside a monomial stay **within the time limit** (`1/sqrt(t**3 - a)`

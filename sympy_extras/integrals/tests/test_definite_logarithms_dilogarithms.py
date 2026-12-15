@@ -30,17 +30,19 @@ from typing import Callable, Optional
 
 import mpmath
 
+from sympy_extras.settings import settings
+from sympy_extras._timeout import clock
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, pi
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff, expand, expand_func
 from sympy_extras.core.numbers import nan, zoo
-from sympy_extras.functions import ExpPolar, Piecewise, PolarLift, exp_polar, log, polylog
-from sympy_extras.integrals.antiderivative import antiderivative
+from sympy_extras.functions import ExpPolar, Piecewise, PolarLift, PolyLog, exp_polar, log, polylog
+from sympy_extras.integrals.antiderivative import antiderivative, one_sided_limit
 from sympy_extras.integrals.definite import definite_integral
 from sympy_extras.integrals.indefinite import indefinite_integral, is_antiderivative, verified_antiderivative
 from sympy_extras.integrals.integral import Integral
-from sympy_extras.integrals.logarithmic import logarithm_power_times_rational
+from sympy_extras.integrals.logarithmic import limit_at_infinity, limit_at_point, logarithm_power_times_rational
 from sympy_extras.integrals.marichev import principal_polylogarithms
 from sympy_extras.polys.polytools import cancel
 
@@ -265,16 +267,112 @@ def test_squared_logarithm_in_trilogarithms() -> None:
     _close(_value_at(found), complex(mpmath.quad(folded, [0, 0.5, 1])), found)
 
 
-def test_polylogarithms_are_not_offered_for_an_infinite_end() -> None:
-    # the limits of the dilogarithms at infinity are not found: the
-    # antiderivative in polylogarithms is for bounded ranges (with it
-    # log(t)/((t + a)*(t + 1)) over (0, oo) lost its value for a > 0,
-    # the cells of the parameter spending their time on those limits;
-    # that integral is not computed here: it takes the whole time limit,
-    # and under pytest it has no value for a > 0 where a plain script
-    # has one, with or without this change)
-    f = log(t)/(t**2 - 1)
-    bounded = antiderivative(f, t)
-    assert bounded is not None and bounded.has(polylog(2, -t))
-    unbounded = antiderivative(f, t, None, False, False)
-    assert unbounded is None or not unbounded.has(polylog(2, -t))
+def test_polylogarithms_have_their_limits_at_infinity() -> None:
+    # the limits of the dilogarithms at infinity were not found, and the
+    # antiderivative in polylogarithms was withheld from the ranges with
+    # an infinite end: the inversion formulas give them
+    # (logarithmic.limit_at_infinity), on every side of the cuts
+    # (the limit against the function at 10**60, to thirty digits: the
+    # powers of the logarithm, of the size 10**6 there, cancel)
+    with mpmath.workdps(50):
+        far = Integer(10)**60
+        for f in (log(t)/((t + a)*(t + 1)), log(t)**2/((t + a)*(t + 2)), log(2*t + 3)/((t + a)*(t + 1)),
+                  log(t)/((t - a)*(t + 1)), log(t)**2/((t - a)*(t + 2)), log(t)/((t + a)*(t + 1)**2)):
+            F = logarithm_power_times_rational(f, t)
+            assert F is not None and F.has(PolyLog), f
+            limit = limit_at_infinity(F, t)
+            assert limit is not None and not limit.has(t), f
+            for point in (Rational(1, 3), Rational(5, 2), Rational(-7, 3), Rational(9, 4)):
+                expected = numeric_value(F.subs(a, point).subs(t, far), mpmath.mp.prec)
+                found = numeric_value(limit.subs(a, point), mpmath.mp.prec)
+                assert expected is not None and found is not None, (f, point)
+                assert abs(found - expected) < mpmath.mpf(10)**(-30), (f, point, found, expected)
+    # a limit which is not finite, and a polylogarithm of another order
+    assert limit_at_infinity(polylog(2, -t), t) is None
+    assert limit_at_infinity(polylog(4, -t) - polylog(4, -2*t), t) is None
+    assert antiderivative(log(t)/(t**2 - 1), t) is not None
+
+
+def test_logarithm_over_two_linear_factors_on_the_half_line() -> None:
+    # the bug: log(t)/((t + a)*(t + 1)) over (0, oo) had its value
+    # log(a)**2/(2*(a - 1)) for a > 0, or the case a = -1 alone, as the
+    # machine was loaded or the call ran under pytest: no method had the
+    # antiderivative for an infinite end, three searches for it took
+    # eleven seconds, and the case a > 0 of the methods on the whole line
+    # (the residues, six seconds of the seven and a half of a case) was
+    # lost when it ran a little slower. The antiderivative in
+    # dilogarithms with its limits has the cells in two seconds
+    started = clock()
+    found = definite_integral(log(t)/((t + a)*(t + 1)), (t, 0, oo))
+    spent = (clock() - started)/settings.time_scale
+    assert isinstance(found, Piecewise), found
+    for point in (Rational(1, 10), Rational(1, 2), Integer(1), Rational(3, 2), Integer(3)):
+        number = _float(point)
+        expected = complex(mpmath.quad(lambda u: mpmath.log(u)/((u + number)*(u + 1)), [0, 0.5, 1, 2, 10, mpmath.inf]))
+        _close(_value_at(found, point), expected, (found, point))
+    # at a = -1 the pole at 1 is removable; for another negative a, and at 0, the integral diverges
+    _close(_value_at(found, Integer(-1)), complex(mpmath.pi**2/4), found)
+    for point in (Integer(-3), Rational(-1, 2), Integer(0)):
+        assert _value_at(found, point) is None, (found, point)
+    # (it took the whole limit of thirty seconds)
+    assert settings.timeout is None or spent < settings.timeout/2, spent
+
+
+def test_logarithm_over_linear_factors_on_a_half_line_without_parameters() -> None:
+    # the bug: log(t + 1)/((t + 1)*(t + 2)) over (0, oo), pi**2/12, came
+    # back unevaluated after eighteen seconds (its antiderivative
+    # log(t + 1)**2/2 - log(t + 1)*log(t + 2) - polylog(2, -t - 1) had no
+    # limit at infinity), and with it the case a = 1 of
+    # log(t + 1)/((t + a)*(t + 2)); one_sided_limit expands the
+    # polylogarithms there by the inversion formulas
+    half = mpmath.mpf(1)/2
+    cases: list[tuple[Expr, Integer, Callable[[mpmath.mpf], mpmath.mpf], list[float]]] = [
+        (log(t + 1)/((t + 1)*(t + 2)), Integer(0), lambda u: mpmath.log(u + 1)/((u + 1)*(u + 2)), [0, 1, 10]),
+        (log(2*t + 1)/((t + Rational(1, 2))*(t + 3)), Integer(0),
+         lambda u: mpmath.log(2*u + 1)/((u + half)*(u + 3)), [0, 1, 10]),
+        (log(t)**2/((t + 1)*(t + 2)), Integer(0), lambda u: mpmath.log(u)**2/((u + 1)*(u + 2)), [0, 1, 10]),
+        (log(t)/((t - 1)*(t + 2)), Integer(0), lambda u: mpmath.log(u)/((u - 1)*(u + 2)), [0, 0.5, 1, 2, 10]),
+        (log(t)/((t - 1)*(t + 2)), Integer(2), lambda u: mpmath.log(u)/((u - 1)*(u + 2)), [2, 10]),
+    ]
+    assert expand(definite_integral(cases[0][0], (t, 0, oo)) - pi**2/12) == 0
+    for f, lower, integrand, breaks in cases:
+        found = definite_integral(f, (t, lower, oo))
+        assert not found.has(Integral), (f, found)
+        with mpmath.workdps(30):
+            number = numeric_value(found, mpmath.mp.prec + 20)
+            assert number is not None, (f, found)
+            expected = mpmath.quad(integrand, breaks + [mpmath.inf])
+            assert abs(number - expected) < mpmath.mpf(10)**(-25), (f, found, number, expected)
+    F = log(t + 1)**2/2 - log(t + 1)*log(t + 2) - polylog(2, -t - 1)
+    assert one_sided_limit(F, t, oo, '-') == pi**2/6
+    # (complex coefficients, where a lower term chooses the side of a cut, are left to the limits)
+    assert one_sided_limit(polylog(2, -t), t, oo, '-') in (None, -oo)
+
+
+def test_logarithm_with_a_parameter_in_its_slope_over_a_linear_factor() -> None:
+    # the bug: log(a*t + 1)/(t + 1) over (0, 1) came back unevaluated
+    # after thirty-five seconds (with the case a = 0 alone): in the cell
+    # a < -1 the limits of the antiderivative log(s + 2)*log(t + 1) -
+    # polylog(2, (s + 1)*(t + 1)/(s + 2)) at the zero 1/(s + 1) of the
+    # logarithm, where the argument of the dilogarithm is 1, were not
+    # found in the time of a step, four times over, and the other cells
+    # were not reached
+    s = Symbol('s', positive=True)
+    F = log(s + 2)*log(t + 1) - polylog(2, (s*t + s + t + 1)/(s + 2))
+    for direction in ('+', '-'):
+        assert limit_at_point(F, t, 1/(s + 1), direction) == log(1 + 1/(s + 1))*log(s + 2) - pi**2/6
+    # a logarithm at its zero beside a factor which vanishes there
+    G = log(t)*log(1 + t) + polylog(2, -t)
+    assert limit_at_point(G, t, Integer(0), '+') == 0
+    assert limit_at_point(log(t)*log(2 + t), t, Integer(0), '+') is None
+    started = clock()
+    found = definite_integral(log(a*t + 1)/(t + 1), (t, 0, 1))
+    spent = (clock() - started)/settings.time_scale
+    assert isinstance(found, Piecewise), found
+    for point in (Integer(-3), Rational(-3, 2), Integer(-1), Rational(-1, 2), Rational(-1, 10), Integer(0),
+                  Rational(1, 10), Rational(1, 2), Integer(1), Rational(3, 2), Integer(3)):
+        number = _float(point)
+        breaks = [0, 1] if number >= -1 else [0, -1/number, 1]
+        expected = complex(mpmath.quad(lambda u: mpmath.log(number*u + 1)/(u + 1), breaks))
+        _close(_value_at(found, point), expected, (found, point))
+    assert settings.timeout is None or spent < settings.timeout/2, spent
