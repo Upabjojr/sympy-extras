@@ -4216,6 +4216,18 @@ remove public functions. Breaking changes are listed here when they happen.
   `limit(1 + exp(-x)*gamma(a), x, oo)` is no longer `1` but has the case
   `zoo` at the integers `a <= 0`.
 
+- **`limit_seq`: sums with a pole inside the range, more of them**.
+  `limit_seq(Sum(k/(n*(k - n + 1/3)), (k, 1, 2*n)), n)` was `None` (a
+  polynomial part in the partial fractions, now summed by the sums of the
+  powers): `2 + sqrt(3)*pi/3`. `limit_seq(Sum(cos(k/n)/(k - n/2 + 1/3),
+  (k, 1, n)), n)` was `None`: a summand `N(k)/(k - r)` whose numerator is
+  no rational function is `(N(k) - N(r))/(k - r)`, whose sums tend to an
+  integral of a continuous function, plus `N(r)/(k - r)`, the rational
+  case; it is `AccumBounds(-sqrt(3)*pi*cos(1/2) - 2*sin(1/2)*Si(1/2),
+  sqrt(3)*pi*cos(1/2)/3 - 2*sin(1/2)*Si(1/2))` (the two classes of `n`),
+  and `Sum(cos(k/n)/(k - n + 1/3), (k, 1, 2*n))` tends to `sqrt(3)*pi*
+  cos(1)/3 - 2*sin(1)*Si(1)`. A number times bounds plus a number is
+  returned as bounds.
 - **`limit_seq` returns within the time limit**. `limit_seq(sin(pi*n/2)*
   log(n)/n + cos(pi*n/2), n)` did not return within 100 s: it is
   `AccumBounds(-1, 1)` (the classes of `n` modulo 4). The cause was the

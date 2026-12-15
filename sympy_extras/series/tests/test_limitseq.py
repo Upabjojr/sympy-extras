@@ -934,3 +934,79 @@ def test_limit_of_a_sum_which_factors_and_expands_again() -> None:
     x = Symbol('x', positive=True)
     found = limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0)
     assert isinstance(found, CoreLimit)
+
+
+def test_rational_sums_with_a_pole_and_a_polynomial_part() -> None:
+    # limit_seq(Sum(k/(n*(k - n + 1/3)), (k, 1, 2*n)), n) was None: the partial fractions in k,
+    # 1/n + (n - 1/3)/(n*(k - n + 1/3)), have a polynomial part, which is summed by the sums of the powers
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    third, quarter = mpmath.mpf(1)/3, mpmath.mpf(1)/4
+
+    def number(e: Expr) -> mpmath.mpf:
+        value = numeric_value(e, 120)
+        assert value is not None
+        return value.real
+
+    with mpmath.workdps(30):
+        cases: list[tuple[Expr, Expr, Expr, Callable[[int, int], mpmath.mpf], int]] = [
+            (k/(n*(k - n + Rational(1, 3))), 2*n, 2 + sqrt(3)*pi/3, lambda j, size: j/(size*(j - size + third)), 2),
+            (k**2/(n**2*(k - n + Rational(1, 3))), 2*n, 4 + sqrt(3)*pi/3,
+             lambda j, size: mpmath.mpf(j)**2/(size**2*(j - size + third)), 2),
+            ((k + n)/(n*(k - 2*n + Rational(1, 4))), 3*n, 3 - 3*log(2) + 3*pi,
+             lambda j, size: (j + size)/(size*(j - 2*size + quarter)), 3),
+        ]
+        for term, upper, expected, value, width in cases:
+            found = limit_seq(Sum(term, (k, 1, upper)), n)
+            assert found is not None and abs(number(found) - number(expected)) < mpmath.mpf(10)**-25, term
+            errors = [abs(mpmath.fsum(value(j, size) for j in range(1, width*size + 1)) - number(expected))
+                      for size in (500, 4000)]
+            assert errors[1] < errors[0]/4 and errors[1] < 1e-3, (term, errors)
+    # a fractional slope: the classes of n
+    assert limit_seq(Sum(k/(n*(k - n/2 + Rational(1, 3))), (k, 1, n)), n) == \
+        accum_bounds(1 - sqrt(3)*pi/2, 1 + sqrt(3)*pi/6)
+    # the sum diverges with its polynomial part
+    assert limit_seq(Sum(k/(k - n + Rational(1, 3)), (k, 1, 2*n)), n) == oo
+
+
+def test_interior_pole_of_a_summand_which_is_no_rational_function() -> None:
+    # limit_seq(Sum(cos(k/n)/(k - n/2 + 1/3), (k, 1, n)), n) was None: the summand N(k)/(k - r) is
+    # (N(k) - N(r))/(k - r), whose sums tend to an integral, plus N(r)/(k - r), the sum of the rational
+    # case (the principal value and the position of the points, by the classes of n)
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.functions import Si
+    third, half = mpmath.mpf(1)/3, mpmath.mpf(1)/2
+
+    def number(e: Expr) -> mpmath.mpf:
+        value = numeric_value(e, 120)
+        assert value is not None
+        return value.real
+
+    def partial(term: Callable[[int, int], mpmath.mpf], last: int, size: int) -> mpmath.mpf:
+        return mpmath.fsum(term(j, size) for j in range(1, last + 1))
+
+    with mpmath.workdps(30):
+        # an integer slope: one limit
+        found = limit_seq(Sum(cos(k/n)/(k - n + Rational(1, 3)), (k, 1, 2*n)), n)
+        assert found is not None and (found - (sqrt(3)*pi*cos(1)/3 - 2*sin(1)*Si(1))).expand() == 0
+        errors = [abs(partial(lambda j, size: mpmath.cos(mpmath.mpf(j)/size)/(j - size + third), 2*size, size)
+                      - number(found)) for size in (500, 4000)]
+        assert errors[1] < errors[0]/4 and errors[1] < 1e-3
+        # the slope 1/2: the two classes of n; the slope 2/3: three
+        found = limit_seq(Sum(cos(k/n)/(k - n/2 + Rational(1, 3)), (k, 1, n)), n)
+        assert isinstance(found, AccumBounds)
+        principal = -2*sin(Rational(1, 2))*Si(Rational(1, 2))
+        assert abs(number(found.min) - number(principal - sqrt(3)*pi*cos(Rational(1, 2)))) < mpmath.mpf(10)**-25
+        assert abs(number(found.max) - number(principal + sqrt(3)*pi*cos(Rational(1, 2))/3)) < mpmath.mpf(10)**-25
+        for size, end in ((4000, found.max), (4001, found.min)):
+            value = partial(lambda j, total: mpmath.cos(mpmath.mpf(j)/total)/(j - mpmath.mpf(total)/2 + third), size, size)
+            assert abs(value - number(end)) < 2e-3, size
+        found = limit_seq(Sum(exp(k/n)/(3*k - 2*n + Rational(1, 2)), (k, 1, n)), n)
+        assert isinstance(found, AccumBounds)
+        values = [partial(lambda j, total: mpmath.exp(mpmath.mpf(j)/total)/(3*j - 2*total + half), size, size)
+                  for size in (6000, 6001, 6002)]
+        assert abs(max(values) - number(found.max)) < 2e-3 and abs(min(values) - number(found.min)) < 2e-3
+        assert number(found.min) + 1 < sorted(values)[1] < number(found.max) - 1
+    # a term of the sum is not defined for the even n (the pole at an integer): no limit
+    assert limit_seq(Sum(cos(k/n)/(k - n/2), (k, 1, n)), n) is None

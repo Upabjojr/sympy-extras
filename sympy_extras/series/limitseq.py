@@ -337,7 +337,9 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     if found is not None:
         return [found]
     closed = _polygamma_sum(f, k, lower, upper, n)
-    return None if closed is None else [_MovingSum(Integer(1), closed, True)]
+    if closed is not None:
+        return [_MovingSum(Integer(1), closed, True)]
+    return _interior_pole_sum(f, k, lower, upper, n)
 
 
 class _LinearRoot:
@@ -380,18 +382,27 @@ def _linear_root(term: Expr, k: Symbol, n: Symbol) -> Optional[_LinearRoot]:
     return _LinearRoot(numerator/(free*alpha**exponent.p), root[0], root[1], exponent.p)
 
 
-def _linear_roots(f: Expr, k: Symbol, n: Symbol) -> Optional[list[_LinearRoot]]:
-    """The summand as a sum of terms ``coefficient/(k - root)**order``
-    whose roots are ``slope*n + shift`` with real numbers; ``None`` when
-    it is not one (no rational function of ``k``, a polynomial part, a
-    factor of the denominator of a higher degree)."""
+class _PartialFractions:
+    """A rational summand as ``polynomial`` (in ``k``) plus the terms
+    ``roots``."""
+
+    def __init__(self, roots: list[_LinearRoot], polynomial: Expr) -> None:
+        self.roots: Final[list[_LinearRoot]] = roots
+        self.polynomial: Final[Expr] = polynomial
+
+
+def _partial_fractions(f: Expr, k: Symbol, n: Symbol) -> Optional[_PartialFractions]:
+    """The summand as a polynomial in ``k`` plus terms
+    ``coefficient/(k - root)**order`` whose roots are ``slope*n + shift``
+    with real numbers; ``None`` when it is not one (no rational function
+    of ``k``, a factor of the denominator of a higher degree)."""
     from sympy_extras.polys.partfrac import apart
     from sympy_extras.polys.polyerrors import BasePolynomialError
     if not f.has(k) or not f.is_rational_function(k):
         return None
     single = _linear_root(f, k, n)
     if single is not None:
-        return [single]
+        return _PartialFractions([single], Integer(0))
     try:
         parts = attempt(lambda: apart(f, k), settings.timeout, native=True)
     except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
@@ -399,12 +410,23 @@ def _linear_roots(f: Expr, k: Symbol, n: Symbol) -> Optional[list[_LinearRoot]]:
     if parts is None:
         return None
     found: list[_LinearRoot] = []
+    polynomial: list[Expr] = []
     for term in Add.make_args(parts):
+        if term.is_polynomial(k):
+            # (k/(n*(k - n + 1/3)) is 1/n + (n - 1/3)/(n*(k - n + 1/3)): the sum was not found)
+            polynomial.append(term)
+            continue
         root = _linear_root(term, k, n)
         if root is None:
             return None
         found.append(root)
-    return found
+    return _PartialFractions(found, add(*polynomial))
+
+
+def _linear_roots(f: Expr, k: Symbol, n: Symbol) -> Optional[list[_LinearRoot]]:
+    """The roots of :func:`_partial_fractions`, at least one."""
+    parts = _partial_fractions(f, k, n)
+    return None if parts is None or not parts.roots else parts.roots
 
 
 def _polygamma_at(order: int, argument: Expr, n: Symbol) -> Optional[Expr]:
@@ -485,14 +507,21 @@ def _polygamma_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> O
     is not defined (an integer root in the range), or the form is not
     this one."""
     from math import factorial
-    roots = _linear_roots(f, k, n)
+    from sympy_extras.concrete.expr_with_limits import sum_
+    parts = _partial_fractions(f, k, n)
     width = _real_linear(upper - lower, n)
-    if roots is None or width is None or width[0].is_positive is not True:
+    if parts is None or not parts.roots or width is None or width[0].is_positive is not True:
         return None
     if _real_linear(lower, n) is None:
         return None
     terms: list[Expr] = []
-    for root in roots:
+    if parts.polynomial != 0:
+        # the polynomial part by the sums of the powers
+        powers = _summed(sum_(parts.polynomial, (k, lower, upper)))
+        if _has_sum(powers):
+            return None
+        terms.append(powers)
+    for root in parts.roots:
         position = root.slope*n + root.shift
         above = _polygamma_at(root.order - 1, upper + 1 - position, n)
         below = _polygamma_at(root.order - 1, lower - position, n)
@@ -500,6 +529,109 @@ def _polygamma_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> O
             return None
         terms.append(root.coefficient*Integer((-1)**(root.order + 1))*(above - below)/Integer(factorial(root.order - 1)))
     return add(*terms)
+
+
+class _SimplePole:
+    """A summand ``numerator/(k - root)`` whose numerator is no rational
+    function of ``k``: ``root = slope*n + shift``."""
+
+    def __init__(self, numerator: Expr, slope: Expr, shift: Expr) -> None:
+        self.numerator: Final[Expr] = numerator
+        self.slope: Final[Expr] = slope
+        self.shift: Final[Expr] = shift
+
+
+def _simple_pole(f: Expr, k: Symbol, n: Symbol) -> Optional[_SimplePole]:
+    """The summand as ``N(k, n)/(k - root)`` when its denominator has
+    one factor with ``k``, linear, with a root ``slope*n + shift``, and
+    it is no rational function of ``k`` (those have their partial
+    fractions)."""
+    if not f.has(k) or f.is_rational_function(k):
+        return None
+    numerator, denominator = f.as_numer_denom()
+    free, dependent = denominator.as_independent(k, as_Add=False)
+    if not dependent.has(k):
+        return None
+    root = _linear_root(1/dependent, k, n)
+    if root is None or root.order != 1:
+        return None
+    return _SimplePole(numerator*root.coefficient/free, root.slope, root.shift)
+
+
+def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
+    """``Sum(N(k, n)/(k - r), (k, lower, upper))`` with ``r = slope*n +
+    shift`` strictly inside the range and ``N(n*x, n) = c(n)*g(x)`` with
+    ``g`` continuously differentiable on the interval ``[a, b]`` of the
+    points ``k/n``: the summand is
+
+    ``(N(k) - N(r))/(k - r) + N(r)/(k - r)``.
+
+    The first part is ``c(n)/n`` times the divided difference ``(g(x) -
+    g(y))/(x - y)`` at ``x = k/n``, ``y = r/n``, a continuous function of
+    both, so that its sums tend to the integral of ``(g(x) - g(slope))/(x
+    - slope)`` over ``[a, b]`` (taken on each side of ``slope``, where
+    the integrand has its removable singularity); the second is
+    ``N(r)`` times the sum of :func:`_polygamma_sum`, the principal
+    value and the term of the position of the points with respect to
+    the pole. ``Sum(cos(k/n)/(k - n + 1/3), (k, 1, 2*n))`` tends to
+    ``cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)``."""
+    from sympy_extras.assumptions.analysis import _continuous_on
+    from sympy_extras.sets.sets import interval
+    pole = _simple_pole(f, k, n)
+    if pole is None:
+        return None
+    shape = _riemann_shape(pole.numerator/n, k, lower, upper, n)
+    if shape is None or shape.g.free_symbols != {shape.x}:
+        return None
+    factor, g, x, a, b = shape.factor, shape.g, shape.x, shape.a, shape.b
+    slope = pole.slope
+    if (slope - a).is_positive is not True or (b - slope).is_positive is not True:
+        return None
+    # the points k/n lie in [a, b], or in a neighbourhood of it
+    inside = all(not margin.has(n) and margin.is_nonnegative is True
+                 for margin in ((lower - a*n).expand(), (b*n - upper).expand()))
+    margin_ = Integer(0) if inside else Rational(1, 1000)
+    domain = interval(a - margin_, b + margin_)
+    for function in (g, g.diff(x)):
+        if attempt(lambda: _continuous_on(function, x, domain), settings.timeout, native=True) is not True:
+            return None
+    root = slope*n + pole.shift
+    low, high = _real_linear(lower, n), _real_linear(upper, n)
+    if not isinstance(slope, Rational) or slope.q > _MAX_CLASSES or low is None or high is None \
+            or not isinstance(low[0], Integer) or not isinstance(high[0], Integer):
+        return None
+    at_the_pole = as_expr(pole.numerator.subs(k, root))
+    of_the_pole: _MovingSum
+    if slope.q == 1:
+        principal = _polygamma_sum(1/(k - root), k, lower, upper, n)
+        if principal is None:
+            return None
+        of_the_pole = _MovingSum(at_the_pole, principal, True)
+    else:
+        # a fractional slope: the position of the points with respect to the pole, and the limit of the
+        # sum of 1/(k - root), depend on the class of n modulo its denominator
+        index = Dummy('n', integer=True, positive=True)
+        limits: list[Expr] = []
+        for j in range(slope.q):
+            rule: dict[Basic, Basic] = {n: slope.q*index + j}
+            principal = _polygamma_sum(as_expr((1/(k - root))._xreplace_evaluated(rule)), k,
+                                       as_expr(lower._xreplace_evaluated(rule)), as_expr(upper._xreplace_evaluated(rule)),
+                                       index)
+            of_class = None if principal is None else _limit_inf(principal, index)
+            if of_class is None or not _is_real_number(of_class) or of_class.is_finite is not True:
+                return None
+            limits.append(of_class)
+        bounds = _bounds_of_the_classes(limits)
+        if bounds is None:
+            return None
+        of_the_pole = _MovingSum(at_the_pole, bounds)
+    difference = (as_expr(g.subs(x, x + slope)) - as_expr(g.subs(x, slope)))/x
+    difference = _collected_by_constants(_angle_sums_expanded(difference, x), x)
+    below = _riemann_value(_RiemannData(Integer(1), difference, x, a - slope, Integer(0), True))
+    above = _riemann_value(_RiemannData(Integer(1), difference, x, Integer(0), b - slope, True))
+    if below is None or above is None:
+        return None
+    return [_MovingSum(factor, (below + above).expand()), of_the_pole]
 
 
 def _classes_of_the_roots(e: Expr, n: Symbol) -> int:
@@ -1799,8 +1931,40 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
         if not expiry.expired(deadline):
             raise
         found = None
+    if found is not None and not isinstance(found, AccumBounds) and found.has(AccumBounds):
+        found = _combined_bounds(found)
     # (oo times the sign of a constant which is a zero that is not seen: no limit was found)
     return None if isinstance(found, NaN) else found
+
+
+def _combined_bounds(e: Expr) -> Expr:
+    """A sum of numbers and of numbers times bounds as bounds: ``cos(1/2)*
+    AccumBounds(-sqrt(3)*pi, sqrt(3)*pi/3) - 2*sin(1/2)*Si(1/2)`` stays a
+    sum when the sign of the factor is not known to the core; it is read
+    from its numerical value. ``e`` itself for another expression."""
+    low: list[Expr] = []
+    high: list[Expr] = []
+    for term in Add.make_args(e):
+        if not term.has(AccumBounds):
+            if not _is_real_number(term):
+                return e
+            low.append(term)
+            high.append(term)
+            continue
+        factors = Mul.make_args(term)
+        bounds = [factor for factor in factors if isinstance(factor, AccumBounds)]
+        coefficient = mul(*[factor for factor in factors if not isinstance(factor, AccumBounds)])
+        if len(bounds) != 1 or coefficient.has(AccumBounds) or not _is_real_number(coefficient):
+            return e
+        value = reliable_value(coefficient, 30)
+        if value is None or value.is_extended_real is not True or value.is_zero is not False:
+            return e
+        ends = (coefficient*bounds[0].min, coefficient*bounds[0].max)
+        if value.is_negative is True:
+            ends = (ends[1], ends[0])
+        low.append(ends[0])
+        high.append(ends[1])
+    return accum_bounds(add(*low), add(*high))
 
 
 def _limit_seq_of(e: Expr, n: Optional[Symbol], trials: int, depth: int) -> Optional[Expr]:
