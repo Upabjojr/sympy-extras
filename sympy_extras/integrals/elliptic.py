@@ -234,7 +234,8 @@ from ._ellipticfractions import (VARIES, Fractions, _coefficients, _expr, _facto
                                  constant_field, constant_signature, sign_on_interval)
 from .conditions import ConditionalValue, plain_symbols, with_symbol_facts
 
-__all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution']
+__all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution',
+           'quadratic_cube_root']
 
 _TRIGONOMETRIC = (Sin, Cos, Tan, Cot, Sec, Csc)
 
@@ -1381,6 +1382,9 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     _forget_functions()
     if f_.has(*_TRIGONOMETRIC):
         return _trigonometric(f_, x, a_, b_, assumptions)
+    scaled = _scaled_binomial(f_, x, a_, b_)
+    if scaled is not None:
+        f_, x, a_, b_ = scaled
     collector = _Exceptional()
     _EXCEPTIONAL.append(collector)
     try:
@@ -1395,6 +1399,124 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         # infinity by the substitution): the value holds off them
         return ConditionalValue(found.value, and_(found.condition, *collector.conditions))
     return found
+
+
+def quadratic_cube_root(value: Expr) -> Optional[Expr]:
+    """The real cube root ``u + v*sqrt(d)`` of ``value = p + q*sqrt(d)``
+    with rational ``p``, ``q`` (not zero), ``u``, ``v`` and a positive
+    integer ``d``; ``None`` when ``value`` is not of this form or has no
+    such root. The norm gives ``u**2 - d*v**2 = n`` with ``n**3 = p**2 -
+    d*q**2``, the rational part of the cube ``4*u**3 - 3*n*u = p``, a
+    cubic whose rational roots are tried, and its irrational part ``v =
+    q/(4*u**2 - n)``; the root found is checked by its cube.
+
+    >>> from sympy_extras.core import sqrt
+    >>> from sympy_extras.integrals.elliptic import quadratic_cube_root
+    >>> quadratic_cube_root(10 - 6*sqrt(3))
+    1 - sqrt(3)
+    >>> quadratic_cube_root(10 + 6*sqrt(3))
+    1 + sqrt(3)
+    >>> quadratic_cube_root(1 + sqrt(2)) is None
+    True
+    """
+    rational: Rational = Integer(0)
+    irrational: Optional[tuple[Rational, Integer]] = None
+    for term in expand(value).as_ordered_terms():
+        if isinstance(term, Rational):
+            rational = term
+            continue
+        coefficient, radical = term.as_coeff_Mul()
+        if irrational is not None or not isinstance(coefficient, Rational) or not isinstance(radical, Pow) \
+                or radical.exp != _HALF:
+            return None
+        base = radical.base
+        if not isinstance(base, Integer) or base.p <= 0:
+            return None
+        irrational = (coefficient, base)
+    if irrational is None or irrational[0] == 0:
+        return None
+    q, d = irrational
+    norm = rational**2 - d * q**2
+    n = _rational_cube_root(norm) if isinstance(norm, Rational) else None
+    if n is None:
+        return None
+    unknown = _fresh('u')
+    try:
+        candidates = roots(Poly(4 * unknown**3 - 3 * n * unknown - rational, unknown), multiple=True, filter='Q')
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return None
+    if not isinstance(candidates, list):
+        return None
+    for u in candidates:
+        if not isinstance(u, Rational) or 4 * u**2 - n == 0:
+            continue
+        found = u + q / (4 * u**2 - n) * sqrt(d)
+        if expand(found**3 - value) == 0:
+            return found
+    return None
+
+
+def _rational_cube_root(q: Rational) -> Optional[Rational]:
+    """The rational cube root of a rational number, when it has one."""
+    def integer_root(n: int) -> Optional[int]:
+        k = round(abs(n) ** (1.0 / 3.0))
+        for candidate in (k - 1, k, k + 1):
+            if candidate >= 0 and candidate**3 == abs(n):
+                return candidate if n >= 0 else -candidate
+        return None
+
+    numerator, denominator = integer_root(q.p), integer_root(q.q)
+    if numerator is None or denominator is None or denominator == 0:
+        return None
+    return Rational(numerator, denominator)
+
+
+def _scaled_binomial(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[tuple[Expr, Symbol, Expr, Expr]]:
+    """``Integral(f, (x, a, b))`` without parameters, for an ``f`` with
+    the half powers of one binomial cubic ``alpha*x**3 + beta`` whose
+    real root ``rho`` is ``u + v*sqrt(d)`` (:func:`quadratic_cube_root`
+    of ``-beta/alpha``, which is not rational), in the variable ``y =
+    x/|rho|``: the cubic is ``|rho|**3 * alpha*(y**3 - sign(rho))``, with
+    rational roots and factors, and ``sqrt(d)`` is a constant of the
+    rational part alone. The integrand, the variable and the ends of
+    the range; ``None`` for any other integral. (The bug: the values of
+    ``sqrt(t**3 - a)/(t + 2)**3`` over ``(1, oo)`` at ``a = 10 -
+    6*sqrt(3)`` and ``a = 10 + 6*sqrt(3)``, where the reduction in the
+    parameter sends the pole to infinity, were not found: the cubic has
+    no factor over the rational numbers, and its coefficients are not
+    rational.)"""
+    if f.free_symbols - {x} or a.free_symbols or b.free_symbols:
+        return None
+    nodes = [node for node in f.atoms(Pow)
+             if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2 and node.base.has(x)]
+    bases = {node.base for node in nodes}
+    if len(bases) != 1:
+        return None
+    (P,) = bases
+    coefficients = _coefficients(expand(P), x)
+    if coefficients is None or set(coefficients) != {0, 3}:
+        return None
+    alpha, beta = coefficients[3], coefficients[0]
+    cube = radsimp(-beta / alpha)
+    if isinstance(cube, Rational):
+        return None
+    rho = quadratic_cube_root(cube)
+    if rho is None:
+        return None
+    sign = _sign_of(rho, None)
+    if sign is None:
+        return None
+    size = rho if sign > 0 else -rho
+    y = _fresh('y')
+    rule: dict[Basic, Basic] = {}
+    for node in nodes:
+        rule[node] = size**(3 * node.exp) * pow(alpha * (y**3 - sign), node.exp)
+    rule[x] = size * y
+    g = _expr(f.xreplace(rule)) * size
+    ends: list[Expr] = []
+    for end in (a, b):
+        ends.append(end if isinstance(end, (Infinity, NegativeInfinity)) else radsimp(end / size))
+    return g, y, ends[0], ends[1]
 
 
 def _sign_of(value: Expr, assumptions: Assumptions) -> Optional[int]:

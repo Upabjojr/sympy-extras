@@ -1828,11 +1828,120 @@ class _ParameterCases(_Timed):
         # cases which are given do not)
         self.open_cells.extend(self._condition([state.index]) for state in self.states
                                if state.value is None and state.divergent is False)
-        pairs = [(value, self._condition(indices)) for value, indices in groups]
+        pairs: list[tuple[Expr, Boolean]] = []
+        for value, indices in groups:
+            condition = self._condition(indices)
+            exceptional = self._exceptional_points(value)
+            if exceptional:
+                # a value which holds off isolated points of its cells:
+                # the points leave the condition of the case and are
+                # cases of their own, before it, with the integral at
+                # the point (the unevaluated one when it is not found)
+                branch = value.args[0]
+                if isinstance(branch, ExprCondPair):
+                    value = branch.expr
+                condition = and_(condition, *[ne(self.p, point) for point in exceptional])
+                for point in exceptional:
+                    at_point = self._at_exceptional_point(point)
+                    if at_point is None:
+                        self.open_cells.append(eq(self.p, point))
+                    else:
+                        pairs.append((at_point, eq(self.p, point)))
+            pairs.append((value, condition))
         if len(pairs) == 1:
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+    def _exceptional_points(self, value: Expr) -> list[Expr]:
+        """The numbers ``c`` of a value which is the one branch of a
+        ``Piecewise`` under conditions ``Ne(p, c)`` alone (a value of
+        Legendre's reduction which holds off isolated points of its
+        cell); none for any other value."""
+        if not _off_isolated_points(value):
+            return []
+        branch = value.args[0]
+        if not isinstance(branch, ExprCondPair):
+            return []
+        points: list[Expr] = []
+        for part in And.make_args(branch.cond):
+            if not isinstance(part, Ne):
+                return []
+            point = part.rhs if part.lhs == self.p else part.lhs
+            if (part.lhs != self.p and part.rhs != self.p) or point.free_symbols:
+                return []
+            points.append(point)
+        return points
+
+    def _singular_numbers(self, point: Expr) -> Optional[tuple[list[Expr], list[Expr]]]:
+        """The real zeros of the polynomials of the line at the number
+        ``point`` of the parameter (not a rational one: their
+        coefficients are algebraic numbers) in the closed range and
+        strictly inside it, as numbers of thirty digits for the nodes
+        of a quadrature; ``None`` when they are not found, a polynomial
+        vanishes, or a zero is not told from an end of the range."""
+        lo, hi = _mpf(self.a), _mpf(self.b)
+        if lo is None or hi is None:
+            return None
+        points: list[Expr] = []
+        with working_digits(40):
+            for polynomial in self.line.polynomials:
+                u = _xr(polynomial, {self.q: point})
+                if not u.has(self.x):
+                    if u == 0:
+                        return None
+                    continue
+                by_power = _coefficients(u, self.x)
+                if by_power is None:
+                    return None
+                # (the leading coefficient first)
+                coefficients = [numeric_value(c, mpmath.mp.prec) for c in reversed(by_power)]
+                numbers: list[mpmath.mpc] = [c for c in coefficients if c is not None]
+                if len(numbers) != len(coefficients) or not numbers or numbers[0] == 0:
+                    return None
+                try:
+                    zeros = mpmath.polyroots(numbers, maxsteps=200, extraprec=200)
+                except (mpmath.libmp.NoConvergence, ValueError, ZeroDivisionError):
+                    return None
+                for zero in zeros:
+                    if abs(mpmath.im(zero)) > mpmath.mpf('1e-25') * (1 + abs(zero)):
+                        continue
+                    real = mpmath.mpf(mpmath.re(zero))
+                    if any(abs(real - end) < mpmath.mpf('1e-20') * (1 + abs(real)) for end in (lo, hi)
+                           if mpmath.isfinite(end)):
+                        return None
+                    points.append(_number_of(mpmath.mpc(real)))
+        return _points_in_range(points, self.a, self.b)
+
+    def _at_exceptional_point(self, point: Expr) -> Optional[Expr]:
+        """The integral at an isolated value ``point`` of the parameter
+        at which the value of its cell is not defined, by the methods on
+        the integral at that number (an eighth of the time limit,
+        whatever the cells took), confirmed by the quadrature there;
+        ``None`` when it is not found (the bug: ``sqrt(t**3 - a)/(t +
+        2)**3`` over ``(1, oo)`` had no value at ``a = 10 - 6*sqrt(3)``
+        and ``a = 10 + 6*sqrt(3)``, which the conditions of two cases
+        left out inside their values)."""
+        g = self._at(self.f, point)
+        if g.has(nan, zoo):
+            return None
+        self._grant(8)
+        direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
+        if direct is None or direct.condition is not true or is_unevaluated(direct.value):
+            return None
+        self._grant(16)
+        located = self._singular_numbers(point)
+        if located is None:
+            return None
+        closed, inside = located
+        value = direct.value
+        nothing: dict[Symbol, Expr] = {}
+
+        def confirmed() -> bool:
+            expected = _quadrature(g, self.x, self.a, self.b, inside, bool(closed))
+            return expected is not None and _agrees(value, expected, nothing) is True
+
+        return value if self._attempt(confirmed) is True else None
 
 
 def _rational_cube_root(q: Expr) -> Optional[Rational]:

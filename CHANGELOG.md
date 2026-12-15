@@ -4160,6 +4160,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` has its values at `a = 10
+  - 6*sqrt(3)` and `a = 10 + 6*sqrt(3)`**, where the reduction in `a`
+  sends the pole `-2` to infinity: the two cases held `Piecewise((v,
+  Ne(a, 10 - 6*sqrt(3))))` and the integral had no value at the points.
+  A value which holds off isolated points of its cell now leaves them
+  out in the condition of its case, and each point is a case of its own
+  before it (`Eq(a, 10 - 6*sqrt(3))`), with the integral computed at
+  that number and confirmed by the quadrature there (the unevaluated
+  integral when it is not found). For that, `elliptic_integral` reduces
+  a cubic `x**3 - c` whose constant is the cube of `u + v*sqrt(d)`
+  (new `elliptic.quadratic_cube_root`: `10 - 6*sqrt(3) = (1 -
+  sqrt(3))**3`), in the variable `x/|root|`, where the cubic is `y**3 -
+  1` or `y**3 + 1`; these integrals had no reduction.
+- The check of a value against a quadrature is cheaper (a seventh of the
+  operations fewer on the cases of the integral above): `reliable_form` looks
+  at each different subexpression once, and a `Piecewise` is substituted
+  with the shared subexpressions, its cases which the conditions rule
+  out left alone. With the checks taken up again, the case `a > 1` of
+  the integral above is found at half the speed of the machine which
+  lost it.
 - **`definite_integral`: the cases of a parameter no longer depend
   silently on the load of the machine.** A cell of the line (or a region
   of the space) of the parameters whose check against the quadrature ran

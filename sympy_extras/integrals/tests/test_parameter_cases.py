@@ -479,6 +479,7 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     # machine this was written on (whatever the scale of the session)
     # every cell and every cut of the line is a case, with its value or
     # with the unevaluated integral, and every value given is right
+    from sympy_extras.core import Ne
     from sympy_extras.core import sqrt as sqrt_
     from sympy_extras.core.cache import clear_cache
     from sympy_extras.settings import configure
@@ -493,10 +494,20 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     assert isinstance(slow, Piecewise)
     conditions = [pair.cond for pair in slow.args]
     cells = [a < -8, eq(a, -8), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1), eq(a, 1), a > 1]
-    assert set(conditions) == set(cells) | {true}, conditions
+    # (the two isolated points at which the values of the cells -8 < a < 0
+    # and a > 1 do not hold are cases when, and only when, their cells
+    # have their values)
+    low, high = 10 - 6*sqrt_(3), 10 + 6*sqrt_(3)
+    assert set(cells) | {true} <= set(conditions) <= set(cells) | {true, eq(a, low), eq(a, high)}, conditions
+    assert len(set(conditions)) == len(conditions)
     assert conditions[-1] is true and isinstance(slow.args[-1].expr, Integral)
+    assert not slow.atoms(Ne)
+    by_condition = {pair.cond: pair.expr for pair in slow.args}
+    for point, cell in ((low, cells[2]), (high, cells[6])):
+        assert (eq(a, point) in by_condition) is (not isinstance(by_condition[cell], Integral)), conditions
     samples = {cells[0]: Integer(-27), cells[1]: Integer(-8), cells[2]: Integer(-4), cells[3]: Integer(0),
-               cells[4]: Rational(1, 2), cells[5]: Integer(1), cells[6]: Integer(8)}
+               cells[4]: Rational(1, 2), cells[5]: Integer(1), cells[6]: Integer(8),
+               eq(a, low): low, eq(a, high): high}
     valued = 0
     for pair in slow.args[:-1]:
         if isinstance(pair.expr, Integral):
@@ -504,14 +515,16 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
             continue
         valued += 1
         number = samples[pair.cond]
-        c = _float(number)
-        root = mpmath.cbrt(c) if c > 1 else mpmath.mpf(1)
-        nodes = sorted({mpmath.mpf(1), root, root + 20, root + 300}) + [mpmath.inf]
-        with mpmath.workdps(30):
-            expected = complex(mpmath.quad(lambda u: mpmath.sqrt(mpmath.mpc(u**3 - c))/(u + 2)**3, nodes))
-        at = pair.expr.subs(a, number)
-        found = numeric_value(at, 80)
-        assert found is not None and abs(complex(found) - expected) < 1e-8*(1 + abs(expected)), (number, found)
+        with mpmath.workdps(40):
+            exact = numeric_value(number, 200)
+            assert exact is not None
+            c = mpmath.mpf(exact.real)
+            # (in w = 1/sqrt(u), where the integrand is analytic at the
+            # infinite end w = 0; a node at the root of the cubic in the range)
+            nodes = [mpmath.mpf(0)] + ([1/mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]
+            expected = mpmath.quad(lambda w: 2*mpmath.sqrt(mpmath.mpc(w**-6 - c))/(w**-2 + 2)**3/w**3, nodes)
+            found = numeric_value(pair.expr.subs(a, number), 200)
+            assert found is not None and abs(found - expected) < mpmath.mpf(10)**(-30), (number, found, expected)
     assert valued >= 1
 
 

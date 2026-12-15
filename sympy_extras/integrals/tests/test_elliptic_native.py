@@ -11,7 +11,8 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import elliptic_e, elliptic_f, elliptic_k, elliptic_pi, sin
 from sympy_extras.integrals._ellipticfractions import constant_field
-from sympy_extras.integrals.elliptic import Reduction, elliptic_integral, legendre_reduction, radicand, real_roots
+from sympy_extras.integrals.elliptic import (Reduction, elliptic_integral, legendre_reduction, quadratic_cube_root,
+                                             radicand, real_roots)
 from sympy_extras.polys.cad.indexedroot import IndexedRoot
 
 x, theta = Symbol('x'), Symbol('theta')
@@ -259,3 +260,48 @@ def test_third_kind_beyond_its_pole() -> None:
                                float(lower.p) / lower.q, 1)
         value = _value(found)
         assert value.imag == 0 and abs(value.real - expected) < 1e-10, (n, m, value, expected)
+
+
+def test_binomial_cubic_with_a_quadratic_irrational_root() -> None:
+    # the bug: sqrt(x**3 - 10 + 6*sqrt(3))/(x + 2)**3 over (1, oo) had no reduction (nor had the
+    # integral at 10 + 6*sqrt(3)): the cubic has no factor over the rational numbers, its
+    # coefficients are not rational, and its real root 1 - sqrt(3) was not found. These are the
+    # values of the integral with the parameter a under the root at the two points where the
+    # reduction in a sends the pole -2 to infinity. In the variable x/|root| the cubic is
+    # y**3 + 1 (y**3 - 1), and sqrt(3) is a constant of the rational part
+    assert quadratic_cube_root(10 - 6*sqrt(3)) == 1 - sqrt(3)
+    assert quadratic_cube_root(10 + 6*sqrt(3)) == 1 + sqrt(3)
+    assert quadratic_cube_root(-7 - 5*sqrt(2)) == -1 - sqrt(2)
+    assert quadratic_cube_root(Rational(5, 4) - 3*sqrt(3)/4) == Rational(1, 2) - sqrt(3)/2
+    # (no such root: the norm is not a cube, the number is rational, or not of the form)
+    assert quadratic_cube_root(1 + sqrt(2)) is None
+    assert quadratic_cube_root(Integer(8)) is None
+    assert quadratic_cube_root(sqrt(2) + sqrt(3)) is None
+    assert quadratic_cube_root(1 + k*sqrt(2)) is None
+    for constant in (10 - 6*sqrt(3), 10 + 6*sqrt(3), -7 - 5*sqrt(2)):
+        for f, lower in ((sqrt(x**3 - constant)/(x + 2)**3, Integer(1)), (1/sqrt(x**3 - constant), Integer(6)),
+                         (x/((x + 1)*sqrt(x**3 - constant)), Integer(6))):
+            found = elliptic_integral(f, x, lower, oo)
+            assert found is not None and found.condition is true, (constant, f)
+            with mpmath.workdps(40):
+                number = numeric_value(constant, 200)
+                assert number is not None
+                c = mpmath.mpf(number.real)
+                root = mpmath.cbrt(c) if c > 0 else -mpmath.cbrt(-c)
+                start = mpmath.mpf(lower.p)
+                # (in w = 1/sqrt(u), where the integrand is analytic at the infinite end w = 0; a node
+                # at the root of the cubic when it is in the range)
+                nodes = [mpmath.mpf(0)] + ([1/mpmath.sqrt(root)] if root > start else []) + [1/mpmath.sqrt(start)]
+                if f.has(x + 2):
+                    expected = mpmath.quad(lambda w: 2*mpmath.sqrt(mpmath.mpc(w**-6 - c))/(w**-2 + 2)**3/w**3, nodes)
+                elif f.has(x + 1):
+                    expected = mpmath.quad(lambda w: 2*w**-2/((w**-2 + 1)*mpmath.sqrt(mpmath.mpc(w**-6 - c)))/w**3,
+                                           nodes)
+                else:
+                    expected = mpmath.quad(lambda w: 2/mpmath.sqrt(mpmath.mpc(w**-6 - c))/w**3, nodes)
+                value = numeric_value(found.value, 200)
+                assert value is not None and abs(value - expected) < mpmath.mpf(10)**(-30), \
+                    (constant, f, value, expected)
+    # (a rational constant is left to the reduction of the numeric factors, as before)
+    rational = elliptic_integral(1/sqrt(x**3 - 2), x, Integer(2), oo)
+    assert rational is not None
