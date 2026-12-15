@@ -37,7 +37,7 @@ from __future__ import annotations
 
 from typing import Final, Optional
 
-from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
+from sympy_extras.core.basic import Basic, NodePrinter, NonRealComparison, ReplacementRule
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
@@ -97,7 +97,12 @@ class ConditionSet(Set):
             return new
         if old in self.symbols and not isinstance(new, Symbol):
             return self  # a bound symbol is not replaced by a value
-        condition = self._condition._subs(old, new)
+        # (a condition which is an inequality between numbers which are not real there, b < -sqrt(a) of a
+        # cylindrical case at a = -1, holds at no value of the unknown: the substitution raised TypeError)
+        try:
+            condition = self._condition._subs(old, new)
+        except NonRealComparison:
+            return EmptySet
         if condition is false:
             return EmptySet
         return self._evaluated((self._sym._subs(old, new), condition, self._base_set._subs(old, new)))
@@ -105,7 +110,10 @@ class ConditionSet(Set):
     def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
         if self in rule:
             return rule[self]
-        condition = self._condition._xreplace_evaluated(rule)
+        try:
+            condition = self._condition._xreplace_evaluated(rule)
+        except NonRealComparison:
+            return EmptySet
         if condition is false:
             return EmptySet
         return self._evaluated((self._sym._xreplace_evaluated(rule), condition,

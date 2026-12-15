@@ -4160,6 +4160,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **A condition substituted where its inequalities compare numbers which
+  are not real.** `solve(x**2 - a, x, x > b, domain=Reals,
+  cases=True).subs({a: -1, b: 0})` raised `TypeError('invalid comparison
+  of non-real -I')`: the cylindrical case `(a >= 0) & (b < -sqrt(a))` was
+  substituted member by member. A member which becomes false decides a
+  conjunction (a true one a disjunction) whatever the others become
+  (`LatticeOp._subs`, the order of the members does not matter, where
+  SymPy's `And._eval_subs` depends on it), and a `ConditionSet` whose
+  condition is an inequality between numbers which are not real at the
+  values given is the empty set. The error is the subclass
+  `core.basic.NonRealComparison` of `TypeError`; a relation alone
+  raises it as before.
 - **Kummer functions with a moving lower parameter and an argument which
   tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
   `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are

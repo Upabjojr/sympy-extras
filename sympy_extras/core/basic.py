@@ -39,7 +39,7 @@ from .sorting import ArgsKey, ClassKey, CompareItem, CompareKey, SortKey, class_
 
 __all__ = ['Basic', 'Atom', 'preorder_traversal', 'SubsValue', 'SubsMapping', 'SubsRules',
     'SubsArg', 'ReplacementRule', 'NodePrinter', 'TextSink', 'MatchDict', 'Query', 'Replacement',
-    'register_singleton', 'ForeignPrint', 'PrintSetting']
+    'register_singleton', 'ForeignPrint', 'PrintSetting', 'NonRealComparison']
 
 #: a type pattern for :meth:`Basic.atoms` and :meth:`Basic.has`
 TypePattern = type['Basic']
@@ -143,6 +143,13 @@ RefineArg = Union['Boolean', bool]
 def _as_boolean(b: object) -> 'Boolean':
     from .logic import to_boolean
     return to_boolean(b)
+
+
+class NonRealComparison(TypeError):
+    """The ``TypeError`` of an inequality between numbers which are not
+    real (``I > 1``), as SymPy raises it; a class of its own for the
+    connectives and the sets, which read such a relation as one which
+    does not hold where another argument decides them."""
 
 
 class Basic:

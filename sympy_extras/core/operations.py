@@ -15,9 +15,9 @@ References
 """
 from __future__ import annotations
 
-from typing import ClassVar, Final, Iterable
+from typing import ClassVar, Final, Iterable, Optional
 
-from .basic import Basic
+from .basic import Basic, NonRealComparison, ReplacementRule
 from .expr import Expr, ExprLike, to_expr
 
 __all__ = ['AssocOp', 'LatticeOp']
@@ -104,6 +104,49 @@ class LatticeOp(Basic):
     def _hashable_content(self) -> tuple[Basic, ...]:
         from .sorting import ordered
         return tuple(ordered(set(self._args)))
+
+    def _subs(self, old: Basic, new: Basic) -> Basic:
+        if self == old:
+            return new
+        return self._decided_first([a for a in self._args], old, new, None)
+
+    def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
+        if self in rule:
+            return rule[self]
+        return self._decided_first([a for a in self._args], None, None, rule)
+
+    def _decided_first(self, items: list[Basic], old: Optional[Basic], new: Optional[Basic],
+                       rule: Optional[ReplacementRule]) -> Basic:
+        """The node after a substitution in its arguments (``old`` by
+        ``new``, or the ``rule`` of ``xreplace``), an argument which
+        becomes the zero deciding the result whatever the others become:
+        ``(a >= 0) & (b < -sqrt(a))`` is ``False`` at ``a = -1``, where
+        the second relation alone is an invalid comparison of numbers
+        which are not real (it raised ``TypeError`` here; SymPy's
+        ``And._eval_subs`` returns ``False`` when the false argument
+        happens to come first). The error is raised when no argument
+        decides."""
+        args: list[Basic] = []
+        error: Optional[NonRealComparison] = None
+        for a in items:
+            try:
+                if rule is not None:
+                    replaced = a._xreplace_evaluated(rule)
+                elif old is not None and new is not None:
+                    replaced = a._subs(old, new)
+                else:
+                    replaced = a
+            except NonRealComparison as raised:
+                error = raised
+                continue
+            if replaced == self.zero:
+                return self.zero
+            args.append(replaced)
+        if error is not None:
+            raise error
+        if all(a is b for a, b in zip(args, self._args)):
+            return self
+        return self._evaluated(tuple(args))
 
     @classmethod
     def make_args(cls, expr: Basic) -> tuple[Basic, ...]:

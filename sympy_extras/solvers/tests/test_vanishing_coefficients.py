@@ -187,6 +187,19 @@ def test_the_cases_read_the_parameter_of_a_statement() -> None:
     _check(found, a, b, lambda u, v: (-u, Fraction(0), Fraction(1)), '>', lambda u, v: v, nonnegative)
 
 
+def test_the_cylindrical_cases_are_substituted_outside_their_cylinder() -> None:
+    # solve(x**2 - a, x, x > b, domain=Reals, cases=True).subs({a: -1, b: 0}) raised TypeError('invalid
+    # comparison of non-real -I') from the condition b < -sqrt(a) beside a >= 0: there is no solution
+    found = solve(x**2 - a, x, x > b, domain=Reals, cases=True)
+    _check(found, a, b, lambda u, v: (-u, Fraction(0), Fraction(1)), '>', lambda u, v: v)
+    for u in (-4, -1, Fraction(-1, 2)):
+        for v in (-3, 0, 2):
+            assert isinstance(found.subs({a: _rational(Fraction(u)), b: _rational(Fraction(v))}), EmptySetClass)
+    found = solve(x**2 > a, x, x < b, domain=Reals, cases=True)
+    assert found.subs({a: Integer(-1), b: Integer(2)}) == interval(-oo, 2, True, True)
+    assert found.subs({a: Integer(4), b: Integer(3)}) == union(interval(-oo, -2, True, True), interval(2, 3, True, True))
+
+
 def test_a_solution_at_every_value_of_the_parameters_is_under_no_condition() -> None:
     # solve(a*x**2 - x, x, domain=Reals) was Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, Ne(a, 0),
     # {0}), ConditionSet(x, Ne(a, 0), {1/a})) with the case of the vanishing coefficient: 0 is a solution
