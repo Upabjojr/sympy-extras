@@ -156,7 +156,13 @@ class ConditionSet(Set):
         base_cond = decided if decided is true or decided is false else Contains(other, self._base_set)
         if base_cond is false:
             return false
-        return and_(base_cond, to_boolean(self._condition.subs(self._sym, other)))
+        # (an inequality holds between real numbers: ConditionSet(x, x > 1, Complexes) does not contain
+        # I, where SymPy raises TypeError)
+        try:
+            holds = to_boolean(self._condition.subs(self._sym, other))
+        except NonRealComparison:
+            return false
+        return and_(base_cond, holds)
 
     # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.as_relational
     def as_relational(self, x: Expr) -> Boolean:

@@ -1158,8 +1158,28 @@ def _decided_condition(with_real: Boolean, condition: Boolean, facts: Facts,
     return _evaluate(normalize(condition), facts)
 
 
+def _without_unreal_values(formula: Boolean, x: Symbol) -> Boolean:
+    """A formula in a real unknown without its equations and inequations
+    between the unknown and a number which is not real: ``Eq(x, I)`` is
+    false and ``Ne(x - 4 - I, 0)`` true (``solve((x > 1) & Ne(x, I), x,
+    domain=Reals)`` was ``ConditionSet(x, Ne(x, I), Interval.open(1,
+    oo))``)."""
+    rule: dict[Basic, Basic] = {}
+    for atom in formula.atoms(Eq, Ne):
+        if not isinstance(atom, (Eq, Ne)):
+            continue
+        difference = as_expr(atom.lhs - atom.rhs)
+        for value in (as_expr(difference - x), as_expr(difference + x)):
+            # (x - c or c - x)
+            if not value.free_symbols and value.is_real is False and value.is_finite is True:
+                rule[atom] = true if isinstance(atom, Ne) else false
+    return to_boolean(formula._xreplace_evaluated(rule)) if rule else formula
+
+
 def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
     dom = _domain_set(facts, [x], domain)
+    if isinstance(dom, RealsClass):
+        formula = _without_unreal_values(formula, x)
     # the membership in the domain is handled by the solvers themselves
     on_x = and_(*[c for c in facts.conjuncts if x in c.free_symbols
                   and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == dom)])
@@ -2045,7 +2065,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         ``Interval.open(-1, 1)``, as SymPy's ``solve`` has it), and the
         cases of a parameter which is not known to be real say that it is
         (``ConditionSet(x, Eq(im(a), 0) & (re(a) > 0),
-        Interval.open(-sqrt(a), sqrt(a)))`` for ``x**2 < a``).
+        Interval.open(-sqrt(a), sqrt(a)))`` for ``x**2 < a``); the
+        alternatives of a disjunction are solved one by one, those
+        without an inequality over the complex numbers (``Union({I},
+        Interval.open(1, oo))`` for ``(x > 1) | Eq(x, I)``).
     cases : bool
         Whether the values of the parameters are discussed, as
         Mathematica's ``Reduce`` does, for a system of polynomial
@@ -2188,6 +2211,9 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             over_reals = _inequality_over_the_reals(formula, x, facts, statements, assumptions)
             if over_reals is not None:
                 return over_reals
+            by_disjuncts = _by_disjuncts(formula, x, facts, assumptions)
+            if by_disjuncts is not None:
+                return by_disjuncts
         by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
         if by_cases is not None:
             return _respecting_flags(by_cases, unknowns, facts)
@@ -2208,6 +2234,34 @@ def _makes_real(formula: Boolean, x: Symbol) -> bool:
     if isinstance(formula, Or):
         return all(isinstance(c, Boolean) and _makes_real(c, x) for c in formula.args)
     return False
+
+
+#: the largest number of disjuncts of a formula which is solved disjunct by disjunct
+_MAX_DISJUNCTS = 16
+
+
+def _by_disjuncts(formula: Boolean, x: Symbol, facts: Facts, assumptions: Assumptions) -> Optional[Set]:
+    """The solutions of a formula with a disjunction in which some
+    alternatives only make the unknown real (an inequality in it), where
+    no domain is given: the union of the solutions of the alternatives of
+    its disjunctive normal form, each over the reals where it has an
+    inequality in the unknown and over the complex numbers otherwise.
+    ``solve((x > 1) | Eq(x, 0), x)`` was ``Union(ConditionSet(x, x > 1,
+    Complexes), {0})`` and is ``Union(Interval.open(1, oo), {0})``;
+    ``solve((x > 1) | Eq(x, I), x)`` raised ``TypeError`` (the union
+    asked the condition ``x > 1`` at ``I``) and is the ray beside
+    ``{I}``. ``None`` for a formula without such a disjunction, or for
+    an unknown which the facts make real."""
+    if x in facts.real or not any(isinstance(atom, (Gt, Ge, Lt, Le)) and x in _real_variables(atom)
+                                  for atom in formula.atoms(Relational)):
+        return None
+    if not formula.has(Or):
+        return None
+    from sympy_extras.logic.boolalg import to_dnf
+    alternatives = to_dnf(formula)
+    if not isinstance(alternatives, Or) or len(alternatives.args) > _MAX_DISJUNCTS:
+        return None
+    return union(*[solve(alternative, x, assumptions) for alternative in alternatives.args])
 
 
 def _inequality_over_the_reals(formula: Boolean, x: Symbol, facts: Facts, statements: Sequence[Boolean],

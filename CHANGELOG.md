@@ -4160,6 +4160,24 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`solve` of a disjunction of an inequality and an equation, without a
+  domain.** `solve((x > 1) | Eq(x, I), x)` raised `TypeError('invalid
+  comparison of non-real I')` (the union asked the set of the inequality
+  whether it contains `I`), and `solve((x > 1) | Eq(x, 0), x)` was
+  `Union(ConditionSet(x, x > 1, Complexes), {0})`. A formula with a
+  disjunction in which some alternatives only have an inequality in the
+  unknown is solved by the alternatives of its disjunctive normal form,
+  each over the reals where it has an inequality and over the complex
+  numbers otherwise: `Union({I}, Interval.open(1, oo))`, `Union({0},
+  Interval.open(1, oo))`, `{2, -I}` for `((x > 1) | Eq(x**2 + 1, 0)) &
+  (Eq(x**2, 4) | Eq(x, -I))`. `ConditionSet(x, x > 1,
+  Complexes).contains(I)` is `False` (it raised: an inequality holds
+  between real numbers), and an equation or inequation between a real
+  unknown and a number which is not real is decided (`solve((x > 1) &
+  Ne(x, I), x, domain=Reals)` was `ConditionSet(x, Ne(x, I),
+  Interval.open(1, oo))`). Checked on 756 random formulas and values of
+  a parameter against SymPy's `solveset`, alternative by alternative:
+  no disagreement (`solvers/tests/test_inequalities_without_a_domain.py`).
 - **A condition substituted where its inequalities compare numbers which
   are not real.** `solve(x**2 - a, x, x > b, domain=Reals,
   cases=True).subs({a: -1, b: 0})` raised `TypeError('invalid comparison

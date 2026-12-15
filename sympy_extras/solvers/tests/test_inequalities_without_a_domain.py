@@ -20,15 +20,15 @@ from fractions import Fraction
 from typing import Callable
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
+from sympy_extras.core import I, Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, and_
+from sympy_extras.core.logic import Boolean, and_, or_
 from sympy_extras.core.relational import Ne, eq
 from sympy_extras.functions import Abs, Im, Re
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.fancysets import ComplexesClass
-from sympy_extras.sets.sets import EmptySetClass, RealsClass, Set, finite_set, interval
+from sympy_extras.sets.sets import EmptySetClass, RealsClass, Set, finite_set, interval, union
 from sympy_extras.solvers.tests._grid import members
 
 x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
@@ -132,3 +132,44 @@ def test_formulas_which_do_not_make_the_unknown_real_are_left() -> None:
     # an equation beside the inequality in a conjunction: real solutions
     assert solve(and_(eq(x**2, 4), x > 0), x) == finite_set(2)
     assert solve(and_(Ne(x, 0), x**2 < 1), x) == solve(and_(Ne(x, 0), x**2 < 1), x, domain=Reals)
+
+
+def test_a_set_whose_condition_is_an_inequality_does_not_contain_a_number_which_is_not_real() -> None:
+    # ConditionSet(x, x > 1, Complexes).contains(I) raised TypeError('invalid comparison of non-real I'),
+    # and so did solve((x > 1) | Eq(x, I), x), whose union asked it
+    from sympy_extras.core.logic import false, true
+    from sympy_extras.sets import Complexes
+    assert condition_set(x, x > 1, Complexes).contains(I) is false
+    assert condition_set(x, x > 1, Complexes).contains(Integer(2)) is true
+    found = solve(or_(x > 1, eq(x, I)), x)
+    assert found == union(interval(1, oo, True, True), finite_set(I))
+
+
+def test_a_disjunction_of_an_inequality_and_an_equation() -> None:
+    # solve((x > 1) | Eq(x, 0), x) was Union(ConditionSet(x, x > 1, Complexes), {0}): the alternative with
+    # an inequality is solved over the reals, the other one over the complex numbers
+    ray = interval(1, oo, True, True)
+    assert solve(or_(x > 1, eq(x, 0)), x) == union(ray, finite_set(0))
+    assert solve(or_(x > 1, eq(x**2 + 1, 0)), x) == union(ray, finite_set(I, -I))
+    assert solve(or_(x**2 > 1, eq(x, 0), eq(x, 5)), x) == union(interval(-oo, -1, True, True), ray, finite_set(0))
+    # a conjunction over the disjunction: by the alternatives of the disjunctive normal form
+    assert solve(and_(or_(x > 1, eq(x**2 + 1, 0)), Ne(x, I)), x) == union(ray, finite_set(-I))
+    assert solve(and_(or_(x > 1, eq(x**2 + 1, 0)), or_(eq(x**2, 4), eq(x, -I))), x) == finite_set(2, -I)
+    assert solve([or_(x > 1, eq(x, I)), Ne(x, 2)], x) == union(
+        interval(1, 2, True, True), interval(2, oo, True, True), finite_set(I))
+    # (the roots of the equation which are real numbers of the other alternative are no points apart)
+    assert solve(or_(x**2 < 4, and_(eq(x**4, 16), Ne(x, 2*I))), x) == union(interval(-2, 2), finite_set(-2*I))
+    # an inequation of a number which is not real says nothing of a real unknown
+    # (was ConditionSet(x, Ne(x, I), Interval.open(1, oo)))
+    assert solve(and_(x > 1, Ne(x, I)), x, domain=Reals) == ray
+    assert solve(and_(x > 1, Ne(x - 4 - I, 0)), x) == ray
+    assert isinstance(solve(and_(x > 1, eq(x, I)), x, domain=Reals), EmptySetClass)
+    # with a statement on the unknown, and over the reals: no point which is not real
+    assert solve(or_(x > 1, eq(x**2, -4)), x, x < 5) == interval(1, 5, True, True)
+    assert solve(or_(x > 1, eq(x**2, -4)), x, domain=Reals) == ray
+    assert solve(or_(x > 1, eq(x**2, -4)), x, Ne(x, 2*I)) == union(ray, finite_set(-2*I))
+    # with a parameter: the real cases beside the complex roots
+    found = solve(or_(x > a, eq(x**2, a)), x)
+    assert found.subs(a, 4) == union(interval(4, oo, True, True), finite_set(-2, 2))
+    assert found.subs(a, -4) == union(interval(-4, oo, True, True), finite_set(-2*I, 2*I))
+    assert found.subs(a, 2*I) == finite_set(1 + I, -1 - I)
