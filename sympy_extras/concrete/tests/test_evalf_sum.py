@@ -138,3 +138,66 @@ def test_inaccurate_sums_are_left_to_the_caller() -> None:
     # an oscillating summand: the quadrature of the tail does not reach the
     # precision, so no value (SymPy prints a few digits of a wrong value)
     assert Sum(sin(i) / i**2, (i, 1, oo))._numeric_node(53) is None
+
+
+def test_gamma_quotients_less_their_equivalents() -> None:
+    # Sum(gamma(i + 1/2)**2/gamma(i + 1)**2 - 1/i, (i, 1, oo)).evalf() did not return (Euler and Maclaurin's
+    # summation on derivatives of gamma functions), the series of the coefficients of a 4F3 at 1 less C/n
+    # stayed unevaluated, and mpmath.nsum is wrong in the sixth digit on it: the terms have an expansion in
+    # powers of 1/i (Stirling), whose sums from N on are Hurwitz zeta functions
+    from sympy_extras.concrete._evalf import gamma_quotient_sum
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.functions import digamma, gamma, rf
+    half, third = Rational(1, 2), Rational(1, 3)
+
+    def number(e: Expr, prec: int = 140) -> mpmath.mpf:
+        value = numeric_value(e, prec)
+        assert value is not None
+        return mpmath.re(value)
+
+    with mpmath.workdps(40):
+        closed = [(gamma(i + half)**2/gamma(i + 1)**2 - 1/i, 4*log(2) - pi),
+                  # (the coefficients of hyper((a, b), (a + b,), z) over C: 2*psi(1) - psi(a) - psi(b) - 1/C)
+                  (gamma(i + third)*gamma(i + Rational(5, 4))/(gamma(i + Rational(19, 12))*gamma(i + 1)) - 1/i,
+                   2*digamma(Integer(1)) - digamma(third) - digamma(Rational(5, 4))
+                   - gamma(third)*gamma(Rational(5, 4))/gamma(Rational(19, 12))),
+                  # factorials and rising factorials, a rational factor, a coefficient which is no number
+                  # (the gamma functions cancel: (1 - pi)/i**2, an expansion which ends)
+                  (pi*(factorial(i)*rf(half, i)/(gamma(i + half)*gamma(i + 1)*gamma(half)) - 1)/i**2, (1 - pi)*pi**2/6),
+                  (sqrt(2)*(i + 1)*gamma(i + half)**2/((i + 2)*gamma(i + 1)**2) - sqrt(2)/i + 1/(i**2 + 1), None)]
+        for term, exact in closed:
+            found = Sum(term, (i, 1, oo)).evalf(30)
+            assert not found.has(Sum), term
+            if exact is not None:
+                assert abs(number(Sum(term, (i, 1, oo))) - number(exact)) < mpmath.mpf(10)**-36, term
+        # the last one against its partial sums with the tail (1 - 5*sqrt(2)/4)/N of the leading term of its expansion
+        term = closed[3][0]
+        value = number(Sum(term, (i, 1, oo)))
+        assert abs(number(Sum(term, (i, 1, oo)), 300) - value) < mpmath.mpf(10)**-36
+        root = mpmath.sqrt(2)
+        for size, bound in ((2000, 1e-6), (16000, 2e-8)):
+            partial = mpmath.fsum(root*(j + 1)*mpmath.gammaprod([j + mpmath.mpf(1)/2]*2, [j + 1]*2)/(j + 2) - root/j
+                                  + mpmath.mpf(1)/(j**2 + 1) for j in range(1, size))
+            assert abs(value - partial - (1 - 5*root/4)/size) < bound, size
+    # the series of the coefficients of hyper((1/2, 1/3, 3/4, 5/4), (7/6, 1, 2/3), z) less C/i: the limit of
+    # the function plus C*log(1 - z) at 1, less 1
+    ap, bq = (half, third, Rational(3, 4), Rational(5, 4)), (Rational(7, 6), Integer(1), Rational(2, 3))
+    quotient = gamma(bq[0])*gamma(bq[1])*gamma(bq[2])/(gamma(ap[0])*gamma(ap[1])*gamma(ap[2])*gamma(ap[3]))
+    coefficient = quotient*(gamma(i + ap[0])*gamma(i + ap[1])*gamma(i + ap[2])*gamma(i + ap[3])
+                            / (gamma(i + bq[0])*gamma(i + bq[1])*gamma(i + bq[2])*gamma(i + 1)) - 1/i)
+    with mpmath.workdps(40):
+        assert abs(1 + number(Sum(coefficient, (i, 1, oo))) - mpmath.mpf('0.938004308181564178028742499817203915398')) \
+            < mpmath.mpf(10)**-36
+    # another summand goes to Euler and Maclaurin's summation, which now gives up when the time limit is up
+    # (it did not return: the derivatives of the gamma functions grow at every order)
+    import time
+    from sympy_extras.settings import configure
+    started = time.monotonic()
+    with configure(timeout=2.0, time_scale=1.0):
+        left = Sum(log(i)*gamma(i + half)**2/(i*gamma(i + 1)**2), (i, 1, oo)).evalf(15)
+    assert left.has(Sum) and time.monotonic() - started < 60
+    # not this kind of series: a divergent one (the terms 1/i do not cancel), more gamma functions above
+    assert gamma_quotient_sum(gamma(i + half)**2/gamma(i + 1)**2, i, 1, 53) is None
+    assert gamma_quotient_sum(gamma(i + half)/gamma(i + 1)**2, i, 1, 53) is None
+    assert gamma_quotient_sum(sin(i)/i**2, i, 1, 53) is None

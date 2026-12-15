@@ -4160,6 +4160,40 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
+  and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
+  + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant
+  of a function of the excess 0 after `-C*log(1 - x)` was known for a 3F2
+  only (Bühring). It is `1 + C*Sum(g(n) - 1/n, (n, 1, oo))` with `g(n) =
+  prod(gamma(n + a))/(prod(gamma(n + b))*gamma(n + 1))` (Abel's theorem
+  on the coefficients less their equivalents), and every term of the
+  expansion at 1 of a pFq with rational parameters now follows from the
+  differential equation (`Hyper.expansion_at_one` returned `None` from
+  the exponent `max(s, 0)` on): the limit above is `gamma(4/3)**3*
+  Sum(gamma(n + 1)**3/gamma(n + 4/3)**3 - 1/n, (n, 1, oo)) + 1` =
+  0.451551392963463492..., and that of `hyper((1/2, 1/3, 3/4, 5/4), (7/6,
+  1, 2/3), x) + C*log(1 - x)` is 0.938004308181564178... Checked against
+  the function near 1, against `2*psi(1) - psi(a) - psi(b)` for `p = 2`,
+  Bühring's constant for `p = 3` (36 digits) and the closed form of
+  `polylog(3, z)/z` (`zeta(3) + 3/4 - pi**2/4` at `w**2`). A limit whose
+  leading coefficient holds such a `Sum` is no longer refused because
+  `oo` is written in its limits.
+- **`Sum.evalf`: gamma quotients less their equivalents**. The series
+  above had no numerical value: `Sum.evalf` left it unevaluated or, for
+  `Sum(gamma(n + 1/2)**2/gamma(n + 1)**2 - 1/n, (n, 1, oo))`, did not
+  return (Euler and Maclaurin's summation on the derivatives of gamma
+  functions), and `mpmath.nsum` is wrong on such series in the sixth
+  digit. A combination of terms `c*R(n)*prod(gamma(n + a))/prod(gamma(n +
+  b))` (rational shifts, as many gamma functions above as below, `R`
+  rational; factorials and `rf(a, n)` too) of the order `n**-s`, `s > 1`,
+  after an exact cancellation of the leading terms is summed by
+  `sympy_extras.concrete._evalf.gamma_quotient_sum`: the first terms one
+  by one, the rest by the expansion in powers of `1/n` (Stirling's
+  series, exact rational coefficients) summed with Hurwitz zeta
+  functions, to the precision asked (`4*log(2) - pi` for the series
+  above, to 40 digits). Euler and Maclaurin's summation of the other sums
+  now gives up (the `Sum` stays) when `settings.timeout` is up.
+
 - **Limits: the poles of a gamma function in a parameter are cases**
   (a wrong value). `limit(polylog(a, x) - gamma(1 - a)*(-log(x))**(a -
   1), x, 1, '-')` was `zeta(a)` for every `a > 1`, the integers `a >= 2`

@@ -475,7 +475,7 @@ def test_next_terms_of_hypergeometric_functions_at_the_singular_point_1() -> Non
     # C*(2*psi(1) - psi(a) - psi(b)) after the logarithm), for p > 2 the derivatives at 1 below the excess
     import mpmath
     from sympy_extras.core import Rational, oo, pi, sqrt
-    from sympy_extras.functions import elliptic_e, elliptic_k, gamma, hyper, log
+    from sympy_extras.functions import elliptic_e, elliptic_k, gamma, hyper, log, zeta
     x = Symbol('x')
     half, third = Rational(1, 2), Rational(1, 3)
     small = mpmath.mpf(10)**-9
@@ -549,9 +549,19 @@ def test_next_terms_of_hypergeometric_functions_at_the_singular_point_1() -> Non
     a3, b3 = (half, half, Integer(1)), (Integer(1), Integer(1))
     found = limit((hyper(a3, b3, x) + log(1 - x)/pi - 4*log(2)/pi)/((1 - x)*log(1 - x)), x, 1, '-')
     assert found == -1/(4*pi)
-    # where the next term is not known the limit stays: the constant of a 4F3 of the excess 0
+    # the constant of a 4F3 of the excess 0 (the limit stayed: the constant was not known), the series of
+    # the gamma quotients less their equivalents 1/n, which evaluates by its expansion in 1/n
     c = hyper((1, 1, 1, 1), (Rational(4, 3), Rational(4, 3), Rational(4, 3)), x)
-    assert isinstance(limit(c + gamma(Rational(4, 3))**3*log(1 - x), x, 1, '-'), Limit)
+    found = limit(c + gamma(Rational(4, 3))**3*log(1 - x), x, 1, '-')
+    assert not isinstance(found, Limit)
+    assert abs(complex(found.evalf(30)) - 0.45155139296346349230) < 1e-14
+    with mpmath.workdps(30):
+        tiny = mpmath.mpf(10)**-9
+        near = mpmath.hyper([1, 1, 1, 1], [mpmath.mpf(4)/3]*3, 1 - tiny) + mpmath.gamma(mpmath.mpf(4)/3)**3*mpmath.log(tiny)
+        assert abs(near - mpmath.mpf('0.45155139296346349230')) < 1e-7
+    found = limit((hyper((1, 1, 1, 1), (2, 2, 2), x) - hyper((1, 1, 1, 1), (2, 2, 2), 1)
+                   - (1 - x)*(zeta(3) - pi**2/6) + (1 - x)**2*log(1 - x)/2)/(1 - x)**2, x, 1, '-')
+    assert abs(complex(found.evalf(30)) - complex(mpmath.zeta(3) + 0.75 - mpmath.pi**2/4)) < 1e-14
     # (and a 3F2 with equal parameters, whose constant is pi/16*hyper((1, 1, 3/2, 3/2), (2, 2, 2), 1))
     found = limit(hyper((1, 1, 1), (3*half, 3*half), x) + pi*log(1 - x)/4, x, 1, '-')
     assert abs(complex(found.evalf(20)) - 0.34565490194916410039) < 1e-12

@@ -1061,12 +1061,13 @@ class Hyper(Expr):
 
         With rational parameters the other coefficients come from the
         differential equation at its singular point 1
-        (:mod:`sympy_extras.functions.special._hyper_at_one`): every term
-        when the excess is no integer and for a 3F2, in values at 1 of
-        functions contiguous to this one; for ``p > 3`` and an integer
-        excess the terms below the exponent ``max(s, 0)``, where a
-        constant is not known (at ``n = s`` the term of ``w**s*log(w)``
-        is given too, the rest being of the order ``w**s``).
+        (:mod:`sympy_extras.functions.special._hyper_at_one`): every
+        term, in values at 1 of functions contiguous to this one and,
+        for ``p > 3`` and an integer excess, the constant ``1 +
+        C*Sum(g(n) - 1/n, (n, 1, oo))`` of the function of the excess 0,
+        ``g`` the quotient of gamma functions of its coefficients (at
+        ``n = s`` the term of ``w**s*log(w)`` is given too, the rest
+        being of the order ``w**s``).
 
         With a negative ``w`` (the argument on the cut beyond 1) the
         powers and logarithms of ``w`` have their principal values: the

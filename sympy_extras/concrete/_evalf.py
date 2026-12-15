@@ -13,13 +13,21 @@ the integral of the summand (an unevaluated
 :class:`~sympy_extras.integrals.integral.Integral`, evaluated by its
 quadrature) with the endpoint corrections by the Bernoulli numbers, the
 numbers of terms doubled until the first omitted correction is below
-``2**-prec``.
+``2**-prec``, within the time limit of the settings.
+
+Not in SymPy: the series of quotients of gamma functions less their
+equivalents (the coefficients of a hypergeometric series at 1 less
+``C/n``), by their expansions in powers of ``1/n``
+(:func:`gamma_quotient_sum`).
 
 References
 ==========
 
 .. [1] F. Johansson, mpmath: a Python library for arbitrary-precision
        floating-point arithmetic, http://mpmath.org (``nsum``).
+.. [DLMF] NIST Digital Library of Mathematical Functions, 5.11.8
+       (Stirling's series of ``log(gamma(z + h))`` with Bernoulli's
+       polynomials), 25.11 (the Hurwitz zeta function).
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/core/evalf.py (evalf_sum, hypsum, check_convergence),
@@ -41,6 +49,8 @@ from sympy_extras.core._precision import working_precision
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, Rational
 from sympy_extras.core.symbol import Symbol
+from sympy_extras._timeout import Deadline, TimeLimitExceeded, time_limit
+from sympy_extras.settings import settings
 
 __all__ = ['evalf_sum', 'hypsum', 'check_convergence', 'Convergence', 'euler_maclaurin']
 
@@ -237,6 +247,244 @@ def hypsum(expr: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpf]
     return v
 
 
+def _bernoulli_numbers(count: int) -> list[Fraction]:
+    """``B_0, ..., B_count`` (``B_1 = -1/2``), by their recurrence."""
+    from math import comb
+    numbers = [Fraction(1)]
+    for m in range(1, count + 1):
+        numbers.append(-sum((comb(m + 1, j)*numbers[j] for j in range(m)), Fraction(0))/(m + 1))
+    return numbers
+
+
+def _bernoulli_polynomial(k: int, x: Fraction, numbers: list[Fraction]) -> Fraction:
+    from math import comb
+    total = Fraction(0)
+    power = Fraction(1)
+    for j in range(k, -1, -1):
+        total += comb(k, j)*numbers[j]*power
+        power *= x
+    return total
+
+
+def _series_product(a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
+    size = min(len(a), len(b))
+    return [sum((a[j]*b[k - j] for j in range(k + 1)), Fraction(0)) for k in range(size)]
+
+
+class _PowerTail:
+    """A term of a summand in its asymptotic form ``coefficient*n**exponent*
+    sum(series[k]/n**k)`` at infinity, with ``reach`` the largest shift of
+    a gamma function or root of the denominator in it (the expansion is
+    used beyond it)."""
+
+    def __init__(self, coefficient: Expr, exponent: Fraction, series: list[Fraction], reach: int) -> None:
+        self.coefficient = coefficient
+        self.exponent = exponent
+        self.series = series
+        self.reach = reach
+
+
+def _fraction_of(e: Expr) -> Optional[Fraction]:
+    return Fraction(e.p, e.q) if isinstance(e, Rational) else None
+
+
+def _rational_coefficients(e: Expr, n: Symbol) -> Optional[list[Fraction]]:
+    """The coefficients of the polynomial ``e`` in ``n``, highest degree
+    first, when they are rational numbers."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    try:
+        coeffs = Poly(e, n).all_coeffs()
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    out: list[Fraction] = []
+    for c in coeffs:
+        value = _fraction_of(c)
+        if value is None:
+            return None
+        out.append(value)
+    return out
+
+
+def _power_tail(term: Expr, n: Symbol, order: int, numbers: list[Fraction]) -> Optional[_PowerTail]:
+    """The asymptotic form of a term ``c*R(n)*prod(gamma(n + a))/prod(
+    gamma(n + b))`` with as many gamma functions above as below, rational
+    shifts and a rational function ``R`` with rational coefficients, to
+    ``order`` terms, from Stirling's series ([DLMF]_ 5.11.8)
+
+    ``log(gamma(n + a)) ~ (n + a - 1/2)*log(n) - n + log(2*pi)/2 + sum((-1)**(k + 1)*B_(k+1)(a)/(k*(k + 1)*n**k))``
+
+    with Bernoulli's polynomials; ``None`` for another term. Factorials
+    and rising factorials ``rf(a, n)`` are gamma functions."""
+    from sympy_extras.core.mul import Mul, mul
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
+    from sympy_extras.functions.special.gamma_functions import Gamma, gamma
+    coefficient, dependent = term.as_independent(n, as_Add=False)
+    shifts: list[tuple[Fraction, int]] = []
+    rational: list[Expr] = []
+    for factor in Mul.make_args(dependent):
+        base, exponent = factor, 1
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer):
+            base, exponent = factor.base, factor.exp.p
+        shift: Optional[Fraction] = None
+        if isinstance(base, Gamma) and len(base.args) == 1:
+            shift = _fraction_of((base.args[0] - n).expand())
+        elif isinstance(base, Factorial):
+            shift = _fraction_of((base.args[0] - n).expand())
+            shift = None if shift is None else shift + 1
+        elif isinstance(base, RisingFactorial) and base.args[1] == n:
+            shift = _fraction_of(base.args[0])
+            if shift is not None:
+                if shift.denominator == 1 and shift <= 0:
+                    return None
+                coefficient = coefficient/gamma(base.args[0])**exponent
+        if shift is None:
+            if base.atoms(Gamma, Factorial, RisingFactorial):
+                return None
+            rational.append(factor)
+        else:
+            shifts.append((shift, exponent))
+    if sum(exponent for _, exponent in shifts) != 0:
+        return None
+    rest = mul(*rational)
+    if not rest.is_rational_function(n):
+        return None
+    numerator, denominator = rest.as_numer_denom()
+    above = _rational_coefficients(numerator, n)
+    below = _rational_coefficients(denominator, n)
+    if above is None or below is None or not above or not below or above[0] == 0 or below[0] == 0:
+        return None
+    # the rational function: n**(deg above - deg below) times a series in 1/n
+    quotient: list[Fraction] = []
+    remainder = above + [Fraction(0)]*order
+    for k in range(order):
+        q = remainder[k]/below[0]
+        quotient.append(q)
+        for j, c in enumerate(below):
+            if k + j < len(remainder):
+                remainder[k + j] -= q*c
+    power = Fraction(len(above) - len(below)) + sum((shift*exponent for shift, exponent in shifts), Fraction(0))
+    # the gamma functions: n**(sum of the shifts) times the exponential of a series in 1/n
+    logarithm = [Fraction(0)]*order
+    for k in range(1, order):
+        total = sum((exponent*_bernoulli_polynomial(k + 1, shift, numbers) for shift, exponent in shifts), Fraction(0))
+        logarithm[k] = Fraction((-1)**(k + 1), k*(k + 1))*total
+    exponential = [Fraction(1)] + [Fraction(0)]*(order - 1)
+    for k in range(1, order):
+        exponential[k] = sum((m*logarithm[m]*exponential[k - m] for m in range(1, k + 1)), Fraction(0))/k
+    reach = max([abs(int(shift)) + 1 for shift, _ in shifts] + [0])
+    # (the roots of the denominator are below the sum of the moduli of its coefficients over the leading one)
+    reach = max(reach, int(sum((abs(c) for c in below), Fraction(0))/abs(below[0])) + 1)
+    # (the rational number of the coefficient goes to the series: the terms of one group cancel exactly)
+    number, symbolic = coefficient.as_coeff_Mul()
+    scale = _fraction_of(number)
+    series = _series_product(quotient, exponential)
+    if scale is None:
+        if number.is_negative is True:
+            # (a float: its sign, so that C*g(n) and -C/n are terms of one group)
+            return _PowerTail(-coefficient, power, [-c for c in series], reach)
+        return _PowerTail(coefficient, power, series, reach)
+    return _PowerTail(symbolic, power, [scale*c for c in series], reach)
+
+
+def gamma_quotient_sum(function: Expr, n: Symbol, start: int, prec: int) -> Optional[mpmath.mpc]:
+    """The sum over ``n >= start`` of a combination of terms
+    ``c*R(n)*prod(gamma(n + a))/prod(gamma(n + b))`` (as many gamma
+    functions above as below, rational shifts, ``R`` a rational function
+    with rational coefficients, ``c`` without ``n``) which is of the
+    order ``n**-s`` with ``s > 1`` once the leading terms have cancelled,
+    as the coefficients of a hypergeometric series at 1 less their
+    equivalent ``C/n`` are; ``None`` for another summand, or when the
+    cancellation is not exact.
+
+    The first terms are added one by one, the rest is the sum of the
+    asymptotic expansion in powers of ``1/n``, exact in the rational
+    numbers (:func:`_power_tail`), term by term: ``sum(n**-s, n >= N) =
+    zeta(s, N)`` (Hurwitz), ``N`` growing with the precision so that the
+    terms of the expansion, which is asymptotic, fall below ``2**-prec``
+    before they grow. Richardson's extrapolation (``mpmath.nsum``) is
+    wrong in the sixth digit on such a series.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import gamma
+    >>> from sympy_extras.concrete._evalf import gamma_quotient_sum
+    >>> n = Symbol('n', integer=True)
+    >>> half = Rational(1, 2)
+    >>> print(gamma_quotient_sum(gamma(n + half)**2/gamma(n + 1)**2 - 1/n, n, 1, 53).real)  # 4*log(2) - pi
+    -0.369003931350012
+    """
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.evalf import numeric_value
+    if prec > 20000:
+        return None
+    order = prec//3 + 24
+    numbers = _bernoulli_numbers(order + 1)
+    groups: dict[Expr, dict[Fraction, Fraction]] = {}
+    reach = 0
+    for term in Add.make_args(function.expand() if not isinstance(function, Add) else function):
+        tail = _power_tail(term, n, order, numbers)
+        if tail is None:
+            return None
+        reach = max(reach, tail.reach)
+        powers = groups.setdefault(tail.coefficient, {})
+        for k, c in enumerate(tail.series):
+            s = Fraction(k) - tail.exponent
+            powers[s] = powers.get(s, Fraction(0)) + c
+    for powers in groups.values():
+        if any(c != 0 and s <= 1 for s, c in powers.items()):
+            # divergent, or convergent by a cancellation between coefficients which is not seen
+            return None
+    wp = prec + 30
+    first = max(start, 1) + reach + prec//3 + 8
+    for _ in range(3):
+        with working_precision(wp):
+            eps = mpmath.mpf(2)**(-prec - 8)
+            total = mpmath.mpc(0)
+            settled = True
+            for coefficient, powers in groups.items():
+                weight = numeric_value(coefficient, wp)
+                if weight is None or not (mpmath.isfinite(mpmath.re(weight)) and mpmath.isfinite(mpmath.im(weight))):
+                    return None
+                smallest: Optional[mpmath.mpf] = None
+                part = mpmath.mpf(0)
+                ordered = sorted(powers)
+                # an expansion which ends (the gamma functions cancel next to a polynomial in 1/n): its
+                # last coefficients are 0, and the sum of its terms is the tail itself
+                trailing = 0
+                while trailing < len(ordered) and powers[ordered[len(ordered) - 1 - trailing]] == 0:
+                    trailing += 1
+                ends = trailing >= max(8, len(ordered)//4)
+                for s in ordered:
+                    c = powers[s]
+                    if c == 0:
+                        continue
+                    piece = mpmath.mpf(c.numerator)/c.denominator*mpmath.zeta(mpmath.mpf(s.numerator)/s.denominator, first)
+                    size = abs(piece)
+                    if smallest is not None and size > 4*smallest and smallest <= eps:
+                        break
+                    part += piece
+                    smallest = size if smallest is None else min(smallest, size)
+                    if size <= eps*mpmath.mpf(2)**-20:
+                        break
+                if smallest is not None and smallest > eps and not ends:
+                    settled = False
+                total += weight*part
+            if settled:
+                for k in range(start, first):
+                    value = function.subs(n, Integer(k))
+                    number = numeric_value(value, wp) if isinstance(value, Expr) else None
+                    if number is None or not (mpmath.isfinite(mpmath.re(number)) and mpmath.isfinite(mpmath.im(number))):
+                        return None
+                    total += number
+                return total
+        first *= 2
+    return None
+
+
 def _fastlog(x: mpmath.mpf) -> int:
     """SymPy's ``fastlog``: the exponent plus the bit count, an estimate
     of ``log2(|x|)``."""
@@ -283,6 +531,10 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
                     return None
                 v = again
             return mpmath.mpc(v)
+        # not SymPy's: the gamma quotients less their equivalents, by their expansions at infinity
+        quotients = gamma_quotient_sum(function, i, a.p, prec)
+        if quotients is not None:
+            return quotients
     elif isinstance(a, Integer) and isinstance(b, Integer) and b.p - a.p == -1:
         return mpmath.mpc(0)  # the empty sum (Karr's convention)
     elif isinstance(a, Integer) and isinstance(b, Integer) and 0 <= b.p - a.p < max(_DIRECT_TERMS * prec, _MOST_DIRECT):
@@ -297,7 +549,16 @@ def evalf_sum(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optiona
                 return None
             total += value
         return total
-    return _euler_maclaurin_value(function, i, a, b, prec)
+    # not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
+    # grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)
+    deadline: Optional[Deadline] = None
+    try:
+        with time_limit(settings.timeout, native=True) as deadline:
+            return _euler_maclaurin_value(function, i, a, b, prec)
+    except TimeLimitExceeded as expiry:
+        if not expiry.expired(deadline):
+            raise
+        return None
 
 
 def _euler_maclaurin_value(function: Expr, i: Symbol, a: Expr, b: Expr, prec: int) -> Optional[mpmath.mpc]:

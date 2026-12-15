@@ -36,19 +36,20 @@ is above ``p - 2`` (at least ``p - 1`` for an integer one), where the
 recurrences of the equation give every coefficient from these, and ``F``
 is ``prod((theta + b + i)/(b + i), i = 0..N-1)`` of it (the contiguous
 relation ``(theta + b)*hyper(ap, (..., b + 1), z) = b*hyper(ap, (..., b),
-z)``), term by term. For ``p = 3`` and an integer excess ``kappa`` follows
-from the constant of the function ``B`` of the excess 0 in the same
-family (an upper parameter raised for a positive ``s``, by ``(theta +
-a)*hyper((a, ...), bq, z) = a*hyper((a + 1, ...), bq, z)``), which is
-Bühring's ([Buehring]_, (4.6)). For ``p > 3`` and an integer excess the
-terms which do not depend on ``kappa`` are given: those of the exponents
-below ``max(s, 0)``, with every logarithmic one.
+z)``), term by term. For an integer excess ``kappa`` follows from the
+constant of the function ``B`` of the excess 0 in the same family (an
+upper parameter raised for a positive ``s``, by ``(theta + a)*hyper((a,
+...), bq, z) = a*hyper((a + 1, ...), bq, z)``): for ``p = 3`` Bühring's
+([Buehring]_, (4.6)), for ``p > 3`` the series below. (Should that
+constant fail, the terms which do not depend on ``kappa`` are given:
+those of the exponents below ``max(s, 0)``, with every logarithmic one.)
 
-Why ``kappa`` is not given for ``p > 3``: Bühring's method writes the
-function as a series of Gauss functions (Gauss's sum turns
-``gamma(a + n)/(gamma(b + n)*gamma(c + n))`` into ``sum((b - a)_k*(c -
-a)_k/(k!*gamma(b + c - a + n + k)))``, once for each upper parameter
-beyond the second), and the constant of the function of the excess 0 is
+Bühring's method does not give the constant for ``p > 3`` as a value of
+a hypergeometric function at 1: it writes the function as a series of
+Gauss functions (Gauss's sum turns ``gamma(a + n)/(gamma(b + n)*gamma(c +
+n))`` into ``sum((b - a)_k*(c - a)_k/(k!*gamma(b + c - a + n + k)))``,
+once for each upper parameter beyond the second), and the constant of
+the function of the excess 0 is
 
 ``2*psi(1) - psi(a1) - psi(a2) + sum(A(k)*(k - 1)!/((a1)_k*(a2)_k), (k, 1, oo))``
 
@@ -57,28 +58,26 @@ the series a 4F3 at 1 (the formula above), but for ``p = 4``
 
 ``A(k) = sum((b3 - a4)_j*(b2 - a4)_j*(b2 + b3 - a4 - a3 + j)_(k - j)*(b1 - a3)_(k - j)/(j!*(k - j)!), (j, 0, k))``,
 
-a sum of ``k + 1`` terms (``p - 3`` nested sums in general): the
-constant is a double hypergeometric series at ``(1, 1)``, which no node
-of the package stands for (it is no value of a ``hyper`` at 1), and whose
-terms decrease like ``k**(-1 - a)`` only, ``a`` the smallest of the
-parameters left out: no reliable number comes from it for the numerical
-tests of the limits (for ``hyper((1/2, 1/3, 3/4, 5/4), (7/6, 1, 2/3), 1
-- w)`` the partial sums to 200, 400, 800 terms are 3.94006, 3.93924,
-3.93874 for the constant 3.937987 found from the function itself).
+a sum of ``k + 1`` terms (``p - 3`` nested sums in general): a double
+hypergeometric series at ``(1, 1)``, whose terms decrease like ``k**(-1
+- a)`` only.
 
-A single series which defines the constant exactly: with ``t(n)`` the
+The constant for every ``p`` is a single series: with ``t(n)`` the
 coefficients of the series at 0 of a function of the excess 0, ``t(n) -
 C/n`` is of the order ``n**(-2)`` and, by Abel's theorem,
 
-``hyper(ap, bq, 1 - w) + C*log(w) -> 1 + sum(t(n) - C/n, (n, 1, oo))``.
+``hyper(ap, bq, 1 - w) + C*log(w) -> 1 + sum(t(n) - C/n, (n, 1, oo))``,
 
-For the function above the sums to ``2*10**6`` and ``4*10**6`` terms,
-extrapolated once, give 0.93800430819 = 3.937987*C, the limit of the
-function (0.93800430818 at ``w = 1e-12``). It is not used either:
-``mpmath.nsum`` returns 0.9380057 for it at 40 digits (0.9380888 with
-Richardson's method alone), so that a ``Sum`` node of it would have a
-wrong numerical value; it needs a summation of its own (Euler and
-Maclaurin with the expansion of ``t(n)`` in ``1/n``).
+written ``1 + C*Sum(g(n) - 1/n, (n, 1, oo))`` with the gamma quotients
+``g(n) = prod(gamma(n + a))/(prod(gamma(n + b))*gamma(n + 1))``
+(:func:`_excess_zero_value`). Its numerical value is not that of
+``mpmath.nsum`` (0.9380057 at 40 digits for ``hyper((1/2, 1/3, 3/4,
+5/4), (7/6, 1, 2/3), 1 - w)``, whose constant is 0.938004308181564178...:
+the function is 0.93800430818 at ``w = 1e-12``) but that of
+:func:`sympy_extras.concrete._evalf.gamma_quotient_sum`, which
+``Sum.evalf`` calls: the first terms and the expansion of ``g`` in
+powers of ``1/n`` (Stirling's series) summed with Hurwitz zeta
+functions.
 
 References
 ==========
@@ -240,28 +239,65 @@ def _contiguous(series: _Series, c: Fraction, shift: Optional[Fraction], bound: 
 
 def _excess_zero_constant(ap: Sequence[Rational], bq: Sequence[Rational]) -> Optional[Expr]:
     """The constant ``c`` of ``hyper(ap, bq, 1 - w) = -C*log(w) + C*c +
-    o(1)`` for a 3F2 of the excess 0 ([Buehring]_, (4.6)), with ``a3`` the
-    largest upper parameter, which must be positive for the series to
-    converge:
+    o(1)`` for a function of the excess 0.
+
+    For a 3F2 ([Buehring]_, (4.6)), with ``a3`` the largest upper
+    parameter, which must be positive for the series to converge:
 
     ``c = 2*psi(1) - psi(a1) - psi(a2) + sum((b1 - a3)_k*(b2 - a3)_k/(k*(a1)_k*(a2)_k), (k, 1, oo))``.
+
+    For ``p > 3`` (and a 3F2 without a positive upper parameter) the
+    series of the module docstring: with ``g(n) = prod(gamma(n +
+    a))/(prod(gamma(n + b))*gamma(n + 1))``, the coefficients of the
+    function over ``C``,
+
+    ``c = 1/C + sum(g(n) - 1/n, (n, 1, oo))``,
+
+    a ``Sum`` whose numerical value is that of
+    :func:`sympy_extras.concrete._evalf.gamma_quotient_sum` (the
+    expansion of ``g`` in powers of ``1/n``; for ``p = 2`` it is ``2*psi(1)
+    - psi(a) - psi(b)``, and it agrees with Bühring's constant for ``p =
+    3`` to 40 digits).
     """
     from sympy_extras.functions.special.gamma_functions import digamma
     from sympy_extras.functions.special.hyper import _unit_value
-    if len(ap) != 3 or len(bq) != 2:
-        return None
-    last = max(ap, key=_fraction)
-    if last.p <= 0:
-        return None
-    others: list[Expr] = list(ap)
-    others.remove(last)
     one = Integer(1)
-    u, v = bq[0] - last, bq[1] - last
-    series: Expr = Integer(0)
-    if u != 0 and v != 0:
-        series = mul(u, v, _unit_value([u + one, v + one, one, one], [others[0] + one, others[1] + one, Integer(2)]),
-                     one/mul(others[0], others[1]))
-    return add(mul(Integer(2), digamma(one)), -digamma(others[0]), -digamma(others[1]), series)
+    if len(ap) == 3 and len(bq) == 2:
+        last = max(ap, key=_fraction)
+        if last.p > 0:
+            others: list[Expr] = list(ap)
+            others.remove(last)
+            u, v = bq[0] - last, bq[1] - last
+            series: Expr = Integer(0)
+            if u != 0 and v != 0:
+                series = mul(u, v, _unit_value([u + one, v + one, one, one], [others[0] + one, others[1] + one, Integer(2)]),
+                             one/mul(others[0], others[1]))
+            return add(mul(Integer(2), digamma(one)), -digamma(others[0]), -digamma(others[1]), series)
+    if len(ap) < 3 or len(bq) != len(ap) - 1:
+        return None
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.numbers import oo
+    from sympy_extras.core.symbol import Symbol
+    from sympy_extras.functions.special.gamma_functions import gamma
+    index = Symbol('n', integer=True, positive=True)
+    quotient = mul(*[gamma(index + a) for a in ap], *[one/gamma(index + b) for b in bq], one/gamma(index + one))
+    inverse = mul(*[gamma(a) for a in ap], *[one/gamma(b) for b in bq])
+    return add(inverse, Sum(add(quotient, -one/index), (index, one, oo)))
+
+
+def _excess_zero_value(ap: Sequence[Rational], bq: Sequence[Rational], quotient: Expr) -> Optional[Expr]:
+    """``C*c`` with the constant ``c`` of :func:`_excess_zero_constant`
+    and ``C = quotient``, the limit of ``hyper(ap, bq, 1 - w) +
+    C*log(w)`` at ``w = 0``; with the series of the gamma quotients it
+    is written ``1 + C*Sum(...)``."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    constant = _excess_zero_constant(ap, bq)
+    if constant is None:
+        return None
+    sums = [term for term in constant.args if isinstance(term, Sum)]
+    if len(sums) == 1 and len(constant.args) == 2:
+        return add(Integer(1), mul(quotient, sums[0]))
+    return mul(quotient, constant)
 
 
 def _taylor(ap: Sequence[Rational], bq: Sequence[Rational], k: int) -> Expr:
@@ -278,10 +314,10 @@ def _taylor(ap: Sequence[Rational], bq: Sequence[Rational], k: int) -> Expr:
 def frobenius_at_one(ap: Sequence[Rational], bq: Sequence[Rational], w: Expr, n: Rational) -> Optional[Expansion]:
     """The terms of the exponents below ``n`` of ``hyper(ap, bq, 1 - w)``
     at ``w = 0`` for ``p = q + 1 > 2`` and rational parameters, none of
-    them a nonpositive integer; ``None`` when they are not all known (an
-    integer excess and ``p > 3``, from the exponent ``max(s, 0)`` on: at
-    ``n = max(s, 0)`` the logarithmic term of that exponent is given too,
-    and the rest is of the order ``w**n``)."""
+    them a nonpositive integer; ``None`` when they are not all known (too
+    many terms). For an integer excess the constant which the equation
+    leaves is that of the function of the excess 0
+    (:func:`_excess_zero_value`)."""
     from sympy_extras.functions.elementary.exponential import log
     from sympy_extras.functions.special.gamma_functions import gamma
     from sympy_extras.functions.special.hyper import _unit_value
@@ -371,7 +407,8 @@ def frobenius_at_one(ap: Sequence[Rational], bq: Sequence[Rational], w: Expr, n:
         known -= 1
         series = _contiguous(series, b + i, shift, known)
     logarithmic = integer
-    if integer and p == 3:
+    resolved = False
+    if integer:
         if int(s) == 0:
             zero_excess = series
         elif int(s) > 0:
@@ -384,25 +421,25 @@ def frobenius_at_one(ap: Sequence[Rational], bq: Sequence[Rational], w: Expr, n:
                 zero_excess = _contiguous(zero_excess, a + i, shift, reach)
                 zero_quotient = zero_quotient/_rational(a + i)
             zero_upper[lifted] = _rational(a + int(s))
-        if zero_excess is None:
-            return None
-        constant = _excess_zero_constant(zero_upper, zero_lower)
-        at_zero = zero_excess.get((0, 0), {})
+        constant = _excess_zero_value(zero_upper, zero_lower, zero_quotient) if zero_excess is not None else None
+        at_zero = zero_excess.get((0, 0), {}) if zero_excess is not None else {}
         weight = at_zero.get(kappa, Fraction(0))
-        if constant is None or weight == 0:
+        if constant is not None and weight != 0:
+            # kappa from the constant of the function of the excess 0
+            solved: _Form = {len(values): 1/weight}
+            for position, share_at_zero in at_zero.items():
+                if position != kappa:
+                    solved[position] = -share_at_zero/weight
+            values.append(constant)
+            for key in list(series):
+                form = series[key]
+                share = form.pop(kappa, None)
+                if share is not None:
+                    _accumulate(form, solved, share)
+            resolved = True
+        elif p == 3:
             return None
-        # kappa from the constant of the function of the excess 0
-        solved: _Form = {len(values): 1/weight}
-        for position, share_at_zero in at_zero.items():
-            if position != kappa:
-                solved[position] = -share_at_zero/weight
-        values.append(mul(zero_quotient, constant))
-        for key in list(series):
-            form = series[key]
-            share = form.pop(kappa, None)
-            if share is not None:
-                _accumulate(form, solved, share)
-    elif integer:
+    if integer and not resolved:
         dependent = [key[0] for key, form in series.items() if key[1] == 0 and kappa in form]
         if dependent:
             first = min(dependent)

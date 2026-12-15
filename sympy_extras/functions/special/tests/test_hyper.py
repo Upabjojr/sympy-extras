@@ -165,8 +165,9 @@ def test_expansion_at_the_singular_point_one() -> None:
     # (a parameter common to the two lists is cancelled: a 3F2 of the excess 0)
     assert Hyper((1, 1, 1, 1), (R(3, 2), R(3, 2), 1), 1 - w).expansion_at_one(w, Integer(1)) == \
         Hyper((1, 1, 1), (R(3, 2), R(3, 2)), 1 - w).expansion_at_one(w, Integer(1))
-    # the constant of a 4F3 of an integer excess is not known
-    assert Hyper((1, 1, 1, 1), (R(4, 3), R(4, 3), R(4, 3)), 1 - w).expansion_at_one(w, Integer(1)) is None
+    # the constant of a 4F3 of an integer excess (it was not known: None), the series of the gamma quotients
+    # (test_constants_of_integer_excess_for_p_above_3)
+    assert Hyper((1, 1, 1, 1), (R(4, 3), R(4, 3), R(4, 3)), 1 - w).expansion_at_one(w, Integer(1)) is not None
     # the values at 1
     assert Hyper((1, 1), (3,), 1).value_at_one() == 2 and Hyper((1, 1, 1), (2, 2), 1).value_at_one() == pi**2/6
     assert Hyper((1, 1), (2,), 1).value_at_one() is None and Hyper((1, 1), (3,), R(1, 2)).value_at_one() is None
@@ -231,24 +232,88 @@ def test_every_term_at_the_singular_point_one_for_p_above_2() -> None:
     h = Hyper((one, one, R(1, 2)), (two, R(3, 2)), 1 - w)
     found = h.expansion_at_one(w, Integer(2))
     assert found is not None and found.as_independent(w, as_Add=True)[0] == Hyper((one, one, R(1, 2)), (two, R(3, 2)), 1).value_at_one()
-    # p > 3 and an integer excess: the terms below the constant which is not known, with the logarithm
+    # p > 3 and an integer excess: the terms below the constant, with the logarithm (the constant was not
+    # known and the terms ended there: test_constants_of_integer_excess_for_p_above_3)
     f = Hyper((1, 1, 1, 1), (2, 2, 2), 1 - w)
     found = f.expansion_at_one(w, Integer(2))
-    assert found is not None and found.coeff(w**2*log(w)) == R(-1, 2) and f.expansion_at_one(w, Integer(3)) is None
+    assert found is not None and found.coeff(w**2*log(w)) == R(-1, 2)
     # (the excess -1: the pole; the rest is a logarithm)
     ap4, bq4 = (one, one, R(3, 2), R(3, 2)), (two, R(5, 4), R(3, 4))
     found = Hyper(ap4, bq4, 1 - w).expansion_at_one(w, Integer(0))
-    assert found is not None and Hyper(ap4, bq4, 1 - w).expansion_at_one(w, Integer(1)) is None
+    assert found is not None
     with mpmath.workdps(25):
         differences = [_series_near_one(ap4, bq4, at) - mpmath.mpmathify(str(as_expr(found.subs(w, at)).evalf(20)))
                        for at in (R(1, 10), R(1, 80), R(1, 640))]
         steps = (differences[1] - differences[0], differences[2] - differences[1])
         assert abs(steps[1] - steps[0]) < abs(steps[0])/4 and abs(steps[0]) < 10
-    # (the engine itself gives the logarithm too, and the rest is then of the order 1)
+    # (the engine gives the logarithm and the constant at the next order: the rest tends to 0)
     from sympy_extras.functions.special._hyper_at_one import frobenius_at_one
-    whole = frobenius_at_one(ap4, bq4, w, Integer(0))
-    assert whole is not None and not whole.logarithmic and whole.terms.has(log(w))
+    whole = frobenius_at_one(ap4, bq4, w, Integer(1))
+    assert whole is not None and whole.logarithmic and whole.terms.has(log(w))
     with mpmath.workdps(25):
         differences = [_series_near_one(ap4, bq4, at) - mpmath.mpmathify(str(as_expr(whole.terms.subs(w, at)).evalf(20)))
                        for at in (R(1, 10), R(1, 80), R(1, 640))]
-        assert abs(differences[2] - differences[1]) < abs(differences[1] - differences[0])/2 < 1
+        assert abs(differences[2]) < abs(differences[1])/4 < abs(differences[0])/16 < 1
+
+
+def test_constants_of_integer_excess_for_p_above_3() -> None:
+    # hyper(ap, bq, 1 - w) for p > 3 and an integer excess was expanded below the exponent max(s, 0) only:
+    # the constant of the function of the excess 0 was not known (None). It is 1 + C*Sum(g(n) - 1/n) with
+    # the gamma quotients g, a Sum which is evaluated by the expansion of g in 1/n
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special._hyper_at_one import _excess_zero_constant
+    from sympy_extras.core.expr import as_expr
+    from sympy_extras.functions import log
+    from sympy_extras.functions.special.gamma_functions import digamma, gamma
+    w = Symbol('w')
+    R = Rational
+    one = Integer(1)
+
+    def number(e: Expr) -> mpmath.mpf:
+        value = numeric_value(e, 140)
+        assert value is not None
+        return mpmath.re(value)
+
+    with mpmath.workdps(40):
+        # the function of the docstring of _hyper_at_one, whose limit near 1 is 0.93800430819
+        ap, bq = (R(1, 2), R(1, 3), R(3, 4), R(5, 4)), (R(7, 6), one, R(2, 3))
+        found = Hyper(ap, bq, 1 - w).expansion_at_one(w, Integer(1))
+        assert found is not None and found.has(Sum)
+        constant = as_expr(found.subs(log(w), 0))
+        assert abs(number(constant) - mpmath.mpf('0.938004308181564178028742499817203915398')) < mpmath.mpf(10)**-36
+        errors = [abs(_series_near_one(ap, bq, at) - number(as_expr(found.subs(w, at))))
+                  for at in (R(1, 100), R(1, 1000))]
+        assert errors[1] < errors[0]/5 and errors[1] < 1e-3
+        # a closed form: hyper((1, 1, 1, 1), (2, 2, 2), z) is polylog(3, z)/z, whose term of w**2 is
+        # zeta(3) + 3/4 - pi**2/4 (the series there is that of (n + 2)/(n + 1)**2 - 1/n: pi**2/6 - 2)
+        f = Hyper((1, 1, 1, 1), (2, 2, 2), 1 - w)
+        third = f.expansion_at_one(w, Integer(3))
+        assert third is not None and third.coeff(w**2*log(w)) == R(-1, 2)
+        second = f.expansion_at_one(w, Integer(2))
+        assert second is not None
+        rest = as_expr((third - second + w**2*log(w)/2).expand().subs(w, 1))
+        assert abs(number(rest) - (mpmath.zeta(3) + mpmath.mpf(3)/4 - mpmath.pi**2/4)) < mpmath.mpf(10)**-36
+        # the series for p = 2 is 2*psi(1) - psi(a) - psi(b), and for p = 3 Buehring's constant
+        index = Symbol('n', integer=True, positive=True)
+        for a, b in ((R(1, 2), R(1, 2)), (R(1, 3), R(5, 4)), (R(-1, 2), R(7, 3))):
+            series = Sum(gamma(index + a)*gamma(index + b)/(gamma(index + a + b)*gamma(index + 1)) - 1/index, (index, 1, oo))
+            exact = 2*digamma(one) - digamma(a) - digamma(b) - gamma(a)*gamma(b)/gamma(a + b)
+            assert abs(number(series) - number(exact)) < mpmath.mpf(10)**-36, (a, b)
+        for ap3, bq3 in (((R(1, 2), R(1, 3), R(3, 4)), (one, R(7, 12))), ((R(1, 4), R(2, 3), R(3, 2)), (R(5, 4), R(7, 6)))):
+            buehring = _excess_zero_constant(ap3, bq3)
+            general = _excess_zero_constant(ap3 + (R(5, 7),), bq3 + (R(5, 7),))
+            assert buehring is not None and general is not None and general.has(Sum)
+            assert abs(number(buehring) - number(general)) < mpmath.mpf(10)**-36, (ap3, bq3)
+        # the excess 1, 2, -1 and p = 5: the rest of the terms below w**2 is of the order w**2*log(w)
+        cases: list[tuple[tuple[Rational, ...], tuple[Rational, ...]]] = [
+                 ((R(1, 2), R(1, 3), R(3, 4), R(5, 4)), (R(7, 6), Integer(2), R(2, 3))),
+                 ((R(1, 2), R(4, 3), R(3, 4), R(5, 4)), (R(7, 6), one, R(2, 3))),
+                 ((R(1, 2), R(1, 3), R(3, 4), R(5, 4), R(1, 5)), (R(7, 6), one, R(2, 3), R(11, 5))),
+                 ((one, one, one, one), (R(4, 3), R(4, 3), R(4, 3)))]
+        for upper, lower in cases:
+            found = Hyper(upper, lower, 1 - w).expansion_at_one(w, Integer(2))
+            assert found is not None, (upper, lower)
+            errors = [abs(_series_near_one(upper, lower, at) - number(as_expr(found.subs(w, at))))
+                      for at in (R(1, 100), R(1, 1000))]
+            assert errors[1] < errors[0]/40 and errors[1] < 1e-5, (upper, lower, errors)

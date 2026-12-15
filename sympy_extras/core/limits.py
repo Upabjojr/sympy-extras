@@ -409,7 +409,7 @@ class Limit(Expr):
             undefined = _complex_infinity_on_the_way(e, z, z0, dir)
             if undefined is not None:
                 return undefined
-        if e.has(nan, oo, -oo, zoo):
+        if e.has(nan, oo, -oo, zoo) and _has_infinite_value(e):
             return self
         if _NESTING.depth == 1 and _has_hypergeometric(e) and _vanishes_on_the_way(e, z, z0, dir):
             # (for the limit which was asked for and a sum with a hypergeometric function only: the test took
@@ -515,7 +515,7 @@ class Limit(Expr):
             from .accumbounds import AccumBounds
             if isinstance(coeff, AccumBounds) and _is_number(ex, 0):
                 return coeff
-            if coeff.has(oo, -oo, zoo, nan):
+            if coeff.has(oo, -oo, zoo, nan) and _has_infinite_value(coeff):
                 return self
             if not coeff.has(newz):
                 if ex.is_positive is True:
@@ -1196,6 +1196,29 @@ def _variable_in_parameters(e: Expr, z: Symbol) -> bool:
     return False
 
 
+def _finite_constants(e: Basic, z: Symbol) -> bool:
+    """Whether every part of ``e`` without the variable is known to be
+    finite (``gamma(1 - j)/x`` with an integer ``j`` is not: where the
+    gamma function has a pole it is ``zoo`` whatever ``x``, and its limit
+    at infinity says nothing of its values)."""
+    if z not in e.free_symbols:
+        return not isinstance(e, Expr) or e.is_finite is True
+    return all(_finite_constants(a, z) for a in e.args)
+
+
+def _has_infinite_value(e: Basic) -> bool:
+    """Whether ``oo``, ``-oo``, ``zoo`` or ``nan`` is written in ``e``
+    elsewhere than in the limits of a sum or product (the constant
+    ``Sum(f(n), (n, 1, oo))`` of an expansion is a number: with it as the
+    coefficient of a leading term the limit stayed unevaluated)."""
+    from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+    if isinstance(e, (NaN, Infinity, NegativeInfinity, ComplexInfinity)):
+        return True
+    if isinstance(e, ExprWithLimits):
+        return _has_infinite_value(e.function)
+    return any(_has_infinite_value(a) for a in e.args)
+
+
 def _complex_infinity_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     """``zoo`` when ``e``, in which ``zoo`` is written (the value of a
     function at a pole in a parameter: ``gamma(1 - a)*f(x)`` at ``a =
@@ -1243,6 +1266,8 @@ def _finite_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str, nonzero: bool) ->
         return False
     if not e.has(z):
         return e.is_finite is True and (not nonzero or e.is_zero is False)
+    if not _finite_constants(e, z):
+        return False
     if nonzero and isinstance(e, Mul):
         return all(isinstance(a, Expr) and _finite_on_the_way(a, z, z0, dir, True) for a in e.args)
     if nonzero and isinstance(e, Pow) and not e.exp.has(z) and e.exp.is_finite is True:
