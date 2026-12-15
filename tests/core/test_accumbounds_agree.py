@@ -129,3 +129,39 @@ def test_zoo_times_bounds(rust: Any) -> None:
         [Integer(0), unit, q], [AccumBounds(-core_pi/2, q + 1), -oo, Integer(0)]]
     for factors in products:
         assert outcome(lambda: rc.mul(*factors)) == outcome(lambda: mul(*factors)), factors
+
+
+def test_bounds_absorb_the_arctangent_of_bounds(rust: Any) -> None:
+    """The Python test of 76379868: the arctangent of bounds is real (as in
+    SymPy), so that bounds absorb it in a sum: ``AccumBounds(0, oo) -
+    atan(AccumBounds(0, oo))`` is ``AccumBounds(-atan(AccumBounds(0, oo)),
+    oo)`` once evaluated."""
+    from sympy_extras.core import add, mul, oo
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.numbers import Integer
+    from sympy_extras.functions.elementary.trigonometric import atan
+    rc = load("sympy_extras_rs.core")
+    b = AccumBounds(0, oo)
+    t = atan(b)
+    assert dict(rc.facts(rc.roundtrip(t))) == dict(facts_of(t))
+    assert outcome(lambda: rc.atan(b)) == outcome(lambda: atan(b))
+    minus = mul(Integer(-1), t)
+    assert outcome(lambda: rc.mul(Integer(-1), t)) == outcome(lambda: minus)
+    assert outcome(lambda: rc.add(b, rc.mul(Integer(-1), rc.atan(b)))) == outcome(lambda: add(b, minus))
+    assert outcome(lambda: rc.sub(b, rc.atan(b))) == outcome(lambda: b - t)
+    assert str((b - t).evalf(30)) == 'AccumBounds(-atan(AccumBounds(0, oo)), oo)'
+
+
+def test_the_arctangent_of_a_real_number_is_real(rust: Any) -> None:
+    """The facts of ``atan`` of 9d3e01d1 (SymPy's ``atan._eval_is_real``
+    and the signs), on which the absorption above rests."""
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.functions.elementary.trigonometric import Atan
+    rc = load("sympy_extras_rs.core")
+    for arg in (Symbol('r', real=True), Symbol('p', positive=True), Symbol('q', nonnegative=True),
+                Symbol('n', negative=True), Symbol('z'), Symbol('w', zero=False), Symbol('e', extended_real=True),
+                Integer(2), Symbol('c', complex=True)):
+        e = Atan(arg)
+        assert dict(rc.facts(rc.roundtrip(e))) == dict(facts_of(e)), arg

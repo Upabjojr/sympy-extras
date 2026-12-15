@@ -642,7 +642,14 @@ fn split_sums(expr: &Basic, n: &Basic) -> PolyResult<Sums> {
                 undecided = true;
                 continue;
             }
-            Some(false) => continue,
+            Some(false) => {
+                // a divergent sum of a rational function with a closed form in the polygamma functions:
+                // Sum(1/(k + 1/3), (k, 1, n)) - log(n) (the summation has none)
+                if let Some(closed_form) = polygamma_sum(&f, &k, &lower, &upper, n)? {
+                    rules.insert(node.clone(), closed_form);
+                }
+                continue;
+            }
             Some(true) => {}
         }
         // the terms from the lower limit on: a sum of positive terms is positive
@@ -720,7 +727,290 @@ fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> 
     if let Some(waves) = oscillating_sum(f, k, lower, upper, n)? {
         return Ok(Some(waves));
     }
-    Ok(squeezed_sum(f, k, lower, upper, n)?.map(|found| vec![found]))
+    if let Some(found) = squeezed_sum(f, k, lower, upper, n)? {
+        return Ok(Some(vec![found]));
+    }
+    Ok(polygamma_sum(f, k, lower, upper, n)?.map(|closed| {
+        vec![MovingSum {
+            factor: Basic::one(),
+            value: closed,
+            exact: true,
+        }]
+    }))
+}
+
+/// A term `coefficient/(k - root)**order` of the partial fractions in `k`
+/// of a summand, `root = slope*n + shift` with real numbers `slope` and
+/// `shift` (`_LinearRoot`).
+struct LinearRoot {
+    coefficient: Basic,
+    slope: Basic,
+    shift: Basic,
+    order: i64,
+}
+
+/// `(slope, shift)` when `e = slope*n + shift` with real numbers
+/// (`_real_linear`).
+fn real_linear(e: &Basic, n: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let slope: Basic = crate::core::function::derivative(e, n)?;
+    let shift: Basic = subs(e, n, &Basic::zero())?;
+    if !is_real_number(&slope) || !is_real_number(&shift) {
+        return Ok(None);
+    }
+    let rest: Basic = s2(&s2(e, &m2(&slope, n)?)?, &shift)?;
+    if crate::core::function::expand_default(&rest)? != Basic::zero() {
+        return Ok(None);
+    }
+    Ok(Some((slope, shift)))
+}
+
+/// One term `coefficient/(alpha*k + beta)**order` with `-beta/alpha =
+/// slope*n + shift`, else `None` (`_linear_root`).
+fn linear_root(term: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<LinearRoot>> {
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(term)?;
+    if numerator.has(k) {
+        return Ok(None);
+    }
+    let (free, dependent) = crate::core::expr::as_independent(&denominator, k, false)?;
+    let (base, exponent) = crate::core::expr::as_base_exp(&dependent)?;
+    let Some(order) = exponent
+        .as_rational()
+        .filter(|r| crate::numbers::denom(r) == crate::numbers::Int::ONE)
+        .and_then(|r| i64::try_from(&crate::numbers::numer(r)).ok())
+        .filter(|p| *p >= 1)
+    else {
+        return Ok(None);
+    };
+    let alpha: Basic = crate::core::function::derivative(&base, k)?;
+    if alpha.has(k) || alpha.has(n) || !is_real_number(&alpha) || is(&alpha, Predicate::zero) != Some(false) {
+        return Ok(None);
+    }
+    let at_zero: Basic = subs(&base, k, &Basic::zero())?;
+    let Some((slope, shift)) = real_linear(&d2(&crate::core::mul::neg(&at_zero)?, &alpha)?, n)? else {
+        return Ok(None);
+    };
+    let coefficient: Basic = d2(&numerator, &m2(&free, &pw(&alpha, &Basic::int(order))?)?)?;
+    Ok(Some(LinearRoot {
+        coefficient,
+        slope,
+        shift,
+        order,
+    }))
+}
+
+/// The summand as a sum of terms `coefficient/(k - root)**order` whose
+/// roots are `slope*n + shift` with real numbers; `None` when it is not
+/// one (no rational function of `k`, a polynomial part, a factor of the
+/// denominator of a higher degree) (`_linear_roots`).
+fn linear_roots(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<Vec<LinearRoot>>> {
+    if !f.has(k)
+        || crate::core::expr::polynomial_like(f, std::slice::from_ref(k), crate::core::expr::PolynomialKind::Rational)
+            != Some(true)
+    {
+        return Ok(None);
+    }
+    if let Some(single) = linear_root(f, k, n)? {
+        return Ok(Some(vec![single]));
+    }
+    let parts: Option<Basic> =
+        match crate::timeout::attempt_within(budget(), || crate::polys::partfrac::apart(f, Some(k), false)) {
+            Ok(parts) => parts,
+            Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+                return Err(PolyError::NotImplemented(m))
+            }
+            Err(
+                PolyError::Polys(..)
+                | PolyError::HeuristicGCDFailed(_)
+                | PolyError::NotImplemented(_)
+                | PolyError::Value(_)
+                | PolyError::Type(_),
+            ) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+    let Some(parts) = parts else {
+        return Ok(None);
+    };
+    let terms: Vec<Basic> = if parts.is_add() {
+        parts.args().to_vec()
+    } else {
+        vec![parts]
+    };
+    let mut found: Vec<LinearRoot> = Vec::new();
+    for term in &terms {
+        let Some(root) = linear_root(term, k, n)? else {
+            return Ok(None);
+        };
+        found.push(root);
+    }
+    Ok(Some(found))
+}
+
+/// `polygamma(order, argument)` for `argument = slope*n + shift` in a form
+/// whose arguments do not tend to `-oo`: with a negative integer `slope`
+/// and a `shift` which is no integer, by the reflection formula (DLMF
+/// 5.15.6 for the derivatives)
+///
+/// `psi^(j)(z) = (-1)**j*psi^(j)(1 - z) - d^j/dz^j (pi*cot(pi*z))`,
+///
+/// whose last term has the period 1 and is the number at `z = shift`.
+/// `None` when a pole of the function is met (an integer `shift` which is
+/// reached) or the slope is negative and no integer (the last term then
+/// depends on the class of `n`: [`classes_of_the_roots`])
+/// (`_polygamma_at`).
+fn polygamma_at(order: i64, argument: &Basic, n: &Basic) -> OptR {
+    use crate::functions::special::gamma_functions::polygamma;
+    let Some((slope, shift)) = real_linear(argument, n)? else {
+        return Ok(None);
+    };
+    if is(&slope, Predicate::positive) == Some(true) {
+        return Ok(Some(polygamma(&Basic::int(order), argument)?));
+    }
+    if is(&slope, Predicate::zero) == Some(true) {
+        if is(&shift, Predicate::positive) == Some(true) || is(&shift, Predicate::integer) == Some(false) {
+            return Ok(Some(polygamma_number(order, &shift)?));
+        }
+        return Ok(None);
+    }
+    if is(&slope, Predicate::negative) != Some(true)
+        || !slope.is_integer_value()
+        || is(&shift, Predicate::integer) != Some(false)
+    {
+        return Ok(None);
+    }
+    let y: Basic = crate::core::symbol::Dummy::new("y", &[(Predicate::real, true)]).0;
+    let pi: Basic = Basic::pi();
+    let mut periodic: Basic = m2(&pi, &crate::functions::elementary::trigonometric::cot(&m2(&pi, &y)?)?)?;
+    for _ in 0..order {
+        periodic = crate::core::function::derivative(&periodic, &y)?;
+    }
+    let sign: Basic = Basic::int(if order % 2 == 0 { 1 } else { -1 });
+    let reflected: Basic = polygamma(&Basic::int(order), &s2(&Basic::one(), argument)?)?;
+    Ok(Some(s2(&m2(&sign, &reflected)?, &subs(&periodic, &y, &shift)?)?))
+}
+
+/// `polygamma(order, z)` at a number which is no integer below 1, for a
+/// rational one with the argument brought into `(0, 1]` by `psi^(m)(z + 1)
+/// = psi^(m)(z) + (-1)**m*m!/z**(m + 1)` (DLMF 5.15.5): one constant for
+/// every argument of a class modulo 1, so that `polygamma(1, 3/2)` is
+/// `pi**2/2 - 4` and cancels (the node does not evaluate there, and the
+/// limit of `n` times a hidden zero was `nan`) (`_polygamma_number`).
+fn polygamma_number(order: i64, z: &Basic) -> R {
+    use crate::functions::special::gamma_functions::polygamma;
+    let order_: Basic = Basic::int(order);
+    let rational: Option<&Rat> = if z.is_integer_value() { None } else { z.as_rational() };
+    let Some(value) = rational.filter(|_| order != 0) else {
+        return polygamma(&order_, z);
+    };
+    let steps_: crate::numbers::Int = crate::numbers::rat_floor(value);
+    let steps: i64 = match i64::try_from(&steps_) {
+        Ok(steps) if steps.abs() <= 64 => steps,
+        _ => return polygamma(&order_, z),
+    };
+    let base: Basic = s2(z, &Basic::int(steps))?;
+    let mut factorial: i64 = 1;
+    for i in 2..=order {
+        factorial *= i;
+    }
+    let factor: Basic = Basic::int(if order % 2 == 0 { factorial } else { -factorial });
+    let power: Basic = Basic::int(order + 1);
+    let mut terms: Vec<Basic> = vec![polygamma(&order_, &base)?];
+    for i in 0..steps {
+        terms.push(d2(&factor, &pw(&a2(&base, &Basic::int(i))?, &power)?)?);
+    }
+    for i in 1..(-steps + 1) {
+        terms.push(crate::core::mul::neg(&d2(
+            &factor,
+            &pw(&s2(&base, &Basic::int(i))?, &power)?,
+        )?)?);
+    }
+    crate::core::add::add(&terms)
+}
+
+/// The sum of a rational function of `k` whose partial fractions are
+/// terms `c/(k - root)**m` with roots `slope*n + shift`, between limits
+/// which are linear in `n`, in closed form:
+///
+/// `sum(1/(k - r)**m, k = L ... U) = (-1)**(m + 1)*(psi^(m - 1)(U + 1 - r) - psi^(m - 1)(L - r))/(m - 1)!`
+///
+/// with the polygamma functions written by [`polygamma_at`], so that the
+/// limit is found from their expansions at `+oo`. A root between the
+/// limits which is no integer is a pole inside the range of the points
+/// `k/n`: `Sum(1/(k - n + 1/3), (k, 1, 2*n))` is `psi(n + 4/3) - psi(n -
+/// 1/3) + pi*cot(pi/3)`, which tends to `pi/sqrt(3)` (the principal value
+/// `log(1)` of the integral of `1/(x - 1)` over `(0, 2)` and the term of
+/// the position of the points with respect to the pole). `None` when a
+/// term of the sum is not defined (an integer root in the range), or the
+/// form is not this one (`_polygamma_sum`).
+fn polygamma_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> OptR {
+    let roots: Option<Vec<LinearRoot>> = linear_roots(f, k, n)?;
+    let width: Option<(Basic, Basic)> = real_linear(&s2(upper, lower)?, n)?;
+    let (Some(roots), Some(width)) = (roots, width) else {
+        return Ok(None);
+    };
+    if is(&width.0, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    if real_linear(lower, n)?.is_none() {
+        return Ok(None);
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for root in &roots {
+        let position: Basic = a2(&m2(&root.slope, n)?, &root.shift)?;
+        let above: Option<Basic> = polygamma_at(root.order - 1, &s2(&a2(upper, &Basic::one())?, &position)?, n)?;
+        let below: Option<Basic> = polygamma_at(root.order - 1, &s2(lower, &position)?, n)?;
+        let (Some(above), Some(below)) = (above, below) else {
+            return Ok(None);
+        };
+        let mut factorial: i64 = 1;
+        for i in 2..root.order {
+            factorial *= i;
+        }
+        let sign: Basic = Basic::int(if (root.order + 1) % 2 == 0 { 1 } else { -1 });
+        let term: Basic = d2(
+            &crate::core::mul::mul(&[root.coefficient.clone(), sign, s2(&above, &below)?])?,
+            &Basic::int(factorial),
+        )?;
+        terms.push(term);
+    }
+    Ok(Some(crate::core::add::add(&terms)?))
+}
+
+/// The least `q` such that the roots in `k` of the summands of the sums of
+/// `e` ([`linear_roots`]) and the limits of these sums have integer slopes
+/// in `N` once `n = q*N + j`; 1 when there is no such sum or a slope is
+/// irrational or `q` is above 12 (`_classes_of_the_roots`).
+fn classes_of_the_roots(e: &Basic, n: &Basic) -> PolyResult<i64> {
+    let mut q: crate::numbers::Int = crate::numbers::Int::ONE;
+    for node in sum_atoms(e) {
+        let lims = crate::concrete::expr_with_limits::limits(&node);
+        let function: &Basic = &node.args()[0];
+        if lims.len() != 1 || !function.has(n) {
+            continue;
+        }
+        let (k, lower, upper) = lims[0].clone();
+        if has_sum(function) {
+            continue;
+        }
+        let roots: Option<Vec<LinearRoot>> = linear_roots(function, &k, n)?;
+        let low: Option<(Basic, Basic)> = real_linear(&lower, n)?;
+        let high: Option<(Basic, Basic)> = real_linear(&upper, n)?;
+        let (Some(roots), Some(low), Some(high)) = (roots, low, high) else {
+            continue;
+        };
+        let mut slopes: Vec<Basic> = roots.iter().map(|root| root.slope.clone()).collect();
+        slopes.push(low.0);
+        slopes.push(high.0);
+        for slope in &slopes {
+            let Some(r) = slope.as_rational() else {
+                return Ok(1);
+            };
+            q = crate::numbers::lcm(&q, &crate::numbers::denom(r));
+        }
+    }
+    Ok(match i64::try_from(&q) {
+        Ok(q) if q <= 12 => q,
+        _ => 1,
+    })
 }
 
 /// Whether `node` is a sine or cosine of `alpha*k + beta` with a real
@@ -2040,6 +2330,17 @@ fn fourier_series(expr: &Basic, n: &Basic) -> OptR {
     crate::concrete::fouriersums::fourier_series_sum(function, k, lower)
 }
 
+/// `expr.doit()`, or `expr` when the summation meets a domain of
+/// polynomials which is not ported (a term with `sqrt(2)` in a shift:
+/// `CoercionFailed` came out of `limit_seq`) (`_summed`).
+fn summed(expr: &Basic) -> R {
+    match crate::core::function::doit(expr) {
+        Ok(done) => Ok(done),
+        Err(PolyError::Polys(..) | PolyError::HeuristicGCDFailed(_)) => Ok(expr.clone()),
+        Err(e) => Err(e),
+    }
+}
+
 fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> OptR {
     let mut expr: Basic = expr.clone();
     if has_sum(&expr) {
@@ -2056,7 +2357,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
             }
         }
         // and the sums with a closed form
-        let closed: Basic = crate::core::function::doit(&with_trigonometric_sums(&expr)?)?;
+        let closed: Basic = summed(&with_trigonometric_sums(&expr)?)?;
         if !has_sum(&closed) {
             if let Some(result) = limit_inf(&closed, n)? {
                 return Ok(Some(result));
@@ -2068,7 +2369,8 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         // gave the limit of the quotient of their terms, so that nothing
         // else is tried on them
         let sums: Sums = split_sums(&expr, n)?;
-        if !sums.values.is_empty() {
+        if !sums.values.is_empty() || (sums.expr != expr && !has_sum(&sums.expr)) {
+            // (every sum may be replaced by a closed form without a constant: polygamma_sum)
             return if sums.undecided {
                 Ok(None)
             } else {
@@ -2097,7 +2399,7 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         }
         let (num, den) = crate::core::expr::as_numer_denom(&expr)?;
         if !den.has(n) || !num.has(n) {
-            return limit_inf(&crate::core::function::doit(&expr)?, n);
+            return limit_inf(&summed(&expr)?, n);
         }
         if has_sum(&expr) {
             if !monotone_unbounded(&den, n)? {
@@ -2151,7 +2453,9 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
 /// The limit of the sequence `expr` at `n -> oo`, `None` when it is not
 /// found (`limit_seq`).
 pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
-    limit_seq_of(expr, n, trials, 0)
+    let found: Option<Basic> = limit_seq_of(expr, n, trials, 0)?;
+    // (oo times the sign of a constant which is a zero that is not seen: no limit was found)
+    Ok(found.filter(|f| !matches!(f.head(), Head::NaN)))
 }
 
 /// [`limit_seq`] at a depth of the mutual recursion with [`dominant`]
@@ -2195,6 +2499,31 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
         "gamma",
         &crate::core::rewriting::RewriteHints::default(),
     )?;
+    let classes: i64 = if has_sum(&e) { classes_of_the_roots(&e, &n)? } else { 1 };
+    if classes > 1 {
+        // a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
+        // the class of n modulo 2, and each class has its limit
+        let index: Basic =
+            crate::core::symbol::Dummy::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+        let mut values: Vec<Basic> = Vec::new();
+        for j in 0..classes {
+            let written: Basic = a2(&m2(&Basic::int(classes), &index)?, &Basic::int(j))?;
+            let value: Option<Basic> = limit_seq_of(&xreplace(&e, &n, &written)?, Some(&index), trials, depth + 1)?;
+            match value {
+                Some(v) if !matches!(v.head(), Head::Limit) => values.push(v),
+                _ => return Ok(None),
+            }
+        }
+        if values.iter().all(|value| *value == values[0]) {
+            return Ok(Some(values[0].clone()));
+        }
+        if values.iter().all(crate::core::expr::is_comparable) {
+            let lo: Basic = crate::functions::elementary::miscellaneous::min_(&values)?;
+            let hi: Basic = crate::functions::elementary::miscellaneous::max_(&values)?;
+            return Ok(Some(crate::core::accumbounds::accum_bounds(&lo, &hi)?));
+        }
+        return Ok(None);
+    }
     let dummy = |p: Predicate| crate::core::symbol::Dummy::new("n", &[(p, true), (Predicate::positive, true)]).0;
     let n_: Basic = dummy(Predicate::integer);
     let n1: Basic = dummy(Predicate::odd);

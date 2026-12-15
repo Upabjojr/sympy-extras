@@ -1388,7 +1388,9 @@ fn moving_gamma_equivalent(f: &Basic, z: &Basic, z0: &Basic, dir: &str, with_gam
 /// the equivalents of [`moving_gamma_equivalent`]. `hyper((1/3,), (x,), x)`
 /// is equivalent to `2**(-5/6)*gamma(1/6)/gamma(1/3)*x**(1/6)` (its limit at
 /// infinity stayed unevaluated). `None` when `sigma` is not found
-/// (`_moving_kummer_equivalent`).
+/// (`_moving_kummer_equivalent`). When `w` tends to `-oo` the integrand
+/// decreases from `t = 0` whatever `b` does, and the equivalent is the
+/// first one, `(b/(b - w))**a`.
 ///
 /// A negative number `a` which is not an integer has the same three
 /// equivalents: they are analytic in `a` (the second one is
@@ -1418,16 +1420,38 @@ fn moving_kummer_equivalent(
     if !b.has(z) || !w.has(z) || symbols != single {
         return Ok(None);
     }
-    let find = || -> PolyResult<Option<Basic>> {
-        if !matches!(limit(b, z, z0, dir)?.head(), Head::Infinity)
-            || !matches!(limit(w, z, z0, dir)?.head(), Head::Infinity)
-        {
+    /// What the limits of `b`, `w` and `sigma` say: `sigma`, or that `w`
+    /// tends to `-oo`.
+    enum Found {
+        Sigma(Basic),
+        Decreasing,
+    }
+    let find = || -> PolyResult<Option<Found>> {
+        if !matches!(limit(b, z, z0, dir)?.head(), Head::Infinity) {
             return Ok(None);
         }
-        Ok(Some(limit(&div(&sub(w, b)?, &pow(b, &Basic::half())?)?, z, z0, dir)?))
+        let argument: Basic = limit(w, z, z0, dir)?;
+        if matches!(argument.head(), Head::NegativeInfinity) {
+            return Ok(Some(Found::Decreasing));
+        }
+        if !matches!(argument.head(), Head::Infinity) {
+            return Ok(None);
+        }
+        Ok(Some(Found::Sigma(limit(
+            &div(&sub(w, b)?, &pow(b, &Basic::half())?)?,
+            z,
+            z0,
+            dir,
+        )?)))
     };
-    let Some(Some(sigma)) = soft(find())? else {
-        return Ok(None);
+    let sigma: Basic = match soft(find())? {
+        Some(Some(Found::Sigma(sigma))) => sigma,
+        Some(Some(Found::Decreasing)) => {
+            // exp(w*t) decreases too: the end t = 0 leads as for sigma = -oo (hyper((1/3,), (x,), -x) tends
+            // to 2**(-1/3); its limit stayed unevaluated)
+            return Ok(Some(pow(&div(b, &sub(b, w)?)?, a)?));
+        }
+        _ => return Ok(None),
     };
     let one: Basic = Basic::one();
     if matches!(sigma.head(), Head::NegativeInfinity) {

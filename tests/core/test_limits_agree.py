@@ -429,3 +429,69 @@ def test_leading_term_of_hurwitz_zeta_at_zero() -> None:
         py = outcome(lambda: e.as_leading_term(x))
         rs = outcome(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
         assert rs == py, e
+
+
+def _kummer_minus_infinity_cases() -> list[tuple[Expr, Expr, str]]:
+    """The Python work of 341569ae: Kummer functions of a moving lower
+    parameter whose argument tends to ``-oo`` (``(b/(b - w))**a``), and the
+    cases of an argument tending to ``+oo`` next to them."""
+    from sympy_extras.core import pi
+    from sympy_extras.functions.special.hyper import hyper
+    third = Rational(1, 3)
+    return [(hyper((a,), (b,), w)*factor, oo, '+') for a, b, w, factor in [
+        (sqrt(2), x, -x, Integer(1)), (third, x, -x, Integer(1)), (-third, x, -x, Integer(1)),
+        (Rational(-3, 2), x, -2*x, Integer(1)), (-sqrt(2), 2*x, -3*x, Integer(1)), (pi, x + 5, -x/3, Integer(1)),
+        (third, x**2, -x, Integer(1)), (sqrt(2), x, -x**2, x**sqrt(2)), (sqrt(2), x, x/2, Integer(1)),
+        (third, x, x/2, Integer(1)), (sqrt(2), x, x, Integer(1)), (third, x, x, Integer(1)),
+        (-sqrt(2), x, x, Integer(1)), (sqrt(2), x, x, x**(-sqrt(2)/2)), (third, x, x, x**Rational(-1, 6)),
+    ]]
+
+
+@pytest.mark.parametrize('i', range(15))
+def test_kummer_minus_infinity_limit(i: int) -> None:
+    # the bug: limit(hyper((sqrt(2),), (x,), -x), x, oo) and limit(hyper((1/3,), (x,), -x), x, oo) stayed
+    # unevaluated; they are 2**(-sqrt(2)) and 2**(-1/3)
+    e, p, d = _kummer_minus_infinity_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert py != 'SKIP' and rs == py, (e, p, d)
+    assert 'Limit' not in py, e
+
+
+def test_kummer_minus_infinity_cases_count() -> None:
+    assert len(_kummer_minus_infinity_cases()) == 15
+
+
+def test_digamma_differences_next_to_a_constant() -> None:
+    # the bug: the limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3): the
+    # leading term of digamma at infinity lacked the logarithm of the coefficient
+    from sympy_extras.functions import digamma, polygamma
+    cases: list[Expr] = [1 - digamma(3*x) + digamma(x), digamma(2*x) - digamma(x), digamma(x/2) - log(x),
+                         2 + polygamma(0, 5*x) - polygamma(0, x), digamma(3/x)]
+    for e in cases:
+        for p in (oo, Integer(0)):
+            py = outcome(lambda: limit(e, x, p, '+'))
+            rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol('+')]))
+            assert py != 'SKIP' and rs == py, (e, p)
+    for e in (digamma(3/x), polygamma(0, 5/x), digamma(1/x)):
+        py = outcome(lambda: e.as_leading_term(x))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert py != 'SKIP' and rs == py, e
+    assert str(limit(1 - digamma(3*x) + digamma(x), x, oo)) == '1 - log(3)'
+
+
+def test_zeta_at_a_trivial_zero_given_by_its_properties() -> None:
+    # the bug: the limit of x**(-4*j)*zeta(-4*j, x + 1) at 0 was 0 for a positive integer j (the value
+    # zeta(-4*j) was taken for the leading term); it is oo
+    from sympy_extras.functions import zeta
+    from sympy_extras.functions.special.zeta_functions import Zeta
+    j, j0 = Symbol('j', integer=True, positive=True), Symbol('j0', integer=True, nonnegative=True)
+    for e in (x**(-4*j)*zeta(-4*j, x), x**(-4*j0 - 2)*zeta(-4*j0 - 2, x), x**(-4*j)*zeta(-4*j, x + 1)):
+        py = outcome(lambda: limit(e, x, Integer(0), '+'))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+')]))
+        assert py != 'SKIP' and rs == py, e
+    for e in (Zeta(-4*j, x + 1), Zeta(-4*j0 - 2, x + 1), Zeta(-2*j, 1 + x**2)):
+        py = outcome(lambda: e.as_leading_term(x))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert py != 'SKIP' and rs == py, e
+    assert outcome(lambda: Zeta(-4*j, x + 1).as_leading_term(x)) == str(4*j*x*zeta(1 - 4*j))

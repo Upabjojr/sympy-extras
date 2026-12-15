@@ -1042,6 +1042,27 @@ pub fn inverse_facts(f: Function, arg: &Basic) -> FactList {
             facts.set(rational, false);
         }
     }
+    // PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:atan (_eval_is_real, _eval_is_positive,
+    // _eval_is_nonnegative, _eval_is_zero) (the Python work of 9d3e01d1, which the test of 76379868 needs)
+    if matches!(f, Function::Atan) {
+        let a = facts_of(arg);
+        if a.get(&Predicate::extended_real) == Some(&true) {
+            // (the arctangent of a real number is a real number, with the sign of the number: atan(r) was
+            // not known to be real, and the bound atan(r) of a statement was written on re and im)
+            facts.set(Predicate::real, true);
+            for (name, extended) in [
+                (Predicate::positive, Predicate::extended_positive),
+                (Predicate::nonnegative, Predicate::extended_nonnegative),
+            ] {
+                if let Some(known) = a.get(&extended) {
+                    facts.set(name, *known);
+                }
+            }
+        }
+        if let Some(known) = a.get(&zero) {
+            facts.set(zero, *known);
+        }
+    }
     facts
 }
 

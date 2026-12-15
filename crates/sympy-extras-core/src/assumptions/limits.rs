@@ -109,6 +109,12 @@ fn abstract_(expr: &Basic, facts: &Facts, x: &Basic) -> PolyResult<(Basic, HashM
             forward.insert(parameter, value);
             continue;
         }
+        if let Some((value, dummy, written)) = trivial_zero(&parameter, facts)? {
+            // a parameter at the trivial zeros of zeta of one class modulo 4
+            forward.insert(parameter, value);
+            back.insert(dummy, written);
+            continue;
+        }
         if is_base(&parameter, expr, x) {
             let positive = || crate::core::symbol::Dummy::new("q", &[(Predicate::positive, true)]).0;
             if holds(&gt(&parameter, &Basic::one())?, facts)? {
@@ -133,6 +139,120 @@ fn abstract_(expr: &Basic, facts: &Facts, x: &Basic) -> PolyResult<(Basic, HashM
         }
     }
     Ok((replaced(expr, &forward)?, back))
+}
+
+/// When the facts say `u < 0` and `Eq(Mod(u, 4), r)` with `r = 0` or `2`
+/// for `u = k*parameter + m` (the cases of [`zeta_cases`]: `u` is a
+/// negative even integer, a trivial zero of zeta): the parameter written
+/// with an integer dummy `j`, `u = -4*j` with `j > 0` or `u = -4*j - 2`
+/// with `j >= 0`, the dummy and its value in the parameter
+/// (`_trivial_zero`).
+fn trivial_zero(parameter: &Basic, facts: &Facts) -> PolyResult<Option<(Basic, Basic, Basic)>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::{div, mul};
+    let (zero_, two, four): (Basic, Basic, Basic) = (zero(), int(2), int(4));
+    for conjunct in &facts.conjuncts {
+        if !matches!(conjunct.head(), Head::Relational(RelOp::Eq)) {
+            continue;
+        }
+        let (lhs, rhs) = (&conjunct.args()[0], &conjunct.args()[1]);
+        for (side, other) in [(lhs, rhs), (rhs, lhs)] {
+            if !matches!(side.head(), Head::Function(Function::Mod))
+                || side.args()[1] != four
+                || !(*other == zero_ || *other == two)
+            {
+                continue;
+            }
+            let u: &Basic = &side.args()[0];
+            let Some((slope, shift)) = linear(u, parameter)? else {
+                continue;
+            };
+            if !holds(&lt(u, &zero_)?, facts)? {
+                continue;
+            }
+            let minus_four_j = |j: &Basic| mul(&[int(-4), j.clone()]);
+            if *other == zero_ {
+                let j: Basic =
+                    crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+                let value: Basic = div(&sub(&minus_four_j(&j)?, &number(&shift))?, &number(&slope))?;
+                let written: Basic = div(&crate::core::mul::neg(u)?, &four)?;
+                return Ok(Some((value, j, written)));
+            }
+            let j: Basic =
+                crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+            let value: Basic = div(&sub(&sub(&minus_four_j(&j)?, &two)?, &number(&shift))?, &number(&slope))?;
+            let written: Basic = div(&crate::core::mul::neg(&add(&[u.clone(), two.clone()])?)?, &four)?;
+            return Ok(Some((value, j, written)));
+        }
+    }
+    Ok(None)
+}
+
+/// The trivial zeros of zeta in a range are cases of their own up to this
+/// number (`_MAX_ZEROS`).
+const MAX_ZEROS: usize = 8;
+
+/// The sign cases of `zeta(u)` for `u = k*p + m` with a real parameter
+/// `p`: on the real line the zeros are the trivial ones, the negative even
+/// integers (and `zeta < 0` on `(-2, 1)`), so the case `Eq(zeta(u), 0)`,
+/// from which nothing can be computed, is
+///
+/// - each zero `Eq(p, value)` when the facts keep `u` above a number and
+///   at most `MAX_ZEROS` of them are in the range (none for `u > -2`),
+/// - the two classes `Eq(Mod(u, 4), 0)` and `Eq(Mod(u, 4), 2)` of the
+///   negative `u` otherwise (with `u < 0` when the facts do not say so):
+///   the next term of an expansion has the sign of `zeta(u + 1)`, which
+///   depends on the class.
+///
+/// `None` for another expression (`_zeta_cases`).
+fn zeta_cases(e: &Basic, facts: &Facts) -> PolyResult<Option<Vec<Basic>>> {
+    if !matches!(e.head(), Head::Function(Function::Zeta)) || e.args().len() != 1 {
+        return Ok(None);
+    }
+    let u: &Basic = &e.args()[0];
+    let symbols: Vec<Basic> = sorted_symbols(u);
+    if symbols.len() != 1 || !facts.real.contains(&symbols[0]) {
+        return Ok(None);
+    }
+    let parameter: &Basic = &symbols[0];
+    let Some((slope, shift)) = linear(u, parameter)? else {
+        return Ok(None);
+    };
+    let StrictBounds { mut low, mut high } = strict_bounds(parameter, facts)?;
+    if slope < Rat::ZERO {
+        std::mem::swap(&mut low, &mut high);
+    }
+    let below: Option<Rat> = low.map(|l| &slope * &l + &shift);
+    let above: Option<Rat> = high.map(|h| &slope * &h + &shift);
+    let mut zeros: Vec<Basic> = Vec::new();
+    if let Some(below) = &below {
+        let mut z: i64 = -2;
+        while Rat::from(z) > *below && zeros.len() <= MAX_ZEROS {
+            if above.as_ref().map_or(true, |a| Rat::from(z) < *a) {
+                let value: Rat = (Rat::from(z) - &shift) / &slope;
+                zeros.push(eq(parameter, &number(&value))?);
+            }
+            z -= 2;
+        }
+    }
+    if below.is_none() || zeros.len() > MAX_ZEROS {
+        let four: Basic = int(4);
+        let class = |r: i64| -> R {
+            eq(
+                &Basic::new(Head::Function(Function::Mod), vec![u.clone(), four.clone()]),
+                &int(r),
+            )
+        };
+        zeros = vec![class(0)?, class(2)?];
+        let negative: Basic = lt(u, &zero())?;
+        if !holds(&negative, facts)? {
+            zeros = zeros.iter().map(|z| and_(&[z.clone(), negative.clone()])).collect();
+        }
+    }
+    let mut candidates: Vec<Basic> = vec![gt(e, &zero())?];
+    candidates.extend(zeros);
+    candidates.push(lt(e, &zero())?);
+    Ok(Some(candidates))
 }
 
 /// `(k, m)` when `e = k*parameter + m` with rational numbers `k != 0` and
@@ -454,6 +574,9 @@ fn cases(e: &Basic, facts: &Facts, assumptions: &[Basic]) -> PolyResult<Vec<Basi
     }
     let one: Basic = Basic::one();
     let mut candidates: Vec<Basic> = vec![gt(e, &zero())?, eq(e, &zero())?, lt(e, &zero())?];
+    if let Some(of_zeta) = zeta_cases(e, facts)? {
+        candidates = of_zeta;
+    }
     if matches!(e.head(), Head::Function(Function::Log)) {
         let u: &Basic = &e.args()[0];
         let minus_one: Basic = int(-1);
@@ -906,7 +1029,25 @@ fn split(
     if pieces.is_empty() {
         return crate::core::limits::limit_node(expr, x, x0, direction);
     }
-    piecewise(&pieces)
+    let result: Basic = piecewise(&pieces)?;
+    if matches!(result.head(), Head::Piecewise) {
+        EXCLUSIVE.with(|exclusive| {
+            let mut exclusive = exclusive.borrow_mut();
+            if exclusive.len() > 256 {
+                exclusive.clear();
+            }
+            exclusive.insert(result.clone());
+        });
+    }
+    Ok(result)
+}
+
+thread_local! {
+    /// The results of [`split`]: their conditions exclude one another (unions of sign cases), which
+    /// [`piecewise`] need not say again when one of them is a piece of the next split. (A node which is not
+    /// here gets the conditions of an ordered `Piecewise`, which are right for every one.) (`_EXCLUSIVE`)
+    static EXCLUSIVE: std::cell::RefCell<std::collections::HashSet<Basic>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
 }
 
 fn verified_piece(
@@ -976,6 +1117,8 @@ fn points_of(case: &Basic, params: &[Basic], count: usize) -> PolyResult<Vec<Has
         int(1),
         int(5),
         int(-3),
+        int(-2),
+        int(-4),
     ];
     let mut found: Vec<HashMap<Basic, Basic>> = Vec::new();
     let k: usize = params.len();
@@ -1013,13 +1156,21 @@ fn piecewise(pieces: &[(Basic, Basic)]) -> R {
     let mut flat: Vec<(Basic, Basic)> = Vec::new();
     for (value, condition) in pieces {
         if matches!(value.head(), Head::Piecewise) {
+            // the pieces of a Piecewise are ordered: a condition holds
+            // when the previous ones fail
+            // (the cases of a split exclude one another, and so do their unions; saying so again left
+            // ~((zeta(a) > 0) | Eq(Mod(a, 4), 0)) next to (zeta(a) < 0) | Eq(Mod(a, 4), 2), which no
+            // simplification of the formulas removes)
+            let ordered: bool = !EXCLUSIVE.with(|exclusive| exclusive.borrow().contains(value));
             let mut previous: Vec<Basic> = Vec::new();
             for pair in value.args() {
                 let (e, c) = (&pair.args()[0], &pair.args()[1]);
                 let mut parts: Vec<Basic> = vec![condition.clone(), c.clone()];
                 parts.extend(previous.iter().map(crate::core::logic::not_));
                 flat.push((e.clone(), and_(&parts)));
-                previous.push(c.clone());
+                if ordered {
+                    previous.push(c.clone());
+                }
             }
         } else {
             flat.push((value.clone(), condition.clone()));
@@ -1096,10 +1247,38 @@ fn condition(formula: &Basic) -> R {
     let simplified = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
         crate::assumptions::resolve::resolve(&abstracted, None, &[], None)
     })?;
-    let simplified: Basic = match simplified {
+    let mut simplified: Basic = match simplified {
         Some(s) if crate::core::logic::is_boolean(&s) => s,
         _ => return Ok(formula.clone()),
     };
+    if simplified == abstracted && matches!(abstracted.head(), Head::And) && !names.is_empty() {
+        // nothing came of the whole formula ((a < 0) & (a < 1) & (Eq(v, 0) | (w > 0)) with two values of
+        // functions): the statements on the parameters alone are simplified together
+        let dummies: Vec<&Basic> = names.values().collect();
+        let touches = |c: &Basic| c.free_symbols().iter().any(|s| dummies.contains(&s));
+        let alone: Vec<Basic> = abstracted
+            .args()
+            .iter()
+            .filter(|c| crate::core::logic::is_boolean(c) && !touches(c))
+            .cloned()
+            .collect();
+        let others: Vec<Basic> = abstracted
+            .args()
+            .iter()
+            .filter(|c| crate::core::logic::is_boolean(c) && touches(c))
+            .cloned()
+            .collect();
+        if alone.len() > 1 {
+            let together = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+                crate::assumptions::resolve::resolve(&and_(&alone), None, &[], None)
+            })?;
+            if let Some(together) = together.filter(crate::core::logic::is_boolean) {
+                let mut parts: Vec<Basic> = vec![together];
+                parts.extend(others);
+                simplified = and_(&parts);
+            }
+        }
+    }
     if !names.is_empty() {
         let inverse: HashMap<Basic, Basic> = names
             .iter()

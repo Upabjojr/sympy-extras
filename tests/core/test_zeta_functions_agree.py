@@ -243,3 +243,30 @@ def test_hurwitz_zeta_without_its_singular_terms() -> None:
         py = _said(lambda: e.as_leading_term(x))
         rs = _said(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
         assert py != 'SKIP' and rs == py, e
+
+
+def test_zeta_at_the_negative_integers_given_by_their_properties(rust: Any) -> None:
+    # the Python work of 85ac18b7: zeta(-4*j) for a positive integer j is 0, zeta at the negative odd integers
+    # has the sign of their class modulo 4 (the limit of x**(-4*j)*zeta(-4*j, x) at 0 was oo*sign(zeta(-4*j))),
+    # and the leading term of zeta(s, a) at a zero of its value is the first term of Taylor's series in a
+    # which does not vanish (that of zeta(-4*j, 1 + x) was zeta(-4*j), and the limit of x**(-4*j)*zeta(-4*j,
+    # 1 + x) at 0 was 0)
+    from sympy_extras.core import Integer, Symbol, Tuple
+    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.functions import zeta
+    from sympy_extras.functions.special.zeta_functions import Zeta
+    rc = load("sympy_extras_rs.core")
+    j, j0 = Symbol('j', integer=True, positive=True), Symbol('j0', integer=True, nonnegative=True)
+    x, m = Symbol('x'), Symbol('m', integer=True, negative=True)
+    orders: list[Any] = [-4*j, -4*j0 - 2, -2*j, -4*j0, 1 - 4*j, -1 - 4*j0, -3 - 4*j0, 1 - 2*j, 1 - 4*j0, 2*m,
+                         2*m + 1, -4*j + 1, 5 - 4*j, -2*j - 1]
+    for s in orders:
+        assert outcome(lambda: rc.logic_call('zeta', [s])) == outcome(lambda: zeta(s)), s
+        assert outcome(lambda: rc.logic_call('zeta', [s, Integer(1)])) == outcome(lambda: zeta(s, 1)), s
+        e = Zeta(s)
+        assert rc.facts(rc.roundtrip(e)) == dict(facts_of(e)), e
+    for e in (Zeta(-4*j, x + 1), Zeta(-4*j0 - 2, x + 1), Zeta(-2*j, 1 + x**2), Zeta(-4*j, 1 - x), Zeta(-4*j0, x + 1),
+              Zeta(-4*j, x + 2)):
+        py = _said(lambda: e.as_leading_term(x))
+        rs = _said(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
+        assert py != 'SKIP' and rs == py, e
