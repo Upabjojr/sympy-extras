@@ -78,6 +78,10 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+") -> Expr:
     return Limit(e, z, z0, dir).doit(deep=False)
 
 
+#: the sums which :func:`heuristics` is taking the limit of as products of their factors
+_FACTORING: set[tuple[Expr, Symbol, Expr, str]] = set()
+
+
 # PORTED FROM SYMPY: sympy/series/limits.py:heuristics
 def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     """The limit from the limits of the arguments (``None`` when they do
@@ -108,7 +112,18 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
                     if not isinstance(m, Mul):  # factor when the others failed
                         m = e.factor()
                     if isinstance(m, Mul):
-                        return heuristics(m, z, z0, dir)
+                        # not SymPy's, which goes round without end: the product m has no limit by its
+                        # factors, ratsimp below expands it into this sum again, whose limit factors it
+                        # again (log(n)*(Abs(sin(1/n)) - Abs(sin(1 + 1/n))) at 0; limit_seq of
+                        # Abs(sin(n))*log(n)/n did not return)
+                        key = (e, z, z0, dir)
+                        if key in _FACTORING:
+                            return None
+                        _FACTORING.add(key)
+                        try:
+                            return heuristics(m, z, z0, dir)
+                        finally:
+                            _FACTORING.discard(key)
                     return None
                 return None
             if isinstance(lim, Limit):

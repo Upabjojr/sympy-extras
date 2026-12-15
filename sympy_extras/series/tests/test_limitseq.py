@@ -908,3 +908,29 @@ def test_periodic_waves_by_the_classes_of_the_index() -> None:
             assert abs(min(terms) - number(low)) < 1e-5 and abs(max(terms) - number(high)) < 1e-5, e
     assert bounds(sec(pi*n/7)).max == sec(3*pi/7)
 
+
+def test_limit_seq_returns_within_the_time_limit() -> None:
+    # the hang: limit_seq(sin(pi*n/2)*log(n)/n + cos(pi*n/2), n) did not return within 100 s. The even
+    # and the odd terms do not separate the values of the waves; the limit of the absolute value of a term
+    # was tried next, whose differences grow at every trial (now the classes modulo 4)
+    import time
+    from sympy_extras.functions.elementary.complexes import abs_
+    from sympy_extras.settings import configure
+    assert limit_seq(sin(pi*n/2)*log(n)/n + cos(pi*n/2), n) == accum_bounds(-1, 1)
+    assert limit_seq(abs_(sin(pi*n/2))*log(n)/n, n) == 0
+    # without a period the limits of the differences are still not found: None when the time is up
+    started = time.monotonic()
+    with configure(timeout=2.0, time_scale=1.0):
+        found = limit_seq(abs_(sin(n))*log(n)/n, n)
+    assert found is None or found == 0
+    assert time.monotonic() - started < 60
+
+
+def test_limit_of_a_sum_which_factors_and_expands_again() -> None:
+    # the hang (SymPy 1.14 too): the heuristics factor the sum, find no limit of the product, expand it
+    # again with ratsimp and take the limit of the sum, without end
+    from sympy_extras.core.limits import Limit as CoreLimit, limit
+    from sympy_extras.functions.elementary.complexes import abs_
+    x = Symbol('x', positive=True)
+    found = limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0)
+    assert isinstance(found, CoreLimit)

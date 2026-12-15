@@ -65,7 +65,7 @@ from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, 
 from sympy_extras.functions.special.gamma_functions import Gamma
 from sympy_extras._numeric import reliable_value
 from sympy_extras.concrete.fouriersums import Wave, alternating_sign, waves_of_product
-from sympy_extras._timeout import attempt
+from sympy_extras._timeout import Deadline, TimeLimitExceeded, attempt, time_limit
 from sympy_extras.settings import settings
 
 __all__ = ['difference_delta', 'dominant', 'limit_seq']
@@ -1787,7 +1787,18 @@ def limit_seq(expr: ExprLike, n: Optional[Symbol] = None, trials: int = 5) -> Op
     >>> limit_seq(n**3/2**n, n)
     0
     """
-    found = _limit_seq_of(to_expr(expr), n, trials, 0)
+    e = to_expr(expr)
+    # not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
+    # at every trial and the limits of their quotients did not return)
+    deadline: Optional[Deadline] = None
+    found: Optional[Expr]
+    try:
+        with time_limit(settings.timeout, native=True) as deadline:
+            found = _limit_seq_of(e, n, trials, 0)
+    except TimeLimitExceeded as expiry:
+        if not expiry.expired(deadline):
+            raise
+        found = None
     # (oo times the sign of a constant which is a zero that is not seen: no limit was found)
     return None if isinstance(found, NaN) else found
 

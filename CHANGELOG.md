@@ -4160,6 +4160,18 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`limit_seq` returns within the time limit**. `limit_seq(sin(pi*n/2)*
+  log(n)/n + cos(pi*n/2), n)` did not return within 100 s: it is
+  `AccumBounds(-1, 1)` (the classes of `n` modulo 4). The cause was the
+  limit of the absolute value of a term, `Abs(sin(pi*n/2))*log(n)/n`,
+  whose differences grow at every trial; `limit_seq(Abs(sin(n))*log(n)/n,
+  n)`, which has no period, still finds nothing and now returns `None`
+  when `settings.timeout` is up. One cause was an endless loop of the
+  core's `limit` (SymPy 1.14 has it too): a sum is factored, the product
+  has no limit by its factors, `ratsimp` expands it into the same sum,
+  whose limit factors it again (`limit(log(x)*(Abs(sin(1/x)) - Abs(sin(1
+  + 1/x))), x, 0)`); the sum being factored is now remembered.
+
 - **`limit_seq`: trigonometric functions of `pi*n*p/q + c` by the classes
   of the index**. `limit_seq(cot(pi*n - pi/3), n)` was `AccumBounds(-oo,
   oo)`, the limit of the function of a real variable, although the
