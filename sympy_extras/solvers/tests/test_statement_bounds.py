@@ -22,7 +22,7 @@ from fractions import Fraction
 from typing import Callable, Optional
 
 from sympy_extras.assumptions.solve import solve
-from sympy_extras.core import E, I, Integer, Rational, Symbol, pi, sqrt
+from sympy_extras.core import E, Eq, I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_
 from sympy_extras.functions import Abs, Arg, Im, Log, Re, atan, exp, log
@@ -228,3 +228,48 @@ def test_the_sign_of_a_sum_with_a_logarithm() -> None:
     # not for a logarithm beside another term which is not known to be real (their imaginary parts
     # may cancel)
     assert sign_statement(log(r) - sqrt(s), '>').has(Im)
+
+
+def test_a_candidate_beside_a_statement_which_is_not_linear_is_a_real_number() -> None:
+    # solve(x**2 + r, x, x**2 < 4, domain=Reals) was ConditionSet(x, r > -4, {-sqrt(-r), sqrt(-r)}): the
+    # statement at the candidate, -r < 4, holds at a positive r too, where sqrt(-r) is no real number
+    for op, holds in (('<', lambda square: square < 4), ('>=', lambda square: square >= 4)):
+        statement = x**2 < 4 if op == '<' else x**2 >= 4
+        for domain in (None, Reals):
+            found = solve(x**2 + r, x, statement, domain=domain)
+            assert _plain(found), found
+            for value in _VALUES:
+                at_value = found.subs(r, _rational(value))
+                assert isinstance(at_value, Set), (found, value)
+                expected: list[float] = []
+                if value <= 0 and holds(-value):
+                    root = _sqrt(-value)
+                    assert root is not None
+                    expected = sorted({-root, root})
+                assert _elements(at_value) == expected, (found, value, at_value)
+    # (I*r is a real number at r = 0 only: it came under (r > 0) | (r < -1))
+    assert isinstance(solve(x - I*r, x, x**2 < r, domain=Reals), EmptySetClass)
+    assert solve(x - I*r, x, x**2 <= r, domain=Reals) == condition_set(x, Eq(r, 0), finite_set(0))
+    # a bound which is linear in the unknown says it, as before
+    assert solve(x**2 - r, x, x > 1, domain=Reals) == condition_set(x, r > 1, finite_set(sqrt(r)))
+
+
+def test_an_equation_beside_an_inequality_with_a_parameter() -> None:
+    # solve(Eq(x**2, 4) & (x + a < 0), x, domain=Reals) was {-2, 2} for every a: the end -a of the region,
+    # not known to be finite for a parameter which is not known to be real, was read as an infinite one;
+    # with a real parameter it was left as Intersection({-2, 2}, Interval.open(-oo, -r))
+    roots = [-2, 2]
+    for parameter in (a, r):
+        for domain in (None, Reals):
+            found = solve(and_(Eq(x**2, 4), x + parameter < 0), x, domain=domain)
+            for value in _VALUES:
+                at_value = found.subs(parameter, _rational(value))
+                assert isinstance(at_value, Set), (found, value)
+                assert _elements(at_value) == [float(root) for root in roots if root + value < 0], (found, value)
+    found = solve(and_(Eq(x**2, r), x > 1), x, domain=Reals)
+    assert found == condition_set(x, r > 1, finite_set(sqrt(r)))
+    # (the membership itself: an end which is a symbol decides nothing)
+    from sympy_extras.assumptions.solve import _membership_truth
+    from sympy_extras.sets.sets import interval
+    assert _membership_truth(Integer(2), interval(-oo, -a, True, True)) is None
+    assert _membership_truth(Integer(2), interval(-oo, 3, True, True)) is True

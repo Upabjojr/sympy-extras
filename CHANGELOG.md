@@ -4160,6 +4160,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Wrong answers of `solve` over the reals: a root beside a statement
+  which is not linear in the unknown, and an equation beside an
+  inequality with a parameter.** `solve(x**2 + r, x, x**2 < 4,
+  domain=Reals)` was `ConditionSet(x, r > -4, {-sqrt(-r), sqrt(-r)})`:
+  the statement at the candidate, `-r < 4`, holds at a positive `r` too,
+  where `sqrt(-r)` is no real number (and `solve(x - I*r, x, x**2 < r,
+  domain=Reals)` had `I*r` under `(r > 0) | (r < -1)`). A statement
+  makes its candidate real only where the difference of its sides is
+  `k*x + c` with real `k != 0` and `c`; beside another one the
+  statement that the candidate is real is part of the condition: `(r <=
+  0) & (r > -4)`. `solve(Eq(x**2, 4) & (x + a < 0), x, domain=Reals)`
+  was `{-2, 2}` for every `a` (the end `-a` of the region, not known to
+  be finite for a parameter which is not known to be real, was read as
+  an infinite end), and with a real parameter the unevaluated
+  `Intersection({-2, 2}, Interval.open(-oo, -r))`: a conjunction of
+  equations and inequalities with a parameter is solved as the
+  equations under the inequalities as statements, `{-2}` under `r < 2`
+  beside `{2}` under `r < -2`. Found by the random audit of the
+  disjunctions (`solvers/tests/test_statement_bounds.py`).
 - **`solve` of a disjunction of an inequality and an equation, without a
   domain.** `solve((x > 1) | Eq(x, I), x)` raised `TypeError('invalid
   comparison of non-real I')` (the union asked the set of the inequality

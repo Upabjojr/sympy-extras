@@ -54,7 +54,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.evalf import N
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Not, Or, and_, false, to_boolean,
+from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, Or, and_, false, to_boolean,
     true)
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.numbers import Float, I, Integer, NegativeInfinity, Rational, number_from_fraction
@@ -185,8 +185,10 @@ def _membership_truth(e: Expr, s: Set) -> Truth:
         from sympy_extras.solvers.isolation import compare_points
         if _clearly_not_real(e):
             return False
-        low = compare_points(e, s.start) if s.start.is_finite else 1
-        high = compare_points(s.end, e) if s.end.is_finite else 1
+        # (an end which is not known to be finite, -a for a parameter which is not known to be real, is no
+        # infinite end: both roots of x**2 = 4 were kept beside x < -a, for every a)
+        low = 1 if s.start.is_infinite is True else compare_points(e, s.start)
+        high = 1 if s.end.is_infinite is True else compare_points(s.end, e)
         if low is None or high is None:
             return None
         if low < 0 or high < 0 or (low == 0 and s.left_open) or (high == 0 and s.right_open):
@@ -650,7 +652,8 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
                 # the candidate real: the statement that it is one beside it)
                 beside: dict[Basic, Basic] = dict(forward)
                 beside[x] = Dummy(x.name, real=True)
-                if as_expr(as_expr(c.lhs - c.rhs)._xreplace_evaluated(beside)).is_real is not True:
+                if as_expr(as_expr(c.lhs - c.rhs)._xreplace_evaluated(beside)).is_real is not True \
+                        or not _real_only_at_real(as_expr(as_expr(c.lhs - c.rhs)._xreplace_evaluated(forward)), x):
                     statement = and_(_sign_statement(signed, 'real'), statement)
         elif isinstance(c, (Eq, Ne)):
             try:
@@ -695,6 +698,22 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
     if decided is not None:
         return true if decided else false
     return found
+
+
+def _real_only_at_real(difference: Expr, x: Symbol) -> bool:
+    """Whether ``difference``, real at the real values of ``x``, is real
+    at them only: ``k*x + c`` with real ``k``, not zero, and ``c``. The
+    difference of the sides of ``x**2 < 4`` is real at ``x = sqrt(-r)``
+    for a positive ``r`` too, where the candidate is no real number
+    (``solve(x**2 + r, x, x**2 < 4, domain=Reals)`` had both roots under
+    ``r > -4``, and ``solve(x - I*r, x, x**2 < r, domain=Reals)`` had
+    ``I*r`` under ``r > 0``)."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    coefficients = _coefficients(difference, x)
+    if coefficients is None or set(coefficients) - {0, 1} or 1 not in coefficients:
+        return False
+    slope, constant = coefficients[1], coefficients.get(0, Integer(0))
+    return slope.is_real is True and slope.is_zero is False and constant.is_real is True
 
 
 def _implied(c: Boolean, rest: Boolean, known: Sequence[Boolean]) -> bool:
@@ -2214,6 +2233,9 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             by_disjuncts = _by_disjuncts(formula, x, facts, assumptions)
             if by_disjuncts is not None:
                 return by_disjuncts
+        bounded = _equations_under_inequalities(formula, x, facts, domain)
+        if bounded is not None:
+            return solve(bounded[0], x, _with_statements(assumptions, bounded[1]), domain)
         by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
         if by_cases is not None:
             return _respecting_flags(by_cases, unknowns, facts)
@@ -2234,6 +2256,39 @@ def _makes_real(formula: Boolean, x: Symbol) -> bool:
     if isinstance(formula, Or):
         return all(isinstance(c, Boolean) and _makes_real(c, x) for c in formula.args)
     return False
+
+
+def _with_statements(assumptions: Assumptions, statements: Sequence[Boolean]) -> list[BooleanLike]:
+    """The assumptions with more statements, as a list."""
+    items: list[BooleanLike] = []
+    if isinstance(assumptions, (Boolean, bool)):
+        items.append(assumptions)
+    elif assumptions is not None:
+        items.extend(assumptions)
+    items.extend(statements)
+    return items
+
+
+def _equations_under_inequalities(formula: Boolean, x: Symbol, facts: Facts,
+                                  domain: Optional[Set]) -> Optional[tuple[Boolean, list[Boolean]]]:
+    """The equations and the inequalities of a conjunction of both in a
+    real unknown, with a parameter: the equations are solved with the
+    inequalities for statements on the unknown, which gives each
+    solution under the condition on the parameters at which it satisfies
+    them. ``solve(Eq(x**2, 4) & (x > r), x, domain=Reals)`` was
+    ``Intersection({-2, 2}, Interval.open(r, oo))`` and is ``{-2}``
+    under ``r < -2`` beside ``{2}`` under ``r < 2``. ``None`` for
+    another formula."""
+    if not isinstance(formula, And) or not isinstance(_domain_set(facts, [x], domain), RealsClass):
+        return None
+    if not formula.free_symbols - {x}:
+        return None
+    equations = [c for c in formula.args if isinstance(c, Eq) and x in c.free_symbols]
+    inequalities: list[Boolean] = [c for c in formula.args if isinstance(c, (Gt, Ge, Lt, Le)) and x in c.free_symbols]
+    if not equations or not inequalities:
+        return None
+    rest = [c for c in formula.args if c not in inequalities]
+    return and_(*rest), inequalities
 
 
 #: the largest number of disjuncts of a formula which is solved disjunct by disjunct
