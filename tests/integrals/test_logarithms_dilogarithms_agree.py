@@ -5,7 +5,9 @@ denominator which vanishes at 1 (``log(x**n)`` on a positive range, the
 range folded at 1, ``x = 1/u`` going on after the Mellin transform), the
 polylogarithms of a power of a logarithm of a linear function times a
 rational function (``logarithmic.logarithm_power_times_rational``, a
-method of ``indefinite`` and of the antiderivatives of bounded ranges),
+method of ``indefinite`` and of the antiderivatives on every range), their
+limits at infinity by the inversion formulas (``limit_at_infinity``,
+``one_sided_limit``) and at a zero of a logarithm (``limit_at_point``),
 ``marichev.principal_polylogarithms``, the large values of Legendre's
 reduction which ``tidy`` leaves alone, ``takes_time`` and ``tidy`` within
 a spent ``SharedTime``. The numbers of the dummies are not compared."""
@@ -20,11 +22,12 @@ from sympy_extras.core import I, Integer, Rational, S, Symbol, Tuple, oo, pi, sq
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import true
-from sympy_extras.functions import asin, elliptic_e, elliptic_f, elliptic_k, exp_polar, gamma, log, polylog
-from sympy_extras.integrals.antiderivative import antiderivative
+from sympy_extras.functions import asin, atan, elliptic_e, elliptic_f, elliptic_k, exp_polar, gamma, log, polylog
+from sympy_extras.integrals.antiderivative import antiderivative, one_sided_limit
 from sympy_extras.integrals.definite import _folded_at_one, _logarithms_of_powers, definite_integral
 from sympy_extras.integrals.indefinite import indefinite_integral, verified_antiderivative
-from sympy_extras.integrals.logarithmic import logarithm_power_times_rational
+from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point,
+                                                logarithm_power_times_rational)
 from sympy_extras.integrals.marichev import (SharedTime, _legendre_reduction, checked_tidy, principal_polylogarithms,
                                              takes_time, tidy)
 from ..conftest import load
@@ -97,12 +100,50 @@ def test_verified_antiderivative_on_the_plane() -> None:
     assert _rust('indefinite', [Symbol('verified'), f, t]) == _python(expected)
 
 
-def test_antiderivative_for_bounded_ranges_only() -> None:
-    f = log(t) / (t**2 - 1)
-    assert _rust('antiderivative', [Symbol('antiderivative'), f, t]) == _python(antiderivative(f, t))
-    for bounded in (True, False):
-        found = _rust('antiderivative', [Symbol('antiderivative'), f, t, S.true if bounded else S.false])
-        assert found == _python(antiderivative(f, t, None, False, bounded)), bounded
+def test_antiderivative_on_every_range() -> None:
+    # (the argument bounded is gone: the polylogarithms are offered for the ranges with an infinite end too)
+    for f in (log(t) / (t**2 - 1), log(t) / ((t + a) * (t + 1)), log(t + 1) / ((t + 1) * (t + 2))):
+        assert _rust('antiderivative', [Symbol('antiderivative'), f, t]) == _python(antiderivative(f, t)), f
+
+
+# -- the limits of the polylogarithms (logarithmic.limit_at_infinity, limit_at_point, one_sided_limit)
+
+AT_INFINITY: list[Expr] = [
+    log(t) / ((t + a) * (t + 1)), log(t)**2 / ((t + a) * (t + 2)), log(2 * t + 3) / ((t + a) * (t + 1)),
+    log(t) / ((t - a) * (t + 1)), log(t)**2 / ((t - a) * (t + 2)), log(t) / ((t + a) * (t + 1)**2),
+]
+
+
+@pytest.mark.parametrize('case', range(len(AT_INFINITY)))
+def test_limit_at_infinity_of_polylogarithms(case: int) -> None:
+    F = logarithm_power_times_rational(AT_INFINITY[case], t)
+    assert F is not None
+    assert _rust('logarithmic', [Symbol('infinity'), F, t, NONE]) == _python(limit_at_infinity(F, t))
+
+
+def test_limit_at_infinity_declined_and_doctest() -> None:
+    s = Symbol('s', positive=True)
+    for F in (polylog(2, -t), polylog(4, -t) - polylog(4, -2 * t),
+              log(t) * log(t + 1) + polylog(2, -t) - log(t) * log(1 + t / s) - polylog(2, -t / s),
+              log(t + 1)**2 / 2 - log(t + 1) * log(t + 2) - polylog(2, -t - 1), log(t) / (t + 1) + atan(2 * t)):
+        assert _rust('logarithmic', [Symbol('infinity'), F, t, NONE]) == _python(limit_at_infinity(F, t)), F
+
+
+def test_limit_at_point_of_a_dilogarithm() -> None:
+    s = Symbol('s', positive=True)
+    F = log(s + 2) * log(t + 1) - polylog(2, (s * t + s + t + 1) / (s + 2))
+    for direction in ('+', '-'):
+        found = _rust('logarithmic', [Symbol('point'), F, t, 1 / (s + 1), Symbol(direction), NONE])
+        assert found == _python(limit_at_point(F, t, 1 / (s + 1), direction)), direction
+    for G in (log(t) * log(1 + t) + polylog(2, -t), log(t) * log(2 + t)):
+        found = _rust('logarithmic', [Symbol('point'), G, t, Integer(0), Symbol('+'), NONE])
+        assert found == _python(limit_at_point(G, t, Integer(0), '+')), G
+
+
+def test_one_sided_limit_at_infinity() -> None:
+    for F in (log(t + 1)**2 / 2 - log(t + 1) * log(t + 2) - polylog(2, -t - 1), polylog(2, -t)):
+        found = _rust('antiderivative', [Symbol('limit'), F, t, oo, Symbol('-')])
+        assert found == _python(one_sided_limit(F, t, oo, '-')), F
 
 
 # -- the definite integrals
@@ -152,6 +193,33 @@ NO_POLYLOG_NUMBERS: frozenset[int] = frozenset({7, 8, 11, 12, 14, 16, 19, 20})
     if case in NO_POLYLOG_NUMBERS else case for case in range(len(DEFINITE))])
 def test_definite_integral(case: int) -> None:
     f, lower, upper = DEFINITE[case]
+    found = _rust('definite', [Symbol('integral'), f, t, lower, upper, Tuple(), Tuple()])
+    assert found == _norm(definite_integral(f, (t, lower, upper)))
+
+
+#: the polylogarithms at infinity and at the zero of a logarithm (test_definite_logarithms_dilogarithms.py)
+POLYLOGARITHM_LIMITS: list[tuple[Expr, Expr, Expr]] = [
+    (log(t + 1) / ((t + 1) * (t + 2)), Integer(0), oo),
+    (log(2 * t + 1) / ((t + Rational(1, 2)) * (t + 3)), Integer(0), oo),
+    (log(t)**2 / ((t + 1) * (t + 2)), Integer(0), oo),
+    (log(t) / ((t - 1) * (t + 2)), Integer(0), oo),
+    (log(t) / ((t - 1) * (t + 2)), Integer(2), oo),
+    (log(t) / ((t + a) * (t + 1)), Integer(0), oo),
+    (log(a * t + 1) / (t + 1), Integer(0), Integer(1)),
+]
+
+
+#: the same gap: the value of log(t)/((t - 1)*(t + 2)) over (0, oo) in polylog(2, -2) is not confirmed (the Rust
+#: finds the equal (log(2)**2 + pi**2)/6 by another method), and the cells 0 < a < 1 and a > 1 of log(a*t + 1)/(t + 1)
+#: over (0, 1), whose dilogarithms are off the unit disc, have no value (those of a < 0 agree with the quadrature)
+NO_POLYLOG_NUMBERS_AT_LIMITS: frozenset[int] = frozenset({3, 6})
+
+
+@pytest.mark.parametrize('case', [
+    pytest.param(case, marks=pytest.mark.xfail(strict=True, reason='no Rust polylog off the unit disc'))
+    if case in NO_POLYLOG_NUMBERS_AT_LIMITS else case for case in range(len(POLYLOGARITHM_LIMITS))])
+def test_definite_integral_by_the_limits_of_polylogarithms(case: int) -> None:
+    f, lower, upper = POLYLOGARITHM_LIMITS[case]
     found = _rust('definite', [Symbol('integral'), f, t, lower, upper, Tuple(), Tuple()])
     assert found == _norm(definite_integral(f, (t, lower, upper)))
 
@@ -222,3 +290,4 @@ def test_tidy_within_the_shared_time() -> None:
 
 def test_counts() -> None:
     assert len(POWERS) == 24 and len(INDEFINITE) == 7 and len(DEFINITE) == 21 and len(HELPERS) == 6
+    assert len(AT_INFINITY) == 6 and len(POLYLOGARITHM_LIMITS) == 7

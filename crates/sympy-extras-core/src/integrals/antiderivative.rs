@@ -114,10 +114,6 @@ fn has_any(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> bool {
 fn has_fn(e: &Basic, fs: &[Function]) -> bool {
     has_any(e, &|n| is_fn(n, fs))
 }
-/// `e in (oo, -oo)`.
-fn infinite(e: &Basic) -> bool {
-    matches!(e.head(), Head::Infinity | Head::NegativeInfinity)
-}
 fn has_infinities(e: &Basic) -> bool {
     has_any(e, &|n| matches!(n.head(), Head::Infinity | Head::NegativeInfinity))
 }
@@ -204,13 +200,8 @@ const ELEMENTARY: [Function; 5] = [
 /// An antiderivative of `f` by the radical table, by
 /// [`elementary_antiderivative`] for a polynomial in elementary functions,
 /// by parts for the shapes with `log(x)` or `erf`, and by the verified
-/// methods of `indefinite` otherwise (`antiderivative`). `bounded` says
-/// that the antiderivative is for a range with finite ends: the
-/// polylogarithms of a logarithm over linear factors
-/// ([`crate::integrals::logarithmic::logarithm_power_times_rational`]) are
-/// offered then only, their limits at infinity, which need the inversion
-/// formulas, not being found.
-pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool, bounded: bool) -> OptR {
+/// methods of `indefinite` otherwise (`antiderivative`).
+pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -> OptR {
     if let Some(found) = crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)? {
         return Ok(Some(found));
     }
@@ -237,15 +228,8 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool, b
         }
         // a power of a logarithm of a linear function times a rational function with simple poles:
         // polylogarithms (the bug: log(t)/(t**2 - 1) over (1, 2) and over (0, 2) came back unevaluated, no method
-        // having its antiderivative); not for an infinite end (the bug it would make: log(t)/((t + a)*(t + 1))
-        // over (0, oo) lost its value log(a)**2/(2*(a - 1)), the cells spending their time on the limits of the
-        // dilogarithms at oo)
-        let found: Option<Basic> = if bounded {
-            crate::integrals::logarithmic::logarithm_power_times_rational(f, x)?
-        } else {
-            None
-        };
-        if let Some(found) = found {
+        // having its antiderivative)
+        if let Some(found) = crate::integrals::logarithmic::logarithm_power_times_rational(f, x)? {
             return Ok(Some(found));
         }
     }
@@ -1010,7 +994,23 @@ fn limit(e: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &[Ba
 /// exist or cannot be found (`one_sided_limit`).
 pub fn one_sided_limit(big_f: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &[Basic]) -> OptR {
     let has_limit = |v: &Basic| has_any(v, &|n| matches!(n.head(), Head::Limit));
-    let value: Option<Basic> = if *point == oo() || *point == neg_oo() {
+    let value: Option<Basic> = if *point == oo()
+        && has_fn(big_f, &[Function::PolyLog])
+        && !has_any(big_f, &|n| matches!(n.head(), Head::ImaginaryUnit))
+        && big_f
+            .free_symbols()
+            .iter()
+            .all(|s| s == x || is(s, Predicate::extended_real) == Some(true))
+    {
+        // polylogarithms at infinity, which the limits do not expand: the inversion formulas (the bug: log(t +
+        // 1)/((t + 1)*(t + 2)) over (0, oo), pi**2/12, came back unevaluated, its antiderivative log(t + 1)**2/2 -
+        // log(t + 1)*log(t + 2) - polylog(2, -t - 1) having no limit); with real coefficients, so that no argument
+        // tends to a cut from a side its lower terms choose
+        match crate::integrals::logarithmic::limit_at_infinity(big_f, x, None)? {
+            Some(value) => Some(value),
+            None => attempt(timeout(), || limit(big_f, x, point, "+", assumptions))?,
+        }
+    } else if *point == oo() || *point == neg_oo() {
         attempt(timeout(), || limit(big_f, x, point, "+", assumptions))?
     } else if !is_number(point) && continuous_at(big_f, x, point, assumptions, false)? {
         Some(subs(big_f, x, point)?)
@@ -1176,7 +1176,7 @@ fn prepared(
     let big_f: Option<Basic> = match (known, step) {
         (Some(k), _) => Some(k.clone()),
         (None, Some(s)) => s(f, x, assumptions, late)?,
-        (None, None) => antiderivative(f, x, assumptions, late, !infinite(a) && !infinite(b))?,
+        (None, None) => antiderivative(f, x, assumptions, late)?,
     };
     let Some(big_f) = big_f else {
         return Ok(None);

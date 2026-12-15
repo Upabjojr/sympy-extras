@@ -145,6 +145,32 @@ def test_line_methods(case: int) -> None:
     assert found == _python(expected)
 
 
+def test_a_vain_search_for_an_antiderivative_is_made_once() -> None:
+    # (test_parameter_regions.py: the regions record the integrand they searched in vain, and the integrator which
+    # shares their set does not search it again; a known antiderivative is used all the same)
+    from sympy_extras.integrals.definite import _Integrator, _parameter_regions
+    f = log(t**2 + a) / (t**2 + b)
+    g = 1 / (t**2 + 1)
+    regions = _parameter_regions(f, t, Integer(0), oo, None)
+    assert regions is not None
+    empty = not regions.searched_in_vain
+    values = regions._values(regions.states[0].region.samples[0])
+    found = regions._antiderivative(values) is not None
+    searched = sorted(regions.searched_in_vain, key=str)
+    integrator = _Integrator(None)
+    integrator.without_antiderivative = regions.searched_in_vain
+    steps = [integrator._antiderivative(f, t, Integer(0), oo, 0) is not None,
+             integrator._antiderivative(g, t, Integer(0), oo, 0) is not None]
+    integrator.without_antiderivative.add(g)
+    steps += [integrator._antiderivative(g, t, Integer(0), oo, 0) is not None,
+              integrator._antiderivative(g, t, Integer(0), oo, 0, known=atan(t)) is not None]
+    expected = Tuple(*([true if empty else false, true if found else false, Tuple(*searched)]
+                       + [true if step else false for step in steps]))
+    assert (empty, found, searched, steps) == (True, False, [f], [False, True, False, True])
+    found_rust = _rust('definite', [Symbol('helper'), Symbol('searched_in_vain'), f, t, Integer(0), oo, g, atan(t)])
+    assert found_rust == _python(expected)
+
+
 CONDITIONAL: list[tuple[Expr, Expr, Expr]] = [
     (1 / (t**2 - a), Integer(0), Integer(1)),
     (log(t**2 - a), Integer(0), Integer(1)),

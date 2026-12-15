@@ -5865,7 +5865,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "reliable" => {
-            // op (form, value, complex, proved_zero), e, digits, Tuple of Tuple(symbol, value) ->
+            // op (form, value, complex, proved_zero, substituted), e, digits, Tuple of Tuple(symbol, value) ->
             // form: the expression or Tuple() for None; value: Tuple(re, im) as exact rationals of the
             // binary floats or Tuple(); complex: Tuple(re, im) of the f64 as rationals or Tuple();
             // proved_zero: a boolean
@@ -5914,6 +5914,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => tuple(Vec::new()),
                 },
                 "proved_zero" => sympy_extras_core::core::logic::boolean(nm::proved_zero(&a[1])),
+                "substituted" => {
+                    // (substituted, e, digits, pairs) -> _substituted(e, rule, {}) (the digits ignored)
+                    #[allow(clippy::mutable_key_type)]
+                    let rule: std::collections::HashMap<Basic, Basic> = values.iter().cloned().collect();
+                    nm::substituted(&a[1], &rule, &mut std::collections::HashMap::new()).map_err(e)?
+                }
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }
         }
@@ -7919,6 +7925,18 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         "even" => truth(df::even(&b[0])),
                         "folded_at_one" => opt(df::folded_at_one(&b[0], &b[1], &b[2]).map_err(e)?),
                         "logarithms_of_powers" => df::logarithms_of_powers(&b[0], &b[1]).map_err(e)?,
+                        "searched_in_vain" => {
+                            match df::searched_in_vain_steps(&b[0], &b[1], &b[2], &b[3], &b[4], &b[5]).map_err(e)? {
+                                // (f, x, a, b, other, known) -> (empty, found, Tuple(searched), f, other, other in the
+                                // set, other with its known antiderivative)
+                                None => none(),
+                                Some((empty, found, searched, steps)) => {
+                                    let mut items: Vec<Basic> = vec![truth(empty), truth(found), tuple(searched)];
+                                    items.extend(steps.iter().map(|s| truth(*s)));
+                                    tuple(items)
+                                }
+                            }
+                        }
                         "line_methods" => match df::line_methods(&b[0], &b[1], &b[2], &b[3], b[4].args()).map_err(e)? {
                             // (legendre_first, number of binomial cubics, half powers)
                             None => none(),
@@ -8009,7 +8027,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "antiderivative" => {
             // (integral | pv | fp, f, x, a, b) -> the value or NONE; (antiderivative, f, x); (singularities, f, x)
-            // (antiderivative, f, x[, bounded]); and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
+            // (antiderivative, f, x); and (discontinuities, F, x, a, b) -> Tuple or NONE; (shape, f, x) -> Tuple(elementary, quick, by_parts);
             // (select, F, x, a, b); (generic, F, x); (continuous, F, x, p); (limit, F, x, p, dir);
             // (continuous_generic, F, x, p); (cancelled, F, x); (real_logs, F, x); (real_candidates, zeros, x)
             use sympy_extras_core::integrals::antiderivative as ad;
@@ -8026,7 +8044,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
                 "pv" => value(ad::principal_value_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
                 "fp" => value(ad::finite_part_integral(&a[1], &a[2], &a[3], &a[4], &[], None).map_err(e)?),
-                "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false, a.len() < 4 || a[3] == b(true))
+                "antiderivative" => ad::antiderivative(&a[1], &a[2], &[], false)
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "real_candidates" => ad::real_candidates(&a[1], &a[2]).map(tuple).unwrap_or_else(none),
