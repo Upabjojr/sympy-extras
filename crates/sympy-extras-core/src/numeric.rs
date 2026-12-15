@@ -343,6 +343,42 @@ fn rounded(z: &Complex, prec: usize) -> Complex {
     crate::core::evalf::complex(a.with_precision(prec).value(), b.with_precision(prec).value())
 }
 
+/// `xreplace_evaluated(e, rule)`, each different subexpression substituted
+/// once (`done`): the value of an elliptic integral with a parameter is a
+/// tree of four thousand nodes, six hundred of them different, and its
+/// check against a quadrature substitutes each sample of the parameter in
+/// it. The classes with a substitution of their own (`Piecewise`, the
+/// roots, `ConditionSet`) keep it (`_substituted`).
+#[allow(clippy::mutable_key_type)]
+pub fn substituted(e: &Basic, rule: &HashMap<Basic, Basic>, done: &mut HashMap<Basic, Basic>) -> PolyResult<Basic> {
+    if let Some(v) = rule.get(e) {
+        return Ok(v.clone());
+    }
+    if e.args().is_empty() {
+        return Ok(e.clone());
+    }
+    if matches!(
+        e.head(),
+        Head::ComplexRootOf(_) | Head::RootSum | Head::ConditionSet | Head::Piecewise
+    ) {
+        return crate::core::function::xreplace_evaluated(e, rule);
+    }
+    if let Some(found) = done.get(e) {
+        return Ok(found.clone());
+    }
+    let mut args: Vec<Basic> = Vec::new();
+    for arg in e.args() {
+        args.push(substituted(arg, rule, done)?);
+    }
+    let found: Basic = if args.iter().zip(e.args()).all(|(u, v)| u.ptr_eq(v)) {
+        e.clone()
+    } else {
+        crate::core::function::rebuild_evaluated(e, args)?
+    };
+    done.insert(e.clone(), found.clone());
+    Ok(found)
+}
+
 /// The value with `digits` digits of `e` at the `values` of its symbols,
 /// or `None` when it depends on a rounding error or is not a finite number
 /// (`reliable_value`; a complex number at the precision of the digits).
@@ -350,11 +386,11 @@ pub fn reliable_value(e: &Basic, digits: usize, values: &[(Basic, Basic)]) -> Op
     let mut form: Option<Basic> = reliable_form(e, digits);
     if let (Some(f), false) = (&form, values.is_empty()) {
         let rule: HashMap<Basic, Basic> = values.iter().cloned().collect();
-        let substituted: Basic = crate::core::function::xreplace_evaluated(f, &rule).ok()?;
-        if !is_expr(&substituted) {
+        let moved: Basic = substituted(f, &rule, &mut HashMap::new()).ok()?;
+        if !is_expr(&moved) {
             return None;
         }
-        form = reliable_form(&substituted, digits);
+        form = reliable_form(&moved, digits);
     }
     let form: Basic = form?;
     if !form.free_symbols().is_empty() {

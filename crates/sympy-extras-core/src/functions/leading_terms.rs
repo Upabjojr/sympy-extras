@@ -153,6 +153,13 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
         };
         let n_o: Basic =
             crate::core::order::getn(&o)?.ok_or_else(|| PolyError::Type("an order without n".to_string()))?;
+        // not SymPy's: with the logarithm of the coefficient, which is of the same order as the other
+        // terms of a sum once log(x) is a symbol of its own (digamma(3/x) is log(3) - log(x) + o(1)): the
+        // limit of 1 - digamma(3*x) + digamma(x) at oo was 1 (SymPy 1.14 too), it is 1 - log(3)
+        let (c, ex) = crate::solvers::solvers::as_coeff_exponent(&z, x)?;
+        if yes(&c, Predicate::positive) && ex == n_o {
+            return a2(&log(&c)?, &m2(&n_o, &lx)?);
+        }
         return m2(&n_o, &lx);
     }
     same(f, vec![n, z])

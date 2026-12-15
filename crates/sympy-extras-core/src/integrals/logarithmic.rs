@@ -19,7 +19,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
@@ -659,12 +659,13 @@ pub fn logarithm_power_times_rational(f: &Basic, x: &Basic) -> OptR {
     }
 }
 
-/// The term as a list of products without a sum of logarithms or
-/// arctangents of `x` among their factors (`_distributed`).
+/// The term as a list of products without a sum of logarithms,
+/// arctangents or polylogarithms of `x` among their factors
+/// (`_distributed`).
 fn distributed(term: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     let factors: Vec<Basic> = mul_args(term);
     for (i, factor) in factors.iter().enumerate() {
-        if factor.is_add() && factor.has(x) && has_fn(factor, &[Function::Log, Function::Atan]) {
+        if factor.is_add() && factor.has(x) && has_fn(factor, &[Function::Log, Function::Atan, Function::PolyLog]) {
             let mut others: Vec<Basic> = factors[..i].to_vec();
             others.extend_from_slice(&factors[i + 1..]);
             let rest: Basic = crate::core::mul::mul(&others)?;
@@ -738,6 +739,41 @@ fn vanishes(e: &Basic, sample: Sample) -> PolyResult<Option<bool>> {
     Ok(Some(size(&re).max(size(&im)) < tiny()))
 }
 
+/// Whether the argument of the logarithm, a polynomial in `x` or its
+/// absolute value, is zero at `x = point` (`_zero_argument`).
+fn zero_argument(node: &Basic, x: &Basic, point: &Basic, sample: Sample) -> PolyResult<bool> {
+    let argument: &Basic = &node.args()[0];
+    let inner: &Basic = if is_fn(argument, Function::Abs) {
+        &argument.args()[0]
+    } else {
+        argument
+    };
+    Ok(is_polynomial(inner, x) && vanishes(&subs(inner, x, point)?, sample)? == Some(true))
+}
+
+/// Whether `R`, built from rational functions, logarithms and
+/// polylogarithms, is zero at `x = point` and has a finite derivative
+/// there, both written without a singularity: `R = O(x - point)`
+/// (`_vanishes_with_derivative`).
+fn vanishes_with_derivative(r: &Basic, x: &Basic, point: &Basic, sample: Sample) -> PolyResult<bool> {
+    if r.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Function(g) if *g != Function::Log && *g != Function::PolyLog))
+    {
+        return Ok(false);
+    }
+    let Some(value) = soft(subs(r, x, point))? else {
+        return Ok(false);
+    };
+    let Some(slope) = soft(diff(r, x).and_then(|d| subs(&d, x, point)))? else {
+        return Ok(false);
+    };
+    if has_infinities(&value) || has_infinities(&slope) {
+        return Ok(false);
+    }
+    Ok(vanishes(&value, sample)? == Some(true))
+}
+
 /// `D/(x - point)` at `x = point` for a polynomial `D` in `x` which
 /// vanishes there: the derivative of `D` at the point (`_deflated`).
 fn deflated(big_d: &Basic, x: &Basic, point: &Basic) -> OptR {
@@ -788,33 +824,139 @@ fn generic_sign(z: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
     Ok(None)
 }
 
-/// The limit at `oo` of a sum of rational functions of `x` times at most
-/// one logarithm of a polynomial (or of its absolute value) or one
-/// arctangent of a polynomial of degree one, with parameters in the
-/// coefficients; `None` when the limit is not finite or `F` is of another
-/// shape (`limit_at_infinity`).
+/// The expansion of a factor at infinity: the coefficients of the powers of
+/// `log(x)`, up to terms which vanish there (`_LogPolynomial`).
+type LogPolynomial = BTreeMap<i64, Basic>;
+
+/// `c` added to the coefficient of `log(x)**k`.
+fn log_add(p: &mut LogPolynomial, k: i64, c: &Basic) -> PolyResult<()> {
+    let before: Basic = p.get(&k).cloned().unwrap_or_else(Basic::zero);
+    p.insert(k, a2(&before, c)?);
+    Ok(())
+}
+
+/// The product of two expansions (`_log_product`).
+fn log_product(p: &LogPolynomial, q: &LogPolynomial) -> PolyResult<LogPolynomial> {
+    let mut product: LogPolynomial = BTreeMap::new();
+    for (i, c) in p {
+        for (j, d) in q {
+            log_add(&mut product, i + j, &m2(c, d)?)?;
+        }
+    }
+    Ok(product)
+}
+
+/// The `n`-th power of an expansion (`_log_power`).
+fn log_power(p: &LogPolynomial, n: i64) -> PolyResult<LogPolynomial> {
+    let mut power: LogPolynomial = BTreeMap::from([(0, Basic::one())]);
+    for _ in 0..n {
+        power = log_product(&power, p)?;
+    }
+    Ok(power)
+}
+
+/// The expansion at `oo` of a logarithm of a polynomial (or of its absolute
+/// value), of a dilogarithm or a trilogarithm of a polynomial, of an
+/// arctangent of a polynomial of degree one, or of a positive integer power
+/// of one of them, in powers of `log(x)` up to terms which vanish; `None`
+/// for another factor (`_expansion_at_infinity`).
+fn expansion_at_infinity(factor: &Basic, x: &Basic, sample: Sample) -> PolyResult<Option<LogPolynomial>> {
+    if factor.is_pow() {
+        if let Some(n) = small_int(&factor.args()[1]).filter(|n| *n > 0) {
+            return match expansion_at_infinity(&factor.args()[0], x, sample)? {
+                None => Ok(None),
+                Some(base) => Ok(Some(log_power(&base, n)?)),
+            };
+        }
+    }
+    if is_fn(factor, Function::Log) {
+        let argument: &Basic = &factor.args()[0];
+        let absolute: bool = is_fn(argument, Function::Abs);
+        let inner: &Basic = if absolute { &argument.args()[0] } else { argument };
+        let top = match leading(inner, x)? {
+            Some(top) if top.1 >= 1 => top,
+            _ => return Ok(None),
+        };
+        let inside: Basic = if absolute { abs_(&top.0)? } else { top.0.clone() };
+        return Ok(Some(BTreeMap::from([(1, int(top.1)), (0, log(&inside)?)])));
+    }
+    if is_fn(factor, Function::PolyLog) {
+        let (order, argument) = (&factor.args()[0], &factor.args()[1]);
+        let top = match leading(argument, x)? {
+            Some(top) if top.1 >= 1 && (*order == int(2) || *order == int(3)) => top,
+            _ => return Ok(None),
+        };
+        // the inversion formulas, Li_s(1/u) vanishing at infinity: with w = log(-u), the principal value, which
+        // is log(-c) + n*log(x) for u ~ c*x**n and a positive x, whatever the argument of c,
+        //     Li_2(u) = -pi**2/6 - w**2/2 - Li_2(1/u),
+        //     Li_3(u) = -pi**2*w/6 - w**3/6 + Li_3(1/u)
+        // off the segment [0, 1] (on u > 1 the values of the principal branches, continuous from below, on both
+        // sides)
+        let w: LogPolynomial = BTreeMap::from([(1, int(top.1)), (0, log(&ng(&top.0)?)?)]);
+        let pi_squared: Basic = pw(&Basic::pi(), &int(2))?;
+        if *order == int(2) {
+            let square: LogPolynomial = log_power(&w, 2)?;
+            let mut inverted: LogPolynomial = BTreeMap::new();
+            for (k, c) in &square {
+                inverted.insert(*k, ng(&d2(c, &int(2))?)?);
+            }
+            log_add(&mut inverted, 0, &ng(&d2(&pi_squared, &int(6))?)?)?;
+            return Ok(Some(inverted));
+        }
+        let cube: LogPolynomial = log_power(&w, 3)?;
+        let mut inverted: LogPolynomial = BTreeMap::new();
+        for (k, c) in &cube {
+            inverted.insert(*k, ng(&d2(c, &int(6))?)?);
+        }
+        for (k, c) in &w {
+            log_add(&mut inverted, *k, &ng(&d2(&m2(&pi_squared, c)?, &int(6))?)?)?;
+        }
+        return Ok(Some(inverted));
+    }
+    if is_fn(factor, Function::Atan) {
+        let top = match leading(&factor.args()[0], x)? {
+            Some(top) if top.1 == 1 => top,
+            _ => return Ok(None),
+        };
+        let z: &Basic = &top.0;
+        let direction: Basic = match generic_sign(z, sample)? {
+            Some(s) => int(i64::from(s)),
+            None => d2(z, &sqrt(&pw(z, &int(2))?)?)?,
+        };
+        let half_pi: Basic = d2(&Basic::pi(), &int(2))?;
+        return Ok(Some(BTreeMap::from([(0, m2(&half_pi, &direction)?)])));
+    }
+    Ok(None)
+}
+
+/// The limit at `oo` of a sum of rational functions of `x` times logarithms
+/// of polynomials (or of their absolute values), dilogarithms and
+/// trilogarithms of polynomials and arctangents of polynomials of degree
+/// one, with parameters in the coefficients: `log(D) = n*log(x) + log(A) +
+/// o(1)` for `D` of degree `n` and leading coefficient `A`, the
+/// polylogarithms by their inversion formulas (`polylog(2, u) = -pi**2/6 -
+/// log(-u)**2/2 - polylog(2, 1/u)`), the coefficients of the powers of
+/// `log(x)` must cancel and the constants are summed. `None` when the limit
+/// is not finite or `F` is of another shape (`limit_at_infinity`).
 pub fn limit_at_infinity(big_f: &Basic, x: &Basic, sample: Sample) -> OptR {
-    let mut constant: Basic = Basic::zero();
-    let mut logarithmic: Basic = Basic::zero();
+    let mut total: LogPolynomial = BTreeMap::new();
     for outer in add_args(big_f) {
         for term in distributed(&outer, x)? {
             if !term.has(x) {
-                constant = a2(&constant, &term)?;
+                log_add(&mut total, 0, &term)?;
                 continue;
             }
-            let special: Vec<Basic> = mul_args(&term)
-                .into_iter()
-                .filter(|factor| (is_fn(factor, Function::Log) || is_fn(factor, Function::Atan)) && factor.has(x))
-                .collect();
-            if special.len() > 1 {
-                return Ok(None);
-            }
-            let r: Basic = match special.first() {
-                Some(node) => d2(&term, node)?,
-                None => term.clone(),
-            };
-            if !is_rational_function(&r, x) {
-                return Ok(None);
+            let mut r: Basic = Basic::one();
+            let mut expansion: LogPolynomial = BTreeMap::from([(0, Basic::one())]);
+            for factor in mul_args(&term) {
+                if !factor.has(x) || is_rational_function(&factor, x) {
+                    r = m2(&r, &factor)?;
+                    continue;
+                }
+                let Some(expanded) = expansion_at_infinity(&factor, x, sample)? else {
+                    return Ok(None);
+                };
+                expansion = log_product(&expansion, &expanded)?;
             }
             let Some((c, n)) = growth(&r, x)? else {
                 return Ok(None);
@@ -822,46 +964,19 @@ pub fn limit_at_infinity(big_f: &Basic, x: &Basic, sample: Sample) -> OptR {
             if n > 0 {
                 return Ok(None);
             }
-            let Some(node) = special.first() else {
-                if n == 0 {
-                    constant = a2(&constant, &c)?;
-                }
-                continue;
-            };
-            let argument: &Basic = &node.args()[0];
-            if is_fn(node, Function::Log) {
-                let absolute: bool = is_fn(argument, Function::Abs);
-                let inner: &Basic = if absolute { &argument.args()[0] } else { argument };
-                let top = match leading(inner, x)? {
-                    Some(top) if top.1 >= 1 => top,
-                    _ => return Ok(None),
-                };
-                if n == 0 {
-                    logarithmic = a2(&logarithmic, &m2(&c, &int(top.1))?)?;
-                    let inside: Basic = if absolute { abs_(&top.0)? } else { top.0.clone() };
-                    constant = a2(&constant, &m2(&c, &log(&inside)?)?)?;
-                }
-                continue;
-            }
-            let top = match leading(argument, x)? {
-                Some(top) if top.1 == 1 => top,
-                _ => return Ok(None),
-            };
             if n == 0 {
-                let z: &Basic = &top.0;
-                let direction: Basic = match generic_sign(z, sample)? {
-                    Some(s) => int(i64::from(s)),
-                    None => d2(z, &sqrt(&pw(z, &int(2))?)?)?,
-                };
-                let half_pi: Basic = d2(&Basic::pi(), &int(2))?;
-                constant = a2(&constant, &m2(&m2(&c, &half_pi)?, &direction)?)?;
+                for (k, coefficient) in &expansion {
+                    log_add(&mut total, *k, &m2(&c, coefficient)?)?;
+                }
             }
         }
     }
-    if vanishes(&logarithmic, sample)? != Some(true) {
-        return Ok(None);
+    for (k, coefficient) in &total {
+        if *k > 0 && vanishes(coefficient, sample)? != Some(true) {
+            return Ok(None);
+        }
     }
-    Ok(Some(constant))
+    Ok(Some(total.get(&0).cloned().unwrap_or_else(Basic::zero)))
 }
 
 /// The limit at the finite `point` from above (`'+'`) or below (`'-'`) of
@@ -886,6 +1001,18 @@ pub fn limit_at_point(big_f: &Basic, x: &Basic, point: &Basic, direction: &str, 
                 .into_iter()
                 .filter(|factor| is_fn(factor, Function::Log) && factor.has(x))
                 .collect();
+            let special: Vec<Basic> = if special.len() > 1 {
+                // (the logarithms at a zero of their arguments)
+                let mut zeros: Vec<Basic> = Vec::new();
+                for node in special {
+                    if zero_argument(&node, x, point, sample)? {
+                        zeros.push(node);
+                    }
+                }
+                zeros
+            } else {
+                special
+            };
             if special.len() == 1 {
                 let node: &Basic = &special[0];
                 let argument: &Basic = &node.args()[0];
@@ -893,6 +1020,12 @@ pub fn limit_at_point(big_f: &Basic, x: &Basic, point: &Basic, direction: &str, 
                 let inner: &Basic = if absolute { &argument.args()[0] } else { argument };
                 if is_polynomial(inner, x) && vanishes(&subs(inner, x, point)?, sample)? == Some(true) {
                     let r: Basic = d2(&term, node)?;
+                    if !is_rational_function(&r, x) && vanishes_with_derivative(&r, x, point, sample)? {
+                        // a factor which is zero at the point and has a derivative there is O(h), and h*log(h)
+                        // tends to 0 (log(L)*log(1 - L/c) beside polylog(2, L/c), the antiderivative of
+                        // log(L)/(x - r), at a zero of L)
+                        continue;
+                    }
                     let slope: Option<Basic> = deflated(inner, x, point)?;
                     let Some(slope) = slope else {
                         return Ok(None);

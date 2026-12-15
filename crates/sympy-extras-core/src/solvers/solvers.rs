@@ -1422,6 +1422,12 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
             }
         }
     }
+    let logarithm: Option<Basic> = if c == Basic::one() { log_compared(e, op)? } else { None };
+    if let Some(logarithm) = logarithm {
+        // real terms and one logarithm of a real expression (the bound log(r) of a statement on the
+        // unknown): 1 - log(r) > 0 was written Eq(-arg(r), 0) & (re(1 - log(r)) > 0)
+        return Ok(logarithm);
+    }
     if let Some((numerator, denominator)) = real_quotient(&rest)? {
         // a quotient of real expressions: a number where the denominator is not zero, with the sign of
         // the product there ((a > 0) & (1/a - 1 < 0) was an error of the core at a = 0: zoo < 0)
@@ -1507,6 +1513,128 @@ pub fn sign_statement(e: &Basic, op: SignOp) -> R {
             compared(op, &part(&rest, false)?)?
         },
     ))
+}
+
+/// `e = 0` for `e = k*w**(1/n) + d` with real numbers `k != 0` and `d` and
+/// a principal root of an expression `w` in the parameters, as an equation
+/// on `w`: the principal root is the number `t = -d/k` exactly where `t >=
+/// 0` and `w = t**n` (it is no negative number), and the equation is
+/// written for the parameter where `w` is linear in one symbol with
+/// numbers for coefficients: `Eq(a, 10 - 6*sqrt(3))` for `(-a)**(1/3) -
+/// (-1 + sqrt(3))`. `None` for another expression, or where the sign of `t`
+/// is not known (`root_equation`).
+pub fn root_equation(e: &Basic) -> PolyResult<Option<Basic>> {
+    let terms: Vec<Basic> = if e.is_add() { e.args().to_vec() } else { vec![e.clone()] };
+    let mut found: Vec<(usize, RootTerm)> = Vec::new();
+    for (index, t) in terms.iter().enumerate() {
+        if let Some(term) = root_term(t)? {
+            found.push((index, term));
+        }
+    }
+    if found.len() != 1 {
+        return Ok(None);
+    }
+    let (index, term) = found.pop().expect("one root");
+    let others: Vec<Basic> = terms
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| *j != index)
+        .map(|(_, t)| t.clone())
+        .collect();
+    let d: Basic = add(&others)?;
+    if !d.free_symbols().is_empty() || !is_true(&d, Predicate::real) {
+        return Ok(None);
+    }
+    let t: Basic = expand(&div(&neg(&d)?, &term.c)?)?;
+    if is_true(&t, Predicate::negative) {
+        return Ok(Some(false_()));
+    }
+    if !is_true(&t, Predicate::nonnegative) {
+        return Ok(None);
+    }
+    let power: Basic = expand(&pow(&t, &int(term.n))?)?;
+    let w: Basic = term.base;
+    let free = w.free_symbols();
+    let symbols: Vec<Basic> = free.iter().filter(|s| s.is_symbol()).cloned().collect();
+    if symbols.len() == 1 && free.len() == 1 {
+        if let Some(cs) = coefficients(&w, &symbols[0])? {
+            let slope: Option<&Basic> = cs.iter().find(|(k, _)| *k == 1).map(|(_, c)| c);
+            let zero_: Basic = zero();
+            let constant: &Basic = cs.iter().find(|(k, _)| *k == 0).map(|(_, c)| c).unwrap_or(&zero_);
+            if let Some(slope) = slope {
+                if cs.iter().all(|(k, _)| *k == 0 || *k == 1)
+                    && slope.free_symbols().is_empty()
+                    && constant.free_symbols().is_empty()
+                {
+                    let value: Basic = expand(&div(&sub(&power, constant)?, slope)?)?;
+                    return Ok(Some(crate::core::relational::eq(&symbols[0], &value)?));
+                }
+            }
+        }
+    }
+    Ok(Some(crate::core::relational::eq(&w, &power)?))
+}
+
+/// `k*log(w) + d op 0` (or "it is a real number", or "it is not zero") for
+/// a real number `k` of known sign, a real expression `w` and a real `d`,
+/// as a statement on `w`: the logarithm of a real number is a real number
+/// for `w > 0` only, and grows with `w` there, so that `log(w) > t` is `w >
+/// exp(t)` and `log(w) < t` is `0 < w < exp(t)`; no value of the
+/// parameters makes an error of the core of these (`1 - log(r) > 0` is one
+/// at a negative `r`). `None` for another expression (`_log_compared`).
+fn log_compared(e: &Basic, op: SignOp) -> PolyResult<Option<Basic>> {
+    let terms: Vec<Basic> = if e.is_add() { e.args().to_vec() } else { vec![e.clone()] };
+    let others: Vec<usize> = (0..terms.len())
+        .filter(|i| !is_true(&terms[*i], Predicate::real))
+        .collect();
+    if others.len() != 1 {
+        return Ok(None);
+    }
+    let index: usize = others[0];
+    let term: &Basic = &terms[index];
+    let logarithm: Basic = match without_real_factor(term)? {
+        None => term.clone(),
+        Some(scaled) => scaled.rest,
+    };
+    if !logarithm.is_function(Function::Log) {
+        return Ok(None);
+    }
+    let w: Basic = logarithm.args()[0].clone();
+    let rule: HashMap<Basic, Basic> = [(logarithm.clone(), Basic::one())].into_iter().collect();
+    let k: Basic = term.xreplace(&rule);
+    let negative: Option<bool> = known_sign(&k);
+    let d: Basic = add(&terms
+        .iter()
+        .enumerate()
+        .filter(|(j, _)| *j != index)
+        .map(|(_, t)| t.clone())
+        .collect::<Vec<Basic>>())?;
+    let Some(negative) = negative else {
+        return Ok(None);
+    };
+    if !is_true(&w, Predicate::real) || *term != mul(&[k.clone(), logarithm.clone()])? || !is_true(&d, Predicate::real)
+    {
+        return Ok(None);
+    }
+    let positive: Basic = sign_statement(&w, SignOp::Gt)?;
+    if op == SignOp::Real {
+        return Ok(Some(positive));
+    }
+    let bound: Basic = exp(&expand(&div(&neg(&d)?, &k)?)?)?;
+    if !is_true(&bound, Predicate::real) {
+        return Ok(None);
+    }
+    if op == SignOp::Nonzero {
+        let unequal: Basic = Basic::new(Head::Relational(crate::core::basic::RelOp::Ne), vec![w, bound]);
+        return Ok(Some(and2(positive, unequal)));
+    }
+    let op: SignOp = if negative { op.flipped() } else { op };
+    let compared: Basic = sign_statement(&sub(&w, &bound)?, op)?;
+    Ok(Some(if matches!(op, SignOp::Gt | SignOp::Ge) {
+        compared
+    } else {
+        and2(positive, compared)
+    }))
 }
 
 /// The numerator and the denominator of `e` over a common denominator,
@@ -1827,11 +1955,7 @@ pub struct RealRootForm {
 pub fn real_root_form(v: &Basic) -> PolyResult<Option<RealRootForm>> {
     use crate::functions::elementary::complexes::{im, re};
     let roots: Vec<Basic> = v.atoms(Some(&|p: &Basic| {
-        p.is_pow()
-            && !p.free_symbols().is_empty()
-            && p.args()[1]
-                .as_rational()
-                .is_some_and(|e| denom(e) > Int::ONE)
+        p.is_pow() && !p.free_symbols().is_empty() && p.args()[1].as_rational().is_some_and(|e| denom(e) > Int::ONE)
     }));
     if roots.len() != 1 {
         return Ok(None);

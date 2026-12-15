@@ -107,6 +107,19 @@ fn huge() -> crate::error::PolyError {
     not_ported("a zeta of a huge integer")
 }
 
+/// The residue modulo 4 of an integer expression `c + 4*(an integer
+/// expression)` with a number `c`; `None` when it is not of this form
+/// (`_residue_modulo_four`).
+fn residue_modulo_four(e: &Basic) -> Option<i64> {
+    let (constant, rest) = crate::core::expr::as_coeff_add(e);
+    let c: &Rat = constant.as_rational().filter(|c| denom(c) == Int::ONE)?;
+    if !div(&rest, &int(4)).is_ok_and(|q| yes(&q, Predicate::integer)) {
+        return None;
+    }
+    let residue: Int = crate::numbers::mod_floor(&numer(c), &Int::from(4));
+    i64::try_from(&residue).ok()
+}
+
 /// `Zeta.eval`.
 fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     let s: &Basic = &args[0];
@@ -136,6 +149,11 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     let unevaluated = || node(Function::Zeta, args.to_vec());
     if a == Basic::one() {
+        if n.is_none() && yes(s, Predicate::even) && yes(s, Predicate::negative) {
+            // a trivial zero given by its properties (-4*j with a positive integer j): the expansions
+            // took zeta(-4*j) for the leading term of zeta(-4*j, 1 + x)
+            return Ok(Basic::zero());
+        }
         if let Some(n) = n.filter(|n| n % 2 == 0) {
             if n > 2000 {
                 return Err(huge());
@@ -513,6 +531,26 @@ pub fn zeta_facts(f: Function, args: &[Basic]) -> FactList {
                 && (args.len() == 1 || yes(&args[1], Predicate::positive))
             {
                 facts.set(Predicate::positive, true);
+            } else if args.len() == 1
+                && matches!(residue_modulo_four(&args[0]), Some(1 | 3))
+                && yes(&args[0], Predicate::negative)
+            {
+                // at a negative odd integer 1 - 2*m the value is -B(2*m)/(2*m), of the sign (-1)**m: positive
+                // at the integers which are 1 modulo 4 (zeta(-3) = 1/120), negative at the others (zeta(-1) =
+                // -1/12)
+                facts.set(Predicate::real, true);
+                let positive: bool = residue_modulo_four(&args[0]) == Some(1);
+                facts.set(
+                    if positive {
+                        Predicate::positive
+                    } else {
+                        Predicate::negative
+                    },
+                    true,
+                );
+            } else if args.len() == 1 && yes(&args[0], Predicate::odd) && yes(&args[0], Predicate::negative) {
+                // -B(2*m)/(2*m) at 1 - 2*m, and no Bernoulli number of an even index vanishes
+                facts.update(&[(Predicate::real, true), (Predicate::zero, false)]);
             } else if args.len() == 1 {
                 // the Riemann zeta of an argument known to lie between two consecutive zeros or poles of the real
                 // line (a BoundedDummy): negative on (-2, 1), and of alternating sign between the trivial zeros
@@ -758,6 +796,14 @@ pub fn zeta_leading_term_at_pole(
                 cdir,
             )?));
         }
+        if let Some(vanishing) = zeta_first_term_at_a_zero(f, x)? {
+            return Ok(Some(crate::core::series::as_leading_term(
+                &vanishing,
+                std::slice::from_ref(x),
+                logx,
+                cdir,
+            )?));
+        }
         return Ok(None);
     };
     let inverse: Basic = pow(&distance, &int(-1))?;
@@ -767,6 +813,37 @@ pub fn zeta_leading_term_at_pole(
         logx,
         cdir,
     )?))
+}
+
+/// The first term of Taylor's series in `a` which is not zero,
+/// `(-1)**k*rf(s, k)*zeta(s + k, a0)*(a - a0)**k/k!`, when `a` tends to
+/// `a0` at `x = 0` and the value `zeta(s, a0)` is known to vanish
+/// (`zeta(-4*j, 1 + x)` with a positive integer `j`: the value was taken
+/// for the leading term, and the limit of `x**(-4*j)*zeta(-4*j, 1 + x)` at
+/// 0 was 0). `None` otherwise (`Zeta._first_term_at_a_zero`).
+fn zeta_first_term_at_a_zero(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    if f.args().len() < 2 {
+        return Ok(None);
+    }
+    let (s, a) = (&f.args()[0], &f.args()[1]);
+    if s.free_symbols().contains(x) || !a.free_symbols().contains(x) {
+        return Ok(None);
+    }
+    let at: Basic = crate::core::subs::subs(a, x, &int(0))?;
+    if !yes(&at, Predicate::finite) || !yes(&zeta(s, Some(&at))?, Predicate::zero) {
+        return Ok(None);
+    }
+    let mut factor: Basic = Basic::one();
+    for k in 1..9 {
+        factor = div(&mul(&[int(-1), factor, add(&[s.clone(), int(k - 1)])?])?, &int(k))?;
+        let value: Basic = mul(&[factor.clone(), zeta(&add(&[s.clone(), int(k)])?, Some(&at))?])?;
+        match is(&value, Predicate::zero) {
+            Some(false) => return Ok(Some(mul(&[value, pow(&sub(a, &at)?, &int(k))?])?)),
+            Some(true) => {}
+            None => break,
+        }
+    }
+    Err(not_implemented("the first term of zeta at a zero is not known"))
 }
 
 /// `Zeta._eval_nseries` at the pole `s = 1`: the Laurent series

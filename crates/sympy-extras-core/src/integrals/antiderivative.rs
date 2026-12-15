@@ -114,10 +114,6 @@ fn has_any(e: &Basic, p: &dyn Fn(&Basic) -> bool) -> bool {
 fn has_fn(e: &Basic, fs: &[Function]) -> bool {
     has_any(e, &|n| is_fn(n, fs))
 }
-/// `e in (oo, -oo)`.
-fn infinite(e: &Basic) -> bool {
-    matches!(e.head(), Head::Infinity | Head::NegativeInfinity)
-}
 fn has_infinities(e: &Basic) -> bool {
     has_any(e, &|n| matches!(n.head(), Head::Infinity | Head::NegativeInfinity))
 }
@@ -204,13 +200,8 @@ const ELEMENTARY: [Function; 5] = [
 /// An antiderivative of `f` by the radical table, by
 /// [`elementary_antiderivative`] for a polynomial in elementary functions,
 /// by parts for the shapes with `log(x)` or `erf`, and by the verified
-/// methods of `indefinite` otherwise (`antiderivative`). `bounded` says
-/// that the antiderivative is for a range with finite ends: the
-/// polylogarithms of a logarithm over linear factors
-/// ([`crate::integrals::logarithmic::logarithm_power_times_rational`]) are
-/// offered then only, their limits at infinity, which need the inversion
-/// formulas, not being found.
-pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool, bounded: bool) -> OptR {
+/// methods of `indefinite` otherwise (`antiderivative`).
+pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -> OptR {
     if let Some(found) = crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)? {
         return Ok(Some(found));
     }
@@ -237,15 +228,8 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool, b
         }
         // a power of a logarithm of a linear function times a rational function with simple poles:
         // polylogarithms (the bug: log(t)/(t**2 - 1) over (1, 2) and over (0, 2) came back unevaluated, no method
-        // having its antiderivative); not for an infinite end (the bug it would make: log(t)/((t + a)*(t + 1))
-        // over (0, oo) lost its value log(a)**2/(2*(a - 1)), the cells spending their time on the limits of the
-        // dilogarithms at oo)
-        let found: Option<Basic> = if bounded {
-            crate::integrals::logarithmic::logarithm_power_times_rational(f, x)?
-        } else {
-            None
-        };
-        if let Some(found) = found {
+        // having its antiderivative)
+        if let Some(found) = crate::integrals::logarithmic::logarithm_power_times_rational(f, x)? {
             return Ok(Some(found));
         }
     }
@@ -597,6 +581,33 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
     Ok(real_candidates(&zeros, x))
 }
 
+/// Whether a part of a set of zeros is the case of the solver at values of
+/// the parameters which an equation fixes: `ConditionSet(x, Eq(a, 0) &
+/// Eq(b, 0), Reals)` beside `b/a` for the zeros of `a*x - b` (the case in
+/// which the leading coefficient vanishes, which the solver gives over the
+/// reals). The candidates to place against a range are those of the other
+/// values of the parameters: such a part gives none (the statement that a
+/// solution is real, `Eq(im(...), 0)`, is no such equation)
+/// (`at_fixed_parameters`).
+pub fn at_fixed_parameters(zeros: &Basic, x: &Basic) -> bool {
+    if !matches!(zeros.head(), Head::ConditionSet) || zeros.args()[1].free_symbols().contains(x) {
+        return false;
+    }
+    let condition: &Basic = &zeros.args()[1];
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    parts.iter().any(|c| {
+        matches!(c.head(), Head::Relational(crate::core::basic::RelOp::Eq))
+            && !c
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::Function(_) | Head::Undefined(_)))
+    })
+}
+
 /// The candidates for the real elements of a set of solutions of the
 /// native `solve` over the reals: the points of a finite set, those of
 /// `Intersection({...}, Reals)` and of a set under a condition `c` on the
@@ -604,9 +615,10 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
 /// numbers, or satisfy the statements on the unknown, at some values of
 /// the parameters only: `sqrt(a)` under `a >= 0` for `x**2 = a`, `c` under
 /// `(c > 0) & (c < 1)` for `x = c` on `(0, 1)`), and those of the parts of
-/// a union; `None` for another set (`real_candidates`).
+/// a union (none for a part at fixed values of the parameters,
+/// [`at_fixed_parameters`]); `None` for another set (`real_candidates`).
 pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
-    if *zeros == crate::sets::sets::empty_set() {
+    if *zeros == crate::sets::sets::empty_set() || at_fixed_parameters(zeros, x) {
         return Some(Vec::new());
     }
     match zeros.head() {
@@ -1010,7 +1022,23 @@ fn limit(e: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &[Ba
 /// exist or cannot be found (`one_sided_limit`).
 pub fn one_sided_limit(big_f: &Basic, x: &Basic, point: &Basic, direction: &str, assumptions: &[Basic]) -> OptR {
     let has_limit = |v: &Basic| has_any(v, &|n| matches!(n.head(), Head::Limit));
-    let value: Option<Basic> = if *point == oo() || *point == neg_oo() {
+    let value: Option<Basic> = if *point == oo()
+        && has_fn(big_f, &[Function::PolyLog])
+        && !has_any(big_f, &|n| matches!(n.head(), Head::ImaginaryUnit))
+        && big_f
+            .free_symbols()
+            .iter()
+            .all(|s| s == x || is(s, Predicate::extended_real) == Some(true))
+    {
+        // polylogarithms at infinity, which the limits do not expand: the inversion formulas (the bug: log(t +
+        // 1)/((t + 1)*(t + 2)) over (0, oo), pi**2/12, came back unevaluated, its antiderivative log(t + 1)**2/2 -
+        // log(t + 1)*log(t + 2) - polylog(2, -t - 1) having no limit); with real coefficients, so that no argument
+        // tends to a cut from a side its lower terms choose
+        match crate::integrals::logarithmic::limit_at_infinity(big_f, x, None)? {
+            Some(value) => Some(value),
+            None => attempt(timeout(), || limit(big_f, x, point, "+", assumptions))?,
+        }
+    } else if *point == oo() || *point == neg_oo() {
         attempt(timeout(), || limit(big_f, x, point, "+", assumptions))?
     } else if !is_number(point) && continuous_at(big_f, x, point, assumptions, false)? {
         Some(subs(big_f, x, point)?)
@@ -1176,7 +1204,7 @@ fn prepared(
     let big_f: Option<Basic> = match (known, step) {
         (Some(k), _) => Some(k.clone()),
         (None, Some(s)) => s(f, x, assumptions, late)?,
-        (None, None) => antiderivative(f, x, assumptions, late, !infinite(a) && !infinite(b))?,
+        (None, None) => antiderivative(f, x, assumptions, late)?,
     };
     let Some(big_f) = big_f else {
         return Ok(None);

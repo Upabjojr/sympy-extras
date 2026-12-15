@@ -372,3 +372,45 @@ def test_collected_by_constants_and_angle_sums() -> None:
         py = outcome(lambda: _angle_sums_expanded(e, x))
         rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('angle_sums_expanded'), e, x]))
         assert py == rs, e
+
+
+def _polygamma_sum_cases() -> list[Expr]:
+    """The Python work of 1165e44f: rational sums with a pole inside the
+    range, summed in polygamma functions (the reflection formula for an
+    argument which tends to -oo), one limit for each class of n when the
+    slope of the pole is a fraction (their bounds), divergent sums of this
+    kind with their closed form, polygamma constants brought into (0, 1]."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Rational, pi, sqrt
+    from sympy_extras.functions import log
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    third, half, quarter = Rational(1, 3), Rational(1, 2), Rational(1, 4)
+    return [
+        Sum(1/(k - n + third), (k, 1, 2*n)), Sum(n/((k + n)*(k - n + third)), (k, 1, 2*n)),
+        Sum(1/(k - n + sqrt(2)), (k, 1, 2*n)), Sum(1/(3*k - 2*n + half), (k, n, 2*n)),
+        Sum(1/(k + n + third), (k, 1, n)), Sum(1/(k - 2*n - third), (k, 1, n)),
+        Sum(1/(k - n - third), (k, 1, n)) + log(n), Sum(1/(k + third), (k, 1, n)) - log(n),
+        Sum(n/(k + half)**2, (k, 1, n)) - n*(pi**2/2 - 4), Sum(n/k**2, (k, 1, n)) - n*pi**2/6,
+        Sum(1/(k - n/2 + third), (k, 1, n)), Sum(1/(2*k - n - third), (k, 1, n)),
+        Sum(1/(k - n/2 + third)**2, (k, 1, n)), Sum(1/(k - n/3 + quarter), (k, 1, n)),
+        Sum(1/(k - n/2 + half), (k, 1, n)), Sum(1/(k - n/3 + third), (k, 1, n)), Sum(1/(k - n/2), (k, 1, n)),
+        Sum(1/(k - sqrt(2)*n/2 + 1), (k, 1, 2*n)), Sum(n/(k - n/2 + third)**2, (k, 1, n)),
+        Sum(1/(k - n/2 + quarter)**2, (k, 1, n)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(20))
+def test_polygamma_sums_agree(i: int) -> None:
+    # the bug: limit_seq(Sum(1/(k - n + 1/3), (k, 1, 2*n)), n) was None (a pole of the summand between the
+    # limits); it is sqrt(3)*pi/3
+    e = _polygamma_sum_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+
+
+def test_polygamma_sum_cases_count() -> None:
+    assert len(_polygamma_sum_cases()) == 20

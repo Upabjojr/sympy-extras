@@ -114,7 +114,9 @@ def _conditional() -> list[tuple[Any, Any]]:
             (LambertW(x) - r, x), (LambertW(x) - a, x), (x*exp(x) - a, x), (x**x - a, x), (x*log(x) - a, x),
             (log(x)**2 - a, x), (log(x) + log(x - 1) - a, x), (sqrt(x) + r, x), (acosh(x) + r, x),
             (Abs(xr) + r, xr), (sqrt(x) + p, x), (sqrt(x) + a, x), (sqrt(x**Rational(1, 3) + x) + (x - y)**Rational(1, 5), y),
-            (log(x) - 2*a + Integer(1), x), (exp(x)**Rational(1, 2) - a, x)]
+            (log(x) - 2*a + Integer(1), x), (exp(x)**Rational(1, 2) - a, x),
+            # (test_solvers_native.py: the conditions compared with the residual on a grid)
+            (a*sqrt(x) - b, x), (x - sqrt(a*x), x), (1/sqrt(x) - a, x), (sqrt(x - 1) - a*x, x)]
 
 
 @pytest.mark.parametrize("index", range(len(_conditional())))

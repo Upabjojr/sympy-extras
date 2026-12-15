@@ -67,6 +67,20 @@
 //! sums to 200, 400, 800 terms are 3.94006, 3.93924, 3.93874 for the
 //! constant 3.937987 found from the function itself).
 //!
+//! A single series which defines the constant exactly: with `t(n)` the
+//! coefficients of the series at 0 of a function of the excess 0, `t(n) -
+//! C/n` is of the order `n**(-2)` and, by Abel's theorem,
+//!
+//! `hyper(ap, bq, 1 - w) + C*log(w) -> 1 + sum(t(n) - C/n, (n, 1, oo))`.
+//!
+//! For the function above the sums to `2*10**6` and `4*10**6` terms,
+//! extrapolated once, give 0.93800430819 = 3.937987*C, the limit of the
+//! function (0.93800430818 at `w = 1e-12`). It is not used either:
+//! `mpmath.nsum` returns 0.9380057 for it at 40 digits (0.9380888 with
+//! Richardson's method alone), so that a `Sum` node of it would have a
+//! wrong numerical value; it needs a summation of its own (Euler and
+//! Maclaurin with the expansion of `t(n)` in `1/n`).
+//!
 //! References: F. Beukers, G. Heckman, Monodromy for the hypergeometric
 //! function nFn-1, Invent. Math. 95 (1989); N. E. Nørlund, Hypergeometric
 //! functions, Acta Math. 94 (1955); W. Bühring, Generalized hypergeometric

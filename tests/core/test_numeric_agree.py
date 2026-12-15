@@ -68,3 +68,29 @@ def test_reliable(rust: Any, index: int) -> None:
     rust_c = None if not got_c.args else complex(float(got_c.args[0]), float(got_c.args[1]))
     assert _close(rust_c, c, min(digits, 15)), (e, rust_c, c)
     assert bool(rc.logic_call('reliable', [Symbol('proved_zero'), e])) == proved_zero(e), e
+
+
+def test_substitution_of_a_sample_shares_the_subexpressions(rust: Any) -> None:
+    # (test_numeric_native.py: the sample substituted once in each different subexpression, the result that of the
+    # substitution of the core, the classes with a substitution of their own keeping it)
+    from sympy_extras._numeric import _substituted, reliable_value
+    from sympy_extras.core import Integer, Rational, Symbol, Tuple, sqrt
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import Piecewise, elliptic_f, log
+    rc = load("sympy_extras_rs.core")
+    u = Symbol('u', real=True)
+    r = (-u)**Rational(1, 3)
+    part = elliptic_f(sqrt(r + 1)/(r + 2), Rational(1, 2)) + log(r**2 + 3)/sqrt(r + 1)
+    for e in (part*(r + part)**2 + part/(1 + part), Piecewise((part, u < -1), (part**2 + r, True)) + part,
+              sqrt(r + 1)):
+        for point in (Integer(-8), Rational(-3, 2), Rational(-1, 7)):
+            rule: dict[Basic, Basic] = {u: point}
+            pairs = Tuple(Tuple(u, point))
+            found = rc.logic_call('reliable', [Symbol('substituted'), e, Integer(15), pairs])
+            assert str(found) == str(_substituted(e, rule, {})), (e, point)
+            got = rc.logic_call('reliable', [Symbol('value'), e, Integer(15), pairs])
+            value = reliable_value(e, 15, {u: point})
+            python_value = None if value is None else complex(numeric_value(value, 200))
+            rust_value = None if not got.args else complex(float(got.args[0]), float(got.args[1]))
+            assert _close(rust_value, python_value, 15), (e, point, rust_value, python_value)

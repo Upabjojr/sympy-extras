@@ -226,3 +226,41 @@ def test_signs_agree(case: tuple[str, str, list[str]]) -> None:
         py = Symbol('NONE') if found is None else found
     rs = outcome(lambda: rc.logic_call('assumption_limits', [Symbol(which), e, Tuple(*facts)]))
     assert rs == outcome(lambda: py), case
+
+
+#: the Python work of 85ac18b7 and 58ecdad3: the real zeros of zeta are cases of
+#: their own (each zero in a range bounded below, the classes Eq(Mod(a, 4), 0) and
+#: Eq(Mod(a, 4), 2) otherwise, in which the parameter is written with an integer
+#: dummy), and the singular term of polylog of a symbolic order at 1
+ZETA_ZERO_CASES: list[list[Any]] = [
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -5) & (a < 0)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -7) & (a < -3)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -3) & (a < -1)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['a > 1']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > 0) & (a < 1)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['(a > -30) & (a < 0)']],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['a < -3']],
+    ['limit', 'x*zeta(a)', 'x', 'oo', '+', ['a > -5']],
+    ['limit', 'x*zeta(1 - 2*a)', 'x', 'oo', '+', ['(a > 0) & (a < 4)']],
+    ['limit', 'x*zeta(a)', 'x', 'oo', '+', ['a < 0']],
+    ['limit', 'x*zeta(a)', 'x', 'oo', '+', []],
+    ['limit', 'x**a*zeta(a, x + 1)', 'x', '0', '+', ['a < 0']],
+    ['limit', '(1 - x)**(1 - a)*polylog(a, x)', 'x', '1', '-', ['a < 1']],
+    ['limit', '(1 - x)**(1 - a)*polylog(a, x)', 'x', '1', '-', ['a < 0']],
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', ['a < 1']],
+    ['limit', '(polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1) - zeta(a))/(1 - x)', 'x', '1', '-', ['a < 1']],
+]
+
+
+@pytest.mark.parametrize('case', ZETA_ZERO_CASES)
+def test_zeta_zero_cases_agree(case: list[Any]) -> None:
+    e, x, x0, d = expr(case[1]), symbol(case[2]), expr(case[3]), str(case[4])
+    facts = booleans(case[-1])
+    py = outcome(lambda: limit(e, x, x0, d, facts or None))
+    rs = outcome(lambda: rc.logic_call('assumption_limits', [Symbol('limit'), e, x, x0, Symbol(d), Tuple(*facts)]))
+    assert rs != 'SKIP', case
+    assert py == rs
+
+
+def test_zeta_zero_cases_count() -> None:
+    assert len(ZETA_ZERO_CASES) == 16

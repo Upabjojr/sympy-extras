@@ -233,6 +233,9 @@ pub(super) struct ParameterCases {
     timed: Timed,
     /// the antiderivative of the integrand, once it was looked for
     shared: Option<Option<Basic>>,
+    /// the integrand, once no antiderivative of it was found (the methods on
+    /// the whole line do not look for it again)
+    pub(super) searched_in_vain: super::SearchedInVain,
     /// whether an antiderivative was not found within the time of a step
     slow: bool,
     /// the candidates of Legendre's reduction which were given for a cell
@@ -485,11 +488,10 @@ impl ParameterCases {
         let budget: Option<f64> = self.timed.budget(8.0);
         let start: f64 = clock();
         let x: Basic = self.x.clone();
-        let bounded: bool = self.bounded();
         let found: Option<Basic> = self
             .timed
             .attempt(8.0, || {
-                crate::integrals::antiderivative::antiderivative(g, &x, &[], false, bounded)
+                crate::integrals::antiderivative::antiderivative(g, &x, &[], false)
             })?
             .flatten();
         if found.is_none() && budget.is_some_and(|b| (clock() - start) / time_scale() > 0.8 * b) {
@@ -504,21 +506,24 @@ impl ParameterCases {
     fn shared_antiderivative(&mut self) -> OptR {
         if self.shared.is_none() {
             let (f, x, assumptions) = (self.f.clone(), self.x.clone(), self.assumptions.clone());
-            let bounded: bool = self.bounded();
+            let budget: Option<f64> = self.timed.budget(4.0);
             let found: Option<Basic> = self
                 .timed
                 .attempt(4.0, || {
-                    crate::integrals::antiderivative::antiderivative(&f, &x, &assumptions, false, bounded)
+                    crate::integrals::antiderivative::antiderivative(&f, &x, &assumptions, false)
                 })?
                 .flatten();
+            let whole: bool = match (budget, timeout()) {
+                (Some(b), Some(t)) => b >= t / 8.0,
+                _ => true,
+            };
+            if found.is_none() && whole {
+                // (the search had the eighth of the time limit which it takes)
+                self.searched_in_vain.borrow_mut().insert(self.f.clone());
+            }
             self.shared = Some(usable_antiderivative(found, &self.f));
         }
         Ok(self.shared.clone().flatten())
-    }
-
-    /// Whether both ends of the range are finite (`_bounded`).
-    fn bounded(&self) -> bool {
-        !infinite(&self.a) && !infinite(&self.b)
     }
 
     pub(super) fn has_half_powers(&self) -> bool {
@@ -944,8 +949,19 @@ impl ParameterCases {
                     Some(xr(&reduced.value, &[(r.clone(), root)])?)
                 } else if only_inequations(&reduced.condition) {
                     // (off isolated points of the cell, as above)
-                    let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
-                    Some(xr(&value, &[(r.clone(), root)])?)
+                    // (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
+                    let back: [(Basic, Basic); 1] = [(r.clone(), root)];
+                    let parts: Vec<Basic> = if matches!(reduced.condition.head(), Head::And) {
+                        reduced.condition.args().to_vec()
+                    } else {
+                        vec![reduced.condition.clone()]
+                    };
+                    let mut off: Vec<Basic> = Vec::new();
+                    for part in &parts {
+                        off.push(crate::solvers::transcendental::parameter_condition(&xr(part, &back)?)?);
+                    }
+                    let off: Basic = crate::core::logic::and_(&off);
+                    Some(unevaluated_piecewise(&[(xr(&reduced.value, &back)?, off)]))
                 } else {
                     None
                 };
@@ -1616,6 +1632,7 @@ pub(super) fn parameter_cases(
         // (the cases take at most half of the time limit)
         timed: Timed::new(0.5),
         shared: None,
+        searched_in_vain: super::SearchedInVain::default(),
         slow: false,
         legendre: Vec::new(),
         cube_roots: HashMap::new(),
@@ -1654,6 +1671,9 @@ pub(super) struct ParameterRegions {
     timed: Timed,
     /// the antiderivative by the general methods, once it was looked for
     shared: Option<Option<Basic>>,
+    /// the integrand, once no antiderivative of it was found (the methods on
+    /// the whole space do not look for it again)
+    pub(super) searched_in_vain: super::SearchedInVain,
 }
 
 impl ParameterRegions {
@@ -1694,11 +1714,12 @@ impl ParameterRegions {
             classified: false,
             timed: Timed::new(1.0),
             shared: None,
+            searched_in_vain: super::SearchedInVain::default(),
         }
     }
 
     /// The sample on the parameters of the integrand (`_values`).
-    fn values(&self, sample: &Values) -> Values {
+    pub(super) fn values(&self, sample: &Values) -> Values {
         sample.iter().map(|(q, v)| (lookup(&self.back, q), v.clone())).collect()
     }
 
@@ -1946,7 +1967,7 @@ impl ParameterRegions {
     /// An antiderivative of the integrand in the forms of the region of the
     /// sample `values` ([`crate::integrals::logarithmic`]), or the
     /// antiderivative of the general methods (`_antiderivative`).
-    fn antiderivative(&mut self, values: &Values) -> OptR {
+    pub(super) fn antiderivative(&mut self, values: &Values) -> OptR {
         let rational: bool = crate::core::expr::polynomial_like(
             &self.f,
             std::slice::from_ref(&self.x),
@@ -1959,14 +1980,12 @@ impl ParameterRegions {
         };
         if found.is_none() {
             if self.shared.is_none() {
-                let bounded: bool = !infinite(&self.a) && !infinite(&self.b);
-                self.shared = Some(crate::integrals::antiderivative::antiderivative(
-                    &self.f,
-                    &self.x,
-                    &self.assumptions,
-                    false,
-                    bounded,
-                )?);
+                let shared: Option<Basic> =
+                    crate::integrals::antiderivative::antiderivative(&self.f, &self.x, &self.assumptions, false)?;
+                if shared.is_none() {
+                    self.searched_in_vain.borrow_mut().insert(self.f.clone());
+                }
+                self.shared = Some(shared);
             }
             found = self.shared.clone().flatten();
         }
@@ -2444,6 +2463,13 @@ impl ParameterRegions {
         Ok(found)
     }
 
+    /// The first sample of the first region (for the tests).
+    pub(super) fn first_sample(&self) -> Option<Values> {
+        self.states
+            .first()
+            .and_then(|state| state.region.samples.first().cloned())
+    }
+
     /// The cases of the parameters: a value in every region where one is
     /// found and confirmed, none where the integral diverges or the samples
     /// of a region disagree, and the values on the walls; `None` when no
@@ -2749,15 +2775,22 @@ fn limit_at(
             }
         }
     }
-    if let Some(sample) = sample {
-        if !infinite(point) {
-            // logarithms which cancel at a zero of their polynomials: at a singular point inside the range
-            let structural: Option<Basic> =
-                crate::integrals::logarithmic::limit_at_point(big_f, x, point, direction, Some(sample))?;
-            if let Some(structural) = structural {
-                if !has_infinity(&structural) {
-                    return Ok(Some(structural));
-                }
+    let polylogarithms: bool = big_f
+        .preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::Function(Function::PolyLog)));
+    if (sample.is_some() || polylogarithms) && !infinite(point) {
+        // logarithms which cancel at a zero of their polynomials: at a singular point inside the range (sqrt(a) for
+        // log(t**2 - a)*R); and the antiderivatives in polylogarithms, at a point where an argument reaches the
+        // branch point 1 or a logarithm beside a vanishing factor its zero (the bug: the limits of log(s + 2)*log(t
+        // + 1) - polylog(2, (s + 1)*(t + 1)/(s + 2)) at t = 1/(s + 1) were not found in the time of a step, four
+        // times over, the cell a < -1 of log(a*t + 1)/(t + 1) over (0, 1) took the time of all the cells, and the
+        // integral came back unevaluated)
+        let structural: Option<Basic> =
+            crate::integrals::logarithmic::limit_at_point(big_f, x, point, direction, sample.map(Vec::as_slice))?;
+        if let Some(structural) = structural {
+            if !has_infinity(&structural) {
+                return Ok(Some(structural));
             }
         }
     }

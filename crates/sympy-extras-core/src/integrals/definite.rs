@@ -1299,6 +1299,11 @@ pub fn candidate_points(found: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyR
             found = finite[0].clone();
         }
     }
+    if crate::integrals::antiderivative::at_fixed_parameters(&found, x) {
+        // (the case of the solver in which the leading coefficient vanishes: the candidates are those
+        // of the other values of the parameters)
+        return Ok(Some(Vec::new()));
+    }
     if matches!(found.head(), Head::ConditionSet) && !found.args()[1].free_symbols().contains(x) {
         // a set under a condition on the parameters, ConditionSet(x, (c > 0) & (c - 1 < 0), {c}) (the
         // answer of the solver for a zero c on (0, 1): the bounds at the candidate; the placement finds
@@ -2520,7 +2525,15 @@ pub struct Integrator {
     /// transform taken at a point): such a value is checked numerically even
     /// when it holds without a condition (`continued`)
     continued: std::cell::Cell<bool>,
+    /// the integrands of which the cases of the parameters found no
+    /// antiderivative under these assumptions (their own set, which they
+    /// fill while their cells are computed) (`without_antiderivative`)
+    without_antiderivative: RefCell<SearchedInVain>,
 }
+
+/// The integrands of which no antiderivative was found, shared by the cases
+/// of the parameters which fill it and the integrator which reads it.
+pub(crate) type SearchedInVain = std::rc::Rc<RefCell<std::collections::HashSet<Basic>>>;
 
 impl Integrator {
     pub fn new(
@@ -2541,6 +2554,7 @@ impl Integrator {
             factored_cache: RefCell::new(HashMap::new()),
             cases_found: std::cell::Cell::new(false),
             continued: std::cell::Cell::new(false),
+            without_antiderivative: RefCell::new(SearchedInVain::default()),
             zero_cache: RefCell::new(HashMap::new()),
             singular_cache: RefCell::new(HashMap::new()),
             singular_points: RefCell::new(HashMap::new()),
@@ -2549,6 +2563,16 @@ impl Integrator {
 
     pub fn ask(&self, query: &Basic) -> PolyResult<Option<bool>> {
         crate::assumptions::ask::ask(query, &self.assumptions, None)
+    }
+
+    /// Whether the cases of the parameters found no antiderivative of `f`.
+    fn searched_in_vain(&self, f: &Basic) -> bool {
+        self.without_antiderivative.borrow().borrow().contains(f)
+    }
+
+    /// The set the cases of the parameters fill (`integrator.without_antiderivative = ...`).
+    fn share_searched_in_vain(&self, shared: &SearchedInVain) {
+        *self.without_antiderivative.borrow_mut() = shared.clone();
     }
 
     fn holds(&self, query: PolyResult<Basic>) -> PolyResult<Option<bool>> {
@@ -3241,13 +3265,11 @@ impl Integrator {
         if cases.is_empty() {
             return Ok(None);
         }
-        let known: Option<Basic> = crate::integrals::antiderivative::antiderivative(
-            f,
-            x,
-            &self.assumptions,
-            false,
-            !infinite(a) && !infinite(b),
-        )?;
+        let known: Option<Basic> = if self.searched_in_vain(f) {
+            None
+        } else {
+            crate::integrals::antiderivative::antiderivative(f, x, &self.assumptions, false)?
+        };
         let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
         let mut results: Vec<(Basic, Basic)> = Vec::new();
         for (condition, inside, reversed) in &cases {
@@ -3930,14 +3952,7 @@ impl Integrator {
         if a.has(x) || b.has(x) {
             return Ok(None);
         }
-        let Some(big_f) = crate::integrals::antiderivative::antiderivative(
-            f,
-            x,
-            &self.assumptions,
-            false,
-            !infinite(a) && !infinite(b),
-        )?
-        else {
+        let Some(big_f) = crate::integrals::antiderivative::antiderivative(f, x, &self.assumptions, false)? else {
             return Ok(None);
         };
         let generic: Basic = crate::integrals::antiderivative::generic_antiderivative(&big_f, x)?;
@@ -4066,6 +4081,12 @@ impl Integrator {
         known: Option<&Basic>,
     ) -> OptCV {
         if a.has(x) || b.has(x) {
+            return Ok(None);
+        }
+        if known.is_none() && !late && self.searched_in_vain(f) {
+            // the cases of the parameters looked for it under the same assumptions, an eighth of the time limit
+            // ago (the bug: the search which failed for the regions of log(t**2 + a)/(t**2 + b) over (0, oo) was
+            // made again here, four seconds each)
             return Ok(None);
         }
         let Some(found) = crate::integrals::antiderivative::antiderivative_integral(
@@ -5761,6 +5782,50 @@ pub fn line_methods(
     }))
 }
 
+/// The vain search for an antiderivative made once (for the tests, the
+/// steps of `test_a_vain_search_for_an_antiderivative_is_made_once`): the
+/// regions of `Integral(f, (x, a, b))` look for an antiderivative at their
+/// first sample, and an integrator which shares their set looks for `f`
+/// and `other` (whose antiderivative is `known`) in turn. `None` without
+/// regions; otherwise whether the set was empty, whether the regions found
+/// an antiderivative, the set after the search, whether the integrator
+/// found a value for `f`, for `other`, for `other` once it is in the set,
+/// and for `other` with its `known` antiderivative.
+pub fn searched_in_vain_steps(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    other: &Basic,
+    known: &Basic,
+) -> PolyResult<Option<(bool, bool, Vec<Basic>, [bool; 4])>> {
+    let Some(mut regions) = parameter_cases::parameter_regions(f, x, a, b, &[], false)? else {
+        return Ok(None);
+    };
+    let empty: bool = regions.searched_in_vain.borrow().is_empty();
+    let Some(sample) = regions.first_sample() else {
+        return Ok(None);
+    };
+    let values: Values = regions.values(&sample);
+    let found: bool = regions.antiderivative(&values)?.is_some();
+    let mut searched: Vec<Basic> = regions.searched_in_vain.borrow().iter().cloned().collect();
+    searched.sort_by_key(|e| e.to_string());
+    let integrator: Integrator = Integrator::new(&[], true, false, false, false, true);
+    integrator.share_searched_in_vain(&regions.searched_in_vain);
+    let first: bool = integrator.antiderivative_method(f, x, a, b, 0, false, None)?.is_some();
+    let second: bool = integrator
+        .antiderivative_method(other, x, a, b, 0, false, None)?
+        .is_some();
+    regions.searched_in_vain.borrow_mut().insert(other.clone());
+    let third: bool = integrator
+        .antiderivative_method(other, x, a, b, 0, false, None)?
+        .is_some();
+    let fourth: bool = integrator
+        .antiderivative_method(other, x, a, b, 0, false, Some(known))?
+        .is_some();
+    Ok(Some((empty, found, searched, [first, second, third, fourth])))
+}
+
 /// The value with `function` applied, case by case for a `Piecewise` of
 /// cases (`ConditionalValue.mapped`).
 fn mapped(found: &ConditionalValue, function: &mut dyn FnMut(&Basic, &Basic) -> R) -> PolyResult<ConditionalValue> {
@@ -6205,6 +6270,9 @@ fn conditional_integral_on_range(
     } else {
         parameter_cases::parameter_cases(&f, x, &a, &b, assumptions)?
     };
+    if let Some(cases) = line.as_ref() {
+        integrator.share_searched_in_vain(&cases.searched_in_vain);
+    }
     if let Some(cases) = line.as_mut() {
         if cases.admissible.len() > 1 {
             if let Some(completed) = cases.complete(&mut generic)? {
@@ -6222,6 +6290,7 @@ fn conditional_integral_on_range(
     };
     if let Some(mut regions) = regions {
         if crate::settings::settings().numerical_checks {
+            integrator.share_searched_in_vain(&regions.searched_in_vain);
             return regions.complete(&mut generic);
         }
     }
