@@ -1010,7 +1010,7 @@ pub fn dfinite_integral(
     if solution.free_symbols().iter().any(|s| !allowed.contains(s) && s != x) {
         return Ok(None);
     }
-    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_())?;
+    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_(), None)?;
     let bad: bool = value.preorder().iter().any(|n| {
         matches!(
             n.head(),

@@ -1263,7 +1263,7 @@ pub fn holonomic_integral(
     let Some(solution) = solve(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)? else {
         return Ok(None);
     };
-    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_())?;
+    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_(), None)?;
     if !verified(&value, f, x, a, b, assumptions)? {
         return Ok(None);
     }

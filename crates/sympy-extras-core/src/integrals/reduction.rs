@@ -657,7 +657,7 @@ pub fn reduction_integral(
     let Some(solution) = solve(&telescoper.coefficients, &eq, f, x, a, b, t, assumptions)? else {
         return Ok(None);
     };
-    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_())?;
+    let value: Basic = crate::integrals::marichev::tidy(&solution, assumptions, &crate::core::logic::true_(), None)?;
     let bad: bool = value.preorder().iter().any(|n| {
         matches!(
             n.head(),

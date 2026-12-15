@@ -2,7 +2,9 @@
 //! every antiderivative checked before it is returned. The typed methods
 //! are tried in a fixed order (rational functions, radicals of a
 //! quadratic, exponentials, trigonometric products, the Risch algorithm,
-//! Trager's, the binomial differentials, the rewritten forms and the
+//! the polylogarithms of a power of a logarithm of a linear function times
+//! a rational function with linear factors, Trager's, the binomial
+//! differentials, the rewritten forms and the
 //! substitutions, the heuristic Risch integrator, `manualintegrate`, the
 //! Meijer G-function route), and a candidate `F` is returned only when
 //! `F' - f` cancels, vanishes in the elementary tower, simplifies to zero
@@ -497,12 +499,13 @@ pub fn conjugate_logarithms(big_f: &Basic, x: &Basic) -> R {
 // the methods
 
 /// The names of the methods, in the order they are tried (`METHODS`).
-pub const METHODS: [&str; 12] = [
+pub const METHODS: [&str; 13] = [
     "rational",
     "radicals",
     "exponential",
     "trigonometric",
     "risch",
+    "polylogarithms",
     "trager",
     "binomial",
     "rewriting",
@@ -596,6 +599,19 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
                 crate::integrals::risch::risch::risch_integrate(f, x, None, "log", None, "piecewise")
             })?;
             Ok(found.filter(|v| !is_unevaluated(v)))
+        }
+        "polylogarithms" => {
+            // a power of a logarithm of a linear function times a rational function with linear factors, in
+            // polylogarithms (the bug: log(t)/(t**2 - 1) had no antiderivative, and log(1 - a*t)/t had
+            // -polylog(2, a*t*exp_polar(2*I*pi)), the form of the Meijer route on the Riemann surface of the
+            // logarithm) (`_polylogarithms`)
+            if !has_heads(f, &[Function::Log]) {
+                return Ok(None);
+            }
+            Ok(attempt(budget(), || {
+                crate::integrals::logarithmic::logarithm_power_times_rational(f, x)
+            })?
+            .flatten())
         }
         "heurisch" => Ok(attempt(budget(), || crate::integrals::heurisch::heurisch_cases(f, x))?.flatten()),
         "trager" => Ok(attempt(budget(), || crate::integrals::trager::trager_antiderivative(f, x))?.flatten()),
@@ -747,6 +763,12 @@ pub fn verified_antiderivative(
         if found.free_symbols().iter().any(|s| s != x && !allowed.contains(s)) {
             // a constant of integration or a dummy leaked
             continue;
+        }
+        let mut found: Basic = found;
+        if has_heads(&found, &[Function::PolyLog]) && has_heads(&found, &[Function::ExpPolar, Function::PolarLift]) {
+            // a polylogarithm of an argument on the Riemann surface of the logarithm (the Meijer route): on the
+            // plane, as the definite integrals have it, and checked like any other form
+            found = crate::integrals::marichev::principal_polylogarithms(&found)?;
         }
         let found: Basic = real_form(&found, f, x, assumptions)?;
         if is_antiderivative(&found, f, x, assumptions)? == Some(true) {

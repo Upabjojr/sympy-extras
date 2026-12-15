@@ -1593,7 +1593,7 @@ fn termwise(expansion: &Expansion, rest: &Basic, x: &Basic, a: &Basic, b: &Basic
 }
 
 fn tidy(value: &Basic, assumptions: &[Basic]) -> R {
-    crate::integrals::marichev::tidy(value, assumptions, &true_())
+    crate::integrals::marichev::tidy(value, assumptions, &true_(), None)
 }
 
 /// `Integral(f, (x, a, b))` through the Fourier series of the factors of

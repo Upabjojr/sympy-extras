@@ -571,9 +571,25 @@ pub struct Parsed {
     pub b: Basic,
 }
 
+/// The depth of the recursion of [`parse`] at which it fails as the
+/// Python does with its `RecursionError` (the roots of a product split
+/// again by the core: `sqrt(u*Q)` for a positive `u` is
+/// `sqrt(u)*sqrt(Q)`, and the Python recurses until its limit, which the
+/// `attempt` of the caller catches; the Rust overflowed its stack).
+const PARSE_DEPTH: usize = 200;
+
 /// The integrand as `A + B sqrt(P)` with `P` a polynomial in `x`, `None`
 /// when it is not one (`_parse`).
 pub fn parse(f: &Basic, x: &Basic) -> PolyResult<Option<Parsed>> {
+    parse_at(f, x, 0)
+}
+
+fn parse_at(f: &Basic, x: &Basic, depth: usize) -> PolyResult<Option<Parsed>> {
+    if depth > PARSE_DEPTH {
+        return Err(PolyError::Recursion(
+            "maximum recursion depth exceeded in _parse".to_string(),
+        ));
+    }
     let mut bases: Vec<Basic> = Vec::new();
     for node in pows(f) {
         if half_integer(&node) {
@@ -594,7 +610,7 @@ pub fn parse(f: &Basic, x: &Basic) -> PolyResult<Option<Parsed>> {
         let Some(combined) = combined_roots(f, x, &bases)? else {
             return Ok(None);
         };
-        return parse(&combined, x);
+        return parse_at(&combined, x, depth + 1);
     }
     if bases.len() != 1 {
         return Ok(None);
