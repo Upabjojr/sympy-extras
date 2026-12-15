@@ -2689,7 +2689,17 @@ class _ParameterRegions(_Timed):
                         return 0
             return 1
 
-        walls = [wall for wall in self.space.linear_walls() if wall not in covered]
+        def excluded(wall: tuple[Symbol, Expr]) -> bool:
+            # a wall which the assumptions leave out has no case (the
+            # bug: 1/(x**2 - 1) over (p, q) under p < q had the case
+            # (0, Eq(p, q)) once its wall p = q was among those which
+            # are computed: the assumption on the wall, q < q, is not
+            # written false for symbols which are not declared real)
+            on_wall = eq(self.back.get(wall[0], wall[0]),
+                         _xr(wall[1], {other: self.back.get(other, other) for other in self.space.parameters}))
+            return ask(on_wall, self.assumptions) is False
+
+        walls = [wall for wall in self.space.linear_walls() if wall not in covered and not excluded(wall)]
         for q, g in sorted(walls, key=between_values)[:_MAX_WALLS]:
             p = self.back.get(q, q)
             at = _xr(g, {other: self.back.get(other, other) for other in self.space.parameters})

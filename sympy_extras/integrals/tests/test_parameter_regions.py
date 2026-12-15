@@ -350,3 +350,21 @@ def test_a_wall_on_which_the_integral_diverges_is_not_integrated() -> None:
     assert found is not None and abs(found - mpmath.pi) < 1e-12
     found = _value_at(value, (Integer(0), Integer(4)))
     assert found is not None and abs(found - mpmath.pi*mpmath.log(4)/4) < 1e-12
+
+
+def test_a_wall_which_the_assumptions_leave_out_has_no_case() -> None:
+    # the bug: 1/(x**2 - 1) over (p, q) under p < q had the case
+    # (0, Eq(p, q)), which contradicts the assumption, once the walls
+    # p = 1, q = 1, p = -1 and q = -1, on which the integral diverges,
+    # were no longer integrated and the wall p = q was among those which
+    # are: the assumption on that wall, q < q, is not written false for
+    # symbols which are not declared real, and the empty range gave 0
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.core.logic import or_ as either
+    lower, upper = Symbol('p'), Symbol('q')
+    f = 1/(x**2 - 1)
+    value = definite_integral(f, (x, lower, upper), lower < upper)
+    assert isinstance(value, Piecewise) and not value.atoms(Eq)
+    assert [pair.cond for pair in value.args[:-1]] \
+        == [either(lower > 1, upper < -1, and_(lower > -1, upper < 1))]
+    assert isinstance(value.args[-1].expr, Integral)

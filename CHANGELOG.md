@@ -4160,6 +4160,12 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `definite_integral`: a wall of the space of the parameters which the
+  assumptions leave out is not integrated: `1/(x**2 - 1)` over `(p, q)`
+  under `p < q` would have had the case `(0, Eq(p, q))` now that the
+  walls on which the integral diverges no longer take the places of the
+  walls which are computed (the assumption on the wall, `q < q`, is not
+  written false for symbols which are not declared real).
 - **`log(t**2 + a)/(t**2 + b)` over `(0, oo)` takes 17 s instead of 29
   to 45** (the time limit is 30), with the same cases. A cell of a wall
   of the space of the parameters on which the integral diverges (at the
