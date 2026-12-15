@@ -389,3 +389,19 @@ def test_cases_do_not_depend_on_the_load_of_the_machine() -> None:
     conditions = [pair.cond for pair in free.args]
     assert conditions == [a < 0, a > 1, true]
     assert verify_numerically(free, f, t, Integer(0), Integer(1)) is True
+
+
+def test_the_exact_number_of_a_negative_float_keeps_its_sign() -> None:
+    # the bug: _fraction read the mantissa of an mpmath number, which has
+    # no sign: the exact number of -2 was 2. An inner integrand of a
+    # numerical check was evaluated at -x for a negative x, and the sign
+    # of the integrand at a cut was read at the mirror image of the
+    # middle of a piece of a negative range
+    from fractions import Fraction
+
+    from sympy_extras.core import I
+    from sympy_extras.integrals.definite import _fraction, _number_of
+    assert _fraction(mpmath.mpf(-2)) == Fraction(-2)
+    assert _fraction(mpmath.mpf('-0.75')) == Fraction(-3, 4)
+    assert _fraction(mpmath.mpf('0.75')) == Fraction(3, 4) and _fraction(mpmath.mpf(0)) == 0
+    assert _number_of(mpmath.mpc('-0.75', '-0.5')) == Rational(-3, 4) - I/2

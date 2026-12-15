@@ -3240,8 +3240,10 @@ def _number_of(z: mpmath.mpc) -> Expr:
 def _fraction(x: mpmath.mpf) -> Fraction:
     if not mpmath.isfinite(x):
         raise ValueError("no exact value of %s" % (x,))
+    # (the mantissa of mpmath has no sign)
     man, exp = mpmath.mpf(x).man_exp
-    return Fraction(int(man)) * Fraction(2)**int(exp)
+    magnitude = Fraction(int(man)) * Fraction(2)**int(exp)
+    return -magnitude if x < 0 else magnitude
 
 
 def _integral_parts(e: Expr) -> Optional[tuple[Expr, Symbol, Expr, Expr]]:

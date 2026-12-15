@@ -4160,6 +4160,11 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `definite_integral`: the exact number of a negative mpmath float lost
+  its sign in the numerical checks (`_fraction` read the mantissa, which
+  mpmath keeps unsigned): an inner integrand of a nested check was
+  evaluated at `-x` for a negative `x`, and the sign of an integrand at a
+  cut was read at the mirror image of a point of a negative range.
 - **Kummer functions with a moving lower parameter and an argument which
   tends to `-oo`**: `limit(hyper((sqrt(2),), (x,), -x), x, oo)` and
   `limit(hyper((1/3,), (x,), -x), x, oo)` stayed unevaluated; they are
