@@ -1096,3 +1096,23 @@ def test_kummer_function_with_a_moving_lower_parameter_and_an_argument_tending_t
     # (these approach their limits like 1/sqrt(x): compared at 50 digits where they were added)
     assert limit(hyper((sqrt(2),), (x,), x)/x**(sqrt(2)/2), x, oo) == 2**(sqrt(2)/2 - 1)*gamma(sqrt(2)/2)/gamma(sqrt(2))
     assert limit(hyper((third,), (x,), x)/x**Rational(1, 6), x, oo) == 2**Rational(1, 6)*gamma(Rational(1, 6))/(2*gamma(third))
+
+
+def test_expressions_which_are_complex_infinity_on_the_way() -> None:
+    # limit(zoo*x, x, 0) and limit(zoo*log(x) + polylog(2, x), x, 1, '-') stayed unevaluated (SymPy 1.14
+    # too): the expression, the value of gamma(1 - a)*f(x) at a pole of the parameter, is zoo at every
+    # point of the approach
+    from sympy_extras.core.numbers import oo
+    from sympy_extras.functions import exp, log, polylog, sin
+    x = Symbol('x')
+    assert limit(zoo*x, x, Integer(0), '+') == zoo
+    assert limit(zoo + x, x, Integer(1)) == zoo
+    assert limit(zoo*log(x), x, Integer(1), '-') == zoo
+    assert limit(zoo*log(x)**2 + polylog(3, x), x, Integer(1), '-') == zoo
+    assert limit(zoo*(x - 1) + 1/x, x, Integer(0), '+') == zoo
+    assert limit(1 + zoo*exp(-x), x, oo) == zoo
+    # a factor which takes the value 0 on the way (zoo*0 is nan there), two infinite terms, a factor of
+    # unknown value: not decided
+    assert isinstance(limit(zoo*sin(1/x), x, Integer(0), '+'), Limit)
+    assert isinstance(limit(zoo*x + zoo, x, Integer(0), '+'), Limit)
+    assert isinstance(limit(zoo*x*Symbol('a'), x, Integer(0), '+'), Limit)

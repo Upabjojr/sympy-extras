@@ -477,3 +477,50 @@ def test_singular_term_of_polylog_of_a_symbolic_order_at_one() -> None:
         for number in (Integer(1), Rational(3, 2), Integer(2)):
             s = mpmath.mpf(number.p)/number.q
             assert _tends_to(_approach(lambda t: (1 - t)**(1 - s)*mpmath.polylog(s, t), 1, -1), oo), number
+
+
+def test_poles_of_a_gamma_function_in_a_parameter_are_cases() -> None:
+    # the wrong value: limit(polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1), x, 1, '-') was zeta(a) for
+    # every a > 1, the integers a >= 2 included, where gamma(1 - a) is a pole and the expression is zoo for
+    # every x (zoo*log(x) + polylog(2, x) at a = 2): the values of the parameter at the poles are cases
+    from sympy_extras.functions import gamma, polylog, zeta
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.relational import eq
+    f = polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)
+    integer = element(a, Integers)
+    above = limit(f, x, 1, '-', assumptions=a > 1)
+    assert isinstance(above, Piecewise) and [(pair.expr, pair.cond) for pair in above.args][0] == (zoo, integer)
+    assert above.subs(a, 2) == zoo and above.subs(a, 7) == zoo
+    assert above.subs(a, Rational(5, 2)) == zeta(Rational(5, 2))
+    whole = limit(f, x, 1, '-')
+    assert isinstance(whole, Piecewise)
+    for value in (1, 2, 3, 10):
+        # what the expression is there
+        assert f.subs(a, value).has(zoo)
+        assert whole.subs(a, value) == zoo
+        assert limit(f, x, 1, '-', assumptions=eq(a, value)) == zoo
+    for order in (Rational(5, 2), Rational(3, 2), Rational(1, 2), Integer(0), Integer(-1), Rational(-3, 2)):
+        assert whole.subs(a, order) == zeta(order), order
+    # the facts say that the parameter is at the poles, or keep finitely many of them, or none
+    assert limit(f, x, 1, '-', assumptions=and_(a > 1, integer)) == zoo
+    between = limit(f, x, 1, '-', assumptions=and_(a > 1, a < 4))
+    assert isinstance(between, Piecewise) and between.args[0].cond == or_(eq(a, 2), eq(a, 3))
+    assert between.args[0].expr == zoo and between.subs(a, Rational(7, 2)) == zeta(Rational(7, 2))
+    assert limit(f, x, 1, '-', assumptions=and_(a > Rational(5, 2), a < 3)) == zeta(a)
+    assert limit(f, x, 1, '-', assumptions=a < 1) == zeta(a)
+    with mpmath.workdps(40):
+        for order in (Rational(5, 2), Rational(7, 2), Rational(3, 2), Rational(1, 2), Rational(1999, 1000)):
+            s = mpmath.mpf(order.p)/order.q
+            errors = [abs(mpmath.polylog(s, 1 - h) - mpmath.gamma(1 - s)*(-mpmath.log(1 - h))**(s - 1) - mpmath.zeta(s))
+                      for h in (mpmath.mpf(10)**-10, mpmath.mpf(10)**-20)]
+            assert errors[1] < errors[0]*mpmath.mpf(10)**-9 and errors[1] < mpmath.mpf(10)**-16, order
+    # an expression which is zoo at the poles whatever x, next to a finite limit
+    decaying = limit(1 + exp(-x)*gamma(2*a), x, oo)
+    assert decaying.subs(a, Rational(-3, 2)) == zoo and decaying.subs(a, 0) == zoo
+    assert decaying.subs(a, Rational(-1, 3)) == 1 and decaying.subs(a, 3) == 1
+    # no case where the result says the same (gamma(a) is zoo there), or the expression is defined
+    assert not limit(x*gamma(a), x, 1).has(Integers)
+    assert limit(x/gamma(a), x, 1) == 1/gamma(a)
+    # the piece Eq(a, 1) of x**a*zeta(a, x) at 0 was Limit(zoo*x, x, 0, dir='+'): zeta(1, x) is zoo for every x
+    assert limit(x**a*zeta(a, x), x, 0, '+').subs(a, 1) == zoo
+    assert limit(x**a*zeta(a, x), x, 0, '+', assumptions=eq(a, 1)) == zoo

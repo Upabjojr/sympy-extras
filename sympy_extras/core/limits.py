@@ -403,6 +403,12 @@ class Limit(Expr):
             return e
         if isinstance(z0, NaN):
             return nan
+        if e.has(zoo) and not e.has(nan):
+            # not SymPy's, which keeps Limit(zoo*x, x, 0): an expression written with zoo which is zoo at
+            # every point of the approach
+            undefined = _complex_infinity_on_the_way(e, z, z0, dir)
+            if undefined is not None:
+                return undefined
         if e.has(nan, oo, -oo, zoo):
             return self
         if _NESTING.depth == 1 and _has_hypergeometric(e) and _vanishes_on_the_way(e, z, z0, dir):
@@ -1188,6 +1194,85 @@ def _variable_in_parameters(e: Expr, z: Symbol) -> bool:
                 not isinstance(argument, Expr) and argument.has(z) for argument in node.args):
             return True
     return False
+
+
+def _complex_infinity_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """``zoo`` when ``e``, in which ``zoo`` is written (the value of a
+    function at a pole in a parameter: ``gamma(1 - a)*f(x)`` at ``a =
+    2``), is ``zoo`` at every point of the approach of ``z`` to ``z0``,
+    so that this is its limit: ``zoo`` itself, ``zoo`` times factors
+    which are finite and not 0 there (``zoo*log(x)`` at 1, where the
+    logarithm has the limit 0 without taking the value), one such term
+    plus terms which are finite there. ``None`` when this is not
+    established (two infinite terms, a factor which may vanish on the
+    way)."""
+    from .add import Add, add
+    from .mul import Mul, mul
+    if isinstance(e, ComplexInfinity):
+        return zoo
+    if isinstance(e, Mul):
+        factors = [a for a in e.args if isinstance(a, Expr)]
+        infinite = [a for a in factors if isinstance(a, ComplexInfinity)]
+        others = [a for a in factors if not isinstance(a, ComplexInfinity)]
+        if len(infinite) != 1 or len(factors) != len(e.args):
+            return None
+        return zoo if _finite_on_the_way(mul(*others), z, z0, dir, True) else None
+    if isinstance(e, Add):
+        terms = [a for a in e.args if isinstance(a, Expr)]
+        with_infinity = [a for a in terms if a.has(zoo)]
+        others = [a for a in terms if not a.has(zoo)]
+        if len(with_infinity) != 1 or len(terms) != len(e.args):
+            return None
+        if _complex_infinity_on_the_way(with_infinity[0], z, z0, dir) is None:
+            return None
+        return zoo if _finite_on_the_way(add(*others), z, z0, dir, False) else None
+    return None
+
+
+def _finite_on_the_way(e: Expr, z: Symbol, z0: Expr, dir: str, nonzero: bool) -> bool:
+    """Whether ``e`` is known to be finite (and, with ``nonzero``, not
+    0) at the points next to ``z0`` on the approach: an expression
+    without the variable by its assumptions; one with it when it has a
+    limit there (its singularities are then away from the point), and
+    for ``nonzero`` a limit which is not 0, or a leading term, or
+    factors and bases of powers of which this holds."""
+    from .mul import Mul
+    from .power import Pow
+    from sympy_extras.functions.elementary.exponential import Exp
+    if e.has(nan, oo, -oo, zoo):
+        return False
+    if not e.has(z):
+        return e.is_finite is True and (not nonzero or e.is_zero is False)
+    if nonzero and isinstance(e, Mul):
+        return all(isinstance(a, Expr) and _finite_on_the_way(a, z, z0, dir, True) for a in e.args)
+    if nonzero and isinstance(e, Pow) and not e.exp.has(z) and e.exp.is_finite is True:
+        return _finite_on_the_way(e.base, z, z0, dir, True)
+    if nonzero and isinstance(e, Exp):
+        # (no value of the exponential is 0)
+        return _finite_on_the_way(as_expr(e.args[0]), z, z0, dir, False)
+    try:
+        value = limit(e, z, z0, dir)
+    except (ValueError, PoleError):
+        return False
+    if isinstance(value, (Limit, NaN)) or value.has(z) or value.has(nan):
+        return False
+    if not nonzero or value.is_zero is False:
+        return True
+    if value.is_zero is not True:
+        return False
+    # the limit 0: a leading term says that the value 0 is not taken next to the point
+    newz: Symbol
+    if isinstance(z0, (Infinity, NegativeInfinity)):
+        newz = Dummy('z', positive=True)
+        shifted = e.subs(z, (1 if isinstance(z0, Infinity) else -1)/newz)
+    else:
+        newz = _shifted_variable(z, z0, dir)
+        shifted = e.subs(z, newz + z0)
+    try:
+        coeff, _ = as_expr(shifted).leadterm(newz, cdir=Integer(-1 if dir == '-' and newz == z else 1))
+    except (ValueError, NotImplementedError, PoleError):
+        return False
+    return coeff.is_zero is False and not coeff.has(nan, zoo)
 
 
 def _shifted_variable(z: Symbol, z0: Expr, dir: str) -> Symbol:

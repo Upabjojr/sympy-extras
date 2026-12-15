@@ -548,6 +548,13 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         if special is not None:
             return special
     engine_ = engine if engine is not None else _continuous(x0, direction)
+    for pole in _pole_classes(expr, x, facts):
+        # the facts put the parameter at poles of a gamma function of the expression (an integer a > 1 in
+        # gamma(1 - a)): the limit of the expression written there
+        if _holds(pole.condition, facts):
+            at_poles = _pole_value(pole, expr, x, x0, direction, facts, engine_)
+            if at_poles is not None:
+                return at_poles
     abstracted, back = _abstract(expr, facts, x)
     try:
         value = engine_(abstracted, x)
@@ -597,7 +604,157 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
         degenerate = _degenerate_parameter(result, expr, x, facts, assumptions, engine_)
         if degenerate is not None:
             return _split(expr, x, x0, direction, facts, assumptions, degenerate, depth, engine)
-    return _undirected(result, expr, x, x0, direction)
+    final = _undirected(result, expr, x, x0, direction)
+    if depth <= _MAX_DEPTH:
+        return _with_pole_cases(final, expr, x, x0, direction, facts, engine_)
+    return final
+
+
+class _PoleClass:
+    """Values of a parameter at which a gamma function of the expression
+    has a pole: ``condition`` on the parameter, which is ``written``
+    there (a number, or an expression in the integer ``dummy``, whose
+    value in the parameter is ``index``)."""
+
+    def __init__(self, parameter: Symbol, condition: Boolean, written: Expr, dummy: Optional[Dummy],
+                 index: Expr) -> None:
+        self.parameter = parameter
+        self.condition = condition
+        self.written = written
+        self.dummy = dummy
+        self.index = index
+
+
+def _pole_classes(expr: Expr, x: Symbol, facts: Facts) -> list[_PoleClass]:
+    """The poles of the gamma functions ``gamma(k*p + m)`` of ``expr``
+    (``p`` a real parameter, rational ``k`` and ``m``, no variable)
+    within the bounds the facts give ``p``: each one when they are at
+    most ``_MAX_ZEROS`` in a range bounded below, otherwise the class of
+    the integers ``k*p + m <= 0``. The poles of the first such function
+    which has some."""
+    from math import ceil, floor
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    from sympy_extras.sets import Integers
+    from .facts import element
+    for node in sorted(expr.atoms(Gamma), key=str):
+        if not isinstance(node, Gamma) or x in node.free_symbols:
+            continue
+        u = as_expr(node.args[0])
+        symbols = sorted(u.free_symbols, key=lambda s: s.name)
+        if len(symbols) != 1 or symbols[0] not in facts.real:
+            continue
+        parameter = symbols[0]
+        form = _linear(u, parameter)
+        if form is None or _known_value(parameter, facts) is not None:
+            continue
+        slope, shift = form
+        low, high = _strict_bounds(parameter, facts)
+        if slope < 0:
+            low, high = high, low
+        below: Optional[Rational] = None
+        above: Optional[Rational] = None
+        if low is not None:
+            lower = slope*low + shift
+            below = lower if isinstance(lower, Rational) else None
+        if high is not None:
+            upper = slope*high + shift
+            above = upper if isinstance(upper, Rational) else None
+        # the largest pole below the upper bound
+        top = 0
+        if above is not None and not above > 0:
+            top = ceil(above.as_fraction()) - 1
+        if below is not None:
+            bottom = floor(below.as_fraction()) + 1
+            if bottom > top:
+                continue
+            if top - bottom < _MAX_ZEROS:
+                return [_PoleClass(parameter, eq(parameter, (Integer(z) - shift)/slope), (Integer(z) - shift)/slope,
+                                   None, Integer(0)) for z in range(top, bottom - 1, -1)]
+        j = Dummy('j', integer=True, nonnegative=True)
+        integer: Boolean = element(parameter if abs(slope) == 1 and shift.q == 1 else u, Integers)
+        condition = integer if above is not None and not above > 1 else and_(integer, u <= 0)
+        return [_PoleClass(parameter, condition, (Integer(top) - j - shift)/slope, j, Integer(top) - u)]
+    return []
+
+
+def _at_the_poles(e: Expr) -> Expr:
+    """``e`` with the gamma functions of an integer which is not
+    positive written ``zoo`` (the node of a symbolic one stays)."""
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    rule: dict[Basic, Basic] = {}
+    for node in e.atoms(Gamma):
+        if isinstance(node, Gamma):
+            argument = as_expr(node.args[0])
+            if argument.is_integer is True and argument.is_nonpositive is True:
+                rule[node] = zoo
+    return _replaced(e, rule) if rule else e
+
+
+def _pole_value(pole: _PoleClass, expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts,
+                engine: Engine) -> Optional[Expr]:
+    """The limit of the expression written at the values of a class of
+    poles; ``None`` when the expression is defined there (``1/gamma(a)``:
+    the generic result is trusted)."""
+    try:
+        instance = _at_the_poles(_replaced(expr, {pole.parameter: pole.written}))
+    except (ValueError, TypeError, PoleError):
+        return None
+    if not instance.has(zoo, nan):
+        return None
+    value: Expr
+    if not instance.has(x):
+        value = instance
+    else:
+        abstracted, back = _abstract(instance, facts, x)
+        try:
+            value = _replaced(engine(abstracted, x), back)
+        except (NotImplementedError, ValueError, TypeError, PoleError):
+            value = Limit(instance, x, x0, direction)
+    if pole.dummy is not None:
+        value = _replaced(value, {pole.dummy: pole.index})
+    return value
+
+
+def _with_pole_cases(result: Expr, expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts,
+                     engine: Engine) -> Expr:
+    """The result with cases for the values of a parameter at which the
+    expression itself is not defined because a gamma function of it has
+    a pole (isolated values, which the generic answer does not see:
+    ``polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)`` has the limit
+    ``zeta(a)`` at 1 for ``a > 1``, and is ``zoo`` for every ``x`` at the
+    integers ``a >= 2``). The limit is that of the expression written at
+    these values; no case when it is what the result gives there."""
+    pieces: list[tuple[Expr, Boolean]] = []
+    for pole in _pole_classes(expr, x, facts):
+        value = _pole_value(pole, expr, x, x0, direction, facts, engine)
+        if value is None:
+            continue
+        try:
+            generic = _at_the_poles(_replaced(result, {pole.parameter: pole.written}))
+        except (ValueError, TypeError, PoleError):
+            continue
+        if pole.dummy is not None:
+            generic = _replaced(generic, {pole.dummy: pole.index})
+        if value == generic:
+            continue
+        pieces.append((value, pole.condition))
+    if not pieces or isinstance(result, Limit):
+        # (the cases of a limit which is not found say nothing more)
+        return result
+    merged: list[tuple[Expr, list[Boolean]]] = []
+    for value, condition in pieces:
+        for existing in merged:
+            if existing[0] == value:
+                existing[1].append(condition)
+                break
+        else:
+            merged.append((value, [condition]))
+    cases: list[tuple[Expr, Boolean]] = [(value, or_(*conditions)) for value, conditions in merged]
+    if isinstance(result, Piecewise):
+        cases.extend((pair.expr, pair.cond) for pair in result.args)
+    else:
+        cases.append((result, true))
+    return piecewise(*cases)
 
 
 def _engine_value(engine: Engine, instance: Expr, x: Symbol) -> Optional[Expr]:

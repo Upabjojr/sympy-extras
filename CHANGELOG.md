@@ -4160,6 +4160,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Limits: the poles of a gamma function in a parameter are cases**
+  (a wrong value). `limit(polylog(a, x) - gamma(1 - a)*(-log(x))**(a -
+  1), x, 1, '-')` was `zeta(a)` for every `a > 1`, the integers `a >= 2`
+  included, where `gamma(1 - a)` is a pole and the expression is `zoo`
+  for every `x`. A gamma function `gamma(k*a + m)` of the expression
+  without the variable gives cases at its poles within the bounds of the
+  assumptions: each one in a bounded range (`Eq(a, 2) | Eq(a, 3)` under
+  `1 < a < 4`), the class `Contains(a, Integers)` otherwise, with the
+  limit of the expression written there; no case where the generic
+  result says the same (`x*gamma(a)`) or the expression is defined
+  (`x/gamma(a)`). The result is now `Piecewise((zoo, Eq(a, 1) |
+  (Contains(a, Integers) & (a > 1))), (zeta(a), (a < 1) | (~Contains(a,
+  Integers) & (a > 1))))`, and `zoo` under `a > 1` with an integer `a`.
+  For this the core's `limit` evaluates an expression in which `zoo` is
+  written and which is `zoo` at every point of the approach (`zoo*x` at
+  0, `zoo*log(x) + polylog(2, x)` at 1, `1 + zoo*exp(-x)` at `oo`: they
+  stayed unevaluated, as in SymPy 1.14); `zoo*sin(1/x)` and `zoo*x + zoo`
+  stay. The piece `Eq(a, 1)` of `limit(x**a*zeta(a, x), x, 0, '+')`, which
+  was `Limit(zoo*x, x, 0, dir='+')`, is `zoo`. A visible change:
+  `limit(1 + exp(-x)*gamma(a), x, oo)` is no longer `1` but has the case
+  `zoo` at the integers `a <= 0`.
+
 - **`limit_seq` returns within the time limit**. `limit_seq(sin(pi*n/2)*
   log(n)/n + cos(pi*n/2), n)` did not return within 100 s: it is
   `AccumBounds(-1, 1)` (the classes of `n` modulo 4). The cause was the
