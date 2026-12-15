@@ -3805,6 +3805,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 // truth_alone(condition) -> Tuple(solved, truth or NONE); restricted_to(set, Tuple(regions), x)
                 // -> set or NONE; real_root_form(v) -> Tuple(on_ray, form) or NONE
                 "tidy" => tr::tidy(&a[1]).map_err(e)?,
+                // parameter_condition(condition) -> condition; root_equation(e) -> Boolean or NONE
+                "parameter_condition" => tr::parameter_condition(&a[1]).map_err(e)?,
+                "root_equation" => sympy_extras_core::solvers::solvers::root_equation(&a[1])
+                    .map_err(e)?
+                    .unwrap_or_else(none),
                 "alternatives" => tuple(tr::alternatives(&a[1])),
                 "truth_alone" => {
                     let decided = tr::truth_alone(&a[1]).map_err(e)?;
@@ -8048,6 +8053,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .unwrap_or_else(none),
                 "real_candidates" => ad::real_candidates(&a[1], &a[2]).map(tuple).unwrap_or_else(none),
+                "at_fixed_parameters" => b(ad::at_fixed_parameters(&a[1], &a[2])),
                 "singularities" => ad::singularities(&a[1], &a[2], &[], None)
                     .map_err(e)?
                     .map(tuple)

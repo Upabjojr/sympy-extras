@@ -345,8 +345,58 @@ fn arguments(cnf: &Clauses) -> Vec<Basic> {
     found
 }
 
-/// The known number facts instantiated on `expr` (`_number_facts_of`).
+thread_local! {
+    /// The consistency of the formulas asked, kept (`cacheit` of `_consistent`).
+    static CONSISTENT: std::cell::RefCell<std::collections::HashMap<Basic, bool>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The clauses of the class facts of the expressions, kept (`cacheit` of `_class_fact_clauses`).
+    static CLASS_FACT_CLAUSES: std::cell::RefCell<std::collections::HashMap<Basic, Vec<Clauses>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+    /// The number facts of the expressions, kept (`cacheit` of `_number_facts_of`).
+    static NUMBER_FACTS_OF: std::cell::RefCell<std::collections::HashMap<Basic, Clauses>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// The most entries each of the caches keeps (emptied when full).
+const KEPT: usize = 4096;
+
+/// The value kept for `key` in `cache`, or `compute(key)` kept there.
+fn kept<V: Clone>(
+    cache: &'static std::thread::LocalKey<std::cell::RefCell<std::collections::HashMap<Basic, V>>>,
+    key: &Basic,
+    compute: impl FnOnce() -> V,
+) -> V {
+    if let Some(found) = cache.with(|c| c.borrow().get(key).cloned()) {
+        return found;
+    }
+    let found: V = compute();
+    cache.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= KEPT {
+            c.clear();
+        }
+        c.insert(key.clone(), found.clone());
+    });
+    found
+}
+
+/// The facts of the class of `expr` as clauses. They are a function of the
+/// expression alone and are kept: a question about a sum of radicals asked
+/// them of the same terms some thirty times for each of its hundreds of
+/// consistency checks (`_class_fact_clauses`).
+fn class_fact_clauses(expr: &Basic) -> Vec<Clauses> {
+    kept(&CLASS_FACT_CLAUSES, expr, || {
+        class_facts(expr).iter().map(clauses_of).collect()
+    })
+}
+
+/// The known number facts instantiated on `expr`, kept (`_number_facts_of`).
 fn number_facts_of(expr: &Basic) -> Clauses {
+    kept(&NUMBER_FACTS_OF, expr, || number_facts_computed(expr))
+}
+
+/// The known number facts instantiated on `expr`.
+fn number_facts_computed(expr: &Basic) -> Clauses {
     let names: Vec<&'static str> = number_predicates();
     let atoms: Vec<Basic> = names.iter().map(|n| q1(n, expr)).collect();
     let index = |name: &str| -> i64 { names.iter().position(|n| *n == name).expect("a predicate") as i64 + 1 };
@@ -367,9 +417,18 @@ fn number_facts_of(expr: &Basic) -> Clauses {
 /// Whether a Boolean combination of predicates of `Q` is consistent with
 /// the known facts (`predicates_consistent`).
 pub fn predicates_consistent(predicates: &Basic) -> PolyResult<bool> {
+    Ok(kept(&CONSISTENT, predicates, || consistent(predicates)))
+}
+
+/// [`predicates_consistent`], kept for the formula (it is a function of the
+/// formula alone): the last step of `ask` asks it of the assumptions with
+/// the proposition and with its negation, and the questions of a
+/// refinement come back (the bug: `refine` of a value with `(-a)**(1/3)`
+/// under `a < 0` asked 302 times, 136 of them different) (`_consistent`).
+fn consistent(predicates: &Basic) -> bool {
     let cnf: Clauses = clauses_of(predicates);
     if cnf.is_false() {
-        return Ok(false);
+        return false;
     }
     let mut parts: Vec<Clauses> = vec![cnf.clone()];
     let mut seen: Vec<Basic> = Vec::new();
@@ -380,8 +439,7 @@ pub fn predicates_consistent(predicates: &Basic) -> PolyResult<bool> {
             push_unique(&mut seen, e);
         }
         for e in &exprs {
-            for fact in class_facts(e) {
-                let fact_cnf: Clauses = clauses_of(&fact);
+            for fact_cnf in class_fact_clauses(e) {
                 for atom in &fact_cnf.atoms {
                     if matches!(atom.head(), Head::AppliedPredicate) {
                         for a in &atom.args()[1..] {
@@ -404,5 +462,5 @@ pub fn predicates_consistent(predicates: &Basic) -> PolyResult<bool> {
             parts.push(number_facts_of(e));
         }
     }
-    Ok(crate::logic::dpll2::is_satisfiable(&conjunction(&parts)))
+    crate::logic::dpll2::is_satisfiable(&conjunction(&parts))
 }

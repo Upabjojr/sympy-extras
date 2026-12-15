@@ -1299,6 +1299,11 @@ pub fn candidate_points(found: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyR
             found = finite[0].clone();
         }
     }
+    if crate::integrals::antiderivative::at_fixed_parameters(&found, x) {
+        // (the case of the solver in which the leading coefficient vanishes: the candidates are those
+        // of the other values of the parameters)
+        return Ok(Some(Vec::new()));
+    }
     if matches!(found.head(), Head::ConditionSet) && !found.args()[1].free_symbols().contains(x) {
         // a set under a condition on the parameters, ConditionSet(x, (c > 0) & (c - 1 < 0), {c}) (the
         // answer of the solver for a zero c on (0, 1): the bounds at the candidate; the placement finds

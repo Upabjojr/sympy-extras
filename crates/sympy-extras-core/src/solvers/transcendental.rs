@@ -3344,14 +3344,37 @@ fn leaves(formula: &Basic, x: &Basic) -> PolyResult<Option<Vec<Leaf>>> {
 /// value of them makes an error of the core: the inequalities by
 /// [`super::solvers::sign_statement`] (`_parameter_statement`).
 pub(crate) fn parameter_statement(formula: &Basic) -> R {
-    use super::solvers::{sign_statement, SignOp};
+    use super::solvers::{root_equation, sign_statement, SignOp};
     map_atoms(formula, &mut |a| {
         let (op, l, r) = rel_parts(a);
-        match SignOp::of(op) {
-            Some(sign_op) => sign_statement(&sub(&l, &r)?, sign_op),
-            None => Ok(a.clone()),
+        if let Some(sign_op) = SignOp::of(op) {
+            return sign_statement(&sub(&l, &r)?, sign_op);
         }
+        if matches!(op, RelOp::Eq | RelOp::Ne) {
+            // (a principal root equal to a number, as the value of the parameter)
+            if let Some(solved) = root_equation(&sub(&l, &r)?)? {
+                if op == RelOp::Eq {
+                    return Ok(solved);
+                }
+                if rel_op(&solved).is_some() {
+                    return crate::core::relational::ne(&solved.args()[0], &solved.args()[1]);
+                }
+                return Ok(if is_false(&solved) { true_() } else { false_() });
+            }
+        }
+        Ok(a.clone())
     })
+}
+
+/// A condition on the parameters written on the parameters themselves: the
+/// inequalities as statements which no value of the parameters makes an
+/// error of the core, an equation or an inequation between a principal
+/// root and a number as the value of the parameter, the relations on one
+/// real parameter as the intervals and points of their solution set
+/// (`parameter_condition`): `Ne(a, 10 - 6*sqrt(3))` for `Ne((-a)**(1/3),
+/// -1 + sqrt(3))`.
+pub fn parameter_condition(condition: &Basic) -> R {
+    tidy(&parameter_statement(condition)?)
 }
 
 /// The real `x` of a region as sets under conditions on the parameters (a
@@ -3516,12 +3539,99 @@ fn condition_set(condition: &Basic, parameter: &Basic) -> PolyResult<Option<Basi
             union(&members)?
         })
     } else {
-        bound_interval(condition, parameter)?
+        match bound_interval(condition, parameter)? {
+            Some(found) => Some(found),
+            None => solved_relation(condition, parameter)?,
+        }
     };
     match found {
         Some(found) if !has_head(&found, is_intersection) && !has_head(&found, is_condition_set) => Ok(Some(found)),
         _ => Ok(None),
     }
+}
+
+thread_local! {
+    /// The solved relations, kept (the `lru_cache` of `_solved_relation`).
+    static SOLVED_RELATIONS: std::cell::RefCell<HashMap<(Basic, Basic), Option<Basic>>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+/// The set of the real values of the parameter at which a relation which
+/// is not polynomial in it holds (`1 - exp(r) > 0`, `Abs(r) < 1`, of a
+/// statement on the unknown whose bound is a function of the parameter),
+/// for a relation between real expressions with no other symbol: by the
+/// real solver, where it gives intervals and points with real numbers for
+/// ends; `None` otherwise (`_solved_relation`, kept).
+fn solved_relation(condition: &Basic, parameter: &Basic) -> PolyResult<Option<Basic>> {
+    if rel_op(condition).is_none() {
+        return Ok(None);
+    }
+    let (_, l, r) = rel_parts(condition);
+    if condition.free_symbols() != std::iter::once(parameter.clone()).collect()
+        || !yes(parameter, Predicate::real)
+        || !yes(&sub(&l, &r)?, Predicate::real)
+    {
+        return Ok(None);
+    }
+    let key: (Basic, Basic) = (condition.clone(), parameter.clone());
+    if let Some(found) = SOLVED_RELATIONS.with(|kept| kept.borrow().get(&key).cloned()) {
+        return Ok(found);
+    }
+    let ctx: Context = Context {
+        solver: None,
+        decide: None,
+        depth: 0,
+        lambert: false,
+    };
+    let timeout: Option<f64> = crate::settings::settings().timeout;
+    let solved: Option<Basic> =
+        crate::timeout::attempt_within(timeout, || solve_transcendental_inner(condition, parameter, &ctx))?.flatten();
+    let found: Option<Basic> = match solved {
+        None => None,
+        Some(solved) => {
+            let members: Vec<Basic> = if matches!(solved.head(), Head::Union) {
+                solved.args().to_vec()
+            } else {
+                vec![solved.clone()]
+            };
+            let mut written: bool = true;
+            for member in &members {
+                let ends: Vec<Basic> = match member.head() {
+                    Head::EmptySet | Head::Reals => continue,
+                    Head::Interval => {
+                        let (start, end, _, _) = interval_parts(member);
+                        vec![start, end]
+                    }
+                    Head::FiniteSet => member.args().to_vec(),
+                    _ => {
+                        written = false;
+                        break;
+                    }
+                };
+                // (the ends of the real solver are real numbers: tan(1), which the core does not know to be one)
+                if ends
+                    .iter()
+                    .any(|end| !end.free_symbols().is_empty() || is(end, Predicate::extended_real) == Some(false))
+                {
+                    written = false;
+                    break;
+                }
+            }
+            if written {
+                Some(solved)
+            } else {
+                None
+            }
+        }
+    };
+    SOLVED_RELATIONS.with(|kept| {
+        let mut kept = kept.borrow_mut();
+        if kept.len() >= SOLVED_CONDITIONS_KEPT {
+            kept.clear();
+        }
+        kept.insert(key, found.clone());
+    });
+    Ok(found)
 }
 
 /// A condition tidied ([`tidy`]), and whether it was rewritten (Python's
@@ -4104,14 +4214,44 @@ pub fn restricted_to(
     solver: Option<Solver>,
     decide: Option<Decider>,
 ) -> PolyResult<Option<Basic>> {
+    use super::solvers::{sign_statement, SignOp};
     let ctx: Context = Context {
         solver,
         decide,
         depth: 0,
         lambert: true,
     };
-    let mut pieces: Vec<ConditionedSet> = vec![(true_(), solved.clone())];
+    // a bound which is a real number at some values of the parameters only (log(r), sqrt(r)): a real
+    // symbol stands for it while the sets are met, and the conditions are written on the parameters
+    // afterwards, with the condition that the bound is a real number (solve(x**2 < 4, x, x < log(r),
+    // domain=Reals) was ConditionSet(x, x < log(r), Interval.open(-2, 2)))
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    let mut defined: Vec<Basic> = Vec::new();
+    let mut standing: Vec<Basic> = Vec::new();
     for region in regions {
+        if let Some(bound) = region_bound(region, x) {
+            if !yes(&bound, Predicate::real) && !back.iter().any(|(_, b)| *b == bound) {
+                let real: Basic = sign_statement(&bound, SignOp::Real)?;
+                if !real
+                    .preorder()
+                    .iter()
+                    .any(|n| n.is_function(Function::Re) || n.is_function(Function::Im))
+                {
+                    let stand_in: Basic = dummy("bound", &[(Predicate::real, true)]);
+                    back.push((stand_in, bound));
+                    defined.push(real);
+                }
+            }
+        }
+        let forward: HashMap<Basic, Basic> = back.iter().map(|(s, b)| (b.clone(), s.clone())).collect();
+        standing.push(if forward.is_empty() {
+            region.clone()
+        } else {
+            xreplace(region, &forward)?
+        });
+    }
+    let mut pieces: Vec<ConditionedSet> = vec![(true_(), solved.clone())];
+    for region in &standing {
         let mut inside: Vec<ConditionedSet> = Vec::new();
         for (condition, members) in &pieces {
             let Some(found) = within(members, region, x, &ctx)? else {
@@ -4123,7 +4263,58 @@ pub fn restricted_to(
         }
         pieces = inside;
     }
-    Ok(Some(assembled(pieces, x, &ctx)?))
+    let assembled_: Basic = assembled(pieces, x, &ctx)?;
+    if back.is_empty() {
+        return Ok(Some(assembled_));
+    }
+    let back: HashMap<Basic, Basic> = back.into_iter().collect();
+    let members: Vec<Basic> = if matches!(assembled_.head(), Head::Union) {
+        assembled_.args().to_vec()
+    } else {
+        vec![assembled_]
+    };
+    let mut written: Vec<ConditionedSet> = Vec::new();
+    for member in members {
+        let mut part: Basic = member;
+        let mut where_: Basic = true_();
+        if matches!(part.head(), Head::ConditionSet)
+            && part.args()[0] == *x
+            && !part.args()[1].free_symbols().contains(x)
+        {
+            where_ = part.args()[1].clone();
+            part = part.args()[2].clone();
+        }
+        if matches!(part.head(), Head::EmptySet) {
+            continue;
+        }
+        let statement: Basic = match xreplace(&where_, &back).and_then(|w| parameter_statement(&w)) {
+            Ok(statement) => statement,
+            Err(PolyError::Type(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let mut all: Vec<Basic> = defined.clone();
+        all.push(statement);
+        written.push((crate::core::logic::and_(&all), part.xreplace(&back)));
+    }
+    Ok(Some(assembled(written, x, &ctx)?))
+}
+
+/// The bound `b` of a region `x op b` or `b op x` (an inequality with the
+/// unknown alone on one side and an expression free of it on the other);
+/// `None` for another region (`_region_bound`).
+fn region_bound(region: &Basic, x: &Basic) -> Option<Basic> {
+    let op: RelOp = rel_op(region)?;
+    if !is_inequality(op) {
+        return None;
+    }
+    let (_, l, r) = rel_parts(region);
+    if l == *x && !r.free_symbols().contains(x) {
+        return Some(r);
+    }
+    if r == *x && !l.free_symbols().contains(x) {
+        return Some(l);
+    }
+    None
 }
 
 /// Whether an error is Python's `TypeError` or `ValueError`.

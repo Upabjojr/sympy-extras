@@ -581,6 +581,33 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
     Ok(real_candidates(&zeros, x))
 }
 
+/// Whether a part of a set of zeros is the case of the solver at values of
+/// the parameters which an equation fixes: `ConditionSet(x, Eq(a, 0) &
+/// Eq(b, 0), Reals)` beside `b/a` for the zeros of `a*x - b` (the case in
+/// which the leading coefficient vanishes, which the solver gives over the
+/// reals). The candidates to place against a range are those of the other
+/// values of the parameters: such a part gives none (the statement that a
+/// solution is real, `Eq(im(...), 0)`, is no such equation)
+/// (`at_fixed_parameters`).
+pub fn at_fixed_parameters(zeros: &Basic, x: &Basic) -> bool {
+    if !matches!(zeros.head(), Head::ConditionSet) || zeros.args()[1].free_symbols().contains(x) {
+        return false;
+    }
+    let condition: &Basic = &zeros.args()[1];
+    let parts: Vec<Basic> = if matches!(condition.head(), Head::And) {
+        condition.args().to_vec()
+    } else {
+        vec![condition.clone()]
+    };
+    parts.iter().any(|c| {
+        matches!(c.head(), Head::Relational(crate::core::basic::RelOp::Eq))
+            && !c
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::Function(_) | Head::Undefined(_)))
+    })
+}
+
 /// The candidates for the real elements of a set of solutions of the
 /// native `solve` over the reals: the points of a finite set, those of
 /// `Intersection({...}, Reals)` and of a set under a condition `c` on the
@@ -588,9 +615,10 @@ fn real_zeros(u: &Basic, x: &Basic, facts: &[Basic]) -> PolyResult<Option<Vec<Ba
 /// numbers, or satisfy the statements on the unknown, at some values of
 /// the parameters only: `sqrt(a)` under `a >= 0` for `x**2 = a`, `c` under
 /// `(c > 0) & (c < 1)` for `x = c` on `(0, 1)`), and those of the parts of
-/// a union; `None` for another set (`real_candidates`).
+/// a union (none for a part at fixed values of the parameters,
+/// [`at_fixed_parameters`]); `None` for another set (`real_candidates`).
 pub fn real_candidates(zeros: &Basic, x: &Basic) -> Option<Vec<Basic>> {
-    if *zeros == crate::sets::sets::empty_set() {
+    if *zeros == crate::sets::sets::empty_set() || at_fixed_parameters(zeros, x) {
         return Some(Vec::new());
     }
     match zeros.head() {

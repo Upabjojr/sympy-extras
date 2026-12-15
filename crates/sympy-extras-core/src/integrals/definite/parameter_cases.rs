@@ -949,8 +949,19 @@ impl ParameterCases {
                     Some(xr(&reduced.value, &[(r.clone(), root)])?)
                 } else if only_inequations(&reduced.condition) {
                     // (off isolated points of the cell, as above)
-                    let value: Basic = unevaluated_piecewise(&[(reduced.value.clone(), reduced.condition.clone())]);
-                    Some(xr(&value, &[(r.clone(), root)])?)
+                    // (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
+                    let back: [(Basic, Basic); 1] = [(r.clone(), root)];
+                    let parts: Vec<Basic> = if matches!(reduced.condition.head(), Head::And) {
+                        reduced.condition.args().to_vec()
+                    } else {
+                        vec![reduced.condition.clone()]
+                    };
+                    let mut off: Vec<Basic> = Vec::new();
+                    for part in &parts {
+                        off.push(crate::solvers::transcendental::parameter_condition(&xr(part, &back)?)?);
+                    }
+                    let off: Basic = crate::core::logic::and_(&off);
+                    Some(unevaluated_piecewise(&[(xr(&reduced.value, &back)?, off)]))
                 } else {
                     None
                 };

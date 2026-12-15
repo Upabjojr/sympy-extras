@@ -292,7 +292,7 @@ fn is_number(e: &Basic) -> bool {
 /// symbols, except those met only inside `re`, `im`, `Abs`, `arg` and
 /// `conjugate` (the sides of `re(z)*im(z) > pi/2` are real, `z` is not,
 /// sympy-extras#74).
-fn real_variables(atom: &Basic) -> Vec<Basic> {
+pub(crate) fn real_variables(atom: &Basic) -> Vec<Basic> {
     use crate::core::basic::Function;
     let mut found: Vec<Basic> = Vec::new();
     let mut stack: Vec<Basic> = vec![atom.args()[0].clone(), atom.args()[1].clone()];
