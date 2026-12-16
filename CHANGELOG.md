@@ -4160,6 +4160,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `solvers.lie`: `check_symmetry` rejected true symmetries (issue #76).
+  The published symmetries of `y'' = f(x + y)` and of the other equations
+  of the issue with one arbitrary function of a compound argument were
+  accepted again with the equality of `Subs` nodes (334a2009); now also
+  those of equations with symbolic powers (`(lam*(u + mu)**nu*u_x)_x`,
+  CRC Handbook 1, 10.11: `b**(n + 1)` and `b**n` are related, also with
+  exponents rational in the parameters), of coupled systems (the
+  derivatives solved for no longer occur in the values of each other: the
+  scalings of the shallow water, gas dynamics and MHD equations were
+  rejected, and `symmetries` did not find them), and of equations with
+  derivatives of functions of several compound arguments
+  (`f(u - x, t*(u - x))`: the new `solvers.undefinedpartials` writes every
+  partial derivative in one form). `leading_derivatives` solves the
+  equations of a system together: no value contains a derivative solved
+  for, and an equation which follows from the others is left out.
+  `infinitesimal_condition` returns `0` for a condition it proves zero.
+- `solvers.pde.check_pde_solution` and `solvers.ode.check_ode_solution`
+  recognise solutions with functions of several compound arguments
+  (`u = f(x + t, (x + t)**2)` of `u_xx = u_tt`).
+- `interop.from_sympy` converts SymPy's derivatives by functions,
+  `Derivative(k(u(x)), u(x))` (how SymPy writes `diff(k(u(x)), x)`), to
+  `Subs(Derivative(k(_xi), _xi), _xi, u(x))`; they raised `TypeError`.
+  `Derivative(k(u(x), x*u(x)), u(x))` still does: it is ambiguous in SymPy.
+
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant

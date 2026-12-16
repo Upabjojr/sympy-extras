@@ -57,7 +57,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, factors_of, terms_of, to_expr
 from sympy_extras.core.function import AppliedUndef, Derivative, Function, diff, expand, expand_power_exp
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Rational
+from sympy_extras.core.numbers import Integer, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.sorting import default_sort_key
@@ -72,9 +72,11 @@ from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots_quadratic
 from sympy_extras.polys.polytools import Poly
 from sympy_extras.polys.rings import Monomial
-from sympy_extras.simplify.radsimp import numer
+from sympy_extras.simplify.radsimp import fraction, numer
 from sympy_extras.simplify.ratsimp import ratsimp
 from sympy_extras.simplify.simplify import simplify
+
+from .undefinedpartials import UndefinedPartials
 
 __all__ = ['JetSpace', 'Symmetry', 'symmetries', 'check_symmetry',
     'infinitesimal_condition', 'determining_equations', 'determining_system',
@@ -656,8 +658,13 @@ def _modulus(eq: Expr, s: Symbol) -> Optional[_Modulus]:
 
 def _leading_derivatives(jets: JetSpace, eqs: list[Expr],
                          moduli: Optional[dict[int, _Modulus]] = None,
-                         branch: bool = False) -> dict[Basic, Basic]:
-    """Solve every equation for a highest derivative it is linear in.
+                         branch: bool = False,
+                         partials: Optional[UndefinedPartials] = None) -> dict[Basic, Basic]:
+    """Solve every equation for a highest derivative it is linear in, as a
+    system: the derivatives solved for are eliminated from the other
+    equations, and occur in none of the values. An equation which is a
+    consequence of the other ones is left out. The equations may be
+    written with the functions of ``partials``.
 
     With ``moduli``, an equation which is not linear in a highest
     derivative, but a polynomial of degree at least two in it or a
@@ -669,45 +676,199 @@ def _leading_derivatives(jets: JetSpace, eqs: list[Expr],
     solved for one root (one branch, for the callers which want one).
     Otherwise such an equation raises ``NotImplementedError``."""
     solved: dict[Basic, Basic] = {}
-    for index, eq in enumerate(eqs):
-        top = _top_jets(jets, eq)
-        found = False
-        for s in top:
-            if s in solved:
+    pending = list(enumerate(eqs))
+    progress = True
+    while progress and pending:
+        # an equation may become linear in a leading derivative once the
+        # others are solved
+        progress = False
+        waiting: list[tuple[int, Expr]] = []
+        for index, eq in pending:
+            reduced = _reduced(eq, solved)
+            if reduced == 0:
+                # a consequence of the other equations
+                progress = True
                 continue
-            coefficient = diff(eq, s)
-            if diff(coefficient, s) == 0:
-                solved[s] = expand_power_exp(-(eq - coefficient*s)/coefficient)
-                found = True
-                break
-        if not found and moduli is not None:
+            s = _linear_leading(jets, reduced)
+            if s is None:
+                waiting.append((index, eq))
+                continue
+            _add_solution(solved, s, _solved_linear(reduced, s))
+            progress = True
+        pending = waiting
+    for index, eq in pending:
+        reduced = _reduced(eq, solved)
+        top = _top_jets(jets, reduced)
+        found = False
+        if moduli is not None:
             taken = {m.s for m in moduli.values()}
             for s in top:
-                if s in solved or s in taken:
+                if s in taken:
                     continue
-                modulus = _modulus(eq, s)
+                modulus = _modulus(reduced, s)
                 if modulus is not None:
                     moduli[index] = modulus
                     found = True
                     break
         if not found and branch:
             for s in top:
-                if s in solved:
-                    continue
-                roots = _solve_for(eq, s)
+                roots = _solve_for(reduced, s)
                 if roots:
-                    solved[s] = roots[0]
+                    _add_solution(solved, s, roots[0])
                     found = True
                     break
         if not found:
+            shown = jets.from_jet(eq if partials is None else partials.back(eq))
             if moduli is None:
                 raise NotImplementedError("%s is not linear in a leading derivative: solving it for one would "
-                                          "keep one branch only" % (jets.from_jet(eq),))
+                                          "keep one branch only" % (shown,))
             raise NotImplementedError("%s is not linear in a leading derivative, nor a polynomial in one or in "
                                       "a root or an exponential of one: solving it would keep one branch only, "
-                                      "and the symmetries of one branch need not be symmetries"
-                                      % (jets.from_jet(eq),))
+                                      "and the symmetries of one branch need not be symmetries" % (shown,))
     return solved
+
+
+def _reduced(eq: Expr, solved: dict[Basic, Basic]) -> Expr:
+    """``eq`` with the solved derivatives eliminated (its numerator, zero
+    when it vanishes); ``eq`` itself when none of them occurs in it."""
+    if not any(s in solved for s in eq.free_symbols):
+        return eq
+    reduced = expand(numer(_replaced(eq, solved).together()))
+    return Integer(0) if _vanishes(reduced) else reduced
+
+
+def _linear_leading(jets: JetSpace, eq: Expr) -> Optional[Symbol]:
+    """A highest derivative ``eq`` is linear in, or ``None``."""
+    for s in _top_jets(jets, eq):
+        coefficient = diff(eq, s)
+        if diff(coefficient, s) == 0 and not _vanishes(coefficient):
+            return s
+    return None
+
+
+def _solved_linear(eq: Expr, s: Symbol) -> Expr:
+    """The solution of ``eq = 0``, linear in ``s``, for ``s``; it does not
+    contain ``s``: ``h*(u_x + v_y) + h_t`` gives ``-(h*v_y + h_t)/h``, not
+    ``-(h*(u_x + v_y) - h*u_x + h_t)/h``."""
+    coefficient = diff(eq, s)
+    rest = eq - coefficient*s
+    if s in rest.free_symbols:
+        rest = expand(rest)
+    if s in rest.free_symbols:
+        # equal to its value at any s at which it is defined
+        for point in range(4):
+            value = _replaced(eq, {s: Integer(point)}) - coefficient*point
+            if not value.has(nan, zoo, oo, -oo):
+                rest = value
+                break
+        else:
+            raise NotImplementedError("cannot solve %s for %s" % (eq, s))
+    return expand_power_exp(-rest/coefficient)
+
+
+def _add_solution(solved: dict[Basic, Basic], s: Symbol, value: Expr) -> None:
+    """Record ``s = value`` and eliminate ``s`` from the values of the
+    derivatives solved for before: the values contain none of the solved
+    derivatives, so that a single substitution eliminates all of them."""
+    for key, old in solved.items():
+        if isinstance(old, Expr) and s in old.free_symbols:
+            n, d = fraction(_replaced(old, {s: value}).together())
+            solved[key] = expand(n)/expand(d)
+    solved[s] = value
+
+
+def _vanishes(e: Expr) -> bool:
+    """Whether ``e`` is zero as a rational function of its powers, its
+    functions and its symbols: the powers of one base with exponents
+    linear in parameters are related by `b^{m + k} = b^m b^k`, which
+    holds for the principal powers, so that ``(u + c)**(m + 1) -
+    u*(u + c)**m - c*(u + c)**m`` vanishes. ``True`` is a proof; ``False``
+    is not."""
+    if e == 0:
+        return True
+    return expand(numer(_independent_powers(expand_power_exp(e)).together())) == 0
+
+
+def _independent_powers(e: Expr) -> Expr:
+    """``e`` with the powers of a base `b` whose exponents are rational
+    functions of symbols written in integer powers of `b` and of new
+    symbols.
+
+    Over a common denominator `D` the exponents are `N_i/D`, and
+    `N_i = k_i D + \\sum_j c_{ij} \\mu_j` with rational numbers `k_i` (which
+    cancel the leading monomial of `D`) and `c_{ij}` and the other
+    monomials `\\mu_j`: the power is `b^{k_i} \\prod_j P_j^{c_{ij} L_j}`
+    with a symbol `P_j` for `b^{\\mu_j/(D L_j)}`, where `L_j` is the common
+    denominator of the `c_{ij}`. Only integer powers of the new symbols
+    occur, for which the rules of the exponents hold (`(b^m)^{1/2}` is not
+    `b^{m/2}`)."""
+    while True:
+        groups: dict[Expr, list[Pow]] = {}
+        for power in sorted(e.atoms(Pow), key=default_sort_key):
+            if isinstance(power, Pow) and not isinstance(power.exp, Rational):
+                groups.setdefault(power.base, []).append(power)
+        rule: dict[Basic, Basic] = {}
+        for base, powers in groups.items():
+            rule.update(_powers_of_base(base, powers))
+        if not rule:
+            return e
+        # the powers in the bases are written in the next round
+        e = _replaced(e, rule)
+
+
+def _powers_of_base(base: Expr, powers: list[Pow]) -> dict[Basic, Basic]:
+    """The rule of :func:`_independent_powers` for the powers of one base
+    (without those whose exponents are not rational functions with
+    rational coefficients)."""
+    fractions: list[tuple[Pow, Expr, Expr]] = []
+    for power in powers:
+        n, d = fraction(power.exp.together())
+        n, d = expand(n), expand(d)
+        if _rational_terms(n) is not None and _rational_terms(d) is not None:
+            fractions.append((power, n, d))
+    common = expand(mul(*dict.fromkeys(d for _, _, d in fractions)))
+    denominator = _rational_terms(common)
+    if not fractions or not denominator:
+        return {}
+    leading = max(denominator, key=default_sort_key)
+    written: list[tuple[Pow, Rational, dict[Expr, Rational]]] = []
+    denominators: dict[Expr, int] = {}
+    for power, n, d in fractions:
+        numerator = _rational_terms(expand((n*common/d).cancel()))
+        if numerator is None:
+            return {}
+        k = _as_rational(numerator.get(leading, Integer(0))/denominator[leading])
+        remainder: dict[Expr, Rational] = {}
+        for monomial in dict.fromkeys([*numerator, *denominator]):
+            c = _as_rational(numerator.get(monomial, Integer(0)) - k*denominator.get(monomial, Integer(0)))
+            if c != 0:
+                remainder[monomial] = c
+                denominators[monomial] = lcm(denominators.get(monomial, 1), c.q)
+        written.append((power, k, remainder))
+    new = {monomial: Dummy('P%d' % i) for i, monomial in enumerate(denominators)}
+    return {power: mul(pow(base, k), *[pow(new[m], Integer(c.p*denominators[m]//c.q)) for m, c in rest.items()])
+            for power, k, rest in written}
+
+
+def _rational_terms(e: Expr) -> Optional[dict[Expr, Rational]]:
+    """The expanded polynomial ``e`` as a dictionary of its monomials to
+    their coefficients, ``None`` when one is not a rational number."""
+    symbols = sorted(e.free_symbols, key=default_sort_key)
+    terms = _polynomial_terms(e, symbols)
+    if terms is None:
+        return None
+    result: dict[Expr, Rational] = {}
+    for m, c in terms.items():
+        if not isinstance(c, Rational):
+            return None
+        result[mul(*[pow(s, Integer(k)) for s, k in zip(symbols, m)])] = c
+    return result
+
+
+def _as_rational(e: Expr) -> Rational:
+    if not isinstance(e, Rational):
+        raise TypeError("a rational number is expected, got %s" % (e,))
+    return e
 
 
 def leading_derivatives(jets: JetSpace, eqs: Sequence[Expr]) -> dict[Symbol, Expr]:
@@ -764,7 +925,9 @@ def infinitesimal_condition(equations: Union[Equation, Sequence[Equation]],
     [-u_x]
     """
     jets, eqs = _prepare(equations, functions)
-    conditions, moduli = _condition(jets, eqs, symmetry)
+    partials = UndefinedPartials()
+    conditions, moduli = _condition(jets, eqs, symmetry, partials)
+    conditions = [Integer(0) if _vanishes(c) else partials.back(c) for c in conditions]
     for modulus in moduli:
         back = modulus.back()
         if back:
@@ -807,10 +970,16 @@ def _pseudo_remainder(g: Expr, f: dict[int, Expr], s: Symbol) -> Optional[Expr]:
     return add(*[c*pow(s, Integer(k)) for k, c in remainder.items()])
 
 
-def _condition(jets: JetSpace, eqs: list[Expr], symmetry: Symmetry) -> tuple[list[Expr], list[_Modulus]]:
+def _condition(jets: JetSpace, eqs: list[Expr], symmetry: Symmetry,
+               partials: UndefinedPartials) -> tuple[list[Expr], list[_Modulus]]:
     """The invariance conditions: ``pr X`` applied to every equation, on
     its solutions, and the moduli they are reduced by (their generators
     which are not jet coordinates occur in the conditions).
+
+    The derivatives of undefined functions, ``f(x + u, x*u)``, are written
+    with the functions of ``partials`` (also in the conditions returned):
+    equal partial derivatives are equal, and the leading derivatives are
+    eliminated from their arguments.
 
     A denominator containing a leading derivative is cleared first
     (:func:`_cleared`). The leading derivatives an equation is linear in
@@ -822,9 +991,9 @@ def _condition(jets: JetSpace, eqs: list[Expr], symmetry: Symmetry) -> tuple[lis
     the branches of ``F = 0`` (it is divisible by ``F``), not on one root
     only. Any other equation which is not linear in a leading derivative
     (``sin(y') - x``) raises ``NotImplementedError``."""
-    eqs = [_cleared(jets, eq) for eq in eqs]
+    eqs = [_cleared(jets, partials.forward(eq)) for eq in eqs]
     found: dict[int, _Modulus] = {}
-    leading = _leading_derivatives(jets, eqs, found)
+    leading = _leading_derivatives(jets, eqs, found, partials=partials)
     moduli: list[tuple[_Modulus, dict[int, Expr]]] = []
     for index, modulus in found.items():
         written = modulus.forward(_eliminated(jets, eqs[index], leading))
@@ -832,17 +1001,17 @@ def _condition(jets: JetSpace, eqs: list[Expr], symmetry: Symmetry) -> tuple[lis
         if terms is None:
             if modulus.gen != modulus.s:
                 raise NotImplementedError("cannot write %s in a root or an exponential of %s"
-                                          % (jets.from_jet(eqs[index]), modulus.s))
+                                          % (jets.from_jet(partials.back(eqs[index])), modulus.s))
             continue
         coefficients = {m[0]: c for m, c in terms.items()}
         if coefficients and max(coefficients) >= 1:
             moduli.append((modulus, coefficients))
         elif modulus.gen != modulus.s:
             raise NotImplementedError("cannot write %s in a root or an exponential of %s"
-                                      % (jets.from_jet(eqs[index]), modulus.s))
+                                      % (jets.from_jet(partials.back(eqs[index])), modulus.s))
     result: list[Expr] = []
     for eq in eqs:
-        condition = _eliminated(jets, symmetry.apply(eq), leading)
+        condition = _eliminated(jets, partials.forward(symmetry.apply(eq)), leading)
         for modulus, f in moduli:
             written = modulus.forward(condition)
             remainder = None if written is None else _pseudo_remainder(written, f, modulus.gen)
@@ -852,7 +1021,7 @@ def _condition(jets: JetSpace, eqs: list[Expr], symmetry: Symmetry) -> tuple[lis
                 # a condition left in the jet coordinates would be
                 # reduced on one branch only
                 raise NotImplementedError("cannot write the invariance condition of %s in a root or an "
-                                          "exponential of %s" % (jets.from_jet(eq), modulus.s))
+                                          "exponential of %s" % (jets.from_jet(partials.back(eq)), modulus.s))
         result.append(condition)
     return result, [m for m, _ in moduli]
 
@@ -878,8 +1047,9 @@ def check_symmetry(equations: Union[Equation, Sequence[Equation]],
     False
     """
     jets, eqs = _prepare(equations, functions)
-    for condition in _condition(jets, eqs, symmetry)[0]:
-        if condition != 0 and simplify(condition) != 0:
+    partials = UndefinedPartials()
+    for condition in _condition(jets, eqs, symmetry, partials)[0]:
+        if not _vanishes(condition) and simplify(partials.back(condition)) != 0:
             return False
     return True
 
@@ -1034,7 +1204,9 @@ def _ansatz(jets: JetSpace, degree: int, basis: Sequence[Expr]
 
 def _linear_equations(jets: JetSpace, eqs: list[Expr], xi: list[Expr], eta: list[Expr],
                       unknowns: list[Symbol]) -> list[Expr]:
-    conditions, moduli = _condition(jets, eqs, Symmetry(jets, xi, eta))
+    partials = UndefinedPartials()
+    conditions, moduli = _condition(jets, eqs, Symmetry(jets, xi, eta), partials)
+    conditions = [partials.back(c) for c in conditions]
     gens = {m.gen for m in moduli}
     linear: list[Expr] = []
     for condition in conditions:
@@ -1075,7 +1247,9 @@ def determining_system(equations: Union[Equation, Sequence[Equation]],
     unknowns += [Function('eta%d' % a)(*base) for a in range(jets.q)]
     xi: list[Expr] = list(unknowns[:jets.p])
     eta: list[Expr] = list(unknowns[jets.p:])
-    conditions, moduli = _condition(jets, eqs, Symmetry(jets, xi, eta))
+    partials = UndefinedPartials()
+    conditions, moduli = _condition(jets, eqs, Symmetry(jets, xi, eta), partials)
+    conditions = [partials.back(c) for c in conditions]
     extra = sorted({m.gen for m in moduli if m.gen != m.s}, key=lambda g: g.sort_key())
     system: list[Expr] = []
     for condition in conditions:

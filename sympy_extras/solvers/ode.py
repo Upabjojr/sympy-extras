@@ -80,6 +80,7 @@ from sympy_extras.simplify.trigsimp import trigsimp
 from ._special_values import ode_order, solution_cases
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
 from .linear_ode import has_integral
+from .undefinedpartials import UndefinedPartials
 
 __all__ = ['ode_symmetries', 'canonical_coordinates', 'reduce_order', 'dsolve_lie', 'solve_ode',
            'check_ode_solution', 'ReducedODE']
@@ -667,8 +668,9 @@ def _zero_residual(residual: Expr, func: AppliedUndef) -> bool:
     ``checkodesol`` does: the residual, then its numerator with ``func``
     positive."""
     # SymPy simplifies Eq(lhs, rhs) after every substitution; once, after
-    # the last one, decides the same (the native simplify is slower)
-    if simplify(residual) == 0:
+    # the last one, decides the same (the native simplify is slower);
+    # the partial derivatives of undefined functions are written in one form
+    if simplify(UndefinedPartials().forward(residual)) == 0:
         return True
     num = trigsimp(residual.as_numer_denom()[0])
     dummy = Dummy('func')

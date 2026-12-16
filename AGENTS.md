@@ -555,6 +555,8 @@ sympy_extras/
         lie.py               JetSpace, Symmetry, symmetries, check_symmetry, determining_system, symmetry_janet_basis:
                              Lie point symmetries by a polynomial ansatz (native; the Janet basis of polys.differential;
                              a leading derivative of degree three or more by the native solve_equation)
+        undefinedpartials.py UndefinedPartials: the partial derivatives of undefined functions at compound arguments,
+                             f(x + y, x*y), in one form (used by lie, pde, ode; native)
         lie_sympy.py         the SymPy face of lie (used by ode_sympy, second_order_sympy, pde_sympy)
         ode.py               ode_symmetries, canonical_coordinates, reduce_order, dsolve_lie, solve_ode, ReducedODE,
                              check_ode_solution (SymPy's checkodesol, PORTED FROM SYMPY; None, not False, when unproved): ODEs of any order by

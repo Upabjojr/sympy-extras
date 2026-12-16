@@ -39,6 +39,7 @@ from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _polynomial_terms, _replaced
+from .undefinedpartials import UndefinedPartials
 
 __all__ = ['pde_symmetries', 'similarity_reduction', 'pdsolve_lie', 'Reduction', 'check_pde_solution']
 
@@ -369,7 +370,9 @@ def check_pde_solution(pde: Equation, u: AppliedUndef, value: Expr, timeout: Opt
     substituted = _replaced(equation, replacements)
     if substituted == 0:
         return True
-    residual = attempt(lambda: simplify(substituted), timeout, native=True)
+    # the partial derivatives of an undefined function at compound arguments in one form
+    partials = UndefinedPartials()
+    residual = attempt(lambda: simplify(partials.forward(substituted)), timeout, native=True)
     return residual is not None and residual == 0
 
 

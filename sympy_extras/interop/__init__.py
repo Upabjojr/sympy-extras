@@ -938,6 +938,8 @@ def _from_sympy(e: SymPyBasic) -> Basic:
         assumptions = {str(k): bool(v) for k, v in f._kwargs.items() if str(k) in PREDICATES and v is not None}
         return Function(f.__name__, **assumptions)(*[_expr(a) for a in e.args])
     if isinstance(e, sympy.Derivative):
+        if not all(isinstance(s, sympy.Symbol) for s, _ in e.variable_count):
+            return _derivative_by_expressions(e)
         counts = [(_symbol(s), _expr(n)) for s, n in e.variable_count]
         return Derivative(_expr(e.expr), *counts)
     if isinstance(e, sympy.Subs):
@@ -1312,6 +1314,55 @@ def _boolean(e: SymPyBasic) -> Boolean:
     if not isinstance(converted, Boolean):
         raise TypeError("a boolean is expected, got %s" % (converted,))
     return converted
+
+
+def _derivative_by_expressions(e: sympy.Derivative) -> Expr:
+    """A derivative of SymPy by applied functions or derivatives,
+    ``Derivative(k(u(x)), u(x))``, which is how SymPy writes the
+    derivative of ``k`` at ``u(x)``: the core differentiates by symbols
+    only and writes ``Subs(Derivative(k(_xi), _xi), _xi, u(x))``.
+
+    SymPy takes the variable as independent of its own derivatives
+    (``Derivative(k(u(x), u(x).diff(x)), u(x))`` is the partial derivative
+    by the first argument). An expression in which it occurs in another
+    node which binds variables, an integral, is not converted
+    (``TypeError``), nor is a derivative by a symbol followed by one by a
+    function. Neither is ``Derivative(k(u(x), x*u(x)), u(x))``: SymPy's
+    chain rule writes the partial derivative by the first argument so, but
+    evaluates it as the derivative by every ``u(x)``."""
+    points = list(dict.fromkeys(v for v, _ in e.variable_count if not isinstance(v, sympy.Symbol)))
+    moving = set().union(*[v.free_symbols for v in points])
+    inside: list[tuple[SymPyExpr, SymPyExpr]] = []
+    outside: list[tuple[SymPyExpr, SymPyExpr]] = []
+    for v, n in e.variable_count:
+        if v in moving:
+            outside.append((v, n))
+        elif outside and v in points:
+            raise TypeError("a symbol is expected, got %s" % (v,))
+        else:
+            # a symbol which does not occur in the functions: the order of the derivatives does not matter
+            inside.append((v, n))
+    if isinstance(e.expr, SymPyAppliedUndef):
+        for v in points:
+            derivatives = {d: sympy.Dummy('d') for d in e.expr.atoms(sympy.Derivative) if d != v}
+            if v in e.expr.args and sum(a.xreplace(derivatives).has(v) for a in e.expr.args) > 1:
+                raise TypeError("cannot convert %s: %s occurs in several arguments of %s, and SymPy writes the "
+                                "derivative by one argument so" % (e, v, e.expr.func))
+    variables = {v: sympy.Dummy('xi_%d' % (i + 1)) for i, v in enumerate(points)}
+    others = {d: sympy.Dummy('d') for d in e.expr.atoms(sympy.Derivative) if d not in variables}
+    inner = e.expr.xreplace({**others, **variables})
+    bound = set(variables.values())
+    for node in sympy.preorder_traversal(inner):
+        if isinstance(node, (sympy.Subs, ExprWithLimits, sympy.Lambda, sympy.Limit, sympy.Order, sympy.RootSum)) \
+                and node.atoms(sympy.Dummy) & bound:
+            raise TypeError("cannot convert %s: its variable occurs in %s" % (e, type(node).__name__))
+    restored: dict[Basic, Basic] = {_symbol(s): _expr(d) for d, s in others.items()}
+    native_inner = as_expr(_expr(inner)._xreplace_evaluated(restored)) if restored else _expr(inner)
+    derivative = Derivative(native_inner, *[(_symbol(variables.get(v, v)), _expr(n)) for v, n in inside])
+    converted = Subs(derivative, tuple(_symbol(variables[v]) for v in points), tuple(_expr(v) for v in points))
+    if not outside:
+        return converted
+    return Derivative(converted, *[(_symbol(v), _expr(n)) for v, n in outside])
 
 
 def _symbol(e: SymPyBasic) -> Symbol:

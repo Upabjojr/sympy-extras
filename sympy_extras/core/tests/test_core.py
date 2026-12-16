@@ -1324,3 +1324,31 @@ def test_sympify_of_infinite_floats() -> None:
     x = Symbol('x')
     assert (x + float('inf')).has(oo) and (2*x).subs(x, float('inf')) == oo
     assert sympify(2.5) == Float(2.5)
+
+
+def test_sympy_derivative_by_a_function() -> None:
+    # SymPy writes diff(k(u(x)), x) with Derivative(k(u(x)), u(x)), which from_sympy refused (found with #76)
+    import sympy
+    sx, sz = sympy.symbols('x z')
+    su, sw, sk = sympy.Function('u')(sx, sz), sympy.Function('w')(sx, sz), sympy.Function('k')
+    x, z = Symbol('x'), Symbol('z')
+    u, w, k = Function('u')(x, z), Function('w')(x, z), Function('k')
+    assert from_sympy(sk(su).diff(sx)) == diff(k(u), x)
+    assert from_sympy(sk(su).diff(sx, 2)) == diff(k(u), x, 2)
+    assert from_sympy(sk(su.diff(sx)).diff(sx)) == diff(k(u.diff(x)), x)
+    assert from_sympy(sk(su, su.diff(sx)).diff(sx)) == diff(k(u, u.diff(x)), x)
+    assert from_sympy(sk(su, sw).diff(sx)) == diff(k(u, w), x)
+    # the value with a concrete function, the second derivative in several variables
+    converted = to_sympy(from_sympy(sk(su, sx).diff(sx, 2)))
+    assert isinstance(converted, sympy.Expr)
+    concrete = {su: sx**2*sz}
+    p, q = sympy.symbols('p q')
+    value = converted.subs(sk, sympy.Lambda((p, q), p**3*q**2)).doit().subs(concrete).doit()
+    assert sympy.expand(value - sympy.diff((sx**2*sz)**3*sx**2, sx, 2)) == 0
+    # ambiguous in SymPy: its chain rule means the first argument, its doit every u
+    try:
+        from_sympy(sympy.Derivative(sk(su, sx*su), su))
+    except TypeError:
+        pass
+    else:
+        raise AssertionError("expected TypeError")
