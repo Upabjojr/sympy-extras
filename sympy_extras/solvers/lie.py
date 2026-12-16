@@ -874,7 +874,9 @@ def _as_rational(e: Expr) -> Rational:
 def leading_derivatives(jets: JetSpace, eqs: Sequence[Expr]) -> dict[Symbol, Expr]:
     """The highest derivative of every equation (in the jet coordinates)
     solved for, one it is linear in (once the denominators it occurs in
-    are cleared); these are the values substituted in the invariance
+    are cleared); the equations are solved together, so that no value
+    contains one of the derivatives solved for, and an equation which
+    follows from the others gives none; these are the values substituted in the invariance
     condition. An equation which is not linear in a highest derivative
     raises ``NotImplementedError``: it may have several branches, and the
     invariance condition is reduced modulo it instead
@@ -891,10 +893,12 @@ def leading_derivatives(jets: JetSpace, eqs: Sequence[Expr]) -> dict[Symbol, Exp
     >>> leading_derivatives(jets, [jets.to_jet(u.diff(t) - u.diff(x, 2))])
     {u_xx: u_t}
     """
+    partials = UndefinedPartials()
     result: dict[Symbol, Expr] = {}
-    for s, value in _leading_derivatives(jets, [_cleared(jets, e) for e in eqs]).items():
+    cleared = [_cleared(jets, partials.forward(e)) for e in eqs]
+    for s, value in _leading_derivatives(jets, cleared, partials=partials).items():
         assert isinstance(s, Symbol) and isinstance(value, Expr)
-        result[s] = value
+        result[s] = partials.back(value)
     return result
 
 

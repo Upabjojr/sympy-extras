@@ -202,6 +202,14 @@ def test_leading_derivatives_of_a_coupled_system() -> None:
     assert leading_derivatives(jets, [eqs[0], 2*eqs[0]]).keys() == leading_derivatives(jets, [eqs[0]]).keys()
 
 
+def test_leading_derivative_inside_a_partial_derivative() -> None:
+    # r_x is eliminated from f_1(r_x, v_x): it is the variable of a Derivative (TypeError before)
+    jets = JetSpace([v, r])
+    v_x, v_t, r_x, r_t = [jets.jet(i, J) for i in (0, 1) for J in ((1, 0), (0, 1))]
+    values = leading_derivatives(jets, [r_x - x*V - r_t, v_t - Derivative(f(r_x, v_x), r_x)])
+    assert values == {r_x: x*V + r_t, v_t: Subs(Derivative(f(xi, v_x), xi), xi, x*V + r_t)}
+
+
 def test_scalings_of_a_system_are_found() -> None:
     found = {X.generator() for X in symmetries([v.diff(t) + v*v.diff(x) - a*r.diff(x), r.diff(t) + diff(r*v, x)],
                                                [v, r], degree=1)}
