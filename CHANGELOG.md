@@ -4160,6 +4160,21 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`limit_seq` of sums with a pole inside the range and another
+  factor**. `limit_seq(Sum(n*cos(k/n)/((k + n)*(k - n + 1/3)), (k, 1,
+  2*n)), n)` was `None`, as were the sums with two such poles, a double
+  pole (`cos(k/n)/(k - n + 1/3)**2`: `4*pi**2*cos(1)/3`) or `exp(-k/n)`
+  above: the partial fractions of the denominator give one pole each, and
+  the integrals are taken in the distance from the pole. A pole at a
+  fractional slope has one limit for each class of `n`, as before.
+  Checked against the partial sums up to `n = 24000`.
+- **`Sum.evalf`: gamma quotients with irrational shifts**.
+  `gamma_quotient_sum` took rational shifts only: `Sum(gamma(n + sqrt(2))*
+  gamma(n + 1/3)/(gamma(n + 2 + sqrt(2))*gamma(n + 1)), (n, 1, oo))`
+  stayed unevaluated. Shifts, exponents and coefficients are real numbers
+  now; a leading term cancels only when its coefficient is proved zero,
+  also between terms of different coefficients. Checked to 120 bits
+  against Gauss' theorem and telescoping sums.
 - **Limits of bounded oscillations are the exact bounds**. `limit(Abs(
   sin(x)), x, oo)` was `Abs(AccumBounds(-1, 1))`; it is `AccumBounds(0,
   1)`. A function of an `AccumBounds` is its range (`Abs`, `sign`, `atan`,
