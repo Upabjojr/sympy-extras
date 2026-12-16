@@ -350,6 +350,7 @@ def _round(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, up: bool) -> Ex
 # PORTED FROM SYMPY: sympy/functions/elementary/integers.py:frac._eval_as_leading_term
 def _frac(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.functions.elementary.integers import frac
     arg = _arg(f)
     arg0 = _e(arg.subs(x, Integer(0)))
     r = _e(f.subs(x, Integer(0)))
@@ -362,6 +363,9 @@ def _frac(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         return r
     if isinstance(arg0, (ComplexInfinity, Infinity, NegativeInfinity)):
         return AccumBounds(Integer(0), Integer(1))
+    if arg0.has(AccumBounds):
+        # (not SymPy's, which takes the argument: the limit of frac(sin(x)) at oo was AccumBounds(-1, 1))
+        return frac(arg0)
     return _lead(arg, x, logx, cdir)
 
 

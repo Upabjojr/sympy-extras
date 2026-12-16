@@ -579,6 +579,11 @@ def _ceiling_int(e: Expr) -> int:
             # no expansion with a number of terms which holds for all its values (a TypeError before)
             from .coreerrors import UnknownSignError
             raise UnknownSignError("the number of terms depends on the symbols of %s" % (e,))
+        from .accumbounds import AccumBounds
+        if e.has(AccumBounds):
+            # exp(x*sin(x)): the order of the leading term oscillates (the limit at oo raised TypeError)
+            from .coreerrors import PoleError
+            raise PoleError("no expansion to the order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
 

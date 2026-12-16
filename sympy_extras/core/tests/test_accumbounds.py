@@ -22,9 +22,15 @@ TIGHTER = {('AccumBounds(-1, 1)', 'q**(-2)'): 'AccumBounds(1, oo)',
            ('AccumBounds(-pi, pi/4)', 'q**(-2)'): 'AccumBounds(pi**(-2), oo)'}
 
 
+# SymPy keeps the node (and frac(q) of every bounds): the exact ranges, checked in test_ranges_of_functions
+OURS = ('atan(q)', 'Abs(q)', 'frac(q)')
+
+
 def test_functions_of_bounds_match_sympy() -> None:
     for b in BOUNDS:
         for text in TEMPLATES:
+            if text in OURS:
+                continue
             template = s.sympify(text)
             want = TIGHTER.get((str(b), text), str(template.subs(q, b)))
             got = str(to_sympy(expr_from_sympy(template).subs(Q, expr_from_sympy(b)), evaluate=False))
@@ -58,15 +64,53 @@ def test_nan_in_a_sum_of_bounds() -> None:
 
 
 def test_evalf_of_a_function_of_bounds() -> None:
-    b = expr_from_sympy(AB(0, s.oo))
-    from sympy_extras.functions import atan
-    # evalf recursed without end on the product -atan(AccumBounds(0, oo)),
-    # a number without a value; SymPy leaves it as it is
-    e = b - atan(b)
-    # (the arctangent of bounds is real, as in SymPy, so the bounds absorb it)
-    assert str(e.evalf(30)) == str((AB(0, s.oo) - s.atan(AB(0, s.oo))).evalf(30)) \
-        == 'AccumBounds(-atan(AccumBounds(0, oo)), oo)'
-    assert str((-atan(b)).evalf(30)) == str((-s.atan(AB(0, s.oo))).evalf(30)) == '-atan(AccumBounds(0, oo))'
+    from sympy_extras.core import oo
+    from sympy_extras.core import pi as core_pi
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.functions import asin, atan
+    b = AccumBounds(0, oo)
+    # evalf recursed without end on a product -f(bounds), a number without a value (it was found on
+    # -atan(AccumBounds(0, oo)), which has its value since; asin is not real on these bounds)
+    e = -asin(b)
+    assert str(e.evalf(30)) == '-asin(AccumBounds(0, oo))'
+    # SymPy keeps AccumBounds(-atan(AccumBounds(0, oo)), oo)
+    assert b - atan(b) == AccumBounds(-core_pi/2, oo)
+
+
+def test_ranges_of_functions() -> None:
+    # Abs(AccumBounds(-1, 1)) stayed a node (SymPy 1.14 too), so that the limit of Abs(sin(x)) at oo was
+    # this node; checked on a grid of the bounds: the values lie in the range and reach its ends
+    import mpmath
+    from sympy_extras.core import Expr, Integer, Rational, oo
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.functions import (abs_, acos, acosh, acot, asin, asinh, atan, atanh, ceiling, cosh, coth, erf,
+                                        erfc, floor, frac, max_, min_, sign, sinh, tanh)
+    half = Rational(1, 2)
+    pairs = [(Integer(-1), Integer(1)), (Integer(0), Integer(1)), (Integer(1), Integer(2)), (Integer(-2), Integer(-1)),
+             (Integer(-1), Integer(0)), (Integer(-1), Integer(2)), (-half, half), (half, 5*half), (Integer(2), Integer(7)),
+             (Rational(5, 4), Rational(7, 4))]
+    checked = 0
+    for f in (abs_, acos, acosh, acot, asin, asinh, atan, atanh, ceiling, cosh, coth, erf, erfc, floor, frac, sign,
+              sinh, tanh, lambda b: max_(b, half), lambda b: min_(b, half)):
+        for low, high in pairs:
+            found = f(AccumBounds(low, high))
+            if found.has(AccumBounds) and not isinstance(found, AccumBounds):
+                continue  # (a jump at an end, or values which are not real)
+            assert isinstance(found, Expr)
+            least, most = found.args if isinstance(found, AccumBounds) else (found, found)
+            values = [mpmath.mpf(str(f(low + (high - low)*Rational(i, 400)).evalf(20))) for i in range(1, 400)]
+            ends = [mpmath.mpf('inf')*(1 if e == oo else -1) if e in (oo, -oo) else mpmath.mpf(str(e.evalf(20)))
+                    for e in (least, most) if isinstance(e, Expr)]
+            assert ends[0] - 1e-15 <= min(values) and max(values) <= ends[1] + 1e-15, (found, low, high)
+            assert ends[0] == -mpmath.inf or min(values) - ends[0] < 0.15*(1 + abs(ends[0])), (found, low, high)
+            assert ends[1] == mpmath.inf or ends[1] - max(values) < 0.15*(1 + abs(ends[1])), (found, low, high)
+            checked += 1
+    assert checked > 120
+    # a jump at an end of the bounds: sin(x)**2 - 1/x accumulates on them and is negative at times
+    for unknown in (sign(AccumBounds(0, 1)), floor(AccumBounds(-1, 1)), frac(AccumBounds(0, 1))):
+        assert not isinstance(unknown, AccumBounds) and unknown.has(AccumBounds)
+    assert atan(AccumBounds(-oo, oo)).args[1] == atan(oo)
+    assert abs_(AccumBounds(-oo, 1)) == cosh(AccumBounds(0, oo)) - 1 == AccumBounds(0, oo)
 
 
 def test_even_negative_power_of_bounds_with_zero_inside() -> None:

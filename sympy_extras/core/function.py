@@ -41,6 +41,7 @@ import mpmath
 from fractions import Fraction
 from typing import Callable, Final, Iterable, Iterator, Mapping, Optional, Sequence, Union, overload
 
+from .accumbounds import AccumBounds
 from .add import Add, add
 from .basic import Basic, NodePrinter
 from .containers import Tuple
@@ -630,6 +631,14 @@ class DefinedFunction(Application):
         from .parameters import global_parameters
         expressions = tuple(to_expr(a) for a in args)
         if global_parameters.evaluate:
+            for a in expressions:
+                if isinstance(a, AccumBounds):
+                    # not SymPy's, which keeps Abs(AccumBounds(-1, 1)), the limit of Abs(sin(x)) at oo
+                    from sympy_extras.functions.elementary._bounds import function_of_bounds
+                    over = function_of_bounds(cls, expressions)
+                    if over is not None:
+                        return over
+                    break
             value = cls.eval(*expressions)
             if value is not None:
                 return value

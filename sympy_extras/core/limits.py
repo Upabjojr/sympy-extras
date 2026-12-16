@@ -88,9 +88,12 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     not decide it)."""
     from .add import Add
     from .exprtools import factor_terms
-    from .function import AppliedUndef, Application
+    from .accumbounds import AccumBounds
+    from .function import AppliedUndef, Application, DefinedFunction
     from .mul import Mul
     from .power import Pow
+    from sympy_extras.functions.elementary._bounds import function_of_bounds
+    from sympy_extras.functions.elementary.exponential import Exp, exp
     rv: Optional[Expr] = None
     if isinstance(z0, Infinity):
         found = limit(e.subs(z, 1 / z), z, Integer(0), "+")
@@ -104,6 +107,13 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             if not isinstance(a, Expr):
                 return None
             lim = limit(a, z, z0, dir)
+            if isinstance(lim, AccumBounds) and isinstance(e, DefinedFunction):
+                # (bounds with an infinite end too: atan(x*sin(x)) accumulates on atan(AccumBounds(-oo, oo)))
+                over = function_of_bounds(type(e), (lim,)) if len(e.args) == 1 else None
+                if over is None and isinstance(e, Exp):
+                    over = exp(lim)
+                if over is not None:
+                    return over
             if lim.has(oo) and lim.is_finite is None:
                 if isinstance(e, Add):
                     m = factor_terms(e)
@@ -132,7 +142,6 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
                 return None
             r.append(lim)
         if r:
-            from .accumbounds import AccumBounds
             rebuilt = e._evaluated(tuple(r))
             rv = as_expr(rebuilt)
             if isinstance(rv, NaN) and isinstance(e, Mul) and any(isinstance(rr, AccumBounds) for rr in r):
@@ -275,9 +284,72 @@ class Limit(Expr):
         """The limit (the node itself when it is not found)."""
         _NESTING.depth += 1
         try:
+            if _NESTING.depth == 1 and _has_waves(self._expr, self._z) and self._dir != '+-':
+                return self._doit_with_waves(deep)
             return self._doit_or_rewrite(deep, _NESTING.depth == 1)
         finally:
             _NESTING.depth -= 1
+
+    def _doit_with_waves(self, deep: bool) -> Expr:
+        """:meth:`_doit_or_rewrite` for an expression with trigonometric
+        functions of the variable: the bounds which interval arithmetic
+        finds are replaced by the exact ones where these are known
+        (:func:`sympy_extras.series.oscillation.oscillation_limit`,
+        ``sin(x)**2 + cos(x)**2`` at infinity is 1, not ``AccumBounds(0,
+        2)``), and are not an answer where a pole at their end is crossed."""
+        from sympy_extras.series.oscillation import evaluated_bounds, leaves_the_bounds, one_sided, oscillation_limit
+        from sympy_extras.functions.elementary._bounds import function_of_bounds
+        from sympy_extras.functions.elementary.exponential import Exp, exp, log
+        from sympy_extras.functions.elementary.hyperbolic import Asinh, Tanh
+        from sympy_extras.functions.elementary.trigonometric import Atan
+        from .accumbounds import AccumBounds
+        from .power import Pow
+        from .function import DefinedFunction
+        refused: Optional[NotImplementedError] = None
+        found: Expr = self
+        e = self._expr.doit() if deep else self._expr
+        if isinstance(e, DefinedFunction) and len(e.args) == 1 and isinstance(e.args[0], Expr) \
+                and _has_waves(e.args[0], self._z):
+            # through the function (the series of atan(x*(sin(x) + 1)) at oo mixes the logarithms of the bounds)
+            try:
+                inner = Limit(e.args[0], self._z, self._z0, self._dir)._doit_with_waves(False)
+            except (NotImplementedError, ValueError, PoleError):
+                inner = self
+            if isinstance(inner, (Infinity, NegativeInfinity)) and isinstance(e, (Atan, Tanh, Asinh)):
+                return as_expr(e._evaluated((inner,)))
+            if isinstance(inner, AccumBounds):
+                # (its value is proved, the poles in the argument too)
+                over = exp(inner) if isinstance(e, Exp) else function_of_bounds(type(e), (inner,))
+                if over is not None:
+                    return over
+        try:
+            found = self._doit_or_rewrite(deep, True)
+        except NotImplementedError as error:
+            refused = error
+        if refused is None and not isinstance(found, Limit) and not found.has(AccumBounds) \
+                and not leaves_the_bounds(e, found, self._z, self._z0, self._dir):
+            return found
+        exact = oscillation_limit(e, self._z, self._z0, self._dir, exact=not isinstance(found, Limit))
+        if exact is not None:
+            return exact
+        if isinstance(e, Pow) and e.exp.has(self._z) and e.base.has(self._z):
+            # by the logarithm: (sin(x) + 2)**x accumulates on AccumBounds(1, oo), not on (0, oo)
+            try:
+                power = limit(e.exp*log(e.base), self._z, self._z0, self._dir)
+            except (NotImplementedError, ValueError, PoleError):
+                power = self
+            if not isinstance(power, Limit) and not power.has(self._z):
+                return exp(power)
+        if refused is not None:
+            raise refused
+        if isinstance(found, Limit):
+            return found
+        if not found.has(AccumBounds):
+            return self  # (a pole which the value found leaves out)
+        found = evaluated_bounds(found)
+        if leaves_the_bounds(e, found, self._z, self._z0, self._dir):
+            return self
+        return one_sided(e, found, self._z, self._z0, self._dir) if isinstance(found, AccumBounds) else found
 
     def _doit_or_rewrite(self, deep: bool, outermost: bool) -> Expr:
         """:meth:`_doit`, then the rewritings of the functions which have
@@ -559,6 +631,12 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _has_waves(e: Expr, z: Symbol) -> bool:
+    """Whether a trigonometric function of ``z`` occurs in ``e``."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    return any(node.has(z) for kind in (Sin, Cos, Tan, Cot, Sec, Csc) for node in e.atoms(kind))
 
 
 def _has_hypergeometric(e: Expr) -> bool:

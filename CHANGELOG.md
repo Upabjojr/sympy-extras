@@ -4160,6 +4160,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Limits of bounded oscillations are the exact bounds**. `limit(Abs(
+  sin(x)), x, oo)` was `Abs(AccumBounds(-1, 1))`; it is `AccumBounds(0,
+  1)`. A function of an `AccumBounds` is its range (`Abs`, `sign`, `atan`,
+  `asin`, `acos`, the hyperbolic functions and their inverses, `erf`,
+  `erfc`, `Max`, `Min`, `floor`, `ceiling`, `frac`); it stays a function
+  where a jump lies at an end of the bounds or a value is not real
+  (`sign(AccumBounds(0, 1))`). The new `sympy_extras.series.oscillation`
+  finds the range of an expression in which the same wave occurs several
+  times: `sin(x) + cos(x)` has `AccumBounds(-sqrt(2), sqrt(2))` (was
+  `(-2, 2)`), `sin(x)**2 + cos(x)**2` has `1` (was `(0, 2)`), `sin(x)/(2 +
+  cos(x))` has `(-sqrt(3)/3, sqrt(3)/3)`. Wrong answers which are gone:
+  `exp(-x)*tan(x)` (was `0`, is `(-oo, oo)`: every value is taken next to
+  the poles), `(x + tan(x))/x` (was `1`), `x + tan(x)` (was `oo`) and
+  `1/(sin(x)**2 - 1/x)` (was `(1, oo)`, has large negative values), which
+  stay unevaluated; `exp(sin(1/x) + 1)` at 0 from the left (was `(exp(-2),
+  1)`, is `(1, exp(2))`). `exp(x*sin(x))` and `(2 + sin(x))**x` raised
+  `TypeError`. Checked against values sampled near `10**6` and `10**9`.
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant
