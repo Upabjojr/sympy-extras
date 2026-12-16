@@ -100,7 +100,7 @@ from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs, Im, Re, Sign, abs_
+from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Im, Re, Sign, abs_
 from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log, exp, lambertw, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Sinh,
     Tanh, cosh, coth, csch, sech, sinh, tanh)
@@ -110,7 +110,7 @@ from sympy_extras.functions.elementary.trigonometric import (Acos, Acot, Acsc, A
     Tan, acos, acot, asin, atan, cos, cot, csc, sec, sin, tan)
 from sympy_extras.functions.special.delta_functions import Heaviside
 from sympy_extras.polys.cad.qe import solution_set
-from sympy_extras.polys.polytools import cancel
+from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.roots import in_radicals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.fancysets import ImageSet, Integers, image_set
@@ -1370,15 +1370,13 @@ def _monotone_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional
     real number satisfies ``q'(x) < 0``, or none ``q'(x) > 0``, which
     the cylindrical decomposition decides) and ``c`` a real expression
     in the parameters: the half-line from the one real root of ``q(x) +
-    c``, on the side which the direction of ``q`` tells. The root of a
-    binomial ``k*x**n + c`` is the real ``n``-th root of ``t = -c/k``,
-    written by cases on its sign as the roots of the equation are
-    (``t**(1/n)`` under ``t >= 0``, ``-(-t)**(1/n)`` under ``t < 0``:
-    the principal root of a negative number is not real); that of
-    another polynomial is :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`,
-    its only real root, for every value of the parameters. ``None`` for
-    another formula. (These were left unsolved: ``ConditionSet(x, r -
-    x**3 < 0, Reals)`` for ``x**3 - r > 0``.)"""
+    c``, on the side which the direction of ``q`` tells. The root is
+    :class:`~sympy_extras.polys.cad.indexedroot.IndexedRoot`,
+    its only real root, for every value of the parameters (a binomial is
+    solved in radicals before, by :func:`_binomial_inequality`).
+    ``None`` for another formula. (These were left unsolved:
+    ``ConditionSet(x, r - x**3 - x < 0, Reals)`` for ``x**3 + x - r >
+    0``.)"""
     if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
         return None
     coefficients = _coefficients(formula.lhs - formula.rhs, x)
@@ -1398,21 +1396,138 @@ def _monotone_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional
         op = _FLIPPED[formula.rel_op]
     else:
         return None
-    if set(powers) == {degree}:
-        t = cancel(-constant/powers[degree])
-        exponent = Rational(1, degree)
-        cases: list[tuple[Boolean, Expr]] = [(where, pow(t, exponent)) for where in _sign_parts('>=', t)]
-        cases.extend((where, -pow(-t, exponent)) for where in _sign_parts('<', t))
-        found: list[Set] = []
-        for condition, root in cases:
-            truth = ctx.truth(condition)
-            if truth is False:
-                continue
-            members = _half_line(op, root)
-            found.append(members if truth is True else condition_set(x, condition, members))
-        return union(*found) if found else EmptySet
     from sympy_extras.polys.cad.indexedroot import indexed_root
     return _half_line(op, indexed_root(_polynomial_expr(coefficients, x), x, 0))
+
+
+def _binomial_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality ``k*x**n + c op 0`` with ``n
+    >= 3`` and real expressions ``k`` and ``c`` in the parameters, by
+    cases on the sign of ``k`` and of ``t = -c/k``, with which ``x**n``
+    is compared. For an odd ``n`` they are the half-line from the real
+    ``n``-th root of ``t``, written as the roots of the equation are
+    (``t**(1/n)`` under ``t >= 0``, ``-(-t)**(1/n)`` under ``t < 0``:
+    the principal root of a negative number is not real); for an even
+    ``n`` the interval between ``-t**(1/n)`` and ``t**(1/n)``, or the
+    two half-lines outside it, where ``t > 0``, the point 0 or the line
+    without it at ``t = 0``, and nothing or the real line where ``t <
+    0``. Where ``k = 0`` they are the real line under ``c op 0``.
+    ``None`` for another formula. (``x**4 - r > 0`` and ``r*x**3 - 1 >
+    0`` were left unsolved: ``ConditionSet(x, r*x**3 - 1 > 0,
+    Reals)``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    coefficients = _coefficients(formula.lhs - formula.rhs, x)
+    if not coefficients or max(coefficients) < 3 or set(coefficients) - {0, max(coefficients)}:
+        return None
+    degree = max(coefficients)
+    k, c = coefficients[degree], coefficients.get(0, Integer(0))
+    if not (k.free_symbols or c.free_symbols) or k.is_real is not True or c.is_real is not True:
+        return None
+    t, exponent, zero = cancel(-c/k), Rational(1, degree), Integer(0)
+    below, above = NegativeInfinity(), oo
+    pieces: list[tuple[Boolean, Set]] = []
+    try:
+        for positive in (True, False):
+            # (k*x**n + c op 0 is x**n op t, with the inequality turned for k < 0)
+            op = formula.rel_op if positive else _FLIPPED[formula.rel_op]
+            # the sign of t under that of k
+            sign = t if not k.free_symbols else expand(-c if positive else c)
+            for lead in _sign_parts('>' if positive else '<', k):
+                found: list[tuple[str, Set]]
+                if degree % 2:
+                    found = [('>=', _half_line(op, pow(t, exponent))), ('<', _half_line(op, -pow(-t, exponent)))]
+                else:
+                    root = pow(t, exponent)
+                    if op in ('<', '<='):
+                        found = [('>', interval(-root, root, op == '<', op == '<'))]
+                        if op == '<=':
+                            found.append(('==', finite_set(zero)))
+                    else:
+                        found = [('>', union(interval(below, -root, True, op == '>'),
+                                             interval(root, above, op == '>', True)))]
+                        if op == '>':
+                            found.append(('==', union(interval(below, zero, True, True),
+                                                      interval(zero, above, True, True))))
+                        found.append(('<' if op == '>' else '<=', Reals))
+                for side, members in found:
+                    for where in _sign_parts(side, sign):
+                        pieces.extend((both, members) for both in _both(lead, where))
+    except ValueError:
+        return None
+    at_zero = _at_zeros(k, [c]) if k.free_symbols else []
+    if at_zero is None:
+        return None
+    for vanishing, there in at_zero:
+        for holds in _sign_parts(formula.rel_op, there[0]):
+            pieces.extend((both, Reals) for both in _both(vanishing, holds))
+    return _decided_pieces(_merged_pieces(pieces), x, ctx)
+
+
+def _decided_pieces(pieces: list[tuple[Boolean, Set]], x: Symbol, ctx: _Context) -> Set:
+    """The union of sets under conditions on the parameters, without
+    those whose condition fails and with those whose condition holds for
+    every value of the parameters under no condition."""
+    found: list[Set] = []
+    for whole, members in pieces:
+        for condition in alternatives(whole):
+            truth = ctx.truth(condition)
+            if truth is False or isinstance(members, EmptySetClass):
+                continue
+            found.append(members if truth is True else condition_set(x, condition, members))
+    return union(*found) if found else EmptySet
+
+
+#: the part of the time limit which the cylindrical decomposition of an inequality with parameters may take
+DECOMPOSITION_SHARE: Final[int] = 3
+
+
+def _decomposed_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality of degree at least 3 in ``x``
+    whose coefficients are polynomials with rational coefficients in
+    real parameters, by the cases of the cylindrical decomposition with
+    the parameters first
+    (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_cases`, as
+    ``cases=True`` writes them): the roots are indexed real roots, whose
+    number is constant in each case (one or three for ``x**3 - x - r``,
+    by the side of ``2*sqrt(3)/9`` on which ``Abs(r)`` is), and the
+    values of the parameter at which two roots meet are cases of their
+    own. ``None`` for another formula, or where the decomposition takes
+    more than a part of the time limit. (``x**3 - x - r > 0`` was left
+    unsolved: ``ConditionSet(x, r - x**3 + x < 0, Reals)``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in ('<', '<=', '>', '>='):
+        return None
+    difference = formula.lhs - formula.rhs
+    coefficients = _coefficients(difference, x)
+    if not coefficients or max(coefficients) < 3:
+        return None
+    parameters = sorted(difference.free_symbols - {x}, key=lambda s: s.name)
+    if not parameters or any(parameter.is_real is not True for parameter in parameters):
+        return None
+    zero = Integer(0)
+    for c in coefficients.values():
+        numbers = Poly(c, *parameters).coeffs() if c.free_symbols and c.is_polynomial(*parameters) else [c]
+        if any(not isinstance(number, Rational) for number in numbers):
+            return None
+    from sympy_extras.polys.cad.cylindrical import cylindrical_cases
+    relation = _relation(formula.rel_op, _polynomial_expr(coefficients, x), zero)
+    limit = None if settings.timeout is None else settings.timeout/DECOMPOSITION_SHARE
+    cases = attempt(lambda: cylindrical_cases(relation, parameters, [x]), limit, native=True)
+    if cases is None:
+        return None
+    return _decided_pieces([(condition, members) for condition, members in cases], x, ctx)
+
+
+def _higher_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of a polynomial inequality of degree at least
+    3 with parameters: a binomial in radicals, a monotone polynomial by
+    its one real root, another one by the cases of the cylindrical
+    decomposition."""
+    for method in (_binomial_inequality, _monotone_inequality, _decomposed_inequality):
+        found = method(formula, x, ctx)
+        if found is not None:
+            return found
+    return None
 
 
 def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
@@ -1437,9 +1552,9 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         parametric = _parametric_inequality(formula, x, ctx)
         if parametric is not None:
             return parametric
-        monotone = _monotone_inequality(formula, x, ctx)
-        if monotone is not None:
-            return monotone
+        higher = _higher_inequality(formula, x, ctx)
+        if higher is not None:
+            return higher
         if ctx.solver is not None:
             return ctx.solver(formula, x)
         if isinstance(formula, Relational):
@@ -1619,7 +1734,7 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
     if found is None:
         found = _parametric_inequality(formula, x, ctx)
     if found is None:
-        found = _monotone_inequality(formula, x, ctx)
+        found = _higher_inequality(formula, x, ctx)
     if found is None:
         found = _solve_reduced(formula, x, ctx)
     if found is None:
@@ -2482,7 +2597,31 @@ def _winning_end(first: Expr, first_open: bool, second: Expr, second_open: bool,
     else:
         wins = _relation('<=' if at_equality else '<', first, second)
         loses = _relation('>' if at_equality else '>=', first, second)
-    return [(_parameter_statement(wins), first, first_open), (_parameter_statement(loses), second, second_open)]
+    return [(_order_statement(wins), first, first_open), (_order_statement(loses), second, second_open)]
+
+
+def _order_statement(relation: Boolean) -> Boolean:
+    """The order of two ends of intervals as a condition on the
+    parameters (:func:`_parameter_statement`). The sign of a difference
+    of two roots of real parameters, ``(-b)**(1/3) - sqrt(2 - a)``, is
+    written there on its real and imaginary parts, with
+    ``atan2(0, -b)``, which is no number at ``b = 0``: the end ``0`` was
+    lost there (``solve(x**3 + b <= 0, x, x**2 < 2 - a, domain=Reals)``
+    was empty at ``a = 1``, ``b = 0``). The ends are real numbers where
+    their sets are kept: such an order is the relation itself, beside
+    the statements that the two ends are real numbers."""
+    written = _parameter_statement(relation)
+    if not isinstance(relation, Relational) or not _on_parts(written):
+        return written
+    from .solvers import sign_statement
+    real = and_(sign_statement(relation.lhs, 'real'), sign_statement(relation.rhs, 'real'))
+    return written if _on_parts(real) else and_(real, relation)
+
+
+def _on_parts(condition: Boolean) -> bool:
+    """Whether a condition is written on the real and imaginary parts of
+    an expression."""
+    return any(condition.has(part) for part in (Re, Im, Arg, Atan2))
 
 
 def interval_cases(s: Set) -> list[tuple[Boolean, Set]]:

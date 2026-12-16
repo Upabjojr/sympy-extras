@@ -123,6 +123,41 @@ Interval.open(IndexedRoot(-a + x**3 + x, x, 0), oo)
 
 ```
 
+A binomial `k*x**n + c` is solved in radicals by cases on the signs of
+`k` and of `-c/k`, with the value at which `k` is zero as a case of its
+own. Another polynomial of degree at least 3, with parameters in any
+coefficient, is solved by a cylindrical decomposition with the parameters
+first: the cases are bounded by the roots of the discriminant, and the
+ends of the intervals are indexed real roots. So are the real roots of an
+equation of such a degree (Cardano's formulas give real roots through
+complex numbers). The decomposition has a time limit, after which the
+solution set is a `ConditionSet`.
+
+```python
+>>> solve(x**4 <= a, x, domain=S.Reals)
+Union(ConditionSet(x, Eq(a, 0), {0}), ConditionSet(x, a > 0, Interval(-a**(1/4), a**(1/4))))
+>>> solve(a*x**3 > 1, x, domain=S.Reals)
+Union(ConditionSet(x, a > 0, Interval.open((1/a)**(1/3), oo)), ConditionSet(x, a < 0, Interval.open(-oo, -(-1/a)**(1/3))))
+>>> solve(x**3 - x > a, x, x > 1, domain=S.Reals)
+Union(ConditionSet(x, (a > 0) & (a < 2*sqrt(3)/9), Interval.open(IndexedRoot(a - x**3 + x, x, 2), oo)), ConditionSet(x, Eq(a, 2*sqrt(3)/9), Interval.open(IndexedRoot(-x**3 + x + 2*sqrt(3)/9, x, 1), oo)), ConditionSet(x, a <= 0, Interval.open(1, oo)), ConditionSet(x, a > 2*sqrt(3)/9, Interval.open(IndexedRoot(a - x**3 + x, x, 0), oo)))
+
+```
+
+An unknown which is an integer, positive, rational, ... by its flags, by
+a statement or by the domain has the solutions which are such numbers:
+each interval is met with the set of numbers.
+
+```python
+>>> n, r = symbols('n', integer=True), symbols('r', real=True)
+>>> solve(n > r, n)
+Intersection(Integers, Interval.open(r, oo))
+>>> solve(n**2 < r, n, n > 0)
+ConditionSet(n, r > 0, Intersection(Integers, Interval.open(0, sqrt(r))))
+>>> solve(r*n - 1, n)
+ConditionSet(n, Contains(1/r, Integers), {1/r})
+
+```
+
 A solution with parameters at which the assumptions on the unknown are
 not decided is a solution for some values of the parameters only: it
 comes under the condition on the parameters that the assumptions hold at

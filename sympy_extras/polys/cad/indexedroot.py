@@ -205,6 +205,11 @@ class IndexedRoot(Expr):
             return facts
         s = a.sign()
         facts.update({'real': True, 'finite': True, 'zero': s == 0, 'positive': s > 0, 'negative': s < 0})
+        # (whether it is an integer is asked of the solutions in the integers: the real root of x**3 - x - 1
+        # stayed under Contains(root, Integers))
+        rational = bool(a.is_rational)
+        facts.update({'algebraic': True, 'rational': rational,
+                      'integer': rational and a.rational_value().denominator == 1})
         return facts
 
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:

@@ -99,8 +99,9 @@ def test_under_a_statement_on_the_unknown() -> None:
         assert members(at_value, _POINTS) == [p**3 - value > 0 and p < 2 for p in _POINTS], (found, value, at_value)
 
 
-def test_a_polynomial_which_is_not_monotone_is_left() -> None:
-    # x**3 - 3*x has two turning points: one root or three, by the value of the parameter
-    assert not _solved(solve(x**3 - 3*x - r > 0, x))
-    assert not _solved(solve(x**4 - r > 0, x, domain=Reals))
+def test_a_polynomial_which_is_not_monotone_is_solved_by_cases() -> None:
+    # x**3 - 3*x has two turning points: one root or three, by the value of the parameter (both were left
+    # unsolved; see test_higher_inequalities)
+    assert _solved(solve(x**3 - 3*x - r > 0, x))
+    assert _solved(solve(x**4 - r > 0, x, domain=Reals))
     assert solve(x**3 - Integer(8) > 0, x) == interval(2, oo, True, True)

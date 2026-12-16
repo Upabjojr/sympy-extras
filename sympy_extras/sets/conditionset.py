@@ -105,7 +105,17 @@ class ConditionSet(Set):
             return EmptySet
         if condition is false:
             return EmptySet
-        return self._evaluated((self._sym._subs(old, new), condition, self._base_set._subs(old, new)))
+        return self._at_values(self._sym._subs(old, new), to_boolean(condition), self._base_set._subs(old, new))
+
+    def _at_values(self, sym: Basic, condition: Boolean, base_set: Basic) -> Basic:
+        """The set with values put in: empty where the base set has no
+        element with the flags of the unknown any more (``Interval.open(b,
+        -4)`` for a positive one, at ``a = -4`` of ``Interval.open(b,
+        a)``), of which :func:`condition_set` makes a ``TypeError``."""
+        if isinstance(sym, Symbol) and isinstance(base_set, Set) and condition is not true \
+                and base_set.contains(sym) is false:
+            return EmptySet
+        return self._evaluated((sym, condition, base_set))
 
     def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
         if self in rule:
@@ -116,8 +126,8 @@ class ConditionSet(Set):
             return EmptySet
         if condition is false:
             return EmptySet
-        return self._evaluated((self._sym._xreplace_evaluated(rule), condition,
-                                self._base_set._xreplace_evaluated(rule)))
+        return self._at_values(self._sym._xreplace_evaluated(rule), to_boolean(condition),
+                               self._base_set._xreplace_evaluated(rule))
 
     @property
     def sym(self) -> Basic:
@@ -160,7 +170,7 @@ class ConditionSet(Set):
         # I; the substitution raised TypeError here, and SymPy leaves Contains(I, ConditionSet(x, x > 1,
         # Complexes)) unevaluated)
         try:
-            holds = to_boolean(self._condition.subs(self._sym, other))
+            holds = _asked_of_numbers(to_boolean(self._condition.subs(self._sym, other)))
         except NonRealComparison:
             return false
         return and_(base_cond, holds)
