@@ -379,6 +379,26 @@ class Zeta(DefinedFunction):
         return facts
 
 
+def _infinite_term(s: Expr, a: Expr) -> bool:
+    """Whether the term ``(a + k)**(-s)`` of a series is infinite: ``a`` an
+    integer ``<= 0`` and ``re(s) > 0``."""
+    n = _int(a)
+    return n is not None and n <= 0 and _real_part(s).is_positive is True
+
+
+def _terms_at_a_pole(a: Expr, x: Symbol) -> Optional[int]:
+    """The number of the terms up to the one which is singular when ``a``
+    tends to an integer ``<= 0`` at ``x = 0``; ``None`` elsewhere."""
+    n = _int(a.subs(x, ZERO)) if a.has(x) else None
+    return 1 - n if n is not None and -64 <= n <= 0 else None
+
+
+def _shifted_sum(z: Expr, s: Expr, a: Expr, m: int, rest: Expr) -> Expr:
+    """``sum(z**k*(a + k)**(-s), k < m) + z**m*rest``."""
+    terms = [mul(pow(z, Integer(k)), pow(add(a, Integer(k)), mul(Integer(-1), s))) for k in range(m)]
+    return add(*terms, mul(pow(z, Integer(m)), rest))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:dirichlet_eta
 class DirichletEta(DefinedFunction):
     """The Dirichlet eta ``dirichlet_eta(s)`` (and ``dirichlet_eta(s, a)``),
@@ -407,6 +427,8 @@ class DirichletEta(DefinedFunction):
             if _real_part(s).is_positive is True:
                 return ZERO
             return Rational(1, 2) if s.is_zero is True else a if s.is_negative is True else None
+        if _infinite_term(s, a):
+            return zoo
         if s == ONE:
             from .gamma_functions import digamma
             return add(sub(log(Integer(2)), digamma(a)), digamma(div(add(a, ONE), Integer(2))))
@@ -414,6 +436,15 @@ class DirichletEta(DefinedFunction):
         if not _has_zeta(z1) and not _has_zeta(z2):
             return sub(z1, mul(pow(Integer(2), sub(ONE, s)), z2))
         return None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        if len(self.args) < 2:
+            return None
+        s, a = self.args
+        m = _terms_at_a_pole(a, x)
+        if m is None or s.has(x):
+            return None
+        return _shifted_sum(Integer(-1), s, a, m, dirichlet_eta(s, add(a, Integer(m))))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s = values[0]
@@ -749,6 +780,19 @@ class LerchPhi(DefinedFunction):
     generic_nseries = True
     nargs = frozenset({3})
     call_nargs = frozenset({3})
+
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # (not SymPy's: no value)
+        z, s, a = args
+        return zoo if z.is_zero is False and _infinite_term(s, a) else None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        z, s, a = self.args
+        m = _terms_at_a_pole(a, x)
+        if m is None or s.has(x) or z.has(x):
+            return None
+        return _shifted_sum(z, s, a, m, lerchphi(z, s, add(a, Integer(m))))
 
     def fdiff(self, argindex: int) -> Expr:
         z, s, a = self.args

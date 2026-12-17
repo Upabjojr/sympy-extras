@@ -148,6 +148,13 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
         if r:
             rebuilt = e._evaluated(tuple(r))
             rv = as_expr(rebuilt)
+            if isinstance(e, DefinedFunction) and isinstance(rv, type(e)):
+                if any(isinstance(b, AccumBounds) for b in r):
+                    return None  # (besselj(0, AccumBounds(-1, 1)))
+                # the node at a singular point is no finite constant: jn(s, 0), by which x*jn(s, x) had the limit 0
+                near = e._evaluated(tuple(b if a == b else b + z for a, b in zip(e.args, r)))
+                if isinstance(near, DefinedFunction) and near._regular_form(z) is not None:
+                    return None
             if isinstance(rv, NaN) and isinstance(e, Mul) and any(isinstance(rr, AccumBounds) for rr in r):
                 # the bounds apart, the limit of the rest simplified
                 r2: list[Expr] = []

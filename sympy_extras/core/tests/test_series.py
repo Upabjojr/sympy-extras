@@ -195,8 +195,9 @@ def test_generic_leading_terms_match_sympy() -> None:
                 except (NotImplementedError, ValueError, TypeError, ZeroDivisionError) as exc:
                     want = 'ERR ' + type(exc).__name__
                     e = None
-                if e is None or e.has(sympy.polygamma(0, sx)):
-                    # (a pole of digamma, whose leading term is -1/x here: test_special_leading_terms_match_sympy)
+                if e is None or e.has(sympy.polygamma(0, sx)) or e == sympy.Li(2*sx + 1):
+                    # (a pole of digamma, whose leading term is -1/x here: test_special_leading_terms_match_sympy;
+                    # the logarithmic point of Li, li(2*x + 1) here: test_values_at_singular_points)
                     continue
                 try:
                     got = str(to_sympy(expr_from_sympy(e).as_leading_term(ox), evaluate=False))

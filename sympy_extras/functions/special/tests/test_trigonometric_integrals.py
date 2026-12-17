@@ -35,7 +35,7 @@ def test_values_match_sympy() -> None:
         sa = sympy_value(a)
         for ours_f, theirs_f in FUNCTIONS:
             ours, theirs = str(to_sympy(ours_f(a), evaluate=False)), str(theirs_f(sa))
-            if ours != theirs:
+            if ours != theirs and theirs != 'Li(1)':  # (no value in SymPy: test_values_at_singular_points)
                 different.append((ours_f.__name__, str(a), ours, theirs))
     assert not different, different
 

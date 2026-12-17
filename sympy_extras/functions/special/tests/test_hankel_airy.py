@@ -9,7 +9,7 @@ import mpmath
 import sympy
 
 from sympy_extras._typing_sympy import as_expr as sympy_expr
-from sympy_extras.core import I, Integer, Rational, Symbol, oo
+from sympy_extras.core import I, Integer, Rational, Symbol, oo, zoo
 from sympy_extras.interop import to_sympy
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import nan
@@ -42,6 +42,10 @@ def test_values_match_sympy() -> None:
     points: list[Expr] = [Integer(0), Integer(2), oo, -oo, x, -x, I*x, p, r]
     for order, z in itertools.product(orders, points):
         for f, g in BINARY:
+            if z == 0 and (f is not jn or order == Rational(1, 2)) and order != nu and (f is not yn or order != n):
+                # (no value in SymPy: test_values_at_singular_points)
+                assert f(order, z) == (0 if f is jn or (f is yn and order == -2) else zoo), (f.__name__, order)
+                continue
             if not same(f(order, z), g(sympy_value(order), sympy_value(z))):
                 different.append((f.__name__, str(order), str(z)))
     for z in points + [nan, I]:

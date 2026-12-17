@@ -402,6 +402,18 @@ def _has_symbolic_power(f: Expr, w: Symbol) -> bool:
     return any(isinstance(t, Pow) and t.base == w and bool(t.exp.free_symbols) for t in preorder_traversal(f))
 
 
+def _has_function_of_symbolic_power(f: Expr, w: Symbol) -> bool:
+    """Whether a function in ``f``, singular at ``w = 0``, is a sum with
+    such a power there (``dirichlet_eta(s, w)`` is ``w**(-s) + ...``)."""
+    from .function import DefinedFunction
+    from .traversal import preorder_traversal
+    for t in preorder_traversal(f):
+        regular = t._regular_form(w) if isinstance(t, DefinedFunction) and t.has(w) else None
+        if regular is not None and _has_symbolic_power(regular, w):
+            return True
+    return False
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:mrv_leadterm
 @cacheit
 def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
@@ -448,6 +460,10 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
             _series = f._eval_nseries(w, n0 + incr, logw, Integer(0))
             incr *= 2
         series = _series.expand().removeO()
+        if isinstance(error, NotImplementedError) and _has_function_of_symbolic_power(f, w):
+            # the same with the power in the expansion of a function: w*dirichlet_eta(s, w) had the
+            # limit 0 for every s, its term w**(1 - s) aside
+            raise
         try:
             lt = series.leadterm(w, logx=logw)
         except (NotImplementedError, PoleError, ValueError):

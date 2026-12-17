@@ -572,12 +572,20 @@ def _bessel_y(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
     from sympy_extras.core.order import order
     from sympy_extras.functions.combinatorial.factorials import factorial
     from sympy_extras.functions.elementary.exponential import log
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
     from sympy_extras.functions.special.bessel import besselj
     from sympy_extras.functions.special.gamma_functions import digamma
     head = _bessel_head(f, x, n, logx, cdir)
     if head is None:
         return f
     nu, z, ex, newn = head
+    if ex.is_positive is True and nu.is_integer is False:
+        # (not SymPy's, which has no expansion: DLMF 10.2.3)
+        both = cos(pi * nu) * besselj(nu, z) - besselj(-nu, z)
+        return _ns(both / sin(pi * nu), x, n, logx, cdir)
+    if ex.is_positive is True and nu.is_integer is None:
+        # the node bessely(nu, 0) counted as finite: x*bessely(nu, x) tended to 0 for every nu
+        raise NotImplementedError('bessely expansion is only implemented for a known kind of order')
     if not (ex.is_positive is True and nu.is_integer is True):
         return _generic(f, x, n, logx, cdir)
     if not _is_monomial(z, x):

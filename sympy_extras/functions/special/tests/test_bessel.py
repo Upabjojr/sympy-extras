@@ -47,6 +47,8 @@ def test_values_match_sympy() -> None:
     # besseli(nu, -oo) = (-1)**nu*oo: the core decides the sign of (-1)**I =
     # exp(-pi) and (-1)**(1 + I) = -exp(-pi), SymPy leaves the product
     accepted = {('besseli', 'I', '-oo'), ('besseli', '1 + I', '-oo')}
+    # bessely(-3/2, z) is -besselj(3/2, z), 0 at 0 (SymPy: zoo)
+    accepted.add(('bessely', '-3/2', '0'))
     unexpected = [d for d in different if (d[0], d[1], d[2]) not in accepted]
     assert not unexpected, unexpected[:20]
 

@@ -586,9 +586,18 @@ class DefinedFunction(Application):
     #: generic expansion goes by derivatives
     sympy_variadic: bool = False
 
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        """The function by others whose expansions are known, where it is
+        infinite at ``x = 0`` and has no expansion of its own; ``None``
+        elsewhere."""
+        return None
+
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions._series_rules import rules
         from .bridge import bridge
+        regular = self._regular_form(x)
+        if regular is not None:
+            return regular._eval_nseries(x, n, logx, cdir)
         rule = rules().get(type(self).__name__)
         if rule is not None:
             ported = rule(self, x, n, logx, cdir)
@@ -607,6 +616,9 @@ class DefinedFunction(Application):
         return Application._eval_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        regular = self._regular_form(x)
+        if regular is not None:
+            return regular.as_leading_term(x, logx=logx, cdir=cdir)
         if type(self).__name__ not in _SYMPY_OWN_LEADING_TERM:
             return _generic_leading_term(self, x, logx)
         # the ported rules of the classes without a method of their own
@@ -2373,7 +2385,8 @@ def _composed_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Ex
     k = 0
     while k*exponent < n:
         value = g.subs(xi, a0)
-        if not isinstance(value, Expr) or value.is_finite is False or value.has(ComplexInfinity, NaN):
+        if not isinstance(value, Expr) or value.is_finite is False or value.has(ComplexInfinity, NaN) \
+                or (k == 0 and _unknown_value(f, x, value)):
             return None
         total = total + (value*power/Integer(fact)).expand()
         g = g.diff(xi)
@@ -2427,7 +2440,7 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
                 e = rebuilt
             term = e.subs(x, Integer(0))
             assert isinstance(term, Expr)
-            if term.is_finite is False or isinstance(term, NaN):
+            if term.is_finite is False or isinstance(term, NaN) or _unknown_value(f, x, term):
                 raise PoleError('Cannot expand %s around 0' % (f,))
             series: Expr = term
             fact: Expr = Integer(1)
@@ -2500,7 +2513,36 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr]) -
     o = Order(Integer(1), x)
     if any(x in a.free_symbols and o.contains(a) for a in args):
         raise NotImplementedError('%s has no _eval_as_leading_term routine' % f.function_name)
+    value = _value_at(f, x, Integer(0))
+    if value is not None and _unknown_value(f, x, value):
+        raise NotImplementedError('%s has no value at this point' % f.function_name)
     return f
+
+
+def _unknown_value(f: Expr, x: Symbol, value: Expr) -> bool:
+    """Whether the ``value`` of ``f`` at ``x = 0`` is a node without a
+    number, while ``f`` has numbers next to the point: such a node, as
+    ``yn(1, 0)`` was, counts as a finite constant and may be a pole."""
+    from .evalf import numeric_value
+    from .numbers import ComplexInfinity, Infinity, NegativeInfinity
+    if f.free_symbols != {x} or value.free_symbols or value.is_finite is False or not value.has(DefinedFunction):
+        return False
+    if value.has(Infinity, NegativeInfinity, ComplexInfinity):
+        return False  # (a point at infinity; zeta(-1/x) at 1/1024 is a Bernoulli number of 1700 digits)
+    if numeric_value(value, 53) is not None:
+        return False
+    near = _value_at(f, x, Rational(1, 1024))
+    return near is not None and numeric_value(near, 53) is not None
+
+
+def _value_at(f: Expr, x: Symbol, point: Expr) -> Optional[Expr]:
+    """``f`` at a point, ``None`` where it refuses the argument
+    (``partition(1/2)``, ``factorial2(zoo)``)."""
+    try:
+        value = f.subs(x, point)
+    except (TypeError, ValueError):
+        return None
+    return value if isinstance(value, Expr) else None
 
 
 #: the classes whose SymPy counterpart has an ``_eval_is_meromorphic`` of

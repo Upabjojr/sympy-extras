@@ -94,6 +94,30 @@ def _at_zero_singular(nu: Expr, at_zero_order: Expr) -> Optional[Expr]:
     return None
 
 
+def _negative_half_integer(nu: Expr) -> bool:
+    return nu.is_negative is True and nu.is_integer is False and mul(Integer(2), nu).is_integer is True
+
+
+def _spherical_by_waves(n: int, z: Expr, parts: tuple[ExprLike, ExprLike]) -> Expr:
+    """``p*jn(n, z) + q*yn(n, z)`` for ``parts = (p, q)`` by sines and
+    cosines (DLMF 10.49, the recurrence 10.51.1)."""
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+
+    def combined(j: Expr, y: Expr) -> Expr:
+        return add(mul(to_expr(parts[0]), j), mul(to_expr(parts[1]), y))
+    low = combined(div(cos(z), z), div(sin(z), z))  # (of the order -1)
+    high = combined(div(sin(z), z), mul(MINUS_ONE, div(cos(z), z)))
+    for k in range(n):
+        low, high = high, sub(div(mul(Integer(2*k + 1), high), z), low)
+    for k in range(-1, n, -1):
+        low, high = sub(div(mul(Integer(2*k + 1), low), z), high), low
+    return (high if n >= 0 else low).expand()
+
+
+def _vanishes(z: Expr, x: Symbol) -> bool:
+    return z.has(x) and z.subs(x, Integer(0)).is_zero is True
+
+
 def _rotated(z: Expr) -> Optional[Expr]:
     """``z/I`` when ``I`` can be taken out of ``z`` and the rest is not
     zero (SymPy's ``if newz:``)."""
@@ -216,6 +240,8 @@ class BesselY(BesselBase):
     def eval(cls, *args: Expr) -> Optional[Expr]:
         from sympy_extras.functions.elementary.exponential import exp
         nu, z = args
+        if z.is_zero and _negative_half_integer(nu):
+            return Integer(0)  # (it is besselj(-nu, z) up to the sign; SymPy: zoo)
         if z.is_zero:
             value = _at_zero_singular(nu, NegativeInfinity())
             if value is not None:
@@ -457,6 +483,15 @@ class Hankel1(BesselBase):
     generic_nseries = True
     real_on_real_axis = False
 
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # (not SymPy's: no value)
+        return zoo if args[1].is_zero and args[0].is_real else None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        return add(besselj(nu, z), mul(I, bessely(nu, z))) if _vanishes(z, x) else None
+
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         nu, z = self.args
@@ -477,6 +512,15 @@ class Hankel2(BesselBase):
     function_name = 'hankel2'
     generic_nseries = True
     real_on_real_axis = False
+
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # (not SymPy's: no value)
+        return zoo if args[1].is_zero and args[0].is_real else None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        return add(besselj(nu, z), mul(MINUS_ONE, I, bessely(nu, z))) if _vanishes(z, x) else None
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
@@ -531,9 +575,20 @@ class SphericalJ(SphericalBesselBase):
                 return ONE
             if nu.is_integer:
                 return Integer(0) if nu.is_positive else zoo
+            if isinstance(nu, Rational):
+                # not SymPy's (no value): z**nu, but for an integer nu + 1/2 < 0
+                return Integer(0) if nu.is_positive or (nu.q == 2 and nu.p < -1) else zoo
         if isinstance(z, (Infinity, NegativeInfinity)):
             return Integer(0)
         return None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        if not _vanishes(z, x):
+            return None
+        if isinstance(nu, Integer) and abs(nu.p) <= 64:
+            return _spherical_by_waves(nu.p, z, (1, 0))
+        return mul(sqrt(div(pi, mul(Integer(2), z))), besselj(add(nu, HALF), z))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('j', values[0], values[1])
@@ -546,6 +601,25 @@ class SphericalY(SphericalBesselBase):
 
     function_name = 'yn'
     generic_nseries = True
+
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # not SymPy's: the node yn(1, 0) counted as a finite number, and x*yn(1, sqrt(x)) tended to 0 at 0, not to -1
+        nu, z = args
+        if z.is_zero:
+            if nu.is_integer and nu.is_negative:
+                return ONE if nu == MINUS_ONE else Integer(0) if add(nu, ONE).is_negative else None
+            if nu.is_nonnegative or (nu.is_real and nu.is_integer is False):
+                return zoo
+        return None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        if not _vanishes(z, x):
+            return None
+        if isinstance(nu, Integer) and abs(nu.p) <= 64:
+            return _spherical_by_waves(nu.p, z, (0, 1))
+        return mul(sqrt(div(pi, mul(Integer(2), z))), bessely(add(nu, HALF), z))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('y', values[0], values[1])
@@ -781,6 +855,20 @@ class SphericalHankel1(SphericalBesselBase):
     function_name = 'hn1'
     generic_nseries = True
 
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # (not SymPy's: no value)
+        return zoo if args[1].is_zero and args[0].is_real else None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        if not _vanishes(z, x):
+            return None
+        if isinstance(nu, Integer) and abs(nu.p) <= 64:
+            return _spherical_by_waves(nu.p, z, (1, I))
+        order = add(nu, HALF)
+        return mul(sqrt(div(pi, mul(Integer(2), z))), add(besselj(order, z), mul(I, bessely(order, z))))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
         return None if j is None or y is None else mpmath.mpc(j + 1j * y)
@@ -793,6 +881,20 @@ class SphericalHankel2(SphericalBesselBase):
 
     function_name = 'hn2'
     generic_nseries = True
+
+    @classmethod
+    def eval(cls, *args: Expr) -> Optional[Expr]:
+        # (not SymPy's: no value)
+        return zoo if args[1].is_zero and args[0].is_real else None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        nu, z = self.args
+        if not _vanishes(z, x):
+            return None
+        if isinstance(nu, Integer) and abs(nu.p) <= 64:
+            return _spherical_by_waves(nu.p, z, (1, mul(MINUS_ONE, I)))
+        order = add(nu, HALF)
+        return mul(sqrt(div(pi, mul(Integer(2), z))), add(besselj(order, z), mul(MINUS_ONE, I, bessely(order, z))))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])

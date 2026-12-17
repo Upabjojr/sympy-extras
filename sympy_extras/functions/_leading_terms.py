@@ -438,12 +438,19 @@ def _bessel_y(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.elementary.exponential import log
     from sympy_extras.functions.elementary.trigonometric import cos, sin
     from sympy_extras.functions.special.bessel import besselj
-    from sympy_extras.functions.special.gamma_functions import digamma
+    from sympy_extras.functions.special.gamma_functions import digamma, gamma
     parts = _bessel_parts(f, x)
     if parts is None:
         return f
     nu, z, lead, c, ex = parts
     if ex.is_positive is True:
+        if nu.is_negative is True and nu.is_integer is False:
+            # (not SymPy's, whose leading term is that of log(z/2)*besselj(nu, z): DLMF 10.2.3)
+            order = -nu if cos(pi * nu).is_zero is True else nu
+            factor = cos(pi * nu) if order == nu else Integer(-1)
+            return (factor * (z / 2)**order / (sin(pi * nu) * gamma(order + 1))).as_leading_term(x, logx=logx)
+        if nu.is_nonnegative is not True:
+            raise NotImplementedError(f'Cannot proceed without knowing the sign of {nu}.')
         term_one = (2 / pi) * log(z / 2) * besselj(nu, z)
         term_two = -(z / 2)**(-nu) * factorial(nu - 1) / pi if nu.is_positive is True else Integer(0)
         term_three = -(z / 2)**nu / (pi * factorial(nu)) * (digamma(nu + 1) - EulerGamma)

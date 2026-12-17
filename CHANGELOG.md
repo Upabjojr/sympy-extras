@@ -4160,6 +4160,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Limits and series of functions at a singular point of their own: `yn`,
+  `hn1`, `hn2`, `hankel1`, `hankel2` (and `jn` of a negative or fractional
+  order) at 0, `dirichlet_eta(s, a)` and `lerchphi(z, s, a)` at integers
+  `a <= 0`, `Li` at 1. The node at the point had no value and counted as a
+  finite constant: `limit(x*yn(1, sqrt(x)), x, 0)` was `0`, is `-1`;
+  `limit(sqrt(x)*hankel1(1, sqrt(x)), x, 0)` was `0`, is `-2*I/pi`. The
+  nodes now evaluate (`yn(1, 0)` is `zoo`, `Li(1)` is `-oo`). `bessely` of
+  a negative order which is not an integer has the right leading term, and
+  `limit(x*bessely(s, x), x, 0)` is no more `0` for every `s`.
 - `solvers.lie`: `check_symmetry` rejected true symmetries (issue #76).
   The published symmetries of `y'' = f(x + y)` and of the other equations
   of the issue with one arbitrary function of a compound argument were

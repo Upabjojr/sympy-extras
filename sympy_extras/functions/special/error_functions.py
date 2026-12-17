@@ -834,7 +834,13 @@ class OffsetLiNode(DefinedFunction):
             return oo
         if z == Integer(2):
             return ZERO
+        if z == ONE:
+            return NegativeInfinity()  # (not SymPy's: no value)
         return None
+
+    def _regular_form(self, x: Symbol) -> Optional[Expr]:
+        z = self.args[0]
+        return sub(li(z), li(Integer(2))) if z.has(x) and z.subs(x, ZERO) == ONE else None
 
     def fdiff(self, argindex: int) -> Expr:
         from sympy_extras.functions.elementary.exponential import log

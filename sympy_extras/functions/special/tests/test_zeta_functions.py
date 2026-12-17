@@ -7,7 +7,7 @@ import itertools
 import sympy
 
 from sympy_extras._typing_sympy import as_expr as sympy_expr
-from sympy_extras.core import I, Integer, Rational, Symbol, oo
+from sympy_extras.core import I, Integer, Rational, Symbol, oo, zoo
 from sympy_extras.interop import to_sympy
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import nan
@@ -44,6 +44,9 @@ def test_zeta_and_eta_match_sympy() -> None:
                 continue  # (0 for every order in SymPy: test_hurwitz_zeta_at_infinity)
             sb = sympy_value(b)
             cases.append((zeta(a, b), sympy.zeta(sa, sb)))
+            if a.is_positive and b.is_integer and b.is_nonpositive:
+                assert dirichlet_eta(a, b) == zoo
+                continue  # (an infinite term; SymPy: nan or no value, test_values_at_singular_points)
             cases.append((dirichlet_eta(a, b), sympy.dirichlet_eta(sa, sb)))
         for ours, theirs in cases:
             if str(to_sympy(ours, evaluate=False)) != str(theirs):
