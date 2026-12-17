@@ -6,12 +6,13 @@ from sympy_extras._timeout import clock
 from typing import Callable
 
 import mpmath
+import pytest
 
 from sympy_extras.core import E, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.limits import limit
 from sympy_extras.core.order import Order
-from sympy_extras.functions import beta, binomial, exp, factorial, gamma, loggamma, rf
+from sympy_extras.functions import beta, binomial, exp, factorial, gamma, log, loggamma, rf
 from sympy_extras.series.stirling import stirling_expansion, stirling_limit, stirling_series
 from sympy_extras.settings import settings
 
@@ -102,3 +103,30 @@ def test_stirling_series_of_quotients() -> None:
     # not products of this kind
     assert stirling_series(gamma(x) + 1, x, 2) is None and stirling_series(gamma(x**2), x, 2) is None
     assert stirling_series(gamma(-x), x, 2) is None and stirling_series(x**2 + 1, x, 2) is None
+
+
+def test_gamma_quotient_minus_its_power() -> None:
+    # the bug: the limit of gamma(x + pi)/gamma(x) - x**pi was not found in a minute, and it was 0, a wrong
+    # value, for every positive symbol in the place of pi (the next term is c*(c - 1)/2*x**(c - 1))
+    for c, expected in ((pi, oo), (Rational(3, 2), oo), (Integer(1), 0), (pi/4, 0), (Integer(0), 0), (-pi, 0)):
+        e = gamma(x + c)/gamma(x) - x**c
+        assert limit(e, x, oo) == expected, c
+        exact = [mpmath.mpf(0)]*2
+        with mpmath.workdps(400):
+            power = mpmath.mpf(str(c.evalf(50)))
+            for i, digits in enumerate((40, 80)):
+                point = mpmath.mpf(10)**digits
+                exact[i] = mpmath.exp(mpmath.loggamma(point + power) - mpmath.loggamma(point)) - point**power
+        assert exact[1] > exact[0] > 1 if expected == oo else abs(exact[1]) < 1e-8, c
+    p = Symbol('p', positive=True)
+    with pytest.raises(NotImplementedError, match='sign of p - 1'):
+        limit(gamma(x + p)/gamma(x) - x**p, x, oo)
+
+
+def test_limits_of_sums_of_loggamma_with_a_parameter() -> None:
+    # the bug: between 1 and 11 seconds each, in the comparisons of Gruntz's algorithm; DLMF 5.11.8
+    assert limit(loggamma(x + a) - (x + a - Rational(1, 2))*log(x) + x, x, oo) == log(2*pi)/2
+    assert limit(x*(loggamma(x + a) - loggamma(x) - a*log(x)), x, oo) == a**2/2 - a/2
+    assert limit(x**(1 - a)*(gamma(x + a)/gamma(x) - x**a), x, oo) == a**2/2 - a/2
+    assert limit(loggamma(2*x) - 2*loggamma(x) - 2*x*log(2), x, oo) == oo
+    assert limit(loggamma(x) - x*log(x) + x, x, oo) == -oo

@@ -66,6 +66,12 @@ real and continuous where ``Q > 0`` (the derivatives of ``xi/sqrt(Q)``
 and ``eta/sqrt(Q)`` are multiples of ``eta/Q**(3/2)`` and
 ``xi/Q**(3/2)``; the substitution of [GR]_ 2.252).
 
+A multiple pair, ``(b*y + c)/(D**k*sqrt(Q))``, is first reduced to a
+simple one by the derivatives of ``(g*y + h)*sqrt(Q)/D**j``, ``j < k``:
+with ``m = q**2``, the reduction has rational coefficients in the
+coefficients of ``Q`` and ``D``, and holds for a pair of real poles
+(``m < 0``) too, which it treats without their square roots.
+
 The module is native: it works on the core and the typed polynomials,
 and SymPy is not imported.
 
@@ -146,36 +152,42 @@ class _Piece(RangeValues):
         self.Q: Final[_Quadratic] = Q
         #: the roots and the integrals of the first powers by the symbols
         #: which stand for them in the reduction, whose result is linear
-        #: in each of them
-        self._named: Final[dict[Dummy, Expr]] = {}
+        #: in each of them, each as a weight and the function it multiplies
+        #: (the weights algebraic, so that the coefficients of the symbols
+        #: are rational functions of the parameters)
+        self._named: Final[dict[Dummy, tuple[Expr, Expr]]] = {}
         #: the roots at the ends, and the integrals of the powers by
         #: their exponents: the reductions ask for them many times
         self._roots: Final[dict[Expr, Expr]] = {}
         self._powers: Final[dict[int, Expr]] = {}
         self._over_powers: Final[dict[tuple[Expr, int], Expr]] = {}
+        self._poles: Final[dict[Expr, Expr]] = {}
 
-    def _name(self, e: Expr) -> Expr:
-        """The symbol which stands for ``e``."""
-        if e.is_number is True and isinstance(e, Rational):
+    def _name(self, e: Expr, weight: Expr = S.One) -> Expr:
+        """The symbol which stands for ``weight*e``."""
+        if isinstance(e, Rational) and (weight == 1 or e == 0):
             return e
         for symbol, named in self._named.items():
-            if named == e:
+            if named == (weight, e):
                 return symbol
         symbol = Dummy('e%d' % len(self._named))
-        self._named[symbol] = e
+        self._named[symbol] = (weight, e)
         return symbol
 
     def _collected(self, total: Expr) -> Expr:
         """``total`` with one coefficient for each root and integral."""
         rest = expand(total)
-        found: Expr = S.Zero
-        for symbol, e in self._named.items():
+        coefficients: dict[Expr, Expr] = {}
+        for symbol, (weight, e) in self._named.items():
             coefficient = rest.coeff(symbol, 1)
             rest = rest - expand(coefficient * symbol)
-            found = found + normal_form(coefficient) * e
+            coefficients[e] = coefficients.get(e, S.Zero) + normal_form(coefficient) * weight
         rest = expand(rest)
         if rest.free_symbols & set(self._named):
             raise Undecided
+        found: Expr = S.Zero
+        for e, coefficient in coefficients.items():
+            found = found + coefficient * e
         return found + normal_form(rest)
 
     def _root(self, y: Expr) -> Expr:
@@ -225,6 +237,18 @@ class _Piece(RangeValues):
             self._over_powers[(s, k)] = self._reduced_over_powers(s, k)
         return self._over_powers[(s, k)]
 
+    def _over_pole(self, s: Expr, weight: Expr) -> Expr:
+        """``weight`` times the integral of ``1/((x - s)*sqrt(Q))``, for
+        ``Q(s)`` zero too."""
+        W = self.Q.at(s)
+        if is_zero(W):
+            return weight * self.over_powers(s, 1)
+        if s not in self._poles:
+            sign = self.sign(W)
+            self._poles[s] = (self._over_distance(self.upper, s, W, sign)
+                              - self._over_distance(self.lower, s, W, sign))
+        return self._name(self._poles[s], weight)
+
     def _reduced_over_powers(self, s: Expr, k: int) -> Expr:
         if k == 0:
             return self.powers(0)
@@ -240,9 +264,7 @@ class _Piece(RangeValues):
                 total = total - (k - 1) * self.Q.A * self.over_powers(s, k - 1)
             return total / ((k - S.Half) * slope)
         if k == 1:
-            sign = self.sign(W)
-            return self._name(self._over_distance(self.upper, s, W, sign)
-                              - self._over_distance(self.lower, s, W, sign))
+            return self._over_pole(s, S.One)
         total = -(self._algebraic(self.upper, s, k - 1) - self._algebraic(self.lower, s, k - 1))
         if not is_zero(slope):
             total = total - (k - Rational(3, 2)) * slope * self.over_powers(s, k - 1)
@@ -256,7 +278,36 @@ class _Piece(RangeValues):
         if self.sign(A) > 0:
             return self.log_abs(2 * sqrt(A) * self._root(y) + slope) / sqrt(A)
         discriminant = normal_form(self.Q.B**2 - 4 * A * self.Q.C)
+        if slope.atoms(Pow) and not slope.is_rational_function():
+            # at an end with a root, whose square root of Q is rational:
+            # with sin(u) = Q'(y)/sqrt(B**2 - 4*A*C) and cos(u) =
+            # sqrt(-4*A*Q(y)/(B**2 - 4*A*C)), u = +-(pi/2 - asin(cos(u)))
+            # (asin(sqrt(1 - x**2)) is pi/2 + asin(x) for x < 0, which is
+            # integrated at once where the other took a minute)
+            cosine = self._rational_root(normal_form(-4 * A * self.Q.at(y) / discriminant))
+            if cosine is not None:
+                return -self.sign(slope) * (S.Pi / 2 - asin(cosine)) / sqrt(-A)
         return -asin(slope / sqrt(discriminant)) / sqrt(-A)
+
+    def _rational_root(self, e: Expr) -> Optional[Expr]:
+        """The square root of ``e >= 0`` when it is a rational function
+        of the parameters."""
+        if not e.free_symbols or not e.is_rational_function():
+            return None
+        numerator, denominator = e.as_numer_denom()
+        root: Expr = S.One
+        for part, side in ((numerator, 1), (denominator, -1)):
+            symbols = sorted(part.free_symbols, key=lambda s: s.name)
+            constant, factors = factor_list(part, *symbols) if symbols else (part, [])
+            square = sqrt(constant)
+            if not isinstance(square, Rational):
+                return None
+            for factor, k in factors:
+                if not isinstance(k, Integer) or k.p % 2:
+                    return None
+                square = square * factor**(k.p // 2)
+            root = root * square**side
+        return root if self.sign(root) > 0 else -root
 
     def powers(self, n: int) -> Expr:
         """The integral of ``x**n/sqrt(Q)`` over a finite piece."""
@@ -345,19 +396,73 @@ class _Piece(RangeValues):
                 if ratio != 0 and is_zero(expand(D - ratio * self.Q.expression)):
                     total = total + self._over_radicand(k, p.nth(1), p.nth(0)) / ratio**k
                     continue
-            if k > 1:
-                raise Undecided
             real, pair = self.zeros(D)
-            B, C = p.nth(1) / d.nth(2), p.nth(0) / d.nth(2)
+            if k > 1:
+                for s in real:
+                    self._outside(s)
+                reduced, B, C = self._over_repeated(normal_form(-d.nth(1) / (2 * d.nth(2))),
+                                                    normal_form(d.nth(0) / d.nth(2)), k,
+                                                    p.nth(1) / d.nth(2)**k, p.nth(0) / d.nth(2)**k)
+                total = total + reduced
+                if is_zero(B) and is_zero(C):
+                    continue
+            else:
+                B, C = p.nth(1) / d.nth(2), p.nth(0) / d.nth(2)
             if pair is not None:
                 total = total + self._over_pair(pair[0], pair[1], B, C)
                 continue
+            # ((B*s + C)/(+-2*h) = +-(B*p + C)/(2*h) + B/2 for s = p +- h)
             first, second = real
-            width = second - first
-            for s, distance in ((first, -width), (second, width)):
+            p_ = normal_form(-d.nth(1) / (2 * d.nth(2)))
+            half = second - p_
+            middle = normal_form(B * p_ + C)
+            for s, side in ((first, -1), (second, 1)):
                 self._outside(s)
-                total = total + (B * s + C) / distance * self.over_powers(s, 1)
+                total = total + B / 2 * self._over_pole(s, S.One) + side * middle / 2 * self._over_pole(s, 1 / half)
         return self._collected(total)
+
+    def _over_repeated(self, p: Expr, product: Expr, k: int, b: Expr, c: Expr) -> tuple[Expr, Expr, Expr]:
+        """The integral of ``(b*x + c)/(D**k*sqrt(Q))`` for ``D = (x -
+        p)**2 + m`` with ``product = p**2 + m`` and no common zero with
+        ``Q``, as ``(value, B, C)``: ``value`` and the integral of ``(B*x
+        + C)/(D*sqrt(Q))``. ``m`` may have any sign but is not zero."""
+        if k > _MAX_POWER:
+            raise Undecided
+        A, slope = self.Q.A, self.Q.slope(p)
+        m = normal_form(product - p**2)
+        # Q = A*D + slope*y + w with y = x - p
+        w = normal_form(self.Q.at(p) - A * m)
+        norm = normal_form(w**2 + m * slope**2)
+        if is_zero(norm) or is_zero(m):
+            raise Undecided
+        # the numerators over the powers of D, as polynomials in y
+        numerators: dict[int, tuple[Expr, Expr]] = {k: (normal_form(b), normal_form(b * p + c))}
+        value: Expr = S.Zero
+        for j in range(k, 1, -1):
+            e, f = numerators.get(j, (S.Zero, S.Zero))
+            if is_zero(e) and is_zero(f):
+                continue
+            g = normal_form((f * w / m + e * slope) / (2 * (j - 1) * norm))
+            h = normal_form((f * slope - e * w) / (2 * (j - 1) * norm))
+            value = value + self._over_power(self.upper, p, m, g, h, j - 1) - self._over_power(self.lower, p, m, g, h, j - 1)
+            below = numerators.get(j - 1, (S.Zero, S.Zero))
+            first = (2 * j - Rational(7, 2)) * g * slope + (2 * j - 3) * h * A
+            last = (2 * j - 3) * g * (w - A * m) + (2 * j - Rational(5, 2)) * h * slope
+            numerators[j - 1] = (normal_form(below[0] + first), normal_form(below[1] + last))
+            if j > 2:
+                second = numerators.get(j - 2, (S.Zero, S.Zero))
+                numerators[j - 2] = (second[0], normal_form(second[1] + 2 * (j - 2) * g * A))
+        B, C = numerators.get(1, (S.Zero, S.Zero))
+        return value, B, normal_form(C - B * p)
+
+    def _over_power(self, y: Expr, p: Expr, m: Expr, g: Expr, h: Expr, j: int) -> Expr:
+        """``(g*(x - p) + h)*sqrt(Q)/((x - p)**2 + m)**j`` at ``y``."""
+        if y in (oo, -oo):
+            if j > 1 or is_zero(self.Q.A):
+                return S.Zero
+            return g * sqrt(self.Q.A) if y == oo else -g * sqrt(self.Q.A)
+        D = normal_form(expand((y - p)**2 + m))
+        return normal_form(g * (y - p) + h) / D**j * self._name(self._root(y))
 
     def _over_square(self, R1: Expr) -> Expr:
         """The integral of ``R1/sqrt(Q)`` for ``Q = A*(x - r)**2``, with
@@ -411,14 +516,17 @@ class _Piece(RangeValues):
                 beta = sqrt((R - w) / 2)
                 alpha = q * slope / (2 * beta)
         total: Expr = S.Zero
-        angle = (b * beta + c * alpha / q) / R
-        if not is_zero(angle):
-            total = total + angle * self._name(self._eta_angle(self.upper, p, alpha / q, beta)
-                                               - self._eta_angle(self.lower, p, alpha / q, beta))
-        modulus = (b * alpha - c * beta / q) / R
-        if not is_zero(modulus):
-            total = total - modulus * self._name(self._xi_logarithm(self.upper, p, square, alpha, beta / q)
-                                                 - self._xi_logarithm(self.lower, p, square, alpha, beta / q))
+        b_zero, c_zero = is_zero(b), is_zero(c)
+        alpha_zero, beta_zero = is_zero(alpha), is_zero(beta)
+        # (b*beta + c*alpha/q)/R and -(b*alpha - c*beta/q)/R
+        if not ((b_zero or beta_zero) and (c_zero or alpha_zero)):
+            angle = (self._eta_angle(self.upper, p, alpha / q, beta)
+                     - self._eta_angle(self.lower, p, alpha / q, beta))
+            total = total + b * self._name(angle, beta / R) + c * self._name(angle, alpha / (q * R))
+        if not ((b_zero or alpha_zero) and (c_zero or beta_zero)):
+            modulus = (self._xi_logarithm(self.upper, p, square, alpha, beta / q)
+                       - self._xi_logarithm(self.lower, p, square, alpha, beta / q))
+            total = total - b * self._name(modulus, alpha / R) + c * self._name(modulus, beta / (q * R))
         return total
 
     def _eta_angle(self, y: Expr, p: Expr, slope: Expr, beta: Expr) -> Expr:
@@ -480,7 +588,7 @@ def quadratic_radical_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, sam
     product has a degree of at most two in ``x``, in real logarithms and
     inverse trigonometric functions (times a power of ``I`` where the
     radicand is negative); ``None`` for another shape, with a pair of
-    multiple complex poles, or when the integral diverges. The signs on which
+    complex poles of a multiplicity over 8, or when the integral diverges. The signs on which
     the form depends are known from the assumptions of the symbols, or
     read at the ``sample`` of the parameters: the value is then that of
     the cell of the sample.

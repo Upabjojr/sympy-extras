@@ -270,11 +270,20 @@ def _pinned(expr: Expr, facts: Facts, x: Symbol, dependency: Expr) -> Optional[t
     :class:`~sympy_extras.core.symbol.BoundedDummy` of its interval,
     whose comparisons with every rational number the core decides.
 
+    A dependency on several parameters, linear in one of them, is
+    written in the same way, ``a = b + 1 + q`` for ``a - b - 1 > 0``.
+
     ``None`` when the sign is not decided or the dependency is not of
     this form."""
+    against = _logarithm_bound(dependency)
+    if against is not None and _holds(against[0] > 0, facts):
+        # (log(a) > 0 is a > 1)
+        dependency = against[0] - against[1] if against[2] else against[1] - against[0]
     symbols = sorted(dependency.free_symbols, key=lambda s: s.name)
-    if len(symbols) != 1 or symbols[0] == x:
+    if not symbols or x in symbols:
         return None
+    if len(symbols) > 1:
+        return _pinned_to_others(expr, facts, x, dependency, symbols)
     parameter = symbols[0]
     form = _linear(dependency, parameter)
     if form is None:
@@ -311,6 +320,53 @@ def _pinned(expr: Expr, facts: Facts, x: Symbol, dependency: Expr) -> Optional[t
         return None
     back[q] = value
     return rest, back
+
+
+def _pinned_to_others(expr: Expr, facts: Facts, x: Symbol, dependency: Expr,
+                      symbols: list[Symbol]) -> Optional[tuple[Expr, dict[Basic, Basic]]]:
+    """:func:`_pinned` for a dependency on several parameters (the limit
+    of ``gamma(x + a)/gamma(x + b) - x**(a - b)`` asks for the sign of
+    ``a - b - 1``, and stayed unevaluated)."""
+    sign = _decide_sign(dependency, facts)
+    if sign is None:
+        return None
+    for parameter in symbols:
+        slope = dependency.diff(parameter)
+        if not isinstance(slope, Rational) or slope == 0:
+            continue
+        zero = (parameter - dependency/slope).expand()
+        if parameter in zero.free_symbols:
+            continue
+        if sign == 0:
+            return _abstract(_replaced(expr, {parameter: zero}), facts, x)
+        above = (sign == 1) == (slope > 0)
+        q = Dummy('q', positive=True)
+        written = zero + q if above else zero - q
+        rest, back = _abstract(_replaced(expr, {parameter: written}), facts, x)
+        if parameter in rest.free_symbols:
+            return None
+        back[q] = parameter - zero if above else zero - parameter
+        return rest, back
+    return None
+
+
+def _on_the_equations(expr: Expr, x: Symbol, facts: Facts) -> Expr:
+    """``expr`` with a parameter written with the others where the facts
+    (the case "the sign of ``a + b - 1`` is 0" of a split) have an
+    equation between several parameters, linear in it."""
+    for conjunct in facts.conjuncts:
+        if not isinstance(conjunct, Eq):
+            continue
+        difference = (conjunct.lhs - conjunct.rhs).expand()
+        symbols = sorted(difference.free_symbols, key=lambda s: s.name)
+        if len(symbols) < 2 or x in symbols or not set(symbols) <= expr.free_symbols:
+            continue
+        for parameter in symbols:
+            slope = difference.diff(parameter)
+            if isinstance(slope, Rational) and slope != 0:
+                expr = _replaced(expr, {parameter: (parameter - difference/slope).expand()})
+                break
+    return expr
 
 
 def _pinned_value(engine: Engine, expr: Expr, x: Symbol, facts: Facts,
@@ -447,6 +503,13 @@ def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:
         else:
             candidates = (u > 1, eq(u, 1), and_(u > 0, u < 1), eq(u, 0), and_(u > -1, u < 0), eq(u, -1),
                           u < -1)
+    at_one = _logarithm_bound(e) if not isinstance(e, Log) else None
+    if at_one is not None and _holds(at_one[0] > 0, facts):
+        # the sign of k*log(u) + m, u > 0, is the position of u with
+        # respect to exp(-m/k): at p = E the limit of loggamma(p*x) -
+        # p*x*log(x) was left under Eq(p*log(p) - p, 0)
+        u, bound, rising = at_one
+        candidates = (u > bound, eq(u, bound), u < bound) if rising else (u < bound, eq(u, bound), u > bound)
     for case in candidates:
         case_ = normalize(case)
         value = _evaluate(case_, facts)
@@ -458,6 +521,21 @@ def _cases(e: Expr, facts: Facts, assumptions: Assumptions) -> list[Boolean]:
             continue
         result.append(case_)
     return result
+
+
+def _logarithm_bound(e: Expr) -> Optional[tuple[Expr, Expr, bool]]:
+    """``(u, exp(-m/k), k > 0)`` for ``e = k*log(u) + m`` with rational
+    numbers ``k`` and ``m``; ``None`` for another expression."""
+    logarithms = e.atoms(Log)
+    if len(logarithms) != 1:
+        return None
+    (node,) = logarithms
+    v = Dummy('v')
+    form = _linear(_replaced(e, {node: v}), v)
+    if form is None or not isinstance(node, Log):
+        return None
+    k, m = form
+    return as_expr(node.args[0]), exp(-m/k), k.is_positive is True
 
 
 def _with(case: Boolean, assumptions: Assumptions) -> list[BooleanLike]:
@@ -569,6 +647,8 @@ def _nonpositive_base(expr: Expr, x: Symbol, x0: Expr, facts: Facts) -> Optional
 
 def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, assumptions: Assumptions,
                  depth: int, engine: Optional[Engine] = None) -> Expr:
+    if depth > 0:
+        expr = _on_the_equations(expr, x, facts)
     if engine is None:
         # the limit of a function of a real variable; a sequence with a
         # negative base oscillates and is left to ``limit_seq``
@@ -931,6 +1011,14 @@ def _decide_sign(e: Expr, facts: Facts) -> Optional[Expr]:
         return Integer(-1)
     if _holds(eq(e, 0), facts):
         return Integer(0)
+    against = _logarithm_bound(e) if not isinstance(e, Log) else None
+    if against is not None and _holds(against[0] > 0, facts):
+        # (log(p) - 1 for 0 < p < E)
+        u, bound, rising = against
+        if _holds(u > bound, facts):
+            return Integer(1 if rising else -1)
+        if _holds(u < bound, facts):
+            return Integer(-1 if rising else 1)
     return _bounded_sign(e, facts)
 
 

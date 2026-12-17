@@ -1255,3 +1255,19 @@ def test_small_roots_are_not_taken_exactly() -> None:
     n = Symbol('n', positive=True, integer=True)
     assert number_near(Abs(sin(n)/n)**(1/n), n, Rational(700259, 7)) is None
     assert number_near(Abs(sin(n)/n)**2, n, Rational(700259, 7)) is not None
+
+
+def test_a_symbolic_power_hidden_in_the_leading_coefficient() -> None:
+    # the bug: x**p is exp(p*x) in Gruntz's algorithm, a coefficient of the powers of w = exp(-x), and the
+    # terms were ordered without it: (x + 1)**p - x**p + 5 was oo for every p > 0 (it is 5 for p < 1, 6 for
+    # p = 1), gamma(x + p)/gamma(x) - x**p was 0 (it is oo for p > 1)
+    import pytest
+    from sympy_extras.core.gruntz import gruntz
+    from sympy_extras.core.numbers import Rational, oo, pi
+    from sympy_extras.functions import exp, gamma
+    p, t = Symbol('p', positive=True), Symbol('t', positive=True)
+    for e in ((t + 1)**p - t**p + 5, t**p*(exp(1/t) - 1) + 5, gamma(t + p)/gamma(t) - t**p + 5):
+        with pytest.raises(NotImplementedError):
+            gruntz(e, t, oo)
+    for k, expected in ((Rational(1, 2), 5), (pi/4, 5), (5*pi/4, oo), (Rational(5, 2), oo)):
+        assert gruntz((t + 1)**k - t**k + 5, t, oo) == expected

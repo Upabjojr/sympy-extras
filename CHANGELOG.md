@@ -10,6 +10,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `integrals.definite.definite_integral` with real parameters: **repeated
+  complex poles under the square root of a quadratic** have real forms in
+  every region (`sqrt(b - t**2)/(t**2 + a)**2` over `(0, 1)`,
+  `1/((t**2 + a)**2*sqrt(t**2 + b))`, `t/((t**2 + t + a)**2*sqrt(t +
+  b))`): they were unevaluated or written with `I`. The square root of a
+  quadratic between ends with parameters is integrated in a real form at
+  once: the volume of a quarter of the unit ball takes 2 s and that of the
+  intersection of three cylinders 17 s, instead of minutes.
+
+- Limits at infinity of sums with `gamma` and `loggamma` and parameters,
+  by Stirling's series: `gamma(x + c)/gamma(x) - x**c` is `oo` for `c > 1`
+  and 0 for `c <= 1`. **It was 0 for every positive symbol `c`**, a wrong
+  value; the core `limit` now asks for the sign of `c - 1` there, and
+  `assumptions.limits.limit` gives the cases. Gruntz's algorithm no longer
+  orders a term `x**p` with a symbolic `p` by the other powers: `(x + 1)**p
+  - x**p + 5`, which was `oo` for every `p > 0`, is left unevaluated.
+
+- `integrals.indefinite`: rational functions whose coefficients contain
+  radicals are split over the number field of the radicals, without
+  Cardano's formulas (`1/(x**3 - 12*11**(1/3)*x/11 + 1)`, in half a second
+  instead of 41); `solvers.abel` solves `y*y' - y - x = 0` with it.
+
 - `concrete.summations.summation`: **the isolated values of the parameters
   at which the closed form is undefined have cases** (they were `nan`): the
   sum of `binomial(n, k)*z**k/(k + 1)` from 0 to `n` is 1 at `z = 0`, that
