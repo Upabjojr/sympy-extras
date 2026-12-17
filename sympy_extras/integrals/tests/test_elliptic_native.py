@@ -2,13 +2,14 @@
 objects of the core (the values against mpmath's quadrature)."""
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Optional, Sequence
 
 import mpmath
 
 from sympy_extras.core import Integer, Ne, Rational, S, Symbol, oo, pi, sqrt, true
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.logic import Boolean
 from sympy_extras.functions import elliptic_e, elliptic_f, elliptic_k, elliptic_pi, sin
 from sympy_extras.integrals._ellipticfractions import constant_field
 from sympy_extras.integrals.elliptic import (Reduction, SettledValue, elliptic_integral, legendre_reduction,
@@ -367,3 +368,49 @@ def test_points_at_which_a_value_is_not_defined() -> None:
     assert found.condition == Ne(r, sqrt(3) - 1) & Ne(r, S.Half + sqrt(3) / 2), found.condition
     beyond = elliptic_integral(sqrt(x**3 + r**3) / (x + 2)**3, x, 1, oo, r > 2)
     assert isinstance(beyond, SettledValue) and beyond.condition is true
+
+
+def test_pole_whose_image_is_beyond_the_other_end() -> None:
+    # the bug: no value for sqrt(x**3 - r**3)/(x + 1) over (r, 1) with 0 <
+    # r < 1 (nor for its definite integral over (0, 1)): the image of the
+    # end 1 changes its sign inside, and the one form which holds on both
+    # sides of 0 was refused as the integrand has a pole at infinity, the
+    # image -1, and the two parts of it at the root, the image 1, where
+    # these terms cancel
+    r = Symbol('r', positive=True)
+    for shift, n in ((1, 0), (2, 1), (-2, 0)):
+        found = elliptic_integral(sqrt(x**3 - r**3) * x**n / (x + shift), x, r, 1, r < 1)
+        assert found is not None, (shift, n)
+        for number in (Rational(1, 20), Rational(1, 3), Rational(3, 5), Rational(19, 20)):
+            c = number.p / number.q
+            _against(found.value.subs(r, number), lambda u: mpmath.sqrt(u**3 - c**3) * u**n / (u + shift), c, 1)
+
+
+def test_roots_with_a_square_root_of_the_parameter() -> None:
+    # the bug: no value when two real roots are conjugate over the field
+    # of the parameter (sqrt(r) and -sqrt(r), the roots of x**2 + r*x + 1
+    # for r < -2), which were not placed against the range: the root is
+    # the parameter now
+    r = Symbol('r', real=True)
+
+    def check(f: Expr, g: Callable[[mpmath.mpf, mpmath.mpf], mpmath.mpc], ends: tuple[int, int],
+              within: Sequence[Boolean], number: Rational, roots: list[float]) -> None:
+        found = elliptic_integral(f, x, ends[0], ends[1], within)
+        assert found is not None and found.condition is true, (f, within)
+        c = mpmath.mpf(number.p) / number.q
+        nodes = [ends[0]] + sorted(u for u in roots if ends[0] < u < ends[1]) + [ends[1]]
+        with mpmath.workdps(25):
+            expected = complex(mpmath.quad(lambda u: g(mpmath.mpc(u), c), nodes))
+        # (the quadrature next to the roots, floats here, has eight digits)
+        assert abs(_value(found.value.subs(r, number)) - expected) < 1e-7, (f, number)
+
+    for within, number in (([r > 0, r < 1], Rational(9, 10)), ([r > 1, r < 4], Integer(3)), ([r > 4], Integer(50))):
+        root = float(mpmath.sqrt(mpmath.mpf(number.p) / number.q))
+        check(sqrt(x * (x**2 - r)), lambda u, c: mpmath.sqrt(u * (u * u - c)), (1, 2), within, number, [root])
+    for within, number in (([r < Rational(-5, 2)], Integer(-30)), ([r > Rational(-5, 2), r < -2], Rational(-12, 5)),
+                           ([r > 2, r < Rational(5, 2)], Rational(21, 10)), ([r > Rational(5, 2)], Integer(24))):
+        c = float(number.p) / number.q
+        pair = [(-c - (c * c - 4)**0.5) / 2, (-c + (c * c - 4)**0.5) / 2]
+        check(x / (sqrt((x - 1) * (x**2 + r * x + 1)) * (x + 2)),
+              lambda u, c: u / (mpmath.sqrt((u - 1) * (u * u + c * u + 1)) * (u + 2)), (0, 2), within, number,
+              pair + [1])

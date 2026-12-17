@@ -1135,6 +1135,13 @@ class _ParameterCases(_Timed):
         self.classify()
         return all(state.divergent is True for state in self.states)
 
+    def _only_on_cuts(self) -> bool:
+        """Whether the integral diverges in every interval of the line
+        and converges at a cut: ``a/(t**2 + a*t)**2`` over ``(-1, 1)`` at
+        ``a = 0`` alone."""
+        return (all(state.divergent is True for state in self.states if state.cell.point is None)
+                and any(state.divergent is False for state in self.states))
+
     def guard(self) -> Optional[Boolean]:
         """The cells in which the integral does not diverge, as a
         condition on the parameter; ``None`` when a cell is not
@@ -1273,6 +1280,13 @@ class _ParameterCases(_Timed):
         lo, hi = _mpf(self.a), _mpf(self.b)
         if found is None or lo is None or hi is None:
             return None
+        # the zeros of the radicands above the line, where the line is
+        # cut too (singularities() lists the poles: the bug: sqrt(t +
+        # a)*exp(-a**2*t) over (0, oo) had no candidate for a < 0)
+        radicands = [node.base for node in g.atoms(Pow)
+                     if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q != 1
+                     and node.exp.p > 0 and node.base.has(self.x) and node.base.is_polynomial(self.x)]
+        found = found + [point for point in _formula_zeros(radicands, self.x) or [] if point not in found]
         placed: list[tuple[mpmath.mpf, Expr]] = []
         for point in found:
             with working_digits(20):
@@ -1791,7 +1805,7 @@ class _ParameterCases(_Timed):
         self.classify()
         intervals = [state for state in self.states if state.cell.point is None and state.divergent is False]
         points = [state for state in self.states if state.cell.point is not None and state.divergent is False]
-        if not intervals:
+        if not intervals and not (points and self._only_on_cuts()):
             return None
         first = self._legendre_first()
         for state in intervals:
@@ -1891,7 +1905,7 @@ class _ParameterCases(_Timed):
                     break
             else:
                 groups.append((state.value, [state.index]))
-        if not groups or all(state.value is None for state in intervals):
+        if not groups or (intervals and all(state.value is None for state in intervals)):
             # (nothing, or the cuts alone: the methods on the whole line
             # have the value under their own condition, or nothing has)
             return None
@@ -1999,9 +2013,17 @@ class _ParameterCases(_Timed):
                     if abs(mpmath.im(zero)) > mpmath.mpf('1e-25') * (1 + abs(zero)):
                         continue
                     real = mpmath.mpf(mpmath.re(zero))
-                    if any(abs(real - end) < mpmath.mpf('1e-20') * (1 + abs(real)) for end in (lo, hi)
-                           if mpmath.isfinite(end)):
-                        return None
+                    near = [end for end, number in ((self.a, lo), (self.b, hi)) if mpmath.isfinite(number)
+                            and abs(real - number) < mpmath.mpf('1e-20') * (1 + abs(real))]
+                    if near:
+                        # (a zero at the end for every value of the
+                        # parameter: the bug: sqrt((t - 1)*(t**2 + a*t +
+                        # 1))/(t + 2)**2 over (0, 1) had no value at the
+                        # exceptional points 1 and -1)
+                        if expand(_subs(u, self.x, near[0])) != 0:
+                            return None
+                        points.append(near[0])
+                        continue
                     points.append(_number_of(mpmath.mpc(real)))
         return _points_in_range(points, self.a, self.b)
 
@@ -2193,7 +2215,7 @@ def _parameter_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpti
 # The cases of several real parameters
 
 #: the walls of the space of the parameters on which the integral is computed
-_MAX_WALLS: Final = 4
+_MAX_WALLS: int = 4
 
 #: the most real parameters whose space is decomposed
 _MAX_PARAMETERS: Final = 3
@@ -2752,6 +2774,10 @@ class _ParameterRegions(_Timed):
                 if self.agrees(state, value):
                     state.value = value
 
+    def _wall_equation(self, wall: tuple[Symbol, Expr]) -> Boolean:
+        return eq(self.back.get(wall[0], wall[0]),
+                  _xr(wall[1], {other: self.back.get(other, other) for other in self.space.parameters}))
+
     def _walls(self, valued: set[tuple[int, ...]],
                covered: Sequence[tuple[Symbol, Expr]]) -> list[tuple[Expr, Boolean]]:
         """The integral on the walls on which a parameter is a
@@ -2778,11 +2804,14 @@ class _ParameterRegions(_Timed):
             # (0, Eq(p, q)) once its wall p = q was among those which
             # are computed: the assumption on the wall, q < q, is not
             # written false for symbols which are not declared real)
-            on_wall = eq(self.back.get(wall[0], wall[0]),
-                         _xr(wall[1], {other: self.back.get(other, other) for other in self.space.parameters}))
-            return ask(on_wall, self.assumptions) is False
+            return ask(self._wall_equation(wall), self.assumptions) is False
 
         walls = [wall for wall in self.space.linear_walls() if wall not in covered and not excluded(wall)]
+        for wall in sorted(walls, key=between_values)[_MAX_WALLS:]:
+            # (the walls between two regions with a value which are not
+            # computed, named: the conditions of the cases leave them out)
+            if between_values(wall) == 0:
+                self.open_cells.append(self._wall_equation(wall))
         for q, g in sorted(walls, key=between_values)[:_MAX_WALLS]:
             p = self.back.get(q, q)
             at = _xr(g, {other: self.back.get(other, other) for other in self.space.parameters})
@@ -2800,6 +2829,8 @@ class _ParameterRegions(_Timed):
                                                  [statement for statement in under if statement is not true]),
                             None if timeout is None else timeout / 2, native=True)
             if value is None or value.condition is false:
+                if value is None and between_values((q, g)) == 0:
+                    self.open_cells.append(self._wall_equation((q, g)))
                 continue
             # the cases of the wall are cases of the space, in their order
             # (a branch which gives no value keeps the points of its
@@ -2807,7 +2838,7 @@ class _ParameterRegions(_Timed):
             blocked: list[Boolean] = []
             if not isinstance(value.value, Piecewise):
                 if _gives_a_value(value.value) and not value.value.has(-oo):
-                    found.append((value.value, and_(eq(p, at), value.condition)))
+                    found.append((value.value, _with_equation(eq(p, at), value.condition)))
                 continue
             whole = value.condition
             disjuncts = list(whole.args) if isinstance(whole, Or) else [whole]
@@ -2821,7 +2852,7 @@ class _ParameterRegions(_Timed):
                     # is one of its cases)
                     parts.append(whole)
                 parts.extend(not_(c) for c in blocked)
-                found.append((branch, and_(*parts)))
+                found.append((branch, _with_equation(parts[0], and_(*parts[1:]))))
         return found
 
     def complete(self, generic: Callable[[], Optional[ConditionalValue]]) -> Optional[ConditionalValue]:
@@ -2893,6 +2924,14 @@ class _ParameterRegions(_Timed):
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+
+def _with_equation(equation: Boolean, condition: Boolean) -> Boolean:
+    """``equation & condition`` without the conjuncts of the condition
+    which are disjunctions with the equation itself (``Eq(a, b) & (Eq(a,
+    b) | (b > 0))``, which the canonical form of a union makes)."""
+    return and_(equation, *[to_boolean(part) for part in And.make_args(condition)
+                            if not (isinstance(part, Or) and equation in part.args)])
 
 
 def _real_form(value: Expr, values: Mapping[Symbol, Expr]) -> bool:
@@ -3617,10 +3656,10 @@ def _limit_at(F: Expr, x: Symbol, point: Expr, sign_: int, direction: str, assum
 
 def _decays_slowly(g: Expr, x: Symbol, direction: int) -> bool:
     """Whether ``|g(x)| * |x|`` does not shrink as ``x`` grows in the
-    ``direction`` (``g`` free of parameters, algebraic or logarithmic at
-    infinity): ``g`` decays no faster than ``1/x``, and is not
-    integrable there."""
-    sizes: list[float] = []
+    ``direction`` (``g`` free of parameters, algebraic, logarithmic or
+    exponential at infinity): ``g`` decays no faster than ``1/x``, and is
+    not integrable there."""
+    sizes: list[mpmath.mpf] = []
     for k in (3, 5, 7):
         try:
             with working_digits(30):
@@ -3629,11 +3668,9 @@ def _decays_slowly(g: Expr, x: Symbol, direction: int) -> bool:
             return False
         if value is None or not mpmath.isfinite(value):
             return False
-        try:
-            sizes.append(abs(complex(value)) * 10.0**k)
-        except (TypeError, ValueError, OverflowError):
-            return False
-    return sizes[0] > 0 and sizes[1] >= 0.9 * sizes[0] and sizes[2] >= 0.9 * sizes[1]
+        # (not a float: an exponential is beyond them)
+        sizes.append(abs(value) * 10**k)
+    return bool(sizes[0] > 0 and sizes[1] >= 0.9 * sizes[0] and sizes[2] >= 0.9 * sizes[1])
 
 
 def _value_branches(value: Expr) -> list[Expr]:
@@ -4376,7 +4413,36 @@ def _agrees(value: Expr, expected: complex, values: dict[Symbol, Expr]) -> Optio
         ours = complex(computed)
     except (TypeError, ValueError, OverflowError):
         return None
-    return abs(ours - expected) <= 1e-6 * (1 + abs(expected))
+    if abs(ours - expected) <= 1e-6 * (1 + abs(expected)):
+        return True
+    return _refuted_for_good(_xr(value, values), computed, expected)
+
+
+def _refuted_for_good(value: Expr, computed: mpmath.mpc, expected: complex) -> Optional[bool]:
+    """The verdict on a constant ``value`` whose number ``computed`` is
+    not the ``expected`` one: ``False`` when the number has its digits,
+    and the one of a much higher precision where the terms cancel beyond
+    the precision of the first (the bug: ``exp(a**3)*(1 - erf(a**(3/2)))``
+    at ``a = 11``, where the error function is 1 but for the 579th digit,
+    was an exact 0, and the value of ``sqrt(t + a)*exp(-a**2*t)`` over
+    ``(0, oo)`` was refuted); ``None`` when that one has no digits
+    either."""
+    if value == 0:
+        return False
+
+    def same(u: mpmath.mpc, v: mpmath.mpc) -> bool:
+        return u != 0 and bool(abs(u - v) <= mpmath.ldexp(abs(u), -30))
+
+    again = numeric_value(value, 150)
+    if again is None or same(again, computed):
+        return False
+    first, second = numeric_value(value, 4000), numeric_value(value, 6000)
+    if first is None or second is None or not same(first, second):
+        return None
+    try:
+        return abs(complex(second) - expected) <= 1e-6 * (1 + abs(expected))
+    except OverflowError:
+        return False
 
 
 def _branch_regions(value: Expr, parameters: Sequence[Symbol]) -> list[Boolean]:

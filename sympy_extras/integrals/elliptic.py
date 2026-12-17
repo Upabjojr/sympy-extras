@@ -227,7 +227,7 @@ from sympy_extras.functions.special.elliptic_integrals import (EllipticE, Ellipt
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import Poly, cancel, resultant, sqf_list
+from sympy_extras.polys.polytools import Poly, cancel, factor, resultant, sqf_list
 from sympy_extras.polys.rootisolation import dup_count_real_roots
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
@@ -1573,7 +1573,7 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     finally:
         _EXCEPTIONAL.remove(collector)
     if found is None:
-        return None
+        return _by_a_quadratic_root(f_, x, a_, b_, assumptions)
     # the isolated values of the parameter at which a quantity of the
     # reduction is not defined (a pole of the integrand sent to
     # infinity by the substitution): the value holds off them
@@ -1777,6 +1777,107 @@ def _by_signs(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions) ->
             return None
         total = total + phase * value.value
     return ConditionalValue(constant * total)
+
+
+def _by_a_quadratic_root(f: Expr, x: Symbol, a: Expr, b: Expr,
+                         assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """``Integral(f, (x, a, b))`` with one parameter ``r`` in an interval
+    on which a factor ``A(x) + r*B(x)`` of the radicand, quadratic in
+    ``x``, has two real roots: in the one ``rho`` of them as the
+    parameter, ``r = -A(rho)/B(rho)``, the other root and the
+    coefficients are rational functions, where the roots in ``r`` have a
+    square root which the reductions do not compare (the bugs:
+    ``sqrt(x*(x**2 - r))`` over ``(1, 2)`` and ``x/(sqrt((x - 1)*(x**2 +
+    r*x + 1))*(x + 2))`` over ``(0, 2)`` for ``r < -2`` had no value).
+    ``r`` is a monotone function of ``rho`` there (two values of ``rho``
+    of one ``r`` are the two roots), so that the interval of ``rho`` has
+    the images of the ends, which must be rational or infinite."""
+    if a.free_symbols or b.free_symbols:
+        return None
+    parameters = f.free_symbols - {x}
+    if len(parameters) != 1:
+        return None
+    (r,) = parameters
+    if not isinstance(r, Symbol) or isinstance(r, Dummy) and r in _FUNCTION_VALUES:
+        return None
+    interval = _interval_of(r, assumptions)
+    found = radicand(f.as_independent(x, as_Add=False)[1], x)
+    if interval is None or found is None:
+        return None
+    _, below, above, _ = interval
+    factored = _factor_list(found[1], x)
+    if factored is None:
+        return None
+    for factor_, _ in factored[1]:
+        if _degree(factor_, x) != 2 or not factor_.has(r):
+            continue
+        A = _expr(factor_.subs(r, 0))
+        B = _expr(expand(factor_.subs(r, 1) - A))
+        if B == 0 or expand(factor_ - A - r * B) != 0:
+            continue
+        solutions = _low_degree_roots(factor_, x)
+        discriminant = _discriminant(factor_, x)
+        leading = _expr(Poly(factor_, x).LC())
+        if solutions is None or len(solutions) != 2 or _ask(discriminant > 0, assumptions) is not True \
+                or (leading.has(r) and _ask(leading > 0, assumptions) is None):
+            continue
+        for root_ in solutions:
+            ends = [_rational_limit(root_, r, below, '+'), _rational_limit(root_, r, above, '-')]
+            lower, upper = ends[0], ends[1]
+            if lower is None or upper is None or lower == upper:
+                continue
+            if lower == oo or upper == -oo or (lower != -oo and upper != oo and lower > upper):
+                lower, upper = upper, lower
+            rho = Dummy('rho', positive=True) if lower != -oo and lower >= 0 else \
+                Dummy('rho', negative=True) if upper != oo and upper <= 0 else Dummy('rho', real=True)
+            image = cancel(-A.subs(x, rho) / B.subs(x, rho))
+            g = _with_factored_radicands(f, x, {r: image})
+            facts: list[Boolean] = [rho > lower] if lower != -oo else []
+            if upper != oo:
+                facts.append(rho < upper)
+            value = elliptic_integral(g, x, a, b, facts)
+            if value is None:
+                continue
+            conditions: list[Boolean] = []
+            for part in And.make_args(value.condition):
+                if part is true:
+                    continue
+                if not isinstance(part, Ne) or part.lhs != rho or part.rhs.free_symbols:
+                    return None
+                conditions.append(Ne(r, radsimp(expand(image.subs(rho, part.rhs)))))
+            return ConditionalValue(_expr(value.value._xreplace_evaluated({rho: root_})), and_(*conditions))
+    return None
+
+
+def _discriminant(quadratic: Expr, x: Symbol) -> Expr:
+    c2, c1, c0 = (_expr(c) for c in Poly(quadratic, x).all_coeffs())
+    return _expr(expand(c1**2 - 4 * c2 * c0))
+
+
+def _rational_limit(root_: Expr, r: Symbol, end: Optional[Fraction], direction: str) -> Optional[Expr]:
+    """The limit of a root at an end of the interval of the parameter
+    (``None``: an infinite one, the lower one from the ``direction``
+    ``'+'``), when it is rational or infinite."""
+    from .antiderivative import one_sided_limit
+    point: Expr
+    if end is None:
+        point = -oo if direction == '+' else oo
+    else:
+        point = Rational(end.numerator, end.denominator)
+    value = attempt(lambda: one_sided_limit(root_, r, point, direction), _budget(), native=True)
+    return value if isinstance(value, Rational) or value in (oo, -oo) else None
+
+
+def _with_factored_radicands(f: Expr, x: Symbol, rule: dict[Symbol, Expr]) -> Expr:
+    """``f`` with the parameters replaced, the polynomials under its
+    square roots written as products (equal ones: no root changes)."""
+    result: Expr = Integer(1)
+    for factor_ in Mul.make_args(f):
+        replaced = _expr(factor_.subs(rule))
+        if isinstance(factor_, Pow) and factor_.has(x) and isinstance(factor_.exp, Rational) and factor_.exp.q == 2:
+            replaced = pow(factor(cancel(_expr(factor_.base.subs(rule)))), factor_.exp)
+        result = result * replaced
+    return result
 
 
 def _reduce(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, depth: int) -> Optional[ConditionalValue]:
@@ -2542,17 +2643,20 @@ class _CosineParts:
         is. On the way from ``theta = 0`` the point ``s`` leaves ``0`` and
         may pass through ``1`` and come back: no pole of a part may lie
         in ``(0, 1]`` unless ``G`` is regular on the range (the finite
-        parts then, on either side of the pole), nor at ``s = 0`` when an
-        end is ``1`` or ``-1`` (``None`` then)."""
+        parts then, on either side of the pole). At ``s = 0`` there may be
+        one, where ``G`` has a pole at the one of ``1`` and ``-1`` which is
+        not an end (the bug: ``sqrt(x**3 - r**3)/(x + 1)`` over ``(r, 1)``
+        had no value for ``0 < r < 1``)."""
         field = self.field
         regular = self.regular()
         total: Expr = Integer(0)
         for tau, weight in ((t0, 1), (t1, -1)):
             at_end = tau == -1
-            if (at_end or tau == 1) and (field.has_pole(self.Q_e, Integer(0)) is not False
-                                         or field.has_pole(self.Q_o, Integer(0)) is not False):
-                return None
             if tau == 1:
+                # (with a pole of the parts at s = 0, the mirror image of
+                # one of G at the other end t = -1, the regularised
+                # antiderivatives, odd in theta, whose singular terms
+                # cancel: 0 too)
                 continue
             point: Expr = Integer(0) if at_end else field.normal(cancel(1 - tau**2))
             if self.Q_e != 0:

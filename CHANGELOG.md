@@ -4160,6 +4160,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`definite_integral` has the cases of a real parameter for integrands
+  with exponentials**: `exp(-a*t)/sqrt(t)` over `(0, 3)` had a value for
+  `a >= 0` alone, `sqrt(t + a)*exp(-a**2*t)` over `(0, 3)` and
+  `exp(-a**2*t)/sqrt(t)` over `(1, 2)` none. The line of the parameter is
+  cut where the leading coefficient of an exponent vanishes, and the
+  antiderivatives of a half-integer power times an exponential are error
+  functions where the sign of the coefficient is known.
+- Square roots of a cubic or quartic with a quadratic factor whose two
+  real roots have a square root of the parameter (`sqrt(t*(t**2 - a))`,
+  `sqrt((t - 1)*(t**2 + a*t + 1))/(t + 2)**2` for `a < -2` and `a > 2`)
+  are reduced to Legendre's integrals in the root as the parameter;
+  `sqrt(t**3 - a)/(t + 1)` over `(0, 1)` has its value for `0 < a < 1`.
+- The check of a value against the quadrature does not refute one whose
+  terms cancel beyond the working precision (`exp(a**3)*(1 -
+  erf(a**(3/2)))` at `a = 11` was an exact 0).
+- No case of a definite integral under a contradiction (`(a > 0) & (a <
+  0)` for `exp(-a*t)*log(t)` over the line), a condition on `arg(1/a)`
+  is one on the sign of a real `a`, an integral which converges at an
+  isolated value alone has that case (`a/(t**2 + a*t)**2` over `(-1, 1)`
+  at `a = 0`), and the walls `a = b` between two regions with a value
+  which are not computed are named cases with the unevaluated integral.
 - **`sqrt(t**3 + t + a)/(t + 3)**3` over `(0, oo)` has its value for `a
   < 0`**, which was a named case with the unevaluated integral: on the
   principal branch, `I` times the integral of the root of the opposite

@@ -299,6 +299,19 @@ def _power_exponential_raw(v: Expr, a: Expr, n: Expr, x: Symbol, assumptions: As
         return x**v * exp(a * x**2) / v - 2 * a * higher / v
     negative = ask(a < 0, assumptions)
     positive = ask(a > 0, assumptions)
+    if n == 1 and isinstance(v, Rational) and v.q == 2 and (negative is True or positive is True):
+        # a half-integer power: in sqrt(x) the Gaussian of the case n = 2
+        if v == S.Half:
+            if negative is True:
+                return sqrt(pi) * erf(sqrt(-a) * sqrt(x)) / sqrt(-a)
+            return sqrt(pi) * erfi(sqrt(a) * sqrt(x)) / sqrt(a)
+        step = 1 if v > 0 else -1
+        next_ = _power_exponential_raw(v - step, a, n, x, assumptions)
+        if next_ is None:
+            return None
+        if step == 1:
+            return x**(v - 1) * exp(a * x) / a - (v - 1) * next_ / a
+        return x**v * exp(a * x) / v - a * next_ / v
     # the incomplete gamma form is real where -a*x**n > 0: for every x when n is
     # even, for x > 0 otherwise (x*exp(-x**3) at x < -1 needs the confluent form)
     real_everywhere = (isinstance(n, Integer) and int(n) % 2 == 0) or ask(x > 0, assumptions) is True

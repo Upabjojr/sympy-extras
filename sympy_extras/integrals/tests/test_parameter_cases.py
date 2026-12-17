@@ -12,11 +12,11 @@ from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import and_, or_, true
-from sympy_extras.core.relational import eq
-from sympy_extras.functions import Piecewise, atan, exp, log
-from sympy_extras.integrals.conditions import ConditionalValue
-from sympy_extras.integrals.definite import (_Integrator, _parameter_cases, _parametric_polynomial_zeros, _pole_guard,
-                                             _quadrature, _refuted, definite_integral, verify_numerically)
+from sympy_extras.core.relational import Ne, eq
+from sympy_extras.functions import Abs, Piecewise, arg, atan, erf, exp, log
+from sympy_extras.integrals.conditions import ConditionalValue, decide
+from sympy_extras.integrals.definite import (_agrees, _Integrator, _parameter_cases, _parametric_polynomial_zeros,
+                                             _pole_guard, _quadrature, _refuted, definite_integral, verify_numerically)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
 
@@ -106,8 +106,13 @@ def test_line_of_the_parameter() -> None:
     line = parameter_line(1 / (x**2 - a), x, zero, one, a, [a > Rational(1, 2)])
     assert line is not None and line.cuts == [zero, Rational(1, 2), one]
     # nothing for an integrand which is not built from polynomials by
-    # powers and logarithms, or whose exponents have the parameter
-    assert parameter_line(exp(-a * x) / (x**2 + 1), x, zero, oo, a, []) is None
+    # powers, logarithms and exponentials above the line, or whose
+    # exponents have the parameter
+    assert parameter_line(exp(-x) / (exp(x) + a), x, zero, oo, a, []) is None
+    # the cut of an exponential is where it changes from a decaying one
+    # to a growing one
+    line = parameter_line(exp(-a * x) / (x**2 + 1), x, zero, oo, a, [])
+    assert line is not None and line.cuts == [zero]
     assert parameter_line(x**a, x, zero, one, a, []) is None
     assert singular_polynomials(exp(-a * x), x) is None
     line = parameter_line(1 / (x**2 - a * x + 1), x, zero, one, a, [])
@@ -594,3 +599,94 @@ def test_rational_functions_by_their_partial_fractions() -> None:
     _check(value, lambda u, c: (u + 1)/((u**2 + 1)*(u + c + 1)), (0, 3),
            [Integer(-40), Integer(-5), Rational(-41, 10), Rational(-9, 10), Rational(-1, 2), Integer(0), Rational(1, 10),
             Integer(1), Integer(30)], [Integer(-4), Integer(-2), Integer(-1)])
+
+
+def test_exponentials_have_the_cells_of_their_parameter() -> None:
+    # the bugs: exp(-a*t)/sqrt(t) over (0, 3) had the value for a > 0 and a
+    # = 0 alone, sqrt(t + a)*exp(-a**2*t) over (0, 3), and exp(-a**2*t)/sqrt(t)
+    # over (1, 2) none: an integrand with an exponential had no line of
+    # the parameter, and no antiderivative in error functions
+    value = definite_integral(exp(-a*t)/sqrt(t), (t, 0, 3))
+    _check(value, lambda u, c: mpmath.exp(-c*u)/mpmath.sqrt(u), (0, 3),
+           [Integer(-7), Rational(-1, 5), Integer(0), Rational(1, 5), Integer(7)], [])
+    value = definite_integral(exp(-a**2*t)/sqrt(t), (t, 1, 2))
+    _check(value, lambda u, c: mpmath.exp(-c*c*u)/mpmath.sqrt(u), (1, 2),
+           [Integer(-3), Rational(-1, 5), Integer(0), Rational(1, 5), Integer(3)], [])
+    value = definite_integral(exp(a*t)/sqrt(t + a), (t, 0, oo))
+    _check(value, lambda u, c: mpmath.exp(c*u)/mpmath.sqrt(mpmath.mpc(u + c)), (0, mpmath.inf),
+           [Integer(-3), Rational(-1, 2)], [Integer(0), Integer(1)], lambda c: -c)
+
+
+def test_radicand_negative_next_to_an_end_under_an_exponential() -> None:
+    # the bugs: the value for a > 0, exp(a**3)*(1 - erf(a**(3/2))) and an
+    # algebraic term, was refuted at the sample a = 11, where the error
+    # function is 1 but for the 579th digit (an exact 0 at the working
+    # precision); and there was no candidate for a < 0, where the branch
+    # point -a lies inside the range
+    value = definite_integral(sqrt(t + a)*exp(-a**2*t), (t, 0, oo))
+    assert isinstance(value, Piecewise)
+    assert {a < 0, a > 0} <= {pair.cond for pair in value.args}
+    assert not any(isinstance(pair.expr, Integral) for pair in value.args[:-1])
+    _check(value, lambda u, c: mpmath.sqrt(mpmath.mpc(u + c))*mpmath.exp(-c*c*u), (0, mpmath.inf),
+           [Integer(-3), Rational(-1, 2), Rational(1, 2), Integer(3)], [], lambda c: -c)
+    assert _agrees(exp(a**3)*(1 - erf(a**Rational(3, 2))), 0.0154587026, {a: Integer(11)}) is True
+    assert _agrees(exp(a**3)*(1 - erf(a**Rational(3, 2))), 0.0165, {a: Integer(11)}) is False
+
+
+def test_an_integral_which_converges_at_a_cut_alone() -> None:
+    # the bug: a/(t**2 + a*t)**2 over (-1, 1) diverges for every a but 0,
+    # where the integrand is 0, and came back without that case
+    f = a/(t**2 + a*t)**2
+    assert definite_integral(f, (t, -1, 1)) == Piecewise((0, eq(a, 0)), (Integral(f, t, Integer(-1), Integer(1)), true))
+
+
+def test_no_case_under_a_contradiction() -> None:
+    # the bug: exp(-a*t)*log(t) over (-oo, oo), which diverges for every
+    # a, had a value for (a > 0) & (a < 0)
+    b = Symbol('b', real=True)
+    assert decide((a > 0) & (a < 0), None) is None
+    assert decide((a > 0) & (b > a) & (b < 0), None) is None
+    assert definite_integral(exp(-a*t)*log(t), (t, -oo, oo)) == Integral(exp(-a*t)*log(t), t, -oo, oo)
+    # (and Abs(arg(1/a)) < pi was left as it is for a real a)
+    assert decide(Abs(arg(1/a)) < pi, None) == (a > 0)
+
+
+def test_walls_without_a_value_are_named() -> None:
+    # the bug: the conditions of the cases of two parameters leave out the
+    # walls (Ne(a, b) here), and the ones beyond the number which is
+    # computed had no case which said so
+    from sympy_extras.core.cache import clear_cache
+    from sympy_extras.integrals import definite
+    b = Symbol('b', real=True)
+    f = 1/((t + a)**2*(t + b))
+    most = definite._MAX_WALLS
+    clear_cache()
+    definite._MAX_WALLS = 0
+    try:
+        value = definite_integral(f, (t, 0, 1))
+    finally:
+        definite._MAX_WALLS = most
+        clear_cache()
+    assert isinstance(value, Piecewise) and value.has(Ne)
+    by_condition = {pair.cond: pair.expr for pair in value.args}
+    assert by_condition.get(eq(a, b)) == Integral(f, t, Integer(0), Integer(1)), by_condition.keys()
+
+
+def test_square_root_of_a_cubic_with_a_quadratic_factor() -> None:
+    # the bugs: no value for a < -2 and a > 2, where the quadratic factor
+    # has two real roots, nor, over (0, 1), at the points -1 and 1 at
+    # which the value for -2 < a < 2 does not hold (the root 1 of the
+    # radicand is the end there)
+    def kernel(u: mpmath.mpf, c: mpmath.mpf) -> mpmath.mpc:
+        return mpmath.sqrt(mpmath.mpc((u - 1)*(u*u + c*u + 1)))/(u + 2)**2
+
+    value = definite_integral(sqrt((t - 1)*(t**2 + a*t + 1))/(t + 2)**2, (t, 0, 1))
+    assert isinstance(value, Piecewise)
+    assert not any(isinstance(pair.expr, Integral) for pair in value.args[:-1])
+
+    def root(c: mpmath.mpf) -> mpmath.mpf:
+        return (-c - mpmath.sqrt(c*c - 4))/2 if c < -2 else mpmath.mpf(0)
+
+    _check(value, kernel, (0, 1),
+           [Integer(-10), Rational(-5, 2), Rational(-21, 10), Integer(-2), Rational(-3, 2), Integer(-1), Rational(1, 2),
+            Integer(1), Integer(2), Rational(9, 4), Rational(5, 2), Integer(8)], [], root)

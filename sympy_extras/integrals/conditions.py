@@ -192,6 +192,10 @@ def decide(condition: Boolean, assumptions: Assumptions) -> Optional[Boolean]:
             return None
         if verdict is None:
             remaining.append(part_)
+    if len(remaining) > 1 and ask(and_(*remaining), assumptions) is False:
+        # (each can hold, all of them together cannot: the bug:
+        # exp(-a*t)*log(t) over (-oo, oo) had a value for (a > 0) & (a < 0))
+        return None
     return and_(*remaining)
 
 
@@ -299,6 +303,8 @@ def real_form(condition: Boolean, assumptions: Assumptions) -> Boolean:
     >>> a = symbols('a')
     >>> real_form(Abs(arg(a)) < pi/2, element(a, Reals)), real_form(Abs(arg(a)) < 2*pi, None)
     (a > 0, True)
+    >>> real_form(Abs(arg(1/a)) < pi, element(a, Reals))
+    a > 0
     """
     if not (isinstance(condition, (Lt, Le)) and isinstance(condition.lhs, Abs)
             and isinstance(condition.lhs.args[0], Arg)):
@@ -307,6 +313,10 @@ def real_form(condition: Boolean, assumptions: Assumptions) -> Boolean:
     if not isinstance(inner, Expr):
         return condition
     e = inner
+    if (isinstance(e, Pow) and isinstance(e.exp, Integer) and e.exp.p < 0 and e.exp.p % 2
+            and _is_real(e.base, assumptions)):
+        # (1/a has the sign of a, and is not known real at a = 0)
+        e = e.base
     bound = condition.rhs
     if bound == 0:
         # |arg e| <= 0: the argument is zero, e is positive (the bug: the
