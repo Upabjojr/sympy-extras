@@ -60,17 +60,18 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, and_, or_, true
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import Integer, Rational, oo
-from sympy_extras.core.power import Pow
+from sympy_extras.core.function import expand
+from sympy_extras.core.numbers import Exp1, Integer, Rational, oo
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import Poly
+from sympy_extras.polys.polytools import Poly, cancel
 
-__all__ = ['Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
+__all__ = ['exponential_end', 'Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
            'merged_condition']
 
 #: the cuts beyond which the line is not built
@@ -356,6 +357,44 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
     return cuts, [factor.as_expr() for factor in critical if factor.as_expr().has(x)]
 
 
+def exponential_end(end: Expr) -> bool:
+    """Whether an end of the range is ``exp(q)`` for a rational ``q``
+    which is not 0, a transcendental number (Lindemann), so that a
+    polynomial in the parameter with such coefficients has no rational
+    factor which its form does not show.
+
+    >>> from sympy_extras.core import Integer
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.parameterline import exponential_end
+    >>> exponential_end(exp(Integer(2))), exponential_end(Integer(2))
+    (True, False)
+    """
+    return isinstance(end, Exp1) or (isinstance(end, Exp) and isinstance(end.args[0], Rational))
+
+
+def _roots_at_exponential_end(e: Expr, p: Symbol) -> Optional[list[Expr]]:
+    """The real roots in ``p`` of a polynomial of degree one or two
+    whose coefficients are rational functions of an exponential of a
+    number; ``None`` for another one."""
+    if e.free_symbols - {p} or not e.is_polynomial(p):
+        return None
+    coefficients: list[Expr] = [S.Zero, S.Zero, S.Zero]
+    for term in Add.make_args(expand(e)):
+        c, power = term.as_independent(p, as_Add=False)
+        n = 0 if power == 1 else 1 if power == p else 2 if power == p**2 else 3
+        if n == 3:
+            return None
+        coefficients[n] = coefficients[n] + c
+    c0, c1, c2 = coefficients
+    if c2 == 0:
+        return None if c1 == 0 else [cancel(-c0 / c1)]
+    middle, square = cancel(-c1 / (2 * c2)), cancel((c1**2 - 4 * c0 * c2) / (4 * c2**2))
+    number = _float(square)
+    if number is None or abs(number) < Fraction(1, 10**20):
+        return None
+    return [middle - sqrt(square), middle + sqrt(square)] if number > 0 else []
+
+
 def _statement_polynomials(statements: Sequence[Boolean], p: Symbol) -> Optional[list[Expr]]:
     """The differences of the sides of the relations on ``p`` among the
     statements (the assumptions), whose roots bound the regions where
@@ -433,7 +472,7 @@ def parameter_line(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol,
                    statements: Sequence[Boolean]) -> Optional[ParameterLine]:
     """The line of the real parameter ``p`` of ``Integral(f, (x, a, b))``
     cut where a singularity of ``f`` enters or leaves the range ``(a,
-    b)`` (numbers or infinities), where two of them meet or one goes to
+    b)`` (rational numbers, exponentials of them or infinities), where two of them meet or one goes to
     infinity, and at the bounds of the polynomial ``statements`` on ``p``
     (the assumptions, so that each holds in the whole of a cell or
     nowhere in it); ``None`` when ``f`` is not built from polynomials in
@@ -455,19 +494,26 @@ def parameter_line(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol,
     if (a.free_symbols | b.free_symbols) or not f.has(p) or f.free_symbols - {x, p}:
         return None
     for end in (a, b):
-        if end != oo and end != -oo and not isinstance(end, Rational):
+        if end != oo and end != -oo and not isinstance(end, Rational) and not exponential_end(end):
             return None
     found = _cut_polynomials(f, x, a, b, p)
     bounds = _statement_polynomials(statements, p)
     if found is None or bounds is None:
         return None
     product: Optional[Poly] = None
+    at_exponentials: list[Expr] = []
     for e in found[0] + bounds:
         if not e.has(p):
             continue
         poly = _univariate(e, p)
         if poly is None:
-            return None
+            if not e.atoms(Exp1, Exp):
+                return None
+            special = _roots_at_exponential_end(e, p)
+            if special is None:
+                return None
+            at_exponentials.extend(root for root in special if root not in at_exponentials)
+            continue
         product = poly if product is None else product * poly
     cuts: list[Expr] = []
     if product is not None:
@@ -478,6 +524,14 @@ def parameter_line(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol,
         except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
             return None
         cuts = [c for i, c in enumerate(cuts) if c not in cuts[:i]]
+    if at_exponentials:
+        placed: list[tuple[Fraction, Expr]] = []
+        for c in cuts + at_exponentials:
+            value = Fraction(c.p, c.q) if isinstance(c, Rational) else _float(c)
+            if value is None:
+                return None
+            placed.append((value, c))
+        cuts = [c for _, c in sorted(placed, key=lambda item: item[0])]
     if len(cuts) > _MAX_CUTS:
         return None
     numbers: list[Fraction] = []

@@ -142,3 +142,19 @@ def test_hurwitz_zeta_at_infinity() -> None:
               x*(x*zeta(2, x) - 1), x**2*zeta(3, 2*x + 1)):
         value = numeric_value(limit(e, x, oo) - e.subs(x, Integer(20000)), 100)
         assert value is not None and abs(value) < mpmath.mpf(10)**-3, e
+
+
+def test_lerchphi_of_order_one_at_roots_of_unity() -> None:
+    # the bug (SymPy 1.14 has it too): the expansion at z = -1, I, -I was
+    # a sum of infinite zeta(1, a), nan; their poles cancel
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.function import expand_func
+    from sympy_extras.functions import lerchphi
+    shift = Symbol('shift')
+    for z, at in ((Integer(-1), mpmath.mpc(-1)), (I, mpmath.mpc(0, 1)), (-I, mpmath.mpc(0, -1))):
+        expanded = expand_func(lerchphi(z, 1, shift))
+        for point in (Rational(1, 3), Rational(-5, 7), Rational(9, 4)):
+            found = numeric_value(expanded.subs(shift, point), 60)
+            assert found is not None, expanded
+            assert abs(complex(found) - complex(mpmath.lerchphi(at, 1, mpmath.mpf(point.p) / point.q))) < 1e-12

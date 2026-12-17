@@ -87,7 +87,7 @@ from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Integer, pi
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import lt
+from sympy_extras.core.relational import Relational, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, PolarLift, PrincipalBranch, Re, re, unpolarify
@@ -155,9 +155,18 @@ def evaluate_quotient(quotient: GammaQuotient, point: Expr) -> Optional[Expr]:
     return found
 
 
+#: the relations of a condition beyond which it is not given to the solvers
+_FACT_RELATIONS: Final = 8
+
+
 def _facts(assumptions: Assumptions, condition: Boolean) -> list[Boolean]:
-    """The condition and the assumptions as a list of statements."""
-    facts: list[Boolean] = [] if isinstance(condition, BooleanTrue) else [condition]
+    """The condition and the assumptions as a list of statements. A
+    condition of more than ``_FACT_RELATIONS`` relations, the union of
+    many regions of the parameters, settles no sign and is left out (the
+    bug: the cases of ``t*sqrt((a + t)*(t + 1))/(b + t)`` over ``(1, 2)``
+    ran out of memory in the normal form of one)."""
+    large = len(condition.atoms(Relational)) > _FACT_RELATIONS
+    facts: list[Boolean] = [] if isinstance(condition, BooleanTrue) or large else [condition]
     if isinstance(assumptions, (Basic, bool)):
         facts.append(to_boolean(assumptions))
     elif assumptions is not None:
@@ -275,7 +284,10 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
         result = factored
     facts = _facts(assumptions, condition)
     if result.has(Log):
-        result = real_logarithms(result, facts)
+        current = result
+        with_real = within(lambda: real_logarithms(current, facts))
+        if with_real is not None:
+            result = with_real
     if result.has(I):
         result = right_half_plane_powers(result, facts)
     if not result.free_symbols and _has_complex_unit(result):

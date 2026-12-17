@@ -71,7 +71,7 @@ from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel, factor_list
 
 __all__ = ['logarithm_times_rational', 'logarithm_power_times_rational', 'rational_antiderivative',
-           'limit_at_infinity', 'limit_at_point']
+           'limit_at_infinity', 'limit_at_point', 'partial_fraction_terms', 'polynomial_in', 'sign_at']
 
 #: the degree of a binomial denominator beyond which its roots are not written
 _MAX_BINOMIAL: int = 6
@@ -85,7 +85,7 @@ _MAX_SERIES_POWER = 6
 Sample = Optional[Mapping[Symbol, Expr]]
 
 
-def _sign(e: Expr, sample: Sample) -> Optional[int]:
+def sign_at(e: Expr, sample: Sample) -> Optional[int]:
     """The sign of the real number ``e``: known from its assumptions, or
     read at the ``sample`` of the parameters (the caller's cell of the
     space of the parameters, in which the sign is constant); ``None``
@@ -109,7 +109,7 @@ def _sign(e: Expr, sample: Sample) -> Optional[int]:
         return 1 if real > 0 else -1
 
 
-def _poly(e: Expr, x: Symbol) -> Optional[Poly]:
+def polynomial_in(e: Expr, x: Symbol) -> Optional[Poly]:
     if not e.is_polynomial(x):
         return None
     try:
@@ -143,7 +143,7 @@ def _split(term: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, int]]:
     return numerator / constant, base, power
 
 
-def _terms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, int]]]:
+def partial_fraction_terms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, int]]]:
     """The partial fractions of the rational function ``f`` in ``x``."""
     try:
         decomposed = apart(f, x)
@@ -159,7 +159,7 @@ def _terms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, int]]]:
 
 
 def _polynomial_primitive(numerator: Expr, x: Symbol) -> Optional[Expr]:
-    p = _poly(numerator, x)
+    p = polynomial_in(numerator, x)
     if p is None:
         return None
     total: Expr = S.Zero
@@ -176,7 +176,7 @@ def _quadratic(B: Expr, C: Expr, a: Expr, b: Expr, c: Expr, x: Symbol, sample: S
     if rest == 0:
         return total
     delta = cancel(4 * a * c - b**2)
-    if _sign(delta, sample) == -1:
+    if sign_at(delta, sample) == -1:
         # two real roots: the logarithms at them
         r = sqrt(-delta)
         return total + rest / r * (log(x + (b - r) / (2 * a)) - log(x + (b + r) / (2 * a)))
@@ -199,7 +199,7 @@ def _quadratic_power(numerator: Expr, D: Expr, k: int, x: Symbol, logarithms: bo
     is ``False``. (The bug: the wall ``a = b`` of ``1/((x**2 - a*x +
     1)*(x**2 - b*x + 1))`` over the line had its value or not with the
     time which was left.)"""
-    d, p = _poly(D, x), _poly(numerator, x)
+    d, p = polynomial_in(D, x), polynomial_in(numerator, x)
     if d is None or p is None or p.degree() > 1:
         return None
     a, b, c = d.nth(2), d.nth(1), d.nth(0)
@@ -222,7 +222,7 @@ def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
     unity, the positive root first when ``-c/a`` is positive, and on the
     rays of the odd multiples of ``pi/n`` when it is negative."""
     q = cancel(-c / a)
-    if _sign(q, sample) == -1:
+    if sign_at(q, sample) == -1:
         rho = (-q)**Rational(1, n)
         return [rho * exp(I * pi * Rational(2 * j + 1, n)) for j in range(n)]
     rho = q**Rational(1, n)
@@ -232,8 +232,8 @@ def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
 def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optional[Expr]:
     """``Integral(N/D, x)`` for a polynomial ``D`` of degree at least
     one which is not a power and ``N`` of a lower degree."""
-    d = _poly(D, x)
-    p = _poly(numerator, x)
+    d = polynomial_in(D, x)
+    p = polynomial_in(numerator, x)
     if d is None or p is None:
         return None
     coefficients = d.all_coeffs()
@@ -279,7 +279,7 @@ def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample:
     """
     if not f.is_rational_function(x):
         return None
-    terms = _terms(f, x)
+    terms = partial_fraction_terms(f, x)
     if terms is None:
         return None
     total: Expr = S.Zero
@@ -289,7 +289,7 @@ def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample:
         elif k == 1:
             piece = _logarithmic(numerator, D, x, sample) if logarithms else None
         else:
-            d = _poly(D, x)
+            d = polynomial_in(D, x)
             if d is not None and d.degree() == 2:
                 piece = _quadratic_power(numerator, D, k, x, logarithms, sample)
             elif d is None or d.degree() != 1 or numerator.has(x):
@@ -385,7 +385,7 @@ def _polylogarithms(R: Expr, n: int, node: Log, alpha: Expr, beta: Expr, x: Symb
     linear factors only, over the field of its coefficients."""
     if n == 0:
         return rational_antiderivative(R, x)
-    terms = _terms(R, x)
+    terms = partial_fraction_terms(R, x)
     if terms is None:
         return None
     L = alpha * x + beta
@@ -398,7 +398,7 @@ def _polylogarithms(R: Expr, n: int, node: Log, alpha: Expr, beta: Expr, x: Symb
                 return None
             primitive = primitive + piece
             continue
-        d = _poly(D, x)
+        d = polynomial_in(D, x)
         if d is None or d.degree() != 1 or numerator.has(x):
             return None
         if k > 1:
@@ -475,7 +475,7 @@ def logarithm_power_times_rational(f: Expr, x: Symbol) -> Optional[Expr]:
     argument = node.args[0]
     if not isinstance(argument, Expr):
         return None
-    linear = _poly(argument, x)
+    linear = polynomial_in(argument, x)
     if linear is None or linear.degree() != 1:
         return None
     constant: Expr = S.One
@@ -737,7 +737,7 @@ def _algebraic_growth(e: Expr, x: Symbol, sample: Sample) -> Optional[tuple[Expr
 def _generic_sign(z: Expr, sample: Sample) -> Optional[int]:
     """The sign of ``z`` when it is known, or is once its square roots
     are taken positive (their generic values); ``None`` otherwise."""
-    known = _sign(z, sample)
+    known = sign_at(z, sample)
     if known is not None or sample is not None:
         return known
     radicals = [node for node in z.atoms(Pow) if isinstance(node, Pow) and node.exp == Rational(1, 2)]
@@ -785,7 +785,7 @@ def _turn_at_the_cut(u: Expr, leading: Expr, x: Symbol, sample: Sample) -> Optio
     decided. (The bug: the antiderivative of ``1/(x**2 - b*x + 1)**2``
     with the logarithms at its complex roots had the same limits at
     ``-oo`` and ``oo``, and the integral over the line no value.)"""
-    if _sign(leading, sample) != -1:
+    if sign_at(leading, sample) != -1:
         return S.Zero
     coefficients = _coefficients(u, x)
     if coefficients is None:

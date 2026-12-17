@@ -347,7 +347,7 @@ def _lerchphi(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     from sympy_extras.core.function import diff
     from sympy_extras.core.numbers import I
     from sympy_extras.core.symbol import Dummy
-    from sympy_extras.functions import exp, exp_polar, floor, polylog, unpolarify, zeta
+    from sympy_extras.functions import digamma, exp, exp_polar, floor, polylog, unpolarify, zeta
     from sympy_extras.functions.combinatorial.factorials import binomial
     from sympy_extras.functions.elementary.exponential import Exp
     from sympy_extras.functions.special.zeta_functions import PolyLog
@@ -406,6 +406,11 @@ def _lerchphi(node: Expr, hints: ExpandHints) -> Optional[Expr]:
             ratio = _args(z)[0] / (2 * pi * I)
             assert isinstance(ratio, Rational)
             pp, qq = ratio.p, ratio.q
+        if s == 1:
+            # (not SymPy's: the poles of the zeta functions at 1 cancel,
+            # as the roots of unity add up to 0, and leave digamma
+            # functions; the sum of the infinite terms was nan)
+            return add(*[-exp(2 * pi * I * k * pp / qq) / qq * digamma((k + a) / qq) for k in range(qq)])
         return add(*[exp(2 * pi * I * k * pp / qq) / pow(Integer(qq), s) * zeta(s, (k + a) / qq) for k in range(qq)])
     return node
 

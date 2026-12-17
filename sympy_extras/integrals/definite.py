@@ -140,13 +140,13 @@ from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, No
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.intfunc import integer_nthroot
-from sympy_extras.core.numbers import I, Integer, Rational, nan, number_from_fraction, oo, pi, zoo
+from sympy_extras.core.numbers import Exp1, I, Integer, Rational, nan, number_from_fraction, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
-from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, sign
+from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, PolarLift, Re, Sign, abs_, im, sign
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
@@ -160,13 +160,13 @@ from sympy_extras.functions.special.elliptic_integrals import EllipticE, Ellipti
 from sympy_extras.functions.special.gamma_functions import gamma
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.functions.special.polynomials import Hermite, Laguerre, OrthogonalPolynomial
-from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, stieltjes
+from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta, lerchphi, stieltjes
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, real_root
 from sympy_extras.polys.cad.samplepoints import real_roots_of
 from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots_linear, roots_quadratic
-from sympy_extras.polys.polytools import Poly, cancel, factor
+from sympy_extras.polys.polytools import Poly, cancel, factor, factor_list
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.polys.roots import radical_form
 from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Integers, Intersection, Interval, Reals, Set, Union
@@ -609,18 +609,27 @@ def _checked_limit(value: Expr, point: Point, g: Expr, x: Symbol, a: Expr, b: Ex
     """The limit of the branch of ``value`` taken at the point (one
     parameter), when it is finite and agrees with the quadrature of
     ``Integral(g, (x, a, b))``, ``g`` the integrand at the point;
-    ``None`` otherwise."""
+    ``None`` otherwise. The condition of the branch which is left on the
+    other parameters at the point stays that of the value (the bug:
+    ``(a - 1)/((t - a)*(t - b))`` over ``(0, 1)`` was 0 at ``b = 0`` for
+    every ``a``, where it diverges, the limit of the branch of ``a = b =
+    1`` or ``a = 1`` checked at the one sample ``a = 1``)."""
     if len(point) != 1 or not settings.numerical_checks:
         return None
     ((p, v),) = point.items()
     for e, condition in (_pairs(value) if isinstance(value, Piecewise) else [(value, true)]):
-        if is_unevaluated(e) or isinstance(_xr_boolean(condition, point), BooleanFalse):
+        holds = _xr_boolean(condition, point)
+        if is_unevaluated(e) or isinstance(holds, BooleanFalse):
             continue
         found = attempt(lambda: limit(e, p, v, '+-'), None if settings.timeout is None else settings.timeout / 4,
                         native=True)
         if found is None or found.is_finite is not True or found.has(Limit):
             return None
-        return found if verify_numerically(found, g, x, a, b, assumptions) is True else None
+        if holds is true:
+            return found if verify_numerically(found, g, x, a, b, assumptions) is True else None
+        if verify_numerically(found, g, x, a, b, _with(assumptions, [holds])) is not True:
+            return None
+        return Piecewise((found, holds), (Integral(g, x, a, b), true))
     return None
 
 
@@ -694,6 +703,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
             found = regions.complete(lambda: kept)
     if not (principal_value or finite_part or regularize):
         found = _with_removable_singularities(found, f, x, a, b, assumptions)
+        found = _with_zero_integrand(found, f, x, a, b, assumptions)
     if found is not None and found.condition is not true and found.cases() is None and found.condition.has(Arg):
         # a condition on an argument which the last method leaves as it
         # is, in its real form under the assumptions (Abs(arg(a**(-2)))
@@ -739,6 +749,9 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
     # left unevaluated for a > 1, where it converges)
     if not (principal_value or finite_part or regularize):
         mapped = _cosine_cases(f, x, a, b, assumptions)
+        if mapped is not None:
+            return mapped
+        mapped = _exponential_cases(f, x, a, b, assumptions, open_cells)
         if mapped is not None:
             return mapped
     line = None if principal_value or finite_part or regularize else _parameter_cases(f, x, a, b, assumptions)
@@ -838,6 +851,237 @@ def _cosine_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions
     if value is None or value.value.has(u) or value.condition.has(u) or is_unevaluated(value.value):
         return None
     return value
+
+
+def _in_the_exponential(f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[tuple[Expr, Symbol, Expr, Expr]]:
+    """A rational function of ``exp(c*x)``, its powers and ``x``
+    (a polynomial of degree three at most in ``x``), with an exponential
+    in a denominator, as ``(g, u, lower, upper)`` with ``u = exp(c*x)``
+    and ``x = log(u)/c``, ``lower < upper`` for ``a < b``; ``None`` for
+    another integrand, or ends which are not rational or infinite."""
+    if not all(isinstance(end, Rational) or end in (oo, -oo) for end in (a, b)) or not f.has(Exp, *_HYPERBOLIC):
+        return None
+    g = as_expr(f.replace(lambda node: isinstance(node, _HYPERBOLIC) and node.has(x), lambda node: node.rewrite(Exp)))
+    exponents: list[Expr] = []
+    if singular_polynomials(g, x, exponents) is not None:
+        return None
+    coefficients: dict[Basic, Rational] = {}
+    for node in g.atoms(Exp):
+        if not node.has(x):
+            continue
+        c = as_expr(node.args[0]) / x
+        if not isinstance(c, Rational):
+            return None
+        coefficients[node] = c
+    if not coefficients:
+        return None
+    numerator, denominator = 0, 1
+    for c in coefficients.values():
+        numerator, denominator = gcd(numerator, int(c.p)), lcm(denominator, int(c.q))
+    generator = _rational(numerator, denominator)
+    u, ell = _fresh('u', positive=True), _fresh('l')
+    rule: dict[Basic, Basic] = {x: ell / generator}
+    for node, c in coefficients.items():
+        rule[node] = u**(c / generator)
+    try:
+        h = cancel(as_expr(g._xreplace_evaluated(rule)) / (generator * u))
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
+        return None
+    top, bottom = h.as_numer_denom()
+    if h.has(x) or bottom.has(ell) or not h.is_rational_function(u, ell) or not top.is_polynomial(ell):
+        return None
+    powers = _coefficients(top, ell)
+    if powers is None or len(powers) > 4:
+        return None
+    total: Expr = S.Zero
+    for n, c_ in enumerate(powers):
+        if c_ != 0:
+            total = total + log(u)**n * factor(cancel(c_ / bottom))
+    ends = [S.Zero if end == -oo else oo if end == oo else exp(generator * end) for end in (a, b)]
+    return total, u, ends[0], ends[1]
+
+
+def _exponential_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                       open_cells: Optional[list[Boolean]]) -> Optional[ConditionalValue]:
+    """A rational function of exponentials of ``x`` with a real
+    parameter in its denominator, case by case on the line of the
+    parameter after the change of variable ``u = exp(c*x)``
+    (:func:`_in_the_exponential`): the poles of ``1/(a + exp(t))`` enter
+    the range ``(0, 1)`` at ``a = -1`` and leave it at ``a = -E`` (the
+    bug: the integral, ``(log(a + 1) - log(a + E) + 1)/a`` outside
+    ``[-E, -1]``, came back unevaluated for every ``a``)."""
+    if len((f.free_symbols | a.free_symbols | b.free_symbols) - {x}) == 0:
+        return None
+    mapped = _in_the_exponential(f, x, a, b)
+    if mapped is None:
+        return _parametric_exponential(f, x, a, b, assumptions, open_cells)
+    g, u, lower, upper = mapped
+    line = _parameter_cases(g, u, lower, upper, assumptions)
+    regions = _parameter_regions(g, u, lower, upper, assumptions) if line is None else None
+    if line is not None:
+        value, left = line.complete(lambda: None), line.open_cells
+    elif regions is not None:
+        value, left = regions.complete(lambda: None), regions.open_cells
+    else:
+        return None
+    if value is None or value.value.has(u) or value.condition.has(u) or is_unevaluated(value.value):
+        return None
+    if open_cells is not None:
+        open_cells.extend(left)
+    return value
+
+
+def _parametric_exponential(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
+                            open_cells: Optional[list[Boolean]]) -> Optional[ConditionalValue]:
+    """``K*exp(alpha*x)/(beta + gamma*exp(kappa*x))**n`` with a real
+    parameter in ``alpha``, a rational ``kappa``, a positive integer
+    ``n`` and one of ``beta`` and ``gamma`` a number, over a range with a
+    finite end. With ``u = exp(kappa*x)`` and ``m = alpha/kappa`` it is
+    ``K/kappa*u**(m - 1)/(beta + gamma*u)**n``, whose primitives
+
+    .. math::
+
+        \\frac{u^m}{m \\beta^n}\\,{}_2F_1(n, m; m + 1; -\\gamma u/\\beta), \\qquad
+        -\\frac{u^{m-n}}{(n - m) \\gamma^n}\\,{}_2F_1(n, n - m; n - m + 1; -\\beta/(\\gamma u))
+
+    (term by term in the binomial series, and continued: [DLMF]_ 15.6.1
+    with one integration; Lerch's transcendent ``lerchphi(z, 1, c)`` is
+    the hypergeometric function over ``c`` for ``n = 1``) are analytic where their arguments are below 1:
+    with no pole in the range, the first where ``beta/gamma`` is positive
+    or the pole is above the range, the second where the pole is below
+    it. They vanish at ``u = 0`` for ``m > 0`` and at ``u = oo`` for ``m <
+    n``, which are the conditions of convergence there. The first is used
+    for ``m > 0`` and the second for ``m < n``, so that no lower
+    parameter is an integer below 1 (the bug: ``exp(a*t)/(b + exp(t))``
+    over ``(1, oo)`` came back unevaluated for every ``a`` and ``b``).
+
+    .. [DLMF] NIST Digital Library of Mathematical Functions, 15.6.1.
+    """
+    if not all(isinstance(end, Rational) or end in (oo, -oo) for end in (a, b)) or (a == -oo and b == oo):
+        return None
+    if not isinstance(a, Rational) and not isinstance(b, Rational):
+        return None
+    if a == oo or b == -oo or (isinstance(a, Rational) and isinstance(b, Rational) and not (b - a).is_positive):
+        return None
+    constant: Expr = S.One
+    alpha: Expr = S.Zero
+    base: Optional[Expr] = None
+    n = 0
+    for node in Mul.make_args(f):
+        if not node.has(x):
+            constant = constant * node
+        elif isinstance(node, Exp):
+            argument = expand(as_expr(node.args[0]))
+            slope = argument.coeff(x, 1)
+            rest = expand(argument - slope * x)
+            if slope.has(x) or rest.has(x):
+                return None
+            alpha = alpha + slope
+            constant = constant * exp(rest)
+        elif base is None and isinstance(node, Pow) and isinstance(node.exp, Integer) and node.exp.p < 0:
+            base, n = node.base, -int(node.exp.p)
+        else:
+            return None
+    if base is None:
+        return None
+    beta, moving = expand(base).as_independent(x, as_Add=True)
+    gamma_, exponential = moving.as_independent(x, as_Add=False)
+    if not isinstance(exponential, Exp) or gamma_ == 0:
+        return None
+    kappa = as_expr(exponential.args[0]) / x
+    parameters = _sorted_symbols(f.free_symbols - {x})
+    if not isinstance(kappa, Rational) or not alpha.free_symbols or not settings.numerical_checks:
+        return None
+    if any(p.is_extended_real is not True and ask(element(p, Reals), assumptions) is not True for p in parameters):
+        return None
+    if not isinstance(gamma_, Rational):
+        if not isinstance(beta, Rational) or beta == 0:
+            return None
+        # (over exp(kappa*x)**n: the two coefficients change places)
+        alpha, kappa, beta, gamma_ = alpha - n * kappa, _rational(-kappa.p, kappa.q), gamma_, beta
+    m = expand(alpha / kappa)
+    ratio = beta / gamma_
+    # the ends of u, the lower one first
+    ends = (a, b) if kappa.is_positive else (b, a)
+    orientation = S.One if kappa.is_positive else S.NegativeOne
+
+    def low_form(end: Expr) -> Expr:
+        if end in (oo, -oo):
+            return S.Zero
+        if n == 1:
+            return exp(alpha * end) / beta * lerchphi(-exp(kappa * end) / ratio, S.One, m)
+        return exp(alpha * end) / (m * beta**n) * hyper((n, m), (m + 1,), -exp(kappa * end) / ratio)
+
+    def high_form(end: Expr) -> Expr:
+        if end in (oo, -oo):
+            return S.Zero
+        if n == 1:
+            return -exp((alpha - kappa) * end) / gamma_ * lerchphi(-ratio * exp(-kappa * end), S.One, 1 - m)
+        return -exp((alpha - n * kappa) * end) / ((n - m) * gamma_**n) \
+            * hyper((n, n - m), (n - m + 1,), -ratio * exp(-kappa * end))
+
+    at_zero, at_infinity = ends[0] in (oo, -oo), ends[1] in (oo, -oo)
+    scale = constant / kappa * orientation
+    below = true if at_zero else gt(ratio, -exp(kappa * ends[0]))
+    above = S.false if at_infinity else lt(ratio, -exp(kappa * ends[1]))
+    candidates: list[tuple[Expr, Boolean]] = []
+    left: list[Boolean] = []
+    if not at_zero:
+        candidates.append((scale * (high_form(ends[1]) - high_form(ends[0])), and_(below, lt(m, n))))
+    if not at_infinity:
+        candidates.append((scale * (low_form(ends[1]) - low_form(ends[0])), and_(or_(gt(ratio, 0), above), gt(m, 0))))
+        if at_zero:
+            candidates.append((scale * exp((alpha - n * kappa) * ends[1]) / (gamma_**n * (m - n)),
+                               and_(eq(ratio, 0), gt(m, n))))
+        else:
+            left = [and_(below, le(ratio, 0), ge(m, n)), and_(above, le(m, 0))]
+    pairs: list[tuple[Expr, Boolean]] = []
+    for value, holds in candidates:
+        condition = decide(holds, assumptions)
+        if condition is None or value.has(nan, zoo):
+            continue
+        condition = _tightest(condition)
+        under = _with(assumptions, [condition])
+        budget = None if settings.timeout is None else settings.timeout / 4
+        if attempt(lambda: verify_numerically(value, f, x, a, b, under, 3), budget, native=True) is not True:
+            continue
+        pairs.append((value, condition))
+        if condition is true:
+            return ConditionalValue(value)
+    if not pairs:
+        return None
+    if open_cells is not None:
+        for holds in left:
+            open_ = attempt(lambda: decide(holds, assumptions), 2.0, native=True)
+            if open_ is not None and open_ is not S.false:
+                open_cells.append(open_)
+    if len(pairs) == 1:
+        return ConditionalValue(pairs[0][0], pairs[0][1])
+    return ConditionalValue(Piecewise(*pairs), or_(*[condition for _, condition in pairs]))
+
+
+def _tightest(condition: Boolean) -> Boolean:
+    """A conjunction with one lower and one upper bound by a number for
+    each parameter: ``a > -1`` for ``(a > -1) & (a > -E)``."""
+    if not isinstance(condition, And):
+        return condition
+    kept: list[Boolean] = []
+    bounds: dict[tuple[Symbol, int], tuple[mpmath.mpf, Boolean]] = {}
+    for part in condition.args:
+        relation = to_boolean(part)
+        if not isinstance(relation, (Gt, Lt)) or not isinstance(relation.lhs, Symbol) \
+                or relation.rhs.is_number is not True:
+            kept.append(relation)
+            continue
+        number = _mpf(relation.rhs)
+        if number is None:
+            kept.append(relation)
+            continue
+        side = 1 if isinstance(relation, Gt) else -1
+        key = (relation.lhs, side)
+        if key not in bounds or side * (number - bounds[key][0]) > 0:
+            bounds[key] = (number, relation)
+    return and_(*kept, *[relation for _, relation in bounds.values()])
 
 
 def _pole_guard(integrator: _Integrator, f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
@@ -1178,6 +1422,19 @@ class _ParameterCases(_Timed):
                 except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
                     return None
                 points.extend(r for r in roots if r not in points)
+        elif v.atoms(Exp, Exp1):
+            # a cut at an exponential of a number, where a zero is at an
+            # end: the zeros by the formulas, the end itself where they
+            # are equal
+            for polynomial in self.line.polynomials:
+                zeros = _formula_zeros([_xr(polynomial, {self.q: v})], self.x)
+                if zeros is None:
+                    return None
+                for zero in zeros:
+                    if numeric_value(im(zero), 60) != 0:
+                        continue
+                    at_end = [end for end in (self.a, self.b) if end not in (oo, -oo) and cancel(zero - end) == 0]
+                    points.append(at_end[0] if at_end else zero)
         else:
             g = self._at(self.f, v)
             found = self._attempt(lambda: _singular_points(g, self.x, self.a, self.b))
@@ -1445,6 +1702,18 @@ class _ParameterCases(_Timed):
             return None if F is None else _with_cleared_logarithms(F, self.x)
         return logarithm_times_rational(self.f, self.x, {self.p: sample})
 
+    def _over_poles(self, g: Expr, sample: Mapping[Symbol, Expr]) -> Optional[Expr]:
+        """The integral of the integrand ``g`` with logarithms over
+        simple poles in the cell of the ``sample``
+        (:func:`.dilogarithms.logarithm_over_poles`); ``None`` for a
+        linear logarithm over linear factors, whose antiderivative in
+        polylogarithms gives one value for several cells."""
+        from .dilogarithms import logarithm_over_poles
+        from .logarithmic import logarithm_power_times_rational
+        if not g.has(Log) or logarithm_power_times_rational(g, self.x) is not None:
+            return None
+        return logarithm_over_poles(g, self.x, self.a, self.b, sample)
+
     def _limit_values(self, F: Optional[Expr], under: Assumptions,
                       inside: Optional[list[tuple[Expr, int]]],
                       sample: Optional[Mapping[Symbol, Expr]] = None) -> Iterator[Expr]:
@@ -1599,6 +1868,20 @@ class _ParameterCases(_Timed):
             if quick is not None:
                 yield from self._limit_values(sampled, _with(self.assumptions, [state.cell.condition(self.p)]),
                                               quick, here)
+            # a logarithm of a rational function over simple poles, in real
+            # dilogarithms between the ends (the bug: log(t**2 + a)/(t + 2)
+            # over (0, 1) had no value for any a, after a minute)
+            over_poles = self._attempt(lambda: self._over_poles(self.f, here))
+            if over_poles is not None:
+                yield over_poles
+        if self._has_half_powers():
+            # the square root of a quadratic between the ends, in the
+            # forms of the cell
+            from .quadraticradicals import quadratic_radical_integral
+            at_sample: dict[Symbol, Expr] = {self.p: sample}
+            with_root = self._attempt(lambda: quadratic_radical_integral(self.f, self.x, self.a, self.b, at_sample))
+            if with_root is not None:
+                yield with_root
         if expected is not None and self._has_half_powers() and part == 0:
             yield from self._legendre_candidates(state, False)
         substitution = self._substitution(state.cell)
@@ -1718,6 +2001,16 @@ class _ParameterCases(_Timed):
         at the cut, which has no number and was not checked: it is 0)."""
         from .logarithmic import logarithm_times_rational
         g = self._at(self.f, cut)
+        if not g.has(nan, zoo):
+            nowhere: dict[Symbol, Expr] = {}
+            over_poles = self._attempt(lambda: self._over_poles(g, nowhere))
+            if over_poles is not None:
+                yield over_poles
+            if self._has_half_powers():
+                from .quadraticradicals import quadratic_radical_integral
+                with_root = self._attempt(lambda: quadratic_radical_integral(g, self.x, self.a, self.b, nowhere))
+                if with_root is not None:
+                    yield with_root
         inside = state.inside.get(cut)
         if inside is not None and not g.has(nan, zoo):
             numbers = [(r, _mpf(r)) for r in inside]
@@ -2679,7 +2972,29 @@ class _ParameterRegions(_Timed):
         points inside the range, with real logarithms and as it is; then
         the values of the other regions."""
         from .antiderivative import real_logarithms
+        from .dilogarithms import logarithm_over_poles
+        from .logarithmic import logarithm_power_times_rational
         values = self._values(state.region.samples[0])
+        ends = self._ends(values)
+        if self.f.has(Log) and ends is not None and logarithm_power_times_rational(self.f, self.x) is None:
+            # (the ends in their order in the region)
+            orientation = ends[2]
+            lower, upper = (self.a, self.b) if orientation > 0 else (self.b, self.a)
+            over_poles = self._attempt(lambda: logarithm_over_poles(self.f, self.x, lower, upper, values), 4)
+            if over_poles is not None:
+                yield orientation * over_poles
+        half_powers = [node for node in self.f.atoms(Pow) if isinstance(node, Pow) and node.has(self.x)
+                       and isinstance(node.exp, Rational) and node.exp.q == 2]
+        if ends is not None and half_powers and not self._algebraic_antiderivative(half_powers):
+            # the square root of a quadratic between the ends, in the
+            # forms of the region (the bug: t*sqrt((a + t)*(t + 1))/(b +
+            # t) over (1, 2) had no value in any region)
+            from .quadraticradicals import quadratic_radical_integral
+            orientation = ends[2]
+            lower, upper = (self.a, self.b) if orientation > 0 else (self.b, self.a)
+            with_root = self._attempt(lambda: quadratic_radical_integral(self.f, self.x, lower, upper, values), 4)
+            if with_root is not None:
+                yield orientation * with_root
         F = self._attempt(lambda: self._antiderivative(values), 4)
         if F is not None:
             under = _with(self.assumptions, [self._on_parameters(self.space.condition([state.index]))])
@@ -2699,6 +3014,18 @@ class _ParameterRegions(_Timed):
                     if total is not None:
                         yield orientation * total
         yield from self._known_values(state)
+
+    def _algebraic_antiderivative(self, half_powers: Sequence[Pow]) -> bool:
+        """Whether the integrand is a polynomial times one half-integer
+        power of a linear polynomial: its antiderivative is another, one
+        formula for every region (``2*(sqrt(b - a) - sqrt(-a))`` for
+        ``1/sqrt(t - a)`` over ``(0, b)``), where the forms of the single
+        regions would be as many cases."""
+        if len(half_powers) != 1:
+            return False
+        node = half_powers[0]
+        slope = diff(node.base, self.x)
+        return not slope.has(self.x) and (self.f / node).is_polynomial(self.x) is True
 
     def _known_values(self, but: _RegionState) -> list[Expr]:
         found: list[Expr] = []
@@ -3793,6 +4120,102 @@ def _with_removable_singularities(found: Optional[ConditionalValue], f: Expr, x:
         pairs.append((value, condition))
     return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                             or_(*[condition for _, condition in pairs]))
+
+
+def _vanishing_values(f: Expr, x: Symbol) -> list[tuple[Symbol, Expr]]:
+    """The values ``v`` of a parameter ``p`` at which a factor of ``f``
+    without ``x`` is zero and the rest, in which ``p`` occurs too, is
+    defined for every value of the other parameters, so that ``f`` is 0
+    for almost every ``x``: ``(b, 0)`` for ``b/((x**2 - a**2)*(x**2 -
+    b))``. (A parameter which is a factor and nothing else gives no
+    value: the integral is its multiple.)"""
+    parts: list[tuple[Expr, Expr]] = []
+    try:
+        if f.is_rational_function(x) and f.is_rational_function(*f.free_symbols):
+            numerator, denominator = cancel(f).as_numer_denom()
+            content: Expr = S.One
+            rest: Expr = S.One / denominator
+            for factor_, m in factor_list(numerator)[1]:
+                if factor_.has(x):
+                    rest = rest * factor_**m
+                else:
+                    content = content * factor_
+            parts.append((content, rest))
+        else:
+            parts.append(factor_terms(f).as_independent(x, as_Add=False))
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
+        return []
+    found: list[tuple[Symbol, Expr]] = []
+    for content, rest in parts:
+        for node in Mul.make_args(content):
+            base = node.base if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.p > 0 else node
+            for p in _sorted_symbols(base.free_symbols):
+                if not rest.has(p) or not base.is_polynomial(p):
+                    continue
+                coefficients = _coefficients(base, p)
+                if coefficients is None or len(coefficients) != 2 or coefficients[1].free_symbols:
+                    continue
+                v = -coefficients[0] / coefficients[1]
+                at = _xr(rest, {p: v})
+                if at.has(nan, zoo, oo) or (p, v) in found:
+                    continue
+                # (a denominator which is not zero for any value of the other parameters)
+                bases = [inner.base for inner in at.atoms(Pow) if isinstance(inner, Pow)
+                         and not (isinstance(inner.exp, Integer) and inner.exp.p > 0) and inner.base.free_symbols]
+                bases += [as_expr(inner.args[0]) for inner in at.atoms(Log) if inner.free_symbols]
+                if all(_never_identically_zero(u, x) for u in bases):
+                    found.append((p, v))
+    return found
+
+
+def _never_identically_zero(u: Expr, x: Symbol) -> bool:
+    """Whether a polynomial in ``x``, or each factor of a product of
+    them, has a coefficient which is a number other than 0."""
+    for factor_ in Mul.make_args(u):
+        base = factor_.base if isinstance(factor_, Pow) and isinstance(factor_.exp, Integer) and factor_.exp.p > 0 \
+            else factor_
+        coefficients = _coefficients(base, x)
+        if coefficients is None or not any(c.is_number is True and c != 0 for c in coefficients):
+            return False
+    return True
+
+
+def _with_zero_integrand(found: Optional[ConditionalValue], f: Expr, x: Symbol, a: Expr, b: Expr,
+                         assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """The value found with the case 0 where a factor of the integrand
+    in the real parameters vanishes and the integrand is identically 0
+    (:func:`_vanishing_values`), first, when the cases found do not cover
+    it (the bug: ``b/((t**2 - a**2)*(t**2 - b))`` over ``(0, oo)``, which
+    diverges for almost all parameters, came back unevaluated, with
+    nothing on ``b = 0``)."""
+    parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+    if not parameters or (found is not None and found.condition is true) or f.has(DiracDelta):
+        return found
+    values = [(p, v) for p, v in _vanishing_values(f, x) if p.is_integer is not True]
+    if not values:
+        return found
+    if any(p.is_extended_real is not True and ask(element(p, Reals), assumptions) is not True for p in parameters):
+        return found
+    pairs: list[tuple[Expr, Boolean]] = []
+    for p, v in values:
+        point = eq(p, v)
+        if point is false or attempt(lambda: ask(point, assumptions), 2.0, native=True) is False:
+            continue
+        if found is not None:
+            # (covered when the conditions hold for every value of the other parameters)
+            covering = _xr_boolean(or_(*[condition for value, condition in _claimed_cases(found)
+                                         if _gives_a_value(value)]), {p: v})
+            if covering is true or (covering is not false
+                                    and attempt(lambda: satisfiable(not_(covering)), 2.0, native=True) is False):
+                continue
+        pairs.append((S.Zero, point))
+    if not pairs:
+        return found
+    condition = or_(*[point for _, point in pairs])
+    if found is None:
+        return ConditionalValue(S.Zero, condition)
+    cases = [(S.Zero, condition)] + _claimed_cases(found)
+    return ConditionalValue(Piecewise(*cases), or_(*[holds for _, holds in cases]))
 
 
 def _usable_antiderivative(F: Optional[Expr], g: Expr) -> Optional[Expr]:
@@ -4957,7 +5380,7 @@ class _Integrator:
             self._table, self._table_termwise, self._elliptic_kernel, self._dirichlet, self._radicals,
             self._quick_antiderivative, self._canonical,
             self._regularized_termwise,
-            self._mean_value, self._elliptic, self._trigonometric]
+            self._mean_value, self._elliptic, self._trigonometric, self._logarithm_over_poles]
         if _has_trigonometric(f) and _whole_periods(a, b):
             # a rational function of sin and cos over whole periods by the
             # residues inside the unit circle, before the range is cut into
@@ -6745,6 +7168,25 @@ class _Integrator:
         real = self.ask(element(p, Reals))
         condition = and_(found.condition, true if real else element(p, Reals))
         return ConditionalValue(_subs(found.value, y, exp(generator * p)), condition)
+
+    def _logarithm_over_poles(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """Logarithms of rational functions over simple poles, in real
+        dilogarithms (:func:`.dilogarithms.logarithm_over_poles`), when
+        the signs the form depends on are known without a sample of the
+        parameters (the bug: ``log(t**2 + 2)/(t + 1)`` over ``(0, 1)``
+        came back unevaluated after 24 seconds)."""
+        from .dilogarithms import logarithm_over_poles
+        from .logarithmic import logarithm_power_times_rational
+        if f.has(Log) and logarithm_power_times_rational(f, x) is not None:
+            # (its antiderivative in polylogarithms has the shorter forms)
+            return None
+        value = logarithm_over_poles(f, x, a, b)
+        if value is None:
+            # (x over a function of exp(x) is a logarithm over the poles in u = exp(x))
+            mapped = _in_the_exponential(f, x, a, b)
+            if mapped is not None:
+                value = logarithm_over_poles(*mapped)
+        return None if value is None else ConditionalValue(value)
 
     def _dirichlet(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
         """Trigonometric sums over powers of ``x`` on the half-lines and

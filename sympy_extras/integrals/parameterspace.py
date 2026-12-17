@@ -78,7 +78,7 @@ from .parameterline import singular_polynomials
 __all__ = ['Region', 'ParameterSpace', 'parameter_space']
 
 #: the factors beyond which the space is not decomposed
-_MAX_FACTORS: Final = 8
+_MAX_FACTORS: Final = 9
 
 #: the cells of full dimension beyond which a case analysis is of no use
 _MAX_CELLS: Final = 120
@@ -304,6 +304,18 @@ def _factors(u: Expr, gens: Sequence[Symbol]) -> Optional[list[Expr]]:
     return [factor.as_expr() for factor, _ in factors]
 
 
+def _outside(e: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
+    """Whether ``e`` is a polynomial in ``x`` alone with no zero in the
+    closed range, whose ends are numbers or infinite."""
+    if e.free_symbols != {x} or a.free_symbols or b.free_symbols:
+        return False
+    try:
+        roots = real_roots(e, x)
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return False
+    return all((a != -oo and (root < a) is true) or (b != oo and (root > b) is true) for root in roots)
+
+
 def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[Symbol],
                      refine: bool) -> Optional[tuple[list[Expr], list[Expr]]]:
     """The expressions in the parameters whose zero sets are the walls,
@@ -331,7 +343,12 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
             if factors is None:
                 return None
             target.extend(factor for factor in factors if factor not in target)
-    others = [factor for factor in others if factor not in critical]
+    # (the zeros of a numerator outside the range cut nothing: the
+    # integrand is regular there, and a pole which meets them does not
+    # enter the range; the bug: t*sqrt((a + t)*(t + 1))/(b + t) over (1,
+    # 2) had the factors a and b of the meetings at t = 0, and the space
+    # was refused for their number)
+    others = [factor for factor in others if factor not in critical and not _outside(factor, x, a, b)]
     cuts: list[Expr] = []
     for e in exponents:
         # (an exponential of a polynomial: where its leading coefficient
