@@ -592,11 +592,12 @@ class Facts:
         self.conjuncts: Final[list[Boolean]] = conjuncts(formula)
 
         # predicates implied by the assumptions
+        from .satask import of_bounded_size
         predicates: list[Boolean] = []
         for c in self.conjuncts:
             p = to_predicates(c)
             if p is not None:
-                predicates.append(p)
+                predicates.append(of_bounded_size(p))
             if _is_atom(c):
                 predicates.extend(_consequences(c))
         self.predicates: Final[Boolean] = and_(*predicates)

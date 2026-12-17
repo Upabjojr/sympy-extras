@@ -52,13 +52,13 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.cache import cacheit
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.kind import NumberKind, UndefinedKind
-from sympy_extras.core.logic import Boolean, and_, equivalent, implies, not_, or_, to_boolean
+from sympy_extras.core.logic import And, Boolean, Or, and_, equivalent, implies, not_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import ImaginaryUnit, Number, NumberSymbol
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational
 from sympy_extras.functions.elementary.complexes import Abs
-from sympy_extras.logic.cnf import Clauses, conjunction, to_clauses
+from sympy_extras.logic.cnf import Clauses, conjunction, clauses_within, to_clauses
 from sympy_extras.logic.dpll2 import is_satisfiable
 
 __all__ = ['predicates_consistent']
@@ -162,6 +162,61 @@ def _expand(atom: Boolean) -> Optional[Boolean]:
 
 def _clauses(formula: Boolean) -> Clauses:
     return to_clauses(formula, _expand)
+
+
+#: the clauses a formula may have before it is written with less of them
+MOST_CLAUSES: Final[int] = 4096
+
+
+def _relation_as_predicate(atom: Boolean) -> Optional[Boolean]:
+    """The relations as binary predicates, the composite predicates as
+    they are."""
+    return _expand(atom) if isinstance(atom, Relational) else None
+
+
+def _definition(atom: AppliedPredicate) -> Clauses:
+    """The clauses of ``atom`` and the disjunction of primitive
+    predicates it stands for being equivalent."""
+    expansion = _expand(atom)
+    return to_clauses(true if expansion is None else equivalent(atom, expansion),
+                      lambda other: None if other == atom else _expand(other))
+
+
+def _few_clauses(formula: Boolean) -> Optional[Clauses]:
+    """Clauses which are satisfiable together with others exactly when
+    the formula is, or ``None`` when they are more than
+    :data:`MOST_CLAUSES`. Where the composite predicates written out give
+    too many (the fact that a sum of 14 real terms is real has ``3**14``
+    clauses, the terms being negative, zero or positive) they stay
+    atoms, with their definitions as clauses beside."""
+    written_out = clauses_within(formula, MOST_CLAUSES, _expand)
+    if written_out is not None:
+        return written_out
+    short = clauses_within(formula, MOST_CLAUSES, _relation_as_predicate)
+    if short is None:
+        return None
+    return conjunction([short] + [_definition(atom) for atom in short.atoms
+                                  if isinstance(atom, AppliedPredicate) and _expand(atom) is not None])
+
+
+def _conjuncts(p: Boolean) -> list[Boolean]:
+    return [to_boolean(c) for c in p.args] if isinstance(p, And) else [p]
+
+
+def of_bounded_size(p: Boolean) -> Boolean:
+    """The predicates ``p``, or where they have too many clauses
+    (:func:`_few_clauses`) a weaker statement: what all the alternatives
+    of the disjunction say. An assumption less leaves a question
+    undecided, and makes no answer wrong. The cases of a parameter are a
+    disjunction of conjunctions, whose clauses are their product:
+    ``solve((x - a**2)*(x - 1)*(x - a**2 + 1) > 0, x)`` used up the
+    memory of the machine (more than 10 GB in 7 minutes)."""
+    if not isinstance(p, (And, Or)) or _few_clauses(p) is not None:
+        return p
+    if isinstance(p, And):
+        return and_(*[of_bounded_size(c) for c in _conjuncts(p)])
+    alternatives = [_conjuncts(to_boolean(d)) for d in p.args]
+    return and_(*[c for c in alternatives[0] if all(c in others for others in alternatives[1:])])
 
 
 # ---------------------------------------------------------------------------
@@ -305,7 +360,7 @@ def _class_fact_clauses(expr: Basic) -> tuple[Clauses, ...]:
     of the expression alone and are kept (:func:`~sympy_extras.core.cache.cacheit`):
     a question about a sum of radicals asked them of the same terms some
     thirty times for each of its hundreds of consistency checks."""
-    return tuple(_clauses(fact) for fact in _class_facts(expr))
+    return tuple(clauses for clauses in (_few_clauses(fact) for fact in _class_facts(expr)) if clauses is not None)
 
 
 @cacheit
@@ -350,7 +405,10 @@ def _consistent(predicates: Boolean) -> bool:
     questions of a refinement come back (the bug: ``refine`` of a value
     with ``(-a)**(1/3)`` under ``a < 0`` asked 302 times, 136 of them
     different, took three and a half seconds and changed nothing)."""
-    cnf = _clauses(predicates)
+    # (a formula which is still too large is left out: it is consistent as far as is known)
+    cnf = _few_clauses(of_bounded_size(predicates))
+    if cnf is None:
+        return True
     if cnf.is_false:
         return False
     parts: list[Clauses] = [cnf]

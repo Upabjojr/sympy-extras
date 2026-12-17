@@ -4160,6 +4160,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **The memory used by the assumptions is bounded.**
+  `solve((x - a**2)*(x - 1)*(x - a**2 + 1) > 0, x)`, without a domain,
+  used more than 10 GB: the cases of the parameter, a disjunction of
+  conjunctions, were written as the product of their clauses, and the
+  fact that a sum of 14 real terms is real as `3**14` clauses. The
+  composite predicates of a large fact stay atoms with their definitions
+  beside (nothing is lost), and an assumption which still has more than
+  4096 clauses is weakened to what all its alternatives say. The part of
+  `solve` for parameters which are not real numbers is under
+  `settings.timeout`, and leaves the inequality under `Ne(im(a), 0)`
+  then. Peak memory 73 MB (`assumptions/tests/test_clause_limit.py`).
 - **`solve` of parametric inequalities of any degree over the reals, and
   five wrong answers.** `x**4 - a > 0`, `a*x**3 - 1 > 0` and `x**3 - x -
   a > 0` were left as a `ConditionSet` of themselves: a binomial is

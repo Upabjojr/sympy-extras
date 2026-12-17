@@ -47,6 +47,7 @@ the values already found.
 from __future__ import annotations
 
 import random
+from functools import partial
 from typing import Final, Optional, Sequence, Union
 
 from sympy_extras.core.add import add
@@ -2807,7 +2808,10 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
     if not any(c.free_symbols & set(unreal) for c in facts.conjuncts):
         pieces: list[Set] = []
         for position in range(len(unreal)):
-            piece = _with_complex_parameters(formula, x, facts, unreal, position, assumptions)
+            # (within the time limit, the formula itself otherwise: the cubic equation between the real and
+            # imaginary parts for (x - a**2)*(x - 1)*(x - a**2 + 1) > 0 asked its conditions for minutes)
+            piece = attempt(partial(_with_complex_parameters, formula, x, facts, unreal, position, assumptions),
+                            settings.timeout, native=True)
             if piece is None:
                 break
             pieces.append(piece)
