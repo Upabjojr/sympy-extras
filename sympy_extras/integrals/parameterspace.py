@@ -57,6 +57,7 @@ References
 """
 from __future__ import annotations
 
+from fractions import Fraction
 from typing import Final, Optional, Sequence, Union
 
 from sympy_extras.core.add import Add
@@ -73,7 +74,7 @@ from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly
 
-from .parameterline import singular_polynomials
+from .parameterline import pole_pair_polynomials, singular_polynomials
 
 __all__ = ['Region', 'ParameterSpace', 'parameter_space']
 
@@ -86,6 +87,10 @@ _MAX_CELLS: Final = 120
 #: the samples wanted in a region
 _SAMPLES: Final = 5
 
+#: the samples of a region on the curves inside it where the radicand at
+#: a complex pole is real
+_HIDDEN_SAMPLES: Final = 2
+
 #: a state of a factor in a term of a condition: its sign, ``0`` for
 #: "not zero" and ``None`` for no relation
 _State = Optional[int]
@@ -94,8 +99,9 @@ _State = Optional[int]
 class Region:
     """A region of the space of the parameters: the cells of full
     dimension on which the factors have the ``signs``, with the rational
-    sample of each cell first among the ``samples`` (``cells`` of them)
-    and other points of the region after them."""
+    sample of each cell first among the ``samples`` (``cells`` of them,
+    with those of the curves inside it at which a form of the value can
+    fail, :func:`.parameterline.pole_pair_polynomials`) and other points of the region after them."""
 
     __slots__ = ('signs', 'samples', 'cells')
 
@@ -286,6 +292,17 @@ def _relation(factor: Expr, state: int) -> Boolean:
     if state == 0:
         return ne(rest, -constant)
     return gt(rest, -constant) if state > 0 else lt(rest, -constant)
+
+
+def _rational_point(gens: Sequence[Symbol], coordinates: Sequence[Optional[Fraction]]) -> Optional[dict[Symbol, Expr]]:
+    """The point with these coordinates; ``None`` when one is not
+    rational."""
+    point: dict[Symbol, Expr] = {}
+    for p, q in zip(gens, coordinates):
+        if q is None:
+            return None
+        point[p] = Rational(q.numerator, q.denominator)
+    return point
 
 
 def _expression(value: Union[Poly, Expr]) -> Expr:
@@ -614,17 +631,44 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
                 factors.append(part)
     if not factors or len(factors) > _MAX_FACTORS:
         return None
+    # the real part of the radicand at a pair of poles keeps its sign in a
+    # region, which has parts of different forms otherwise (the bug:
+    # 1/((t**2 + a)*sqrt(t + b)) over (1, oo) had no value for b**2 > -a >
+    # 0, where b > 0 or b < 0); and where the imaginary part vanishes too,
+    # on no wall, the real form of the one sign is not that of the other (the bug:
+    # 1/((t**2 - a*t + 1)*sqrt(t**2 + b)) over (0, 1) was 0 at a = 0, b = 1/4);
+    # and the cells on which the imaginary part vanishes have a sample,
+    # at which a value of the region must hold (``hidden``)
+    hidden: list[Expr] = []
+    for imaginary, real in pole_pair_polynomials(f, x, gens):
+        for e, target in ((real, factors), (imaginary, hidden)):
+            for part in _factors(e, gens) or []:
+                if part.free_symbols and part not in target and part not in factors and not _never_zero(part):
+                    target.append(part)
+    hidden = [part for part in hidden if part not in factors]
+    if hidden and any(not any(Poly(part, p).degree() == 1 for p in gens if part.has(p)) for part in hidden):
+        # (a curve which may have no rational point: a wall)
+        factors.extend(hidden)
+        hidden = []
     try:
-        cad = cylindrical_algebraic_decomposition(factors, gens)
+        cad = cylindrical_algebraic_decomposition(factors + hidden, gens)
     except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
         return None
     realised: set[tuple[int, ...]] = set()
     points: list[tuple[tuple[int, ...], Optional[dict[Symbol, Expr]]]] = []
     regions: list[Region] = []
     full = 0
+    on_hidden: list[tuple[tuple[int, ...], dict[Symbol, Expr]]] = []
     signed = _signed_relations(statements, gens, factors)
     for cell in cad.cells:
-        signs = tuple(int(sign) for sign in cell.signs)
+        signs = tuple(int(sign) for sign in cell.signs)[:len(factors)]
+        if hidden and cell.dimension < len(gens) and all(sign != 0 for sign in signs):
+            # (a cell of a hidden polynomial, inside a region)
+            at_hidden = _rational_point(gens, [coordinate.rational_value() if coordinate.is_rational else None
+                                               for coordinate in cell.point])
+            if at_hidden is not None and _holds(statements, at_hidden) is True:
+                on_hidden.append((signs, at_hidden))
+            continue
         if cell.dimension < len(gens):
             # a cell of a wall: within the assumptions unless the signs
             # of the factors refute a statement
@@ -662,6 +706,8 @@ def parameter_space(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[S
             regions.append(Region(signs, [sample], 0))
     if not regions:
         return None
+    for region in regions:
+        region.samples.extend([sample for signs, sample in on_hidden if signs == region.signs][:_HIDDEN_SAMPLES])
     counted = [Region(region.signs, region.samples, len(region.samples)) for region in regions]
     for region in counted:
         _more_samples(region, gens, factors, statements)

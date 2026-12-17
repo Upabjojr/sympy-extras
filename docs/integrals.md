@@ -246,6 +246,12 @@ Piecewise((1/(u*v), ((u > 0) & (v > 0)) | ((u < 0) & (v < 0))), (Integral((u*x +
 
 ```
 
+All the walls between two regions with a value are computed, while they
+take less than half of the time limit; the ones which are left are named
+with the unevaluated integral. For the square root of a quadratic `Q`
+beside a pair of poles `p +- I*q` the real part of `Q(p + I*q)` is a
+factor of the space too, on which the real form of the value depends.
+
 The walls and the points where they meet are cells of the same
 decomposition, and a value holds on them when the quadrature confirms
 it there: where a singularity is at an end and is integrable, the value

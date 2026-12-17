@@ -955,6 +955,21 @@ def _parametric_exponential(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: A
     parameter is an integer below 1 (the bug: ``exp(a*t)/(b + exp(t))``
     over ``(1, oo)`` came back unevaluated for every ``a`` and ``b``).
 
+    For ``m >= n`` and a pole ``c = -beta/gamma`` with ``0 < c < u`` the
+    second form has no value at the integers ``m``. With ``v = 1 - c/u``
+    the integrand is ``c**(m - n)/gamma**n * (1 - v)**(n - 1 - m)/v**n``,
+    and its primitive, term by term in the binomial series,
+
+    .. math::
+
+        \\frac{c^{m-n}}{\\gamma^n}\\left(\\sum_{j=0}^{n-2} \\frac{(m-n+1)_j}{j!}
+        \\frac{v^{j-n+1}}{j-n+1} + \\frac{(m-n+1)_{n-1}}{(n-1)!} \\log v
+        + \\frac{(m-n+1)_n}{n!}\\, v\\, {}_3F_2(m+1, 1, 1; n+1, 2; v)\\right),
+
+    is entire in ``m`` (the bug: ``exp(-a*t)/(a + exp(t))`` over ``(1,
+    2)`` came back unevaluated for ``-E < a <= -1``). With ``1/u`` for
+    ``u`` it is the form for ``m <= 0`` and a pole above the range.
+
     .. [DLMF] NIST Digital Library of Mathematical Functions, 15.6.1.
     """
     if not all(isinstance(end, Rational) or end in (oo, -oo) for end in (a, b)) or (a == -oo and b == oo):
@@ -1020,6 +1035,19 @@ def _parametric_exponential(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: A
         return -exp((alpha - n * kappa) * end) / ((n - m) * gamma_**n) \
             * hyper((n, n - m), (n - m + 1,), -ratio * exp(-kappa * end))
 
+    def entire_form(end: Expr, over: Expr, power: Expr, sign_: int, c: Expr) -> Expr:
+        """The primitive in ``v = 1 - c/u`` for ``u = exp(sign_*kappa*
+        end)``, ``over`` in place of ``gamma`` and ``power`` of ``m``."""
+        v = 1 - c * exp(-sign_ * kappa * end)
+        total: Expr = S.Zero
+        coefficient: Expr = S.One
+        for j in range(n - 1):
+            total = total + coefficient * v**(j - n + 1) / (j - n + 1)
+            coefficient = coefficient * (power - n + 1 + j) / (j + 1)
+        total = total + coefficient * log(v)
+        return c**(power - n) / over**n * (total + coefficient * power / n * v
+                                           * hyper((S.One, S.One, power + 1), (Integer(2), Integer(n + 1)), v))
+
     at_zero, at_infinity = ends[0] in (oo, -oo), ends[1] in (oo, -oo)
     scale = constant / kappa * orientation
     below = true if at_zero else gt(ratio, -exp(kappa * ends[0]))
@@ -1034,16 +1062,30 @@ def _parametric_exponential(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: A
             candidates.append((scale * exp((alpha - n * kappa) * ends[1]) / (gamma_**n * (m - n)),
                                and_(eq(ratio, 0), gt(m, n))))
         else:
-            left = [and_(below, le(ratio, 0), ge(m, n)), and_(above, le(m, 0))]
+            candidates.append((scale * (entire_form(ends[1], gamma_, m, 1, -ratio)
+                                        - entire_form(ends[0], gamma_, m, 1, -ratio)),
+                               and_(below, lt(ratio, 0), ge(m, n))))
+            candidates.append((scale * (entire_form(ends[0], beta, n - m, -1, -1 / ratio)
+                                        - entire_form(ends[1], beta, n - m, -1, -1 / ratio)),
+                               and_(above, le(m, 0))))
+            candidates.append((scale * (exp((alpha - n * kappa) * ends[1]) - exp((alpha - n * kappa) * ends[0]))
+                               / (gamma_**n * (m - n)), and_(eq(ratio, 0), gt(m, n))))
+            candidates.append((constant * (b - a) / gamma_**n, and_(eq(ratio, 0), eq(m, n))))
     pairs: list[tuple[Expr, Boolean]] = []
     for value, holds in candidates:
         condition = decide(holds, assumptions)
         if condition is None or value.has(nan, zoo):
             continue
         condition = _tightest(condition)
+        if condition is S.false:
+            continue
         under = _with(assumptions, [condition])
         budget = None if settings.timeout is None else settings.timeout / 4
-        if attempt(lambda: verify_numerically(value, f, x, a, b, under, 3), budget, native=True) is not True:
+        points = _threshold_samples(parameters, condition, [-exp(kappa * end) for end in ends if isinstance(end, Rational)])
+        if attempt(lambda: _holds_at_samples(value, f, x, a, b, points) if points
+                   else verify_numerically(value, f, x, a, b, under, 3), budget, native=True) is not True:
+            # (the integral converges there: named)
+            left.append(condition)
             continue
         pairs.append((value, condition))
         if condition is true:
@@ -1051,18 +1093,121 @@ def _parametric_exponential(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: A
     if not pairs:
         return None
     if open_cells is not None:
-        for holds in left:
-            open_ = attempt(lambda: decide(holds, assumptions), 2.0, native=True)
-            if open_ is not None and open_ is not S.false:
-                open_cells.append(open_)
+        open_cells.extend(left)
     if len(pairs) == 1:
         return ConditionalValue(pairs[0][0], pairs[0][1])
     return ConditionalValue(Piecewise(*pairs), or_(*[condition for _, condition in pairs]))
 
 
+def _threshold_samples(parameters: Sequence[Symbol], condition: Boolean,
+                       thresholds: Sequence[Expr]) -> list[dict[Symbol, Expr]]:
+    """Rational values of one or two parameters at which the condition
+    holds, four at most, spread over a grid of small numbers and of
+    numbers beside and between the ``thresholds`` (the random samples
+    fell in no narrow cell, ``-exp(-1) < b < 0`` with ``a <= -1``)."""
+    if len(parameters) > 2:
+        return []
+    values: list[Expr] = [_rational(q, 2) for q in (0, 1, -1, 2, -2, 3, -3, 4, -4, 6, -6)]
+    numbers = [number for number in (_mpf(threshold) for threshold in thresholds) if number is not None]
+    if len(numbers) == 2:
+        numbers.append((numbers[0] + numbers[1]) / 2)
+    for number in numbers:
+        for scale in (mpmath.mpf(1) / 2, mpmath.mpf(1), mpmath.mpf(5) / 4):
+            found = _rational(int(mpmath.nint(number * scale * 16)), 16)
+            if found not in values:
+                values.append(found)
+    admitted: list[dict[Symbol, Expr]] = []
+    for point in itertools.product(values, repeat=len(parameters)):
+        at = dict(zip(parameters, point))
+        if _xr_boolean(condition, at) is true:
+            admitted.append(at)
+    if len(admitted) <= 4:
+        return admitted
+    return [admitted[i * (len(admitted) - 1) // 3] for i in range(4)]
+
+
+def _holds_at_samples(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
+                      points: Sequence[Mapping[Symbol, Expr]]) -> bool:
+    """Whether ``value`` agrees with the quadrature at every one of the
+    values of the parameters."""
+    for at in points:
+        expected = _quadrature(_xr(f, at), x, a, b)
+        if expected is None or _agrees(value, expected, dict(at)) is not True:
+            return False
+    return bool(points)
+
+
+def _on_the_line(condition: Boolean) -> Optional[Boolean]:
+    """A condition on one real parameter made of relations which are
+    linear in it, as the union of the intervals and points where it
+    holds: ``a < -exp(2)`` for ``(-a > 0) & ((a > 0) | (a <
+    -exp(2)))``; ``None`` for another one."""
+    symbols = _sorted_symbols(condition.free_symbols)
+    if len(symbols) != 1 or not isinstance(condition, (And, Or)):
+        return None
+    p = symbols[0]
+    cuts: list[tuple[mpmath.mpf, Expr]] = []
+    for atom in condition.atoms(Relational):
+        if not isinstance(atom, Relational):
+            return None
+        difference = expand(atom.lhs - atom.rhs)
+        slope = difference.coeff(p, 1)
+        rest = expand(difference - slope * p)
+        if not isinstance(slope, Rational) or slope == 0 or rest.has(p):
+            return None
+        cut = -rest / slope
+        number = _mpf(cut)
+        if number is None:
+            return None
+        if all(cut != other for _, other in cuts):
+            if any(abs(number - other) < mpmath.mpf(10)**-9 for other, _ in cuts):
+                return None
+            cuts.append((number, cut))
+    cuts.sort(key=lambda item: item[0])
+    samples: list[Expr] = []
+    for i in range(len(cuts) + 1):
+        if 0 < i < len(cuts):
+            q = _fraction((cuts[i - 1][0] + cuts[i][0]) / 2)
+            samples.append(_rational(q.numerator, q.denominator))
+        else:
+            end = cuts[0][0] - 1 if i == 0 else cuts[-1][0] + 1
+            samples.append(Integer(int(mpmath.floor(end) if i == 0 else mpmath.ceil(end))))
+        if i < len(cuts):
+            samples.append(cuts[i][1])
+    holds: list[bool] = []
+    for sample in samples:
+        verdict = _xr_boolean(condition, {p: sample})
+        if verdict is not true and verdict is not S.false:
+            return None
+        holds.append(verdict is true)
+    parts: list[Boolean] = []
+    i = 0
+    while i < len(samples):
+        if not holds[i]:
+            i += 1
+            continue
+        first = i
+        while i + 1 < len(samples) and holds[i + 1]:
+            i += 1
+        if first == i and i % 2:
+            parts.append(eq(p, samples[i]))
+        else:
+            bounds: list[Boolean] = []
+            if first > 0:
+                bounds.append(ge(p, samples[first]) if first % 2 else gt(p, samples[first - 1]))
+            if i < len(samples) - 1:
+                bounds.append(le(p, samples[i]) if i % 2 else lt(p, samples[i + 1]))
+            parts.append(and_(*bounds))
+        i += 1
+    return or_(*parts) if parts else S.false
+
+
 def _tightest(condition: Boolean) -> Boolean:
     """A conjunction with one lower and one upper bound by a number for
     each parameter: ``a > -1`` for ``(a > -1) & (a > -E)``."""
+    on_line = _on_the_line(condition)
+    if on_line is not None:
+        return on_line
     if not isinstance(condition, And):
         return condition
     kept: list[Boolean] = []
@@ -1734,6 +1879,9 @@ class _ParameterCases(_Timed):
         for form in forms:
             total = self._attempt(lambda: _between(form, self.x, bounds, under, sample))
             if total is not None:
+                moduli = None if sample is None else _with_moduli(total, sample)
+                if moduli is not None:
+                    yield moduli
                 yield total
 
     def _legendre_first(self) -> bool:
@@ -1862,9 +2010,11 @@ class _ParameterCases(_Timed):
             # positive symbol, were left without a value)
             here: dict[Symbol, Expr] = {self.p: sample}
             sampled = self._attempt(lambda: self._sampled_antiderivative(sample))
-            zeros = None if sampled is None else _formula_zeros(
+            zeros = None if sampled is None or expected == 0 else _formula_zeros(
                 [_xr(polynomial, {self.q: self.p}) for polynomial in self.line.polynomials], self.x)
-            quick = None if zeros is None else _placed_inside(zeros, here, self.a, self.b, expected)
+            # (no zero to place: those of t**4 + a, which have no formula
+            # here, are not asked for)
+            quick = [] if sampled is not None and expected == 0 else None if zeros is None else _placed_inside(zeros, here, self.a, self.b, expected)
             if quick is not None:
                 yield from self._limit_values(sampled, _with(self.assumptions, [state.cell.condition(self.p)]),
                                               quick, here)
@@ -2291,6 +2441,7 @@ class _ParameterCases(_Timed):
         if not first:
             self._unify_lengths(intervals)
         self._unify_signs(intervals)
+        self._unify_moduli(intervals)
         groups: list[tuple[Expr, list[int]]] = []
         for state in self.states:
             if state.value is None:
@@ -2361,9 +2512,27 @@ class _ParameterCases(_Timed):
             for value in sorted(self._known_values(state), key=_ops):
                 if 5 * _ops(value) > length:
                     break
+                here: dict[Symbol, Expr] = {self.p: state.cell.samples[0]}
+                if _real_form(state.value, here) and not _real_form(value, here):
+                    # (real logarithms are not given up for an arctangent
+                    # at imaginary numbers)
+                    continue
                 if self.agrees(state, value):
                     state.value = value
                     break
+
+    def _unify_moduli(self, intervals: Sequence[_CellState]) -> None:
+        """One value with ``log(Abs(u))`` for the cells whose real values
+        differ by the signs of the arguments of their logarithms: one
+        case for ``log(2 - sqrt(a))`` and ``log(sqrt(a) - 2)``."""
+        groups: dict[Expr, list[_CellState]] = {}
+        for state in intervals:
+            if state.value is not None and _real_form(state.value, {self.p: state.cell.samples[0]}):
+                groups.setdefault(_in_moduli(state.value), []).append(state)
+        for value, states in groups.items():
+            if len({state.value for state in states}) > 1:
+                for state in states:
+                    state.value = value
 
     def _unify_signs(self, intervals: Sequence[_CellState]) -> None:
         """One value for the cells of an integrand with an exponential
@@ -2660,8 +2829,10 @@ def _parameter_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpti
 # ---------------------------------------------------------------------------
 # The cases of several real parameters
 
-#: the walls of the space of the parameters on which the integral is computed
-_MAX_WALLS: int = 4
+#: the walls between two regions with a value on which the integral is
+#: computed (as many as the factors of the space may be), and the others
+_MAX_WALLS: int = 9
+_MAX_OUTER_WALLS: Final = 4
 
 #: the isolated points of the space of the parameters which are computed
 _MAX_POINTS: Final = 4
@@ -3012,6 +3183,9 @@ class _ParameterRegions(_Timed):
                 for form in forms:
                     total = self._attempt(lambda: _between(form, self.x, bounds, under, values))
                     if total is not None:
+                        moduli = _with_moduli(total, values)
+                        if moduli is not None:
+                            yield orientation * moduli
                         yield orientation * total
         yield from self._known_values(state)
 
@@ -3238,6 +3412,15 @@ class _ParameterRegions(_Timed):
         is found first where the integrand is real, and the one with
         the logarithms as they are, which holds there too, where it is
         complex; the cases of one value are one case."""
+        moduli: dict[Expr, list[_RegionState]] = {}
+        for state in states:
+            if state.value is not None and _real_form(state.value, self._values(state.region.samples[0])):
+                moduli.setdefault(_in_moduli(state.value), []).append(state)
+        for common, members in moduli.items():
+            # (real values which differ by the signs in their logarithms)
+            if len({state.value for state in members}) > 1:
+                for state in members:
+                    state.value = common
         values: list[Expr] = []
         for state in states:
             if state.value is not None and state.value not in values:
@@ -3269,8 +3452,14 @@ class _ParameterRegions(_Timed):
         with that parameter replaced, which has one parameter less,
         under a quarter of the time limit each. The walls between two
         regions with a value (the sign vectors ``valued``) come first,
-        ``_MAX_WALLS`` of them are computed: on a wall of a region in
-        which the integral diverges it mostly diverges too."""
+        and all of them are computed, ``_MAX_WALLS`` at most (the bug:
+        with four walls in all, ``t*sqrt((a + t)*(t + 1))/(b + t)`` over
+        ``(1, 2)`` had no value on its fifth wall ``a = b``, at ``a = b
+        = 2`` say): those beyond the first ``_MAX_OUTER_WALLS`` while the
+        walls have taken less than half of the time limit, and those
+        which are left are named. The other walls only among the first
+        ``_MAX_OUTER_WALLS``: on a wall of a region in which the integral
+        diverges it mostly diverges too."""
         found: list[tuple[Expr, Boolean]] = []
         timeout = settings.timeout
 
@@ -3307,12 +3496,18 @@ class _ParameterRegions(_Timed):
                 self.open_cells.append(self._on_parameters(eq(factor_, 0)))
             elif not excluded(curved):
                 walls.append(curved)
-        for wall in sorted(walls, key=between_values)[_MAX_WALLS:]:
-            # (the walls between two regions with a value which are not
-            # computed, named: the conditions of the cases leave them out)
-            if between_values(wall) == 0:
-                self.open_cells.append(self._wall_equation(wall))
-        for q, g in sorted(walls, key=between_values)[:_MAX_WALLS]:
+        started = clock()
+        for i, (q, g) in enumerate(sorted(walls, key=between_values)):
+            between = between_values((q, g)) == 0
+            spent = timeout is not None and clock() - started > timeout / 2 * settings.time_scale
+            if i >= (_MAX_WALLS if between else min(_MAX_WALLS, _MAX_OUTER_WALLS)) \
+                    or (i >= _MAX_OUTER_WALLS and spent):
+                # (the walls between two regions with a value which are
+                # not computed, named: the conditions of the cases leave
+                # them out)
+                if between:
+                    self.open_cells.append(self._wall_equation((q, g)))
+                continue
             p = self.back.get(q, q)
             at = _xr(g, {other: self.back.get(other, other) for other in self.space.parameters})
             rule: dict[Symbol, Expr] = {p: at}
@@ -3338,7 +3533,7 @@ class _ParameterRegions(_Timed):
                                                  [statement for statement in under if statement is not true]),
                             None if timeout is None else timeout / 2, native=True)
             if value is None or value.condition is false:
-                if value is None and between_values((q, g)) == 0:
+                if value is None and between:
                     self.open_cells.append(self._wall_equation((q, g)))
                 continue
             # the cases of the wall are cases of the space, in their order
@@ -3367,7 +3562,8 @@ class _ParameterRegions(_Timed):
         return found
 
     def _meeting_points(self, pairs: Sequence[tuple[Expr, Boolean]],
-                        verified: Sequence[tuple[int, ...]]) -> list[tuple[Expr, Boolean]]:
+                        verified: Sequence[tuple[int, ...]],
+                        covered: Sequence[tuple[Symbol, Expr]]) -> list[tuple[Expr, Boolean]]:
         """The integral at the rational isolated points of the space at
         which no case of ``pairs`` gives a value and the integral
         converges, each under its equations: the isolated real points
@@ -3378,8 +3574,9 @@ class _ParameterRegions(_Timed):
         them, named without a value when none is found."""
         regions = [state.region.signs for state in self.states if state.value is not None]
         # (a point of a wall which is computed on its own is one of its
-        # special values)
-        positions = [self.space.wall_position(wall) for wall in self.space.linear_walls()]
+        # special values; not one of a wall on which the value of the
+        # regions holds, which is not computed)
+        positions = [self.space.wall_position(wall) for wall in self.space.linear_walls() if wall not in covered]
         known = ConditionalValue(Piecewise(*pairs), or_(*[condition for _, condition in pairs]))
         timeout = settings.timeout
         found: list[tuple[Expr, Boolean]] = []
@@ -3478,7 +3675,7 @@ class _ParameterRegions(_Timed):
             between = [signs for signs in verified
                        if any(all(u == v or u == 0 for u, v in zip(signs, other)) for other in chosen)]
             pairs.append((value, self._on_parameters(self.space.condition(indices, between))))
-        pairs = self._meeting_points(pairs, verified) + pairs
+        pairs = self._meeting_points(pairs, verified, covered) + pairs
         if len(pairs) == 1:
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
@@ -3508,6 +3705,39 @@ def _real_form(value: Expr, values: Mapping[Symbol, Expr]) -> bool:
         if number is None or abs(mpmath.im(number)) > mpmath.mpf('1e-12') or mpmath.re(number) <= 0:
             return False
     return True
+
+
+def _in_moduli(value: Expr) -> Expr:
+    """``value`` with ``log(Abs(u))`` for every ``log(u)`` of the
+    parameters."""
+    return as_expr(value.replace(lambda node: isinstance(node, Log) and bool(node.free_symbols),
+                                 lambda node: log(abs_(as_expr(node.args[0])))))
+
+
+def _with_moduli(value: Expr, values: Mapping[Symbol, Expr]) -> Optional[Expr]:
+    """``value`` with ``log(Abs(u))`` for the logarithms of real numbers
+    ``u`` whose sign the assumptions do not tell, when one of them is
+    negative at the sample ``values`` of the parameters; ``None`` when
+    none is. The terms ``I*pi`` of an antiderivative in logarithms
+    cancel between the ends where the integral is real, and one form
+    holds in several cells (the bug: ``1/(t**2 + a*t + b)`` over ``(0,
+    1)`` had ``atan(a/sqrt(4*b - a**2))`` at imaginary numbers where the
+    denominator has real zeros). The caller checks the value."""
+    rule: dict[Basic, Basic] = {}
+    negative = False
+    for node in value.atoms(Log):
+        u = as_expr(node.args[0])
+        if not u.free_symbols or isinstance(u, Abs) or u.is_positive is True:
+            continue
+        with working_digits(20):
+            number = numeric_value(_xr(u, values), mpmath.mp.prec)
+        if number is None or abs(mpmath.im(number)) > mpmath.mpf('1e-12') * (1 + abs(number)):
+            continue
+        negative = negative or mpmath.re(number) < 0
+        rule[node] = log(abs_(u))
+    if not negative:
+        return None
+    return as_expr(value._xreplace_evaluated(rule))
 
 
 def _on_the_wall(h: Expr, x: Symbol, a: Expr, b: Expr, assumptions: list[Boolean]) -> Optional[ConditionalValue]:

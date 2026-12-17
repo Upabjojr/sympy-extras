@@ -81,20 +81,20 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import Derivative, Subs, count_ops, expand_complex, expand_func
+from sympy_extras.core.function import DefinedFunction, Derivative, Subs, count_ops, expand_complex, expand_func
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Float, I, Integer, pi
+from sympy_extras.core.numbers import Float, I, Integer, Rational, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Relational, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Im, PolarLift, PrincipalBranch, Re, re, unpolarify
+from sympy_extras.functions.elementary.complexes import Abs, Im, PolarLift, PrincipalBranch, Re, re, unpolarify
 from sympy_extras.functions.elementary.exponential import Exp, ExpPolar, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
 from sympy_extras.functions.elementary.integers import ceiling
-from sympy_extras.functions.elementary.trigonometric import Cos, Sin, sin
+from sympy_extras.functions.elementary.trigonometric import Asin, Atan, Cos, Sin, asin, atan, sin
 from sympy_extras.functions.special.bessel import BesselI, besseli, besselk
 from sympy_extras.functions.special.elliptic_integrals import EllipticE, EllipticF, EllipticK, EllipticPi
 from sympy_extras.functions.special.gamma_functions import LowerGamma, PolyGamma
@@ -236,6 +236,8 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
     """
     if _legendre_reduction(value):
         return value
+    if _collected_radicals(value):
+        return _with_factored_arguments(value)
 
     def within(compute: Callable[[], Expr]) -> Optional[Expr]:
         # a quarter of the budget for each simplification: ``trigsimp`` of a
@@ -314,7 +316,8 @@ _LEGENDRE_SIZE: Final = 100
 def takes_time(value: Expr) -> bool:
     """Whether :func:`tidy` runs its simplifications on ``value``: not
     on a number or a symbol, nor on a large value of Legendre's
-    reduction, which it leaves as it is. (The cases which take no time
+    reduction or in square roots and logarithms, which it leaves nearly
+    as it is. (The cases which take no time
     get no share of the time the cases have together,
     :class:`SharedTime`.)
 
@@ -323,7 +326,52 @@ def takes_time(value: Expr) -> bool:
     >>> takes_time(Integer(2)), takes_time(Symbol('a')**2 + 1)
     (False, True)
     """
-    return bool(value.args) and not _legendre_reduction(value)
+    return bool(value.args) and not _legendre_reduction(value) and not _collected_radicals(value)
+
+
+#: the size from which a value in square roots, logarithms and inverse
+#: trigonometric functions is not given to the simplifications
+_RADICALS_SIZE: Final = 40
+
+
+def _with_factored_arguments(value: Expr) -> Expr:
+    """``value`` with the common factors of the arguments of its
+    functions, and of its terms, taken out (the numbers of those of the
+    logarithms as logarithms of their own): ``atan((a + 2)/sqrt(a))``
+    for ``atan((2*a + 4)/(2*sqrt(a)))``, in no time."""
+    rule: dict[Basic, Basic] = {}
+    for node in value.atoms(Atan, Asin, Log):
+        argument = _expr(factor_terms(_expr(node.args[0])))
+        if isinstance(node, Log):
+            # (log(2*u) - log(u) is a number)
+            content, rest = argument.as_coeff_Mul()
+            if isinstance(content, Rational) and content.p > 0 and content != 1:
+                rule[node] = log(content) + log(rest)
+            continue
+        if argument != node.args[0]:
+            rule[node] = atan(argument) if isinstance(node, Atan) else asin(argument)
+    changed = _expr(value.xreplace(rule)) if rule else value
+    factored = _expr(factor_terms(changed))
+    return min((value, changed, factored), key=_size)
+
+
+def _collected_radicals(value: Expr) -> bool:
+    """Whether ``value`` is a large sum of logarithms and inverse
+    trigonometric functions with square roots of the parameters, as the
+    reduction of the square root of a quadratic writes it
+    (:mod:`sympy_extras.integrals.quadraticradicals`), one coefficient
+    in lowest terms for each. The simplifications have little for it
+    and took what was left of the time limit, whatever it was (the bug:
+    the cases of ``t*sqrt((a + t)*(t + 1))/(b + t)`` over ``(1, 2)``,
+    found in seven seconds, were tidied for twenty-three, the large ones
+    without any change)."""
+    if not value.has(Log, Atan, Asin) or _size(value) < _RADICALS_SIZE:
+        return False
+    if any(not isinstance(node, (Log, Atan, Asin, Abs)) for node in value.atoms(DefinedFunction)):
+        return False
+    powers = [node for node in value.atoms(Pow) if isinstance(node, Pow) and not isinstance(node.exp, Integer)]
+    return any(node.free_symbols for node in powers) \
+        and all(isinstance(node.exp, Rational) and node.exp.q == 2 for node in powers)
 
 
 def _legendre_reduction(value: Expr) -> bool:

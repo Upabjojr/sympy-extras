@@ -15,7 +15,7 @@ C``, the partial fractions of ``R1`` are reduced to first powers
 
     n A \\int \\frac{x^n}{\\sqrt Q} &= x^{n-1} \\sqrt Q
         - (n - \\tfrac12) B \\int \\frac{x^{n-1}}{\\sqrt Q}
-        - (n - 1) C \\int \\frac{x^{n-2}}{\\sqrt Q}, \\\\
+        - (n - 1) C \\int \\frac{x^{n-2}}{\\sqrt Q}, \\
     (k - 1) Q(s) \\int \\frac{dx}{(x-s)^k \\sqrt Q} &=
         -\\frac{\\sqrt Q}{(x-s)^{k-1}}
         - (k - \\tfrac32) Q'(s) \\int \\frac{dx}{(x-s)^{k-1} \\sqrt Q}
@@ -29,9 +29,9 @@ the power ``k - 1``), and the integrals which are left are, for a pole
 
     \\int \\frac{dx}{\\sqrt Q} &= \\frac{1}{\\sqrt A} \\log|2 \\sqrt{A Q} + Q'(x)|
         \\quad (A > 0), \\qquad
-        -\\frac{1}{\\sqrt{-A}} \\arcsin\\frac{Q'(x)}{\\sqrt{B^2 - 4AC}} \\quad (A < 0), \\\\
+        -\\frac{1}{\\sqrt{-A}} \\arcsin\\frac{Q'(x)}{\\sqrt{B^2 - 4AC}} \\quad (A < 0), \\
     \\int \\frac{dx}{(x - s) \\sqrt Q} &= -\\frac{1}{\\sqrt{W}}
-        \\log\\left|\\frac{2W + Q'(s)(x - s) + 2\\sqrt{W Q}}{x - s}\\right| \\quad (W = Q(s) > 0), \\\\
+        \\log\\left|\\frac{2W + Q'(s)(x - s) + 2\\sqrt{W Q}}{x - s}\\right| \\quad (W = Q(s) > 0), \\
         &= \\frac{1}{\\sqrt{-W}} \\arctan\\frac{2W + Q'(s)(x - s)}{2 \\sqrt{-W Q}} \\quad (W < 0).
 
 The arguments of these logarithms vanish nowhere unless ``Q`` is a
@@ -40,8 +40,31 @@ not change with the parameters while the discriminant of ``Q``, the
 order of its zeros, of the poles and of the ends, and the sign of ``W``
 do not: they are read at a sample of the parameters, as those are
 (:mod:`.definite` calls the function in each cell of the space of the
-parameters and checks the value against the quadrature). A pair of
-complex poles has no value here.
+parameters and checks the value against the quadrature).
+
+A pair of simple complex poles ``p +- I*q``, with ``y = x - p``, ``R =
+Abs(Q(p + I*q))`` and a square root ``alpha + I*beta`` of ``Q(p +
+I*q)``, is reduced by the two linear polynomials whose squares are in
+the pencil of ``Q`` and ``D = y**2 + q**2``,
+
+.. math::
+
+    \\xi = \\frac{\\beta}{q} y + \\alpha, \\quad
+    \\eta = \\frac{\\alpha}{q} y - \\beta, \\qquad
+    Q - \\xi^2 = \\lambda_2 D, \\quad Q + \\eta^2 = \\lambda_1 D,
+
+(``lambda_1 > 0``, and ``lambda_2 != 0`` unless ``Q`` is a square) to
+
+.. math::
+
+    \\int \\frac{b y + c}{D \\sqrt Q}\\,dx =
+        \\frac{q b \\beta + c \\alpha}{q R} \\arctan\\frac{\\eta}{\\sqrt Q}
+        - \\frac{q b \\alpha - c \\beta}{2 q R}
+          \\log\\left|\\frac{(\\sqrt Q + \\xi)^2}{D}\\right|,
+
+real and continuous where ``Q > 0`` (the derivatives of ``xi/sqrt(Q)``
+and ``eta/sqrt(Q)`` are multiples of ``eta/Q**(3/2)`` and
+``xi/Q**(3/2)``; the substitution of [GR]_ 2.252).
 
 The module is native: it works on the core and the typed polynomials,
 and SymPy is not imported.
@@ -68,19 +91,20 @@ from typing import Final, Optional
 
 import mpmath
 
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.trigonometric import asin, atan
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel, factor_list
 
 from .dilogarithms import RangeValues, Undecided, is_zero, normal_form
-from .logarithmic import Sample, partial_fraction_terms, polynomial_in
+from .logarithmic import Sample, partial_fraction_terms, polynomial_in, rational_antiderivative
 
 __all__ = ['quadratic_radical_integral']
 
@@ -92,19 +116,25 @@ class _Quadratic:
     """``A*x**2 + B*x + C``, positive on the piece; ``C`` at the origin
     ``s`` by :meth:`at`."""
 
-    __slots__ = ('expression', 'A', 'B', 'C')
+    __slots__ = ('expression', 'A', 'B', 'C', '_at', '_slopes')
 
     def __init__(self, expression: Expr, A: Expr, B: Expr, C: Expr) -> None:
         self.expression: Final[Expr] = expression
         self.A: Final[Expr] = A
         self.B: Final[Expr] = B
         self.C: Final[Expr] = C
+        self._at: Final[dict[Expr, Expr]] = {}
+        self._slopes: Final[dict[Expr, Expr]] = {}
 
     def at(self, s: Expr) -> Expr:
-        return normal_form(expand(self.A * s**2 + self.B * s + self.C))
+        if s not in self._at:
+            self._at[s] = normal_form(expand(self.A * s**2 + self.B * s + self.C))
+        return self._at[s]
 
     def slope(self, s: Expr) -> Expr:
-        return normal_form(expand(2 * self.A * s + self.B))
+        if s not in self._slopes:
+            self._slopes[s] = normal_form(expand(2 * self.A * s + self.B))
+        return self._slopes[s]
 
 
 class _Piece(RangeValues):
@@ -118,6 +148,11 @@ class _Piece(RangeValues):
         #: which stand for them in the reduction, whose result is linear
         #: in each of them
         self._named: Final[dict[Dummy, Expr]] = {}
+        #: the roots at the ends, and the integrals of the powers by
+        #: their exponents: the reductions ask for them many times
+        self._roots: Final[dict[Expr, Expr]] = {}
+        self._powers: Final[dict[int, Expr]] = {}
+        self._over_powers: Final[dict[tuple[Expr, int], Expr]] = {}
 
     def _name(self, e: Expr) -> Expr:
         """The symbol which stands for ``e``."""
@@ -145,8 +180,10 @@ class _Piece(RangeValues):
 
     def _root(self, y: Expr) -> Expr:
         """``sqrt(Q(y))`` at an end of the piece."""
-        value = self.Q.at(y)
-        return S.Zero if is_zero(value) else sqrt(value)
+        if y not in self._roots:
+            value = self.Q.at(y)
+            self._roots[y] = S.Zero if is_zero(value) else sqrt(value)
+        return self._roots[y]
 
     def _algebraic(self, y: Expr, s: Expr, k: int) -> Expr:
         """``sqrt(Q)/(y - s)**k``, ``k >= 1``."""
@@ -169,7 +206,7 @@ class _Piece(RangeValues):
                 # (Q'(s)*(x - s) over x - s, the root is of a lower order)
                 if sign > 0:
                     return -self.log_abs(slope) / root
-                raise Undecided
+                return self.sign(slope) * S.Pi / (2 * root)
             steep = sqrt(self.Q.A)
             if sign > 0:
                 return -self.log_abs(slope + side * 2 * root * steep) / root
@@ -184,6 +221,11 @@ class _Piece(RangeValues):
 
     def over_powers(self, s: Expr, k: int) -> Expr:
         """The integral of ``1/((x - s)**k*sqrt(Q))``."""
+        if (s, k) not in self._over_powers:
+            self._over_powers[(s, k)] = self._reduced_over_powers(s, k)
+        return self._over_powers[(s, k)]
+
+    def _reduced_over_powers(self, s: Expr, k: int) -> Expr:
         if k == 0:
             return self.powers(0)
         W, slope = self.Q.at(s), self.Q.slope(s)
@@ -218,6 +260,11 @@ class _Piece(RangeValues):
 
     def powers(self, n: int) -> Expr:
         """The integral of ``x**n/sqrt(Q)`` over a finite piece."""
+        if n not in self._powers:
+            self._powers[n] = self._reduced_powers(n)
+        return self._powers[n]
+
+    def _reduced_powers(self, n: int) -> Expr:
         if self.lower == -oo or self.upper == oo or n > _MAX_POWER:
             raise Undecided
         A, B, C = self.Q.A, self.Q.B, self.Q.C
@@ -271,6 +318,8 @@ class _Piece(RangeValues):
 
     def integral(self, R1: Expr) -> Expr:
         """The integral of ``R1/sqrt(Q)``."""
+        if not is_zero(self.Q.A) and is_zero(normal_form(self.Q.B**2 - 4 * self.Q.A * self.Q.C)):
+            return self._over_square(R1)
         terms = partial_fraction_terms(R1, self.x)
         if terms is None:
             raise Undecided
@@ -299,15 +348,101 @@ class _Piece(RangeValues):
             if k > 1:
                 raise Undecided
             real, pair = self.zeros(D)
-            if pair is not None:
-                raise Undecided
             B, C = p.nth(1) / d.nth(2), p.nth(0) / d.nth(2)
+            if pair is not None:
+                total = total + self._over_pair(pair[0], pair[1], B, C)
+                continue
             first, second = real
             width = second - first
             for s, distance in ((first, -width), (second, width)):
                 self._outside(s)
                 total = total + (B * s + C) / distance * self.over_powers(s, 1)
         return self._collected(total)
+
+    def _over_square(self, R1: Expr) -> Expr:
+        """The integral of ``R1/sqrt(Q)`` for ``Q = A*(x - r)**2``, with
+        ``sqrt(Q) = +-sqrt(A)*(x - r)`` on the piece: a rational function
+        (the bug: on the wall ``a = 1`` of ``t*sqrt((a + t)*(t + 1))/(b +
+        t)`` the methods on the whole line took the place of this one,
+        for seconds)."""
+        if self.lower == -oo or self.upper == oo:
+            raise Undecided
+        r = normal_form(-self.Q.B / (2 * self.Q.A))
+        g = cancel(R1 / (self.x - r))
+        for factor, _ in factor_list(g.as_numer_denom()[1], self.x)[1]:
+            if not factor.has(self.x):
+                continue
+            for zero in self.zeros(factor)[0]:
+                self._outside(zero)
+        F = rational_antiderivative(g, self.x, sample=self.sample)
+        if F is None:
+            raise Undecided
+        values: list[Expr] = []
+        for y in (self.lower, self.upper):
+            at = F.xreplace({node: self.log_abs(as_expr(node.args[0]).subs(self.x, y))
+                             for node in F.atoms(Log) if node.has(self.x)})
+            values.append(as_expr(at).subs(self.x, y))
+        side = 1 if self.order(r, self.lower) <= 0 else -1
+        return side * (values[1] - values[0]) / sqrt(self.Q.A)
+
+    def _over_pair(self, p: Expr, q: Expr, b: Expr, c: Expr) -> Expr:
+        """The integral of ``(b*x + c)/(((x - p)**2 + q**2)*sqrt(Q))``
+        for ``q > 0``."""
+        A, slope = self.Q.A, self.Q.slope(p)
+        c = normal_form(expand(b * p + c))
+        square = normal_form(q**2)
+        # Q(p + I*q) = w + I*q*slope, the square of alpha + I*beta
+        w = normal_form(expand(self.Q.at(p) - A * square))
+        if is_zero(slope):
+            side = self.sign(w)
+            if side == 0:
+                raise Undecided
+            R = w if side > 0 else -w
+            alpha, beta = (sqrt(R), S.Zero) if side > 0 else (S.Zero, sqrt(R))
+        else:
+            # (the root whose real part, for w >= 0, or imaginary part is
+            # positive: the other part by a division, with its sign,
+            # which changes with that of the slope inside a cell)
+            R = sqrt(normal_form(expand(w**2 + square * slope**2)))
+            if self.number(w) >= 0:
+                alpha = sqrt((R + w) / 2)
+                beta = q * slope / (2 * alpha)
+            else:
+                beta = sqrt((R - w) / 2)
+                alpha = q * slope / (2 * beta)
+        total: Expr = S.Zero
+        angle = (b * beta + c * alpha / q) / R
+        if not is_zero(angle):
+            total = total + angle * self._name(self._eta_angle(self.upper, p, alpha / q, beta)
+                                               - self._eta_angle(self.lower, p, alpha / q, beta))
+        modulus = (b * alpha - c * beta / q) / R
+        if not is_zero(modulus):
+            total = total - modulus * self._name(self._xi_logarithm(self.upper, p, square, alpha, beta / q)
+                                                 - self._xi_logarithm(self.lower, p, square, alpha, beta / q))
+        return total
+
+    def _eta_angle(self, y: Expr, p: Expr, slope: Expr, beta: Expr) -> Expr:
+        """``atan(eta/sqrt(Q))`` at ``y``, ``eta = slope*(x - p) -
+        beta``."""
+        if y in (oo, -oo):
+            side = slope if y == oo else -slope
+            if is_zero(self.Q.A):
+                return self.sign(side) * S.Pi / 2
+            return atan(side / sqrt(self.Q.A))
+        eta = normal_form(slope * (y - p) - beta)
+        at = self._root(y)
+        if at == 0:
+            return self.sign(eta) * S.Pi / 2
+        return atan(eta / at)
+
+    def _xi_logarithm(self, y: Expr, p: Expr, square: Expr, alpha: Expr, slope: Expr) -> Expr:
+        """``log(Abs(sqrt(Q) + xi)/sqrt(D))`` at ``y``, ``xi = slope*(x -
+        p) + alpha``."""
+        if y in (oo, -oo):
+            side = slope if y == oo else -slope
+            return self.log_abs(sqrt(self.Q.A) + side)
+        D = normal_form(expand((y - p)**2 + square))
+        return self.log_abs(self._root(y) + slope * (y - p) + alpha) - self.log_abs(D) / 2
 
     def _outside(self, s: Expr) -> None:
         """The pole is not in the closed piece, where the integral
@@ -345,7 +480,7 @@ def quadratic_radical_integral(f: Expr, x: Symbol, lower: Expr, upper: Expr, sam
     product has a degree of at most two in ``x``, in real logarithms and
     inverse trigonometric functions (times a power of ``I`` where the
     radicand is negative); ``None`` for another shape, with a pair of
-    complex poles, or when the integral diverges. The signs on which
+    multiple complex poles, or when the integral diverges. The signs on which
     the form depends are known from the assumptions of the symbols, or
     read at the ``sample`` of the parameters: the value is then that of
     the cell of the sample.

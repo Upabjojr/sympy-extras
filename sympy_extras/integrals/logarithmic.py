@@ -64,7 +64,7 @@ from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, abs_
 from sympy_extras.functions.elementary.exponential import Log, exp, log
-from sympy_extras.functions.elementary.trigonometric import Atan, atan
+from sympy_extras.functions.elementary.trigonometric import Atan, atan, cos, sin
 from sympy_extras.functions.special.zeta_functions import PolyLog, polylog
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -229,6 +229,34 @@ def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
     return [rho * exp(2 * I * pi * Rational(j, n)) for j in range(n)]
 
 
+def _real_binomial(p: Poly, n: int, a: Expr, c: Expr, x: Symbol, sign: int) -> Expr:
+    """``Integral(p/(a*x**n + c), x)`` for a polynomial ``p`` of a lower
+    degree, in real logarithms and arctangents, ``sign`` being that of
+    ``-c/a``: the residue at a root ``r`` is ``-r*p(r)/(n*c)``, and a
+    pair ``rho*exp(+-I*theta)`` with the residues ``u +- I*v`` gives
+    ``u*log(x**2 - 2*rho*cos(theta)*x + rho**2) - 2*v*atan((x -
+    rho*cos(theta))/(rho*sin(theta)))`` ([GR]_ 2.14)."""
+    q = cancel(-c / a)
+    rho = (q if sign > 0 else -q)**Rational(1, n)
+    total: Expr = S.Zero
+    for j in range(n + 1):
+        turn = Rational(2 * j if sign > 0 else 2 * j + 1, n)
+        if turn > 1:
+            break
+        real: Expr = S.Zero
+        imaginary: Expr = S.Zero
+        for (k,), coefficient in p.terms():
+            angle = pi * turn * (int(k) + 1)
+            real = real - coefficient * rho**(int(k) + 1) * cos(angle) / (n * c)
+            imaginary = imaginary - coefficient * rho**(int(k) + 1) * sin(angle) / (n * c)
+        if turn == 0 or turn == 1:
+            total = total + real * log(x - rho if turn == 0 else x + rho)
+            continue
+        across, up = rho * cos(pi * turn), rho * sin(pi * turn)
+        total = total + real * log(x**2 - 2 * across * x + rho**2) - 2 * imaginary * atan((x - across) / up)
+    return total
+
+
 def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optional[Expr]:
     """``Integral(N/D, x)`` for a polynomial ``D`` of degree at least
     one which is not a power and ``N`` of a lower degree."""
@@ -246,6 +274,11 @@ def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optiona
         a, b, c = coefficients
         return _quadratic(B, C, a, b, c, x, sample)
     if n <= _MAX_BINOMIAL and all(c == 0 for c in coefficients[1:-1]):
+        sign = None if sample is None else sign_at(cancel(-coefficients[-1] / coefficients[0]), sample)
+        if sign is not None:
+            # (the bug: 1/(t**3 - a) and 1/(t**4 + a) over a range had
+            # logarithms at complex numbers where the integral is real)
+            return _real_binomial(p, n, coefficients[0], coefficients[-1], x, sign)
         derivative = diff(D, x)
         total: Expr = S.Zero
         for r in _binomial_roots(n, coefficients[0], coefficients[-1], sample):

@@ -317,7 +317,8 @@ sympy_extras/
                              real logarithms and dilogarithms read at a sample of the parameters; RangeValues (signs and
                              orders on the range) (native)
         quadraticradicals.py quadratic_radical_integral: rational functions times half-integer powers of quadratics over a
-                             range, in real forms read at a sample of the parameters (native)
+                             range, in real forms read at a sample of the parameters, also for simple pairs of complex
+                             poles (native)
         meijerint.py         meijerint_indefinite, meijerint_definite, meijerint_inversion, meijer_antiderivative,
                              rewrite_single, lookup_table: integration by Meijer G-functions, the table of representations, the
                              recursive Mellin transform, the theorems for one and two G-functions with their conditions, the
@@ -353,7 +354,8 @@ sympy_extras/
                              (native; the annihilators by the first linear dependency of the derivatives in the
                              closure, the equations of the factors written down or derived from their derivatives)
         dfinite_sympy.py     the SymPy face of dfinite
-        parameterline.py     parameter_line, ParameterLine, Cell, singular_polynomials, merged_condition: the line of one
+        parameterline.py     parameter_line, ParameterLine, Cell, singular_polynomials, pole_pair_polynomials,
+                             merged_condition: the line of one
                              real parameter cut where a singularity of the integrand enters or leaves the range (values at
                              the ends, discriminants, leading coefficients, resultants), with rational samples of the cells
                              (native: the typed polynomials and the native CRootOf; definite integrates in each cell)

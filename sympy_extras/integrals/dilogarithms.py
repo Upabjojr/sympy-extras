@@ -104,7 +104,7 @@ from sympy_extras.core._precision import working_digits
 from sympy_extras.core.add import Add
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import diff, expand
+from sympy_extras.core.function import DefinedFunction, diff, expand
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
@@ -231,7 +231,14 @@ def is_zero(e: Expr) -> bool:
     if e.is_number is True and e.is_zero is False:
         return False
     try:
-        return cancel(expand(e)) == 0
+        expanded = expand(e)
+        if expanded == 0:
+            return True
+        if expanded.is_polynomial() and not any(not node.free_symbols for node in expanded.atoms(Pow)) \
+                and not expanded.atoms(DefinedFunction) and expanded.free_symbols:
+            # (a polynomial with rational coefficients, written out)
+            return False
+        return cancel(expanded) == 0
     except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):
         return False
 
@@ -241,6 +248,9 @@ def normal_form(e: Expr) -> Expr:
     algebraic one as it is."""
     if not e.free_symbols or not e.is_rational_function():
         return e
+    if e.is_polynomial():
+        # (what cancel() gives, without its search for signs)
+        return expand(e)
     try:
         return cancel(e)
     except (BasePolynomialError, ValueError, TypeError, NotImplementedError, ZeroDivisionError):

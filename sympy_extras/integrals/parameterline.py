@@ -71,7 +71,7 @@ from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel
 
-__all__ = ['exponential_end', 'Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
+__all__ = ['pole_pair_polynomials', 'exponential_end', 'Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
            'merged_condition']
 
 #: the cuts beyond which the line is not built
@@ -265,6 +265,64 @@ def removable_polynomials(f: Expr, x: Symbol) -> list[Expr]:
     return found
 
 
+def pole_pair_polynomials(f: Expr, x: Symbol, gens: Sequence[Symbol]) -> list[tuple[Expr, Expr]]:
+    """For a rational function times half-integer powers whose radicands
+    have a product ``Q`` of degree one or two, and each irreducible
+    quadratic ``D`` of a denominator, with the zeros ``p +- I*q``:
+    polynomials in the parameters ``gens`` with the signs of the
+    imaginary part ``Q'(p)`` (over ``q``) and of the real part of ``Q(p
+    + I*q)``. For complex zeros the real form of the integral takes the
+    square root of this number (:mod:`.quadraticradicals`), which is
+    continued round its zero, not across both of these walls at once;
+    for real ones the second polynomial is the mean of the values of
+    ``Q`` at them, whose sign is theirs where they have the same sign
+    (that of their product is the sign of the resultant). A pair
+    with a first polynomial which is zero is left out: the second one
+    is the square root of the resultant of ``Q`` and ``D``.
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.integrals.parameterline import pole_pair_polynomials
+    >>> x, a, b = symbols('x a b')
+    >>> pole_pair_polynomials(1/((x**2 - a*x + 1)*sqrt(x**2 + b)), x, [a, b])
+    [(a, a**2 + 2*b - 2)]
+    >>> pole_pair_polynomials(1/((x**2 + a)*sqrt(x + b)), x, [a, b])
+    [(1, 2*b)]
+    >>> pole_pair_polynomials(1/((x**2 + a)*sqrt(x**2 + b)), x, [a, b])
+    []
+    """
+    powers = [node for node in f.atoms(Pow) if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.has(x)]
+    bases: list[Expr] = []
+    for node in powers:
+        if isinstance(node.exp, Rational) and node.exp.q == 2 and node.base not in bases:
+            bases.append(node.base)
+    if not bases or any(not base.is_polynomial(x) for base in bases):
+        return []
+    found: list[tuple[Expr, Expr]] = []
+    try:
+        product = Poly(bases[0], x)
+        for base in bases[1:]:
+            product = product * Poly(base, x)
+        if product.degree() not in (1, 2):
+            return []
+        A, B, C = product.nth(2), product.nth(1), product.nth(0)
+        for node in powers:
+            if not isinstance(node.exp, Integer) or node.exp.p > 0 or not node.base.is_polynomial(x):
+                continue
+            for factor, _ in Poly(node.base, x, *gens, domain='QQ').factor_list()[1]:
+                e = factor.as_expr()
+                D = Poly(e, x)
+                if D.degree() != 2:
+                    continue
+                d2, d1, d0 = D.nth(2), D.nth(1), D.nth(0)
+                imaginary = expand(B * d2 - A * d1)
+                real = expand(A * d1**2 - B * d1 * d2 + 2 * C * d2**2 - 2 * A * d0 * d2)
+                if imaginary != 0 and (imaginary, real) not in found:
+                    found.append((imaginary, real))
+    except (BasePolynomialError, ValueError, TypeError, NotImplementedError):
+        return []
+    return found
+
+
 def _univariate(e: Expr, p: Symbol) -> Optional[Poly]:
     """``e`` as a polynomial in ``p`` with rational coefficients, when it
     is one and not zero."""
@@ -324,6 +382,10 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
             cuts.append(Poly(exponent, x).LC())
         except (BasePolynomialError, ValueError, TypeError):
             return None
+    # (the zero of the imaginary part of the radicand at a complex pole:
+    # a point of its own, the real form of a neighbouring interval holds
+    # at it on one side of the zero of the real part only)
+    cuts.extend(imaginary for imaginary, _ in pole_pair_polynomials(f, x, [p]))
     in_x: list[Poly] = []
     for factor in critical + others:
         e = factor.as_expr()

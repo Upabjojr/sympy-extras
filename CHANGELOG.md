@@ -32,6 +32,20 @@ remove public functions. Breaking changes are listed here when they happen.
   `x**4 + (a + b)*x**2 + a*b*x - 1 = 0` is solved over the reals in 8 s by
   the cases of the decomposition, which took 44 s and more than its time.
 
+- `integrals.definite.definite_integral` with real parameters, continued:
+  every wall between two regions with a value is computed, not four at
+  most (`t*sqrt((a + t)*(t + 1))/(b + t)` over `(1, 2)` had no value at
+  `a = b`); pairs of complex poles under the square root of a quadratic
+  have real forms (`t/((t**2 - a)*sqrt(t**2 + b))` for `a < 0`), and
+  `1/((t**2 + a)*sqrt(t + b))` over `(1, oo)` its values; `exp(a*t)/(b +
+  exp(t))**n` over a finite range for every `a` when the pole is below or
+  above the range (a `3F2` which is entire in `a`); rational integrands
+  have real logarithms, `log(Abs(u))`, and arctangents where the integral
+  is real (`1/(t**3 - a)`, `1/(t**4 + a)`, `1/(t**2 + a*t + b)`), with
+  fewer cases. Large values in square roots and logarithms are not given
+  to `simplify` any more, so that the integrals with two parameters and a
+  root take 13 to 25 s where they took 23 to 35.
+
 - `integrals.definite.definite_integral` has values for real parameters
   where it came back unevaluated: logarithms over simple poles
   (`log(a + t**2)/(t + 2)`; the new `integrals.dilogarithms`), square

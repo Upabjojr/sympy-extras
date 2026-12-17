@@ -159,3 +159,130 @@ def test_limit_of_a_branch_keeps_its_condition() -> None:
     for ca in (Integer(2), Integer(-3), Rational(1, 2)):
         assert _number(value, {a: ca, b: Integer(0)}) is None, (value, ca)
     _agrees(value, lambda u: 1 / ((u - 2) * (u + 1)), [mpmath.mpf(0), mpmath.mpf(1)], {a: Integer(2), b: Integer(-1)})
+
+
+def test_every_wall_between_regions_with_a_value_is_computed() -> None:
+    # the bug: four walls at most were computed, and the fifth one, a = b,
+    # had the unevaluated integral, at (2, 2) say
+    value = definite_integral(t * sqrt((a + t) * (t + 1)) / (b + t), (t, 1, 2))
+    for ca, cb in ((Integer(2), Integer(2)), (Rational(-3, 2), Rational(-5, 2)), (Integer(-3), Integer(-3)), (Integer(1), Integer(1)),
+                   (Integer(-1), Integer(1)), (Integer(-2), Integer(-2)), (Integer(-2), Rational(1, 2)), (Integer(3), Integer(1)),
+                   (Integer(2), Integer(5)), (Rational(1, 2), Integer(-4)), (Integer(1), Rational(1, 2))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(1)] + ([-c] if 1 < -c < 2 else []) + [mpmath.mpf(2)]
+        _agrees(value, lambda u: u * mpmath.sqrt(mpmath.mpc((c + u) * (u + 1))) / (d + u), nodes, {a: ca, b: cb})
+    assert _number(value, {a: Integer(2), b: Rational(-3, 2)}) is None
+
+
+def test_complex_poles_under_a_square_root() -> None:
+    # the bug: None for a pair of complex poles, so that the cases had
+    # logarithms at complex numbers where the integral is real
+    f = (2*t - 3) / ((t**2 - a*t + 1) * sqrt(t**2 + b*t + 2))
+    for ca, cb in ((Integer(1), Integer(1)), (Integer(-1), Integer(1)), (Rational(1, 2), Integer(-2)), (Integer(0), Integer(0))):
+        value = quadratic_radical_integral(f, t, Integer(0), Integer(2), {a: ca, b: cb})
+        assert value is not None and not value.has(I)
+        c, d = _float(ca), _float(cb)
+        _agrees(value, lambda u: (2*u - 3) / ((u**2 - c*u + 1) * mpmath.sqrt(u**2 + d*u + 2)),
+                [mpmath.mpf(0), mpmath.mpf(2)], {a: ca, b: cb})
+    # over an infinite range, and with a linear radicand
+    for g, kernel in (((t + 2) / ((t**2 + 1) * sqrt(3*t**2 + t + 5)),
+                       lambda u: (u + 2) / ((u**2 + 1) * mpmath.sqrt(3*u**2 + u + 5))),
+                      ((t - 1) / ((t**2 + t + 1) * sqrt(t + 4)), lambda u: (u - 1) / ((u**2 + u + 1) * mpmath.sqrt(u + 4)))):
+        number = quadratic_radical_integral(g, t, Integer(0), oo)
+        assert number is not None
+        _agrees(number, kernel, [mpmath.mpf(0), mpmath.mpf(1), mpmath.mpf(10), mpmath.inf], {})
+    # a square under the root
+    square = quadratic_radical_integral(t * sqrt((t + 1)**2) / (b + t), t, Integer(1), Integer(2), {b: Integer(3)})
+    assert square is not None
+    _agrees(square, lambda u: u * (u + 1) / (3 + u), [mpmath.mpf(1), mpmath.mpf(2)], {b: Integer(3)})
+
+
+def test_complex_poles_with_two_parameters() -> None:
+    value = definite_integral(t / ((t**2 - a) * sqrt(t**2 + b)), (t, 1, 2))
+    for ca, cb in ((Integer(-1), Integer(2)), (Integer(-6), Integer(1)), (Integer(-1), Rational(1, 2)), (Integer(-2), Integer(2)),
+                   (Integer(0), Integer(2)), (Rational(1, 2), Integer(1)), (Integer(6), Integer(-1)), (Integer(-1), Integer(-2)),
+                   (Integer(-3), Integer(-5)), (Integer(5), Integer(0)), (Integer(0), Integer(0))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(1)] + ([mpmath.sqrt(-d)] if 1 < -d < 4 else []) + [mpmath.mpf(2)]
+        _agrees(value, lambda u: u / ((u**2 - c) * mpmath.sqrt(mpmath.mpc(u**2 + d))), nodes, {a: ca, b: cb})
+        if cb.p > 0:
+            # (the bug: logarithms at complex numbers for a < 0)
+            assert not value.subs({a: ca, b: cb}).has(I), (ca, cb)
+    assert _number(value, {a: Integer(2), b: Integer(1)}) is None
+
+
+def test_real_form_where_the_radicand_at_the_poles_is_real() -> None:
+    # the bug (of the forms for complex poles before they were finished):
+    # 0 at a = 0, b = 1/4, where the form of the other sign of the real
+    # part of Q(p + I*q) divides by zero, with no wall there
+    f = 1 / ((t**2 - a*t + 1) * sqrt(t**2 + b))
+    space = parameter_space(f, t, Integer(0), Integer(1), [a, b], [])
+    assert space is not None and a not in space.factors and a**2 + 2*b - 2 in space.factors
+    assert any(sample[a] == 0 for region in space.regions for sample in region.samples[:region.cells])
+    value = definite_integral(f, (t, 0, 1))
+    for ca, cb in ((Integer(0), Rational(1, 4)), (Integer(0), Integer(1)), (Integer(0), Integer(3)), (Integer(1), Rational(1, 2)),
+                   (Integer(-1), Rational(1, 2)), (Integer(1), Integer(3)), (Integer(-3), Integer(2)), (Integer(1), Rational(-1, 2))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(0)] + ([mpmath.sqrt(-d)] if -1 < d < 0 else []) + [mpmath.mpf(1)]
+        _agrees(value, lambda u: 1 / ((u**2 - c*u + 1) * mpmath.sqrt(mpmath.mpc(u**2 + d))), nodes, {a: ca, b: cb})
+
+
+def test_pair_of_poles_on_both_sides_of_the_zero_of_the_radicand() -> None:
+    # the bug: no value for 0 < -a < b**2, two regions in one (b > 0 and b < 0)
+    value = definite_integral(1 / ((t**2 + a) * sqrt(t + b)), (t, 1, oo))
+    for ca, cb in ((Rational(-1, 2), Integer(2)), (Rational(-1, 2), Rational(-3, 4)), (Rational(-1, 2), Rational(1, 4)),
+                   (Integer(2), Integer(1)), (Integer(2), Integer(0)), (Integer(0), Integer(1)), (Integer(3), Integer(-2))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(1)] + ([-d] if -d > 1 else []) + [mpmath.mpf(10), mpmath.inf]
+        _agrees(value, lambda u: 1 / ((u**2 + c) * mpmath.sqrt(mpmath.mpc(u + d))), nodes, {a: ca, b: cb})
+
+
+def test_exponential_denominators_with_the_pole_outside_of_the_range() -> None:
+    # the bug: unevaluated for a <= -1, the pole log(-a) below the range
+    # (-E < a) or above it (a < -exp(2))
+    value = definite_integral(exp(-a*t) / (a + exp(t)), (t, 1, 2))
+    for ca in (Integer(-9), Rational(-15, 2), Rational(-27, 10), Integer(-2), Rational(-3, 2), Integer(-1), Rational(-1, 2),
+               Integer(0), Integer(2)):
+        c = _float(ca)
+        _agrees(value, lambda u: mpmath.exp(-c*u) / (c + mpmath.exp(u)), [mpmath.mpf(1), mpmath.mpf(2)], {a: ca})
+    assert _number(value, {a: Integer(-5)}) is None
+    # a higher power, the integers where 2F1 has no value among the points
+    value = definite_integral(exp(a*t) / (b + exp(t))**3, (t, 1, 2))
+    for ca, cb in ((Integer(3), Integer(-2)), (Integer(4), Integer(-1)), (Rational(7, 2), Integer(-2)), (Integer(-2), Integer(-9)),
+                   (Integer(0), Integer(-9)), (Integer(1), Integer(-9)), (Integer(3), Integer(0)), (Integer(5), Integer(0)),
+                   (Integer(5), Integer(1))):
+        c, d = _float(ca), _float(cb)
+        _agrees(value, lambda u: mpmath.exp(c*u) / (d + mpmath.exp(u))**3, [mpmath.mpf(1), mpmath.mpf(2)], {a: ca, b: cb})
+    assert _number(value, {a: Integer(3), b: Integer(-5)}) is None
+
+
+def test_rational_integrands_have_real_forms() -> None:
+    # the bug: right values with logarithms and arctangents at complex
+    # numbers where the integral is real
+    for f, kernel, inside, outside in (
+            (1 / (t**3 - a), lambda u, c: 1 / (u**3 - c), (Rational(1, 2), Integer(9), Integer(-2), Integer(0)), Integer(3)),
+            (1 / (t**4 + a), lambda u, c: 1 / (u**4 + c), (Rational(1, 2), Integer(3), Integer(-20), Integer(0)), Integer(-3)),
+            (1 / (t**2 - a), lambda u, c: 1 / (u**2 - c), (Rational(1, 2), Integer(5), Integer(-2), Integer(0)), Integer(2))):
+        value = definite_integral(f, (t, 1, 2))
+        for ca in inside:
+            _agrees(value, lambda u: kernel(u, _float(ca)), [mpmath.mpf(1), mpmath.mpf(2)], {a: ca})
+            assert not value.subs(a, ca).has(I), (f, ca)
+        assert _number(value, {a: outside}) is None
+    value = definite_integral(1 / (t**2 + a*t + b), (t, 0, 1))
+    for ca, cb in ((Integer(-3), Integer(-1)), (Integer(1), Integer(-3)), (Integer(-4), Rational(7, 2)), (Integer(3), Integer(1)),
+                   (Integer(1), Integer(1)), (Integer(2), Integer(1))):
+        c, d = _float(ca), _float(cb)
+        _agrees(value, lambda u: 1 / (u**2 + c*u + d), [mpmath.mpf(0), mpmath.mpf(1)], {a: ca, b: cb})
+        assert not value.subs({a: ca, b: cb}).has(I), (ca, cb)
+    assert _number(value, {a: Integer(0), b: Rational(-1, 4)}) is None
+
+
+def test_large_values_in_radicals_are_not_simplified() -> None:
+    # the bug: the cases of two parameters with a root were simplified for
+    # what was left of the time limit, without any change in the large ones
+    from sympy_extras.integrals.marichev import takes_time, tidy
+    f = t * sqrt((a + t) * (t + 1)) / (b + t)
+    value = quadratic_radical_integral(f, t, Integer(1), Integer(2), {a: Integer(3), b: Integer(2)})
+    assert value is not None and not takes_time(value)
+    tidied = tidy(value)
+    _agrees(tidied, lambda u: u * mpmath.sqrt((3 + u) * (u + 1)) / (2 + u), [mpmath.mpf(1), mpmath.mpf(2)], {a: Integer(3), b: Integer(2)})
