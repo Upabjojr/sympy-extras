@@ -87,6 +87,13 @@ def test_an_equation_in_an_integer_unknown_under_statements() -> None:
     # the integer roots of a cubic: undecided at r = 1 (the root of x**3 - x - 1 is no integer)
     found = solve(n**3 - n - r, n)
     assert [found.subs(r, v) for v in (0, 6, -24, 1)] == [finite_set(-1, 0, 1), finite_set(2), finite_set(-3), EmptySet]
+    for found in (solve(x**3 + a*x + a**2 - 1, x, [x <= -1, Contains(x, Integers)], domain=Reals),
+                  solve(x**3 + a*x + a**2 - 1, x, [x <= -1, Contains(x, Integers), Contains(x, Reals), Contains(a, Reals)])):
+        assert [found.subs(a, v) for v in (-1, 2, 0, 3)] == [finite_set(-1), finite_set(-1), finite_set(), EmptySet]
+    # (TypeError: the double and the simple root 9/8, -9/16 at r = -27/32 are no integers)
+    k = Symbol('k', integer=True, positive=True)
+    found = solve(k**3 + 2*r*k**2 + r**2, k)
+    assert [found.subs(r, v) for v in (-1, Rational(-27, 32), 0, -8)] == [finite_set(1), EmptySet, EmptySet, EmptySet]
     # a candidate which is no integer beside statements with parameters was a TypeError
     for cases in (False, True):
         assert solve(1 - 4*n**2, n, [Ne(n, r), s*n >= 0], cases=cases) == EmptySet

@@ -1391,6 +1391,9 @@ def _by_decomposition(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts) 
     silent = _silent_on(facts, set(parameters), x)
     pieces: list[Set] = []
     for condition, members in cases:
+        if members.contains(x) is false:
+            # (no element has the flags of the unknown: {-9/16, 9/8} for an integer, TypeError)
+            continue
         for part in alternatives(condition):
             truth = None if silent or not part.free_symbols else _evaluate_safely(part, facts)
             if truth is not False:
@@ -2566,14 +2569,17 @@ def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, c
             else:
                 others.append(c)
     rule: dict[Basic, Basic] = {x: unknown}
-    statements = [to_boolean(c._xreplace_evaluated(rule)) for c in facts.conjuncts if c not in memberships]
+    # (the membership in the reals is the domain of what follows: at the stand-in it is (-oo < x) & (x < oo),
+    # which the decomposition refused)
+    statements = [to_boolean(c._xreplace_evaluated(rule)) for c in facts.conjuncts
+                  if c not in memberships and c != Contains(x, Reals)]
     of_unknown = to_boolean(formula._xreplace_evaluated(rule))
     if isinstance(formula, Eq) and not cases and not _is_higher_binomial(formula, x):
         # (where the decomposition takes too long Cardano's formulas stay, asked to be integers: asking first
         # where they are real took more than 200 s for b**2*x**3 - b + x**2 + x*(1 - a))
         on_unknown = [c for c in statements + signs if unknown in c.free_symbols]
         decomposed = _by_decomposition(of_unknown, and_(*on_unknown), unknown,
-                                       _facts(and_(*[c for c in statements if c not in on_unknown]), Reals,
+                                       _facts(and_(*[c for c in statements if unknown not in c.free_symbols]), Reals,
                                               of_unknown.free_symbols.union(*[c.free_symbols for c in on_unknown])))
         if decomposed is None:
             return None
