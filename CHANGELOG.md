@@ -4160,6 +4160,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Limits on branch cuts, at poles of the polygamma functions and of
+  `loggamma`** (found by a random comparison of `limit` with values near
+  the point). A function was replaced by its value on its cut, the limit
+  from one side of it only: `limit(expint(1, -1 - I*x), x, 0)` had the
+  imaginary part `-pi` (it is `conjugate(expint(1, -1))`), `limit(sin(
+  sqrt(-1 - I*x)), x, 0)` was `I*sinh(1)` (it is `-I*sinh(1)`). The new
+  `sympy_extras.series.branchcuts` writes the powers and logarithms inside
+  a function by the opposite base and takes the value on the right side of
+  the cut for the special functions; a limit which needs the next term of
+  such a function stays unevaluated. `gamma(2*x - 1)/digamma(-x - 2)` at 0
+  was `0` (is `-1/2`), `digamma(x)` at 0 was `zoo` (is `-oo` from the
+  right), `digamma(x) + 1/x` had no limit (is `-EulerGamma`);
+  `loggamma(x - 1/2)` at 0 was `log(2*sqrt(pi)) + I*pi`, the conjugate of
+  `loggamma(-1/2)`. `log(x) + expint(1, x)` at 0 was `-EulerGamma - I*pi`
+  and `frac(2 - x) + exp(-1/x)` was `0`: Gruntz's algorithm gives no
+  direction, which is the positive one.
+- **`powsimp` of opposite bases which are not real**: `sqrt(-1 + I/p)/
+  sqrt(1 - I/p)` was `-I` for a positive `p`, it is `I`.
+- **Conjugates on branch cuts**: `conjugate(loggamma(-1/2))` was
+  `loggamma(-1/2)`, whose imaginary part is `-pi`; likewise `uppergamma`,
+  `lowergamma`, `elliptic_pi`, `betainc` and the Legendre, Chebyshev,
+  Gegenbauer and Jacobi functions of a degree which is no integer. The
+  conjugate of such a function of a symbol stays a `conjugate` now.
 - **`limit_seq` of sums with a pole inside the range and another
   factor**. `limit_seq(Sum(n*cos(k/n)/((k + n)*(k - n + 1/3)), (k, 1,
   2*n)), n)` was `None`, as were the sums with two such poles, a double

@@ -129,7 +129,8 @@ def _sign(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optio
     x0 = _e(arg0.subs(x, ZERO))
     if x0 != 0:
         return _e(f._evaluated((x0,)))
-    d = arg0.dir(x, cdir) if cdir != 0 else cdir
+    # (SymPy's sign is 1 without a direction, for sign(-x) too)
+    d = arg0.dir(x, cdir if cdir != 0 else Integer(1))
     return Integer(-1) if re(d).is_negative is True else Integer(1)
 
 
@@ -163,11 +164,34 @@ def _gamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opti
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:loggamma._eval_nseries
 def _loggamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    from sympy_extras.core.add import add
     from sympy_extras.functions.elementary.exponential import log
-    from sympy_extras.functions.special.gamma_functions import gamma
-    if _is_zero(_limit0(_arg(f), x)):
-        return _ns(log(gamma(_arg(f))), x, n, logx)
+    from sympy_extras.functions.special.gamma_functions import loggamma
+    z = _arg(f)
+    x0 = _limit0(z, x)
+    if isinstance(x0, Integer) and x0 <= 0:
+        # not SymPy's, which takes log(gamma(z)) at 0 and nothing at the other poles: loggamma(z) is
+        # loggamma(z + m + 1) - log(z) - ... - log(z + m) with the principal logarithms, and log(gamma(z)) is
+        # another branch for a negative z (the limit of loggamma(-x) - loggamma(x) at 0 was I*pi, it is -I*pi)
+        m = -int(x0)
+        return _ns(loggamma(z + m + 1) - add(*[log(z + j) for j in range(m + 1)]), x, n, logx, cdir)
     return _generic(f, x, n, logx)
+
+
+# own code: the recurrence of the polygamma functions (DLMF 5.5.2 and its derivatives, 5.15.5)
+def _polygamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """``polygamma(k, z)`` at a pole ``-m`` as ``polygamma(k, z + m + 1) -
+    (-1)**k*k!*sum(1/(z + j)**(k + 1), (j, 0, m))``."""
+    from sympy_extras.core.add import add
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.special.gamma_functions import polygamma
+    k, z = _arg(f), _arg(f, 1)
+    x0 = _limit0(z, x)
+    if not (isinstance(k, Integer) and k >= 0 and isinstance(x0, Integer) and x0 <= 0):
+        return None
+    m = -int(x0)
+    poles = add(*[(z + j)**(-k - 1) for j in range(m + 1)])
+    return _ns(polygamma(k, z + m + 1) - Integer(-1)**k*factorial(k)*poles, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:expint._eval_nseries
@@ -183,7 +207,9 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
         # *(nu)_k/z**k); the rewriting below ends in Chi, which has none (PoleError for
         # expint(1, x).series(x, oo), sympy/sympy#31275 V307)
         return _generic(f, x, n, logx)
-    if not nu.has(x):
+    if not nu.has(x) and _limit0(z, x).is_zero is True:
+        # (at the branch point only, not SymPy's: next to the cut the rewriting is another branch, the limit of
+        # expint(2, -2 + I*x) at 0 was -2.52 + 6.28*I, the function tends to -2.52 - 6.28*I)
         if nu == 1:
             # expint._eval_rewrite_as_Si
             return _ns(Shi(z) - Chi(z), x, n, logx)
@@ -355,7 +381,7 @@ def _frac(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optio
         return AccumBounds(ZERO, Integer(1)) + order(x**n, (x, ZERO))
     res = _ns(arg - arg0, x, n, logx, cdir)
     if r.is_zero is True:
-        ndir = arg.dir(x, cdir)
+        ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
         return res + (Integer(1) if ndir.is_negative is True else ZERO)
     return res + r
 
@@ -614,7 +640,7 @@ def rules() -> dict[str, Rule]:
     """The series rules by class name."""
     found: dict[str, Rule] = {
         'LambertW': _lambertw, 'Abs': _abs, 'Sign': _sign, 'Arg': _arg_rule, 'Sinc': _sinc,
-        'Gamma': _gamma, 'LogGamma': _loggamma, 'Expint': _expint, 'EiNode': _ei,
+        'Gamma': _gamma, 'LogGamma': _loggamma, 'PolyGamma': _polygamma, 'Expint': _expint, 'EiNode': _ei,
         'LiNode': _li, 'OffsetLiNode': _offset_li, 'SingularityFunctionNode': _singularity,
         'EllipticK': lambda f, x, n, logx, cdir: _elliptic(f, x, n, logx, cdir, Rational(1, 2)),
         'EllipticE': lambda f, x, n, logx, cdir: _elliptic(f, x, n, logx, cdir, Rational(-1, 2)),

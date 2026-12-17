@@ -284,6 +284,11 @@ class Limit(Expr):
         """The limit (the node itself when it is not found)."""
         _NESTING.depth += 1
         try:
+            if _NESTING.depth == 1 and self._dir != '+-':
+                from sympy_extras.series.branchcuts import limit_on_cut
+                on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)
+                if on_cut is not None:
+                    return on_cut
             if _NESTING.depth == 1 and _has_waves(self._expr, self._z) and self._dir != '+-':
                 return self._doit_with_waves(deep)
             return self._doit_or_rewrite(deep, _NESTING.depth == 1)

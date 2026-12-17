@@ -317,6 +317,25 @@ def _tractable_special(e: Expr, args: tuple[Basic, ...], limitvar: Optional[Symb
     return None
 
 
+def _exponential_of_loggamma(argument: Expr) -> Expr:
+    """``exp(argument)`` with ``gamma(z)**c`` for each term
+    ``c*loggamma(z)`` with an integer ``c``, true on every branch."""
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.functions.special.gamma_functions import LogGamma, gamma
+    from .add import Add, add
+    from .mul import mul
+    from .numbers import Integer
+    factors: list[Expr] = []
+    rest: list[Expr] = []
+    for term in Add.make_args(argument):
+        c, node = term.as_coeff_Mul()
+        if isinstance(node, LogGamma) and isinstance(c, Integer) and isinstance(node.args[0], Expr):
+            factors.append(gamma(node.args[0])**c)
+        else:
+            rest.append(term)
+    return mul(exp(add(*rest)), *factors)
+
+
 # PORTED FROM SYMPY: sympy/core/basic.py:Basic._rewrite (with the rule names 'tractable', 'intractable')
 def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = False) -> Basic:
     """``e.rewrite('tractable', deep=True, limitvar=...)`` of SymPy (the
@@ -345,11 +364,16 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
     if intractable and isinstance(e, Expr):
         from sympy_extras.functions.special.bessel import BesselIs, BesselKs
         from sympy_extras.functions.special.error_functions import Eis, Erfs
+        from sympy_extras.functions.elementary.exponential import Exp
         from sympy_extras.functions.special.gamma_functions import LogGamma, gamma
         if isinstance(e, LogGamma) and isinstance(args[0], Expr):
             # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:loggamma._eval_rewrite_as_intractable
+            # (not SymPy's without a positive argument, where loggamma is another branch: the limit of
+            # loggamma(x - 1/2) at 0 was log(2*sqrt(pi)) + I*pi, and loggamma(-1/2) has the imaginary part -pi)
             from sympy_extras.functions.elementary.exponential import log
-            return log(gamma(args[0]))
+            return log(gamma(args[0])) if args[0].is_positive is True else e._evaluated(args)
+        if isinstance(e, Exp) and isinstance(args[0], Expr) and args[0].has(LogGamma):
+            return _exponential_of_loggamma(args[0])
         if isinstance(e, (Erfs, Eis, BesselIs, BesselKs)):
             expr_args = tuple(a for a in args if isinstance(a, Expr))
             if len(expr_args) == len(args):

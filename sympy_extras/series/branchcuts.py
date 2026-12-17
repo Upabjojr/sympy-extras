@@ -1,0 +1,271 @@
+"""Limits of special functions at a point of a branch cut, from the side
+on which the function is not continuous.
+
+The series and the substitutions of the limit algorithm take the value at
+the limit of the argument. On a cut this is the limit from one side of it
+only: ``expint(1, -1 - I*x)`` tends to ``conjugate(expint(1, -1))`` as
+``x -> 0+``, and ``expint(1, -1)`` is the limit of ``expint(1, -1 + I*x)``.
+The powers, the logarithm and the inverse functions have their own rules
+(``_eval_as_leading_term`` with the direction); this module is for the
+others, told by their values next to the point, and for the powers and
+logarithms inside another function, which substitutes the point in its
+argument: ``sin(sqrt(-1 - I*x))`` is ``-sin(I*sqrt(1 + I*x))`` for a
+small ``x > 0``.
+
+>>> from sympy_extras.core import I, Symbol
+>>> from sympy_extras.core.limits import limit
+>>> from sympy_extras.functions import elliptic_k
+>>> x = Symbol('x')
+>>> limit(elliptic_k(2 - I*x), x, 0), limit(elliptic_k(2 + I*x), x, 0)
+(elliptic_k(2), conjugate(elliptic_k(2)))
+"""
+from __future__ import annotations
+
+from typing import Optional
+
+import mpmath
+
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.coreerrors import PoleError
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import Expr, as_expr
+from sympy_extras.core.function import DefinedFunction
+from sympy_extras.core.limits import Limit
+from sympy_extras.core.mul import Mul
+from sympy_extras.core.numbers import ComplexInfinity, I, Infinity, Integer, NaN, NegativeInfinity, pi
+from sympy_extras.core.power import Pow
+from sympy_extras.core.symbol import Dummy, Symbol
+
+__all__ = ['jumps_on_cuts', 'limit_on_cut']
+
+#: the bits of the values compared
+_PREC = 160
+
+
+def _inside_functions(e: Expr, z: Symbol) -> set[Basic]:
+    """The nodes with ``z`` which lie in an argument of a function or in
+    an exponent of ``e``."""
+    from sympy_extras.functions.special.hyper import Hyper
+    found: set[Basic] = set()
+
+    def visit(node: Basic, inside: bool) -> None:
+        if not node.has(z):
+            return
+        if inside:
+            found.add(node)
+        for k, a in enumerate(node.args):
+            visit(a, inside or isinstance(node, (DefinedFunction, Hyper)) or (isinstance(node, Pow) and k == 1))
+
+    visit(e, False)
+    return found
+
+
+def _side(base: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[int]:
+    """1 when ``base`` tends to a negative number from the upper half
+    plane, -1 from the lower one; ``None`` otherwise or when not known."""
+    from sympy_extras.functions.elementary.complexes import im
+    if z0.is_infinite is not False or as_expr(base.subs(z, Dummy('x', real=True))).is_extended_real is True:
+        return None
+    at = as_expr(base.subs(z, z0))
+    if at.is_extended_negative is not True or at.is_finite is False:
+        return None
+    t = Dummy('t', positive=True)
+    moved = as_expr(base.subs(z, z0 + t if dir == '+' else z0 - t))
+    try:
+        c = im((moved - at).as_leading_term(t).as_coeff_exponent(t)[0])
+    except (NotImplementedError, ValueError, PoleError):
+        c = Integer(0)
+    if c.is_positive is True:
+        return 1
+    if c.is_negative is True:
+        return -1
+    signs: set[int] = set()
+    for digits in (6, 9, 12):
+        there = _number(as_expr(moved.subs(t, 1/Integer(10)**digits)))
+        if there is None or abs(there.imag) < mpmath.mpf(10)**-40*(1 + abs(there)):
+            return None
+        signs.add(1 if there.imag > 0 else -1)
+    return signs.pop() if len(signs) == 1 else None
+
+
+def _continued(e: Expr, z: Symbol, z0: Expr, dir: str) -> Expr:
+    """``e`` with the logarithms and the powers of a base on its way to a
+    negative number from one side, where they lie inside a function,
+    written by the opposite base: ``log(u) = log(-u) +- I*pi`` and ``u**a
+    = exp(+-I*pi*a)*(-u)**a`` in the half planes ``im(u) > 0`` and ``im(u)
+    < 0``."""
+    from sympy_extras.functions.elementary.exponential import Log, exp, log
+    for _ in range(4):
+        rules: dict[Basic, Basic] = {}
+        for node in _inside_functions(e, z):
+            if isinstance(node, Log) and len(node.args) == 1 and isinstance(node.args[0], Expr):
+                side = _side(node.args[0], z, z0, dir)
+                if side is not None:
+                    rules[node] = log((-node.args[0]).expand()) + side*I*pi
+            elif isinstance(node, Pow) and node.exp.is_integer is not True and node.base.has(z):
+                side = _side(node.base, z, z0, dir)
+                if side is not None:
+                    rules[node] = exp(side*I*pi*node.exp)*(-node.base).expand()**node.exp
+        # (the innermost ones first: the others are looked at again)
+        rules = {node: value for node, value in rules.items()
+                 if not any(other != node and node.has(other) for other in rules)}
+        if not rules:
+            return e
+        e = as_expr(e._xreplace_evaluated(rules))
+    return e
+
+
+def _candidates(e: Expr, z: Symbol) -> list[Expr]:
+    """The nodes of ``e`` with a cut which no rule of the series knows (the
+    inverse functions inside another function too) and with an argument
+    which is not real for a real ``z``."""
+    from sympy_extras.functions.elementary.complexes import Arg
+    from sympy_extras.functions.elementary.exponential import LambertW
+    from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Acsch, Asech, Asinh, Atanh
+    from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Acsc, Asec, Asin, Atan
+    from sympy_extras.functions.special.hyper import Hyper
+    inverse = (Acos, Acosh, Acot, Acoth, Acsc, Acsch, Asec, Asech, Asin, Asinh, Atan, Atanh)
+    inside = _inside_functions(e, z) if e.has(*inverse) else set()
+    real = Dummy('x', real=True)
+    found: list[Expr] = []
+    for node in e.atoms(DefinedFunction) | e.atoms(Hyper):
+        if not isinstance(node, (DefinedFunction, Hyper)) or not node.has(z):
+            continue
+        if not isinstance(node, (Arg, LambertW)) and '.special.' not in type(node).__module__ \
+                and not (isinstance(node, inverse) and node in inside):
+            continue
+        moving = [a for a in node.args if isinstance(a, Expr) and a.has(z)]
+        if all(as_expr(a.subs(z, real)).is_extended_real is True for a in moving):
+            continue
+        found.append(node)
+    return sorted(found, key=lambda node: (node.count_ops(), str(node)))
+
+
+def _number(e: Expr) -> Optional[mpmath.mpc]:
+    try:
+        value = numeric_value(e, _PREC)
+    except (ValueError, ZeroDivisionError, OverflowError, NotImplementedError, TypeError):
+        return None
+    return None if value is None or not mpmath.isfinite(value) else mpmath.mpc(value)
+
+
+def _real(a: Basic) -> bool:
+    return a.is_extended_real is True if isinstance(a, Expr) else all(_real(b) for b in a.args)
+
+
+def _value_at_cut(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Expr, bool]]:
+    """The limit of ``node`` and whether it is proved (``False``: there is
+    a jump and the limit is not known) when its value at the limits of its
+    arguments is not its limit; ``None`` when no jump is seen."""
+    from sympy_extras.functions.elementary.complexes import Arg, conjugate
+    from sympy_extras.functions.special.error_functions import EiNode, LiNode
+    args: list[Basic] = []
+    for a in node.args:
+        if not isinstance(a, Expr):
+            if a.has(z) or a.free_symbols:
+                return None
+            args.append(a)  # (the parameters of a hypergeometric function)
+            continue
+        try:
+            at = Limit(a, z, z0, dir).doit(deep=False) if a.has(z) else a
+        except (NotImplementedError, ValueError, PoleError):
+            return None
+        if not at.is_number or at.has(Limit) or at.is_finite is False:
+            return None
+        args.append(at)
+    value = as_expr(node._evaluated(tuple(args)))
+    here = _number(value)
+    if here is None:
+        return None
+    near: list[mpmath.mpc] = []
+    for digits in (12, 24):
+        step = Integer(10)**digits
+        point: Expr
+        if isinstance(z0, (Infinity, NegativeInfinity)):
+            point = step if isinstance(z0, Infinity) else -step
+        else:
+            point = z0 + 1/step if dir == '+' else z0 - 1/step
+        there = _number(as_expr(node.subs(z, point)))
+        if there is None:
+            return None
+        near.append(there)
+    with mpmath.workprec(_PREC):
+        def tends_to(target: mpmath.mpc) -> bool:
+            first, second = abs(near[0] - target), abs(near[1] - target)
+            return bool(second < mpmath.mpf(10)**-4*(1 + abs(target)) and (second < first/8 or second < 1e-30))
+
+        if tends_to(here):
+            return None
+        if tends_to(mpmath.conj(here)) and all(_real(a) for a in args):
+            # (Schwarz' reflection, the other arguments being real)
+            return conjugate(value), True
+        if tends_to(-mpmath.conj(here)) and len(args) == 1 \
+                and isinstance(args[0], Expr) and _real((I*args[0]).expand()):
+            # (an odd function on the imaginary axis: atan, asinh, acot, acsch)
+            return -conjugate(value), True
+        if isinstance(node, Arg) and tends_to(-here):
+            return -value, True
+        if isinstance(node, (EiNode, LiNode)):
+            # real on the cut, the mean of its two limits
+            for side in (1, -1):
+                if tends_to(here + side*mpmath.pi*1j):
+                    return value + side*I*pi, True
+        jump = abs(near[1] - here) > mpmath.mpf(10)**-3*(1 + abs(here)) and abs(near[1] - near[0]) < abs(near[1] - here)/1e4
+    return (value, False) if jump else None
+
+
+def jumps_on_cuts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[dict[Expr, tuple[Expr, bool]]]:
+    """The functions of ``e`` whose limit is not their value, with
+    :func:`_value_at_cut`; ``None`` when there are none."""
+    found: dict[Expr, tuple[Expr, bool]] = {}
+    for node in _candidates(e, z):
+        value = _value_at_cut(node, z, z0, dir)
+        if value is not None:
+            found[node] = value
+    return found or None
+
+
+def limit_on_cut(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
+    """The limit of ``e`` when some function of it jumps on its cut: with
+    a symbol in the place of each such function, then its limit; the
+    unevaluated ``Limit`` when this is not a finite value which depends
+    continuously on it (a pole, a cancellation which needs the next term
+    of the function). ``None`` when no function jumps."""
+    continued = _continued(e, z, z0, dir)
+    jumps = jumps_on_cuts(continued, z, z0, dir)
+    if jumps is None:
+        if continued == e:
+            return None
+        try:
+            found = Limit(continued, z, z0, dir).doit(deep=False)
+        except (NotImplementedError, ValueError, PoleError):
+            found = Limit(e, z, z0, dir)
+        return Limit(e, z, z0, dir) if found.has(Limit) else found
+    unevaluated = Limit(e, z, z0, dir)
+    rules: dict[Basic, Basic] = {}
+    back: dict[Expr, Expr] = {}
+    for node, (value, known) in jumps.items():
+        if not known:
+            return unevaluated
+        symbol = Dummy('c', zero=False)
+        rules[node] = symbol
+        back[symbol] = value
+    moved = as_expr(continued._xreplace_evaluated(rules))
+    try:
+        found = Limit(moved, z, z0, dir).doit(deep=False)
+    except (NotImplementedError, ValueError, PoleError):
+        return unevaluated
+    if found.has(Limit, NaN) or found.has(z):
+        return unevaluated
+    if found.has(Infinity, NegativeInfinity, ComplexInfinity) and found.has(*back):
+        # (an infinity whatever the value, log(x) + c, is the limit; its direction is known for a factor only)
+        factors = Mul.make_args(moved)
+        if not all(symbol in factors or not moved.has(symbol) for symbol in back) \
+                or any(value.is_zero is not False and _is_small(value) for value in back.values()):
+            return unevaluated
+    return as_expr(found._xreplace_evaluated({symbol: value for symbol, value in back.items()}))
+
+
+def _is_small(value: Expr) -> bool:
+    number = _number(value)
+    return number is None or abs(number) < mpmath.mpf(10)**-20

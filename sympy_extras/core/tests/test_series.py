@@ -195,7 +195,8 @@ def test_generic_leading_terms_match_sympy() -> None:
                 except (NotImplementedError, ValueError, TypeError, ZeroDivisionError) as exc:
                     want = 'ERR ' + type(exc).__name__
                     e = None
-                if e is None:
+                if e is None or e.has(sympy.polygamma(0, sx)):
+                    # (a pole of digamma, whose leading term is -1/x here: test_special_leading_terms_match_sympy)
                     continue
                 try:
                     got = str(to_sympy(expr_from_sympy(e).as_leading_term(ox), evaluate=False))
@@ -221,14 +222,19 @@ def test_special_leading_terms_match_sympy() -> None:
     cases = [sympy.LambertW(sx), sympy.LambertW(2*sx + 1), sympy.LambertW(sx, 2), sympy.factorial(sx),
              sympy.factorial(sx + 3), sympy.factorial(1/sx), sympy.binomial(sx, 2), sympy.gamma(sx), sympy.gamma(sx - 2),
              sympy.gamma(sx + 3), sympy.gamma(1/sx), sympy.polygamma(0, 1/sx), sympy.polygamma(0, -1/sx),
-             sympy.polygamma(2, sx + 1), sympy.digamma(sx), sympy.trigamma(sx + 1), sympy.zeta(sx),
+             sympy.polygamma(2, sx + 1), sympy.trigamma(sx + 1), sympy.zeta(sx),
              sympy.zeta(2, 1/sx), sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
-             sympy.Ei(sx), sympy.Ei(-sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
+             sympy.Ei(sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
              sympy.Ci(sx), sympy.Ci(sympy.sqrt(sx)), sympy.Chi(sx**2 + sx), sympy.Chi(sx + 3),
              sympy.fresnels(sx), sympy.fresnels(1/sx), sympy.fresnelc(sx), sympy.fresnelc(-1/sx), sympy.fresnelc(sx + 1)]
     # (not zeta(3, x): SymPy has no leading term where the second argument vanishes, ours is x**(-3),
     # DLMF 25.11.3)
     assert str(to_sympy(expr_from_sympy(sympy.zeta(3, sx)).as_leading_term(ox), evaluate=False)) == 'x**(-3)'
+    # (nor digamma(x), where SymPy has the function itself, so that limit(gamma(2*x - 1)/digamma(-x - 2), x, 0) was 0;
+    # nor Ei(-x), where it has I*pi more: the limit of log(x) + expint(1, x) at 0 was -EulerGamma - I*pi)
+    for text, leading in ((sympy.digamma(sx), '-1/x'), (sympy.digamma(2*sx - 3), '-1/(2*x)'),
+                          (sympy.polygamma(2, sx), '-2/x**3'), (sympy.Ei(-sx), 'log(x) + EulerGamma')):
+        assert str(to_sympy(expr_from_sympy(text).as_leading_term(ox), evaluate=False)) == leading, text
     for e in cases:
         clear_cache()
         try:
@@ -259,7 +265,7 @@ def test_more_leading_terms_match_sympy() -> None:
     half = sympy.Rational(1, 2)
     cases = [sympy.arg(sx), sympy.arg(-sx), sympy.arg(sx - 1), sympy.arg(sympy.I*sx),
              sympy.floor(sx), sympy.floor(-sx), sympy.floor(sx + half), sympy.floor(1/sx), sympy.floor(sympy.sin(1/sx)),
-             sympy.ceiling(sx), sympy.ceiling(2 - sx), sympy.ceiling(-sx**2), sympy.frac(sx), sympy.frac(-sx),
+             sympy.ceiling(sx), sympy.ceiling(2 - sx), sympy.ceiling(-sx**2), sympy.frac(sx),
              sympy.frac(sx + 1), sympy.frac(1/sx),
              sympy.besselj(0, sx), sympy.besselj(half, 1/sx), sympy.besselj(2, sx + 1), sympy.bessely(0, sx),
              sympy.bessely(1, 2*sx), sympy.bessely(2, 1/sx), sympy.besseli(1, sx**2), sympy.besseli(0, 1/sx),
@@ -271,6 +277,8 @@ def test_more_leading_terms_match_sympy() -> None:
              sympy.Piecewise((sx, sx > 1), (sx**2 + sx, True)), sympy.Piecewise((sx, sy > 0)),
              sympy.hyper([1], [2], sx), sympy.hyper([1, 2], [3], 2*sx + 3),
              sympy.meijerg([[], []], [[0], []], sx + 1), sympy.meijerg([[], []], [[0], [half]], sx**2)]
+    # (frac(-x) is 1 - x for a small x > 0, SymPy has -x without a direction)
+    assert expr_from_sympy(sympy.frac(-sx)).as_leading_term(ox) == 1
     for e in cases:
         clear_cache()
         try:

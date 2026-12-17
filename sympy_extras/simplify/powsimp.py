@@ -379,7 +379,9 @@ def _combine_exponents(e: Mul, deep: bool, combine: Combine, recurse: Callable[.
     for b, ex in list(c_powers.items()):
         nb = mul(Integer(-1), b)
         if (isinstance(b, (Symbol, Add))) and nb in c_powers and b in c_powers:
-            if b.is_positive is not None or ex.is_integer is True:
+            # (not SymPy's b.is_positive is not None, which is true of a base that is not real: sqrt(-1 + I/p)/
+            # sqrt(1 - I/p), p positive, was -I, and it is I)
+            if b.is_positive is True or b.is_negative is True or ex.is_integer is True:
                 if ex.is_integer is True or b.is_negative is True:
                     c_powers[nb] = add(c_powers[nb], c_powers.pop(b))
                     moved = ex

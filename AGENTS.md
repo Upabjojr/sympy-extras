@@ -669,7 +669,8 @@ sympy_extras/
                              test), test_latex_issue_30844.py (one test per item of sympy/sympy#30844), test_unified.py
                              (both printers on the one framework, the interactive session)
     series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); oscillation_limit (oscillation.py: the
-                             exact bounds of a limit with bounded waves, used by core/limits.py); fps, FormalPowerSeries,
+                             exact bounds of a limit with bounded waves) and limit_on_cut (branchcuts.py: the side of
+                             a branch cut), both used by core/limits.py; fps, FormalPowerSeries,
                              FormalPowerSeriesProduct/Compose/Inverse (formal.py: the rational and hypergeometric
                              algorithms, the full partial fractions by Taylor coefficients at the roots, rsolve_linear);
                              fourier_series, FourierSeries, FiniteFourierSeries (fourier.py: the coefficients by the

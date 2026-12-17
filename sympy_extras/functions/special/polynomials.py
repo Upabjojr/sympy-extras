@@ -138,10 +138,19 @@ class OrthogonalPolynomial(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         n, x = self.args
-        return type(self).apply(n, conjugate(x))
+        return type(self).apply(n, conjugate(x)) if _off_cut(n, x) else None
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
+
+
+def _off_cut(n: Expr, x: Expr) -> bool:
+    """Whether the function of the degree ``n`` has conjugate values at
+    conjugate arguments: a polynomial, or ``x`` off ``(-oo, -1)`` and ``n``
+    real (not SymPy's, which took ``legendre(1/2, -3/2) = -0.25 + 1.17*I``
+    for its own conjugate; the degree was not conjugated)."""
+    return n.is_integer is True or (n.is_extended_real is True and (
+        x.is_extended_real is False or (x + 1).is_extended_nonnegative is True))
 
 
 def _minus_x(cls_function: Callable[[Expr, Expr], Expr], n: Expr, x: Expr) -> Optional[Expr]:
@@ -635,7 +644,7 @@ class Jacobi(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         n, a, b, x = self.args
-        return jacobi(n, conjugate(a), conjugate(b), conjugate(x))
+        return jacobi(n, conjugate(a), conjugate(b), conjugate(x)) if _off_cut(n, x) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.jacobi(*values))
@@ -720,7 +729,7 @@ class Gegenbauer(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         n, a, x = self.args
-        return gegenbauer(n, conjugate(a), conjugate(x))
+        return gegenbauer(n, conjugate(a), conjugate(x)) if _off_cut(n, x) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, a, x = values

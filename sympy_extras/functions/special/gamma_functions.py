@@ -202,9 +202,9 @@ class LogGamma(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         z = self.args[0]
-        if z.is_zero or isinstance(z, NegativeInfinity):
-            return None
-        return loggamma(conjugate(z))
+        # (not SymPy's loggamma(conjugate(z)) for every z but 0 and -oo: on the cut, the negative axis,
+        # conjugate(loggamma(-1/2)) was loggamma(-1/2) = 1.27 - 3.14*I)
+        return loggamma(conjugate(z)) if _off_negative_axis(z) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return None if _poles(values[0]) else mpmath.mpc(mpmath.loggamma(values[0]))
@@ -217,6 +217,12 @@ class LogGamma(DefinedFunction):
         elif a.get('nonpositive'):
             facts['real'] = False
         return facts
+
+
+def _off_negative_axis(z: Expr) -> bool:
+    """Whether ``z`` is known to be off the cut of ``loggamma``,
+    ``lowergamma`` and ``uppergamma`` and no branch point."""
+    return z.is_extended_nonpositive is False or (z.is_extended_real is False and z.is_infinite is not True)
 
 
 def _fuzzy_and(values: Sequence[Optional[bool]]) -> Optional[bool]:
@@ -518,9 +524,7 @@ class LowerGamma(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         a, x = self.args
-        if x.is_zero or isinstance(x, NegativeInfinity):
-            return None
-        return lowergamma(conjugate(a), conjugate(x))
+        return lowergamma(conjugate(a), conjugate(x)) if _off_negative_axis(x) else None
 
     # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:lowergamma._eval_aseries
     def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
@@ -630,9 +634,7 @@ class UpperGamma(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         a, z = self.args
-        if z.is_zero or isinstance(z, NegativeInfinity):
-            return None
-        return uppergamma(conjugate(a), conjugate(z))
+        return uppergamma(conjugate(a), conjugate(z)) if _off_negative_axis(z) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:

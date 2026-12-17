@@ -169,6 +169,12 @@ class _IncompleteBeta(DefinedFunction):
 
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
+        a, b, x1, x2 = self.args
+        for x in (x1, x2):
+            # (not SymPy's on the cuts of t**(a - 1)*(1 - t)**(b - 1): betainc(1, 1/3, 0, 3/2) is not real)
+            if x.is_extended_real is not False and not (x.is_extended_nonnegative is True
+                                                         and isinstance(x, Expr) and (1 - x).is_extended_nonnegative is True):
+                return None
         return type(self).apply(*[conjugate(x) for x in self.args])
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:

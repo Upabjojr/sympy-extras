@@ -917,6 +917,9 @@ def _undecided(result: Expr) -> Optional[Expr]:
 
 
 def _decide_sign(e: Expr, facts: Facts) -> Optional[Expr]:
+    if e.is_extended_real is False:
+        # (the direction of an infinity, oo*sign(1 - I): the comparison raised NonRealComparison)
+        return None
     if _holds(e > 0, facts):
         return Integer(1)
     if _holds(e < 0, facts):

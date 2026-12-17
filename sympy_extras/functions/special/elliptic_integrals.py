@@ -334,6 +334,9 @@ class EllipticPi(DefinedFunction):
             n, _, m = self.args
             if not (_off_cut(n) and _off_cut(m)):
                 return None
+        elif not all(isinstance(a, Expr) and _off_cut(a) for a in self.args):
+            # (not SymPy's, which had the value itself for the conjugate of elliptic_pi(5/2, 1/2))
+            return None
         return elliptic_pi(*[conjugate(a) for a in self.args])
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:

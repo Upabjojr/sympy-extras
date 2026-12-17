@@ -14,6 +14,7 @@ from sympy_extras.core import I, Integer, Rational, Symbol, oo, zoo
 from sympy_extras.interop import to_sympy
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import nan
+from sympy_extras.functions.elementary.complexes import Conjugate
 from sympy_extras.functions import (Erf2inv, betainc, betainc_regularized, conjugate, erf2, erf2inv, erfinv, lerchphi, multigamma,
                                     riemann_xi, stieltjes)
 
@@ -65,7 +66,10 @@ def test_betainc_lerchphi_match_sympy() -> None:
         assert same(e, t)
         for v, sv in [(x, sx), (y, sy)]:
             assert same(e.diff(v), t.diff(sv)), (f, v)
-        assert same(conjugate(e), sympy.conjugate(t))
+        # (SymPy's conjugate is wrong on the cuts of the integrand: that of betainc(1, 1/3, 0, 3/2) is itself)
+        half, third = Rational(1, 2), Rational(1, 3)
+        assert isinstance(conjugate(e), Conjugate)
+        assert conjugate(f(a, b, third, half)) == f(conjugate(a), conjugate(b), third, half)
         value = complex(sympy_value(f(Integer(2), Integer(3), Rational(1, 5), Rational(1, 2)).evalf(20)))
         assert abs(value - complex(sympy.N(g(2, 3, sympy.Rational(1, 5), sympy.Rational(1, 2)), 20))) < 1e-14
     e, t = lerchphi(z, s, a), sympy.lerchphi(sz, ss, sa)
