@@ -18,6 +18,7 @@ from sympy_extras.concrete.summations import summation
 from sympy_extras.core.power import Pow
 from sympy_extras.functions import binomial, factorial, gamma, log
 from sympy_extras.functions.elementary.complexes import abs_
+from sympy_extras.functions.elementary.piecewise import Piecewise
 
 k = Symbol('k', integer=True)
 n = Symbol('n', integer=True, nonnegative=True)
@@ -240,3 +241,51 @@ def test_series_in_the_inverse_of_a_parameter_at_its_zero() -> None:
             f = binomial(m, k)*z**(m - k)
             assert not any(node.base == abs_(z) for node in summed(f, (k, 0, m)).atoms(Pow) if isinstance(node, Pow))
             _check_at_points(summed, [f], m, z, [Integer(0), Integer(-1), Integer(3), half])
+
+
+def test_isolated_values_at_which_the_closed_form_is_undefined() -> None:
+    # ((z + 1)**(n + 1) - 1)/(z*(n + 1)), nan at z = 0, where the sum is 1; the same at the zeros of the other
+    # denominators and of the lerchphi formula of z**k/((k + 1)*(k + 2)) at z = 1
+    z = Symbol('z')
+    at = [Integer(0), Integer(1), Integer(-1), half]
+    for m in (Symbol('n'), Symbol('n', integer=True), n):
+        b = binomial(m, k)
+        _check_at_points(summation, [b*z**k/(k + 1), b*z**k/(k + 2), b*(-1)**k*z**k/(k + 1), b*z**k/((k + 1)*(k + 2)),
+                                     b*(z - 1)**k/(k + 1), z**k/factorial(k + 1), z**(2*k)],
+                         m, z, at)
+        _check_at_points(summation, [z**k/((k + 1)*(k + 2))], m, z, at[:2])
+    found = summation(binomial(n, k)*z**k/(k + 1), (k, 0, n))
+    assert found.subs(z, 0) == 1 and not found.has(Sum)
+    # no case for a value which the parameter does not have
+    p = Symbol('p', positive=True)
+    assert not summation(binomial(n, k)*p**k/(k + 1), (k, 0, n)).has(Piecewise)
+
+
+def test_the_value_at_a_point_is_that_of_a_sum_with_terms() -> None:
+    # the value 1 at z = 0 is that of the first term: the sum from 0 to -1 is 0
+    for m in (Symbol('n'), Symbol('n', integer=True)):
+        z = Symbol('z')
+        found = as_expr(summation(binomial(m, k)*z**k/(k + 1), (k, 0, m)).subs(z, 0))
+        assert found.subs(m, 3) == 1 and as_expr(found.subs(m, -1)).doit() == 0
+
+
+def test_isolated_values_of_infinite_sums() -> None:
+    # -log(1 - z)/z was nan at z = 0
+    z = Symbol('z')
+    for f, first in ((z**k/(k + 1), Integer(1)), (z**k/factorial(k + 2), half), (z**k/(k + 1)**2, Integer(1))):
+        assert summation(f, (k, 0, oo)).subs(z, 0) == first
+        assert summation(f, (k, 1, oo)).subs(z, 0) == 0
+
+
+def test_a_small_end_in_a_branch_of_the_closed_form() -> None:
+    # n*(3*hyper(...)/n - 3/n)/3 under (n >= 1) | ((n < 1) & (Abs(z) <= 1)), nan at n = 0 for a small z
+    z = Symbol('z')
+    for m in (Symbol('n'), Symbol('n', integer=True), n):
+        found = as_expr(summation(binomial(m, k)*z**k/(2*k + 1), (k, 1, m)).subs(z, third))
+        assert as_expr(found.subs(m, 0)).doit() == 0
+
+
+def test_no_cases_when_they_are_not_asked_for() -> None:
+    z = Symbol('z')
+    for summed in (summation, karr_summation):
+        assert not summed(binomial(n, k)*z**k/(k + 1), (k, 0, n), special_values=False).has(Piecewise)

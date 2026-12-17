@@ -50,7 +50,7 @@ from typing import Callable, Optional, Sequence, Union
 
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic, preorder_traversal
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.logic import Boolean, true
@@ -67,7 +67,7 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
-from ._sum_checks import with_pole_cases
+from ._sum_checks import sum_of_zero_powers, with_pole_cases, zero_powers
 from .expr_with_limits import Product, Sum
 from .gosper import hypersimp
 from .pisigma import PiSigmaElement, PiSigmaTower, parametric_pisigma_field, rational_pisigma_field
@@ -562,48 +562,6 @@ def _symbols_of(e: Basic) -> set[Symbol]:
     return {s for s in e.free_symbols if isinstance(s, Symbol)}
 
 
-def _zero_powers(term: Expr, k: Symbol) -> list[Pow]:
-    """The powers of ``0`` with an exponent in ``k`` in ``term``."""
-    return [node for node in preorder_traversal(term)
-            if isinstance(node, Pow) and node.base.is_zero is True and node.exp.has(k)]
-
-
-def _sum_of_zero_powers(term: Expr, k: Symbol, lower: Expr, upper: Expr) -> Optional[Expr]:
-    """The sum of ``term`` from ``lower`` to ``upper`` when its powers
-    ``0**(c*k + d)`` (``c`` a positive integer, ``d`` a rational number)
-    are ``0`` over the range except at the lower limit, where the exponent
-    may vanish: the sum of ``term`` with them written ``0``, and the term
-    at the lower limit, where they are ``1``, for its own; ``None`` when a
-    power is not of this form or is infinite somewhere in the range."""
-    from sympy_extras.concrete.summations import summation
-    from sympy_extras.polys.polytools import Poly
-    if not isinstance(lower, Integer):
-        return None
-    zeroed: dict[Basic, Basic] = {}
-    at_lower = False
-    for power in _zero_powers(term, k):
-        exponent = power.exp
-        if exponent.is_polynomial(k) is not True:
-            return None
-        polynomial = Poly(exponent, k)
-        if polynomial.degree() != 1:
-            return None
-        c, d = polynomial.nth(1), polynomial.nth(0)
-        if not isinstance(c, Integer) or c.p <= 0 or not isinstance(d, Rational):
-            return None
-        vanishing = -d/c
-        if (vanishing > lower) == true:
-            # 0 to a negative power inside the range
-            return None
-        at_lower = at_lower or vanishing == lower
-        zeroed[power] = Integer(0)
-    rest = as_expr(term._xreplace_evaluated(zeroed))
-    value = summation(rest, (k, lower, upper)) if rest.has(k) else rest*(upper - lower + 1)
-    if at_lower:
-        value = value + as_expr(term.subs(k, lower)) - as_expr(rest.subs(k, lower))
-    return value
-
-
 def _pole_in_range(term: Expr, k: Symbol, lower: Expr, upper: Expr) -> bool:
     """Whether ``term`` has a pole at an integer ``k`` of the range from
     ``lower`` (an integer) to ``upper`` (an integer, else unbounded): a
@@ -731,8 +689,8 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
 
     def checked(point: SumPoint, at: Assumptions) -> Optional[Expr]:
         term = as_expr(f._xreplace_evaluated(_rule(point)))
-        if bounds is not None and _zero_powers(term, index):
-            special = _sum_of_zero_powers(term, index, bounds[0], bounds[1])
+        if bounds is not None and zero_powers(term, index):
+            special = sum_of_zero_powers(term, index, bounds[0], bounds[1])
         else:
             special = compute(point)
         if special is not None and settings.numerical_checks and _disagrees(special, term, index, bounds, indefinite):
@@ -851,7 +809,7 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
     """
     f_ = to_expr(f)
     limits: list[tuple[Symbol, Expr, Expr]] = [(_symbol(s[0]), to_expr(s[1]), to_expr(s[2])) for s in symbols]
-    result = _native_summation(f_, *limits)
+    result = _native_summation(f_, *limits, special_values=special_values)
     if result.has(Sum):
         result = _karr_on_sums(result, extensions, auto)
     if not special_values:

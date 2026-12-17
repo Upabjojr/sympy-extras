@@ -76,6 +76,8 @@ def test_hypergeometric_sums_match_sympy() -> None:
     from sympy import rf
     from sympy.concrete.summations import eval_sum_hyper as sympy_eval_sum_hyper
     from sympy_extras.concrete.summations import eval_sum_hyper
+    from sympy_extras.core import Eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise as NativePiecewise, piecewise
     a = sympy.Symbol('a')
     cases = [(x**i/factorial(i), (i, 0, oo)), (R(1, 2)**i, (i, 0, oo)), ((-1)**i/(2*i + 1), (i, 0, oo)),
              (x**i*i, (i, 0, oo)), (x**(2*i)/factorial(2*i), (i, 0, oo)), (rf(a, i)*x**i/factorial(i), (i, 0, oo)),
@@ -96,7 +98,12 @@ def test_hypergeometric_sums_match_sympy() -> None:
             continue
         if ours is not None:
             assert same(to_sympy(ours, evaluate=False), theirs), f
-        assert same(to_sympy(summation(expr_from_sympy(f), limits), evaluate=False), sympy.summation(f, (v, lo, hi))), f
+        total = summation(expr_from_sympy(f), limits)
+        if isinstance(total, NativePiecewise) and total.args[0].cond == Eq(expr_from_sympy(x), 0):
+            # SymPy's is nan at x = 0: ours has the case of the sum there before it
+            assert total.args[0].expr == (1 if lo == 0 else 0), f
+            total = piecewise(*[(pair.expr, pair.cond) for pair in total.args[1:]])
+        assert same(to_sympy(total, evaluate=False), sympy.summation(f, (v, lo, hi))), f
 
 
 def test_convergence_statement_matches_sympy() -> None:
@@ -281,7 +288,9 @@ def test_exponential_partial_sum_where_it_is_empty() -> None:
             assert abs(complex(difference.evalf(30))) < 1e-20, (term, top)
     assert Sum(x**i/factorial(i), (i, 0, -1)).doit() == 0 and Sum(x**i/factorial(i + 1), (i, 0, -2)).doit() == -1/x
     assert Sum(x**i/factorial(i), (i, 0, n)).doit().subs(n, -1) == 0
-    assert Sum(x**i/factorial(i + 1), (i, 0, n)).doit().subs(n, -2) == -1/x
+    # (the first terms of the cases at x = 0, whose sum from 0 to -2 is not defined)
+    at_end = Sum(x**i/factorial(i + 1), (i, 0, n)).doit().subs(n, -2)
+    assert isinstance(at_end, Piecewise) and at_end.args[-1].expr == -1/x and at_end.subs(x, 3) == -Rational(1, 3)
     # no case where the upper bound cannot be below the lower one, nor where the closed form is right
     m = Symbol('m', integer=True, nonnegative=True)
     assert not Sum(x**i/factorial(i), (i, 0, m)).doit().has(Eq(m, -1))

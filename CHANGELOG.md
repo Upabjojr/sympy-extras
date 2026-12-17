@@ -10,6 +10,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `concrete.summations.summation`: **the isolated values of the parameters
+  at which the closed form is undefined have cases** (they were `nan`): the
+  sum of `binomial(n, k)*z**k/(k + 1)` from 0 to `n` is 1 at `z = 0`, that
+  of `binomial(n, k)*z**k/(k + 2)` has its value at `z = -1` too, and so
+  have infinite sums (`-log(1 - z)/z`) and the sums with `lerchphi`. The
+  value of `0**k` at the point holds for an upper limit which is not below
+  the lower one, the sum is left unevaluated otherwise; a sum from 1 which
+  was undefined at `n = 0` in one branch only, or for an `n` which is not
+  declared an integer, has its case too.
+
+- `assumptions.solve.solve` solves inequalities over the reals with a
+  right side which is a real number for some values of the parameter only:
+  `sqrt(x) > log(a)`, `log(x) > sqrt(a)`, `log(x) < log(a)` (`0 < x < a`
+  for `a > 0`, nothing otherwise) came back unevaluated.
+
+- The arithmetic of `polys.domains.AlgebraicField` is computed over the
+  integers, over a common denominator (products 2 to 7 times faster,
+  inverses 6 to 100 times), a polynomial over a number field is made monic
+  with one inversion, and the real roots are isolated with integers:
+  `x**4 + (a + b)*x**2 + a*b*x - 1 = 0` is solved over the reals in 8 s by
+  the cases of the decomposition, which took 44 s and more than its time.
+
 - `integrals.definite.definite_integral` has values for real parameters
   where it came back unevaluated: logarithms over simple poles
   (`log(a + t**2)/(t + 2)`; the new `integrals.dilogarithms`), square

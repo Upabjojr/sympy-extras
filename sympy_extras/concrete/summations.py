@@ -150,8 +150,10 @@ def telescopic(L: Expr, R: Expr, limits: Limits) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum
-def eval_sum(f: Expr, limits: Limits) -> Optional[Expr]:
-    """The sum of ``f`` over one limit, ``None`` when no method works."""
+def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[Expr]:
+    """The sum of ``f`` over one limit, ``None`` when no method works;
+    with ``special_values`` a case for the isolated values of the
+    parameters at which the closed form is undefined."""
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
     from sympy_extras.functions.special.tensor_functions import KroneckerDeltaNode
     i, a, b = limits
@@ -168,13 +170,13 @@ def eval_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         # instead of -1 (sympy/sympy#31275, V46)
         if a - b == ONE:
             return ZERO
-        reversed_sum = eval_sum(f, (i, b + ONE, a - ONE))
+        reversed_sum = eval_sum(f, (i, b + ONE, a - ONE), special_values)
         return None if reversed_sum is None else -reversed_sum
     if isinstance(f, Piecewise):
         if not any(i in pair.cond.free_symbols for pair in f.args):
             newargs: list[tuple[Expr, Boolean]] = []
             for pair in f.args:
-                newexpr = eval_sum(pair.expr, limits)
+                newexpr = eval_sum(pair.expr, limits, special_values)
                 if newexpr is None:
                     return None
                 newargs.append((newexpr, pair.cond))
@@ -192,9 +194,9 @@ def eval_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import with_hidden_point_cases, with_pole_cases
+        from ._sum_checks import with_point_cases, with_pole_cases
         value = with_pole_cases(_merge_point_cases(value), f, i, a, b)
-        value = with_hidden_point_cases(value, f, i, a, b)
+        value = with_point_cases(value, f, i, a, b, special_values)
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     if definite:
@@ -1022,7 +1024,7 @@ def _eval_zeta_function(s: Sum, f: Expr, limits: Limits) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.doit
-def sum_doit(s: Sum, deep: bool = True) -> Expr:
+def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     """The sum evaluated: each limit summed by :func:`eval_sum`, the sum
     kept where no method works."""
     from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -1036,7 +1038,7 @@ def sum_doit(s: Sum, deep: bool = True) -> Expr:
         undo = {v: k for k, v in reps.items()}
         replaced = s.xreplace(reps)
         assert isinstance(replaced, Sum)
-        return _e(sum_doit(replaced, deep).xreplace(undo))
+        return _e(sum_doit(replaced, deep, special_values).xreplace(undo))
     for n, limit in enumerate(s.limits):
         i, a, b = limit
         dif = b - a
@@ -1045,7 +1047,7 @@ def sum_doit(s: Sum, deep: bool = True) -> Expr:
         if dif.is_integer is True and dif.is_negative is True:
             a, b = b + 1, a - 1
             f = -f
-        newf = eval_sum(f, (i, a, b))
+        newf = eval_sum(f, (i, a, b), special_values)
         if newf is None and isinstance(b, Infinity):
             # not SymPy's: the Fourier series of the Bernoulli polynomials, sum(sin(k)/k) = (pi - 1)/2
             from .fouriersums import fourier_series_sum
@@ -1063,11 +1065,13 @@ def sum_doit(s: Sum, deep: bool = True) -> Expr:
     return f
 
 
-def summation(f: ExprLike, *limits: LimitLike) -> Expr:
+def summation(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:
     """The sum of ``f`` over the limits (SymPy's ``summation``:
-    ``Sum(f, *limits).doit(deep=False)``)."""
+    ``Sum(f, *limits).doit(deep=False)``), with a case for the isolated
+    values of the parameters at which the closed form is undefined
+    unless ``special_values`` is ``False``."""
     s = sum_(to_expr(f), *limits)
     if not isinstance(s, Sum):
         return s
-    return sum_doit(s, deep=False)
+    return sum_doit(s, deep=False, special_values=special_values)
 

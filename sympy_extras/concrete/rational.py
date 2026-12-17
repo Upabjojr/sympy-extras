@@ -271,7 +271,7 @@ def rational_sum(f: ExprLike, limits: Sequence[ExprLike], special_values: bool =
     g, h = decomposition.g, decomposition.h
     total = add(_e(g.subs(k, add(hi, Integer(1)))), -_e(g.subs(k, lo)))
     if h != ZERO:
-        total = add(total, summation(h, (k, lo, hi)))
+        total = add(total, summation(h, (k, lo, hi), special_values=False))
     value = factor(cancel(total)) if total.is_rational_function() is True else total
     if not special_values:
         return value

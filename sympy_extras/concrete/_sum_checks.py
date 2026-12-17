@@ -14,8 +14,9 @@ A sum with the term ``1/0`` is not defined, and a closed form which has a
 value there hides it: ``Sum(1/((k + b)*(k + b + 1)), (k, 0, n))`` telescopes
 to ``1/b - 1/(b + n + 1)``, which is ``-1 - 1/n`` at ``b = -1``.
 :func:`with_pole_cases` gives such values of the parameters a case, the
-unevaluated sum; :func:`with_hidden_point_cases` those at which a factor
-0 hides a denominator of the closed form which vanishes.
+unevaluated sum; :func:`with_point_cases` the isolated values of the parameters at which
+the closed form is undefined (``((z + 1)**(n + 1) - 1)/(z*(n + 1))`` at
+``z = 0``), or a factor 0 hides a denominator of it which vanishes.
 
 >>> from sympy_extras.core import Rational, Symbol, oo
 >>> k = Symbol('k', integer=True)
@@ -28,7 +29,7 @@ import itertools
 from typing import Optional
 
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_
 from sympy_extras.core.mul import Mul, mul
@@ -36,7 +37,8 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, N
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_hidden_point_cases']
+__all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_point_cases', 'sum_of_zero_powers',
+           'zero_powers']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
 _SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
@@ -140,18 +142,20 @@ def _with_small_ends(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Expr) -> Expr
     case for the value which is left."""
     from sympy_extras.core.relational import eq
     from sympy_extras.core.logic import true
-    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
     from sympy_extras.polys.rationaltools import together
     ends = [s for s in a.free_symbols | b.free_symbols if isinstance(s, Symbol)]
-    if len(ends) != 1 or ends[0].is_integer is not True:
+    if len(ends) != 1 or ends[0].is_integer is False:
         return closed
     n = ends[0]
-    others: dict[Basic, Basic] = {s: Rational(7*(3 + index) + 2, 5) for index, s in
-                                  enumerate(t for t in closed.free_symbols | f.free_symbols if t not in (n, i))}
+    parameters = sorted((t for t in closed.free_symbols | f.free_symbols if t not in (n, i)), key=str)
+    # (a sample of small values too: a branch for Abs(z) <= 1 is not taken at z = 23/5)
+    samples: list[dict[Basic, Basic]] = [{s: Rational(7*(3 + index) + 2, 5) for index, s in enumerate(parameters)},
+                                         {s: Rational(1, 3 + index) for index, s in enumerate(parameters)}]
 
     def defined(e: Expr, size: int) -> bool:
-        at = as_expr(e._xreplace_evaluated(others))._xreplace_evaluated({n: Integer(size)})
-        return not at.has(NaN, ComplexInfinity)
+        return not any(as_expr(as_expr(e._xreplace_evaluated(others))._xreplace_evaluated({n: Integer(size)}))
+                       .has(NaN, ComplexInfinity) for others in samples)
 
     missing: dict[int, Expr] = {}
     for size in (0, 1):
@@ -167,7 +171,8 @@ def _with_small_ends(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Expr) -> Expr
     for other in (closed.expand(), together(closed), together(closed).expand()):
         if all(defined(other, size) for size in missing) and not _shown_wrong(f, i, a, b, other):
             return other
-    return piecewise(*[(value, eq(n, size)) for size, value in missing.items()], (closed, true))
+    branches = [(pair.expr, pair.cond) for pair in closed.args] if isinstance(closed, Piecewise) else [(closed, true)]
+    return piecewise(*[(value, eq(n, size)) for size, value in missing.items()], *branches)
 
 
 def _factors_cancelled(e: Expr) -> Expr:
@@ -561,33 +566,133 @@ def with_pole_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
     return piecewise((sum_(f, (i, low, high)), condition), (value, true))
 
 
-#: the seconds given to the search for the zeros of the denominators of a closed form
-_HIDDEN_SECONDS = 2.0
+#: the seconds given to the search for the zeros of the denominators of a closed form, and to the sum at one of them
+_POINT_SECONDS = 2.0
 
 
-def with_hidden_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+def zero_powers(term: Expr, k: Symbol) -> list[Pow]:
+    """The powers of ``0`` with an exponent in ``k`` in ``term``."""
+    return [node for node in preorder_traversal(term)
+            if isinstance(node, Pow) and node.base.is_zero is True and node.exp.has(k)]
+
+
+def sum_of_zero_powers(term: Expr, k: Symbol, lower: Expr, upper: Expr) -> Optional[Expr]:
+    """The sum of ``term`` from ``lower`` to ``upper`` when its powers
+    ``0**(c*k + d)`` (``c`` a positive integer, ``d`` a rational number)
+    are ``0`` over the range except at the lower limit, where the exponent
+    may vanish: the sum of ``term`` with them written ``0``, and the term
+    at the lower limit, where they are ``1``, for its own; ``None`` when a
+    power is not of this form or is infinite somewhere in the range."""
+    from sympy_extras.concrete.summations import summation
+    from sympy_extras.core.logic import true
+    from sympy_extras.polys.polytools import Poly
+    if not isinstance(lower, Integer):
+        return None
+    zeroed: dict[Basic, Basic] = {}
+    at_lower = False
+    for power in zero_powers(term, k):
+        exponent = power.exp
+        if exponent.is_polynomial(k) is not True:
+            return None
+        polynomial = Poly(exponent, k)
+        if polynomial.degree() != 1:
+            return None
+        c, d = polynomial.nth(1), polynomial.nth(0)
+        if not isinstance(c, Integer) or c.p <= 0 or not isinstance(d, Rational):
+            return None
+        vanishing = -d/c
+        if (vanishing > lower) == true:
+            # 0 to a negative power inside the range
+            return None
+        at_lower = at_lower or vanishing == lower
+        zeroed[power] = Integer(0)
+    rest = as_expr(term._xreplace_evaluated(zeroed))
+    if rest == 0:
+        # (not 0*oo, for an infinite sum)
+        value: Expr = Integer(0)
+    else:
+        value = summation(rest, (k, lower, upper)) if rest.has(k) else rest*(upper - lower + 1)
+    if at_lower:
+        value = value + as_expr(term.subs(k, lower)) - as_expr(rest.subs(k, lower))
+    return value
+
+
+def _reaches(low: Expr, high: Expr) -> Boolean:
+    """``high >= low``."""
+    from sympy_extras.core.relational import ge
+    from sympy_extras.functions.elementary.complexes import re
+    length = (high - low).expand()
+    if length.is_infinite is True or length.is_nonnegative is True:
+        return and_()
+    if length.is_extended_real is True:
+        return ge(high, low)
+    return ge(re(high), low)
+
+
+def _cases_at(term: Expr, i: Symbol, low: Expr, high: Expr, point: dict[Symbol, Expr]) -> list[tuple[Expr, Boolean]]:
+    """The sum of ``term``, the summand at the ``point``, as cases under
+    the equations of the point: the value where it is found, the
+    unevaluated sum where it is not. The value of a sum of powers
+    ``0**k`` is that of its terms, from the first one to a last one: the
+    unevaluated sum is left for an upper limit below the lower one (below
+    that of the empty sum, where the first term has no power ``0**0``)."""
+    from sympy_extras._special_values import _flattened, point_condition
+    from sympy_extras._timeout import attempt
+    from sympy_extras.concrete.expr_with_limits import sum_
+    from sympy_extras.concrete.summations import eval_sum
+    left: Expr = sum_(term, (i, low, high))
+    powers = zero_powers(term, i)
+    if term == 0:
+        value: Optional[Expr] = Integer(0)
+        condition = and_()
+    elif powers:
+        value = attempt(lambda: sum_of_zero_powers(term, i, low, high), _POINT_SECONDS, native=True)
+        ones = any(as_expr(power.subs(i, low)) == 1 for power in powers)
+        condition = _reaches(low if ones else low - 1, high)
+    elif term.has(i):
+        value = attempt(lambda: eval_sum(term, (i, low, high)), _POINT_SECONDS, native=True)
+        condition = and_()
+    else:
+        value, condition = term*(high - low + 1), and_()
+    if value is None or value.has(NaN, ComplexInfinity):
+        return [(left, point_condition(point))]
+    cases = [(e, and_(holds, condition)) for e, holds, _ in _flattened(value, point)]
+    if not isinstance(condition, BooleanTrue):
+        cases.append((left, point_condition(point)))
+    return cases
+
+
+def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool = True) -> Expr:
     """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
-    with the unevaluated sum at the isolated values of the parameters of
-    ``f`` where a denominator of ``value`` vanishes and a factor 0 hides
-    it, the terms of the sum being defined there.
+    with a case for the isolated values of the parameters of ``f`` at
+    which it is not the sum, the terms of the sum being defined there: the
+    values where it is undefined, and those where a denominator of
+    ``value`` vanishes and a factor 0 hides it. The sum is computed again
+    at the point, and left unevaluated where it is not found. Without
+    ``undefined`` only the values which are hidden, wrong ones, have a
+    case.
 
-    The sum of ``binomial(n, k)*z**(n - k)`` from 1 to ``n`` is a series
-    in ``1/z``, ``z**(n - 1)*(z*(1 + 1/z)**n - z)`` for ``n >= 1``, and
-    ``0*zoo**n`` is 0: it was 0 at ``z = 0``, where the sum is 1. (A
-    value which is ``nan`` at the point hides nothing.)
+    The sum of ``binomial(n, k)*z**k/(k + 1)`` from 0 to ``n`` is ``((z +
+    1)**(n + 1) - 1)/(z*(n + 1))``, which was ``nan`` at ``z = 0``, where
+    the sum is 1. The sum of ``binomial(n, k)*z**(n - k)`` from 1 to ``n``
+    is a series in ``1/z``, ``z**(n - 1)*(z*(1 + 1/z)**n - z)`` for ``n >=
+    1``, and ``0*zoo**n`` is 0: it was 0 at ``z = 0``, where the sum is 1.
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.functions import binomial
-    >>> from sympy_extras.concrete._sum_checks import with_hidden_point_cases
-    >>> k, n, z = symbols('k n z')
-    >>> with_hidden_point_cases(z**n*(z*(1 + 1/z)**n - z), binomial(n, k)*z**(n - k), k, 1, n)
+    >>> from sympy_extras.concrete._sum_checks import with_point_cases
+    >>> k, z = symbols('k z')
+    >>> n = symbols('n', integer=True, nonnegative=True)
+    >>> with_point_cases(((z + 1)**(n + 1) - 1)/(z*(n + 1)), binomial(n, k)*z**k/(k + 1), k, 0, n)
+    Piecewise((1, Eq(z, 0)), (((z + 1)**(n + 1) - 1)/(z*(n + 1)), True))
+    >>> with_point_cases(z**n*(z*(1 + 1/z)**n - z), binomial(n, k)*z**(n - k), k, 1, n)
     Piecewise((Sum(0**(-k + n)*binomial(n, k), (k, 1, n)), Eq(z, 0)), (z**n*(z*(1 + 1/z)**n - z), True))
     """
     from sympy_extras._special_values import point_condition, special_points, undefined_at
-    from sympy_extras.concrete.expr_with_limits import Sum, sum_
+    from sympy_extras.concrete.expr_with_limits import Sum
     from sympy_extras.core.logic import true
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
     low, high = to_expr(a), to_expr(b)
@@ -599,21 +704,36 @@ def with_hidden_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -
     if isinstance(value, Piecewise):
         branches = [(pair.expr, pair.cond) for pair in value.args]
     cases: list[tuple[Expr, Boolean]] = []
+    known: list[Boolean] = []
     for position, (closed, _) in enumerate(branches):
         powers = [node for node in closed.atoms(Pow) if isinstance(node, Pow) and node.exp.is_negative]
         if not powers or closed.has(Sum):
             continue
-        for point in special_points(closed, parameters, None, _HIDDEN_SECONDS):
+        for point in special_points(closed, parameters, None, _POINT_SECONDS):
             rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
             condition = point_condition(point)
-            if any(condition == known for _, known in cases) or undefined_at(closed, point) \
-                    or not any(as_expr(power.base.xreplace(rule)).is_zero is True for power in powers):
+            if condition in known or not _may_be_taken(branches, position, rule):
                 continue
-            term = as_expr(f.xreplace(rule))
-            if term.has(NaN, ComplexInfinity) or not _may_be_taken(branches, position, rule):
+            if undefined_at(closed, point):
+                if not undefined:
+                    continue
+            elif not any(as_expr(power.base._xreplace_evaluated(rule)).is_zero is True for power in powers):
                 continue
-            cases.append((sum_(term, (i, low, high)), condition))
+            term = as_expr(f._xreplace_evaluated(rule))
+            if term.has(NaN, ComplexInfinity) or _infinite_at(term, i, low):
+                continue  # the sum is not defined
+            known.append(condition)
+            cases.extend(_cases_at(term, i, low, high, point))
     return piecewise(*cases, *branches) if cases else value
+
+
+def _infinite_at(term: Expr, i: Symbol, low: Expr) -> bool:
+    """Whether the term at the lower limit is ``1/0`` (also where the
+    denominator is expanded, ``k**2 - k*b - k + b`` at ``k = 1``)."""
+    if as_expr(term.subs(i, low)).has(NaN, ComplexInfinity):
+        return True
+    return any(as_expr(power.base.subs(i, low)).expand() == 0 for power in term.atoms(Pow)
+               if isinstance(power, Pow) and power.exp.is_negative is True)
 
 
 def _may_be_taken(branches: list[tuple[Expr, Boolean]], position: int, rule: dict[Basic, Basic]) -> bool:
@@ -622,7 +742,8 @@ def _may_be_taken(branches: list[tuple[Expr, Boolean]], position: int, rule: dic
     branch before it is true."""
     for index, (_, condition) in enumerate(branches[:position + 1]):
         try:
-            at = condition.xreplace(rule)
+            # (evaluated: Eq(z**2, 1) is true at z = 1)
+            at = condition._xreplace_evaluated(rule)
         except TypeError:
             # (an invalid comparison: undecided)
             continue
