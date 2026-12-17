@@ -9,7 +9,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.function import expand_func
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.numbers import I, pi
-from sympy_extras.functions import (Li, besselj, besselk, bessely, dirichlet_eta, hankel1, hankel2, hn1, hn2, jn, lerchphi,
+from sympy_extras.functions import (Li, besselk, bessely, dirichlet_eta, hankel1, hankel2, hn1, hn2, jn, lerchphi,
                                     log, sin, sqrt, yn)
 
 x, s = Symbol('x'), Symbol('s')
@@ -113,8 +113,10 @@ def test_spherical_bessel_functions_of_a_negative_argument() -> None:
             for z in (Integer(-1), Rational(-7, 2), Integer(2), -1 + I, -1 - I):
                 node = f(n, z)
                 value, by_waves = numeric_value(node, 60), numeric_value(expand_func(node), 60)
-                by_bessel = numeric_value(node.rewrite(besselj), 60)
-                assert value is not None and by_waves is not None and by_bessel is not None
-                assert abs(value - by_waves) < 1e-12 and abs(value - by_bessel) < 1e-12, node
+                assert value is not None and by_waves is not None and abs(value - by_waves) < 1e-12, node
+                for target in ('besselj', 'bessely'):
+                    rewritten = node.rewrite(target)
+                    by_bessel = numeric_value(rewritten, 60)
+                    assert rewritten != node and by_bessel is not None and abs(value - by_bessel) < 1e-12, node
     value = numeric_value(jn(1, -1), 60)
     assert value is not None and abs(value + 0.30116867893975674) < 1e-12

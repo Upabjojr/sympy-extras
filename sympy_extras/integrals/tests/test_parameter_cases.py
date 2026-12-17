@@ -11,8 +11,8 @@ import mpmath
 from sympy_extras.core import Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import and_, or_, true
-from sympy_extras.core.relational import Ne, eq
+from sympy_extras.core.logic import Boolean, and_, or_, true
+from sympy_extras.core.relational import Ne, Relational, eq
 from sympy_extras.functions import Abs, Piecewise, arg, atan, erf, exp, log
 from sympy_extras.integrals.conditions import ConditionalValue, decide, without_reciprocals
 from sympy_extras.integrals.definite import (_agrees, _covers_the_line, _Integrator, _parameter_cases,
@@ -484,7 +484,8 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     # they were all. With the time limits a third of those of the
     # machine this was written on (whatever the scale of the session)
     # every cell and every cut of the line is a case, with its value or
-    # with the unevaluated integral, and every value given is right
+    # with the unevaluated integral, and every value given is right (the
+    # last cell is the last case, True, when every cell has its value)
     from sympy_extras.core import Ne
     from sympy_extras.core import sqrt as sqrt_
     from sympy_extras.core.cache import clear_cache
@@ -498,7 +499,12 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
         # (a machine on which no cell has its time: nothing is claimed)
         return
     assert isinstance(slow, Piecewise)
-    conditions = [pair.cond for pair in slow.args]
+    assert slow.args[-1].cond is true
+    covered = not isinstance(slow.args[-1].expr, Integral)
+    pairs = [(pair.expr, pair.cond) for pair in slow.args]
+    if covered:
+        pairs[-1] = (pairs[-1][0], a > 1)
+    conditions = [cond for _, cond in pairs]
     cells = [a < -8, eq(a, -8), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1), eq(a, 1), a > 1]
     # (the isolated points at which the values of the cells -8 < a < 0, 0
     # < a < 1 and a > 1 do not hold are cases when, and only when, their
@@ -506,23 +512,23 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     low, high = 10 - 6*sqrt_(3), 10 + 6*sqrt_(3)
     left, right = Rational(-5, 4) - 3*sqrt_(3)/4, Rational(-5, 4) + 3*sqrt_(3)/4
     isolated = {eq(a, low), eq(a, high), eq(a, left), eq(a, right)}
-    assert set(cells) | {true} <= set(conditions) <= set(cells) | {true} | isolated, conditions
+    last: set[Boolean] = set() if covered else {true}
+    assert set(cells) | last <= set(conditions) <= set(cells) | last | isolated, conditions
     assert len(set(conditions)) == len(conditions)
-    assert conditions[-1] is true and isinstance(slow.args[-1].expr, Integral)
     assert not slow.atoms(Ne)
-    by_condition = {pair.cond: pair.expr for pair in slow.args}
+    by_condition = {cond: value for value, cond in pairs}
     for point, cell in ((low, cells[2]), (left, cells[2]), (right, cells[4]), (high, cells[6])):
         assert (eq(a, point) in by_condition) is (not isinstance(by_condition[cell], Integral)), conditions
     samples = {cells[0]: Integer(-27), cells[1]: Integer(-8), cells[2]: Integer(-4), cells[3]: Integer(0),
                cells[4]: Rational(1, 2), cells[5]: Integer(1), cells[6]: Integer(8),
                eq(a, low): low, eq(a, high): high, eq(a, left): left, eq(a, right): right}
     valued = 0
-    for pair in slow.args[:-1]:
-        if isinstance(pair.expr, Integral):
-            assert pair.expr == slow.args[-1].expr
+    for value, condition in pairs if covered else pairs[:-1]:
+        if isinstance(value, Integral):
+            assert not covered and value == slow.args[-1].expr
             continue
         valued += 1
-        number = samples[pair.cond]
+        number = samples[condition]
         with mpmath.workdps(40):
             exact = numeric_value(number, 200)
             assert exact is not None
@@ -531,7 +537,7 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
             # infinite end w = 0; a node at the root of the cubic in the range)
             nodes = [mpmath.mpf(0)] + ([1/mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]
             expected = mpmath.quad(lambda w: 2*mpmath.sqrt(mpmath.mpc(w**-6 - c))/(w**-2 + 2)**3/w**3, nodes)
-            found = numeric_value(pair.expr.subs(a, number), 200)
+            found = numeric_value(value.subs(a, number), 200)
             assert found is not None and abs(found - expected) < mpmath.mpf(10)**(-30), (number, found, expected)
     assert valued >= 1
 
@@ -791,3 +797,18 @@ def test_a_long_value_gives_way_to_the_short_one_of_another_cell() -> None:
     intervals[0].value, intervals[1].value = long, log(a)
     cases._unify_lengths(intervals)
     assert intervals[0].value == long
+
+
+def test_a_linear_denominator_has_no_complex_logarithms() -> None:
+    # the bug: 1/(r*x - 1) over (0, 1) was (log((r - 1)/r) - log(-1/r))/r,
+    # a difference of complex logarithms for 0 < r < 1
+    x, r = Symbol('x'), Symbol('r', real=True)
+    value = definite_integral(1/(r*x - 1), (x, 0, 1))
+    assert isinstance(value, Piecewise)
+    assert value.args[0].expr == log(1 - r)/r
+    s = Symbol('s', real=True)
+    value = definite_integral(1/((s + x)*(r*x - 1)), (x, 0, 1))
+    assert value.has(log(1 - r)) and not value.has(log(-1/r)) and eq(r, 0) not in value.atoms(Relational)
+    found = numeric_value(value.subs({r: Rational(1, 2), s: Integer(2)}), 60)
+    expected = mpmath.quad(lambda t: 1/((2 + t)*(t/2 - 1)), [0, 1])
+    assert found is not None and abs(found - expected) < 1e-12

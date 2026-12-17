@@ -1082,6 +1082,22 @@ class _Timed:
         return verdict
 
 
+def _with_cleared_logarithms(F: Expr, x: Symbol) -> Expr:
+    """``log(r*x - 1)`` in place of ``log(x - 1/r)`` in an antiderivative:
+    the two differ by a constant on each side of the singular point. (The
+    bug: ``1/(r*x - 1)`` over ``(0, 1)`` had the value ``(log((r - 1)/r) -
+    log(-1/r))/r``, which goes through complex logarithms for ``0 < r <
+    1``, in place of ``log(1 - r)/r``.)"""
+    rule: dict[Basic, Basic] = {}
+    for node in F.atoms(Log):
+        argument = node.args[0]
+        if isinstance(argument, Expr) and argument.is_polynomial(x):
+            numerator, denominator = together(argument).as_numer_denom()
+            if denominator.free_symbols and not denominator.has(x) and denominator.is_polynomial():
+                rule[node] = log(numerator)
+    return as_expr(F.xreplace(rule)) if rule else F
+
+
 class _ParameterCases(_Timed):
     """``Integral(f, (x, a, b))`` on the line of its one real parameter
     ``p`` (:mod:`.parameterline`; the line is that of ``q``, the plain
@@ -1425,7 +1441,8 @@ class _ParameterCases(_Timed):
             # a second, or have none in their time: the bug: 1/((t +
             # 1)**2*(t**2 + b*t + b)) over (0, oo), a wall of 1/((t**2 -
             # a*t + 1)*(t**2 + b*t + b)), had no value there)
-            return rational_antiderivative(self.f, self.x, sample={self.p: sample})
+            F = rational_antiderivative(self.f, self.x, sample={self.p: sample})
+            return None if F is None else _with_cleared_logarithms(F, self.x)
         return logarithm_times_rational(self.f, self.x, {self.p: sample})
 
     def _limit_values(self, F: Optional[Expr], under: Assumptions,
@@ -2620,6 +2637,7 @@ class _ParameterRegions(_Timed):
         from .logarithmic import logarithm_times_rational, rational_antiderivative
         if self.f.is_rational_function(self.x):
             F = rational_antiderivative(self.f, self.x, sample=values)
+            F = None if F is None else _with_cleared_logarithms(F, self.x)
         else:
             F = logarithm_times_rational(self.f, self.x, values)
         if F is None:

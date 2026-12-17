@@ -4160,6 +4160,11 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Definite integrals of rational functions with a linear factor `r*x - s`
+  have real logarithms: `1/((s + x)*(r*x - 1))` over `(0, 1)` had
+  `log((r - 1)/r) - log(-1/r)`, complex for `0 < r < 1`, and a case of its
+  own at `r = 0`, in place of `log(1 - r)`.
+
 - `jn`, `yn`, `hn1` and `hn2` of an integer order had the wrong sign at a
   negative argument (`jn(1, -1)` evaluated to `0.301`, it is `-0.301`), as
   in SymPy, also when rewritten with `besselj` and `bessely`.

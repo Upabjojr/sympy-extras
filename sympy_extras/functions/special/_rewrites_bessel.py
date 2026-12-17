@@ -15,6 +15,7 @@ where SymPy's leaves the node as it is.
 # see sympy_extras/LICENSE-SymPy.
 # Changes: typed; a table keyed by (class, target) in place of methods; hn1, hn2 as hankel1, hankel2 of
 # order nu + 1/2 and the order -2/3 in airyaiprime as besseli off the right half plane (SymPy's are bugs).
+# The factor of the spherical functions is sqrt(pi/2)/sqrt(z): SymPy's sqrt(pi/(2*z)) has the other sign for z < 0.
 # besseli of an integer order into bessely and jn left as it is (SymPy's recurse without end).
 # ---------------------------------------------------------------------
 from __future__ import annotations
@@ -159,7 +160,8 @@ def _integer_order(rule: Rule) -> Rule:
 
 
 def _half_pi_over(z: Expr) -> Expr:
-    return sqrt(pi / (2 * z))
+    from .bessel import _spherical_factor
+    return _spherical_factor(z)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:jn._eval_rewrite_as_besselj
