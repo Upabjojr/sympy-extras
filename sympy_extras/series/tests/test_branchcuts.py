@@ -128,3 +128,10 @@ def test_functions_without_an_expansion_at_infinity() -> None:
     assert isinstance(limit((lucas(sin(x)) - 2)/x**2, x, 0), Limit)
     for e, value in ((x*zeta(1/x), 0), (zeta(1/x), 1), (x*harmonic(1/x), 0), (x*elliptic_k(1/x), 0)):
         assert limit(e, x, 0) == value, e
+
+
+def test_incomplete_gamma_functions_are_not_compared() -> None:
+    # the comparison with values raised a RecursionError of mpmath, after a minute, for lowergamma(n + 1, -1)
+    from sympy_extras.series.branchcuts import contradicted
+    n = Symbol('n', integer=True, positive=True)
+    assert not contradicted(lowergamma(n + 1, -1)/gamma(n + 1), Integer(0), n, oo, '-')

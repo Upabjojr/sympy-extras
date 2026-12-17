@@ -223,13 +223,15 @@ def test_special_leading_terms_match_sympy() -> None:
              sympy.factorial(sx + 3), sympy.factorial(1/sx), sympy.binomial(sx, 2), sympy.gamma(sx), sympy.gamma(sx - 2),
              sympy.gamma(sx + 3), sympy.gamma(1/sx), sympy.polygamma(0, 1/sx), sympy.polygamma(0, -1/sx),
              sympy.polygamma(2, sx + 1), sympy.trigamma(sx + 1), sympy.zeta(sx),
-             sympy.zeta(2, 1/sx), sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
+             sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
              sympy.Ei(sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
              sympy.Ci(sx), sympy.Ci(sympy.sqrt(sx)), sympy.Chi(sx**2 + sx), sympy.Chi(sx + 3),
              sympy.fresnels(sx), sympy.fresnels(1/sx), sympy.fresnelc(sx), sympy.fresnelc(-1/sx), sympy.fresnelc(sx + 1)]
     # (not zeta(3, x): SymPy has no leading term where the second argument vanishes, ours is x**(-3),
     # DLMF 25.11.3)
     assert str(to_sympy(expr_from_sympy(sympy.zeta(3, sx)).as_leading_term(ox), evaluate=False)) == 'x**(-3)'
+    # SymPy: zeta(2, 1/x) itself, a constant for the limits; zeta(2, a) is 1/a + O(1/a**2) at oo
+    assert str(to_sympy(expr_from_sympy(sympy.zeta(2, 1/sx)).as_leading_term(ox), evaluate=False)) == 'x'
     # (nor digamma(x), where SymPy has the function itself, so that limit(gamma(2*x - 1)/digamma(-x - 2), x, 0) was 0;
     # nor Ei(-x), where it has I*pi more: the limit of log(x) + expint(1, x) at 0 was -EulerGamma - I*pi)
     for text, leading in ((sympy.digamma(sx), '-1/x'), (sympy.digamma(2*sx - 3), '-1/(2*x)'),

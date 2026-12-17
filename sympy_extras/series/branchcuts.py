@@ -162,7 +162,11 @@ def number_near(e: Expr, z: Symbol, point: Expr) -> Optional[mpmath.mpc]:
             exponent = _number(as_expr(node.exp.subs(z, point)))
             if exponent is None or not 0.01 < abs(exponent) < 100:
                 return None
-    return _number(as_expr(e.subs(z, point)))
+    try:
+        return _number(as_expr(e.subs(z, point)))
+    except (RecursionError, ValueError, ZeroDivisionError):
+        # (mpmath's lower incomplete gamma function at -1, in subfactorial(n)/factorial(n), calls itself without end)
+        return None
 
 
 def _real(a: Basic) -> bool:
@@ -288,8 +292,10 @@ def _is_small(value: Expr) -> bool:
     return number is None or abs(number) < mpmath.mpf(10)**-20
 
 
-#: the functions whose expansions where the argument goes to an infinity are used, for all directions
-_WITH_EXPANSION = frozenset({'Beta', 'Binomial', 'DiGamma', 'Factorial', 'Gamma', 'LogGamma', 'PolyGamma', 'TriGamma'})
+#: the functions whose expansions where the argument goes to an infinity are used, for all directions, and the
+#: incomplete gamma functions (for lowergamma(n, -1) mpmath needs a minute to find no value)
+_WITH_EXPANSION = frozenset({'Beta', 'Binomial', 'DiGamma', 'Factorial', 'Gamma', 'LogGamma', 'LowerGamma', 'PolyGamma',
+                             'TriGamma', 'UpperGamma'})
 
 
 def contradicted(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
