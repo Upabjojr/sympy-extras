@@ -24,7 +24,7 @@ from typing import Callable, Optional, Sequence
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import Boolean, and_
+from sympy_extras.core.logic import Boolean, and_, false, true
 from sympy_extras.core.relational import Ne, eq
 from sympy_extras.functions import Im, Re
 from sympy_extras.sets import Reals
@@ -262,3 +262,25 @@ def test_a_solution_of_every_case_of_the_lower_equation_is_under_no_condition() 
     found = solve(a*x**2 + b*x, x, x > 1, domain=Reals)
     assert found.subs({a: Integer(1), b: Integer(-2)}) == finite_set(2)
     assert isinstance(found.subs({a: Integer(1), b: Integer(2)}), EmptySetClass)
+
+
+def test_an_equation_of_a_disjunction_whose_coefficient_vanishes() -> None:
+    # {-2, 0} for every a, and {b/a, -2} without the case a = b = 0: the alternatives of a disjunction
+    # were solved together, by the generic candidates
+    a, b, x = Symbol('a'), Symbol('b'), Symbol('x')
+    values = [Fraction(0), Fraction(1), Fraction(-2), Fraction(1, 2)]
+    points = [Fraction(k, 2) for k in range(-8, 9)]
+    cases: list[tuple[Boolean, Callable[[Fraction, Fraction, Fraction], bool]]] = [
+        (eq(a*x, 0) | eq(x + 2, 0), lambda t, u, v: u*t == 0 or t == -2),
+        (eq(a*x, b) | eq(x + 2, 0), lambda t, u, v: u*t == v or t == -2),
+        ((eq(a*x, 0) & (x > 1)) | eq(x, b), lambda t, u, v: (u*t == 0 and t > 1) or t == v),
+        (eq(a*x**2 + x, 0) | eq(b*x, 1), lambda t, u, v: u*t**2 + t == 0 or v*t == 1)]
+    for formula, holds in cases:
+        found = solve(formula, x, domain=Reals)
+        for u in values:
+            for v in values:
+                at_value = found.subs(a, _rational(u)).subs(b, _rational(v))
+                assert isinstance(at_value, Set)
+                for t in points:
+                    inside = at_value.contains(_rational(t))
+                    assert (inside is true) == holds(t, u, v) and (inside is true or inside is false), (found, u, v, t)

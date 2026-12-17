@@ -43,7 +43,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
 from sympy_extras.core.symbol import Symbol
 
-from .sets import Contains, EmptySet, EmptySetClass, FiniteSet, Set, UniversalSet, finite_set, intersection, union
+from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, Set, UniversalSet, finite_set, intersection,
+    point_set, union)
 
 __all__ = ['ConditionSet', 'condition_set']
 
@@ -105,7 +106,17 @@ class ConditionSet(Set):
             return EmptySet
         if condition is false:
             return EmptySet
-        return self._evaluated((self._sym._subs(old, new), condition, self._base_set._subs(old, new)))
+        return self._at_values(self._sym._subs(old, new), to_boolean(condition), self._base_set._subs(old, new))
+
+    def _at_values(self, sym: Basic, condition: Boolean, base_set: Basic) -> Basic:
+        """The set with values put in: empty where the base set has no
+        element with the flags of the unknown any more (``Interval.open(b,
+        -4)`` for a positive one, at ``a = -4`` of ``Interval.open(b,
+        a)``), of which :func:`condition_set` makes a ``TypeError``."""
+        if isinstance(sym, Symbol) and isinstance(base_set, Set) and condition is not true \
+                and base_set.contains(sym) is false:
+            return EmptySet
+        return self._evaluated((sym, condition, base_set))
 
     def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
         if self in rule:
@@ -116,8 +127,8 @@ class ConditionSet(Set):
             return EmptySet
         if condition is false:
             return EmptySet
-        return self._evaluated((self._sym._xreplace_evaluated(rule), condition,
-                                self._base_set._xreplace_evaluated(rule)))
+        return self._at_values(self._sym._xreplace_evaluated(rule), to_boolean(condition),
+                               self._base_set._xreplace_evaluated(rule))
 
     @property
     def sym(self) -> Basic:
@@ -160,7 +171,7 @@ class ConditionSet(Set):
         # I; the substitution raised TypeError here, and SymPy leaves Contains(I, ConditionSet(x, x > 1,
         # Complexes)) unevaluated)
         try:
-            holds = to_boolean(self._condition.subs(self._sym, other))
+            holds = _asked_of_numbers(to_boolean(self._condition.subs(self._sym, other)))
         except NonRealComparison:
             return false
         return and_(base_cond, holds)
@@ -232,6 +243,25 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
             return finite_set(*kept)
         know = finite_set(*kept)
         base = finite_set(*undecided)
+    elif isinstance(base, PointSet) and isinstance(sym, Tuple) \
+            and all(len(point.args) == len(unknowns) for point in base.points):
+        # (the points of a system as well: ConditionSet((x, y), 2 >= x**2, {(0, 1)}) stayed)
+        sure: list[Tuple] = []
+        open_: list[Tuple] = []
+        for point in base.points:
+            at_point: dict[Basic, Basic] = {u: value for u, value in zip(unknowns, point.args)}
+            try:
+                holds = _fuzzy(to_boolean(cond._xreplace_evaluated(at_point)))
+            except NonRealComparison:
+                holds = False
+            if holds is True:
+                sure.append(point)
+            elif holds is None:
+                open_.append(point)
+        if not open_:
+            return point_set(*sure)
+        know = point_set(*sure)
+        base = point_set(*open_)
     if isinstance(base, ConditionSet):
         s, c, b = base.sym, base.condition, base.base_set
         inner = set(base.symbols)

@@ -47,6 +47,7 @@ the values already found.
 from __future__ import annotations
 
 import random
+from functools import partial
 from typing import Final, Optional, Sequence, Union
 
 from sympy_extras.core.add import add
@@ -605,6 +606,14 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
     return e
 
 
+def _has_nested_roots(e: Expr) -> bool:
+    """Whether a root of the expression has a root with a parameter in
+    its radicand (Cardano's formula)."""
+    return any(isinstance(inner, Pow) and inner is not outer and inner.exp.is_integer is not True and inner.free_symbols
+               for outer in e.atoms(Pow) if isinstance(outer, Pow) and outer.exp.is_integer is not True
+               for inner in outer.base.atoms(Pow))
+
+
 def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true,
                   real: bool = False, candidate_is_real: bool = False) -> Optional[Boolean]:
     """The condition on the parameters under which the assumptions
@@ -678,6 +687,11 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
                 statement = _sign_statement(signed, 'real')
             elif isinstance(base, (IntegersClass, RationalsClass)):
                 statement = _membership(-signed if signed.could_extract_minus_sign() else signed, base)
+            elif isinstance(base, (NaturalsClass, Naturals0Class)) and not _has_nested_roots(signed):
+                # (the sign of Cardano's formula on real and imaginary parts takes minutes: such a candidate
+                # stays under the condition on the unknown)
+                statement = and_(_membership(signed, Integers),
+                                 _sign_statement(signed, '>' if isinstance(base, NaturalsClass) else '>='))
             else:
                 return None
         else:
@@ -898,6 +912,21 @@ def _same_number(first: Basic, second: Basic) -> bool:
     return polynomials is not None and polynomials[0] == polynomials[1]
 
 
+def _without_mixed_statements(facts: Facts, unknowns: Sequence[Symbol]) -> Facts:
+    """The facts which hold whatever the values of the unknowns are: a
+    statement with an unknown and a parameter is a condition to ask of a
+    solution, not a fact about the parameter (the parameters which it
+    makes real stay real). Asked under itself it held for every value of
+    the parameter: ``solve(y, y, y**2 <= 2*r)`` was ``{0}`` for every
+    real ``r`` (``y**2 <= 2*r`` says ``r >= 0``), and ``solve(p - r, p, p
+    <= r)`` was ``{r}`` for a positive ``p``, for a negative ``r`` too."""
+    of_unknowns = set(unknowns)
+    kept = [c for c in facts.conjuncts if not (c.free_symbols & of_unknowns and c.free_symbols - of_unknowns)]
+    if len(kept) == len(facts.conjuncts):
+        return facts
+    return Facts(kept + [Contains(p, Reals) for p in _sorted_symbols(facts.real) if p.is_real is not True])
+
+
 def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, facts: Facts,
                    formula: Boolean = true, real: bool = False) -> Set:
     """Keep the elements at which the condition holds, and put the
@@ -906,12 +935,16 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     solvers return extraneous roots of radical equations), and elements
     which are clearly not real when ``real`` solutions are wanted, are
     dropped."""
+    facts = _without_mixed_statements(facts, [x])
     kept: list[Expr] = []
     undecided: list[Expr] = []
     conditional: list[tuple[Boolean, Expr]] = []
     # (the roots of a polynomial equation are roots of it for every value of the parameters: asking the
     # facts whether the equation holds at a root with a parameter took 10 to 15 s for a complex cube root)
     polynomial_equation = isinstance(formula, Eq) and as_expr(formula.lhs - formula.rhs).is_polynomial(x)
+    # (a candidate which contradicts the flags of the unknown is none, and the condition sets refuse it:
+    # solve(3*x**2 - 1, x, Ne(x, b)) was a TypeError for an integer x)
+    flags = _flags(x) if set(x.given_assumptions) - {'real', 'commutative'} else true
 
     def exact(e: Expr) -> tuple[Optional[Boolean], Expr]:
         where = _real_where(e, x, condition, facts)
@@ -933,6 +966,8 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
         return where, e
 
     for e in elements:
+        if flags is not true and e.is_number and _holds_at(flags, {x: e}, facts) is False:
+            continue
         if real:
             if _clearly_not_real(e):
                 continue
@@ -1279,6 +1314,94 @@ def _without_unreal_values(formula: Boolean, x: Symbol) -> Boolean:
     return to_boolean(formula._xreplace_evaluated(rule)) if rule else formula
 
 
+def _needs_decomposition(formula: Boolean, on_x: Boolean, x: Symbol) -> bool:
+    """Whether a formula in a real unknown is left to the cylindrical
+    decomposition together with the statements ``on_x`` on the unknown:
+    a formula with inequalities or inequations which is no single
+    relation, an inequation, or, beside such a statement, an inequality
+    of degree at least 3 which is not ``k*x**n + c op 0`` or
+    beside an inequation with a parameter (the other inequalities are
+    solved in radicals: :mod:`sympy_extras.solvers.transcendental`), and an equation of
+    which a factor is not solved by square roots and one other root
+    (:func:`_by_simple_roots`)."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    if isinstance(formula, (Gt, Ge, Lt, Le)):
+        if on_x is true:
+            return False
+        if any(isinstance(c, Ne) and c.free_symbols - {x} for c in conjuncts(on_x)):
+            return True
+        coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
+        return coefficients is not None and max(coefficients, default=0) >= 3 and len(set(coefficients) - {0}) > 1
+    if isinstance(formula, Eq):
+        return not _by_simple_roots(as_expr(formula.lhs - formula.rhs), x)
+    return isinstance(formula, (And, Or, Ne)) and any(isinstance(atom, (Gt, Ge, Lt, Le, Ne))
+                                                      for atom in formula.atoms(Relational))
+
+
+def _by_simple_roots(f: Expr, x: Symbol) -> bool:
+    """Whether the roots of a polynomial in ``x`` with parameters are
+    written with square roots and one other principal root: each factor
+    over the rational numbers is of degree at most 2 in a power of
+    ``x`` (``x**4 - x**2 - a``). The real roots of the other factors in
+    Cardano's and Ferrari's formulas come under the condition that a sum
+    of roots of complex numbers is real, which is not decided at the
+    values of the parameters where the three roots of a cubic are real:
+    ``solve(x**3 - x - a, x, domain=Reals)`` at ``a = 1/10``. ``True``
+    for an expression which is no polynomial in ``x`` and its
+    parameters, or which is not factored."""
+    from math import gcd
+    from sympy_extras.polys.polytools import factor_list
+    from sympy_extras.solvers.transcendental import _coefficients
+    coefficients = _coefficients(f, x)
+    if not coefficients or max(coefficients) < 3 \
+            or not f.is_polynomial(*_sorted_symbols(f.free_symbols)):
+        return True
+    factored = attempt(lambda: factor_list(f), settings.timeout, native=True)
+    if factored is None:
+        return True
+    for base, _ in factored[1]:
+        of_factor = _coefficients(as_expr(base), x)
+        if of_factor and max(of_factor) // max(gcd(*of_factor), 1) > 2:
+            return False
+    return True
+
+
+def _by_decomposition(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts) -> Optional[Set]:
+    """The real solutions of a formula of polynomial relations with
+    rational coefficients in a real unknown and real parameters, at
+    which the statements ``on_x`` hold, by the cases of the cylindrical
+    decomposition with the parameters first
+    (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_cases`, as
+    ``cases=True`` writes them), without those which the facts on the
+    parameters refute; ``None`` for another formula, or where the
+    decomposition takes more than a part of the time limit.
+    ``solve((x**2 - a > 0) & (x < 1), x, domain=Reals)`` was
+    ``ConditionSet(x, a - x**2 < 0, Interval.open(-oo, 1))``."""
+    together = to_polynomial(and_(formula, on_x), facts.real | {x})
+    if together is None or isinstance(together, (BooleanTrue, BooleanFalse)):
+        return None
+    parameters = _sorted_symbols(together.free_symbols - {x})
+    if not parameters or x not in together.free_symbols:
+        return None
+    from sympy_extras.polys.cad.cylindrical import cylindrical_cases
+    from sympy_extras.solvers.transcendental import DECOMPOSITION_SHARE, alternatives
+    limit = None if settings.timeout is None else settings.timeout/DECOMPOSITION_SHARE
+    cases = attempt(lambda: cylindrical_cases(together, parameters, [x]), limit, native=True)
+    if cases is None:
+        return None
+    silent = _silent_on(facts, set(parameters), x)
+    pieces: list[Set] = []
+    for condition, members in cases:
+        if members.contains(x) is false:
+            # (no element has the flags of the unknown: {-9/16, 9/8} for an integer, TypeError)
+            continue
+        for part in alternatives(condition):
+            truth = None if silent or not part.free_symbols else _evaluate_safely(part, facts)
+            if truth is not False:
+                pieces.append(members if truth is True else condition_set(x, part, members))
+    return union(*pieces) if pieces else EmptySet
+
+
 def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
     dom = _domain_set(facts, [x], domain)
     if isinstance(dom, RealsClass):
@@ -1317,6 +1440,10 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
             parameters = parameters | (c.free_symbols - {x})
     else:
         bounds = []
+    if isinstance(dom, RealsClass) and _needs_decomposition(formula, on_x, x):
+        decomposed = _by_decomposition(formula, on_x, x, facts)
+        if decomposed is not None:
+            return decomposed
     if isinstance(dom, RealsClass) and plain_polynomial is not None:
         # transcendental formulas reduced to polynomial ones through
         # their kernels (exp, log, sin and cos, roots); the parameters
@@ -1622,6 +1749,7 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
                 conditions.append(c)
     conditions.extend(c for c in facts.conjuncts if c.free_symbols & set(symbols))
     condition = and_(*conditions)
+    facts = _without_mixed_statements(facts, symbols)
     dom = _domain_set(facts, symbols, domain)
     real = dom.is_subset(Reals) is True
     if not equations:
@@ -2210,7 +2338,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ``{c}``). As with SymPy's
     ``solve``, the finitely many solutions
     contradicting the flags of an unknown (``Symbol('k', integer=True)``)
-    are dropped: ``pi*k = 1`` has no solution for an integer ``k``. A
+    are dropped: ``pi*k = 1`` has no solution for an integer ``k``. The
+    intervals are met with the set of numbers of the flags, of a
+    statement or of the domain: ``Intersection(Integers,
+    Interval.open(r, oo))`` for ``n > r`` and an integer ``n``. A
     solution of one unknown at which the flags are not decided comes
     under the condition that it has them (SymPy's ``solve`` keeps it for
     every value of the parameters): ``ConditionSet(q, Eq(im(a), 0) &
@@ -2300,16 +2431,26 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         facts = _facts(assumptions, domain, all_symbols | set(unknowns))
     except ValueError:
         return EmptySet
-    if cases:
-        discussed = _parametric(statements, unknowns, facts, domain)
-        if discussed is not None:
-            return discussed
     if any(u.is_finite is False for u in unknowns):
         # a solution is a number (the unknown was refused by the sets: TypeError)
         return EmptySet
+    if len(unknowns) == 1 and (cases or domain is not None or all(s in facts.real for s in all_symbols)):
+        # (with a parameter which is not known to be real and no domain, the cases of a real parameter come
+        # first, _inequality_over_the_reals)
+        in_numbers = _inequality_in_a_set_of_numbers(_conjunction(statements), unknowns[0], facts, cases)
+        if in_numbers is not None:
+            return _respecting_flags(in_numbers, unknowns, facts)
+    if cases:
+        discussed = _parametric(statements, unknowns, facts, domain)
+        if discussed is not None:
+            return _respecting_flags(discussed, unknowns, facts)
     if len(unknowns) == 1:
         x = unknowns[0]
-        formula = normalize(and_(*statements))
+        formula = _conjunction(statements)
+        if formula is true and x in facts.real and any(
+                isinstance(c, Relational) and x in c.free_symbols for c in facts.conjuncts):
+            # (an identity: the real numbers at which the statements hold, solved as a formula)
+            return _respecting_flags(_whole_region(x, facts.conjuncts, domain), unknowns, facts)
         if domain is None:
             over_reals = _inequality_over_the_reals(formula, x, facts, statements, assumptions)
             if over_reals is not None:
@@ -2333,8 +2474,20 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
         if by_cases is not None:
             return _respecting_flags(by_cases, unknowns, facts)
+        if isinstance(formula, Or) and any(_coefficient_which_may_vanish(c, x, facts, domain) is not None
+                                           for d in formula.args if isinstance(d, Boolean) for c in conjuncts(d)):
+            # (the alternatives one by one: the candidates of all of them together were the generic ones,
+            # {-2, 0} for Eq(a*x, 0) | Eq(x + 2, 0) over the reals, without the case a = 0)
+            return union(*[solve(d, x, assumptions, domain) for d in formula.args if isinstance(d, Boolean)])
         return _respecting_flags(_univariate(formula, x, facts, domain), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _conjunction(statements: Sequence[Boolean]) -> Boolean:
+    """The statements as one formula in normal form, a formula between
+    numbers as its truth value (``Eq(0, 0)`` for ``Eq(0*n, 0)``)."""
+    formula = normalize(and_(*statements))
+    return formula if formula.free_symbols else to_boolean(formula.doit())
 
 
 def _makes_real(formula: Boolean, x: Symbol) -> bool:
@@ -2350,6 +2503,152 @@ def _makes_real(formula: Boolean, x: Symbol) -> bool:
     if isinstance(formula, Or):
         return all(isinstance(c, Boolean) and _makes_real(c, x) for c in formula.args)
     return False
+
+
+#: the sets of numbers a membership of the unknown in which is applied to the real solutions of an inequality
+_SETS_OF_NUMBERS = (IntegersClass, NaturalsClass, Naturals0Class, RationalsClass)
+
+
+def _is_higher_binomial(formula: Eq, x: Symbol) -> bool:
+    """Whether the equation is ``k*x**n + c = 0`` with ``n >= 3`` and a
+    parameter."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
+    return coefficients is not None and len(formula.free_symbols) > 1 and max(coefficients, default=0) >= 3 \
+        and len(set(coefficients) - {0}) == 1
+
+
+def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, cases: bool) -> Optional[Set]:
+    """The solutions of a formula with an inequality or an inequation in
+    an unknown which is an integer, a rational number, positive, ... by
+    its flags, by a statement or by the domain: the solutions over the
+    reals, under the signs which the flags state, met with the set of
+    numbers (``Intersection(Integers, Interval.open(r, oo))`` for ``n >
+    r``), each interval and each case of the parameters apart. The flags
+    which are no such set (even, prime, irrational) are the condition of
+    a condition set, whose bound symbol has none. ``None`` for another
+    formula, or an unknown of which nothing of the kind is known.
+
+    The flags were not read here: ``solve(n**2 < 9, n)`` was
+    ``Interval.open(-3, 3)`` for an integer ``n``, ``solve(p > r, p)``
+    was ``Interval.open(r, oo)`` for a positive ``p`` (with negative
+    numbers for a negative ``r``), and ``solve(p**2 > r, p)`` was a
+    ``TypeError``; with ``domain=Integers`` an inequality with a
+    parameter was left as it was."""
+    if x not in facts.real and x.is_real is not True:
+        return None
+    # (so are the integer roots of an equation of which the real roots are solved by cases: those of
+    # a*x**3 + a*x + a came under Cardano's formulas, after 25 s)
+    # (and those of a binomial: x**3 = 2*a had the three complex cube roots, each under the condition that
+    # it is an integer, which was not decided at a = -4)
+    by_cases = cases or isinstance(formula, Eq) and (
+        not _by_simple_roots(as_expr(formula.lhs - formula.rhs), x) or _is_higher_binomial(formula, x))
+    if formula is not true and not by_cases \
+            and not any(x in atom.free_symbols for atom in formula.atoms(Gt, Ge, Lt, Le, Ne)):
+        return None
+    memberships = [c for c in facts.conjuncts
+                   if isinstance(c, Contains) and c.args[0] == x and isinstance(c.args[1], _SETS_OF_NUMBERS)]
+    flags = {name: value for name, value in _independent_flags(x).items() if name not in ('real', 'extended_real')} \
+        if x.is_real is not False else {}
+    if not memberships and not flags:
+        return None
+    unknown, number = Dummy(x.name), Dummy(x.name, real=True)
+    sets: list[Set] = [c.args[1] for c in memberships if isinstance(c.args[1], Set)]
+    signs: list[Boolean] = []
+    others: list[Boolean] = []
+    for name in sorted(flags):
+        statement = _flag_statement(number, name, flags[name])
+        if statement is None:
+            return None
+        for c in conjuncts(to_boolean(statement._xreplace_evaluated({number: unknown}))):
+            if c is true:
+                continue
+            if isinstance(c, (Gt, Ge, Lt, Le, Ne)):
+                signs.append(c)
+            elif isinstance(c, Contains) and c.args[0] == unknown and isinstance(c.args[1], Set):
+                sets.append(c.args[1])
+            else:
+                others.append(c)
+    rule: dict[Basic, Basic] = {x: unknown}
+    # (the membership in the reals is the domain of what follows: at the stand-in it is (-oo < x) & (x < oo),
+    # which the decomposition refused)
+    statements = [to_boolean(c._xreplace_evaluated(rule)) for c in facts.conjuncts
+                  if c not in memberships and c != Contains(x, Reals)]
+    of_unknown = to_boolean(formula._xreplace_evaluated(rule))
+    if isinstance(formula, Eq) and not cases and not _is_higher_binomial(formula, x):
+        # (where the decomposition takes too long Cardano's formulas stay, asked to be integers: asking first
+        # where they are real took more than 200 s for b**2*x**3 - b + x**2 + x*(1 - a))
+        on_unknown = [c for c in statements + signs if unknown in c.free_symbols]
+        decomposed = _by_decomposition(of_unknown, and_(*on_unknown), unknown,
+                                       _facts(and_(*[c for c in statements if unknown not in c.free_symbols]), Reals,
+                                              of_unknown.free_symbols.union(*[c.free_symbols for c in on_unknown])))
+        if decomposed is None:
+            return None
+        real: Set = decomposed
+    else:
+        real = solve(of_unknown, unknown, statements + signs, Reals, cases)
+    found = _met_with(real, unknown, [s for i, s in enumerate(sets) if s not in sets[:i]], and_(*others), facts)
+    # (the bound symbol of a condition on the unknown has no flags: Contains(n/2, Integers) is true of an even n)
+    return _with_bound_symbol(found, unknown, x, x if not flags else Symbol(x.name))
+
+
+def _met_with(solutions: Set, x: Symbol, sets: Sequence[Set], condition: Boolean, facts: Facts) -> Set:
+    """The solutions which are in each of the ``sets`` of numbers and
+    satisfy the ``condition`` on them, part by part, the candidates of
+    the finite sets by :func:`_filter_finite` (the flags are asked of
+    them afterwards, :func:`_respecting_flags`)."""
+    if isinstance(solutions, EmptySetClass):
+        return solutions
+    if isinstance(solutions, SetUnion):
+        return union(*[_met_with(_as_set(part), x, sets, condition, facts) for part in solutions.sets])
+    if isinstance(solutions, ConditionSet) and solutions.sym == x:
+        inner = _met_with(solutions.base_set, x, sets, condition, facts)
+        if x in solutions.condition.free_symbols:
+            return condition_set(x, solutions.condition, inner)
+        return _under_condition(x, solutions.condition, inner)
+    if isinstance(solutions, FiniteSet):
+        memberships: list[Boolean] = []
+        for s in sets:
+            memberships.append(Contains(x, Integers if isinstance(s, (NaturalsClass, Naturals0Class)) else s))
+            if isinstance(s, NaturalsClass):
+                memberships.append(x > 0)
+            elif isinstance(s, Naturals0Class):
+                memberships.append(x >= 0)
+        return _filter_finite(list(solutions.elements), x, and_(*memberships), facts) if memberships else solutions
+    met = solutions
+    for s in sets:
+        if isinstance(met, Interval) and met.start.is_infinite is True and met.end.is_infinite is True:
+            met = Reals
+        if not isinstance(s, RationalsClass) and isinstance(met, Interval) and _without_integers(met):
+            return EmptySet
+        met = s if isinstance(met, RealsClass) else _intersect(met, s)
+    return condition_set(x, condition, met)
+
+
+def _without_integers(region: Interval) -> bool:
+    """Whether no integer is in an interval between two numbers which is
+    known to be short."""
+    if region.start.free_symbols or region.end.free_symbols:
+        return False
+    bounds = _integer_bounds(region.start, region.end)
+    if bounds is None or bounds[1] - bounds[0] > 4:
+        return False
+    return all(_membership_truth(Integer(n), region) is False for n in range(bounds[0], bounds[1] + 1))
+
+
+def _with_bound_symbol(solutions: Set, stand_in: Dummy, x: Symbol, plain: Symbol) -> Set:
+    """The set with the unknown ``x`` in the place of its stand-in, and
+    ``plain`` in the condition sets whose condition has the unknown."""
+    if isinstance(solutions, SetUnion):
+        return union(*[_with_bound_symbol(_as_set(part), stand_in, x, plain) for part in solutions.sets])
+    if isinstance(solutions, ConditionSet) and solutions.sym == stand_in:
+        inner = _with_bound_symbol(solutions.base_set, stand_in, x, plain)
+        symbol = plain if stand_in in solutions.condition.free_symbols else x
+        if inner.contains(symbol) is false:
+            # (no element has the flags of the unknown)
+            return EmptySet
+        return condition_set(symbol, to_boolean(solutions.condition._xreplace_evaluated({stand_in: symbol})), inner)
+    return _as_set(solutions._xreplace_evaluated({stand_in: x})) if solutions.has(stand_in) else solutions
 
 
 def _with_statements(assumptions: Assumptions, statements: Sequence[Boolean]) -> list[BooleanLike]:
@@ -2509,13 +2808,16 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
     if not any(c.free_symbols & set(unreal) for c in facts.conjuncts):
         pieces: list[Set] = []
         for position in range(len(unreal)):
-            piece = _with_complex_parameters(formula, x, facts, unreal, position, assumptions)
+            # (within the time limit, the formula itself otherwise: the cubic equation between the real and
+            # imaginary parts for (x - a**2)*(x - 1)*(x - a**2 + 1) > 0 asked its conditions for minutes)
+            piece = attempt(partial(_with_complex_parameters, formula, x, facts, unreal, position, assumptions),
+                            settings.timeout, native=True)
             if piece is None:
                 break
             pieces.append(piece)
         else:
             return union(*pieces)
-    return condition_set(x, and_(not_real, formula), Reals)
+    return condition_set(x, and_(not_real, formula), solve(true, x, assumptions, Reals))
 
 
 def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Sequence[Symbol], position: int,
@@ -2616,7 +2918,7 @@ def _whole_region(x: Symbol, statements: Sequence[Boolean], domain: Optional[Set
     of an equation which is ``0 = 0`` at a value of the parameters)."""
     on_x = [c for c in statements
             if x in c.free_symbols and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == Reals)]
-    if not on_x:
+    if not on_x and not set(x.given_assumptions) - {'real', 'commutative'}:
         return Reals
     return solve(and_(*on_x), x, [c for c in statements if x not in c.free_symbols], Reals if domain is None else domain)
 
@@ -2658,6 +2960,32 @@ def _without_elements(solutions: Set, listed: Sequence[Expr], x: Symbol) -> Set:
     return solutions
 
 
+def _coefficient_which_may_vanish(formula: Boolean, x: Symbol, facts: Facts,
+                                  domain: Optional[Set]) -> Optional[tuple[dict[int, Expr], int, Expr]]:
+    """The coefficients of a polynomial equation in ``x`` over the reals
+    or a set of real numbers, its degree and its leading coefficient (up
+    to the sign), where this is zero at some values of the parameters;
+    ``None`` otherwise."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    if not isinstance(_domain_set(facts, [x], domain), (RealsClass,) + _SETS_OF_NUMBERS) \
+            or not isinstance(formula, Eq):
+        return None
+    coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
+    if not coefficients or max(coefficients) < 1:
+        return None
+    degree = max(coefficients)
+    leading = coefficients[degree]
+    if not leading.free_symbols or leading.is_zero is False or x in leading.free_symbols \
+            or any(not isinstance(symbol, Symbol) for symbol in leading.free_symbols):
+        return None
+    if leading.could_extract_minus_sign():
+        leading = -leading
+    nonzero = normalize(to_boolean(Ne(leading, 0)))
+    if nonzero is true or _evaluate(nonzero, facts) is True:
+        return None
+    return coefficients, degree, leading
+
+
 def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Optional[Set]:
     """The real solutions of a polynomial equation in ``x`` whose leading
     coefficient vanishes at some values of the parameters, with these
@@ -2675,24 +3003,13 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
     another domain (over the complex numbers the solutions are the
     generic ones, as the documentation says), or where the coefficient
     is known not to vanish."""
-    from sympy_extras.solvers.transcendental import _coefficients
-    if not isinstance(_domain_set(facts, [x], domain), RealsClass) or not isinstance(formula, Eq) \
-            or set(x.given_assumptions) - {'real', 'commutative'}:
-        # (an unknown with other flags, an integer, has other solutions where the equation is 0 = 0)
+    found = _coefficient_which_may_vanish(formula, x, facts, domain)
+    if found is None:
         return None
-    coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
-    if not coefficients or max(coefficients) < 1:
-        return None
-    degree = max(coefficients)
-    leading = coefficients[degree]
-    if not leading.free_symbols or leading.is_zero is False or x in leading.free_symbols \
-            or any(not isinstance(symbol, Symbol) for symbol in leading.free_symbols):
-        return None
-    if leading.could_extract_minus_sign():
-        leading = -leading
-    nonzero = normalize(to_boolean(Ne(leading, 0)))
-    if nonzero is true or _evaluate(nonzero, facts) is True:
-        return None
+    coefficients, degree, leading = found
+    dom = _domain_set(facts, [x], domain)
+    # (where the equation is 0 = 0 every integer is a solution for an integer unknown, _whole_region)
+    other_numbers = not isinstance(dom, RealsClass) or bool(set(x.given_assumptions) - {'real', 'commutative'})
     statements = list(facts.conjuncts)
     generic = _univariate(formula, x, facts, domain)
     pieces: list[Set] = [_where_nonzero(x, leading, generic, facts)]
@@ -2710,7 +3027,8 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
         lower = normalize(eq(add(*[c*x**k for k, c in coefficients.items() if k != degree]), 0))
         where = _tidied(where, facts)
     if lower is false:
-        return union(*pieces)
+        # (the condition that 1/a is an integer, or positive, says Ne(a, 0))
+        return None if other_numbers else union(*pieces)
     if x not in lower.free_symbols:
         # (an equation between the parameters alone: every real number of the statements, where it holds)
         pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
@@ -2792,7 +3110,7 @@ def _respecting_flags(result: Set, unknowns: Sequence[Symbol], facts: Facts) -> 
     flags = and_(*[_flags(u) for u in unknowns])
     if flags is true:
         return result
-    return _drop_contradicting(result, unknowns, flags, facts)
+    return _drop_contradicting(result, unknowns, flags, _without_mixed_statements(facts, unknowns))
 
 
 #: the flags of a sign, with the relation to zero they state

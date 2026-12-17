@@ -101,23 +101,37 @@ def _conj(parts: Sequence[list[Clause]]) -> list[Clause]:
     return _dedup(result)
 
 
-def _disj(parts: Sequence[list[Clause]]) -> list[Clause]:
+class _TooManyClauses(Exception):
+    """A distribution passed the limit of :func:`clauses_within`."""
+
+
+def _disj(parts: Sequence[list[Clause]], limit: Optional[int] = None) -> list[Clause]:
     """The clauses of a disjunction, by distribution (SymPy's ``CNF._or``)."""
     result: list[Clause] = [frozenset()]
     for p in parts:
-        result = _dedup([a | b for a in result for b in p])
+        if limit is None:
+            result = _dedup([a | b for a in result for b in p])
+            continue
+        seen: dict[Clause, None] = {}
+        for a in result:
+            for b in p:
+                seen.setdefault(a | b, None)
+            if len(seen) > limit:
+                raise _TooManyClauses
+        result = list(seen)
     return result
 
 
 class _Encoder:
     """The numbering of the atoms met while a formula is converted."""
 
-    __slots__ = ('atoms', 'index', 'expand')
+    __slots__ = ('atoms', 'index', 'expand', 'limit')
 
-    def __init__(self, expand: Optional[Expansion]) -> None:
+    def __init__(self, expand: Optional[Expansion], limit: Optional[int] = None) -> None:
         self.atoms: Final[list[Boolean]] = []
         self.index: Final[dict[Boolean, int]] = {}
         self.expand: Final[Optional[Expansion]] = expand
+        self.limit: Final[Optional[int]] = limit
 
     def variable(self, atom: Boolean) -> int:
         found = self.index.get(atom)
@@ -139,37 +153,37 @@ class _Encoder:
             return self.clauses(f.arg, not positive)
         if isinstance(f, And):
             parts = [self.clauses(a, positive) for a in f.args]
-            return _conj(parts) if positive else _disj(parts)
+            return _conj(parts) if positive else _disj(parts, self.limit)
         if isinstance(f, Or):
             parts = [self.clauses(a, positive) for a in f.args]
-            return _disj(parts) if positive else _conj(parts)
+            return _disj(parts, self.limit) if positive else _conj(parts)
         if isinstance(f, Implies):
             a, b = f.args
             if positive:
-                return _disj([self.clauses(a, False), self.clauses(b, True)])
+                return _disj([self.clauses(a, False), self.clauses(b, True)], self.limit)
             return _conj([self.clauses(a, True), self.clauses(b, False)])
         if isinstance(f, Equivalent):
             args = f.args
             # a chain of implications closed by the first argument
             pairs = [(args[i], args[(i + 1) % len(args)]) for i in range(len(args))]
             if positive:
-                return _conj([_disj([self.clauses(a, False), self.clauses(b, True)]) for a, b in pairs])
-            return _disj([_conj([self.clauses(a, True), self.clauses(b, False)]) for a, b in pairs])
+                return _conj([_disj([self.clauses(a, False), self.clauses(b, True)], self.limit) for a, b in pairs])
+            return _disj([_conj([self.clauses(a, True), self.clauses(b, False)]) for a, b in pairs], self.limit)
         if isinstance(f, Xor):
             args = f.args
             # one clause excluding each assignment with an even number of
             # true arguments: those in ``neg``
             evens = [neg for i in range(0, len(args) + 1, 2) for neg in combinations(range(len(args)), i)]
             if positive:
-                return _conj([_disj([self.clauses(s, j not in neg) for j, s in enumerate(args)]) for neg in evens])
-            return _disj([_conj([self.clauses(s, j in neg) for j, s in enumerate(args)]) for neg in evens])
+                return _conj([_disj([self.clauses(s, j not in neg) for j, s in enumerate(args)], self.limit) for neg in evens])
+            return _disj([_conj([self.clauses(s, j in neg) for j, s in enumerate(args)]) for neg in evens], self.limit)
         if isinstance(f, ITE):
             c, t, e = f.args
             if positive:
-                return _conj([_disj([self.clauses(c, False), self.clauses(t, True)]),
-                              _disj([self.clauses(c, True), self.clauses(e, True)])])
+                return _conj([_disj([self.clauses(c, False), self.clauses(t, True)], self.limit),
+                              _disj([self.clauses(c, True), self.clauses(e, True)], self.limit)])
             return _disj([_conj([self.clauses(c, True), self.clauses(t, False)]),
-                          _conj([self.clauses(c, False), self.clauses(e, False)])])
+                          _conj([self.clauses(c, False), self.clauses(e, False)])], self.limit)
         if self.expand is not None:
             expanded = self.expand(f)
             if expanded is not None:
@@ -225,6 +239,28 @@ def to_clauses(formula: Boolean, expand: Optional[Expansion] = None) -> Clauses:
     """
     encoder = _Encoder(expand)
     clauses = encoder.clauses(formula, True)
+    return _compact(encoder.atoms, clauses)
+
+
+def clauses_within(formula: Boolean, limit: int, expand: Optional[Expansion] = None) -> Optional[Clauses]:
+    """:func:`to_clauses`, or ``None`` when a disjunction of the formula
+    has more than ``limit`` clauses on the way: the distribution of a
+    disjunction of ``n`` conjunctions of ``k`` atoms has up to ``k**n``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.logic.cnf import clauses_within
+    >>> a, b, c, d = symbols('a b c d')
+    >>> clauses_within((a & b) | (c & d), 3) is None, len(clauses_within((a & b) | (c & d), 4).clauses)
+    (True, 4)
+    """
+    encoder = _Encoder(expand, limit)
+    try:
+        clauses = encoder.clauses(formula, True)
+    except _TooManyClauses:
+        return None
     return _compact(encoder.atoms, clauses)
 
 

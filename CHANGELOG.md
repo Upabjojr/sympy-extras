@@ -4381,6 +4381,43 @@ remove public functions. Breaking changes are listed here when they happen.
   stay unevaluated; `exp(sin(1/x) + 1)` at 0 from the left (was `(exp(-2),
   1)`, is `(1, exp(2))`). `exp(x*sin(x))` and `(2 + sin(x))**x` raised
   `TypeError`. Checked against values sampled near `10**6` and `10**9`.
+- **The memory used by the assumptions is bounded.**
+  `solve((x - a**2)*(x - 1)*(x - a**2 + 1) > 0, x)`, without a domain,
+  used more than 10 GB: the cases of the parameter, a disjunction of
+  conjunctions, were written as the product of their clauses, and the
+  fact that a sum of 14 real terms is real as `3**14` clauses. The
+  composite predicates of a large fact stay atoms with their definitions
+  beside (nothing is lost), and an assumption which still has more than
+  4096 clauses is weakened to what all its alternatives say. The part of
+  `solve` for parameters which are not real numbers is under
+  `settings.timeout`, and leaves the inequality under `Ne(im(a), 0)`
+  then. Peak memory 73 MB (`assumptions/tests/test_clause_limit.py`).
+- **`solve` of parametric inequalities of any degree over the reals, and
+  five wrong answers.** `x**4 - a > 0`, `a*x**3 - 1 > 0` and `x**3 - x -
+  a > 0` were left as a `ConditionSet` of themselves: a binomial is
+  solved in radicals by cases on signs, another polynomial of degree at
+  least 3 by a cylindrical decomposition with the parameters first
+  (indexed roots; a third of `settings.timeout`). The real roots of
+  `x**3 - x - a` are indexed roots by cases too, not Cardano's formulas
+  under conditions which were not decided where there are three real
+  roots. Wrong answers: `solve(x**3 + b <= 0, x, x**2 < 2 - a)` was empty
+  at `a = 1, b = 0`; `solve(Eq(a*x, 0) | Eq(x + 2, 0), x)` was `{-2, 0}`
+  at `a = 0` too, where every real number is a solution; the flags of the
+  unknown were not read at an infinite set (`solve(n**2 < 9, n)` was
+  `Interval.open(-3, 3)` for an integer `n`, `solve(p > r, p)` had
+  negative numbers for a positive `p`, now `Intersection(Integers, ...)`
+  and the sign by cases); `solve(r*n - s, n)` had no case `r = s = 0` for
+  an integer `n`; a statement with the unknown and a real parameter was
+  asked of a candidate under itself (`solve(y, y, y**2 <= 2*r)` was `{0}`
+  for a negative `r` too). `solve(p**2 > r, p)` for a positive `p`, and a
+  candidate which contradicts a flag beside a statement with a parameter,
+  raised `TypeError`. With `domain=Integers`, `Naturals`, `Rationals` an
+  inequality with a parameter is solved. A `ConditionSet` is empty at
+  values which leave no element with the flags of its symbol, and an
+  indexed root knows whether it is an integer. Checked against the exact
+  solution at rational values of the parameters, the branch values
+  included (`solvers/tests/test_higher_inequalities.py`,
+  `test_integer_unknowns.py`, `test_vanishing_coefficients.py`).
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant
