@@ -199,6 +199,11 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
         found = elementary_antiderivative(g, x, settings.timeout)
         if found is not None:
             return found
+    if f.has(Exp):
+        from .exponential import half_power_exponential
+        found = half_power_exponential(f, x)
+        if found is not None:
+            return found
     found = _logarithm_by_parts(f, x)
     if found is not None:
         return found

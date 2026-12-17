@@ -297,7 +297,8 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
     value at the point do not (the two roots of ``x**2 + a*x + b`` with
     ``b > 0`` and ``a**2 > 4*b`` are both positive or both negative,
     with the sign of ``-a``)."""
-    parts = singular_polynomials(f, x)
+    exponents: list[Expr] = []
+    parts = singular_polynomials(f, x, exponents)
     if parts is None:
         return None
     gens = [x] + list(parameters)
@@ -312,6 +313,13 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
             target.extend(factor for factor in factors if factor not in target)
     others = [factor for factor in others if factor not in critical]
     cuts: list[Expr] = []
+    for e in exponents:
+        # (an exponential of a polynomial: where its leading coefficient
+        # vanishes the convergence and the form of the value change)
+        try:
+            cuts.append(_expression(Poly(e, x).LC()))
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
     in_x: list[Poly] = []
     for e in critical + others:
         singular = e in critical

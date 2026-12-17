@@ -4160,6 +4160,12 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `definite_integral` has the cases of two real parameters for integrands
+  with exponentials (`exp(-b**2*t)/sqrt(a + t)` over `(0, 2)` came back
+  unevaluated), and the antiderivative of an exponential times a
+  half-integer power of a linear function is written with the error
+  function at once, where the check of a hypergeometric form took the
+  time limit and the answer changed from a run to the next.
 - **More cases of `definite_integral` have their values**, found by a
   random comparison of every case with quadrature: square roots of a
   quadratic over a half-line (`1/(sqrt((a + t)*(t + 1))*(t + 1)**3)` over

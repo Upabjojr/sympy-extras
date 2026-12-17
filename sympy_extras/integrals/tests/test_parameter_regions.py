@@ -16,7 +16,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import and_, false, or_
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.relational import ne
-from sympy_extras.functions import Piecewise, log
+from sympy_extras.functions import Piecewise, exp, log
 from sympy_extras._timeout import clock
 from sympy_extras.integrals.definite import _Integrator, _parameter_regions, definite_integral
 from sympy_extras.settings import settings
@@ -397,3 +397,18 @@ def test_wall_with_a_double_pole_beside_a_quadratic() -> None:
     _check(value, lambda u, ca, cb: 1/((u*u - ca*u + 1)*(u*u + cb*u + cb)), (0, mpmath.inf),
            _points((-2, 1, 1, 1), (-2, 1, 6, 1), (-3, 1, 4, 1), (1, 1, 4, 1), (-1, 1, 1, 1), (0, 1, 1, 1), (-3, 1, 5, 1)),
            _points((3, 1, 1, 1), (0, 1, -1, 1)))
+
+
+def test_exponentials_of_two_parameters() -> None:
+    # the bug: no value at all, the space of two parameters being refused
+    # for an integrand with an exponential
+    value = definite_integral(exp(-b**2*t)/sqrt(a + t), (t, 0, 2))
+    assert isinstance(value, Piecewise) and not value.has(Integral)
+    _check(value, lambda u, ca, cb: mpmath.exp(-cb*cb*u)/mpmath.sqrt(mpmath.mpc(ca + u)), (0, 2),
+           _points((1, 1, 1, 1), (-1, 1, -2, 1), (-3, 1, 1, 2), (-2, 1, 1, 1), (-2, 1, 0, 1), (0, 1, 1, 1), (0, 1, 0, 1),
+                   (-1, 1, 0, 1), (5, 1, 0, 1), (-4, 1, 0, 1), (5, 1, -3, 2)), [], lambda ca, cb: [-ca])
+    value = definite_integral(exp(-a*t)/(t + b)**2, (t, 0, oo))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: mpmath.exp(-ca*u)/(u + cb)**2, (0, mpmath.inf),
+           _points((1, 1, 1, 1), (0, 1, 2, 1), (5, 1, 1, 3), (1, 4, 4, 1)),
+           _points((1, 1, 0, 1), (1, 1, -1, 1), (-1, 1, 1, 1), (0, 1, -1, 1)))
