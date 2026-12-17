@@ -412,3 +412,12 @@ def test_exponentials_of_two_parameters() -> None:
     _check(value, lambda u, ca, cb: mpmath.exp(-ca*u)/(u + cb)**2, (0, mpmath.inf),
            _points((1, 1, 1, 1), (0, 1, 2, 1), (5, 1, 1, 3), (1, 4, 4, 1)),
            _points((1, 1, 0, 1), (1, 1, -1, 1), (-1, 1, 1, 1), (0, 1, -1, 1)))
+
+
+def test_curved_wall_between_two_values() -> None:
+    # the bug: 1/((t**2 + b**2)*(a*t**2 + 1)) over (0, oo) had the condition Ne(a*b**2, 1) and no case for
+    # a = 1/b**2, where it is pi/(4*Abs(b)) (nor was the missing case named)
+    value = definite_integral(1 / ((t**2 + b**2) * (a * t**2 + 1)), (t, 0, oo))
+    _check(value, lambda u, ca, cb: 1 / ((u**2 + cb**2) * (ca * u**2 + 1)), (0, mpmath.inf),
+           _points((1, 1, 1, 1), (1, 1, -1, 1), (1, 4, 2, 1), (4, 1, -1, 2), (2, 1, 1, 1), (1, 2, -1, 1), (0, 1, 3, 1)),
+           _points((-1, 1, 1, 1), (1, 1, 0, 1), (0, 1, 0, 1)))

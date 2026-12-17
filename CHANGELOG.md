@@ -4160,6 +4160,13 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Definite integrals with two parameters name the curved walls between two
+  regions with a value: `1/((t**2 + b**2)*(a*t**2 + 1))` over `(0, oo)` has
+  the case `pi/(4*Abs(b))` at `a = 1/b**2`, which the condition
+  `Ne(a*b**2, 1)` left out without a word. The wall `a = b` of
+  `1/((t**2 - a*t + 1)*(t**2 - b*t + 1))` over the line has its value
+  whatever the time limit (powers of a quadratic denominator are reduced at
+  once), and a case takes the short value of its neighbour where that holds.
 - `definite_integral` has the cases of two real parameters for integrands
   with exponentials (`exp(-b**2*t)/sqrt(a + t)` over `(0, 2)` came back
   unevaluated), and the antiderivative of an exponential times a

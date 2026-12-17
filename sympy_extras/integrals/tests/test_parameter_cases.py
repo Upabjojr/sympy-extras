@@ -771,3 +771,22 @@ def test_cover_of_the_line() -> None:
     assert _covers_the_line([x <= 0, x > 0], None) is None
     assert _covers_the_line([a**2 >= 0], None) is None
     assert _covers_the_line([Abs(arg(a)) < pi], None) is None
+
+
+def test_a_long_value_gives_way_to_the_short_one_of_another_cell() -> None:
+    # the bug: (t + 1)/(sqrt(a - t**2)*(t**2 + 1)) over (0, 3) had one value for a > 0 with a time limit
+    # of 30 seconds and a second one, ten times as long, for a > 9 with 90
+    cases = _parameter_cases(1 / (t + a), t, Integer(0), Integer(1), None)
+    assert cases is not None
+    cases.classify()
+    intervals = [state for state in cases.states if state.cell.point is None and state.divergent is False]
+    assert len(intervals) == 2
+    short = log((a + 1) / a)
+    long = short + (a + 1) * (a + 2) - a**2 - 3 * a - 2
+    intervals[0].value, intervals[1].value = long, short
+    cases._unify_lengths(intervals)
+    assert intervals[0].value == short and intervals[1].value == short
+    # (and not one which is another number there)
+    intervals[0].value, intervals[1].value = long, log(a)
+    cases._unify_lengths(intervals)
+    assert intervals[0].value == long

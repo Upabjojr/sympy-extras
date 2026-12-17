@@ -1978,6 +1978,8 @@ class _ParameterCases(_Timed):
             if (cut is not None and state.divergent is True and isinstance(cut, Rational)
                     and self._has_half_powers()):
                 state.value = self._signed_divergence(cut)
+        if not first:
+            self._unify_lengths(intervals)
         self._unify_signs(intervals)
         groups: list[tuple[Expr, list[int]]] = []
         for state in self.states:
@@ -2031,6 +2033,25 @@ class _ParameterCases(_Timed):
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+    def _unify_lengths(self, intervals: Sequence[_CellState]) -> None:
+        """The value of another cell in place of one which is at least
+        twice as long, when it agrees with the quadrature in the cell
+        too (the quadratures are kept): which of its candidates a cell
+        takes depends on the time it has (the bug: ``(t + 1)/(sqrt(a -
+        t**2)*(t**2 + 1))`` over ``(0, 3)`` had one value for ``a > 0``
+        with a time limit of 30 seconds, and with 90 a second one for
+        ``a > 9`` in fourth roots, ten times as long)."""
+        for state in intervals:
+            if state.value is None:
+                continue
+            length = _ops(state.value)
+            for value in sorted(self._known_values(state), key=_ops):
+                if 2 * _ops(value) > length:
+                    break
+                if self.agrees(state, value):
+                    state.value = value
+                    break
 
     def _unify_signs(self, intervals: Sequence[_CellState]) -> None:
         """One value for the cells of an integrand with an exponential
@@ -2923,6 +2944,22 @@ class _ParameterRegions(_Timed):
             return ask(self._wall_equation(wall), self.assumptions) is False
 
         walls = [wall for wall in self.space.linear_walls() if wall not in covered and not excluded(wall)]
+        # (the curved walls between two regions with a value: computed
+        # with a parameter which is a rational function of the others on
+        # them, and named when there is none (the bug: the condition
+        # Ne(a*b**2, 1) of 1/((t**2 + b**2)*(a*t**2 + 1)) over (0, oo)
+        # left out a = 1/b**2, where the integral is pi/(4*b) for b > 0,
+        # and no case said so)
+        straight = {self.space.wall_position(wall) for wall in self.space.linear_walls()}
+        for position, factor_ in enumerate(self.space.factors):
+            if position in straight or not any(signs[:position] + (-signs[position],) + signs[position + 1:] in valued
+                                               for signs in valued):
+                continue
+            curved = self.space.rational_wall(position)
+            if curved is None:
+                self.open_cells.append(self._on_parameters(eq(factor_, 0)))
+            elif not excluded(curved):
+                walls.append(curved)
         for wall in sorted(walls, key=between_values)[_MAX_WALLS:]:
             # (the walls between two regions with a value which are not
             # computed, named: the conditions of the cases leave them out)
@@ -2936,7 +2973,16 @@ class _ParameterRegions(_Timed):
                 h = _xr(self.f, rule)
                 lower, upper = _xr(self.a, rule), _xr(self.b, rule)
                 under: list[Boolean] = [_xr_boolean(statement, rule) for statement in _items(self.assumptions)]
-            except (ZeroDivisionError, ValueError, TypeError):
+                # (off the poles of the equation of a curved wall)
+                poles = at.as_numer_denom()[1]
+                if poles.free_symbols:
+                    off_poles = ne(poles, 0)
+                    under.append(off_poles)
+                    if h.is_rational_function(self.x, *sorted(h.free_symbols - {self.x}, key=str)):
+                        h = cancel(h)
+                else:
+                    off_poles = true
+            except (BasePolynomialError, ZeroDivisionError, ValueError, TypeError):
                 continue
             if h.has(nan, zoo, oo, -oo) or any(statement is false for statement in under) \
                     or lower.has(nan, zoo) or upper.has(nan, zoo):
@@ -2954,7 +3000,7 @@ class _ParameterRegions(_Timed):
             blocked: list[Boolean] = []
             if not isinstance(value.value, Piecewise):
                 if _gives_a_value(value.value) and not value.value.has(-oo):
-                    found.append((value.value, _with_equation(eq(p, at), value.condition)))
+                    found.append((value.value, _with_equation(eq(p, at), and_(value.condition, off_poles))))
                 continue
             whole = value.condition
             disjuncts = list(whole.args) if isinstance(whole, Or) else [whole]
@@ -2968,7 +3014,9 @@ class _ParameterRegions(_Timed):
                     # is one of its cases, or lies in them)
                     parts.append(whole)
                 parts.extend(not_(c) for c in blocked)
-                found.append((branch, _with_equation(parts[0], and_(*parts[1:]))))
+                rest = and_(*parts[1:], off_poles)
+                if rest is not false:
+                    found.append((branch, _with_equation(parts[0], rest)))
         return found
 
     def _meeting_points(self, pairs: Sequence[tuple[Expr, Boolean]],
