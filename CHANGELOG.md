@@ -10,6 +10,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `integrals.definite.definite_integral` has values for real parameters
+  where it came back unevaluated: logarithms over simple poles
+  (`log(a + t**2)/(t + 2)`; the new `integrals.dilogarithms`), square
+  roots of quadratics with one or two parameters
+  (`1/((2*a + t)*sqrt(b - t**2))`; the new `integrals.quadraticradicals`),
+  denominators `a + exp(t)`, also with a parameter in the exponent of the
+  numerator (`exp(a*t)/(b + exp(t))`, by `lerchphi` and `hyper`), and the
+  case 0 at a value of a parameter at which the integrand vanishes.
+  **Fixed, a wrong value**: `(a - 1)/((t - a)*(t - b))` over `(0, 1)` had
+  the case 0 at `b = 0`, where the integral diverges.
+  `expand_func(lerchphi(z, 1, a))` at `z = -1, I, -I` was `nan`, and
+  `polys.polyroots.roots` of the zero polynomial an `IndexError`.
+
 - Rust core: `matrices::svd` follows the Python decomposition of matrices
   with symbols of **any generic rank** (eigenprojections as polynomials of
   the Gram matrix, Gram-Schmidt by determinants, cases at `symbol =

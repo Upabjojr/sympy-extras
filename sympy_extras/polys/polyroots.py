@@ -676,7 +676,11 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
     x = Dummy('x0')
     renamed: dict[Basic, Basic] = {f.gen: x}
     f = Poly(_as_expr(f.as_expr()._xreplace_evaluated(renamed)), x)
-    k = min(m[0] for m in f.monoms()) if not f.is_zero else 0
+    if f.is_zero:
+        # as SymPy (the crash: an IndexError in the integer basis, for 0
+        # and for coefficients which cancel when they are evaluated)
+        return {}
+    k = min(m[0] for m in f.monoms())
     if k:
         f = Poly(cancel(mul(f.as_expr(), pow(x, Integer(-k)))), x)
     zeros: RootsResult = {Integer(0): k} if k else {}

@@ -44,3 +44,16 @@ def test_roots_match_sympy(seed: int) -> None:
         if printed != str(sympy.roots(e, sx)):
             different.append((str(e), printed, str(sympy.roots(e, sx))))
     assert not different, different[:2]
+
+
+def test_roots_of_the_zero_polynomial() -> None:
+    # the bug: an IndexError (a coefficient which cancelled in an integral
+    # with two parameters stopped definite_integral); no list of roots, as
+    # in SymPy, and no finite set of solutions of the equation 0 = 0
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.polys.polyroots import roots
+    from sympy_extras.polys.polytools import Poly
+    from sympy_extras.polys.rationalsolve import solveset_rational
+    z = Symbol('z')
+    assert roots(Poly(Integer(0), z)) == {}
+    assert solveset_rational(z - z, z) is None
