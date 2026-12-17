@@ -184,6 +184,39 @@ def _quadratic(B: Expr, C: Expr, a: Expr, b: Expr, c: Expr, x: Symbol, sample: S
     return total + 2 * rest / r * atan((2 * a * x + b) / r)
 
 
+def _quadratic_power(numerator: Expr, D: Expr, k: int, x: Symbol, logarithms: bool,
+                     sample: Sample) -> Optional[Expr]:
+    """``Integral((B*x + C)/D**k, x)`` for a quadratic ``D`` and ``k >=
+    2`` by the reduction of [GR]_ 2.171: with ``D = a*x**2 + b*x + c``
+    and ``delta = 4*a*c - b**2``
+
+    .. math::
+
+        \\int \\frac{dx}{D^k} = \\frac{2ax + b}{(k - 1)\\,\\delta\\,D^{k-1}}
+            + \\frac{2a(2k - 3)}{(k - 1)\\,\\delta} \\int \\frac{dx}{D^{k-1}}.
+
+    ``None`` when the antiderivative is not rational and ``logarithms``
+    is ``False``. (The bug: the wall ``a = b`` of ``1/((x**2 - a*x +
+    1)*(x**2 - b*x + 1))`` over the line had its value or not with the
+    time which was left.)"""
+    d, p = _poly(D, x), _poly(numerator, x)
+    if d is None or p is None or p.degree() > 1:
+        return None
+    a, b, c = d.nth(2), d.nth(1), d.nth(0)
+    B, C = p.nth(1), p.nth(0)
+    total = -B / (2 * a * (k - 1)) * D**(1 - k)
+    factor = cancel(C - B * b / (2 * a))
+    if factor == 0:
+        return total
+    delta = cancel(4 * a * c - b**2)
+    if not logarithms or delta == 0:
+        return None
+    for j in range(k, 1, -1):
+        total = total + factor * (2 * a * x + b) / ((j - 1) * delta * D**(j - 1))
+        factor = factor * 2 * a * (2 * j - 3) / ((j - 1) * delta)
+    return total + _quadratic(S.Zero, factor, a, b, c, x, sample)
+
+
 def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
     """The roots of ``a*x**n + c``: ``(-c/a)**(1/n)`` times the roots of
     unity, the positive root first when ``-c/a`` is positive, and on the
@@ -225,7 +258,7 @@ def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optiona
 def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample: Sample = None) -> Optional[Expr]:
     """An antiderivative of the rational function ``f`` of ``x`` whose
     denominator has, over the field of its coefficients, factors which
-    are linear, quadratic or binomials ``A*x**n + C``, the parameters in
+    are linear, quadratic (with any multiplicity) or binomials ``A*x**n + C``, the parameters in
     the coefficients kept; ``None`` for another denominator, or when
     ``logarithms`` is ``False`` and the antiderivative is not rational.
     The form of a quadratic factor (an arctangent, or two logarithms
@@ -257,9 +290,12 @@ def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample:
             piece = _logarithmic(numerator, D, x, sample) if logarithms else None
         else:
             d = _poly(D, x)
-            if d is None or d.degree() != 1 or numerator.has(x):
+            if d is not None and d.degree() == 2:
+                piece = _quadratic_power(numerator, D, k, x, logarithms, sample)
+            elif d is None or d.degree() != 1 or numerator.has(x):
                 return None
-            piece = numerator * D**(1 - k) / ((1 - k) * d.nth(1))
+            else:
+                piece = numerator * D**(1 - k) / ((1 - k) * d.nth(1))
         if piece is None:
             return None
         total = total + piece
@@ -740,6 +776,37 @@ def _log_power(p: _LogPolynomial, n: int) -> _LogPolynomial:
     return power
 
 
+def _turn_at_the_cut(u: Expr, leading: Expr, x: Symbol, sample: Sample) -> Optional[Expr]:
+    """What ``log(leading)`` lacks to be the constant of ``log(u)`` at
+    ``oo``: ``-2*I*pi`` when the leading coefficient of the polynomial
+    ``u`` is negative and ``u`` comes to the cut from below, by the sign
+    of the imaginary part of its next coefficient which is not real
+    (``log(-x - I)``), and zero otherwise; ``None`` when that is not
+    decided. (The bug: the antiderivative of ``1/(x**2 - b*x + 1)**2``
+    with the logarithms at its complex roots had the same limits at
+    ``-oo`` and ``oo``, and the integral over the line no value.)"""
+    if _sign(leading, sample) != -1:
+        return S.Zero
+    coefficients = _coefficients(u, x)
+    if coefficients is None:
+        return None
+    for n in sorted(coefficients, reverse=True):
+        c = coefficients[n]
+        if c == leading or c.is_real is True:
+            continue
+        at = c if sample is None else c.xreplace(dict(sample))
+        if not isinstance(at, Expr) or at.free_symbols:
+            return None
+        with working_digits(30):
+            number = numeric_value(at, mpmath.mp.prec)
+            if number is None:
+                return None
+            imaginary = mpmath.im(number)
+            if abs(imaginary) > mpmath.mpf(10)**(-20) * (1 + abs(number)):
+                return S.Zero if imaginary > 0 else -2 * I * pi
+    return S.Zero
+
+
 def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[_LogPolynomial]:
     """The expansion at ``oo`` of a logarithm of a polynomial (or of its
     absolute value), of a dilogarithm or a trilogarithm of a polynomial,
@@ -758,9 +825,12 @@ def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[
             top = _algebraic_growth(inner, x, sample)
             if top is not None and top[1] < 1:
                 return {1: Integer(top[1]), 0: log(abs_(top[0]) if absolute else top[0])}
-        if top is None or top[1] < 1:
+        if top is None or top[1] < 1 or not isinstance(inner, Expr):
             return None
-        return {1: Integer(top[1]), 0: log(abs_(top[0]) if absolute else top[0])}
+        if absolute:
+            return {1: Integer(top[1]), 0: log(abs_(top[0]))}
+        turn = _turn_at_the_cut(inner, top[0], x, sample)
+        return None if turn is None else {1: Integer(top[1]), 0: log(top[0]) + turn}
     if isinstance(factor, PolyLog):
         order, argument = factor.args[0], factor.args[1]
         top = _leading(argument, x) if isinstance(argument, Expr) else None

@@ -178,7 +178,7 @@ from sympy_extras.simplify.trigsimp import trigsimp
 
 from .antiderivative import at_fixed_parameters, real_candidates, singularities
 from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
-                         with_symbol_facts)
+                         with_symbol_facts, without_reciprocals)
 from .integral import Integral, is_unevaluated
 from .marichev import SharedTime, checked_tidy, mellin_integrate, takes_time, tidy
 from .mellin import mellin_transform, monomial
@@ -426,7 +426,8 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         return checked_tidy(value, assumptions, condition, shared)
 
     found = found.mapped(tidied)
-    result = found.value if conds == 'none' else found.as_piecewise(Integral(f_, x, a, b))
+    result = found.value if conds == 'none' \
+        else without_reciprocals(found.as_piecewise(Integral(f_, x, a, b)), assumptions)
     if not special_values:
         return _with_open_cases(result, open_cells)
     parameters = _sorted_symbols((f_.free_symbols | a.free_symbols | b.free_symbols) - {x})
@@ -1411,16 +1412,15 @@ class _ParameterCases(_Timed):
     def _sampled_antiderivative(self, sample: Expr) -> Optional[Expr]:
         """The antiderivative of ``log(P)*R`` by parts
         (:func:`.logarithmic.logarithm_times_rational`), or of a rational
-        function which the general methods do not integrate, in the forms of
+        function (:func:`.logarithmic.rational_antiderivative`), in the forms of
         the cell of the ``sample``: the signs of the discriminants, which
         are constant in a cell, are read there."""
         from .logarithmic import logarithm_times_rational, rational_antiderivative
         if self.f.is_rational_function(self.x):
-            # (where the general methods have none in their time: the bug:
-            # 1/((t + 1)**2*(t**2 + b*t + b)) over (0, oo), a wall of
-            # 1/((t**2 - a*t + 1)*(t**2 + b*t + b)), had no value there)
-            if self._shared_antiderivative() is not None:
-                return None
+            # (at once and in a real form, where the general methods need
+            # a second, or have none in their time: the bug: 1/((t +
+            # 1)**2*(t**2 + b*t + b)) over (0, oo), a wall of 1/((t**2 -
+            # a*t + 1)*(t**2 + b*t + b)), had no value there)
             return rational_antiderivative(self.f, self.x, sample={self.p: sample})
         return logarithm_times_rational(self.f, self.x, {self.p: sample})
 

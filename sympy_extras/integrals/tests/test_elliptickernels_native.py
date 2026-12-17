@@ -17,7 +17,7 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import diff
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import nan, zoo
-from sympy_extras.core.relational import eq
+from sympy_extras.core.relational import Eq, eq
 from sympy_extras.functions import Piecewise, cos, elliptic_e, elliptic_k, exp_polar, sin
 from sympy_extras.functions.elementary.piecewise import ExprCondPair
 from sympy_extras.functions.special.hyper import hyper
@@ -358,9 +358,24 @@ def test_monomial_times_cube_root_radicand_within_the_time_limit() -> None:
     value = definite_integral(t / sqrt(t**3 - a), (t, 2, 3))
     assert (clock() - started) / settings.time_scale <= settings.timeout, clock() - started
     assert isinstance(value, Piecewise)
-    conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)][:-1]
-    assert set(conditions) == {a < 0, eq(a, 0), (a > 0) & (a < 8), eq(a, 8), (a > 8) & (a < 27), eq(a, 27), a > 27}, \
-        conditions
+    # (the cases cover the line: the last one has no condition, and no
+    # unevaluated integral, which no real a reaches, follows them)
+    conditions = [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)]
+    cells = {a < 0, eq(a, 0), (a > 0) & (a < 8), eq(a, 8), (a > 8) & (a < 27), eq(a, 27), a > 27}
+    assert conditions[-1] is true and len(cells - set(conditions)) == 1, conditions
+    assert not value.has(Integral)
+    # (and the isolated points at which the value of a cell is 0/0, each
+    # a case with its own value)
+    for point in set(conditions[:-1]) - cells:
+        assert isinstance(point, Eq) and point.lhs == a, point
+        number = numeric_value(point.rhs, 100)
+        found = numeric_value(value.subs(a, point.rhs), 100)
+        assert number is not None and found is not None, point
+        c = mpmath.mpf(mpmath.re(number))
+        root = mpmath.cbrt(c) if c > 0 else mpmath.mpf(0)
+        marks = [mpmath.mpf(2)] + ([root] if 2 < root < 3 else []) + [mpmath.mpf(3)]
+        expected = complex(mpmath.quad(lambda u: u / mpmath.sqrt(mpmath.mpc(u**3 - c)), marks))
+        assert abs(complex(found) - expected) < 1e-7, (point, found, expected)
 
     def nodes(c: mpmath.mpf) -> list[mpmath.mpf]:
         root = mpmath.cbrt(c) if c > 0 else mpmath.mpf(0)
@@ -387,8 +402,10 @@ def test_cube_root_radicand_over_the_half_line() -> None:
     assert settings.timeout is not None
     assert (clock() - started) / settings.time_scale <= settings.timeout, clock() - started
     assert isinstance(value, Piecewise)
-    assert [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)][:-1] \
-        == [a < 0, eq(a, 0), (a <= 1) & (a > 0), a > 1]
+    # (a > 1, the last of the cases which cover the line)
+    assert [pair.cond for pair in value.args if isinstance(pair, ExprCondPair)] \
+        == [a < 0, eq(a, 0), (a <= 1) & (a > 0), true]
+    assert not value.has(Integral)
 
     def nodes(c: mpmath.mpf) -> list[mpmath.mpf]:
         root = mpmath.cbrt(c) if c > 1 else mpmath.mpf(1)
