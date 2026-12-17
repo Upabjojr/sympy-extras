@@ -11,8 +11,8 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import elliptic_e, elliptic_f, elliptic_k, elliptic_pi, sin
 from sympy_extras.integrals._ellipticfractions import constant_field
-from sympy_extras.integrals.elliptic import (Reduction, elliptic_integral, legendre_reduction, quadratic_cube_root,
-                                             radicand, real_roots)
+from sympy_extras.integrals.elliptic import (Reduction, SettledValue, elliptic_integral, legendre_reduction,
+                                             quadratic_cube_root, radicand, real_roots)
 from sympy_extras.polys.cad.indexedroot import IndexedRoot
 
 x, theta = Symbol('x'), Symbol('theta')
@@ -168,14 +168,16 @@ def test_cubic_with_its_real_root_as_the_parameter() -> None:
     r = Symbol('r', real=True)
     f = sqrt((x - r) * (x**2 + r * x + r**2)) / (x + 2)**3
     found = elliptic_integral(f, x, 1, oo, [r > 0, r < 1])
-    assert found is not None and found.condition is true
+    # (the bug: the value divides by zero where the image is 0, and came
+    # without a condition)
+    assert found is not None and found.condition == Ne(r, sqrt(3) / 2 - S.Half)
     for at in (Rational(1, 7), S.Half, Rational(9, 10)):
         number = float(at.p) / at.q
         _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
     # the pole -2 is sent to infinity by the map at r = 1 - sqrt(3), where
     # the value has no number: it holds off that point
     found = elliptic_integral(f, x, 1, oo, [(r > -2) & (r < 0)])
-    assert found is not None and found.condition == Ne(r, 1 - sqrt(3))
+    assert found is not None and found.condition == Ne(r, 1 - sqrt(3)) & Ne(r, -S.Half - sqrt(3) / 2)
     for at in (Rational(-1, 10), Rational(-1, 2), Rational(-4, 5), Rational(-7, 5), Rational(-19, 10)):
         number = float(at.p) / at.q
         _against(found.value.subs(r, at), lambda u: mpmath.sqrt(u**3 - number**3) / (u + 2)**3, 1, mpmath.inf)
@@ -225,10 +227,10 @@ def test_below_the_real_root_by_the_position_of_the_pole() -> None:
     # is imaginary, the image of the pole -3 under the cosine map
     # changes its side at r = 4 and its mirror image is in the range for
     # 1/2 < r < 1 (this one had no value). Each interval of r has its
-    # value; on r > 0 as a whole the sign varies and there is none
+    # value (on r > 0 as a whole the sign varies: see
+    # test_mirror_image_of_a_pole_on_either_side_of_an_end)
     r = Symbol('r', real=True)
     f = sqrt((x - r) * (x**2 + r * x + r**2 + 1)) / (x + 3)**3
-    assert elliptic_integral(f, x, 0, r, [r > 0]) is None
     for within, samples in (([r > 0, r < S.Half], [Rational(1, 4)]),
                             ([r > S.Half, r < 1], [Rational(3, 5), Rational(3, 4), Rational(9, 10)]),
                             ([r > 1, r < 4], [Integer(2), Integer(3)]),
@@ -305,3 +307,63 @@ def test_binomial_cubic_with_a_quadratic_irrational_root() -> None:
     # (a rational constant is left to the reduction of the numeric factors, as before)
     rational = elliptic_integral(1/sqrt(x**3 - 2), x, Integer(2), oo)
     assert rational is not None
+
+
+def _beyond(r: Rational, n: int, infinite: bool) -> complex:
+    """``Integral(sqrt((x - r)*(x**2 + r*x + r**2 + 1))/(x + 3)**n, (x, 0, r))``,
+    or to ``oo``, the root of a negative number on the imaginary axis."""
+    with mpmath.workdps(25):
+        c = mpmath.mpf(r.p) / r.q
+        nodes = [mpmath.mpf(0), c] + ([c + 5, c + 100, mpmath.inf] if infinite else [])
+        return complex(mpmath.quad(
+            lambda u: mpmath.sqrt(mpmath.mpc((u - c) * (u**2 + c * u + c**2 + 1))) / (u + 3)**n, nodes))
+
+
+def test_mirror_image_of_a_pole_on_either_side_of_an_end() -> None:
+    # the bug: no value below the real root r of the cubic for r > 0 as a
+    # parameter. The image of the pole -3 under the cosine map mirrors
+    # into the range for 1/2 < r < 1 alone: the assumption r > 0 does not
+    # place it, and the finite parts are now taken in the one form which
+    # holds on both sides of the pole. At r = 1/2 and 1 the mirror image
+    # is the end itself, at r = 4 the pole is sent to infinity
+    r = Symbol('r', positive=True)
+    for n, end in ((1, r), (3, r), (3, oo)):
+        found = elliptic_integral(sqrt((x - r) * (x**2 + r * x + r**2 + 1)) / (x + 3)**n, x, 0, end)
+        assert found is not None, (n, end)
+        assert found.condition == Ne(r, S.Half) & Ne(r, 1) & Ne(r, 4), found.condition
+        # (every point at which the value is not defined is left out)
+        assert isinstance(found, SettledValue)
+        for number in (Rational(1, 5), Rational(3, 4), Rational(9, 10), Rational(11, 10), Integer(3), Integer(40)):
+            expected = _beyond(number, n, end == oo)
+            assert abs(_value(found.value.subs(r, number)) - expected) < 1e-10 * (1 + abs(expected)), (n, number)
+
+
+def test_mirror_image_of_a_pole_at_an_end() -> None:
+    # the bugs: no value at the numbers 1/2 and 1 of r above, where the
+    # terms of the two parts which are singular at the mirror image of the
+    # pole, the end 0, cancel and the constant terms of their expansions
+    # are left; nor at r = 4 for the fourth power, whose pole is a root of
+    # the radicand of Legendre's form
+    for number in (S.Half, Integer(1), Integer(4)):
+        for n in (1, 2, 3, 4, 5):
+            for end in (number, oo):
+                if end == oo and n < 3:
+                    continue
+                found = elliptic_integral(sqrt((x - number) * (x**2 + number * x + number**2 + 1)) / (x + 3)**n,
+                                          x, 0, end)
+                assert found is not None and found.condition is true, (number, n, end)
+                expected = _beyond(number, n, end == oo)
+                assert abs(_value(found.value) - expected) < 1e-10 * (1 + abs(expected)), (number, n, end)
+
+
+def test_points_at_which_a_value_is_not_defined() -> None:
+    # the bug: the value of sqrt(x**3 + r**3)/(x + 2)**3 over (1, oo) for
+    # 0 < r < 2 divides by zero at r = (1 + sqrt(3))/2, where the image
+    # of the end 1 is the middle of the cell, and was given without a
+    # condition there
+    r = Symbol('r', positive=True)
+    found = elliptic_integral(sqrt(x**3 + r**3) / (x + 2)**3, x, 1, oo, r < 2)
+    assert isinstance(found, SettledValue)
+    assert found.condition == Ne(r, sqrt(3) - 1) & Ne(r, S.Half + sqrt(3) / 2), found.condition
+    beyond = elliptic_integral(sqrt(x**3 + r**3) / (x + 2)**3, x, 1, oo, r > 2)
+    assert isinstance(beyond, SettledValue) and beyond.condition is true

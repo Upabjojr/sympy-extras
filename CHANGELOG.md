@@ -4160,6 +4160,32 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **`sqrt(t**3 + t + a)/(t + 3)**3` over `(0, oo)` has its value for `a
+  < 0`**, which was a named case with the unevaluated integral: on the
+  principal branch, `I` times the integral of the root of the opposite
+  radicand up to the real root `r`, plus the integral above it. The
+  reduction to Legendre's integrals did not place the mirror image of
+  the pole `-3` under the cosine map, which is in the range for `1/2 < r
+  < 1` alone; the finite parts are now taken in one form which holds on
+  both sides, and the points at which it does not (`a = -5/8, -2, -68`)
+  are cases of their own.
+- `elliptic_integral` leaves out of its condition every isolated value of
+  the parameter at which a part of the value is not defined: the value
+  of `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` divided by zero at `a =
+  -5/4 - 3*sqrt(3)/4` and `a = -5/4 + 3*sqrt(3)/4`, which are cases of
+  the definite integral now.
+- `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` takes a bit more than half
+  of its time (54% of the function calls): the values whose undefined
+  points are known are not searched for them again, the checks use a
+  quadrature in the variable which takes the ends of the range out, and
+  the cuts of the line are reduced to Legendre's integrals first.
+- `definite_integral` and the antiderivatives of **rational functions
+  with parameters** whose denominator factors: the partial fractions are
+  integrated one by one, in the arithmetic of `QQ(a, ...)` instead of
+  the one on expressions (a hundred times slower). `(t + 1)/((t**2 +
+  1)*(t + a + 1))` over `(0, 3)` has its cases in 2 s, it was left
+  unevaluated after 23 s, and the logarithms no longer have poles at
+  values of the parameters at which the integral is an ordinary one.
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant

@@ -494,20 +494,22 @@ def test_the_cases_on_a_slow_machine_are_those_of_a_fast_one() -> None:
     assert isinstance(slow, Piecewise)
     conditions = [pair.cond for pair in slow.args]
     cells = [a < -8, eq(a, -8), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1), eq(a, 1), a > 1]
-    # (the two isolated points at which the values of the cells -8 < a < 0
-    # and a > 1 do not hold are cases when, and only when, their cells
-    # have their values)
+    # (the isolated points at which the values of the cells -8 < a < 0, 0
+    # < a < 1 and a > 1 do not hold are cases when, and only when, their
+    # cells have their values)
     low, high = 10 - 6*sqrt_(3), 10 + 6*sqrt_(3)
-    assert set(cells) | {true} <= set(conditions) <= set(cells) | {true, eq(a, low), eq(a, high)}, conditions
+    left, right = Rational(-5, 4) - 3*sqrt_(3)/4, Rational(-5, 4) + 3*sqrt_(3)/4
+    isolated = {eq(a, low), eq(a, high), eq(a, left), eq(a, right)}
+    assert set(cells) | {true} <= set(conditions) <= set(cells) | {true} | isolated, conditions
     assert len(set(conditions)) == len(conditions)
     assert conditions[-1] is true and isinstance(slow.args[-1].expr, Integral)
     assert not slow.atoms(Ne)
     by_condition = {pair.cond: pair.expr for pair in slow.args}
-    for point, cell in ((low, cells[2]), (high, cells[6])):
+    for point, cell in ((low, cells[2]), (left, cells[2]), (right, cells[4]), (high, cells[6])):
         assert (eq(a, point) in by_condition) is (not isinstance(by_condition[cell], Integral)), conditions
     samples = {cells[0]: Integer(-27), cells[1]: Integer(-8), cells[2]: Integer(-4), cells[3]: Integer(0),
                cells[4]: Rational(1, 2), cells[5]: Integer(1), cells[6]: Integer(8),
-               eq(a, low): low, eq(a, high): high}
+               eq(a, low): low, eq(a, high): high, eq(a, left): left, eq(a, right): right}
     valued = 0
     for pair in slow.args[:-1]:
         if isinstance(pair.expr, Integral):
@@ -573,3 +575,22 @@ def test_the_exact_number_of_a_negative_float_keeps_its_sign() -> None:
     assert _fraction(mpmath.mpf('-0.75')) == Fraction(-3, 4)
     assert _fraction(mpmath.mpf('0.75')) == Fraction(3, 4) and _fraction(mpmath.mpf(0)) == 0
     assert _number_of(mpmath.mpc('-0.75', '-0.5')) == Rational(-3, 4) - I/2
+
+
+def test_rational_functions_by_their_partial_fractions() -> None:
+    # the bugs: (t + 1)/((t**2 + 1)*(t + a + 1)) over (0, 3) had no value
+    # after 23 s: the logarithmic part took its arithmetic on expressions,
+    # each operation cancelled, and its logarithms had the roots of the
+    # resultant of the whole, with poles at the roots of 5*a**3 + 12*a**2
+    # + 6*a + 4. The partial fractions are integrated one by one, over
+    # QQ(a)
+    from sympy_extras.integrals.antiderivative import antiderivative
+    from sympy_extras.functions import Log
+    f = (t + 1)/((t**2 + 1)*(t + a + 1))
+    F = antiderivative(f, t)
+    assert F is not None
+    assert {entry.args[0] for entry in F.atoms(Log)} == {t**2 + 1, t + a + 1}, F
+    value = definite_integral(f, (t, 0, 3))
+    _check(value, lambda u, c: (u + 1)/((u**2 + 1)*(u + c + 1)), (0, 3),
+           [Integer(-40), Integer(-5), Rational(-41, 10), Rational(-9, 10), Rational(-1, 2), Integer(0), Rational(1, 10),
+            Integer(1), Integer(30)], [Integer(-4), Integer(-2), Integer(-1)])

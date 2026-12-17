@@ -26,8 +26,9 @@ Aaron Meurer's pull requests, see the notice below). Given ``f = p/q`` in
 The coefficients are rational numbers (the domain ``QQ``) or else
 expressions of the core in the domain ``EX``
 (:mod:`sympy_extras.polys.domains.expressiondomain`), as SymPy's
-``Poly(..., composite=False, field=True)`` takes them: parameters,
-``sqrt(2)``, ``pi``. SymPy's domains ``QQ_I`` and ``ZZ_I`` (coefficients
+``Poly(..., composite=False, field=True)`` takes them: ``sqrt(2)``,
+``pi``; rational functions of parameters have the arithmetic of the field
+``QQ(a, ...)`` and the forms of ``EX``. SymPy's domains ``QQ_I`` and ``ZZ_I`` (coefficients
 with ``I``) are taken as ``EX``.
 
 References
@@ -72,11 +73,11 @@ from fractions import Fraction
 from math import gcd as integer_gcd
 from typing import Final, Optional, Sequence, TypeVar, Union
 
-from sympy_extras.core.add import add
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Lambda
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -88,7 +89,10 @@ from sympy_extras.polys.densetools import dup_diff, dup_integrate, dup_monic
 from sympy_extras.polys.domains import QQ, ZZ
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.expressiondomain import EX, EXR, ExpressionDomain
+from sympy_extras.polys.domains.expressiondomain import ex_normal
 from sympy_extras.polys.domains.polynomialring import PolynomialRing
+from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
+from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRing
 from sympy_extras.polys.euclidtools import dup_gcd, dup_gcdex, dup_inner_subresultants, dup_invert
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel
@@ -119,6 +123,73 @@ def _qq(coefficients: Sequence[Expr]) -> list[Fraction]:
 
 def _ex(coefficients: Sequence[Expr], K: ExpressionDomain = EX) -> list[Expr]:
     return dup_strip([K.from_expr(c) for c in coefficients], K)
+
+
+class _ParameterField(SparseFractionField[Fraction]):
+    """``QQ(a, ...)`` with the expressions of ``EX``: the arithmetic on
+    the sparse polynomials (each operation of ``EX`` cancels expressions,
+    a hundred times slower), the elements written in the normal form
+    which ``EX`` gives them."""
+
+    def __init__(self, parameters: Sequence[Symbol]) -> None:
+        super().__init__(RationalPolynomialRing(['y%d' % i for i in range(len(parameters))]))
+        self.parameters: Final[list[Symbol]] = list(parameters)
+        self._written: Final[dict[SparseFracElement[Fraction], Expr]] = {}
+
+    def _polynomial(self, terms: dict[tuple[int, ...], Fraction]) -> Expr:
+        return add(*[mul(QQ.to_expr(c), *[pow(y, Integer(k)) for y, k in zip(self.parameters, m) if k])
+                     for m, c in terms.items()])
+
+    def to_expr(self, a: SparseFracElement[Fraction]) -> Expr:
+        found = self._written.get(a)
+        if found is None:
+            found = self._polynomial(a.numer.terms)
+            if not self.ring.is_one(a.denom):
+                found = ex_normal(mul(found, pow(self._polynomial(a.denom.terms), Integer(-1))))
+            self._written[a] = found
+        return found
+
+    def from_expr(self, e: Expr) -> SparseFracElement[Fraction]:
+        if isinstance(e, Rational):
+            return self.convert(QQ.from_expr(e), QQ)
+        if isinstance(e, Symbol):
+            return self.gens[self.parameters.index(e)]
+        if isinstance(e, Pow) and isinstance(e.exp, Integer):
+            return self.pow(self.from_expr(e.base), e.exp.p)
+        if not isinstance(e, (Add, Mul)):
+            raise ValueError('%s is not a rational function' % (e,))
+        result = self.zero if isinstance(e, Add) else self.one
+        for part in e.args:
+            value = self.from_expr(part)
+            result = self.add(result, value) if isinstance(e, Add) else self.mul(result, value)
+        return result
+
+    def is_negative(self, a: SparseFracElement[Fraction]) -> bool:
+        return self.to_expr(a).could_extract_minus_sign()
+
+    def polynomial(self, coefficients: Sequence[Expr]) -> list[SparseFracElement[Fraction]]:
+        return dup_strip([self.from_expr(c) for c in coefficients], self)
+
+
+def _parameter_field(coefficients: Sequence[Expr]) -> Optional[_ParameterField]:
+    """The field of the coefficients when they are rational functions of
+    symbols with rational coefficients, ``None`` otherwise."""
+    from sympy_extras.core.sorting import ordered
+    symbols: set[Basic] = set()
+    stack: list[Basic] = list(coefficients)
+    while stack:
+        e = stack.pop()
+        if isinstance(e, Symbol):
+            symbols.add(e)
+        elif isinstance(e, Pow) and isinstance(e.exp, Integer):
+            stack.append(e.base)
+        elif isinstance(e, (Add, Mul)):
+            stack.extend(e.args)
+        elif not isinstance(e, Rational):
+            return None
+    if not symbols:
+        return None
+    return _ParameterField([e for e in ordered(symbols) if isinstance(e, Symbol)])
 
 
 def _expression_domain(coefficients: Sequence[Expr]) -> ExpressionDomain:
@@ -487,6 +558,9 @@ def ratint(f: Union[Expr, tuple[Expr, Expr]], x: Symbol, symbol: Union[str, Symb
     dc = polynomial_coefficients(denominator, x)
     if _field_of(nc + dc):
         return _ratint(_qq(nc), _qq(dc), QQ, f, x, symbol, real)
+    F = _parameter_field(nc + dc)
+    if F is not None:
+        return _ratint(F.polynomial(nc), F.polynomial(dc), F, f, x, symbol, real)
     E = _expression_domain(nc + dc)
     return _ratint(_ex(nc, E), _ex(dc, E), E, f, x, symbol, real)
 
@@ -506,6 +580,8 @@ def _ratint(p0: list[T], q0: list[T], K: Domain[T], f: Union[Expr, tuple[Expr, E
     qc = polynomial_coefficients(Q_expr, x)
     if K is QQ and _field_of(pc + qc):
         terms = _logarithmic_terms(_qq(pc), _qq(qc), QQ, f, x, symbol, real)
+    elif (F := _parameter_field(pc + qc)) is not None:
+        terms = _logarithmic_terms(F.polynomial(pc), F.polynomial(qc), F, f, x, symbol, real)
     else:
         E = _expression_domain(pc + qc)
         terms = _logarithmic_terms(_ex(pc, E), _ex(qc, E), E, f, x, symbol, real)
@@ -579,6 +655,9 @@ def ratint_ratpart(f: ExprLike, g: ExprLike, x: Symbol) -> tuple[Expr, Expr]:
     gc = polynomial_coefficients(to_expr(g), x)
     if _field_of(fc + gc):
         return _ratpart_exprs(_qq(fc), _qq(gc), QQ, x)
+    F = _parameter_field(fc + gc)
+    if F is not None:
+        return _ratpart_exprs(F.polynomial(fc), F.polynomial(gc), F, x)
     E = _expression_domain(fc + gc)
     return _ratpart_exprs(_ex(fc, E), _ex(gc, E), E, x)
 
@@ -630,6 +709,10 @@ def ratint_logpart(f: ExprLike, g: ExprLike, x: Symbol, t: Optional[Symbol] = No
     if _field_of(fc + gc):
         return [(_bivariate_expr(h, QQ, x, variable), _as_expr(q, QQ, variable))
                 for h, q in _logpart(_qq(fc), _qq(gc), QQ, variable)]
+    F = _parameter_field(fc + gc)
+    if F is not None:
+        return [(_bivariate_expr(h, F, x, variable), _as_expr(q, F, variable))
+                for h, q in _logpart(F.polynomial(fc), F.polynomial(gc), F, variable)]
     E = _expression_domain(fc + gc)
     return [(_bivariate_expr(h, E, x, variable), _as_expr(q, E, variable))
             for h, q in _logpart(_ex(fc, E), _ex(gc, E), E, variable)]
@@ -663,6 +746,9 @@ def log_to_atan(f: ExprLike, g: ExprLike, x: Symbol) -> Expr:
     fc, gc, rational = _dense_pair(to_expr(f), to_expr(g), x)
     if rational:
         return _log_to_atan(_qq(fc), _qq(gc), QQ, x)
+    F = _parameter_field(fc + gc)
+    if F is not None:
+        return _log_to_atan(F.polynomial(fc), F.polynomial(gc), F, x)
     return _log_to_atan(_ex(fc), _ex(gc), EX, x)
 
 
@@ -814,6 +900,8 @@ def log_to_real(h: ExprLike, q: ExprLike, x: Symbol, t: Symbol, complex_only: bo
         ac, bc, rational = _dense_pair(A_expr, B_expr, x)
         if rational:
             term = _complex_pair(_qq(ac), _qq(bc), QQ, x, r_u, r_v)
+        elif (F := _parameter_field(ac + bc)) is not None:
+            term = _complex_pair(F.polynomial(ac), F.polynomial(bc), F, x, r_u, r_v)
         else:
             term = _complex_pair(_ex(ac), _ex(bc), EX, x, r_u, r_v)
         result = add(result, term)

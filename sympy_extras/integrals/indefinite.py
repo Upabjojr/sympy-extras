@@ -103,6 +103,7 @@ from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
+from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import logcombine, simplify
@@ -457,7 +458,17 @@ def _rational(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .risch.rationaltools import ratint
     if f.is_rational_function(x) is not True:
         return None
-    return attempt(lambda: ratint(f, x), _budget(), native=True)
+
+    def by_parts() -> Expr:
+        # with parameters, the partial fractions one by one: the
+        # logarithmic part of the whole has the roots of the resultant,
+        # rational functions of the parameters with poles at values at
+        # which the integral is an ordinary one
+        if f.free_symbols - {x}:
+            return add(*[ratint(term, x) for term in Add.make_args(apart(f, x))])
+        return ratint(f, x)
+
+    return attempt(by_parts, _budget(), native=True)
 
 
 def _radicals(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:

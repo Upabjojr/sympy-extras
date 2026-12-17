@@ -203,13 +203,15 @@ import mpmath
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras._numeric import reliable_value
+from sympy_extras._special_values import _undefined_parts
 from sympy_extras._timeout import attempt
+from sympy_extras.core.add import Add
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.function import expand
+from sympy_extras.core.function import expand, expand_power_base
 from sympy_extras.core.logic import And, Boolean, and_, false, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, oo, pi
@@ -217,7 +219,7 @@ from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Im, Re, im
+from sympy_extras.functions.elementary.complexes import Abs, Im, Re, abs_, im
 from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, acos, asin, cos, sin
 from sympy_extras.functions.special.elliptic_integrals import (EllipticE, EllipticF, EllipticK, EllipticPi, elliptic_e,
@@ -231,7 +233,7 @@ from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import radsimp
 from ._ellipticfractions import (VARIES, Fractions, _coefficients, _expr, _factor_list, _fresh, _Placeholders,
-                                 constant_field, constant_signature, sign_on_interval)
+                                 constant_field, constant_signature, sign_on_interval, zeros_on_interval)
 from .conditions import ConditionalValue, plain_symbols, with_symbol_facts
 
 __all__ = ['elliptic_integral', 'radicand', 'real_roots', 'legendre_reduction', 'Reduction', 'cosine_substitution',
@@ -297,15 +299,25 @@ def _asked(query: Boolean, assumptions: Assumptions) -> Optional[bool]:
     return attempt(lambda: ask(on_plain, with_symbol_facts(rest, symbols, plain)), _budget(), native=True)
 
 
+class SettledValue(ConditionalValue):
+    """A value of :func:`elliptic_integral` whose condition leaves out
+    every isolated value of the parameter at which it is not defined:
+    they need not be looked for again."""
+
+    __slots__ = ()
+
+
 class _Exceptional:
     """The points of the parameter which the decisions of a call of
     :func:`elliptic_integral` left out: the value holds off them. And
     the ``answers`` of :func:`_ask` in that call, by the question and
-    the assumptions."""
+    the assumptions; and whether the points at which the value is not
+    defined are all among them (``settled``)."""
 
-    __slots__ = ('conditions', 'answers')
+    __slots__ = ('conditions', 'answers', 'settled')
 
     def __init__(self) -> None:
+        self.settled: bool = True
         self.conditions: Final[dict[Boolean, None]] = {}
         self.answers: Final[dict[tuple[Boolean, tuple[Boolean, ...]], Optional[bool]]] = {}
 
@@ -335,22 +347,13 @@ class _Decided:
         self.answer: Final[Optional[bool]] = answer
 
 
-def _decide_on_interval(query: Boolean, assumptions: Assumptions) -> Optional[_Decided]:
-    """The inequality ``query`` between rational functions of one real
-    parameter and of radicals ``A`` (dummies with ``Eq(A**2, N)`` among
-    the assumptions, ``A`` the positive root) under assumptions which
-    put the parameter in an open interval with rational ends: decided by
-    :func:`~sympy_extras.integrals._ellipticfractions.sign_on_interval`.
-    ``None`` when the query or the assumptions are not of this kind or
-    that function does not tell: the caller asks the general procedure.
-    A sign which holds on the interval but for isolated points, where
-    the function is not defined or vanishes, is an answer when a call of
-    :func:`elliptic_integral` collects these points for its condition.
-    (The bug: with the parameter, the positions of the poles of
-    ``sqrt(t**3 - a)/(t + 2)**3`` against the range took the cylindrical
-    decomposition in the parameter and the radical minutes each.)"""
-    if not isinstance(query, (Gt, Ge, Lt, Le)):
-        return None
+def _interval_of(difference: Expr, assumptions: Assumptions) -> Optional[
+        tuple[Symbol, Optional[Fraction], Optional[Fraction], list[tuple[Symbol, Expr]]]]:
+    """The one real parameter of ``difference``, the open interval with
+    rational ends (``None`` for an infinite one) which is all that the
+    assumptions say of it, and the radicals ``(A, N)`` of their facts
+    ``Eq(A**2, N)`` in ``difference``; ``None`` when the expression or
+    the assumptions are not of this kind."""
     if assumptions is None or isinstance(assumptions, (Basic, bool)):
         statements: list[Boolean] = [] if assumptions is None else [to_boolean(assumptions)]
     else:
@@ -364,7 +367,6 @@ def _decide_on_interval(query: Boolean, assumptions: Assumptions) -> Optional[_D
             squares.append((statement.lhs.base, statement.rhs))
         else:
             others.append(statement)
-    difference = query.lhs - query.rhs
     radicals = {symbol for symbol, _ in squares}
     needed: set[Basic] = set(difference.free_symbols)
     for symbol, square in reversed(squares):
@@ -419,6 +421,30 @@ def _decide_on_interval(query: Boolean, assumptions: Assumptions) -> Optional[_D
         implied = sign_on_interval(statement.lhs - statement.rhs, parameter, lower, upper, used)
         if implied != (1 if isinstance(statement, (Gt, Ge)) else -1):
             return None
+    return parameter, lower, upper, used
+
+
+def _decide_on_interval(query: Boolean, assumptions: Assumptions) -> Optional[_Decided]:
+    """The inequality ``query`` between rational functions of one real
+    parameter and of radicals ``A`` (dummies with ``Eq(A**2, N)`` among
+    the assumptions, ``A`` the positive root) under assumptions which
+    put the parameter in an open interval with rational ends: decided by
+    :func:`~sympy_extras.integrals._ellipticfractions.sign_on_interval`.
+    ``None`` when the query or the assumptions are not of this kind or
+    that function does not tell: the caller asks the general procedure.
+    A sign which holds on the interval but for isolated points, where
+    the function is not defined or vanishes, is an answer when a call of
+    :func:`elliptic_integral` collects these points for its condition.
+    (The bug: with the parameter, the positions of the poles of
+    ``sqrt(t**3 - a)/(t + 2)**3`` against the range took the cylindrical
+    decomposition in the parameter and the radical minutes each.)"""
+    if not isinstance(query, (Gt, Ge, Lt, Le)):
+        return None
+    difference = query.lhs - query.rhs
+    interval = _interval_of(difference, assumptions)
+    if interval is None:
+        return None
+    parameter, lower, upper, used = interval
     points: list[Expr] = []
     sign = sign_on_interval(difference, parameter, lower, upper, used, points if _EXCEPTIONAL else None)
     if sign is None:
@@ -990,6 +1016,33 @@ class _Radical:
         integral from ``0``, a real number."""
         return self.simple_pole(c, alpha, beta, upper, assumptions, field)
 
+    def either_side(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions, at: bool = False) -> Optional[Expr]:
+        """The one form of :meth:`simple_pole` before the pole ``0 < p <
+        1`` and of :meth:`principal_pole` beyond it, for a point whose
+        side of the pole is not known; ``None`` when there is none. With
+        ``at`` the point is the pole, and the value is what is left of
+        the form there without its term in ``log(Abs(s - p))``."""
+        return None
+
+    def boundary(self, upper: Expr, k: int, field: Fractions) -> Expr:
+        """The coefficient of ``(s - u)**k`` in the expansion of
+        ``sqrt(W(s))`` at the point ``u``: with ``W = w_0 + w_1 d + ...``
+        that of the square root ``v`` is read off ``v**2 = W``, ``2 v_0
+        v_k = w_k - sum(v_i v_(k - i))``."""
+        s = _fresh('s')
+        found: list[Expr] = [self.root(upper)]
+        derivative = self.W(s)
+        factorial = 1
+        for j in range(1, k + 1):
+            derivative = derivative.diff(s)
+            factorial *= j
+            w_j = _expr(derivative.subs(s, upper)) / factorial
+            for i in range(1, j):
+                w_j = w_j - found[i] * found[j - i]
+            found.append(field.normal(expand(w_j)) / (2 * found[0]))
+        return found[k]
+
 
 class _Legendre(_Radical):
     """``W = s (1 - s)(1 - m s)``: ``ds/sqrt(W) = 2 dtheta/sqrt(1 - m sin(theta)**2)``
@@ -1087,6 +1140,35 @@ class _Legendre(_Radical):
         return 2 * c / beta * (_cached(elliptic_f, (phi, m)) - _cached(elliptic_pi, (dual, phi, m))
                                + sqrt(n / constant) * logarithm)
 
+    def either_side(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions, at: bool = False) -> Optional[Expr]:
+        """The form of :meth:`principal_pole` with the absolute value
+        under the logarithm: [DLMF]_ 19.7.8 holds on both sides of ``n u
+        = 1``, ``R_C(x, y)`` being ``log((sqrt(x) + sqrt(x - y))/sqrt(y))
+        /sqrt(x - y)`` for ``0 < y < x`` (19.2.18) and its principal value
+        for ``y < 0`` the same with ``-y``; here ``x - y = c (n - 1)(n -
+        m)/n > 0`` on both sides, for ``n > 1 > m > 0``. (``n u - 1 = n (u
+        - p)``: at the pole ``n (n - m u)`` is left under the root.)"""
+        m = self.m
+        n = field.normal(-alpha / beta)
+        if _ask(n > 1, assumptions) is not True or _ask(m > 0, assumptions) is not True \
+                or _ask(m < 1, assumptions) is not True:
+            return None
+        dual = field.normal(m / n)
+        phi = self.amplitude(upper)
+        if phi is None:
+            return 2 * c / beta * (_cached(elliptic_k, (m,)) - _cached(elliptic_pi, (dual, m)))
+        constant = field.normal((n - 1) * (n - m))
+        below = field.normal((n if at else n * upper - 1) * (n - m * upper))
+        logarithm = log(self.numerator(n, constant, upper, field) / sqrt(abs_(below)))
+        return 2 * c / beta * (_cached(elliptic_f, (phi, m)) - _cached(elliptic_pi, (dual, phi, m))
+                               + sqrt(n / constant) * logarithm)
+
+    def numerator(self, n: Expr, constant: Expr, upper: Expr, field: Fractions) -> Expr:
+        """``sqrt(n (1 - u)(1 - m u)) + sqrt((n - 1)(n - m) u)``, the
+        numerator under the logarithm of :meth:`either_side`."""
+        return sqrt(field.normal(n * (1 - upper) * (1 - self.m * upper))) + sqrt(field.normal(constant * upper))
+
     def amplitude(self, s: Expr) -> Optional[Expr]:
         """The amplitude ``phi`` in ``(0, pi/2)`` with ``sin(phi)**2 == s``;
         ``None`` for the complete integrals (``s = 1``)."""
@@ -1116,6 +1198,22 @@ class _LegendreCosine(_Legendre):
                        field: Fractions) -> Optional[Expr]:
         # (the form of the principal value is that of an amplitude in (0, pi/2])
         return None
+
+    def either_side(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions, at: bool = False) -> Optional[Expr]:
+        # (at the pole the numerator may vanish, and what is left of the
+        # logarithm is another number on each side of tau = 0)
+        return None if at else super().either_side(c, alpha, beta, upper, assumptions, field)
+
+    def numerator(self, n: Expr, constant: Expr, upper: Expr, field: Fractions) -> Expr:
+        """The numerator of :meth:`_Legendre.numerator` with ``sqrt(1 -
+        u)`` written ``tau``: beyond ``pi/2`` the integrals are twice
+        the complete ones, without a logarithm, less those at ``pi -
+        phi``, so that the logarithm changes its sign with ``tau``, and
+        the product of the sum and the difference of the two roots is
+        ``(n u - 1)(n - m u)`` up to its sign, the square of the
+        denominator."""
+        return abs_(self.tau * sqrt(field.normal(n * (1 - self.m * upper))) + sqrt(field.normal(constant * upper)))
 
     def amplitude(self, s: Expr) -> Optional[Expr]:
         return acos(self.tau)
@@ -1194,6 +1292,23 @@ class _Elementary(_Radical):
             return None
         return -sigma * c / alpha * (at_upper - at_zero)
 
+    def either_side(self, c: Expr, alpha: Expr, beta: Expr, upper: Expr, assumptions: Assumptions,
+                    field: Fractions, at: bool = False) -> Optional[Expr]:
+        """The logarithm of :meth:`simple_pole` for ``A = W(p) > 0``: with
+        ``d = s - p`` and ``L = 2 A + B d`` it is ``L**2 - 4 A W(s) =
+        d**2``, ``L > 0`` off the pole, and the two forms are ``-log((L +
+        2 sqrt(A W(s)))/Abs(d))/sqrt(A)``, 0 at ``s = 0``."""
+        m = self.m
+        p = field.normal(-beta / alpha)
+        A = field.normal(self.W(p))
+        if _ask(A > 0, assumptions) is not True:
+            return None
+        distance: Expr = Integer(1) if at else field.normal(upper - p)
+        W_upper = field.normal(self.W(upper))
+        radical: Expr = Integer(0) if W_upper == 0 else sqrt(W_upper)
+        linear = field.normal(2 * A + (1 - 2 * m * p) * (upper - p))
+        return -c / alpha * log((linear + 2 * sqrt(A) * radical) / abs_(distance)) / sqrt(A)
+
 
 def legendre_reduction(reduction: Reduction, assumptions: Assumptions = None) -> Optional[Expr]:
     """``Integral(Q(s)/sqrt(s*(1 - s)*(1 - m*s)), (s, lower, upper))`` in
@@ -1238,7 +1353,7 @@ def _pole_at_zero(Q: Expr, s: Symbol, field: Fractions) -> bool:
 
 def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: Assumptions,
                lower: Expr, upper: Expr, field: Fractions, mirrors: Sequence[Expr] = (),
-               collected: bool = True) -> Optional[Expr]:
+               collected: bool = True, regular: bool = False) -> Optional[Expr]:
     """The antiderivative of ``Q(s)/sqrt(W(s))`` at ``s = point``,
     normalised to vanish at ``s = 0``: the integral from ``0`` when it
     converges, and with a pole of ``Q`` at ``0`` the regularised value
@@ -1260,35 +1375,81 @@ def _from_zero(Q: Expr, s: Symbol, point: Expr, radical: _Radical, assumptions: 
     (:meth:`_Radical.principal_pole`): the singular terms of the two
     parts cancel in their sum, an antiderivative of a function which is
     regular there, and what is left is the same function on both sides
-    of the pole."""
+    of the pole.
+
+    ``regular``: the function whose parts are integrated has no pole on
+    the range at all. A pole of ``Q`` which the assumptions do not place
+    is then outside the range or a mirror, and the finite part in the
+    one form which holds in both cases (:meth:`_Radical.either_side`) is
+    used, off the values of the parameter at which the pole is the
+    ``point`` itself (:func:`_off_the_pole`). When it is the ``point``,
+    the value is the constant term of the expansion of the antiderivative
+    at the pole ``p`` in powers and the logarithm of ``s - p``: the
+    other terms cancel between the parts, whose sum is regular."""
     if point == 0:
         return Integer(0)
     parts = field.partial_fractions(Q)
     if parts is None:
         return None
-    inside: list[bool] = []
+    places: list[int] = []
     for alpha, beta, _ in parts.poles:
         # (every pole against the range before any of them is reduced:
         # a range with the mirror image of a pole is given up at once)
-        mirrored = False
+        place = _OUTSIDE
         if beta != 0 and _ask((alpha * lower + beta) * (alpha * upper + beta) > 0, assumptions) is not True:
-            if not _mirror_inside(alpha, beta, point, lower, upper, assumptions, field, mirrors):
+            if _mirror_inside(alpha, beta, point, lower, upper, assumptions, field, mirrors):
+                place = _MIRRORED
+            elif regular and point != 1 and field.is_zero(alpha * point + beta) is True:
+                place = _AT
+            elif regular and _off_the_pole(field.normal(alpha * point + beta), assumptions):
+                place = _EITHER
+            else:
                 return None
-            mirrored = True
-        inside.append(mirrored)
+        places.append(place)
     total: Expr = Integer(0)
     for j, c in sorted(parts.polynomial.items()):
         total = total + c * radical.power(j, point)
-    for (alpha, beta, powers), mirrored in zip(parts.poles, inside):
+    for (alpha, beta, powers), place in zip(parts.poles, places):
         for k, c in sorted(powers.items()):
             value = _pole_from_zero(c, alpha, beta, k, s, point, radical, assumptions, lower, upper, field,
-                                    mirrors, mirrored)
+                                    mirrors, place, regular)
             if value is None:
                 return None
             total = total + value
     # (the lower orders of a multiple pole are collected with the sum
     # they go into, once)
     return field.collect(total) if collected else total
+
+
+#: where a pole of a part lies against the range (:func:`_from_zero`):
+#: outside it, strictly inside it as the mirror image of a pole of the
+#: integrand, one or the other with the value of the parameter, or the
+#: mirror image at the point itself
+_OUTSIDE: Final[int] = 0
+_MIRRORED: Final[int] = 1
+_EITHER: Final[int] = 2
+_AT: Final[int] = 3
+
+
+def _off_the_pole(difference: Expr, assumptions: Assumptions) -> bool:
+    """Whether the points of the parameter at which ``difference`` (a
+    point less a pole) vanishes are found, isolated: they are left out
+    of the value of the call of :func:`elliptic_integral` under way
+    (:class:`_Exceptional`)."""
+    if _ask(difference > 0, assumptions) is not None:
+        return True
+    if not _EXCEPTIONAL:
+        return False
+    interval = _interval_of(difference, _numeric_values(assumptions)[1])
+    if interval is None:
+        return False
+    parameter, lower, upper, squares = interval
+    points = zeros_on_interval(difference, parameter, lower, upper, squares)
+    if points is None:
+        return False
+    for point in points:
+        _EXCEPTIONAL[-1].conditions[Ne(parameter, point)] = None
+    return True
 
 
 def _mirror_inside(alpha: Expr, beta: Expr, point: Expr, lower: Expr, upper: Expr, assumptions: Assumptions,
@@ -1305,10 +1466,11 @@ def _mirror_inside(alpha: Expr, beta: Expr, point: Expr, lower: Expr, upper: Exp
 
 def _pole_from_zero(c: Expr, alpha: Expr, beta: Expr, k: int, s: Symbol, upper: Expr, radical: _Radical,
                     assumptions: Assumptions, range_lower: Expr, range_upper: Expr,
-                    field: Fractions, mirrors: Sequence[Expr] = (), mirrored: bool = False) -> Optional[Expr]:
+                    field: Fractions, mirrors: Sequence[Expr] = (), place: int = 0,
+                    regular: bool = False) -> Optional[Expr]:
     """``c/(alpha s + beta)**k`` from :func:`_from_zero`, which has
-    placed the pole against the range (``mirrored``: strictly inside it,
-    one of the ``mirrors``): a multiple pole reduced to lower ones by
+    placed the pole against the range (``place``: :data:`_OUTSIDE` it,
+    :data:`_MIRRORED` strictly inside it, or :data:`_EITHER`): a multiple pole reduced to lower ones by
     integrating ``d/ds (sqrt(W)/D**(k-1))``, ``D = alpha s + beta``:
     ``Integral(N/(D**k sqrt(W)), (s, 0, u)) = 2 sqrt(W(u))/D(u)**(k-1)``
     with ``N = W' D - 2 (k - 1) alpha W``, whose leading partial fraction
@@ -1317,6 +1479,9 @@ def _pole_from_zero(c: Expr, alpha: Expr, beta: Expr, k: int, s: Symbol, upper: 
         # c/(alpha s)**k: the negative powers, regularised at s = 0
         return c / alpha**k * radical.power(-k, upper)
     if k == 1:
+        if place in (_EITHER, _AT):
+            return radical.either_side(c, alpha, beta, upper, assumptions, field, place == _AT)
+        mirrored = place == _MIRRORED
         if mirrored:
             beyond = upper == range_upper
         else:
@@ -1336,13 +1501,25 @@ def _pole_from_zero(c: Expr, alpha: Expr, beta: Expr, k: int, s: Symbol, upper: 
     if reduced is None:
         return None
     leading, rest = reduced
+    order = k - 1
     if leading == 0:
-        return None
+        # the pole is a root of W (the image of a pole of the integrand
+        # at t = 0, s = 1): D**(-k) is the leading term of the
+        # derivative of sqrt(W)/D**k, not of sqrt(W)/D**(k - 1) (the
+        # bug: sqrt(t**3 + t - 68)/(t + 3)**4 over (0, oo) had no value)
+        at_root = field.root_reduction(radical.W(s), alpha, beta, k)
+        if at_root is None or at_root[0] == 0:
+            return None
+        leading, rest = at_root
+        order = k
     lower_orders = _from_zero(rest, s, upper, radical, assumptions, range_lower, range_upper, field, mirrors,
-                              False)
+                              False, regular)
     if lower_orders is None:
         return None
-    boundary = 2 * radical.root(upper) / field.normal(alpha * upper + beta)**(k - 1)
+    if place == _AT:
+        boundary = 2 * radical.boundary(upper, order, field) / alpha**order
+    else:
+        boundary = 2 * radical.root(upper) / field.normal(alpha * upper + beta)**order
     return c / leading * (boundary - lower_orders)
 
 
@@ -1390,15 +1567,18 @@ def elliptic_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     try:
         found = _reduce(f_, x, a_, b_, assumptions, 0)
         if found is None:
+            # (nothing of the first attempt is in the value)
+            collector.settled = True
             found = _by_signs(f_, x, a_, b_, assumptions)
     finally:
         _EXCEPTIONAL.remove(collector)
-    if found is not None and collector.conditions:
-        # the isolated values of the parameter at which a quantity of the
-        # reduction is not defined (a pole of the integrand sent to
-        # infinity by the substitution): the value holds off them
-        return ConditionalValue(found.value, and_(found.condition, *collector.conditions))
-    return found
+    if found is None:
+        return None
+    # the isolated values of the parameter at which a quantity of the
+    # reduction is not defined (a pole of the integrand sent to
+    # infinity by the substitution): the value holds off them
+    condition = and_(found.condition, *collector.conditions)
+    return SettledValue(found.value, condition) if collector.settled else ConditionalValue(found.value, condition)
 
 
 def quadratic_cube_root(value: Expr) -> Optional[Expr]:
@@ -1615,8 +1795,14 @@ def _reduce(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions, dept
     if roots_ is None:
         complex_ = _complex_reduction(R, P, e, x, a, b, assumptions, depth)
         if complex_ is None:
+            if _EXCEPTIONAL:
+                _EXCEPTIONAL[-1].settled = False
             complex_ = _two_pairs_reduction(R, P, e, x, a, b, assumptions)
         return None if complex_ is None else complex_.scaled(constant)
+    # (the points at which the values of the other reductions are not
+    # defined are not looked for here)
+    if _EXCEPTIONAL:
+        _EXCEPTIONAL[-1].settled = False
     lo_cell, hi_cell = _position(a, roots_, assumptions), _position(b, roots_, assumptions)
     if lo_cell is None or hi_cell is None:
         return None
@@ -2046,14 +2232,116 @@ def _complex_reduction(R: Expr, P: Expr, e: Expr, x: Symbol, a: Expr, b: Expr, a
             shared.fields[signature] = (field, images)
         else:
             field, images = known
-        parts = _CosineParts(G, t, s, m, assumptions, field, images)
+        parts = _CosineParts(G, t, s, m, assumptions, field, images, lambda: _regular_on(R, x, a, b, field, assumptions))
         value = parts.between(t0, t1)
         if value is not None or not field.failed or not (mapping.squares or factors.algebraic):
             break
     if value is None:
         return None
+    _leave_out_undefined(scale * value, assumptions)
     restored = _restore(scale * _reveal(value), mapping.radicals, factors.facts + mapping.facts)
     return None if restored is None else ConditionalValue(restored)
+
+
+def _leave_out_undefined(value: Expr, assumptions: Assumptions) -> None:
+    """The isolated values of the parameter at which a part of ``value``
+    (a denominator, the argument of a logarithm) vanishes or is not
+    defined, left out of the value of the call of
+    :func:`elliptic_integral` under way; the call is not ``settled`` when
+    they are not found for a part."""
+    if not _EXCEPTIONAL:
+        return
+    collector = _EXCEPTIONAL[-1]
+    symbols = {symbol for symbol in value.free_symbols if isinstance(symbol, Symbol) and symbol not in _FUNCTION_VALUES}
+    if not symbols:
+        return
+    total: Expr = Integer(0)
+    for symbol in symbols:
+        total = total + symbol
+    interval = _interval_of(total, _numeric_values(assumptions)[1])
+    if interval is None:
+        collector.settled = False
+        return
+    parameter, lower, upper, squares = interval
+    for part in _undefined_parts(value, symbols):
+        points = _zeros_of_part(part, parameter, lower, upper, squares)
+        if points is None:
+            collector.settled = False
+            continue
+        for point in points:
+            collector.conditions[Ne(parameter, point)] = None
+
+
+def _zeros_of_part(part: Expr, parameter: Symbol, lower: Optional[Fraction], upper: Optional[Fraction],
+                   squares: Sequence[tuple[Symbol, Expr]]) -> Optional[list[Expr]]:
+    """The points of the interval at which a ``part`` of a value of the
+    reduction vanishes: factor by factor, a square root and an absolute
+    value where their arguments do, and a sum ``u + v`` of two products
+    of square roots (the numerators of the logarithms) among the zeros
+    of ``u**2 - v**2``; ``None`` for another one."""
+    found: list[Expr] = []
+    for factor_ in Mul.make_args(part):
+        while True:
+            if isinstance(factor_, Pow) and isinstance(factor_.exp, Rational):
+                factor_ = factor_.base
+            elif isinstance(factor_, Abs):
+                factor_ = _expr(factor_.args[0])
+            else:
+                break
+        if factor_ is not part and isinstance(factor_, Mul):
+            points = _zeros_of_part(factor_, parameter, lower, upper, squares)
+        elif not factor_.free_symbols:
+            points = []
+        else:
+            points = zeros_on_interval(factor_, parameter, lower, upper, squares)
+            if points is None and isinstance(factor_, Add):
+                points = _zeros_of_roots(factor_, parameter, lower, upper, squares)
+        if points is None:
+            return None
+        found.extend(point for point in points if point not in found)
+    return found
+
+
+def _zeros_of_roots(e: Add, parameter: Symbol, lower: Optional[Fraction], upper: Optional[Fraction],
+                    squares: Sequence[tuple[Symbol, Expr]]) -> Optional[list[Expr]]:
+    rational: Expr = Integer(0)
+    groups: list[Expr] = []
+    for term in Add.make_args(e):
+        if any(isinstance(node, Pow) and not isinstance(node.exp, Integer) and node.free_symbols
+               for node in term.atoms(Pow)):
+            groups.append(term)
+        else:
+            rational = rational + term
+    if rational != 0:
+        groups.append(rational)
+    if len(groups) != 2:
+        return None
+    norm = _expr(expand_power_base(groups[0]**2)) - _expr(expand_power_base(groups[1]**2))
+    points = zeros_on_interval(norm, parameter, lower, upper, squares)
+    if points is None:
+        return None
+    found: list[Expr] = []
+    for point in points:
+        rule: dict[Basic, Basic] = {parameter: point}
+        for symbol, square in squares:
+            rule[symbol] = sqrt(_expr(square._xreplace_evaluated(rule)))
+        at = reliable_value(_expr(e._xreplace_evaluated(rule)), 20)
+        if at is None or not bool(abs(at) > Float(10)**(-12)):
+            found.append(point)
+    return found
+
+
+def _regular_on(R: Expr, x: Symbol, a: Expr, b: Expr, field: Fractions, assumptions: Assumptions) -> bool:
+    """Whether the rational function ``R(x)`` has all its poles in the
+    ``field`` and none of them in ``[a, b]``."""
+    poles = field.every_pole_of(R, x)
+    if poles is None:
+        return False
+    for pole in poles:
+        below = not isinstance(a, NegativeInfinity) and _ask(pole < a, assumptions) is True
+        if not below and (isinstance(b, Infinity) or _ask(pole > b, assumptions) is not True):
+            return False
+    return True
 
 
 class _SharedReduction:
@@ -2108,12 +2396,22 @@ class _CosineParts:
     (:func:`_from_zero` with these poles as ``mirrors``), in which the
     singular terms cancel (the bug: ``sqrt(t**3 - a)/(t + 2)**3`` over
     ``(1, oo)`` had no value for ``a < -8``, where the pole ``-2`` lies
-    beyond the real root and its image mirrors into the range)."""
+    beyond the real root and its image mirrors into the range).
 
-    __slots__ = ('m', 'assumptions', 's', 'valid', 'Q_e', 'Q_o', 'poles', 'field', 'mirrors', '_sides')
+    Where the assumptions do not tell whether the mirror image lies on
+    the range, and ``G`` is ``regular`` on it, the finite parts are taken
+    in the one form which holds in both cases (the bug: ``sqrt(t**3 + t +
+    a)/(t + 3)**3`` over ``(0, oo)`` had no value for ``a < 0``, where
+    the image of the pole ``-3`` enters the range ``(0, r)`` of the
+    negative radicand for a real root ``1/2 < r < 1`` alone)."""
+
+    __slots__ = ('m', 'assumptions', 's', 'valid', 'Q_e', 'Q_o', 'poles', 'field', 'mirrors', '_sides', '_regular',
+                 '_known')
 
     def __init__(self, G: Expr, t: Symbol, s: Symbol, m: Expr, assumptions: Assumptions, field: Fractions,
-                 images: Sequence[Expr]) -> None:
+                 images: Sequence[Expr], regular: Callable[[], bool]) -> None:
+        self._regular: Final[Callable[[], bool]] = regular
+        self._known: Optional[bool] = None
         self.m: Final[Expr] = m
         self.assumptions: Final[Assumptions] = assumptions
         self.s: Final[Symbol] = s
@@ -2131,6 +2429,13 @@ class _CosineParts:
         #: at ``tau`` and not at ``-tau``, and the signs of these ``tau``
         self.mirrors: Final[list[tuple[Expr, Expr]]] = [] if parts is None else parts.mirrors
         self._sides: Final[dict[Expr, Optional[Expr]]] = {}
+
+    def regular(self) -> bool:
+        """Whether ``G`` has no pole on the range (asked once, when a
+        pole of a part is not placed)."""
+        if self._known is None:
+            self._known = self._regular()
+        return self._known
 
     def _mirrors(self, sigma: Expr) -> list[Expr]:
         """The poles of the parts which are not poles of ``G`` on the
@@ -2197,7 +2502,7 @@ class _CosineParts:
                 if beta != 0 and _ask((alpha * lower + beta) * (alpha * upper + beta) > 0,
                                       self.assumptions) is not True \
                         and not _mirror_inside(alpha, beta, lower, lower, upper, self.assumptions, self.field,
-                                               mirrors):
+                                               mirrors) and not self.regular():
                     return True
         return False
 
@@ -2236,9 +2541,11 @@ class _CosineParts:
         -1``), and the odd part is a function of ``s = 1 - t**2`` as it
         is. On the way from ``theta = 0`` the point ``s`` leaves ``0`` and
         may pass through ``1`` and come back: no pole of a part may lie
-        in ``(0, 1]``, nor at ``s = 0`` when an end is ``1`` or ``-1``
-        (``None`` then)."""
+        in ``(0, 1]`` unless ``G`` is regular on the range (the finite
+        parts then, on either side of the pole), nor at ``s = 0`` when an
+        end is ``1`` or ``-1`` (``None`` then)."""
         field = self.field
+        regular = self.regular()
         total: Expr = Integer(0)
         for tau, weight in ((t0, 1), (t1, -1)):
             at_end = tau == -1
@@ -2251,17 +2558,17 @@ class _CosineParts:
             if self.Q_e != 0:
                 if at_end:
                     complete = _from_zero(self.Q_e, self.s, Integer(1), _Legendre(self.m), self.assumptions,
-                                          Integer(0), Integer(1), field)
+                                          Integer(0), Integer(1), field, regular=regular)
                     even = None if complete is None else 2 * complete
                 else:
                     even = _from_zero(self.Q_e, self.s, point, _LegendreCosine(self.m, tau), self.assumptions,
-                                      Integer(0), Integer(1), field)
+                                      Integer(0), Integer(1), field, regular=regular)
                 if even is None:
                     return None
                 total = total + weight * even
             if self.Q_o != 0 and not at_end:
                 odd = _from_zero(self.Q_o, self.s, point, _Elementary(self.m), self.assumptions,
-                                 Integer(0), Integer(1), field)
+                                 Integer(0), Integer(1), field, regular=regular)
                 if odd is None:
                     return None
                 total = total + weight * odd
@@ -2295,7 +2602,13 @@ class _CosineParts:
             if Q == 0 or (even_only and not legendre):
                 continue
             at_s0 = _from_zero(Q, self.s, s0, radical, self.assumptions, lower, upper, self.field, mirrors)
-            at_s1 = _from_zero(Q, self.s, s1, radical, self.assumptions, lower, upper, self.field, mirrors)
+            at_s1 = None if at_s0 is None else _from_zero(Q, self.s, s1, radical, self.assumptions, lower, upper,
+                                                          self.field, mirrors)
+            if at_s1 is None and not even_only and self.regular():
+                at_s0 = _from_zero(Q, self.s, s0, radical, self.assumptions, lower, upper, self.field, mirrors,
+                                   regular=True)
+                at_s1 = None if at_s0 is None else _from_zero(Q, self.s, s1, radical, self.assumptions, lower, upper,
+                                                              self.field, mirrors, regular=True)
             if at_s0 is None or at_s1 is None:
                 return None
             total = total + weight * (at_s0 - at_s1)

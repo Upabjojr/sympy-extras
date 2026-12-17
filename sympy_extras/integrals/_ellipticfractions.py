@@ -104,6 +104,7 @@ from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, Sp
 from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRing
 from sympy_extras.polys.euclidtools import dup_gcd
 from sympy_extras.polys.factortools import dup_ext_factor, dup_qq_factor
+from sympy_extras.polys.rings import PolyElement
 from sympy_extras.polys.rootisolation import dup_count_real_roots, dup_isolate_real_roots_sqf, dup_refine_real_root
 from sympy_extras.polys.numberfields.qqbar import Algebraic, primitive_element
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -371,6 +372,15 @@ class Constants(Generic[T]):
         return None
 
     def expression(self, a: T) -> Expr:
+        """The element as an expression, whose element is kept: the
+        values written here are read again by the next step of the
+        reduction (half of the time of a reduction with a parameter went
+        into the two translations)."""
+        e = self._expression(a)
+        self._memo.setdefault(e, a)
+        return e
+
+    def _expression(self, a: T) -> Expr:
         raise NotImplementedError
 
     def integral_forms(self) -> bool:
@@ -504,7 +514,7 @@ class RationalConstants(Constants[Fraction]):
     def rational(self, q: Fraction) -> Fraction:
         return q
 
-    def expression(self, a: Fraction) -> Expr:
+    def _expression(self, a: Fraction) -> Expr:
         return Rational(a.numerator, a.denominator)
 
     def integral_forms(self) -> bool:
@@ -536,7 +546,7 @@ class AlgebraicConstants(Constants[list[Fraction]]):
     def generator(self, e: Expr) -> Optional[list[Fraction]]:
         return self.number_field.coordinates.get(e)
 
-    def expression(self, a: list[Fraction]) -> Expr:
+    def _expression(self, a: list[Fraction]) -> Expr:
         return self.number_field.expression(a)
 
     def linear_roots(self, f: list[list[Fraction]]) -> list[list[Fraction]]:
@@ -565,7 +575,7 @@ class RootConstants(Constants[list[Fraction]]):
     def generator(self, e: Expr) -> Optional[list[Fraction]]:
         return self.field.alpha if e == self.symbol else None
 
-    def expression(self, a: list[Fraction]) -> Expr:
+    def _expression(self, a: list[Fraction]) -> Expr:
         return self.field.to_expr(a)
 
     def linear_roots(self, f: list[list[Fraction]]) -> list[list[Fraction]]:
@@ -584,8 +594,7 @@ class SymbolConstants(Constants[SparseFracElement[Fraction]]):
         super().__init__(field)
         self.field: Final[SparseFractionField[Fraction]] = field
         self._generators: Final[dict[Expr, SparseFracElement[Fraction]]] = dict(zip(generators, field.gens))
-        self._back: Final[dict[Basic, Basic]] = {Symbol(name): generator
-                                                 for name, generator in zip(names, generators)}
+        self._written: Final[dict[SparseFracElement[Fraction], Expr]] = {}
 
     def rational(self, q: Fraction) -> SparseFracElement[Fraction]:
         return self.field.convert(q, QQ)
@@ -593,8 +602,20 @@ class SymbolConstants(Constants[SparseFracElement[Fraction]]):
     def generator(self, e: Expr) -> Optional[SparseFracElement[Fraction]]:
         return self._generators.get(e)
 
-    def expression(self, a: SparseFracElement[Fraction]) -> Expr:
-        return _expr(self.field.to_expr(a)._xreplace_evaluated(self._back))
+    def _expression(self, a: SparseFracElement[Fraction]) -> Expr:
+        found = self._written.get(a)
+        if found is None:
+            found = self._polynomial(a.numer)
+            if not self.field.ring.is_one(a.denom):
+                found = mul(found, pow(self._polynomial(a.denom), Integer(-1)))
+            self._written[a] = found
+        return found
+
+    def _polynomial(self, f: PolyElement[Fraction]) -> Expr:
+        generators = list(self._generators)
+        return add(*[mul(Rational(c.numerator, c.denominator),
+                         *[pow(generators[i], Integer(k)) for i, k in enumerate(monomial) if k])
+                     for monomial, c in f.terms.items()])
 
     def compact(self) -> bool:
         return len(self._generators) <= 1
@@ -653,7 +674,7 @@ class FunctionConstants(Constants[FracElement[T]], Generic[T]):
         found = self.fraction(a)
         return None if found is None else [found[0], found[1]]
 
-    def expression(self, a: FracElement[T]) -> Expr:
+    def _expression(self, a: FracElement[T]) -> Expr:
         numerator = self.base.polynomial(a.numer, self.variable)
         if len(a.denom) == 1 and self.base.domain.is_one(a.denom[0]):
             return numerator
@@ -715,7 +736,7 @@ class RadicalConstants(Constants[list[T]], Generic[T]):
     def related(self) -> bool:
         return True
 
-    def expression(self, a: list[T]) -> Expr:
+    def _expression(self, a: list[T]) -> Expr:
         return self.base.polynomial(a, self.symbol)
 
 
@@ -856,10 +877,21 @@ class Fractions:
         polynomial ``W(s)``."""
         raise NotImplementedError
 
+    def root_reduction(self, W: Expr, alpha: Expr, beta: Expr, k: int) -> Optional[tuple[Expr, Expr]]:
+        """``(N(p), (N - N(p))/D**k)`` for ``D = alpha s + beta`` with the
+        root ``p``, a simple root of the polynomial ``W(s)``, and ``N = W'
+        - 2 k alpha W/D``; ``None`` when ``p`` is no root of ``W``."""
+        raise NotImplementedError
+
     def poles_of(self, R: Expr, x: Symbol) -> Optional[list[Expr]]:
         """The poles in the field of the rational function ``R(x)`` which
         the field finds (``None`` when ``R`` is not a rational function
         over it)."""
+        raise NotImplementedError
+
+    def every_pole_of(self, R: Expr, x: Symbol) -> Optional[list[Expr]]:
+        """All the poles of the rational function ``R(x)``, when they are
+        in the field; ``None`` when they are not known to be."""
         raise NotImplementedError
 
     def cosine_parts(self, G: Expr, t: Symbol, points: Sequence[Expr]) -> Optional[CosineParts]:
@@ -1186,6 +1218,29 @@ class _TypedFractions(Fractions, Generic[T]):
         self._reductions[key] = found
         return found
 
+    def root_reduction(self, W: Expr, alpha: Expr, beta: Expr, k: int) -> Optional[tuple[Expr, Expr]]:
+        constants = self.constants
+        K = constants.domain
+        try:
+            w = self._ratio(W, self.s)
+            if not (len(w.denom) == 1 and K.is_one(w.denom[0])):
+                return None
+            a, b = constants.convert(alpha), constants.convert(beta)
+            D = dup_strip([a, b], K)
+            pole = K.neg(K.exquo(b, a))
+            if not K.is_zero(dup_eval(w.numer, pole, K)):
+                return None
+            N = dup_sub(dup_diff(w.numer, 1, K),
+                        dup_mul_ground(dup_div(w.numer, D, K)[0], K.mul(K.from_int(2 * k), a), K), K)
+            leading = dup_eval(N, pole, K)
+            quotient = dup_div(dup_sub(N, dup_strip([leading], K), K), D, K)[0]
+            inverse = K.invert(K.pow(a, k - 1))
+            rest = _Ratio(dup_mul_ground(quotient, inverse, K), dup_pow([K.one, K.neg(pole)], k - 1, K))
+            return (constants.expression(leading), self._remember(rest))
+        except _FAILURES:
+            self.failed = True
+            return None
+
     def _pole_reduction(self, W: Expr, alpha: Expr, beta: Expr, k: int) -> Optional[tuple[Expr, Expr]]:
         constants = self.constants
         K = constants.domain
@@ -1220,6 +1275,21 @@ class _TypedFractions(Fractions, Generic[T]):
             return [constants.expression(p) for p in constants.linear_roots(r.denom)]
         except _FAILURES:
             return []
+
+    def every_pole_of(self, R: Expr, x: Symbol) -> Optional[list[Expr]]:
+        constants = self.constants
+        K = constants.domain
+        try:
+            rest = self._ratio(R, x).denom
+            found: list[Expr] = []
+            if dup_degree(rest) >= 1:
+                for p in constants.linear_roots(rest):
+                    multiplicity, rest = _multiplicity(rest, p, K)
+                    if multiplicity:
+                        found.append(constants.expression(p))
+            return None if dup_degree(rest) >= 1 else found
+        except _FAILURES:
+            return None
 
     def cosine_parts(self, G: Expr, t: Symbol, points: Sequence[Expr]) -> Optional[CosineParts]:
         key = (G, t, tuple(points))
@@ -1486,6 +1556,15 @@ def _sign_on_interval(e: Expr, parameter: Symbol, lower: Optional[Fraction], upp
     if len(signs) > 1:
         return VARIES
     # at the roots inside: defined and not zero
+    exceptional.extend(_undefined_at(e, parameter, squares, inside))
+    return signs.pop()
+
+
+def _undefined_at(e: Expr, parameter: Symbol, squares: Sequence[tuple[Symbol, Expr]],
+                  inside: Sequence[tuple[Fraction, Fraction, list[Fraction]]]) -> list[Expr]:
+    """The points among the isolated roots ``inside`` at which ``e``
+    vanishes or is not defined."""
+    found: list[Expr] = []
     # (the reduced form u + v A may have poles of u and v there which
     # cancel: the value next to the root is that of a difference of
     # large numbers, trusted when two working precisions agree on it)
@@ -1494,8 +1573,36 @@ def _sign_on_interval(e: Expr, parameter: Symbol, lower: Optional[Fraction], upp
         again = _value_at(e, parameter, (a + b) / 2, squares, 8 * _SIGN_PRECISION)
         if value is None or again is None or abs(value) < _LEAST or abs(value) > 1 / _LEAST \
                 or abs(value - again) > 1e-9 * abs(value):
-            exceptional.append(_root_expression(factor_, a, b))
-    return signs.pop()
+            found.append(_root_expression(factor_, a, b))
+    return found
+
+
+def zeros_on_interval(e: Expr, parameter: Symbol, lower: Optional[Fraction], upper: Optional[Fraction],
+                      squares: Sequence[tuple[Symbol, Expr]]) -> Optional[list[Expr]]:
+    """The points of the open interval ``(lower, upper)`` at which ``e``
+    (as in :func:`sign_on_interval`, with the same parameters) vanishes
+    or is not defined; ``None`` when they are not found, or ``e`` is zero
+    everywhere.
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.integrals._ellipticfractions import zeros_on_interval
+    >>> r, A = Symbol('r'), Symbol('A')
+    >>> zeros_on_interval(A - 2, r, Fraction(0), None, [(A, 3*r**2 + 1)])
+    [1]
+    >>> zeros_on_interval(A + 2, r, Fraction(0), None, [(A, 3*r**2 + 1)])
+    []
+    """
+    if lower is not None and upper is not None and lower >= upper:
+        return None
+    try:
+        found = _critical_of(FunctionConstants(RationalConstants(), parameter), squares, e)
+    except _FAILURES:
+        return None
+    if found is None or found[0]:
+        return None
+    inside = _roots_inside(found[1], lower, upper)
+    return None if inside is None else _undefined_at(e, parameter, squares, inside)
 
 
 # ---------------------------------------------------------------------------

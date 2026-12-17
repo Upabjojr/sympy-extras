@@ -382,6 +382,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     f_ = to_expr(f)
     started = clock()
     open_cells: list[Boolean] = []
+    settled: list[Boolean] = []
     if conds not in ('piecewise', 'none'):
         raise ValueError("conds must be 'piecewise' or 'none', got %r" % (conds,))
     found: Optional[ConditionalValue]
@@ -390,7 +391,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         found = summable_integral(f_, x, a, b, summability, assumptions)
     else:
         found = conditional_integral(f_, x, a, b, assumptions, principal_value, finite_part, regularize,
-                                     open_cells)
+                                     open_cells, settled)
     if (found is None or found.value.has(nan)) and recognize:
         from .recognize import recognize_integral
         guessed = recognize_integral(f_, (x, a, b), assumptions)
@@ -445,7 +446,8 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         return defined_problem(_xr(f_, point), [x]) and not any(_xr(e, point).has(nan, zoo) for e in (a, b))
 
     return _with_open_cases(_exhausted_by_points(with_special_values(result, parameters, assumptions, at_point,
-                                                                     defined, condition_points=True),
+                                                                     defined, condition_points=True,
+                                                                     settled=settled),
                                                  assumptions), open_cells)
 
 
@@ -551,14 +553,17 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
                          principal_value: bool = False,
                          finite_part: bool = False,
                          regularize: bool = False,
-                         open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
+                         open_cells: Optional[list[Boolean]] = None,
+                         settled: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """The value of ``Integral(f, (x, a, b))`` with the condition on the
     parameters under which it holds, or ``None``.
 
     ``open_cells``, when a list is given, receives the cells of the
     case analysis on the real parameters in which the integral
     converges and no value was found, as conditions on the parameters
-    (:func:`definite_integral` names them in its cases).
+    (:func:`definite_integral` names them in its cases); ``settled`` the
+    conditions of the cases which leave out every isolated value of the
+    parameter at which their value is not defined.
 
     The methods of this package run under half of the time limit of the
     settings, so that the last method (the Meijer G-function theorems and
@@ -575,10 +580,11 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     """
     f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
     if not (principal_value or finite_part or regularize):
-        rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells)
+        rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells, settled)
         if rooted is not None:
             return rooted
-    found = _conditional_integral(f, x, a, b, assumptions, principal_value, finite_part, regularize, open_cells)
+    found = _conditional_integral(f, x, a, b, assumptions, principal_value, finite_part, regularize, open_cells,
+                                  settled)
     if (found is None or found.condition is not true) and (a.free_symbols or b.free_symbols) \
             and not (principal_value or finite_part or regularize) \
             and settings.numerical_checks and _real_bounds(a, b) and not _nested_complex_powers(f):
@@ -617,15 +623,16 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
         # is, in its real form under the assumptions (Abs(arg(a**(-2)))
         # <= 0 for a real a is a**(-2) > 0)
         condition = found.condition
-        settled = attempt(lambda: decide(condition, assumptions), 2.0, native=True)
-        if settled is not None:
-            found = ConditionalValue(found.value, settled)
+        real_condition = attempt(lambda: decide(condition, assumptions), 2.0, native=True)
+        if real_condition is not None:
+            found = ConditionalValue(found.value, real_condition)
     return found
 
 
 def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
                           principal_value: bool, finite_part: bool, regularize: bool,
-                          open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
+                          open_cells: Optional[list[Boolean]] = None,
+                          settled: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """:func:`conditional_integral` by the methods on the range as it
     is given, the equalities of the assumptions applied."""
     integrator = _Integrator(assumptions, principal_value=principal_value, finite_part=finite_part,
@@ -666,6 +673,8 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         if completed is not None:
             if open_cells is not None:
                 open_cells.extend(line.open_cells)
+            if settled is not None:
+                settled.extend(line.settled)
             return completed
         if line.diverges_everywhere():
             # the integral diverges in every cell of the line and at
@@ -1030,6 +1039,11 @@ class _ParameterCases(_Timed):
         self._slow: bool = False
         #: the candidates of Legendre's reduction which were given for a cell
         self._legendre: Final[list[Expr]] = []
+        #: the values of the reduction whose condition leaves out every
+        #: point at which they are not defined, and the conditions of
+        #: the cases which have them (:meth:`complete`)
+        self._settled_values: Final[list[Expr]] = []
+        self.settled: Final[list[Boolean]] = []
         #: the positive symbols of the real cube roots, by the cube they
         #: are the root of (one for the cells of the same sign: their
         #: reductions are the same computation under other relations)
@@ -1168,8 +1182,44 @@ class _ParameterCases(_Timed):
             state.pending[:] = [other for other in state.pending if other is not value]
         return verdict is True
 
+    def _check_points(self, state: _CellState) -> list[Expr]:
+        """The values of the parameter at which a value is compared with
+        the quadrature in a cell: its samples, moved next to them to
+        values at which the real root of the binomial cubic under the
+        root is a rational number, when there is one (a value in that
+        root is then a small number of a quadratic field: the numbers of
+        ``sqrt(t**3 - a)/(t + 2)**3`` over ``(1, oo)`` in the radicals of
+        ``7**(1/3)`` took more than its quadratures)."""
+        if state.cell.point is not None:
+            return state.points()
+        cubics = self._binomial_cubics()
+        if len(cubics) != 1:
+            return state.points()
+        ((lead, _, alpha, beta),) = cubics
+        bounds = [None if bound is None else _mpf(bound) for bound in (state.cell.lower, state.cell.upper)]
+        found: list[Expr] = []
+        for sample in state.cell.samples:
+            cube = -(alpha * sample + beta) / lead
+            moved: Expr = sample
+            if isinstance(cube, Rational):
+                size = float(Fraction(abs(cube.p), cube.q))**(1 / 3)
+                for denominator in (1, 2, 3, 4, 6, 8, 12, 16, 24):
+                    numerator = round(size * denominator)
+                    if numerator == 0:
+                        continue
+                    root = _rational(numerator if cube.p > 0 else -numerator, denominator)
+                    candidate = (-lead * root**3 - beta) / alpha
+                    at = _mpf(candidate)
+                    if at is not None and candidate not in found and candidate not in state.cell.samples \
+                            and abs(at - _mpf(sample)) <= (1 + abs(at)) / 4 \
+                            and (bounds[0] is None or at > bounds[0]) and (bounds[1] is None or at < bounds[1]):
+                        moved = candidate
+                        break
+            found.append(moved)
+        return found
+
     def _confirmed(self, state: _CellState, value: Expr) -> bool:
-        points = state.points()
+        points = self._check_points(state)
         known = state.checked(value)
         confirmed = 0
         for v in points:
@@ -1358,6 +1408,14 @@ class _ParameterCases(_Timed):
         if allowed > left:
             self._elsewhere += (allowed - left) * settings.time_scale
 
+    def _as_settled(self, reduced: ConditionalValue, value: Expr) -> Expr:
+        """``value``, noted when the points at which it is not defined are
+        those of the condition of ``reduced``."""
+        from .elliptic import SettledValue
+        if isinstance(reduced, SettledValue):
+            self._settled_values.append(value)
+        return value
+
     def _legendre_candidates(self, state: _CellState, cube_roots: bool) -> Iterator[Expr]:
         """The candidates of Legendre's reduction in a cell: of the
         integrand under the relations of the cell, and (``cube_roots``)
@@ -1375,12 +1433,12 @@ class _ParameterCases(_Timed):
         def plain() -> Optional[Expr]:
             reduced = elliptic_integral(self.f, self.x, self.a, self.b, within)
             if reduced is not None and reduced.condition is true:
-                return reduced.value
+                return self._as_settled(reduced, reduced.value)
             if reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
                 # a value which holds off isolated points of the cell (a
                 # pole of the integrand sent to infinity by the
                 # substitution of the reduction): no value at them
-                return Piecewise((reduced.value, reduced.condition))
+                return self._as_settled(reduced, Piecewise((reduced.value, reduced.condition)))
             return None
 
         value = self._reduction((state.index, 0), plain)
@@ -1519,14 +1577,14 @@ class _ParameterCases(_Timed):
             def at_the_root() -> Optional[Expr]:
                 reduced = elliptic_integral(g, self.x, self.a, self.b, bounds)
                 if reduced is not None and reduced.condition is true:
-                    return _xr(reduced.value, back)
+                    return self._as_settled(reduced, _xr(reduced.value, back))
                 if reduced is not None and all(isinstance(part, Ne) for part in And.make_args(reduced.condition)):
                     # (off isolated points of the cell, as above)
                     # (the points as values of the parameter: Ne(a, 10 - 6*sqrt(3)) for Ne((-a)**(1/3), -1 + sqrt(3)))
                     from sympy_extras.solvers.transcendental import parameter_condition
                     off = and_(*[parameter_condition(_xr_boolean(to_boolean(part), back))
                                  for part in And.make_args(reduced.condition)])
-                    return Piecewise((_xr(reduced.value, back), off))
+                    return self._as_settled(reduced, Piecewise((_xr(reduced.value, back), off)))
                 return None
 
             value = self._reduction((state.index, number + 1), at_the_root)
@@ -1808,6 +1866,8 @@ class _ParameterCases(_Timed):
             if self._settle(state, self._cut_candidates(state, cut)) or self._spent():
                 continue
             g = self._at(self.f, cut)
+            if first and self._settle(state, self._reduction_at_number(g)):
+                continue
             direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
             if direct is not None and direct.condition is true:
                 if first:
@@ -1848,6 +1908,7 @@ class _ParameterCases(_Timed):
         for value, indices in groups:
             condition = self._condition(indices)
             exceptional = self._exceptional_points(value)
+            known = any(value is other for other in self._settled_values)
             if exceptional:
                 # a value which holds off isolated points of its cells:
                 # the points leave the condition of the case and are
@@ -1863,11 +1924,26 @@ class _ParameterCases(_Timed):
                         self.open_cells.append(eq(self.p, point))
                     else:
                         pairs.append((at_point, eq(self.p, point)))
+            if known:
+                # (as it is, and as piecewise() writes it behind the
+                # cases of the points)
+                self.settled.extend([condition, self._condition(indices)])
             pairs.append((value, condition))
         if len(pairs) == 1:
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+    def _reduction_at_number(self, g: Expr) -> Iterator[Expr]:
+        """Legendre's reduction of the integrand ``g`` at a number of the
+        parameter: where it is the method of the cells, the others are
+        not tried before it (they spent most of the time of ``sqrt(t**3
+        - a)/(t + 2)**3`` over ``(1, oo)`` at the cuts ``-8`` and ``1``
+        and the two exceptional points, and found nothing)."""
+        from .elliptic import elliptic_integral
+        found = self._attempt(lambda: elliptic_integral(g, self.x, self.a, self.b))
+        if found is not None and found.condition is true:
+            yield found.value
 
     def _exceptional_points(self, value: Expr) -> list[Expr]:
         """The numbers ``c`` of a value which is the one branch of a
@@ -1941,23 +2017,30 @@ class _ParameterCases(_Timed):
         g = self._at(self.f, point)
         if g.has(nan, zoo):
             return None
-        self._grant(8)
-        direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
-        if direct is None or direct.condition is not true or is_unevaluated(direct.value):
-            return None
-        self._grant(16)
         located = self._singular_numbers(point)
         if located is None:
             return None
         closed, inside = located
-        value = direct.value
         nothing: dict[Symbol, Expr] = {}
 
-        def confirmed() -> bool:
+        def confirmed(value: Expr) -> bool:
             expected = _quadrature(g, self.x, self.a, self.b, inside, bool(closed))
             return expected is not None and _agrees(value, expected, nothing) is True
 
-        return value if self._attempt(confirmed) is True else None
+        def candidates() -> Iterator[Expr]:
+            if self._legendre_first():
+                self._grant(8)
+                yield from self._reduction_at_number(g)
+            self._grant(8)
+            direct = self._attempt(lambda: conditional_integral(g, self.x, self.a, self.b))
+            if direct is not None and direct.condition is true and not is_unevaluated(direct.value):
+                yield direct.value
+
+        for value in candidates():
+            self._grant(16)
+            if self._attempt(lambda: confirmed(value)) is True:
+                return value
+        return None
 
 
 def _rational_cube_root(q: Expr) -> Optional[Rational]:
@@ -2934,7 +3017,8 @@ def _monotone_cubic(P: Expr, x: Symbol, p: Symbol) -> Optional[tuple[Poly, Ratio
 
 
 def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
-                      open_cells: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
+                      open_cells: Optional[list[Boolean]] = None,
+                      settled: Optional[list[Boolean]] = None) -> Optional[ConditionalValue]:
     """``Integral(f, (x, a, b))`` for an ``f`` with the square root of a
     cubic ``P = A(x) + B*p`` in ``x`` which has one real root for every
     value of the one real parameter ``p`` (``A`` strictly monotone:
@@ -2953,7 +3037,9 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
     ``p``; ``None`` when there is no such cubic, the parameter has other
     assumptions than being real, or there is no value. ``open_cells``
     receives the cells of the line of the root in which the integral
-    converges and no value was found, as conditions on ``p``."""
+    converges and no value was found, as conditions on ``p``, and ``settled`` the
+    conditions of the cases which leave out every point at which their
+    value is not defined."""
     from sympy_extras.polys.cad.indexedroot import indexed_root
     parameters = (f.free_symbols | a.free_symbols | b.free_symbols) - {x}
     if len(parameters) != 1 or not settings.numerical_checks:
@@ -2998,7 +3084,8 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
     if g.has(p):
         g = g.subs(p, -A_r / B)
     inner_open: list[Boolean] = []
-    inner = conditional_integral(g, x, ends[0], ends[1], open_cells=inner_open)
+    inner_settled: list[Boolean] = []
+    inner = conditional_integral(g, x, ends[0], ends[1], open_cells=inner_open, settled=inner_settled)
     if inner is None:
         return None
     # r rel c for a rational c is a relation of p: A is monotone
@@ -3084,7 +3171,10 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
         if lower.free_symbols or upper.free_symbols or lower.has(IndexedRoot) or upper.has(IndexedRoot):
             return None
         which = [i for i, (_, condition) in enumerate(cases) if _xr_boolean(condition, values) is true]
-        if not which:
+        # (once for each case: the cells on the line of the root were
+        # checked at their samples, and what is checked here is the way
+        # back to the parameter)
+        if not which or confirmed[which[0]]:
             continue
         expected = _quadrature(_xr(f, values), x, lower, upper, [sample], True)
         if expected is None:
@@ -3117,6 +3207,8 @@ def _by_the_real_root(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpt
         cases.append((isolated.value, eq(p, at_p)))
     if open_cells is not None:
         open_cells.extend(on_parameter(condition) for condition in inner_open)
+    if settled is not None:
+        settled.extend(on_parameter(condition) for condition in inner_settled)
     if len(cases) == 1:
         return ConditionalValue(cases[0][0], cases[0][1])
     return ConditionalValue(Piecewise(*cases), or_(*[condition for _, condition in cases]))
@@ -3816,6 +3908,31 @@ def _mpf(e: Expr) -> Optional[mpmath.mpf]:
         return None if value is None else mpmath.mpf(mpmath.re(value))
 
 
+def _gauss_legendre(f: _Numeric, points: Sequence[mpmath.mpf]) -> mpmath.mpc:
+    """The Gauss-Legendre rule between the ``points`` (finite but for the
+    first and the last) in variables ``v`` of ``(0, 1)`` in which an
+    integrand with half-integer powers at the points and at infinity is
+    analytic: ``x = p + (q - p) v**2 (3 - 2 v)`` on a finite piece, ``x =
+    c + 1/(1 - v**2)**2 - 1`` on ``(c, oo)``. (The rule in ``x``, and in
+    mpmath's own variable at infinity, was off by a hundredth for
+    ``sqrt(x**3 - a)/(x + 2)**3`` over ``(101, oo)``, after four hundred
+    values of the integrand.)"""
+    total = mpmath.mpc(0)
+    for p, q in zip(points[:-1], points[1:]):
+        if mpmath.isfinite(p) and mpmath.isfinite(q):
+            def piece(v: mpmath.mpf) -> mpmath.mpc:
+                return 6 * v * (1 - v) * (q - p) * f(p + (q - p) * v**2 * (3 - 2 * v))
+        else:
+            # (x from c to oo, or from -oo to c)
+            start, sign = (p, 1) if mpmath.isfinite(p) else (q, -1)
+
+            def piece(v: mpmath.mpf) -> mpmath.mpc:
+                w = 1 - v**2
+                return 4 * v / w**3 * f(start + sign * (1 / w**2 - 1))
+        total += mpmath.quad(piece, [0, 1], method='gauss-legendre', maxdegree=5)
+    return total
+
+
 def _quadrature(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr] = (),
                 integrable: bool = False) -> Optional[complex]:
     """:func:`_quadrature_at_rest` with the precision of mpmath kept from
@@ -3899,11 +4016,16 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     try:
         with working_digits(20):
             first = mpmath.quad(finite, points, method='tanh-sinh', error=True)
+            third = _gauss_legendre(finite, points)
+            # two rules of different kinds which agree to ten digits,
+            # the first with such an error too, need no other one: a
+            # smooth integrand, most of the work being in the second
+            least = mpmath.mpf('1e-10') * (1 + abs(first[0]))
+            settled = bool(abs(first[0] - third) <= least and first[1] <= least)
             # the same rule on a finer subdivision: an endpoint singularity
             # (a logarithm, a fractional power) which the Gauss-Legendre
             # rule cannot resolve is confirmed this way
-            second = mpmath.quad(finite, finer, method='tanh-sinh', error=True)
-            third = mpmath.quad(finite, points, method='gauss-legendre', error=True)
+            second = first if settled else mpmath.quad(finite, finer, method='tanh-sinh', error=True)
     except (ValueError, TypeError, ZeroDivisionError, OverflowError, NameError, AttributeError,
             NotImplementedError, mpmath.libmp.NoConvergence):
         return None
@@ -3913,7 +4035,7 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
                 and not (abs(u) > 10**10 and not (mpmath.isfinite(lo) and mpmath.isfinite(hi))):
             return None
     v1, e1 = complex(first[0]), float(abs(first[1]))
-    v2, v3 = complex(second[0]), complex(third[0])
+    v2, v3 = complex(second[0]), complex(third)
     if not (cmath.isfinite(v1) and cmath.isfinite(v2)):
         return None
     scale = 1 + max(abs(v1), abs(v2))
