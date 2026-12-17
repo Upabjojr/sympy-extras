@@ -8,10 +8,11 @@ from math import floor, isqrt
 
 import sympy
 
-from sympy_extras.core import Symbol
-from sympy_extras.polys.cad.samplepoints import (SamplePoint, Specialization, _join, _order, _real_roots_over,
-    _sign_in_field, compare_real, floor_scaled, rational_above, rational_below, rational_between,
+from sympy_extras.core import Rational, Symbol
+from sympy_extras.polys.cad.samplepoints import (SamplePoint, Specialization, _field_of, _join, _norm_of_monic, _order,
+    _real_roots_over, _sign_in_field, compare_real, floor_scaled, rational_above, rational_below, rational_between,
     rational_real_roots, real_roots_of, simplest_between)
+from sympy_extras.polys.factortools import dup_ext_norm
 from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras.polys.polytools import Poly
 
@@ -150,3 +151,28 @@ def test_real_roots_over_against_sympy() -> None:
         distinct = [v for i, v in enumerate(numeric) if i == 0 or abs(v - numeric[i - 1]) > 1e-12]
         assert [round(float(r), 9) for r, _ in found] == [round(v, 9) for v in distinct], f
     assert _real_roots_over(theta, K, [K.one, K.zero, K.one]) == []
+
+
+def test_a_root_over_the_field_of_the_point() -> None:
+    # the resultant of the minimal polynomials (of degree 5 and 20 for a root of a quartic over a field of
+    # degree 5) has the degree of the field squared: the sample point took minutes. The root itself is a
+    # primitive element, or its sum with a multiple of theta is
+    theta = real_roots_of([1, 0, 0, 0, -1, -1])[0]
+    K = _field_of(theta)
+    point = SamplePoint().extend(theta)
+    for f, degree in ((y**4 - x*y - 1, 20), (y**2 - x - 1, 10), ((y**2 - 2)*(y - x), 10), ((y**2 - 2)*(y - x**2), 10)):
+        roots = point.real_roots(f, [x, y])
+        assert roots
+        for r in roots:
+            extended = point.extend(r)
+            assert extended.sign(f, [x, y]) == 0 and extended.sign(x**5 - x - 1, [x, y]) == 0
+            # (theta and its square are in the field)
+            assert extended.degree == (5 if r.minpoly != [1, 0, -2] and r.degree == 5 else degree)
+            # the coordinates are the numbers themselves, not conjugates of them
+            for i, value in enumerate((theta, r)):
+                low, high = Fraction(float(value)) - Fraction(1, 10**9), Fraction(float(value)) + Fraction(1, 10**9)
+                assert extended.sign([x, y][i] - Rational(low.numerator, low.denominator), [x, y]) == 1
+                assert extended.sign([x, y][i] - Rational(high.numerator, high.denominator), [x, y]) == -1
+    # the norm of a polynomial over the field, against the resultant
+    for g in ([K.one, K.alpha, K.from_int(-3)], [K.one, K.mul(K.alpha, K.alpha)], [K.one, K.zero, K.alpha, K.one]):
+        assert _norm_of_monic(g, K) == dup_ext_norm(g, K)

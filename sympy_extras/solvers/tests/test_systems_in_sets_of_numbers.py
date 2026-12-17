@@ -1,0 +1,138 @@
+"""Systems of inequalities in several unknowns which are integers, positive,
+... by their flags, by a statement or by the domain.
+
+The solutions are compared with the relations at each point of a grid of
+rational numbers: a point is a solution when the relations hold and the
+coordinates have the flags."""
+from __future__ import annotations
+
+from fractions import Fraction
+from itertools import product
+from typing import Callable, Sequence
+
+from sympy_extras.assumptions.solve import solve
+from sympy_extras.core import Eq, Integer, Ne, Symbol
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.logic import BooleanFalse, BooleanTrue, to_boolean
+from sympy_extras.sets import Integers, Naturals, Reals
+from sympy_extras.sets.conditionset import ConditionSet, _asked_of_numbers
+from sympy_extras.sets.fancysets import ImageSet
+from sympy_extras.sets.sets import Contains, EmptySetClass, PointSet, ProductSet, Set, Union
+from sympy_extras.solvers.tests._grid import rational
+
+m, n = Symbol('m', integer=True), Symbol('n', integer=True)
+p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+x, y, r = Symbol('x'), Symbol('y'), Symbol('r')
+HALVES = [Fraction(i, 2) for i in range(-7, 8)]
+
+Point = tuple[Fraction, Fraction]
+
+
+def _is_member(found: Set, point: Point) -> bool:
+    """Whether a point with rational coordinates is in a set of points."""
+    if isinstance(found, EmptySetClass):
+        return False
+    if isinstance(found, Union):
+        return any(_is_member(part, point) for part in found.args if isinstance(part, Set))
+    values = [rational(v) for v in point]
+    if isinstance(found, PointSet):
+        return any(list(element.args) == values for element in found.points)
+    if isinstance(found, ProductSet):
+        inside = [to_boolean(s.contains(v)) for s, v in zip(found.sets, values)]
+        assert all(isinstance(c, (BooleanTrue, BooleanFalse)) for c in inside), (found, point)
+        return all(isinstance(c, BooleanTrue) for c in inside)
+    if isinstance(found, ImageSet):
+        (t,) = found.variables
+        return any(list(found.image._xreplace_evaluated({t: Integer(i)}).args) == values for i in range(-20, 21))
+    assert isinstance(found, ConditionSet), found
+    # (outside the base set the condition may divide by zero: the base comes first)
+    if not _is_member(found.base_set, point):
+        return False
+    rule: dict[Basic, Basic] = {u: v for u, v in zip(found.symbols, values)}
+    holds = _asked_of_numbers(to_boolean(found.condition._xreplace_evaluated(rule)))
+    assert isinstance(holds, (BooleanTrue, BooleanFalse)), (found, point, holds)
+    return isinstance(holds, BooleanTrue)
+
+
+def _check(found: Set, holds: Callable[[Fraction, Fraction], bool]) -> None:
+    for point in product(HALVES, HALVES):
+        assert _is_member(found, point) is holds(*point), (found, point)
+
+
+def _check_parameter(found: Set, holds: Callable[[Fraction, Fraction, Fraction], bool],
+                     values: Sequence[Fraction]) -> None:
+    for value in values:
+        at_value = found.subs(r, rational(value))
+        assert isinstance(at_value, Set)
+        for point in product(HALVES, HALVES):
+            assert _is_member(at_value, point) is holds(point[0], point[1], value), (found, value, point)
+
+
+def _integer(*values: Fraction) -> bool:
+    return all(v.denominator == 1 for v in values)
+
+
+def test_the_flags_of_the_unknowns_of_a_system_of_inequalities() -> None:
+    # all the real points, with negative numbers for positive unknowns: the flags were not read
+    _check(solve([m**2 + n**2 < 5, m > n], [m, n]), lambda s, t: _integer(s, t) and s**2 + t**2 < 5 and s > t)
+    _check(solve([p + q < 2], [p, q]), lambda s, t: s > 0 and t > 0 and s + t < 2)
+    _check(solve([m > p], [m, p]), lambda s, t: _integer(s) and s > t > 0)
+    _check(solve([Ne(m, n)], [m, n]), lambda s, t: _integer(s, t) and s != t)
+    k, e = Symbol('k', integer=True, positive=True), Symbol('e', even=True)
+    _check(solve([k + e < 3, e > -3], [k, e]),
+           lambda s, t: _integer(s, t/2) and s > 0 and t > -3 and s + t < 3)
+    u = Symbol('u', prime=True)
+    _check(solve([u + m < 5, m > 0], [u, m]), lambda s, t: _integer(s, t) and s in (2, 3) and t > 0 and s + t < 5)
+
+
+def test_the_flags_beside_a_parameter() -> None:
+    values = [Fraction(i, 2) for i in (-3, 0, 1, 2, 5)]
+    for cases in (False, True):
+        _check_parameter(solve([p + q < r], [p, q], r > -10, Reals, cases),
+                         lambda s, t, v: s > 0 and t > 0 and s + t < v, values)
+        _check_parameter(solve([m + n < r, m > 0, n > -2], [m, n], Contains(r, Reals), cases=cases),
+                         lambda s, t, v: _integer(s, t) and s > 0 and t > -2 and s + t < v, values)
+        _check_parameter(solve([m**2 <= r, Eq(n, 2*m)], [m, n], Contains(r, Reals), cases=cases),
+                         lambda s, t, v: _integer(s, t) and s**2 <= v and t == 2*s, values)
+        # (a statement on the parameter which is no relation)
+        _check_parameter(solve([x + y < r, x > 0, y > 0], [x, y], Contains(r, Integers), Reals, cases),
+                         lambda s, t, v: s > 0 and t > 0 and s + t < v, [Fraction(v) for v in (-1, 0, 1, 3)])
+
+
+def test_isolated_points_beside_a_parameter() -> None:
+    values = [Fraction(i) for i in (-1, 0, 1, 2, 4)]
+    for cases in (False, True):
+        _check_parameter(solve([Eq(m**2, r), Eq(n, m - 1)], [m, n], Contains(r, Reals), cases=cases),
+                         lambda s, t, v: _integer(s, t) and s**2 == v and t == s - 1, values)
+        _check_parameter(solve([Eq(p**2, r), Eq(q, 3 - p)], [p, q], Contains(r, Reals), cases=cases),
+                         lambda s, t, v: s > 0 and t > 0 and s**2 == v and t == 3 - s, values + [Fraction(9)])
+
+
+def test_the_domain_and_statements() -> None:
+    # NotImplementedError
+    relations = [x + y < 4, x > 0, y > 0]
+    _check(solve(relations, [x, y], domain=Integers),
+           lambda s, t: _integer(s, t) and s > 0 and t > 0 and s + t < 4)
+    _check(solve(relations, [x, y], Contains(x, Integers), domain=Reals),
+           lambda s, t: _integer(s) and s > 0 and t > 0 and s + t < 4)
+    _check(solve([x + y < 4], [x, y], domain=Naturals),
+           lambda s, t: _integer(s, t) and s > 0 and t > 0 and s + t < 4)
+
+
+def test_infinitely_many_solutions_of_equations() -> None:
+    # the whole circle and the whole hyperbola for integers, negative q for a positive q
+    _check(solve([Eq(m**2 + n**2, 5)], [m, n]), lambda s, t: _integer(s, t) and s**2 + t**2 == 5)
+    _check(solve([Eq(m*n, 3)], [m, n]), lambda s, t: _integer(s, t) and s*t == 3)
+    _check(solve([Eq(p + q, 2)], [p, q]), lambda s, t: s > 0 and t > 0 and s + t == 2)
+    # every integer k for a positive k
+    k, e = Symbol('k', integer=True, positive=True), Symbol('e', even=True)
+    _check(solve([Eq(k + e, 3)], [k, e]), lambda s, t: _integer(s, t/2) and s > 0 and s + t == 3)
+
+
+def test_the_names_of_the_unknowns_are_not_mixed_up() -> None:
+    # a parameter with the name of an unknown
+    other = Symbol('m')
+    found = solve([m + n < other, m > 0, n > 0], [m, n], domain=Reals)
+    at_four = found.subs(other, 4)
+    assert isinstance(at_four, Set)
+    _check(at_four, lambda s, t: _integer(s, t) and s > 0 and t > 0 and s + t < 4)

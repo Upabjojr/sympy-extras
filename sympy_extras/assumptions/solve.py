@@ -1388,6 +1388,8 @@ def _by_decomposition(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts) 
     limit = None if settings.timeout is None else settings.timeout/DECOMPOSITION_SHARE
     cases = attempt(lambda: cylindrical_cases(together, parameters, [x]), limit, native=True)
     if cases is None:
+        cases = _with_statements_at_the_roots(formula, on_x, x, facts, limit)
+    if cases is None:
         return None
     silent = _silent_on(facts, set(parameters), x)
     pieces: list[Set] = []
@@ -1400,6 +1402,46 @@ def _by_decomposition(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts) 
             if truth is not False:
                 pieces.append(members if truth is True else condition_set(x, part, members))
     return union(*pieces) if pieces else EmptySet
+
+
+def _with_statements_at_the_roots(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts,
+                                  limit: Optional[float]) -> Optional[list[tuple[Boolean, Set]]]:
+    """The cases of an equation without the statements on the unknown,
+    whose decomposition is much smaller (0.3 s instead of minutes for
+    ``x**3 + (a + 1)*x**2 + (b**2 + 1)*x - 3 = 0`` under ``x <= b``: the
+    resultant with ``x - b`` is one more curve among the parameters), each
+    root under the condition that it satisfies the statements: an
+    inequality of an indexed root, which is decided at each value of the
+    parameters. (Cardano's formulas came under conditions on real and
+    imaginary parts which were not decided at ``a = 1``, ``b = -1/4``.)
+    ``None`` when there are no statements, when the solutions are not
+    finitely many for some values of the parameters, or where this takes
+    more than ``limit``."""
+    from sympy_extras.polys.cad.cylindrical import cylindrical_cases
+    alone, statements = to_polynomial(formula, facts.real | {x}), to_polynomial(on_x, facts.real | {x})
+    if alone is None or statements is None or isinstance(statements, (BooleanTrue, BooleanFalse)) \
+            or x not in alone.free_symbols:
+        return None
+    parameters = _sorted_symbols(alone.free_symbols - {x})
+    if not parameters:
+        return None
+    found = attempt(lambda: cylindrical_cases(alone, parameters, [x]), limit, native=True)
+    if found is None:
+        return None
+    cases: list[tuple[Boolean, Set]] = []
+    for condition, members in found:
+        if not isinstance(members, FiniteSet):
+            return None
+        for e in members.elements:
+            at_root = to_boolean(statements._xreplace_evaluated({x: e}))
+            cases.extend((both, finite_set(e)) for both in (and_(part, at_root) for part in _alternatives(condition))
+                         if both is not false)
+    return cases
+
+
+def _alternatives(condition: Boolean) -> list[Boolean]:
+    from sympy_extras.solvers.transcendental import alternatives
+    return alternatives(condition)
 
 
 def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]) -> Set:
@@ -1753,7 +1795,8 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     dom = _domain_set(facts, symbols, domain)
     real = dom.is_subset(Reals) is True
     if not equations:
-        region = _cylindrical(equations, conditions, symbols, facts) if real and dom == Reals else None
+        region = _cylindrical(equations, conditions, symbols, facts) \
+            if isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS) else None
         if region is None:
             raise NotImplementedError("systems of inequalities in several unknowns are solved over the reals "
                                       "(domain=S.Reals, or real unknowns), for polynomial relations with "
@@ -1803,12 +1846,13 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
                 solutions, families = split
             else:
                 # a refuted answer is not returned: the system as it is
-                return condition_set(Tuple(*symbols), and_(condition, *[eq(e, 0) for e in equations]),
-                                     product_set(*[dom] * len(symbols)))
+                numbers = _Numbers(symbols, conditions + [eq(e, 0) for e in equations], facts)
+                return condition_set(Tuple(*numbers.names), numbers.condition, product_set(*[dom] * len(symbols)))
     if isinstance(solutions, EmptySetClass) and not isinstance(families, EmptySetClass):
         return families
     if not isinstance(solutions, PointSet):
-        return condition_set(Tuple(*symbols), condition, solutions) if condition is not true else solutions
+        numbers = _Numbers(symbols, conditions, facts)
+        return condition_set(Tuple(*numbers.names), numbers.condition, solutions)
     kept: list[Tuple] = []
     undecided: list[Tuple] = []
     for point in solutions.points:
@@ -2075,15 +2119,24 @@ def _parametric(statements: Sequence[Boolean], symbols: Sequence[Symbol], facts:
     unknown: Basic = symbols[0] if len(symbols) == 1 else Tuple(*symbols)
     dom = _domain_set(facts, symbols, domain)
     pieces: list[Set] = []
-    if dom == Reals:
-        system = and_(*relations, *[c for c in hypotheses if c.free_symbols <= set(parameters) | set(symbols)])
+    if dom == Reals or len(symbols) > 1 and isinstance(dom, _SETS_OF_NUMBERS) \
+            and not any(isinstance(c, Eq) for c in relations):
+        system = and_(*relations, *[c for c in hypotheses if c.free_symbols <= set(parameters) | set(symbols)
+                                    and not _is_membership(c, parameters)])
+        numbers: Optional[_Numbers] = None
+        names = list(symbols)
+        if len(symbols) > 1:
+            numbers = _Numbers(symbols, conjuncts(system), facts)
+            if not numbers.known:
+                return None
+            names, system = numbers.names, numbers.relations
+            unknown = Tuple(*names)
         from sympy_extras.polys.cad.cylindrical import cylindrical_cases
-        discussed = attempt(lambda: cylindrical_cases(system, parameters, list(symbols)), settings.timeout,
-                            native=True)
+        discussed = attempt(lambda: cylindrical_cases(system, parameters, names), settings.timeout, native=True)
         if discussed is None:
             return None
         for condition, found in discussed:
-            pieces.append(_under(unknown, condition, found, facts))
+            pieces.append(_under(unknown, condition, found if numbers is None else numbers.met_with(found), facts))
         return union(*pieces) if pieces else EmptySet
     if not isinstance(dom, ComplexesClass) or not all(isinstance(c, (Eq, Ne)) for c in relations):
         return None
@@ -2129,23 +2182,29 @@ def _cylindrical(equations: Sequence[Expr], conditions: Sequence[Boolean], symbo
     isolated points, and a condition set which bounds the first unknown by
     numbers, the second by functions of the first, and so on. The
     parameters come before the unknowns, with what the assumptions say of
-    them, and the condition bounds them first. ``None`` when the system is
+    them, and the condition bounds them first. The unknowns which are
+    integers, positive, ... by their flags or by a statement are so in the
+    solutions (:class:`_Numbers`). ``None`` when the system is
     not of this kind or the decomposition does not end in time."""
     from sympy_extras.polys.cad.cylindrical import cylindrical_formula, cylindrical_set
-    system = and_(*[c for c in conditions if _informative(c)], *[eq(e, 0) for e in equations])
-    parameters = _sorted_symbols(system.free_symbols - set(symbols))
-    hypotheses = [c for c in facts.conjuncts
-                  if _informative(c) and c.free_symbols and c.free_symbols <= set(parameters)]
+    numbers = _Numbers(symbols, [*[c for c in conditions if _informative(c)], *[eq(e, 0) for e in equations]], facts)
+    if not numbers.known:
+        return None
+    system, names = numbers.relations, numbers.names
+    parameters = _sorted_symbols(system.free_symbols - set(names))
+    hypotheses = [c for c in facts.conjuncts if _informative(c) and c.free_symbols
+                  and c.free_symbols <= set(parameters) and not _is_membership(c, parameters)]
 
     def decompose() -> Set:
         if not parameters:
-            return cylindrical_set(system, list(symbols))
-        formula = cylindrical_formula(and_(system, *hypotheses), parameters + list(symbols))
+            return cylindrical_set(system, names)
+        formula = cylindrical_formula(and_(system, *hypotheses), parameters + names)
         if formula == false:
             return EmptySet
-        return condition_set(Tuple(*symbols), formula, product_set(*[Reals] * len(symbols)))
+        return condition_set(Tuple(*names), formula, product_set(*[Reals] * len(names)))
 
-    return attempt(decompose, settings.timeout, native=True)
+    found = attempt(decompose, settings.timeout, native=True)
+    return None if found is None else numbers.met_with(found)
 
 
 def _refuted(solutions: PointSet, equations: Sequence[Expr], symbols: Sequence[Symbol]) -> bool:
@@ -2240,17 +2299,19 @@ def _integer_linear_system(equations: Sequence[Expr], conditions: Sequence[Boole
     if general is None:
         return EmptySet
     values, parameters = general
-    # the memberships in the integers are satisfied by construction
-    condition = and_(*[c for c in conditions
-                       if not (isinstance(c, Contains) and c.args[1] == Integers and c.args[0] in symbols)])
+    # the memberships in the integers are satisfied by construction, the signs and the other flags of the
+    # unknowns are not (k + m = 3 for a positive integer k had every integer k)
+    numbers = _Numbers(symbols, conditions, facts)
+    names = numbers.names
+    condition = and_(numbers.relations, *numbers.others)
     if not parameters:
         point = Tuple(*values)
-        holds = _holds_at(condition, {s: v for s, v in zip(symbols, values)}, facts)
+        holds = _holds_at(condition, {s: v for s, v in zip(names, values)}, facts)
         if holds is False:
             return EmptySet
         if holds is True:
             return point_set(point)
-        return condition_set(Tuple(*symbols), condition, point_set(point))
+        return condition_set(Tuple(*names), condition, point_set(point))
     nonnegative = all(_evaluate(s >= 0, facts) is True for s in symbols)
     if nonnegative:
         A, b = system
@@ -2260,13 +2321,13 @@ def _integer_linear_system(equations: Sequence[Expr], conditions: Sequence[Boole
             particular, homogeneous = [], [[0]]
         if not homogeneous:
             points = [Tuple(*[Integer(c) for c in p]) for p in particular]
-            kept = [p for p in points if _holds_at(condition, {s: v for s, v in zip(symbols, p.args)}, facts) is not False]
+            kept = [p for p in points if _holds_at(condition, {s: v for s, v in zip(names, p.args)}, facts) is not False]
             return point_set(*kept) if kept else EmptySet
     solutions = image_set(Tuple(*parameters), Tuple(*values),
                           product_set(*[Integers] * len(parameters)) if len(parameters) > 1 else Integers)
     if condition is true:
         return solutions
-    return condition_set(Tuple(*symbols), condition, solutions)
+    return condition_set(Tuple(*names), condition, solutions)
 
 
 def solve(equations: Union[Statement, Sequence[Statement]],
@@ -2380,6 +2441,11 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     the second one by functions of the first, and so on. The parameters
     of the system are bounded before the unknowns, within what the
     assumptions say of them.
+    The unknowns which are integers, positive, ... by their flags, by a
+    statement or by the domain are so in the solutions:
+    ``ConditionSet((m, n), (m > 0) & (n > 0) & (m < 4) & (n < 4 - m),
+    ProductSet(Integers, Integers))`` for ``m + n < 4`` with positive
+    integers.
 
     Examples
     ========
@@ -2518,6 +2584,120 @@ def _is_higher_binomial(formula: Eq, x: Symbol) -> bool:
         and len(set(coefficients) - {0}) == 1
 
 
+def _is_membership(c: Boolean, symbols: Sequence[Symbol]) -> bool:
+    """Whether a statement is the membership of one of the symbols in a
+    set of numbers (``Integers``, ...)."""
+    return isinstance(c, Contains) and c.args[0] in symbols and isinstance(c.args[1], _SETS_OF_NUMBERS)
+
+
+def _statements_of_flags(flags: dict[str, bool],
+                         unknown: Symbol) -> Optional[tuple[list[Boolean], list[Set], list[Boolean]]]:
+    """What the flags of a real unknown say of the symbol ``unknown``,
+    which has none: the signs (inequalities with zero), the sets of
+    numbers it is in, and the other statements (``Contains(x/2,
+    Integers)``, ``Q.prime(x)``). ``None`` when a flag is no statement."""
+    number = Dummy(unknown.name, real=True)
+    signs: list[Boolean] = []
+    sets: list[Set] = []
+    others: list[Boolean] = []
+    for name in sorted(flags):
+        statement = _flag_statement(number, name, flags[name])
+        if statement is None:
+            return None
+        for c in conjuncts(to_boolean(statement._xreplace_evaluated({number: unknown}))):
+            if c is true:
+                continue
+            if isinstance(c, (Gt, Ge, Lt, Le, Ne)):
+                signs.append(c)
+            elif isinstance(c, Contains) and c.args[0] == unknown and isinstance(c.args[1], Set):
+                sets.append(c.args[1])
+            else:
+                others.append(c)
+    return signs, sets, others
+
+
+class _Numbers:
+    """The unknowns of a system which are integers, rational numbers,
+    positive, ... by their flags, by a statement or by the domain.
+
+    A relation forgets a flag: ``p > 0`` is true of a positive symbol, and
+    the solutions of ``p + q < 1`` for positive ``p`` and ``q`` were
+    ``q < 1 - p`` over all the real numbers, those of ``m + n < 4`` for
+    integers all the real points. The relations are written on ``names``,
+    symbols without the flags, with the signs which the flags state, and
+    the solutions are met with the sets of numbers. ``known`` is ``False``
+    when a flag is no statement on a real number."""
+
+    def __init__(self, symbols: Sequence[Symbol], conditions: Sequence[Boolean], facts: Facts) -> None:
+        present = set(symbols).union(*[c.free_symbols for c in conditions])
+        self.names: Final[list[Symbol]] = []
+        self.known: bool = True
+        #: the statements of the flags which are neither signs nor memberships
+        self.others: Final[list[Boolean]] = []
+        #: the memberships said by statements and by the domain, and the set of numbers of each unknown
+        self.stated: Final[list[Boolean]] = []
+        self.sets: Final[list[Set]] = []
+        signs: list[Boolean] = []
+        memberships: list[Boolean] = []
+        rule: dict[Basic, Basic] = {}
+        for x in symbols:
+            flags = {name: value for name, value in _independent_flags(x).items()
+                     if name not in ('real', 'extended_real')} if x.is_real is True else {}
+            name = Symbol(x.name) if flags else x
+            while any(s.name == name.name for s in present if s != x) or name in self.names:
+                # (the decomposition takes two symbols of one name for one: m + n < m' for an integer m and
+                # a parameter m' was n < 0)
+                name = Symbol(name.name + '_')
+            if name != x:
+                rule[x] = name
+            found = _statements_of_flags(flags, name)
+            if found is None:
+                self.known = False
+                found = ([], [], [])
+            signs.extend(found[0])
+            self.others.extend(found[2])
+            region: Set = Reals
+            for s in found[1]:
+                region = s if isinstance(region, RealsClass) else _intersect(region, s)
+            stated = [c.args[1] for c in facts.conjuncts if _is_membership(c, [x])]
+            for member_of in stated:
+                if not isinstance(member_of, Set):
+                    continue
+                self.stated.append(Contains(name, member_of))
+                region = member_of if isinstance(region, RealsClass) else _intersect(region, member_of)
+                if isinstance(member_of, NaturalsClass):
+                    signs.append(name > 0)
+                elif isinstance(member_of, Naturals0Class):
+                    signs.append(name >= 0)
+            if not isinstance(region, RealsClass):
+                memberships.append(Contains(name, region))
+            self.names.append(name)
+            self.sets.append(region)
+        #: the conditions and the signs, without the memberships in the sets of numbers
+        self.relations: Final[Boolean] = and_(*[to_boolean(c._xreplace_evaluated(rule)) if rule else c
+                                                for c in conditions if _informative(c) and not _is_membership(c, symbols)],
+                                              *signs)
+        #: all that is known of the unknowns
+        self.condition: Final[Boolean] = and_(self.relations, *memberships, *self.others)
+
+    def met_with(self, solutions: Set) -> Set:
+        """The solutions of the ``relations`` over the reals at which the
+        unknowns are in their sets of numbers. The flags are asked of the
+        isolated points afterwards (:func:`_respecting_flags`)."""
+        if isinstance(solutions, SetUnion):
+            return union(*[self.met_with(_as_set(part)) for part in solutions.sets])
+        if isinstance(solutions, PointSet):
+            return condition_set(Tuple(*self.names), and_(*self.stated), solutions)
+        if isinstance(solutions, ConditionSet) and isinstance(solutions.base_set, PointSet):
+            return condition_set(solutions.sym, and_(solutions.condition, *self.stated), solutions.base_set)
+        if isinstance(solutions, ConditionSet):
+            return condition_set(solutions.sym, and_(solutions.condition, *self.others), product_set(*self.sets))
+        if isinstance(solutions, EmptySetClass):
+            return solutions
+        # the whole space
+        return condition_set(Tuple(*self.names), and_(*self.others), product_set(*self.sets))
+
+
 def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, cases: bool) -> Optional[Set]:
     """The solutions of a formula with an inequality or an inequation in
     an unknown which is an integer, a rational number, positive, ... by
@@ -2552,23 +2732,12 @@ def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, c
         if x.is_real is not False else {}
     if not memberships and not flags:
         return None
-    unknown, number = Dummy(x.name), Dummy(x.name, real=True)
-    sets: list[Set] = [c.args[1] for c in memberships if isinstance(c.args[1], Set)]
-    signs: list[Boolean] = []
-    others: list[Boolean] = []
-    for name in sorted(flags):
-        statement = _flag_statement(number, name, flags[name])
-        if statement is None:
-            return None
-        for c in conjuncts(to_boolean(statement._xreplace_evaluated({number: unknown}))):
-            if c is true:
-                continue
-            if isinstance(c, (Gt, Ge, Lt, Le, Ne)):
-                signs.append(c)
-            elif isinstance(c, Contains) and c.args[0] == unknown and isinstance(c.args[1], Set):
-                sets.append(c.args[1])
-            else:
-                others.append(c)
+    unknown = Dummy(x.name)
+    stated = _statements_of_flags(flags, unknown)
+    if stated is None:
+        return None
+    signs, of_flags, others = stated
+    sets: list[Set] = [c.args[1] for c in memberships if isinstance(c.args[1], Set)] + of_flags
     rule: dict[Basic, Basic] = {x: unknown}
     # (the membership in the reals is the domain of what follows: at the stand-in it is (-oo < x) & (x < oo),
     # which the decomposition refused)
