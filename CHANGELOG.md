@@ -20,7 +20,8 @@ remove public functions. Breaking changes are listed here when they happen.
   case 0 at a value of a parameter at which the integrand vanishes.
   **Fixed, a wrong value**: `(a - 1)/((t - a)*(t - b))` over `(0, 1)` had
   the case 0 at `b = 0`, where the integral diverges.
-  `expand_func(lerchphi(z, 1, a))` at `z = -1, I, -I` was `nan`.
+  `expand_func(lerchphi(z, 1, a))` at `z = -1, I, -I` was `nan`, and
+  `polys.polyroots.roots` of the zero polynomial an `IndexError`.
 
 - Rust core: `matrices::svd` follows the Python decomposition of matrices
   with symbols of **any generic rank** (eigenprojections as polynomials of

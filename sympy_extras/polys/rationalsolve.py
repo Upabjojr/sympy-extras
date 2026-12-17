@@ -194,10 +194,13 @@ def _solve_as_poly(f: Expr, x: Symbol) -> Optional[Solutions]:
     from sympy_extras.core.function import expand_complex
     from sympy_extras.polys.polyerrors import BasePolynomialError
     from sympy_extras.polys.polyroots import roots
-    from sympy_extras.polys.polytools import degree
+    from sympy_extras.polys.polytools import Poly, degree
     if not f.is_polynomial(x):
         return None
     try:
+        if Poly(f, x).is_zero:
+            # (every number is a solution, not none: the set is not finite)
+            return None
         n = degree(f, x)
         if (f.free_symbols - {x}) and n > 2:
             # Cardano's and Ferrari's formulas over SymPy's domain EX (not
