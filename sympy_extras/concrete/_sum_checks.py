@@ -14,7 +14,8 @@ A sum with the term ``1/0`` is not defined, and a closed form which has a
 value there hides it: ``Sum(1/((k + b)*(k + b + 1)), (k, 0, n))`` telescopes
 to ``1/b - 1/(b + n + 1)``, which is ``-1 - 1/n`` at ``b = -1``.
 :func:`with_pole_cases` gives such values of the parameters a case, the
-unevaluated sum.
+unevaluated sum; :func:`with_hidden_point_cases` those at which a factor
+0 hides a denominator of the closed form which vanishes.
 
 >>> from sympy_extras.core import Rational, Symbol, oo
 >>> k = Symbol('k', integer=True)
@@ -35,7 +36,7 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, N
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases']
+__all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_hidden_point_cases']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
 _SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
@@ -558,3 +559,75 @@ def with_pole_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
     if isinstance(condition, BooleanTrue) and isinstance(low, Integer) and isinstance(high, Integer):
         return nan
     return piecewise((sum_(f, (i, low, high)), condition), (value, true))
+
+
+#: the seconds given to the search for the zeros of the denominators of a closed form
+_HIDDEN_SECONDS = 2.0
+
+
+def with_hidden_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
+    with the unevaluated sum at the isolated values of the parameters of
+    ``f`` where a denominator of ``value`` vanishes and a factor 0 hides
+    it, the terms of the sum being defined there.
+
+    The sum of ``binomial(n, k)*z**(n - k)`` from 1 to ``n`` is a series
+    in ``1/z``, ``z**(n - 1)*(z*(1 + 1/z)**n - z)`` for ``n >= 1``, and
+    ``0*zoo**n`` is 0: it was 0 at ``z = 0``, where the sum is 1. (A
+    value which is ``nan`` at the point hides nothing.)
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import binomial
+    >>> from sympy_extras.concrete._sum_checks import with_hidden_point_cases
+    >>> k, n, z = symbols('k n z')
+    >>> with_hidden_point_cases(z**n*(z*(1 + 1/z)**n - z), binomial(n, k)*z**(n - k), k, 1, n)
+    Piecewise((Sum(0**(-k + n)*binomial(n, k), (k, 1, n)), Eq(z, 0)), (z**n*(z*(1 + 1/z)**n - z), True))
+    """
+    from sympy_extras._special_values import point_condition, special_points, undefined_at
+    from sympy_extras.concrete.expr_with_limits import Sum, sum_
+    from sympy_extras.core.logic import true
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    excluded = low.free_symbols | high.free_symbols | {i}
+    parameters = sorted((s for s in f.free_symbols - excluded if isinstance(s, Symbol)), key=lambda s: s.name)
+    if not parameters:
+        return value
+    branches: list[tuple[Expr, Boolean]] = [(value, true)]
+    if isinstance(value, Piecewise):
+        branches = [(pair.expr, pair.cond) for pair in value.args]
+    cases: list[tuple[Expr, Boolean]] = []
+    for position, (closed, _) in enumerate(branches):
+        powers = [node for node in closed.atoms(Pow) if isinstance(node, Pow) and node.exp.is_negative]
+        if not powers or closed.has(Sum):
+            continue
+        for point in special_points(closed, parameters, None, _HIDDEN_SECONDS):
+            rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+            condition = point_condition(point)
+            if any(condition == known for _, known in cases) or undefined_at(closed, point) \
+                    or not any(as_expr(power.base.xreplace(rule)).is_zero is True for power in powers):
+                continue
+            term = as_expr(f.xreplace(rule))
+            if term.has(NaN, ComplexInfinity) or not _may_be_taken(branches, position, rule):
+                continue
+            cases.append((sum_(term, (i, low, high)), condition))
+    return piecewise(*cases, *branches) if cases else value
+
+
+def _may_be_taken(branches: list[tuple[Expr, Boolean]], position: int, rule: dict[Basic, Basic]) -> bool:
+    """Whether the branch at ``position`` may be the one taken after the
+    substitution ``rule``: its condition is not false, and that of no
+    branch before it is true."""
+    for index, (_, condition) in enumerate(branches[:position + 1]):
+        try:
+            at = condition.xreplace(rule)
+        except TypeError:
+            # (an invalid comparison: undecided)
+            continue
+        if index < position and isinstance(at, BooleanTrue):
+            return False
+        if index == position and isinstance(at, BooleanFalse):
+            return False
+    return True

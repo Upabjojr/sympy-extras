@@ -192,8 +192,9 @@ def eval_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import with_pole_cases
+        from ._sum_checks import with_hidden_point_cases, with_pole_cases
         value = with_pole_cases(_merge_point_cases(value), f, i, a, b)
+        value = with_hidden_point_cases(value, f, i, a, b)
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     if definite:
@@ -490,7 +491,28 @@ def _cond(c: Condition) -> Boolean:
     from sympy_extras.core.logic import false
     if isinstance(c, bool):
         return true if c else false
-    return c
+    return _without_moduli_in_denominators(c)
+
+
+def _without_moduli_in_denominators(c: Boolean) -> Boolean:
+    """The condition of convergence of a series in ``1/z`` with its
+    relations multiplied by their denominators: ``1/Abs(z) < 1`` as
+    ``Abs(z) > 1`` and ``Ne(1/z, -1)`` as ``Ne(z, -1)``, which have a
+    truth value at ``z = 0`` too (``zoo < 1`` raises ``TypeError``)."""
+    from sympy_extras.core.relational import Le, Lt, Ne, le, lt, ne
+    rule: dict[Basic, Basic] = {}
+    for relation in c.atoms(Lt, Le, Ne):
+        if not isinstance(relation, (Lt, Le, Ne)) or not isinstance(relation.rhs, Integer) or relation.rhs == 0:
+            continue
+        numerator, denominator = relation.lhs.as_numer_denom()
+        if not denominator.free_symbols:
+            continue
+        if isinstance(relation, Ne):
+            rule[relation] = ne(denominator*relation.rhs, numerator)
+        elif denominator.is_extended_nonnegative is True:
+            rule[relation] = (lt if isinstance(relation, Lt) else le)(numerator, denominator*relation.rhs)
+    replaced = c.xreplace(rule) if rule else c
+    return replaced if isinstance(replaced, Boolean) else c
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:_eval_sum_hyper
@@ -662,8 +684,11 @@ def _under_the_condition(head: Expr, tail: Expr, b: Expr, of_head: Boolean, cond
         if s.is_integer is not True or s.is_nonnegative is not None:
             continue
         if _e(tail.subs(s, Dummy(s.name, integer=True, nonnegative=True))) == 0:
-            below = of_head.subs(s, Dummy(s.name, integer=True, negative=True))
-            return head, of_head if isinstance(below, BooleanFalse) else and_(of_head, s >= 0)
+            if isinstance(of_head.subs(s, Dummy(s.name, integer=True, negative=True)), BooleanFalse):
+                return head, of_head
+            n = Dummy(s.name, integer=True, nonnegative=True)
+            holds = of_head.subs(s, n).subs(n, s)
+            return head, and_(holds, s >= 0) if isinstance(holds, Boolean) else cond
     return head - tail, cond
 
 

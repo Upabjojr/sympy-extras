@@ -315,6 +315,67 @@ def special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assum
     return _special_points(value, parameters, assumptions, _Deadline(seconds))
 
 
+def points_of_inner_sums(value: Expr, parameters: Sequence[Symbol], seconds: Optional[float] = None) -> list[Point]:
+    """The isolated values of the ``parameters`` at which the terms of an
+    unevaluated sum or product in ``value`` are undefined, whatever the
+    index: :func:`special_points` does not look into them, and a factor
+    which vanishes at the point hides the undefined terms.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete.summations import Sum
+    >>> from sympy_extras._special_values import points_of_inner_sums
+    >>> j, n, z = symbols('j n z')
+    >>> points_of_inner_sums(z**n*Sum(z**(-j)/(z - 1), (j, 1, n)), [z])
+    [{z: 0}, {z: 1}]
+    >>> points_of_inner_sums(Sum(z**j/(z + j), (j, 1, n)), [z])
+    []
+    """
+    points: list[Point] = []
+    for point, bound in _inner_points(value, parameters, _Deadline(seconds)):
+        if point not in points and not _symbols_of_point(point) & bound:
+            points.append(point)
+    return points
+
+
+def poles_moving_with_the_index(value: Expr, parameters: Sequence[Symbol], seconds: Optional[float] = None) -> bool:
+    """Whether the terms of an unevaluated sum or product in ``value`` are
+    undefined at values of the ``parameters`` which depend on the index:
+    no finite number of cases describes them.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete.summations import Sum
+    >>> from sympy_extras._special_values import poles_moving_with_the_index
+    >>> j, n, z = symbols('j n z')
+    >>> poles_moving_with_the_index(Sum(1/(j*z - 1), (j, 1, n)), [z])
+    True
+    >>> poles_moving_with_the_index(Sum(z**(-j)/(z - 1), (j, 1, n)), [z])
+    False
+    """
+    return any(_symbols_of_point(point) & bound and _symbols_of_point(point) - bound
+               for point, bound in _inner_points(value, parameters, _Deadline(seconds)))
+
+
+def _symbols_of_point(point: Point) -> set[Symbol]:
+    """The symbols of the equations of a point."""
+    return set(point).union(*[_symbols(v) for v in point.values()])
+
+
+def _inner_points(value: Expr, parameters: Sequence[Symbol], deadline: _Deadline) -> list[tuple[Point, set[Symbol]]]:
+    """The points at which the terms of an unevaluated sum or product in
+    ``value`` are undefined, with the indices of that sum, which count as
+    parameters here (``{z: 1/j}`` for ``1/(j*z - 1)``)."""
+    found: list[tuple[Point, set[Symbol]]] = []
+    inner_sums = [node for node in value.atoms(Sum, Product) if isinstance(node, (Sum, Product))]
+    for inner in sorted(inner_sums, key=str):
+        function = inner.function
+        bound = {limit[0] for limit in inner.limits}
+        wanted = [p for p in parameters if p not in bound] + _sorted(bound)
+        for point in _points_of(_undefined_parts(function, set(wanted)), wanted, None, deadline):
+            if undefined_at(function, point):
+                found.append((point, bound))
+    return found
+
+
 def _special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
                     deadline: _Deadline) -> list[Point]:
     return _points_of(_undefined_parts(value, set(parameters)), parameters, assumptions, deadline)

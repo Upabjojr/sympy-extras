@@ -1000,7 +1000,15 @@ def definite_sum(f: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbol] = 
     if result is None:
         return None
     restored: dict[Basic, Basic] = {N: n, K: k}
+    from sympy_extras._special_values import poles_moving_with_the_index
     closed = (u*result).subs(restored)
+    parameters = sorted((s for s in f_.free_symbols if isinstance(s, Symbol) and s not in (k, n)), key=str)
+    if poles_moving_with_the_index(closed, parameters, _STEP_SECONDS) and \
+            not poles_moving_with_the_index(Sum(f_, (k, a, b)), parameters, _STEP_SECONDS):
+        # the certificate has poles which the summand does not have: the sum of
+        # k*binomial(n, k)*factorial(k)*z**k had Sum(1/(z**j*(j*z - 1)*(j*z + z - 1)*factorial(j)), (j, 0, n - 1))
+        # times n - 1/z, undefined at z = 1/j and 0 at z = 1/n, where the sum is neither
+        return None
     if not special_values:
         return closed
     limit_symbol = n

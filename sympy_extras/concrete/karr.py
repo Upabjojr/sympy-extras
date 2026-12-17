@@ -60,7 +60,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.combinatorial.numbers import Harmonic, harmonic
-from sympy_extras.functions.elementary.piecewise import piecewise
+from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
@@ -706,8 +706,10 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
     no case where the summand is ``nan`` or ``zoo``, has a pole at an
     integer of the range, or ``defined`` refutes the point; the powers of
     ``0`` summed by their values; with the numerical checks each case is
-    compared with the sum term by term."""
-    from sympy_extras._special_values import with_special_values
+    compared with the sum term by term. A case which is not found, or is
+    refuted, is the unevaluated sum at the point."""
+    from sympy_extras._special_values import (equality_points, point_condition, points_of_inner_sums,
+                                              with_special_values)
     from sympy_extras.assumptions.ask import Assumptions
     excluded: set[Symbol] = set(indices)
     for limit in limits:
@@ -733,13 +735,34 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
             special = _sum_of_zero_powers(term, index, bounds[0], bounds[1])
         else:
             special = compute(point)
-        if special is None or not settings.numerical_checks:
-            return special
-        if _disagrees(special, term, index, bounds, indefinite):
-            return None
+        if special is not None and settings.numerical_checks and _disagrees(special, term, index, bounds, indefinite):
+            special = None
+        if (special is None or special.has(nan, zoo)) and bounds is not None and len(indices) == 1:
+            # the case stays, unevaluated
+            return Sum(term, (index, bounds[0], bounds[1])) if keep_unevaluated else None
         return special
 
-    return with_special_values(value, parameters, None, checked, defined_at, keep_unevaluated=keep_unevaluated)
+    found = with_special_values(value, parameters, None, checked, defined_at, keep_unevaluated=keep_unevaluated)
+    # the terms of an unevaluated sum in the value may be undefined at a point where a factor hides
+    # them: z**n*(1 + Sum(1/(z**j*factorial(j)), (j, 1, n)))*factorial(n), the sum of
+    # binomial(n, k)*factorial(k)*z**k, was 0 at z = 0, where the sum is 1 (creative telescoping
+    # divides by the homogeneous solution z**n*factorial(n))
+    known = equality_points(found, parameters)
+    cases: list[tuple[Expr, Boolean]] = []
+    for point in points_of_inner_sums(found, parameters, _POLE_SECONDS):
+        if point in known or not defined_at(point):
+            continue
+        at_point: SumPoint = point
+        special = attempt(lambda: checked(at_point, None), settings.timeout, native=True)
+        if special is None and bounds is not None and len(indices) == 1 and keep_unevaluated:
+            # (no answer in time: the sum at the point stays)
+            special = Sum(as_expr(f._xreplace_evaluated(_rule(point))), (index, bounds[0], bounds[1]))
+        if special is not None and not special.has(nan, zoo):
+            cases.append((special, point_condition(point)))
+    if not cases:
+        return found
+    generic = [(pair.expr, pair.cond) for pair in found.args] if isinstance(found, Piecewise) else [(found, true)]
+    return piecewise(*cases, *generic)
 
 
 def _with_special_values(value: Expr, f: Expr, indices: Sequence[Symbol], limits: Sequence[Expr],
