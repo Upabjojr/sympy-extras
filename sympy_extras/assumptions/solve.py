@@ -1510,7 +1510,10 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
             if bounds else facts
 
         def solver(f: Boolean, v: Symbol) -> Optional[Set]:
-            return _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, inner_facts, Reals)
+            # (a real number which stands for a function of the parameters, log(a), is real beside them)
+            stated = inner_facts.with_reals([s for s in _sorted_symbols(f.free_symbols - {v} - set(plain_symbols))
+                                             if s.is_real is True])
+            return _as_set(_univariate(to_boolean(f._xreplace_evaluated(plain_symbols)), v, stated, Reals)
                            ._xreplace_evaluated(real_symbols))
 
         def decide(c: Boolean) -> Truth:

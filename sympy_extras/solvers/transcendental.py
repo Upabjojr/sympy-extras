@@ -1765,7 +1765,62 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
     >>> solve_transcendental(exp(x) < 2, x)
     Interval.open(-oo, log(2))
     """
-    return _solve_transcendental(formula, x, _Context(solver, decide, 0, lambert))
+    ctx = _Context(solver, decide, 0, lambert)
+    found = _with_real_sides(formula, x, ctx)
+    return _solve_transcendental(formula, x, ctx) if found is None else found
+
+
+def _with_real_sides(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of inequalities between an expression in ``x``
+    and one in real parameters which is a real number for some of their
+    values only (``sqrt(x) > log(a)``, ``log(x) < log(a)``): no ``x``
+    solves them where it is not real, and where it is it stands for any
+    real number, for which the inequality is solved by cases. The cases
+    are written on the parameters (``log(a) >= 0`` is ``a >= 1``).
+    ``None`` for another formula: a conjunction of relations has to hold
+    altogether, a disjunction holds beside a side which is not real. An
+    inequality with the unknown and such an expression on one side
+    (``log(x) - log(a) < 0``, which holds at ``x = -1``, ``a = -2``) is
+    another one."""
+    relations = [_boolean(c) for c in formula.args] if isinstance(formula, And) else [formula]
+    stand_ins: dict[Expr, Symbol] = {}
+    replaced: list[Boolean] = []
+    for relation in relations:
+        if not isinstance(relation, Relational):
+            return None
+        sides = [relation.lhs, relation.rhs]
+        if relation.rel_op in _FLIPPED and sides[0].has(x) != sides[1].has(x):
+            index = 1 if sides[0].has(x) else 0
+            side = sides[index]
+            if side.free_symbols and side.is_real is None and side.is_infinite is not True \
+                    and all(s.is_real is True for s in side.free_symbols):
+                sides[index] = stand_ins.setdefault(side, Dummy('side', real=True))
+        replaced.append(_relation(relation.rel_op, sides[0], sides[1]))
+    if not stand_ins:
+        return None
+    solved = _solve_transcendental(and_(*replaced), x, ctx)
+    if solved is None:
+        return None
+    from .solvers import sign_statement
+    back: dict[Basic, Basic] = {symbol: side for side, symbol in stand_ins.items()}
+    real = and_(*[sign_statement(side, 'real') for side in stand_ins])
+    pieces: list[tuple[Boolean, Set]] = []
+    try:
+        for member in (solved.args if isinstance(solved, SetUnion) else (solved,)):
+            members, condition = _set(member), real
+            if isinstance(members, ConditionSet) and members.sym == x:
+                if x in members.condition.free_symbols:
+                    return None
+                condition = and_(real, _boolean(members.condition._xreplace_evaluated(back)))
+                members = members.base_set
+            if members.has(ConditionSet):
+                return None
+            members = _set(members._xreplace_evaluated(back))
+            pieces.extend((c, members) for c in alternatives(parameter_condition(condition)) if c is not false)
+    except TypeError:
+        # (an inequality of a number which is not real)
+        return None
+    return _assembled(_merged_pieces(pieces), x, ctx)
 
 
 def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:

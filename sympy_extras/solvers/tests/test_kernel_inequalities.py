@@ -15,10 +15,10 @@ from sympy_extras.core import Integer, Ne, Rational, Symbol, nan, sqrt
 from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand, expand_log
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, false, to_boolean
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, false, to_boolean
 from sympy_extras.core.relational import Relational
 from sympy_extras.functions import exp, log
-from sympy_extras.sets import Reals
+from sympy_extras.sets import EmptySet, Reals
 from sympy_extras.sets.conditionset import ConditionSet
 from sympy_extras.sets.sets import Set
 
@@ -109,3 +109,38 @@ def test_the_argument_is_a_real_number() -> None:
     # the whole real line: exp(sqrt(x)) is no real number at x = -1
     for formula in (exp(sqrt(x)) > -1, exp(1/x) > -1, exp(sqrt(x)) >= 0):
         _check(formula, values=[Integer(0)])
+
+
+def test_a_right_side_which_is_real_for_some_values_of_the_parameter() -> None:
+    # ConditionSet(x, log(a) < sqrt(x), Reals), ConditionSet(x, log(x) > sqrt(a), Reals), ...: no x where the
+    # right side is not a real number
+    values = VALUES + [Rational(1, 3), Integer(5), exp(Integer(-1)), exp(Integer(2))]
+    for f in (sqrt(x), log(x), exp(x), x):
+        for g in (log(a), sqrt(a)):
+            for formula in (f > g, f >= g, f < g, f <= g):
+                _check(formula, values=values)
+    for formula in (sqrt(x) > 1 + log(a), log(x) > 1/a, exp(x) <= sqrt(a - 1), sqrt(2*x + 1) < log(a),
+                    log(1 - x) >= sqrt(a), exp(x) > sqrt(a**2 - 1), sqrt(x) > -sqrt(a),
+                    and_(sqrt(x) > log(a), x < 4), and_(log(x) > log(a), log(x) < sqrt(a))):
+        _check(formula, values=values)
+    assert str(solve(sqrt(x) > log(a), x, domain=Reals)) == \
+        'Union(ConditionSet(x, (a > 0) & (a < 1), Interval(0, oo)), ' \
+        'ConditionSet(x, a >= 1, Interval.open(log(a)**2, oo)))'
+    assert str(solve(log(x) > sqrt(a), x, domain=Reals)) == 'ConditionSet(x, a >= 0, Interval.open(exp(sqrt(a)), oo))'
+    assert str(solve(log(x) < log(a), x, domain=Reals)) == 'ConditionSet(x, a > 0, Interval.open(0, a))'
+    assert str(solve(sqrt(2*x + 1) < log(a), x, domain=Reals)) == \
+        'ConditionSet(x, a > 1, Interval.Ropen(-1/2, log(a)**2/2 - 1/2))'
+
+
+def test_a_statement_and_a_right_side_which_is_not_always_real() -> None:
+    assert str(solve(log(x) < log(a), x, a > 0, Reals)) == 'Interval.open(0, a)'
+    assert solve(log(x) < log(a), x, a < 0, Reals) is EmptySet
+    assert str(solve(sqrt(x) > log(a), x, a > 1, Reals)) == 'Interval.open(log(a)**2, oo)'
+
+
+def test_the_unknown_beside_a_value_which_is_not_real() -> None:
+    # log(x) - log(a) is the real number log(1/2) at x = -1, a = -2: not the inequality log(x) < log(a)
+    found = solve(log(x) - log(a) < 0, x, domain=Reals)
+    at = found._xreplace_evaluated({a: Integer(-2)})
+    assert isinstance(at, Set)
+    assert not isinstance(at.contains(Integer(-1)), BooleanFalse)
