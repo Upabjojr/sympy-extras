@@ -366,6 +366,9 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
         return Integer(0)  # e0 > 0: the limit is 0
     if _is_number(sig, -1):
         # e0 < 0: the limit is infinite, with the sign of c0
+        from .limits import hidden_zero
+        if hidden_zero(c0):
+            raise ValueError("The coefficient %s of the leading term is 0" % (c0,))
         a = Wild("a", exclude=[I])
         if c0.match(I * a) is not None:
             return c0 * oo

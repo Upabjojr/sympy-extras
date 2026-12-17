@@ -89,6 +89,10 @@ def _factorial(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     arg0 = _e(arg.subs(x, Integer(0)))
     if arg0.is_zero is True:
         return Integer(1)
+    if arg0.is_integer is True and arg0.is_negative is True:
+        # a pole, where SymPy has the node at the pole, zoo: factorial(x - 2) + 1/x had the limit oo at 0
+        from sympy_extras.functions.special.gamma_functions import gamma
+        return gamma(_arg(f) + 1).as_leading_term(x, logx=logx, cdir=cdir)
     if arg0.is_infinite is not True:
         return _same(f, arg)
     raise PoleError('Cannot expand %s around 0' % (f,))

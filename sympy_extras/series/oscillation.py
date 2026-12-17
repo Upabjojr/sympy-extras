@@ -387,7 +387,7 @@ def _rational_range(g: Expr, theta: Symbol) -> Optional[Expr]:
     ``cos(n*theta)`` by its critical points in ``t = tan(theta/2)``."""
     from sympy_extras.functions.elementary.trigonometric import Cos, Sin
     from sympy_extras.polys.complexrootof import real_roots
-    from sympy_extras.polys.polyerrors import PolynomialError
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
     from sympy_extras.polys.polytools import Poly, cancel
     t = Dummy('t', real=True)
     rules: dict[Basic, Basic] = {}
@@ -420,7 +420,7 @@ def _rational_range(g: Expr, theta: Symbol) -> Optional[Expr]:
         if derivative == 0:
             return top/bottom
         points = _critical_points(derivative, t)
-    except PolynomialError:
+    except (PolynomialError, CoercionFailed):  # (coefficients atan(3))
         return None
     if points is None:
         return None
@@ -448,6 +448,12 @@ def _range(g: Expr, theta: Symbol) -> Optional[Expr]:
             return None
         arguments = [over if a is moving[0] else a for a in g.args if isinstance(a, Expr)]
         return _with_numbers(g, arguments) if len(arguments) == len(g.args) else None
+    if isinstance(g, (Add, Mul)):
+        # a constant which is no rational number apart: cos(2*x) - cos(x) + atan(3) raised CoercionFailed
+        constant, rest = g.as_independent(theta, as_Add=isinstance(g, Add))
+        if not isinstance(constant, Rational) and constant.is_real is True:
+            over = _range(rest, theta)
+            return None if over is None else _with_numbers(g, [constant, over])
     found = _one_harmonic(g, theta)
     if found is None:
         found = _polynomial_range(g, theta)
@@ -585,6 +591,37 @@ def leaves_the_bounds(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bo
             if end.is_zero is True and not even and not _stays(side*inner, z, z0, dir):
                 return True
     return False
+
+
+def misses_the_waves(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the values of ``e``, an expression in ``z`` only, do not
+    approach the number ``found``: next to 1/300 and 1/100000 from the
+    point they stay as far from it. The series of ``atan(sin(x))`` in
+    Gruntz's algorithm is that of logarithms of complex bounds, which
+    cancel: ``sqrt(atan(sin(x)) + 2) - exp(-x)`` tended to ``sqrt(2)``."""
+    from sympy_extras.series.branchcuts import number_near
+    if e.free_symbols != {z} or not found.is_number or found.is_finite is False or z0.has(z):
+        return False
+    target = number_near(found, z, found)
+    if target is None or not _oscillating(e, z, z0, dir):
+        return False
+    deviations: list[float] = []
+    for far in (300, 100000):
+        largest = 0.0
+        for j in range(12):
+            t = far + Rational(37*j, 7)
+            if isinstance(z0, Infinity):
+                point: Expr = t
+            elif isinstance(z0, NegativeInfinity):
+                point = -t
+            else:
+                point = z0 - 1/t if dir == '-' else z0 + 1/t
+            value = number_near(e, z, point)
+            if value is None:
+                return False
+            largest = max(largest, float(abs(value - target)))
+        deviations.append(largest)
+    return deviations[1] > 1e-9 and deviations[1] > 0.9*deviations[0]
 
 
 def one_sided(e: Expr, found: AccumBounds, z: Symbol, z0: Expr, dir: str) -> Expr:

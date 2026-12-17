@@ -4160,6 +4160,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Limits from wrong leading terms** (SymPy has the same errors):
+  `limit(coth(x) - 1/x, x, 0)` was `-oo` (is 0), `limit(gamma(x) -
+  coth(x), x, 0)` `oo` (is `-EulerGamma`), `limit((sech(x + 1) -
+  1/cosh(1))/x, x, 0)` 0, as every difference quotient whose leading
+  coefficient is zero in a hidden form, `limit(LambertW(x - exp(-1)) + 1,
+  x, 0)` 1 (the series of `LambertW` at 0 used at every point),
+  `limit(elliptic_e(sqrt(x)), x, 0)` `zoo` (is `pi/2`), `limit(factorial(x
+  - 2) + 1/x, x, 0)` `oo` (is `EulerGamma - 1`), `limit((erf(1/x) + 1)/x,
+  x, 0, '-')` `-oo` (is 0).
+- **Gamma functions at `-oo`**: `limit(gamma(-x)/gamma(-x - 1), x, oo)` was
+  1; it is `-oo`. `gamma` and `polygamma` are reflected
+  (`sympy_extras.series.reflection`), and a limit with `gamma(-oo)` or
+  `uppergamma(-oo, 1)` stays unevaluated.
+- **Oscillations inside functions next to a vanishing term**:
+  `limit(sqrt(atan(sin(x)) + 2) - exp(-x), x, oo)` was `sqrt(2)`; it is
+  `AccumBounds(sqrt(2 - pi/4), sqrt(pi/4 + 2))`. A number found for an
+  oscillating expression is compared with its values near the point.
+  `limit(besselj(0, sin(x)), x, oo)` raised a `RecursionError`, it stays
+  unevaluated.
+- **Sums from 1 to `n` at `n = 0`**: `Sum(binomial(n, k), (k, 1, n +
+  1)).doit()` was `n*(2**n/n - 1/n)`, undefined for `n = 0`; it is `2**n -
+  1`.
 - **Hypergeometric functions at 1 with cancelled logarithms**:
   `Sum(1/((k + 1/2)**2*(k + 3)), (k, 0, oo)).doit()` was `-6/25 -
   4*log(2)/25 + pi**2/5 = 1.623`; it is `-6/25 - 8*log(2)/25 + pi**2/5 =

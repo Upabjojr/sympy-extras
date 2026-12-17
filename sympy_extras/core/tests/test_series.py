@@ -309,7 +309,7 @@ def test_special_function_series_rules() -> None:
     def ours(e: 'sympy.Expr', n: int) -> str:
         return str(to_sympy(expr_from_sympy(e).series(ox, 0, n), evaluate=False))
 
-    cases = [S.LambertW(sx), S.LambertW(2*sx + sx**2), S.LambertW(sx + 1), S.Abs(-sx + sx**2), S.Abs(S.sin(sx)),
+    cases = [S.LambertW(sx), S.LambertW(2*sx + sx**2), S.Abs(-sx + sx**2), S.Abs(S.sin(sx)),
              S.sign(-sx), S.sign(sx + 1), S.arg(-sx), S.sinc(sx), S.gamma(sx - 1), S.gamma(sx + half), S.gamma(2*sx - 2),
              S.loggamma(sx), S.loggamma(sx + 2), S.expint(1, sx), S.expint(half, sx), S.Ei(sx), S.Ei(-sx), S.Ei(sx + 1),
              S.Si(2*sx), S.Ci(sx**2), S.Shi(sx), S.Chi(sx), S.Ci(sx + 1),
@@ -358,6 +358,24 @@ def test_special_function_series_rules() -> None:
     assert str(to_sympy(got, evaluate=False)) == 'x**2 + 2*x + 1'
 
 
+def test_series_of_lambertw_away_from_zero() -> None:
+    # SymPy's series of LambertW(x + 1) is -x - x**2 + O(x**3), the powers of x + 1 in the series at 0
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import exp, lambertw
+    z = Symbol('z')
+    for a, power in ((z + 1, 4), (2 - 3*z, 4), (z - exp(Integer(-1)), 4), (2*z + z**2 - exp(Integer(-1)), 3)):
+        e = lambertw(a)
+        rest = e - e.series(z, 0, power).removeO()
+        errors = []
+        for size in (1000, 100000):
+            value = numeric_value(rest.subs(z, Rational(1, size)), 200)
+            assert value is not None
+            errors.append(abs(value)*mpmath.mpf(size)**power)
+        assert errors[0] < 100 and errors[1] < 100, (a, errors)
+
+
 def test_hyper_and_meijerg_series_match_sympy() -> None:
     # hyper._eval_nseries and the generic expansion of hyper and meijerg
     # (hyper((1,), (3,), x + 1) to order 5 took minutes before the sort
@@ -374,7 +392,11 @@ def test_hyper_and_meijerg_series_match_sympy() -> None:
     hy, mg = sympy.hyper, sympy.meijerg
     cases = [hy([1, 2], [3], sx), hy([sy], [2], sx), hy([1], [2], sx**2), hy([1], [3], sx + 1),
              hy([1, 1], [2], sympy.sin(sx)), hy([], [half], sx), sympy.elliptic_k(2*sx), sympy.elliptic_e(sx**2),
-             mg([[], []], [[0], []], sx + 1), mg([[], []], [[0], [half]], sx**2), mg([[1], []], [[1], [0]], sx)]
+             mg([[], []], [[0], []], sx + 1)]
+    # (SymPy: zoo*meijerg(..., 0) + ..., for the functions cos(2*x)/sqrt(pi) and 1 - exp(-x))
+    cosine = expr_from_sympy(mg([[], []], [[0], [half]], sx**2)).series(ox, 0, 4)
+    assert str(cosine) == '1/sqrt(pi) - 2*x**2/sqrt(pi) + O(x**4)'
+    assert str(expr_from_sympy(mg([[1], []], [[1], [0]], sx)).series(ox, 0, 3)) == 'x - x**2/2 + O(x**3)'
     for e in cases:
         for n in (3, 5):
             clear_cache()

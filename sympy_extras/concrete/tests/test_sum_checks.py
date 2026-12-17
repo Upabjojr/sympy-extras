@@ -8,7 +8,7 @@ from sympy_extras.core import Expr, I, Integer, Rational, Symbol, oo
 from sympy_extras.core.add import add
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.numbers import ComplexInfinity, NaN
-from sympy_extras.concrete._sum_checks import rational_sum
+from sympy_extras.concrete._sum_checks import partial_fraction_sum
 from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.functions import binomial, gamma, log
 
@@ -51,11 +51,11 @@ def test_sum_at_one_with_cancelled_logarithms() -> None:
 
 
 def test_rational_sum() -> None:
-    assert rational_sum(1/(k + half), k, 0, oo) is None  # (divergent)
-    assert rational_sum(k/(k + half), k, 0, oo) is None
-    assert rational_sum(1/((k - 2)*(k + half)), k, 0, oo) is None  # (a pole in the range)
-    assert rational_sum(1/(k**2 + 1), k, 0, oo) is None  # (no rational poles)
-    found = rational_sum(1/((k - 2)*(k + half)), k, 3, n)
+    assert partial_fraction_sum(1/(k + half), k, 0, oo) is None  # (divergent)
+    assert partial_fraction_sum(k/(k + half), k, 0, oo) is None
+    assert partial_fraction_sum(1/((k - 2)*(k + half)), k, 0, oo) is None  # (a pole in the range)
+    assert partial_fraction_sum(1/(k**2 + 1), k, 0, oo) is None  # (no rational poles)
+    found = partial_fraction_sum(1/((k - 2)*(k + half)), k, 3, n)
     assert found is not None
     for size in range(2, 8):  # (from the empty sum on)
         exact = add(*[Integer(1)/((j - 2)*(j + half)) for j in range(3, size + 1)])

@@ -253,7 +253,9 @@ class Application(Expr):
         cf = order(arg.as_leading_term(x), x).getn()
         if cf is not None and cf != Integer(0):
             from .add import _ceiling_int
-            nterms = _ceiling_int(Integer(n) / cf)
+            # (the first term, the pole of coth and csch, whatever the order: coth(x) was O(1) for n = 0, so that
+            # the leading term of coth(x) - 1/x was -1/x; SymPy has the same)
+            nterms = max(_ceiling_int(Integer(n) / cf), 1)
         for i in range(nterms):
             g = self.taylor_term(i, arg, g)
             g = g.nseries(x, n=n, logx=logx)
@@ -593,7 +595,7 @@ class DefinedFunction(Application):
             if ported is not None:
                 return ported
         if type(self).generic_nseries:
-            found = _generic_function_nseries(self, x, n, logx)
+            found = _generic_function_nseries(self, x, n, logx, cdir)
             if found is not None:
                 return found
             # an argument going to an infinity logarithmically (SymPy's
@@ -2340,20 +2342,65 @@ def _diff_wrt(e: Basic) -> bool:
     return isinstance(e, (Symbol, AppliedUndef))
 
 
+def _composed_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The series of ``f(a)``, ``a`` the only argument with ``x``, by the
+    derivatives of ``f`` at the limit ``a0`` of ``a`` and the series of
+    ``a - a0``, which may have fractional powers of ``x``."""
+    from sympy_extras.core.limits import limit
+    from .numbers import ComplexInfinity, NaN
+    from .order import Order
+    moving = [i for i, a in enumerate(f.args) if a.has(x)]
+    if len(moving) != 1:
+        return None
+    a = f.args[moving[0]]
+    if not isinstance(a, Expr):
+        return None
+    a0 = limit(a, x, Integer(0), '-' if cdir.is_number and cdir.is_negative is True else '+')
+    if a0.is_finite is not True or a0.has(x):
+        return None
+    distance = (a - a0).expand()
+    exponent = distance.leadterm(x, logx=logx)[1]
+    if not isinstance(exponent, Rational) or not exponent > 0:
+        return None
+    xi = _uniquely_named_symbol('xi', f)
+    g = f._evaluated(tuple(xi if i == moving[0] else b for i, b in enumerate(f.args)))
+    if not isinstance(g, Expr):
+        return None
+    total: Expr = Integer(0)
+    power: Expr = Integer(1)
+    step = distance.nseries(x, n=n, logx=logx, cdir=cdir)
+    fact = 1
+    k = 0
+    while k*exponent < n:
+        value = g.subs(xi, a0)
+        if not isinstance(value, Expr) or value.is_finite is False or value.has(ComplexInfinity, NaN):
+            return None
+        total = total + (value*power/Integer(fact)).expand()
+        g = g.diff(xi)
+        power = (power*step).expand()
+        k += 1
+        fact *= k
+    return total + Order(x**n, x)
+
+
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries
-def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Optional[Expr]:
+def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
+                              cdir: Expr = Integer(0)) -> Optional[Expr]:
     """SymPy's generic expansion of a function: by its derivatives when the
     argument does not vanish (or with several arguments, as for the nodes
     ``hyper`` and ``meijerg``), by its Taylor terms in the argument
     otherwise; ``None`` for an argument going to an infinity (SymPy's
-    asymptotic branch is not ported)."""
+    asymptotic branch is not ported). The arguments go to their limits
+    from the side ``cdir`` (SymPy: from the right always, so that
+    ``(erf(1/x) + 1)/x`` had the limit ``-oo`` at 0 from the left)."""
     from sympy_extras.core.limits import limit
     from sympy_extras.functions.elementary.integers import ceiling
     from .coreerrors import PoleError
-    from .numbers import NaN
+    from .numbers import ComplexInfinity, NaN
     from .order import Order
     args = [a for a in f.args if isinstance(a, Expr)]
-    args0 = [limit(a, x, Integer(0)) for a in args]
+    side = '-' if cdir.is_number and cdir.is_negative is True else '+'
+    args0 = [limit(a, x, Integer(0), side) for a in args]
     if any(a.is_finite is False for a in args0):
         # SymPy's asymptotic branch: the class's own _eval_aseries when the
         # arguments go to an infinity faster than logarithmically, SymPy's
@@ -2363,7 +2410,7 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) 
         from .numbers import oo, zoo, nan
         own = isinstance(f, Application) and type(f)._eval_aseries is not Application._eval_aseries
         if isinstance(f, Application) and (own or type(f).__name__ not in _SYMPY_OWN_ASERIES):
-            a0 = [limit(a.as_leading_term(x, logx=logx), x, Integer(0)) for a in args]
+            a0 = [limit(a.as_leading_term(x, logx=logx), x, Integer(0), side) for a in args]
             if any(t.has(oo, -oo, zoo, nan) for t in a0):
                 return f._eval_aseries(n, args0, x, logx)
         return None
@@ -2395,8 +2442,13 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) 
                 assert isinstance(value, Expr)
                 if isinstance(value, NaN):
                     value = limit(e, xi, Integer(0))
-                if value.is_finite is False:
-                    raise PoleError('Cannot expand %s around 0' % (f,))
+                if value.is_finite is False or value.has(ComplexInfinity, NaN):
+                    # (elliptic_e(sqrt(x)), no function of x with derivatives at 0, was pi/2 + zoo*x + O(x**2),
+                    # and its limit at 0 zoo, in SymPy too)
+                    composed = _composed_nseries(f, x, n, logx, cdir)
+                    if composed is None:
+                        raise PoleError('Cannot expand %s around 0' % (f,))
+                    return composed
                 series = series + (value * x**i / fact).expand()
             return series + Order(x**n, x)
         return e1.nseries(x, n=n, logx=logx)
@@ -2407,7 +2459,7 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) 
     if cf is not None and cf != 0:
         count = ceiling(Integer(n) / cf)
         assert isinstance(count, Integer)
-        nterms = count.p
+        nterms = max(count.p, 1)  # (as in Application._eval_nseries)
     g: Optional[Expr] = None
     for i in range(nterms):
         g = f.taylor_term(i, arg, g)

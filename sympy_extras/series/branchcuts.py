@@ -81,7 +81,7 @@ def _side(base: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[int]:
         return -1
     signs: set[int] = set()
     for digits in (6, 9, 12):
-        there = _near(moved, t, 1/Integer(10)**digits)
+        there = number_near(moved, t, 1/Integer(10)**digits)
         if there is None or abs(there.imag) < mpmath.mpf(10)**-40*(1 + abs(there)):
             return None
         signs.add(1 if there.imag > 0 else -1)
@@ -149,7 +149,7 @@ def _number(e: Expr) -> Optional[mpmath.mpc]:
     return None if value is None or not mpmath.isfinite(value) else mpmath.mpc(value)
 
 
-def _near(e: Expr, z: Symbol, point: Expr) -> Optional[mpmath.mpc]:
+def number_near(e: Expr, z: Symbol, point: Expr) -> Optional[mpmath.mpc]:
     """The value of ``e`` at ``point``; ``None`` when it has a large exact
     power there (``(1 + I*x)**(1/x)`` at ``10**-24``)."""
     for node in e.atoms(Pow):
@@ -196,7 +196,7 @@ def _value_at_cut(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[E
             point = step if isinstance(z0, Infinity) else -step
         else:
             point = z0 + 1/step if dir == '+' else z0 - 1/step
-        there = _near(node, z, point)
+        there = number_near(node, z, point)
         if there is None:
             return None
         near.append(there)

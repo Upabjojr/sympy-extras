@@ -929,11 +929,13 @@ def test_limit_seq_returns_within_the_time_limit() -> None:
 def test_limit_of_a_sum_which_factors_and_expands_again() -> None:
     # the hang (SymPy 1.14 too): the heuristics factor the sum, find no limit of the product, expand it
     # again with ratsimp and take the limit of the sum, without end
-    from sympy_extras.core.limits import Limit as CoreLimit, limit
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.numbers import oo
     from sympy_extras.functions.elementary.complexes import abs_
     x = Symbol('x', positive=True)
-    found = limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0)
-    assert isinstance(found, CoreLimit)
+    # (the difference of the two moduli takes both signs in every period)
+    assert limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0) == AccumBounds(-oo, oo)
 
 
 def test_rational_sums_with_a_pole_and_a_polynomial_part() -> None:

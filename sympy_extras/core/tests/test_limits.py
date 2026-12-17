@@ -1126,3 +1126,53 @@ def test_expressions_which_are_complex_infinity_on_the_way() -> None:
     assert isinstance(limit(zoo*sin(1/x), x, Integer(0), '+'), Limit)
     assert isinstance(limit(zoo*x + zoo, x, Integer(0), '+'), Limit)
     assert isinstance(limit(zoo*x*Symbol('a'), x, Integer(0), '+'), Limit)
+
+
+def test_wrong_leading_terms_of_special_functions() -> None:
+    # the old values, all of them SymPy 1.14's too, are in the comments
+    from sympy_extras.core import E, EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.functions import (acosh, airybi, cosh, cot, coth, csch, elliptic_e, elliptic_k, erf, erfc, exp,
+                                        factorial, gamma, lambertw, sech, sinh, tanh, tan)
+    from sympy_extras.core.numbers import I
+    x = Symbol('x')
+    one = Integer(1)
+    for d in '+-':
+        assert limit(coth(x) - 1/x, x, 0, d) == 0  # -oo: coth(x) was O(1) to the order 0
+        assert limit(csch(x) - 1/x, x, 0, d) == 0
+        assert limit((coth(x) - 1/x)/x, x, 0, d) == Rational(1, 3)
+        assert limit(gamma(x) - coth(x), x, 0, d) == -EulerGamma
+        assert limit(factorial(x - 2) + 1/x, x, 0, d) == EulerGamma - 1  # oo
+        # 0: the coefficient sech(1) - 1/cosh(1) of the leading term is 0
+        found = limit((sech(x + 1) - 1/cosh(one))/x, x, 0, d)
+        assert (found + tanh(one)/cosh(one)).simplify() == 0
+        assert limit((cot(x + I) + I*coth(one))/x, x, 0, d) == sinh(one)**-2
+    # 1 and oo: the series of LambertW(x - exp(-1)) was that at 0
+    assert limit(lambertw(x - exp(-1)) + 1, x, 0) == 0
+    assert limit((lambertw(x - exp(-1)) + 1)/sqrt(x), x, 0) == sqrt(2)*sqrt(E)
+    assert limit((lambertw(x + E) - 1)/x, x, 0) == exp(-1)/2
+    # zoo
+    assert limit(elliptic_e(sqrt(x)), x, 0) == pi/2
+    assert limit((elliptic_e(sqrt(x)) - pi/2)/sqrt(x), x, 0) == -pi/8
+    assert limit(elliptic_k(sqrt(x)), x, 0) == pi/2
+    # -oo: the expansion of erf at oo used at -oo
+    assert limit((erf(1/x) + 1)/x, x, 0, '-') == 0
+    assert limit((erfc(x) - 2)*x, x, -oo) == 0
+    assert limit(erf(1/x)*x, x, 0, '-') == 0
+    # -oo, airybi(-1/x) being infinite
+    assert isinstance(limit(airybi(-1/x) + 1/x, x, 0, '-'), Limit)
+    # oo*sign(0)
+    a = -exp(-one)
+    assert not limit((acosh(x + a) - acosh(a))/x, x, 0).has(oo)
+    assert limit(tan(x)/x, x, 0) == 1
+
+
+def test_bounds_of_hidden_zeros() -> None:
+    from sympy_extras.core import Integer, Rational, sqrt
+    from sympy_extras.core.limits import hidden_zero
+    from sympy_extras.functions import cosh, exp, sech
+    one = Integer(1)
+    assert hidden_zero(sech(one) - 1/cosh(one))
+    assert hidden_zero(3*(sech(one) - 1/cosh(one))**2*sqrt(2))
+    assert not hidden_zero(exp(Integer(-1000)))
+    assert not hidden_zero(sech(one) - 1/cosh(one) + Rational(1, 10**60))

@@ -190,7 +190,11 @@ class Add(AssocOp):
                     # points), for which SymPy's loop does not end
                     return Integer(0)
                 res = old._eval_nseries(x, _ceiling_int(add(n0, Integer(incr))), logx, cdir)
+                o_res = res.getO()
                 res = res.cancel().powsimp().trigsimp()
+                if o_res is not None and not res.is_Order:
+                    # (sech(1) - 1/cosh(1) + O(x) is simplified to 0: the leading term was 0)
+                    res = order(o_res, x) if res == 0 else _without_hidden_zeros(res, x)
                 incr *= 2
             return res.as_leading_term(x, logx=logx, cdir=cdir)
         if isinstance(new_expr, NaN):
@@ -586,6 +590,25 @@ def _ceiling_int(e: Expr) -> int:
             raise PoleError("no expansion to the order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
+
+
+def _without_hidden_zeros(res: Expr, x: Symbol) -> Expr:
+    """The order term alone when the terms of the series ``res`` are 0 or
+    numbers whose sum is numerically 0 (``sech(1) - 1/cosh(1)``), ``res``
+    without these numbers otherwise."""
+    from .limits import hidden_zero
+    from .order import order
+    terms = res.expand()
+    o = terms.getO()
+    if o is None:
+        return res
+    rest = terms.removeO()
+    constant, moving = rest.as_independent(x, as_Add=True)
+    if constant != 0 and hidden_zero(constant):
+        rest = moving
+    elif rest != 0:
+        return res
+    return order(o, x) if rest == 0 else rest + o
 
 
 def _is_bounds(t: Basic) -> bool:

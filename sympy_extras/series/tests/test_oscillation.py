@@ -142,3 +142,19 @@ def test_jumps_stay() -> None:
     # 0 at an end of the bounds of the argument: the sign may be 0, or the other one, on the way
     for e in (sign(sin(x)**2 - 1/x), floor(sin(x))):
         assert not isinstance(limit(e, x, oo), AccumBounds)
+
+
+def test_waves_inside_functions_with_a_vanishing_term() -> None:
+    # sqrt(2) and sqrt(2) + 1 and sqrt(2): the series of atan(sin(x)) by logarithms of complex bounds, which cancel
+    low, high = sqrt(2 - pi/4), sqrt(2 + pi/4)
+    assert limit(sqrt(atan(sin(x + 1/x)) + 2) - exp(-x), x, oo) == AccumBounds(low, high)
+    assert limit(sqrt(atan(sin(x)) + 2) + 1 - 2*exp(-x), x, oo) == AccumBounds(low + 1, high + 1)
+    assert limit(sqrt(atan(x*sin(x)) + 2), x, oo) != sqrt(2)
+    # RecursionError
+    from sympy_extras.functions import besselj, erf
+    assert limit(erf(sin(x)) + exp(-x), x, oo) == AccumBounds(-erf(1), erf(1))
+    assert isinstance(limit(besselj(0, sin(x)), x, oo), Limit)
+    # (values next to the limit, for a convergent one)
+    assert limit(sin(x)/x + atan(x), x, oo) == pi/2
+    # CoercionFailed
+    assert limit(cos(2*x) - cos(x + 1/x) + atan(3), x, oo) == AccumBounds(Rational(-9, 8) + atan(3), 2 + atan(3))

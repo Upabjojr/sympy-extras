@@ -49,11 +49,11 @@ def _arg(f: Expr, i: int = 0) -> Expr:
     return _e(f.args[i])
 
 
-def _generic(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Optional[Expr]:
+def _generic(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
     """SymPy's ``super()._eval_nseries``: the generic expansion of functions."""
     from sympy_extras.core.function import DefinedFunction, _generic_function_nseries
     assert isinstance(f, DefinedFunction)
-    return _generic_function_nseries(f, x, n, logx)
+    return _generic_function_nseries(f, x, n, logx, cdir)
 
 
 def _ns(e: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr = ZERO) -> Expr:
@@ -76,9 +76,17 @@ def _lambertw(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
     from sympy_extras.core.order import order
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.elementary.exponential import exp
     from sympy_extras.functions.elementary.integers import ceiling
     if len(f.args) != 1:
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
+    at = _limit0(_arg(f), x)
+    if at.is_zero is not True:
+        # not SymPy's, which takes the series in powers of the argument here too: LambertW(x + 1) had the
+        # constant term 97/24, and LambertW(x - exp(-1)) + 1 the limit 1 at 0
+        if (at + exp(Integer(-1))).is_zero is True:
+            return _lambertw_at_branch_point(_arg(f), x, n, logx, cdir)
+        return _generic(f, x, n, logx, cdir)
     arg = _arg(f).nseries(x, n=n, logx=logx)
     lt = arg.as_leading_term(x, logx=logx)
     lte: Expr = lt.exp if isinstance(lt, Pow) else Integer(1)
@@ -90,6 +98,40 @@ def _lambertw(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
         s = expand_multinomial(add(*[Integer(-1)**(k - 1) * Integer(k)**(k - 2) / factorial(Integer(k - 1)) * arg**k
                                      for k in range(1, int(top))]))
     return s + order(x**n, x)
+
+
+def _factorial(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """``gamma(a + 1)`` at a pole (SymPy raises a ``PoleError``)."""
+    from sympy_extras.functions.special.gamma_functions import gamma
+    at = _limit0(_arg(f), x)
+    if at.is_integer is True and at.is_negative is True:
+        return _ns(gamma(_arg(f) + 1), x, n, logx, cdir)
+    return _generic(f, x, n, logx, cdir)
+
+
+def _lambertw_at_branch_point(a: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The series of ``LambertW(a)`` where ``a`` tends to ``-exp(-1)``:
+    ``Sum(mu_k*p**k)``, ``p = sqrt(2*(E*a + 1))`` (Corless, Gonnet, Hare,
+    Jeffrey and Knuth, On the Lambert W function, 1996, eq. 4.22-4.24)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand_multinomial
+    from sympy_extras.core.numbers import E
+    from sympy_extras.core.order import order
+    from sympy_extras.core.power import sqrt
+    inner = (2*(E*a + 1)).expand()
+    order_of = inner.leadterm(x, logx=logx)[1]
+    if not isinstance(order_of, Rational) or not order_of > 0:
+        return None
+    top = 1
+    while top*order_of/2 < n:
+        top += 1
+    p = _ns(sqrt(inner), x, n + 1, logx, cdir).removeO()
+    mu: list[Expr] = [Integer(-1), Integer(1)]
+    alpha: list[Expr] = [Integer(2), Integer(-1)]
+    for k in range(2, top + 1):
+        alpha.append(add(*[mu[j]*mu[k + 1 - j] for j in range(2, k)]))
+        mu.append(Rational(k - 1, k + 1)*(mu[k - 2]/2 + alpha[k - 2]/4) - alpha[k]/2 - mu[k - 1]/(k + 1))
+    return expand_multinomial(add(*[mu[k]*p**k for k in range(top + 1)])) + order(x**n, x)
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/complexes.py:Abs._eval_nseries
@@ -157,7 +199,7 @@ def _gamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opti
     a = _arg(f)
     x0 = _limit0(a, x)
     if not (isinstance(x0, Integer) and x0 <= 0):
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     t = a - x0
     return _ns(gamma(t + 1) / rf(a, -x0 + 1), x, n, logx)
 
@@ -175,7 +217,7 @@ def _loggamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
         # another branch for a negative z (the limit of loggamma(-x) - loggamma(x) at 0 was I*pi, it is -I*pi)
         m = -int(x0)
         return _ns(loggamma(z + m + 1) - add(*[log(z + j) for j in range(m + 1)]), x, n, logx, cdir)
-    return _generic(f, x, n, logx)
+    return _generic(f, x, n, logx, cdir)
 
 
 # own code: the recurrence of the polygamma functions (DLMF 5.5.2 and its derivatives, 5.15.5)
@@ -206,7 +248,7 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
         # not SymPy's: at an argument going to an infinity the expansion of the class, exp(-z)/z*sum((-1)**k
         # *(nu)_k/z**k); the rewriting below ends in Chi, which has none (PoleError for
         # expint(1, x).series(x, oo), sympy/sympy#31275 V307)
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     if not nu.has(x) and _limit0(z, x).is_zero is True:
         # (at the branch point only, not SymPy's: next to the cut the rewriting is another branch, the limit of
         # expint(2, -2 + I*x) at 0 was -2.52 + 6.28*I, the function tends to -2.52 - 6.28*I)
@@ -221,7 +263,7 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
             g = (w**(nu - 1) / factorial(nu - 1) * e1
                  + exp(w) / factorial(nu - 1) * add(*[factorial(Integer(k_nu - k - 2)) * w**k for k in range(k_nu - 1)]))
             return _ns(g, x, n, logx)
-    return _generic(f, x, n, logx)
+    return _generic(f, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Ei._eval_nseries
@@ -254,7 +296,7 @@ def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
             return _ns(Shi(z) + Chi(z) - log(c) + log(abs_(c)), x, n, logx)
         g = Shi(z) + Chi(z) - I * pi if negative else Shi(z) + Chi(z)
         return _ns(g, x, n, logx)
-    return _generic(f, x, n, logx)
+    return _generic(f, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:TrigonometricIntegral._eval_nseries
@@ -263,7 +305,7 @@ def _trig_integral(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr,
     from sympy_extras.core.power import Pow
     from sympy_extras.functions.elementary.exponential import log
     if _e(_arg(f).subs(x, ZERO)) != 0:
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     baseseries = _ns(trigfunc(x), x, n, logx)
     at_zero = trigfunc(ZERO) != 0
     if at_zero:
@@ -294,7 +336,7 @@ def _li(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         return _ns(EulerGamma + log(log(z)) + add(*s), x, n, logx, cdir)
     if z0.is_zero is True or z0.is_finite is not True:
         return f
-    return _generic(f, x, n, logx)
+    return _generic(f, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Li._eval_nseries
@@ -326,7 +368,7 @@ def _elliptic(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr, firs
     from sympy_extras.functions.special.hyper import hyper
     from sympy_extras.simplify.hyperexpand import hyperexpand
     if len(f.args) != 1:
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     m = _arg(f)
     g = pi / 2 * hyper([first, Rational(1, 2)], [Integer(1)], m)
     return hyperexpand(_ns(g, x, n, logx))
@@ -416,7 +458,7 @@ def _polylog(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Op
                 term = term * r
                 terms.append(term / Integer(k)**nu)
             return add(*terms) + o
-    return _generic(f, x, n, logx)
+    return _generic(f, x, n, logx, cdir)
 
 
 def _mexpand(e: Expr) -> Expr:
@@ -498,7 +540,7 @@ def _bessel_ji(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr, mod
         return f
     nu, z, ex, newn = head
     if ex.is_positive is not True:
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     if not _is_monomial(z, x):
         return _bessel_composed(f, nu, z, newn, x, n, logx, cdir, False)
     o = order(x**n, x)
@@ -537,7 +579,7 @@ def _bessel_y(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
         return f
     nu, z, ex, newn = head
     if not (ex.is_positive is True and nu.is_integer is True):
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     if not _is_monomial(z, x):
         return _bessel_composed(f, nu, z, newn, x, n, logx, cdir, True)
     bn = besselj(nu, z)
@@ -585,7 +627,7 @@ def _bessel_k(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
         return f
     nu, z, ex, newn = head
     if ex.is_positive is not True:
-        return _generic(f, x, n, logx)
+        return _generic(f, x, n, logx, cdir)
     if not _is_monomial(z, x):
         if nu.is_integer is True or nu.is_noninteger is True:
             return _bessel_composed(f, nu, z, newn, x, n, logx, cdir, nu.is_integer is True)
@@ -640,7 +682,7 @@ def rules() -> dict[str, Rule]:
     """The series rules by class name."""
     found: dict[str, Rule] = {
         'LambertW': _lambertw, 'Abs': _abs, 'Sign': _sign, 'Arg': _arg_rule, 'Sinc': _sinc,
-        'Gamma': _gamma, 'LogGamma': _loggamma, 'PolyGamma': _polygamma, 'Expint': _expint, 'EiNode': _ei,
+        'Factorial': _factorial, 'Gamma': _gamma, 'LogGamma': _loggamma, 'PolyGamma': _polygamma, 'Expint': _expint, 'EiNode': _ei,
         'LiNode': _li, 'OffsetLiNode': _offset_li, 'SingularityFunctionNode': _singularity,
         'EllipticK': lambda f, x, n, logx, cdir: _elliptic(f, x, n, logx, cdir, Rational(1, 2)),
         'EllipticE': lambda f, x, n, logx, cdir: _elliptic(f, x, n, logx, cdir, Rational(-1, 2)),

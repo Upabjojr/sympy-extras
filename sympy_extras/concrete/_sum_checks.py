@@ -12,7 +12,7 @@ wrong at some values of the limit is not returned.
 
 >>> from sympy_extras.core import Rational, Symbol, oo
 >>> k = Symbol('k', integer=True)
->>> rational_sum(1/((k + 1)*(k + Rational(1, 2))), k, 0, oo)
+>>> partial_fraction_sum(1/((k + 1)*(k + Rational(1, 2))), k, 0, oo)
 4*log(2)
 """
 from __future__ import annotations
@@ -27,10 +27,10 @@ from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, R
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['rational_sum', 'checked_closed_form']
+__all__ = ['partial_fraction_sum', 'checked_closed_form']
 
 
-def rational_sum(f: Expr, i: Symbol, low: ExprLike, high: ExprLike) -> Optional[Expr]:
+def partial_fraction_sum(f: Expr, i: Symbol, low: ExprLike, high: ExprLike) -> Optional[Expr]:
     """The sum of a rational function of the index with rational
     coefficients and rational poles off the range (a product of gamma
     functions which is one too), by partial fractions: polygamma functions,
@@ -105,7 +105,7 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
     undefined = closed is None or closed.has(NaN, ComplexInfinity)
     if closed is None or undefined or closed.has(LerchPhi, ExpPolar) \
             or (closed.has(ImaginaryUnit) and not f.has(ImaginaryUnit)):
-        rational = rational_sum(f, i, a, b)
+        rational = partial_fraction_sum(f, i, a, b)
         if rational is not None:
             return rational
     if closed is None or undefined:
