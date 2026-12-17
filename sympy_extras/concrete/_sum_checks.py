@@ -10,6 +10,12 @@ n/2)/(gamma(1 - n)*gamma(n/2 + 1))``, which is ``nan`` for every even
 partial fractions; the second ones are reflected; a formula which is shown
 wrong at some values of the limit is not returned.
 
+A sum with the term ``1/0`` is not defined, and a closed form which has a
+value there hides it: ``Sum(1/((k + b)*(k + b + 1)), (k, 0, n))`` telescopes
+to ``1/b - 1/(b + n + 1)``, which is ``-1 - 1/n`` at ``b = -1``.
+:func:`with_pole_cases` gives such values of the parameters a case, the
+unevaluated sum.
+
 >>> from sympy_extras.core import Rational, Symbol, oo
 >>> k = Symbol('k', integer=True)
 >>> partial_fraction_sum(1/((k + 1)*(k + Rational(1, 2))), k, 0, oo)
@@ -17,17 +23,22 @@ wrong at some values of the limit is not returned.
 """
 from __future__ import annotations
 
+import itertools
 from typing import Optional
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, Rational, pi
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['partial_fraction_sum', 'checked_closed_form']
+__all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases']
+
+#: the small integers at which the symbols of the condition of a pole are sampled
+_SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
 
 
 def partial_fraction_sum(f: Expr, i: Symbol, low: ExprLike, high: ExprLike) -> Optional[Expr]:
@@ -289,3 +300,261 @@ def _reflected(closed: Expr, b: Expr) -> Optional[Expr]:
     e = as_expr(e._xreplace_evaluated(doubled)).expand()
     e = add(*[mul(*Mul.make_args(term)) for term in Add.make_args(e)])
     return as_expr(e._xreplace_evaluated({t: n}))
+
+
+def with_rising_factorials(closed: Expr, b: Expr) -> Expr:
+    """``closed`` with the quotients ``gamma(u)/gamma(u + m)``, ``m`` an
+    increasing linear function of the symbols of the upper limit ``b``
+    and ``u`` with another symbol which may make it a nonpositive integer,
+    as ``1/RisingFactorial(u, m)``, and their inverses: defined where both
+    gamma functions have a pole. ``Sum((-1)**k*binomial(n, k)/(k + z),
+    (k, 0, n))`` was ``gamma(n + 1)*gamma(z + 1)/(z*gamma(n + z + 1))``,
+    undefined at ``z = -4``, ``n = 3``, where the sum is ``1/4``."""
+    from sympy_extras.functions.combinatorial.factorials import rf
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    ends = {s for s in b.free_symbols if isinstance(s, Symbol)}
+    rules: dict[Basic, Basic] = {}
+    for node in closed.atoms(Mul):
+        if not isinstance(node, Mul):
+            continue
+        above = [a for a in node.args if isinstance(a, Gamma)]
+        below = [a for a in node.args if isinstance(a, Pow) and a.exp == -1 and isinstance(a.base, Gamma)]
+        factors = [a for a in node.args if isinstance(a, Expr)]
+        for u_node in above:
+            for v_node in below:
+                u, v = as_expr(u_node.args[0]), as_expr(v_node.base.args[0])
+                m = (v - u).expand()
+                inverse = False
+                if not m.free_symbols or not m.free_symbols <= ends:
+                    continue
+                slopes = [m.diff(s) for s in m.free_symbols if isinstance(s, Symbol)]
+                if all(isinstance(slope, Rational) and slope < 0 for slope in slopes):
+                    u, m, inverse = v, (-m).expand(), True
+                elif not all(isinstance(slope, Rational) and slope > 0 for slope in slopes):
+                    continue
+                if not u.free_symbols - ends or u.is_positive is True or u.is_integer is False \
+                        or u_node not in factors or v_node not in factors:
+                    continue
+                factors.remove(u_node)
+                factors.remove(v_node)
+                factors.append(rf(u, m) if inverse else 1/rf(u, m))
+        if len(factors) != len(node.args):
+            rules[node] = mul(*factors)
+    return as_expr(closed._xreplace_evaluated(rules)) if rules else closed
+
+
+def with_regular_gammas(closed: Expr, b: Expr) -> Expr:
+    """``closed`` with the quotients ``lowergamma(u, w)/gamma(u + j)``,
+    ``j`` an integer and ``u`` with a symbol not in the upper limit ``b``
+    which may make it a nonpositive integer, as ``(1 - uppergamma(u, w)/
+    gamma(u))/RisingFactorial(u, j)``, which is regular there
+    (https://dlmf.nist.gov/8.2.E5). ``Sum(x**k/factorial(b + k), (k, 0,
+    oo))`` had the factor ``b*lowergamma(b, x)/gamma(b + 1)``, which was 0
+    at ``b = 0``, where the sum is ``exp(x)``."""
+    from sympy_extras.functions.combinatorial.factorials import rf
+    from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, gamma, uppergamma
+    ends = {s for s in b.free_symbols if isinstance(s, Symbol)}
+    rules: dict[Basic, Basic] = {}
+    for node in closed.atoms(Mul):
+        if not isinstance(node, Mul):
+            continue
+        lower = [a for a in node.args if isinstance(a, LowerGamma)]
+        below = [a for a in node.args if isinstance(a, Pow) and a.exp == -1 and isinstance(a.base, Gamma)]
+        if len(lower) != 1 or not below:
+            continue
+        u, w = (as_expr(a) for a in lower[0].args)
+        if not u.free_symbols - ends or u.is_positive is True or u.is_integer is False:
+            continue
+        for over in below:
+            j = (as_expr(over.base.args[0]) - u).expand()
+            if isinstance(j, Integer) and abs(j.p) <= 8:
+                rest = mul(*[a for a in node.args if a not in (lower[0], over)])
+                factor = rest*gamma(u)/gamma(u + j) if j.p < 0 else rest/rf(u, j).expand(func=True)
+                rules[node] = factor.cancel()*(1 - uppergamma(u, w)/gamma(u))
+                break
+    return as_expr(closed._xreplace_evaluated(rules)) if rules else closed
+
+
+def _linear_poles(f: Expr, i: Symbol) -> list[Expr]:
+    """The zeros in ``i`` of the factors linear in it of the denominator
+    of ``f`` (of the polynomial factors of it, when ``f`` is no rational
+    function of ``i``)."""
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import cancel, factor_list
+    found: list[Expr] = []
+    parts: list[Expr] = []
+    for term in Add.make_args(f):
+        for factor in Mul.make_args(term):
+            base, exponent = factor.as_base_exp()
+            if isinstance(exponent, Rational) and exponent < 0 and base.has(i) and base.is_polynomial(i) is True:
+                parts.append(base)
+    for part in parts:
+        try:
+            _, factors = factor_list(part, i)
+        except (PolynomialError, CoercionFailed, ValueError, NotImplementedError):
+            continue
+        for factor, _multiplicity in factors:
+            slope = factor.diff(i)
+            if slope.has(i) or slope == 0:
+                continue
+            try:
+                root = cancel(-as_expr(factor.subs(i, 0))/slope)
+            except (PolynomialError, CoercionFailed, ValueError, NotImplementedError):
+                continue
+            if root not in found:
+                found.append(root)
+    return found
+
+
+def integer_in_range(first: Expr, last: Expr, a: Expr, b: Expr) -> Boolean:
+    """The condition that one of the consecutive numbers ``first, ...,
+    last`` is an integer of the range from ``a`` to ``b``, on the symbol
+    itself when there is one, with the slope 1 or -1."""
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.sets import Integers
+    subject = first
+    low, high = a - last, b - first  # low <= 0 <= high
+    symbols = [s for s in first.free_symbols if isinstance(s, Symbol)]
+    if len(symbols) == 1:
+        slope = first.diff(symbols[0])
+        rest = as_expr(first.subs(symbols[0], 0))
+        if slope in (1, -1) and isinstance(rest, Integer):
+            subject = symbols[0]
+            if not (a.free_symbols | b.free_symbols) & {subject}:
+                shift = (last - first).expand()
+                if slope == 1:
+                    lower = subject >= (a - rest - shift).expand()
+                    upper: Boolean = BooleanTrue() if isinstance(b, Infinity) else subject <= (b - rest).expand()
+                else:
+                    lower = subject <= (rest + shift - a).expand()
+                    upper = BooleanTrue() if isinstance(b, Infinity) else subject >= (rest - b).expand()
+                return and_(element(subject, Integers), lower, upper)
+    above: Boolean = BooleanTrue() if isinstance(b, Infinity) else high.expand() >= 0
+    return and_(element(subject, Integers), low.expand() <= 0, above)
+
+
+def _pole_condition(f: Expr, i: Symbol, a: Expr, b: Expr) -> Boolean:
+    """The condition on the parameters under which ``f`` has a pole at an
+    integer of the range (of the poles of :func:`_linear_poles`)."""
+    roots = _linear_poles(f, i)
+    clusters: list[list[Expr]] = []
+    numbers = [root for root in roots if isinstance(root, Integer)]
+    if isinstance(a, Integer) and numbers:
+        # the first one in the range
+        start = a.p
+        inside = sorted(root.p for root in numbers if root.p >= start)
+        roots = [root for root in roots if not isinstance(root, Integer)] + [Integer(r) for r in inside[:1]]
+    if isinstance(b, Infinity):
+        # the last one of those which differ by integers
+        roots = [root for root in roots if not any((other - root).expand().is_positive is True
+                                                   and (other - root).expand().is_integer is True for other in roots)]
+    for root in roots:
+        # the poles r, r + 1, ..., r + m have one condition
+        near = [c for c in clusters if (root - c[-1]).expand() == 1 or (c[0] - root).expand() == 1]
+        merged = [root]
+        for cluster in near:
+            clusters.remove(cluster)
+            merged = cluster + merged if (root - cluster[-1]).expand() == 1 else merged + cluster
+        clusters.append(merged)
+    conditions: list[Boolean] = []
+    for cluster in clusters:
+        try:
+            conditions.append(integer_in_range(cluster[0], cluster[-1], a, b))
+        except TypeError:
+            continue  # (a pole which is no real number)
+    return or_(*conditions)
+
+
+def _gamma_poles(f: Expr, i: Symbol, a: Expr) -> list[Boolean]:
+    """The conditions on the parameters under which a gamma function
+    ``gamma(i + c)`` (or factorial) which is a factor of a term of ``f``
+    has a pole at the lower limit ``a``."""
+    from sympy_extras.functions.combinatorial.factorials import Factorial
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    found: list[Boolean] = []
+    for term in Add.make_args(f):
+        for factor in Mul.make_args(term):
+            base, exponent = factor.as_base_exp()
+            if not isinstance(base, (Gamma, Factorial)) or not isinstance(exponent, Integer) or exponent.p < 0:
+                continue
+            u = as_expr(base.args[0]) + (1 if isinstance(base, Factorial) else 0)
+            if u.diff(i) != 1:
+                continue
+            start = as_expr(u.subs(i, a)).expand()
+            try:
+                found.append(integer_in_range(-start, -start, Integer(0), Infinity()))
+            except TypeError:
+                continue
+    return found
+
+
+def _hidden_at(value: Expr, condition: Boolean, f: Expr, i: Symbol, a: Expr, b: Expr) -> bool:
+    """Whether ``value`` is a number at one of a few small values of the
+    symbols where ``condition`` holds and ``f`` has an undefined term in
+    the range from ``a`` to ``b``."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.sorting import default_sort_key
+    from sympy_extras.concrete.summations import _allowed_value
+    symbols = sorted((s for s in condition.free_symbols if isinstance(s, Symbol)), key=default_sort_key)
+    if len(symbols) > 3:
+        return False
+    found = 0
+    for choice in itertools.product(_SMALL, repeat=len(symbols)):
+        if not all(_allowed_value(s, Integer(v)) for s, v in zip(symbols, choice)):
+            continue
+        point: dict[Basic, Basic] = {s: Integer(v) for s, v in zip(symbols, choice)}
+        if not isinstance(condition._xreplace_evaluated(point), BooleanTrue):
+            continue
+        at = as_expr(value._xreplace_evaluated(point))
+        if not at.has(NaN, ComplexInfinity, Sum):
+            first, last = as_expr(a._xreplace_evaluated(point)), as_expr(b._xreplace_evaluated(point))
+            if not isinstance(first, Integer):
+                return True
+            length = min(12, last.p - first.p + 1) if isinstance(last, Integer) else 12
+            if any(as_expr(as_expr(f.subs(i, first + j))._xreplace_evaluated(point)).has(NaN, ComplexInfinity)
+                   for j in range(length)):
+                return True
+        found += 1
+        if found >= 40:
+            break
+    return False
+
+
+def with_pole_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
+    with the unevaluated sum for the parameters which put a pole of ``f``
+    at an integer of the range, when ``value`` is a number at some of
+    them; the sum itself when a pole is there whatever the parameters
+    (``nan`` between two integers, as the sum of the terms).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import oo, symbols
+    >>> from sympy_extras.concrete._sum_checks import with_pole_cases
+    >>> b, k = symbols('b k')
+    >>> with_pole_cases(1/b, 1/((k + b)*(k + b + 1)), k, 0, oo)
+    Piecewise((Sum(1/((b + k)*(b + k + 1)), (k, 0, oo)), Contains(b, Integers) & (b <= 0)), (1/b, True))
+    >>> with_pole_cases(1/b**2, 1/(k + b)**2, k, 0, 0)
+    b**(-2)
+    """
+    from sympy_extras.concrete.expr_with_limits import sum_
+    from sympy_extras.core.logic import true
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.functions.special.hyper import Hyper
+    low, high = to_expr(a), to_expr(b)
+    if isinstance(low, (NegativeInfinity, Infinity)) or value.has(NaN, ComplexInfinity):
+        return value
+    # (hyper((-n, z), (z + 1,), -1), the sum of binomial(n, k)*z/(k + z), is another one at z = -n - 1, where a
+    # lower parameter is the upper one which ends the series)
+    condition = _pole_condition(f, i, low, high + 1 if value.has(Hyper) else high)
+    if isinstance(condition, BooleanFalse) or not _hidden_at(value, condition, f, i, low, high):
+        condition = BooleanFalse()
+    at_gammas = or_(*_gamma_poles(f, i, low))
+    if not isinstance(at_gammas, BooleanFalse) and _hidden_at(value, at_gammas, f, i, low, high):
+        condition = or_(condition, at_gammas)
+    if isinstance(condition, BooleanFalse):
+        return value
+    if isinstance(condition, BooleanTrue) and isinstance(low, Integer) and isinstance(high, Integer):
+        return nan
+    return piecewise((sum_(f, (i, low, high)), condition), (value, true))

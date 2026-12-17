@@ -34,8 +34,10 @@ from __future__ import annotations
 
 from typing import Optional, Sequence, Union
 
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import Integer, NaN
+from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['hypersimp', 'consecutive_ratio', 'gosper_normal', 'gosper_term', 'gosper_sum', 'gosper_definite']
@@ -427,6 +429,8 @@ def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Opti
     ``G = g*e``, by limits where a substitution gives ``nan``; ``None``
     when the limits fail. Valid for the values of the parameters at which
     ``g`` has no pole (``eval_sum_symbolic`` adds the cases of the others)."""
+    from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial
+    from sympy_extras.functions.special.gamma_functions import Gamma
     from sympy_extras.polys.polytools import factor
     var, a, b = limits
     upper = (e * (g + 1)).subs(var, b)
@@ -439,4 +443,13 @@ def gosper_definite(e: Expr, g: Expr, limits: tuple[Symbol, Expr, Expr]) -> Opti
             result = limit(e * (g + 1), var, b) - limit(e * g, var, a)
         except NotImplementedError:
             result = None
-    return factor(result) if result is not None else None
+    if result is None:
+        return None
+    factored = factor(result)
+    if isinstance(result, Add) and any(
+            isinstance(node, Pow) and node.exp.is_negative is True and node.has(Gamma, RisingFactorial, Factorial)
+            and node.free_symbols - a.free_symbols - b.free_symbols for node in factored.atoms(Pow)):
+        # the two terms apart: over a common denominator the sum of gamma(b + k)/gamma(c + k) from 1 to n has the
+        # factor gamma(c + 1) in both parts, undefined at c = -1, where the sum is not
+        return add(*[factor(term) for term in result.args if isinstance(term, Expr)])
+    return factored

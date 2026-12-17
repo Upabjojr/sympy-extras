@@ -623,6 +623,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Limits and sums with parameters: **the poles of gamma functions in a
+  parameter are cases of their own**. `limit(x*gamma(x - b), x, 0)` is a
+  `Piecewise` with `(-1)**b/gamma(b + 1)` at the integers `b >= 0` (it was
+  0 for every `b`), also for factorials, binomial coefficients, beta,
+  polygamma, harmonic and zeta functions. A closed form which is a number
+  for parameters which put a term `1/0` in the range of a sum has the
+  unevaluated `Sum` there: `Sum(1/((k + b)*(k + b + 1)), (k, 0, oo))` is no
+  longer `1/b` (nor had the term `1/(b + oo)`) at the integers `b <= 0`, and
+  `Sum(1/((k - 3)*(k - 2)), (k, 0, oo))` stays (it was `-1/3`). The sums of
+  `(-1)**k*binomial(n, k)/(k + z)`, `x**k/factorial(b + k)` and
+  `gamma(b + k)/gamma(c + k)` have closed forms which hold at the integers
+  where those found before were `nan` or wrong.
+- Limits found now: `x*exp(1/sqrt(-x))` and `exp(-1/sqrt(x))/x` at 0 from
+  both sides, `Ei(1 - I/x)`, `factorial2(1/x)`, `LambertW(x)` at infinity,
+  `catalan(x - 2)` at 0; `gamma(x + c)/gamma(x + b)` under assumptions.
+  `gamma(x + 1/2)/gamma(x) - sqrt(x)` and other sums of quotients of gamma
+  functions and powers take 0.1 s, not 7 s.
 - Tests which picked their points or their cases by hand:
   `test_solvers_native.py` checks the conditions of the conditional
   roots on a grid of 20 Gaussian rational values of the parameter (the

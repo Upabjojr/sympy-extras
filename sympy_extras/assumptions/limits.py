@@ -606,7 +606,12 @@ def _limit_under(expr: Expr, x: Symbol, x0: Expr, direction: str, facts: Facts, 
     if undecided is not None and depth <= _MAX_DEPTH:
         decided = _decide_sign(undecided, facts)
         if decided is not None:
-            result = _replaced(result, {Sign(undecided): decided})
+            # (oo**(c - b), the limit of x**(c - b) times a constant, too: it stayed, and the limit of
+            # gamma(x + c)/gamma(x + b) at oo was not found)
+            powers: dict[Basic, Basic] = {atom: oo if decided == 1 else Integer(1 if decided == 0 else 0)
+                                          for atom in result.atoms(Pow) if isinstance(atom, Pow)
+                                          and isinstance(atom.base, Infinity) and atom.exp == undecided}
+            result = _replaced(result, {Sign(undecided): decided, **powers})
             if decided == 0 and result.has(nan):
                 # oo*sign(u) where u vanishes says nothing: the leading term the engine found is not there
                 # (x/gamma(a) at a = 0 is 0, and the limit at infinity was nan)

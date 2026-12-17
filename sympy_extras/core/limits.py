@@ -48,6 +48,10 @@ _NESTING: Final[_Nesting] = _Nesting()
 _SIMPLIFIED: Final[_Nesting] = _Nesting()
 
 
+#: whether the rules of :mod:`sympy_extras.series.limitrules` are being applied to the limit asked for
+_RULES: Final[_Nesting] = _Nesting()
+
+
 def _is_number(e: Expr, value: int) -> bool:
     return e.is_Number and e == value
 
@@ -300,6 +304,12 @@ class Limit(Expr):
     # PORTED FROM SYMPY: sympy/series/limits.py:Limit.doit
     def doit(self, deep: bool = True) -> Expr:
         """The limit (the node itself when it is not found)."""
+        if _NESTING.depth == 0 and _RULES.depth == 0:
+            _RULES.depth = 1
+            try:
+                return self._doit_with_rules(deep)
+            finally:
+                _RULES.depth = 0
         # (the value is restored, not decremented: a time limit may end the computation between any two steps)
         outside = _NESTING.depth
         try:
@@ -349,6 +359,47 @@ class Limit(Expr):
             return found
         finally:
             _NESTING.depth = outside
+
+    def _doit_with_rules(self, deep: bool) -> Expr:
+        """The limit with the cases of the poles of the gamma functions in
+        the parameters, and by the asymptotic forms and the moduli of
+        :mod:`sympy_extras.series.limitrules` when the algorithms below do
+        not find it."""
+        from sympy_extras.functions.combinatorial.factorials import Factorial2
+        from sympy_extras.series.limitrules import (equivalent_limit, limit_by_gammas, modulus_limit,
+                                                    with_cases_at_poles, without_catalan)
+        z, z0, dir = self._z, self._z0, self._dir
+        if isinstance(z0, ComplexInfinity) or not self._expr.has(z):
+            return self.doit(deep)
+        e = without_catalan(self._expr, z, z0)
+        cases = with_cases_at_poles(e, z, z0, dir)
+        if cases is not None:
+            return cases
+        if dir != '+-' and any(node.has(z) and as_expr(node.args[0].subs(z, z0)).is_finite is not True
+                               for node in e.atoms(Factorial2)):
+            # (the limits of the factors, oo and 0, gave 0 for factorial2(x)*factorial2(x - 1)/factorial(x), which is
+            # 1 at the integers)
+            value = equivalent_limit(e, z, z0, dir)
+            return self if value is None else value
+        refused: Optional[Exception] = None
+        found: Expr = self
+        try:
+            found = (self if e == self._expr else Limit(e, z, z0, dir)).doit(deep)
+        except NotImplementedError as error:
+            refused = error
+        if not isinstance(found, Limit):
+            return found
+        if dir != '+-':
+            for rule in (modulus_limit, equivalent_limit, limit_by_gammas):
+                try:
+                    value = rule(e, z, z0, dir)
+                except (NotImplementedError, ValueError, TypeError, PoleError):
+                    continue
+                if value is not None:
+                    return value
+        if refused is not None:
+            raise refused
+        return found if e == self._expr else self
 
     def _doit_with_waves(self, deep: bool) -> Expr:
         """:meth:`_doit_or_rewrite` for an expression with trigonometric
@@ -573,8 +624,10 @@ class Limit(Expr):
         if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
             # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
             # exp(loggamma) took 12 s for sqrt(n)*binomial(2*n, n)/4**n
-            from sympy_extras.series.stirling import stirling_limit
+            from sympy_extras.series.stirling import stirling_limit, stirling_sum_limit
             stirling = stirling_limit(e, z)
+            if stirling is None:
+                stirling = stirling_sum_limit(e, z)
             if stirling is not None:
                 return stirling
         if isinstance(e, Order):
