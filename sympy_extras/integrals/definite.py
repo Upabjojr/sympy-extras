@@ -6707,13 +6707,74 @@ class _Integrator:
         the cylinders reached the antiderivative route, the last one, with
         no time left)."""
         from .radicals import quadratic_radical_antiderivative
-        if a.has(x) or b.has(x) or quadratic_radical_antiderivative(f, x) is None:
+        if a.has(x) or b.has(x):
+            return None
+        between = self._radical_between_ends(f, x, a, b)
+        if between is not None:
+            return between
+        if quadratic_radical_antiderivative(f, x) is None:
             return None
         # under a quarter of the time limit: the Euler substitutions give
         # antiderivatives in arctangents of radicals whose discontinuities
         # can take seconds to place (sqrt(1 - x**2)/(x**2 + 1) over (-1, 1),
         # which another route has in a second)
         return self._under_budget(lambda: self._antiderivative(f, x, a, b, depth), 4)
+
+    def _radical_between_ends(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
+        """A polynomial with the square root of a quadratic between ends
+        with parameters (:mod:`.quadraticradicals`), when the assumptions
+        prove every sign its form depends on
+        (:meth:`_has_one_radical_form`): the form is then the one at any
+        sample (the bug: ``2*sqrt(1 - x**2 - y**2)`` for ``y`` from 0 to
+        ``sqrt(1 - x**2)`` and ``0 < x < 1`` had a value with logarithms at
+        complex numbers after the general antiderivative, which is not
+        integrated in ``x``: a quarter of the unit ball took two
+        minutes)."""
+        from .quadraticradicals import quadratic_radical_integral
+        if not settings.numerical_checks or not (a.free_symbols or b.free_symbols):
+            return None
+        if not self._has_one_radical_form(f, x, a, b):
+            return None
+        parameters = _sorted_symbols((f.free_symbols | a.free_symbols | b.free_symbols) - {x})
+        sample = _sample_values(parameters, self.assumptions, random.Random(str((f, a, b))))
+        if sample is None:
+            return None
+        value = attempt(lambda: quadratic_radical_integral(f, x, a, b, sample), 1.0, native=True)
+        if value is None or verify_numerically(value, f, x, a, b, self.assumptions) is not True:
+            return None
+        return self._finish(ConditionalValue(value))
+
+    def _has_one_radical_form(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
+        """Whether the signs which :func:`quadratic_radical_integral`
+        reads at a sample are the same for all the parameters under the
+        assumptions: ``f`` is a polynomial times half-integer powers of
+        polynomials ``u`` of degree one, or of degree two and concave,
+        nonnegative at both ends and so on the whole range; the product
+        of the ``u`` has a leading coefficient of one sign, and its
+        derivative one sign at an end with a root."""
+        if a in (oo, -oo) or b in (oo, -oo) or self.ask(a <= b) is not True:
+            return False
+        product: Expr = Integer(1)
+        for part in Mul.make_args(f):
+            if part.is_polynomial(x):
+                continue
+            if not isinstance(part, Pow) or not isinstance(part.exp, Rational) or part.exp.q != 2:
+                return False
+            u = expand(part.base)
+            if not u.is_polynomial(x) or u.diff(x, 3) != 0:
+                return False
+            bend = expand(u.diff(x, 2))
+            if bend != 0 and self.ask(bend < 0) is not True:
+                return False
+            if any(self.ask(expand(_subs(u, x, end)) >= 0) is not True for end in (a, b)):
+                return False
+            product = product * u
+        product = expand(product)
+        if not product.has(x) or product.diff(x, 3) != 0:
+            return False
+        signs = [expand(product.diff(x, 2))]
+        signs.extend(expand(_subs(product.diff(x), x, end)) for end in (a, b) if not end.is_rational_function())
+        return all(e == 0 or self.ask(e > 0) is True or self.ask(e < 0) is True for e in signs)
 
     def _arctangent_pairs(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Expr:
         """``atan(u) + atan(1/u)`` written ``pi/2`` where ``u`` is positive

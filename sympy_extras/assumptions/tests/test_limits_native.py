@@ -6,13 +6,13 @@ from typing import Callable, Optional
 
 import mpmath
 
-from sympy_extras.core import Eq, I, Integer, Rational, Symbol, oo, pi, sqrt, zoo, nan
+from sympy_extras.core import E, Eq, I, Integer, Rational, Symbol, oo, pi, sqrt, zoo, nan
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.order import Order
 from sympy_extras.core.logic import Boolean, and_
-from sympy_extras.functions import exp, factorial, log, sin, atan
+from sympy_extras.functions import exp, factorial, gamma, log, loggamma, sin, atan
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.sets import Integers
 from sympy_extras.assumptions.facts import element
@@ -552,3 +552,45 @@ def test_sign_cases_of_a_function_value_reach_the_engine() -> None:
     assert isinstance(cases, Piecewise) and [pair.cond for pair in cases.args] == \
         [gamma(a) > 0, and_(element(a, Integers), a <= 0), gamma(a) < 0]
     assert cases.args[0].expr == oo and cases.args[2].expr == 0 and isinstance(cases.args[1].expr, Limit)
+
+
+def _trend(value: Callable[[mpmath.mpf], mpmath.mpf]) -> mpmath.mpf:
+    """A function at two large points with 400 digits: an infinity when
+    it grows, the value at the second point otherwise."""
+    with mpmath.workdps(400):
+        near, far = value(mpmath.mpf(10)**30), value(mpmath.mpf(10)**60)
+    if abs(far) > 30 and abs(far) > 1.5*abs(near):
+        return mpmath.inf if far > 0 else -mpmath.inf
+    return far
+
+
+def test_gamma_quotient_minus_a_power_by_cases() -> None:
+    # the bug: 0 for every c > 0, also for c > 1 where the limit is oo, and no value for a real c or for two
+    # parameters; against mpmath at 10**60, on both sides of each condition and on them
+    c, a, b = Symbol('c', real=True), Symbol('a', real=True), Symbol('b', real=True)
+    assert limit(gamma(x + c)/gamma(x) - x**c, x, oo) == Piecewise((oo, c > 1), (Integer(0), True))
+    assert limit(gamma(x + c)/gamma(x) - x**c, x, oo, assumptions=c > 1) == oo
+    two = limit(gamma(x + a)/gamma(x + b) - x**(a - b), x, oo)
+    assert not two.has(Limit)
+    # (the values in quarters)
+    for i, j in ((8, 0), (4, 0), (0, 0), (12, 4), (6, -2), (8, -4), (8, -12), (5, -1), (4, 4), (0, 8), (2, 0), (12, 8)):
+        p, q = Rational(i, 4), Rational(j, 4)
+        u, v = mpmath.mpf(i)/4, mpmath.mpf(j)/4
+
+        def exact(t: mpmath.mpf) -> mpmath.mpf:
+            return mpmath.exp(mpmath.loggamma(t + u) - mpmath.loggamma(t + v)) - t**(u - v)
+        expected, found = _trend(exact), two.subs({a: p, b: q})
+        if mpmath.isinf(expected):
+            assert found == (oo if expected > 0 else -oo), (p, q)
+        else:
+            assert abs(mpmath.mpf(str(found.evalf(20))) - expected) < 1e-9, (p, q)
+
+
+def test_signs_of_logarithms_of_a_parameter() -> None:
+    # the bug: the sign of log(a) - 1 was not decided from a > E: no value in 7 seconds. At a = E the next term
+    # of Stirling's series, -log(x)/2, decides
+    a, p = Symbol('a', real=True), Symbol('p', positive=True)
+    found = limit(loggamma(p*x) - p*x*log(x), x, oo)
+    assert [found.subs(p, v) for v in (2, E, 3)] == [-oo, -oo, oo]
+    found = limit(gamma(a*x)/gamma(x)**a, x, oo, assumptions=a > 0)
+    assert [found.subs(a, v) for v in (Rational(1, 2), 1, 2)] == [0, 1, oo]

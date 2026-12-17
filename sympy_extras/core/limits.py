@@ -574,7 +574,7 @@ class Limit(Expr):
         from .containers import Tuple
         from sympy_extras.functions.elementary.complexes import abs_, re, sign
         from sympy_extras.functions.elementary.exponential import Exp
-        from sympy_extras.functions.special.gamma_functions import Gamma
+        from sympy_extras.functions.special.gamma_functions import Gamma, LogGamma
         from sympy_extras.functions.combinatorial.factorials import Factorial
         from .numbers import Exp1
         e, z, z0, dir = self._expr, self._z, self._z0, self._dir
@@ -621,7 +621,7 @@ class Limit(Expr):
             # (for the limit which was asked for and a sum with a hypergeometric function only: the test took
             # more than half of the time of the limits when every sum of every inner limit went through it)
             return Integer(0)
-        if isinstance(z0, Infinity) and (e.has(Gamma, Factorial) or _has_binomial(e)):
+        if isinstance(z0, Infinity) and (e.has(Gamma, Factorial, LogGamma) or _has_binomial(e)):
             # a product of gamma functions by the first term of Stirling's series: Gruntz's algorithm on
             # exp(loggamma) took 12 s for sqrt(n)*binomial(2*n, n)/4**n
             from sympy_extras.series.stirling import stirling_limit, stirling_sum_limit

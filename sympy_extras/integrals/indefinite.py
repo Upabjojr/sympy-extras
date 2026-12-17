@@ -74,6 +74,7 @@ from __future__ import annotations
 
 import itertools
 import random
+from fractions import Fraction
 from typing import Callable, Final, Optional
 
 import mpmath
@@ -454,6 +455,72 @@ def conjugate_logarithms(F: Expr, x: Symbol) -> Expr:
     return add(*others)
 
 
+def _split_over_constants(f: Expr, x: Symbol) -> list[Expr]:
+    """The proper part of the rational function ``f`` of ``x``, whose
+    coefficients are numbers with roots of rational numbers, as partial
+    fractions over the number field of the coefficients, and its
+    polynomial part; ``[f]`` when the coefficients have no root, or the
+    denominator no factor over that field. The logarithmic part of the
+    whole fraction has the roots of a polynomial of the degree of the
+    denominator: ``1/(x**3 - 12*11**(1/3)*x/11 + 1)`` had Cardano's
+    formulas with nested complex cube roots, on which the checks of the
+    antiderivative took minutes, and has the pole ``11**(-1/3)``."""
+    from sympy_extras.polys.densearith import dup_div, dup_mul
+    from sympy_extras.polys.domains.domain import Domain
+    from sympy_extras.polys.euclidtools import dup_invert
+    from sympy_extras.polys.factortools import dup_ext_factor
+    from ._ellipticfractions import AlgebraicConstants, _coefficients, _number_field
+    whole = [f]
+    constants: list[Expr] = []
+    for node in f.atoms(Pow):
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q != 1:
+            if not isinstance(node.base, Rational) or node.base.p <= 0:
+                return whole
+            root = as_expr(node.base**Rational(1, node.exp.q))
+            if root not in constants:
+                constants.append(root)
+    if not constants or f.free_symbols != {x} or f.has(I):
+        return whole
+    numerator, denominator = f.as_numer_denom()
+    p, q = _coefficients(numerator, x), _coefficients(denominator, x)
+    if not p or not q or max(q) < 3:
+        return whole
+    constants.sort(key=str)
+    number_field = _number_field(constants)
+    if number_field is None:
+        return whole
+    field = AlgebraicConstants(number_field)
+    K: Domain[list[Fraction]] = field.domain
+    P: list[list[Fraction]] = []
+    Q: list[list[Fraction]] = []
+    for collected, coefficients in ((p, P), (q, Q)):
+        for n in range(max(collected), -1, -1):
+            c = field.element(collected.get(n, S.Zero))
+            if c is None:
+                return whole
+            coefficients.append(c)
+    lead, factors = dup_ext_factor(Q, field.field)
+    if len(factors) < 2:
+        return whole
+    P = [K.mul(c, K.invert(lead)) for c in P]
+    powers: list[list[list[Fraction]]] = []
+    product = [K.one]
+    for factor, k in factors:
+        power = [K.one]
+        for _ in range(k):
+            power = dup_mul(power, factor, K)
+        powers.append(power)
+        product = dup_mul(product, power, K)
+    quotient, rest = dup_div(P, product, K)
+    terms = [field.polynomial(quotient, x)] if quotient else []
+    for (factor, k), power in zip(factors, powers):
+        others = dup_div(product, power, K)[0]
+        part = dup_div(dup_mul(rest, dup_invert(others, power, K), K), power, K)[1]
+        if part:
+            terms.append(field.polynomial(part, x) / field.polynomial(factor, x)**k)
+    return terms
+
+
 def _rational(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
     from .risch.rationaltools import ratint
     if f.is_rational_function(x) is not True:
@@ -466,7 +533,7 @@ def _rational(f: Expr, x: Symbol, assumptions: Assumptions) -> Optional[Expr]:
         # which the integral is an ordinary one
         if f.free_symbols - {x}:
             return add(*[ratint(term, x) for term in Add.make_args(apart(f, x))])
-        return ratint(f, x)
+        return add(*[ratint(term, x) for term in _split_over_constants(f, x)])
 
     return attempt(by_parts, _budget(), native=True)
 

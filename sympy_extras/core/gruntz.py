@@ -36,7 +36,7 @@ from .coreerrors import PoleError
 from .expr import Expr, as_expr, factors_of
 from .function import AppliedUndef, Application, Derivative
 from .intfunc import ilcm
-from .mul import Mul
+from .mul import Mul, mul
 from .numbers import I, Integer, Rational, oo
 from .power import Pow
 from .symbol import Dummy, Symbol, Wild
@@ -414,6 +414,50 @@ def _has_function_of_symbolic_power(f: Expr, w: Symbol) -> bool:
     return False
 
 
+def _with_hidden_powers(c0: Expr, e0: Expr, logw: Expr, x: Symbol, f: Expr, w: Dummy) -> tuple[Expr, Expr]:
+    """The leading term ``c0*w**e0`` with the factors ``exp(k*log(w))`` of
+    ``c0``, ``k`` a number or an expression in the parameters, in the
+    exponent: they vary as rapidly as ``w``. ``NotImplementedError`` when
+    ``c0`` has other such exponentials, or ``f``, the function of ``w``, a
+    sum with a power ``w**k``, ``k`` not rational: the terms are not in
+    their order (``5*w**p + (w + 1)**p - 1`` begins with ``5*w**p`` or with
+    ``p*w``).
+    (With ``e0 = 0`` the algorithm goes on with ``c0``, and orders them.)
+
+    (the bug: ``x**p`` is ``exp(p*x)`` once ``x`` is written ``exp(x)``,
+    a coefficient of the powers of ``w = exp(-x)``, and
+    ``exp(loggamma(x + p) - loggamma(x)) - x**p`` had the leading term
+    ``p*(p - 1)/2*exp(p*x)*w`` and the limit 0 for every ``p > 0``)"""
+    from .exprtools import factor_terms
+    from sympy_extras.functions.elementary.exponential import Exp
+
+    def power(node: Basic) -> Optional[Expr]:
+        if not isinstance(node, Exp) or not node.has(x):
+            return None
+        ratio = (_exponent(node) / logw).cancel()
+        return None if ratio.has(x) else ratio
+
+    prefix = [part for part in Mul.make_args(f) if isinstance(part, Pow) and part.base == w]
+    hidden = any(power(node) is not None for node in c0.atoms(Exp))
+    if not _is_number(e0, 0) and hidden or not hidden and any(part.exp.free_symbols for part in prefix):
+        if any(not isinstance(node.exp, Rational) for part in Mul.make_args(f) if part not in prefix
+               for node in part.atoms(Pow) if isinstance(node, Pow) and node.base == w):
+            raise NotImplementedError('the terms of %s are not ordered' % (f,))
+    if _is_number(e0, 0) or not hidden:
+        return c0, e0
+    factors: list[Expr] = []
+    for factor in Mul.make_args(factor_terms(c0)):
+        k = power(factor)
+        if k is None:
+            factors.append(factor)
+        else:
+            e0 = e0 + k
+    rest = mul(*factors)
+    if any(power(node) is not None for node in rest.atoms(Exp)):
+        raise NotImplementedError('the terms of %s are not ordered' % (c0,))
+    return rest, e0
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:mrv_leadterm
 @cacheit
 def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
@@ -472,7 +516,11 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
                 base = f.as_base_exp()[0].as_coeff_exponent(w)
                 ex = f.as_base_exp()[1]
                 lt = (base[0]**ex, base[1] * ex)
-    return (lt[0].subs(_log(w), logw), lt[1])
+    c0 = lt[0].subs(_log(w), logw)
+    if c0.has(w):
+        # (-w**(-pi/4) as a coefficient: the limit had the dummy w in it)
+        raise NotImplementedError('%s has no leading term in %s' % (f, w))
+    return _with_hidden_powers(c0, lt[1], logw, x, f, w)
 
 
 def _pow_base(t: Basic) -> Expr:

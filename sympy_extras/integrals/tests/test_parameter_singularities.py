@@ -197,6 +197,76 @@ def test_complex_poles_under_a_square_root() -> None:
     _agrees(square, lambda u: u * (u + 1) / (3 + u), [mpmath.mpf(1), mpmath.mpf(2)], {b: Integer(3)})
 
 
+def test_repeated_complex_poles_under_a_square_root_at_samples() -> None:
+    # the bug: None for a multiple pair of poles, complex or real, whose
+    # quadratic has no factor over the rational functions
+    for f, kernel, values in (
+            ((t + 1) / ((t**2 + t + a)**3 * sqrt(2*t**2 + t + 3)),
+             lambda u, c, d: (u + 1) / ((u**2 + u + c)**3 * mpmath.sqrt(2*u**2 + u + 3)),
+             ((Integer(1), Integer(0)), (Integer(-7), Integer(0)), (Rational(1, 2), Integer(0)))),
+            (sqrt(t**2 + 2*t + 2) / (t**2 + a)**2, lambda u, c, d: mpmath.sqrt(u**2 + 2*u + 2) / (u**2 + c)**2,
+             ((Integer(1), Integer(0)), (Integer(-6), Integer(0))))):
+        for ca, cb in values:
+            value = quadratic_radical_integral(f, t, Integer(0), Integer(2), {a: ca, b: cb})
+            assert value is not None and not value.has(I)
+            _agrees(value, lambda u: kernel(u, _float(ca), _float(cb)), [mpmath.mpf(0), mpmath.mpf(1), mpmath.mpf(2)], {a: ca, b: cb})
+    # a double real pole in the range, where the integral diverges
+    assert quadratic_radical_integral(1 / ((t**2 + a)**2 * sqrt(t + 3)), t, Integer(0), Integer(2), {a: Integer(-2)}) is None
+    # over a half-line, and with the sum of the boundary terms at infinity
+    for g, kernel_ in ((t**3 / ((t**2 + 2)**2 * sqrt(t**2 + t + 1)), lambda u: u**3 / ((u**2 + 2)**2 * mpmath.sqrt(u**2 + u + 1))),
+                       (1 / ((t**2 + t + 5)**2 * sqrt(t + 1)), lambda u: 1 / ((u**2 + u + 5)**2 * mpmath.sqrt(u + 1)))):
+        number = quadratic_radical_integral(g, t, Integer(0), oo)
+        assert number is not None
+        _agrees(number, kernel_, [mpmath.mpf(0), mpmath.mpf(1), mpmath.mpf(10), mpmath.inf], {})
+
+
+def test_repeated_complex_poles_with_two_parameters() -> None:
+    # the bug: no value for a < -1, 0 < b < 1 and for b > 1, a + b < 0, and
+    # values with I where the integrals are real
+    ca: Rational
+    cb: Rational
+    value = definite_integral(sqrt(b - t**2) / (t**2 + a)**2, (t, 0, 1))
+    for ca, cb in ((Integer(-2), Rational(1, 2)), (Integer(-5), Integer(3)), (Integer(-2), Integer(3)), (Integer(2), Integer(3)),
+                   (Integer(2), Rational(1, 2)), (Integer(1), Rational(-1, 2)), (Integer(1), Integer(-3)), (Integer(-2), Integer(-1)),
+                   (Integer(-2), Integer(0)), (Integer(2), Integer(0)), (Integer(-2), Integer(1)), (Integer(2), Integer(1)),
+                   (Integer(-3), Integer(3)), (Integer(1), Integer(-1))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(0)] + ([mpmath.sqrt(d)] if 0 < d < 1 else []) + [mpmath.mpf(1)]
+        _agrees(value, lambda u: mpmath.sqrt(mpmath.mpc(d - u**2)) / (u**2 + c)**2, nodes, {a: ca, b: cb})
+        if cb.p >= cb.q:
+            assert not value.subs({a: ca, b: cb}).has(I), (ca, cb)
+    for ca, cb in ((Rational(-1, 2), Integer(2)), (Integer(-1), Integer(2)), (Integer(0), Integer(1)), (Rational(-1, 4), Rational(1, 4))):
+        assert _number(value, {a: ca, b: cb}) is None
+    value = definite_integral(1 / ((t**2 + a)**2 * sqrt(t**2 + b)), (t, 0, 1))
+    for ca, cb in ((Integer(2), Integer(1)), (Integer(1), Integer(3)), (Integer(-2), Integer(1)), (Integer(1), Rational(-1, 2)),
+                   (Integer(-2), Rational(-1, 2)), (Integer(1), Integer(-2)), (Integer(-3), Integer(-2)), (Integer(-2), Integer(-3)),
+                   (Integer(2), Integer(2)), (Integer(-2), Integer(-2)), (Integer(2), Integer(-1)), (Integer(-2), Integer(-1))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(0)] + ([mpmath.sqrt(-d)] if -1 < d < 0 else []) + [mpmath.mpf(1)]
+        _agrees(value, lambda u: 1 / ((u**2 + c)**2 * mpmath.sqrt(mpmath.mpc(u**2 + d))), nodes, {a: ca, b: cb})
+        if cb.p > 0:
+            assert not value.subs({a: ca, b: cb}).has(I), (ca, cb)
+    for ca, cb in ((Integer(2), Integer(0)), (Rational(-1, 2), Integer(2)), (Integer(0), Integer(0))):
+        assert _number(value, {a: ca, b: cb}) is None
+
+
+def test_repeated_complex_poles_over_the_root_of_a_linear_function() -> None:
+    # the bug: no value for any a and b; a = 1/4 is a pole of order four,
+    # and at a = b - b**2 a pole is the zero of the radicand
+    value = definite_integral(t / ((t**2 + t + a)**2 * sqrt(t + b)), (t, 0, 1))
+    for ca, cb in ((Integer(1), Integer(1)), (Integer(1), Rational(-1, 2)), (Integer(1), Integer(-2)), (Integer(1), Integer(0)),
+                   (Integer(1), Integer(-1)), (Integer(-3), Integer(1)), (Integer(-3), Integer(5)), (Integer(-3), Integer(-5)),
+                   (Rational(1, 4), Integer(1)), (Rational(1, 5), Integer(1)), (Rational(1, 4), Rational(1, 2)),
+                   (Rational(2, 9), Rational(1, 3)), (Integer(-6), Integer(3)), (Integer(-6), Integer(-2))):
+        c, d = _float(ca), _float(cb)
+        nodes = [mpmath.mpf(0)] + ([-d] if -1 < d < 0 else []) + [mpmath.mpf(1)]
+        _agrees(value, lambda u: u / ((u**2 + u + c)**2 * mpmath.sqrt(mpmath.mpc(u + d))), nodes, {a: ca, b: cb})
+        if cb.p >= 0:
+            assert not value.subs({a: ca, b: cb}).has(I), (ca, cb)
+    for ca, cb in ((Integer(-1), Integer(2)), (Integer(0), Integer(1)), (Integer(-2), Integer(2))):
+        assert _number(value, {a: ca, b: cb}) is None
+
+
 def test_complex_poles_with_two_parameters() -> None:
     value = definite_integral(t / ((t**2 - a) * sqrt(t**2 + b)), (t, 1, 2))
     for ca, cb in ((Integer(-1), Integer(2)), (Integer(-6), Integer(1)), (Integer(-1), Rational(1, 2)), (Integer(-2), Integer(2)),

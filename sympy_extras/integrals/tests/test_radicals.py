@@ -1,7 +1,7 @@
 """Tests of the real antiderivatives of x**n * Q**(m/2)."""
 from __future__ import annotations
 
-from sympy import symbols, sqrt, Rational, asin, asinh, log, simplify, diff, S, N, Integral
+from sympy import symbols, sqrt, Rational, asin, asinh, log, simplify, diff, S, N, Integral, pi
 
 from sympy_extras._typing_sympy import as_expr
 from sympy_extras.integrals.radicals_sympy import quadratic_radical_antiderivative
@@ -80,7 +80,11 @@ def test_symbolic_algebraic_bounds() -> None:
     assert abs(float(N(found.subs(x, -S.Half))) - float(N(Integral(2 * sqrt(1 - y**2), (y, -sqrt(S(3)) / 2, -S.Half))))) < 1e-12
     # the symmetric slice: [y sqrt(1 - y**2)/2 + asin(y)/2] between -+sqrt(1 - x**2), with sqrt(x**2) = x
     found = definite_integral(sqrt(1 - y**2), (y, -sqrt(1 - x**2), sqrt(1 - x**2)), [x > 0, x < 1])
-    assert not found.has(Integral) and simplify(found - (x * sqrt(1 - x**2) + asin(sqrt(1 - x**2)))) == 0
+    # (asin(sqrt(1 - x**2)) is pi/2 - asin(x) for x > 0, a form which is integrated in x at once)
+    assert not found.has(Integral) and simplify(found - (x * sqrt(1 - x**2) + pi / 2 - asin(x))) == 0
+    for point in (Rational(1, 10), Rational(1, 3), Rational(9, 10)):
+        end = sqrt(1 - point**2)
+        assert abs(float(N(found.subs(x, point))) - float(N(Integral(sqrt(1 - y**2), (y, -end, end))))) < 1e-12
 
 
 def test_negative_powers_of_x() -> None:

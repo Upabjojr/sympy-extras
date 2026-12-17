@@ -2,15 +2,18 @@
 objects (:mod:`sympy_extras.integrals.indefinite`)."""
 from __future__ import annotations
 
+import mpmath
 import pytest
 
 from sympy_extras.assumptions.ask import Assumptions
-from sympy_extras.core import I, Rational, S
+from sympy_extras.core import I, Integer, Rational, S
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import asin, atan, cos, exp, log, sign, sin, sqrt, tan
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.integrals import indefinite
+from sympy_extras.integrals.definite import _numeric_function
 from sympy_extras.integrals.indefinite import (conjugate_logarithms, indefinite_integral, is_antiderivative, real_form,
                                                verified_antiderivative)
 from sympy_extras.integrals.integral import Integral, is_unevaluated
@@ -154,3 +157,16 @@ def test_a_jump_of_the_integrand_is_not_kept_in_the_antiderivative() -> None:
     F = found[0]
     near = [F.subs(y_, 1 + Rational(k, 10**6)) for k in (-1, 0, 1)]
     assert all(isinstance(v, Rational) and abs(v) <= Rational(1, 10**6) for v in near), near
+
+
+def test_rational_functions_with_radical_coefficients() -> None:
+    # the bug: the denominators were not factored over the field of their coefficients, and the roots of the
+    # cubic were written by Cardano's formulas with I: 41 s for the first one, whose derivative took minutes
+    root = Integer(11)**Rational(1, 3)
+    for f in (1/(x**3 - 12*root*x/11 + 1), 1/((x**2 - 2)*(x - sqrt(2))*(x + 3))):
+        F = indefinite_integral(f, x)
+        assert not is_unevaluated(F) and not F.has(I), f
+        # against the quadrature of the integrand on a range without poles
+        g = _numeric_function(f, x)
+        difference = numeric_value(F.subs(x, 5) - F.subs(x, 4), 80)
+        assert difference is not None and abs(difference - mpmath.quad(g, [4, 5])) < 1e-12, f

@@ -15,7 +15,7 @@ from sympy_extras.core.relational import eq
 from sympy_extras.functions import Piecewise, abs_, asin, atan, cos, exp, gamma, log, sin
 from sympy_extras.functions.elementary.integers import ceiling, floor, frac
 from sympy_extras.integrals.conditions import ConditionalValue
-from sympy_extras.integrals.definite import (DefiniteIntegrator, _coefficients, _numeric_function, _pairs, _quadrature,
+from sympy_extras.integrals.definite import (DefiniteIntegrator, _coefficients, _Integrator, _numeric_function, _pairs, _quadrature,
                                              _singular_points, conditional_integral, definite_integral,
                                              verify_numerically)
 from sympy_extras.integrals.integral import Integral, is_unevaluated
@@ -319,3 +319,31 @@ def test_integer_parts_over_numeric_ranges() -> None:
     # a symbolic endpoint is not cut: only the polynomials in the integer
     # parts have a closed form there (test_definite_issue_53.py)
     assert is_unevaluated(definite_integral(exp(floor(x)), (x, 0, a)))
+
+
+def test_square_root_of_a_quadratic_between_ends_with_parameters() -> None:
+    # the bug: logarithms of complex numbers with sqrt(x - 1) after 8 s, which the next integration of a
+    # volume did not integrate (two minutes for a quarter of the unit ball)
+    x, y = Symbol('x'), Symbol('y')
+    edge, inside = sqrt(1 - x**2), and_(x > 0, x < 1)
+    quarter = definite_integral(2*sqrt(1 - x**2 - y**2), (y, 0, edge), inside)
+    assert quarter == pi*(1 - x**2)/2
+    assert definite_integral(quarter, (x, 0, 1)) == pi/3
+    # the angle of an end sqrt(1 - x**2) is asin(x) itself, and not asin(sqrt(1 - x**2))
+    left = and_(x < 0, x > -sqrt(2)/2)
+    chord = definite_integral(2*sqrt(1 - y)*sqrt(1 + y), (y, -edge, x), left)
+    assert chord == 2*asin(x) + pi/2
+    assert definite_integral(chord, (x, -sqrt(2)/2, 0)) == 2 - sqrt(2)
+
+
+def test_one_form_of_a_square_root_for_all_the_parameters() -> None:
+    # the form read at a sample is taken only when the assumptions prove the signs it depends on
+    x, y, a = Symbol('x'), Symbol('y'), Symbol('a')
+    edge = sqrt(1 - x**2)
+    inside = _Integrator(and_(x > 0, x < 1))
+    assert inside._has_one_radical_form(sqrt(1 - x**2 - y**2), y, Integer(0), edge)
+    # a radicand negative at an end, a convex one, an end in no order, a denominator
+    assert not inside._has_one_radical_form(sqrt(Rational(1, 2) - x**2 - y**2), y, Integer(0), edge)
+    assert not inside._has_one_radical_form(sqrt(y**2 - x**2), y, x, Integer(1))
+    assert not inside._has_one_radical_form(sqrt(1 - y**2), y, a, edge)
+    assert not inside._has_one_radical_form(sqrt(1 - y**2)/(y + 2), y, Integer(0), edge)

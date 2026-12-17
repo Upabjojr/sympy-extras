@@ -57,8 +57,9 @@ from __future__ import annotations
 from typing import Final, Optional
 
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
-from sympy_extras.core.coreerrors import PoleError
+from sympy_extras.core.coreerrors import PoleError, UnknownSignError
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, number_from_fraction, oo, pi
@@ -66,9 +67,10 @@ from sympy_extras.core.order import order
 from sympy_extras.core.power import sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, FallingFactorial, RisingFactorial
-from sympy_extras.functions.elementary.exponential import Exp, exp, log
+from sympy_extras.functions.elementary.complexes import sign
+from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.special.beta_functions import Beta
-from sympy_extras.functions.special.gamma_functions import Gamma
+from sympy_extras.functions.special.gamma_functions import Gamma, LogGamma, gamma as gamma_function
 from sympy_extras.functions.special.zeta_functions import bernoulli_number
 from sympy_extras.ntheory.factor_ import factorint
 
@@ -126,9 +128,9 @@ def _log(c: Expr) -> Expr:
     if not isinstance(c, Rational) or c.p <= 0:
         return log(c)
     terms: list[Expr] = []
-    for value, sign in ((c.p, 1), (c.q, -1)):
+    for value, side in ((c.p, 1), (c.q, -1)):
         for prime, multiplicity in factorint(value).items():
-            terms.append(sign*multiplicity*log(Integer(prime)))
+            terms.append(side*multiplicity*log(Integer(prime)))
     return add(*terms)
 
 
@@ -151,7 +153,15 @@ def stirling_expansion(e: Expr, x: Symbol, n: int) -> Optional[StirlingExpansion
     """
     if n < 1 or not has_gamma_functions(e):
         return None
-    e = as_expr(e.rewrite(Gamma))
+    expansion = _product_expansion(e, x, n)
+    return expansion[1] if expansion is not None and expansion[0] else None
+
+
+def _product_expansion(e: Expr, x: Symbol, n: int) -> Optional[tuple[bool, StirlingExpansion]]:
+    """Whether the product ``e`` has a gamma function of ``x``, and its
+    expansion (:func:`stirling_expansion`), of the powers and the
+    exponentials alone when it has none."""
+    e = as_expr(e.rewrite(Gamma)) if has_gamma_functions(e) else e
     if e.has(Factorial, Binomial, RisingFactorial, FallingFactorial, Beta):
         return None
     t = Dummy('t', positive=True)
@@ -175,7 +185,7 @@ def stirling_expansion(e: Expr, x: Symbol, n: int) -> Optional[StirlingExpansion
             if line is None:
                 return None
             a, b = line
-            if a.free_symbols or a.is_positive is not True:
+            if a.is_positive is not True:
                 return None
             found = True
             alpha = alpha + exponent*a
@@ -209,10 +219,9 @@ def stirling_expansion(e: Expr, x: Symbol, n: int) -> Optional[StirlingExpansion
             constants.append(scale**line[1])
             continue
         rest.append(factor)
-    if not found:
-        return None
-    coefficients: list[Expr] = [ONE]
-    if n > 1:
+    coefficients: list[Expr] = [ONE] + [ZERO]*(n - 1)
+    if n > 1 and found:
+        del coefficients[1:]
         try:
             expanded = add(*analytic).series(t, 0, n).removeO()
         except (NotImplementedError, ValueError, PoleError):
@@ -223,7 +232,7 @@ def stirling_expansion(e: Expr, x: Symbol, n: int) -> Optional[StirlingExpansion
         # the exponential of the series: m*p_m = sum(j*nu_j*p_(m-j), 1 <= j <= m)
         for m in range(1, n):
             coefficients.append((add(*[j*nu[j]*coefficients[m - j] for j in range(1, m + 1)])/m).expand())
-    return StirlingExpansion(alpha.expand(), beta.expand(), gamma.expand(), mul(*constants), mul(*rest), coefficients)
+    return found, StirlingExpansion(alpha.expand(), beta.expand(), gamma.expand(), mul(*constants), mul(*rest), coefficients)
 
 
 def _is_product(e: Expr) -> bool:
@@ -310,6 +319,8 @@ def stirling_limit(e: Expr, x: Symbol) -> Optional[Expr]:
     (1/sqrt(pi), oo)
     """
     from sympy_extras.core.limits import Limit
+    if e.has(LogGamma):
+        e = _as_gammas(e, x)
     if not _is_product(e) or not has_gamma_functions(e):
         return None
     found = stirling_expansion(e, x, 1)
@@ -324,7 +335,7 @@ def stirling_limit(e: Expr, x: Symbol) -> Optional[Expr]:
         except (NotImplementedError, ValueError, PoleError):
             return None
         return None if value.has(Limit) else value
-    if found.rest != 1 or found.constant.free_symbols or found.gamma.is_real is not True:
+    if found.rest != 1 or found.gamma.is_real is not True:
         return None
     constant = found.constant
     sign = 1 if constant.is_positive is True else -1 if constant.is_negative is True else 0
@@ -337,109 +348,328 @@ def stirling_limit(e: Expr, x: Symbol) -> Optional[Expr]:
             return Infinity() if sign > 0 else NegativeInfinity()
         if rate.is_negative is True:
             return ZERO
+        if rate.free_symbols and rate.is_real is True:
+            # (gamma(a*x)/gamma(x)**a, a > 0, is (a**a)**x: Gruntz's algorithm did not end)
+            _sign_of(rate)
         return None
     return None
 
 
-def _power_term(e: Expr, x: Symbol) -> Optional[tuple[Expr, Rational]]:
-    """``(c, r)`` when ``e = c*x**r`` with ``c`` free of ``x``."""
-    constant, power = e.as_independent(x, as_Add=False)
-    if power == 1:
-        return constant, Integer(0)
-    base, exponent = power.as_base_exp()
-    return (constant, exponent) if base == x and isinstance(exponent, Rational) else None
+#: the most terms of Stirling's series written for the limit of a sum
+_MOST_TERMS: Final = 13
+
+#: the largest power of a logarithm in a term of a sum
+_MOST_LOGARITHMS: Final = 6
+
+#: a truncated expansion: the coefficients of ``x**p*log(x)**j`` by ``(p, j)``
+_Expansion = dict[tuple[int, int], Expr]
+
+
+class _Undetermined(Exception):
+    """The engine does not decide the limit."""
+
+
+class _Scale:
+    """``x**(alpha*x)*exp(beta*x)*x**gamma*(sum of expansion[p, j]*x**p*log(x)**j
+    + o(x**known))``, the last up to powers of ``log(x)``."""
+
+    def __init__(self, alpha: Expr, beta: Expr, gamma: Expr, expansion: _Expansion, known: int) -> None:
+        self.alpha: Final[Expr] = alpha
+        self.beta: Final[Expr] = beta
+        self.gamma: Final[Expr] = gamma
+        self.expansion: Final[_Expansion] = expansion
+        #: the terms below ``x**known`` are not all there, the others are
+        self.known: Final[int] = known
+
+
+def _product(first: _Expansion, second: _Expansion, depth: int) -> _Expansion:
+    """The product of two expansions, of which the first ``depth`` powers
+    of ``x`` are known."""
+    if not first or not second:
+        return {}
+    top = max(p for p, _ in first) + max(p for p, _ in second)
+    found: _Expansion = {}
+    for (p, j), c in first.items():
+        for (q, k), d in second.items():
+            if p + q > top - depth:
+                found[p + q, j + k] = found.get((p + q, j + k), ZERO) + c*d
+    return found
+
+
+def _taylor(e: Expr, t: Dummy, n: int) -> list[Expr]:
+    """The first ``n`` Taylor coefficients at ``t = 0``."""
+    try:
+        expanded = as_expr(e.series(t, 0, n).removeO()).expand()
+    except (NotImplementedError, ValueError, PoleError):
+        raise _Undetermined
+    found = [as_expr(expanded.coeff(t, m)) for m in range(n)]
+    if any(t in c.free_symbols for c in found) or (add(*[c*t**m for m, c in enumerate(found)]) - expanded).expand() != 0:
+        raise _Undetermined
+    return found
+
+
+def _positive_line(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(a, b)`` when ``e = a*x + b`` with ``a > 0``."""
+    line = _linear(e, x)
+    return line if line is not None and line[0].is_positive is True else None
+
+
+def _logarithm_expansion(node: Expr, x: Symbol, n: int) -> Optional[_Expansion]:
+    """``log(a*x + b)`` and ``loggamma(a*x + b)``, ``a > 0``, to ``n``
+    powers of ``x``; ``None`` for another function."""
+    if not isinstance(node, (Log, LogGamma)):
+        return None
+    line = _positive_line(as_expr(node.args[0]), x)
+    if line is None:
+        return None
+    a, b = line
+    t = Dummy('t', positive=True)
+    found: _Expansion
+    if isinstance(node, Log):
+        found = {(0, 1): ONE, (0, 0): _log(a)}
+        for m, c in enumerate(_taylor(log(1 + b*t/a), t, n)):
+            if m and c != 0:
+                found[-m, 0] = c
+        return found
+    half = Rational(1, 2)
+    found = {(1, 1): a, (0, 1): b - half, (1, 0): a*_log(a) - a, (0, 0): (b - half)*_log(a) + log(2*pi)/2}
+    series = (a/t + b - half)*log(1 + b*t/a) - b
+    for k in range(1, n//2 + 2):
+        coefficient = number_from_fraction(bernoulli_number(2*k)/(2*k*(2*k - 1)))
+        series = series + coefficient*t**(2*k - 1)/(a + b*t)**(2*k - 1)
+    for m, c in enumerate(_taylor(series, t, max(n - 1, 1))):
+        if c != 0:
+            found[-m, 0] = found.get((-m, 0), ZERO) + c
+    return found
+
+
+def _scale(term: Expr, x: Symbol, n: int) -> _Scale:
+    """The expansion of a product of gamma functions and their
+    logarithms, of logarithms and powers of linear functions and of
+    exponentials, to ``n`` powers of ``x``."""
+    leading = _product_expansion(term, x, n)
+    if leading is None:
+        raise _Undetermined
+    _, first = leading
+    if not first.alpha.is_number or not first.beta.is_number or first.alpha.is_real is not True \
+            or first.beta.is_real is not True:
+        raise _Undetermined
+    gamma = first.gamma
+    expansion: _Expansion = {(-m, 0): first.constant*c for m, c in enumerate(first.coefficients)}
+    for factor in Mul.make_args(first.rest):
+        if factor == 1:
+            continue
+        base, exponent = factor.as_base_exp()
+        logarithm = _logarithm_expansion(base, x, n)
+        if logarithm is not None:
+            if not isinstance(exponent, Integer) or not 0 < exponent.p <= _MOST_LOGARITHMS:
+                raise _Undetermined
+            for _ in range(exponent.p):
+                expansion = _product(expansion, logarithm, n)
+            continue
+        line = _positive_line(base, x)
+        if line is None or x in exponent.free_symbols:
+            raise _Undetermined
+        t = Dummy('t', positive=True)
+        a, b = line
+        powers = _taylor(exp(exponent*log(1 + b*t/a)), t, n)
+        expansion = _product(expansion, {(-m, 0): a**exponent*c for m, c in enumerate(powers)}, n)
+        gamma = gamma + exponent
+    top = max((p for p, _ in expansion), default=0)
+    return _Scale(first.alpha, first.beta, gamma.expand(), expansion, top - n + 1)
+
+
+def _sign_of(e: Expr) -> int:
+    """The sign of a real number, or of an expression in the parameters:
+    ``NotImplementedError`` names the one which is not known."""
+    if e.is_positive is True:
+        return 1
+    if e.is_negative is True:
+        return -1
+    from sympy_extras.core.limits import hidden_zero
+    if e.is_zero is True or hidden_zero(e):
+        return 0
+    if not e.free_symbols:
+        raise _Undetermined
+    raise UnknownSignError('Result depends on the sign of %s' % (_without_positive_factors(e),))
+
+
+def _without_positive_factors(e: Expr) -> Expr:
+    """An expression of the sign of ``e``, without its factors which are
+    known to be positive."""
+    from sympy_extras.polys.polytools import factor
+    return mul(*[part for part in Mul.make_args(factor(e)) if part.is_positive is not True])
+
+
+def _vanishes(e: Expr) -> bool:
+    """Whether a coefficient is zero."""
+    from sympy_extras.core.limits import hidden_zero
+    from sympy_extras.simplify.simplify import simplify
+    total = e.expand()
+    if total == 0 or hidden_zero(total):
+        return True
+    if not total.free_symbols or total.is_polynomial() or total.is_zero is False:
+        return False
+    return simplify(total) == 0
+
+
+def _as_gammas(e: Expr, x: Symbol) -> Expr:
+    """``e`` with ``exp(k*loggamma(a*x + b) + r)``, ``a > 0``, written
+    ``gamma(a*x + b)**k*exp(r)``."""
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Exp):
+        if not node.has(LogGamma):
+            continue
+        rest: list[Expr] = []
+        factors: list[Expr] = []
+        for term in Add.make_args(as_expr(node.args[0]).expand()):
+            constant, function = term.as_independent(x, as_Add=False)
+            if isinstance(function, LogGamma) and _positive_line(as_expr(function.args[0]), x) is not None:
+                factors.append(gamma_function(as_expr(function.args[0]))**constant)
+            else:
+                rest.append(term)
+        if factors:
+            rules[node] = mul(*factors)*exp(add(*rest))
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
 def stirling_sum_limit(e: Expr, x: Symbol) -> Optional[Expr]:
     """The limit at ``x = +oo`` of a sum of products with gamma functions
-    and of powers of ``x`` from their expansions down to ``x**0``, of the
-    terms with the largest factor ``x**(alpha*x)*exp(beta*x)``; ``None``
-    when it is not found. Gruntz's algorithm took 7 s for ``gamma(x +
-    1/2)/gamma(x) - sqrt(x)``.
+    and their logarithms, of logarithms and powers of linear functions of
+    ``x``, and of exponentials, from the expansions of the terms with the
+    largest factor ``x**(alpha*x)*exp(beta*x)``: that of the first term
+    ``c*x**r*log(x)**j`` whose coefficient does not vanish. ``None`` when
+    it is not found; ``NotImplementedError`` when it depends on a sign
+    which the assumptions of the parameters do not decide. Gruntz's
+    algorithm took 7 s for ``gamma(x + 1/2)/gamma(x) - sqrt(x)``, did not
+    end for ``gamma(x + pi)/gamma(x) - x**pi`` and had the limit 0 for
+    ``gamma(x + c)/gamma(x) - x**c`` with every ``c > 0``.
 
     Examples
     ========
 
-    >>> from sympy_extras.core import Rational, Symbol
-    >>> from sympy_extras.functions import gamma
+    >>> from sympy_extras.core import Rational, Symbol, pi
+    >>> from sympy_extras.functions import gamma, log, loggamma
     >>> from sympy_extras.series.stirling import stirling_sum_limit
-    >>> x = Symbol('x')
+    >>> x, b = Symbol('x'), Symbol('b', positive=True)
     >>> stirling_sum_limit(gamma(x + 2)/gamma(x) - x**2 - x, x)
     0
     >>> stirling_sum_limit(x**Rational(2, 3)*(gamma(x + Rational(1, 3))/gamma(x) - x**Rational(1, 3)), x)
     -1/9
+    >>> stirling_sum_limit(gamma(x + pi)/gamma(x) - x**pi, x)
+    oo
+    >>> stirling_sum_limit(x*(loggamma(x + b) - loggamma(x) - b*log(x)), x)
+    b**2/2 - b/2
     """
-    from sympy_extras.core.limits import hidden_zero
-    expanded = e.expand()
-    if not isinstance(expanded, Add) or not has_gamma_functions(expanded):
+    expanded = _as_gammas(e, x).expand()
+    if not isinstance(expanded, Add) or not (has_gamma_functions(expanded) or expanded.has(LogGamma)):
         return None
-    if any(not a.is_number for node in expanded.atoms(Gamma, Factorial, Binomial, RisingFactorial, FallingFactorial, Beta)
-           for a in [as_expr(node.subs(x, ZERO))]):
-        return None  # (with parameters: the generic algorithms)
-    #: alpha, beta, the exponent and the terms, with their coefficients when they are gamma functions
-    powers: list[tuple[Expr, Rational]] = []
-    products: list[tuple[Expr, StirlingExpansion, Rational]] = []
+    if any(x in as_expr(node.args[0]).free_symbols and _positive_line(as_expr(node.args[0]), x) is None
+           for node in expanded.atoms(LogGamma)):
+        return None
+    terms: list[Expr] = []
+    others: list[Expr] = []
     for term in expanded.args:
-        if not isinstance(term, Expr):
-            return None
-        power = _power_term(term, x)
-        if power is not None:
-            powers.append(power)
-            continue
-        first = stirling_expansion(term, x, 1)
-        if first is None or first.rest != 1 or not isinstance(first.gamma, Rational) \
-                or not first.alpha.is_number or not first.beta.is_number:
-            return None
-        products.append((term, first, first.gamma))
-    if not products:
-        return None
-    alpha, beta = ZERO, ZERO
-    largest = not powers
-    for _, first, _ in products:
-        for difference in (first.alpha - alpha, first.beta - beta):
-            if difference == 0:
-                continue
-            if difference.is_positive is not True and difference.is_negative is not True:
+        part = as_expr(term)
+        try:
+            _scale(part, x, 1)
+        except _Undetermined:
+            if has_gamma_functions(part) or part.has(LogGamma):
                 return None
-            if difference.is_positive is True or largest:
-                alpha, beta = first.alpha, first.beta
-            break
-        largest = False
-    if alpha.is_negative is True or (alpha == 0 and beta.is_negative is True):
-        return ZERO
-    plain = alpha == 0 and beta == 0
-    leading = [(term, exponent) for term, first, exponent in products if first.alpha == alpha and first.beta == beta]
-    top = max((exponent.as_fraction() for _, exponent in leading), default=None)
-    if not leading or top is None or (plain and top >= 12):
+            others.append(part)
+        else:
+            terms.append(part)
+    value = _limit_of_terms(terms, x)
+    if value is None or not others:
+        return value
+    from sympy_extras.core.limits import Limit, limit
+    try:
+        rest = limit(add(*others), x, oo)
+    except (NotImplementedError, ValueError, PoleError):
         return None
-    count = max(1, int(top // 1) + 1) if plain else 4
-    coefficients: dict[Rational, Expr] = {}
-    if plain:
-        for constant, exponent in powers:
-            coefficients[exponent] = coefficients.get(exponent, ZERO) + constant
-    for term, exponent in leading:
-        found = stirling_expansion(term, x, count)
-        if found is None:
-            return None
-        for m, coefficient in enumerate(found.coefficients):
-            at = exponent - m
-            if not isinstance(at, Rational):
-                return None
-            coefficients[at] = coefficients.get(at, ZERO) + found.constant*coefficient
-    #: the terms below are not all known
-    known = top - count
-    for exponent in sorted(coefficients, key=lambda r: r.as_fraction(), reverse=True):
-        if exponent.as_fraction() <= known or (plain and exponent.p < 0):
-            break
-        total = coefficients[exponent].expand()
-        if total == 0 or hidden_zero(total):
-            continue
-        if plain and exponent.p == 0:
-            return total
-        if total.is_positive is True:
-            return Infinity()
-        return NegativeInfinity() if total.is_negative is True else None
-    if plain:
-        return ZERO
+    if rest.has(Limit) or rest.is_finite is not True or rest.has(x):
+        return None
+    return value + rest
+
+
+def _limit_of_terms(terms: list[Expr], x: Symbol) -> Optional[Expr]:
+    """:func:`stirling_sum_limit` of a sum all of whose ``terms`` have an
+    expansion."""
+    expanded = add(*terms)
+    if not terms:
+        return None
+    n = 2
+    try:
+        while n <= _MOST_TERMS:
+            found = _sum_limit([_scale(term, x, n) for term in terms])
+            if found is not None:
+                return found
+            n = min(2*n, _MOST_TERMS) if n < _MOST_TERMS else n + 1
+    except _Undetermined:
+        return None
+    if expanded.has(LogGamma):
+        return None
     from sympy_extras.simplify.gammasimp import gammasimp
     return ZERO if gammasimp(expanded).expand() == 0 else None
+
+
+def _sum_limit(scales: list[_Scale]) -> Optional[Expr]:
+    """The limit of the sum of the expansions, ``None`` when the terms
+    which are known do not decide it."""
+    alpha, beta = scales[0].alpha, scales[0].beta
+    for scale in scales[1:]:
+        rate = _sign_of(scale.alpha - alpha) or _sign_of(scale.beta - beta)
+        if rate > 0:
+            alpha, beta = scale.alpha, scale.beta
+    growth = _sign_of(alpha) or _sign_of(beta)
+    if growth < 0:
+        return ZERO
+    leading = [scale for scale in scales if _sign_of(scale.alpha - alpha) == 0 and _sign_of(scale.beta - beta) == 0]
+    coefficients: dict[tuple[Expr, int], Expr] = {}
+    for scale in leading:
+        for (p, j), c in scale.expansion.items():
+            key = ((scale.gamma + p).expand(), j)
+            coefficients[key] = coefficients.get(key, ZERO) + c
+    nonzero = {key: c for key, c in coefficients.items() if not _vanishes(c)}
+    bounds = _distinct([(scale.gamma + scale.known).expand() for scale in leading])
+    if not nonzero:
+        # (a term below x**known is at most x**(known - 1) times powers of the logarithm)
+        return ZERO if growth == 0 and all(_sign_of(bound - 1) < 0 for bound in bounds) else None
+    top = _largest(_distinct([exponent for exponent, _ in nonzero]))
+    if growth == 0 and top.is_negative is True:
+        return ZERO if all(_sign_of(bound - 1) < 0 for bound in bounds) else None
+    if any(_sign_of(top - bound) < 0 for bound in bounds):
+        return None
+    power = max(j for exponent, j in nonzero if _sign_of(exponent - top) == 0)
+    total = add(*[c for (exponent, j), c in nonzero.items() if j == power and _sign_of(exponent - top) == 0])
+    total = total.expand()
+    if growth == 0:
+        order_ = _sign_of(top)
+        if order_ < 0:
+            return ZERO
+        if order_ == 0 and power == 0:
+            return total
+    if total.is_positive is True:
+        return Infinity()
+    if total.is_negative is True:
+        return NegativeInfinity()
+    if not total.free_symbols:
+        raise _Undetermined
+    return Infinity()*sign(_without_positive_factors(total))
+
+
+def _distinct(values: list[Expr]) -> list[Expr]:
+    found: list[Expr] = []
+    for value in values:
+        if value not in found:
+            found.append(value)
+    return found
+
+
+def _largest(values: list[Expr]) -> Expr:
+    """The largest of the exponents."""
+    largest = values[0]
+    for value in values[1:]:
+        if _sign_of((value - largest).expand()) > 0:
+            largest = value
+    return largest
