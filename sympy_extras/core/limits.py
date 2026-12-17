@@ -299,6 +299,12 @@ class Limit(Expr):
                 on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)
                 if on_cut is not None:
                     return on_cut
+                parts = _rounded_parts(self._expr, self._z, self._z0, self._dir)
+                if parts is not None:
+                    if parts[0] is None:
+                        return self
+                    through = limit(parts[0], parts[1], Integer(0), '+')
+                    return self if isinstance(through, Limit) or through.has(parts[1]) else through
                 if self._z.is_integer is not True:
                     from sympy_extras.series.reflection import reflected
                     other = reflected(self._expr, self._z, self._z0, self._dir)
@@ -695,6 +701,40 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Optional[Expr], Symbol]]:
+    """``e`` in the distance ``t > 0`` from the point with ``floor``,
+    ``ceiling`` and ``frac`` of complex arguments as those of their real and
+    imaginary parts (``None`` when these are not known), and ``t``;
+    ``None`` without such functions. Their
+    rules have the direction of a real argument: the limit of
+    ``floor(sqrt(x))`` at 0 from the left was -1."""
+    from sympy_extras.functions.elementary.complexes import Im, Re
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from .evalf import numeric_value
+    if z0.is_real is not True or z0.has(z):
+        return None
+    nodes = [node for node in e.atoms(Floor, Ceiling, Frac) if isinstance(node, (Floor, Ceiling, Frac)) and node.has(z)]
+    t = Dummy('t', positive=True)
+    rules: dict[Basic, Basic] = {}
+    for node in nodes:
+        a = as_expr(node.args[0])
+        moved = as_expr(a.subs(z, z0 + t if dir == '+' else z0 - t))
+        if moved.is_extended_real is True:
+            continue
+        real, imaginary = moved.as_real_imag()
+        if imaginary == 0:
+            continue
+        if real.has(Re, Im) or imaginary.has(Re, Im):
+            near = numeric_value(as_expr(moved.subs(t, Rational(1, 10**6))), 100) if moved.free_symbols == {t} else None
+            if near is not None and near.imag != 0:
+                return None, t  # (floor(asin(x + 1)): 1 - I, not 1)
+            continue
+        rules[node] = as_expr(node._evaluated((real,))) + I*as_expr(node._evaluated((imaginary,)))
+    if not rules:
+        return None
+    return as_expr(e._xreplace_evaluated(rules).subs(z, z0 + t if dir == '+' else z0 - t)), t
 
 
 def _function_at_infinity(e: Expr) -> bool:

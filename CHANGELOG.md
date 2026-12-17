@@ -4169,6 +4169,9 @@ remove public functions. Breaking changes are listed here when they happen.
   `limit(elliptic_e(sqrt(x)), x, 0)` `zoo` (is `pi/2`), `limit(factorial(x
   - 2) + 1/x, x, 0)` `oo` (is `EulerGamma - 1`), `limit((erf(1/x) + 1)/x,
   x, 0, '-')` `-oo` (is 0).
+- **`floor`, `ceiling` and `frac` of complex arguments**: the limit of
+  `floor(sqrt(x))` at 0 from the left was -1 (is 0), that of `frac(I*x)` 0
+  (is `I`): the real and the imaginary part are rounded apart.
 - **Gamma functions at `-oo`**: `limit(gamma(-x)/gamma(-x - 1), x, oo)` was
   1; it is `-oo`. `gamma` and `polygamma` are reflected
   (`sympy_extras.series.reflection`), and a limit with `gamma(-oo)` or

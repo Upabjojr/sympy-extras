@@ -1176,3 +1176,20 @@ def test_bounds_of_hidden_zeros() -> None:
     assert hidden_zero(3*(sech(one) - 1/cosh(one))**2*sqrt(2))
     assert not hidden_zero(exp(Integer(-1000)))
     assert not hidden_zero(sech(one) - 1/cosh(one) + Rational(1, 10**60))
+
+
+def test_rounding_of_complex_arguments() -> None:
+    # -1, 0, 1, 0 and 1 (SymPy 1.14 too): the direction of a real argument
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions import asin, ceiling, exp, floor, frac
+    x = Symbol('x')
+    for e in (floor(sqrt(x)), ceiling(sqrt(x)), frac(sqrt(x)), frac(I*x), floor(x + I/2), ceiling(-x - I*x),
+              frac(exp(I*x)), floor(Rational(5, 2) + x), floor(x)):
+        for d, side in (('+', 1), ('-', -1)):
+            found = numeric_value(limit(e, x, 0, d) - e.subs(x, Rational(side, 10**8)), 80)
+            assert found is not None and abs(found) < 2e-4, (e, d)
+    assert isinstance(limit(floor(asin(x + 1)), x, 0, '+'), Limit)  # 1, is 1 - I
+    assert limit(floor(asin(x + 1)), x, 0, '-') == Integer(1)
