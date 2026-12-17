@@ -637,6 +637,16 @@ remove public functions. Breaking changes are listed here when they happen.
   where those found before were `nan` or wrong, the first one for an
   integer `n` of unknown sign too (the tail with the factor `binomial(n,
   n + 1)` is dropped for `n >= 0`).
+- Sums at the zeros of what their closed forms divide by: `karr.summation`
+  of `binomial(n, k)*factorial(k)*z**k` from 0 to `n` has its case `Eq(z,
+  0)` (it was silently 0 there, the sum is 1), and so has every value whose
+  inner `Sum` has undefined terms at isolated values of a parameter; a value
+  whose inner sum has poles which move with the index (`1/(j*z - 1)`) and
+  the summand has not is no longer given, the sum stays. The conditions of
+  the sums in powers of `1/z` are written `Abs(z) > 1`, not `1/Abs(z) < 1`,
+  a `TypeError` at `z = 0`, and a closed form whose zero denominator is
+  hidden by a factor 0 has the unevaluated `Sum` there (the sum of
+  `binomial(n, k)*z**(n - k)` from 1 to `n` at `z = 0`).
 - Limits found now: `x*exp(1/sqrt(-x))` and `exp(-1/sqrt(x))/x` at 0 from
   both sides, `Ei(1 - I/x)`, `factorial2(1/x)`, `LambertW(x)` at infinity,
   `catalan(x - 2)` at 0; `gamma(x + c)/gamma(x + b)` under assumptions.

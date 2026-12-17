@@ -260,7 +260,7 @@ sympy_extras/
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
         _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
-        _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
+        _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), with_hidden_point_cases (a zero denominator hidden by a factor 0), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
         pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver (typed, no SymPy)

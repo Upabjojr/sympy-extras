@@ -2,7 +2,7 @@
 sums of their terms."""
 from __future__ import annotations
 
-from typing import Sequence
+from typing import Callable, Sequence
 
 import mpmath
 
@@ -13,7 +13,11 @@ from sympy_extras.core.expr import as_expr
 from sympy_extras.core.numbers import ComplexInfinity, NaN
 from sympy_extras.concrete._sum_checks import partial_fraction_sum
 from sympy_extras.concrete.expr_with_limits import Sum
+from sympy_extras.concrete.karr import summation as karr_summation
+from sympy_extras.concrete.summations import summation
+from sympy_extras.core.power import Pow
 from sympy_extras.functions import binomial, factorial, gamma, log
+from sympy_extras.functions.elementary.complexes import abs_
 
 k = Symbol('k', integer=True)
 n = Symbol('n', integer=True, nonnegative=True)
@@ -190,3 +194,49 @@ def test_tail_of_a_terminating_sum_with_an_end_of_unknown_sign() -> None:
                     at = as_expr(total.subs(z, value)).subs(m, size)
                     assert not at.has(NaN, ComplexInfinity), (f, low, value, size)
                     assert abs(_value(as_expr(at.doit())) - _value(direct)) < 1e-12, (f, low, value, size)
+
+
+def _check_at_points(summed: Callable[[Expr, tuple[Symbol, Integer, Symbol]], Expr], terms: Sequence[Expr], m: Symbol,
+                     z: Symbol, at: Sequence[Expr]) -> None:
+    """The sums of the terms from 0 and from 1 to ``m`` against the sums
+    term by term, ``z`` substituted before ``m``."""
+    for f in terms:
+        for low in (0, 1):
+            total = summed(f, (k, Integer(low), m))
+            for value in at:
+                for size in range(max(low, 1), 5):
+                    direct = add(*[as_expr(f.subs(m, size).subs(k, j)).subs(z, value) for j in range(low, size + 1)])
+                    found = as_expr(total.subs(z, value)).subs(m, size).doit()
+                    assert (as_expr(found) - direct).expand() == 0, (f, low, value, size, total)
+
+
+def test_zero_of_a_parameter_by_which_creative_telescoping_divides() -> None:
+    # the value z**n*(Sum(1/(z**j*factorial(j)), (j, 1, n)) + 1)*factorial(n) was 0 at z = 0, where the sum is 1
+    m, x, z = Symbol('n'), Symbol('x'), Symbol('z')
+    f = binomial(m, k)*factorial(k)*z**k
+    assert karr_summation(f, (k, 0, m)).subs(z, 0) == 1
+    assert karr_summation(f.subs(z, z - 1), (k, 0, m)).subs(z, 1) == 1
+    assert karr_summation(f.subs(z, x*z), (k, 0, m)).subs(x, 0) == 1
+    assert karr_summation(f*x**(m - k), (k, 0, m)).subs(z, 0) == x**m
+    for n_ in (m, Symbol('n', integer=True)):
+        g = binomial(n_, k)*factorial(k)
+        _check_at_points(karr_summation, [g*z**k, g*(z - 1)**k, g/(z + 2)**k], n_, z,
+                         [Integer(0), Integer(1), Integer(-1), half])
+
+
+def test_poles_of_a_certificate_which_move_with_the_index() -> None:
+    # the value had the factor n - 1/z and Sum(1/(z**j*(j*z - 1)*(j*z + z - 1)*factorial(j)), (j, 0, n - 1)): nan at
+    # z = 1, and 0 at z = 1/2 and n = 2, where the sum is 2
+    m, z = Symbol('n'), Symbol('z')
+    _check_at_points(karr_summation, [k*binomial(m, k)*factorial(k)*z**k], m, z, [Integer(0), Integer(1), half, third])
+
+
+def test_series_in_the_inverse_of_a_parameter_at_its_zero() -> None:
+    # the condition had 1/Abs(z) < 1, a TypeError at z = 0; the sums from 1 had z**(n - 1)*(z*(1 + 1/z)**n - z), which
+    # is 0 at z = 0 (0*zoo**n is 0), where the sum is 1
+    z = Symbol('z')
+    for m in (Symbol('n'), Symbol('n', integer=True), n):
+        for summed in (summation, karr_summation):
+            f = binomial(m, k)*z**(m - k)
+            assert not any(node.base == abs_(z) for node in summed(f, (k, 0, m)).atoms(Pow) if isinstance(node, Pow))
+            _check_at_points(summed, [f], m, z, [Integer(0), Integer(-1), Integer(3), half])
