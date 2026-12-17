@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from typing import Optional, Sequence
 
-from sympy import Add, Expr, Or, Piecewise, Rational, Symbol
+from sympy import Add, And, Expr, Or, Piecewise, Rational, Symbol
+from sympy.core.relational import GreaterThan, StrictGreaterThan
 
 from sympy_extras._numeric_sympy import reliable_value
 from sympy_extras._special_values_sympy import Point, condition_point
@@ -14,15 +15,19 @@ from sympy_extras._typing_sympy import as_boolean, as_expr, free_symbols, sorted
 
 def case_points(value: Expr) -> list[Point]:
     """The points of the cases of ``value`` (every branch but the last),
-    each disjunct of an ``Or`` for its own."""
+    each disjunct of an ``Or`` for its own. The condition ``n >= 0`` for
+    the range not to be empty is left out of them."""
     assert isinstance(value, Piecewise), value
     points: list[Point] = []
     for pair in value.args[:-1]:
         condition = as_boolean(pair.args[1])
         for disjunct in (condition.args if isinstance(condition, Or) else (condition,)):
-            point = condition_point(as_boolean(disjunct))
+            conjuncts = disjunct.args if isinstance(disjunct, And) else (disjunct,)
+            at = [c for c in conjuncts if not isinstance(c, (GreaterThan, StrictGreaterThan))]
+            point = condition_point(as_boolean(And(*at)))
             assert point is not None, disjunct
-            points.append(point)
+            if point not in points:
+                points.append(point)
     return points
 
 

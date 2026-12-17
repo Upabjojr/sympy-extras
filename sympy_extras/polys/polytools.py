@@ -99,7 +99,7 @@ from sympy_extras.core._precision import working_precision
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, TextSink
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import decompose_power
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
@@ -313,13 +313,26 @@ def _unify_domains(a: _Domain, b: _Domain) -> _Domain:
     return _Domain(integral, symbols, a.fraction or b.fraction)
 
 
-def _coefficient_dicts(c: Expr, names: list[str]) -> Optional[tuple[dict[Monomial, Fraction], dict[Monomial, Fraction]]]:
+def _terms_in(e: Expr, params: Sequence[Symbol]) -> dict[Monomial, Fraction]:
+    """:func:`~sympy_extras.polys.polyutils.dict_from_expr` in the
+    parameters, which may have the same name: ``x + p - q`` was the
+    polynomial ``x`` in ``x`` for two dummies named ``s``."""
+    names = [p.name for p in params]
+    if len(set(names)) == len(names):
+        return dict_from_expr(e, names, QQ)
+    names = ['_p%d' % i for i in range(len(params))]
+    rule: dict[Basic, Basic] = {p: Symbol(name) for p, name in zip(params, names)}
+    return dict_from_expr(as_expr(e.xreplace(rule)), names, QQ)
+
+
+def _coefficient_dicts(c: Expr, params: Sequence[Symbol]
+                       ) -> Optional[tuple[dict[Monomial, Fraction], dict[Monomial, Fraction]]]:
     """The numerator and the denominator of a coefficient as polynomials in
-    the parameters named ``names`` (``as_numer_denom``), ``None`` when they
+    the parameters ``params`` (``as_numer_denom``), ``None`` when they
     are not polynomials."""
     numer, denom = c.as_numer_denom()
     try:
-        return dict_from_expr(_expanded(numer), names, QQ), dict_from_expr(_expanded(denom), names, QQ)
+        return _terms_in(_expanded(numer), params), _terms_in(_expanded(denom), params)
     except (ValueError, CoercionFailed):
         return None
 
@@ -334,16 +347,15 @@ def _construct_domain(coefficients: Sequence[Expr]) -> _Domain:
         for s in c.free_symbols:
             symbols.add(s)
     params = tuple(p for p in sort_gens(list(symbols)) if isinstance(p, Symbol))
-    names = [p.name for p in params]
     integral = True
     polynomial_values: list[Fraction] = []
     fraction = False
     for c in coefficients:
-        if names:
+        if params:
             try:
-                terms = dict_from_expr(c, names, QQ)
+                terms = _terms_in(c, params)
             except ValueError:
-                if _coefficient_dicts(c, names) is None:
+                if _coefficient_dicts(c, params) is None:
                     raise CoercionFailed('the domain of %s (EX) is not ported yet' % (c,))
                 fraction = True
                 continue
@@ -356,7 +368,7 @@ def _construct_domain(coefficients: Sequence[Expr]) -> _Domain:
         # SymPy's _construct_composite: the coefficients of every numerator
         # and denominator decide between ZZ(params) and QQ(params)
         for c in coefficients:
-            parts = _coefficient_dicts(c, names)
+            parts = _coefficient_dicts(c, params)
             if parts is None:
                 raise CoercionFailed('the domain of %s (EX) is not ported yet' % (c,))
             if any(v.denominator != 1 for part in parts for v in part.values()):
@@ -897,7 +909,7 @@ class Poly:
         """A rational function of the parameters in lowest terms, as SymPy
         writes the element of the fraction field (``e`` itself when it is
         not one)."""
-        parts = _coefficient_dicts(e, [p.name for p in self._domain.params])
+        parts = _coefficient_dicts(e, self._domain.params)
         if parts is None:
             return e
         numer, denom = parts
@@ -1422,7 +1434,7 @@ class Poly:
             c, numerator_factors = self._numerator().factor_list()
             # the constant c (a polynomial in the parameters) over the
             # denominator: SymPy's coeff/denom of dmp_factor_list
-            parts = _coefficient_dicts(c, [p.name for p in self._domain.params])
+            parts = _coefficient_dicts(c, self._domain.params)
             if parts is None or len(parts[1]) != 1 or any(next(iter(parts[1]))):
                 raise CoercionFailed('the content %s is not in %s' % (c, self._domain.name))
             numer, (d,) = parts[0], parts[1].values()
@@ -1589,12 +1601,11 @@ def _print_coefficient(c: Expr) -> str:
 
 def _rep_from_coefficients(coefficients: dict[Monomial, Expr], gens: tuple[Expr, ...],
                            domain: _Domain) -> PolyElement[Fraction]:
-    names = [p.name for p in domain.params]
     ring = PolyRing(QQ, _internal_names(len(gens), len(domain.params)))
     terms: dict[Monomial, Fraction] = {}
     for m, c in coefficients.items():
-        if names:
-            for pm, value in dict_from_expr(c, names, QQ).items():
+        if domain.params:
+            for pm, value in _terms_in(c, domain.params).items():
                 if value:
                     terms[m + pm] = terms.get(m + pm, Fraction(0)) + value
         elif isinstance(c, Rational):
@@ -1684,14 +1695,13 @@ def _fraction_from_coefficients(coefficients: dict[Monomial, Expr], gens: tuple[
                                 ) -> tuple[PolyElement[Fraction], PolyElement[Fraction]]:
     """``rep/den`` of the coefficients (rational functions of the
     parameters): ``den`` the lcm of their denominators, reduced."""
-    names = [p.name for p in domain.params]
-    n = len(gens)
-    ring = PolyRing(QQ, _internal_names(n, len(names)))
-    Z = IntegerPolynomialRing(_internal_names(0, len(names)))
+    n, n_params = len(gens), len(domain.params)
+    ring = PolyRing(QQ, _internal_names(n, n_params))
+    Z = IntegerPolynomialRing(_internal_names(0, n_params))
     parts: list[tuple[Monomial, PolyElement[int], PolyElement[int]]] = []
     common = Z.one
     for m, c in coefficients.items():
-        found = _coefficient_dicts(c, names)
+        found = _coefficient_dicts(c, domain.params)
         if found is None:
             raise CoercionFailed('cannot convert %s into %s' % (c, domain.name))
         numer, denom = found

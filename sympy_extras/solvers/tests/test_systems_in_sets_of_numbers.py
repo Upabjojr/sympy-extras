@@ -10,14 +10,19 @@ from fractions import Fraction
 from itertools import product
 from typing import Callable, Sequence
 
+import math
+
+import pytest
+
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, Integer, Ne, Symbol
 from sympy_extras.core.basic import Basic
+from sympy_extras.functions import exp, log, sin, sqrt
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue, to_boolean
 from sympy_extras.sets import Integers, Naturals, Reals
 from sympy_extras.sets.conditionset import ConditionSet, _asked_of_numbers
 from sympy_extras.sets.fancysets import ImageSet
-from sympy_extras.sets.sets import Contains, EmptySetClass, PointSet, ProductSet, Set, Union
+from sympy_extras.sets.sets import Contains, EmptySet, EmptySetClass, PointSet, ProductSet, Set, Union
 from sympy_extras.solvers.tests._grid import rational
 
 m, n = Symbol('m', integer=True), Symbol('n', integer=True)
@@ -136,3 +141,40 @@ def test_the_names_of_the_unknowns_are_not_mixed_up() -> None:
     at_four = found.subs(other, 4)
     assert isinstance(at_four, Set)
     _check(at_four, lambda s, t: _integer(s, t) and s > 0 and t > 0 and s + t < 4)
+
+
+def test_one_unknown_bounded_by_functions_of_the_other() -> None:
+    # NotImplementedError: relations which are not polynomial
+    def f(s: Fraction) -> float:
+        return math.exp(s)
+    _check(solve([exp(m) < n], [m, n]), lambda s, t: _integer(s, t) and f(s) < t)
+    _check(solve([exp(m) < n], [n, m]), lambda t, s: _integer(s, t) and f(s) < t)
+    _check(solve([exp(m) < n, n < 3], [m, n]), lambda s, t: _integer(s, t) and f(s) < t < 3)
+    _check(solve([n >= 2**m, n + m <= 3], [m, n]), lambda s, t: _integer(s, t) and t >= 2**s and s + t <= 3)
+    _check(solve([exp(m) >= n, m**2 < 5], [m, n]), lambda s, t: _integer(s, t) and f(s) >= t and s**2 < 5)
+    _check(solve([Ne(exp(m), n), n > 0], [m, n]), lambda s, t: _integer(s, t) and f(s) != t and t > 0)
+    _check(solve([2*n > sin(m), n < 2], [m, n]), lambda s, t: _integer(s, t) and 2*t > math.sin(s) and t < 2)
+    _check(solve([exp(x) < y], [x, y], domain=Reals), lambda s, t: f(s) < t)
+    _check(solve([exp(x) < y], [x, y], domain=Naturals), lambda s, t: _integer(s, t) and s > 0 and f(s) < t)
+    k = Symbol('k', integer=True, positive=True)
+    _check(solve([exp(k) < 30, n > log(k)], [k, n]), lambda s, t: _integer(s, t) and s in (1, 2, 3) and t > math.log(s))
+    assert solve([exp(m) < n, n < 0], [m, n]) == EmptySet
+    # every bound is below every other one: the condition on the first unknown
+    assert str(solve([exp(m) < n, n < 10], [m, n])) == \
+        'ConditionSet((m, n), (n < 10) & (n > exp(m)) & (m < log(10)), ProductSet(Integers, Integers))'
+
+
+def test_bounds_which_are_real_for_some_values_of_the_other_unknown() -> None:
+    _check(solve([log(m) < n], [m, n]), lambda s, t: _integer(s, t) and s > 0 and math.log(s) < t)
+    _check(solve([sqrt(m) <= n], [m, n]), lambda s, t: _integer(s, t) and s >= 0 and math.sqrt(s) <= t)
+    _check(solve([sqrt(2 - m) > n, m > -3], [m, n]),
+           lambda s, t: _integer(s, t) and -3 < s <= 2 and math.sqrt(2 - s) > t)
+    # log(-1)**2 = -pi**2 is real, and log(-1) is not 1: not solved rather than without these points
+    for relation in (log(m)**2 < n, (m + 3)*log(m) < n, to_boolean(Ne(log(m), n)), exp(m*n) < 3):
+        with pytest.raises(NotImplementedError):
+            solve([relation], [m, n])
+
+
+def test_bounds_with_a_parameter() -> None:
+    _check_parameter(solve([exp(m) + n < r, n > -3], [m, n], Contains(r, Reals)),
+                     lambda s, t, v: _integer(s, t) and math.exp(s) + t < v and t > -3, [Fraction(-2), Fraction(1, 2), Fraction(4)])

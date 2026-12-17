@@ -304,7 +304,7 @@ Piecewise((n + 1, Eq(q, -1) | Eq(q, 1)), (q**(2*n + 2)/((q - 1)*(q + 1)) - 1/((q
 >>> qgosper_term(q_**k_, k_, q_)
 Piecewise((k, Eq(q, 1)), (q**k/(q - 1), True))
 >>> definite_sum(core_binomial(n_, k_)*y_**k_/(k_ + 1), (k_, 0, n_))
-Piecewise((1, Eq(y, 0)), ((y*(y + 1)**n + (y + 1)**n - 1)/(y*(n + 1)), True))
+Piecewise((1, Eq(y, 0) & (re(n) >= 0)), (Sum(0**k*binomial(n, k)/(k + 1), (k, 0, n)), Eq(y, 0)), ((y*(y + 1)**n + (y + 1)**n - 1)/(y*(n + 1)), True))
 >>> s_ = CoreSymbol('s')
 >>> dirichlet_series((-1)**(n_ + 1)/n_**s_, n_)
 (Piecewise((log(2), Eq(s, 1)), ((1 - 2**(1 - s))*zeta(s), True)), re(s) > 0)

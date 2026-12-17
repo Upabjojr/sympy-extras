@@ -215,10 +215,12 @@ def test_zero_of_a_parameter_by_which_creative_telescoping_divides() -> None:
     # the value z**n*(Sum(1/(z**j*factorial(j)), (j, 1, n)) + 1)*factorial(n) was 0 at z = 0, where the sum is 1
     m, x, z = Symbol('n'), Symbol('x'), Symbol('z')
     f = binomial(m, k)*factorial(k)*z**k
-    assert karr_summation(f, (k, 0, m)).subs(z, 0) == 1
-    assert karr_summation(f.subs(z, z - 1), (k, 0, m)).subs(z, 1) == 1
-    assert karr_summation(f.subs(z, x*z), (k, 0, m)).subs(x, 0) == 1
-    assert karr_summation(f*x**(m - k), (k, 0, m)).subs(z, 0) == x**m
+    # (for an n which is not below 0: the sum is empty, 0, at n = -1)
+    for g, point, value in ((f, z, 1), (f.subs(z, z - 1), z, 1), (f.subs(z, x*z), x, 1), (f*x**(m - k), z, x**m)):
+        at = karr_summation(g, (k, 0, m)).subs(point, 1 if g == f.subs(z, z - 1) else 0)
+        for size in range(4):
+            assert at.subs(m, size) == as_expr(Integer(value) if isinstance(value, int) else value.subs(m, size))
+        assert at.subs(m, -1).doit() == 0
     for n_ in (m, Symbol('n', integer=True)):
         g = binomial(n_, k)*factorial(k)
         _check_at_points(karr_summation, [g*z**k, g*(z - 1)**k, g/(z + 2)**k], n_, z,
@@ -289,3 +291,76 @@ def test_no_cases_when_they_are_not_asked_for() -> None:
     z = Symbol('z')
     for summed in (summation, karr_summation):
         assert not summed(binomial(n, k)*z**k/(k + 1), (k, 0, n), special_values=False).has(Piecewise)
+
+
+def _direct(f: Expr, at: dict[Symbol, Expr], low: int, high: int) -> Expr:
+    """The sum of the terms, 0 for ``high = low - 1`` and minus the terms
+    between for a smaller ``high`` (Karr's convention)."""
+    for s, v in at.items():
+        f = as_expr(f.subs(s, v))
+    if high >= low:
+        return add(*[as_expr(f.subs(k, j)) for j in range(low, high + 1)])
+    return -add(*[as_expr(f.subs(k, j)) for j in range(high + 1, low)])
+
+
+def _check_the_sum(f: Expr, low: int, m: Symbol, z: Symbol, at: Sequence[Expr], sizes: Sequence[int]) -> None:
+    """The closed forms by both functions against the terms, at each value
+    of ``z`` and ``m`` where the terms are defined."""
+    for total in (Sum(f, (k, low, m)).doit(), karr_summation(f, (k, low, m))):
+        for value in at:
+            for size in sizes:
+                direct = _direct(f, {m: Integer(size), z: value}, low, size)
+                if direct.has(NaN, ComplexInfinity):
+                    continue
+                for found in (total.subs(m, size).subs(z, value), total.subs(z, value).subs(m, size)):
+                    closed = as_expr(as_expr(found).doit())
+                    assert not closed.has(NaN, ComplexInfinity), (f, low, value, size, total)
+                    assert abs(_value(closed) - _value(direct)) < 1e-12, (f, low, value, size, total)
+
+
+def test_empty_sum_at_an_isolated_value_of_a_parameter() -> None:
+    # the sum of (-1)**k*binomial(n, k)/(k + z) from 1 to n was nan at n = 0, z = -1, where it is empty
+    z = Symbol('z')
+    values = [Integer(i) for i in range(-3, 3)] + [half, -Rational(3, 2)]
+    for m in (Symbol('n'), Symbol('n', integer=True), n):
+        f = (-1)**k*binomial(m, k)/(k + z)
+        assert summation(f, (k, 1, m)).subs(m, 0).subs(z, -1) == 0
+        assert summation(f, (k, 1, m)).subs(z, -1).subs(m, 0) == 0
+        _check_the_sum(f, 1, m, z, values, range(0, 4))
+
+
+def test_empty_sum_at_the_zero_of_a_power() -> None:
+    # n*z*(z + 1)**(n - 1) was nan at n = 0, z = -1
+    z = Symbol('z')
+    for m in (Symbol('n'), Symbol('n', integer=True), n):
+        _check_the_sum(k*z**k*binomial(m, k), 1, m, z, [Integer(-1), Integer(0), Integer(1), half], range(0, 4))
+
+
+def test_closed_forms_below_the_range() -> None:
+    # the sums from 0 had the value of the closed form at n = -1 as well, where they are empty
+    z = Symbol('z')
+    values = [Integer(-2), Integer(0), Integer(1), Integer(2), half]
+    for m in (Symbol('n'), Symbol('n', integer=True)):
+        for f in (binomial(m, k)*z**k/(k + 1), (-1)**k*binomial(m, k)/(k + z), (-1)**k*binomial(m, k)/binomial(k + z, k)):
+            _check_the_sum(f, 0, m, z, values, range(-1, 4))
+    # nothing to state where the closed form holds below the range
+    assert summation(k, (k, 1, Symbol('n'))).has(Piecewise) is False
+    i, p, q = Symbol('i'), Symbol('p'), Symbol('q')
+    assert summation(1/i**2, (i, p + 1, q)).has(Piecewise) is False
+
+
+def test_poles_beyond_the_range() -> None:
+    # lerchphi(1, 2, z + 1) - lerchphi(1, 2, n + z + 1) is nan at z = -3 and n = 1, 2, where the sum is a number, and
+    # ((n + z)*gamma(n + z)/gamma(n + 1) - gamma(z + 1))/z was undefined at n = 0 for every integer z < 0
+    z = Symbol('z')
+    values = [Integer(i) for i in range(-4, 3)]
+    for m in (Symbol('n'), Symbol('n', integer=True)):
+        for f in (1/(k + z)**2, gamma(k + z)/gamma(k + 1), binomial(m, k)/(k + z)**2):
+            _check_the_sum(f, 1, m, z, values, range(0, 4))
+
+
+def test_the_sum_of_two_poles_at_zero_of_its_denominator() -> None:
+    # the case z = -1 of the sum by Karr's algorithm was zoo
+    z = Symbol('z')
+    m = Symbol('n')
+    _check_the_sum(1/((k + z)*(k + z + 2)), 0, m, z, [Integer(i) for i in range(-4, 3)], range(0, 4))

@@ -878,6 +878,11 @@ class LambertW(DefinedFunction):
                 real = True
             elif shifted.is_nonpositive:
                 real = False
+            # (not SymPy's, which decides LambertW(1) > 0 by a numerical value)
+            if x.is_positive:
+                facts['extended_positive'] = True
+            elif real and x.is_negative:
+                facts['extended_negative'] = True
         elif add(k, Integer(1)).is_zero:
             if x.is_negative and shifted.is_positive:
                 real = True

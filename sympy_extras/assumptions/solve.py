@@ -55,10 +55,10 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.evalf import N
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, Or, and_, false, to_boolean,
-    true)
+from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, Or, and_, false, or_,
+    to_boolean, true)
 from sympy_extras.core.mod import Mod
-from sympy_extras.core.numbers import Float, I, Integer, NegativeInfinity, Rational, number_from_fraction
+from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq
@@ -977,7 +977,9 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
             e = real_form
         if formula is not true and not (polynomial_equation and e.free_symbols):
             at_point = _instance(formula, {x: e})
-            if at_point is not None and (_evaluate(at_point, facts) is False or _numeric_root(at_point) is False):
+            # (log(a) < I*pi, sqrt(x) - log(a) > 0 at x = -pi**2, is an error of ask: it holds for -1 < a < 0)
+            unreal = at_point is not None and any(c.has(I) for c in at_point.atoms(Gt, Lt, Ge, Le))
+            if at_point is not None and not unreal and (_evaluate(at_point, facts) is False or _numeric_root(at_point) is False):
                 continue
         where: Optional[Boolean] = None
         value: Truth = None
@@ -1782,6 +1784,155 @@ def _isolated(formula: Boolean, x: Symbol, facts: Facts, dom: Set) -> Optional[S
     return union(*parts) if parts else EmptySet
 
 
+def _real_where_defined(e: Expr, real: dict[Basic, Basic]) -> Optional[Boolean]:
+    """Where an expression is a real number, the unknowns replaced by real
+    symbols by ``real``: everywhere, or where the argument of its only
+    logarithm or square root is positive (nonnegative). The kernel must
+    occur linearly with a numeric coefficient: ``log(m)**2`` is real also
+    at ``m = -1``, and ``(m + 3)*log(m)`` at ``m = -3``. ``None`` when it
+    is not decided."""
+    from sympy_extras.functions.elementary.exponential import Log
+    if as_expr(e._xreplace_evaluated(real)).is_real is True:
+        return true
+    kernels = [k for k in e.atoms(Log, Pow) if isinstance(k, Log)
+               or (isinstance(k, Pow) and isinstance(k.exp, Rational) and k.exp.q == 2)]
+    kernels = [k for k in kernels if as_expr(k._xreplace_evaluated(real)).is_real is not True]
+    if len(kernels) != 1:
+        return None
+    kernel = kernels[0]
+    argument = as_expr(kernel.args[0])
+    stand_in = Dummy('kernel', real=True)
+    rule: dict[Basic, Basic] = {kernel: stand_in}
+    abstracted = as_expr(e.xreplace(rule))
+    coefficient = as_expr(abstracted.diff(stand_in))
+    if not coefficient.is_number or coefficient.is_zero is not False or coefficient.is_real is not True \
+            or as_expr(argument._xreplace_evaluated(real)).is_real is not True \
+            or as_expr(abstracted._xreplace_evaluated(real)).is_real is not True:
+        return None
+    if isinstance(kernel, Pow) and kernel.exp.is_negative is not True:
+        return argument >= 0
+    return argument > 0
+
+
+def _statement_on_one_unknown(statements: Sequence[Boolean], x: Symbol) -> Boolean:
+    """The inequalities in one unknown solved over the reals, as a
+    condition on it (``m < log(10)`` for ``exp(m) < 10``), or as they are
+    when their solutions are not an interval or several, or have a root
+    without a closed form (which does not shorten the statement)."""
+    from sympy_extras.core.basic import NonRealComparison
+    from sympy_extras.solvers.isolation import TranscendentalRoot
+    together = and_(*statements)
+    if together in (true, false) or together.free_symbols != {x}:
+        return together
+    try:
+        found = solve(together, x, domain=Reals)
+    except (NotImplementedError, NonRealComparison):
+        return together
+    if isinstance(found, (EmptySetClass, RealsClass)):
+        return false if isinstance(found, EmptySetClass) else true
+    if found.has(TranscendentalRoot):
+        return together
+    regions: list[Boolean] = []
+    for part in found.sets if isinstance(found, SetUnion) else (found,):
+        if isinstance(part, Interval):
+            # (without the statements -oo < x and x < oo, which are true of every real number)
+            regions.append(and_(*[c for c in conjuncts(part.as_relational(x)) if not c.has(Infinity, NegativeInfinity)]))
+        elif isinstance(part, PointSet):
+            regions.append(part.as_relational(x))
+        else:
+            return together
+    return or_(*regions)
+
+
+def _by_bounds(conditions: Sequence[Boolean], symbols: Sequence[Symbol], facts: Facts) -> Optional[Set]:
+    """The real solutions of a system of inequalities which are not
+    polynomial, when the unknowns but one are bounded by functions of the
+    unknowns before them: each of the inequalities in such an unknown is
+    linear in it with a numeric coefficient, and the rest is real.
+    ``exp(m) < n`` and ``n < 10`` are ``exp(m) < n < 10`` for ``m <
+    log(10)``: every lower bound is below every upper one, which is a
+    condition on the unknowns left. ``None`` for any other system."""
+    numbers = _Numbers(symbols, [c for c in conditions if _informative(c)], facts)
+    left = conjuncts(numbers.relations)
+    if not numbers.known or not all(isinstance(c, (Gt, Ge, Lt, Le, Ne)) for c in left):
+        return None
+    # (the parameters are real numbers, as in a polynomial system)
+    real: dict[Basic, Basic] = {s: Dummy(s.name, real=True)
+                                for s in _sorted_symbols(numbers.relations.free_symbols - set(numbers.names))
+                                if s.is_real is not True}
+    for name, unknown, region in zip(numbers.names, symbols, numbers.sets):
+        integer = isinstance(region, _SETS_OF_NUMBERS) and region.is_subset(Integers) is True
+        real[name] = unknown if unknown.is_real is True else \
+            Dummy(name.name, integer=True) if integer else Dummy(name.name, real=True)
+    found: list[Boolean] = []
+    unknowns = list(numbers.names)
+    while len(unknowns) > 1:
+        for y in reversed(unknowns):
+            bounded = _bounds_of(y, left, real)
+            if bounded is not None:
+                break
+        else:
+            return None
+        bounds, implied = bounded
+        unknowns.remove(y)
+        found = bounds + found
+        left = [c for c in left if y not in c.free_symbols] + implied
+        if false in left:
+            return EmptySet
+    on_first = _statement_on_one_unknown(left, unknowns[0])
+    if on_first is false:
+        return EmptySet
+    return numbers.met_with(condition_set(Tuple(*numbers.names), and_(on_first, *found),
+                                          product_set(*[Reals] * len(symbols))))
+
+
+def _bounds_of(y: Symbol, statements: Sequence[Boolean],
+               real: dict[Basic, Basic]) -> Optional[tuple[list[Boolean], list[Boolean]]]:
+    """The inequalities in ``y`` as bounds ``y > e``, and the conditions on
+    the other unknowns for the bounds to be real and to leave a number
+    between them. ``None`` when an inequality does not bound ``y``."""
+    from sympy_extras.core.function import expand
+    bounds: list[Boolean] = []
+    implied: list[Boolean] = []
+    lower: list[tuple[Expr, bool]] = []
+    upper: list[tuple[Expr, bool]] = []
+    for c in statements:
+        if y not in c.free_symbols:
+            continue
+        if not isinstance(c, (Gt, Ge, Lt, Le, Ne)):
+            return None
+        difference = expand(as_expr(c.lhs - c.rhs))
+        slope = difference.coeff(y)
+        rest = expand(difference - slope*y)
+        if y in rest.free_symbols or not slope.is_number or slope.is_real is not True:
+            return None
+        positive = slope.is_positive
+        if positive is None or slope.is_zero is not False:
+            return None
+        bound = expand(-rest/slope)
+        where = _real_where_defined(bound, real)
+        if where is None:
+            return None
+        if isinstance(c, Ne):
+            if where is not true:
+                # (a number which is not real is another number)
+                return None
+            bounds.append(Ne(y, bound))
+            continue
+        implied.extend(conjuncts(where))
+        strict = isinstance(c, (Gt, Lt))
+        if isinstance(c, (Gt, Ge)) is positive:
+            lower.append((bound, strict))
+            bounds.append(y > bound if strict else y >= bound)
+        else:
+            upper.append((bound, strict))
+            bounds.append(y < bound if strict else y <= bound)
+    for below, strict_below in lower:
+        for above, strict_above in upper:
+            implied.append(to_boolean(below < above if strict_below or strict_above else below <= above))
+    return bounds, [c for c in implied if c is not true]
+
+
 def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], facts: Facts,
                   domain: Optional[Set]) -> Set:
     equations: list[Expr] = []
@@ -1800,10 +1951,13 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     if not equations:
         region = _cylindrical(equations, conditions, symbols, facts) \
             if isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS) else None
+        if region is None and isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS):
+            region = attempt(lambda: _by_bounds(conditions, symbols, facts), settings.timeout, native=True)
         if region is None:
             raise NotImplementedError("systems of inequalities in several unknowns are solved over the reals "
                                       "(domain=S.Reals, or real unknowns), for polynomial relations with "
-                                      "rational coefficients, within the time limit")
+                                      "rational coefficients, or relations which bound one unknown by the "
+                                      "others, within the time limit")
         return region
     if isinstance(domain, IntegersClass) or set(symbols) <= facts.integer:
         integer = _integer_linear_system(equations, conditions, symbols, facts)

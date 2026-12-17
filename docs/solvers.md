@@ -335,6 +335,17 @@ ConditionSet((x, y), (a > 0) & (x < sqrt(a)) & (x > -sqrt(a)) & (y < sqrt(a - x*
 
 ```
 
+Inequalities which are not polynomial are solved when every unknown but
+one is bounded by functions of the unknowns before it:
+
+```python
+>>> from sympy import exp, symbols
+>>> m, n = symbols('m n', integer=True)
+>>> solve([exp(m) < n, n < 10], [m, n])
+ConditionSet((m, n), (n < 10) & (n > exp(m)) & (m < log(10)), ProductSet(Integers, Integers))
+
+```
+
 ### The cases of the parameters
 
 `solve` gives the generic solutions, like `Solve`: `{b/a}` for `a*x = b`.

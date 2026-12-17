@@ -461,6 +461,11 @@ def _mul_pass(args: list[Expr]) -> tuple[Expr, Optional[list[Expr]]]:
                 and any(isinstance(t, (Infinity, NegativeInfinity, ComplexInfinity)) or t.is_finite is False
                         for t in others[0].args):
             return (nan, None)
+        # 0*(x + zoo*y) is nan beside other factors as well, as SymPy's 0*(x + oo)
+        # (the sum (x - gamma(n + 1)*y)/gamma(n + 1) was 0 at n = -1)
+        if any(isinstance(f, (Infinity, NegativeInfinity, ComplexInfinity)) for sum_ in others if isinstance(sum_, Add)
+               for t in sum_.args for f in (t.args if isinstance(t, Mul) else (t,))):
+            return (nan, None)
         return (Integer(0), None)
     one = _is_one(coefficient)
     if one and len(rebuilt) + len(merged) == 1:

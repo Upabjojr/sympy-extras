@@ -194,8 +194,9 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import with_point_cases, with_pole_cases
-        value = with_pole_cases(_merge_point_cases(value), f, i, a, b)
+        from ._sum_checks import with_point_cases, with_pole_cases, with_range_condition
+        value = with_range_condition(_merge_point_cases(value), f, i, a, b)
+        value = with_pole_cases(value, f, i, a, b, special_values)
         value = with_point_cases(value, f, i, a, b, special_values)
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
@@ -625,7 +626,8 @@ def _short_sum_cases(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Expr, cond: B
             where = eq(s, point)
             if where is false or cond.subs(s, point) is false:
                 break
-            value = -add(*[_e(f.subs(i, a - t)) for t in range(1, below + 1)])
+            # (also the s of the summand, and of the lower limit)
+            value = _e((-add(*[_e(f.subs(i, a - t)) for t in range(1, below + 1)])).subs(s, point))
             at_point = _e(closed.subs(s, point))
             if _count_illegal(value) == 0 and at_point != value and expand(at_point - value) != 0 \
                     and _numerically_different(at_point, value):

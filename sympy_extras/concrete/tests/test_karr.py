@@ -8,6 +8,7 @@ from sympy.testing.pytest import raises
 from sympy_extras._testing import untyped
 from sympy_extras._typing_sympy import as_expr, as_symbol
 from sympy_extras.core import Eq, Expr, Integer, Rational, Symbol
+from sympy_extras.core.expr import as_expr as as_native
 from sympy_extras.functions import Binomial, harmonic, factorial, binomial, RisingFactorial, sin, sqrt
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.concrete.expr_with_limits import Sum, Product
@@ -169,7 +170,11 @@ def test_zero_powers_at_a_point_are_summed() -> None:
     y = Symbol('y')
     term = binomial(n, k)*y**k/(k + 1)
     value = definite_sum(term, (k, 0, n))
-    assert value is not None and value.subs(y, Integer(0)) == Integer(1)
+    assert value is not None
+    # (the bug: 1 for every n, also at n = -1, where the sum is empty)
+    for size in range(4):
+        assert value.subs(y, Integer(0)).subs(n, size) == Integer(1)
+    assert as_native(value.subs(y, Integer(0)).subs(n, -1)).doit() == 0
     ns = as_symbol(to_sympy(n))
     assert check_sum_cases(_sympy(value), _sympy(term), as_symbol(to_sympy(k)), 0, ns, ns) == 1
 

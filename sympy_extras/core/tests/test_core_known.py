@@ -967,3 +967,15 @@ def test_known_methods_on_random_expressions() -> None:
             got = ask_structural(c, name)
             assert got == expected or expected is None, (name, s, got, expected)
     assert checked > 40
+
+
+def test_zero_times_a_sum_with_an_infinite_product() -> None:
+    # 0*(z + zoo*z) was 0 (SymPy: nan), and so was (z - gamma(n + 1)*z)/gamma(n + 1) at n = -1
+    x, y, n = C.Symbol('x'), C.Symbol('y'), C.Symbol('n')
+    for e, s in ((x + C.zoo*x, sympy.Symbol('x') + sympy.zoo*sympy.Symbol('x')),
+                 (x + C.oo*y, sympy.Symbol('x') + sympy.oo*sympy.Symbol('y'))):
+        assert str(0*e) == str(0*s) == 'nan'
+        assert str(0*(y*e)) == 'nan'
+    assert str(0*(x + y)) == '0'
+    g = importlib.import_module('sympy_extras.functions').gamma
+    assert str(((x - g(n + 1)*x)/g(n + 1)).subs(n, -1)) == 'nan'

@@ -324,3 +324,17 @@ def test_invert_of_gaussian_and_float_numbers_is_native() -> None:
             invert(expr_from_sympy(sympy.sympify(a)), expr_from_sympy(sympy.sympify(b)))
     with pytest.raises(TypeError):
         invert(expr_from_sympy(F(1.5) + I), expr_from_sympy(sympy.Integer(3)))
+
+
+def test_parameters_with_the_same_name() -> None:
+    # Poly(x + p - q, x) was the polynomial x for two dummies with one name
+    from sympy_extras.core.symbol import Dummy
+    z = Symbol('x')
+    p, q = Dummy('s', real=True), Dummy('s', real=True)
+    for e in (z + p - q, z + p/q, (p - q)*z**2 + p*q, z/(p - q) + p):
+        coefficients = Poly(e, z).all_coeffs()
+        rebuilt = sum((c*z**i for i, c in enumerate(reversed(coefficients))), start=Poly(0, z).as_expr())
+        for first, second in ((2, 3), (5, 2), (-1, 4)):
+            assert (rebuilt - e).subs(p, first).subs(q, second).expand() == 0, e
+    assert Poly(z + p - q, z) != Poly(z, z)
+    assert Poly(z**2 - (p - q)**2, z).gcd(Poly(z - p + q, z)) == Poly(z - p + q, z)

@@ -10,6 +10,38 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `assumptions.solve.solve`: **systems of inequalities which are not
+  polynomial** (they were a `NotImplementedError`), over the integers or the
+  reals, when every unknown but one is bounded by functions of the others:
+  `[exp(m) < n, n < 10]` for integers is `exp(m) < n < 10` with `m <
+  log(10)`. Systems with an unknown which is not bounded in this way
+  (`exp(m) + exp(n) < 30`, `exp(m*n) < 3`) are still refused.
+
+- `assumptions.solve.solve`: inequalities with `sin`, `cos`, `tan`, `cot` of
+  a linear argument and a parameter (`sin(x) > sqrt(a)`, as a condition on
+  `Mod(x - asin(sqrt(a)), 2*pi)`), and with terms in the parameter which are
+  not always real beside the unknown (`sqrt(x) - log(a) > 0`, which holds at
+  `x = -pi**2` for `-1 < a < 0`); `sqrt(x) > log(a) + sqrt(a)` has two short
+  cases with the value of `a` at which the right side is zero.
+
+- `concrete.summations.summation`, `concrete.karr.summation`: **fixed, wrong
+  values and `nan` at an empty range or beside a pole**: the sum of
+  `(-1)**k*binomial(n, k)/(k + z)` from 1 to `n` was `nan` at `n = 0`,
+  `z = -1` (0); the sums of `binomial(n, k)*z**k/(k + 1)` and of
+  `(-1)**k*binomial(n, k)/binomial(k + z, k)` from 0 were not 0 at `n = -1`;
+  those of `1/(k + z)**2` and `gamma(k + z)/gamma(k + 1)` were undefined at
+  negative integers `z` before the pole. A closed form which does not hold
+  below the range has the condition `re(n) >= 0` (the sum stays unevaluated
+  elsewhere), so that `karr.summation(binomial(n, k)*z**k/(k + 1), (k, 0,
+  n))` at `z = 0` is 1 under that condition for a plain symbol `n`, and 1
+  for an `n` declared nonnegative.
+
+- **Fixed, wrong results**: `Poly(x + p - q, x)` was `Poly(x, x)` for two
+  dummies `p`, `q` of the same name; `Interval(LambertW(1), oo) &
+  Interval.open(0, oo)` was the second interval (`LambertW` has its signs
+  now, and the ends of intervals are compared by their values); `0*(x +
+  zoo*y)` was 0 (`nan`, as in SymPy).
+
 - `concrete.summations.summation`: **the isolated values of the parameters
   at which the closed form is undefined have cases** (they were `nan`): the
   sum of `binomial(n, k)*z**k/(k + 1)` from 0 to `n` is 1 at `z = 0`, that

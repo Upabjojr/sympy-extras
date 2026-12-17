@@ -65,3 +65,12 @@ def test_roots_match_sympy() -> None:
         (real_root(x + root(-2, 3)), sympy.real_root(sx + sympy.root(-2, 3))), (real_root(16, 4), sympy.real_root(16, 4))]
     different = [(str(o), str(t)) for o, t in cases if str(to_sympy(o, evaluate=False)) != str(t)]
     assert not different, different
+
+
+def test_signs_of_the_principal_branch() -> None:
+    p, r = Symbol('p', positive=True), Symbol('r', negative=True)
+    assert LambertW(p).is_positive is True and LambertW(1).is_positive is True
+    assert LambertW(Rational(-1, 5)).is_negative is True
+    # (not real below -1/e)
+    assert LambertW(r).is_positive is not True and LambertW(-1).is_negative is not True
+    assert LambertW(Symbol('x')).is_positive is None

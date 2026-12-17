@@ -115,3 +115,21 @@ def test_comparisons_with_infinities() -> None:
     q, r = Symbol('q', positive=True), Symbol('r', real=True)
     assert (q < ooo) is true and (-ooo < q) is true and (r < ooo) is true and (ooo > r) is true
     assert str(Symbol('y') < ooo) == 'y < oo'
+
+
+def test_ends_compared_by_their_values() -> None:
+    # Interval(LambertW(1), oo) & Interval.open(0, oo) was the second one
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.core.numbers import oo as infinity
+    from sympy_extras.functions import LambertW, exp, log
+    w = LambertW(1)
+    assert N.interval(w, infinity).intersect(N.interval(0, infinity, True, True)) == N.interval(w, infinity)
+    assert N.interval(0, infinity, True, True).intersect(N.interval(w, infinity)) == N.interval(w, infinity)
+    assert N.interval(-w, w).intersect(N.interval(0, 1)) == N.interval(0, w)
+    assert N.interval(0, w).intersect(N.interval(w, 1)) == N.finite_set(w)
+    below = log(Integer(3)) - exp(Integer(-1))
+    assert N.interval(0, below).intersect(N.interval(w, 1)) == N.interval(w, below)
+    # ends which are not compared: the intersection is left as it is
+    a, b = Symbol('a', real=True), Symbol('b', real=True)
+    assert isinstance(N.interval(a, infinity).intersect(N.interval(b, infinity)), N.Intersection) \
+        or N.interval(a, infinity).intersect(N.interval(b, infinity)).has(a, b)

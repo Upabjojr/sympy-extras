@@ -53,11 +53,11 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.logic import Boolean, true
+from sympy_extras.core.logic import And, Boolean, and_, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, zoo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq
+from sympy_extras.core.relational import Eq, GreaterThan, StrictGreaterThan
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.combinatorial.numbers import Harmonic, harmonic
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
@@ -67,7 +67,8 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
-from ._sum_checks import sum_of_zero_powers, with_pole_cases, zero_powers
+from ._sum_checks import (sum_of_zero_powers, with_empty_sum_at_zero_powers, with_pole_cases, with_range_condition,
+                          zero_powers)
 from .expr_with_limits import Product, Sum
 from .gosper import hypersimp
 from .pisigma import PiSigmaElement, PiSigmaTower, parametric_pisigma_field, rational_pisigma_field
@@ -666,7 +667,7 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
     ``0`` summed by their values; with the numerical checks each case is
     compared with the sum term by term. A case which is not found, or is
     refuted, is the unevaluated sum at the point."""
-    from sympy_extras._special_values import (equality_points, point_condition, points_of_inner_sums,
+    from sympy_extras._special_values import (_flattened, equality_points, points_of_inner_sums,
                                               with_special_values)
     from sympy_extras.assumptions.ask import Assumptions
     excluded: set[Symbol] = set(indices)
@@ -691,6 +692,9 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
         term = as_expr(f._xreplace_evaluated(_rule(point)))
         if bounds is not None and zero_powers(term, index):
             special = sum_of_zero_powers(term, index, bounds[0], bounds[1])
+            if special is not None:
+                # (the sum of binomial(n, k)*z**k/(k + 1) from 0 to n was 1 at z = 0 for every n, also for n = -1)
+                special = with_range_condition(special, term, index, bounds[0], bounds[1])
         else:
             special = compute(point)
         if special is not None and settings.numerical_checks and _disagrees(special, term, index, bounds, indefinite):
@@ -716,7 +720,7 @@ def _sum_special_values_native(value: Expr, f: Expr, indices: Sequence[Symbol], 
             # (no answer in time: the sum at the point stays)
             special = Sum(as_expr(f._xreplace_evaluated(_rule(point))), (index, bounds[0], bounds[1]))
         if special is not None and not special.has(nan, zoo):
-            cases.append((special, point_condition(point)))
+            cases.extend((e, condition) for e, condition, _ in _flattened(special, point))
     if not cases:
         return found
     generic = [(pair.expr, pair.cond) for pair in found.args] if isinstance(found, Piecewise) else [(found, true)]
@@ -812,6 +816,9 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
     result = _native_summation(f_, *limits, special_values=special_values)
     if result.has(Sum):
         result = _karr_on_sums(result, extensions, auto)
+        if special_values and len(limits) == 1 and not result.has(Sum):
+            # (n*z*(z + 1)**(n - 1), the sum of k*binomial(n, k)*z**k from 1 to n, was nan at n = 0, z = -1)
+            result = with_empty_sum_at_zero_powers(result, to_expr(limits[0][1]), to_expr(limits[0][2]))
     if not special_values:
         return result
     indices = [s[0] for s in limits]
@@ -841,8 +848,51 @@ def _karr_on_sums(expr: Expr, extensions: Sequence[Expr], auto: bool) -> Expr:
             function = s.function
             value = attempt(lambda: definite_sum(function, (k, a, b), extensions=extensions, special_values=False),
                             settings.timeout, native=True)
-        # (the sum in the case of a pole in the range stays: its closed form is no value of it)
-        return s if value is None else with_pole_cases(value, s.function, k, a, b)
-    replaced = expr.replace(lambda e: isinstance(e, Sum), evaluate)
-    assert isinstance(replaced, Expr)
-    return replaced
+        if value is None or value.has(nan, zoo):
+            # (zoo: 1/((k - 1)*(k + 1)) from 0 has a term 1/0 whatever the limit n >= 1)
+            return s
+        # (the sum in the case of a pole in the range stays: its closed form is no value of it; the closed form of a
+        # sum up to n >= 0 was given for every n)
+        # (beside a closed form on the range the sum may stay for the limits below it)
+        conditioned = with_range_condition(value, s.function, k, a, b, undefined=isinstance(expr, Piecewise))
+        return with_pole_cases(conditioned, s.function, k, a, b)
+
+    def evaluated(e: Expr) -> Expr:
+        return as_expr(e.replace(lambda node: isinstance(node, Sum), evaluate))
+    if isinstance(expr, Piecewise):
+        return _side_by_side([(evaluated(pair.expr), pair.cond) for pair in expr.args])
+    return evaluated(expr)
+
+
+def _side_by_side(branches: Sequence[tuple[Expr, Boolean]]) -> Expr:
+    """The ``Piecewise`` of the branches, the cases of a branch which is
+    one itself beside the others, without those under a condition which
+    one of the cases before covers."""
+    found: list[tuple[Expr, Boolean]] = []
+    for value, condition in branches:
+        inner = [(value, condition)]
+        if isinstance(value, Piecewise) and value.args[-1].cond is true:
+            inner = [(pair.expr, and_(condition, pair.cond)) for pair in value.args]
+        for e, c in inner:
+            if any(_covers(before, c) for _, before in found):
+                continue
+            if isinstance(c, GreaterThan):
+                # (the same value on the range of the sum: (z + 1)**n for re(n) >= 0, and not also for Abs(z) <= 1, ...)
+                found = [(value_before, before) for value_before, before in found if value_before != e]
+            found.append((e, c))
+    return piecewise(*found)
+
+
+def _covers(weaker: Boolean, stronger: Boolean) -> bool:
+    """Whether each conjunct of ``weaker`` is one of ``stronger`` or a
+    smaller lower bound of the same expression (``re(n) > -1`` for
+    ``re(n) >= 0``)."""
+    given = stronger.args if isinstance(stronger, And) else (stronger,)
+
+    def follows(c: Basic) -> bool:
+        if c in given:
+            return True
+        return isinstance(c, (StrictGreaterThan, GreaterThan)) and isinstance(c.rhs, Rational) and any(
+            isinstance(g, (StrictGreaterThan, GreaterThan)) and g.lhs == c.lhs and isinstance(g.rhs, Rational)
+            and g.rhs > c.rhs for g in given)
+    return all(follows(c) for c in (weaker.args if isinstance(weaker, And) else (weaker,)))

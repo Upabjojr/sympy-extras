@@ -17,10 +17,11 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand, expand_log
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, false, to_boolean
 from sympy_extras.core.relational import Relational
-from sympy_extras.functions import exp, log
+from sympy_extras.core.numbers import pi
+from sympy_extras.functions import cos, exp, log, sin, tan
 from sympy_extras.sets import EmptySet, Reals
 from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import Set
+from sympy_extras.sets.sets import Set, finite_set
 
 a, x, r = Symbol('a'), Symbol('x'), Symbol('r', real=True)
 E1 = exp(Integer(1))
@@ -144,3 +145,47 @@ def test_the_unknown_beside_a_value_which_is_not_real() -> None:
     at = found._xreplace_evaluated({a: Integer(-2)})
     assert isinstance(at, Set)
     assert not isinstance(at.contains(Integer(-1)), BooleanFalse)
+
+
+def test_terms_beside_the_unknown_which_are_not_always_real() -> None:
+    # sqrt(x) - log(a) > 0 stayed unevaluated; it is real at x = -pi**2 for a < 0 (pi*I - log(-a) - pi*I)
+    values = VALUES + [Rational(1, 3), Integer(5), exp(Integer(-1)), exp(Integer(2)), -exp(Integer(-1)), -pi**2]
+    for formula in (sqrt(x) - log(a) > 0, sqrt(x) - log(a) >= 0, sqrt(x) - log(a) < 0, log(x) - log(a) <= 0,
+                    log(x) - sqrt(a) >= 0, log(x) - sqrt(a) < 0, exp(x) - sqrt(a) > 0, sqrt(x) + log(a) + sqrt(a) > 0):
+        _check(formula, values=values)
+        solutions = solve(formula, x, domain=Reals)
+        for value in values:
+            rule: dict[Basic, Basic] = {a: value}
+            at = solutions._xreplace_evaluated(rule)
+            assert isinstance(at, Set)
+            assert _decided(at.contains(-pi**2)) is _holds(formula, -pi**2, value), (formula, value, solutions)
+    found = solve(sqrt(x) - log(a) > 0, x, domain=Reals)
+    assert found._xreplace_evaluated({a: Rational(-1, 2)}) == finite_set(-pi**2)
+
+
+def test_right_sides_with_two_terms_which_are_not_always_real() -> None:
+    # the conditions of sqrt(x) > log(a) + sqrt(a) were those of a nested decomposition
+    values = VALUES + [Rational(1, 3), Rational(2, 5), Rational(9, 20), Integer(5)]
+    for formula in (sqrt(x) > log(a) + sqrt(a), sqrt(x) <= log(a) + sqrt(a), log(x) > log(a) + sqrt(a),
+                    exp(x) > log(a) + sqrt(a), sqrt(x) > 1/sqrt(a) - a, 2*sqrt(1 - x) + log(a) < sqrt(a)):
+        _check(formula, values=values)
+    assert len(str(solve(sqrt(x) > log(a) + sqrt(a), x, domain=Reals))) < 220
+
+
+def test_sine_cosine_and_tangent_with_a_parameter() -> None:
+    # ConditionSet(x, sin(x) > sqrt(a), Reals)
+    values = [Rational(i, 10) for i in (-25, -10, -7, 0, 1, 5, 10, 14, 30)]
+    points = [Rational(i, 5) for i in range(-40, 41, 3)] + [pi/2, -pi/2, pi/6, pi, 5*pi/2]
+    for formula in (sin(x) > sqrt(a), sin(x) >= sqrt(a), sin(x) < sqrt(a), sin(x) <= a, cos(x) > a, cos(1 - 2*x) >= log(a),
+                    tan(x) > a, sin(x) + log(a) < sqrt(a)):
+        solutions = solve(formula, x, domain=Reals)
+        assert formula not in solutions.atoms(Relational), formula
+        for value in values:
+            at = solutions._xreplace_evaluated({a: value})
+            assert isinstance(at, Set)
+            for point in points:
+                if formula == (tan(x) > a) and point in (pi/2, -pi/2, 5*pi/2):
+                    wanted = False
+                else:
+                    wanted = _holds(formula, point, value)
+                assert _decided(at.contains(point)) is wanted, (formula, solutions, value, point)

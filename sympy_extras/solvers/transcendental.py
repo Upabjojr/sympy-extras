@@ -95,6 +95,7 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import count_ops, expand, expand_log, expand_trig
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanTrue, Equivalent, Implies, Not, Or,
     Xor, and_, false, or_, true)
+from sympy_extras.core.mod import mod
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow, pow
@@ -1771,56 +1772,399 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
 
 
 def _with_real_sides(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
-    """The real solutions of inequalities between an expression in ``x``
-    and one in real parameters which is a real number for some of their
-    values only (``sqrt(x) > log(a)``, ``log(x) < log(a)``): no ``x``
-    solves them where it is not real, and where it is it stands for any
-    real number, for which the inequality is solved by cases. The cases
-    are written on the parameters (``log(a) >= 0`` is ``a >= 1``).
-    ``None`` for another formula: a conjunction of relations has to hold
-    altogether, a disjunction holds beside a side which is not real. An
-    inequality with the unknown and such an expression on one side
-    (``log(x) - log(a) < 0``, which holds at ``x = -1``, ``a = -2``) is
-    another one."""
+    """The real solutions of inequalities with expressions in real
+    parameters which are real numbers for some of their values only.
+
+    One side of ``sqrt(x) > log(a)``, ``log(x) < log(a)``, ``sin(x) >
+    sqrt(a)``: no ``x`` solves them where it is not real, and where it is
+    it stands for any real number, for which the inequality is solved by
+    cases. The cases are written on the parameters (``log(a) >= 0`` is
+    ``a >= 1``). A term beside the unknown, as in ``sqrt(x) - log(a) >
+    0``: the same where it is real, and where it is not the ``x`` at which
+    the imaginary parts cancel (:func:`_where_imaginary_parts_cancel`:
+    ``log(x) - log(a) < 0`` holds at ``x = -1``, ``a = -2``). ``None`` for
+    another formula: a conjunction of relations has to hold altogether, a
+    disjunction holds beside a side which is not real."""
     relations = [_boolean(c) for c in formula.args] if isinstance(formula, And) else [formula]
     stand_ins: dict[Expr, Symbol] = {}
     replaced: list[Boolean] = []
+    mixed = False
+
+    def standing(e: Expr) -> Expr:
+        if e.free_symbols and e.is_real is None and e.is_infinite is not True \
+                and all(s.is_real is True for s in e.free_symbols):
+            return stand_ins.setdefault(e, Dummy('side', real=True))
+        return e
+
     for relation in relations:
         if not isinstance(relation, Relational):
             return None
         sides = [relation.lhs, relation.rhs]
         if relation.rel_op in _FLIPPED and sides[0].has(x) != sides[1].has(x):
             index = 1 if sides[0].has(x) else 0
-            side = sides[index]
-            if side.free_symbols and side.is_real is None and side.is_infinite is not True \
-                    and all(s.is_real is True for s in side.free_symbols):
-                sides[index] = stand_ins.setdefault(side, Dummy('side', real=True))
+            sides[index] = standing(sides[index])
+            beside, of_x = sides[1 - index].as_independent(x, as_Add=True)
+            term = standing(beside)
+            if term != beside:
+                sides[1 - index] = of_x + term
+                mixed = mixed or as_expr(of_x._xreplace_evaluated({x: Dummy('x', real=True)})).is_real is not True
         replaced.append(_relation(relation.rel_op, sides[0], sides[1]))
-    if not stand_ins:
+    if not stand_ins or (mixed and len(relations) > 1):
         return None
+    pieces: list[tuple[Boolean, Set]] = []
+    if mixed:
+        cancelling = _where_imaginary_parts_cancel(relations[0], x, ctx)
+        if cancelling is None:
+            return None
+        pieces.extend(cancelling)
     solved = _solve_transcendental(and_(*replaced), x, ctx)
     if solved is None:
         return None
-    from .solvers import sign_statement
     back: dict[Basic, Basic] = {symbol: side for side, symbol in stand_ins.items()}
-    real = and_(*[sign_statement(side, 'real') for side in stand_ins])
+    found = _pieces_at_values(solved, x, back, and_(*[_real_where(side) for side in stand_ins]))
+    if found is None:
+        return None
+    return _assembled(_merged_pieces(found + pieces), x, ctx)
+
+
+def _pieces_at_values(solved: Set, x: Symbol, back: dict[Basic, Basic],
+                      under: Boolean) -> Optional[list[tuple[Boolean, Set]]]:
+    """A set solved with real symbols for functions of the parameters as
+    sets under conditions on the parameters, the symbols replaced by their
+    values ``back``, which are real numbers ``under`` a condition."""
     pieces: list[tuple[Boolean, Set]] = []
     try:
         for member in (solved.args if isinstance(solved, SetUnion) else (solved,)):
-            members, condition = _set(member), real
+            members = _set(member)
+            on_parameters: list[Boolean] = []
+            of_x: list[Boolean] = []
             if isinstance(members, ConditionSet) and members.sym == x:
-                if x in members.condition.free_symbols:
-                    return None
-                condition = and_(real, _boolean(members.condition._xreplace_evaluated(back)))
+                for c in (members.condition.args if isinstance(members.condition, And) else (members.condition,)):
+                    (of_x if x in c.free_symbols else on_parameters).append(_boolean(c))
                 members = members.base_set
-            if members.has(ConditionSet):
+            if members.has(ConditionSet) or any(isinstance(c, Or) for c in of_x):
                 return None
-            members = _set(members._xreplace_evaluated(back))
-            pieces.extend((c, members) for c in alternatives(parameter_condition(condition)) if c is not false)
+            # (the order of the ends while they are real symbols: (-oo, 0) and (-exp(s), oo))
+            for where, part in (interval_cases(members) if isinstance(members, Intersection) else [(true, members)]):
+                statements = [_value_statement(_boolean(c), back, under)
+                              for c in on_parameters + list(where.args if isinstance(where, And) else (where,))]
+                # (real numbers where the condition holds: sqrt(a) - log(1 - a) > 0 under (a >= 0) & (a < 1) as it
+                # is, and not with the real and imaginary parts of its terms)
+                kept = [] if under.has(Re, Im, Arg, Atan2) else \
+                    [c for c in statements if parameter_condition(c).has(Re, Im, Arg, Atan2)]
+                condition = parameter_condition(and_(under, *[c for c in statements if c not in kept]))
+                part = _set(part._xreplace_evaluated(back))
+                if of_x:
+                    # (the arcs of a periodic inequality)
+                    part = condition_set(x, and_(*[_xreplace(c, back) for c in of_x]), part)
+                pieces.extend((and_(c, *kept), part) for c in alternatives(condition) if c is not false)
     except TypeError:
         # (an inequality of a number which is not real)
         return None
-    return _assembled(_merged_pieces(pieces), x, ctx)
+    return pieces
+
+
+def _value_statement(condition: Boolean, back: dict[Basic, Basic], under: Boolean) -> Boolean:
+    """A condition on real symbols at their values: ``s >= 0`` for ``s =
+    sqrt(a) + log(a)``, which increases on ``a > 0``, is ``a >=
+    exp(-2*LambertW(1/2))`` (it was written with ``atan2(im(a), re(a))``)."""
+    def statement(c: Relational) -> Boolean:
+        at = _relation(c.rel_op, as_expr(c.lhs._xreplace_evaluated(back)), as_expr(c.rhs._xreplace_evaluated(back)))
+        if isinstance(at, Relational) and at.rel_op in _FLIPPED:
+            monotone = _monotone_statement(at, under)
+            if monotone is not None:
+                return monotone
+        return at
+    return _map_atoms(condition, statement)
+
+
+def _monotone_statement(relation: Relational, under: Boolean) -> Optional[Boolean]:
+    """An inequality between a sum of at least two logarithms, roots and
+    multiples of one real parameter, all increasing or all decreasing in
+    it, and a number, as a bound of the parameter: the one zero of the
+    difference. ``None`` for another one, or where the zero is not found
+    or is not in the region ``under``, where the terms are real."""
+    from sympy_extras._numeric import reliable_value
+    difference = expand(relation.lhs - relation.rhs)
+    symbols = [s for s in difference.free_symbols if isinstance(s, Symbol)]
+    if len(symbols) != 1 or symbols[0].is_real is not True:
+        return None
+    parameter = symbols[0]
+    directions: list[bool] = []
+    for term in Add.make_args(difference):
+        if not term.has(parameter):
+            if term.is_real is not True:
+                return None
+            continue
+        factor, kernel = term.as_independent(parameter, as_Add=False)
+        argument, rising = kernel, True
+        if isinstance(kernel, Log):
+            argument = as_expr(kernel.args[0])
+        elif isinstance(kernel, Pow) and isinstance(kernel.exp, Rational) and not kernel.exp.is_integer:
+            argument, rising = as_expr(kernel.base), kernel.exp.p > 0
+        slope = as_expr(argument.diff(parameter))
+        if slope.has(parameter) or slope.is_real is not True or factor.is_real is not True \
+                or slope.is_zero is not False or factor.is_zero is not False:
+            return None
+        directions.append((slope.is_positive is True) == (factor.is_positive is True) == rising)
+        if slope.is_positive is None or factor.is_positive is None:
+            return None
+    if len(directions) < 2 or len(set(directions)) != 1:
+        return None
+    zeros = attempt(lambda: _solve_transcendental(eq(difference, Integer(0)), parameter, _Context(None, None, 0)),
+                    settings.timeout, native=True)
+    if not isinstance(zeros, FiniteSet) or len(zeros.args) != 1:
+        return None
+    zero = as_expr(zeros.args[0])
+    value = reliable_value(zero, 30)
+    if zero.free_symbols or value is None or value.is_real is not True \
+            or not isinstance(under._xreplace_evaluated({parameter: value}), BooleanTrue):
+        return None
+    return _relation(relation.rel_op if directions[0] else _FLIPPED[relation.rel_op], parameter, zero)
+
+
+#: an expression in real parameters on a region of them: the region, its real and its imaginary part there
+_Parts = tuple[Boolean, list[tuple[Expr, Expr]]]
+
+
+def _real_and_imaginary_parts(expressions: list[Expr]) -> Optional[list[_Parts]]:
+    """The real and imaginary parts of expressions which are polynomials
+    in the logarithms and roots of real expressions ``w`` in the
+    parameters, on the regions given by the signs of the ``w``: ``log(w)``
+    is ``log(-w) + I*pi`` and ``w**p`` is ``(-w)**p*(cos(pi*p) +
+    I*sin(pi*p))`` for ``w < 0``. ``None`` for other expressions."""
+    kernels: list[Expr] = []
+    for e in expressions:
+        for node in sorted(e.atoms(Log, Pow), key=str):
+            if isinstance(node, (Log, Pow)) and node.free_symbols and node not in kernels \
+                    and (isinstance(node, Log) or not node.exp.is_integer):
+                kernels.append(node)
+    arguments: list[Expr] = []
+    for kernel in kernels:
+        argument = as_expr(kernel.args[0])
+        if argument.is_real is not True or (isinstance(kernel, Pow) and not isinstance(kernel.exp, Rational)):
+            return None
+        if argument not in arguments:
+            arguments.append(argument)
+    if not kernels or len(arguments) > 3:
+        return None
+    symbols: dict[Basic, Basic] = {kernel: Dummy('kernel', real=True) for kernel in kernels}
+    abstracted = [as_expr(e._xreplace_evaluated(symbols)) for e in expressions]
+    plain = [v for v in symbols.values() if isinstance(v, Symbol)]
+    if any(e.is_real is not True or not e.is_polynomial(*plain) for e in abstracted):
+        return None
+    found: list[_Parts] = []
+    for number in range(2**len(arguments)):
+        negative = [bool(number >> index & 1) for index in range(len(arguments))]
+        signs: list[Boolean] = []
+        real: dict[Basic, Basic] = {}
+        imaginary: dict[Basic, Basic] = {}
+        for argument, below in zip(arguments, negative):
+            signs.append(argument < 0 if below else argument > 0 if any(
+                isinstance(k, Log) or (isinstance(k, Pow) and k.exp.is_negative is True)
+                for k in kernels if k.args[0] == argument) else argument >= 0)
+        for kernel in kernels:
+            symbol, argument = symbols[kernel], as_expr(kernel.args[0])
+            if not negative[arguments.index(argument)]:
+                real[symbol], imaginary[symbol] = kernel, Integer(0)
+            elif isinstance(kernel, Pow):
+                size = pow(-argument, kernel.exp)
+                real[symbol], imaginary[symbol] = size*cos(pi*kernel.exp), size*sin(pi*kernel.exp)
+            else:
+                real[symbol], imaginary[symbol] = log(-argument), pi
+        region = and_(*signs)
+        if region is false:
+            continue
+        both: list[tuple[Expr, Expr]] = []
+        for e in abstracted:
+            first: dict[Basic, Basic] = {s: Dummy('re', real=True) for s in plain}
+            second: dict[Basic, Basic] = {s: Dummy('im', real=True) for s in plain}
+            whole = expand(as_expr(e._xreplace_evaluated({s: as_expr(first[s]) + I*as_expr(second[s]) for s in plain})))
+            of_i = whole.coeff(I)
+            values: dict[Basic, Basic] = {}
+            for s in plain:
+                values[first[s]], values[second[s]] = real[s], imaginary[s]
+            both.append((as_expr(expand(whole - I*of_i)._xreplace_evaluated(values)),
+                         as_expr(of_i._xreplace_evaluated(values))))
+        found.append((region, both))
+    return found
+
+
+def _vanishing(e: Expr, region: Boolean) -> Optional[Boolean]:
+    """The condition on one real parameter that ``e`` is 0 in a
+    ``region``, where the logarithms and roots in it are real: ``false``
+    where its terms have one sign, the values of the parameter otherwise;
+    ``None`` when they are not found."""
+    if e == 0:
+        return region
+    if not e.free_symbols:
+        return false if e.is_zero is False else None
+    positive: dict[Basic, Basic] = {root: Dummy('root', positive=True) for root in e.atoms(Pow)
+                                    if isinstance(root, Pow) and root.free_symbols and not root.exp.is_integer}
+    if as_expr(e._xreplace_evaluated(positive)).is_zero is False:
+        return false
+    symbols = [s for s in e.free_symbols if isinstance(s, Symbol)]
+    if len(symbols) != 1 or symbols[0].is_real is not True:
+        return None
+    solved = attempt(lambda: _solve_transcendental(and_(region, eq(e, Integer(0))), symbols[0], _Context(None, None, 0)),
+                     settings.timeout, native=True)
+    if solved is None:
+        solved = attempt(lambda: _solve_transcendental(eq(e, Integer(0)), symbols[0], _Context(None, None, 0)),
+                         settings.timeout, native=True)
+    if isinstance(solved, EmptySetClass):
+        return false
+    if not isinstance(solved, FiniteSet):
+        return None
+    return or_(*[and_(_boolean(region._xreplace_evaluated({symbols[0]: value})), eq(symbols[0], as_expr(value)))
+                 for value in solved.args])
+
+
+def _real_where(e: Expr) -> Boolean:
+    """The condition on real parameters that ``e`` is a real number: for
+    several logarithms and roots by the regions where the imaginary parts
+    vanish (``a > 0`` for ``sqrt(a) + log(a)``, which is ``log(-a) +
+    I*(pi + sqrt(-a))`` for ``a < 0``)."""
+    from .solvers import sign_statement
+    stated = sign_statement(e, 'real')
+    if not (stated.has(Re) or stated.has(Im) or stated.has(Arg)):
+        return stated
+    cases = _real_and_imaginary_parts([e])
+    if cases is None:
+        return stated
+    found: list[Boolean] = []
+    for region, parts in cases:
+        where = _vanishing(parts[0][1], region)
+        if where is None:
+            return stated
+        found.append(where)
+    return parameter_condition(or_(*found))
+
+
+def _where_imaginary_parts_cancel(relation: Boolean, x: Symbol, ctx: _Context) -> Optional[list[tuple[Boolean, Set]]]:
+    """The real ``x`` at which an inequality ``k*f(u) + g op h`` holds,
+    ``f`` a logarithm or a root of ``u`` linear in ``x`` and ``g``, ``h``
+    expressions in real parameters, where ``f(u)`` and ``g`` are not real
+    and their sum is: ``log(x) - log(a) < 0`` is ``log(-x) < log(-a)`` for
+    ``x < 0``, ``a < 0``; ``sqrt(x) - log(a) > 0`` has the solution ``x =
+    -pi**2`` for ``-1 < a < 0``. ``None`` for another inequality."""
+    from .solvers import sign_statement
+    if not isinstance(relation, Relational):
+        return None
+    lhs, rhs, op = relation.lhs, relation.rhs, relation.rel_op
+    if rhs.has(x):
+        lhs, rhs, op = rhs, lhs, _FLIPPED[op]
+    if rhs.has(x):
+        return None
+    beside, of_x = lhs.as_independent(x, as_Add=True)
+    factor, kernel = of_x.as_independent(x, as_Add=False)
+    if not factor.is_number or factor.is_real is not True or factor.is_zero is not False \
+            or not isinstance(kernel, (Log, Pow)):
+        return None
+    if isinstance(kernel, Pow) and (not isinstance(kernel.exp, Rational) or kernel.exp.is_integer):
+        return None
+    u = as_expr(kernel.args[0])
+    line = _coefficients(u, x)
+    if line is None or set(line) - {0, 1} or 1 not in line or not line[1].is_number \
+            or line[1].is_real is not True or line.get(0, Integer(0)).is_real is not True:
+        return None
+    cases = _real_and_imaginary_parts([beside, rhs])
+    if cases is None:
+        return None
+    found: list[tuple[Boolean, Set]] = []
+    for region, ((real, imaginary), (real_side, imaginary_side)) in cases:
+        # (f(u) has an imaginary part which is not 0 for every u < 0)
+        where = _vanishing(imaginary_side, region)
+        if where is None:
+            return None
+        if where is false or imaginary == 0:
+            continue
+        rest = real - real_side
+        if isinstance(kernel, Log):
+            cancelled = _vanishing(factor*pi + imaginary, region)
+            if cancelled is None:
+                return None
+            where = and_(where, cancelled)
+            if where is false:
+                continue
+            stand_in = Dummy('side', real=True) if rest.free_symbols else None
+            solved = _solve_transcendental(_relation(op, factor*log(-u) + (rest if stand_in is None else stand_in),
+                                                     Integer(0)), x, ctx.deeper())
+            if solved is None:
+                return None
+            pieces = _pieces_at_values(solved, x, {} if stand_in is None else {stand_in: rest}, where)
+            if pieces is None:
+                return None
+            found.extend(pieces)
+            continue
+        size = -imaginary/(factor*sin(pi*kernel.exp))  # (-u)**p
+        point = as_expr(expand((-pow(size, 1/kernel.exp) - line.get(0, Integer(0)))/line[1]))
+        condition = parameter_condition(and_(where, sign_statement(size, '>'),
+                                             sign_statement(expand(factor*size*cos(pi*kernel.exp) + rest), op)))
+        found.extend((c, finite_set(point)) for c in alternatives(condition) if c is not false)
+    return found
+
+
+def _trigonometric_inequality(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real solutions of an inequality between a sine, a cosine, a
+    tangent or a cotangent of ``m*x + b`` and a real expression ``c`` in
+    the parameters: an arc of the period, between the two angles at which
+    the function is ``c``, for the ``c`` in its range, everything or
+    nothing for the others. The arc is written with the residue of ``x``
+    from its beginning (``0 < Mod(x - asin(c), 2*pi) < pi - 2*asin(c)``
+    for ``sin(x) > c``, ``-1 <= c < 1``). ``None`` for another formula.
+    (``sin(x) > r`` was ``ConditionSet(x, r < sin(x), Reals)``.)"""
+    if not isinstance(formula, Relational) or formula.rel_op not in _FLIPPED:
+        return None
+    difference = formula.lhs - formula.rhs
+    functions = [f for f in difference.atoms(Sin, Cos, Tan, Cot) if f.has(x)]
+    if len(functions) != 1:
+        return None
+    function, t = as_expr(functions[0]), Dummy('t', real=True)
+    coefficients = _coefficients(as_expr(difference._xreplace_evaluated({function: t})), t)
+    line = _coefficients(as_expr(function.args[0]), x)
+    if coefficients is None or set(coefficients) != {0, 1} or line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    factor, slope, shift = coefficients[1], line[1], line.get(0, Integer(0))
+    if not factor.is_number or factor.is_real is not True or not slope.is_number or slope.is_real is not True \
+            or factor.is_zero is not False or slope.is_zero is not False or shift.is_real is not True:
+        return None
+    c = expand(-coefficients[0]/factor)
+    if not c.free_symbols or c.has(x) or c.is_real is not True:
+        return None
+    op = formula.rel_op if factor.is_positive is True else _FLIPPED[formula.rel_op]
+    above, strict = op in ('>', '>='), op in ('<', '>')
+    period: Expr = 2*pi if isinstance(function, (Sin, Cos)) else pi
+    start: Expr
+    length: Expr
+    left_open, right_open = strict, strict
+    pieces: list[tuple[Boolean, Set]] = []
+    arc: Boolean = true
+    if isinstance(function, (Sin, Cos)):
+        if isinstance(function, Sin):
+            start, length = (asin(c), pi - 2*asin(c)) if above else (pi - asin(c), pi + 2*asin(c))
+        else:
+            start, length = (-acos(c), 2*acos(c)) if above else (acos(c), 2*pi - 2*acos(c))
+        low, high = Integer(-1), Integer(1)
+        # (the end of the range at which the inequality holds at one angle, or everywhere but there)
+        if above:
+            everywhere = c < low if strict else c <= low
+            arc = and_(c >= low, c < high) if strict else and_(c > low, c <= high)
+        else:
+            everywhere = c > high if strict else c >= high
+            arc = and_(c > low, c <= high) if strict else and_(c >= low, c < high)
+        pieces.append((everywhere, Reals))
+    elif isinstance(function, Tan):
+        start, length = (atan(c), pi/2 - atan(c)) if above else (pi/2, atan(c) + pi/2)
+        left_open, right_open = (strict, True) if above else (True, strict)
+    else:
+        start, length = (Integer(0), pi/2 - atan(c)) if above else (pi/2 - atan(c), atan(c) + pi/2)
+        left_open, right_open = (True, strict) if above else (strict, True)
+    residue = as_expr(function.args[0]) - start
+    if slope.is_positive is True:
+        residue, period, length = x + expand((shift - start)/slope), period/slope, expand(length/slope)
+    within = contains(mod(residue, period), interval(Integer(0), length, left_open, right_open))
+    pieces.append((arc, condition_set(x, within, Reals)))
+    return _decided_pieces([(parameter_condition(condition), members) for condition, members in pieces], x, ctx)
 
 
 def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
@@ -1849,6 +2193,8 @@ def _solve_transcendental(formula: Boolean, x: Symbol, ctx: _Context) -> Optiona
         found = _parametric_inequality(formula, x, ctx)
     if found is None:
         found = _higher_inequality(formula, x, ctx)
+    if found is None:
+        found = _trigonometric_inequality(formula, x, ctx)
     if found is None:
         found = _solve_reduced(formula, x, ctx)
     if found is None:

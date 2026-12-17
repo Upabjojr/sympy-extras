@@ -67,6 +67,25 @@ def _fuzzy_bool(b: Boolean) -> Truth:
     return None
 
 
+def _order_of_ends(a: Expr, b: Expr) -> Optional[int]:
+    """The sign of ``a - b`` for two ends of intervals, by the core, then
+    by the reliable value of the difference of two numbers; ``None`` when
+    it is not decided."""
+    if a == b:
+        return 0
+    if _fuzzy_bool(a < b) is True:
+        return -1
+    if _fuzzy_bool(a > b) is True:
+        return 1
+    if a.free_symbols or b.free_symbols or a.is_infinite is True or b.is_infinite is True:
+        return 0 if (a - b).is_zero is True else None
+    from sympy_extras._numeric import reliable_value
+    value = reliable_value(a - b, 20)
+    if value is None or value.is_real is not True:
+        return None
+    return 0 if value == 0 else (1 if value.is_positive is True else -1)
+
+
 # PORTED FROM SYMPY: sympy/sets/sets.py:Set
 class Set(Basic):
     """The base class of the sets."""
@@ -1008,10 +1027,16 @@ def _intersection_sets(a: Set, b: Set) -> Optional[Set]:
                 return b
         if not a._is_comparable(b):
             return None
-        if _fuzzy_bool(a.start <= b.end) is True and _fuzzy_bool(b.start <= a.end) is True:
-            if _fuzzy_bool(a.start < b.start) is True:
+        # (not SymPy's, where the comparison of two numbers is decided: the first of the ends was taken for the
+        # greater one, Interval(LambertW(1), oo) & Interval.open(0, oo) was Interval.open(0, oo))
+        first_to_end, second_to_end = _order_of_ends(a.start, b.end), _order_of_ends(b.start, a.end)
+        starts, ends = _order_of_ends(a.start, b.start), _order_of_ends(a.end, b.end)
+        if first_to_end is None or second_to_end is None or starts is None or ends is None:
+            return None
+        if first_to_end <= 0 and second_to_end <= 0:
+            if starts < 0:
                 start, left_open = b.start, b.left_open
-            elif _fuzzy_bool(a.start > b.start) is True:
+            elif starts > 0:
                 start, left_open = a.start, a.left_open
             else:
                 start = a.start
@@ -1025,9 +1050,9 @@ def _intersection_sets(a: Set, b: Set) -> Optional[Set]:
                         assert isinstance(first, Interval)
                         start = first.start
                 left_open = a.left_open or b.left_open
-            if _fuzzy_bool(a.end < b.end) is True:
+            if ends < 0:
                 end, right_open = a.end, a.right_open
-            elif _fuzzy_bool(a.end > b.end) is True:
+            elif ends > 0:
                 end, right_open = b.end, b.right_open
             else:
                 end = a.end
