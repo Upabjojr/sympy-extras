@@ -583,6 +583,10 @@ def _exhausted_by_points(value: Expr, assumptions: Assumptions) -> Expr:
             continue
         on_the_line = _covers_the_line(points + others, assumptions)
         if on_the_line is True:
+            if condition_point(condition) and not condition_point(pairs[i - 1][1]):
+                # (the isolated value, at which no case before it holds,
+                # first: (0, Eq(a, 0)), (v, True))
+                return Piecewise(*(pairs[:i - 1] + [pairs[i], (pairs[i - 1][0], true)]))
             return Piecewise(*(pairs[:i] + [(e, true)]))
         if on_the_line is False or not points:
             continue
@@ -1974,6 +1978,7 @@ class _ParameterCases(_Timed):
             if (cut is not None and state.divergent is True and isinstance(cut, Rational)
                     and self._has_half_powers()):
                 state.value = self._signed_divergence(cut)
+        self._unify_signs(intervals)
         groups: list[tuple[Expr, list[int]]] = []
         for state in self.states:
             if state.value is None:
@@ -2026,6 +2031,35 @@ class _ParameterCases(_Timed):
             return ConditionalValue(pairs[0][0], pairs[0][1])
         return ConditionalValue(Piecewise(*[(value, condition) for value, condition in pairs]),
                                 or_(*[condition for _, condition in pairs]))
+
+    def _unify_signs(self, intervals: Sequence[_CellState]) -> None:
+        """One value for the cells of an integrand with an exponential
+        whose values differ by the sign in a logarithm of the parameter,
+        with ``log(Abs(a))``, when it agrees with the quadrature in each
+        of them: ``Ei(a) - log(Abs(a)) - EulerGamma`` for ``(exp(a*t) -
+        1)/t`` over ``(0, 1)`` is the value for ``a < 0`` and for ``a >
+        0`` (the bug: it came in two cases, with ``log(-a)`` and
+        ``log(a)``)."""
+        if not self.f.has(Exp):
+            return
+        valued = [state for state in intervals if state.value is not None]
+        if len({state.value for state in valued}) < 2:
+            return
+
+        def absolute(node: Basic) -> Basic:
+            return log(abs_(as_expr(node.args[0])))
+
+        def of_the_parameter(node: Basic) -> bool:
+            return isinstance(node, Log) and node.args[0] in (self.p, -self.p)
+
+        for state in valued:
+            if state.value is None or not state.value.has(Log):
+                continue
+            value = as_expr(state.value.replace(of_the_parameter, absolute))
+            if value != state.value and all(self.agrees(other, value) for other in valued):
+                for other in valued:
+                    other.value = value
+                return
 
     def _reduction_at_number(self, g: Expr) -> Iterator[Expr]:
         """Legendre's reduction of the integrand ``g`` at a number of the
