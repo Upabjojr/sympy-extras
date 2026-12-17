@@ -4160,6 +4160,10 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `jn`, `yn`, `hn1` and `hn2` of an integer order had the wrong sign at a
+  negative argument (`jn(1, -1)` evaluated to `0.301`, it is `-0.301`), as
+  in SymPy, also when rewritten with `besselj` and `bessely`.
+
 - Limits and series of functions at a singular point of their own: `yn`,
   `hn1`, `hn2`, `hankel1`, `hankel2` (and `jn` of a negative or fractional
   order) at 0, `dirichlet_eta(s, a)` and `lerchphi(z, s, a)` at integers

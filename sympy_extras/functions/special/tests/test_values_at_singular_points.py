@@ -6,10 +6,11 @@ import pytest
 
 from sympy_extras.core import Expr, Integer, Rational, Symbol, oo, zoo
 from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.function import expand_func
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.numbers import I, pi
-from sympy_extras.functions import (Li, bessely, besselk, dirichlet_eta, hankel1, hankel2, hn1, hn2, jn, lerchphi, log,
-                                    sin, sqrt, yn)
+from sympy_extras.functions import (Li, besselj, besselk, bessely, dirichlet_eta, hankel1, hankel2, hn1, hn2, jn, lerchphi,
+                                    log, sin, sqrt, yn)
 
 x, s = Symbol('x'), Symbol('s')
 HALF = Rational(1, 2)
@@ -103,3 +104,17 @@ def test_series_of_eta_at_a_singular_point() -> None:
     found = dirichlet_eta(2, x - 1).series(x, 0, 1).removeO()
     error = numeric_value((dirichlet_eta(2, x - 1) - found).subs(x, Rational(1, 10**6)), 120)
     assert error is not None and abs(error) < 1e-5 and found.coeff(x, -2) == Integer(-1)
+
+
+def test_spherical_bessel_functions_of_a_negative_argument() -> None:
+    # the factor sqrt(pi/(2*z)) gave the other sign on the negative axis
+    for f in (jn, yn, hn1, hn2):
+        for n in (-2, -1, 0, 1, 2, 3):
+            for z in (Integer(-1), Rational(-7, 2), Integer(2), -1 + I, -1 - I):
+                node = f(n, z)
+                value, by_waves = numeric_value(node, 60), numeric_value(expand_func(node), 60)
+                by_bessel = numeric_value(node.rewrite(besselj), 60)
+                assert value is not None and by_waves is not None and by_bessel is not None
+                assert abs(value - by_waves) < 1e-12 and abs(value - by_bessel) < 1e-12, node
+    value = numeric_value(jn(1, -1), 60)
+    assert value is not None and abs(value + 0.30116867893975674) < 1e-12

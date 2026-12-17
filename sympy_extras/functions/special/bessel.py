@@ -114,6 +114,12 @@ def _spherical_by_waves(n: int, z: Expr, parts: tuple[ExprLike, ExprLike]) -> Ex
     return (high if n >= 0 else low).expand()
 
 
+def _spherical_factor(z: Expr) -> Expr:
+    """``jn(n, z)/besselj(n + 1/2, z)``. Not SymPy's ``sqrt(pi/(2*z))``,
+    which has the other sign on the negative axis."""
+    return div(sqrt(div(pi, Integer(2))), sqrt(z))
+
+
 def _vanishes(z: Expr, x: Symbol) -> bool:
     return z.has(x) and z.subs(x, Integer(0)).is_zero is True
 
@@ -553,7 +559,9 @@ class SphericalBesselBase(BesselBase):
 def _spherical(kind: str, n: mpmath.mpc, z: mpmath.mpc) -> Optional[mpmath.mpc]:
     if z == 0:
         return None
-    root = mpmath.sqrt(mpmath.pi/(2*z))
+    # not sqrt(pi/(2*z)), as in SymPy: on the negative axis that has the other
+    # sign, and jn and yn of an integer order are single-valued
+    root = mpmath.sqrt(mpmath.pi/2)/mpmath.sqrt(z)
     if kind == 'j':
         return mpmath.mpc(root*mpmath.besselj(n + 0.5, z))
     return mpmath.mpc(root*mpmath.bessely(n + 0.5, z))
@@ -588,7 +596,7 @@ class SphericalJ(SphericalBesselBase):
             return None
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (1, 0))
-        return mul(sqrt(div(pi, mul(Integer(2), z))), besselj(add(nu, HALF), z))
+        return mul(_spherical_factor(z), besselj(add(nu, HALF), z))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('j', values[0], values[1])
@@ -619,7 +627,7 @@ class SphericalY(SphericalBesselBase):
             return None
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (0, 1))
-        return mul(sqrt(div(pi, mul(Integer(2), z))), bessely(add(nu, HALF), z))
+        return mul(_spherical_factor(z), bessely(add(nu, HALF), z))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('y', values[0], values[1])
@@ -867,7 +875,7 @@ class SphericalHankel1(SphericalBesselBase):
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (1, I))
         order = add(nu, HALF)
-        return mul(sqrt(div(pi, mul(Integer(2), z))), add(besselj(order, z), mul(I, bessely(order, z))))
+        return mul(_spherical_factor(z), add(besselj(order, z), mul(I, bessely(order, z))))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
@@ -894,7 +902,7 @@ class SphericalHankel2(SphericalBesselBase):
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (1, mul(MINUS_ONE, I)))
         order = add(nu, HALF)
-        return mul(sqrt(div(pi, mul(Integer(2), z))), add(besselj(order, z), mul(MINUS_ONE, I, bessely(order, z))))
+        return mul(_spherical_factor(z), add(besselj(order, z), mul(MINUS_ONE, I, bessely(order, z))))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         j, y = _spherical('j', values[0], values[1]), _spherical('y', values[0], values[1])
