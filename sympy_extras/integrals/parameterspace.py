@@ -207,14 +207,34 @@ class ParameterSpace:
 
     def wall_position(self, wall: tuple[Symbol, Expr]) -> Optional[int]:
         """The index of the factor which vanishes on the wall ``p = g``
-        of :meth:`linear_walls`."""
+        of :meth:`linear_walls` or :meth:`rational_wall`."""
         p, g = wall
         for position, factor in enumerate(self.factors):
             if not factor.has(p):
                 continue
             poly = Poly(factor, p)
-            if poly.degree() == 1 and isinstance(poly.nth(1), Rational) and -poly.nth(0) / poly.nth(1) == g:
+            if poly.degree() == 1 and -poly.nth(0) / poly.nth(1) == g:
                 return position
+        return None
+
+    def rational_wall(self, position: int) -> Optional[tuple[Symbol, Expr]]:
+        """The wall of the factor at ``position`` as ``(p, g)`` with a
+        parameter ``p`` in which the factor is of degree one, ``g`` a
+        rational function of the others; ``None`` when there is none.
+
+        >>> from sympy_extras.core import symbols, Integer, oo
+        >>> from sympy_extras.integrals.parameterspace import parameter_space
+        >>> x, a, b = symbols('x a b')
+        >>> space = parameter_space(1/((x**2 + b**2)*(a*x**2 + 1)), x, Integer(0), oo, [a, b], [])
+        >>> space.factors, space.rational_wall(2)
+        ([a, b, a*b**2 - 1], (a, b**(-2)))
+        """
+        factor = self.factors[position]
+        for p in self.parameters:
+            if factor.has(p):
+                poly = Poly(factor, p)
+                if poly.degree() == 1:
+                    return p, -poly.nth(0) / poly.nth(1)
         return None
 
     def linear_walls(self) -> list[tuple[Symbol, Expr]]:
@@ -297,7 +317,8 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
     value at the point do not (the two roots of ``x**2 + a*x + b`` with
     ``b > 0`` and ``a**2 > 4*b`` are both positive or both negative,
     with the sign of ``-a``)."""
-    parts = singular_polynomials(f, x)
+    exponents: list[Expr] = []
+    parts = singular_polynomials(f, x, exponents)
     if parts is None:
         return None
     gens = [x] + list(parameters)
@@ -312,6 +333,13 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, parameters: Sequence[
             target.extend(factor for factor in factors if factor not in target)
     others = [factor for factor in others if factor not in critical]
     cuts: list[Expr] = []
+    for e in exponents:
+        # (an exponential of a polynomial: where its leading coefficient
+        # vanishes the convergence and the form of the value change)
+        try:
+            cuts.append(_expression(Poly(e, x).LC()))
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
     in_x: list[Poly] = []
     for e in critical + others:
         singular = e in critical

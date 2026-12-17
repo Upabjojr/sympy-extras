@@ -16,7 +16,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import and_, false, or_
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.relational import ne
-from sympy_extras.functions import Piecewise, log
+from sympy_extras.functions import Piecewise, exp, log
 from sympy_extras._timeout import clock
 from sympy_extras.integrals.definite import _Integrator, _parameter_regions, definite_integral
 from sympy_extras.settings import settings
@@ -368,3 +368,56 @@ def test_a_wall_which_the_assumptions_leave_out_has_no_case() -> None:
     assert [pair.cond for pair in value.args[:-1]] \
         == [either(lower > 1, upper < -1, and_(lower > -1, upper < 1))]
     assert isinstance(value.args[-1].expr, Integral)
+
+
+def test_isolated_real_point_of_a_wall() -> None:
+    # the bug: no case at a = 1, b = 0, where the two quadratics are equal:
+    # the one real point of a**2 + a*b**2 - 2*a + 1 = 0 in its region
+    value = definite_integral(1/((a + t**2)*(t**2 - b*t + 1)), (t, -1, 1))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: 1/((ca + u*u)*(u*u - cb*u + 1)), (-1, 1),
+           _points((1, 1, 0, 1), (2, 1, 0, 1), (1, 2, 0, 1), (1, 1, 1, 1), (1, 1, -1, 1), (-3, 1, 1, 2)),
+           _points((-1, 2, 0, 1), (1, 1, 3, 1)))
+
+
+def test_rational_function_over_the_whole_line() -> None:
+    # the bug: no value at all, the limits at -oo not being found in time
+    value = definite_integral(1/((t**2 - a*t + 1)*(t**2 - b*t + 1)), (t, -oo, oo))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: 1/((u*u - ca*u + 1)*(u*u - cb*u + 1)), (-mpmath.inf, mpmath.inf),
+           _points((0, 1, 1, 1), (-1, 2, 3, 2), (3, 2, -3, 2), (1, 1, 1, 1), (0, 1, 0, 1)),
+           _points((3, 1, 0, 1), (0, 1, -3, 1)))
+
+
+def test_wall_with_a_double_pole_beside_a_quadratic() -> None:
+    # the bug: the walls a = -2 and b = 4 had no value, the antiderivative
+    # with the parameter not being found in their time
+    value = definite_integral(1/((t**2 - a*t + 1)*(t**2 + b*t + b)), (t, 0, oo))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: 1/((u*u - ca*u + 1)*(u*u + cb*u + cb)), (0, mpmath.inf),
+           _points((-2, 1, 1, 1), (-2, 1, 6, 1), (-3, 1, 4, 1), (1, 1, 4, 1), (-1, 1, 1, 1), (0, 1, 1, 1), (-3, 1, 5, 1)),
+           _points((3, 1, 1, 1), (0, 1, -1, 1)))
+
+
+def test_exponentials_of_two_parameters() -> None:
+    # the bug: no value at all, the space of two parameters being refused
+    # for an integrand with an exponential
+    value = definite_integral(exp(-b**2*t)/sqrt(a + t), (t, 0, 2))
+    assert isinstance(value, Piecewise) and not value.has(Integral)
+    _check(value, lambda u, ca, cb: mpmath.exp(-cb*cb*u)/mpmath.sqrt(mpmath.mpc(ca + u)), (0, 2),
+           _points((1, 1, 1, 1), (-1, 1, -2, 1), (-3, 1, 1, 2), (-2, 1, 1, 1), (-2, 1, 0, 1), (0, 1, 1, 1), (0, 1, 0, 1),
+                   (-1, 1, 0, 1), (5, 1, 0, 1), (-4, 1, 0, 1), (5, 1, -3, 2)), [], lambda ca, cb: [-ca])
+    value = definite_integral(exp(-a*t)/(t + b)**2, (t, 0, oo))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, ca, cb: mpmath.exp(-ca*u)/(u + cb)**2, (0, mpmath.inf),
+           _points((1, 1, 1, 1), (0, 1, 2, 1), (5, 1, 1, 3), (1, 4, 4, 1)),
+           _points((1, 1, 0, 1), (1, 1, -1, 1), (-1, 1, 1, 1), (0, 1, -1, 1)))
+
+
+def test_curved_wall_between_two_values() -> None:
+    # the bug: 1/((t**2 + b**2)*(a*t**2 + 1)) over (0, oo) had the condition Ne(a*b**2, 1) and no case for
+    # a = 1/b**2, where it is pi/(4*Abs(b)) (nor was the missing case named)
+    value = definite_integral(1 / ((t**2 + b**2) * (a * t**2 + 1)), (t, 0, oo))
+    _check(value, lambda u, ca, cb: 1 / ((u**2 + cb**2) * (ca * u**2 + 1)), (0, mpmath.inf),
+           _points((1, 1, 1, 1), (1, 1, -1, 1), (1, 4, 2, 1), (4, 1, -1, 2), (2, 1, 1, 1), (1, 2, -1, 1), (0, 1, 3, 1)),
+           _points((-1, 1, 1, 1), (1, 1, 0, 1), (0, 1, 0, 1)))

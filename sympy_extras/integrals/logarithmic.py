@@ -52,12 +52,12 @@ import mpmath
 
 from sympy_extras.core._precision import working_digits
 
-from sympy_extras.core.add import Add
+from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import DefinedFunction, diff, expand
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.singleton import S
@@ -75,6 +75,11 @@ __all__ = ['logarithm_times_rational', 'logarithm_power_times_rational', 'ration
 
 #: the degree of a binomial denominator beyond which its roots are not written
 _MAX_BINOMIAL: int = 6
+
+#: the terms of an expansion at infinity of an algebraic function, and
+#: the largest power of a sum in one
+_SERIES = 6
+_MAX_SERIES_POWER = 6
 
 #: values of the parameters at which the signs the forms depend on are read
 Sample = Optional[Mapping[Symbol, Expr]]
@@ -179,6 +184,39 @@ def _quadratic(B: Expr, C: Expr, a: Expr, b: Expr, c: Expr, x: Symbol, sample: S
     return total + 2 * rest / r * atan((2 * a * x + b) / r)
 
 
+def _quadratic_power(numerator: Expr, D: Expr, k: int, x: Symbol, logarithms: bool,
+                     sample: Sample) -> Optional[Expr]:
+    """``Integral((B*x + C)/D**k, x)`` for a quadratic ``D`` and ``k >=
+    2`` by the reduction of [GR]_ 2.171: with ``D = a*x**2 + b*x + c``
+    and ``delta = 4*a*c - b**2``
+
+    .. math::
+
+        \\int \\frac{dx}{D^k} = \\frac{2ax + b}{(k - 1)\\,\\delta\\,D^{k-1}}
+            + \\frac{2a(2k - 3)}{(k - 1)\\,\\delta} \\int \\frac{dx}{D^{k-1}}.
+
+    ``None`` when the antiderivative is not rational and ``logarithms``
+    is ``False``. (The bug: the wall ``a = b`` of ``1/((x**2 - a*x +
+    1)*(x**2 - b*x + 1))`` over the line had its value or not with the
+    time which was left.)"""
+    d, p = _poly(D, x), _poly(numerator, x)
+    if d is None or p is None or p.degree() > 1:
+        return None
+    a, b, c = d.nth(2), d.nth(1), d.nth(0)
+    B, C = p.nth(1), p.nth(0)
+    total = -B / (2 * a * (k - 1)) * D**(1 - k)
+    factor = cancel(C - B * b / (2 * a))
+    if factor == 0:
+        return total
+    delta = cancel(4 * a * c - b**2)
+    if not logarithms or delta == 0:
+        return None
+    for j in range(k, 1, -1):
+        total = total + factor * (2 * a * x + b) / ((j - 1) * delta * D**(j - 1))
+        factor = factor * 2 * a * (2 * j - 3) / ((j - 1) * delta)
+    return total + _quadratic(S.Zero, factor, a, b, c, x, sample)
+
+
 def _binomial_roots(n: int, a: Expr, c: Expr, sample: Sample) -> list[Expr]:
     """The roots of ``a*x**n + c``: ``(-c/a)**(1/n)`` times the roots of
     unity, the positive root first when ``-c/a`` is positive, and on the
@@ -220,7 +258,7 @@ def _logarithmic(numerator: Expr, D: Expr, x: Symbol, sample: Sample) -> Optiona
 def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample: Sample = None) -> Optional[Expr]:
     """An antiderivative of the rational function ``f`` of ``x`` whose
     denominator has, over the field of its coefficients, factors which
-    are linear, quadratic or binomials ``A*x**n + C``, the parameters in
+    are linear, quadratic (with any multiplicity) or binomials ``A*x**n + C``, the parameters in
     the coefficients kept; ``None`` for another denominator, or when
     ``logarithms`` is ``False`` and the antiderivative is not rational.
     The form of a quadratic factor (an arctangent, or two logarithms
@@ -252,9 +290,12 @@ def rational_antiderivative(f: Expr, x: Symbol, logarithms: bool = True, sample:
             piece = _logarithmic(numerator, D, x, sample) if logarithms else None
         else:
             d = _poly(D, x)
-            if d is None or d.degree() != 1 or numerator.has(x):
+            if d is not None and d.degree() == 2:
+                piece = _quadratic_power(numerator, D, k, x, logarithms, sample)
+            elif d is None or d.degree() != 1 or numerator.has(x):
                 return None
-            piece = numerator * D**(1 - k) / ((1 - k) * d.nth(1))
+            else:
+                piece = numerator * D**(1 - k) / ((1 - k) * d.nth(1))
         if piece is None:
             return None
         total = total + piece
@@ -454,7 +495,7 @@ def _distributed(term: Expr, x: Symbol) -> list[Expr]:
     factors = Mul.make_args(term)
     for i, factor in enumerate(factors):
         if isinstance(factor, Add) and factor.has(x) and factor.has(Log, Atan, PolyLog):
-            rest = Mul(*(factors[:i] + factors[i + 1:]))
+            rest = mul(*(factors[:i] + factors[i + 1:]))
             found: list[Expr] = []
             for part in factor.args:
                 if isinstance(part, Expr):
@@ -562,6 +603,137 @@ def _growth(R: Expr, x: Symbol) -> Optional[tuple[Expr, int]]:
     return p[0] / q[0], p[1] - q[1]
 
 
+def _half_power(e: Expr, x: Symbol) -> Optional[dict[int, Expr]]:
+    """The coefficients of the polynomial ``P`` in ``x``, of an even
+    degree, for ``e = P**(n/2)`` with an odd ``n``."""
+    if not isinstance(e, Pow) or not isinstance(e.exp, Rational) or e.exp.q != 2:
+        return None
+    coefficients = _coefficients(e.base, x)
+    if coefficients is None:
+        return None
+    coefficients = {n: c for n, c in coefficients.items() if c != 0}
+    if not coefficients or max(coefficients) % 2 != 0:
+        return None
+    return coefficients
+
+
+def _is_algebraic(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is built from ``x`` by sums, products, integer
+    powers and half-integer powers of polynomials of even degrees."""
+    if not e.has(x) or e == x:
+        return True
+    if isinstance(e, (Add, Mul)):
+        return all(isinstance(arg, Expr) and _is_algebraic(arg, x) for arg in e.args)
+    if isinstance(e, Pow):
+        if isinstance(e.exp, Integer):
+            return _is_algebraic(e.base, x)
+        return _half_power(e, x) is not None
+    return False
+
+
+def _series_at_infinity(e: Expr, x: Symbol) -> Optional[tuple[int, list[Expr]]]:
+    """``(n, [c0, c1, ...])`` for ``e = c0*x**n + c1*x**(n - 1) + ...``
+    at ``oo``, to ``_SERIES`` terms (``c0`` may be zero): polynomials,
+    their positive half-integer powers, and sums, products and positive
+    integer powers of these; ``None`` for another expression."""
+    polynomial = _coefficients(e, x)
+    if polynomial is not None:
+        n = max(polynomial)
+        return n, [polynomial.get(n - k, S.Zero) for k in range(_SERIES)]
+    if isinstance(e, Add):
+        parts = [_series_at_infinity(arg, x) if isinstance(arg, Expr) else None for arg in e.args]
+        known = [part for part in parts if part is not None]
+        if len(known) != len(parts):
+            return None
+        n = max(m for m, _ in known)
+        total: list[Expr] = [S.Zero] * _SERIES
+        for m, terms in known:
+            for k in range(_SERIES - (n - m)):
+                total[k + n - m] = total[k + n - m] + terms[k]
+        return n, [expand(c) for c in total]
+    factors: list[Expr] = []
+    under = _half_power(e, x)
+    if under is not None and isinstance(e, Pow) and isinstance(e.exp, Rational) and e.exp.p > 0:
+        # P = c*x**d*(1 + u): the powers of 1 + u by the recurrence of
+        # the binomial series
+        d = max(under)
+        c = under[d]
+        u: list[Expr] = [under.get(d - k, S.Zero) / c for k in range(_SERIES)]
+        powers: list[Expr] = [S.One]
+        for k in range(1, _SERIES):
+            term: Expr = S.Zero
+            for j in range(1, k + 1):
+                term = term + (e.exp * j - (k - j)) * u[j] * powers[k - j]
+            powers.append(expand(term / k))
+        return d // 2 * e.exp.p, [c**e.exp * power for power in powers]
+    if isinstance(e, Mul):
+        factors = [arg for arg in e.args if isinstance(arg, Expr)]
+    elif isinstance(e, Pow) and isinstance(e.exp, Integer) and 0 < e.exp.p <= _MAX_SERIES_POWER:
+        factors = [e.base] * e.exp.p
+    if not factors:
+        return None
+    degree = 0
+    product: list[Expr] = [S.One]
+    product.extend([S.Zero] * (_SERIES - 1))
+    for factor in factors:
+        series = _series_at_infinity(factor, x)
+        if series is None:
+            return None
+        degree += series[0]
+        product = [expand(add(*(product[j] * series[1][k - j] for j in range(k + 1)))) for k in range(_SERIES)]
+    return degree, product
+
+
+def _algebraic_growth(e: Expr, x: Symbol, sample: Sample) -> Optional[tuple[Expr, int]]:
+    """``(c, n)`` for an expression ``e ~ c*x**n`` at ``oo`` with square
+    roots of polynomials of even degrees (:func:`_is_algebraic`), the
+    root of ``c*x**(2*m) + ...`` being ``sqrt(c)*x**m*(1 + ...)``: the
+    products and the powers of the leading terms, and the expansions of
+    the terms of a sum whose leading terms cancel (``x - sqrt(x**2 +
+    a*x)``)."""
+    if not e.has(x):
+        return None if e == 0 else (e, 0)
+    if e == x:
+        return S.One, 1
+    c: Expr
+    if isinstance(e, Mul):
+        c, n = S.One, 0
+        for arg in e.args:
+            part = _algebraic_growth(arg, x, sample) if isinstance(arg, Expr) else None
+            if part is None:
+                return None
+            c, n = c * part[0], n + part[1]
+        return c, n
+    if isinstance(e, Pow):
+        if isinstance(e.exp, Integer):
+            base = _algebraic_growth(e.base, x, sample)
+            return None if base is None else (base[0]**e.exp, base[1] * e.exp.p)
+        under = _half_power(e, x)
+        if under is None or not isinstance(e.exp, Rational):
+            return None
+        d = max(under)
+        return under[d]**e.exp, d // 2 * e.exp.p
+    if not isinstance(e, Add):
+        return None
+    parts = [_algebraic_growth(arg, x, sample) for arg in e.args if isinstance(arg, Expr)]
+    known = [part for part in parts if part is not None]
+    if len(known) == len(e.args):
+        n = max(m for _, m in known)
+        c = add(*(b for b, m in known if m == n))
+        if _vanishes(c, sample) is False:
+            return c, n
+    series = _series_at_infinity(e, x)
+    if series is None:
+        return None
+    for k, c in enumerate(series[1]):
+        zero = _vanishes(c, sample)
+        if zero is None:
+            return None
+        if not zero:
+            return c, series[0] - k
+    return None
+
+
 def _generic_sign(z: Expr, sample: Sample) -> Optional[int]:
     """The sign of ``z`` when it is known, or is once its square roots
     are taken positive (their generic values); ``None`` otherwise."""
@@ -604,6 +776,37 @@ def _log_power(p: _LogPolynomial, n: int) -> _LogPolynomial:
     return power
 
 
+def _turn_at_the_cut(u: Expr, leading: Expr, x: Symbol, sample: Sample) -> Optional[Expr]:
+    """What ``log(leading)`` lacks to be the constant of ``log(u)`` at
+    ``oo``: ``-2*I*pi`` when the leading coefficient of the polynomial
+    ``u`` is negative and ``u`` comes to the cut from below, by the sign
+    of the imaginary part of its next coefficient which is not real
+    (``log(-x - I)``), and zero otherwise; ``None`` when that is not
+    decided. (The bug: the antiderivative of ``1/(x**2 - b*x + 1)**2``
+    with the logarithms at its complex roots had the same limits at
+    ``-oo`` and ``oo``, and the integral over the line no value.)"""
+    if _sign(leading, sample) != -1:
+        return S.Zero
+    coefficients = _coefficients(u, x)
+    if coefficients is None:
+        return None
+    for n in sorted(coefficients, reverse=True):
+        c = coefficients[n]
+        if c == leading or c.is_real is True:
+            continue
+        at = c if sample is None else c.xreplace(dict(sample))
+        if not isinstance(at, Expr) or at.free_symbols:
+            return None
+        with working_digits(30):
+            number = numeric_value(at, mpmath.mp.prec)
+            if number is None:
+                return None
+            imaginary = mpmath.im(number)
+            if abs(imaginary) > mpmath.mpf(10)**(-20) * (1 + abs(number)):
+                return S.Zero if imaginary > 0 else -2 * I * pi
+    return S.Zero
+
+
 def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[_LogPolynomial]:
     """The expansion at ``oo`` of a logarithm of a polynomial (or of its
     absolute value), of a dilogarithm or a trilogarithm of a polynomial,
@@ -618,9 +821,16 @@ def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[
         absolute = isinstance(argument, Abs)
         inner = argument.args[0] if absolute else argument
         top = _leading(inner, x) if isinstance(inner, Expr) else None
-        if top is None or top[1] < 1:
+        if top is None and isinstance(inner, Expr) and _is_algebraic(inner, x):
+            top = _algebraic_growth(inner, x, sample)
+            if top is not None and top[1] < 1:
+                return {1: Integer(top[1]), 0: log(abs_(top[0]) if absolute else top[0])}
+        if top is None or top[1] < 1 or not isinstance(inner, Expr):
             return None
-        return {1: Integer(top[1]), 0: log(abs_(top[0]) if absolute else top[0])}
+        if absolute:
+            return {1: Integer(top[1]), 0: log(abs_(top[0]))}
+        turn = _turn_at_the_cut(inner, top[0], x, sample)
+        return None if turn is None else {1: Integer(top[1]), 0: log(top[0]) + turn}
     if isinstance(factor, PolyLog):
         order, argument = factor.args[0], factor.args[1]
         top = _leading(argument, x) if isinstance(argument, Expr) else None
@@ -647,6 +857,10 @@ def _expansion_at_infinity(factor: Expr, x: Symbol, sample: Sample) -> Optional[
     if isinstance(factor, Atan):
         argument = factor.args[0]
         top = _leading(argument, x) if isinstance(argument, Expr) else None
+        if top is None and isinstance(argument, Expr) and _is_algebraic(argument, x):
+            top = _algebraic_growth(argument, x, sample)
+            if top is not None and top[1] < 1:
+                return {0: atan(top[0]) if top[1] == 0 else S.Zero}
         if top is None or top[1] != 1:
             return None
         z = top[0]
@@ -659,7 +873,9 @@ def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Exp
     """The limit at ``oo`` of a sum of rational functions of ``x`` times
     logarithms of polynomials (or of their absolute values), dilogarithms
     and trilogarithms of polynomials and arctangents of polynomials of
-    degree one, such as the antiderivatives of this module, with
+    degree one, the rational functions and the arguments of the
+    logarithms and arctangents also with square roots of polynomials of
+    even degrees, such as the antiderivatives of this module, with
     parameters in the coefficients: ``log(D) = n*log(x) + log(A) + o(1)``
     for ``D`` of degree ``n`` and leading coefficient ``A``, the
     polylogarithms by their inversion formulas (``polylog(2, u) =
@@ -672,7 +888,7 @@ def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Exp
     the result is a candidate for the callers, which check it against
     the quadrature.
 
-    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.core import sqrt, symbols
     >>> from sympy_extras.functions import log, atan, polylog
     >>> from sympy_extras.integrals.logarithmic import limit_at_infinity
     >>> x = symbols('x')
@@ -683,9 +899,37 @@ def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Exp
     True
     >>> limit_at_infinity(log(x)*log(x + 1) + polylog(2, -x) - log(x)*log(1 + x/s) - polylog(2, -x/s), x)
     log(1/s)**2/2
+    >>> a = symbols('a')
+    >>> limit_at_infinity(x - sqrt(x**2 + a*x), x)
+    -a/2
     """
     total: _LogPolynomial = {}
+    algebraic: Expr = S.Zero
+    others: list[Expr] = []
     for outer in Add.make_args(F):
+        if outer.has(x) and not outer.is_rational_function(x) and _is_algebraic(outer, x):
+            algebraic = algebraic + outer
+        else:
+            others.append(outer)
+    if algebraic != 0:
+        # (one sum with the rational terms: t - sqrt(t**2 + a))
+        algebraic = algebraic + add(*(term for term in others if term.is_rational_function(x)))
+        others = [term for term in others if not term.is_rational_function(x)]
+        whole = _algebraic_growth(algebraic, x, sample)
+        if whole is not None:
+            if whole[1] > 0:
+                return None
+            if whole[1] == 0:
+                total[0] = whole[0]
+        else:
+            # (bounded terms whose constants cancel)
+            for term in Add.make_args(algebraic):
+                part = _algebraic_growth(term, x, sample)
+                if part is None or part[1] > 0:
+                    return None
+                if part[1] == 0:
+                    total[0] = total.get(0, S.Zero) + part[0]
+    for outer in others:
         for term in _distributed(outer, x):
             if not term.has(x):
                 total[0] = total.get(0, S.Zero) + term
@@ -693,14 +937,14 @@ def limit_at_infinity(F: Expr, x: Symbol, sample: Sample = None) -> Optional[Exp
             R: Expr = S.One
             expansion: _LogPolynomial = {0: S.One}
             for factor in Mul.make_args(term):
-                if not factor.has(x) or factor.is_rational_function(x):
+                if not factor.has(x) or factor.is_rational_function(x) or _is_algebraic(factor, x):
                     R = R * factor
                     continue
                 expanded = _expansion_at_infinity(factor, x, sample)
                 if expanded is None:
                     return None
                 expansion = _log_product(expansion, expanded)
-            growth = _growth(R, x)
+            growth = _growth(R, x) if R.is_rational_function(x) else _algebraic_growth(R, x, sample)
             if growth is None:
                 return None
             c, n = growth

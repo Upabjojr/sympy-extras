@@ -10,7 +10,7 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
-from sympy_extras.core import EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
+from sympy_extras.core import EulerGamma, I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
@@ -23,6 +23,7 @@ from sympy_extras.integrals.definite import _parameter_cases, conditional_integr
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
                                                 rational_antiderivative)
+from sympy_extras.polys.polytools import cancel
 
 t = Symbol('t')
 x = Symbol('x')
@@ -287,3 +288,57 @@ def test_exponential_integral_with_a_parameter_of_either_sign() -> None:
         expected = mpmath.quad(lambda u: mpmath.expm1(c * u) / u, [-1, 0, 1])
         number = numeric_value(found_.value.subs(a, point), 100)
         assert number is not None and abs(complex(number) - complex(expected)) < 1e-8
+
+
+def test_limits_at_infinity_with_square_roots() -> None:
+    # the bug: the limits under the assumptions took four seconds each for
+    # the algebraic antiderivatives of 1/(sqrt((a + t)*(t + 1))*(t + 1)**3)
+    root = sqrt(t**2 + a*t)
+    cases: list[tuple[Expr, Expr]] = [
+        (t - root, -a/2), ((t + root)**2/(t + 1)**2, Integer(4)), (log(t + root) - log(t), log(2)),
+        ((t - root)*(t + root)/t, -a), (atan(root/t), pi/4), (root/(t**2 + 1), Integer(0)),
+        (sqrt(4*t**2 + a) - 2*t + log(t + 1)/root, Integer(0)), (1/(t - root) - 1/(t - sqrt(t**2 + a*t + 1)), Integer(0))]
+    for F, expected in cases:
+        found = limit_at_infinity(F, t)
+        assert found is not None, F
+        at = {a: Rational(3, 2)}
+        difference = numeric_value((found - expected).subs(at), 80)
+        number = numeric_value(F.subs(at).subs(t, Integer(10)**9), 200)
+        target = numeric_value(expected.subs(at), 80)
+        assert difference is not None and abs(complex(difference)) < 1e-15, (F, found)
+        assert number is not None and target is not None and abs(complex(number - target)) < 1e-7, F
+    assert limit_at_infinity(t - sqrt(4*t**2 + a), t) is None
+    # (an odd degree under the root, and an oscillating factor: left alone)
+    assert limit_at_infinity(sqrt(t + a) - sqrt(t), t) is None
+
+
+def test_side_of_the_cut_at_infinity() -> None:
+    # the bug: the logarithms at two conjugate roots had the same limit at
+    # -oo, and the candidate for 1/(t**2 - b*t + 1)**2 over the line was 0
+    below, above = limit_at_infinity(log(-t - I) - log(t), t), limit_at_infinity(log(-t + I) - log(t), t)
+    assert below == -I*pi and above == I*pi
+    root = sqrt(a)
+    assert limit_at_infinity(log(root - t) - log(t), t) is None
+    assert limit_at_infinity(log(root - t) - log(t), t, {a: Integer(-2)}) == I*pi
+    assert limit_at_infinity(log(-root - t) - log(t), t, {a: Integer(-2)}) == -I*pi
+
+
+def test_whole_line_whatever_the_time() -> None:
+    # (the bug: a value with the time limit of 30 s and none with 120)
+    value = definite_integral((t**2 - b*t + 1)**(-2), (t, -oo, oo))
+    for point in (Rational(-3, 2), Integer(0), Integer(1)):
+        number = numeric_value(value.subs(b, point), 80)
+        c = mpmath.mpf(point.p)/point.q
+        assert number is not None and abs(complex(number) - complex(4*mpmath.pi/(4 - c**2)**1.5)) < 1e-12, point
+
+
+def test_powers_of_a_quadratic_denominator() -> None:
+    at = {a: Rational(3, 7), b: Rational(-5, 4), t: Rational(9, 10)}
+    for f in ((t**2 - b*t + 1)**(-2), (3*t + a)/(a*t**2 + t + b)**3, t/(t**2 + a)**2, 1/((t + 1)*(t**2 + a*t + 1)**2)):
+        F = rational_antiderivative(f, t, sample=at)
+        assert F is not None, f
+        difference = numeric_value((diff(F, t) - f).subs(at), 100)
+        assert difference is not None and abs(complex(difference)) < 1e-20, (f, F)
+    rational = rational_antiderivative(t/(t**2 + a)**2, t, logarithms=False)
+    assert rational is not None and cancel(rational + 1/(2*(t**2 + a))) == 0
+    assert rational_antiderivative(1/(t**2 + a)**2, t, logarithms=False) is None

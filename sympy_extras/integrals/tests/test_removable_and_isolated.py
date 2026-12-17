@@ -308,10 +308,11 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
             found = _value_at(value, {a: number})
             assert found is not None and abs(found - expected) < 1e-6, (P, from_the_root, number, found, expected)
     # the cases on the line of the root are intervals of the parameter:
-    # the root of t**3 + t + a is positive for a < 0
+    # the root of t**3 + t + a is positive for a < 0 (the last one, which
+    # the others leave, is written true: the cases cover the line)
     value = definite_integral(1 / sqrt(first), (t, 0, oo))
     assert isinstance(value, Piecewise) and {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)} \
-        == {a >= 0, a < 0}
+        == {a >= 0, true} and not value.has(Integral)
     # the bugs: t/sqrt(t**3 + t + a) over (0, 1) came back unevaluated
     # (the reduction to Legendre's integrals with the root as the
     # parameter did not end in the time of its cell); then, with the
@@ -343,7 +344,24 @@ def test_cubic_with_one_real_root_for_every_parameter() -> None:
     assert isinstance(value, Piecewise)
     conditions = {pair.cond for pair in value.args if isinstance(pair, ExprCondPair)}
     assert eq(a, 2) in conditions, conditions
-    assert _value_at(value, {a: Integer(-2)}) is None
+    # the bug: the case a < 0 had no value. The radicand is negative from
+    # 0 to the root r, where its principal root is I times a positive
+    # number, and the image of the pole -3 under the cosine map of that
+    # piece mirrors into the range for 1/2 < r < 1 alone; at r = 1/2 and
+    # r = 1 (a = -5/8 and a = -2) it is the image of the end 0, at r = 4
+    # (a = -68) the pole is sent to infinity: cases of their own
+    # (the cases cover the line: the last one, a < 0, is written true)
+    assert true in conditions and {eq(a, Rational(-5, 8)), eq(a, -2), eq(a, -68)} <= conditions, conditions
+    assert not value.has(Integral)
+    for number in (Rational(-1, 100), Rational(-1, 5), Rational(-5, 8), Integer(-1), Rational(-7, 4), Integer(-2),
+                   Integer(-3), Integer(-30), Integer(-68), Integer(-130), Integer(-1000)):
+        c = _float(number)
+        real = [z.real for z in mpmath.polyroots([1, 0, 1, c]) if abs(z.imag) < 1e-12][0]
+        expected = complex(mpmath.quad(lambda u: mpmath.sqrt(mpmath.mpc(increasing(u, c))) / (u + 3)**3,
+                                       [0, real, real + 1, real + 10, real + 100, mpmath.inf]))
+        assert expected.imag > 0
+        found = _value_at(value, {a: number})
+        assert found is not None and abs(found - expected) < 1e-6 * (1 + abs(expected)), (number, found, expected)
     # (the bug: no value for a > 30, where the root lies below the pole -3
     # and the range holds the mirror image of the pole under the cosine
     # map; the cut a = 30 is a case of its own)
@@ -395,13 +413,19 @@ def test_cube_root_radicand_times_a_rational_function_with_a_pole() -> None:
     # cases of their own, each before its cell, with the integral at the point (the cubic in the
     # variable t/|r|, r its real root 1 - sqrt(3) or 1 + sqrt(3), has rational roots)
     low, high = 10 - 6 * sqrt(3), 10 + 6 * sqrt(3)
-    assert conditions[:-1] == [a < -8, eq(a, -8), eq(a, low), (a > -8) & (a < 0), eq(a, 0), (a > 0) & (a < 1),
-                               eq(a, 1), eq(a, high), a > 1], conditions
+    # (the bug: the values of the cells -8 < a < 0 and 0 < a < 1 divided by zero at two other points,
+    # where the image of the end 1 under the cosine map is 0, and nothing said so)
+    left, right = Rational(-5, 4) - 3 * sqrt(3) / 4, Rational(-5, 4) + 3 * sqrt(3) / 4
+    # (the last one, a > 1, is written true: the cases cover the line)
+    assert conditions == [a < -8, eq(a, -8), eq(a, low), eq(a, left), (a > -8) & (a < 0), eq(a, 0),
+                               eq(a, right), (a > 0) & (a < 1), eq(a, 1), eq(a, high), true], conditions
     assert not value.atoms(Ne)
-    assert not any(isinstance(pair.expr, (Integral, Piecewise)) for pair in value.args[:-1])
-    for point in (low, high):
+    assert not any(isinstance(pair.expr, Piecewise) for pair in value.args) and not value.has(Integral)
+    for point in (low, high, left, right):
         with mpmath.workdps(40):
-            c = 10 - 6 * mpmath.sqrt(3) if point == low else 10 + 6 * mpmath.sqrt(3)
+            exact = numeric_value(point, 200)
+            assert exact is not None
+            c = mpmath.mpf(exact.real)
             # (in w = 1/sqrt(u), where the integrand is analytic at the infinite end w = 0; a node at
             # the root of the cubic when it is in the range)
             nodes = [mpmath.mpf(0)] + ([1 / mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]

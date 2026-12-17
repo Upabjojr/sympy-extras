@@ -7,6 +7,7 @@ from typing import Optional
 
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.core import Integer, Rational, Symbol, pi, sqrt
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import Ei, erf, erfi, exp, log, uppergamma
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -14,8 +15,8 @@ from sympy_extras.functions.special.gamma_functions import UpperGamma
 from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.integrals.conditions import numerically_equal
 from sympy_extras.integrals.exponential import (_coefficients, _exponential_generator, _linear_pair, _roots,
-                                                composite_gaussian, exponential_antiderivative, nested_power_exponential,
-                                                power_exponential, rational_exponential,
+                                                composite_gaussian, exponential_antiderivative, half_power_exponential,
+                                                nested_power_exponential, power_exponential, rational_exponential,
                                                 reciprocal_square_exponential)
 
 x = Symbol('x')
@@ -113,3 +114,19 @@ def test_composite_and_reciprocal_square_gaussians() -> None:
     f = exp(-x**2 - 1 / x**2)
     assert _checks(reciprocal_square_exponential(f, x), f, [x > 0])
     assert reciprocal_square_exponential(exp(-x**2), x) is None
+
+
+def test_half_power_of_a_linear_function_times_an_exponential() -> None:
+    # the bug: the check of the hypergeometric form took the whole time
+    # limit of an antiderivative, and the integral over (0, 2) of
+    # exp(-b**2*x)/sqrt(x + a) had a value or not from a run to the next
+    y, r, s = Symbol('y'), Symbol('r', real=True), Symbol('s', real=True)
+    at = {r: Rational(7, 5), s: Rational(-3, 4), y: Rational(11, 10)}
+    for f in (exp(-s**2*y)/sqrt(y + r), exp(s*y + 1)*sqrt(2*y + r), 3*exp(r*y)*(y + r)**Rational(5, 2),
+              exp(s*y)*(r - 3*y)**Rational(-5, 2), exp(-r*y)/(r*y + s)**Rational(3, 2)):
+        F = half_power_exponential(f, y)
+        assert F is not None, f
+        difference = numeric_value((F.diff(y) - f).subs(at), 100)
+        assert difference is not None and abs(complex(difference)) < 1e-20, (f, F)
+    for g in (exp(y)/sqrt(y), exp(y**2)/sqrt(y + 1), exp(y)/(y + 1), exp(y)*sqrt(y + 1)*log(y), sqrt(y + 1)):
+        assert half_power_exponential(g, y) is None

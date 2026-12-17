@@ -761,7 +761,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         sympy_style: bool = False, budget: Optional[float] = None,
                         keep_unevaluated: bool = True,
                         degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
-                        condition_points: bool = False) -> Expr:
+                        condition_points: bool = False,
+                        settled: Sequence[Boolean] = ()) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -795,6 +796,9 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     the point of ``Ne(a, 0)``) are candidates as well: the value is
     left to the fallback there, and the problem at the point decides.
 
+    ``settled`` are the conditions of branches whose points the caller
+    has found: they are not looked into.
+
     >>> from sympy_extras.core import symbols, Integer
     >>> from sympy_extras.functions import exp
     >>> from sympy_extras._special_values import with_special_values
@@ -818,7 +822,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     # the points where a branch is degenerate, with the index of the branch
     degenerate_at: list[tuple[Point, int]] = []
     for index, (e, holds) in enumerate(branches):
-        if _unevaluated(e):
+        if _unevaluated(e) or holds in settled:
             continue
         for point in _special_points(e, parameters, assumptions, deadline):
             if point not in points:

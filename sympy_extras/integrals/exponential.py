@@ -80,7 +80,7 @@ References
 """
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Callable, Final, Optional
 
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
@@ -111,7 +111,7 @@ from sympy_extras.simplify.simplify import simplify
 from .conditions import numerically_equal
 
 __all__ = ['exponential_antiderivative', 'power_exponential', 'exponential_rational', 'nested_power_exponential',
-           'rational_exponential', 'composite_gaussian', 'reciprocal_square_exponential']
+           'rational_exponential', 'composite_gaussian', 'reciprocal_square_exponential', 'half_power_exponential']
 
 #: a route of :func:`exponential_antiderivative`
 Route = Callable[[Expr, Symbol, Assumptions], Optional[Expr]]
@@ -299,6 +299,19 @@ def _power_exponential_raw(v: Expr, a: Expr, n: Expr, x: Symbol, assumptions: As
         return x**v * exp(a * x**2) / v - 2 * a * higher / v
     negative = ask(a < 0, assumptions)
     positive = ask(a > 0, assumptions)
+    if n == 1 and isinstance(v, Rational) and v.q == 2 and (negative is True or positive is True):
+        # a half-integer power: in sqrt(x) the Gaussian of the case n = 2
+        if v == S.Half:
+            if negative is True:
+                return sqrt(pi) * erf(sqrt(-a) * sqrt(x)) / sqrt(-a)
+            return sqrt(pi) * erfi(sqrt(a) * sqrt(x)) / sqrt(a)
+        step = 1 if v > 0 else -1
+        next_ = _power_exponential_raw(v - step, a, n, x, assumptions)
+        if next_ is None:
+            return None
+        if step == 1:
+            return x**(v - 1) * exp(a * x) / a - (v - 1) * next_ / a
+        return x**v * exp(a * x) / v - a * next_ / v
     # the incomplete gamma form is real where -a*x**n > 0: for every x when n is
     # even, for x > 0 otherwise (x*exp(-x**3) at x < -1 needs the confluent form)
     real_everywhere = (isinstance(n, Integer) and int(n) % 2 == 0) or ask(x > 0, assumptions) is True
@@ -620,6 +633,74 @@ def _shifted_exponential(f: Expr, x: Symbol, assumptions: Assumptions) -> Option
             if _checks(candidate, f, x, _facts(assumptions)):
                 return candidate
     return None
+
+
+#: the largest odd power of the square root in :func:`half_power_exponential`
+_MAX_HALF_POWER: Final = 9
+
+
+def half_power_exponential(f: Expr, x: Symbol) -> Optional[Expr]:
+    """``Integral(c*exp(k*x + d)*(l*x + e)**(p/2), x)`` with an odd
+    ``p`` and ``e != 0``, by the error function: with ``w = sqrt(l*x +
+    e)`` and ``q = k/l``
+
+    .. math::
+
+        \\int \\frac{e^{kx}}{w}\\,dx
+            = \\frac{\\sqrt{\\pi}}{l\\sqrt{-q}}\\, e^{-qe}\\,
+              \\mathrm{erf}\\left(\\sqrt{-q}\\,w\\right)
+
+    for every complex ``q != 0``, whichever the square root of ``-q``
+    (the error function is odd; with ``erfi`` for a positive ``q``), and
+    the other powers by parts. ``None`` for another integrand. An
+    identity in the parameters, which needs no check (the bug: the check
+    of the hypergeometric form of ``exp(-b**2*x)/sqrt(x + a)`` took as
+    long as the time it was given, and the integral over ``(0, 2)`` had
+    its value or not from a run to the next).
+
+    >>> from sympy_extras.core import symbols, sqrt
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.integrals.exponential import half_power_exponential
+    >>> x = symbols('x')
+    >>> a, b = symbols('a b', positive=True)
+    >>> half_power_exponential(exp(-b*x)/sqrt(x + a), x)
+    sqrt(pi)*exp(a*b)*erf(sqrt(b)*sqrt(a + x))/sqrt(b)
+    """
+    constant, rest = f.as_independent(x, as_Add=False)
+    exponent: Optional[Expr] = None
+    base: Optional[Expr] = None
+    p = 0
+    for factor in Mul.make_args(rest):
+        if isinstance(factor, Exp) and exponent is None:
+            exponent = _argument(factor)
+        elif isinstance(factor, Pow) and base is None and isinstance(factor.exp, Rational) and factor.exp.q == 2 \
+                and abs(factor.exp.p) <= _MAX_HALF_POWER:
+            base, p = factor.base, factor.exp.p
+        else:
+            return None
+    if exponent is None or base is None:
+        return None
+    above, below = _coefficients(exponent, x), _coefficients(base, x)
+    if above is None or below is None or _degree(above) != 1 or _degree(below) != 1:
+        return None
+    k, d, l, e = above[1], above.get(0, S.Zero), below[1], below.get(0, S.Zero)
+    if e == 0 or k.is_zero is True or l.is_zero is True:
+        return None
+    q = k / l
+    w = sqrt(base)
+    if q.is_positive is True:
+        integral = sqrt(pi) / (l * sqrt(q)) * exp(d - q * e) * erfi(sqrt(q) * w)
+    else:
+        integral = sqrt(pi) / (l * sqrt(-q)) * exp(d - q * e) * erf(sqrt(-q) * w)
+    power = -1
+    while power < p:
+        # (w**n)' = n*l*w**(n - 2)/2
+        power += 2
+        integral = w**power * exp(exponent) / k - power * l / (2 * k) * integral
+    while power > p:
+        integral = 2 / (power * l) * (w**power * exp(exponent) - k * integral)
+        power -= 2
+    return constant * integral
 
 
 def exponential_antiderivative(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:

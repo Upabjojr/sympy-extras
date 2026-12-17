@@ -4184,6 +4184,77 @@ remove public functions. Breaking changes are listed here when they happen.
   `Subs(Derivative(k(_xi), _xi), _xi, u(x))`; they raised `TypeError`.
   `Derivative(k(u(x), x*u(x)), u(x))` still does: it is ambiguous in SymPy.
 
+- Definite integrals with two parameters name the curved walls between two
+  regions with a value: `1/((t**2 + b**2)*(a*t**2 + 1))` over `(0, oo)` has
+  the case `pi/(4*Abs(b))` at `a = 1/b**2`, which the condition
+  `Ne(a*b**2, 1)` left out without a word. The wall `a = b` of
+  `1/((t**2 - a*t + 1)*(t**2 - b*t + 1))` over the line has its value
+  whatever the time limit (powers of a quadratic denominator are reduced at
+  once), and a case takes the short value of its neighbour where that holds.
+- `definite_integral` has the cases of two real parameters for integrands
+  with exponentials (`exp(-b**2*t)/sqrt(a + t)` over `(0, 2)` came back
+  unevaluated), and the antiderivative of an exponential times a
+  half-integer power of a linear function is written with the error
+  function at once, where the check of a hypergeometric form took the
+  time limit and the answer changed from a run to the next.
+- **More cases of `definite_integral` have their values**, found by a
+  random comparison of every case with quadrature: square roots of a
+  quadratic over a half-line (`1/(sqrt((a + t)*(t + 1))*(t + 1)**3)` over
+  `(1, oo)` had none), whose antiderivatives get their limits at infinity
+  from the leading terms; `(t + 1)/(sqrt(a - t**2)*(t**2 + 1))` for `0 < a
+  < 9`; `t/sqrt(t**3 + t + a)` over `(0, 2)`; `1/sqrt(t*(t**2 + a))` over
+  the whole line for `a < 0`; `1/((t**2 - a*t + 1)*(t**2 - b*t + 1))` over
+  the whole line. The isolated real point of a curved wall is a case
+  (`Eq(a, 1) & Eq(b, 0)` for `1/((t**2 + a)*(t**2 - b*t + 1))` over `(-1,
+  1)`), and cases which cover the real line are not followed by the
+  unevaluated integral.
+- **`definite_integral` has the cases of a real parameter for integrands
+  with exponentials**: `exp(-a*t)/sqrt(t)` over `(0, 3)` had a value for
+  `a >= 0` alone, `sqrt(t + a)*exp(-a**2*t)` over `(0, 3)` and
+  `exp(-a**2*t)/sqrt(t)` over `(1, 2)` none. The line of the parameter is
+  cut where the leading coefficient of an exponent vanishes, and the
+  antiderivatives of a half-integer power times an exponential are error
+  functions where the sign of the coefficient is known.
+- Square roots of a cubic or quartic with a quadratic factor whose two
+  real roots have a square root of the parameter (`sqrt(t*(t**2 - a))`,
+  `sqrt((t - 1)*(t**2 + a*t + 1))/(t + 2)**2` for `a < -2` and `a > 2`)
+  are reduced to Legendre's integrals in the root as the parameter;
+  `sqrt(t**3 - a)/(t + 1)` over `(0, 1)` has its value for `0 < a < 1`.
+- The check of a value against the quadrature does not refute one whose
+  terms cancel beyond the working precision (`exp(a**3)*(1 -
+  erf(a**(3/2)))` at `a = 11` was an exact 0).
+- No case of a definite integral under a contradiction (`(a > 0) & (a <
+  0)` for `exp(-a*t)*log(t)` over the line), a condition on `arg(1/a)`
+  is one on the sign of a real `a`, an integral which converges at an
+  isolated value alone has that case (`a/(t**2 + a*t)**2` over `(-1, 1)`
+  at `a = 0`), and the walls `a = b` between two regions with a value
+  which are not computed are named cases with the unevaluated integral.
+- **`sqrt(t**3 + t + a)/(t + 3)**3` over `(0, oo)` has its value for `a
+  < 0`**, which was a named case with the unevaluated integral: on the
+  principal branch, `I` times the integral of the root of the opposite
+  radicand up to the real root `r`, plus the integral above it. The
+  reduction to Legendre's integrals did not place the mirror image of
+  the pole `-3` under the cosine map, which is in the range for `1/2 < r
+  < 1` alone; the finite parts are now taken in one form which holds on
+  both sides, and the points at which it does not (`a = -5/8, -2, -68`)
+  are cases of their own.
+- `elliptic_integral` leaves out of its condition every isolated value of
+  the parameter at which a part of the value is not defined: the value
+  of `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` divided by zero at `a =
+  -5/4 - 3*sqrt(3)/4` and `a = -5/4 + 3*sqrt(3)/4`, which are cases of
+  the definite integral now.
+- `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` takes a bit more than half
+  of its time (54% of the function calls): the values whose undefined
+  points are known are not searched for them again, the checks use a
+  quadrature in the variable which takes the ends of the range out, and
+  the cuts of the line are reduced to Legendre's integrals first.
+- `definite_integral` and the antiderivatives of **rational functions
+  with parameters** whose denominator factors: the partial fractions are
+  integrated one by one, in the arithmetic of `QQ(a, ...)` instead of
+  the one on expressions (a hundred times slower). `(t + 1)/((t**2 +
+  1)*(t + a + 1))` over `(0, 3)` has its cases in 2 s, it was left
+  unevaluated after 23 s, and the logarithms no longer have poles at
+  values of the parameters at which the integral is an ordinary one.
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant

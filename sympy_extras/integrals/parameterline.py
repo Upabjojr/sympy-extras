@@ -65,7 +65,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Relational, eq, ge, gt, le, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions.elementary.exponential import Log
+from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly
@@ -146,13 +146,17 @@ class ParameterLine:
         return 'ParameterLine(%s, %s)' % (self.parameter, self.cuts)
 
 
-def singular_polynomials(f: Expr, x: Symbol) -> Optional[tuple[list[Expr], list[Expr]]]:
+def singular_polynomials(f: Expr, x: Symbol, exponents: Optional[list[Expr]] = None
+                         ) -> Optional[tuple[list[Expr], list[Expr]]]:
     """The polynomials in ``x`` from which ``f`` is built by sums,
     products, rational powers and logarithms: those whose zeros can be
     singularities of ``f`` (the bases of the powers which are not
     positive integers, the arguments of the logarithms) and the others;
     ``None`` when ``f`` is built otherwise (a function of ``x`` which is
-    neither, a power whose exponent is not a rational number).
+    neither, a power whose exponent is not a rational number). With a
+    list ``exponents`` the exponentials of polynomials outside the
+    denominators, the roots and the logarithms are taken too, they have
+    no singularity, and their arguments are added to the list.
 
     >>> from sympy_extras.core import symbols, sqrt
     >>> from sympy_extras.functions import log, exp
@@ -162,6 +166,9 @@ def singular_polynomials(f: Expr, x: Symbol) -> Optional[tuple[list[Expr], list[
     ([a*x + 1, -a + x**2], [x])
     >>> singular_polynomials(exp(-a*x)/x, x) is None
     True
+    >>> exponents = []
+    >>> singular_polynomials(exp(-a*x)/x, x, exponents), exponents
+    (([x], []), [-a*x])
     """
     singular: list[Expr] = []
     regular: list[Expr] = []
@@ -182,6 +189,12 @@ def singular_polynomials(f: Expr, x: Symbol) -> Optional[tuple[list[Expr], list[
             return walk(e.base, critical or not (isinstance(e.exp, Integer) and e.exp.p > 0))
         if isinstance(e, Log):
             return walk(as_expr(e.args[0]), True)
+        if isinstance(e, Exp) and exponents is not None and not critical:
+            argument = as_expr(e.args[0])
+            if argument.is_polynomial(x):
+                if argument not in exponents:
+                    exponents.append(argument)
+                return True
         return False
 
     if not walk(f, False):
@@ -286,7 +299,8 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
     irreducible polynomials in ``x`` and ``p`` whose zeros can be
     singularities of ``f``; ``None`` when ``f`` is not built from
     polynomials with rational coefficients (:func:`singular_polynomials`)."""
-    parts = singular_polynomials(f, x)
+    exponents: list[Expr] = []
+    parts = singular_polynomials(f, x, exponents)
     if parts is None:
         return None
     infinite = a == -oo or b == oo
@@ -300,6 +314,15 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
             target.extend(factor for factor in factors if factor not in target)
     others = [factor for factor in others if factor not in critical]
     cuts: list[Expr] = []
+    for exponent in exponents:
+        # where the leading coefficient of the exponent changes its sign
+        # an exponential decays on one side and grows on the other, and
+        # on a finite range an error function is a real one on one side
+        # and an imaginary one on the other
+        try:
+            cuts.append(Poly(exponent, x).LC())
+        except (BasePolynomialError, ValueError, TypeError):
+            return None
     in_x: list[Poly] = []
     for factor in critical + others:
         e = factor.as_expr()
@@ -414,8 +437,8 @@ def parameter_line(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol,
     infinity, and at the bounds of the polynomial ``statements`` on ``p``
     (the assumptions, so that each holds in the whole of a cell or
     nowhere in it); ``None`` when ``f`` is not built from polynomials in
-    ``x`` and ``p`` with rational coefficients by rational powers and
-    logarithms, when a statement on ``p`` is not polynomial, or when
+    ``x`` and ``p`` with rational coefficients by rational powers,
+    logarithms and exponentials, when a statement on ``p`` is not polynomial, or when
     there are more cuts than a case analysis can use.
 
     >>> from sympy_extras.core import symbols, Integer, oo

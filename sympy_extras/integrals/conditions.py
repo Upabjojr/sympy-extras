@@ -51,7 +51,7 @@ from sympy_extras.assumptions.sat import find_instance
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf, numeric_value
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Or, and_, false, or_,
                                      to_boolean, true)
 from sympy_extras.core.mul import Mul, mul
@@ -60,14 +60,14 @@ from sympy_extras.core.numbers import (ComplexInfinity, I, Infinity, Integer, Na
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Ge, Gt, Le, Lt, Relational, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, re
+from sympy_extras.functions.elementary.complexes import Abs, Arg, Im, Re, abs_, arg, re
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.sets.fancysets import Integers
 from sympy_extras.sets.sets import Reals
 
 __all__ = ['ConditionalValue', 'decide', 'combine', 'real_form', 'numerically_equal', 'numerical_verdict',
            'positive', 'canonical', 'symbol_facts', 'with_symbol_facts', 'plain_symbols', 'sample_values',
-           'satisfiable_region', 'Cases']
+           'satisfiable_region', 'without_reciprocals', 'Cases']
 
 #: the ``(value, condition)`` pairs of a value which is a Piecewise of cases
 Cases = list[tuple[Expr, Boolean]]
@@ -192,6 +192,10 @@ def decide(condition: Boolean, assumptions: Assumptions) -> Optional[Boolean]:
             return None
         if verdict is None:
             remaining.append(part_)
+    if len(remaining) > 1 and ask(and_(*remaining), assumptions) is False:
+        # (each can hold, all of them together cannot: the bug:
+        # exp(-a*t)*log(t) over (-oo, oo) had a value for (a > 0) & (a < 0))
+        return None
     return and_(*remaining)
 
 
@@ -282,6 +286,45 @@ def _real_part(e: Expr, assumptions: Assumptions) -> Expr:
         return real_part
     restored = re(substituted)._xreplace_evaluated(back)
     return restored if isinstance(restored, Expr) else real_part
+
+
+def without_reciprocals(value: Expr, assumptions: Assumptions) -> Expr:
+    """The cases of a ``Piecewise`` with the conditions on the argument
+    of an odd negative power of a real parameter, ``Abs(arg(1/a)) < pi``,
+    as the relation ``a > 0``: ``1/a`` has the sign of ``a`` and is not
+    known real (``a`` can be zero), so that :func:`real_form` leaves it.
+    For the result of an integral alone: the methods work on the forms
+    which the condition gives them (the bug: with the relation in its
+    place ``log(t**2 + a)/(t**2 + b)`` over ``(0, oo)`` lost the value
+    which holds for a negative ``a`` as well).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import Piecewise, abs_, arg
+    >>> from sympy_extras.integrals.conditions import without_reciprocals
+    >>> a = symbols('a', real=True)
+    >>> without_reciprocals(Piecewise((1, abs_(arg(1/a)) < 2), (0, True)), None)
+    Piecewise((1, a > 0), (0, True))
+    """
+    if not isinstance(value, Piecewise):
+        return value
+
+    def on_reciprocal(node: Basic) -> Optional[Boolean]:
+        if not isinstance(node, (Lt, Le)) or not isinstance(node.lhs, Abs) or not isinstance(node.lhs.args[0], Arg):
+            return None
+        e = node.lhs.args[0].args[0]
+        if not isinstance(e, Pow) or not isinstance(e.exp, Integer) or e.exp.p >= 0 or e.exp.p % 2 == 0 \
+                or not _is_real(e.base, assumptions):
+            return None
+        direct = abs_(arg(e.base))
+        written = real_form(lt(direct, node.rhs) if isinstance(node, Lt) else le(direct, node.rhs), assumptions)
+        return None if written.has(Arg) else written
+
+    rule: dict[Basic, Basic] = {}
+    for node in value.atoms(Relational):
+        written = on_reciprocal(node)
+        if written is not None:
+            rule[node] = written
+    return as_expr(value.xreplace(rule)) if rule else value
 
 
 def real_form(condition: Boolean, assumptions: Assumptions) -> Boolean:
