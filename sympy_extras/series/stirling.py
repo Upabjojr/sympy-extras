@@ -64,7 +64,7 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, number_from_fraction, oo, pi
 from sympy_extras.core.order import order
-from sympy_extras.core.power import sqrt
+from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, FallingFactorial, RisingFactorial
 from sympy_extras.functions.elementary.complexes import sign
@@ -74,8 +74,8 @@ from sympy_extras.functions.special.gamma_functions import Gamma, LogGamma, gamm
 from sympy_extras.functions.special.zeta_functions import bernoulli_number
 from sympy_extras.ntheory.factor_ import factorint
 
-__all__ = ['StirlingExpansion', 'has_gamma_functions', 'stirling_expansion', 'stirling_limit', 'stirling_series',
-           'stirling_sum_limit']
+__all__ = ['StirlingExpansion', 'has_gamma_functions', 'has_symbolic_powers', 'stirling_expansion', 'stirling_limit',
+           'stirling_series', 'stirling_sum_limit']
 
 ZERO: Final[Expr] = Integer(0)
 ONE: Final[Expr] = Integer(1)
@@ -414,6 +414,31 @@ def _positive_line(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return line if line is not None and line[0].is_positive is True else None
 
 
+def _positive_polynomial(e: Expr, x: Symbol) -> Optional[tuple[Expr, int, Expr]]:
+    """``(a, d, r)`` when ``e`` is the polynomial ``a*x**d*(1 + r(1/x))``
+    with ``a > 0``, ``d > 0`` and a polynomial ``r``, ``r(0) = 0``,
+    written in the variable ``x`` itself."""
+    line = _positive_line(e, x)
+    if line is not None:
+        return line[0], 1, line[1]/line[0]*x
+    if not e.is_polynomial(x):
+        return None
+    from sympy_extras.polys.polytools import Poly
+    coefficients = Poly(e, x).all_coeffs()
+    degree = len(coefficients) - 1
+    if not 0 < degree <= _MOST_TERMS or coefficients[0].is_positive is not True:
+        return None
+    return coefficients[0], degree, add(*[c/coefficients[0]*x**m for m, c in enumerate(coefficients) if m])
+
+
+def has_symbolic_powers(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a sum, or a product with a sum, with a power of a
+    function of ``x`` whose exponent is an expression in the parameters or
+    an irrational number: the order of its terms depends on it."""
+    return any(isinstance(node, Pow) and node.base.has(x) and not node.exp.has(x) and not isinstance(node.exp, Rational)
+               for part in Mul.make_args(e) if isinstance(part, Add) for node in part.atoms(Pow))
+
+
 def _logarithm_expansion(node: Expr, x: Symbol, n: int) -> Optional[_Expansion]:
     """``log(a*x + b)`` and ``loggamma(a*x + b)``, ``a > 0``, to ``n``
     powers of ``x``; ``None`` for another function."""
@@ -467,14 +492,14 @@ def _scale(term: Expr, x: Symbol, n: int) -> _Scale:
             for _ in range(exponent.p):
                 expansion = _product(expansion, logarithm, n)
             continue
-        line = _positive_line(base, x)
-        if line is None or x in exponent.free_symbols:
+        form = _positive_polynomial(base, x)
+        if form is None or x in exponent.free_symbols:
             raise _Undetermined
         t = Dummy('t', positive=True)
-        a, b = line
-        powers = _taylor(exp(exponent*log(1 + b*t/a)), t, n)
+        a, degree, rest = form
+        powers = _taylor(exp(exponent*log(1 + as_expr(rest.subs(x, t)))), t, n)
         expansion = _product(expansion, {(-m, 0): a**exponent*c for m, c in enumerate(powers)}, n)
-        gamma = gamma + exponent
+        gamma = gamma + degree*exponent
     top = max((p for p, _ in expansion), default=0)
     return _Scale(first.alpha, first.beta, gamma.expand(), expansion, top - n + 1)
 
@@ -543,7 +568,11 @@ def stirling_sum_limit(e: Expr, x: Symbol) -> Optional[Expr]:
     which the assumptions of the parameters do not decide. Gruntz's
     algorithm took 7 s for ``gamma(x + 1/2)/gamma(x) - sqrt(x)``, did not
     end for ``gamma(x + pi)/gamma(x) - x**pi`` and had the limit 0 for
-    ``gamma(x + c)/gamma(x) - x**c`` with every ``c > 0``.
+    ``gamma(x + c)/gamma(x) - x**c`` with every ``c > 0``. The sums of
+    powers alone are taken when an exponent is not a rational number
+    (:func:`has_symbolic_powers`): ``(x + 1)**p - x**p``, of which
+    Gruntz's algorithm does not order the terms, has the first term
+    ``p*x**(p - 1)``.
 
     Examples
     ========
@@ -560,9 +589,12 @@ def stirling_sum_limit(e: Expr, x: Symbol) -> Optional[Expr]:
     oo
     >>> stirling_sum_limit(x*(loggamma(x + b) - loggamma(x) - b*log(x)), x)
     b**2/2 - b/2
+    >>> stirling_sum_limit((x + b)**(1 + b) - x**(1 + b), x)
+    oo
     """
     expanded = _as_gammas(e, x).expand()
-    if not isinstance(expanded, Add) or not (has_gamma_functions(expanded) or expanded.has(LogGamma)):
+    if not isinstance(expanded, Add) or not (has_gamma_functions(expanded) or expanded.has(LogGamma)
+                                             or has_symbolic_powers(expanded, x)):
         return None
     if any(x in as_expr(node.args[0]).free_symbols and _positive_line(as_expr(node.args[0]), x) is None
            for node in expanded.atoms(LogGamma)):

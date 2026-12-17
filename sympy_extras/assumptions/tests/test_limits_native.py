@@ -594,3 +594,64 @@ def test_signs_of_logarithms_of_a_parameter() -> None:
     assert [found.subs(p, v) for v in (2, E, 3)] == [-oo, -oo, oo]
     found = limit(gamma(a*x)/gamma(x)**a, x, oo, assumptions=a > 0)
     assert [found.subs(a, v) for v in (Rational(1, 2), 1, 2)] == [0, 1, oo]
+
+
+def _check_by_values(value: Expr, f: Callable[[mpmath.mpf, list[mpmath.mpf]], mpmath.mpf], parameters: list[Symbol],
+                     points: list[tuple[Rational, ...]]) -> None:
+    """The cases of ``value`` at rational points of the parameters against
+    ``f`` at ``10**30`` and ``10**60``."""
+    assert not value.has(Limit)
+    for point in points:
+        numbers = [mpmath.mpf(c.p)/c.q for c in point]
+        expected = _trend(lambda t: f(t, numbers))
+        found = value.subs(dict(zip(parameters, point)))
+        if mpmath.isinf(expected):
+            assert found == (oo if expected > 0 else -oo), point
+        else:
+            assert abs(mpmath.mpf(str(found.evalf(20))) - expected) < 1e-9, point
+
+
+def test_difference_of_symbolic_powers() -> None:
+    # the bug: (x + 1)**p - x**p stayed an unevaluated limit for a symbolic p > 0, with and without a constant
+    # (Gruntz's algorithm does not order the terms): p*x**(p - 1) decides
+    p, a, b = Symbol('p'), Symbol('a'), Symbol('b')
+    e = (x + 1)**p - x**p
+    for q in (Rational(3, 2), Integer(3), Integer(1), Rational(1, 2)):
+        expected = oo if q > 1 else Integer(1 if q == 1 else 0)
+        for assumptions in (p > 0, None):
+            assert limit(e, x, oo, assumptions=assumptions).subs(p, q) == expected
+            assert limit(3*e + 2, x, oo, assumptions=assumptions).subs(p, q) == 3*expected + 2
+        # the same with the number in the unevaluated limit
+        assert Limit(e + 2, x, oo).subs(p, q).doit() == expected + 2
+    assert limit(e, x, oo, assumptions=p > 1) == oo
+    assert limit(e, x, oo, assumptions=and_(p > 0, p < 1)) == 0
+    assert limit(e, x, oo, assumptions=Eq(p, 1)) == 1
+    grid = [Rational(k, 2) for k in range(-3, 6)]
+    _check_by_values(limit((x + a)**p - (x + b)**p, x, oo, assumptions=p > 0),
+                     lambda t, v: (t + v[0])**v[2] - (t + v[1])**v[2], [a, b, p],
+                     [(i, j, k) for i in grid[::2] for j in grid[::2] for k in grid if k > 0])
+    _check_by_values(limit(x**a*e, x, oo), lambda t, v: t**v[0]*((t + 1)**v[1] - t**v[1]), [a, p],
+                     [(i, k) for i in grid for k in grid])
+    _check_by_values(limit((x**2 + a*x + 1)**p - x**(2*p), x, oo),
+                     lambda t, v: (t**2 + v[0]*t + 1)**v[1] - t**(2*v[1]), [a, p], [(i, k) for i in grid for k in grid])
+    # at a finite point: the same function of 1/x
+    assert limit((1 + 1/x)**p - x**(-p), x, 0, assumptions=p > 0).subs(p, 1) == 1
+
+
+def test_gamma_quotient_minus_two_powers() -> None:
+    # the bug: no value for a - b > 1 and a != 1, where a*(a - 1)/2*x**(a - 1) decides: the engine asked for the
+    # signs of a - 1 and of a - b - 1, and only the last one reached it
+    a, b = Symbol('a'), Symbol('b')
+    e = gamma(x + a)/gamma(x) - x**a - x**b
+
+    def exact(t: mpmath.mpf, v: list[mpmath.mpf]) -> mpmath.mpf:
+        return mpmath.exp(mpmath.loggamma(t + v[0]) - mpmath.loggamma(t)) - t**v[0] - t**v[1]
+
+    grid = [Rational(k, 2) for k in range(-4, 8)]
+    points: list[tuple[Rational, ...]] = [(i, j) for i in grid for j in grid]
+    _check_by_values(limit(e, x, oo, assumptions=a - b > 1), exact, [a, b], [(i, j) for i, j in points if i - j > 1])
+    # (the case a - b > 1 inside the other ones: "the rest of the cases" was taken for all of it, and gave 0 at
+    # a = 3, b = 1)
+    value = limit(e, x, oo)
+    assert value.subs({a: 3, b: 1}) == oo
+    _check_by_values(value, exact, [a, b], points)

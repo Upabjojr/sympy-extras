@@ -58,13 +58,15 @@ from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, Or, and_, false, or_,
     to_boolean, true)
 from sympy_extras.core.mod import Mod
-from sympy_extras.core.numbers import Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction
+from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction,
+    pi)
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, abs_, im
 from sympy_extras.functions.elementary.integers import floor
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.fancysets import (Complexes, ComplexesClass, Integers, IntegersClass,
     Naturals0Class, NaturalsClass, RationalsClass, image_set)
@@ -1726,6 +1728,22 @@ def _base_over_period(formula: Boolean, x: Symbol, period: Expr) -> Optional[Set
     then depend on SymPy's solving of the inequality), and left to
     ``solveset`` over the bounded window otherwise."""
     window = interval(Integer(0), period, False, True)
+    if isinstance(formula, (And, Or)):
+        solved = _solveset(formula, x, window)
+        if not solved.has(ConditionSet):
+            return solved
+        # (relation by relation over the common period)
+        parts: list[Set] = []
+        for argument in formula.args:
+            part = _base_over_period(to_boolean(argument), x, period)
+            if part is None:
+                return None
+            parts.append(part)
+        return _evaluated_set(intersection(*parts) if isinstance(formula, And) else union(*parts))
+    if formula.has(Tan, Cot, Sec, Csc) or _has_denominator(formula, x):
+        # (the poles: the isolation of the zeros wants a function without them, and tan(x) > 2 was left unsolved)
+        arc = _tangent_arc(formula, x, period)
+        return arc if arc is not None else _between_poles(formula, x, period)
     facts = Facts([], Reals, [x])
     isolated = attempt(lambda: _isolated(formula, x, facts, interval(Integer(0), period)), settings.timeout,
                        native=True)
@@ -1735,6 +1753,120 @@ def _base_over_period(formula: Boolean, x: Symbol, period: Expr) -> Optional[Set
     if solved.has(ConditionSet):
         return None
     return solved
+
+
+def _has_denominator(formula: Boolean, x: Symbol) -> bool:
+    """Whether a relation has a quotient with the unknown below."""
+    from sympy_extras.polys.rationaltools import together
+    return isinstance(formula, Relational) \
+        and together(as_expr(formula.lhs - formula.rhs)).as_numer_denom()[1].has(x)
+
+
+def _tangent_arc(formula: Boolean, x: Symbol, period: Expr) -> Optional[Set]:
+    """The solutions in ``[0, T)`` of an inequality between a tangent or a
+    cotangent of ``m*x + b`` and a number ``c``, ``T = pi/Abs(m)``: the
+    arc from ``atan(c)`` to the pole ``pi/2`` for ``tan(u) > c``, moved
+    into the window. ``None`` for another formula."""
+    from sympy_extras.core.function import expand
+    from sympy_extras.solvers.transcendental import _FLIPPED, _coefficients
+    if not isinstance(formula, Relational) or formula.rel_op not in _FLIPPED:
+        return None
+    difference = as_expr(formula.lhs - formula.rhs)
+    functions = [f for f in difference.atoms(Tan, Cot, Sin, Cos, Sec, Csc) if f.has(x)]
+    if len(functions) != 1 or not isinstance(functions[0], (Tan, Cot)):
+        return None
+    function, t = functions[0], Dummy('t', real=True)
+    coefficients = _coefficients(as_expr(difference._xreplace_evaluated({function: t})), t)
+    line = _coefficients(as_expr(function.args[0]), x)
+    if coefficients is None or set(coefficients) - {0, 1} or 1 not in coefficients \
+            or line is None or set(line) - {0, 1} or 1 not in line:
+        return None
+    factor, slope, shift = coefficients[1], line[1], line.get(0, Integer(0))
+    c = expand(-coefficients.get(0, Integer(0))/factor)
+    if factor.is_real is not True or not (factor.is_positive or factor.is_negative) or slope.is_real is not True \
+            or not (slope.is_positive or slope.is_negative) or shift.is_real is not True or c.is_real is not True \
+            or expand(period - pi/abs_(slope)) != 0:
+        return None
+    op = formula.rel_op if factor.is_positive is True else _FLIPPED[formula.rel_op]
+    above, strict = op in ('>', '>='), op in ('<', '>')
+    if isinstance(function, Tan):
+        ends = (atan(c), pi/2) if above else (-pi/2, atan(c))
+    else:
+        ends = (Integer(0), pi/2 - atan(c)) if above else (pi/2 - atan(c), pi)
+    # (the end which is the pole is open)
+    is_open = (strict, True) if above == isinstance(function, Tan) else (True, strict)
+    low, high = [expand((end - shift)/slope) for end in ends]
+    if slope.is_negative is True:
+        low, high = high, low
+        is_open = (is_open[1], is_open[0])
+    periods = floor(low/period)
+    if not isinstance(periods, Integer):
+        return None
+    low, high = expand(low - periods*period), expand(high - periods*period)
+    over = expand(high - period)
+    if over.is_negative is True:
+        return interval(low, high, *is_open)
+    if over != 0 and over.is_positive is not True:
+        return None
+    parts: list[Set] = [interval(low, period, is_open[0], True)]
+    if over != 0:
+        parts.append(interval(Integer(0), over, False, is_open[1]))
+    elif not is_open[1]:
+        parts.append(finite_set(Integer(0)))
+    return union(*parts)
+
+
+def _between_poles(formula: Boolean, x: Symbol, period: Expr) -> Optional[Set]:
+    """The solutions in ``[0, T)`` of an inequality with tangents,
+    cotangents, secants and cosecants or a quotient: ``N/D > 0``, in
+    sines and cosines, is ``N*D > 0``, whose zeros are isolated, without
+    the zeros of ``D`` and the points at which one of the functions has a
+    pole."""
+    from sympy_extras.polys.rationaltools import together
+    if not isinstance(formula, (Gt, Ge, Lt, Le)):
+        return None
+    window = interval(Integer(0), period, False, True)
+    facts = Facts([], Reals, [x])
+    rule: dict[Basic, Basic] = {}
+    poles: list[Expr] = []
+    for node in formula.atoms(Tan, Cot, Sec, Csc):
+        if not node.has(x):
+            continue
+        u = as_expr(node.args[0])
+        if u.has(Tan, Cot, Sec, Csc):
+            return None
+        over_cosine = isinstance(node, (Tan, Sec))
+        zero = cos(u) if over_cosine else sin(u)
+        above = sin(u) if isinstance(node, Tan) else cos(u) if isinstance(node, Cot) else Integer(1)
+        rule[node] = above/zero
+        if zero not in poles:
+            poles.append(zero)
+    quotient = as_expr((formula.lhs - formula.rhs)._xreplace_evaluated(rule))
+    numerator, denominator = together(quotient).as_numer_denom()
+    if denominator.has(x) and denominator not in poles:
+        poles.append(denominator)
+    product = numerator*denominator
+    relation: Boolean
+    if isinstance(formula, (Gt, Ge)):
+        relation = product > 0 if isinstance(formula, Gt) else product >= 0
+    else:
+        relation = product < 0 if isinstance(formula, Lt) else product <= 0
+    whole = interval(Integer(0), period)
+    solved: Optional[Set]
+    if isinstance(relation, BooleanTrue):
+        solved = window
+    elif isinstance(relation, BooleanFalse):
+        return EmptySet
+    else:
+        solved = attempt(lambda: _isolated(relation, x, facts, whole), settings.timeout, native=True)
+    for zero in poles:
+        if solved is None:
+            return None
+        at = attempt(lambda: _isolated(eq(zero, 0), x, facts, whole), settings.timeout, native=True)
+        if at is None:
+            return None
+        solved = _evaluated_set(complement(solved, at))
+    return None if solved is None else _intersect(solved, window)
 
 
 def _isolated(formula: Boolean, x: Symbol, facts: Facts, dom: Set) -> Optional[Set]:

@@ -509,10 +509,27 @@ def test_the_node_is_rebuilt_from_its_arguments() -> None:
 
 def test_a_precision_failure_leaves_the_integral_unevaluated() -> None:
     # sympy-extras#55: PrecisionExhausted escaped attempt
+    import mpmath
     from sympy_extras._timeout import attempt
     assert attempt(lambda: 1 / 0, 1) is None
     found = integrate_by_ranges(1, (x > -3) & (y > -3) & (x < 3) & (y < 3) & (2 * x**2 * y - x * y**2 + 2 < 0), [x, y])
-    assert found.is_number or isinstance(found, IntegralByRanges)
+    # (the bug: unevaluated after 73 s, each of its integrals having a value in hypergeometric functions, of which
+    # SymPy's is_number is False)
+    assert not isinstance(found, IntegralByRanges) and not found.free_symbols
+    # the length of the sections {y : 2*x**2*y - x*y**2 + 2 < 0} integrated numerically, piece by piece
+    root129, root33 = mpmath.sqrt(129), mpmath.sqrt(33)
+
+    def length(s: mpmath.mpf) -> mpmath.mpf:
+        radicand = s**4 + 2*s
+        cuts = [mpmath.mpf(-3), mpmath.mpf(3)]
+        if radicand > 0:
+            cuts += [c for c in (s + mpmath.sqrt(radicand)/s, s - mpmath.sqrt(radicand)/s) if -3 < c < 3]
+        cuts.sort()
+        middles = [(p, q, (p + q)/2) for p, q in zip(cuts, cuts[1:])]
+        return mpmath.fsum(q - p for p, q, t in middles if 2*s**2*t - s*t**2 + 2 < 0)
+
+    pieces = [-3, (-9 - root129)/12, -mpmath.cbrt(2), 0, (root129 - 9)/12, (9 - root33)/12, (9 + root33)/12, 3]
+    assert abs(float(found.evalf(15)) - float(mpmath.quad(length, pieces))) < 1e-10
 
 
 def test_parameters_are_told_from_the_variables() -> None:

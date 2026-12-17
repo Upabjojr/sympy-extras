@@ -8,16 +8,18 @@ from fractions import Fraction
 from typing import Optional
 
 from sympy_extras._testing import untyped
+from sympy_extras._timeout import clock
 from sympy_extras.assumptions.facts import normalize
 from sympy_extras.core import Integer, Rational, Symbol, eq, expand, ne, oo, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.functions import exp, gamma, heaviside, log
 from sympy_extras.integrals.regions import (IntegralByRanges, _bounded, _coefficients, _conditional, _decomposed,
-                                            _full_measure, _polytope, _radical_form, _rank, _reality_conditions,
+                                            _diverges_exponentially, _full_measure, _polytope, _radical_form, _rank, _reality_conditions,
                                             _solve_rational, _split_roots, _trigonometric_roots, integrate_by_ranges)
 from sympy_extras.polys.cad.indexedroot import IndexedRoot, indexed_root
 from sympy_extras.polys.polytools import Poly
+from sympy_extras.settings import settings
 from sympy.testing.pytest import raises
 
 x, y, z, r, u, a = (Symbol(s) for s in 'xyzrua')
@@ -158,3 +160,15 @@ def test_private_steps() -> None:
     assert _full_measure(and_(x > 0, ne(x * y - 1, 0), eq(a, 1)), [x, y]) == and_(x > 0, eq(a, 1))
     assert _conditional(pi * a**2, a**2, []) == pi * a**2
     assert _conditional(a, a, []) != a
+
+
+def test_no_order_is_tried_for_a_divergent_integrand() -> None:
+    # exp(-x**2/y) grows like exp(x**2/h) at y = -h: the bug was 76 s, in both orders of the variables, on an
+    # integral with no value
+    start = clock()
+    disc = x**2 + y**2 < 1
+    assert isinstance(integrate_by_ranges(exp(-x**2/y), disc), IntegralByRanges)
+    assert clock() - start < 15*settings.time_scale
+    assert _diverges_exponentially(exp(-x**2/y), disc, [x, y], [])
+    assert not _diverges_exponentially(exp(-x**2/y), and_(disc, y > 0), [x, y], [])
+    assert not _diverges_exponentially(exp(-x**2 - y**2), disc, [x, y], [])

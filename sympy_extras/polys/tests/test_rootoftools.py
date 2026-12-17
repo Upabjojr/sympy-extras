@@ -1,6 +1,8 @@
 """The RootSum node and root_sum on the core, and the domain EX."""
 from __future__ import annotations
 
+import mpmath
+
 from sympy_extras.core import I, Lambda, Rational, sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.core.evalf import numeric_value
@@ -82,3 +84,17 @@ def test_expression_domain() -> None:
     assert EX.is_zero(EX.sub(sqrt(2)*sqrt(3), sqrt(6)))
     assert EX.gcd(2*a, 4*a) == 1
     assert EX.is_negative(-a) and not EX.is_negative(a)
+
+
+def test_function_with_a_linear_denominator() -> None:
+    # the derivative of a sum of logarithms log(x - t) over the roots: 97 s with sqrt(2) in the coefficients
+    q = t**3 + sqrt(2)*t + 1
+    f = RootSum(q, Lambda(t, log(x - t)/(3*t**2 + sqrt(2))), t).diff(x)
+    assert (f*(x**3 + sqrt(2)*x + 1)).simplify() == 1
+    # against the sums over the numerical roots
+    roots = mpmath.polyroots([1, 0, mpmath.sqrt(2), 1], maxsteps=100, extraprec=100)
+    for g, exact in ((t**4/(2*x - 3*t), lambda r: r**4/(mpmath.mpf(10)/7 - 3*r)),
+                     ((t + 1)/((t**2 + 5)*(1 + x*t)), lambda r: (r + 1)/((r**2 + 5)*(1 + mpmath.mpf(5)/7*r))),
+                     (1/((x - t)*(x + t)), lambda r: 1/(mpmath.mpf(25)/49 - r**2))):
+        value = numeric_value(root_sum(q, Lambda(t, g), t).subs(x, Rational(5, 7)), 53)
+        assert value is not None and abs(complex(value) - complex(sum(exact(r) for r in roots))) < 1e-10, g

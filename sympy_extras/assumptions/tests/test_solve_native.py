@@ -4,13 +4,17 @@ the solvers' tests)."""
 from __future__ import annotations
 
 from sympy_extras.core import Basic, Eq, Expr, I, Integer, Rational, Symbol, Tuple, as_expr, sqrt
-from sympy_extras.core.logic import true
-from sympy_extras.functions import exp, log, sin
+from sympy_extras.core import And, Ge, Gt, Le, Lt, Or, nan, pi, zoo
+from sympy_extras.core.relational import Relational
+from sympy_extras.core.logic import Boolean, BooleanTrue, to_boolean, true
+from sympy_extras.core.mod import Mod
+from sympy_extras.functions import atan, cos, cot, csc, exp, log, sec, sin, tan
 from sympy_extras.sets import (ConditionSet, Complexes, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
     Reals, Union, finite_set, interval)
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.solve import _refuted, _same_number, solve
-from sympy_extras.sets.sets import point_set
+from sympy_extras.sets.sets import Contains, point_set
+from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
 
 x, y, a, b = Symbol('x'), Symbol('y'), Symbol('a'), Symbol('b')
 
@@ -307,3 +311,57 @@ def test_real_roots_in_a_form_which_does_not_show_them() -> None:
     # over the complex numbers the three roots stay
     complex_roots = solve(x**3 + p, x)
     assert isinstance(complex_roots, FiniteSet) and len(complex_roots.elements) == 3
+
+
+def _holds_at(formula: Boolean, point: Expr) -> bool:
+    """The truth at a real number from the numerical values, false at a
+    pole."""
+    if isinstance(formula, (And, Or)):
+        found = [_holds_at(to_boolean(part), point) for part in formula.args]
+        return all(found) if isinstance(formula, And) else any(found)
+    assert isinstance(formula, Relational)
+    value = as_expr((formula.lhs - formula.rhs).subs(x, point))
+    if value.has(zoo, nan):
+        return False
+    number = float(value.evalf(40).as_real_imag()[0])
+    sign = 0 if abs(number) < 1e-25 else 1 if number > 0 else -1
+    return sign in {'>': (1,), '>=': (0, 1), '<': (-1,), '<=': (-1, 0)}[formula.rel_op]
+
+
+def _check_periodic(formula: Boolean, *special: Expr) -> None:
+    """The solutions against the formula at points of several periods, at
+    multiples of pi/4 and at the ``special`` ones."""
+    found = solve(formula, x)
+    assert not any(node.has(x) for node in found.atoms(Sin, Cos, Tan, Cot, Sec, Csc)), formula
+    points: list[Expr] = [Rational(k, 7) for k in range(-45, 46)] + [k*pi/4 for k in range(-5, 6)] + list(special)
+    for point in points:
+        inside = isinstance(to_boolean(found.contains(point)), BooleanTrue)
+        assert inside == _holds_at(formula, point), (formula, point)
+
+
+def test_inequalities_of_a_tangent_and_a_number() -> None:
+    # the bug: tan(x) > 2 was ConditionSet(x, tan(x) > 2, Reals), while tan(x) > a was solved
+    assert solve(Gt(tan(x), 2), x) == ConditionSet(
+        x, Contains(Mod(x, pi), interval(atan(Integer(2)), pi/2, True, True)), Reals)
+    assert solve(Gt(tan(x), 2), x, (x > 1) & (x < 5)) == Union(
+        interval(atan(Integer(2)), pi/2, True, True), interval(pi + atan(Integer(2)), 3*pi/2, True, True))
+    for c in (Integer(2), Integer(0), Rational(-1, 2), -sqrt(3)):
+        for f, angle in ((tan(x), atan(c)), (cot(x), pi/2 - atan(c))):
+            for relation in (Gt(f, c), Ge(f, c), Lt(f, c), Le(f, c)):
+                _check_periodic(relation, angle, angle + pi)
+    # linear arguments, with either sign of the slope, and a factor
+    for u in (2*x + 1, 1 - 3*x, x/2, pi/3 - x):
+        for f in (sin(u), cos(u), tan(u), cot(u)):
+            _check_periodic(Gt(f, Rational(1, 3)))
+            _check_periodic(Ge(1 - 2*f, 1), Rational(-1, 2), Rational(1, 3))
+
+
+def test_inequalities_with_poles_over_a_period() -> None:
+    # (N/D > 0 by the zeros of N*D; these stayed ConditionSets of themselves)
+    for formula in (tan(x)**2 <= 3, tan(x) + cot(x) > 2, sec(x) > 2, csc(x) <= -2, tan(x)*cos(x) < Rational(1, 2),
+                    sin(x) + tan(x) > 0, sin(x)/cos(x) > 2, 1/(2*sin(x) - 1) >= 1, tan(x) >= cot(x)):
+        _check_periodic(formula, pi/6, pi/3)
+    # several relations of one period
+    _check_periodic(And(tan(x) > 2, tan(x) < 5))
+    _check_periodic(And(sin(x) > 0, cos(x) < 0))
+    _check_periodic(Or(tan(x) > 2, tan(x) < -1))

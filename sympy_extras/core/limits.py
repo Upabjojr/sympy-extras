@@ -630,6 +630,14 @@ class Limit(Expr):
                 stirling = stirling_sum_limit(e, z)
             if stirling is not None:
                 return stirling
+        elif isinstance(z0, Infinity) and not e.has(Order):
+            # (x + 1)**p - x**p: the terms are ordered by the signs of the differences of their exponents, which
+            # are asked for; Gruntz's algorithm stopped at "the terms are not ordered"
+            from sympy_extras.series.stirling import has_symbolic_powers, stirling_sum_limit
+            if has_symbolic_powers(e, z):
+                by_powers = stirling_sum_limit(e, z)
+                if by_powers is not None:
+                    return by_powers
         if isinstance(e, Order):
             return order(limit(e.expr, z, z0), *[Tuple(v, p) for v, p in zip(e.variables, e.point)])
         cdir: Expr = Integer(0)
@@ -752,6 +760,15 @@ class Limit(Expr):
                     return zoo
                 raise UnknownSignError("Not sure of sign of %s" % (ex,))
 
+        if z0.is_finite is True and cdir != 0:
+            # (1 + 1/x)**p - x**(-p) at 0 is (u + 1)**p - u**p at infinity
+            from sympy_extras.series.stirling import has_symbolic_powers, stirling_sum_limit
+            if has_symbolic_powers(e, z):
+                inverse = Dummy('u', positive=True)
+                moved = as_expr(e.subs(z, z0 + cdir/inverse))
+                by_powers = stirling_sum_limit(moved, inverse) if has_symbolic_powers(moved, inverse) else None
+                if by_powers is not None:
+                    return by_powers
         if z0.is_extended_nonnegative is True:
             e = as_expr(e.rewrite(Factorial, Gamma))
         try:

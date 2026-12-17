@@ -70,6 +70,7 @@ from sympy_extras.core.symbol import Symbol
 
 from .densearith import dup_mul, dup_rem
 from .densebasic import dup_degree, dup_strip
+from .densetools import dup_diff
 from .domains.expressiondomain import EX, ex_normal
 from .euclidtools import dup_invert
 from .polyerrors import BasePolynomialError
@@ -283,6 +284,57 @@ def _quadratic_roots(p: _Polynomial) -> list[Expr]:
     return [r0, r1]
 
 
+def _linear_denominator_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
+    """The sum of ``g(r)/(a + b*r)`` over the roots ``r`` of ``p``, ``a``
+    and ``b`` with symbols which ``g``, a rational function, and ``p`` do
+    not have: ``g`` is reduced to a polynomial ``S`` modulo ``p``, and
+    ``sum S(r)/(y - r) = (S*p' mod p)(y)/p(y)`` (both sides are proper
+    with the same residues) at ``y = -a/b``. The derivative of ``sum
+    g(r)*log(x - r)`` is of this form; the inverse of ``x - r`` modulo
+    ``p`` has powers of ``p(x)`` in its denominators, and took minutes
+    with ``sqrt(2)`` in the coefficients. ``None`` for another function."""
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    var = fun.variables[0]
+    symbols: set[Symbol] = set()
+    for c in p.coefficients:
+        symbols |= c.free_symbols
+    line: Optional[tuple[Expr, Expr]] = None
+    rest: list[Expr] = []
+    for part in Mul.make_args(fun.expr):
+        if part.free_symbols <= {var}:
+            rest.append(part)
+            continue
+        if line is not None or not isinstance(part, Pow) or part.exp != Integer(-1):
+            return None
+        b = part.base.diff(var)
+        a = as_expr(part.base.subs(var, _ZERO))
+        if b.has(var) or b == _ZERO or a.has(var) \
+                or add(part.base, mul(Integer(-1), a), mul(Integer(-1), b, var)).expand() != _ZERO:
+            return None
+        line = a, b
+    if line is None or symbols & (line[0].free_symbols | line[1].free_symbols):
+        return None
+    numerator, denominator = mul(*rest).as_numer_denom()
+    try:
+        N = [EX.from_expr(c) for c in polynomial_coefficients(numerator, var)]
+        D = [EX.from_expr(c) for c in polynomial_coefficients(denominator, var)]
+        q = dup_strip([EX.from_expr(c) for c in p.coefficients], EX)
+        derivative = dup_diff(q, 1, EX)
+        if dup_strip(D, EX) == derivative:
+            # (g = N/p': the sum is that of Lagrange's interpolation)
+            over = dup_rem(N, q, EX)
+        else:
+            inverse = dup_invert(dup_rem(D, q, EX), q, EX)
+            over = dup_rem(dup_mul(dup_rem(dup_mul(N, inverse, EX), q, EX), derivative, EX), q, EX)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    a, b = line
+    y = mul(Integer(-1), a, pow(b, Integer(-1)))
+    value = mul(expr_of_coefficients(over, y), pow(expr_of_coefficients(q, y), Integer(-1)))
+    return mul(Integer(-1), value, pow(b, Integer(-1)))
+
+
 def _rational_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     """The sum of the rational function ``fun`` over the roots of the
     irreducible ``p``: the trace of ``N/D`` in ``K[t]/(p)``, ``N/D`` reduced
@@ -290,6 +342,10 @@ def _rational_case(p: _Polynomial, fun: Lambda) -> Optional[Expr]:
     modulo ``p``) and ``sum s_k p_k`` with Newton's power sums ``p_k``;
     factored, as SymPy factors its symmetric reduction. ``None`` when
     ``D`` vanishes at the roots."""
+    if any(_is_radical_number(node) for c in p.coefficients for node in c.atoms(Pow)):
+        linear = _linear_denominator_case(p, fun)
+        if linear is not None:
+            return linear
     var = fun.variables[0]
     n = p.degree
     numerator, denominator = cancel(fun.expr, var).as_numer_denom()

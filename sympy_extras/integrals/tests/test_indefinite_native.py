@@ -11,6 +11,7 @@ from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import asin, atan, cos, exp, log, sign, sin, sqrt, tan
+from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.integrals import indefinite
 from sympy_extras.integrals.definite import _numeric_function
@@ -170,3 +171,45 @@ def test_rational_functions_with_radical_coefficients() -> None:
         g = _numeric_function(f, x)
         difference = numeric_value(F.subs(x, 5) - F.subs(x, 4), 80)
         assert difference is not None and abs(difference - mpmath.quad(g, [4, 5])) < 1e-12, f
+
+
+def _checked_derivative(F: Expr, f: Expr) -> None:
+    """The difference quotient of ``F`` against ``f`` with 40 digits."""
+    for point in (Rational(-33, 10), Rational(-31, 100), Rational(77, 100), Rational(29, 10)):
+        h = Rational(1, 10**12)
+        with mpmath.workdps(45):
+            values = [numeric_value(e, 150) for e in (F.subs(x, point + h), F.subs(x, point - h), f.subs(x, point))]
+            above, below, expected = [mpmath.mpmathify(v) for v in values if v is not None]
+            assert abs((above - below)*10**12/2 - expected) < mpmath.mpf(10)**-18*(1 + abs(expected)), (f, point)
+
+
+def test_rational_functions_with_radicals_in_the_coefficients() -> None:
+    from sympy_extras._timeout import clock
+    from sympy_extras.polys.rootoftools import RootSum
+    # the bug: 64 s, the denominator was not factored over QQ(sqrt(2), sqrt(3)), sqrt(6) in its expanded
+    # coefficients not being one of the constants of the integrand: Cardano's formulas
+    f = 1/((x**2 - 2)*(x - sqrt(2))*(x + sqrt(3)))
+    start = clock()
+    F = indefinite_integral(f, x)
+    assert clock() - start < 20
+    assert not is_unevaluated(F) and not F.has(I, RootSum) and len(F.atoms(Log)) == 3
+    _checked_derivative(F, f)
+    # 43 s: Cardano's formulas for the roots of an irreducible cubic; the sum over the poles
+    f = 1/(x**3 + sqrt(2)*x + 1)
+    start = clock()
+    F = indefinite_integral(f, x)
+    assert clock() - start < 10
+    assert isinstance(F, RootSum)
+    _checked_derivative(F, f)
+    # a power of it, another factor beside it, a polynomial part, a quartic, degree 5 (not found before)
+    for f in (1/(x**3 + sqrt(2)*x + 1)**2, 1/((x - sqrt(2))*(x**3 + sqrt(3)*x + 1)), x**5/(x**3 + sqrt(2)*x + 1),
+              x/(x**4 + sqrt(2)*x + 1), (x**2 + 1)/(x**5 + sqrt(2)*x + 1)):
+        F = indefinite_integral(f, x)
+        assert F.has(RootSum), f
+        _checked_derivative(F, f)
+    # the polynomials in (x - s)**k keep their radicals; the terms of the numerator are taken one by one
+    # ((x + 1)/(x**4 + sqrt(2)*x**2 + 1) was left unevaluated after 110 s)
+    for f in (1/(x**3 + sqrt(2)), 1/((x - 1)**3 + sqrt(2)), (x + 1)/(x**4 + sqrt(2)*x**2 + 1)):
+        F = indefinite_integral(f, x)
+        assert not is_unevaluated(F) and not F.has(RootSum), f
+        _checked_derivative(F, f)

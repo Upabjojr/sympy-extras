@@ -350,6 +350,56 @@ def _pinned_to_others(expr: Expr, facts: Facts, x: Symbol, dependency: Expr,
     return None
 
 
+def _pinned_together(expr: Expr, facts: Facts, x: Symbol,
+                     dependencies: list[Expr]) -> Optional[tuple[Expr, dict[Basic, Basic]]]:
+    """:func:`_pinned` for several dependencies at once, linear in the
+    parameters: each one which the previous substitutions do not decide
+    gives one of its symbols, ``a = 1 - q`` for ``a < 1`` and then ``b =
+    -q - r`` for ``a - b > 1``, with the positive dummies ``q = 1 - a`` and
+    ``r = a - b - 1``. (With the last one alone, ``a = b + 1 + r``, the
+    sign of ``a - 1`` was not known any more, and the limit of ``gamma(x +
+    a)/gamma(x) - x**a - x**b`` stayed unevaluated under ``a - b > 1``.)
+    ``None`` when a sign is not decided or no symbol can be written so."""
+    back: dict[Basic, Basic] = {}
+    rules: list[dict[Basic, Basic]] = []
+
+    def written(e: Expr) -> Expr:
+        for rule in rules:
+            e = _replaced(e, rule)
+        return e
+
+    for number, dependency in enumerate(dependencies):
+        sign = _decide_sign(dependency, facts)
+        if sign is None:
+            return None
+        current = written(dependency).expand()
+        if (sign == 1 and current.is_positive is True) or (sign == -1 and current.is_negative is True) \
+                or (sign == 0 and current == 0):
+            continue
+        if x in current.free_symbols:
+            return None
+        q = Dummy('q%d' % number, positive=True)
+        # (the parameters first: a dummy is to stay positive)
+        for symbol in sorted(current.free_symbols, key=lambda s: (s in back, s.name)):
+            slope = current.diff(symbol)
+            if not isinstance(slope, Rational) or slope == 0:
+                continue
+            value = (symbol - current/slope).expand()
+            above = (sign == 1) == (slope > 0)
+            if sign != 0:
+                value = value + q if above else value - q
+            if symbol in value.free_symbols or symbol in back and value.is_positive is not True:
+                continue
+            rules.append({symbol: value})
+            if sign != 0:
+                back[q] = (dependency/slope if above else -dependency/slope).expand()
+            break
+        else:
+            return None
+    rest, others = _abstract(written(expr), facts, x)
+    return rest, {**others, **back}
+
+
 def _on_the_equations(expr: Expr, x: Symbol, facts: Facts) -> Expr:
     """``expr`` with a parameter written with the others where the facts
     (the case "the sign of ``a + b - 1`` is 0" of a split) have an
@@ -376,21 +426,27 @@ def _pinned_value(engine: Engine, expr: Expr, x: Symbol, facts: Facts,
     (``None``) the dependency is the one whose sign cases are to be made:
     the given one when the facts do not decide it, or the next one the
     engine asked for with the first decided (the sign of ``a - 1/2`` after
-    that of ``a - 1``, at most twice); ``None`` for it when the engine
-    fails otherwise."""
+    that of ``a - 1``, at most four times); ``None`` for it when the
+    engine fails otherwise. When the engine asks again for a sign which an
+    earlier substitution said, all of them are written together
+    (:func:`_pinned_together`)."""
     asked = [dependency]
-    for _ in range(3):
-        pinned = _pinned(expr, facts, x, asked[-1])
+    together = False
+    for _ in range(5):
+        pinned = _pinned_together(expr, facts, x, asked) if together else _pinned(expr, facts, x, asked[-1])
         if pinned is None:
-            return None, asked[-1]
+            return None, None if together and _decide_sign(asked[-1], facts) is not None else asked[-1]
         abstracted, back = pinned
         try:
             return (engine(abstracted, x), back), asked[-1]
         except NotImplementedError as error:
             following = _dependency(str(error), back, facts)
-            if following is None or following in asked:
+            if following is None or together and following in asked:
                 return None, None
-            asked.append(following)
+            if following in asked:
+                together = True
+            else:
+                asked.append(following)
         except (ValueError, TypeError, PoleError):
             return None, None
     return None, None
@@ -1151,10 +1207,12 @@ def _piecewise(pieces: list[tuple[Expr, Boolean]]) -> Expr:
             ordered = value not in _EXCLUSIVE
             previous: list[Boolean] = []
             for pair in value.args:
-                exclusive = and_(condition, pair.cond, *[not_(p) for p in previous])
+                # (the last condition is written true when it is the rest of the others: taken alone it was the
+                # whole case, and the limit of gamma(x + a)/gamma(x) - x**a - x**b at a = 3, b = 1 was 0, not oo)
+                said = previous if ordered or isinstance(pair.cond, BooleanTrue) else []
+                exclusive = and_(condition, pair.cond, *[not_(p) for p in said])
                 flat.append((pair.expr, exclusive))
-                if ordered:
-                    previous.append(pair.cond)
+                previous.append(pair.cond)
         else:
             flat.append((value, condition))
     merged: list[tuple[Expr, list[Boolean]]] = []

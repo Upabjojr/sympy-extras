@@ -10,6 +10,34 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- Limits: **differences of powers with a symbolic exponent**, case by case
+  on the exponent: `(x + 1)**p - x**p` at `oo` for `p > 0` is
+  `Piecewise((oo, p > 1), (1, Eq(p, 1)), (0, p < 1))`, and so are `(x +
+  a)**p - (x + b)**p` and `gamma(x + a)/gamma(x) - x**a - x**b` for `a - b >
+  1`; they were unevaluated.
+
+- `integrals.indefinite.integrate`: **rational functions with radicals in
+  the coefficients** over the number field of all the radicals of the
+  denominator (`1/((x**2 - 2)*(x - sqrt(2))*(x + sqrt(3)))` in 1 s instead of
+  64 s), and as a `RootSum` where the roots would need the formulas of
+  Cardano or Ferrari (`1/(x**3 + sqrt(2)*x + 1)`, at once instead of 43 s in
+  nested radicals; its definite integral over `(0, 1)` was unevaluated).
+
+- `assumptions.solve.solve` over the reals: **inequalities in `tan`, `cot`,
+  `sec`, `csc` and quotients** of a linear argument and plain numbers
+  (`tan(x) > 2` is a condition on `Mod(x, pi)`), which only those with a
+  parameter were; with `&` and `|` too.
+
+- `integrals.definite.definite_integral`: a product of an exponential and an
+  algebraic function of one sign whose exponent tends to `oo` at a point of
+  the range is `oo` or `-oo` at once (`exp(-1/x**2 + 2/x**3)` over `(0, 1)`,
+  `exp(-a**2/x)` over `(-1, 1)` for `a != 0`, and 2 at `a = 0`), and a sum of
+  binomial differentials and a rational function is integrated term by term
+  (`x + 3 - sqrt(x**4 + 2*x)/x`). `integrals.regions.integrate_by_ranges`
+  does not try the other orders of the variables for an integrand which is
+  not integrable for this reason (`exp(-x**2/y)` over the unit disc: 3 s
+  instead of 76 s, unevaluated as before).
+
 - `assumptions.solve.solve`: **systems of inequalities which are not
   polynomial** (they were a `NotImplementedError`), over the integers or the
   reals, when every unknown but one is bounded by functions of the others:

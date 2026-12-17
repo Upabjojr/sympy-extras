@@ -244,6 +244,7 @@ from sympy_extras.functions.elementary.integers import Ceiling, Floor
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Cos, Sin, Tan, acos, cos
 from sympy_extras.functions.special.gamma_functions import gamma
+from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.polys.cad.indexedroot import real_root
 from sympy_extras.polys.cad.lifting import CAD, CADCell, cylindrical_algebraic_decomposition
 from sympy_extras.polys.cad.qe import _compile, _Compiled
@@ -860,7 +861,11 @@ def _iterated(integrand: Expr, variables: Sequence[Symbol], stack: _Stack,
 def _unwieldy(value: Expr) -> bool:
     """Whether ``value`` has logarithms of radicals or more than a few
     dozen operations, the marks of an antiderivative taken along a
-    complex branch."""
+    complex branch. A value in hypergeometric functions is as long in any
+    form of its integrand.
+    """
+    if value.has(Hyper):
+        return False
     return _ops(value) > 40 or any(node.args[0].has(Pow) for node in value.atoms(Log))
 
 
@@ -2029,6 +2034,12 @@ def integrate_by_ranges(integrand: ExprLike, condition: BooleanLike,
     solved = _solved_bounds(f, formula, names, extra, inner)
     if solved is not None:
         return solved
+    if integrator is None and _diverges_exponentially(f, formula, names, extra):
+        # no order of the variables has a value (the bug: exp(-x**2/y)
+        # over the unit disc spent the time limit twice more on the order
+        # whose inner integral is an error function with the same growth
+        # at y = 0)
+        return node
     for order in _other_orders(names):
         # a bound with no explicit form in the last variable (a root of
         # x**3 + x*y - 1 in x) may be explicit in another (y = (1 - x**3)/x)
@@ -2122,6 +2133,33 @@ def _decomposed(f: Expr, formula: Boolean, names: Sequence[Symbol], assumptions:
                 value = refined
         values[base] = values[base] + value if base in values else value
     return _cases(values, cad, m, assumptions)
+
+
+def _diverges_exponentially(f: Expr, formula: Boolean, names: Sequence[Symbol], assumptions: list[Boolean]) -> bool:
+    """Whether ``f`` is not absolutely integrable over the region because
+    on some cell of the decomposition it grows like ``exp(c/h**k)`` with
+    ``c > 0`` along the last variable, at almost every point of the others
+    (Fubini: ``exp(-x**2/y)`` at ``y = 0`` from below). Regions with
+    parameters, of which some cases may have a value, are left out."""
+    from .definite import _Integrator
+    if not f.has(Exp) or formula.free_symbols - set(names):
+        return False
+    decomposition = _decomposition(formula, list(names))
+    if decomposition is None:
+        return False
+    compiled, cad = decomposition
+    for cell in cad.cells:
+        if not compiled(cell.signs) or any(i % 2 == 0 for i in cell.index):
+            continue
+        stack = _stack(cell, cad, 1)
+        if stack is None:
+            continue
+        outer = list(assumptions)
+        for name, (lower, upper) in zip(names[:-1], stack.bounds):
+            outer += [name > lower, name < upper]
+        if _Integrator(outer).diverges_exponentially(f, names[-1], *stack.bounds[-1]):
+            return True
+    return False
 
 
 def _cases(values: dict[CADCell, Expr], cad: CAD, m: int, assumptions: list[Boolean]) -> Expr:

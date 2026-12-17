@@ -173,7 +173,7 @@ from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Integers, Inter
 from sympy_extras.settings import configure, settings
 from sympy_extras.simplify.fu import TR8, TR9
 from sympy_extras.simplify.powsimp import powdenest
-from sympy_extras.simplify.simplify import nsimplify
+from sympy_extras.simplify.simplify import nsimplify, simplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
 from .antiderivative import at_fixed_parameters, real_candidates, singularities
@@ -5576,6 +5576,9 @@ class _Integrator:
                 found = self.integrate(folded, u, S.Zero, S.One, depth, fallback, mapped)
                 if found is not None:
                     return found
+        found = self._exponential_divergence(f, x, a, b)
+        if found is not None:
+            return found
         singular, found = self._split_singularities(f, x, a, b, depth)
         if singular and depth == 0 and (self.finite_part or self.principal_value) \
                 and (found is None or found.value.has(oo, -oo, zoo)):
@@ -5632,6 +5635,8 @@ class _Integrator:
         # spent 15 s where the mapped range had the value
         rational = bool(f.is_rational_function(x))
         strategies += [self._residues] if rational else []
+        if not mapped:
+            strategies.append(self._binomial_terms)
         strategies += [self._mapped, self._inversion]
         strategies += [] if rational or self._residues in strategies else [self._residues]
         strategies += [self._contours, self._algebraic]
@@ -7191,6 +7196,82 @@ class _Integrator:
             return None
         return ConditionalValue(verdicts[0])
 
+    def _exponential_divergence(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[ConditionalValue]:
+        """The infinity of the product of an exponential and an algebraic
+        function which keeps one sign on the range, where the exponent
+        tends to ``oo`` at a finite end of it or at a singularity inside,
+        ``exp(-c/x)`` over ``(-1, 1)`` for ``c > 0``. For ``c >= 0`` the
+        condition is ``Ne(c, 0)`` (the bug: the antiderivative of
+        ``exp(-x**2/y)`` in exponential integrals and its limits spent the
+        time limit on an integral with no value)."""
+        if self.finite_part or self.regularize or not f.has(Exp):
+            return None
+        for point, side in self._approaches(f, x, a, b):
+            growth = self.exponential_growth(f, x, point, side)
+            if growth is None:
+                continue
+            exponent, coefficient, rest = growth
+            inside = _with(self.assumptions, [x > a, x < b])
+            if any(ask(element(part, Reals), inside) is not True for part in exponent.as_numer_denom()):
+                return None
+            for unit in (S.One, S.NegativeOne):
+                if ask(unit * rest >= 0, inside) is not True:
+                    continue
+                if self.ask(coefficient > 0) is True:
+                    return ConditionalValue(unit * oo)
+                # the isolated values of the parameters where c is 0 are
+                # for the special values of the caller
+                self.cases_found = True
+                return ConditionalValue(unit * oo, ne(coefficient, 0))
+        return None
+
+    def _approaches(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> list[tuple[Expr, str]]:
+        """The ends of the range and the singularities of ``f`` inside,
+        each with the sides from which the range reaches them."""
+        placed = self._singular_placement(f, x, a, b)
+        inside = [] if placed is None else placed[0]
+        return [(a, '+'), (b, '-')] + [(point, side) for point in inside for side in '-+']
+
+    def exponential_growth(self, f: Expr, x: Symbol, end: Expr, side: str) -> Optional[tuple[Expr, Expr, Expr]]:
+        """For ``f = g*exp(u)`` with ``u`` rational in ``x`` and ``g`` a
+        product of rational powers of polynomials in ``x``, ``u``, the
+        coefficient ``c`` of its pole ``c/h**k`` at the finite
+        point ``end`` (``h`` the distance to it on the ``side``) and
+        ``g``, when ``c >= 0`` is known and ``c`` is not zero: where ``c >
+        0``, ``Abs(f)`` grows faster than every power of ``1/h`` and is
+        not integrable there. ``None`` otherwise."""
+        if end in (-oo, oo):
+            return None
+        factors = Mul.make_args(_combined_exponentials(f, x))
+        exponentials = [e for e in factors if isinstance(e, Exp) and e.has(x)]
+        others = [e for e in factors if e not in exponentials]
+        if len(exponentials) != 1:
+            return None
+        exponent = as_expr(exponentials[0].args[0])
+        if not exponent.is_rational_function(x):
+            return None
+        for part in others:
+            base = part.base if isinstance(part, Pow) and isinstance(part.exp, Rational) else part
+            if not base.is_polynomial(x):
+                return None
+        h = _fresh('h', positive=True)
+        numerator, denominator = together(_subs(exponent, x, end + h if side == '+' else end - h)).as_numer_denom()
+        above, below = _lowest_term(numerator, h), _lowest_term(denominator, h)
+        if above is None or below is None or above[1] >= below[1]:
+            return None
+        coefficient = above[0] / below[0]
+        if self.ask(coefficient >= 0) is not True or self.ask(eq(coefficient, 0)) is True:
+            return None
+        return together(exponent), coefficient, Mul(*others)
+
+    def diverges_exponentially(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
+        """Whether ``f`` is not absolutely integrable over ``(a, b)``
+        except at isolated values of its parameters, since it grows like
+        ``exp(c/h**k)`` at an end of the range or at a singularity inside
+        (:meth:`exponential_growth`)."""
+        return f.has(Exp) and any(self.exponential_growth(f, x, point, side) is not None
+                                  for point, side in self._approaches(f, x, a, b))
+
     def _divergence_at(self, f: Expr, x: Symbol, end: Expr, side: str) -> Optional[Expr]:
         """The signed infinity the integral of ``f`` diverges to at ``end``
         by its leading term there, ``None`` for an integrable end or an
@@ -7278,6 +7359,40 @@ class _Integrator:
                 total = total.add(piece)
             return self._finish(total)
         return self._under_budget(compute)
+
+    def _binomial_terms(self, f: Expr, x: Symbol, a: Expr, b: Expr, depth: int) -> Optional[ConditionalValue]:
+        """A sum, or a product which expands to one, of binomial
+        differentials with non-elementary integrals
+        (:meth:`_binomial_differential`) and a rational function, the
+        parts integrated separately, before the range is mapped to ``(0,
+        1)``, which hides the binomials: ``x + 3 - sqrt(x**4 + 2*x)/x``
+        over ``(-3, -3/2)`` spent the whole time limit on its mapped form
+        and stayed unevaluated. The value is kept only when every part is
+        finite."""
+        from .algebraic import binomial_exponents, chebyshev_elementary
+        if f.free_symbols != {x}:
+            return None
+        terms = Add.make_args(f)
+        if not all(t.is_rational_function(x) or binomial_exponents(t, x) is not None for t in terms):
+            terms = Add.make_args(expand(f))
+        binomials = [t for t in terms if not t.is_rational_function(x)]
+        if len(terms) < 2 or not binomials:
+            return None
+        for t in binomials:
+            binomial = binomial_exponents(t, x)
+            if binomial is None or chebyshev_elementary(binomial):
+                return None
+        rational = Add(*(t for t in terms if t.is_rational_function(x)))
+        total = self.integrate(rational, x, a, b, depth + 1, False)
+        for t in binomials:
+            if total is None or not total.value.is_finite:
+                return None
+            constant, rest = t.as_independent(x, as_Add=False)
+            found = self._binomial_differential(rest, x, a, b, depth)
+            total = None if found is None else total.add(found.scaled(constant))
+        if total is None or total.value.has(oo, -oo, zoo, nan):
+            return None
+        return self._finish(total)
 
     def _late_antiderivative(self, f: Expr, x: Symbol, a: Expr, b: Expr,
                              depth: int) -> Optional[ConditionalValue]:
@@ -8376,6 +8491,29 @@ def _zeta_about_one(e: Expr, s: Symbol) -> Expr:
     for n in range(3):
         expansion = expansion + Integer(-1)**n * stieltjes(Integer(n)) * (s - 1)**n / factorial(Integer(n))
     return as_expr(e.replace(lambda node: isinstance(node, Zeta) and node.args == (s,), lambda node: expansion))
+
+
+def _lowest_term(p: Expr, h: Symbol) -> Optional[tuple[Expr, int]]:
+    """The coefficient and the exponent of the lowest power of ``h`` in
+    the polynomial ``p`` whose coefficient is not identically zero;
+    ``None`` for a coefficient not recognised as zero or not zero."""
+    expanded = expand(p)
+    coefficients: dict[int, Expr] = {}
+    for term in Add.make_args(expanded):
+        coefficient, power = term.as_independent(h, as_Add=False)
+        base, exponent = (h, S.Zero) if power == 1 else power.as_base_exp()
+        if base != h or not isinstance(exponent, Integer):
+            return None
+        k = int(exponent)
+        coefficients[k] = coefficients.get(k, S.Zero) + coefficient
+    for k in sorted(coefficients):
+        coefficient = simplify(coefficients[k])
+        if coefficient == 0:
+            continue
+        if coefficient.is_number and coefficient.is_zero is not False:
+            return None
+        return coefficient, k
+    return None
 
 
 def _finite_at(f: Expr, x: Symbol, point: Expr) -> bool:

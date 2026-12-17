@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import mpmath
 
+from sympy_extras._timeout import clock
 from sympy_extras.core import Integer, Rational, I, Symbol, oo, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.evalf import numeric_value, to_float
@@ -19,7 +20,7 @@ from sympy_extras.integrals.definite import (DefiniteIntegrator, _coefficients, 
                                              _singular_points, conditional_integral, definite_integral,
                                              verify_numerically)
 from sympy_extras.integrals.integral import Integral, is_unevaluated
-from sympy_extras.settings import configure
+from sympy_extras.settings import configure, settings
 
 x, k, c, y = Symbol('x'), Symbol('k'), Symbol('c'), Symbol('y')
 a = Symbol('a', positive=True)
@@ -347,3 +348,50 @@ def test_one_form_of_a_square_root_for_all_the_parameters() -> None:
     assert not inside._has_one_radical_form(sqrt(y**2 - x**2), y, x, Integer(1))
     assert not inside._has_one_radical_form(sqrt(1 - y**2), y, a, edge)
     assert not inside._has_one_radical_form(sqrt(1 - y**2)/(y + 2), y, Integer(0), edge)
+
+
+def test_exponential_growth_at_a_singularity() -> None:
+    # exp(c/h) with c > 0 is not integrable at h = 0 and the integrand is positive: the integral is oo, at once
+    x, a = Symbol('x'), Symbol('a')
+    edge = sqrt(1 - a**2)
+    start = clock()
+    assert definite_integral(exp(-1/x), (x, -1, 1)) == oo
+    assert definite_integral(exp(1/x**2), (x, 0, oo)) == oo
+    assert definite_integral(-x*exp(1/x), (x, 0, 1)) == -oo
+    assert definite_integral(exp(-1/(x*(x - 1))), (x, 0, 1)) == oo
+    # the pole of the exponent at 2 is removable, the one at -2 is not
+    assert definite_integral(exp((x - 2)/(x**2 - 4)), (x, -2, 3)) == oo
+    assert definite_integral(exp(a/x), (x, 0, 1), a > 0) == oo
+    # the exponent vanishes at a = 0, where the integral is the length of the range
+    found = definite_integral(exp(-a**2/x), (x, -1, 1), and_(a > -1, a < 1))
+    assert found.subs(a, 0) == 2 and found.subs(a, Rational(1, 2)) == oo and found.subs(a, Rational(-1, 3)) == oo
+    # (the bug: 23 s in the antiderivative and its limits, and no value)
+    found = definite_integral(exp(-a**2/x), (x, -edge, edge), and_(a > -1, a < 1))
+    assert found.subs(a, Rational(1, 2)) == oo
+    assert clock() - start < 15*settings.time_scale
+    # from the other side it is integrable, and an oscillating integrand has no sign
+    reference = float(mpmath.quad(lambda t: mpmath.exp(-1/t), [0, 1]))
+    assert abs(_number(definite_integral(exp(-1/x), (x, 0, 1))) - reference) < 1e-12
+    integrator = _Integrator(None)
+    assert integrator._exponential_divergence(exp(1/x**2 + I/x), x, Integer(0), Integer(1)) is None
+    assert integrator._exponential_divergence((x - Rational(1, 2))*exp(1/x), x, Integer(0), Integer(1)) is None
+    assert integrator._exponential_divergence(exp(a/x), x, Integer(0), Integer(1)) is None
+    assert not integrator.diverges_exponentially(exp(-1/x), x, Integer(0), Integer(1))
+
+
+def test_binomial_differentials_in_a_sum() -> None:
+    # the bug: the range mapped to (0, 1) hid the binomials, and the integrals spent the time limit unevaluated
+    x = Symbol('x')
+    end = -sqrt(129)/12 - Rational(3, 4)
+    cases = [(x + 3 - sqrt(x**4 + 2*x)/x, Integer(-3), end, lambda t: t + 3 - mpmath.sqrt(t**4 + 2*t)/t),
+             (x + sqrt(x**3 - 2), Integer(0), Integer(2), lambda t: t + mpmath.sqrt(mpmath.mpc(t**3 - 2))),
+             (x*(1 + sqrt(x**7 + 1)), Integer(0), Integer(1), lambda t: t*(1 + mpmath.sqrt(t**7 + 1))),
+             (1/(x + 3) + sqrt(x**5 + 1), Integer(-1), Integer(3), lambda t: 1/(t + 3) + mpmath.sqrt(t**5 + 1))]
+    for f, a, b, g in cases:
+        found = definite_integral(f, (x, a, b))
+        assert not is_unevaluated(found)
+        ends = [mpmath.mpf(_number(a).real), mpmath.mpf(_number(b).real)]
+        cuts = [mpmath.cbrt(2)] if ends[0] < mpmath.cbrt(2) < ends[1] else []
+        assert abs(_number(found) - complex(mpmath.quad(g, [ends[0], *cuts, ends[1]]))) < 1e-9
+    # nothing is claimed across a pole of the rational part
+    assert is_unevaluated(definite_integral(sqrt(x**4 + 2) + 1/(x + 1), (x, -3, 0)))
