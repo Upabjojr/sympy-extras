@@ -1737,6 +1737,36 @@ def _rewrite(e: Expr, rewrite: Rewrite) -> Expr:
     return e
 
 
+def _value_at_one(e: Expr, z: Symbol) -> Optional[Expr]:
+    """The value at ``z = 1`` of a closed form with logarithms which are
+    infinite there, by its limit (Abel's theorem); ``None`` without such
+    terms, or where the limit is infinite or not found. The substitution
+    cancels ``log(1 - sqrt(z))`` with ``log(1 - z)``, whose difference
+    tends to ``-log(2)``, or gives ``nan``."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.elementary.complexes import unpolarify
+    from sympy_extras.functions.elementary.exponential import ExpPolar, Log, exp
+    from sympy_extras.functions.elementary.hyperbolic import Atanh
+    singular = False
+    for node in e.atoms(Log, Atanh):
+        if isinstance(node, (Log, Atanh)):
+            there = _expr(unpolarify(_expr(node.args[0])).subs(z, ONE))
+            singular = singular or (there.is_zero is True if isinstance(node, Log) else there in (ONE, Integer(-1)))
+    if not singular:
+        return None
+    distance = Dummy('distance', positive=True)
+    # (a polar number which is a term of a sum: log(1 - exp_polar(2*I*pi/3)*z**(1/3)), kept by unpolarify)
+    ordinary = _expr(e.subs(z, 1 - distance)._xreplace_evaluated(
+        {node: exp(node.args[0]) for node in e.atoms(ExpPolar) if isinstance(node, ExpPolar) and not node.has(z)}))
+    value = attempt(lambda: limit(ordinary, distance, ZERO, '+'), 10, native=True)
+    if value is None or value.has(Limit, NaN, AccumBounds, distance) or value.is_finite is False:
+        return None
+    return value
+
+
 _z0 = Dummy('z0')
 
 
@@ -1777,6 +1807,10 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
             entire = Ei(z0) - log(z0)
             B = ExprMatrix(B.rows, B.cols, [Ei(z0) - log(abs_(z)) if b == entire else b for b in B])
         r = _closed_form(C, B) * premult
+        if unpolarify(z) == 1 and (len(func.ap) == len(func.bq) + 1):
+            at_one = _value_at_one(_rewrite(r, rewrite), z0)
+            if at_one is not None:
+                return at_one
         res = _expr(r.subs(z0, z))
         return _rewrite(res, rewrite)
 

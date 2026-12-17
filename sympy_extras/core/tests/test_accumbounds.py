@@ -189,3 +189,13 @@ def test_zoo_times_bounds_times_a_factor() -> None:
     assert mul(Q, AccumBounds(0, 1), oo) == mul(oo, Q, AccumBounds(0, 1)) == Mul(AccumBounds(0, oo), Q)
     assert mul(2, unit, Q, 3) == Mul(AccumBounds(-6, 6), Q)
     assert mul(0, unit, Q) == Integer(0)
+
+
+def test_bounds_plus_zoo() -> None:
+    # RecursionError, so that limit(sin(1/(x - 1/2)) - 1/floor(x + 1/3), x, 1/2) raised it (SymPy: the sum)
+    from sympy_extras.core import Symbol, zoo
+    from sympy_extras.core.accumbounds import AccumBounds
+    y = Symbol('y')
+    assert str(AccumBounds(-1, 1) + zoo) == 'AccumBounds(-1, 1) + zoo'
+    assert str(AccumBounds(-1, 1) + zoo + y) in ('y + AccumBounds(-1, 1) + zoo', 'AccumBounds(-1, 1) + zoo + y')
+    assert (zoo + AccumBounds(-1, 1) + 3).has(zoo)

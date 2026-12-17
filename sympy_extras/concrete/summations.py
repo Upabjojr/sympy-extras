@@ -618,8 +618,21 @@ def _numerically_different(u: Expr, v: Expr) -> bool:
     return False
 
 
-# PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
 def eval_sum_hyper(f: Expr, limits: Limits) -> Optional[Expr]:
+    """The sum of a hypergeometric term by :func:`_hyperexpanded_sum`,
+    checked (:mod:`sympy_extras.concrete._sum_checks`): SymPy's is ``nan``
+    for ``Sum(1/((k + 1/2)*(k + 2)), (k, 0, oo))``."""
+    from ._sum_checks import checked_closed_form
+    i, a, b = limits
+    if f.is_hypergeometric(i) is False or isinstance(b - a, Integer):
+        return None
+    if isinstance(a, NegativeInfinity):
+        return _hyperexpanded_sum(f, limits)
+    return checked_closed_form(f, i, a, b, _hyperexpanded_sum(f, limits))
+
+
+# PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
+def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     """An infinite (or symbolic) sum of a hypergeometric term by
     hyperexpand, as a ``Piecewise`` on the condition of convergence."""
     from sympy_extras.core.logic import and_, false

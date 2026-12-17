@@ -4160,6 +4160,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **Hypergeometric functions at 1 with cancelled logarithms**:
+  `Sum(1/((k + 1/2)**2*(k + 3)), (k, 0, oo)).doit()` was `-6/25 -
+  4*log(2)/25 + pi**2/5 = 1.623`; it is `-6/25 - 8*log(2)/25 + pi**2/5 =
+  1.512`. `hyperexpand` cancelled `log(1 - sqrt(z))` with `log(1 - z)` at
+  `z = 1` (SymPy does too), or gave `nan`; it takes the limit now.
+- **Series with oscillating ratios**: `sum_convergence` goes on to the next
+  test when the ratio, the root or the growth exponent has bounds around 1.
+- **`AccumBounds(-1, 1) + zoo`** raised a `RecursionError`.
+- **Sums of rational functions and alternating squares of binomials**:
+  `Sum(1/((k + 1/2)*(k + 2)), (k, 0, oo)).doit()` was `nan` (is `2/3 +
+  4*log(2)/3`), other such sums had `log(1 - exp_polar(4*I*pi/3))`, which
+  has no numerical value, and finite ones `lerchphi(1, 1, n + 3)`, which
+  is infinite: they are summed by partial fractions, with polygamma
+  functions and harmonic numbers. `Sum((-1)**k*binomial(n, k)**2, (k, 0,
+  n))` was `gamma(1 - n/2)/(gamma(1 - n)*gamma(n/2 + 1))`, undefined for
+  every even `n`; it is `cos(pi*n/2)*gamma(n + 1)/gamma(n/2 + 1)**2`.
+  The closed form of a finite sum is compared with the sum at `n = 2, 3,
+  4, 5` and not returned where it is another number or none.
+  `Sum(binomial(n, k)*z**k*b**(n - k), (k, 0, n))` is `(b + z)**n`.
 - **Limits on branch cuts, at poles of the polygamma functions and of
   `loggamma`** (found by a random comparison of `limit` with values near
   the point). A function was replaced by its value on its cut, the limit

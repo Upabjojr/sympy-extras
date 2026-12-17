@@ -617,11 +617,14 @@ def _with_bounds(stack: list[Expr]) -> Expr:
                 coeff = coeff.number_add(o)
             elif isinstance(coeff, AccumBounds):
                 coeff = ab_add(coeff, o)
-        elif isinstance(o, AccumBounds):
+        elif isinstance(o, AccumBounds) and not isinstance(coeff, Add):
             coeff = ab_add(o, coeff)
         else:
             others.append(o)
     rest = add(*others)
+    if isinstance(coeff, Add):
+        # bounds + zoo, which ab_add leaves as it is (add called this function again without end)
+        return Add(*coeff._args, *(() if rest == 0 else rest._args if isinstance(rest, Add) else (rest,)))
     if not isinstance(coeff, AccumBounds):
         return add(coeff, rest)
     if isinstance(rest, Integer) and rest.p == 0:

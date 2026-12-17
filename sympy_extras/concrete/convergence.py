@@ -239,6 +239,10 @@ def _compare_with_one(value: Expr, ctx: _Context, above: Condition, below: Condi
     is a single parameter."""
     if _is_infinite(value):
         return above if isinstance(value, Infinity) else below
+    if isinstance(value, AccumBounds):
+        if (value.max - 1).is_negative is True:
+            return below
+        return above if (value.min - 1).is_positive is True else boundary(ctx)
     if not value.free_symbols:
         s = certified_sign(value - 1)
         if s is None:
@@ -611,9 +615,15 @@ def _ratio(term: Expr, ctx: _Context, inverse: bool = False) -> Expr:
     return _clean(ratio, ctx.n)
 
 
+def _undecided_bounds(r: Expr) -> bool:
+    """Whether ``r`` is bounds with 1 among them: the ratios of ``sin(n)``
+    are in ``AccumBounds(0, oo)`` and decide nothing."""
+    return isinstance(r, AccumBounds) and (r.max - 1).is_negative is not True and (r.min - 1).is_positive is not True
+
+
 def _ratio_test(term: Expr, ctx: _Context) -> Condition:
     r = _limit(_ratio(term, ctx), ctx, clean=False)
-    if r is None:
+    if r is None or _undecided_bounds(r):
         return _root_test(term, ctx)
 
     def boundary(ctx_: _Context) -> Condition:
@@ -633,7 +643,7 @@ def _ratio_test(term: Expr, ctx: _Context) -> Condition:
 def _root_test(term: Expr, ctx: _Context) -> Condition:
     root = abs_(term)**(1/ctx.n)
     c = _limit(root, ctx)
-    if c is None:
+    if c is None or _undecided_bounds(c):
         return _power_comparison(term, ctx)
 
     def verdict(value: Expr, ctx_: _Context) -> Condition:
