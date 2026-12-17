@@ -25,6 +25,7 @@ from typing import Optional
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value
@@ -145,7 +146,7 @@ def _candidates(e: Expr, z: Symbol) -> list[Expr]:
 
 def _number(e: Expr) -> Optional[mpmath.mpc]:
     # (the precision is set here too: some functions of mpmath round their value to the one in use)
-    with mpmath.workprec(_PREC):
+    with working_precision(_PREC):
         try:
             value = numeric_value(e, _PREC)
         except (ValueError, ZeroDivisionError, OverflowError, NotImplementedError, TypeError):
@@ -210,7 +211,7 @@ def _value_at_cut(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[E
         if there is None:
             return None
         near.append(there)
-    with mpmath.workprec(_PREC):
+    with working_precision(_PREC):
         def tends_to(target: mpmath.mpc) -> bool:
             first, second = abs(near[0] - target), abs(near[1] - target)
             return bool(second < mpmath.mpf(10)**-4*(1 + abs(target)) and (second < first/8 or second < 1e-30))
