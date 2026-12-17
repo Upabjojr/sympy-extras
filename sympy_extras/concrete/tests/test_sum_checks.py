@@ -10,6 +10,7 @@ from sympy_extras.core import Expr, I, Integer, Rational, Symbol, oo
 from sympy_extras.core.add import add
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import as_expr
+from sympy_extras.core.logic import true
 from sympy_extras.core.numbers import ComplexInfinity, NaN
 from sympy_extras.concrete._sum_checks import partial_fraction_sum
 from sympy_extras.concrete.expr_with_limits import Sum
@@ -364,3 +365,37 @@ def test_the_sum_of_two_poles_at_zero_of_its_denominator() -> None:
     z = Symbol('z')
     m = Symbol('n')
     _check_the_sum(1/((k + z)*(k + z + 2)), 0, m, z, [Integer(i) for i in range(-4, 3)], range(0, 4))
+
+
+def test_a_sum_of_terms_with_cases_of_their_own() -> None:
+    # z**k*(k + 1)*binomial(n, k) from 2 was nan at z = 0: the sum of two Piecewise with 1/z in their first branches,
+    # without a case for z = 0; with k**2 it was nan at z = -1 too, from every lower end
+    z = Symbol('z')
+    for m in (n, Symbol('n', integer=True), Symbol('n')):
+        for p in (k + 1, 2*k - 1, k**2 + k + 1, k**2 - k):
+            for low in (0, 2, 3):
+                _check_the_sum(z**k*p*binomial(m, k), low, m, z, [Integer(0), Integer(-1), Integer(1), half], range(0, 5))
+        _check_the_sum(z**k*(k**2 + k + 1), 2, m, z, [Integer(0), Integer(-1), Integer(1), half], range(1, 5))
+
+
+def test_the_empty_sum_is_not_under_the_closed_form() -> None:
+    # RisingFactorial(z + 1, n)/gamma(n + 1) is undefined at z = 0, n = -1
+    z = Symbol('z')
+    m = Symbol('n', integer=True)
+    _check_the_sum(binomial(m, k)*binomial(z, k), 0, m, z, [Integer(0), Integer(1), Integer(2), half], range(-1, 4))
+
+
+def test_no_conditions_for_a_nonnegative_limit() -> None:
+    # (n >= 2) | ((n < 2) & (Eq(n, 0) | (Abs(z) <= 1)) & ...), where n is 0 or 1
+    z = Symbol('z')
+    total = summation(z**k*binomial(n, k), (k, 2, n))
+    assert isinstance(total, Piecewise) and not total.has(abs_(z)) and total.args[-1].cond is true
+    assert not total.args[-1].expr.has(Sum)
+
+
+def test_numerical_value_of_a_closed_form_which_is_zero() -> None:
+    # -2*hyper((-3, -3/2), (-1/2,), -1)/3, exactly 0, had no numerical value
+    z = Symbol('z')
+    total = summation(binomial(n, k)/(k + z), (k, 0, n)).subs(n, 3).subs(z, Rational(-3, 2))
+    assert abs(_value(as_expr(total))) < 1e-30
+

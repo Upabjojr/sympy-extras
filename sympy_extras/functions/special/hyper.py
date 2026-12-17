@@ -105,6 +105,42 @@ def _numeric_list(parameters: Sequence[Expr], prec: int) -> Optional[list[mpmath
     return values
 
 
+#: the degree up to which a terminating series is summed exactly
+_EXACT_DEGREE = 1000
+
+
+def _exact_terminating_value(ap: Sequence[Expr], bq: Sequence[Expr], z: Expr) -> Optional[tuple[int, int]]:
+    """The numerator and the denominator of the polynomial ``hyper(ap, bq,
+    z)`` with rational parameters, an upper one ``-m`` (the least such
+    ``m``, up to a bound), and a rational argument; ``None`` for others,
+    and when a lower parameter is an integer from ``-m + 1`` to 0, where a
+    term is ``1/0`` (for one below, every term up to ``z**m`` is defined).
+
+    mpmath has no value where the terms cancel: ``hyper((-3, -3/2),
+    (-1/2,), -1)`` is exactly 0."""
+    upper = [a.as_fraction() for a in ap if isinstance(a, Rational)]
+    lower = [b.as_fraction() for b in bq if isinstance(b, Rational)]
+    if len(upper) != len(ap) or len(lower) != len(bq) or not isinstance(z, Rational):
+        return None
+    degrees = [-a.numerator for a in upper if a.denominator == 1 and a <= 0]
+    if not degrees or min(degrees) > _EXACT_DEGREE:
+        return None
+    degree = min(degrees)
+    if any(b.denominator == 1 and -degree < b <= 0 for b in lower):
+        return None
+    x = z.as_fraction()
+    numerator, denominator = 1, 1
+    for k in range(degree - 1, -1, -1):
+        # 1 + t_0*(1 + t_1*(1 + ...)), t_k the quotient of the terms k + 1 and k
+        p, q = x.numerator, x.denominator*(k + 1)
+        for a in upper:
+            p, q = p*(a.numerator + k*a.denominator), q*a.denominator
+        for b in lower:
+            p, q = p*b.denominator, q*(b.numerator + k*b.denominator)
+        numerator, denominator = denominator*q + p*numerator, denominator*q
+    return numerator, denominator
+
+
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries (the branch of an argument going to an infinity)
 def _asymptotic_nseries(name: str, parameters: Sequence[Expr], z: Expr, rebuild: Callable[[Expr], Expr],
                         x: Symbol, n: int, logx: Optional[Expr]) -> Expr:
@@ -1462,6 +1498,10 @@ class Hyper(Expr):
 
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
         from sympy_extras.core.evalf import numeric_value
+        exact = _exact_terminating_value(self._ap, self._bq, self._z)
+        if exact is not None:
+            with working_precision(prec):
+                return mpmath.mpc(mpmath.mpf(exact[0])/exact[1])
         ap, bq, z = _numeric_list(self._ap, prec), _numeric_list(self._bq, prec), numeric_value(self._z, prec)
         if ap is None or bq is None or z is None:
             return None

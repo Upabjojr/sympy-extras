@@ -194,10 +194,15 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import with_point_cases, with_pole_cases, with_range_condition
-        value = with_range_condition(_merge_point_cases(value), f, i, a, b)
+        from ._sum_checks import (joined_cases, with_cases_at_zero_powers, with_cases_below_a_bound, with_point_cases,
+                                  with_pole_cases, with_range_condition)
+        # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
+        value = joined_cases(_merge_point_cases(value), f, i, a, b)
+        value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
         value = with_pole_cases(value, f, i, a, b, special_values)
         value = with_point_cases(value, f, i, a, b, special_values)
+        if special_values:
+            value = with_cases_at_zero_powers(value, f, i, a, b)
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     if definite:

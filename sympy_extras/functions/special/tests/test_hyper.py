@@ -317,3 +317,36 @@ def test_constants_of_integer_excess_for_p_above_3() -> None:
             errors = [abs(_series_near_one(upper, lower, at) - number(as_expr(found.subs(w, at))))
                       for at in (R(1, 100), R(1, 1000))]
             assert errors[1] < errors[0]/40 and errors[1] < 1e-5, (upper, lower, errors)
+
+
+def test_terminating_series_are_summed_exactly() -> None:
+    # hyper((-3, -3/2), (-1/2,), -1) is exactly 0 and had no numerical value (mpmath: hypsum did not converge)
+    import random
+    from fractions import Fraction
+    from sympy_extras.core.evalf import numeric_value
+    half = Rational(1, 2)
+    for e in (hyper((-3, -3*half), (-half,), -1), -2*hyper((-3, -3*half), (-half,), -1)/3):
+        value = numeric_value(e, 60)
+        assert value is not None and abs(value) < 1e-15, e
+    rng = random.Random(5)
+
+    def rational() -> Fraction:
+        return Fraction(rng.randint(-9, 9), rng.randint(1, 4))
+    for _ in range(60):
+        degree = rng.randint(0, 9)
+        upper = [Fraction(-degree), rational()]
+        # (also -degree and below, where each of the terms is a number)
+        lower = [Fraction(-degree - rng.randint(0, 2)) if rng.random() < 0.4 else rational() + Fraction(1, 7)]
+        z = rational()
+        degree = min(-a.numerator for a in upper if a.denominator == 1 and a <= 0)
+        term, total = Fraction(1), Fraction(1)
+        for j in range(degree):
+            term *= (upper[0] + j)*(upper[1] + j)*z/((lower[0] + j)*(j + 1))
+            total += term
+        ap, bq = [[Rational(c.numerator, c.denominator) for c in p] for p in (upper, lower)]
+        value = numeric_value(Hyper(ap, bq, Rational(z.numerator, z.denominator)), 80)
+        expected = mpmath.mpf(total.numerator)/total.denominator
+        assert value is not None and abs(value - expected) <= 1e-13*(1 + abs(expected)), (upper, lower, z)
+    # a term 1/0: no finite value
+    undefined = numeric_value(Hyper([Integer(-3), half], [Integer(-2)], Integer(2)), 60)
+    assert undefined is None or not mpmath.isfinite(undefined)

@@ -67,7 +67,7 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
-from ._sum_checks import (sum_of_zero_powers, with_empty_sum_at_zero_powers, with_pole_cases, with_range_condition,
+from ._sum_checks import (sum_of_zero_powers, with_cases_at_zero_powers, with_pole_cases, with_range_condition,
                           zero_powers)
 from .expr_with_limits import Product, Sum
 from .gosper import hypersimp
@@ -816,9 +816,9 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
     result = _native_summation(f_, *limits, special_values=special_values)
     if result.has(Sum):
         result = _karr_on_sums(result, extensions, auto)
-        if special_values and len(limits) == 1 and not result.has(Sum):
+        if special_values and len(limits) == 1:
             # (n*z*(z + 1)**(n - 1), the sum of k*binomial(n, k)*z**k from 1 to n, was nan at n = 0, z = -1)
-            result = with_empty_sum_at_zero_powers(result, to_expr(limits[0][1]), to_expr(limits[0][2]))
+            result = with_cases_at_zero_powers(result, f_, limits[0][0], to_expr(limits[0][1]), to_expr(limits[0][2]))
     if not special_values:
         return result
     indices = [s[0] for s in limits]

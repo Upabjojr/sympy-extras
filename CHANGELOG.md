@@ -36,6 +36,17 @@ remove public functions. Breaking changes are listed here when they happen.
   n))` at `z = 0` is 1 under that condition for a plain symbol `n`, and 1
   for an `n` declared nonnegative.
 
+- `concrete.summations.summation`: the sum of a summand with several terms,
+  each summed by cases, is one `Piecewise` with the cases of the whole:
+  the sum of `z**k*(k + 1)*binomial(n, k)` from 2 to `n` was `nan` at `z =
+  0` (0), and with `k**2` at `z = -1` too. For a nonnegative integer `n`
+  the closed form has no condition on `n` and `Abs(z)` any more, the few
+  values of `n` where it does not hold are cases.
+
+- Terminating hypergeometric series with rational parameters and argument
+  are summed exactly by the numerical evaluation (up to degree 1000):
+  `hyper((-3, -3/2), (-1/2,), -1)`, which is 0, had no numerical value.
+
 - **Fixed, wrong results**: `Poly(x + p - q, x)` was `Poly(x, x)` for two
   dummies `p`, `q` of the same name; `Interval(LambertW(1), oo) &
   Interval.open(0, oo)` was the second interval (`LambertW` has its signs

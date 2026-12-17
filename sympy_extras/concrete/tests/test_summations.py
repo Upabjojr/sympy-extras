@@ -50,6 +50,9 @@ def same(ours: object, theirs: object) -> bool:
         mine, other = sympy.sympify(ours).subs(n, value), sympy.sympify(theirs).subs(n, value)
         if other.has(sympy.Sum) and not mine.has(sympy.Sum):
             other = other.doit()
+        if mine.has(sympy.Sum) and other.has(sympy.Sum):
+            # (one sum here for the sums of the terms there)
+            mine, other = mine.doit(), other.doit()
         if str(mine) != str(other) and not (value <= -2 and mine.has(sympy.Sum) and not other.has(sympy.Sum)):
             return False
     return True

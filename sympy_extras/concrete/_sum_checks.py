@@ -31,14 +31,15 @@ from typing import Optional
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
-from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, or_
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, or_
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_point_cases',
-           'with_empty_sum_at_zero_powers', 'with_range_condition', 'sum_of_zero_powers', 'zero_powers']
+           'with_cases_at_zero_powers', 'with_cases_below_a_bound', 'with_range_condition',
+           'joined_cases', 'sum_of_zero_powers', 'zero_powers']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
 _SMALL = (3, 4, 5, 2, 1, 0, -1, -2, -3, -4)
@@ -735,9 +736,15 @@ def _cases_at(term: Expr, i: Symbol, low: Expr, high: Expr, point: dict[Symbol, 
 def _last_of_the_empty_sum(a: Expr, b: Expr) -> Optional[tuple[Symbol, Expr]]:
     """The value of a symbol of ``b`` with ``b = a - 1``, allowed by its
     flags."""
+    return _last_of_the_sum(a, b, 0)
+
+
+def _last_of_the_sum(a: Expr, b: Expr, terms: int) -> Optional[tuple[Symbol, Expr]]:
+    """The value of a symbol of ``b`` with ``b = a - 1 + terms``, allowed
+    by its flags."""
     from sympy_extras.concrete.summations import _allowed_value
     from sympy_extras.core.sorting import default_sort_key
-    length = (b - a + 1).expand()
+    length = (b - a + 1 - terms).expand()
     for s in sorted((s for s in b.free_symbols if isinstance(s, Symbol)), key=default_sort_key):
         slope = length.diff(s)
         if not isinstance(slope, Rational) or slope == 0:
@@ -832,45 +839,222 @@ def with_range_condition(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, unde
                         else and_(condition, reached)) for e, condition in branches], (sum_(f, (i, low, high)), true))
 
 
-def with_empty_sum_at_zero_powers(value: Expr, a: Expr, b: Expr) -> Expr:
-    """``value``, a closed form of a sum from ``a`` to ``b``, with the case
-    0 for the empty sum at the parameters where the base of a power in the
-    limit vanishes and the value is undefined.
+def _sum_at(f: Expr, i: Symbol, a: Expr, b: Expr, rule: dict[Basic, Basic]) -> Optional[Expr]:
+    """The sum of the terms of ``f`` from ``a`` to ``b`` after the
+    substitution ``rule``, when the range has then a number of terms (at
+    most 20) and each of them is defined; ``None`` otherwise."""
+    low, high = as_expr(a._xreplace_evaluated(rule)), as_expr(b._xreplace_evaluated(rule))
+    length = (high - low).expand()
+    if not isinstance(length, Integer) or not -10 <= length.p <= 20:
+        return None
+    # (the index first: binomial(-1, k) is zoo for a symbol k)
+    terms = [as_expr(as_expr(f.subs(i, high + j if length.p < -1 else low + j))._xreplace_evaluated(rule))
+             for j in (range(1, -length.p) if length.p < -1 else range(length.p + 1))]
+    value = -add(*terms) if length.p < -1 else add(*terms)
+    return None if value.has(NaN, ComplexInfinity) else value
+
+
+def joined_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``
+    which is a sum of multiples of the sums of its terms, each by cases:
+    the cases of the whole sum. The terms have cases ``Eq(n, c)`` on the
+    limit, where the sum is computed again, then one closed form on its
+    condition and the unevaluated sum; ``value`` for any other one.
 
     Examples
     ========
 
     >>> from sympy_extras.core import symbols
-    >>> from sympy_extras.concrete._sum_checks import with_empty_sum_at_zero_powers
-    >>> n, z = symbols('n z')
-    >>> with_empty_sum_at_zero_powers(n*z*(z + 1)**(n - 1), 1, n)
+    >>> from sympy_extras.functions.elementary.piecewise import piecewise
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
+    >>> from sympy_extras.concrete._sum_checks import joined_cases
+    >>> k, n, x = symbols('k n x')
+    >>> first = piecewise((x**n, n > 2), (Sum(x**k, (k, 1, n)), True))
+    >>> second = piecewise((x**(2*n), n > 2), (Sum(x**(2*k), (k, 1, n)), True))
+    >>> joined_cases(3*first + second, 3*x**k + x**(2*k), k, 1, n)
+    Piecewise((x**(2*n) + 3*x**n, n > 2), (Sum(x**(2*k) + 3*x**k, (k, 1, n)), True))
+    """
+    from sympy_extras.concrete.expr_with_limits import Sum, sum_
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.relational import Equality
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if isinstance(value, Piecewise) or not value.has(Piecewise):
+        return value
+    pieces = sorted((p for p in value.atoms(Piecewise) if isinstance(p, Piecewise)), key=str)
+    points: list[Boolean] = []
+    cases: list[tuple[Expr, Boolean]] = []
+    closed: dict[Basic, Basic] = {}
+    conditions: list[Boolean] = []
+    for piece in pieces:
+        pairs = piece.args
+        if len(pairs) < 2 or pairs[-1].cond is not true or not isinstance(pairs[-1].expr, Sum):
+            return value
+        for pair in pairs[:-2]:
+            for c in pair.cond.args if isinstance(pair.cond, Or) else (pair.cond,):
+                if not isinstance(c, Equality) or not isinstance(c.lhs, Symbol) or c.lhs not in high.free_symbols:
+                    return value
+                if c not in points:
+                    at = _sum_at(f, i, low, high, {c.lhs: c.rhs})
+                    if at is None:
+                        return value
+                    points.append(c)
+                    cases.append((at, c))
+        general = pairs[-2]
+        if general.expr.has(Piecewise, Sum):
+            return value
+        closed[piece] = general.expr
+        if general.cond not in conditions:
+            conditions.append(general.cond)
+    whole = as_expr(value._xreplace_evaluated(closed))
+    if whole.has(Piecewise, Sum, NaN, ComplexInfinity):
+        return value
+    return piecewise(*cases, (whole, and_(*conditions)), (sum_(f, (i, low, high)), true))
+
+
+def _bound_below(condition: Boolean, high: Expr) -> Optional[tuple[Symbol, int]]:
+    """``(n, c)`` when ``condition`` is ``n >= c``, or holds when this
+    does, for an integer symbol ``n`` of ``high``."""
+    from sympy_extras.core.relational import GreaterThan, StrictGreaterThan
+    for c in condition.args if isinstance(condition, Or) else (condition,):
+        if isinstance(c, (GreaterThan, StrictGreaterThan)) and isinstance(c.lhs, Symbol) and isinstance(c.rhs, Integer) \
+                and c.lhs.is_integer is True and c.lhs in high.free_symbols:
+            return c.lhs, c.rhs.p + (1 if isinstance(c, StrictGreaterThan) else 0)
+    return None
+
+
+def with_cases_below_a_bound(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``
+    under a condition which holds for ``n >= c``, for an integer ``n`` of
+    ``b`` which is not negative: the closed form without its condition and
+    the sums at ``n = 0, ..., c - 1`` where it is not shown to have their
+    value. Under a condition ``(n >= 0) & ((n >= c) | ...)`` the same, the
+    closed form for ``n >= 0``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions.elementary.piecewise import piecewise
+    >>> from sympy_extras.concrete.expr_with_limits import Sum
+    >>> from sympy_extras.concrete._sum_checks import with_cases_below_a_bound
+    >>> k, x = symbols('k x')
+    >>> n = symbols('n', integer=True, nonnegative=True)
+    >>> given = piecewise((x*(x**(n - 1) - 1)/(x - 1), (n >= 2) | (abs(x) < 1)), (Sum(x**k, (k, 1, n - 1)), True))
+    >>> with_cases_below_a_bound(given, x**k, k, 1, n - 1)
+    Piecewise((-1, Eq(n, 0)), (x*(x**(n - 1) - 1)/(x - 1), True))
+    """
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.relational import Equality, eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if not isinstance(value, Piecewise) or len(value.args) < 2 or value.args[-1].cond is not true \
+            or not isinstance(value.args[-1].expr, Sum):
+        return value
+    closed, condition = value.args[-2].expr, value.args[-2].cond
+    if closed.has(Piecewise, Sum):
+        return value
+    conjuncts = list(condition.args) if isinstance(condition, And) else [condition]
+    bounds = [_bound_below(c, high) for c in conjuncts]
+    found = [bound for bound in bounds if bound is not None]
+    if not found or len(found) < len(bounds) or any(s != found[0][0] for s, _ in found):
+        return value
+    n, bound = found[0][0], max(v for _, v in found)
+    # (the values for which there is something to show: n >= 0 by the flags, or by a conjunct)
+    start: Optional[int] = None
+    stated: list[tuple[Expr, Boolean]] = []
+    if n.is_nonnegative is True:
+        start = 1 if n.is_positive is True else 0
+    else:
+        least = [v for c, (_, v) in zip(conjuncts, found) if not isinstance(c, Or)]
+        if least:
+            start = max(least)
+            stated = [(value.args[-1].expr, true)]
+    if start is None or bound - start > 8:
+        return value
+    while stated:
+        # (the closed form for n >= 1 may hold down to the sum of one term; not to the empty one, where
+        # RisingFactorial(z + 1, n)/gamma(n + 1) is 0 for a symbol z and undefined at z = 0)
+        below: dict[Basic, Basic] = {n: Integer(start - 1)}
+        length = as_expr((high - low)._xreplace_evaluated(below))
+        direct = _sum_at(f, i, low, high, below)
+        if not isinstance(length, Integer) or length.p < 0 or direct is None \
+                or (as_expr(closed._xreplace_evaluated(below)) - direct).expand() != 0:
+            break
+        start -= 1
+    cases: list[tuple[Expr, Boolean]] = [(pair.expr, pair.cond) for pair in value.args[:-2]]
+    if not all(isinstance(c, Equality) for _, given in cases for c in (given.args if isinstance(given, Or) else (given,))):
+        return value
+    for v in range(start, bound):
+        where = eq(n, Integer(v))
+        if any(where in (given.args if isinstance(given, Or) else (given,)) for _, given in cases):
+            continue
+        rule: dict[Basic, Basic] = {n: Integer(v)}
+        direct = _sum_at(f, i, low, high, rule)
+        if direct is None:
+            return value
+        at = as_expr(closed._xreplace_evaluated(rule))
+        if at.has(NaN, ComplexInfinity) or (at - direct).expand() != 0:
+            cases.append((direct, where))
+    return piecewise(*cases, (closed, n >= start if stated else true), *stated)
+
+
+def with_cases_at_zero_powers(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
+    with a case for the parameter at which the base of a power in the
+    limit vanishes and the small limits for which the value is undefined
+    (the exponent is negative), from that of the empty sum on.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import binomial
+    >>> from sympy_extras.concrete._sum_checks import with_cases_at_zero_powers
+    >>> k, n, z = symbols('k n z')
+    >>> with_cases_at_zero_powers(n*z*(z + 1)**(n - 1), k*binomial(n, k)*z**k, k, 1, n)
     Piecewise((0, Eq(n, 0) & Eq(z, -1)), (n*z*(z + 1)**(n - 1), True))
-    >>> with_empty_sum_at_zero_powers((z + 1)**n - 1, 1, n)
+    >>> with_cases_at_zero_powers((z + 1)**n - 1, binomial(n, k)*z**k, k, 1, n)
     (z + 1)**n - 1
     """
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.concrete.summations import _allowed_value
     from sympy_extras.core.logic import true
     from sympy_extras.core.relational import eq
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
-    end = _last_of_the_empty_sum(to_expr(a), to_expr(b))
-    if end is None:
-        return value
+    low, high = to_expr(a), to_expr(b)
     branches: list[tuple[Expr, Boolean]] = [(value, true)]
     if isinstance(value, Piecewise):
         branches = [(pair.expr, pair.cond) for pair in value.args]
     cases: list[tuple[Expr, Boolean]] = []
+    known: list[Boolean] = []
+    # (the limits with no term, one, two and three terms)
+    ends = [end for end in (_last_of_the_sum(low, high, terms) for terms in range(4)) if end is not None]
     for position, (closed, _) in enumerate(branches):
-        for power in sorted((p for p in closed.atoms(Pow) if isinstance(p, Pow) and end[0] in p.exp.free_symbols),
-                            key=str):
+        if closed.has(Sum):
+            continue
+        powers = sorted((p for p in closed.atoms(Pow) if isinstance(p, Pow) and p.exp.free_symbols & high.free_symbols),
+                        key=str)
+        for power in powers:
             for s in sorted((s for s in power.base.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name):
                 slope = power.base.diff(s)
-                if s in b.free_symbols or not isinstance(slope, Rational) or slope == 0:
+                if s in high.free_symbols or not isinstance(slope, Rational) or slope == 0:
                     continue
                 zero = (s - power.base/slope).expand()
+                if not isinstance(zero, Rational) or not _allowed_value(s, zero):
+                    break
                 rule: dict[Basic, Basic] = {s: zero}
-                case: tuple[Expr, Boolean] = (Integer(0), and_(eq(end[0], end[1]), eq(s, zero)))
-                if isinstance(zero, Rational) and case not in cases and _bad_at_the_empty_sum(closed, rule, end) \
-                        and _may_be_taken(branches, position, {**rule, end[0]: end[1]}):
-                    cases.append(case)
+                for end in ends:
+                    both: dict[Basic, Basic] = {**rule, end[0]: end[1]}
+                    where = and_(eq(end[0], end[1]), eq(s, zero))
+                    if where in known or not _bad_at_the_empty_sum(closed, rule, end) \
+                            or not _may_be_taken(branches, position, both):
+                        continue
+                    direct = _sum_at(f, i, low, high, both)
+                    if direct is not None:
+                        known.append(where)
+                        cases.append((direct, where))
                 break
     return piecewise(*cases, *branches) if cases else value
 
