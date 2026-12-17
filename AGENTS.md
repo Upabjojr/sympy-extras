@@ -260,7 +260,7 @@ sympy_extras/
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
         _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
-        _sum_checks.py       partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
+        _sum_checks.py       with_pole_cases (a term 1/0 for some parameters), partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
                              the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
         pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver (typed, no SymPy)
@@ -674,7 +674,9 @@ sympy_extras/
                              (both printers on the one framework, the interactive session)
     series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); oscillation_limit (oscillation.py: the
                              exact bounds of a limit with bounded waves), limit_on_cut (branchcuts.py: the side of
-                             a branch cut) and reflected (reflection.py: gamma functions at -oo), used by core/limits.py; fps, FormalPowerSeries,
+                             a branch cut) and reflected (reflection.py: gamma functions at -oo), used by core/limits.py;
+                             limitrules.py: the cases of the poles of gamma functions in the parameters, asymptotic forms of
+                             LambertW, factorial2 and Ei, moduli of complex exponentials; fps, FormalPowerSeries,
                              FormalPowerSeriesProduct/Compose/Inverse (formal.py: the rational and hypergeometric
                              algorithms, the full partial fractions by Taylor coefficients at the roots, rsolve_linear);
                              fourier_series, FourierSeries, FiniteFourierSeries (fourier.py: the coefficients by the

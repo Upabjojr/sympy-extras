@@ -1228,8 +1228,8 @@ def test_sides_of_roots_and_cuts() -> None:
     assert limit(subfactorial(-1/x) + 1/x, x, 0, '-') != -oo
     # oo, is 0
     assert isinstance(limit(x*erfcinv(2*x**2), x, 0), Limit)
-    # RecursionError
-    assert isinstance(limit(catalan(x - 2), x, 0), Limit)
+    # RecursionError; catalan(x - 2) is gamma(x - 3/2)*4**(x - 2)/(sqrt(pi)*gamma(x))
+    assert limit(catalan(x - 2), x, 0) == 0
     assert limit((sign(x + I) - I)/x, x, 0) == Integer(1)
 
 

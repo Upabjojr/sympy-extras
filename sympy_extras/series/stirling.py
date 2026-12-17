@@ -72,7 +72,8 @@ from sympy_extras.functions.special.gamma_functions import Gamma
 from sympy_extras.functions.special.zeta_functions import bernoulli_number
 from sympy_extras.ntheory.factor_ import factorint
 
-__all__ = ['StirlingExpansion', 'has_gamma_functions', 'stirling_expansion', 'stirling_limit', 'stirling_series']
+__all__ = ['StirlingExpansion', 'has_gamma_functions', 'stirling_expansion', 'stirling_limit', 'stirling_series',
+           'stirling_sum_limit']
 
 ZERO: Final[Expr] = Integer(0)
 ONE: Final[Expr] = Integer(1)
@@ -338,3 +339,107 @@ def stirling_limit(e: Expr, x: Symbol) -> Optional[Expr]:
             return ZERO
         return None
     return None
+
+
+def _power_term(e: Expr, x: Symbol) -> Optional[tuple[Expr, Rational]]:
+    """``(c, r)`` when ``e = c*x**r`` with ``c`` free of ``x``."""
+    constant, power = e.as_independent(x, as_Add=False)
+    if power == 1:
+        return constant, Integer(0)
+    base, exponent = power.as_base_exp()
+    return (constant, exponent) if base == x and isinstance(exponent, Rational) else None
+
+
+def stirling_sum_limit(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The limit at ``x = +oo`` of a sum of products with gamma functions
+    and of powers of ``x`` from their expansions down to ``x**0``, of the
+    terms with the largest factor ``x**(alpha*x)*exp(beta*x)``; ``None``
+    when it is not found. Gruntz's algorithm took 7 s for ``gamma(x +
+    1/2)/gamma(x) - sqrt(x)``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Rational, Symbol
+    >>> from sympy_extras.functions import gamma
+    >>> from sympy_extras.series.stirling import stirling_sum_limit
+    >>> x = Symbol('x')
+    >>> stirling_sum_limit(gamma(x + 2)/gamma(x) - x**2 - x, x)
+    0
+    >>> stirling_sum_limit(x**Rational(2, 3)*(gamma(x + Rational(1, 3))/gamma(x) - x**Rational(1, 3)), x)
+    -1/9
+    """
+    from sympy_extras.core.limits import hidden_zero
+    expanded = e.expand()
+    if not isinstance(expanded, Add) or not has_gamma_functions(expanded):
+        return None
+    if any(not a.is_number for node in expanded.atoms(Gamma, Factorial, Binomial, RisingFactorial, FallingFactorial, Beta)
+           for a in [as_expr(node.subs(x, ZERO))]):
+        return None  # (with parameters: the generic algorithms)
+    #: alpha, beta, the exponent and the terms, with their coefficients when they are gamma functions
+    powers: list[tuple[Expr, Rational]] = []
+    products: list[tuple[Expr, StirlingExpansion, Rational]] = []
+    for term in expanded.args:
+        if not isinstance(term, Expr):
+            return None
+        power = _power_term(term, x)
+        if power is not None:
+            powers.append(power)
+            continue
+        first = stirling_expansion(term, x, 1)
+        if first is None or first.rest != 1 or not isinstance(first.gamma, Rational) \
+                or not first.alpha.is_number or not first.beta.is_number:
+            return None
+        products.append((term, first, first.gamma))
+    if not products:
+        return None
+    alpha, beta = ZERO, ZERO
+    largest = not powers
+    for _, first, _ in products:
+        for difference in (first.alpha - alpha, first.beta - beta):
+            if difference == 0:
+                continue
+            if difference.is_positive is not True and difference.is_negative is not True:
+                return None
+            if difference.is_positive is True or largest:
+                alpha, beta = first.alpha, first.beta
+            break
+        largest = False
+    if alpha.is_negative is True or (alpha == 0 and beta.is_negative is True):
+        return ZERO
+    plain = alpha == 0 and beta == 0
+    leading = [(term, exponent) for term, first, exponent in products if first.alpha == alpha and first.beta == beta]
+    top = max((exponent.as_fraction() for _, exponent in leading), default=None)
+    if not leading or top is None or (plain and top >= 12):
+        return None
+    count = max(1, int(top // 1) + 1) if plain else 4
+    coefficients: dict[Rational, Expr] = {}
+    if plain:
+        for constant, exponent in powers:
+            coefficients[exponent] = coefficients.get(exponent, ZERO) + constant
+    for term, exponent in leading:
+        found = stirling_expansion(term, x, count)
+        if found is None:
+            return None
+        for m, coefficient in enumerate(found.coefficients):
+            at = exponent - m
+            if not isinstance(at, Rational):
+                return None
+            coefficients[at] = coefficients.get(at, ZERO) + found.constant*coefficient
+    #: the terms below are not all known
+    known = top - count
+    for exponent in sorted(coefficients, key=lambda r: r.as_fraction(), reverse=True):
+        if exponent.as_fraction() <= known or (plain and exponent.p < 0):
+            break
+        total = coefficients[exponent].expand()
+        if total == 0 or hidden_zero(total):
+            continue
+        if plain and exponent.p == 0:
+            return total
+        if total.is_positive is True:
+            return Infinity()
+        return NegativeInfinity() if total.is_negative is True else None
+    if plain:
+        return ZERO
+    from sympy_extras.simplify.gammasimp import gammasimp
+    return ZERO if gammasimp(expanded).expand() == 0 else None

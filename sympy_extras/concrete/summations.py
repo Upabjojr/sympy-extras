@@ -46,7 +46,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, oo
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, oo
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 
 from .expr_with_limits import LimitLike, Limits, Sum, sum_
@@ -104,6 +104,16 @@ def _shift_candidates(e: Expr, m: Symbol) -> list[Expr]:
 def telescopic_direct(L: Expr, R: Expr, n: int, limits: Limits) -> Expr:
     """The sum of ``L + R`` when ``R`` is ``-L`` shifted by ``n``."""
     i, a, b = limits
+    if isinstance(b, Infinity) and _e(R.subs(i, b)).has(Infinity):
+        # not SymPy's, which writes the term 1/(c + oo) when nothing is known of c
+        from sympy_extras.core.coreerrors import PoleError
+        from sympy_extras.core.limits import limit
+        try:
+            end = limit(R, i, oo)
+        except (NotImplementedError, ValueError, PoleError):
+            end = _e(R.subs(i, b))
+        if end.is_finite is True:
+            return add(*[_e(L.subs(i, a + m)) for m in range(n)]) + n*end
     return add(*[_e(L.subs(i, a + m)) + _e(R.subs(i, b - m)) for m in range(n)])
 
 
@@ -182,7 +192,10 @@ def eval_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        return _merge_point_cases(value)
+        from ._sum_checks import with_pole_cases
+        value = with_pole_cases(_merge_point_cases(value), f, i, a, b)
+        # (a pole in the range whatever the parameters: not evaluated)
+        return None if value == sum_(f, (i, a, b)) else value
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
@@ -345,7 +358,9 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
                 if sols:
                     cond = Eq(v, sols[0])
                     inner = sum_(_e(f_orig.subs(v, sols[0])), limits)
-                    args.append((sum_doit(inner) if isinstance(inner, Sum) else inner, cond))
+                    at = sum_doit(inner) if isinstance(inner, Sum) else inner
+                    if not at.has(NaN, ComplexInfinity):  # (not SymPy's: a term 1/0 at the point)
+                        args.append((at, cond))
                 break
             args.append((gr, true))
             return piecewise(*(cases + args))
@@ -405,8 +420,8 @@ def _certificate_cases(f: Expr, certificate: Expr, value: Expr, limits: Limits) 
                 point = {v: r}
                 inner = sum_(_e(f.subs(point)), (i, _e(a.subs(point)), _e(b.subs(point))))
                 at = sum_doit(inner) if isinstance(inner, Sum) else inner
-                if isinstance(at, Sum) or at.has(NaN):
-                    continue
+                if isinstance(at, Sum) or at.has(NaN, ComplexInfinity):
+                    continue  # (zoo: a term 1/0 at the point)
                 generic = _e(value.subs(point))
                 if not generic.has(NaN) and (at - generic).expand() == 0:
                     continue
@@ -546,7 +561,6 @@ def _coeff_mul(e: Expr, x: Symbol) -> tuple[Expr, list[Expr]]:
 def _count_illegal(e: Expr) -> int:
     """SymPy's count of ``oo``, ``-oo``, ``zoo`` and ``nan`` in ``e``."""
     from sympy_extras.core.basic import preorder_traversal
-    from sympy_extras.core.numbers import ComplexInfinity
     return sum(1 for node in preorder_traversal(e)
                if isinstance(node, (Infinity, NegativeInfinity, ComplexInfinity, NaN)))
 
@@ -622,13 +636,35 @@ def eval_sum_hyper(f: Expr, limits: Limits) -> Optional[Expr]:
     """The sum of a hypergeometric term by :func:`_hyperexpanded_sum`,
     checked (:mod:`sympy_extras.concrete._sum_checks`): SymPy's is ``nan``
     for ``Sum(1/((k + 1/2)*(k + 2)), (k, 0, oo))``."""
-    from ._sum_checks import checked_closed_form
+    from ._sum_checks import checked_closed_form, with_regular_gammas, with_rising_factorials
     i, a, b = limits
     if f.is_hypergeometric(i) is False or isinstance(b - a, Integer):
         return None
     if isinstance(a, NegativeInfinity):
         return _hyperexpanded_sum(f, limits)
-    return checked_closed_form(f, i, a, b, _hyperexpanded_sum(f, limits))
+    closed = checked_closed_form(f, i, a, b, _hyperexpanded_sum(f, limits))
+    return closed if closed is None else with_rising_factorials(with_regular_gammas(closed, b), b)
+
+
+def _under_the_condition(head: Expr, tail: Expr, b: Expr, of_head: Boolean, cond: Boolean) -> tuple[Expr, Boolean]:
+    """``head - tail`` (the series from the lower limit and from ``b +
+    1``) and its condition ``cond``; the head alone for ``n >= 0``, on its
+    own condition ``of_head``, when the tail vanishes for the nonnegative
+    values of an integer symbol ``n`` of ``b``.
+
+    The factor ``binomial(n, n + 1)`` is 0 for ``n >= 0`` and 1 for ``n =
+    -1``: it stayed in the sum of ``(-1)**k*binomial(n, k)/(k + z)`` for
+    an integer ``n`` of unknown sign, which was ``nan`` at ``z = -4``,
+    ``n = 3``."""
+    from sympy_extras.core.logic import BooleanFalse, and_
+    from sympy_extras.core.sorting import default_sort_key
+    for s in sorted((s for s in b.free_symbols if isinstance(s, Symbol)), key=default_sort_key):
+        if s.is_integer is not True or s.is_nonnegative is not None:
+            continue
+        if _e(tail.subs(s, Dummy(s.name, integer=True, nonnegative=True))) == 0:
+            below = of_head.subs(s, Dummy(s.name, integer=True, negative=True))
+            return head, of_head if isinstance(below, BooleanFalse) else and_(of_head, s >= 0)
+    return head - tail, cond
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
@@ -659,7 +695,7 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         cond = and_(_cond(res1[1]), _cond(res2[1]))
         if cond is false:
             return None
-        closed = res1[0] - res2[0]
+        closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
         return piecewise(*_short_sum_cases(f, i, a, b, closed, cond), (closed, cond), (old_sum, true))
     if isinstance(a, NegativeInfinity):
         r1 = _eval_sum_hyper(_e(f.subs(i, -i)), i, ONE)

@@ -2,15 +2,18 @@
 sums of their terms."""
 from __future__ import annotations
 
+from typing import Sequence
+
 import mpmath
 
 from sympy_extras.core import Expr, I, Integer, Rational, Symbol, oo
 from sympy_extras.core.add import add
 from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.expr import as_expr
 from sympy_extras.core.numbers import ComplexInfinity, NaN
 from sympy_extras.concrete._sum_checks import partial_fraction_sum
 from sympy_extras.concrete.expr_with_limits import Sum
-from sympy_extras.functions import binomial, gamma, log
+from sympy_extras.functions import binomial, factorial, gamma, log
 
 k = Symbol('k', integer=True)
 n = Symbol('n', integer=True, nonnegative=True)
@@ -94,3 +97,96 @@ def test_empty_sums() -> None:
     for size in range(4):
         exact = add(*[((-1)**k*binomial(n, k)/(k + z)).subs(n, size).subs(k, j) for j in range(1, size + 1)])
         assert abs(_value((found - exact).subs(z, Rational(7, 5)).subs(n, size))) < 1e-25
+
+
+def _check_parametric(f: Expr, low: int, found: Expr, parameter: Symbol, values: Sequence[Expr],
+                      everywhere: bool = False) -> None:
+    """``found``, the sum of ``f`` from ``low`` to ``n``, at values of the
+    parameter: no number where a term is undefined, the sum of the terms
+    elsewhere (or undefined there, unless ``everywhere``)."""
+    for value in values:
+        for size in (0, 1, 2, 4):
+            terms = [as_expr(f.subs(k, j).subs({parameter: value, n: Integer(size)})) for j in range(low, size + 1)]
+            at = as_expr(found.subs({parameter: value, n: Integer(size)}))
+            if any(term.has(ComplexInfinity, NaN) for term in terms):
+                assert at.has(ComplexInfinity, NaN, Sum), (f, value, size, at)
+            elif everywhere or not at.has(Sum, NaN, ComplexInfinity):
+                assert abs(_value(at) - _value(add(*terms))) < 1e-12, (f, value, size, at)
+
+
+def test_a_pole_of_a_parameter_in_the_range() -> None:
+    b = Symbol('b')
+    values = [Integer(v) for v in (0, -1, -2, -3, -5, -7, 1, 2)] + [half]
+    # the telescoped 1/b - 1/(b + n + 1) was the answer for every b: it is -1 - 1/n at b = -1, where the sum has the
+    # terms 1/0; gamma(b + k)/k! has infinite terms at b = -1 and the closed form (b + n)*gamma(b + n)/(b*n!) has not
+    for f in (1/((b + k)*(b + k + 1)), 1/((b + k)*(b + k + 1)*(b + k + 2)), 1/((2*b + k)*(2*b + k + 1)),
+              gamma(b + k)/gamma(k + 1), binomial(n, k)/(k + b)):
+        for low in (0, 1):
+            found = Sum(f, (k, low, n)).doit()
+            _check_parametric(f, low, found, b, [v for v in values if low == 0 or v not in (0, -1)])
+    infinite = Sum(1/((b + k)*(b + k + 1)), (k, 0, oo)).doit()
+    # (it had the term 1/(b + oo))
+    assert not infinite.has(1/(b + oo))
+    assert infinite.subs(b, 2) == half and infinite.subs(b, half) == 2
+    assert as_expr(infinite.subs(b, -3)).has(Sum)
+    positive = Symbol('p', positive=True)
+    assert Sum(1/((positive + k)*(positive + k + 1)), (k, 0, oo)).doit() == 1/positive
+
+
+def test_a_pole_at_a_number_in_the_range() -> None:
+    f = 1/((k - 3)*(k - 2))
+    # -1/3, -67/198 and -1/3 - 1/(n - 2) (SymPy 1.14 too)
+    assert isinstance(Sum(f, (k, 0, oo)).doit(), Sum)
+    assert Sum(f, (k, 0, 200)).doit().has(NaN)
+    found = Sum(f, (k, 0, n)).doit()
+    assert found.subs(n, 1) == Rational(1, 6) + half
+    assert as_expr(found.subs(n, 6)).has(NaN, Sum)
+    assert Sum(f, (k, 4, oo)).doit() == 1
+
+
+def test_closed_forms_at_the_poles_of_their_gamma_functions() -> None:
+    z = Symbol('z')
+    values = [Integer(v) for v in (0, -1, -2, -3, -4, -7, 1, 3)] + [half]
+    # gamma(n + 1)*gamma(z + 1)/(z*gamma(n + z + 1)) was nan at z = -4, n = 3, where the sum is 1/4
+    f = (-1)**k*binomial(n, k)/(k + z)
+    found = Sum(f, (k, 0, n)).doit()
+    assert as_expr(found.subs({z: -4, n: 3})) == quarter
+    _check_parametric(f, 0, found, z, values, True)
+    # b*lowergamma(b, 1/2)/gamma(b + 1) was 0 at b = 0, -1, ...: the sum was wrong there
+    b = Symbol('b')
+    f = half**k/factorial(b + k)
+    found = Sum(f, (k, 0, n)).doit()
+    assert not found.has(Sum)
+    _check_parametric(f, 0, found, b, values, True)
+    assert abs(_value(as_expr(Sum(f, (k, 0, oo)).doit().subs(b, 0))) - mpmath.exp(mpmath.mpf(1)/2)) < 1e-12
+    # gamma(c + 1) in the numerator and in the denominator: undefined at c = -1, where the sum is not
+    c = Symbol('c')
+    f = gamma(k + 1)/gamma(c + k)
+    _check_parametric(f, 1, Sum(f, (k, 1, n)).doit(), c, values)
+
+
+def test_powers_of_a_parameter() -> None:
+    z = Symbol('z')
+    found = Sum(z**(-k), (k, 1, n)).doit()
+    assert found.subs(z, 1) == n
+    assert as_expr(found.subs({z: 0, n: 2})).has(NaN, ComplexInfinity)
+    assert found.subs({z: 2, n: 2}) == Rational(3, 4)
+
+
+def test_tail_of_a_terminating_sum_with_an_end_of_unknown_sign() -> None:
+    # the tail had the factor binomial(n, n + 1), not evaluated for an integer n which may be -1: nan at z = -4 and
+    # n = 3, where the sum is 1/4
+    m, z = Symbol('n', integer=True), Symbol('z')
+    found = Sum((-1)**k*binomial(m, k)/(k + z), (k, 0, m)).doit()
+    assert not found.has(binomial(m, m + 1))
+    assert as_expr(found.subs(z, -4)).subs(m, 3) == quarter
+    for f in ((-1)**k*binomial(m, k)/(k + z), binomial(m, k)/(k + z), binomial(m, k)*z**k, k*binomial(m, k)*z**k,
+              (-1)**k*binomial(m, k)/(k + z)**2):
+        for low in (0, 1):
+            total = Sum(f, (k, low, m)).doit()
+            for value in (Integer(-9), Integer(3), half):
+                for size in range(low, 6):
+                    direct = add(*[as_expr(f.subs(k, j).subs({z: value, m: Integer(size)})) for j in range(low, size + 1)])
+                    at = as_expr(total.subs(z, value)).subs(m, size)
+                    assert not at.has(NaN, ComplexInfinity), (f, low, value, size)
+                    assert abs(_value(as_expr(at.doit())) - _value(direct)) < 1e-12, (f, low, value, size)

@@ -37,7 +37,9 @@ def same(ours: object, theirs: object) -> bool:
     series of the tail divides by zero (``n <= -2`` in ``hyper((1,), (n + 2,), x)``) the sum is left
     alone here: SymPy's formula for ``Sum(x**i/factorial(i), (i, 0, n))`` is ``exp(x)`` at
     ``n = -2``, where the sum is ``-x**(-1)/factorial(-1) = 0``. The numbers are compared where SymPy
-    leaves the sum alone (``Sum(1/(2*i + 1), (i, 0, n))``, which has polygamma functions here)."""
+    leaves the sum alone (``Sum(1/(2*i + 1), (i, 0, n))``, which has polygamma functions here), and
+    at the integers where only SymPy's condition leaves a sum (``n = 1`` for ``i**2*binomial(n, i)``,
+    whose tail vanishes for every ``n >= 0``)."""
     if str(ours) == str(theirs):
         return True
     if isinstance(theirs, sympy.Sum) and [s.name for s in theirs.free_symbols] == ['n']:
@@ -46,6 +48,8 @@ def same(ours: object, theirs: object) -> bool:
                    for value in range(-3, 7))
     for value in range(-3, 4):
         mine, other = sympy.sympify(ours).subs(n, value), sympy.sympify(theirs).subs(n, value)
+        if other.has(sympy.Sum) and not mine.has(sympy.Sum):
+            other = other.doit()
         if str(mine) != str(other) and not (value <= -2 and mine.has(sympy.Sum) and not other.has(sympy.Sum)):
             return False
     return True

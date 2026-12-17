@@ -67,6 +67,7 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
+from ._sum_checks import with_pole_cases
 from .expr_with_limits import Product, Sum
 from .gosper import hypersimp
 from .pisigma import PiSigmaElement, PiSigmaTower, parametric_pisigma_field, rational_pisigma_field
@@ -859,7 +860,8 @@ def _karr_on_sums(expr: Expr, extensions: Sequence[Expr], auto: bool) -> Expr:
             function = s.function
             value = attempt(lambda: definite_sum(function, (k, a, b), extensions=extensions, special_values=False),
                             settings.timeout, native=True)
-        return s if value is None else value
+        # (the sum in the case of a pole in the range stays: its closed form is no value of it)
+        return s if value is None else with_pole_cases(value, s.function, k, a, b)
     replaced = expr.replace(lambda e: isinstance(e, Sum), evaluate)
     assert isinstance(replaced, Expr)
     return replaced
