@@ -2036,7 +2036,9 @@ class _ParameterCases(_Timed):
 
     def _unify_lengths(self, intervals: Sequence[_CellState]) -> None:
         """The value of another cell in place of one which is at least
-        twice as long, when it agrees with the quadrature in the cell
+        five times as long (not of one which is a little longer: the real
+        logarithms of ``1/(t**2 - a)`` for ``a > 1`` stay beside the
+        shorter ``atan(1/sqrt(-a))/sqrt(-a)`` of ``a < 0``), when it agrees with the quadrature in the cell
         too (the quadratures are kept): which of its candidates a cell
         takes depends on the time it has (the bug: ``(t + 1)/(sqrt(a -
         t**2)*(t**2 + 1))`` over ``(0, 3)`` had one value for ``a > 0``
@@ -2047,7 +2049,7 @@ class _ParameterCases(_Timed):
                 continue
             length = _ops(state.value)
             for value in sorted(self._known_values(state), key=_ops):
-                if 2 * _ops(value) > length:
+                if 5 * _ops(value) > length:
                     break
                 if self.agrees(state, value):
                     state.value = value

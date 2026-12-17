@@ -14,7 +14,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import and_, or_, true
 from sympy_extras.core.relational import Ne, eq
 from sympy_extras.functions import Abs, Piecewise, arg, atan, erf, exp, log
-from sympy_extras.integrals.conditions import ConditionalValue, decide
+from sympy_extras.integrals.conditions import ConditionalValue, decide, without_reciprocals
 from sympy_extras.integrals.definite import (_agrees, _covers_the_line, _Integrator, _parameter_cases,
                                              _parametric_polynomial_zeros, _pole_guard, _quadrature, _refuted,
                                              definite_integral, verify_numerically)
@@ -649,7 +649,7 @@ def test_no_case_under_a_contradiction() -> None:
     assert decide((a > 0) & (b > a) & (b < 0), None) is None
     assert definite_integral(exp(-a*t)*log(t), (t, -oo, oo)) == Integral(exp(-a*t)*log(t), t, -oo, oo)
     # (and Abs(arg(1/a)) < pi was left as it is for a real a)
-    assert decide(Abs(arg(1/a)) < pi, None) == (a > 0)
+    assert without_reciprocals(Piecewise((a, Abs(arg(1/a)) < pi), (0, True)), None) == Piecewise((a, a > 0), (0, True))
 
 
 def test_walls_without_a_value_are_named() -> None:
@@ -782,7 +782,8 @@ def test_a_long_value_gives_way_to_the_short_one_of_another_cell() -> None:
     intervals = [state for state in cases.states if state.cell.point is None and state.divergent is False]
     assert len(intervals) == 2
     short = log((a + 1) / a)
-    long = short + (a + 1) * (a + 2) - a**2 - 3 * a - 2
+    long = short + (a + 1) * (a + 2) * (a + 3) * (a + 4) * (a + 5) - a**5 - 15 * a**4 - 85 * a**3 - 225 * a**2 \
+        - 274 * a - 120
     intervals[0].value, intervals[1].value = long, short
     cases._unify_lengths(intervals)
     assert intervals[0].value == short and intervals[1].value == short
