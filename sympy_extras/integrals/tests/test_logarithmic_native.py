@@ -287,3 +287,25 @@ def test_exponential_integral_with_a_parameter_of_either_sign() -> None:
         expected = mpmath.quad(lambda u: mpmath.expm1(c * u) / u, [-1, 0, 1])
         number = numeric_value(found_.value.subs(a, point), 100)
         assert number is not None and abs(complex(number) - complex(expected)) < 1e-8
+
+
+def test_limits_at_infinity_with_square_roots() -> None:
+    # the bug: the limits under the assumptions took four seconds each for
+    # the algebraic antiderivatives of 1/(sqrt((a + t)*(t + 1))*(t + 1)**3)
+    root = sqrt(t**2 + a*t)
+    cases: list[tuple[Expr, Expr]] = [
+        (t - root, -a/2), ((t + root)**2/(t + 1)**2, Integer(4)), (log(t + root) - log(t), log(2)),
+        ((t - root)*(t + root)/t, -a), (atan(root/t), pi/4), (root/(t**2 + 1), Integer(0)),
+        (sqrt(4*t**2 + a) - 2*t + log(t + 1)/root, Integer(0)), (1/(t - root) - 1/(t - sqrt(t**2 + a*t + 1)), Integer(0))]
+    for F, expected in cases:
+        found = limit_at_infinity(F, t)
+        assert found is not None, F
+        at = {a: Rational(3, 2)}
+        difference = numeric_value((found - expected).subs(at), 80)
+        number = numeric_value(F.subs(at).subs(t, Integer(10)**9), 200)
+        target = numeric_value(expected.subs(at), 80)
+        assert difference is not None and abs(complex(difference)) < 1e-15, (F, found)
+        assert number is not None and target is not None and abs(complex(number - target)) < 1e-7, F
+    assert limit_at_infinity(t - sqrt(4*t**2 + a), t) is None
+    # (an odd degree under the root, and an oscillating factor: left alone)
+    assert limit_at_infinity(sqrt(t + a) - sqrt(t), t) is None

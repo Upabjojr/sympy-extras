@@ -690,3 +690,67 @@ def test_square_root_of_a_cubic_with_a_quadratic_factor() -> None:
     _check(value, kernel, (0, 1),
            [Integer(-10), Rational(-5, 2), Rational(-21, 10), Integer(-2), Rational(-3, 2), Integer(-1), Rational(1, 2),
             Integer(1), Integer(2), Rational(9, 4), Rational(5, 2), Integer(8)], [], root)
+
+
+def _complete(value: Expr) -> bool:
+    """Whether the value has a number in every case but the last."""
+    return isinstance(value, Piecewise) and not any(pair.expr.has(Integral) for pair in value.args[:-1])
+
+
+def test_algebraic_antiderivative_at_infinity() -> None:
+    # the bug: no value at all, the limits at infinity of the algebraic
+    # antiderivative and those at the zero of the radicand inside the
+    # range taking the time of the cells
+    value = definite_integral(1/(sqrt((a + t)*(t + 1))*(t + 1)**3), (t, 1, oo))
+    assert _complete(value)
+    _check(value, lambda u, c: 1/(mpmath.sqrt(mpmath.mpc((u + c)*(u + 1)))*(u + 1)**3), (1, mpmath.inf),
+           [Integer(-9), Integer(-2), Integer(-1), Rational(-1, 2), Integer(0), Integer(1), Integer(8)], [],
+           lambda c: -c)
+
+
+def test_cases_which_cover_the_line_have_no_other() -> None:
+    # the bug: the cases a <= 0, a < 2, Eq(a, 2) and a > 2 were followed
+    # by the unevaluated integral for the other values, of which there
+    # are none
+    value = definite_integral(1/(sqrt((t + 1)*(a + t))*(t + 2)), (t, 0, oo))
+    assert isinstance(value, Piecewise) and not value.has(Integral)
+    _check(value, lambda u, c: 1/(mpmath.sqrt(mpmath.mpc((u + c)*(u + 1)))*(u + 2)), (0, mpmath.inf),
+           [Integer(-9), Integer(-1), Integer(0), Integer(1), Integer(2), Integer(8)], [], lambda c: -c)
+
+
+def test_numerator_of_two_terms_over_a_square_root() -> None:
+    # the bug: no value for 0 < a < 9, (t + 1)*g having no antiderivative
+    # where t*g and g have theirs
+    value = definite_integral((t + 1)/(sqrt(a - t**2)*(t**2 + 1)), (t, 0, 3))
+    assert _complete(value)
+    _check(value, lambda u, c: (u + 1)/(mpmath.sqrt(mpmath.mpc(c - u*u))*(u*u + 1)), (0, 3),
+           [Integer(-5), Integer(-1), Rational(1, 5), Integer(1), Integer(2), Integer(9), Integer(20)], [Integer(0)],
+           lambda c: mpmath.sqrt(c) if c > 0 else mpmath.mpf(0))
+
+
+def test_singular_points_on_the_whole_line() -> None:
+    # the bug: the quadrature over the whole line left out the singular
+    # points it was given, and the right value for a < 0 was not confirmed
+    value = definite_integral(1/sqrt(t*(t**2 + a)), (t, -oo, oo))
+    assert isinstance(value, Piecewise)
+    for point in (Integer(-3), Rational(-1, 5), Rational(1, 2), Integer(4)):
+        found = _value_at(value, point)
+        assert found is not None
+        # (Beta functions: the integral over (0, oo) at a = 1, and its scale)
+        size = float(mpmath.beta(0.25, 0.25))/2*float(abs(_float(point)))**-0.25
+        parts = size if point.p > 0 else size*2**0.5
+        assert abs(found - complex(parts, -parts)) < 1e-9*(1 + size), (point, found, parts)
+
+
+def test_case_at_an_irrational_value_of_the_real_root() -> None:
+    # the bug: no value at all, the case at the root r = -1 - sqrt(10)/2
+    # of the radicand being confirmed by no rational sample
+    value = definite_integral(t/sqrt(t**3 + t + a), (t, 0, 2))
+    assert isinstance(value, Piecewise)
+    _check(value, lambda u, c: u/mpmath.sqrt(mpmath.mpc(u**3 + u + c)), (0, 2),
+           [Integer(-20), Integer(-10), Integer(-9), Rational(-1, 3), Integer(0), Rational(1, 3), Integer(50)], [],
+           lambda c: mpmath.findroot(lambda u: u**3 + u + c, (-5, 5), solver='anderson') if -10 < c < 0
+           else mpmath.mpf(0))
+    at = value.subs(a, Rational(19, 2) + 13*sqrt(10)/4)
+    number = numeric_value(at, 80)
+    assert number is not None and abs(complex(number) - 0.40770807583616736) < 1e-10

@@ -92,7 +92,7 @@ from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, count_ops, expand
 from sympy_extras.core.limits import Limit
 from sympy_extras.core.logic import And, Boolean, Or, to_boolean, true
-from sympy_extras.core.mul import Mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, oo, pi, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ne, Relational
@@ -240,7 +240,42 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     methods = list(_LATE_METHODS if late else _METHODS)
     verified = attempt(lambda: verified_antiderivative(f, x, assumptions, methods), _budget(4 if late else 8),
                        native=True)
-    return None if verified is None else verified[0]
+    if verified is not None:
+        return verified[0]
+    terms = () if late else _numerator_terms(f, x)
+    if not terms:
+        return None
+    total: Expr = S.Zero
+    for term in terms:
+        part = attempt(lambda: verified_antiderivative(term, x, assumptions, methods), _budget(8), native=True)
+        if part is None:
+            return None
+        total = total + part[0]
+    return total
+
+
+def _numerator_terms(f: Expr, x: Symbol) -> tuple[Expr, ...]:
+    """The terms ``c*x**k*g`` of ``f = (c0 + c1*x)*g`` with a square root
+    of a quadratic polynomial with parameters in ``g`` (the bug: ``(x +
+    1)/(sqrt(a - x**2)*(x**2 + 1))`` had no antiderivative, where
+    ``x/(sqrt(a - x**2)*(x**2 + 1))`` and ``1/(sqrt(a - x**2)*(x**2 +
+    1))`` have theirs, the field of the two together being too large);
+    none for another integrand."""
+    if not f.free_symbols - {x} or f.has(Application):
+        return ()
+    roots = [node for node in f.atoms(Pow) if node.has(x) and isinstance(node, Pow) and not isinstance(node.exp, Integer)]
+    if not roots or any(node.exp.has(x) or node.base.is_polynomial(x) is not True for node in roots):
+        return ()
+    factors = Mul.make_args(f)
+    for i, factor in enumerate(factors):
+        if isinstance(factor, Add) and factor.has(x) and factor.is_polynomial(x) is True:
+            rest = mul(*(factors[:i] + factors[i + 1:]))
+            constant: Expr = factor.subs(x, 0)
+            linear = expand(factor - constant)
+            if constant == 0 or not _linear(linear, x):
+                return ()
+            return linear * rest, constant * rest
+    return ()
 
 
 #: the methods of the indefinite dispatcher tried on the terms of a

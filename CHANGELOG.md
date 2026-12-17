@@ -4160,6 +4160,17 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- **More cases of `definite_integral` have their values**, found by a
+  random comparison of every case with quadrature: square roots of a
+  quadratic over a half-line (`1/(sqrt((a + t)*(t + 1))*(t + 1)**3)` over
+  `(1, oo)` had none), whose antiderivatives get their limits at infinity
+  from the leading terms; `(t + 1)/(sqrt(a - t**2)*(t**2 + 1))` for `0 < a
+  < 9`; `t/sqrt(t**3 + t + a)` over `(0, 2)`; `1/sqrt(t*(t**2 + a))` over
+  the whole line for `a < 0`; `1/((t**2 - a*t + 1)*(t**2 - b*t + 1))` over
+  the whole line. The isolated real point of a curved wall is a case
+  (`Eq(a, 1) & Eq(b, 0)` for `1/((t**2 + a)*(t**2 - b*t + 1))` over `(-1,
+  1)`), and cases which cover the real line are not followed by the
+  unevaluated integral.
 - **`definite_integral` has the cases of a real parameter for integrands
   with exponentials**: `exp(-a*t)/sqrt(t)` over `(0, 3)` had a value for
   `a >= 0` alone, `sqrt(t + a)*exp(-a**2*t)` over `(0, 3)` and
