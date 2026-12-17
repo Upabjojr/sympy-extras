@@ -408,6 +408,9 @@ class Expint(DefinedFunction):
         if nu != nu2:
             return expint(nu2, z)
         integer = isinstance(nu, Rational) and nu.q == 1
+        if z.is_zero and sub(nu, ONE).is_positive:
+            # the integral of t**(-nu) over (1, oo) (SymPy's value is nan at nu = 3/2)
+            return div(ONE, sub(nu, ONE))
         if (integer and nu.is_nonpositive) or (not integer and isinstance(nu, Rational) and nu.q == 2):
             return unpolarify(expand_mul(mul(pow(z, sub(nu, ONE)), uppergamma(sub(ONE, nu), z))))
         # the branch factor (C/f lowergamma)
@@ -445,6 +448,25 @@ class Expint(DefinedFunction):
             return mpmath.mpc(mpmath.expint(values[0], values[1]))
         except (ValueError, ZeroDivisionError):
             return None
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument beyond the principal sheet (DLMF
+        8.19.17, 8.19.18), the rules of :meth:`eval` on numbers: ``expint(1,
+        -2*exp_polar(I*pi))`` is ``expint(1, 2) - 2*I*pi`` (SymPy has the
+        value at 2)."""
+        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[1], prec)
+        nu = numeric_value(self.args[0], prec) if sheet is not None else None
+        if sheet is None or nu is None:
+            return None
+        w, n = sheet
+        value = self.numeric([nu, w])
+        if value is None or n == 0:
+            return value
+        if mpmath.isint(nu):
+            return mpmath.mpc(value - 2j * mpmath.pi * n * (-w)**(nu - 1) * mpmath.rgamma(nu))
+        return mpmath.mpc(value + mpmath.expm1(2j * mpmath.pi * nu * n) * w**(nu - 1) * mpmath.gamma(1 - nu))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -506,13 +528,20 @@ class EiNode(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[0] == 0:
             return None
-        from sympy_extras.functions.elementary.complexes import polar_lift
-        value = mpmath.mpc(mpmath.ei(values[0]))
-        if div(self.args[0], polar_lift(MINUS_ONE)).is_positive:
-            # a positive number times polar_lift(-1): the branch above the
-            # cut, Ei(-x) + I*pi
-            return value + mpmath.mpc(0, mpmath.pi)
-        return value
+        return mpmath.mpc(mpmath.ei(values[0]))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument: ``Ei(z) + 2*pi*I*n`` on the
+        sheet ``n``, and the branch above the cut on the negative axis
+        (``Ei(-x) + I*pi`` for a positive number ``x`` times
+        ``polar_lift(-1)``), where ``Ei`` of a number is the mean value."""
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[0], prec)
+        if sheet is None:
+            return None
+        w, n = sheet
+        on_cut = mpmath.im(w) == 0 and mpmath.re(w) < 0
+        return mpmath.mpc(mpmath.ei(w) + 1j * mpmath.pi * (2 * n + (1 if on_cut else 0)))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -592,6 +621,14 @@ class TrigonometricIntegral(DefinedFunction):
             return None
         jump = ZERO if cls.odd else mul(Integer(2), pi, I, n)
         return add(jump, cls.apply(bz))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value of ``Ci`` and ``Chi`` at a polar argument: ``2*pi*I*n``
+        more on the sheet ``n``."""
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = None if self.odd else polar_sheet(self.args[0], prec)
+        value = self.numeric([sheet[0]]) if sheet is not None else None
+        return None if sheet is None or value is None else value + 2j * mpmath.pi * sheet[1]
 
     def fdiff(self, argindex: int) -> Expr:
         z = self.args[0]

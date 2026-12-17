@@ -1846,6 +1846,11 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
         formula = build_hypergeometric_formula(func)
     ops += devise_plan(func, formula.func, z0)
     r = carryout_plan(formula, ops) + p
+    # (log(-m) of a negative symbol m, from log(abs_(z)) above, is a real
+    # number: not the polar log(m*exp_polar(I*pi)), on the sheet of 2*pi)
+    size, hidden = log(abs_(z)), Dummy('log')
+    if z.is_extended_real is True and z.is_nonnegative is not True and r.has(size):
+        return _replace_hyper_special(_expr(powdenest(_expr(r.subs(size, hidden)), polar=True).subs(hidden, size)))
     return _replace_hyper_special(powdenest(r, polar=True))
 
 

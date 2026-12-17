@@ -214,6 +214,8 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
             sbeta = sympy_value(beta)
             if beta == alpha and alpha in (Integer(-1), Rational(-1, 2)) and not order.is_Number:
                 continue  # the gegenbauer polynomials of the parameter -1/2 or 0, as above
+            if beta == -alpha and alpha != 0 and (order.is_Number or not alpha.is_integer and alpha.is_number):
+                continue  # SymPy's form in assoc_legendre, see test_jacobi_of_opposite_parameters
             check('jacobi', lambda: jacobi(order, alpha, beta, z), lambda: sympy.jacobi(so, sa, sbeta, sz))
     for degree, order2, z in itertools.product(orders, [Integer(k) for k in range(-3, 4)] + [m, -m, p], points):
         sd, so2, sz = sympy_value(degree), sympy_value(order2), sympy_value(z)

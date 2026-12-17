@@ -547,6 +547,18 @@ class LowerGamma(DefinedFunction):
         except (ValueError, ZeroDivisionError):
             return None
 
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument: ``exp(2*pi*I*n*a)`` times the one
+        of the principal sheet on the sheet ``n``."""
+        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[1], prec)
+        a = numeric_value(self.args[0], prec) if sheet is not None else None
+        value = self.numeric([a, sheet[0]]) if sheet is not None and a is not None else None
+        if sheet is None or a is None or value is None or mpmath.isint(a):
+            return value
+        return mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * sheet[1] * a))
+
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
         if facts_of(self.args[1]).get('zero'):
@@ -579,7 +591,8 @@ class UpperGamma(DefinedFunction):
         if isinstance(z, Rational) and z.p == 0 and re(a).is_positive:
             return gamma(a)
         # the branch factor of a polar argument (C/f lowergamma)
-        from sympy_extras.functions.elementary.complexes import unpolarify
+        from sympy_extras.functions.elementary.complexes import PolarLift, unpolarify
+        from sympy_extras.functions.elementary.exponential import ExpPolar
         nx, n = z.extract_branch_factor()
         if a.is_integer is True and a.is_positive is True:
             nx = unpolarify(z)
@@ -593,7 +606,7 @@ class UpperGamma(DefinedFunction):
             branch = exp(mul(Integer(2), pi, I, n, a))
             return add(mul(gamma(a), sub(ONE, branch)), mul(branch, uppergamma(a, nx)))
         if isinstance(a, Rational):
-            if a.p == 0 and z.is_positive:
+            if a.p == 0 and z.is_positive and not z.has(ExpPolar, PolarLift):
                 return mul(Integer(-1), Ei(minus_z))
             if a == ONE:
                 return exp(minus_z)
@@ -616,7 +629,7 @@ class UpperGamma(DefinedFunction):
                                   for k in range(_range_to(sub(half, a)))])
                     return sub(div(mul(pow(Integer(-1), sub(half, a)), pi, erfc(sqrt(z))), gamma(sub(ONE, a))),
                                mul(pow(z, a), exp(minus_z), terms))
-        if a.is_zero and z.is_positive:
+        if a.is_zero and z.is_positive and not z.has(ExpPolar, PolarLift):
             return mul(Integer(-1), Ei(minus_z))
         if z.is_zero and re(a).is_positive:
             return gamma(a)
@@ -637,10 +650,27 @@ class UpperGamma(DefinedFunction):
         return uppergamma(conjugate(a), conjugate(z)) if _off_negative_axis(z) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
+        if values[1] == 0 and mpmath.re(values[0]) <= 0:
+            return None  # infinite (mpmath has gamma(a), a finite number at a = -1/2)
         try:
             return mpmath.mpc(mpmath.gammainc(values[0], values[1]))
         except (ValueError, ZeroDivisionError):
             return None
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument beyond the principal sheet, the
+        rules of :meth:`eval` on numbers."""
+        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[1], prec)
+        a = numeric_value(self.args[0], prec) if sheet is not None else None
+        value = self.numeric([a, sheet[0]]) if sheet is not None and a is not None else None
+        if sheet is None or a is None or value is None or sheet[1] == 0:
+            return value
+        if mpmath.isint(a):
+            return mpmath.mpc(value - 2j * mpmath.pi * sheet[1] * (-1)**int(mpmath.re(a)) * mpmath.rgamma(1 - a))
+        turn = mpmath.expm1(2j * mpmath.pi * sheet[1] * a)
+        return mpmath.mpc(value * (1 + turn) - mpmath.gamma(a) * turn)
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}

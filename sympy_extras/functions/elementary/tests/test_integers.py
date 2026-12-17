@@ -82,3 +82,30 @@ def test_evalf_of_a_floor_next_to_an_integer() -> None:
     assert Floor(sqrt(2)**2 + pi - pi).evalf() == Float(2)
     assert Floor(pi).evalf() == Float(3) and Ceiling(pi + I*E).evalf() == Float(4) + Float(3)*I
     assert Floor(Rational(7, 2)).evalf() == Float(3) and Floor(Float(3)).evalf() == Float(3)
+
+
+def test_fractional_part_of_a_sum_with_an_imaginary_number() -> None:
+    # frac(z + I/2) was frac(z) + I/2, with the imaginary part 5/4 at z = 1/3 + 3*I/4 (SymPy too)
+    from sympy_extras.functions import frac
+    z, real = Symbol('z'), Symbol('r', real=True)
+    at = Rational(1, 3) + 3*I/4
+    for e in (z + I/2, 2*z - I/3, z + 5*I/2, z*(1 + I) + I/2 + Rational(1, 2)):
+        assert frac(e).subs(z, at) == frac(e.subs(z, at)), e
+    assert frac(z + 2*I) == frac(z)
+    assert frac(real + I/2) == frac(real) + I/2
+
+
+def test_facts_of_the_integer_parts_of_numbers_which_are_not_real() -> None:
+    # floor(y).is_zero was False for an imaginary y, and floor(I/2) is 0; frac(1/2 + 3*I) is real, frac(3*I) is 0
+    from sympy_extras.functions import Ceiling, Floor, Frac
+    y, w = Symbol('y', imaginary=True), Symbol('w', complex=True, extended_real=False)
+    for s, values in ((y, [I/2, -I/2, 3*I]), (w, [Rational(-1, 2) + I/2, Rational(1, 2) - I/2, 2 + 3*I, 2 + I/2])):
+        for f in (Floor, Ceiling, Frac):
+            node = f(s)
+            known = [node.is_real, node.is_integer, node.is_zero, node.is_negative, node.is_positive, node.is_nonnegative,
+                     node.is_nonpositive, node.is_imaginary]
+            for value in values:
+                v = f.apply(value)
+                true = [v.is_real, v.is_integer, v.is_zero, v.is_negative, v.is_positive, v.is_nonnegative, v.is_nonpositive,
+                        v.is_imaginary]
+                assert all(a is None or a == b for a, b in zip(known, true)), (node, value)

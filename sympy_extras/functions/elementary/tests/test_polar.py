@@ -45,6 +45,10 @@ def test_values_match_sympy() -> None:
             cases.append((periodic_argument(a, period), sympy.periodic_argument(sa, sp)))
             cases.append((principal_branch(a, period), sympy.principal_branch(sa, sp)))
         for ours, theirs in cases:
+            if a == -I and theirs in (3*sympy.pi/2, sympy.exp_polar(3*sympy.I*sympy.pi/2)):
+                # the sum of the arguments of -1 and I, where the argument of -I is -pi/2
+                assert ours in (-pi/2, exp_polar(-I*pi/2))
+                continue
             if not same(ours, theirs):
                 different.append((str(ours), str(theirs)))
     assert not different, different[:12]

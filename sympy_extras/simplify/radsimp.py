@@ -682,7 +682,7 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4) -> Expr:
             num = powsimp(_radsimp_numerator(rterms))
             n = mul(n, num)
             d = mul(d, num)
-            d = powdenest(_mexpand(d), force=symbolic)
+            d = powdenest(_mexpand(d))
             # SymPy's d.has(S.Zero, nan, zoo)
             if any(isinstance(t, (NaN, ComplexInfinity)) or (isinstance(t, Integer) and t.p == 0) for t in _atoms_of(d)):
                 return x

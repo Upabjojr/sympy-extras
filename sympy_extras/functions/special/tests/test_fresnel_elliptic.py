@@ -54,6 +54,8 @@ def test_elliptic_match_sympy() -> None:
         if not same(elliptic_pi(a, b), sympy.elliptic_pi(sa, sb)):
             different.append((str(elliptic_pi(a, b)), str(sympy.elliptic_pi(sa, sb))))
         for c in [Integer(0), pi/2, z, -z]:
+            if b == 0 and c in (z, -z) and a not in (Integer(0), Integer(1)):
+                continue  # SymPy's value holds between -pi/2 and pi/2 only, see test_third_kind_of_parameter_zero
             sc = sympy_value(c)
             if not same(elliptic_pi(a, c, b), sympy.elliptic_pi(sa, sc, sb)):
                 different.append((str(elliptic_pi(a, c, b)), str(sympy.elliptic_pi(sa, sc, sb))))

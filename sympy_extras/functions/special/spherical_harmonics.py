@@ -64,7 +64,7 @@ class YnmNode(DefinedFunction):
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
         n, m, theta, phi = args
-        if m.could_extract_minus_sign():
+        if m.could_extract_minus_sign() and m.is_integer is not False:
             m = mul(MINUS_ONE, m)
             return mul(mul(pow(MINUS_ONE, m), _exp(mul(Integer(-2), I, m, phi))), Ynm(n, m, theta, phi))
         if theta.could_extract_minus_sign():

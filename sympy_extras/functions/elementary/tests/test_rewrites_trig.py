@@ -144,3 +144,27 @@ def test_exponential_and_power_rewrites() -> None:
         rewritten = E.rewrite(target)
         a = _value(rewritten, Integer(0))
         assert rewritten != E and a is not None and abs(a - 2.718281828459045) < 1e-12
+
+
+def test_asinh_of_an_imaginary_argument_to_atanh() -> None:
+    # x/sqrt(1 + x**2) is beyond the cut of atanh for x = 2*I: the rewrite had the other real part
+    z = Symbol('z', imaginary=True)
+    for argument, values in ((z, [2*I, -2*I, I/3]), (2*I, [Integer(0)]), (-3*I, [Integer(0)]), (x, [Integer(2), 1 + I])):
+        node = h.asinh(argument)
+        rewritten = node.rewrite(h.Atanh)
+        for value in values:
+            left, right = (reliable_complex(e.subs({x: value, z: value}), 15) for e in (node, rewritten))
+            assert left is not None and right is not None and abs(left - right) < 1e-12, (argument, value)
+
+
+def test_derivative_of_asech_on_the_negative_axis() -> None:
+    # -1/(x*sqrt(1 - x**2)) is on the other side of the cut for x < -1: the sign of the derivative was wrong
+    r, p = Symbol('r', real=True), Symbol('p', positive=True)
+    step = Rational(1, 10**6)
+    positive: list[Expr] = [Rational(1, 2), Integer(2)]
+    negative: list[Expr] = [Integer(-3), Rational(-3, 2), Rational(-1, 2)]
+    for symbol, values in ((r, negative + positive), (p, positive)):
+        for at in values:
+            difference = (h.asech(at + step) - h.asech(at - step)) / (2*step)
+            left, right = (reliable_complex(e, 15) for e in (difference, h.asech(symbol).diff(symbol).subs(symbol, at)))
+            assert left is not None and right is not None and abs(left - right) < 1e-8, at

@@ -413,7 +413,16 @@ def add_facts(args: tuple[Expr, ...]) -> Facts:
             facts.update(real=False, zero=False, extended_real=False)
             if all(s.get('finite') is True for s in sub):
                 facts['finite'] = True
-            if any(s.get('real') is True and s.get('zero') is False for s in sub):
+            real = [a for a, s in zip(args, sub) if s.get('real') is True]
+            if len(real) == 1:
+                nonzero = facts_of(real[0]).get('zero') is False
+            elif any(s.get('real') is True and s.get('zero') is False for s in sub) and all(is_number(a) for a in real):
+                # (the real numbers may cancel: sqrt(2) + sqrt(3) - sqrt(5 + 2*sqrt(6)) + I is I)
+                from .add import add
+                nonzero = facts_of(add(*real)).get('zero') is False
+            else:
+                nonzero = False
+            if nonzero:
                 facts['imaginary'] = False
     # a real part and a single term which is not real: not real, not zero
     non_real = [s for s in sub if s.get('real') is False and s.get('complex') is True]

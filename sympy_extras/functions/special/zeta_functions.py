@@ -111,6 +111,12 @@ def _int(e: Expr) -> Optional[int]:
     return None
 
 
+def _infinite_at(s: mpmath.mpc, a: mpmath.mpc) -> bool:
+    """:func:`_infinite_term` on numbers (mpmath leaves the infinite term
+    out: ``zeta(3/2, 0)`` is ``zeta(3/2)``)."""
+    return bool(mpmath.isint(a) and a.real <= 0 and s.real > 0)
+
+
 def _has_zeta(e: Basic) -> bool:
     stack: list[Basic] = [e]
     while stack:
@@ -174,7 +180,10 @@ class Zeta(DefinedFunction):
         k = _int(a)
         if n is not None and k is not None and k > 0:
             return sub(zeta(s), number_from_fraction(harmonic_number(k - 1, n)))
-        if k is not None and k <= 0 and (s.is_integer is False or s.is_nonpositive is False):
+        if k is not None and k <= 0 and _real_part(s).is_negative is not True \
+                and (s.is_integer is False or s.is_nonpositive is False):
+            # (not for re(s) < 0, where the series has no infinite term: SymPy has nan for
+            # zeta(-1/2, -1) = zeta(-1/2) + I)
             return nan
         return None
 
@@ -337,7 +346,7 @@ class Zeta(DefinedFunction):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         s = values[0]
         a = values[1] if len(values) > 1 else mpmath.mpc(1)
-        if s == 1:
+        if s == 1 or _infinite_at(s, a):
             return None
         try:
             return mpmath.mpc(mpmath.zeta(s, a))
@@ -451,6 +460,10 @@ class DirichletEta(DefinedFunction):
         if len(values) == 1:
             return mpmath.mpc(mpmath.altzeta(s))
         a = values[1]
+        if _infinite_at(s, a):
+            return None
+        if s == 1:  # the poles cancel (mpmath has 0 for the difference)
+            return mpmath.mpc(mpmath.log(2) - mpmath.digamma(a) + mpmath.digamma((a + 1)/2))
         try:
             return mpmath.mpc(mpmath.zeta(s, a) - 2**(1 - s)*mpmath.zeta(s, (a + 1)/2))
         except (ValueError, ZeroDivisionError):

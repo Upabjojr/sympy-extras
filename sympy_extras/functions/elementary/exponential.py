@@ -357,7 +357,9 @@ class Exp(DefinedFunction):
 
     def as_numer_denom(self) -> tuple[Expr, Expr]:
         arg = self.args[0]
-        if arg.is_negative is True or arg.could_extract_minus_sign():
+        # (not the sign of a positive argument: for a negative symbol g, exp(g) was 1/exp(-g) and exp(-g)
+        # was 1/exp(g) again, and abs_(exp(g)) never ended)
+        if arg.is_negative is True or (arg.is_positive is not True and arg.could_extract_minus_sign()):
             return (Integer(1), exp(mul(Integer(-1), arg)))
         return (self, Integer(1))
 
@@ -650,6 +652,13 @@ class Log(DefinedFunction):
         if values[0] == 0:
             return None
         return mpmath.mpc(mpmath.log(values[0]))
+
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument: ``2*pi*I*n`` more on the sheet
+        ``n``."""
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[0], prec)
+        return None if sheet is None else mpmath.mpc(mpmath.log(sheet[0]) + 2j * mpmath.pi * sheet[1])
 
     def _eval_facts(self) -> dict[str, bool]:
         arg = self.args[0]

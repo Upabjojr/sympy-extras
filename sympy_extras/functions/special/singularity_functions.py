@@ -101,7 +101,11 @@ class SingularityFunctionNode(DefinedFunction):
             return mpmath.mpc(0)
         if mpmath.re(n) >= 0:
             return mpmath.mpc(shift**n)
-        return mpmath.mpc(0) if shift != 0 else None
+        if shift == 0:
+            return None
+        # the impulses are 0 beside the point, a power as (x - a)**(-1/2)
+        # (the derivative of the power 1/2) is not
+        return mpmath.mpc(0) if mpmath.isint(n) else mpmath.mpc(shift**n)
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}

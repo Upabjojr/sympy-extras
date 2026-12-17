@@ -10,6 +10,52 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `functions`: **fixed, wrong values** (SymPy has the same ones):
+  `elliptic_pi(1/3, 2, 0)` was a period too small (the form in `atan` or
+  `atanh` holds for an amplitude between `-pi/2` and `pi/2`: for a symbolic
+  amplitude `elliptic_pi(n, z, 0)` now stays unevaluated);
+  `jacobi(4, 3/2, -3/2, -1)` was 0 (`jacobi(n, a, -a, x)` with a number `n`
+  is the polynomial, not a form in `assoc_legendre`); the sign of an order
+  which is no integer was changed in `assoc_legendre(3/2, -1/2, x)` and
+  `Ynm(3, -1/2, theta, phi)`; `frac(z + I/2)` was `frac(z) + I/2`;
+  `expint(3/2, 0)` (2), `zeta(-1/2, -1)`, `zeta(-1/2, 0)` and
+  `dirichlet_eta(-1/2, -1)` were `nan`; the derivative of `asech(x)` had the
+  wrong sign for a real `x < -1`.
+
+- `functions`: **fixed, rewrites wrong by a multiple of `I*pi`**: `Ei(x)` of
+  a real `x` in `expint`, `uppergamma` and the sine and cosine integrals on
+  the negative axis, `Shi(x)` and `Chi(x)` in `Ei` there; `asinh` in `atanh` of an imaginary argument. The
+  numerical values of `Ei`, `expint`, the incomplete gamma functions, `log`,
+  `Ci`, `Chi` and the Bessel functions follow a polar argument
+  (`exp_polar(2*I*pi)`) to its sheet: `Ci(-2).rewrite(expint).n()` had lost
+  its `I*pi`, and `besseli(1/3, -2).rewrite(besselj).n()` its factor.
+  `unbranched_argument(-3*I)` was `3*pi/2` (`-pi/2`).
+
+- `functions`: **fixed numerical values** of unevaluated nodes: 0 for
+  `DirichletEta(1, 1/2)` (`pi/2`) and `Laguerre(-1, 2)` (`exp(2)`), 1 for
+  `Binomial(-1, -1)` (0), 0 for `SingularityFunction(3, 1, -1/2)`
+  (`sqrt(2)/2`, so that the derivative of the power 1/2 was 0), finite ones for the infinite `UpperGamma(-1/2, 0)`
+  and `Zeta(3/2, 0)`; `besselk(-3/2, -1)`, `ChebyshevU(2, 1/2)` and
+  `Laguerre(1, 1)`, which are exactly 0, raised `ValueError`.
+  `beta(x).rewrite(gamma)` raised too.
+
+- `functions`, `core`: **fixed facts**: `floor(y)` of an imaginary `y` was
+  "not zero" (`floor(I/2)` is 0), `floor`, `ceiling` and `frac` of a number
+  which is not real "not real"; a sum of real numbers which cancel and `I`
+  was "not imaginary" (`sqrt(2) + sqrt(3) - sqrt(5 + 2*sqrt(6)) + I`).
+
+- `abs_(exp(g))` for a negative symbol `g`: **fixed, `RecursionError`**
+  (`exp(g)` is its own numerator, as `exp(p)` of a positive symbol).
+
+- `simplify.radsimp`: **fixed, wrong sign** of `1/sqrt(Abs(r))` for `r < 0`
+  (it was `sqrt(Abs(r))/r`; SymPy too). `simplify.sqrtdenest`: **fixed,
+  wrong sign** of `sqrt(x) + sqrt(x - 1/2)` for `x < 0`: the roots of two
+  radicands not known nonnegative are not multiplied (SymPy too).
+
+- `matrices.decompositions.cholesky`: **fixed**: an irrational negative pivot
+  (or one negative by the assumptions of the symbols) was taken to be
+  positive, and the product `C C^*` was another matrix; `ValueError`.
+
 - `assumptions.solve.solve`: **systems of inequalities which are not
   polynomial** (they were a `NotImplementedError`), over the integers or the
   reals, when every unknown but one is bounded by functions of the others:

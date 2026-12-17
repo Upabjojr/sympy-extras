@@ -132,7 +132,8 @@ def _catalan(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optiona
 def _beta(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
     # SymPy's beta._eval_expand_func, on the arguments of the node itself
     from sympy_extras.functions import gamma
-    x, y = [a for a in node.args if isinstance(a, Expr)]
+    own = [a for a in node.args if isinstance(a, Expr)]
+    x, y = own[0], own[-1]  # beta(x) is beta(x, x)
     return mul(gamma(x), gamma(y), _inv(gamma(add(x, y))))
 
 

@@ -254,6 +254,18 @@ class EllipticE(DefinedFunction):
         return {'commutative': True}
 
 
+def _periods(z: Expr) -> Optional[int]:
+    """The integer nearest to ``re(z)/pi`` for a number ``z``, ``None``
+    for another argument or halfway between two."""
+    from sympy_extras.core.evalf import numeric_value
+    value = numeric_value(z, _CHECK_PRECISION) if z.is_number else None
+    if value is None:
+        return None
+    turns = mpmath.re(value) / mpmath.pi
+    nearest = int(mpmath.nint(turns))
+    return nearest if abs(turns - nearest) < mpmath.mpf(1) / 2 - _CHECK_TOLERANCE else None
+
+
 # PORTED FROM SYMPY: sympy/functions/special/elliptic_integrals.py:elliptic_pi
 class EllipticPi(DefinedFunction):
     """The elliptic integral of the third kind, complete
@@ -278,8 +290,13 @@ class EllipticPi(DefinedFunction):
             k = _two_z_over_pi_integer(z)
             if k is not None:
                 return mul(k, elliptic_pi(n, m))
-            if m.is_zero:
-                return div(atanh(mul(sqrt(sub(n, ONE)), _tan(z))), sqrt(sub(n, ONE)))
+            periods = _periods(z) if m.is_zero else None
+            if periods is not None:
+                # (for z between -pi/2 and pi/2 and the periods apart: SymPy has the first for any z, and
+                # elliptic_pi(1/3, 2, 0) was -1.298..., 2.549... less a period)
+                inner = sub(z, mul(Integer(periods), pi))
+                return add(mul(Integer(2*periods), elliptic_pi(n, m)),
+                           div(atanh(mul(sqrt(sub(n, ONE)), _tan(inner))), sqrt(sub(n, ONE))))
             if n == m:
                 return add(sub(elliptic_f(z, n), elliptic_pi(ONE, z, n)),
                            div(_tan(z), sqrt(sub(ONE, mul(n, pow(_sin(z), Integer(2)))))))

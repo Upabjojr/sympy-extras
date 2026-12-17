@@ -896,8 +896,14 @@ def _inverse_hyperbolic_rules() -> dict[RuleKey, Rule]:
         x2p1 = x**2 + 1
         return sqrt(-x**2) / x * (p2 - sqrt(-x2p1**2) / x2p1 * h.atanh(sqrt(x2p1)))
 
+    def asinh_atanh(x: Expr) -> Expr:
+        if x.is_imaginary:
+            # not on the cuts abs(x) > 1, where SymPy's form is the value on their other side
+            return h.Asinh(x)
+        return h.atanh(x / sqrt(1 + x**2))
+
     return {
-        (h.Asinh, h.Atanh): _of(lambda x: h.atanh(x / sqrt(1 + x**2))),
+        (h.Asinh, h.Atanh): _of(asinh_atanh),
         (h.Asinh, h.Acosh): _of(asinh_acosh),
         (h.Asinh, t.Asin): _of(lambda x: -I * t.Asin(I * x)),
         (h.Asinh, t.Acos): _of(lambda x: I * t.Acos(I * x) - I * pi / 2),
