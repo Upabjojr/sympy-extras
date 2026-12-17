@@ -273,6 +273,10 @@ class Domain(Generic[T]):
         with ``has_dense_kernels`` (a field, or the division is exact)."""
         raise NotImplementedError
 
+    #: whether a polynomial is divided by a constant by one inversion and
+    #: products (a field where an inverse takes much longer than a product)
+    divides_by_inverse: bool = False
+
     # -- algorithms which exist for particular domains only: the domain
     # dispatches to the implementation (the factorisation over ZZ, QQ,
     # GF(p) and number fields; real roots over ZZ and QQ)

@@ -4,6 +4,14 @@ below that of the minimal polynomial (dense lists, highest degree first),
 reduced after every product; inverses come from the extended Euclidean
 algorithm against the minimal polynomial.
 
+A product and an inverse are computed over the integers, the elements
+taken over a common denominator and the minimal polynomial with integer
+coefficients: the product by pseudo-division, the inverse by the
+subresultant remainder sequence (Cohen, Section 3.3) with the cofactor of
+the element. Only the coefficients of the result are reduced to lowest
+terms: ``n`` greatest common divisors for a field of degree ``n``, not
+the ``n**2`` of a product of polynomials with fractions.
+
 Examples
 ========
 
@@ -31,6 +39,7 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from math import gcd, lcm
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr
@@ -40,10 +49,73 @@ from sympy_extras.core.power import Pow, pow
 
 from .. import densearith, densebasic, densetools, euclidtools, sqfreetools
 from .domain import Domain, U
-from .integerring import IntegerRing
+from .integerring import ZZ, IntegerRing
 from .rationalfield import QQ, RationalField
 
 __all__ = ['AlgebraicField']
+
+
+def _cleared(a: list[Fraction]) -> tuple[list[int], int]:
+    """``a`` as integers over a common denominator."""
+    denominator = lcm(*[c.denominator for c in a])
+    return [c.numerator*(denominator//c.denominator) for c in a], denominator
+
+
+def _stripped(f: list[int]) -> list[int]:
+    for i, c in enumerate(f):
+        if c:
+            return f[i:] if i else f
+    return []
+
+
+def _divided(f: list[int], m: list[int]) -> tuple[list[int], list[int], int]:
+    """``q``, ``r`` and ``e`` with ``lc(m)**e f = q m + r``, ``deg r <
+    deg m`` and ``e = max(deg f - deg m + 1, 0)``."""
+    steps, n, lead = len(f) - len(m) + 1, len(m), m[0]
+    if steps <= 0:
+        return [], f, 0
+    quotient: list[int] = []
+    rest = list(f)
+    for i in range(steps):
+        c = rest[i]
+        if lead != 1:
+            quotient = [lead*v for v in quotient]
+            for j in range(i + 1, len(rest)):
+                rest[j] *= lead
+        quotient.append(c)
+        if c:
+            for j in range(1, n):
+                rest[i + j] -= c*m[j]
+    return _stripped(quotient), _stripped(rest[steps:]), steps
+
+
+def _inverse_modulo(a: list[int], m: list[int]) -> tuple[list[int], int]:
+    """``s`` and the integer ``c`` with ``s a = c`` modulo ``m``, for
+    ``0 <= deg a < deg m``: the subresultant remainder sequence of ``m``
+    and ``a`` with the cofactors of ``a``, whose divisions are exact too.
+    ``ValueError`` when ``a`` and ``m`` are not coprime."""
+    f, g = m, a
+    u: list[int] = []
+    v: list[int] = [1]
+    leading, height = 1, 1
+    while len(g) > 1:
+        drop = len(f) - len(g)
+        quotient, rest, _ = _divided(f, g)
+        scale = g[0]**(drop + 1)
+        product = ZZ.dense_mul(quotient, v)
+        # scale*u - quotient*v
+        size = max(len(u), len(product))
+        w = [0]*(size - len(u)) + [scale*c for c in u]
+        for i, c in enumerate(product, size - len(product)):
+            w[i] -= c
+        divisor = leading*height**drop
+        if not rest:
+            raise ValueError('%s and %s are not coprime' % (a, m))
+        f, g = g, [c//divisor for c in rest]
+        u, v = v, _stripped([c//divisor for c in w])
+        leading = f[0]
+        height = leading if drop == 1 else leading**drop//height**(drop - 1) if drop > 1 else height
+    return v, g[0]
 
 
 class AlgebraicField(Domain[list[Fraction]]):
@@ -55,12 +127,15 @@ class AlgebraicField(Domain[list[Fraction]]):
     is_field = True
     is_ordered = False
     characteristic = 0
+    divides_by_inverse = True
 
     def __init__(self, minpoly: list[Fraction], alpha_expr: Expr) -> None:
         if densebasic.dup_degree(minpoly) < 1 or minpoly[0] != 1:
             raise ValueError('the minimal polynomial must be monic of positive degree')
         self.minpoly: list[Fraction] = list(minpoly)
         self.degree: int = densebasic.dup_degree(minpoly)
+        #: the minimal polynomial with integer coefficients
+        self._integral: list[int] = _cleared(self.minpoly)[0]
         self.alpha_expr: Expr = alpha_expr
         self.name: str = 'QQ<%s>' % (alpha_expr,)
 
@@ -104,7 +179,15 @@ class AlgebraicField(Domain[list[Fraction]]):
         return densearith.dup_neg(a, QQ)
 
     def mul(self, a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
-        return self._reduce(densearith.dup_mul(a, b, QQ))
+        if not a or not b:
+            return []
+        if len(a) == 1 or len(b) == 1:
+            return self._reduce(densearith.dup_mul(a, b, QQ))
+        f, denominator = _cleared(a)
+        g, other = (f, denominator) if a is b else _cleared(b)
+        _, rest, steps = _divided(ZZ.dense_mul(f, g), self._integral)
+        denominator *= other*self._integral[0]**steps
+        return [Fraction(c, denominator) for c in rest]
 
     def exquo(self, a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
         return self.mul(a, self.invert(b))
@@ -120,7 +203,15 @@ class AlgebraicField(Domain[list[Fraction]]):
     def invert(self, a: list[Fraction]) -> list[Fraction]:
         if not a:
             raise ZeroDivisionError('0 has no inverse')
-        return euclidtools.dup_invert(a, self.minpoly, QQ)
+        if len(a) == 1:
+            return [1/a[0]]
+        f, denominator = _cleared(densearith.dup_rem(a, self.minpoly, QQ) if len(a) > self.degree else a)
+        content = gcd(*f)
+        if content == 0:
+            raise ZeroDivisionError('0 has no inverse')
+        s, c = _inverse_modulo([v//content for v in f], self._integral)
+        c *= content
+        return [Fraction(v*denominator, c) for v in s]
 
     def gcd(self, a: list[Fraction], b: list[Fraction]) -> list[Fraction]:
         return [] if not a and not b else self.one

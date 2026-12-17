@@ -16,6 +16,7 @@ from sympy_extras.core import Eq, Symbol
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import Boolean, BooleanTrue, true
+from sympy_extras.polys.cad.cylindrical import cylindrical_cases
 from sympy_extras.sets import Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
 from sympy_extras.sets.sets import Contains, EmptySetClass, FiniteSet, Set, union
@@ -110,3 +111,12 @@ def test_the_statements_at_the_roots() -> None:
     _check(found, f, 3, statement, GRID[::2] + [(Fraction(8), Fraction(1, 2)), (Fraction(9, 4), Fraction(0))])
     assert _with_statements_at_the_roots(Eq(f, 0), true, x, facts, None) is None
     assert _with_statements_at_the_roots(x**2 > a, x < b, x, facts, None) is None
+
+
+def test_a_quartic_with_two_parameters() -> None:
+    # the decomposition took 44 s (fractions in fields of degree 24) and the solutions came as Ferrari's formulas
+    # under conditions on their imaginary parts; -2, -2 has a double root
+    f = x**4 + (a + b)*x**2 + a*b*x - 1
+    found = union(*[condition_set(x, condition, members)
+                    for condition, members in cylindrical_cases(Eq(f, 0), [a, b], [x])])
+    _check(found, f, 4, None, GRID + [(Fraction(-2), Fraction(-2)), (Fraction(5), Fraction(-5))])

@@ -45,12 +45,14 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
-from math import gcd
+from itertools import accumulate
+from math import gcd, lcm
 from typing import Optional
 
 from .densearith import dup_div, dup_mul_ground, dup_neg
-from .densebasic import dup_degree, dup_reverse, dup_strip
-from .densetools import dup_diff, dup_mirror, dup_monic, dup_scale, dup_shift, dup_sign_variations
+from .densebasic import dup_degree, dup_strip
+from .densetools import dup_diff, dup_mirror, dup_monic, dup_scale, dup_sign_variations
+from .domains.integerring import ZZ
 from .domains.rationalfield import QQ
 from .sqfreetools import dup_sqf_list, dup_sqf_part
 
@@ -172,13 +174,27 @@ def dup_count_real_roots(f: list[Fraction], inf: Optional[Fraction] = None, sup:
     return _variations_at(sequence, inf, -1) - _variations_at(sequence, sup, 1)
 
 
-def _descartes_bound(p: list[Fraction]) -> int:
+def _cleared(f: list[Fraction]) -> list[int]:
+    """``f`` times the least common denominator of its coefficients."""
+    denominator = lcm(*[c.denominator for c in f])
+    return [c.numerator*(denominator//c.denominator) for c in f]
+
+
+def _shifted_by_one(p: list[int]) -> list[int]:
+    """``p(x + 1)`` (the Taylor shift by the partial sums)."""
+    result = list(p)
+    for last in range(len(p), 1, -1):
+        result[:last] = accumulate(result[:last])
+    return result
+
+
+def _descartes_bound(p: list[int]) -> int:
     """The sign variations of ``(x + 1)**n p(1/(x + 1))``: a bound on the
     roots of ``p`` in ``(0, 1)`` with the same parity."""
-    return dup_sign_variations(dup_shift(dup_reverse(p, QQ), Fraction(1), QQ), QQ)
+    return dup_sign_variations(_shifted_by_one(p[::-1]), ZZ)
 
 
-def _isolate_in_unit_interval(p: list[Fraction], c: int, k: int, found: list[tuple[int, int, int]]) -> None:
+def _isolate_in_unit_interval(p: list[int], c: int, k: int, found: list[tuple[int, int, int]]) -> None:
     """The roots of ``p`` in ``(0, 1)`` as the nodes ``(c, k, exact)`` of
     the bisection tree: the interval ``(c/2**k, (c + 1)/2**k)`` of the
     original unit interval, ``exact = 1`` when the root is its left end
@@ -189,14 +205,14 @@ def _isolate_in_unit_interval(p: list[Fraction], c: int, k: int, found: list[tup
     if v == 1:
         found.append((c, k, 0))
         return
-    # the left half: the roots of p(x/2) in (0, 1)
-    left = dup_scale(p, Fraction(1, 2), QQ)
+    # the left half: the roots of 2**n p(x/2) in (0, 1)
+    left = [a << i for i, a in enumerate(p)]
     _isolate_in_unit_interval(left, 2*c, k + 1, found)
-    right = dup_shift(left, Fraction(1), QQ)
+    right = _shifted_by_one(left)
     if right and right[-1] == 0:
         # the midpoint is a root: strip it and go on with the right half
         found.append((2*c + 1, k + 1, 1))
-        right = dup_strip(right[:-1], QQ)
+        right = right[:-1]
     _isolate_in_unit_interval(right, 2*c + 1, k + 1, found)
 
 
@@ -222,7 +238,7 @@ def dup_isolate_real_roots_sqf(f: list[Fraction], eps: Optional[Fraction] = None
         if dup_sign_at(g, bound) == 0:
             intervals.append((sign*bound, sign*bound))
         # the positive roots of g into (0, 1): g(bound x)
-        scaled = dup_scale(g, bound, QQ)
+        scaled = _cleared(dup_scale(g, bound, QQ))
         found: list[tuple[int, int, int]] = []
         _isolate_in_unit_interval(scaled, 0, 0, found)
         for c, k, exact in found:

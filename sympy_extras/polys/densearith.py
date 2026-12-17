@@ -134,6 +134,9 @@ def dup_exquo_ground(f: list[T], c: T, K: Domain[T]) -> list[T]:
         raise ZeroDivisionError('division by zero')
     if not f:
         return []
+    if K.divides_by_inverse:
+        inverse = K.invert(c)
+        return dup_strip([K.mul(a, inverse) for a in f], K)
     return dup_strip([K.exquo(a, c) for a in f], K)
 
 
