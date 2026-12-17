@@ -43,7 +43,8 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, BooleanLike, and_, false, to_boolean, true
 from sympy_extras.core.symbol import Symbol
 
-from .sets import Contains, EmptySet, EmptySetClass, FiniteSet, Set, UniversalSet, finite_set, intersection, union
+from .sets import (Contains, EmptySet, EmptySetClass, FiniteSet, PointSet, Set, UniversalSet, finite_set, intersection,
+    point_set, union)
 
 __all__ = ['ConditionSet', 'condition_set']
 
@@ -242,6 +243,25 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
             return finite_set(*kept)
         know = finite_set(*kept)
         base = finite_set(*undecided)
+    elif isinstance(base, PointSet) and isinstance(sym, Tuple) \
+            and all(len(point.args) == len(unknowns) for point in base.points):
+        # (the points of a system as well: ConditionSet((x, y), 2 >= x**2, {(0, 1)}) stayed)
+        sure: list[Tuple] = []
+        open_: list[Tuple] = []
+        for point in base.points:
+            at_point: dict[Basic, Basic] = {u: value for u, value in zip(unknowns, point.args)}
+            try:
+                holds = _fuzzy(to_boolean(cond._xreplace_evaluated(at_point)))
+            except NonRealComparison:
+                holds = False
+            if holds is True:
+                sure.append(point)
+            elif holds is None:
+                open_.append(point)
+        if not open_:
+            return point_set(*sure)
+        know = point_set(*sure)
+        base = point_set(*open_)
     if isinstance(base, ConditionSet):
         s, c, b = base.sym, base.condition, base.base_set
         inner = set(base.symbols)

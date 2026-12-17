@@ -4161,7 +4161,7 @@ remove public functions. Breaking changes are listed here when they happen.
 ### Fixed
 
 - **`solve` of parametric inequalities of any degree over the reals, and
-  four wrong answers.** `x**4 - a > 0`, `a*x**3 - 1 > 0` and `x**3 - x -
+  five wrong answers.** `x**4 - a > 0`, `a*x**3 - 1 > 0` and `x**3 - x -
   a > 0` were left as a `ConditionSet` of themselves: a binomial is
   solved in radicals by cases on signs, another polynomial of degree at
   least 3 by a cylindrical decomposition with the parameters first
@@ -4175,7 +4175,9 @@ remove public functions. Breaking changes are listed here when they happen.
   `Interval.open(-3, 3)` for an integer `n`, `solve(p > r, p)` had
   negative numbers for a positive `p`, now `Intersection(Integers, ...)`
   and the sign by cases); `solve(r*n - s, n)` had no case `r = s = 0` for
-  an integer `n`. `solve(p**2 > r, p)` for a positive `p`, and a
+  an integer `n`; a statement with the unknown and a real parameter was
+  asked of a candidate under itself (`solve(y, y, y**2 <= 2*r)` was `{0}`
+  for a negative `r` too). `solve(p**2 > r, p)` for a positive `p`, and a
   candidate which contradicts a flag beside a statement with a parameter,
   raised `TypeError`. With `domain=Integers`, `Naturals`, `Rationals` an
   inequality with a parameter is solved. A `ConditionSet` is empty at

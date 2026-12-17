@@ -15,11 +15,12 @@ from typing import Callable, Optional, Sequence
 
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core import Eq, Integer, Ne, Rational, Symbol, oo
+from sympy_extras.core.containers import Tuple
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
 from sympy_extras.functions import sin
 from sympy_extras.sets import Integers, Naturals, Reals
 from sympy_extras.sets.conditionset import ConditionSet, condition_set
-from sympy_extras.sets.sets import Contains, EmptySet, Set, finite_set, intersection, interval
+from sympy_extras.sets.sets import Contains, EmptySet, Set, finite_set, intersection, interval, point_set
 from sympy_extras.solvers.tests._grid import rational
 
 a, x = Symbol('a'), Symbol('x')
@@ -89,6 +90,27 @@ def test_an_equation_in_an_integer_unknown_under_statements() -> None:
     # a candidate which is no integer beside statements with parameters was a TypeError
     for cases in (False, True):
         assert solve(1 - 4*n**2, n, [Ne(n, r), s*n >= 0], cases=cases) == EmptySet
+
+
+def test_the_integer_roots_of_a_binomial() -> None:
+    # the three complex cube roots, each under the condition that it is an integer: not decided at r = -4
+    found = solve(x**3 - 2*a, x, domain=Integers)
+    assert [found.subs(a, v) for v in (4, -4, 0, 3)] == [finite_set(2), finite_set(-2), finite_set(0), EmptySet]
+
+
+def test_a_statement_on_the_unknown_is_no_fact_about_the_parameter() -> None:
+    # the statement was asked of a candidate under itself, and held: {0} for every r (y**2 <= 2*r says
+    # r >= 0), {r} for a positive p and a negative r
+    y, p = Symbol('y', real=True), Symbol('p', positive=True)
+    _check(solve(y, y, y**2 <= 2*r), y, r, lambda t, v: t == 0 and v >= 0)
+    _check(solve(y**2 - y, y, y**2 <= 2*r), y, r, lambda t, v: t in (0, 1) and t**2 <= 2*v)
+    _check(solve(n*(n + r - 2), n, n**2 <= 2*r), n, r,
+           lambda t, v: _integer(t) and t*(t + v - 2) == 0 and t**2 <= 2*v)
+    _check(solve(p - r, p, p <= r), p, r, lambda t, v: t == v and t > 0)
+    _check(solve(x, x, x**2 < a), x, a, lambda t, v: t == 0 and v > 0)
+    z = Symbol('z', real=True)
+    found = solve([Eq(y, 0), Eq(z, 1)], [y, z], y**2 <= 2*r)
+    assert found.subs(r, -1) == EmptySet and found.subs(r, 1) == point_set(Tuple(Integer(0), Integer(1)))
 
 
 def _at(found: Set, value: int) -> Set:

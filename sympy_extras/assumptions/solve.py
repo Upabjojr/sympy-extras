@@ -605,6 +605,14 @@ def _real_form(e: Expr, facts: Facts) -> Optional[Expr]:
     return e
 
 
+def _has_nested_roots(e: Expr) -> bool:
+    """Whether a root of the expression has a root with a parameter in
+    its radicand (Cardano's formula)."""
+    return any(isinstance(inner, Pow) and inner is not outer and inner.exp.is_integer is not True and inner.free_symbols
+               for outer in e.atoms(Pow) if isinstance(outer, Pow) and outer.exp.is_integer is not True
+               for inner in outer.base.atoms(Pow))
+
+
 def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: Boolean = true,
                   real: bool = False, candidate_is_real: bool = False) -> Optional[Boolean]:
     """The condition on the parameters under which the assumptions
@@ -678,7 +686,9 @@ def _condition_at(condition: Boolean, x: Symbol, e: Expr, facts: Facts, under: B
                 statement = _sign_statement(signed, 'real')
             elif isinstance(base, (IntegersClass, RationalsClass)):
                 statement = _membership(-signed if signed.could_extract_minus_sign() else signed, base)
-            elif isinstance(base, (NaturalsClass, Naturals0Class)):
+            elif isinstance(base, (NaturalsClass, Naturals0Class)) and not _has_nested_roots(signed):
+                # (the sign of Cardano's formula on real and imaginary parts takes minutes: such a candidate
+                # stays under the condition on the unknown)
                 statement = and_(_membership(signed, Integers),
                                  _sign_statement(signed, '>' if isinstance(base, NaturalsClass) else '>='))
             else:
@@ -901,6 +911,21 @@ def _same_number(first: Basic, second: Basic) -> bool:
     return polynomials is not None and polynomials[0] == polynomials[1]
 
 
+def _without_mixed_statements(facts: Facts, unknowns: Sequence[Symbol]) -> Facts:
+    """The facts which hold whatever the values of the unknowns are: a
+    statement with an unknown and a parameter is a condition to ask of a
+    solution, not a fact about the parameter (the parameters which it
+    makes real stay real). Asked under itself it held for every value of
+    the parameter: ``solve(y, y, y**2 <= 2*r)`` was ``{0}`` for every
+    real ``r`` (``y**2 <= 2*r`` says ``r >= 0``), and ``solve(p - r, p, p
+    <= r)`` was ``{r}`` for a positive ``p``, for a negative ``r`` too."""
+    of_unknowns = set(unknowns)
+    kept = [c for c in facts.conjuncts if not (c.free_symbols & of_unknowns and c.free_symbols - of_unknowns)]
+    if len(kept) == len(facts.conjuncts):
+        return facts
+    return Facts(kept + [Contains(p, Reals) for p in _sorted_symbols(facts.real) if p.is_real is not True])
+
+
 def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, facts: Facts,
                    formula: Boolean = true, real: bool = False) -> Set:
     """Keep the elements at which the condition holds, and put the
@@ -909,6 +934,7 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     solvers return extraneous roots of radical equations), and elements
     which are clearly not real when ``real`` solutions are wanted, are
     dropped."""
+    facts = _without_mixed_statements(facts, [x])
     kept: list[Expr] = []
     undecided: list[Expr] = []
     conditional: list[tuple[Boolean, Expr]] = []
@@ -1719,6 +1745,7 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
                 conditions.append(c)
     conditions.extend(c for c in facts.conjuncts if c.free_symbols & set(symbols))
     condition = and_(*conditions)
+    facts = _without_mixed_statements(facts, symbols)
     dom = _domain_set(facts, symbols, domain)
     real = dom.is_subset(Reals) is True
     if not equations:
@@ -2478,6 +2505,15 @@ def _makes_real(formula: Boolean, x: Symbol) -> bool:
 _SETS_OF_NUMBERS = (IntegersClass, NaturalsClass, Naturals0Class, RationalsClass)
 
 
+def _is_higher_binomial(formula: Eq, x: Symbol) -> bool:
+    """Whether the equation is ``k*x**n + c = 0`` with ``n >= 3`` and a
+    parameter."""
+    from sympy_extras.solvers.transcendental import _coefficients
+    coefficients = _coefficients(as_expr(formula.lhs - formula.rhs), x)
+    return coefficients is not None and len(formula.free_symbols) > 1 and max(coefficients, default=0) >= 3 \
+        and len(set(coefficients) - {0}) == 1
+
+
 def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, cases: bool) -> Optional[Set]:
     """The solutions of a formula with an inequality or an inequation in
     an unknown which is an integer, a rational number, positive, ... by
@@ -2499,7 +2535,10 @@ def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, c
         return None
     # (so are the integer roots of an equation of which the real roots are solved by cases: those of
     # a*x**3 + a*x + a came under Cardano's formulas, after 25 s)
-    by_cases = cases or isinstance(formula, Eq) and not _by_simple_roots(as_expr(formula.lhs - formula.rhs), x)
+    # (and those of a binomial: x**3 = 2*a had the three complex cube roots, each under the condition that
+    # it is an integer, which was not decided at a = -4)
+    by_cases = cases or isinstance(formula, Eq) and (
+        not _by_simple_roots(as_expr(formula.lhs - formula.rhs), x) or _is_higher_binomial(formula, x))
     if formula is not true and not by_cases \
             and not any(x in atom.free_symbols for atom in formula.atoms(Gt, Ge, Lt, Le, Ne)):
         return None
@@ -2528,7 +2567,19 @@ def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, c
                 others.append(c)
     rule: dict[Basic, Basic] = {x: unknown}
     statements = [to_boolean(c._xreplace_evaluated(rule)) for c in facts.conjuncts if c not in memberships]
-    real = solve(to_boolean(formula._xreplace_evaluated(rule)), unknown, statements + signs, Reals, cases)
+    of_unknown = to_boolean(formula._xreplace_evaluated(rule))
+    if isinstance(formula, Eq) and not cases and not _is_higher_binomial(formula, x):
+        # (where the decomposition takes too long Cardano's formulas stay, asked to be integers: asking first
+        # where they are real took more than 200 s for b**2*x**3 - b + x**2 + x*(1 - a))
+        on_unknown = [c for c in statements + signs if unknown in c.free_symbols]
+        decomposed = _by_decomposition(of_unknown, and_(*on_unknown), unknown,
+                                       _facts(and_(*[c for c in statements if c not in on_unknown]), Reals,
+                                              of_unknown.free_symbols.union(*[c.free_symbols for c in on_unknown])))
+        if decomposed is None:
+            return None
+        real: Set = decomposed
+    else:
+        real = solve(of_unknown, unknown, statements + signs, Reals, cases)
     found = _met_with(real, unknown, [s for i, s in enumerate(sets) if s not in sets[:i]], and_(*others), facts)
     # (the bound symbol of a condition on the unknown has no flags: Contains(n/2, Integers) is true of an even n)
     return _with_bound_symbol(found, unknown, x, x if not flags else Symbol(x.name))
@@ -3049,7 +3100,7 @@ def _respecting_flags(result: Set, unknowns: Sequence[Symbol], facts: Facts) -> 
     flags = and_(*[_flags(u) for u in unknowns])
     if flags is true:
         return result
-    return _drop_contradicting(result, unknowns, flags, facts)
+    return _drop_contradicting(result, unknowns, flags, _without_mixed_statements(facts, unknowns))
 
 
 #: the flags of a sign, with the relation to zero they state
