@@ -83,3 +83,14 @@ def test_binomial_theorem_at_zero() -> None:
     # b**n*(1 + z/b)**n, undefined at b = 0, where the sum is z**n
     b, z = Symbol('b'), Symbol('z')
     assert Sum(binomial(n, k)*z**k*b**(n - k), (k, 0, n)).doit() == (b + z)**n
+
+
+def test_empty_sums() -> None:
+    # n*(2**n/n - 1/n) and a formula with (z + 1)/(n*z), undefined for n = 0, where the sums are empty
+    z = Symbol('z')
+    assert Sum(binomial(n, k), (k, 1, n + 1)).doit() == 2**n - 1
+    assert Sum(binomial(n, k), (k, 1, n)).doit().subs(n, 0) == 0
+    found = Sum((-1)**k*binomial(n, k)/(k + z), (k, 1, n)).doit()
+    for size in range(4):
+        exact = add(*[((-1)**k*binomial(n, k)/(k + z)).subs(n, size).subs(k, j) for j in range(1, size + 1)])
+        assert abs(_value((found - exact).subs(z, Rational(7, 5)).subs(n, size))) < 1e-25

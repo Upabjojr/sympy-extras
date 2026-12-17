@@ -110,13 +110,71 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
             return rational
     if closed is None or undefined:
         return None
-    closed = _powers_combined(closed)
-    if isinstance(b, Infinity) or not _shown_wrong(f, i, a, b, closed):
+    closed = _powers_combined(_factors_cancelled(closed))
+    if isinstance(b, Infinity):
         return closed
+    if not _shown_wrong(f, i, a, b, closed):
+        return _with_small_ends(f, i, a, b, closed)
     reflected = _reflected(closed, b)
     if reflected is not None and not _shown_wrong(f, i, a, b, reflected):
-        return reflected
+        return _with_small_ends(f, i, a, b, reflected)
     return None
+
+
+def _with_small_ends(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Expr) -> Expr:
+    """``closed``, or an expanded form of it, defined at the ends ``n = 0``
+    and ``n = 1`` where the sum is (an empty sum is 0): ``Sum(binomial(n,
+    k), (k, 1, n))`` was ``n*(2**n/n - 1/n)``, undefined at ``n = 0``; a
+    case for the value which is left."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.core.logic import true
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.polys.rationaltools import together
+    ends = [s for s in a.free_symbols | b.free_symbols if isinstance(s, Symbol)]
+    if len(ends) != 1 or ends[0].is_integer is not True:
+        return closed
+    n = ends[0]
+    others: dict[Basic, Basic] = {s: Rational(7*(3 + index) + 2, 5) for index, s in
+                                  enumerate(t for t in closed.free_symbols | f.free_symbols if t not in (n, i))}
+
+    def defined(e: Expr, size: int) -> bool:
+        at = as_expr(e._xreplace_evaluated(others))._xreplace_evaluated({n: Integer(size)})
+        return not at.has(NaN, ComplexInfinity)
+
+    missing: dict[int, Expr] = {}
+    for size in (0, 1):
+        if n.is_positive is True and size == 0 or defined(closed, size):
+            continue
+        low, high = as_expr(a.subs(n, size)), as_expr(b.subs(n, size))
+        if isinstance(low, Integer) and isinstance(high, Integer) and -1 <= high.p - low.p <= 40:
+            value = add(*[as_expr(as_expr(f.subs(n, size)).subs(i, j)) for j in range(low.p, high.p + 1)])
+            if not value.has(NaN, ComplexInfinity, Infinity):
+                missing[size] = value
+    if not missing:
+        return closed
+    for other in (closed.expand(), together(closed), together(closed).expand()):
+        if all(defined(other, size) for size in missing) and not _shown_wrong(f, i, a, b, other):
+            return other
+    return piecewise(*[(value, eq(n, size)) for size, value in missing.items()], (closed, true))
+
+
+def _factors_cancelled(e: Expr) -> Expr:
+    """``e`` with ``c*(a/c + b/c)``, ``c`` a symbol, as ``a + b``: defined
+    for ``c = 0`` too (``n*(2**n/n - 1/n)``, the sum of ``binomial(n, k)``
+    from 1 to ``n``)."""
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(Mul):
+        if not isinstance(node, Mul):
+            continue
+        for c in node.args:
+            inverse = Pow(c, Integer(-1)) if isinstance(c, Symbol) else None
+            total = next((a for a in node.args if isinstance(a, Add)
+                          and all(inverse in Mul.make_args(term) for term in a.args)), None) if inverse is not None else None
+            if total is not None:
+                rules[node] = mul(*[a for a in node.args if a not in (c, total)],
+                                  add(*[c*term for term in total.args]))
+                break
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
 def _powers_combined(e: Expr) -> Expr:
