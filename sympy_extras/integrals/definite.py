@@ -487,7 +487,71 @@ def _with_open_cases(value: Expr, open_cells: Sequence[Boolean]) -> Expr:
 
 
 #: the cases beside the isolated values which may exhaust the others together
-_EXHAUSTING_CASES: Final = 8
+_EXHAUSTING_CASES: Final = 4
+
+
+def _covers_the_line(conditions: Sequence[Boolean], assumptions: Assumptions) -> Optional[bool]:
+    """Whether one of the ``conditions``, built from relations of one
+    real parameter with real numbers, holds at every value of the
+    parameter which the assumptions (relations of this kind too) admit:
+    each is constant between two neighbouring bounds, so that the bounds
+    and a rational number between each two of them decide. ``None`` for
+    other conditions. (The general ``ask`` took two seconds for each of
+    the cases of ``sqrt(t**3 - a)/(t + 2)**3`` over ``(1, oo)``.)"""
+    statements = _items(assumptions)
+    symbols = {q for e in list(conditions) + statements for q in e.free_symbols}
+    if len(symbols) != 1:
+        return None
+    (p,) = symbols
+    if not isinstance(p, Symbol):
+        return None
+    within = [statement for statement in statements if statement != element(p, Reals)]
+    if p.is_extended_real is not True and len(within) == len(statements):
+        return None
+    bounds: list[tuple[mpmath.mpf, Expr]] = []
+    with working_digits(40):
+        for condition in list(conditions) + within:
+            atoms = [atom for atom in condition.atoms(Relational) if isinstance(atom, Relational)]
+            rest = condition.replace(lambda node: isinstance(node, Relational), lambda node: true)
+            if rest.free_symbols or not atoms:
+                return None
+            for atom in atoms:
+                bound = atom.rhs if atom.lhs == p else atom.lhs
+                if p not in (atom.lhs, atom.rhs) or bound.free_symbols:
+                    return None
+                if bound in (oo, -oo):
+                    continue
+                number = numeric_value(bound, mpmath.mp.prec)
+                if number is None or bound.is_real is not True:
+                    return None
+                if all(bound != other for _, other in bounds):
+                    bounds.append((mpmath.re(number), bound))
+        bounds.sort(key=lambda item: item[0])
+        # (bounds which are not told apart decide nothing)
+        if any(above - below < mpmath.mpf('1e-20') * (1 + abs(above))
+               for (below, _), (above, _) in zip(bounds[:-1], bounds[1:])):
+            return None
+        points: list[Expr] = [bound for _, bound in bounds]
+        if not bounds:
+            points.append(S.Zero)
+        else:
+            points.append(Integer(int(mpmath.floor(bounds[0][0])) - 1))
+            points.append(Integer(int(mpmath.ceil(bounds[-1][0])) + 1))
+            for (below, _), (above, _) in zip(bounds[:-1], bounds[1:]):
+                middle = (below + above) / 2
+                points.append(Rational(int(mpmath.floor(middle * 2**100)), 2**100))
+    for point in points:
+        rule: dict[Symbol, Expr] = {p: point}
+        admitted = [_xr_boolean(statement, rule) for statement in within]
+        if any(truth is S.false for truth in admitted):
+            continue
+        truths = [_xr_boolean(condition, rule) for condition in conditions]
+        if any(truth is true for truth in truths):
+            continue
+        if any(truth is not S.false for truth in truths) or any(truth is not true for truth in admitted):
+            return None
+        return False
+    return True
 
 
 def _exhausted_by_points(value: Expr, assumptions: Assumptions) -> Expr:
@@ -514,7 +578,12 @@ def _exhausted_by_points(value: Expr, assumptions: Assumptions) -> Expr:
             points.append(condition)
         else:
             others.append(condition)
-        if not others or (not points and len(others) < 2):
+        if not others:
+            continue
+        on_the_line = _covers_the_line(points + others, assumptions)
+        if on_the_line is True:
+            return Piecewise(*(pairs[:i] + [(e, true)]))
+        if on_the_line is False or not points:
             continue
         if len(others) > _EXHAUSTING_CASES:
             return value

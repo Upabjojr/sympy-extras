@@ -15,8 +15,9 @@ from sympy_extras.core.logic import and_, or_, true
 from sympy_extras.core.relational import Ne, eq
 from sympy_extras.functions import Abs, Piecewise, arg, atan, erf, exp, log
 from sympy_extras.integrals.conditions import ConditionalValue, decide
-from sympy_extras.integrals.definite import (_agrees, _Integrator, _parameter_cases, _parametric_polynomial_zeros,
-                                             _pole_guard, _quadrature, _refuted, definite_integral, verify_numerically)
+from sympy_extras.integrals.definite import (_agrees, _covers_the_line, _Integrator, _parameter_cases,
+                                             _parametric_polynomial_zeros, _pole_guard, _quadrature, _refuted,
+                                             definite_integral, verify_numerically)
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.parameterline import merged_condition, parameter_line, singular_polynomials
 
@@ -754,3 +755,19 @@ def test_case_at_an_irrational_value_of_the_real_root() -> None:
     at = value.subs(a, Rational(19, 2) + 13*sqrt(10)/4)
     number = numeric_value(at, 80)
     assert number is not None and abs(complex(number) - 0.40770807583616736) < 1e-10
+
+
+def test_cover_of_the_line() -> None:
+    # the bug: the general ask was run on every prefix of the cases, two
+    # seconds each, a third of the time of sqrt(t**3 - a)/(t + 2)**3
+    irrational = 10 - 6*sqrt(3)
+    assert _covers_the_line([a <= 0, a < 2, eq(a, 2), a > 2], None) is True
+    assert _covers_the_line([a <= 0, a < 2, a > 2], None) is False
+    assert _covers_the_line([and_(a < 0, Ne(a, irrational)), a >= 0], None) is False
+    assert _covers_the_line([and_(a < 0, Ne(a, irrational)), a >= 0, eq(a, irrational)], None) is True
+    assert _covers_the_line([and_(a > 0, a < 1), a > 1], a > 0) is False
+    assert _covers_the_line([and_(a > 0, a <= 1), a > 1], a > 0) is True
+    # (a parameter which is not known real, other conditions: not decided)
+    assert _covers_the_line([x <= 0, x > 0], None) is None
+    assert _covers_the_line([a**2 >= 0], None) is None
+    assert _covers_the_line([Abs(arg(a)) < pi], None) is None
