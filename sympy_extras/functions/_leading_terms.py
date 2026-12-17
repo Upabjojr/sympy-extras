@@ -89,6 +89,10 @@ def _factorial(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     arg0 = _e(arg.subs(x, Integer(0)))
     if arg0.is_zero is True:
         return Integer(1)
+    if arg0.is_integer is True and arg0.is_negative is True:
+        # a pole, where SymPy has the node at the pole, zoo: factorial(x - 2) + 1/x had the limit oo at 0
+        from sympy_extras.functions.special.gamma_functions import gamma
+        return gamma(_arg(f) + 1).as_leading_term(x, logx=logx, cdir=cdir)
     if arg0.is_infinite is not True:
         return _same(f, arg)
     raise PoleError('Cannot expand %s around 0' % (f,))
@@ -119,6 +123,7 @@ def _gamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:polygamma._eval_as_leading_term
 def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.order import Order, order
+    from sympy_extras.functions.combinatorial.factorials import factorial
     from sympy_extras.functions.elementary.exponential import log
     n, z = [a.as_leading_term(x) for a in f.args if isinstance(a, Expr)]
     o = order(z, x)
@@ -134,6 +139,11 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         if c.is_positive is True and ex == n_o:
             return log(c) + n_o * lx
         return n_o * lx
+    at = _e(_arg(f, 1).subs(x, Integer(0)))
+    if isinstance(n, Integer) and n >= 0 and isinstance(at, Integer) and at <= 0:
+        # not SymPy's, which has the value zoo at the poles -1, -2, ... (the limit of gamma(2*x - 1)/digamma(x
+        # - 2) at 0 was 0, it is -1/2; digamma(x) had none): the leading term of the pole
+        return Integer(-1)**(n + 1) * factorial(n) * (_arg(f, 1) - at).as_leading_term(x)**(-n - 1)
     return _same(f, n, z)
 
 
@@ -207,6 +217,10 @@ def _ei(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.elementary.complexes import PolarLift, abs_
     from sympy_extras.functions.elementary.exponential import ExpPolar, log
     x0 = limit(_arg(f), x, Integer(0))
+    if cdir == 0:
+        # (no direction is the positive one: the limit of log(x) + expint(1, x) at 0, by Ei(-w) and Gruntz's
+        # algorithm, was -EulerGamma - I*pi)
+        cdir = Integer(1)
     arg = _arg(f).as_leading_term(x, cdir=cdir)
     direction = arg.dir(x, cdir)
     if x0.is_zero is True:
@@ -350,18 +364,23 @@ def _round(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, up: bool) -> Ex
 # PORTED FROM SYMPY: sympy/functions/elementary/integers.py:frac._eval_as_leading_term
 def _frac(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.functions.elementary.integers import frac
     arg = _arg(f)
     arg0 = _e(arg.subs(x, Integer(0)))
     r = _e(f.subs(x, Integer(0)))
     if arg0.is_finite is True:
         if r.is_zero is True:
-            ndir = arg.dir(x, cdir)
+            # (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
+            ndir = arg.dir(x, cdir if cdir != 0 else Integer(1))
             if ndir.is_negative is True:
                 return Integer(1)
             return _lead(arg - arg0, x, logx, cdir)
         return r
     if isinstance(arg0, (ComplexInfinity, Infinity, NegativeInfinity)):
         return AccumBounds(Integer(0), Integer(1))
+    if arg0.has(AccumBounds):
+        # (not SymPy's, which takes the argument: the limit of frac(sin(x)) at oo was AccumBounds(-1, 1))
+        return frac(arg0)
     return _lead(arg, x, logx, cdir)
 
 

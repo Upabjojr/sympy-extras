@@ -114,7 +114,9 @@ def _erf_aseries(f: DefinedFunction, n: int, args0: Sequence[Expr], x: Symbol, l
                 raise TypeError('the number of terms is not an integer: %s' % (count,))
             newn = count.p
             s = [MINUS_ONE**k * factorial2(Integer(2 * k - 1)) / (z**(2 * k + 1) * Integer(2)**k) for k in range(newn)]
-            return ONE - (exp(-z**2) / sqrt(pi)) * add(*s, order(1 / z**newn, x))
+            # (not SymPy's, which has 1 at -oo too: (erf(1/x) + 1)/x had the limit -oo at 0 from the left)
+            end = ONE if isinstance(args0[0], Infinity) else MINUS_ONE
+            return end - (exp(-z**2) / sqrt(pi)) * add(*s, order(1 / z**newn, x))
     return DefinedFunction._eval_aseries(f, n, args0, x, logx)
 
 

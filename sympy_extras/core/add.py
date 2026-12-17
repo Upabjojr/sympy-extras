@@ -169,6 +169,8 @@ class Add(AssocOp):
         if is_zero is None:
             new_expr = new_expr.trigsimp().cancel()
             is_zero = new_expr.is_zero
+        if is_zero is not True and isinstance(new_expr, Add) and _vanishing(new_expr, x):
+            is_zero = True
         if is_zero is True:
             # the simple analysis cancelled the terms, but a term must be
             # returned: the leading term of the series
@@ -190,7 +192,11 @@ class Add(AssocOp):
                     # points), for which SymPy's loop does not end
                     return Integer(0)
                 res = old._eval_nseries(x, _ceiling_int(add(n0, Integer(incr))), logx, cdir)
+                o_res = res.getO()
                 res = res.cancel().powsimp().trigsimp()
+                if o_res is not None and not res.is_Order:
+                    # (sech(1) - 1/cosh(1) + O(x) is simplified to 0: the leading term was 0)
+                    res = order(o_res, x) if res == 0 else _without_hidden_zeros(res, x)
                 incr *= 2
             return res.as_leading_term(x, logx=logx, cdir=cdir)
         if isinstance(new_expr, NaN):
@@ -579,8 +585,55 @@ def _ceiling_int(e: Expr) -> int:
             # no expansion with a number of terms which holds for all its values (a TypeError before)
             from .coreerrors import UnknownSignError
             raise UnknownSignError("the number of terms depends on the symbols of %s" % (e,))
+        from .accumbounds import AccumBounds
+        if e.has(AccumBounds):
+            # exp(x*sin(x)): the order of the leading term oscillates (the limit at oo raised TypeError)
+            from .coreerrors import PoleError
+            raise PoleError("no expansion to the order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
+
+
+def _vanishing(e: Expr, x: Symbol) -> bool:
+    """Whether the sum of leading terms ``e`` is zero once the functions
+    which are their own leading terms, not expanded, have their values at
+    ``x = 0``: ``a*besseli(1/2, x + I) - a*besseli(1/2, I)``, divided by
+    ``x``, had the limit 0."""
+    from .function import DefinedFunction
+    from .limits import hidden_zero
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(DefinedFunction):
+        if isinstance(node, DefinedFunction) and node.has(x):
+            value = node.subs(x, Integer(0))
+            if not isinstance(value, Expr) or not value.is_number or value.is_finite is False or value.has(nan):
+                return False
+            rules[node] = value
+    if not rules:
+        return False
+    c = e._xreplace_evaluated(rules)
+    if not isinstance(c, Expr):
+        return False
+    c = c.as_coeff_exponent(x)[0]
+    return c.is_zero is True or hidden_zero(c)
+
+
+def _without_hidden_zeros(res: Expr, x: Symbol) -> Expr:
+    """The order term alone when the terms of the series ``res`` are 0 or
+    numbers whose sum is numerically 0 (``sech(1) - 1/cosh(1)``), ``res``
+    without these numbers otherwise."""
+    from .limits import hidden_zero
+    from .order import order
+    terms = res.expand()
+    o = terms.getO()
+    if o is None:
+        return res
+    rest = terms.removeO()
+    constant, moving = rest.as_independent(x, as_Add=True)
+    if constant != 0 and hidden_zero(constant):
+        rest = moving
+    elif rest != 0:
+        return res
+    return order(o, x) if rest == 0 else rest + o
 
 
 def _is_bounds(t: Basic) -> bool:
@@ -612,11 +665,14 @@ def _with_bounds(stack: list[Expr]) -> Expr:
                 coeff = coeff.number_add(o)
             elif isinstance(coeff, AccumBounds):
                 coeff = ab_add(coeff, o)
-        elif isinstance(o, AccumBounds):
+        elif isinstance(o, AccumBounds) and not isinstance(coeff, Add):
             coeff = ab_add(o, coeff)
         else:
             others.append(o)
     rest = add(*others)
+    if isinstance(coeff, Add):
+        # bounds + zoo, which ab_add leaves as it is (add called this function again without end)
+        return Add(*coeff._args, *(() if rest == 0 else rest._args if isinstance(rest, Add) else (rest,)))
     if not isinstance(coeff, AccumBounds):
         return add(coeff, rest)
     if isinstance(rest, Integer) and rest.p == 0:

@@ -113,3 +113,24 @@ def test_powdenest_of_an_exponential_of_a_sum_of_logarithms() -> None:
     assert powdenest(exp(y*(log(a) + r))) == (a*exp(r))**y
     assert powdenest(exp(3*y*log(a))) == a**(3*y)
     assert powdenest(e, force=True) == (a*b)**y
+
+
+def test_opposite_bases_which_are_not_real() -> None:
+    # sqrt(-1 + I/p)/sqrt(1 - I/p) was -I for a positive p (SymPy 1.14 has sqrt(-1 - I*p)/sqrt(1 + I*p) = I): the
+    # condition of SymPy, base.is_positive is not None, is true of a base which is not real. The limit of
+    # besselj(1/2, -1 + I*x) at 0 had the wrong sign by it
+    from sympy_extras.core import I, Symbol, sqrt
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions import besselj
+    from sympy_extras.core.numbers import Integer, Rational
+    p, x = Symbol('p', positive=True), Symbol('x')
+    for sign in (1, -1):
+        for z in (-1 + sign*I/p, -1 + sign*I*p, p + sign*I):
+            for e in (sqrt(z)/sqrt(-z), sqrt(z)*sqrt(-z), sqrt(-z)/sqrt(z)):
+                difference = (powsimp(e) - e).subs(p, 3).evalf(20)
+                assert abs(complex(str(difference).replace('*I', 'j').replace(' ', ''))) < 1e-12, e
+    q = Symbol('q', negative=True)
+    assert powsimp(sqrt(q)/sqrt(-q)) == I
+    half = Rational(1, 2)
+    assert limit(besselj(half, I*x - 1), x, 0) == I*besselj(half, Integer(1))
+    assert limit(besselj(half, -I*x - 1), x, 0) == -I*besselj(half, Integer(1))

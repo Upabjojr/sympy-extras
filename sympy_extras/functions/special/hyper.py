@@ -453,7 +453,7 @@ class Hyper(Expr):
                 raise NotImplementedError('hyper has no series at the singular point 1')
             return expansion
         if not (arg == x and x0 == 0):
-            generic = _generic_function_nseries(self, x, n, logx)
+            generic = _generic_function_nseries(self, x, n, logx, cdir)
             if generic is None:
                 ap, bq = self.ap, self.bq
                 generic = _asymptotic_nseries('hyper', ap + bq, arg, lambda w: Hyper(ap, bq, w), x, n, logx)
@@ -1741,8 +1741,17 @@ class MeijerG(Expr):
 
     # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries (meijerg has none of its own)
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        from sympy_extras.core.coreerrors import PoleError
         from sympy_extras.core.function import _generic_function_nseries
-        generic = _generic_function_nseries(self, x, n, logx)
+        from sympy_extras.simplify.hyperexpand import hyperexpand
+        try:
+            generic = _generic_function_nseries(self, x, n, logx, cdir)
+        except PoleError:
+            # the derivatives at 0 are zoo*meijerg(..., 0), the terms of SymPy's series; the closed form has one
+            closed = hyperexpand(self)
+            if closed.has(MeijerG, nan, zoo):
+                raise
+            return closed._eval_nseries(x, n, logx, cdir)
         if generic is None:
             an, aother, bm, bother = self.an, self.aother, self.bm, self.bother
             return _asymptotic_nseries('meijerg', an + aother + bm + bother, self.argument,

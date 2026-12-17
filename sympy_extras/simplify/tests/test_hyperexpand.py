@@ -253,3 +253,23 @@ def test_2f2_with_the_exponential_integral_on_the_negative_axis() -> None:
             found = numeric_value(closed.subs(symbol, value), 100)
             expected = mpmath.hyp2f2(1, 1, 2, 2, mpmath.mpf(value.p) / value.q)
             assert found is not None and abs(complex(found) - complex(expected)) < 1e-12, (symbol, value, found)
+
+
+def test_values_at_one_with_infinite_logarithms() -> None:
+    # 3F2(1/2, 1/2, 3, 1; 3/2, 3/2, 4; 1) had -3*log(2)/25 instead of -6*log(2)/25, as in SymPy 1.14: at z = 1 the
+    # terms log(1 - z) and log(1 - sqrt(z)) were cancelled, whose difference tends to -log(2); the others were nan
+    import mpmath
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.hyper import Hyper, hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    half, one = Rational(1, 2), Integer(1)
+    for ap, bq in (([half, half, 3*one, one], [3*half, 3*half, 4*one]), ([half, 3*one, one], [3*half, 4*one]),
+                   ([one, 2*one, half/2], [4*one, 5*half/2]), ([one, 3*half, half/2], [7*half, 5*half/2])):
+        found = hyperexpand(hyper(ap, bq, 1))
+        assert not found.has(Hyper)
+        with mpmath.workdps(30):
+            value = numeric_value(found, 100)
+            assert value is not None, found
+            want = mpmath.hyper([mpmath.mpf(str(a.n(30))) for a in ap], [mpmath.mpf(str(b.n(30))) for b in bq], 1)
+            assert abs(mpmath.mpc(value) - want) < 1e-20, found

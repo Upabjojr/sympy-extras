@@ -929,11 +929,13 @@ def test_limit_seq_returns_within_the_time_limit() -> None:
 def test_limit_of_a_sum_which_factors_and_expands_again() -> None:
     # the hang (SymPy 1.14 too): the heuristics factor the sum, find no limit of the product, expand it
     # again with ratsimp and take the limit of the sum, without end
-    from sympy_extras.core.limits import Limit as CoreLimit, limit
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.numbers import oo
     from sympy_extras.functions.elementary.complexes import abs_
     x = Symbol('x', positive=True)
-    found = limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0)
-    assert isinstance(found, CoreLimit)
+    # (the difference of the two moduli takes both signs in every period)
+    assert limit(log(x)*(abs_(sin(1/x)) - abs_(sin(1 + 1/x))), x, 0) == AccumBounds(-oo, oo)
 
 
 def test_rational_sums_with_a_pole_and_a_polynomial_part() -> None:
@@ -1010,3 +1012,35 @@ def test_interior_pole_of_a_summand_which_is_no_rational_function() -> None:
         assert number(found.min) + 1 < sorted(values)[1] < number(found.max) - 1
     # a term of the sum is not defined for the even n (the pole at an integer): no limit
     assert limit_seq(Sum(cos(k/n)/(k - n/2), (k, 1, n)), n) is None
+
+
+def test_interior_poles_with_a_rational_factor() -> None:
+    # all of these were None: another factor in the denominator next to the pole inside the range (with no
+    # root in the range, a root at n, a second pole), an exponential with a negative exponent (its integral
+    # (1 - exp(u))/(u*exp(u)) was not found), a double pole. Against the partial sums, whose error is O(1/n)
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    third, quarter = Rational(1, 3), Rational(1, 4)
+    cases: list[tuple[Expr, int, Callable[[mpmath.mpf, int], mpmath.mpf]]] = [
+        (n*cos(k/n)/((k + n)*(k - n + third)), 2,
+         lambda j, size: size*mpmath.cos(j/size)/((j + size)*(j - size + mpmath.mpf(1)/3))),
+        (n*exp(-k/n)/((k - n + third)*(k - 2*n + quarter)), 3,
+         lambda j, size: size*mpmath.exp(-j/size)/((j - size + mpmath.mpf(1)/3)*(j - 2*size + mpmath.mpf(1)/4))),
+        (cos(k/n)/(k - n + third)**2, 2, lambda j, size: mpmath.cos(j/size)/(j - size + mpmath.mpf(1)/3)**2)]
+    for term, last, f in cases:
+        found = limit_seq(Sum(term, (k, 1, last*n)), n)
+        assert found is not None, term
+        value = numeric_value(found, 100)
+        assert value is not None
+        errors = [abs(mpmath.fsum(f(mpmath.mpf(j), size) for j in range(1, last*size + 1)) - mpmath.re(value))
+                  for size in (500, 4000)]
+        assert errors[1] < errors[0]/4 and errors[1] < 1e-3, (term, found, errors)
+    # the slope 1/2: a limit for each class of n
+    found = limit_seq(Sum(n*cos(k/n)/((k + n)*(k - n/2 + third)), (k, 1, n)), n)
+    assert isinstance(found, AccumBounds)
+    for size, end in ((4000, found.max), (4001, found.min)):
+        value = numeric_value(end, 100)
+        assert value is not None
+        total = mpmath.fsum(size*mpmath.cos(mpmath.mpf(j)/size)/((j + size)*(j - mpmath.mpf(size)/2 + mpmath.mpf(1)/3))
+                            for j in range(1, size + 1))
+        assert abs(total - mpmath.re(value)) < 2e-3, size

@@ -1126,3 +1126,132 @@ def test_expressions_which_are_complex_infinity_on_the_way() -> None:
     assert isinstance(limit(zoo*sin(1/x), x, Integer(0), '+'), Limit)
     assert isinstance(limit(zoo*x + zoo, x, Integer(0), '+'), Limit)
     assert isinstance(limit(zoo*x*Symbol('a'), x, Integer(0), '+'), Limit)
+
+
+def test_wrong_leading_terms_of_special_functions() -> None:
+    # the old values, all of them SymPy 1.14's too, are in the comments
+    from sympy_extras.core import E, EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.functions import (acosh, airybi, cosh, cot, coth, csch, elliptic_e, elliptic_k, erf, erfc, exp,
+                                        expint, fibonacci, factorial, gamma, lambertw, sech, sinh, tanh, tan)
+    from sympy_extras.core.numbers import I
+    x = Symbol('x')
+    one = Integer(1)
+    for d in '+-':
+        assert limit(coth(x) - 1/x, x, 0, d) == 0  # -oo: coth(x) was O(1) to the order 0
+        assert limit(csch(x) - 1/x, x, 0, d) == 0
+        assert limit((coth(x) - 1/x)/x, x, 0, d) == Rational(1, 3)
+        assert limit(gamma(x) - coth(x), x, 0, d) == -EulerGamma
+        assert limit(factorial(x - 2) + 1/x, x, 0, d) == EulerGamma - 1  # oo
+        # 0: the coefficient sech(1) - 1/cosh(1) of the leading term is 0
+        found = limit((sech(x + 1) - 1/cosh(one))/x, x, 0, d)
+        assert (found + tanh(one)/cosh(one)).simplify() == 0
+        assert limit((cot(x + I) + I*coth(one))/x, x, 0, d) == sinh(one)**-2
+    # 1 and oo: the series of LambertW(x - exp(-1)) was that at 0
+    assert limit(lambertw(x - exp(-1)) + 1, x, 0) == 0
+    assert limit((lambertw(x - exp(-1)) + 1)/sqrt(x), x, 0) == sqrt(2)*sqrt(E)
+    assert limit((lambertw(x + E) - 1)/x, x, 0) == exp(-1)/2
+    # zoo
+    assert limit(elliptic_e(sqrt(x)), x, 0) == pi/2
+    assert limit((elliptic_e(sqrt(x)) - pi/2)/sqrt(x), x, 0) == -pi/8
+    assert limit(elliptic_k(sqrt(x)), x, 0) == pi/2
+    # -oo: the expansion of erf at oo used at -oo
+    assert limit((erf(1/x) + 1)/x, x, 0, '-') == 0
+    assert limit((erfc(x) - 2)*x, x, -oo) == 0
+    assert limit(erf(1/x)*x, x, 0, '-') == 0
+    # -oo, airybi(-1/x) being infinite
+    assert isinstance(limit(airybi(-1/x) + 1/x, x, 0, '-'), Limit)
+    # oo*sign(0)
+    a = -exp(-one)
+    assert not limit((acosh(x + a) - acosh(a))/x, x, 0).has(oo)
+    # oo*sign(0) and oo*(0): the zeros in other forms
+    for e, c in ((expint(2, 1 - x), expint(2, one)), (fibonacci(x + I), limit(fibonacci(x + I), x, 0))):
+        assert not limit((e - c)/x, x, 0).has(oo), e
+    assert limit(tan(x)/x, x, 0) == 1
+
+
+def test_bounds_of_hidden_zeros() -> None:
+    from sympy_extras.core import Integer, Rational, sqrt
+    from sympy_extras.core.limits import hidden_zero
+    from sympy_extras.functions import cosh, exp, sech
+    one = Integer(1)
+    assert hidden_zero(sech(one) - 1/cosh(one))
+    assert hidden_zero(3*(sech(one) - 1/cosh(one))**2*sqrt(2))
+    assert not hidden_zero(exp(Integer(-1000)))
+    assert not hidden_zero(sech(one) - 1/cosh(one) + Rational(1, 10**60))
+
+
+def test_rounding_of_complex_arguments() -> None:
+    # -1, 0, 1, 0 and 1 (SymPy 1.14 too): the direction of a real argument
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions import asin, ceiling, exp, floor, frac
+    x = Symbol('x')
+    for e in (floor(sqrt(x)), ceiling(sqrt(x)), frac(sqrt(x)), frac(I*x), floor(x + I/2), ceiling(-x - I*x),
+              frac(exp(I*x)), floor(Rational(5, 2) + x), floor(x)):
+        for d, side in (('+', 1), ('-', -1)):
+            found = numeric_value(limit(e, x, 0, d) - e.subs(x, Rational(side, 10**8)), 80)
+            assert found is not None and abs(found) < 2e-4, (e, d)
+    assert isinstance(limit(floor(asin(x + 1)), x, 0, '+'), Limit)  # 1, is 1 - I
+    assert limit(floor(asin(x + 1)), x, 0, '-') == Integer(1)
+
+
+def test_sides_of_roots_and_cuts() -> None:
+    # against values next to the point; before (and in SymPy 1.14): oo for the first from the left, the series in
+    # sqrt(x) having been taken at x > 0; 0 for the quotients of sign; 0 for li(-x), Ei(I - 1/x); I*pi for Ci(-I - 1/x)
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol, pi, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import I, oo
+    from sympy_extras.functions import Ci, Ei, catalan, elliptic_e, erfc, erfcinv, exp, gamma, li, sign, subfactorial
+    x = Symbol('x')
+    for e in ((exp(sqrt(-x)) - 1)/x, (erfc(sqrt(-x)) - 1)/x, (elliptic_e(sqrt(-x)) - pi/2)/x,
+              (gamma(1 + sqrt(-x)) - 1)/x, sqrt(x)*sqrt(-x)/x, (sign(x + I) - I)/x, sign(x + I*x), li(x), li(-x),
+              li(I*x), li(Rational(1, 2) + I*x), Ei(I*x - 1)):
+        for d, side in (('+', 1), ('-', -1)):
+            found = limit(e, x, 0, d)
+            value = numeric_value(e.subs(x, Rational(side, 10**14)), 100)
+            assert value is not None and not isinstance(found, Limit), (e, d)
+            infinite = found.has(oo, -oo)
+            expected = numeric_value(found.subs(oo, 1).subs(-oo, -1), 100)
+            assert expected is not None, (e, d, found)
+            if infinite:
+                assert abs(value) > 1000, (e, d, found)
+                value, expected = value/abs(value), expected/abs(expected)
+            assert abs(value - expected) < mpmath.mpf(10)**-2, (e, d, found)
+    assert limit(Ei(I - 1/x), x, 0) == I*pi and limit(Ei(-I - 1/x), x, 0) == -I*pi
+    assert limit(Ci(I - 1/x), x, 0) == I*pi and limit(Ci(-I - 1/x), x, 0) == -I*pi
+    # -oo
+    assert limit(subfactorial(-1/x) + 1/x, x, 0, '-') != -oo
+    # oo, is 0
+    assert isinstance(limit(x*erfcinv(2*x**2), x, 0), Limit)
+    # RecursionError
+    assert isinstance(limit(catalan(x - 2), x, 0), Limit)
+    assert limit((sign(x + I) - I)/x, x, 0) == Integer(1)
+
+
+def test_difference_quotients_of_functions_kept_as_leading_terms() -> None:
+    # 0: besseli(1/2, x + I), its own leading term, did not cancel besseli(1/2, I)
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions import besseli, besselj
+    x = Symbol('x')
+    for g in (sqrt(-x - I)*besseli(Rational(1, 2), x + I), sqrt(-x - I)*besselj(1, x + I)/sqrt(x + I)):
+        e = (g - g.subs(x, Integer(0)))/x
+        found = numeric_value(limit(e, x, 0) - e.subs(x, Rational(1, 10**12)), 150)
+        assert found is not None and abs(found) < 1e-10, g
+
+
+def test_small_roots_are_not_taken_exactly() -> None:
+    # the value of Abs(sin(n)/n)**(1/n) at a rational point looked for exact roots of huge numbers, without end
+    from sympy_extras.core import Rational, Symbol
+    from sympy_extras.functions import Abs, sin
+    from sympy_extras.series.branchcuts import number_near
+    n = Symbol('n', positive=True, integer=True)
+    assert number_near(Abs(sin(n)/n)**(1/n), n, Rational(700259, 7)) is None
+    assert number_near(Abs(sin(n)/n)**2, n, Rational(700259, 7)) is not None

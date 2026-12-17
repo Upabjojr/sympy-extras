@@ -4255,6 +4255,119 @@ remove public functions. Breaking changes are listed here when they happen.
   1)*(t + a + 1))` over `(0, 3)` has its cases in 2 s, it was left
   unevaluated after 23 s, and the logarithms no longer have poles at
   values of the parameters at which the integral is an ordinary one.
+- **Limits from wrong leading terms** (SymPy has the same errors):
+  `limit(coth(x) - 1/x, x, 0)` was `-oo` (is 0), `limit(gamma(x) -
+  coth(x), x, 0)` `oo` (is `-EulerGamma`), `limit((sech(x + 1) -
+  1/cosh(1))/x, x, 0)` 0, as every difference quotient whose leading
+  coefficient is zero in a hidden form, `limit(LambertW(x - exp(-1)) + 1,
+  x, 0)` 1 (the series of `LambertW` at 0 used at every point),
+  `limit(elliptic_e(sqrt(x)), x, 0)` `zoo` (is `pi/2`), `limit(factorial(x
+  - 2) + 1/x, x, 0)` `oo` (is `EulerGamma - 1`), `limit((erf(1/x) + 1)/x,
+  x, 0, '-')` `-oo` (is 0).
+- **Limits from the left with roots inside**: `limit((exp(sqrt(-x)) -
+  1)/x, x, 0, '-')` was `oo` (is `-oo`), as with every function whose
+  series in `sqrt(x)` was taken at `x > 0`. Difference quotients of
+  `sqrt(-x - I)*besseli(1/2, x + I)` at 0 were 0. `limit((sign(x + I) - I)/x,
+  x, 0)` was 0 (is 1), `limit(li(-x), x, 0)` and `limit(Ei(I - 1/x), x,
+  0)` 0 (are `I*pi`), `limit(x*erfcinv(2*x**2), x, 0)` `oo` (is 0; now
+  unevaluated).
+- **Functions without an expansion at infinity**: `limit(x*lucas(-1/x), x,
+  0)`, `limit(x*zeta(-1/x), x, 0)` and `limit(exp(-1/x)*catalan(1/x), x,
+  0)` were 0, the function being taken for a constant; a limit which the
+  values of the expression go away from is left unevaluated. `zeta(s, oo)`
+  is 0 for `re(s) > 1` only (it was 0 for every `s`): `limit(zeta(1/2,
+  x)/sqrt(x), x, oo)` is -2. A time limit
+  which ended a `limit` no longer changes the later ones.
+- **`floor`, `ceiling` and `frac` of complex arguments**: the limit of
+  `floor(sqrt(x))` at 0 from the left was -1 (is 0), that of `frac(I*x)` 0
+  (is `I`): the real and the imaginary part are rounded apart.
+- **Gamma functions at `-oo`**: `limit(gamma(-x)/gamma(-x - 1), x, oo)` was
+  1; it is `-oo`. `gamma` and `polygamma` are reflected
+  (`sympy_extras.series.reflection`), and a limit with `gamma(-oo)` or
+  `uppergamma(-oo, 1)` stays unevaluated.
+- **Oscillations inside functions next to a vanishing term**:
+  `limit(sqrt(atan(sin(x)) + 2) - exp(-x), x, oo)` was `sqrt(2)`; it is
+  `AccumBounds(sqrt(2 - pi/4), sqrt(pi/4 + 2))`. A number found for an
+  oscillating expression is compared with its values near the point.
+  `limit(besselj(0, sin(x)), x, oo)` raised a `RecursionError`, it stays
+  unevaluated.
+- **Sums from 1 to `n` at `n = 0`**: `Sum(binomial(n, k), (k, 1, n +
+  1)).doit()` was `n*(2**n/n - 1/n)`, undefined for `n = 0`; it is `2**n -
+  1`.
+- **Hypergeometric functions at 1 with cancelled logarithms**:
+  `Sum(1/((k + 1/2)**2*(k + 3)), (k, 0, oo)).doit()` was `-6/25 -
+  4*log(2)/25 + pi**2/5 = 1.623`; it is `-6/25 - 8*log(2)/25 + pi**2/5 =
+  1.512`. `hyperexpand` cancelled `log(1 - sqrt(z))` with `log(1 - z)` at
+  `z = 1` (SymPy does too), or gave `nan`; it takes the limit now.
+- **Series with oscillating ratios**: `sum_convergence` goes on to the next
+  test when the ratio, the root or the growth exponent has bounds around 1.
+- **`AccumBounds(-1, 1) + zoo`** raised a `RecursionError`.
+- **Sums of rational functions and alternating squares of binomials**:
+  `Sum(1/((k + 1/2)*(k + 2)), (k, 0, oo)).doit()` was `nan` (is `2/3 +
+  4*log(2)/3`), other such sums had `log(1 - exp_polar(4*I*pi/3))`, which
+  has no numerical value, and finite ones `lerchphi(1, 1, n + 3)`, which
+  is infinite: they are summed by partial fractions, with polygamma
+  functions and harmonic numbers. `Sum((-1)**k*binomial(n, k)**2, (k, 0,
+  n))` was `gamma(1 - n/2)/(gamma(1 - n)*gamma(n/2 + 1))`, undefined for
+  every even `n`; it is `cos(pi*n/2)*gamma(n + 1)/gamma(n/2 + 1)**2`.
+  The closed form of a finite sum is compared with the sum at `n = 2, 3,
+  4, 5` and not returned where it is another number or none.
+  `Sum(binomial(n, k)*z**k*b**(n - k), (k, 0, n))` is `(b + z)**n`.
+- **Limits on branch cuts, at poles of the polygamma functions and of
+  `loggamma`** (found by a random comparison of `limit` with values near
+  the point). A function was replaced by its value on its cut, the limit
+  from one side of it only: `limit(expint(1, -1 - I*x), x, 0)` had the
+  imaginary part `-pi` (it is `conjugate(expint(1, -1))`), `limit(sin(
+  sqrt(-1 - I*x)), x, 0)` was `I*sinh(1)` (it is `-I*sinh(1)`). The new
+  `sympy_extras.series.branchcuts` writes the powers and logarithms inside
+  a function by the opposite base and takes the value on the right side of
+  the cut for the special functions; a limit which needs the next term of
+  such a function stays unevaluated. `gamma(2*x - 1)/digamma(-x - 2)` at 0
+  was `0` (is `-1/2`), `digamma(x)` at 0 was `zoo` (is `-oo` from the
+  right), `digamma(x) + 1/x` had no limit (is `-EulerGamma`);
+  `loggamma(x - 1/2)` at 0 was `log(2*sqrt(pi)) + I*pi`, the conjugate of
+  `loggamma(-1/2)`. `log(x) + expint(1, x)` at 0 was `-EulerGamma - I*pi`
+  and `frac(2 - x) + exp(-1/x)` was `0`: Gruntz's algorithm gives no
+  direction, which is the positive one.
+- **`powsimp` of opposite bases which are not real**: `sqrt(-1 + I/p)/
+  sqrt(1 - I/p)` was `-I` for a positive `p`, it is `I`.
+- **Conjugates on branch cuts**: `conjugate(loggamma(-1/2))` was
+  `loggamma(-1/2)`, whose imaginary part is `-pi`; likewise `uppergamma`,
+  `lowergamma`, `elliptic_pi`, `betainc` and the Legendre, Chebyshev,
+  Gegenbauer and Jacobi functions of a degree which is no integer. The
+  conjugate of such a function of a symbol stays a `conjugate` now.
+- **`limit_seq` of sums with a pole inside the range and another
+  factor**. `limit_seq(Sum(n*cos(k/n)/((k + n)*(k - n + 1/3)), (k, 1,
+  2*n)), n)` was `None`, as were the sums with two such poles, a double
+  pole (`cos(k/n)/(k - n + 1/3)**2`: `4*pi**2*cos(1)/3`) or `exp(-k/n)`
+  above: the partial fractions of the denominator give one pole each, and
+  the integrals are taken in the distance from the pole. A pole at a
+  fractional slope has one limit for each class of `n`, as before.
+  Checked against the partial sums up to `n = 24000`.
+- **`Sum.evalf`: gamma quotients with irrational shifts**.
+  `gamma_quotient_sum` took rational shifts only: `Sum(gamma(n + sqrt(2))*
+  gamma(n + 1/3)/(gamma(n + 2 + sqrt(2))*gamma(n + 1)), (n, 1, oo))`
+  stayed unevaluated. Shifts, exponents and coefficients are real numbers
+  now; a leading term cancels only when its coefficient is proved zero,
+  also between terms of different coefficients. Checked to 120 bits
+  against Gauss' theorem and telescoping sums.
+- **Limits of bounded oscillations are the exact bounds**. `limit(Abs(
+  sin(x)), x, oo)` was `Abs(AccumBounds(-1, 1))`; it is `AccumBounds(0,
+  1)`. A function of an `AccumBounds` is its range (`Abs`, `sign`, `atan`,
+  `asin`, `acos`, the hyperbolic functions and their inverses, `erf`,
+  `erfc`, `Max`, `Min`, `floor`, `ceiling`, `frac`); it stays a function
+  where a jump lies at an end of the bounds or a value is not real
+  (`sign(AccumBounds(0, 1))`). The new `sympy_extras.series.oscillation`
+  finds the range of an expression in which the same wave occurs several
+  times: `sin(x) + cos(x)` has `AccumBounds(-sqrt(2), sqrt(2))` (was
+  `(-2, 2)`), `sin(x)**2 + cos(x)**2` has `1` (was `(0, 2)`), `sin(x)/(2 +
+  cos(x))` has `(-sqrt(3)/3, sqrt(3)/3)`. Wrong answers which are gone:
+  `exp(-x)*tan(x)` (was `0`, is `(-oo, oo)`: every value is taken next to
+  the poles), `(x + tan(x))/x` (was `1`), `x + tan(x)` (was `oo`) and
+  `1/(sin(x)**2 - 1/x)` (was `(1, oo)`, has large negative values), which
+  stay unevaluated; `exp(sin(1/x) + 1)` at 0 from the left (was `(exp(-2),
+  1)`, is `(1, exp(2))`). `exp(x*sin(x))` and `(2 + sin(x))**x` raised
+  `TypeError`. Checked against values sampled near `10**6` and `10**9`.
 - **Hypergeometric functions at 1: the constants of a pFq with `p > 3`
   and an integer excess**. `limit(hyper((1, 1, 1, 1), (4/3, 4/3, 4/3), x)
   + gamma(4/3)**3*log(1 - x), x, 1, '-')` stayed unevaluated: the constant

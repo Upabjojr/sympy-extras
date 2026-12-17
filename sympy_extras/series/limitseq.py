@@ -59,6 +59,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial, Subfactorial
 from sympy_extras.functions.combinatorial.numbers import Fibonacci
 from sympy_extras.functions.elementary.complexes import abs_
+from sympy_extras.functions.elementary.exponential import Exp
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, cos, cot, csc, sec, sin, tan
@@ -339,7 +340,40 @@ def _moving_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Opti
     closed = _polygamma_sum(f, k, lower, upper, n)
     if closed is not None:
         return [_MovingSum(Integer(1), closed, True)]
-    return _interior_pole_sum(f, k, lower, upper, n)
+    poles = _interior_pole_sum(f, k, lower, upper, n)
+    return poles if poles is not None else _split_poles_sum(f, k, lower, upper, n)
+
+
+def _split_poles_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
+    """The sum of ``N(k, n)/D(k, n)`` whose numerator is no rational
+    function of ``k`` and whose denominator is a polynomial in ``k`` with
+    several factors: by the partial fractions of ``1/D``, each with the
+    numerator ``N``, so that every sum has the poles of one factor. ``Sum(
+    n*cos(k/n)/((k + n)*(k - n/2 + 1/3)), (k, 1, n))`` is ``n/(3*n/2 -
+    1/3)`` times the difference of the sums with ``1/(k - n/2 + 1/3)`` (a
+    pole inside the range) and with ``1/(k + n)`` (a Riemann sum)."""
+    from sympy_extras.polys.partfrac import apart
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    if not f.has(k) or f.is_rational_function(k):
+        return None
+    numerator, denominator = _exponentials_above(*f.as_numer_denom())
+    free, dependent = denominator.as_independent(k, as_Add=False)
+    if not dependent.has(k) or dependent.is_polynomial(k) is not True:
+        return None
+    try:
+        parts = attempt(lambda: apart(1/dependent, k), settings.timeout, native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if not isinstance(parts, Add) or not all(term.has(k) for term in parts.args):
+        return None
+    found: list[_MovingSum] = []
+    for term in parts.args:
+        outside, inside = as_expr(term).as_independent(k, as_Add=False)
+        pieces = _moving_sum(numerator*inside, k, lower, upper, n)
+        if pieces is None:
+            return None
+        found.extend(_MovingSum(piece.factor*outside/free, piece.value, piece.exact) for piece in pieces)
+    return found
 
 
 class _LinearRoot:
@@ -532,30 +566,31 @@ def _polygamma_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> O
 
 
 class _SimplePole:
-    """A summand ``numerator/(k - root)`` whose numerator is no rational
-    function of ``k``: ``root = slope*n + shift``."""
+    """A summand ``numerator/(k - root)**order`` whose numerator is no
+    rational function of ``k``: ``root = slope*n + shift``."""
 
-    def __init__(self, numerator: Expr, slope: Expr, shift: Expr) -> None:
+    def __init__(self, numerator: Expr, slope: Expr, shift: Expr, order: int) -> None:
+        self.order: Final[int] = order
         self.numerator: Final[Expr] = numerator
         self.slope: Final[Expr] = slope
         self.shift: Final[Expr] = shift
 
 
 def _simple_pole(f: Expr, k: Symbol, n: Symbol) -> Optional[_SimplePole]:
-    """The summand as ``N(k, n)/(k - root)`` when its denominator has
+    """The summand as ``N(k, n)/(k - root)**m`` when its denominator has
     one factor with ``k``, linear, with a root ``slope*n + shift``, and
     it is no rational function of ``k`` (those have their partial
     fractions)."""
     if not f.has(k) or f.is_rational_function(k):
         return None
-    numerator, denominator = f.as_numer_denom()
+    numerator, denominator = _exponentials_above(*f.as_numer_denom())
     free, dependent = denominator.as_independent(k, as_Add=False)
     if not dependent.has(k):
         return None
     root = _linear_root(1/dependent, k, n)
-    if root is None or root.order != 1:
+    if root is None:
         return None
-    return _SimplePole(numerator*root.coefficient/free, root.slope, root.shift)
+    return _SimplePole(numerator*root.coefficient/free, root.slope, root.shift, root.order)
 
 
 def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) -> Optional[list[_MovingSum]]:
@@ -574,7 +609,13 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
     ``N(r)`` times the sum of :func:`_polygamma_sum`, the principal
     value and the term of the position of the points with respect to
     the pole. ``Sum(cos(k/n)/(k - n + 1/3), (k, 1, 2*n))`` tends to
-    ``cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)``."""
+    ``cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)``.
+
+    With a root outside ``[a, b]`` the sum tends to the integral of
+    ``g(x)/(x - slope)``, ``r/n`` tending to ``slope``. With ``(k -
+    r)**m``, ``m >= 2``, and ``r`` inside, the first part is ``O(log(n)/
+    n)`` and the sum tends to ``g(slope)`` times the one of ``1/(k -
+    r)**m``."""
     from sympy_extras.assumptions.analysis import _continuous_on
     from sympy_extras.sets.sets import interval
     pole = _simple_pole(f, k, n)
@@ -585,7 +626,10 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
         return None
     factor, g, x, a, b = shape.factor, shape.g, shape.x, shape.a, shape.b
     slope = pole.slope
-    if (slope - a).is_positive is not True or (b - slope).is_positive is not True:
+    outside = (a - slope).is_positive is True or (slope - b).is_positive is True
+    if outside and pole.order != 1:
+        return None
+    if not outside and ((slope - a).is_positive is not True or (b - slope).is_positive is not True):
         return None
     # the points k/n lie in [a, b], or in a neighbourhood of it
     inside = all(not margin.has(n) and margin.is_nonnegative is True
@@ -595,6 +639,9 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
     for function in (g, g.diff(x)):
         if attempt(lambda: _continuous_on(function, x, domain), settings.timeout, native=True) is not True:
             return None
+    if outside:
+        whole = _riemann_value(_RiemannData(Integer(1), g/(x - slope), x, a, b, True))
+        return None if whole is None else [_MovingSum(factor, whole)]
     root = slope*n + pole.shift
     low, high = _real_linear(lower, n), _real_linear(upper, n)
     if not isinstance(slope, Rational) or slope.q > _MAX_CLASSES or low is None or high is None \
@@ -603,9 +650,14 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
     at_the_pole = as_expr(pole.numerator.subs(k, root))
     of_the_pole: _MovingSum
     if slope.q == 1:
-        principal = _polygamma_sum(1/(k - root), k, lower, upper, n)
+        principal = _polygamma_sum(1/(k - root)**pole.order, k, lower, upper, n)
         if principal is None:
             return None
+        if pole.order > 1:
+            settled = _limit_inf(principal, n)
+            if settled is None or not _is_real_number(settled) or settled.is_finite is not True:
+                return None
+            principal = settled
         of_the_pole = _MovingSum(at_the_pole, principal, True)
     else:
         # a fractional slope: the position of the points with respect to the pole, and the limit of the
@@ -614,7 +666,7 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
         limits: list[Expr] = []
         for j in range(slope.q):
             rule: dict[Basic, Basic] = {n: slope.q*index + j}
-            principal = _polygamma_sum(as_expr((1/(k - root))._xreplace_evaluated(rule)), k,
+            principal = _polygamma_sum(as_expr((1/(k - root)**pole.order)._xreplace_evaluated(rule)), k,
                                        as_expr(lower._xreplace_evaluated(rule)), as_expr(upper._xreplace_evaluated(rule)),
                                        index)
             of_class = None if principal is None else _limit_inf(principal, index)
@@ -625,6 +677,9 @@ def _interior_pole_sum(f: Expr, k: Symbol, lower: Expr, upper: Expr, n: Symbol) 
         if bounds is None:
             return None
         of_the_pole = _MovingSum(at_the_pole, bounds)
+    if pole.order > 1:
+        # (the rest is o(factor): the numerator at the slope, not at the root, which may be smaller)
+        return [_MovingSum(factor, as_expr(g.subs(x, slope))*of_the_pole.value)]
     difference = (as_expr(g.subs(x, x + slope)) - as_expr(g.subs(x, slope)))/x
     difference = _collected_by_constants(_angle_sums_expanded(difference, x), x)
     below = _riemann_value(_RiemannData(Integer(1), difference, x, a - slope, Integer(0), True))
@@ -1005,6 +1060,9 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     g, x, a, b = data.g, data.x, data.a, data.b
     if a == b:
         return Integer(0)
+    by_poles = _integral_by_poles(g, x, a, b)
+    if by_poles is not None:
+        return by_poles
     # from the other end too: the integral of sin(pi*x)/(1 - x) over (0, 1), whose removable singularity is
     # at the upper end, is not found (in 5 s), that of sin(pi*x)/x is; the end where g is defined first
     mirrored = as_expr(g.subs(x, a + b - x)).expand(trig=True)
@@ -1046,6 +1104,53 @@ def _riemann_value(data: _RiemannData) -> Optional[Expr]:
     return value
 
 
+def _integral_by_poles(g: Expr, x: Dummy, a: Expr, b: Expr) -> Optional[Expr]:
+    """The integral over ``[a, b]`` of ``N(x)/D(x)``, ``N`` no rational
+    function and ``D`` a polynomial whose roots are real numbers outside
+    ``[a, b]``: by the partial fractions of ``1/D``, each term ``N(x)/(x -
+    p)**m`` in the distance from its pole, ``cos(x)/(x + 1)`` over ``[0,
+    1]`` as ``(cos(1)*cos(u) + sin(1)*sin(u))/u`` over ``[1, 2]`` (the
+    integrator found it in this form only, after 100 s in the other
+    one). ``None`` when the form is not this one."""
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import is_unevaluated
+    from sympy_extras.polys.partfrac import apart
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    if g.free_symbols != {x} or g.is_rational_function(x):
+        return None
+    numerator, denominator = _exponentials_above(*g.as_numer_denom())
+    free, dependent = denominator.as_independent(x, as_Add=False)
+    if not dependent.has(x) or dependent.is_polynomial(x) is not True:
+        return None
+    try:
+        parts = attempt(lambda: apart(1/dependent, x), settings.timeout, native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if parts is None:
+        return None
+    index = Dummy('n')
+    roots: list[_LinearRoot] = []
+    for term in Add.make_args(parts):
+        # (of the form slope*n + shift with the slope 0)
+        root = _linear_root(term, x, index)
+        if root is None or not ((a - root.shift).is_positive is True or (root.shift - b).is_positive is True):
+            return None
+        roots.append(root)
+    if all(root.shift.is_zero is True for root in roots):
+        return None
+    total: list[Expr] = []
+    for root in roots:
+        side = 1 if (a - root.shift).is_positive is True else -1
+        moved = as_expr(numerator.subs(x, root.shift + side*x))*root.coefficient*side**root.order/(free*x**root.order)
+        low, high = (a - root.shift, b - root.shift) if side == 1 else (root.shift - b, root.shift - a)
+        integrand = _collected_by_constants(_angle_sums_expanded(moved, x), x)
+        value = attempt(lambda: definite_integral(integrand, (x, low, high)), settings.timeout, native=True)
+        if value is None or is_unevaluated(value) or value.has(x) or value.is_finite is not True:
+            return None
+        total.append(value)
+    return add(*total)
+
+
 def _angle_sums_expanded(e: Expr, x: Dummy) -> Expr:
     """``e`` with ``sin(c + u)`` and ``cos(c + u)``, ``c`` free of ``x``
     and ``u`` not, written by the addition formulas."""
@@ -1066,6 +1171,16 @@ def _angle_sums_expanded(e: Expr, x: Dummy) -> Expr:
     return as_expr(e._xreplace_evaluated(rules)) if rules else e
 
 
+def _exponentials_above(numerator: Expr, denominator: Expr) -> tuple[Expr, Expr]:
+    """A quotient with the exponential factors of its denominator above:
+    ``(exp(-x) - 1)/x`` has an integral which is found, ``(1 - exp(x))/(
+    x*exp(x))`` was not integrated."""
+    for factor in Mul.make_args(denominator):
+        if isinstance(factor, Exp):
+            numerator, denominator = numerator/factor, denominator/factor
+    return numerator, denominator
+
+
 def _collected_by_constants(e: Expr, x: Dummy) -> Expr:
     """``e`` as ``sum(c*N_c)/D`` with ``N/D`` its numerator and
     denominator and the terms of ``N`` collected by their constant
@@ -1075,7 +1190,7 @@ def _collected_by_constants(e: Expr, x: Dummy) -> Expr:
     and ``-cos(1)/x**2`` have none)."""
     from sympy_extras.polys.rationaltools import together
     from sympy_extras.simplify.radsimp import fraction
-    numerator, denominator = fraction(together(e))
+    numerator, denominator = _exponentials_above(*fraction(together(e)))
     denominator = denominator.expand()
     groups: dict[Expr, Expr] = {}
     for term in Add.make_args(numerator.expand()):

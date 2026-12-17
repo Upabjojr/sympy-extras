@@ -23,11 +23,13 @@ from __future__ import annotations
 
 from typing import Final, Optional, Union
 
+import mpmath
+
 from .basic import Basic, NodePrinter
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr, ExprLike, as_expr, to_expr
 from .kind import Kind, NumberKind
-from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, zoo
+from .numbers import ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan, oo, zoo
 from .sorting import ClassKey
 from .symbol import Dummy, Symbol
 
@@ -42,6 +44,8 @@ class _Nesting:
 
 
 _NESTING: Final[_Nesting] = _Nesting()
+#: how many quotients simplified by the heuristics are being examined inside one another
+_SIMPLIFIED: Final[_Nesting] = _Nesting()
 
 
 def _is_number(e: Expr, value: int) -> bool:
@@ -88,9 +92,12 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
     not decide it)."""
     from .add import Add
     from .exprtools import factor_terms
-    from .function import AppliedUndef, Application
+    from .accumbounds import AccumBounds
+    from .function import AppliedUndef, Application, DefinedFunction
     from .mul import Mul
     from .power import Pow
+    from sympy_extras.functions.elementary._bounds import function_of_bounds
+    from sympy_extras.functions.elementary.exponential import Exp, exp
     rv: Optional[Expr] = None
     if isinstance(z0, Infinity):
         found = limit(e.subs(z, 1 / z), z, Integer(0), "+")
@@ -104,6 +111,13 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             if not isinstance(a, Expr):
                 return None
             lim = limit(a, z, z0, dir)
+            if isinstance(lim, AccumBounds) and isinstance(e, DefinedFunction):
+                # (bounds with an infinite end too: atan(x*sin(x)) accumulates on atan(AccumBounds(-oo, oo)))
+                over = function_of_bounds(type(e), (lim,)) if len(e.args) == 1 else None
+                if over is None and isinstance(e, Exp):
+                    over = exp(lim)
+                if over is not None:
+                    return over
             if lim.has(oo) and lim.is_finite is None:
                 if isinstance(e, Add):
                     m = factor_terms(e)
@@ -132,7 +146,6 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
                 return None
             r.append(lim)
         if r:
-            from .accumbounds import AccumBounds
             rebuilt = e._evaluated(tuple(r))
             rv = as_expr(rebuilt)
             if isinstance(rv, NaN) and isinstance(e, Mul) and any(isinstance(rr, AccumBounds) for rr in r):
@@ -158,9 +171,16 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
                     rat_e = ratsimp(e)
                 except PolynomialError:
                     return None
-                if isinstance(rat_e, NaN) or rat_e == e:
+                if isinstance(rat_e, NaN) or rat_e == e or _SIMPLIFIED.depth >= 3:
+                    # (the simplified quotients of (airyai(sqrt(x)) - c)/sqrt(x), c another form of airyai(0),
+                    # were simplified again without end)
                     return None
-                return limit(rat_e, z, z0, dir)
+                before = _SIMPLIFIED.depth
+                try:
+                    _SIMPLIFIED.depth = before + 1
+                    return limit(rat_e, z, z0, dir)
+                finally:
+                    _SIMPLIFIED.depth = before
     return rv
 
 
@@ -273,11 +293,122 @@ class Limit(Expr):
     # PORTED FROM SYMPY: sympy/series/limits.py:Limit.doit
     def doit(self, deep: bool = True) -> Expr:
         """The limit (the node itself when it is not found)."""
-        _NESTING.depth += 1
+        # (the value is restored, not decremented: a time limit may end the computation between any two steps)
+        outside = _NESTING.depth
         try:
-            return self._doit_or_rewrite(deep, _NESTING.depth == 1)
+            _NESTING.depth = outside + 1
+            if _NESTING.depth == 1 and self._dir != '+-':
+                from sympy_extras.series.branchcuts import limit_on_cut
+                on_cut = limit_on_cut(self._expr, self._z, self._z0, self._dir)
+                if on_cut is not None:
+                    return on_cut
+                parts = _rounded_parts(self._expr, self._z, self._z0, self._dir)
+                if parts is not None:
+                    if parts[0] is None:
+                        return self
+                    through = limit(parts[0], parts[1], Integer(0), '+')
+                    return self if isinstance(through, Limit) or through.has(parts[1]) else through
+                if self._z.is_integer is not True:
+                    from sympy_extras.series.reflection import reflected
+                    other = reflected(self._expr, self._z, self._z0, self._dir)
+                    if other is None:
+                        return self
+                    if other != self._expr:
+                        moved = Limit(other, self._z, self._z0, self._dir)
+                        try:
+                            through = moved._doit_with_waves(deep) if _has_waves(other, self._z) \
+                                else moved._doit_or_rewrite(deep, True)
+                        except (NotImplementedError, ValueError, PoleError):
+                            return self
+                        return self if isinstance(through, Limit) or through.has(self._z) else through
+            if _NESTING.depth == 1 and _has_waves(self._expr, self._z) and self._dir != '+-':
+                found = self._doit_with_waves(deep)
+            else:
+                try:
+                    found = self._doit_or_rewrite(deep, _NESTING.depth == 1)
+                except RecursionError:
+                    if _NESTING.depth > 1:
+                        raise
+                    return self  # (the series of catalan(x - 2) asks for this limit again)
+            if _NESTING.depth == 1 and not isinstance(found, Limit) and (
+                    _function_at_infinity(found)
+                    or not found.free_symbols <= self._expr.free_symbols | self._z0.free_symbols
+                    or (found.has(oo, -oo, zoo) and _no_factor(_finite_part(found)))):
+                return self  # (gamma(-oo), uppergamma(-oo, 1) and oo*0: no value)
+            if _NESTING.depth == 1 and self._dir != '+-' and not isinstance(found, Limit):
+                from sympy_extras.series.branchcuts import contradicted
+                if contradicted(self._expr, found, self._z, self._z0, self._dir):
+                    return self
+            return found
         finally:
-            _NESTING.depth -= 1
+            _NESTING.depth = outside
+
+    def _doit_with_waves(self, deep: bool) -> Expr:
+        """:meth:`_doit_or_rewrite` for an expression with trigonometric
+        functions of the variable: the bounds which interval arithmetic
+        finds are replaced by the exact ones where these are known
+        (:func:`sympy_extras.series.oscillation.oscillation_limit`,
+        ``sin(x)**2 + cos(x)**2`` at infinity is 1, not ``AccumBounds(0,
+        2)``), and are not an answer where a pole at their end is crossed."""
+        from sympy_extras.series.oscillation import (evaluated_bounds, leaves_the_bounds, misses_the_waves, one_sided,
+                                                     oscillation_limit)
+        from sympy_extras.functions.elementary._bounds import function_of_bounds
+        from sympy_extras.functions.elementary.exponential import Exp, exp, log
+        from sympy_extras.functions.elementary.hyperbolic import Asinh, Tanh
+        from sympy_extras.functions.elementary.trigonometric import Atan
+        from .accumbounds import AccumBounds
+        from .power import Pow
+        from .function import DefinedFunction
+        refused: Optional[NotImplementedError] = None
+        found: Expr = self
+        e = self._expr.doit() if deep else self._expr
+        if isinstance(e, DefinedFunction) and len(e.args) == 1 and isinstance(e.args[0], Expr) \
+                and _has_waves(e.args[0], self._z):
+            # through the function (the series of atan(x*(sin(x) + 1)) at oo mixes the logarithms of the bounds)
+            try:
+                inner = Limit(e.args[0], self._z, self._z0, self._dir)._doit_with_waves(False)
+            except (NotImplementedError, ValueError, PoleError):
+                inner = self
+            if isinstance(inner, (Infinity, NegativeInfinity)) and isinstance(e, (Atan, Tanh, Asinh)):
+                return as_expr(e._evaluated((inner,)))
+            if isinstance(inner, AccumBounds):
+                # (its value is proved, the poles in the argument too)
+                over = exp(inner) if isinstance(e, Exp) else function_of_bounds(type(e), (inner,))
+                if over is not None:
+                    return over
+        try:
+            found = self._doit_or_rewrite(deep, True)
+        except NotImplementedError as error:
+            refused = error
+        except RecursionError:
+            pass  # (the series of erf(sin(x)) and besselj(0, sin(x)) at oo ask for this limit again)
+        missed = False
+        if refused is None and not isinstance(found, Limit) and not found.has(AccumBounds) \
+                and not leaves_the_bounds(e, found, self._z, self._z0, self._dir):
+            missed = misses_the_waves(e, found, self._z, self._z0, self._dir)
+            if not missed:
+                return found
+        exact = oscillation_limit(e, self._z, self._z0, self._dir, exact=not isinstance(found, Limit) and not missed)
+        if exact is not None:
+            return exact
+        if isinstance(e, Pow) and e.exp.has(self._z) and e.base.has(self._z):
+            # by the logarithm: (sin(x) + 2)**x accumulates on AccumBounds(1, oo), not on (0, oo)
+            try:
+                power = limit(e.exp*log(e.base), self._z, self._z0, self._dir)
+            except (NotImplementedError, ValueError, PoleError):
+                power = self
+            if not isinstance(power, Limit) and not power.has(self._z):
+                return exp(power)
+        if refused is not None:
+            raise refused
+        if isinstance(found, Limit):
+            return found
+        if not found.has(AccumBounds):
+            return self  # (a pole which the value found leaves out)
+        found = evaluated_bounds(found)
+        if leaves_the_bounds(e, found, self._z, self._z0, self._dir):
+            return self
+        return one_sided(e, found, self._z, self._z0, self._dir) if isinstance(found, AccumBounds) else found
 
     def _doit_or_rewrite(self, deep: bool, outermost: bool) -> Expr:
         """:meth:`_doit`, then the rewritings of the functions which have
@@ -359,6 +490,23 @@ class Limit(Expr):
             raise refused
         return found
 
+    def _without_leading_term(self, e: Expr, z: Symbol, c: Expr, exponent: Expr, cdir: Expr) -> Expr:
+        """The limit of ``e`` at 0 when the coefficient of the leading term
+        ``c*z**exponent`` found for it is zero: that of ``e - c*z**exponent``,
+        where the same terms cancel (``(sech(x + 1) - 1/cosh(1))/x`` had the
+        limit ``oo*sign(sech(1) - 1/cosh(1)) = 0`` at 0, not
+        ``-sinh(1)/cosh(1)**2``)."""
+        from .power import Pow
+        if _NESTING.depth > 12:
+            return self
+        outside = _NESTING.depth
+        try:
+            _NESTING.depth = outside + 1
+            found = limit(e - (c*Pow(z, exponent)).expand(), z, Integer(0), '-' if cdir == -1 else '+')
+        finally:
+            _NESTING.depth = outside
+        return self if isinstance(found, Limit) or found.has(z) else found
+
     def _doit(self, deep: bool) -> Expr:
         from .exprtools import factor_terms
         from .gruntz import gruntz
@@ -434,6 +582,13 @@ class Limit(Expr):
             from sympy_extras.simplify.simplify import nsimplify
             e = nsimplify(e)
         e = _set_signs(e, z, z0, dir)
+        if dir == '-' and z0.is_finite is True and (_special_function_at_infinity(e, z, z0) or _roots_inside(e, z, z0)):
+            # the orders of the terms are compared from the right: airybi(-1/x) vanishes there, and the limit of
+            # airybi(-1/x) + 1/x at 0 from the left was -oo; the series of (exp(sqrt(-x)) - 1)/x is I/sqrt(x) there,
+            # and -I/sqrt(x) on the left, where the limit was oo
+            t = Dummy('t', positive=True)
+            through = Limit(as_expr(e.subs(z, z0 - t)), t, Integer(0), '+')._doit(False)
+            return through if not isinstance(through, Limit) and not through.has(t) else self
 
         if e.is_meromorphic(z, z0):
             mz = z
@@ -452,6 +607,8 @@ class Limit(Expr):
                     return Integer(0)
                 if _is_number(ex, 0):
                     return coeff
+                if hidden_zero(coeff):
+                    return self._without_leading_term(newe, mz, coeff, ex, cdir)
                 if _is_number(cdir, 1) or not (_int_of(ex) & 1):
                     swings = _unbounded_oscillation(coeff)
                     if swings is not None:
@@ -522,6 +679,8 @@ class Limit(Expr):
                     return Integer(0)
                 if _is_number(ex, 0):
                     return coeff
+                if hidden_zero(coeff):
+                    return self._without_leading_term(newe, newz, coeff, ex, cdir)
                 if ex.is_negative is True:
                     if _is_number(cdir, 1):
                         swings = _unbounded_oscillation(coeff)
@@ -559,6 +718,130 @@ class Limit(Expr):
                 return self
             raise
         return r
+
+
+def _rounded_parts(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[Optional[Expr], Symbol]]:
+    """``e`` in the distance ``t > 0`` from the point with ``floor``,
+    ``ceiling`` and ``frac`` of complex arguments as those of their real and
+    imaginary parts (``None`` when these are not known), and ``t``;
+    ``None`` without such functions. Their
+    rules have the direction of a real argument: the limit of
+    ``floor(sqrt(x))`` at 0 from the left was -1."""
+    from sympy_extras.functions.elementary.complexes import Im, Re, Sign
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from .evalf import numeric_value
+    if z0.is_real is not True or z0.has(z):
+        return None
+    kinds = (Floor, Ceiling, Frac, Sign)
+    nodes = [node for node in e.atoms(*kinds) if isinstance(node, kinds) and node.has(z)]
+    t = Dummy('t', positive=True)
+    rules: dict[Basic, Basic] = {}
+    for node in nodes:
+        a = as_expr(node.args[0])
+        moved = as_expr(a.subs(z, z0 + t if dir == '+' else z0 - t))
+        if moved.is_extended_real is True:
+            continue
+        real, imaginary = moved.as_real_imag()
+        if imaginary == 0:
+            continue
+        if real.has(Re, Im) or imaginary.has(Re, Im):
+            near = numeric_value(as_expr(moved.subs(t, Rational(1, 10**6))), 100) if moved.free_symbols == {t} else None
+            if near is not None and near.imag != 0:
+                return None, t  # (floor(asin(x + 1)): 1 - I, not 1)
+            continue
+        if isinstance(node, Sign):
+            # (constant in the series: the limit of (sign(x + I) - I)/x at 0 was 0)
+            rules[node] = (real + I*imaginary)/(real**2 + imaginary**2)**Rational(1, 2)
+            continue
+        rules[node] = as_expr(node._evaluated((real,))) + I*as_expr(node._evaluated((imaginary,)))
+    if not rules:
+        return None
+    return as_expr(e._xreplace_evaluated(rules).subs(z, z0 + t if dir == '+' else z0 - t)), t
+
+
+def _finite_part(e: Expr) -> Expr:
+    """The product ``e`` without its infinite factors."""
+    from .mul import Mul, mul
+    return mul(*[a for a in Mul.make_args(e) if not isinstance(a, (Infinity, NegativeInfinity, ComplexInfinity))])
+
+
+def _no_factor(c: Expr) -> bool:
+    """Whether the number ``c`` is zero, or may be: with a derivative
+    which has no value (that of ``lucas`` at 0, which is 0)."""
+    from .function import AppliedUndef, Derivative, Subs
+    return hidden_zero(c) or (not c.free_symbols and c.has(Derivative, Subs) and not c.has(AppliedUndef))
+
+
+def _function_at_infinity(e: Expr) -> bool:
+    """Whether a function of ``e`` which did not evaluate has an infinite
+    argument."""
+    from .function import DefinedFunction
+    return any(isinstance(node, DefinedFunction) and type(node).__module__.startswith('sympy_extras.functions.')
+               and any(isinstance(a, (Infinity, NegativeInfinity, ComplexInfinity)) for a in node.args)
+               for node in e.atoms(DefinedFunction))
+
+
+def _special_function_at_infinity(e: Expr, z: Symbol, z0: Expr) -> bool:
+    """Whether a function in ``e`` which is not elementary has an argument
+    with a pole at ``z0``."""
+    from .function import DefinedFunction
+    from sympy_extras.functions.elementary.exponential import Exp, Log
+    for node in e.atoms(DefinedFunction):
+        if not isinstance(node, DefinedFunction) or isinstance(node, (Exp, Log)) \
+                or not type(node).__module__.startswith(
+                    ('sympy_extras.functions.special', 'sympy_extras.functions.combinatorial')):
+            continue
+        for a in node.args:
+            if isinstance(a, Expr) and a.has(z) and as_expr(a.subs(z, z0)).has(zoo, oo, -oo):
+                return True
+    return False
+
+
+def _roots_inside(e: Expr, z: Symbol, z0: Expr) -> bool:
+    """Whether ``e`` has two nodes with ``z``, one a root of a base which
+    vanishes at ``z0``."""
+    from .function import DefinedFunction
+    from .power import Pow
+    if isinstance(e, Pow) or not e.has(DefinedFunction, Pow):
+        return False
+    return any(isinstance(node, Pow) and node.base.has(z) and node.exp.is_integer is not True
+               and as_expr(node.base.subs(z, z0)).is_zero is True for node in e.atoms(Pow))
+
+
+def hidden_zero(c: Expr) -> bool:
+    """Whether the number ``c`` has a factor which is a sum cancelling to
+    400 bits without being 0 for ``is_zero``: ``sech(1) - 1/cosh(1)``, the
+    coefficient of a leading term which is none."""
+    from .add import Add
+    from .evalf import numeric_value
+    from .mul import Mul
+    from .power import Pow
+    from sympy_extras.functions.elementary.complexes import Abs, Sign
+    if c.free_symbols or not c.is_number or isinstance(c, Number):
+        return False
+    if isinstance(c, Mul):
+        return any(hidden_zero(a) for a in c.args if isinstance(a, Expr))
+    if isinstance(c, Pow):
+        return c.exp.is_positive is True and hidden_zero(c.base)
+    if isinstance(c, (Sign, Abs)):
+        return hidden_zero(as_expr(c.args[0]))
+    if not isinstance(c, Add):
+        return False
+    for prec in (120, 400):
+        values = [numeric_value(a, prec) for a in c.args]
+        total = numeric_value(c, prec)
+        sizes = [abs(v) for v in values if v is not None]
+        if len(sizes) != len(values) or total is None or max(sizes) == 0:
+            return False
+        if abs(total) > max(sizes)*mpmath.mpf(2)**(-3*prec//4):
+            return False
+    return True
+
+
+def _has_waves(e: Expr, z: Symbol) -> bool:
+    """Whether a trigonometric function of ``z`` occurs in ``e``."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    return any(node.has(z) for kind in (Sin, Cos, Tan, Cot, Sec, Csc) for node in e.atoms(kind))
 
 
 def _has_hypergeometric(e: Expr) -> bool:

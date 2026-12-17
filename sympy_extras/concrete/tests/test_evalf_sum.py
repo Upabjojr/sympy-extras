@@ -201,3 +201,32 @@ def test_gamma_quotients_less_their_equivalents() -> None:
     assert gamma_quotient_sum(gamma(i + half)**2/gamma(i + 1)**2, i, 1, 53) is None
     assert gamma_quotient_sum(gamma(i + half)/gamma(i + 1)**2, i, 1, 53) is None
     assert gamma_quotient_sum(sin(i)/i**2, i, 1, 53) is None
+
+
+def test_gamma_quotients_with_irrational_shifts() -> None:
+    # gamma_quotient_sum was None as soon as a shift was not rational: Sum(gamma(i + sqrt(2))/gamma(i +
+    # sqrt(2) + 5/2), ...) stayed unevaluated. Against Gauss' theorem and telescoping sums
+    from sympy_extras.concrete._evalf import gamma_quotient_sum
+    from sympy_extras.functions import gamma
+    half, third, root = Rational(1, 2), Rational(1, 3), sqrt(2)
+    for prec in (53, 120):
+        with mpmath.workprec(prec + 60):
+            r = mpmath.sqrt(2)
+            one = mpmath.mpf(1)
+            cases = [
+                # Gauss: 2F1(a, b; c; 1) less its first term
+                (gamma(i + root)*gamma(i + third)/(gamma(i + root + 2)*gamma(i + 1)),
+                 mpmath.gamma(r)*mpmath.gamma(one/3)/mpmath.gamma(r + 2)
+                 * (mpmath.gammaprod([r + 2, 2 - one/3], [2, r + 2 - one/3]) - 1)),
+                # the terms of 1/i of two different coefficients cancel
+                (root*gamma(i + half)**2/gamma(i + 1)**2 - (root - 1)/i - 1/i, r*(4*mpmath.log(2) - mpmath.pi)),
+                # a quotient which is a polynomial: an expansion which ends
+                (gamma(i + root)/(gamma(i + root - 1)*(i + 1)**3) - 1/i**2 + 3*root/i**3,
+                 -1 + (r - 2)*(mpmath.zeta(3) - 1) + 3*r*mpmath.zeta(3))]
+            for term, exact in cases:
+                found = gamma_quotient_sum(term, i, 1, prec)
+                assert found is not None, term
+                assert abs(found - exact) < mpmath.mpf(2)**(4 - prec)*(1 + abs(exact)), (term, prec, found)
+    # divergent: like 1/i, and 1/i terms which do not cancel
+    assert gamma_quotient_sum(gamma(i + root)/gamma(i + root + 1), i, 1, 53) is None
+    assert gamma_quotient_sum(root*gamma(i + half)**2/gamma(i + 1)**2 - (root - 1)/i - 2/i, i, 1, 53) is None

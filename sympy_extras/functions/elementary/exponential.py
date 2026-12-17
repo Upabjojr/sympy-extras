@@ -326,9 +326,11 @@ class Exp(DefinedFunction):
             return nan
         if isinstance(arg0, AccumBounds):
             # a corner case of SymPy's (its test_issue_18473): arg0 is 0,
-            # AccumBounds(-oo, 0) or AccumBounds(-oo, oo)
+            # AccumBounds(-oo, 0) or AccumBounds(-oo, oo), the sign of x lost at x = 0: from the left the
+            # leading term is taken at -x (not SymPy's exp(-arg0), which is wrong for a leading term
+            # without x: the limit of exp(sin(1/x) + 1) at 0 from the left was AccumBounds(exp(-2), 1))
             if re(cdir).is_negative is True:
-                return exp(-arg0)
+                arg0 = arg.subs(x, -x).subs(x, Integer(0))
             return exp(arg0)
         if isinstance(arg0, NaN):
             arg0 = arg.limit(x, Integer(0))

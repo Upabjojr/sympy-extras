@@ -216,6 +216,7 @@ sympy_extras/
                              rules for nodes which are not expressions, the bridge only for foreign nodes)
         _meromorphic.py      is_meromorphic of the incomplete gamma and Bessel functions, PORTED FROM SYMPY
         elementary/
+            _bounds.py       function_of_bounds: the exact ranges of the functions on AccumBounds
             exponential.py   Exp, Log, LambertW (nodes) and exp, log, lambertw (evaluating), PORTED FROM SYMPY
             complexes.py     Re, Im, Abs, Sign, Arg, Conjugate, Atan2 / re, im, abs_, ...; as_real_imag, conjugate_of, PORTED FROM SYMPY
             integers.py      Floor, Ceiling, Frac / floor, ceiling, frac, PORTED FROM SYMPY
@@ -259,6 +260,8 @@ sympy_extras/
                              end, and core/__init__.py imports basic first (keep it first)
     concrete/                summation algorithms extending sympy.concrete
         _evalf.py            evalf_sum, hypsum, euler_maclaurin: the numerical values of sums, Euler–Maclaurin summation
+        _sum_checks.py       partial_fraction_sum (partial fractions), checked_closed_form: the closed forms of hypergeometric sums at
+                             the integers against the sums of their terms, gamma functions reflected
                              (Sum.euler_maclaurin) (native), PORTED FROM SYMPY
         pisigma.py           PiSigmaField: the tower, sigma, the parameterized first order solver (typed, no SymPy)
         karr.py              summand analysis (build_pisigma_field), karr_sum, karr_term, summation, the cases of the
@@ -669,7 +672,9 @@ sympy_extras/
         tests/               corpus.py (expressions printed as in SymPy), latex_reader.py (a LaTeX reader for the semantic
                              test), test_latex_issue_30844.py (one test per item of sympy/sympy#30844), test_unified.py
                              (both printers on the one framework, the interactive session)
-    series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); fps, FormalPowerSeries,
+    series/                  residue; limit_seq, difference_delta, dominant (limitseq.py); oscillation_limit (oscillation.py: the
+                             exact bounds of a limit with bounded waves), limit_on_cut (branchcuts.py: the side of
+                             a branch cut) and reflected (reflection.py: gamma functions at -oo), used by core/limits.py; fps, FormalPowerSeries,
                              FormalPowerSeriesProduct/Compose/Inverse (formal.py: the rational and hypergeometric
                              algorithms, the full partial fractions by Taylor coefficients at the roots, rsolve_linear);
                              fourier_series, FourierSeries, FiniteFourierSeries (fourier.py: the coefficients by the

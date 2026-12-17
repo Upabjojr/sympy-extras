@@ -195,7 +195,8 @@ def test_generic_leading_terms_match_sympy() -> None:
                 except (NotImplementedError, ValueError, TypeError, ZeroDivisionError) as exc:
                     want = 'ERR ' + type(exc).__name__
                     e = None
-                if e is None:
+                if e is None or e.has(sympy.polygamma(0, sx)):
+                    # (a pole of digamma, whose leading term is -1/x here: test_special_leading_terms_match_sympy)
                     continue
                 try:
                     got = str(to_sympy(expr_from_sympy(e).as_leading_term(ox), evaluate=False))
@@ -221,14 +222,21 @@ def test_special_leading_terms_match_sympy() -> None:
     cases = [sympy.LambertW(sx), sympy.LambertW(2*sx + 1), sympy.LambertW(sx, 2), sympy.factorial(sx),
              sympy.factorial(sx + 3), sympy.factorial(1/sx), sympy.binomial(sx, 2), sympy.gamma(sx), sympy.gamma(sx - 2),
              sympy.gamma(sx + 3), sympy.gamma(1/sx), sympy.polygamma(0, 1/sx), sympy.polygamma(0, -1/sx),
-             sympy.polygamma(2, sx + 1), sympy.digamma(sx), sympy.trigamma(sx + 1), sympy.zeta(sx),
-             sympy.zeta(2, 1/sx), sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
-             sympy.Ei(sx), sympy.Ei(-sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
+             sympy.polygamma(2, sx + 1), sympy.trigamma(sx + 1), sympy.zeta(sx),
+             sympy.erf(sx), sympy.erf(1/sx), sympy.erfc(2*sx), sympy.erfi(sx), sympy.erfi(sx + 1),
+             sympy.Ei(sx), sympy.Ei(sx + 1), sympy.Si(sx), sympy.Si(1/sx), sympy.Shi(2*sx),
              sympy.Ci(sx), sympy.Ci(sympy.sqrt(sx)), sympy.Chi(sx**2 + sx), sympy.Chi(sx + 3),
              sympy.fresnels(sx), sympy.fresnels(1/sx), sympy.fresnelc(sx), sympy.fresnelc(-1/sx), sympy.fresnelc(sx + 1)]
     # (not zeta(3, x): SymPy has no leading term where the second argument vanishes, ours is x**(-3),
     # DLMF 25.11.3)
     assert str(to_sympy(expr_from_sympy(sympy.zeta(3, sx)).as_leading_term(ox), evaluate=False)) == 'x**(-3)'
+    # SymPy: zeta(2, 1/x) itself, a constant for the limits; zeta(2, a) is 1/a + O(1/a**2) at oo
+    assert str(to_sympy(expr_from_sympy(sympy.zeta(2, 1/sx)).as_leading_term(ox), evaluate=False)) == 'x'
+    # (nor digamma(x), where SymPy has the function itself, so that limit(gamma(2*x - 1)/digamma(-x - 2), x, 0) was 0;
+    # nor Ei(-x), where it has I*pi more: the limit of log(x) + expint(1, x) at 0 was -EulerGamma - I*pi)
+    for text, leading in ((sympy.digamma(sx), '-1/x'), (sympy.digamma(2*sx - 3), '-1/(2*x)'),
+                          (sympy.polygamma(2, sx), '-2/x**3'), (sympy.Ei(-sx), 'log(x) + EulerGamma')):
+        assert str(to_sympy(expr_from_sympy(text).as_leading_term(ox), evaluate=False)) == leading, text
     for e in cases:
         clear_cache()
         try:
@@ -259,7 +267,7 @@ def test_more_leading_terms_match_sympy() -> None:
     half = sympy.Rational(1, 2)
     cases = [sympy.arg(sx), sympy.arg(-sx), sympy.arg(sx - 1), sympy.arg(sympy.I*sx),
              sympy.floor(sx), sympy.floor(-sx), sympy.floor(sx + half), sympy.floor(1/sx), sympy.floor(sympy.sin(1/sx)),
-             sympy.ceiling(sx), sympy.ceiling(2 - sx), sympy.ceiling(-sx**2), sympy.frac(sx), sympy.frac(-sx),
+             sympy.ceiling(sx), sympy.ceiling(2 - sx), sympy.ceiling(-sx**2), sympy.frac(sx),
              sympy.frac(sx + 1), sympy.frac(1/sx),
              sympy.besselj(0, sx), sympy.besselj(half, 1/sx), sympy.besselj(2, sx + 1), sympy.bessely(0, sx),
              sympy.bessely(1, 2*sx), sympy.bessely(2, 1/sx), sympy.besseli(1, sx**2), sympy.besseli(0, 1/sx),
@@ -271,6 +279,8 @@ def test_more_leading_terms_match_sympy() -> None:
              sympy.Piecewise((sx, sx > 1), (sx**2 + sx, True)), sympy.Piecewise((sx, sy > 0)),
              sympy.hyper([1], [2], sx), sympy.hyper([1, 2], [3], 2*sx + 3),
              sympy.meijerg([[], []], [[0], []], sx + 1), sympy.meijerg([[], []], [[0], [half]], sx**2)]
+    # (frac(-x) is 1 - x for a small x > 0, SymPy has -x without a direction)
+    assert expr_from_sympy(sympy.frac(-sx)).as_leading_term(ox) == 1
     for e in cases:
         clear_cache()
         try:
@@ -301,7 +311,7 @@ def test_special_function_series_rules() -> None:
     def ours(e: 'sympy.Expr', n: int) -> str:
         return str(to_sympy(expr_from_sympy(e).series(ox, 0, n), evaluate=False))
 
-    cases = [S.LambertW(sx), S.LambertW(2*sx + sx**2), S.LambertW(sx + 1), S.Abs(-sx + sx**2), S.Abs(S.sin(sx)),
+    cases = [S.LambertW(sx), S.LambertW(2*sx + sx**2), S.Abs(-sx + sx**2), S.Abs(S.sin(sx)),
              S.sign(-sx), S.sign(sx + 1), S.arg(-sx), S.sinc(sx), S.gamma(sx - 1), S.gamma(sx + half), S.gamma(2*sx - 2),
              S.loggamma(sx), S.loggamma(sx + 2), S.expint(1, sx), S.expint(half, sx), S.Ei(sx), S.Ei(-sx), S.Ei(sx + 1),
              S.Si(2*sx), S.Ci(sx**2), S.Shi(sx), S.Chi(sx), S.Ci(sx + 1),
@@ -350,6 +360,24 @@ def test_special_function_series_rules() -> None:
     assert str(to_sympy(got, evaluate=False)) == 'x**2 + 2*x + 1'
 
 
+def test_series_of_lambertw_away_from_zero() -> None:
+    # SymPy's series of LambertW(x + 1) is -x - x**2 + O(x**3), the powers of x + 1 in the series at 0
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import exp, lambertw
+    z = Symbol('z')
+    for a, power in ((z + 1, 4), (2 - 3*z, 4), (z - exp(Integer(-1)), 4), (2*z + z**2 - exp(Integer(-1)), 3)):
+        e = lambertw(a)
+        rest = e - e.series(z, 0, power).removeO()
+        errors = []
+        for size in (1000, 100000):
+            value = numeric_value(rest.subs(z, Rational(1, size)), 200)
+            assert value is not None
+            errors.append(abs(value)*mpmath.mpf(size)**power)
+        assert errors[0] < 100 and errors[1] < 100, (a, errors)
+
+
 def test_hyper_and_meijerg_series_match_sympy() -> None:
     # hyper._eval_nseries and the generic expansion of hyper and meijerg
     # (hyper((1,), (3,), x + 1) to order 5 took minutes before the sort
@@ -366,7 +394,11 @@ def test_hyper_and_meijerg_series_match_sympy() -> None:
     hy, mg = sympy.hyper, sympy.meijerg
     cases = [hy([1, 2], [3], sx), hy([sy], [2], sx), hy([1], [2], sx**2), hy([1], [3], sx + 1),
              hy([1, 1], [2], sympy.sin(sx)), hy([], [half], sx), sympy.elliptic_k(2*sx), sympy.elliptic_e(sx**2),
-             mg([[], []], [[0], []], sx + 1), mg([[], []], [[0], [half]], sx**2), mg([[1], []], [[1], [0]], sx)]
+             mg([[], []], [[0], []], sx + 1)]
+    # (SymPy: zoo*meijerg(..., 0) + ..., for the functions cos(2*x)/sqrt(pi) and 1 - exp(-x))
+    cosine = expr_from_sympy(mg([[], []], [[0], [half]], sx**2)).series(ox, 0, 4)
+    assert str(cosine) == '1/sqrt(pi) - 2*x**2/sqrt(pi) + O(x**4)'
+    assert str(expr_from_sympy(mg([[1], []], [[1], [0]], sx)).series(ox, 0, 3)) == 'x - x**2/2 + O(x**3)'
     for e in cases:
         for n in (3, 5):
             clear_cache()
