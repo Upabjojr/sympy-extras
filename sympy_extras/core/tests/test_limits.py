@@ -1231,3 +1231,27 @@ def test_sides_of_roots_and_cuts() -> None:
     # RecursionError
     assert isinstance(limit(catalan(x - 2), x, 0), Limit)
     assert limit((sign(x + I) - I)/x, x, 0) == Integer(1)
+
+
+def test_difference_quotients_of_functions_kept_as_leading_terms() -> None:
+    # 0: besseli(1/2, x + I), its own leading term, did not cancel besseli(1/2, I)
+    from sympy_extras.core import Integer, Rational, Symbol, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions import besseli, besselj
+    x = Symbol('x')
+    for g in (sqrt(-x - I)*besseli(Rational(1, 2), x + I), sqrt(-x - I)*besselj(1, x + I)/sqrt(x + I)):
+        e = (g - g.subs(x, Integer(0)))/x
+        found = numeric_value(limit(e, x, 0) - e.subs(x, Rational(1, 10**12)), 150)
+        assert found is not None and abs(found) < 1e-10, g
+
+
+def test_small_roots_are_not_taken_exactly() -> None:
+    # the value of Abs(sin(n)/n)**(1/n) at a rational point looked for exact roots of huge numbers, without end
+    from sympy_extras.core import Rational, Symbol
+    from sympy_extras.functions import Abs, sin
+    from sympy_extras.series.branchcuts import number_near
+    n = Symbol('n', positive=True, integer=True)
+    assert number_near(Abs(sin(n)/n)**(1/n), n, Rational(700259, 7)) is None
+    assert number_near(Abs(sin(n)/n)**2, n, Rational(700259, 7)) is not None

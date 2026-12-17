@@ -155,11 +155,12 @@ def _number(e: Expr) -> Optional[mpmath.mpc]:
 
 def number_near(e: Expr, z: Symbol, point: Expr) -> Optional[mpmath.mpc]:
     """The value of ``e`` at ``point``; ``None`` when it has a large exact
-    power there (``(1 + I*x)**(1/x)`` at ``10**-24``)."""
+    power or root there (``(1 + I*x)**(1/x)`` at ``10**-24``, and
+    ``Abs(sin(n)/n)**(1/n)``, for which it looked for exact roots)."""
     for node in e.atoms(Pow):
         if isinstance(node, Pow) and node.exp.has(z) and not isinstance(node.base, Exp1):
             exponent = _number(as_expr(node.exp.subs(z, point)))
-            if exponent is None or abs(exponent) > 100:
+            if exponent is None or not 0.01 < abs(exponent) < 100:
                 return None
     return _number(as_expr(e.subs(z, point)))
 

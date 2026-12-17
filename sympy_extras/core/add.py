@@ -169,6 +169,8 @@ class Add(AssocOp):
         if is_zero is None:
             new_expr = new_expr.trigsimp().cancel()
             is_zero = new_expr.is_zero
+        if is_zero is not True and isinstance(new_expr, Add) and _vanishing(new_expr, x):
+            is_zero = True
         if is_zero is True:
             # the simple analysis cancelled the terms, but a term must be
             # returned: the leading term of the series
@@ -590,6 +592,29 @@ def _ceiling_int(e: Expr) -> int:
             raise PoleError("no expansion to the order %s" % (e,))
         raise TypeError("the order %s is not a number" % (e,))
     return c.p
+
+
+def _vanishing(e: Expr, x: Symbol) -> bool:
+    """Whether the sum of leading terms ``e`` is zero once the functions
+    which are their own leading terms, not expanded, have their values at
+    ``x = 0``: ``a*besseli(1/2, x + I) - a*besseli(1/2, I)``, divided by
+    ``x``, had the limit 0."""
+    from .function import DefinedFunction
+    from .limits import hidden_zero
+    rules: dict[Basic, Basic] = {}
+    for node in e.atoms(DefinedFunction):
+        if isinstance(node, DefinedFunction) and node.has(x):
+            value = node.subs(x, Integer(0))
+            if not isinstance(value, Expr) or not value.is_number or value.is_finite is False or value.has(nan):
+                return False
+            rules[node] = value
+    if not rules:
+        return False
+    c = e._xreplace_evaluated(rules)
+    if not isinstance(c, Expr):
+        return False
+    c = c.as_coeff_exponent(x)[0]
+    return c.is_zero is True or hidden_zero(c)
 
 
 def _without_hidden_zeros(res: Expr, x: Symbol) -> Expr:

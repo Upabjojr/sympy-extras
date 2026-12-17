@@ -4171,7 +4171,8 @@ remove public functions. Breaking changes are listed here when they happen.
   x, 0, '-')` `-oo` (is 0).
 - **Limits from the left with roots inside**: `limit((exp(sqrt(-x)) -
   1)/x, x, 0, '-')` was `oo` (is `-oo`), as with every function whose
-  series in `sqrt(x)` was taken at `x > 0`. `limit((sign(x + I) - I)/x,
+  series in `sqrt(x)` was taken at `x > 0`. Difference quotients of
+  `sqrt(-x - I)*besseli(1/2, x + I)` at 0 were 0. `limit((sign(x + I) - I)/x,
   x, 0)` was 0 (is 1), `limit(li(-x), x, 0)` and `limit(Ei(I - 1/x), x,
   0)` 0 (are `I*pi`), `limit(x*erfcinv(2*x**2), x, 0)` `oo` (is 0; now
   unevaluated).
