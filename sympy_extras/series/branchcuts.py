@@ -288,19 +288,16 @@ def _is_small(value: Expr) -> bool:
     return number is None or abs(number) < mpmath.mpf(10)**-20
 
 
-#: the functions with an expansion where their argument goes to an infinity
-_WITH_EXPANSION = frozenset({
-    'AiryAi', 'AiryAiPrime', 'AiryBi', 'AiryBiPrime', 'BesselI', 'BesselJ', 'BesselK', 'BesselY', 'Beta', 'Binomial',
-    'CiNode', 'DiGamma', 'EiNode', 'Erf', 'Erfc', 'Erfi', 'Expint', 'Factorial', 'FresnelC', 'FresnelS', 'Gamma',
-    'Hankel1', 'Hankel2', 'LogGamma', 'LowerGamma', 'PolyGamma', 'SiNode', 'TriGamma', 'UpperGamma'})
+#: the functions whose expansions where the argument goes to an infinity are used, for all directions
+_WITH_EXPANSION = frozenset({'Beta', 'Binomial', 'DiGamma', 'Factorial', 'Gamma', 'LogGamma', 'PolyGamma', 'TriGamma'})
 
 
 def contradicted(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
     """Whether the values of ``e`` on the way to ``z0`` go away from the
     limit ``found``, for an ``e`` with a function which has no expansion
     where its argument goes to an infinity: the algorithm takes it for a
-    constant there, and the limits of ``x*catalan(1/x)`` and
-    ``exp(-1/x)*catalan(1/x)`` at 0 were 0."""
+    constant there, and the limits of ``x*lucas(-1/x)``,
+    ``exp(-1/x)*catalan(1/x)`` and ``exp(-1/x)*airybi(1/x)`` at 0 were 0."""
     infinite = isinstance(z0, (Infinity, NegativeInfinity))
     if e.free_symbols != {z} or not (infinite or z0.is_number):
         return False
@@ -327,7 +324,8 @@ def contradicted(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
         sign = 1 if isinstance(found, Infinity) else -1
         reals = [sign*value.real for value in values]
         sizes = [abs(value) for value in values]
-        return sizes[3] < min(1, sizes[1]/2) or min(reals[2], reals[3]) < -1000
+        sideways = sizes[3] > 1000 and sizes[3] > 1000*abs(reals[3])  # (erfc(sqrt(-1/x)) + 1/x)
+        return sideways or sizes[3] < min(1, sizes[1]/2) or min(reals[2], reals[3]) < -1000
     limit_value = _number(found)
     if limit_value is None:
         return False

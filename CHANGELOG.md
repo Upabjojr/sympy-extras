@@ -4179,7 +4179,9 @@ remove public functions. Breaking changes are listed here when they happen.
 - **Functions without an expansion at infinity**: `limit(x*lucas(-1/x), x,
   0)`, `limit(x*zeta(-1/x), x, 0)` and `limit(exp(-1/x)*catalan(1/x), x,
   0)` were 0, the function being taken for a constant; a limit which the
-  values of the expression go away from is left unevaluated. A time limit
+  values of the expression go away from is left unevaluated. `zeta(s, oo)`
+  is 0 for `re(s) > 1` only (it was 0 for every `s`): `limit(zeta(1/2,
+  x)/sqrt(x), x, oo)` is -2. A time limit
   which ended a `limit` no longer changes the later ones.
 - **`floor`, `ceiling` and `frac` of complex arguments**: the limit of
   `floor(sqrt(x))` at 0 from the left was -1 (is 0), that of `frac(I*x)` 0

@@ -64,6 +64,11 @@ ONE = Integer(1)
 ZERO = Integer(0)
 
 
+def _real_part(s: Expr) -> Expr:
+    from sympy_extras.functions.elementary.complexes import re
+    return re(s)
+
+
 @lru_cache(maxsize=None)
 def bernoulli_number(n: int) -> Fraction:
     """The Bernoulli number ``B_n`` with SymPy's convention ``B_1 = 1/2``
@@ -148,8 +153,11 @@ class Zeta(DefinedFunction):
             return zoo
         if isinstance(s, Infinity):
             return ONE
-        if isinstance(given, Infinity):
+        if isinstance(given, Infinity) and sub(_real_part(s), ONE).is_positive is True:
+            # a**(1 - s)/(s - 1) next to oo (DLMF 25.11.43): SymPy's value is 0 for every s
             return ZERO
+        if isinstance(given, Infinity) and sub(s, ONE).is_negative is True:
+            return mul(Integer(-1), given)
         a: Expr = ONE if given is None else given
         n = _int(s)
         if n is not None and n <= 0:
@@ -230,10 +238,44 @@ class Zeta(DefinedFunction):
         shifted = self._without_singular_terms(x, cdir)
         if shifted is not None:
             return shifted.as_leading_term(x, logx=logx, cdir=cdir)
+        expanded = self._at_infinity(x, 0, cdir)
+        if expanded is not None:
+            return expanded[0].as_leading_term(x, logx=logx, cdir=cdir)
         vanishing = self._first_term_at_a_zero(x)
         if vanishing is not None:
             return vanishing.as_leading_term(x, logx=logx, cdir=cdir)
         return DefinedFunction._eval_as_leading_term(self, x, logx, cdir)
+
+    def _at_infinity(self, x: Symbol, n: int, cdir: Expr) -> Optional[tuple[Expr, Expr]]:
+        """The terms ``a**(1 - s)/(s - 1) + a**(-s)/2 + sum(B(2*k)*rf(s,
+        2*k - 1)*a**(1 - s - 2*k)/(2*k)!)`` (DLMF 25.11.43) up to
+        ``x**n`` and the next one when ``a`` goes to ``oo`` as ``x`` goes
+        to 0, for a real number ``s`` (the function was a constant there:
+        ``zeta(1/2, x)`` went to 0 at ``oo``, not to ``-oo``)."""
+        from sympy_extras.core.coreerrors import PoleError
+        if len(self._args) < 2:
+            return None
+        s, a = self._args[0], self._args[1]
+        if not isinstance(s, Rational) or s == ONE or x not in a.free_symbols:
+            return None
+        try:
+            c, exponent = a.leadterm(x, cdir=cdir)
+        except (ValueError, NotImplementedError, PoleError):
+            return None
+        side = pow(Integer(-1) if cdir.is_negative is True else ONE, exponent)
+        if not isinstance(exponent, Rational) or exponent.p >= 0 or mul(c, side).is_positive is not True:
+            return None
+        terms: list[Expr] = [div(pow(a, sub(ONE, s)), sub(s, ONE)), div(pow(a, mul(Integer(-1), s)), Integer(2))]
+        rising: Expr = s
+        k = 1
+        while True:
+            term = div(mul(number_from_fraction(bernoulli_number(2*k)), rising, pow(a, sub(Integer(1 - 2*k), s))),
+                       Integer(integer_factorial(2*k)))
+            if sub(mul(exponent, sub(Integer(1 - 2*k), s)), Integer(n)).is_nonnegative is True:
+                return add(*terms), term
+            terms.append(term)
+            rising = mul(rising, add(s, Integer(2*k - 1)), add(s, Integer(2*k)))
+            k += 1
 
     def _first_term_at_a_zero(self, x: Symbol) -> Optional[Expr]:
         """The first term of Taylor's series in ``a`` which is not zero,
@@ -272,6 +314,9 @@ class Zeta(DefinedFunction):
             shifted = self._without_singular_terms(x, cdir)
             if shifted is not None:
                 return shifted._eval_nseries(x, n, logx, cdir)
+            expanded = self._at_infinity(x, n, cdir)
+            if expanded is not None:
+                return add(expanded[0]._eval_nseries(x, n, logx, cdir), order(pow(x, Integer(n)), x))
             return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
         a: Expr = self._args[1] if len(self._args) > 1 else ONE
         try:
@@ -357,6 +402,11 @@ class DirichletEta(DefinedFunction):
             if not _has_zeta(z):
                 return mul(sub(ONE, pow(Integer(2), sub(ONE, s))), z)
             return None
+        if isinstance(a, Infinity) and s.is_finite is not False and not isinstance(s, NaN):
+            # a**(-s)/2 next to oo (the difference of the values of zeta was nan)
+            if _real_part(s).is_positive is True:
+                return ZERO
+            return Rational(1, 2) if s.is_zero is True else a if s.is_negative is True else None
         if s == ONE:
             from .gamma_functions import digamma
             return add(sub(log(Integer(2)), digamma(a)), digamma(div(add(a, ONE), Integer(2))))

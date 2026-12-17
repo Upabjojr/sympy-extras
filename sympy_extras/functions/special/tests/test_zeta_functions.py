@@ -40,6 +40,8 @@ def test_zeta_and_eta_match_sympy() -> None:
         sa = sympy_value(a)
         cases = [(zeta(a), sympy.zeta(sa)), (dirichlet_eta(a), sympy.dirichlet_eta(sa))]
         for b in points():
+            if b == oo and a != oo and a != nan:
+                continue  # (0 for every order in SymPy: test_hurwitz_zeta_at_infinity)
             sb = sympy_value(b)
             cases.append((zeta(a, b), sympy.zeta(sa, sb)))
             cases.append((dirichlet_eta(a, b), sympy.dirichlet_eta(sa, sb)))
@@ -116,3 +118,24 @@ def test_expansions_at_the_argument_one_and_at_the_pole() -> None:
     series = zeta(1 + x, Rational(1, 3)).series(x, 0, 2).removeO()
     value = reliable_complex(series, 30, {x: Rational(1, 100)})
     assert value is not None and abs(value - complex(mpmath.zeta(1.01, mpmath.mpf(1)/3))) < 1e-3
+
+
+def test_hurwitz_zeta_at_infinity() -> None:
+    # 0 for every s (in SymPy 1.14 too), so that the limits of zeta(1/2, x) and of zeta(1/2, x)/sqrt(x) at oo were 0
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol, oo, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import I
+    from sympy_extras.functions import dirichlet_eta, zeta
+    x, s = Symbol('x'), Symbol('s')
+    half = Rational(1, 2)
+    assert dirichlet_eta(half, oo) == 0 and dirichlet_eta(0, oo) == half and dirichlet_eta(-1, oo) == oo
+    assert zeta(half, oo) == -oo and zeta(2, oo) == 0 and zeta(2 + I, oo) == 0
+    assert zeta(s, oo) != 0 and zeta(1 + I, oo) != 0
+    assert limit(zeta(half, x), x, oo) == -oo and limit(zeta(Rational(-3, 2), x)/x**2, x, oo) == -oo
+    assert isinstance(limit(zeta(1 + I, x), x, oo), Limit)
+    for e in (zeta(half, x)/sqrt(x), sqrt(x)*(zeta(half, x) + 2*sqrt(x)), sqrt(x)*zeta(Rational(3, 2), x),
+              x*(x*zeta(2, x) - 1), x**2*zeta(3, 2*x + 1)):
+        value = numeric_value(limit(e, x, oo) - e.subs(x, Integer(20000)), 100)
+        assert value is not None and abs(value) < mpmath.mpf(10)**-3, e

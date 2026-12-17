@@ -7,10 +7,10 @@ import mpmath
 from sympy_extras.core import EulerGamma, Expr, I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.limits import Limit, limit
-from sympy_extras.functions import (Ei, LambertW, arg, asin, atan, besselk, catalan, conjugate, cos, dirichlet_eta, elliptic_e, elliptic_k,
-                                    harmonic, lucas, subfactorial, zeta,
-                                    elliptic_pi, erf, erfc, exp, expint, frac, gamma, hyper, legendre, li, log, loggamma,
-                                    lowergamma, polygamma, polylog, sign, sin, tan, tanh, uppergamma)
+from sympy_extras.functions import (Ei, LambertW, airybi, arg, asin, atan, besselk, catalan, conjugate, cos,
+                                    dirichlet_eta, elliptic_e, elliptic_k, elliptic_pi, erf, erfc, exp, expint,
+                                    frac, gamma, harmonic, hyper, legendre, li, log, loggamma, lowergamma, lucas,
+                                    polygamma, polylog, sign, sin, subfactorial, tan, tanh, uppergamma, zeta)
 
 x = Symbol('x')
 half, third = Rational(1, 2), Rational(1, 3)
@@ -118,10 +118,11 @@ def test_powers_and_logarithms_inside_a_function() -> None:
 
 
 def test_functions_without_an_expansion_at_infinity() -> None:
-    # 0, 0, 0, 0, 0, -oo, -oo and oo: the function taken for a constant (SymPy 1.14 has the same limits)
+    # 0, 0, 0, 0, 0, -oo, -oo, oo, 0, 0, oo, 0 and oo: the function taken for a constant (SymPy 1.14 has the same limits)
     x = Symbol('x')
     for e in (catalan(1/x)*exp(-1/x), subfactorial(1/x)*exp(-1/x), x*lucas(-1/x), x*zeta(-1/x), exp(-1/x)*zeta(-1/x),
-              lucas(-1/x) - 1/x, catalan(1/x) - 1/x, dirichlet_eta(-1/x) + 1/x):
+              lucas(-1/x) - 1/x, catalan(1/x) - 1/x, dirichlet_eta(-1/x) + 1/x, expint(1, -1/x), x*expint(1, -1/x),
+              expint(1, -1/x) + 1/x, exp(-1/x)*airybi(1/x), erfc(sqrt(-1/x)) + 1/x):
         assert isinstance(limit(e, x, 0), Limit), e
     # lucas'(0), without a value, is 0: oo*sign(lucas'(0)); the limit is lucas''(0)/2
     assert isinstance(limit((lucas(sin(x)) - 2)/x**2, x, 0), Limit)
