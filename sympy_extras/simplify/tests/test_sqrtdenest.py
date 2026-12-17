@@ -53,3 +53,15 @@ def test_products_of_numerical_radicals_with_common_bases() -> None:
     for a, b in cases:
         ours = mul(expr_from_sympy(a), expr_from_sympy(b))
         assert str(to_sympy(ours, evaluate=False)) == str(sympy.Mul(a, b)), (a, b)
+
+
+def test_roots_of_two_negative_numbers_are_not_multiplied() -> None:
+    # sqrt(a)*sqrt(b) is -sqrt(a*b) there: sqrt(g) + sqrt(g - 1/2) became sqrt(g)*(1 + sqrt(2)*sqrt(2*g**2 - g)/(2*g)),
+    # the difference of the roots for g < 0 (SymPy too)
+    from sympy_extras.core import Rational, Symbol, sqrt
+    from sympy_extras.core.evalf import to_complex
+    g, x = Symbol('g', negative=True), Symbol('x')
+    for s in (g, x):
+        for e in (sqrt(s) + sqrt(s - Rational(1, 2)), sqrt(s) + sqrt(2*s), 2*sqrt(s - 1) - sqrt(3*s - 2)):
+            left, right = (to_complex(v.subs(s, -3)) for v in (e, sqrtdenest(e)))
+            assert abs(left - right) < 1e-12, e

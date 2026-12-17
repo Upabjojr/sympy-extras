@@ -282,3 +282,15 @@ def test_decompositions_of_float_matrices() -> None:
     with pytest.raises(ValueError):
         cholesky(ExprMatrix.from_rows([[Float(1.0), Float(2.0)], [Float(2.0), Float(1.0)]]))
     assert is_hermitian(definite) and rank(singular) == 1
+
+
+def test_cholesky_of_an_irrational_negative_pivot() -> None:
+    # the second pivot, -3/2 - sqrt(2)/2, was taken to be positive: C*C^* had the entry 3 + sqrt(2) for 0
+    M = ExprMatrix.from_rows([[6 + 2*sqrt(2), 3 + sqrt(2)], [3 + sqrt(2), 0]])
+    with pytest.raises(ValueError):
+        cholesky(M)
+    g = Symbol('g', negative=True)
+    with pytest.raises(ValueError):
+        cholesky(ExprMatrix.from_rows([[g, 0], [0, 1]]))
+    C = cholesky(ExprMatrix.from_rows([[2, 1], [1, sqrt(2)]]))
+    assert (C*C.transpose()).applyfunc(lambda e: e.expand()) == ExprMatrix.from_rows([[2, 1], [1, sqrt(2)]])

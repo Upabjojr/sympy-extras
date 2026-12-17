@@ -69,3 +69,13 @@ def test_singularity_matches_sympy() -> None:
     for exponent in [Integer(3), Integer(0), Integer(-2), p]:
         se = sympy_value(exponent)
         assert same(SingularityFunction(x, c, exponent).diff(x), sympy.SingularityFunction(sx, sc, se).diff(sx))
+
+
+def test_number_of_a_singularity_function_of_a_negative_fractional_exponent() -> None:
+    # 0, as for the impulses (integer exponents): the derivative of <x - 1>**(1/2) at 3 is 1/(2*sqrt(2))
+    from sympy_extras.core.evalf import to_complex
+    x, half = Symbol('x'), Rational(1, 2)
+    slope = SingularityFunction(x, 1, half).diff(x)
+    assert abs(to_complex(slope.subs(x, 3)) - 1/(2*2**0.5)) < 1e-14
+    assert to_complex(slope.subs(x, -3)) == 0
+    assert SingularityFunction(Integer(3), 1, -1) == 0

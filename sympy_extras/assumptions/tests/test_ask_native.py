@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from sympy_extras.core import Eq, Integer, Ne, Q, Rational, Symbol, mod, pi, sqrt
 from sympy_extras.core.logic import BooleanTrue, and_
-from sympy_extras.core.relational import Gt
+from sympy_extras.core.relational import Gt, Relational
 from sympy_extras.functions import abs_, atan, atan2, exp, floor, log, max_, piecewise, sign, sin
 from sympy_extras.sets import Complexes, Integers, Interval, Reals
 from sympy_extras.assumptions.facts import Facts, element
@@ -92,6 +92,25 @@ def test_native_simplification_of_a_relation() -> None:
     assert simplify_relational(Lt(x**2 + 1, x**2), 1.7, False, False, True) is false
     # an unchanged relation stays as it is
     assert simplify_relational(Lt(sin(x), 0), 1.7, False, False, True) == Lt(sin(x), 0)
+
+
+def test_simplification_of_a_relation_with_a_coefficient_of_unknown_sign() -> None:
+    # r*y**2 > 0 was false for an imaginary y (it holds for r < 0), and
+    # I*r*y > 0 was r > 0 (also SymPy's simplify), false for y = I
+    from sympy_extras.assumptions.refine import simplify_relational
+    from sympy_extras.core import I
+    from sympy_extras.core.logic import false, true
+    r, q, w = Symbol('r', real=True), Symbol('q', real=True), Symbol('w', imaginary=True)
+    for relation in (r*w**2 > 0, I*r*w > 0, r*w**2 + 3 > 0, I*r*w + 2 <= 0, r**2*w**2 + r*w**2 < 3, I*r*w + I*q*w > 0,
+                     2*r*w**2 + 4*q*w**2 < 6, Eq(r*w, 0), Eq(r*w + w, 0), Ne(2*r*w, 4*w)):
+        assert isinstance(relation, Relational)
+        found = simplify_relational(relation, 1.7, False, False, True)
+        for value in (-2, -1, 0, 1, 2):
+            for other in (I, -I, 2*I):
+                rule = {r: Integer(value), q: Integer(1), w: other}
+                assert relation.subs(rule) in (true, false) and found.subs(rule) == relation.subs(rule), (relation, found, rule)
+    # an equation needs only a coefficient which is not zero
+    assert simplify_relational(Eq(r*w, 0), 1.7, False, False, True) == Eq(r, 0)
 
 
 def test_real_and_imaginary_parts() -> None:

@@ -274,9 +274,9 @@ def _round_facts(arg: Expr) -> dict[str, bool]:
     facts: dict[str, bool] = {'commutative': True}
     if a.get('finite') is not None:
         facts['finite'] = a['finite']
-    if a.get('real') is not None:
-        facts['real'] = a['real']
-        facts['integer'] = a['real']
+    if a.get('real') is True:
+        # (of an argument which is not real nothing follows: floor(I/2) is 0)
+        facts.update(real=True, integer=True)
     return facts
 
 
@@ -303,9 +303,9 @@ class Floor(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         facts = _round_facts(self.args[0])
         a = facts_of(self.args[0])
-        if a.get('negative') is not None:
+        if a.get('extended_real') is True and a.get('negative') is not None:
             facts['negative'] = a['negative']
-        if a.get('nonnegative') is not None:
+        if a.get('extended_real') is True and a.get('nonnegative') is not None:
             facts['nonnegative'] = a['nonnegative']
         return facts
 
@@ -333,9 +333,9 @@ class Ceiling(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         facts = _round_facts(self.args[0])
         a = facts_of(self.args[0])
-        if a.get('positive') is not None:
+        if a.get('extended_real') is True and a.get('positive') is not None:
             facts['positive'] = a['positive']
-        if a.get('nonpositive') is not None:
+        if a.get('extended_real') is True and a.get('nonpositive') is not None:
             facts['nonpositive'] = a['nonpositive']
         return facts
 
@@ -375,6 +375,13 @@ class Frac(DefinedFunction):
                     real = add(real, t)
             else:
                 real = add(real, t)
+        if imaginary.is_integer is not True and real.is_extended_real is not True:
+            # the imaginary parts cannot be taken apart: frac(z + I/2) was
+            # frac(z) + I/2, of which the imaginary part can exceed 1
+            real, imaginary = arg, ZERO
+            if arg.is_number:
+                return part(arg)
+            return None
         real_part, imaginary_part = part(real), part(imaginary)
         if real_part is None or imaginary_part is None:
             return None
@@ -391,16 +398,14 @@ class Frac(DefinedFunction):
     def _eval_facts(self) -> dict[str, bool]:
         a = facts_of(self.args[0])
         facts: dict[str, bool] = {'commutative': True, 'finite': True, 'negative': False}
-        if a.get('extended_real') is not None:
-            facts['real'] = a['extended_real']
-        if a.get('imaginary') is not None:
-            facts['imaginary'] = a['imaginary']
-        if a.get('integer') is not None:
-            facts['integer'] = a['integer']
-        if a.get('zero') is True or a.get('integer') is True:
-            facts['zero'] = True
-        elif a.get('zero') is False and a.get('integer') is False:
-            facts['zero'] = False
+        # of a real argument only: frac(1/2 + 3*I) is real, frac(2 + I/2)
+        # imaginary and frac(3*I) zero
+        if a.get('integer') is True:
+            facts.update(zero=True, integer=True)
+        elif a.get('extended_real') is True:
+            facts['real'] = True
+            if a.get('integer') is False:
+                facts.update(zero=False, integer=False)
         return facts
 
 

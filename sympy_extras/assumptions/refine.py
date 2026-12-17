@@ -48,7 +48,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, nan, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.refine import refine as _core_refine
-from sympy_extras.core.relational import Relational, eq, ne
+from sympy_extras.core.relational import Equality, Relational, Unequality, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Conjugate, Im, Re, Sign, abs_
@@ -829,13 +829,20 @@ def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], 
             x = free[0]
             try:
                 m, b = _linear_coeffs(dif, [x])
-                if m.is_zero is False:
+                if len(rel.free_symbols) > 1 and (m.is_zero is not False or (
+                        not isinstance(rel, (Equality, Unequality)) and (m.is_extended_real is not True or m.is_negative is None))):
+                    # (SymPy's simplify of I*r*y > 0 is r > 0 for imaginary y of any sign; r*y**2 > 0 was false here)
+                    pass
+                elif m.is_zero is False:
                     solved = mul(Integer(-1), b, pow(m, Integer(-1)))
                     r = built(rel, solved, x) if m.is_negative else built(rel, x, solved)
                 else:
                     r = built(rel, b, zero)
             except _NonlinearError:
                 try:
+                    if len(rel.free_symbols) > 1:
+                        # (the sign of a divisor with the symbols which are not real is not known)
+                        raise BasePolynomialError('%s has other symbols' % (dif,))
                     p = Poly(dif, x)
                     c = p.all_coeffs()
                     constant = c[-1]
@@ -847,7 +854,7 @@ def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], 
                     r = built(rel, polynomial, mul(Integer(-1), constant, pow(scale, Integer(-1))))
                 except BasePolynomialError:
                     pass
-        elif len(free) >= 2:
+        elif len(free) >= 2 and len(free) == len(rel.free_symbols):
             try:
                 symbols_ = [s for s in ordered(free) if isinstance(s, Symbol)]
                 coefficients = _linear_coeffs(dif, symbols_)

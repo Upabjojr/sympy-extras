@@ -55,6 +55,7 @@ from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions._numeric_zeros import value_or_zero
 
 __all__ = ['Legendre', 'ChebyshevT', 'ChebyshevU', 'Hermite', 'Laguerre', 'AssocLaguerre', 'Jacobi', 'Gegenbauer',
            'AssocLegendre', 'HermiteProb', 'legendre', 'chebyshevt', 'chebyshevu', 'hermite', 'laguerre', 'assoc_laguerre',
@@ -205,7 +206,7 @@ class Legendre(OrthogonalPolynomial):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.legendre(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.legendre(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:chebyshevt
@@ -247,7 +248,7 @@ class ChebyshevT(OrthogonalPolynomial):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.chebyt(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.chebyt(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:chebyshevu
@@ -298,7 +299,7 @@ class ChebyshevU(OrthogonalPolynomial):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.chebyu(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.chebyu(values[0], values[1], **options))
 
 
 def _taylor_in_the_argument(f: DefinedFunction, x: Symbol, n: int, logx: Optional[Expr],
@@ -397,7 +398,7 @@ class Hermite(OrthogonalPolynomial):
         return DefinedFunction._eval_nseries(self, x, n, logx, cdir)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.hermite(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.hermite(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:laguerre
@@ -445,7 +446,15 @@ class Laguerre(OrthogonalPolynomial):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.laguerre(values[0], 0, values[1]))
+        n, x = values
+        if mpmath.isint(n) and n.real < 0:
+            # Kummer's relation, as in eval (mpmath has 0: a pole of gamma over another)
+            return mpmath.mpc(mpmath.exp(x) * self._value(-n - 1, -x))
+        return self._value(n, x)
+
+    @staticmethod
+    def _value(n: mpmath.mpc, x: mpmath.mpc) -> mpmath.mpc:
+        return value_or_zero(lambda options: mpmath.laguerre(n, 0, x, **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:assoc_laguerre
@@ -491,7 +500,10 @@ class AssocLaguerre(DefinedFunction):
         return assoc_laguerre(n, conjugate(alpha), conjugate(x))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.laguerre(values[0], values[1], values[2]))
+        n, alpha, x = values
+        if alpha == 0:
+            return Laguerre(*self.args[::2]).numeric([n, x])
+        return value_or_zero(lambda options: mpmath.laguerre(n, alpha, x, **options))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -585,6 +597,14 @@ def _derivative(coefficients: Coefficients, order: int) -> Coefficients:
     return result
 
 
+def _between_cuts(x: Expr) -> bool:
+    """Whether the number ``x`` is not on the cuts ``(-oo, -1]`` and
+    ``[1, oo)``."""
+    if x.is_extended_real is False:
+        return True
+    return sub(ONE, pow(x, Integer(2))).is_positive is True
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:jacobi
 class Jacobi(DefinedFunction):
     """The Jacobi polynomial ``jacobi(n, a, b, x)``, unevaluated
@@ -608,7 +628,11 @@ class Jacobi(DefinedFunction):
             if a == HALF:
                 return _lmul(div(rf(Rational(3, 2), n), factorial(add(n, ONE))), chebyshevu(n, x))
             return _lmul(div(rf(add(a, ONE), n), rf(add(mul(Integer(2), a), ONE), n)), gegenbauer(n, add(a, HALF), x))
-        if b == mul(MINUS_ONE, a):
+        if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer)
+                and not (n.is_number and x.is_number and not _between_cuts(x))):
+            # (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2,
+            # -3/2, -1) is 0, not -5/128, and jacobi(0, 1, -1, x) an error. The polynomial, below, for a degree
+            # which is a number)
             half_a = div(a, Integer(2))
             return _lmul(div(gamma(add(n, a, ONE)), gamma(add(n, ONE))), pow(add(ONE, x), half_a),
                          pow(pow(sub(ONE, x), half_a), MINUS_ONE), assoc_legendre(n, mul(MINUS_ONE, a), x))
@@ -647,7 +671,7 @@ class Jacobi(DefinedFunction):
         return jacobi(n, conjugate(a), conjugate(b), conjugate(x)) if _off_cut(n, x) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.jacobi(*values))
+        return value_or_zero(lambda options: mpmath.jacobi(*values, **options))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -762,7 +786,9 @@ class AssocLegendre(DefinedFunction):
         from sympy_extras.functions.combinatorial.factorials import factorial
         from .gamma_functions import gamma
         n, m, x = args
-        if m.could_extract_minus_sign():
+        if m.could_extract_minus_sign() and m.is_integer is not False:
+            # (an integer order: DLMF 14.9.3 has a term in the function of the second kind for another one,
+            # where SymPy's value was wrong, or zoo at a pole of the factorials)
             minus_m = mul(MINUS_ONE, m)
             return _lmul(pow(MINUS_ONE, minus_m), div(factorial(add(m, n)), factorial(sub(n, m))),
                          assoc_legendre(n, minus_m, x))
@@ -804,7 +830,7 @@ class AssocLegendre(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, m, x = values
-        return mpmath.mpc(mpmath.legenp(n, m, x))
+        return value_or_zero(lambda options: mpmath.legenp(n, m, x, **options))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -857,7 +883,7 @@ class HermiteProb(OrthogonalPolynomial):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, x = values
-        return mpmath.mpc(2**(-n/2)*mpmath.hermite(n, x/mpmath.sqrt(2)))
+        return mpmath.mpc(2**(-n/2)*value_or_zero(lambda options: mpmath.hermite(n, x/mpmath.sqrt(2), **options)))
 
 
 def jacobi(n: ExprLike, a: ExprLike, b: ExprLike, x: ExprLike) -> Expr:

@@ -926,6 +926,9 @@ class Asech(DefinedFunction):
 
     def fdiff(self, argindex: int) -> Expr:
         x = self.args[0]
+        if x.is_extended_real and x.is_nonnegative is not True:
+            # the cut x < -1: SymPy's form below has the other sign there
+            return sqrt((1 - x)/(1 + x)) / (x*(x - 1))
         return mul(Integer(-1), pow(mul(x, sqrt(1 - pow(x, Integer(2)))), Integer(-1)))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:

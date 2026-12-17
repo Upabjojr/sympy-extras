@@ -418,8 +418,8 @@ def ldl(M: ExprMatrix) -> tuple[ExprMatrix, ExprMatrix]:
 def cholesky(M: ExprMatrix) -> ExprMatrix:
     """The lower triangular ``C`` with ``M = C C^*`` and a positive
     diagonal, for a positive definite symmetric (Hermitian) matrix.
-    ``ValueError`` when a pivot is a rational number which is not
-    positive; the pivots which are not rational numbers are taken to be
+    ``ValueError`` when a pivot is known not to be positive (a number, or
+    by the assumptions of the symbols); the other pivots are taken to be
     positive.
 
     >>> from sympy_extras.core import I, Symbol
@@ -438,7 +438,8 @@ def cholesky(M: ExprMatrix) -> ExprMatrix:
     roots: list[Expr] = []
     for k in range(n):
         pivot = D[k, k]
-        if isinstance(pivot, Rational) and pivot.p <= 0:
+        if pivot.is_extended_nonpositive is True:
+            # (sqrt of the pivot is imaginary: C*C^* was not the matrix with the pivot -3/2 - sqrt(2)/2)
             raise ValueError('the matrix is not positive definite: the pivot %s' % (pivot,))
         roots.append(sqrt(pivot))
     return ExprMatrix(n, n, [L[i, j]*roots[j] if j <= i else Integer(0) for i in range(n) for j in range(n)])

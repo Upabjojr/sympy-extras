@@ -121,10 +121,38 @@ def _expint_ei(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional
     return None
 
 
+def _negative(z: Expr) -> bool:
+    """Whether ``z`` is a negative number, not a polar one (which is on a
+    sheet of the logarithm, not on the negative axis)."""
+    from sympy_extras.functions.elementary.complexes import has_polar_factor
+    if has_polar_factor(z):
+        return False
+    if z.is_negative is None and z.is_number:
+        # (-1/Shi(1)**2, of which no fact tells the sign)
+        from sympy_extras._numeric import reliable_value
+        value = reliable_value(z, 15)
+        return value is not None and value.is_negative is True
+    return z.is_negative is True
+
+
+def _any_sign(z: Expr) -> bool:
+    """Whether ``z`` is a real number which may be negative."""
+    from sympy_extras.functions.elementary.complexes import has_polar_factor
+    return z.is_extended_real is True and z.is_nonnegative is not True and not has_polar_factor(z)
+
+
 def _ei_expint(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
     from sympy_extras.functions.elementary.complexes import polar_lift
+    from sympy_extras.functions.elementary.exponential import log
     from .error_functions import expint
-    return -expint(Integer(1), polar_lift(Integer(-1)) * args[0]) - I * pi
+    z = args[0]
+    if _negative(z):
+        return -expint(Integer(1), -z)
+    if _any_sign(z):
+        # Ei is real on the negative axis, where SymPy's form (of a polar
+        # number) has an imaginary part pi: the form at any real number
+        return -expint(Integer(1), -z) - (log(-z) - log(z) / 2 + log(1 / z) / 2)
+    return -expint(Integer(1), polar_lift(Integer(-1)) * z) - I * pi
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Li._eval_rewrite_as_li
@@ -366,8 +394,12 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
 
     def ei_si(args: tuple[Expr, ...]) -> Optional[Expr]:
         z = args[0]
-        if z.is_negative:
+        if _negative(z):
             return Shi(z) + Chi(z) - I * pi
+        if _any_sign(z):
+            # a real number of either sign: -I*pi on the negative axis
+            # only (SymPy's value has the imaginary part pi there)
+            return Shi(z) + Chi(z) - HALF * (log(z) + log(one / z))
         return Shi(z) + Chi(z)
 
     def ei_li(args: tuple[Expr, ...]) -> Optional[Expr]:
@@ -388,6 +420,10 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
         return _integral(E**t / t, t, -oo, z)
 
     def ei_uppergamma(args: tuple[Expr, ...]) -> Optional[Expr]:
+        if _negative(args[0]):
+            return -uppergamma(zero, -args[0])
+        if _any_sign(args[0]):
+            return -uppergamma(zero, -args[0]) - (log(-args[0]) - log(args[0]) / 2 + log(one / args[0]) / 2)
         return -uppergamma(zero, polar_lift(Integer(-1)) * args[0]) - I * pi
 
     def expint_si(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
@@ -431,6 +467,12 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
 
     def expint_form(e: Expr, z: Expr) -> Expr:
         """The ``_eval_rewrite_as_expint`` of the trigonometric integrals."""
+        if _negative(z):
+            # through the positive number: Ei(z), to which E1 is rewritten,
+            # is not the boundary value on the negative axis
+            if isinstance(e, (er.SiNode, er.ShiNode)):
+                return -expint_form(e, -z)
+            return expint_form(e, -z) + I * pi
         if isinstance(e, er.SiNode):
             return pi / 2 + (E1(polar_lift(I) * z) - E1(polar_lift(-I) * z)) / 2 / I
         if isinstance(e, er.CiNode):
@@ -444,7 +486,15 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
 
     def trig_via_expint(target: type) -> Rule:
         def rule(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
-            return _rewritten(expint_form(e, args[0]), target, hints)
+            z = args[0]
+            if target is er.EiNode and _any_sign(z):
+                # (Ei has its real value on the negative axis: the form in
+                # Ei(z*exp_polar(I*pi)) is off by I*pi/2 there)
+                if isinstance(e, er.ShiNode):
+                    return (Ei(z) - Ei(-z)) / 2
+                if isinstance(e, er.ChiNode):
+                    return (Ei(z) + Ei(-z) + log(z) + log(one / z)) / 2
+            return _rewritten(expint_form(e, z), target, hints)
         return rule
 
     def si_integral(args: tuple[Expr, ...]) -> Optional[Expr]:

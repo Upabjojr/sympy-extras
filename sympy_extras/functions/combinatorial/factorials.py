@@ -173,6 +173,8 @@ class Binomial(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, k = values
+        if mpmath.isint(k) and k.real < 0:
+            return mpmath.mpc(0)  # the convention of eval (mpmath has 1 for binomial(-1, -1))
         try:
             return mpmath.mpc(mpmath.binomial(n, k))
         except (ValueError, ZeroDivisionError):

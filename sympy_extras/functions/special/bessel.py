@@ -56,6 +56,7 @@ from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import (I, Infinity, Integer, NegativeInfinity, Rational, nan, oo, pi, zoo)
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.functions._numeric_zeros import value_or_zero
 from sympy_extras.functions.elementary.exponential import exp
 
 __all__ = ['BesselBase', 'BesselJ', 'BesselY', 'BesselI', 'BesselK', 'Hankel1', 'Hankel2', 'SphericalJ', 'SphericalY',
@@ -144,6 +145,26 @@ class BesselBase(DefinedFunction):
     a_coefficient: int = 1
     b_coefficient: int = 1
 
+    def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value at a polar argument ``w*exp_polar(2*pi*I*n)`` beyond
+        the principal sheet (DLMF 10.11.1, 10.34.1, 10.11.2, 10.34.2):
+        ``besselj(1/3, -exp_polar(I*pi/2))`` was the value at ``-I``, of
+        argument ``-pi/2`` and not ``3*pi/2``."""
+        from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.functions.elementary.complexes import polar_sheet
+        sheet = polar_sheet(self.args[1], prec)
+        nu = numeric_value(self.args[0], prec) if sheet is not None else None
+        if sheet is None or nu is None:
+            return None
+        w, n = sheet
+        if n == 0:
+            return self.numeric([nu, w])
+        return self._on_sheet(nu, w, n)
+
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        """The value at ``w*exp_polar(2*pi*I*n)``, ``None`` without a rule."""
+        return None
+
     @property
     def order(self) -> Expr:
         return self.args[0]
@@ -230,8 +251,12 @@ class BesselJ(BesselBase):
                 return mul(pow(I, nu), besseli(nu, rotated))
         return _branch(nu, z, besselj)
 
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        value = self.numeric([nu, w])
+        return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.besselj(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.besselj(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:bessely
@@ -263,10 +288,17 @@ class BesselY(BesselBase):
             return mul(pow(MINUS_ONE, minus_nu), bessely(minus_nu, z))
         return None
 
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        # sin(2*pi*n*nu)/sin(pi*nu), and its limit at an integer order
+        ratio = (2 * n * (-1)**int(mpmath.re(nu)) if mpmath.isint(nu)
+                 else mpmath.sinpi(2 * n * nu) / mpmath.sinpi(nu))
+        return mpmath.mpc(mpmath.exp(-2j * mpmath.pi * n * nu) * mpmath.bessely(nu, w)
+                          + 2j * mpmath.cospi(nu) * ratio * mpmath.besselj(nu, w))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0:
             return None
-        return mpmath.mpc(mpmath.bessely(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.bessely(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besseli
@@ -310,8 +342,12 @@ class BesselI(BesselBase):
             return mul(div(exp(z), sqrt(2 * pi)), add(*terms, o))
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        value = self.numeric([nu, w])
+        return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.besseli(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.besseli(values[0], values[1], **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besselk
@@ -344,10 +380,17 @@ class BesselK(BesselBase):
             return mul(exp(-z), sqrt(pi / 2), add(*terms, o))
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        # sin(2*pi*n*nu)/sin(pi*nu), and its limit at an integer order
+        ratio = (2 * n * (-1)**int(mpmath.re(nu)) if mpmath.isint(nu)
+                 else mpmath.sinpi(2 * n * nu) / mpmath.sinpi(nu))
+        return mpmath.mpc(mpmath.exp(-2j * mpmath.pi * n * nu) * mpmath.besselk(nu, w)
+                          + -1j * mpmath.pi * ratio * mpmath.besseli(nu, w))
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         if values[1] == 0:
             return None
-        return mpmath.mpc(mpmath.besselk(values[0], values[1]))
+        return value_or_zero(lambda options: mpmath.besselk(values[0], values[1], **options))
 
 
 def _half(numerator: Expr) -> Rational:
@@ -504,7 +547,7 @@ class Hankel1(BesselBase):
         return hankel2(conjugate(nu), conjugate(z)) if z.is_extended_negative is False else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return None if values[1] == 0 else mpmath.mpc(mpmath.hankel1(values[0], values[1]))
+        return None if values[1] == 0 else value_or_zero(lambda options: mpmath.hankel1(values[0], values[1], **options))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -534,7 +577,7 @@ class Hankel2(BesselBase):
         return hankel1(conjugate(nu), conjugate(z)) if z.is_extended_negative is False else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return None if values[1] == 0 else mpmath.mpc(mpmath.hankel2(values[0], values[1]))
+        return None if values[1] == 0 else value_or_zero(lambda options: mpmath.hankel2(values[0], values[1], **options))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -563,8 +606,8 @@ def _spherical(kind: str, n: mpmath.mpc, z: mpmath.mpc) -> Optional[mpmath.mpc]:
     # sign, and jn and yn of an integer order are single-valued
     root = mpmath.sqrt(mpmath.pi/2)/mpmath.sqrt(z)
     if kind == 'j':
-        return mpmath.mpc(root*mpmath.besselj(n + 0.5, z))
-    return mpmath.mpc(root*mpmath.bessely(n + 0.5, z))
+        return mpmath.mpc(root*value_or_zero(lambda options: mpmath.besselj(n + 0.5, z, **options)))
+    return mpmath.mpc(root*value_or_zero(lambda options: mpmath.bessely(n + 0.5, z, **options)))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:jn
@@ -597,6 +640,10 @@ class SphericalJ(SphericalBesselBase):
         if isinstance(nu, Integer) and abs(nu.p) <= 64:
             return _spherical_by_waves(nu.p, z, (1, 0))
         return mul(_spherical_factor(z), besselj(add(nu, HALF), z))
+
+    def _on_sheet(self, nu: mpmath.mpc, w: mpmath.mpc, n: int) -> Optional[mpmath.mpc]:
+        value = self.numeric([nu, w])
+        return None if value is None else mpmath.mpc(value * mpmath.exp(2j * mpmath.pi * n * nu))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return _spherical('j', values[0], values[1])

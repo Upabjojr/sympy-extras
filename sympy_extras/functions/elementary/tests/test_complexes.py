@@ -114,3 +114,12 @@ def test_abs_noncommutative_negated_sum() -> None:
     c = Symbol('c', commutative=False)
     assert str(abs_(-(Integer(1) + c))) == 'Abs(1 + c)'
     assert str(abs_(-2*c - 3)) == 'Abs(3 + 2*c)'
+
+
+def test_abs_of_an_exponential_of_a_negative_symbol() -> None:
+    # RecursionError: exp(n) was taken for 1/exp(-n) and exp(-n) for 1/exp(n)
+    for e in (exp(n), exp(-2*n), exp(3*p/n), x*n*exp(-n)):
+        assert abs_(e).subs({n: -2, p: 3, x: 5}) == abs_(e.subs({n: -2, p: 3, x: 5})), e
+    assert abs_(exp(n)) == exp(n)
+    assert exp(-n).as_numer_denom() == (exp(-n), Integer(1))
+    assert exp(n).as_numer_denom() == (Integer(1), exp(-n))

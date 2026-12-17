@@ -125,3 +125,17 @@ def test_collect_keeps_the_exponentials_it_does_not_collect() -> None:
     r = residue(exp(z)/(z - pi*I/4*a)**3, z, I*pi*a/4)
     assert r == exp(I*pi*a/4)/2
     assert abs(to_complex(r.subs(a, Integer(5))) - cmath.exp(5j*cmath.pi/4)/2) < 1e-12
+
+
+def test_radsimp_keeps_the_absolute_value() -> None:
+    # 1/sqrt(Abs(r)) was sqrt(Abs(r))/r, negative for r < 0 (SymPy too)
+    from sympy_extras.core import Integer, sqrt
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import abs_
+    from sympy_extras.simplify.radsimp import radsimp
+    r, x = Symbol('r', real=True), Symbol('x')
+    for s in (r, x):
+        for e in (1/sqrt(abs_(s)), 1/(1 + sqrt(abs_(s))), 1/sqrt(s**2*abs_(s)), 1/(2 - sqrt(s**2))):
+            for value in (-3, 3):
+                left, right = (to_complex(v.subs(s, Integer(value))) for v in (e, radsimp(e)))
+                assert abs(left - right) < 1e-12, (e, value)

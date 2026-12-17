@@ -38,6 +38,8 @@ def test_values_match_sympy() -> None:
         snu, sz = sympy_value(nu), sympy_value(z)
         for ours, theirs in [(lowergamma(nu, z), sympy.lowergamma(snu, sz)),
                              (uppergamma(nu, z), sympy.uppergamma(snu, sz)), (expint(nu, z), sympy.expint(snu, sz))]:
+            if z == 0 and nu != 1 and ours == 1/(nu - 1):
+                continue  # expint(nu, 0), for which SymPy has no value or nan, see test_expint_at_zero
             if str(to_sympy(ours, evaluate=False)) != str(theirs):
                 different.append((str(ours), str(theirs)))
     for z in points():

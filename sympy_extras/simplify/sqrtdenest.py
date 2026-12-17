@@ -487,6 +487,10 @@ def _sqrt_ratcomb(cs: list[Expr], args: list[Expr]) -> Expr:
                 ai, aj = a[i], a[j]
                 if not (isinstance(ai, Pow) and isinstance(aj, Pow)):
                     continue
+                if ai.base.is_nonnegative is not True and aj.base.is_nonnegative is not True:
+                    # sqrt(a)*sqrt(b) is -sqrt(a*b) for two negative numbers (SymPy's
+                    # sqrtdenest(sqrt(g) + sqrt(g - 1/2)) has the other sign for g < 0)
+                    continue
                 p = _mexpand(mul(ai.base, aj.base))
                 s = sqrtdenest(_sqrt(p))
                 if s != _sqrt(p):

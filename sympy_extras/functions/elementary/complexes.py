@@ -979,6 +979,12 @@ def _unbranched(z: Expr) -> Optional[Expr]:
     from .exponential import ExpPolar, log
     factors = z.args if isinstance(z, Mul) else (z,)
     total: Expr = ZERO
+    numbers = [a for a in factors if a.is_number and not a.is_polar]
+    if len(numbers) > 1:
+        # one number, with its principal argument (not the sum of the
+        # arguments of its factors: that of -3*I was 3*pi/2, as in SymPy)
+        total = arg(mul(*numbers))
+        factors = tuple(a for a in factors if not a.is_number or a.is_polar)
     for a in factors:
         if not a.is_polar:
             total = add(total, arg(a))
@@ -1063,6 +1069,100 @@ class PeriodicArgument(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
+
+
+def has_polar_factor(z: Expr) -> bool:
+    """Whether a factor (or a term) of ``z`` is ``exp_polar`` or
+    ``polar_lift``: not inside another function, whose value is an
+    ordinary number.
+
+    >>> from sympy_extras.core.numbers import I, Integer, pi
+    >>> from sympy_extras.functions import exp_polar, log
+    >>> has_polar_factor(-2*exp_polar(I*pi)), has_polar_factor(-2*log(2*exp_polar(I*pi)))
+    (True, False)
+    """
+    from .exponential import ExpPolar
+    if isinstance(z, (ExpPolar, PolarLift)):
+        return True
+    if isinstance(z, Pow):
+        return has_polar_factor(z.base)
+    return isinstance(z, (Add, Mul)) and any(has_polar_factor(a) for a in z.args)
+
+
+def polar_sheet(z: Expr, prec: int) -> Optional[tuple[mpmath.mpc, int]]:
+    """``(w, n)`` for a number ``z`` written with polar factors, on the
+    Riemann surface of the logarithm: ``z`` is ``w*exp_polar(2*pi*I*n)``
+    with ``w`` of argument in ``(-pi, pi]``. ``None`` for a number without
+    polar factors, or whose argument is not known.
+
+    The value of ``-2*exp_polar(I*pi)`` is 2, on the sheet 1: a function
+    with a branch point at 0 has another value there than at 2.
+
+    >>> from sympy_extras.core.numbers import I, Integer, pi
+    >>> from sympy_extras.functions.elementary.exponential import exp_polar
+    >>> w, n = polar_sheet(-2*exp_polar(I*pi), 53)
+    >>> int(w.real), n
+    (2, 1)
+    >>> polar_sheet(Integer(-2), 53) is None
+    True
+    """
+    if not has_polar_factor(z):
+        return None
+    with working_precision(prec + 10):
+        polar = _modulus_and_angle(z, prec + 10)
+        if polar is None or polar[0] == 0:
+            return None
+        modulus, angle = polar
+        turns = angle / (2 * mpmath.pi)
+        # (an argument pi up to the rounding is on the cut: its lower end)
+        noise = mpmath.ldexp(1 + abs(turns), 8 - prec)
+        n = int(mpmath.ceil(turns - mpmath.mpf(1) / 2 - noise))
+        if abs(turns - n - mpmath.mpf(1) / 2) <= noise:
+            return mpmath.mpc(-modulus), n
+        return mpmath.mpc(modulus * mpmath.expjpi(2 * (turns - n))), n
+
+
+def _modulus_and_angle(z: Expr, prec: int) -> Optional[tuple[mpmath.mpf, mpmath.mpf]]:
+    """The absolute value and the argument, not reduced, of a number with
+    polar factors: the arguments of the polar factors plus the principal
+    one of the product of the others."""
+    from sympy_extras.core.evalf import numeric_value
+    from .exponential import ExpPolar
+    if isinstance(z, ExpPolar):
+        exponent = numeric_value(z.args[0], prec)
+        return None if exponent is None else (mpmath.exp(mpmath.re(exponent)), mpmath.im(exponent))
+    if isinstance(z, Pow) and not isinstance(z.base, Add) and has_polar_factor(z):
+        base, power = _modulus_and_angle(z.base, prec), numeric_value(z.exp, prec)
+        if base is None or power is None or mpmath.im(power) != 0 or base[0] == 0:
+            return None
+        return mpmath.power(base[0], mpmath.re(power)), base[1] * mpmath.re(power)
+    if isinstance(z, Add):
+        # (a*exp_polar(I*pi) + b*exp_polar(I*pi), a product expanded)
+        sets = [{f for f in (t.args if isinstance(t, Mul) else (t,)) if isinstance(f, ExpPolar)} for t in z.args]
+        common = set.intersection(*sets)
+        if common:
+            rest = add(*[mul(*[f for f in (t.args if isinstance(t, Mul) else (t,)) if f not in common]) for t in z.args])
+            return _modulus_and_angle(Mul(*common, rest), prec)
+    if isinstance(z, Mul):
+        polar = [a for a in z.args if not isinstance(a, Add) and has_polar_factor(a)]
+        if polar:
+            parts = [_modulus_and_angle(a, prec) for a in polar]
+            others = [a for a in z.args if a not in polar]
+            if others:
+                parts.append(_modulus_and_angle(mul(*others), prec))
+            modulus, angle = mpmath.mpf(1), mpmath.mpf(0)
+            for part in parts:
+                if part is None:
+                    return None
+                modulus, angle = modulus * part[0], angle + part[1]
+            return modulus, angle
+    value = numeric_value(z, prec)
+    if value is None:
+        return None
+    if abs(mpmath.im(value)) <= mpmath.ldexp(abs(value), 12 - prec):
+        # (a real number up to the rounding: the argument is 0 or pi)
+        return abs(value), mpmath.pi if mpmath.re(value) < 0 else mpmath.mpf(0)
+    return abs(value), mpmath.arg(value)
 
 
 def unbranched_argument(z: ExprLike) -> Expr:

@@ -215,6 +215,7 @@ sympy_extras/
                              PORTED FROM SYMPY (core/rewriting.py: rules keyed by (class, SymPy name of the target), node
                              rules for nodes which are not expressions, the bridge only for foreign nodes)
         _meromorphic.py      is_meromorphic of the incomplete gamma and Bessel functions, PORTED FROM SYMPY
+        _numeric_zeros.py    value_or_zero: the values of mpmath's hypergeometric sums which are exactly zero
         elementary/
             _bounds.py       function_of_bounds: the exact ranges of the functions on AccumBounds
             exponential.py   Exp, Log, LambertW (nodes) and exp, log, lambertw (evaluating), PORTED FROM SYMPY

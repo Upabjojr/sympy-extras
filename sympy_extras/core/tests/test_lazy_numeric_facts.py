@@ -61,3 +61,14 @@ def test_commutativity_does_not_evaluate() -> None:
     symbolic = Counted(x)
     assert symbolic.is_commutative is True and symbolic._facts_cache is not None
     assert NUMERIC_PENDING not in symbolic._facts_cache
+
+
+def test_a_sum_with_real_numbers_which_cancel_may_be_imaginary() -> None:
+    # False: one real number which is not zero was taken for a real part which is not zero
+    from sympy_extras.core import I, Integer, sqrt
+    from sympy_extras.functions import Max
+    e = sqrt(2) + sqrt(3) - sqrt(5 + 2*sqrt(6)) + I
+    assert e.is_imaginary is not False and e.is_real is False
+    assert (Max(Integer(-1), Integer(-3)) + 1 + I).is_imaginary is not False
+    assert (1 + I).is_imaginary is False and (sqrt(2) + sqrt(3) + I).is_imaginary is False
+    assert (sqrt(2) - 1 + I).is_imaginary is False
