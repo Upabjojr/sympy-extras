@@ -48,7 +48,7 @@ from __future__ import annotations
 from fractions import Fraction
 from functools import cmp_to_key
 from itertools import count
-from math import floor
+from math import floor, lcm
 from typing import Optional, Sequence, TypeVar, Union
 
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -56,13 +56,13 @@ from sympy_extras.core.numbers import Rational
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.densearith import dup_div, dup_neg
 from sympy_extras.polys.densebasic import dup_degree, dup_strip
-from sympy_extras.polys.densetools import dup_diff, dup_eval
+from sympy_extras.polys.densetools import dup_diff, dup_eval, dup_monic, dup_shift
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.integerring import ZZ
 from sympy_extras.polys.domains.rationalfield import QQ
 from sympy_extras.polys.euclidtools import dup_gcd
-from sympy_extras.polys.factortools import dup_ext_norm, dup_zz_factor
+from sympy_extras.polys.factortools import dup_zz_factor
 from sympy_extras.polys.numberfields.minpoly import _sum_resultant
 from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras.polys.polyerrors import PolynomialError
@@ -465,6 +465,28 @@ def _field_of(theta: Algebraic) -> AlgebraicField:
     return AlgebraicField([Fraction(c, lc) for c in theta.minpoly], Symbol('theta'))
 
 
+def _sum_among(candidates: Sequence[Algebraic], theta: Algebraic, beta: Algebraic, k: int) -> Algebraic:
+    """The candidate which is ``theta + k beta``, by refining the
+    isolating intervals until one is left."""
+    while True:
+        tlo, thi = _bounds(theta)
+        blo, bhi = _bounds(beta)
+        lo, hi = tlo + k*blo, thi + k*bhi
+        alive = []
+        for r in candidates:
+            rlo, rhi = _bounds(r)
+            if not (rhi < lo or hi < rlo):
+                alive.append(r)
+        if len(alive) == 1:
+            return alive[0]
+        # the candidates come from different factors, so their isolating
+        # intervals may overlap: refine them as well
+        theta.refine_real()
+        beta.refine_real()
+        for r in alive:
+            r.refine_real()
+
+
 def _join(theta: Algebraic, beta: Algebraic) -> tuple[Algebraic, AlgebraicField, list[Fraction], list[Fraction]]:
     """Primitive element of `\\mathbb{Q}(\\theta, \\beta)`.
 
@@ -482,25 +504,7 @@ def _join(theta: Algebraic, beta: Algebraic) -> tuple[Algebraic, AlgebraicField,
         N = _sum_resultant(m1, scaled)
         if dup_sqf_p(N, ZZ):
             break
-    candidates = [r for g, _ in _irreducible_factors(N) for r in _real_roots_of_irreducible(g)]
-    while True:
-        tlo, thi = _bounds(theta)
-        blo, bhi = _bounds(beta)
-        lo, hi = tlo + k*blo, thi + k*bhi
-        alive = []
-        for r in candidates:
-            rlo, rhi = _bounds(r)
-            if not (rhi < lo or hi < rlo):
-                alive.append(r)
-        if len(alive) == 1:
-            break
-        # the candidates come from different factors, so their isolating
-        # intervals may overlap: refine them as well
-        theta.refine_real()
-        beta.refine_real()
-        for r in alive:
-            r.refine_real()
-    gamma = alive[0]
+    gamma = _sum_among([r for g, _ in _irreducible_factors(N) for r in _real_roots_of_irreducible(g)], theta, beta, k)
     if gamma.is_rational:
         raise PolynomialError("unexpected rational primitive element")
     K = _field_of(gamma)
@@ -523,6 +527,111 @@ def _join(theta: Algebraic, beta: Algebraic) -> tuple[Algebraic, AlgebraicField,
     beta_K = K.neg(K.quo(g[1], g[0]))
     theta_K = K.sub(K.alpha, K.mul(K.from_int(k), beta_K))
     return gamma, K, theta_K, beta_K
+
+
+def _relative_power_sums(f: list[list[Fraction]], K: AlgebraicField,
+                         count: int) -> tuple[list[Fraction], list[Fraction]]:
+    """For a monic ``f`` of positive degree over ``K = QQ(theta)``, with
+    the conjugates ``theta_i`` of ``theta`` and the roots ``b_ij`` of the
+    conjugates of ``f``: the sums ``p_k`` of ``b_ij**k`` and ``w_k`` of
+    ``theta_i b_ij**k`` for ``0 <= k <= count``, rational numbers, by
+    Newton's identities over ``K`` and the trace of ``K``."""
+    degree = dup_degree(f)
+    traces = _power_sums(K.minpoly, K.degree - 1)
+
+    def trace(e: list[Fraction]) -> Fraction:
+        return sum((c*traces[len(e) - 1 - i] for i, c in enumerate(e)), Fraction(0))
+
+    sums: list[list[Fraction]] = [K.from_int(degree)]
+    for k in range(1, count + 1):
+        total = K.mul(K.from_int(k), f[k]) if k <= degree else K.zero
+        for j in range(1, min(k - 1, degree) + 1):
+            if f[j]:
+                total = K.add(total, K.mul(f[j], sums[k - j]))
+        sums.append(K.neg(total))
+    return [trace(s) for s in sums], [trace(K.mul(K.alpha, s)) for s in sums]
+
+
+def _power_sums(f: list[Fraction], count: int) -> list[Fraction]:
+    """The sums of the ``k``-th powers of the roots of the monic ``f``
+    for ``0 <= k <= count`` (Newton's identities)."""
+    degree = dup_degree(f)
+    sums = [Fraction(degree)]
+    for k in range(1, count + 1):
+        total = k*f[k] if k <= degree else Fraction(0)
+        for j in range(1, min(k - 1, degree) + 1):
+            total += f[j]*sums[k - j]
+        sums.append(-total)
+    return sums
+
+
+def _from_power_sums(sums: Sequence[Fraction]) -> list[Fraction]:
+    """The monic polynomial with the given sums of the powers of its
+    roots, ``sums[0]`` its degree."""
+    f = [Fraction(1)]
+    for k in range(1, int(sums[0]) + 1):
+        f.append(-sum((f[k - j]*sums[j] for j in range(1, k + 1)), Fraction(0))/k)
+    return f
+
+
+def _norm_of_monic(f: list[list[Fraction]], K: AlgebraicField) -> list[Fraction]:
+    """The norm of a monic polynomial of positive degree over ``K``, the
+    product of its conjugates, from the sums of the powers of its roots
+    (the resultant with the minimal polynomial, whose remainder sequence
+    has much larger coefficients, took more than 30 s for a linear
+    polynomial over a field of degree 20)."""
+    return _from_power_sums(_relative_power_sums(f, K, K.degree*dup_degree(f))[0])
+
+
+def _join_over(theta: Algebraic, K0: AlgebraicField, beta: Algebraic,
+               f: list[list[Fraction]]) -> tuple[Algebraic, AlgebraicField, list[Fraction], list[Fraction]]:
+    """:func:`_join` for a root ``beta`` of the squarefree polynomial
+    ``f`` over ``K0 = QQ(theta)``: the primitive element is ``beta``
+    itself where the norm ``N`` of ``f`` is squarefree (it is of the
+    degree ``[K0 : QQ] deg(f)`` then, and the resultant of the minimal
+    polynomials of ``theta`` and ``beta`` has the degree ``[K0 : QQ]**2
+    deg(f)``: 100 instead of 20 for a root of a quartic over a field of
+    degree 5, which took minutes), and ``theta + k beta`` for the first
+    ``k = 1, 2, ...`` with a squarefree norm otherwise.
+
+    The norm comes from the sums of the powers of its roots, and
+    ``theta`` is ``G(gamma)/N'(gamma)`` with ``G`` the sum over the roots
+    of the conjugate of ``theta`` times the product of the other linear
+    factors (the rational univariate representation)."""
+    lc = K0.invert(f[0])
+    monic = [K0.mul(lc, c) for c in f]
+    degree = K0.degree*dup_degree(monic)
+    for k in count(0):
+        if k == 0:
+            g = monic
+        else:
+            # the polynomial of theta + k beta: k**n f((y - theta)/k)
+            g = dup_shift([K0.mul(K0.from_int(k**i), c) for i, c in enumerate(monic)], K0.neg(K0.alpha), K0)
+        powers, weighted = _relative_power_sums(g, K0, degree)
+        N = _from_power_sums(powers)
+        if dup_sqf_p(_integral(N), ZZ):
+            break
+    if k == 0:
+        gamma = beta
+    else:
+        gamma = _sum_among([r for h, _ in _irreducible_factors(_integral(N)) for r in _real_roots_of_irreducible(h)],
+                           theta, beta, k)
+    if gamma.is_rational:
+        raise PolynomialError("unexpected rational primitive element")
+    K = _field_of(gamma)
+    if dup_div(N, K.minpoly, QQ)[1]:
+        raise PolynomialError("failed to compute a primitive element")
+    numerator = dup_strip([sum((N[j]*weighted[i - j] for j in range(i + 1)), Fraction(0)) for i in range(degree)], QQ)
+    derivative = dup_diff(N, 1, QQ)
+    theta_K = K.mul(dup_div(numerator, K.minpoly, QQ)[1], K.invert(dup_div(derivative, K.minpoly, QQ)[1]))
+    beta_K = K.alpha if k == 0 else K.mul(K.from_rational(Fraction(1, k)), K.sub(K.alpha, theta_K))
+    return gamma, K, theta_K, beta_K
+
+
+def _integral(f: list[Fraction]) -> list[int]:
+    """The primitive integer polynomial proportional to ``f``."""
+    denominator = lcm(*[c.denominator for c in f])
+    return _normalised([int(c*denominator) for c in f])
 
 
 def _separate(candidates: Sequence[Algebraic]) -> None:
@@ -578,7 +687,7 @@ def _real_roots_over(theta: Algebraic, K: AlgebraicField, f: list[list[Fraction]
     for g, multiplicity in dup_sqf_list(f, K)[1]:
         if dup_degree(g) < 1:
             continue
-        candidates: list[Algebraic] = [r for r, _ in _dense_real_roots(dup_ext_norm(g, K))]
+        candidates: list[Algebraic] = [r for r, _ in _dense_real_roots(_norm_of_monic(dup_monic(g, K), K))]
         if not candidates:
             continue
         sturm = _sturm(g, K)
@@ -704,7 +813,7 @@ class SamplePoint:
     (3, -1, [(Algebraic([1, 1], -1), 1), (Algebraic([1, -1], 1), 2)])
     """
 
-    __slots__ = ('field', 'theta', 'coords', 'values', '_specializations')
+    __slots__ = ('field', 'theta', 'coords', 'values', '_specializations', '_relatives')
 
     def __init__(self, field: Optional[AlgebraicField] = None, theta: Optional[Algebraic] = None,
                  coords: Sequence[list[Fraction]] = (), values: Sequence[Algebraic] = ()) -> None:
@@ -718,6 +827,8 @@ class SamplePoint:
         # phase, the cylindrical descriptions and the region integrals ask
         # for the roots of the same polynomials over the same point
         self._specializations: dict[tuple[Poly, tuple[Expr, ...]], Specialization] = {}
+        # the polynomials over the field with their roots, which are extended by (:meth:`extend`)
+        self._relatives: list[tuple[list[tuple[Algebraic, int]], list[list[Fraction]]]] = []
 
     def __len__(self) -> int:
         return len(self.coords)
@@ -744,12 +855,32 @@ class SamplePoint:
             if self.theta is None:
                 K = _field_of(r)
                 return SamplePoint(K, r, self.coords + (K.alpha,), values)
-            gamma, K, theta_K, beta_K = _join(self.theta, r)
+            relative = self._relative_polynomial(r)
+            if relative is None or self.field is None:
+                gamma, K, theta_K, beta_K = _join(self.theta, r)
+            else:
+                gamma, K, theta_K, beta_K = _join_over(self.theta, self.field, r, relative)
             coords = [dup_eval([K.from_rational(c) for c in coord], theta_K, K) if coord else K.zero
                       for coord in self.coords]
             return SamplePoint(K, gamma, coords + [beta_K], values)
         q = r.rational_value()
         return SamplePoint(self.field, self.theta, self.coords + ([q] if q else [],), values)
+
+    def _relative_polynomial(self, r: Algebraic) -> Optional[list[list[Fraction]]]:
+        """A squarefree polynomial over the field of the point which
+        vanishes at ``r``, for a root which :meth:`specialization` gave:
+        of the least degree. ``None`` for another number, and where its
+        minimal polynomial over the rationals is of no higher degree."""
+        if self.field is None:
+            return None
+        best: Optional[list[list[Fraction]]] = None
+        for roots, dense in self._relatives:
+            for s, multiplicity in roots:
+                if s is r:
+                    for g, m in dup_sqf_list(dense, self.field)[1]:
+                        if m == multiplicity and (best is None or len(g) < len(best)):
+                            best = g
+        return None if best is None or dup_degree(best) >= r.degree else best
 
     def field_alpha(self) -> list[Fraction]:
         """The generator ``theta`` as an element of the field."""
@@ -806,6 +937,8 @@ class SamplePoint:
                 result = Specialization(-1, 0, [])
             else:
                 pairs = _real_roots_over(self.theta, self.field, dense) if len(dense) > 1 else []
+                if pairs:
+                    self._relatives.append((pairs, dense))
                 result = Specialization(len(dense) - 1, _sign_in_field(self.theta, dense[0]), pairs)
         self._specializations[key] = result
         return result

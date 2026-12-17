@@ -4160,6 +4160,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `assumptions.solve.solve`:
+  - a system of inequalities (or of equations with infinitely many
+    solutions) in several unknowns reads their flags, the statements
+    `Contains(x, Integers)` and `domain=Integers`: `solve([m + n < 4, m >
+    0, n > 0], [m, n])` is over `ProductSet(Integers, Integers)` for
+    integers (it was all the real points), `solve([p + q < 1], [p, q])`
+    has `p > 0` and `q > 0` for positive symbols (it was `q < 1 - p`),
+    `solve(Eq(k + m, 3), [k, m])` has `k > 0` for a positive integer `k`;
+    the bound symbols of these sets carry no flags.
+  - `exp(u) op a`, `u**(1/n) op a` with a real parameter are solved by
+    cases: `exp(x) > a` is `x > log(a)` for `a > 0` and the real line for
+    `a <= 0`, `sqrt(x) > a` is `x > a**2` for `a >= 0` and `x >= 0` for
+    `a < 0` (they were left as a `ConditionSet`), polynomial inequalities
+    in one exponential or root as well; `exp(sqrt(x)) > -1` is `[0, oo)`
+    (it was the whole real line).
+  - cubic and quartic equations with two parameters which ran into the
+    time limit (`x**3 + (a + 1)*x**2 + (b**2 + 1)*x - 3 = 0` under `x <=
+    b`, `b**2*x**3 + x**2 + (1 - a)*x - b = 0`): a sample point of the
+    cylindrical decomposition over an algebraic number uses the root over
+    its field as primitive element, and the norms are computed from power
+    sums (minutes before, about a second now); where the decomposition
+    still does not end in time, the roots come under the statements at
+    them instead of Cardano's formulas.
+
 - Definite integrals of rational functions with a linear factor `r*x - s`
   have real logarithms: `1/((s + x)*(r*x - 1))` over `(0, 1)` had
   `log((r - 1)/r) - log(-1/r)`, complex for `0 < r < 1`, and a case of its

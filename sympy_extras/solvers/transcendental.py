@@ -605,7 +605,11 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
         if isinstance(values, FiniteSet):
             return _conditioned_values([(exp(as_expr(v)), _real_value(as_expr(v), ctx)) for v in values.args])
         if isinstance(values, Interval):
-            return [(interval(exp(values.start), exp(values.end), values.left_open, values.right_open), true)]
+            # (an end sqrt(a) is a real number for some values of the parameter only)
+            real = and_(*[_real_value(end, ctx) for end in (values.start, values.end) if end.is_infinite is not True])
+            if real is false:
+                return []
+            return [(interval(exp(values.start), exp(values.end), values.left_open, values.right_open), real)]
         return None
     # exp is increasing onto the positive reals, the root onto the
     # nonnegative reals
@@ -635,27 +639,66 @@ def _kernel_preimage(reduction: Reduction, values: Set, ctx: _Context) -> Option
             conditioned.append((finite_set(inverse(v_)), true if truth is True else condition))
         return conditioned
     if isinstance(values, Interval):
-        start, end = values.start, values.end
-        left_open, right_open = values.left_open, values.right_open
-        below = ctx.truth(start > lower)
-        if below is None and start != lower:
-            return None
-        if below is not True:
-            # the interval reaches below the range: cut at the bound
-            open_at_bound = start == lower and left_open
-            start, left_open = lower, strict or open_at_bound
-        if ctx.truth(end > lower) is False or (strict and ctx.truth(end >= lower) is False):
-            return []
-        if end != oo and ctx.truth(end > lower) is None:
-            return None
-        if end == lower and (strict or right_open):
-            return []
-        image_end = oo if end == oo else inverse(end)
-        if family == 'exp':
-            image_start: Expr = NegativeInfinity() if start == 0 else inverse(start)
-            return [(interval(image_start, image_end, start == 0 or left_open, right_open), true)]
-        return [(interval(inverse(start), image_end, left_open, right_open), true)]
+        return _cut_preimage(values, inverse, family == 'exp', ctx)
     return None
+
+
+def _cut_preimage(values: Interval, inverse: Callable[[Expr], Expr], strict: bool, ctx: _Context) -> list[Conditioned]:
+    """The inverse image of an interval under an increasing function
+    onto the positive numbers (``strict``: the exponential) or onto the
+    nonnegative ones (a root): the interval is cut at 0, by cases on the
+    parameters where the signs of its ends are not decided. ``exp(x) >
+    a`` is ``x > log(a)`` for ``a > 0`` and holds everywhere for ``a <=
+    0``, ``sqrt(x) > a`` is ``x > a**2`` for ``a >= 0`` and ``x >= 0``
+    for ``a < 0`` (these were left unsolved)."""
+    start, end, zero = values.start, values.end, Integer(0)
+    # the lower end: the one of the values where it is in the range, the end of the range otherwise
+    lowers: list[tuple[Boolean, Expr, bool]] = []
+    bottom: Expr = NegativeInfinity() if strict else zero
+    if start == zero:
+        lowers.append((true, bottom, strict or values.left_open))
+    elif start.is_infinite is True:
+        lowers.append((true, bottom, strict))
+    else:
+        inside = ctx.truth(start > zero) if start.is_real is True else None
+        if inside is None:
+            within = _sign_condition(start, strict, ctx)
+            decided = ctx.truth(within)
+            if decided is not False:
+                lowers.append((true if decided is True else within, inverse(start), values.left_open))
+            if decided is not True:
+                lowers.append((_complementary_sign(start, strict, ctx), bottom, strict))
+        elif inside:
+            lowers.append((true, inverse(start), values.left_open))
+        else:
+            lowers.append((true, bottom, strict))
+    # the upper end: nothing where it is below the range
+    reached: Boolean = true
+    if end.is_infinite is not True:
+        strictly = strict or values.right_open
+        reached = (end > zero if strictly else end >= zero) if end.is_real is True \
+            else _sign_condition(end, strictly, ctx)
+        truth = ctx.truth(reached)
+        if truth is False:
+            return []
+        if truth is True:
+            reached = true
+    top = end if end.is_infinite is True else inverse(end)
+    found: list[Conditioned] = []
+    for condition, low, left_open in lowers:
+        both = and_(condition, reached)
+        if both is not false:
+            found.append((interval(low, top, left_open, values.right_open), both))
+    return found
+
+
+def _complementary_sign(v: Expr, strict: bool, ctx: _Context) -> Boolean:
+    """``v <= 0`` (``v < 0`` when not ``strict``), where
+    :func:`_sign_condition` is ``v > 0`` (``v >= 0``): the values at
+    which the number ``v`` is real and that fails."""
+    opposite = _sign_condition(-v, not strict, ctx)
+    return _map_atoms(opposite, lambda a: _relation(_FLIPPED[a.rel_op], -a.lhs, a.rhs)
+                      if a.rel_op in _FLIPPED and a.rhs == 0 and a.lhs.could_extract_minus_sign() else a)
 
 
 def _sign_condition(v: Expr, strict: bool, ctx: _Context) -> Boolean:
@@ -830,7 +873,11 @@ def _argument_preimage(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Option
             conditions.append(u > values.start if values.left_open else u >= values.start)
         if values.end != oo:
             conditions.append(u < values.end if values.right_open else u <= values.end)
+        if not conditions:
+            return _where_real(u, x, ctx)
         return _solve_real(and_(*conditions), x, ctx)
+    if isinstance(values, RealsClass):
+        return _where_real(u, x, ctx)
     if isinstance(values, ImageSet):
         variables, image = values.variables, values.image
         if len(variables) != 1 or values.base_sets != (Integers,) or not isinstance(image, Expr):
@@ -841,6 +888,18 @@ def _argument_preimage(u: Expr, x: Symbol, values: Set, ctx: _Context) -> Option
             return None
         return _parametric_union(inner, k)
     return None
+
+
+def _where_real(u: Expr, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """The real ``x`` at which the argument of a kernel is a real number
+    (``[0, oo)`` for ``sqrt(x)``: ``exp(sqrt(x)) > -1`` was the whole
+    real line)."""
+    real: dict[Basic, Basic] = {s: Dummy(s.name, real=True) for s in (x,) if s.is_real is not True}
+    if as_expr(u._xreplace_evaluated(real)).is_real is True:
+        return Reals
+    parts = [_solve_real(relation, x, ctx) for relation in (u >= 0, u < 0)]
+    found = [part for part in parts if part is not None]
+    return union(*found) if len(found) == len(parts) else None
 
 
 def _real_condition(e: Expr, k: Symbol) -> Boolean:
@@ -1774,7 +1833,55 @@ def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     conditioned = _kernel_preimage(reduction, values, ctx)
     if conditioned is None:
         return None
+    if any(condition is not true for _, condition in conditioned) \
+            and any(a.rel_op != '==' for a in _atoms(reduction.formula)):
+        return _pulled_back_by_cases(reduction.argument, x, conditioned, ctx)
     return _pulled_back(reduction.argument, x, conditioned, ctx)
+
+
+def _pulled_back_by_cases(u: Expr, x: Symbol, conditioned: list[Conditioned], ctx: _Context) -> Optional[Set]:
+    """:func:`_pulled_back` for the solutions of an inequality by cases
+    on the parameters: the conditions are written on the parameters
+    (``a <= 0`` for ``a*exp(-1) <= 0``), the cases with one set are
+    joined, and an end which is a real number under its condition
+    (``log(a)`` under ``a > 0``) is one while the argument is inverted:
+    ``-2*x > log(a)`` was left unsolved."""
+    back: dict[Basic, Basic] = {}
+    stand_ins: dict[Expr, Symbol] = {}
+
+    def standing(end: Expr, condition: Boolean) -> Expr:
+        if end.is_infinite is True or end.is_real is True or not _real_under(end, condition):
+            return end
+        if end not in stand_ins:
+            stand_ins[end] = Dummy('end', real=True)
+            back[stand_ins[end]] = end
+        return stand_ins[end]
+
+    pieces: list[tuple[Boolean, Set]] = []
+    for members, condition in conditioned:
+        if isinstance(members, Interval):
+            members = interval(standing(members.start, condition), standing(members.end, condition),
+                               members.left_open, members.right_open)
+        pulled = _pulled_back(u, x, [(members, true)], ctx)
+        if pulled is None and not back:
+            pulled = _pulled_back(u, x, [(members, condition)], ctx)
+        if pulled is None:
+            return None
+        for part in (pulled.args if isinstance(pulled, SetUnion) else (pulled,)):
+            member, where = _set(part), condition
+            if isinstance(member, ConditionSet) and member.sym == x:
+                if x in member.condition.free_symbols:
+                    return None
+                where, member = and_(condition, _xreplace(member.condition, back)), member.base_set
+            member = _set(member._xreplace_evaluated(back))
+            if isinstance(member, Interval) and member.start.is_infinite is True and member.end.is_infinite is True:
+                member = Reals
+            try:
+                tidied = parameter_condition(where)
+            except TypeError:
+                tidied = where
+            pieces.extend((c, member) for c in alternatives(tidied) if c is not false)
+    return _assembled(_merged_pieces(pieces), x, ctx)
 
 
 def _pulled_back(u: Expr, x: Symbol, conditioned: list[Conditioned], ctx: _Context) -> Optional[Set]:
@@ -2267,6 +2374,15 @@ def _leaves(formula: Boolean, x: Symbol) -> Optional[list[tuple[Boolean, Boolean
     return leaves
 
 
+def _without_positive_factors(e: Expr) -> Expr:
+    """A product without its factors which are positive numbers and not
+    rational (``a`` for ``a*exp(-1)``): it has the same sign."""
+    if not isinstance(e, Mul):
+        return e
+    kept = [as_expr(f) for f in e.args if isinstance(f, Rational) or not (f.is_number and f.is_positive is True)]
+    return mul(*kept) if len(kept) < len(e.args) else e
+
+
 def _parameter_statement(formula: Boolean) -> Boolean:
     """A formula free of the unknown as a condition on the parameters
     which no value of them makes an error of the core: the inequalities
@@ -2275,7 +2391,10 @@ def _parameter_statement(formula: Boolean) -> Boolean:
 
     def statement(a: Relational) -> Boolean:
         if a.rel_op in ('<', '<=', '>', '>='):
-            return sign_statement(as_expr(a.lhs - a.rhs), a.rel_op)
+            return sign_statement(_without_positive_factors(as_expr(a.lhs - a.rhs)), a.rel_op)
+        if a.rel_op == '==' and isinstance(a.lhs, Log) and a.rhs.is_number and a.rhs.is_real is True:
+            # (Eq(a, 1) for Eq(log(a), 0))
+            return eq(as_expr(a.lhs.args[0]), exp(a.rhs))
         if a.rel_op in ('==', '!='):
             # (a principal root equal to a number, as the value of the parameter)
             solved = root_equation(as_expr(a.lhs - a.rhs))
