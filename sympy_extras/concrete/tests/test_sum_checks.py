@@ -171,3 +171,22 @@ def test_powers_of_a_parameter() -> None:
     assert found.subs(z, 1) == n
     assert as_expr(found.subs({z: 0, n: 2})).has(NaN, ComplexInfinity)
     assert found.subs({z: 2, n: 2}) == Rational(3, 4)
+
+
+def test_tail_of_a_terminating_sum_with_an_end_of_unknown_sign() -> None:
+    # the tail had the factor binomial(n, n + 1), not evaluated for an integer n which may be -1: nan at z = -4 and
+    # n = 3, where the sum is 1/4
+    m, z = Symbol('n', integer=True), Symbol('z')
+    found = Sum((-1)**k*binomial(m, k)/(k + z), (k, 0, m)).doit()
+    assert not found.has(binomial(m, m + 1))
+    assert as_expr(found.subs(z, -4)).subs(m, 3) == quarter
+    for f in ((-1)**k*binomial(m, k)/(k + z), binomial(m, k)/(k + z), binomial(m, k)*z**k, k*binomial(m, k)*z**k,
+              (-1)**k*binomial(m, k)/(k + z)**2):
+        for low in (0, 1):
+            total = Sum(f, (k, low, m)).doit()
+            for value in (Integer(-9), Integer(3), half):
+                for size in range(low, 6):
+                    direct = add(*[as_expr(f.subs(k, j).subs({z: value, m: Integer(size)})) for j in range(low, size + 1)])
+                    at = as_expr(total.subs(z, value)).subs(m, size)
+                    assert not at.has(NaN, ComplexInfinity), (f, low, value, size)
+                    assert abs(_value(as_expr(at.doit())) - _value(direct)) < 1e-12, (f, low, value, size)

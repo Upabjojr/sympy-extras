@@ -634,7 +634,9 @@ remove public functions. Breaking changes are listed here when they happen.
   `Sum(1/((k - 3)*(k - 2)), (k, 0, oo))` stays (it was `-1/3`). The sums of
   `(-1)**k*binomial(n, k)/(k + z)`, `x**k/factorial(b + k)` and
   `gamma(b + k)/gamma(c + k)` have closed forms which hold at the integers
-  where those found before were `nan` or wrong.
+  where those found before were `nan` or wrong, the first one for an
+  integer `n` of unknown sign too (the tail with the factor `binomial(n,
+  n + 1)` is dropped for `n >= 0`).
 - Limits found now: `x*exp(1/sqrt(-x))` and `exp(-1/sqrt(x))/x` at 0 from
   both sides, `Ei(1 - I/x)`, `factorial2(1/x)`, `LambertW(x)` at infinity,
   `catalan(x - 2)` at 0; `gamma(x + c)/gamma(x + b)` under assumptions.

@@ -646,6 +646,27 @@ def eval_sum_hyper(f: Expr, limits: Limits) -> Optional[Expr]:
     return closed if closed is None else with_rising_factorials(with_regular_gammas(closed, b), b)
 
 
+def _under_the_condition(head: Expr, tail: Expr, b: Expr, of_head: Boolean, cond: Boolean) -> tuple[Expr, Boolean]:
+    """``head - tail`` (the series from the lower limit and from ``b +
+    1``) and its condition ``cond``; the head alone for ``n >= 0``, on its
+    own condition ``of_head``, when the tail vanishes for the nonnegative
+    values of an integer symbol ``n`` of ``b``.
+
+    The factor ``binomial(n, n + 1)`` is 0 for ``n >= 0`` and 1 for ``n =
+    -1``: it stayed in the sum of ``(-1)**k*binomial(n, k)/(k + z)`` for
+    an integer ``n`` of unknown sign, which was ``nan`` at ``z = -4``,
+    ``n = 3``."""
+    from sympy_extras.core.logic import BooleanFalse, and_
+    from sympy_extras.core.sorting import default_sort_key
+    for s in sorted((s for s in b.free_symbols if isinstance(s, Symbol)), key=default_sort_key):
+        if s.is_integer is not True or s.is_nonnegative is not None:
+            continue
+        if _e(tail.subs(s, Dummy(s.name, integer=True, nonnegative=True))) == 0:
+            below = of_head.subs(s, Dummy(s.name, integer=True, negative=True))
+            return head, of_head if isinstance(below, BooleanFalse) else and_(of_head, s >= 0)
+    return head - tail, cond
+
+
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
 def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     """An infinite (or symbolic) sum of a hypergeometric term by
@@ -674,7 +695,7 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         cond = and_(_cond(res1[1]), _cond(res2[1]))
         if cond is false:
             return None
-        closed = res1[0] - res2[0]
+        closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
         return piecewise(*_short_sum_cases(f, i, a, b, closed, cond), (closed, cond), (old_sum, true))
     if isinstance(a, NegativeInfinity):
         r1 = _eval_sum_hyper(_e(f.subs(i, -i)), i, ONE)
