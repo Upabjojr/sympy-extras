@@ -36,7 +36,7 @@ from sympy_extras.core.numbers import ComplexInfinity, Exp1, I, Infinity, Intege
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
-__all__ = ['jumps_on_cuts', 'limit_on_cut']
+__all__ = ['contradicted', 'jumps_on_cuts', 'limit_on_cut']
 
 #: the bits of the values compared
 _PREC = 160
@@ -123,6 +123,7 @@ def _candidates(e: Expr, z: Symbol) -> list[Expr]:
     from sympy_extras.functions.elementary.exponential import LambertW
     from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Acsch, Asech, Asinh, Atanh
     from sympy_extras.functions.elementary.trigonometric import Acos, Acot, Acsc, Asec, Asin, Atan
+    from sympy_extras.functions.special.error_functions import LiNode
     from sympy_extras.functions.special.hyper import Hyper
     inverse = (Acos, Acosh, Acot, Acoth, Acsc, Acsch, Asec, Asech, Asin, Asinh, Atan, Atanh)
     inside = _inside_functions(e, z) if e.has(*inverse) else set()
@@ -135,18 +136,21 @@ def _candidates(e: Expr, z: Symbol) -> list[Expr]:
                 and not (isinstance(node, inverse) and node in inside):
             continue
         moving = [a for a in node.args if isinstance(a, Expr) and a.has(z)]
-        if all(as_expr(a.subs(z, real)).is_extended_real is True for a in moving):
+        # (li, with the value 0 at 0, tends to +-I*pi there but on the cut (0, 1); real arguments too)
+        if not isinstance(node, LiNode) and all(as_expr(a.subs(z, real)).is_extended_real is True for a in moving):
             continue
         found.append(node)
     return sorted(found, key=lambda node: (node.count_ops(), str(node)))
 
 
 def _number(e: Expr) -> Optional[mpmath.mpc]:
-    try:
-        value = numeric_value(e, _PREC)
-    except (ValueError, ZeroDivisionError, OverflowError, NotImplementedError, TypeError):
-        return None
-    return None if value is None or not mpmath.isfinite(value) else mpmath.mpc(value)
+    # (the precision is set here too: some functions of mpmath round their value to the one in use)
+    with mpmath.workprec(_PREC):
+        try:
+            value = numeric_value(e, _PREC)
+        except (ValueError, ZeroDivisionError, OverflowError, NotImplementedError, TypeError):
+            return None
+        return None if value is None or not mpmath.isfinite(value) else mpmath.mpc(value)
 
 
 def number_near(e: Expr, z: Symbol, point: Expr) -> Optional[mpmath.mpc]:
@@ -169,7 +173,7 @@ def _value_at_cut(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[E
     a jump and the limit is not known) when its value at the limits of its
     arguments is not its limit; ``None`` when no jump is seen."""
     from sympy_extras.functions.elementary.complexes import Arg, conjugate
-    from sympy_extras.functions.special.error_functions import EiNode, LiNode
+    from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, LiNode
     args: list[Basic] = []
     for a in node.args:
         if not isinstance(a, Expr):
@@ -181,7 +185,8 @@ def _value_at_cut(node: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[tuple[E
             at = Limit(a, z, z0, dir).doit(deep=False) if a.has(z) else a
         except (NotImplementedError, ValueError, PoleError):
             return None
-        if not at.is_number or at.has(Limit) or at.is_finite is False:
+        if not at.is_number or at.has(Limit) or (
+                at.is_finite is False and not (isinstance(node, (ChiNode, CiNode, EiNode)) and isinstance(at, NegativeInfinity))):
             return None
         args.append(at)
     value = as_expr(node._evaluated(tuple(args)))
@@ -280,3 +285,50 @@ def limit_on_cut(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
 def _is_small(value: Expr) -> bool:
     number = _number(value)
     return number is None or abs(number) < mpmath.mpf(10)**-20
+
+
+#: the functions with an expansion where their argument goes to an infinity
+_WITH_EXPANSION = frozenset({
+    'AiryAi', 'AiryAiPrime', 'AiryBi', 'AiryBiPrime', 'BesselI', 'BesselJ', 'BesselK', 'BesselY', 'Beta', 'Binomial',
+    'CiNode', 'DiGamma', 'EiNode', 'Erf', 'Erfc', 'Erfi', 'Expint', 'Factorial', 'FresnelC', 'FresnelS', 'Gamma',
+    'Hankel1', 'Hankel2', 'LogGamma', 'LowerGamma', 'PolyGamma', 'SiNode', 'TriGamma', 'UpperGamma'})
+
+
+def contradicted(e: Expr, found: Expr, z: Symbol, z0: Expr, dir: str) -> bool:
+    """Whether the values of ``e`` on the way to ``z0`` go away from the
+    limit ``found``, for an ``e`` with a function which has no expansion
+    where its argument goes to an infinity: the algorithm takes it for a
+    constant there, and the limits of ``x*catalan(1/x)`` and
+    ``exp(-1/x)*catalan(1/x)`` at 0 were 0."""
+    infinite = isinstance(z0, (Infinity, NegativeInfinity))
+    if e.free_symbols != {z} or not (infinite or z0.is_number):
+        return False
+    if not any(isinstance(node, DefinedFunction) and type(node).__name__ not in _WITH_EXPANSION
+               and type(node).__module__.startswith(('sympy_extras.functions.special',
+                                                     'sympy_extras.functions.combinatorial'))
+               and any(isinstance(a, Expr) and a.has(z) and (
+                   infinite or as_expr(a.subs(z, z0)).has(Infinity, NegativeInfinity, ComplexInfinity))
+                   for a in node.args) for node in e.atoms(DefinedFunction)):
+        return False
+    values: list[mpmath.mpc] = []
+    # (of different phases modulo 2 and 4: lucas and zeta oscillate at -oo)
+    for distance in (Integer(307)/10, Integer(1003)/10, Integer(3027)/10, Integer(10004)/10):
+        point: Expr
+        if infinite:
+            point = distance if isinstance(z0, Infinity) else -distance
+        else:
+            point = z0 + 1/distance if dir == '+' else z0 - 1/distance
+        value = number_near(e, z, point)
+        if value is None:
+            return False
+        values.append(value)
+    if isinstance(found, (Infinity, NegativeInfinity)):
+        sign = 1 if isinstance(found, Infinity) else -1
+        reals = [sign*value.real for value in values]
+        sizes = [abs(value) for value in values]
+        return sizes[3] < min(1, sizes[1]/2) or min(reals[2], reals[3]) < -1000
+    limit_value = _number(found)
+    if limit_value is None:
+        return False
+    errors = [abs(value - limit_value) for value in values]
+    return bool(errors[3] > 1 + abs(limit_value) and errors[3] > 10*errors[1])

@@ -7,7 +7,8 @@ import mpmath
 from sympy_extras.core import EulerGamma, Expr, I, Integer, Rational, Symbol, oo, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.limits import Limit, limit
-from sympy_extras.functions import (Ei, LambertW, arg, asin, atan, besselk, conjugate, cos, elliptic_e, elliptic_k,
+from sympy_extras.functions import (Ei, LambertW, arg, asin, atan, besselk, catalan, conjugate, cos, dirichlet_eta, elliptic_e, elliptic_k,
+                                    harmonic, lucas, subfactorial, zeta,
                                     elliptic_pi, erf, erfc, exp, expint, frac, gamma, hyper, legendre, li, log, loggamma,
                                     lowergamma, polygamma, polylog, sign, sin, tan, tanh, uppergamma)
 
@@ -114,3 +115,15 @@ def test_powers_and_logarithms_inside_a_function() -> None:
     a = Symbol('a', positive=True)
     found = limit(sin(sqrt(-a - I*x)), x, 0)
     assert abs(_value(found.subs(a, 2)) - _value(sin(sqrt(-2 - I*Rational(1, 10**30))))) < 1e-25
+
+
+def test_functions_without_an_expansion_at_infinity() -> None:
+    # 0, 0, 0, 0, 0, -oo, -oo and oo: the function taken for a constant (SymPy 1.14 has the same limits)
+    x = Symbol('x')
+    for e in (catalan(1/x)*exp(-1/x), subfactorial(1/x)*exp(-1/x), x*lucas(-1/x), x*zeta(-1/x), exp(-1/x)*zeta(-1/x),
+              lucas(-1/x) - 1/x, catalan(1/x) - 1/x, dirichlet_eta(-1/x) + 1/x):
+        assert isinstance(limit(e, x, 0), Limit), e
+    # lucas'(0), without a value, is 0: oo*sign(lucas'(0)); the limit is lucas''(0)/2
+    assert isinstance(limit((lucas(sin(x)) - 2)/x**2, x, 0), Limit)
+    for e, value in ((x*zeta(1/x), 0), (zeta(1/x), 1), (x*harmonic(1/x), 0), (x*elliptic_k(1/x), 0)):
+        assert limit(e, x, 0) == value, e

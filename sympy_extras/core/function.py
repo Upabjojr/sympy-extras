@@ -2396,7 +2396,7 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
     from sympy_extras.core.limits import limit
     from sympy_extras.functions.elementary.integers import ceiling
     from .coreerrors import PoleError
-    from .numbers import ComplexInfinity, NaN
+    from .numbers import ComplexInfinity, Infinity, NaN, NegativeInfinity
     from .order import Order
     args = [a for a in f.args if isinstance(a, Expr)]
     side = '-' if cdir.is_number and cdir.is_negative is True else '+'
@@ -2460,6 +2460,9 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
         count = ceiling(Integer(n) / cf)
         assert isinstance(count, Integer)
         nterms = max(count.p, 1)  # (as in Application._eval_nseries)
+    if f._evaluated((Integer(0),)).has(Infinity, NegativeInfinity):
+        # (erfcinv(x): the Taylor terms in nan, or oo, made x*erfcinv(2*x**2) tend to oo)
+        raise PoleError('Cannot expand %s around 0' % (f,))
     g: Optional[Expr] = None
     for i in range(nterms):
         g = f.taylor_term(i, arg, g)

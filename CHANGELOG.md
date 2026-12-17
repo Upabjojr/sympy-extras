@@ -4169,6 +4169,17 @@ remove public functions. Breaking changes are listed here when they happen.
   `limit(elliptic_e(sqrt(x)), x, 0)` `zoo` (is `pi/2`), `limit(factorial(x
   - 2) + 1/x, x, 0)` `oo` (is `EulerGamma - 1`), `limit((erf(1/x) + 1)/x,
   x, 0, '-')` `-oo` (is 0).
+- **Limits from the left with roots inside**: `limit((exp(sqrt(-x)) -
+  1)/x, x, 0, '-')` was `oo` (is `-oo`), as with every function whose
+  series in `sqrt(x)` was taken at `x > 0`. `limit((sign(x + I) - I)/x,
+  x, 0)` was 0 (is 1), `limit(li(-x), x, 0)` and `limit(Ei(I - 1/x), x,
+  0)` 0 (are `I*pi`), `limit(x*erfcinv(2*x**2), x, 0)` `oo` (is 0; now
+  unevaluated).
+- **Functions without an expansion at infinity**: `limit(x*lucas(-1/x), x,
+  0)`, `limit(x*zeta(-1/x), x, 0)` and `limit(exp(-1/x)*catalan(1/x), x,
+  0)` were 0, the function being taken for a constant; a limit which the
+  values of the expression go away from is left unevaluated. A time limit
+  which ended a `limit` no longer changes the later ones.
 - **`floor`, `ceiling` and `frac` of complex arguments**: the limit of
   `floor(sqrt(x))` at 0 from the left was -1 (is 0), that of `frac(I*x)` 0
   (is `I`): the real and the imaginary part are rounded apart.

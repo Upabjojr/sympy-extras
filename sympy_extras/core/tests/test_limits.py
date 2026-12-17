@@ -1133,7 +1133,7 @@ def test_wrong_leading_terms_of_special_functions() -> None:
     from sympy_extras.core import E, EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
     from sympy_extras.core.limits import Limit, limit
     from sympy_extras.functions import (acosh, airybi, cosh, cot, coth, csch, elliptic_e, elliptic_k, erf, erfc, exp,
-                                        factorial, gamma, lambertw, sech, sinh, tanh, tan)
+                                        expint, fibonacci, factorial, gamma, lambertw, sech, sinh, tanh, tan)
     from sympy_extras.core.numbers import I
     x = Symbol('x')
     one = Integer(1)
@@ -1164,6 +1164,9 @@ def test_wrong_leading_terms_of_special_functions() -> None:
     # oo*sign(0)
     a = -exp(-one)
     assert not limit((acosh(x + a) - acosh(a))/x, x, 0).has(oo)
+    # oo*sign(0) and oo*(0): the zeros in other forms
+    for e, c in ((expint(2, 1 - x), expint(2, one)), (fibonacci(x + I), limit(fibonacci(x + I), x, 0))):
+        assert not limit((e - c)/x, x, 0).has(oo), e
     assert limit(tan(x)/x, x, 0) == 1
 
 
@@ -1193,3 +1196,38 @@ def test_rounding_of_complex_arguments() -> None:
             assert found is not None and abs(found) < 2e-4, (e, d)
     assert isinstance(limit(floor(asin(x + 1)), x, 0, '+'), Limit)  # 1, is 1 - I
     assert limit(floor(asin(x + 1)), x, 0, '-') == Integer(1)
+
+
+def test_sides_of_roots_and_cuts() -> None:
+    # against values next to the point; before (and in SymPy 1.14): oo for the first from the left, the series in
+    # sqrt(x) having been taken at x > 0; 0 for the quotients of sign; 0 for li(-x), Ei(I - 1/x); I*pi for Ci(-I - 1/x)
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol, pi, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import I, oo
+    from sympy_extras.functions import Ci, Ei, catalan, elliptic_e, erfc, erfcinv, exp, gamma, li, sign, subfactorial
+    x = Symbol('x')
+    for e in ((exp(sqrt(-x)) - 1)/x, (erfc(sqrt(-x)) - 1)/x, (elliptic_e(sqrt(-x)) - pi/2)/x,
+              (gamma(1 + sqrt(-x)) - 1)/x, sqrt(x)*sqrt(-x)/x, (sign(x + I) - I)/x, sign(x + I*x), li(x), li(-x),
+              li(I*x), li(Rational(1, 2) + I*x), Ei(I*x - 1)):
+        for d, side in (('+', 1), ('-', -1)):
+            found = limit(e, x, 0, d)
+            value = numeric_value(e.subs(x, Rational(side, 10**14)), 100)
+            assert value is not None and not isinstance(found, Limit), (e, d)
+            infinite = found.has(oo, -oo)
+            expected = numeric_value(found.subs(oo, 1).subs(-oo, -1), 100)
+            assert expected is not None, (e, d, found)
+            if infinite:
+                assert abs(value) > 1000, (e, d, found)
+                value, expected = value/abs(value), expected/abs(expected)
+            assert abs(value - expected) < mpmath.mpf(10)**-2, (e, d, found)
+    assert limit(Ei(I - 1/x), x, 0) == I*pi and limit(Ei(-I - 1/x), x, 0) == -I*pi
+    assert limit(Ci(I - 1/x), x, 0) == I*pi and limit(Ci(-I - 1/x), x, 0) == -I*pi
+    # -oo
+    assert limit(subfactorial(-1/x) + 1/x, x, 0, '-') != -oo
+    # oo, is 0
+    assert isinstance(limit(x*erfcinv(2*x**2), x, 0), Limit)
+    # RecursionError
+    assert isinstance(limit(catalan(x - 2), x, 0), Limit)
+    assert limit((sign(x + I) - I)/x, x, 0) == Integer(1)
