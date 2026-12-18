@@ -394,3 +394,21 @@ def test_refine_keeps_the_poles() -> None:
     assert native_refine(native_im(native_tan(u)), native_real) == native_im(native_tan(u))
     assert native_refine(native_re(1/u), native_real) == 1/u
     assert native_refine(native_im(1/u), [native_real, u > 0]) == 0
+
+
+def test_refine_with_the_maximum_of_a_power_which_is_not_real() -> None:
+    # z < -3/4 makes z**(1/3) a non-real number, and Max raised
+    # ValueError("The argument '_z**(1/3)' is not comparable") when the
+    # assumptions were rewritten with the negative dummy of z
+    from sympy_extras.assumptions.refine import refine as native_refine
+    from sympy_extras.core import Symbol as NativeSymbol, Rational as NativeRational
+    from sympy_extras.functions import Max as NativeMax
+    from sympy_extras.sets import Integers
+    w = NativeSymbol('z')
+    third = NativeRational(1, 3)
+    condition = (2*w + NativeRational(1, 2) < -1) & (NativeMax(w**third, 1) > w)
+    assert native_refine(w**2, condition, domain=Integers) == w**2
+    assert native_refine(w**2, (w < -1) & (NativeMax(w**third, 1) > w)) == w**2
+    # the expression itself: left as it is
+    e = NativeMax(w**third, 1) + w
+    assert native_refine(e, w < -1) == e

@@ -19,10 +19,21 @@ roots are factored.
 ({1: 2, -1: 2}, [I, -I])
 
 Irreducible cubics and quartics are solved by Cardano's and Ferrari's
-formulas (Euler's resolvent when it has a rational root). Not ported
-yet: quintics, numerical coefficients (``nroots``), the algebraic domain
-``EX`` except for binomials (SymPy's ``simplify`` and
-``to_rational_coeffs``), the ``trig`` option.
+formulas (Euler's resolvent when it has a rational root). Gaussian
+coefficients (SymPy's ``ZZ_I``) are factored over ``QQ(I)`` and the
+factors of degree one or two and the binomials solved; other
+coefficients (SymPy's ``EX``: ``sqrt(2)``, ``pi``, with the generator
+given) by the formulas of :func:`ex_roots`, the factorisation over the
+number field of algebraic coefficients when they fail; when some roots
+are still missing, ``CoercionFailed`` as before:
+
+>>> from sympy_extras.core import I
+>>> roots(x**2 - 2*I*x - 1, x), roots(x**3 - I, x)
+({I: 2}, {-I: 1, -sqrt(3)/2 + I/2: 1, sqrt(3)/2 + I/2: 1})
+
+Not ported yet: quintics, numerical coefficients (``nroots``), the
+cubic and quartic factors over ``QQ(I)`` or ``EX`` (SymPy's
+``simplify`` and ``to_rational_coeffs``), the ``trig`` option.
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/polys/polyroots.py (roots, roots_linear, roots_quadratic,
@@ -45,7 +56,7 @@ from typing import Callable, Optional, Sequence, Union
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.expr import Expr, ExprLike
+from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.intfunc import integer_nthroot
 from sympy_extras.core.mul import Mul, mul
@@ -662,6 +673,11 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
         f = f0 if isinstance(f0, Poly) and not gens else Poly(f0 if not isinstance(f0, Poly) else f0.as_expr(), *gens)
     except GeneratorsNeeded:
         return {}
+    except CoercionFailed:
+        found = _algebraic_roots(f0.as_expr() if isinstance(f0, Poly) else to_expr(f0), gens)
+        if found is None:
+            raise
+        return _filtered(found, filter, predicate)
     if not isinstance(f0, Poly) and not isinstance(f.gen, Symbol):
         raise PolynomialError('generator must be a Symbol')
     n = f.degree()
@@ -712,6 +728,13 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
                         update(r, m)
     if not (isinstance(coeff, Integer) and coeff.p == 1):
         result = {mul(coeff, r): m for r, m in result.items()}
+    result = _filtered(result, filter, predicate)
+    result.update(zeros)
+    return result
+
+
+def _filtered(result: RootsResult, filter: Optional[str], predicate: Optional[RootFilter]) -> RootsResult:
+    """The roots kept by ``filter`` and ``predicate``."""
     if filter not in (None, 'C'):
         handlers: dict[str, RootFilter] = {
             'Z': lambda r: isinstance(r, Integer),
@@ -725,7 +748,95 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
         result = {r: m for r, m in result.items() if query(r)}
     if predicate is not None:
         result = {r: m for r, m in result.items() if predicate(r)}
-    result.update(zeros)
+    return result
+
+
+def _algebraic_roots(e: Expr, gens: Sequence[ExprLike]) -> Optional[RootsResult]:
+    """The roots of a polynomial in one symbol whose coefficients are not
+    in ``ZZ``, ``QQ`` or a polynomial ring over them, when all of them are
+    found: with Gaussian coefficients (SymPy's ``ZZ_I``) from the
+    factorisation over ``QQ(I)`` (:func:`_number_field_roots`), with other
+    coefficients (SymPy's ``EX``) by the formulas of :func:`ex_roots`,
+    each followed by the other when it fails (a parameter beside ``I``, a
+    factor of degree three or four over ``EX`` which splits over the number
+    field). ``None`` when there is no single symbol or some roots are
+    missing (the caller keeps its ``CoercionFailed``)."""
+    from .numberfieldpolys import algebraic_atoms
+    from .polytools import _decompose_with_gens
+    if len(gens) > 1:
+        return None
+    if gens:
+        x = to_expr(gens[0])
+    else:
+        symbols = list(e.free_symbols)
+        if len(symbols) != 1:
+            return None
+        x = symbols[0]
+    if not isinstance(x, Symbol):
+        return None
+    try:
+        terms = _decompose_with_gens(e, [x])
+    except PolynomialError:
+        return None
+    degrees = [m[0] for m, cs in terms.items() if not _is_zero_number(add(*cs))]
+    if not degrees:
+        return None
+    n = max(degrees)
+    attempts = [_number_field_roots, _ex_roots_counted]
+    if algebraic_atoms(e) != [I]:
+        attempts.reverse()
+    for attempt in attempts:
+        found = attempt(e, x)
+        if found is not None and sum(found.values()) == n:
+            return found
+    return None
+
+
+def _ex_roots_counted(e: Expr, x: Symbol) -> Optional[RootsResult]:
+    """:func:`ex_roots` with multiplicities; ``None`` without a formula."""
+    try:
+        listed = ex_roots(e, x)
+    except (NotImplementedError, CoercionFailed, PolynomialError, ValueError):
+        return None
+    result: RootsResult = {}
+    for r in listed:
+        result[r] = result.get(r, 0) + 1
+    return result
+
+
+def _number_field_roots(e: Expr, x: Symbol) -> Optional[RootsResult]:
+    """The roots from the factorisation over the number field of the
+    algebraic coefficients
+    (:func:`~sympy_extras.polys.numberfieldpolys.ext_univariate_factors`):
+    the factors of degree one or two by the formulas, the binomials by
+    :func:`_binomial`, none from the other factors; ``None`` when a
+    coefficient is not an algebraic number."""
+    from .numberfieldpolys import ext_univariate_factors
+    try:
+        found = ext_univariate_factors(e, x, [])
+    except (CoercionFailed, PolynomialError):
+        return None
+    if found is None:
+        return None
+    F, factors = found
+    result: RootsResult = {}
+    half = Rational(1, 2)
+    for g, k in factors:
+        n = len(g) - 1
+        found_roots: list[Expr] = []
+        if n == 1:
+            found_roots = [F.expr(F.field.neg(g[1]))] if g[1] else [Integer(0)]
+        elif all(not c for c in g[1:-1]):
+            found_roots = _binomial(n, Integer(1), F.expr(g[-1]))
+        elif n == 2:
+            K = F.field
+            b, c = g[1], g[2]
+            d = K.sub(K.mul(b, b), K.mul(K.from_int(4), c))
+            minus_half_b = mul(Integer(-1), half, F.expr(b))
+            root = mul(half, _sqrt(F.expr(d)))
+            found_roots = [add(minus_half_b, mul(Integer(-1), root)), add(minus_half_b, root)]
+        for r in found_roots:
+            result[r] = result.get(r, 0) + k
     return result
 
 
