@@ -49,6 +49,17 @@ def test_root_object() -> None:
             raise AssertionError(bad)
 
 
+def test_the_variable_of_a_root_is_bound_under_xreplace() -> None:
+    # the bug: (x > TranscendentalRoot(x + exp(x)/5, x, -1/4, -1/8)).xreplace({x: 2}) raised TypeError, the
+    # value replacing the bound variable inside the root too (the integer solutions of exp(m) < n + exp(n)/5)
+    r = TranscendentalRoot(x + exp(x)/5, x, Rational(-1, 4), Rational(-1, 8))
+    assert r.xreplace({x: Integer(2)}) == r and r._xreplace_evaluated({x: Integer(2)}) == r
+    assert (x > r)._xreplace_evaluated({x: Integer(2)}) is true
+    # a symbol for the variable renames it (the stand-ins of the solvers mapped back)
+    t = Symbol('t')
+    assert r.xreplace({x: t}) == TranscendentalRoot(t + exp(t)/5, t, Rational(-1, 4), Rational(-1, 8))
+
+
 def test_isolated_roots() -> None:
     roots = isolate_real_roots(exp(x) - x - 2, x)
     assert roots is not None and len(roots) == 2

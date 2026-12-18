@@ -559,11 +559,16 @@ def _algebraic_poles(q: _Polynomial) -> Optional[list[_Pole]]:
     the rationals (the resultants with ``y**k - b**p`` for each root
     ``y``, a multiple of ``q``), each kept where ``q`` vanishes at it
     (at 60 digits, a value below ``1e-40`` of the size of the terms; one
-    between that and ``1e-20`` decides nothing); ``None`` when the
-    distinct roots kept are not the degree of ``q`` (a multiple root
-    among them), or the norm is too large (the bug: ``x/(x**4 +
-    sqrt(2)*x + 3)`` over ``(-oo, oo)``, whose roots in radicals are
-    unwieldy, stayed unevaluated)."""
+    between that and ``1e-20`` decides nothing), with the multiplicity
+    the number of the derivatives of ``q`` which vanish there by the same
+    test, at most the exponent of the factor in the norm (a root of
+    ``q`` of multiplicity ``m`` is a root of the norm of multiplicity at
+    least ``m``); ``None`` when the multiplicities of the roots kept do not
+    add up to the degree of ``q``, or the norm is too large (the bugs:
+    ``x/(x**4 + sqrt(2)*x + 3)`` over ``(-oo, oo)``, whose roots in
+    radicals are unwieldy, stayed unevaluated; so did
+    ``1/((x**2 + sqrt(2)*x + 3)**2*(x**4 + sqrt(2)*x + 3))``, whose
+    double roots were refused)."""
     x = q.x
     roots_: list[Pow] = []
     for c in q.coefficients:
@@ -594,26 +599,47 @@ def _algebraic_poles(q: _Polynomial) -> Optional[list[_Pole]]:
         _, factors = polynomial.factor_list()
     except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
         return None
+    derivatives = [q]
+    while derivatives[-1].degree() > 0:
+        derivatives.append(derivatives[-1].diff())
     result: list[_Pole] = []
-    for g, _ in factors:
+    for g, power in factors:
         found_roots = _complex_roots(g, x) if g.degree() > 0 else []
         if found_roots is None:
             return None
         for r in found_roots:
-            with working_digits(60):
-                value = numeric_value(_replace(q.as_expr(), {x: r}), mpmath.mp.prec)
-                scale = numeric_value(add(*[abs_(c) for c in q.coefficients]) * (1 + abs_(r))**q.degree(),
-                                      mpmath.mp.prec)
-            if value is None or scale is None:
+            multiplicity = 0
+            for derivative in derivatives[:power + 1]:
+                vanishes = _vanishes_at(derivative, r)
+                if vanishes is None:
+                    return None
+                if not vanishes:
+                    break
+                multiplicity += 1
+            if multiplicity > power:
                 return None
-            if abs(value) < mpmath.mpf(10)**-40 * abs(scale):
-                result.append(_Pole(r, 1, True))
-            elif abs(value) < mpmath.mpf(10)**-20 * abs(scale):
-                # (neither zero nor clearly not)
-                return None
-    if len(result) != q.degree():
+            if multiplicity:
+                result.append(_Pole(r, multiplicity, True))
+    if sum(pole.multiplicity for pole in result) != q.degree():
         return None
     return result
+
+
+def _vanishes_at(q: _Polynomial, r: Expr) -> Optional[bool]:
+    """Whether ``q`` vanishes at the algebraic number ``r``: at 60 digits,
+    a value below ``1e-40`` of the size of the terms is zero, one above
+    ``1e-20`` is not, one between decides nothing (``None``)."""
+    with working_digits(60):
+        value = numeric_value(_replace(q.as_expr(), {q.x: r}), mpmath.mp.prec)
+        scale = numeric_value(add(*[abs_(c) for c in q.coefficients]) * (1 + abs_(r))**q.degree(),
+                              mpmath.mp.prec)
+    if value is None or scale is None:
+        return None
+    if abs(value) < mpmath.mpf(10)**-40 * abs(scale):
+        return True
+    if abs(value) < mpmath.mpf(10)**-20 * abs(scale):
+        return None
+    return False
 
 
 #: the degree of the norm of a polynomial with algebraic coefficients

@@ -76,7 +76,7 @@ from sympy_extras.sets.sets import (Complement, Contains, EmptySet, EmptySetClas
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
-from .analysis import _pieces, certified_sign, domain_of
+from .analysis import _continuous_on, _pieces, certified_sign, domain_of
 from .ask import Assumptions, Truth, _evaluate, _facts
 from .facts import Facts, _real_variables, conjuncts, normalize, to_polynomial
 from .refine import _Refiner
@@ -1532,6 +1532,17 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
                                      native=True)
         if transcendental is not None:
             transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
+            if transcendental.has(ConditionSet) and not parameters and not bounds \
+                    and all(isinstance(c, (Gt, Ge, Lt, Le)) and c.free_symbols == {x} for c in conjuncts(on_x)):
+                # no closed form: the real roots are isolated on the region of the statements on the
+                # unknown (tan(x) > x under 0 < x < 10 was a ConditionSet)
+                described = _statements_region(conjuncts(on_x), x)
+                if described is not None:
+                    region_of_x = described
+                    isolated = attempt(lambda: _isolated(formula, x, Facts([], Reals, [x]), region_of_x),
+                                       settings.timeout, native=True)
+                    if isolated is not None:
+                        return isolated
             # (the statements on the unknown at the solutions with parameters as conditions on them:
             # x*Abs(x) = a under x > 1 and a > 0 was Intersection({sqrt(a)}, Interval.open(1, oo)))
             return _restrict(transcendental, x, plain_on_x, facts, formula, real=True)
@@ -1876,13 +1887,40 @@ def _isolated(formula: Boolean, x: Symbol, facts: Facts, dom: Set) -> Optional[S
     them, :class:`~sympy_extras.solvers.isolation.TranscendentalRoot`
     objects otherwise; ``None`` when the roots cannot be isolated."""
     from sympy_extras.solvers.isolation import compare_points, isolate_real_roots, point_between
-    if not isinstance(formula, Relational) or formula.free_symbols != {x}:
+    if formula.free_symbols != {x}:
         return None
     region = _region(x, facts, dom)
+    if isinstance(formula, And):
+        # one relation beside statements which describe a region of the real line
+        # (tan(x) > x & (x > 0) & (x < 10) was a ConditionSet)
+        statements = [c for c in conjuncts(formula) if _statements_region([c], x) is not None]
+        relations = [c for c in conjuncts(formula) if c not in statements]
+        if len(relations) != 1:
+            return None
+        described = _statements_region(statements, x)
+        if described is None:
+            return None
+        formula = relations[0]
+        region = _intersect(described, region)
+    if not isinstance(formula, Relational):
+        return None
+    f = as_expr(formula.lhs - formula.rhs)
+    if _pieces(region) is None:
+        return None
+    if not _continuous_on(f, x, region):
+        if isinstance(formula, Ne):
+            # (log(x) != x - 2 holds at x = -1, where the logarithm is not real: no solution is left out)
+            return None
+        # (the points at which a function of the formula is not defined are no solutions: log(x) > x - 2
+        # is solved on (0, oo), tan(x) > x on (0, 10) between the poles of the tangent; their
+        # isolation refused the whole region before)
+        defined = _defined_region(f, x, region)
+        if defined is None:
+            return None
+        region = defined
     pieces = _pieces(region)
     if pieces is None:
         return None
-    f = as_expr(formula.lhs - formula.rhs)
     roots = isolate_real_roots(f, x, region)
     if roots is None:
         return None
@@ -1914,6 +1952,76 @@ def _isolated(formula: Boolean, x: Symbol, facts: Facts, dom: Set) -> Optional[S
                 if s == wanted or (s == 0 and not strict):
                     parts.append(finite_set(point))
     return union(*parts) if parts else EmptySet
+
+
+def _statements_region(statements: Sequence[Boolean], x: Symbol) -> Optional[Set]:
+    """The region of the real line which statements on ``x`` alone
+    describe, a finite union of intervals, or ``None``."""
+    if not all(isinstance(c, Relational) and c.free_symbols == {x} for c in statements):
+        return None
+    described = domain_of(x, Facts(list(statements), Reals, [x]).with_reals([x]))
+    if described is None or _pieces(described) is None:
+        return None
+    return described
+
+
+def _defined_region(f: Expr, x: Symbol, region: Set) -> Optional[Set]:
+    """The part of ``region`` on which every function in ``f`` is defined
+    and real: the arguments of logarithms positive, those of even roots
+    nonnegative (positive under a negative exponent), the bases of
+    negative integer powers nonzero, no pole of a tangent, cotangent,
+    secant or cosecant, the arguments of ``asin`` and ``acos`` in
+    ``[-1, 1]``; ``None`` when one of these conditions is not solved
+    exactly, when the part is not a finite union of intervals (the
+    infinitely many poles of ``tan(x)`` on the real line) or when ``f``
+    is not continuous on it (another function)."""
+    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.functions.elementary.trigonometric import Acos, Asin
+    keep = region
+    for node in sorted(f.atoms(Log, Tan, Cot, Sec, Csc, Asin, Acos, Pow), key=lambda a: (len(str(a)), str(a))):
+        if not isinstance(node, Expr) or not node.has(x):
+            continue
+        argument = as_expr(node.args[0])
+        if not argument.has(x):
+            continue
+        holds: Optional[Boolean] = None
+        excluded: Optional[Boolean] = None
+        if isinstance(node, Log):
+            holds = argument > 0
+        elif isinstance(node, (Tan, Sec)):
+            excluded = eq(cos(argument), 0)
+        elif isinstance(node, (Cot, Csc)):
+            excluded = eq(sin(argument), 0)
+        elif isinstance(node, (Asin, Acos)):
+            holds = and_(argument >= -1, argument <= 1)
+        elif isinstance(node, Pow):
+            exponent = node.exp
+            if not isinstance(exponent, Rational):
+                return None
+            if exponent.q % 2 == 0:
+                holds = argument > 0 if exponent.p < 0 else argument >= 0
+            elif exponent.p < 0:
+                excluded = eq(argument, 0)
+            else:
+                continue
+        else:
+            continue
+        current = keep
+        if holds is not None:
+            condition = holds
+            found = attempt(lambda: solve(condition, x, domain=current), settings.timeout, native=True)
+            if found is None or found.has(ConditionSet) or _pieces(found) is None:
+                return None
+            keep = found
+        elif excluded is not None:
+            equation = excluded
+            found = attempt(lambda: solve(equation, x, domain=current), settings.timeout, native=True)
+            if not isinstance(found, (FiniteSet, EmptySetClass)):
+                return None
+            keep = _evaluated_set(complement(keep, found))
+        if _pieces(keep) is None:
+            return None
+    return keep if _continuous_on(f, x, keep) else None
 
 
 def _real_where_defined(e: Expr, real: dict[Basic, Basic]) -> Optional[Boolean]:
@@ -2132,10 +2240,19 @@ def _by_elimination(conditions: Sequence[Boolean], symbols: Sequence[Symbol], fa
     real: dict[Basic, Basic] = dict(zip(names, stand_ins))
     back: dict[Basic, Basic] = dict(zip(stand_ins, names))
     formula = to_boolean(numbers.relations._xreplace_evaluated(real))
-    try:
-        found = _cylinders(formula, stand_ins)
-    except NotImplementedError:
-        return None
+    # the unknowns in another order when the univariate solver refuses one of the steps: exp(m) < n + exp(n)/5
+    # is not solved for n, but for m (m < log(n + exp(n)/5) where n + exp(n)/5 > 0); it was refused
+    # (not with a relation Ne, which holds where a side is not real: Ne(log(m), n) for integers m < 1, which
+    # the univariate solver for m leaves out)
+    orders = [stand_ins] + ([list(reversed(stand_ins))] if len(stand_ins) == 2 and not formula.atoms(Ne) else [])
+    found: Optional[list[Boolean]] = None
+    for order in orders:
+        try:
+            found = _cylinders(formula, order)
+        except NotImplementedError:
+            found = None
+        if found is not None:
+            break
     if found is None:
         return None
     if not found:

@@ -10,6 +10,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `integrals.definite.definite_integral`: **rational integrands with
+  radicals in the coefficients and repeated poles** whose roots in
+  radicals are unwieldy: the multiplicity of each root of the norm is the
+  number of derivatives of the denominator vanishing there, so that
+  `1/((x**2 + sqrt(2)*x + 3)**2*(x**4 + sqrt(2)*x + 3))` over `(-oo, oo)`
+  is evaluated by residues (it stayed unevaluated).
+
+- `assumptions.solve.solve`: **inequalities mixing the unknown and a
+  transcendental function on the domain of the function**: the poles of a
+  tangent (cotangent, secant, cosecant) in a bounded region and the points
+  outside the domain of a logarithm, an even root or `asin`/`acos` are
+  removed before the real roots are isolated, also beside statements on the
+  unknown given in the system: `tan(x) > x` under `0 < x < 10` is a union
+  of three intervals with `TranscendentalRoot` ends, `log(x) > x - 2` an
+  interval; they were `ConditionSet`s. `tan(x) > x` over the whole real
+  line, with infinitely many poles, stays a `ConditionSet`. Systems of
+  inequalities in two unknowns are solved in the other order of the
+  unknowns when the univariate solver refuses one: `solve([exp(m) < n +
+  exp(n)/5], [m, n], domain=Integers)` is `m < log(n + exp(n)/5)` where `n`
+  is above the root of `n + exp(n)/5` (it raised `NotImplementedError`).
+
 - `assumptions.solve.solve`: **systems of inequalities which bound no
   unknown linearly**, over the reals and over the integers, one unknown
   solved after the other by the univariate solver with the others as real
@@ -4424,6 +4445,11 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `solvers.isolation.TranscendentalRoot`: its variable is bound under
+  `xreplace` too, as under `subs`: a value for it leaves the root alone and
+  a symbol renames it (`(n > TranscendentalRoot(n + exp(n)/5, n, -1/4,
+  -1/8)).xreplace({n: 2})` raised `TypeError`).
 
 - `solvers.recurr.rsolve_linear` with initial values before the index
   from which the d'Alembertian solutions satisfy the recurrence: the

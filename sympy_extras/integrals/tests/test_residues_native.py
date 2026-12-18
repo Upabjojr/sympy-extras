@@ -20,6 +20,7 @@ from sympy_extras.core.relational import Eq, Gt, Lt
 from sympy_extras.functions import abs_, cos, exp, log, sin, tan
 from sympy_extras.integrals import residues
 from sympy_extras.integrals.conditions import ConditionalValue
+from sympy_extras.integrals.integral import is_unevaluated
 from sympy_extras.integrals.residues import (fourier_integral, keyhole_integral, period_integral, poles,
                                              rational_function, real_line_integral, residue_integral)
 from sympy_extras.settings import configure
@@ -266,9 +267,27 @@ def test_poles_of_algebraic_coefficients_by_the_norm() -> None:
     assert fraction is not None
     found = poles(fraction.denominator)
     assert found is not None and len(found) == 4 and all(pole.numeric for pole in found)
-    # a double root: the distinct roots kept are fewer than the degree
+    # double roots: their multiplicities are the derivatives vanishing there
     fraction = rational_function(1 / (x**2 + sqrt(two) * x + 3)**2, x)
-    assert fraction is not None and residues._algebraic_poles(fraction.denominator) is None
+    assert fraction is not None
+    double = residues._algebraic_poles(fraction.denominator)
+    assert double is not None and sorted(pole.multiplicity for pole in double) == [2, 2]
+
+
+def test_repeated_poles_of_algebraic_coefficients() -> None:
+    # the bug: 1/((x**2 + sqrt(2)*x + 3)**2*(x**4 + sqrt(2)*x + 3)) over
+    # (-oo, oo) stayed unevaluated, the norm route refusing multiple roots
+    from sympy_extras.integrals.definite import definite_integral
+    s2 = mpmath.sqrt(2)
+    value = definite_integral(1 / ((x**2 + sqrt(2) * x + 3)**2 * (x**4 + sqrt(2) * x + 3)), (x, -oo, oo))
+    assert not is_unevaluated(value)
+    expected = _quadrature(lambda t: 1 / ((t**2 + s2 * t + 3)**2 * (t**4 + s2 * t + 3)), -mpmath.inf, mpmath.inf)
+    assert abs(_number(value) - expected) < 1e-15
+    # the multiplicities: the square of the quartic has four double roots
+    fraction = rational_function(1 / (x**4 + sqrt(2) * x + 3)**2, x)
+    assert fraction is not None
+    found = residues._algebraic_poles(fraction.denominator)
+    assert found is not None and [pole.multiplicity for pole in found] == [2, 2, 2, 2]
 
 
 def test_numerically() -> None:

@@ -77,7 +77,7 @@ import mpmath
 
 from sympy_extras.core._precision import ambient_precision, interval_precision, working_precision
 
-from sympy_extras.core.basic import Basic, NodePrinter
+from sympy_extras.core.basic import Basic, NodePrinter, ReplacementRule
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Float, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction
@@ -214,6 +214,25 @@ class TranscendentalRoot(Expr):
     def _subs(self, old: Basic, new: Basic) -> Basic:
         # the variable is bound: a substitution leaves the root alone
         return new if self == old else self
+
+    def _bound_replaced(self, rule: ReplacementRule) -> Basic:
+        # the variable is bound: a rule renames it to another symbol at most (the stand-ins of the solvers
+        # mapped back), and a value for it leaves the root alone (the solutions of exp(m) < n + exp(n)/5,
+        # n > TranscendentalRoot(n + exp(n)/5, n, -1/4, -1/8), raised TypeError at n = 2)
+        if self in rule:
+            return rule[self]
+        if self._variable in rule:
+            renamed = rule[self._variable]
+            if isinstance(renamed, Symbol) and renamed != self._variable:
+                f = as_expr(self._function._xreplace_evaluated({self._variable: renamed}))
+                return TranscendentalRoot(f, renamed, self._lower, self._upper)
+        return self
+
+    def _xreplace(self, rule: ReplacementRule) -> Basic:
+        return self._bound_replaced(rule)
+
+    def _xreplace_evaluated(self, rule: ReplacementRule) -> Basic:
+        return self._bound_replaced(rule)
 
     def _eval_facts(self) -> dict[str, bool]:
         facts = {'commutative': True, 'real': True, 'finite': True, 'zero': False}
