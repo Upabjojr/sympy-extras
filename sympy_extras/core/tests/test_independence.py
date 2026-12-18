@@ -83,7 +83,8 @@ assert str(zeilberger(binomial(n, k)**2, n, k)) == \
     'Telescoper([-2*(2*n + 1), n + 1], k**2*(2*k - 3*n - 3)/(k - n - 1)**2)'
 assert str(zeilberger_sum(binomial(n, k)**2, (k, 0, n))) == 'binomial(2*n, n)'
 assert str(zeilberger_sum(1/k, (k, 1, n))) == 'harmonic(n)'
-assert str(zeilberger_sum(binomial(2*n, k), (k, 0, n))) == '4**n/2 + factorial(2*n)/(2*factorial(n)**2)'
+assert str(zeilberger_sum(binomial(2*n, k), (k, 0, n))) == \
+    'Piecewise((4**n/2 + factorial(2*n)/(2*factorial(n)**2), n >= 0), (Sum(binomial(2*n, k), (k, 0, n)), True))'
 assert wz_prove(binomial(n, k), 2**n, n, k) is True
 # the cases of the isolated values of a parameter (SymPy's
 # with_sum_special_values, through karr_sympy, before)
