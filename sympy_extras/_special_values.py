@@ -27,7 +27,12 @@ The mechanism is independent of the problem (:func:`with_special_values`):
    (``log(y)`` gives ``y = 1``, ``exp(k) - 1`` gives ``k = 0``). A factor
    whose zeros are not of this form (``a*b - 1``, ``a**2 + b**2`` over
    the reals, which vanishes at one point only, ``sin(a)``, zero at
-   infinitely many points) gives none: those values are not listed.
+   infinitely many points) gives none: those values are not listed,
+   except the zeros of a periodic factor inside the bounded interval of
+   the parameter which the condition of the branch or the assumptions
+   state (``sin(pi*a)`` in ``pi*a/sin(pi*a)`` for ``-1 < a < 1``: ``a =
+   0``). An infinity times factors with parameters (``oo*a``) gives
+   their zeros (``0*oo``).
    Only real values are listed (the conditions of the package are
    written for real parameters), and only those the assumptions and the
    flags of the symbols allow. A caller may add candidates where the
@@ -118,7 +123,8 @@ Piecewise((2, Eq(y, 1)), ((y**2 - 1)/log(y), True))
 """
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence
+import math
+from typing import Callable, Mapping, Optional, Sequence
 
 from sympy_extras._timeout import attempt, clock, remaining_time
 from sympy_extras.assumptions.ask import Assumptions
@@ -131,9 +137,11 @@ from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or,
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, nan, oo, zoo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, Ne, Relational, eq, ne
+from sympy_extras.core.evalf import to_float
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Log
+from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
@@ -142,7 +150,8 @@ from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import factor
-from sympy_extras.sets.sets import FiniteSet, Reals, Set
+from sympy_extras.sets.fancysets import ImageSet, Integers
+from sympy_extras.sets.sets import FiniteSet, Reals, Set, Union
 from sympy_extras.settings import settings
 
 __all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'point_condition', 'condition_point',
@@ -150,6 +159,9 @@ __all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'point_c
 
 #: the values of some parameters, ``{a: b, b: 0}``
 Point = dict[Symbol, Expr]
+
+#: closed intervals of the parameters, ``{a: (-1.0, 1.0)}``
+Windows = Mapping[Symbol, tuple[float, float]]
 
 #: a problem solved at a point, under the assumptions at the point: its
 #: value, or ``None`` when it cannot be computed
@@ -377,12 +389,12 @@ def _inner_points(value: Expr, parameters: Sequence[Symbol], deadline: _Deadline
 
 
 def _special_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
-                    deadline: _Deadline) -> list[Point]:
-    return _points_of(_undefined_parts(value, set(parameters)), parameters, assumptions, deadline)
+                    deadline: _Deadline, windows: Optional[Windows] = None) -> list[Point]:
+    return _points_of(_undefined_parts(value, set(parameters)), parameters, assumptions, deadline, windows)
 
 
 def _points_of(parts: Sequence[Expr], parameters: Sequence[Symbol], assumptions: Assumptions,
-               deadline: _Deadline) -> list[Point]:
+               deadline: _Deadline, windows: Optional[Windows] = None) -> list[Point]:
     """The zeros of the ``parts`` in the ``parameters`` which are points
     (see :func:`_zeros`), those the assumptions refute left out."""
     wanted = set(parameters)
@@ -390,7 +402,7 @@ def _points_of(parts: Sequence[Expr], parameters: Sequence[Symbol], assumptions:
     for part in parts:
         if deadline.up():
             break
-        for point in _zeros(part, wanted, deadline):
+        for point in _zeros(part, wanted, deadline, windows):
             if point not in found and _point_assumptions(point, assumptions, deadline) is not None:
                 found.append(point)
     return sorted(found, key=lambda point: str(sorted(point.items(), key=str)))
@@ -400,8 +412,9 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
     """The expressions of ``e`` whose zeros may leave it undefined: the
     bases of powers with a negative or a symbolic exponent, the arguments
     of logarithms and of ``Ei``, ``Ci``, ``Chi``, ``expint`` (``li``: its
-    argument less 1), ``s - 1`` for ``zeta(s)``; the unevaluated
-    integrals, sums and products are not looked into."""
+    argument less 1), ``s - 1`` for ``zeta(s)``, the factors of a product
+    with an infinity; the unevaluated integrals, sums and products are not
+    looked into."""
     parts: list[Expr] = []
 
     def add(u: Expr) -> None:
@@ -428,6 +441,13 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             add(_expr(node.args[1]))
         elif isinstance(node, LiNode):
             add(_expr(node.args[0]) - 1)
+        elif isinstance(node, Mul) and any(f in (oo, NegativeInfinity(), zoo) for f in node.args):
+            # an infinity times factors with parameters: 0*oo at their zeros
+            # (the bug: oo*a, the integral of a*exp(1/x) over (0, 1), was
+            # nan at a = 0, where the integral is 0)
+            for f in node.args:
+                if f not in (oo, NegativeInfinity(), zoo):
+                    add(_expr(f))
         for argument in node.args:
             walk(argument)
 
@@ -453,7 +473,8 @@ def _condition_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
     return parts
 
 
-def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline) -> list[Point]:
+def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
+           windows: Optional[Windows] = None) -> list[Point]:
     """The zeros of ``part`` in the parameters which are points of the
     form of the module documentation, factor by factor; a factor with
     another symbol (the variable of integration) gives none. A part
@@ -483,18 +504,21 @@ def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline) -> list[Poi
         g_symbols = _sorted(_symbols(g))
         if not g_symbols or set(g_symbols) - parameters:
             continue
-        for point in _factor_zeros(g, g_symbols, deadline):
+        for point in _factor_zeros(g, g_symbols, deadline, windows):
             if _real_for_real_parameters(list(point.values())[0]) and point not in points:
                 points.append(point)
     return points
 
 
-def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline) -> list[Point]:
+def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
+                  windows: Optional[Windows] = None) -> list[Point]:
     """The zeros of an irreducible factor: ``p = v`` for the first
     parameter ``p`` in which it is linear (with a numerical coefficient
     first, then with any), the real roots of a polynomial in one
     parameter, or the finite real solution set in the first parameter
-    which has one."""
+    which has one; of an infinite solution set (``sin(pi*a)``), the
+    solutions inside the bounded window of the parameter, when there is
+    one (:func:`_windows`)."""
     if g.is_polynomial(*symbols) is True:
         polynomials: list[tuple[Symbol, dict[int, Expr]]] = []
         for p in symbols:
@@ -525,7 +549,97 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline) -> list[P
         solutions = attempt(lambda: _real_solutions(g, variable), seconds, native=True)
         if isinstance(solutions, FiniteSet) and 0 < len(solutions) <= _MAX_POINTS:
             return [{p: v} for v in solutions]
+        window = None if windows is None else windows.get(p)
+        if window is not None and solutions is not None:
+            inside = _solutions_inside(solutions, window)
+            if inside:
+                return [{p: v} for v in inside]
     return []
+
+
+def _windows(conditions: Sequence[Boolean], parameters: Sequence[Symbol]) -> Windows:
+    """The bounded intervals of the parameters which the conjunctions of
+    ``conditions`` state (``(a > -1) & (a < 1)``, ``Max(0, a) < Min(1, a +
+    1)``: ``a`` in ``[-1, 1]``), closed whatever the relations (the
+    condition at a point decides); the relations read are those between
+    sides whose difference is linear in one parameter, with numerical
+    coefficients."""
+    lower: dict[Symbol, float] = {}
+    upper: dict[Symbol, float] = {}
+    for condition in conditions:
+        conjuncts = list(condition.args) if isinstance(condition, And) else [condition]
+        for c in conjuncts:
+            if not isinstance(c, (Gt, Ge, Lt, Le)):
+                continue
+            # small - big < 0, for each pair of a Max on the small side and
+            # a Min on the big one
+            small, big = (c.rhs, c.lhs) if isinstance(c, (Gt, Ge)) else (c.lhs, c.rhs)
+            smalls = [_expr(t) for t in small.args] if isinstance(small, Max) else [small]
+            bigs = [_expr(t) for t in big.args] if isinstance(big, Min) else [big]
+            for u in smalls:
+                for v in bigs:
+                    difference = expand(u - v)
+                    symbols = _sorted(_symbols(difference))
+                    if len(symbols) != 1 or symbols[0] not in parameters:
+                        continue
+                    p = symbols[0]
+                    coefficients = _coefficients(difference, p)
+                    if coefficients is None or max(coefficients, default=0) != 1 \
+                            or any(_symbols(t) for t in coefficients.values()):
+                        continue
+                    try:
+                        c1 = to_float(coefficients[1])
+                        bound = -to_float(coefficients.get(0, Integer(0))) / c1
+                    except (TypeError, ValueError, ZeroDivisionError):
+                        continue
+                    if not math.isfinite(bound):
+                        continue
+                    # c1*p + c0 < 0: p < bound for c1 > 0, p > bound for c1 < 0
+                    if c1 > 0:
+                        upper[p] = min(bound, upper.get(p, bound))
+                    else:
+                        lower[p] = max(bound, lower.get(p, bound))
+    return {p: (lower[p], upper[p]) for p in lower if p in upper and lower[p] <= upper[p]}
+
+
+def _solutions_inside(solutions: Set, window: tuple[float, float]) -> Optional[list[Expr]]:
+    """The elements in the closed ``window`` of a union of images of the
+    integers under linear maps ``c1*k + c0`` (the zeros of ``sin(pi*a)``),
+    at most ``_MAX_POINTS`` of them; ``None`` for a set of another form."""
+    parts = list(solutions.args) if isinstance(solutions, Union) else [solutions]
+    lo, hi = window
+    found: list[Expr] = []
+    for part in parts:
+        if isinstance(part, FiniteSet):
+            members = [v for v in part.args if isinstance(v, Expr)]
+        elif isinstance(part, ImageSet) and len(part.variables) == 1 and part.base_sets == (Integers,) \
+                and isinstance(part.image, Expr):
+            k = part.variables[0]
+            image = expand(part.image)
+            coefficients = _coefficients(image, k)
+            if coefficients is None or max(coefficients, default=0) != 1 \
+                    or any(c.free_symbols for c in coefficients.values()):
+                return None
+            c1 = to_float(coefficients[1])
+            c0 = to_float(coefficients.get(0, Integer(0)))
+            if c1 == 0:
+                return None
+            ends = sorted(((lo - c0) / c1, (hi - c0) / c1))
+            first, last = math.floor(ends[0]) - 1, math.ceil(ends[1]) + 1
+            if last - first > 4 * _MAX_POINTS + 2:
+                return None
+            members = [expand(image.subs({k: Integer(j)})) for j in range(first, last + 1)]
+        else:
+            return None
+        for v in members:
+            if v.free_symbols:
+                return None
+            value = to_float(v)
+            if lo - 1e-12 <= value <= hi + 1e-12 and v not in found:
+                found.append(v)
+    if len(found) > _MAX_POINTS:
+        return None
+    return sorted(found, key=to_float)
 
 
 def _real_roots(g: Expr, p: Symbol) -> list[Expr]:
@@ -895,7 +1009,12 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     for index, (e, holds) in enumerate(branches):
         if _unevaluated(e) or holds in settled:
             continue
-        for point in _special_points(e, parameters, assumptions, deadline):
+        # the bounded window of a parameter in which the branch holds: the
+        # zeros of a periodic factor inside it are candidates (the bug:
+        # pi*a/sin(pi*a), the integral of x**a/(1 + x)**2 over (0, oo) for
+        # -1 < a < 1, was nan at a = 0, where the integral is 1)
+        windows = _windows([holds] + _assumption_items(assumptions), parameters)
+        for point in _special_points(e, parameters, assumptions, deadline, windows):
             if point not in points:
                 points.append(point)
         if condition_points:

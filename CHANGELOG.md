@@ -4675,6 +4675,46 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Wrong values of integrals found by a random audit of
+  `integrals.definite.definite_integral` and
+  `integrals.indefinite.indefinite_integral` against mpmath (quadrature at
+  30 digits, difference quotients at 40 digits for the antiderivatives;
+  1130 definite integrals in seven families, rational times trigonometric
+  functions over `(0, oo)` and the real line, rational times exponentials,
+  rational functions with algebraic coefficients, exponentials with a
+  pole in the exponent, `Abs`/`sign`/`floor`/`Max`/`Min`, the cases of a
+  parameter, divergent integrals; 480 antiderivatives in four, rational
+  functions with algebraic coefficients, `RootSum`s, a parameter,
+  `Abs`/`sign`/`Max`/radicals; 70 chosen by hand; each at up to eight
+  values of a positive, real or complex parameter, the boundaries and the
+  isolated values among them):
+  - the isolated values of a parameter where a value with a periodic
+    denominator is `0/0` inside the strip of its condition get their cases
+    (`_special_values`: the zeros of `sin(pi*a)` inside the bounded window
+    of a condition, also written `Max(0, a) < Min(1, a + 1)`, are
+    candidates): `x**a/(1 + x)**2` over `(0, oo)` was `pi*a/sin(pi*a)`,
+    `nan` at `a = 0` where the integral is `1`; `x**a/(x**2 + 1)**2` at
+    `a = 1` (`1/2`), `x**a/((x + 1)*(x + 2))` at `a = 0` (`log(2)`);
+  - a divergent integral times a parameter, `oo*a`, gets the case of the
+    zeros of the parameter (`a*exp(1/x)` over `(0, 1)` was `nan` at `a =
+    0`, where it is `0`);
+  - `integrals.residues.fourier_integral` takes the real or imaginary part
+    of the residue sum only for a real rational factor: the integral of
+    `(1 + I*x**2)*cos(3*x)/((x**2 + 3)*(x**2 + 4))` over the real line was
+    its real part alone;
+  - `integrals.parametric.parametric_integral` (differentiation under the
+    integral sign) integrates the derivative back along the real line of
+    the parameter: for a parameter not known to be real the value holds
+    under `Contains(p, Reals)` as well (`exp(-a/x)/x` over `(0, 1)` was
+    `-Ei(-a)` for `Abs(arg(a)) < pi/2`, wrong by `I*pi` off the real line);
+  - `integrals.indefinite.indefinite_integral`: a value of the
+    parameters at which the base of a negative power or the argument of a
+    logarithm `u + v*sqrt(R)` vanishes on a whole interval (its norm
+    `u**2 - v**2*R` free of `x` is zero) gets its case: the antiderivative
+    of `sqrt(x**2 + a)` was `(x + Abs(x))**2/8` at `a = 0`, constant for
+    `x < 0`; it is now `Piecewise((..., Ne(a, 0)), (x**2*sign(x)/2,
+    True))`, and `1/sqrt(x**2 + a)` gets `log(x)*sign(x)` at `a = 0`.
+
 - `assumptions.refine.refine` raised `ValueError: The argument '_z**(1/3)'
   is not comparable` from `Max` when an assumption such as
   `Max(z**(1/3), 1) > z` was rewritten with the negative dummy of `z`

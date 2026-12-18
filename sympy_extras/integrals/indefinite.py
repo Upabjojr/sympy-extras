@@ -1064,4 +1064,43 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     # unevaluated Integral in a case made the whole answer unevaluated,
     # the integral of a**(b*z)/z at a = 0 among them)
     return with_special_values(found[0], parameters, assumptions, at_point, defined, sympy_style=sympy_style,
-                               keep_unevaluated=False)
+                               keep_unevaluated=False, degenerate=lambda e: _vanishing_radical_norms(e, x))
+
+
+def _vanishing_radical_norms(e: Expr, x: Symbol) -> list[Expr]:
+    """The norms ``u**2 - v**2*R`` free of ``x`` of the bases of negative
+    powers and the arguments of logarithms ``u + v*sqrt(R)`` in ``e``
+    (``u``, ``v``, ``R`` with ``x``): at a zero of the norm in the
+    parameters the base vanishes on a whole interval of ``x`` (``x +
+    sqrt(x**2 + a)`` for ``x < 0`` at ``a = 0``), where ``e`` is no longer
+    an antiderivative though it may still be defined (the bug: the
+    antiderivative of ``sqrt(x**2 + a)``, ``(x + sqrt(a + x**2))**2/8 -
+    a**2/(8*(x + sqrt(a + x**2))**2) + ...``, was ``(x + Abs(x))**2/8``
+    at ``a = 0``, constant for ``x < 0``)."""
+    norms: list[Expr] = []
+    bases: list[Expr] = []
+    for node in e.atoms(Pow, Log):
+        if isinstance(node, Pow) and node.exp.is_negative:
+            bases.append(node.base)
+        elif isinstance(node, Log):
+            bases.append(as_expr(node.args[0]))
+    for base in bases:
+        radicals = {node for node in base.atoms(Pow) if isinstance(node, Pow) and node.exp == S.Half
+                    and node.base.has(x)}
+        if len(radicals) != 1 or not base.has(x):
+            continue
+        radical = radicals.pop()
+        if not isinstance(radical, Pow):
+            continue
+        t = Dummy('t')
+        rule: dict[Basic, Basic] = {radical: t}
+        linear = expand(base.xreplace(rule))
+        u = _replaced(linear, {t: S.Zero})
+        v = cancel(expand(linear - u) / t)
+        if v.has(t) or v == 0:
+            continue
+        norm = expand(u**2 - v**2 * radical.base)
+        if norm.has(x) or not norm.free_symbols or norm in norms:
+            continue
+        norms.append(norm)
+    return norms
