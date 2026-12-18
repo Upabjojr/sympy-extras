@@ -128,7 +128,7 @@ from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.sat import satisfiable
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import numeric_value, to_float
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
@@ -715,6 +715,23 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     return found
 
 
+def _complex_rational(f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
+    """Whether ``f`` is a rational function of ``x`` with numbers for
+    coefficients, ``I`` among them, over a finite range with numerical
+    ends: the integrals which :func:`.residues.finite_rational_integral`
+    computes when the poles can be had, and nothing else does when they
+    cannot."""
+    if not (f.has(I) and f.free_symbols == {x} and a.is_number and b.is_number and a.is_finite is True
+            and b.is_finite is True and f.is_rational_function(x) is True):
+        return False
+    from .residues import rational_function
+    fraction = rational_function(f, x)
+    # I in a factor whose product is real, 1/((x - I)**2*(x + I)**2), is
+    # not one (the other methods have its real forms)
+    return fraction is not None and any(c.is_extended_real is not True for c in
+                                        fraction.numerator.all_coeffs() + fraction.denominator.all_coeffs())
+
+
 def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
                           principal_value: bool, finite_part: bool, regularize: bool,
                           open_cells: Optional[list[Boolean]] = None,
@@ -805,6 +822,11 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         return found
     if parametric or (found is not None and integrator.cases_found):
         return found
+    if found is None and _complex_rational(f, x, a, b):
+        # the partial fractions at the poles are the whole method there
+        # (:meth:`_Integrator.integrate`); the last one spent 8 s on the
+        # antiderivative of 1/(x**13 + x + I) in RootSum
+        return None
     fallback = _guarded(integrator._last(f, x, a, b), guard, assumptions)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
             and not _holds_outside(fallback.value, found.condition, f, x, a, b, assumptions):
@@ -5686,9 +5708,22 @@ class _Integrator:
         # half-lines); a logarithm with a parameter in the keyhole route
         # spent 15 s where the mapped range had the value
         rational = bool(f.is_rational_function(x))
+        # numerical coefficients which are not all real, over a finite range:
+        # partial fractions at the poles, with logarithms continuous along
+        # the real path, and nothing else (1/((x - 2)*(x - I)) over (0, 1)
+        # spent 15 s of the other methods unevaluated; where the poles
+        # cannot be had, 1/(x**13 + x + I), the other methods had nothing
+        # either, in 12 s)
+        complex_rational = rational and _complex_rational(f, x, a, b)
         strategies += [self._residues] if rational else []
         if not mapped:
             strategies.append(self._binomial_terms)
+        if not rational and a == -oo and b == oo:
+            # a rational function times exp(I*k*x), cos or sin over the real
+            # line by Jordan's lemma before the line is cut at 0: the halves
+            # of (x + I)*exp(I*x)/(x**2 + 1)**3 spent 15 s of antiderivatives
+            # with complex logarithms where the residues answer at once
+            strategies.append(self._residues)
         strategies += [self._mapped, self._inversion]
         strategies += [] if rational or self._residues in strategies else [self._residues]
         strategies += [self._contours, self._algebraic]
@@ -5721,7 +5756,7 @@ class _Integrator:
             # of the limit on every piece of every range ate the budget of
             # log(sin(x)/x) over (0, pi/2) before the splitting of the log)
             strategies.append(self._late_antiderivative)
-        for strategy in strategies:
+        for strategy in [self._residues] if complex_rational else strategies:
             try:
                 found = strategy(f, x, a, b, depth)
             except (ZeroDivisionError, AttributeError, AssertionError, OverflowError):
@@ -5734,7 +5769,7 @@ class _Integrator:
                     # a constant of integration or a dummy leaked from a method
                     continue
                 return found
-        if fallback:
+        if fallback and not complex_rational:
             return self._last(f, x, a, b, depth)
         return None
 
@@ -7343,10 +7378,16 @@ class _Integrator:
             return None
         if exponent == -1 and coefficient.has(Log):
             return None
-        if self.ask(coefficient > 0) is True:
-            return oo
-        if self.ask(coefficient < 0) is True:
-            return -oo
+        try:
+            if self.ask(coefficient > 0) is True:
+                return oo
+            if self.ask(coefficient < 0) is True:
+                return -oo
+        except NonRealComparison:
+            # a coefficient which is not real has no signed infinity (the
+            # bug: -(2/5 + 4*I/5), at the pole 1/2 of 1/((x - 1/2)*(x - I)),
+            # raised out of the method)
+            return None
         return None
 
     def _binomial_differential(self, f: Expr, x: Symbol, a: Expr, b: Expr,

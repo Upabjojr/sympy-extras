@@ -72,6 +72,7 @@ from __future__ import annotations
 
 from typing import Callable, Final, Optional
 
+from sympy_extras._numeric import reliable_complex
 from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
@@ -100,6 +101,7 @@ from sympy_extras.functions.special.elliptic_integrals import EllipticE, Ellipti
 from sympy_extras.functions.special.gamma_functions import LowerGamma, PolyGamma
 from sympy_extras.functions.special.hyper import MeijerG as MeijerGFunction, hyper
 from sympy_extras.functions.special.zeta_functions import DirichletEta, LerchPhi, PolyLog, polylog
+from sympy_extras.polys.complexrootof import ComplexRootOf
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.sets.sets import Reals
 from sympy_extras.settings import settings
@@ -234,7 +236,7 @@ def tidy(value: Expr, assumptions: Assumptions = None, condition: Boolean = true
     >>> tidy(gamma(a + 1)/gamma(a) + sqrt(a**2), a > 0)
     2*a
     """
-    if _legendre_reduction(value):
+    if _legendre_reduction(value) or _logarithms_at_roots(value):
         return value
     if _collected_radicals(value):
         return _with_factored_arguments(value)
@@ -326,7 +328,8 @@ def takes_time(value: Expr) -> bool:
     >>> takes_time(Integer(2)), takes_time(Symbol('a')**2 + 1)
     (False, True)
     """
-    return bool(value.args) and not _legendre_reduction(value) and not _collected_radicals(value)
+    return bool(value.args) and not _legendre_reduction(value) and not _collected_radicals(value) \
+        and not _logarithms_at_roots(value)
 
 
 #: the size from which a value in square roots, logarithms and inverse
@@ -372,6 +375,19 @@ def _collected_radicals(value: Expr) -> bool:
     powers = [node for node in value.atoms(Pow) if isinstance(node, Pow) and not isinstance(node.exp, Integer)]
     return any(node.free_symbols for node in powers) \
         and all(isinstance(node.exp, Rational) and node.exp.q == 2 for node in powers)
+
+
+def _logarithms_at_roots(value: Expr) -> bool:
+    """Whether ``value`` is a constant in logarithms at ``CRootOf``
+    numbers, as the partial fractions of a rational function whose
+    roots have no handy radicals write it
+    (:func:`~.residues.finite_rational_integral`). The simplifications
+    have nothing for it and spent seconds on each ``CRootOf`` (the bug:
+    the integral of ``1/(x**4 + 2*I*x + 1)`` over ``(0, 1)``, found in a
+    fraction of a second, was tidied for sixteen)."""
+    if value.free_symbols or not value.has(ComplexRootOf) or not value.has(Log):
+        return False
+    return all(isinstance(node, (Log, Atan, Abs)) for node in value.atoms(DefinedFunction))
 
 
 def _legendre_reduction(value: Expr) -> bool:
@@ -726,6 +742,11 @@ def real_constant(value: Expr) -> Expr:
     -sqrt(3)*pi/3 - log(2) + 3
     """
     if value.free_symbols or not _has_complex_unit(value):
+        return value
+    z = reliable_complex(value, 15)
+    if z is not None and abs(z.imag) > 1e-6 * max(1.0, abs(z.real)):
+        # not a real number: no real form to find (the value of 1/(x**2 +
+        # I) over (0, 1) spent seconds in the simplification)
         return value
     candidate = simplify(expand_complex(value))
     if _has_complex_unit(candidate) or _size(candidate) > _size(value):

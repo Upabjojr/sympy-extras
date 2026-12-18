@@ -90,9 +90,10 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import AppliedUndef, Derivative, diff
+from sympy_extras.core.exprtools import factor_terms
+from sympy_extras.core.function import AppliedUndef, Derivative, count_ops, diff
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import I, Integer
 from sympy_extras.core.power import pow
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.sorting import ordered
@@ -495,8 +496,64 @@ def _real_exponential(M: ExprMatrix, x: Symbol) -> ExprMatrix:
     exponential is the cheaper place)."""
     result = matrix_exponential(M, x)
     if all((e * x).is_extended_real is not False for e in M.entries):
-        result = result.applyfunc(lambda e: simplify(e.rewrite(Cos)))
+        result = result.applyfunc(_trigonometric_form)
     return result
+
+
+def _trigonometric_form(e: Expr) -> Expr:
+    """``e`` with its exponentials written with sines and cosines, or
+    hyperbolic sines and cosines: simplified when ``I`` is left (the
+    complex exponentials of a real matrix), the shorter of the two forms
+    otherwise (``simplify`` took the hyperbolic forms back to the
+    exponentials in seconds for each entry: the exponential of a 3x3
+    system with the eigenvalues 0, 32/9 and -32/9 spent twenty of its
+    twenty-three seconds so)."""
+    rewritten = e.rewrite(Cos)
+    if rewritten.has(I):
+        return simplify(rewritten)
+    return rewritten if _size(rewritten) <= _size(e) else e
+
+
+def _size(e: Expr) -> int:
+    counted = count_ops(e, visual=False)
+    return counted.p if isinstance(counted, Integer) else 0
+
+
+def _simplified(e: Expr, constants: Sequence[Symbol]) -> Expr:
+    """``simplify`` on the coefficient of each constant of a component
+    of the solution, linear in them, and on the rest, apart (the
+    simplification of the whole sum grows faster than its size: the
+    components of a 3x3 system whose eigenvalues are radicals in a
+    parameter took seven seconds each); ``simplify`` on the whole when
+    ``e`` is not linear in the constants."""
+    present = [c for c in constants if e.has(c)]
+    if not present:
+        return _tidied(e)
+    zero: dict[Basic, Basic] = {c: Integer(0) for c in present}
+    coefficients = [e.diff(c) for c in present]
+    if any(coefficient.has(*present) for coefficient in coefficients):
+        return _tidied(e)
+    rest = _replaced(e, zero)
+    return add(*[mul(c, _tidied(coefficient)) for c, coefficient in zip(present, coefficients)], _tidied(rest))
+
+
+#: the size (``count_ops``) of a part of a component of the solution from
+#: which ``simplify`` is not called on it
+_SIMPLIFY_SIZE: Final = 150
+
+
+def _tidied(e: Expr) -> Expr:
+    """``simplify`` on ``e``, or, from the size :data:`_SIMPLIFY_SIZE` on,
+    the common factors of its terms taken out over a common denominator
+    (the parts of a 3x3 system whose eigenvalues are radicals of a
+    quartic in a parameter were 230 operations long, and ``simplify``
+    spent three seconds on each to shorten them less than
+    ``factor_terms`` did in a twentieth of a second)."""
+    size = _size(e)
+    if size < _SIMPLIFY_SIZE:
+        return simplify(e)
+    shorter = factor_terms(together(e))
+    return shorter if _size(shorter) < size else e
 
 
 def _constants(count: int, taken: set[Basic]) -> list[Symbol]:
@@ -567,7 +624,7 @@ def dsolve_dae(A: ExprMatrix, B: ExprMatrix, f: Optional[ExprMatrix], x: Symbol)
         Phi_inv = _real_exponential(-M, x)
         particular = Phi_inv * h
         integrals = ExprMatrix.column([_integrate(e, x) for e in particular.entries])
-        z1 = (Phi * (ExprMatrix.column(constants) + integrals)).applyfunc(simplify)
+        z1 = (Phi * (ExprMatrix.column(constants) + integrals)).applyfunc(lambda e: _simplified(e, constants))
     # nilpotent part: z2 = sum_i (-Q N)**i Q g2**(i)
     m = n - r
     z2 = ExprMatrix.zeros(m, 1)
@@ -581,7 +638,7 @@ def dsolve_dae(A: ExprMatrix, B: ExprMatrix, f: Optional[ExprMatrix], x: Symbol)
             derivative = derivative.diff(x)
         z2 = z2.applyfunc(simplify)
     z = _vstack(z1, z2)
-    y = (T * z).applyfunc(simplify)
+    y = (T * z).applyfunc(lambda e: _simplified(e, constants))
     return DAESolution(_parameter_cases(A, B, f, x, y, constants), constants, k)
 
 

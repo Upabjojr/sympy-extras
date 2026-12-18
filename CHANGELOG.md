@@ -884,6 +884,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `integrals.definite.definite_integral`: rational functions times
+  `exp(I*k*x)`, `cos(k*x)` or `sin(k*x)` over the real line are given to
+  the residues before the line is cut at 0, and the antiderivatives with
+  complex logarithms no longer raise on the comparison of `x + I`:
+  `exp(I*x)/(x**2 + 1)**2` (`pi/e`), `x*exp(2*I*x)/(x**2 + 4)**2`,
+  `(x + I)*exp(I*x)/(x**2 + 1)**3` are evaluated in a fraction of a second
+  (they stayed unevaluated, or took 20 s). Rational functions whose
+  coefficients are numbers, not all real, over a finite range are
+  evaluated by the new `integrals.residues.finite_rational_integral` (and
+  its face in `integrals.residues_sympy`)
+  (partial fractions at the poles, `log((b - r)/(a - r))` for a pole `r`
+  off the real line, continuous along the path; `CRootOf` of the norm
+  over the rationals when the radicals are cube roots of complex
+  numbers): `1/(x - I)` over `(0, 1)` is `log(2)/2 + I*pi/4`,
+  `1/((x - 2)*(x - I))` and `(x + I)/(x**2 + x + 1 + I)` are found where
+  they stayed unevaluated after 15-23 s, and such an integral whose poles
+  cannot be had (`1/(x**13 + x + I)`) or which diverges at a real pole
+  comes back unevaluated at once. The final tidying leaves constants in
+  logarithms at `CRootOf` numbers alone, and does not look for the real
+  form of a constant whose imaginary part is not zero.
+- `solvers.dae.dsolve_dae`: faster. The exponential of the regular part
+  is no longer simplified back from hyperbolic functions (the shorter of
+  the two forms is kept; complex exponentials are simplified as before),
+  and the components of the solution are simplified one coefficient of a
+  constant at a time, the large parts (150 operations and more) only by
+  `factor_terms` over a common denominator: a 3x3 system with a singular
+  `A` and the eigenvalues `0, +-32/9` took 23 s and takes 1 s, its
+  parametric form with eigenvalues in radicals of a quartic took 127 s
+  and gets its cases `a = -1/2` and `a = 1` in about 12 s. The solutions
+  are the same functions, written with the constants collected.
 - `solvers.linear_systems.dsolve_system`, `solvers.dae.dsolve_dae` and
   `solvers.dae.matrix_exponential`: the isolated values of the parameters
   where the generic answer is undefined or no longer general get

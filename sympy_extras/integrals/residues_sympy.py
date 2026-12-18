@@ -48,7 +48,8 @@ from .conditions import ConditionalValue as CoreConditionalValue
 from .conditions_sympy import ConditionalValue
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
-           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral']
+           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral',
+           'finite_rational_integral']
 
 
 def _core_symbol(s: Basic) -> CoreSymbol:
@@ -195,6 +196,24 @@ def fourier_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     """
     return _conditional(native.fourier_integral(core_expr(as_expr(f)), _core_symbol(x),
                                                 core_assumptions(assumptions), half))
+
+
+def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                             assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """:func:`sympy_extras.integrals.residues.finite_rational_integral` on
+    SymPy objects: ``Integral(R(x), (x, a, b))`` for a rational function
+    with numbers, not all real, for coefficients over a finite range, by
+    its partial fractions at the poles.
+
+    >>> from sympy import symbols, I
+    >>> from sympy_extras.integrals.residues_sympy import finite_rational_integral
+    >>> x = symbols('x')
+    >>> finite_rational_integral(1/(x - I)**2, x, 0, 1)
+    ConditionalValue(-1/2 + I/2)
+    """
+    return _conditional(native.finite_rational_integral(core_expr(as_expr(f)), _core_symbol(x),
+                                                        core_expr(as_expr(a)), core_expr(as_expr(b)),
+                                                        core_assumptions(assumptions)))
 
 
 def keyhole_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None) -> Optional[ConditionalValue]:

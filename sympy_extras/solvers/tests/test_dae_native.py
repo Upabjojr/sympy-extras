@@ -155,3 +155,32 @@ def test_dsolve_dae_at_the_special_values_of_a_parameter() -> None:
         assert not at.has(Piecewise)
         assert check_dae(ExprMatrix.eye(2), -M.subs(a, value), f, at, x)
     assert simplify(y[0, 0].subs(a, 1) - (C2*(exp(x) - 1) + (C1 + x)*exp(x))) == 0
+
+
+def test_dsolve_dae_spends_no_time_on_hyperbolic_round_trips() -> None:
+    # the bug: the exponential of the regular part was rewritten in sinh and
+    # cosh and simplified back to exponentials, about 2.5 s per entry: this
+    # 3x3 system with a singular A (eigenvalues 0, 32/9, -32/9 in the
+    # regular part) took 23 s; and the components of its parametric form,
+    # whose eigenvalues are radicals of a quartic in a, were simplified
+    # whole, 127 s, so that its cases a = -1/2 and a = 1 were never reached
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import Rational
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    A = E([[1, 1, 0], [0, 1, 0], [1, 2, 0]])
+    B = E([[-a - 1, 2, -3], [a - 5, 6 - 2*a, 4*a - 6], [2*a - 1, 1 - 2*a, 4*a]])
+    at = B.applyfunc(lambda e: e.subs(a, Rational(-1, 2)))
+    started = clock()
+    result = dsolve_dae(A, at, None, x)
+    assert clock() - started < 10
+    assert len(result.constants) == 2 and check_dae(A, at, None, result.solution, x)
+    started = clock()
+    result = dsolve_dae(A, B, None, x)
+    assert clock() - started < 90
+    y = result.solution
+    assert all(isinstance(e, Piecewise) for e in y.entries)
+    for value in (Rational(-1, 2), Integer(1), Integer(2)):
+        B_at = B.applyfunc(lambda e: e.subs(a, value))
+        y_at = y.applyfunc(lambda e: e.subs(a, value))
+        assert not y_at.has(Piecewise)
+        assert check_dae(A, B_at, None, y_at, x)

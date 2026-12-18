@@ -333,3 +333,80 @@ def test_the_face_agrees() -> None:
         native = residue_integral(core_expr(f), x, core_expr(lo), core_expr(hi))
         assert face is not None and native is not None
         assert core_expr(face.value) == native.value
+
+
+def _mpmath_value(f: Expr, lo: Expr, hi: Expr, cuts: tuple[float, ...] = ()) -> complex:
+    """The quadrature of the rational function ``f`` over ``(lo, hi)`` by
+    mpmath at 30 digits, its coefficients evaluated once."""
+    fraction = rational_function(f, x)
+    assert fraction is not None
+    with mpmath.workdps(30):
+        top = [mpmath.mpc(_number(c)) for c in fraction.numerator.all_coeffs()]
+        bottom = [mpmath.mpc(_number(c)) for c in fraction.denominator.all_coeffs()]
+        points = [mpmath.mpf(_number(lo).real)] + [mpmath.mpf(c) for c in cuts] + [mpmath.mpf(_number(hi).real)]
+        return complex(mpmath.quad(lambda t: mpmath.polyval(top, t) / mpmath.polyval(bottom, t), points))
+
+
+def test_fourier_integrals_at_repeated_poles_through_definite() -> None:
+    # the bug: exp(I*x)/(x**2 + 1)**2 over the real line stayed unevaluated
+    # (pi/e): the halves of the line, tried before the residues, raised a
+    # comparison of the non-real x + I in the singularities of the
+    # antiderivative log(x + I), which took the residues down with them
+    from sympy_extras.integrals.definite import definite_integral
+    expected = {exp(I * x) / (x**2 + 1)**2: 1.1557273497909217,
+                exp(-I * x) / (x**2 + 1)**2: 1.1557273497909217,
+                x * exp(2 * I * x) / (x**2 + 4)**2: 0.02877013828932540j,
+                (x + I) * exp(I * x) / (x**2 + 1)**3: 1.3001932685147920j,
+                cos(2 * x) / ((x - 2 * I)**2 * (x + I)**2): 0.14302477279001100}
+    for f, value in expected.items():
+        started = clock()
+        found = definite_integral(f, (x, -oo, oo))
+        assert not is_unevaluated(found), f
+        assert abs(_number(found) - value) < 1e-14, f
+        assert clock() - started < 20, f
+
+
+def test_finite_rational_integral_with_complex_coefficients() -> None:
+    # the bug: rational functions with coefficients which are not all real
+    # over finite ranges stayed unevaluated, after ~20 s: 1/(x - I) over (0, 1)
+    # is log(2)/2 + I*pi/4; the values against mpmath's quadrature
+    from sympy_extras.integrals.residues import finite_rational_integral
+    one = Integer(1)
+    assert _same(_value(finite_rational_integral(1 / (x - I), x, S.Zero, one)), log(2) / 2 + I * pi / 4)
+    assert _same(_value(finite_rational_integral(1 / (x - I)**2, x, S.Zero, one)), (I - 1) / 2)
+    cases = [(1 / (x**2 + I), S.Zero, one, ()), ((x + I) / (x**2 + x + 1 + I), S.Zero, one, ()),
+             (1 / ((x - 2) * (x - I)), S.Zero, one, ()), (1 / ((x + 3)**2 * (x - I)), -one, one, ()),
+             (x**3 / (x - I), S.Zero, Integer(2), ()), ((x**4 + I * x) / (x**2 + 1 + I), -one, one, ()),
+             ((x - 2 * I) / (x - I)**3, S.Zero, one, ()), (1 / (x - I), one, S.Zero, ()),
+             (1 / (x - I), Integer(-2), sqrt(2), ()), (1 / (x**2 - 2 * I * x - 2), Integer(-3), Integer(3), ()),
+             (1 / (x - 1 - I / 1000), S.Zero, Integer(2), (1.0,)), (1 / (x**3 + I), Integer(-2), Integer(3), ()),
+             # roots in CRootOf of the norm (Cardano's were thousands of operations)
+             (1 / (x**3 + x + I), S.Zero, one, ()), (1 / (x**4 + 2 * I * x + 1), S.Zero, one, ())]
+    for f, lo, hi, cuts in cases:
+        found = finite_rational_integral(f, x, lo, hi)
+        assert found is not None, f
+        expected = _mpmath_value(f, lo, hi, cuts) if _number(lo).real < _number(hi).real \
+            else -_mpmath_value(f, hi, lo, cuts)
+        assert abs(_number(found.value) - expected) < 1e-15 * max(1.0, abs(expected)), f
+    # a real pole on the range, real coefficients, parameters: not this method
+    assert finite_rational_integral(1 / ((x - Rational(1, 2)) * (x - I)), x, S.Zero, one) is None
+    assert finite_rational_integral(1 / (x**2 + 1), x, S.Zero, one) is None
+    assert finite_rational_integral(1 / (x - c * I), x, S.Zero, one) is None
+
+
+def test_complex_rational_functions_over_finite_ranges_are_fast() -> None:
+    # the bug: these spent ~20 s of the other methods before coming back
+    # unevaluated, or (the first) with a value; where the poles cannot be
+    # had, the answer is now quickly the unevaluated integral
+    from sympy_extras.integrals.definite import definite_integral
+    for f, value in [(1 / (x - I), 0.34657359027997264 + 0.7853981633974483j),
+                     (1 / ((x - 2) * (x - I)), -0.25880867565647804 - 0.52210341952696311j),
+                     (1 / (x**4 + 2 * I * x + 1), 0.56446336931858400 - 0.35554185841538800j)]:
+        started = clock()
+        found = definite_integral(f, (x, 0, 1))
+        assert abs(_number(found) - value) < 1e-14, f
+        assert clock() - started < 15, f
+    for f in [1 / (x**13 + x + I), 1 / ((x - Rational(1, 2)) * (x - I))]:
+        started = clock()
+        assert is_unevaluated(definite_integral(f, (x, 0, 1)))
+        assert clock() - started < 10, f

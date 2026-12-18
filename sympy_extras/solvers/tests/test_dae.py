@@ -63,7 +63,10 @@ def test_dsolve_dae_mixed() -> None:
     assert result.index == 1 and len(result.constants) == 2
     assert check_dae(A, B, f, result.solution, x)
     y = result.solution
-    assert simplify(y[2] - y[0] - y[1]) == 0
+    # (the third component comes in exponentials, the others in hyperbolic
+    # functions, since the coefficients of the constants are simplified
+    # apart: SymPy's simplify needs them in one form)
+    assert simplify((y[2] - y[0] - y[1]).rewrite(exp)) == 0
     # homogeneous: y1' = 0, y1 = y2
     result = dsolve_dae(Matrix([[1, 0], [0, 0]]), Matrix([[0, 0], [1, -1]]), None, x)
     C1 = result.constants[0]

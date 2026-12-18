@@ -86,7 +86,7 @@ from sympy_extras.assumptions.limits import limit
 from sympy_extras.assumptions.solve import solve
 from sympy_extras.core.accumbounds import AccumBounds
 from sympy_extras.core.add import Add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application, count_ops, expand
@@ -578,7 +578,16 @@ def _real_zeros(u: Expr, x: Symbol, facts: list[Boolean]) -> Optional[list[Expr]
         # the zeros of the absolute value are those of its argument (the
         # rational argument stays with the native analysis)
         u = as_expr(u.args[0])
-    if ask(u > 0, facts) is True or ask(u < 0, facts) is True:
+    try:
+        signed = ask(u > 0, facts) is True or ask(u < 0, facts) is True
+    except NonRealComparison:
+        # a target which is not real (x + I, from the antiderivative
+        # log(x + I) of 1/(x + I)) has no sign: its real zeros are the
+        # solver's (the bug: the comparison raised, and the integral of
+        # exp(I*x)/(x**2 + 1)**2 over the real line, whose half-lines
+        # tried this antiderivative, came back unevaluated)
+        signed = False
+    if signed:
         # no zero on the range (exp(2*n*t) - 2*sqrt(2) + 3 for n > 0,
         # where the solver answers a ConditionSet; the absolute value of
         # sin(x)/tan(1) - cos(x) on (0, 1), an unsimplified intersection

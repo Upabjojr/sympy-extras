@@ -57,6 +57,15 @@ under which the contour integral equals the real integral:
    sign of the discriminant between the values of the parameter where a
    zero of the denominator enters the range.
 
+6. **Rational functions with complex coefficients over a finite range**
+   (:func:`finite_rational_integral`): not a contour either, but the
+   same poles and principal parts. With the partial fractions
+   `\\sum_r \\sum_j c_{r,j}/(x - r)^j` the integral over `(a, b)` is a sum of
+   `c_{r,1} \\log((b - r)/(a - r))` and of powers; `x - r` keeps the sign
+   of its imaginary part along the real path when `r` is not real, so
+   the principal logarithm is continuous there and the difference of
+   the two logarithms is the logarithm of the quotient.
+
 The poles are the roots of the denominators (the native
 :func:`~sympy_extras.polys.polyroots.roots`, the irrational constants of
 the coefficients held by placeholders, since the typed polynomials have
@@ -151,7 +160,7 @@ from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.elementary.integers import ceiling, floor
 from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan, atan, cos, sin, tan
-from sympy_extras.polys.complexrootof import all_roots
+from sympy_extras.polys.complexrootof import ComplexRootOf, all_roots
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
@@ -164,7 +173,8 @@ from sympy_extras.simplify.trigsimp import trigsimp
 from .conditions import ConditionalValue, plain_symbols, sample_values, with_symbol_facts
 
 __all__ = ['residue_integral', 'rational_function', 'poles', 'real_line_integral',
-           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral']
+           'fourier_integral', 'keyhole_integral', 'period_integral', 'partial_period_integral',
+           'finite_rational_integral']
 
 #: the trigonometric functions (SymPy's ``TrigonometricFunction``)
 _TRIGONOMETRIC: Final[tuple[type, ...]] = (Sin, Cos, Tan, Cot, Sec, Csc)
@@ -554,8 +564,8 @@ def poles(q: _Polynomial) -> Optional[list[_Pole]]:
 
 def _algebraic_poles(q: _Polynomial) -> Optional[list[_Pole]]:
     """The roots of ``q`` whose coefficients are polynomials with
-    rational coefficients in roots ``b**(p/k)`` of positive rational
-    numbers, as ``CRootOf`` of the irreducible factors of its norm over
+    rational coefficients in ``I`` and in roots ``b**(p/k)`` of positive
+    rational numbers, as ``CRootOf`` of the irreducible factors of its norm over
     the rationals (the resultants with ``y**k - b**p`` for each root
     ``y``, a multiple of ``q``), each kept where ``q`` vanishes at it
     (at 60 digits, a value below ``1e-40`` of the size of the terms; one
@@ -579,18 +589,29 @@ def _algebraic_poles(q: _Polynomial) -> Optional[list[_Pole]]:
                 return None
             if node not in roots_:
                 roots_.append(node)
-    if not roots_:
+    # the imaginary unit as a root of y**2 + 1 (the roots of x**3 + x + I
+    # in radicals are nested cube roots of complex numbers)
+    imaginary = any(c.has(I) for c in q.coefficients)
+    if not roots_ and not imaginary:
         return None
     ys = [_fresh('y') for _ in roots_]
     rule: dict[Basic, Basic] = {node: y for node, y in zip(roots_, ys)}
+    minimal: list[Expr] = []
+    for node, y in zip(roots_, ys):
+        exponent = node.exp
+        assert isinstance(exponent, Rational)
+        minimal.append(y**exponent.q - node.base**exponent.p)
+    if imaginary:
+        unit = _fresh('y')
+        rule[I] = unit
+        ys.append(unit)
+        minimal.append(unit**2 + 1)
     norm = _replace(q.as_expr(), rule)
     if norm.free_symbols - set(ys) - {x}:
         return None
     try:
-        for node, y in zip(roots_, ys):
-            exponent = node.exp
-            assert isinstance(exponent, Rational)
-            norm = resultant(norm, y**exponent.q - node.base**exponent.p, y, x, *[v for v in ys if v != y])
+        for y, relation in zip(ys, minimal):
+            norm = resultant(norm, relation, y, x, *[v for v in ys if v != y])
         if norm.free_symbols - {x}:
             return None
         polynomial = Poly(norm, x)
@@ -2732,6 +2753,176 @@ def _simpler_number(root: Expr) -> Expr:
 
 
 # ---------------------------------------------------------------------------
+# 6.: rational functions with complex coefficients over a finite range
+
+#: the degree of the polynomials of the CRootOf poles beyond which
+#: :func:`finite_rational_integral` gives up
+_MAX_ROOT_DEGREE: Final = 8
+
+
+def _divide(p: _Polynomial, q: _Polynomial) -> tuple[_Polynomial, _Polynomial]:
+    """The quotient and the remainder of ``p`` by ``q`` (long division,
+    the coefficients expanded)."""
+    remainder = list(p.coefficients)
+    quotient: list[Expr] = []
+    lead = q.coefficients[0]
+    n = q.degree()
+    while len(remainder) > n:
+        c = expand(mul(remainder[0], pow(lead, Integer(-1))))
+        quotient.append(c)
+        for i in range(n + 1):
+            remainder[i] = expand(add(remainder[i], mul(Integer(-1), c, q.coefficients[i])))
+        remainder.pop(0)
+    return _Polynomial(quotient, p.x), _Polynomial(remainder, p.x)
+
+
+def _pole_is_real(point: Expr) -> Optional[bool]:
+    """Whether a numerical pole is real: exactly when the core says so,
+    by its reliable value otherwise; ``None`` when undecided."""
+    if point.is_extended_real is True:
+        return True
+    if point.is_extended_real is False:
+        return False
+    z = reliable_complex(point, 30)
+    if z is None or z.imag == 0:
+        return None
+    return False
+
+
+def _light(c: Expr) -> Expr:
+    """A number tidied by ``cancel`` and ``radsimp`` (the denominators
+    rationalised) when that is smaller: ``simplify`` on the whole value
+    spent seconds on sums of a few logarithms."""
+    found = attempt(lambda: radsimp(cancel(c)), _budget(), native=True)
+    if found is None or _is_bad(found) or _size(found) > _size(c):
+        return c
+    return found
+
+
+def _cube_or_higher_root(point: Expr) -> bool:
+    """Whether a root in radicals has a radical of index above 2."""
+    return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q > 2
+               for node in point.atoms(Pow))
+
+
+def _principal_part(fraction: _Fraction, pole: _Pole) -> list[Expr]:
+    """The coefficients ``c_1, ..., c_m`` of ``sum c_j/(x - r)**j``, the
+    principal part of ``fraction`` at the pole ``r`` of multiplicity ``m``:
+    ``c_j`` is the ``(m - j)``-th Taylor coefficient of ``(x - r)**m
+    fraction`` at ``r``."""
+    x = fraction.x
+    m = pole.multiplicity
+    quotient = fraction.denominator.quotient_by_root(pole.point, m)
+    h = mul(fraction.numerator.as_expr(), pow(quotient.as_expr(), Integer(-1)))
+    found: list[Expr] = []
+    for k in range(m):
+        found.append(mul(_replace(h, {x: pole.point}), pow(factorial(Integer(k)), Integer(-1))))
+        h = h.diff(x)
+    # found[k] is c_{m - k}
+    return list(reversed(found))
+
+
+def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
+                             assumptions: Assumptions = None) -> Optional[ConditionalValue]:
+    """``Integral(R(x), (x, a, b))`` for a rational function ``R`` whose
+    coefficients are numbers, some of them not real, between real
+    numbers ``a`` and ``b``, by its partial fractions at the poles.
+
+    With the principal part ``sum c_j/(x - r)**j`` at each pole ``r``
+    (the Taylor coefficients of ``(x - r)**m R`` at ``r``, as for the
+    residues) and the polynomial part ``S``, the integral is
+
+    .. math::
+
+        \\int_a^b S\\, dx + \\sum_r \\Big( c_1 \\log\\frac{b - r}{a - r} +
+        \\sum_{j \\ge 2} \\frac{c_j}{1 - j} \\big((b - r)^{1 - j} - (a - r)^{1 - j}\\big) \\Big).
+
+    The logarithm is the principal one and is continuous along the path:
+    for a pole off the real axis ``x - r`` keeps the sign of its
+    imaginary part as ``x`` runs over the real segment, so ``log(x - r)``
+    never meets its cut, and ``log(b - r) - log(a - r)``, a difference of
+    arguments in one open half plane, is ``log((b - r)/(a - r))``; for a
+    real pole outside the range the quotient is positive. ``None`` when
+    a real pole lies on the closed range (the integral diverges there or
+    is a principal value), when the poles cannot all be found, or when
+    the integrand is not of this form; the coefficients real, the other
+    methods have the real forms.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols, I, Integer
+    >>> from sympy_extras.integrals.residues import finite_rational_integral
+    >>> x = symbols('x')
+    >>> finite_rational_integral(1/(x - I)**2, x, Integer(0), Integer(1))
+    ConditionalValue(-1/2 + I/2)
+    """
+    e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
+    if e.free_symbols != {x} or lower.free_symbols or upper.free_symbols:
+        return None
+    if lower.is_extended_real is not True or upper.is_extended_real is not True \
+            or lower.is_finite is not True or upper.is_finite is not True:
+        return None
+    fraction = rational_function(e, x)
+    if fraction is None:
+        return None
+    coefficients = fraction.numerator.coefficients + fraction.denominator.coefficients
+    if any(not c.is_number for c in coefficients) or all(c.is_extended_real is True for c in coefficients):
+        return None
+    found = poles(fraction.denominator)
+    if found is not None and any(_cube_or_higher_root(pole.point) for pole in found):
+        # Cardano's roots of complex numbers (those of x**3 + x + I) made
+        # values of thousands of operations: the CRootOf of the norm
+        found = _algebraic_poles(fraction.denominator) or found
+    if found is None or any(isinstance(node, ComplexRootOf) and len(node.coefficients) > _MAX_ROOT_DEGREE + 1
+                            for pole in found for node in pole.point.atoms(ComplexRootOf)):
+        # SymPy's evalf, which its printing calls, spent minutes on the
+        # CRootOf of the norms of degree 12 of x**6 + x + I and of degree
+        # 20 of x**5 + sqrt(3)*x + I
+        return None
+    ends = [reliable_complex(lower, 30), reliable_complex(upper, 30)]
+    if ends[0] is None or ends[1] is None:
+        return None
+    low, high = sorted((ends[0].real, ends[1].real))
+    quotient, remainder = _divide(fraction.numerator, fraction.denominator)
+    proper = _Fraction(remainder, fraction.denominator, x)
+    terms: list[Expr] = []
+    if not quotient.is_zero:
+        n = quotient.degree()
+        for i, c in enumerate(quotient.coefficients):
+            k = Integer(n - i + 1)
+            terms.append(mul(c, pow(k, Integer(-1)), add(pow(upper, k), mul(Integer(-1), pow(lower, k)))))
+    if not remainder.is_zero:
+        for pole in found:
+            real = _pole_is_real(pole.point)
+            if real is None:
+                return None
+            if real:
+                z = reliable_complex(pole.point, 30)
+                # the margin of the reliable values: a pole at an end is
+                # not separated from it
+                if z is None or low - 1e-20 <= z.real <= high + 1e-20:
+                    return None
+            r = pole.point
+            to_upper = add(upper, mul(Integer(-1), r))
+            to_lower = add(lower, mul(Integer(-1), r))
+            for j, raw in enumerate(_principal_part(proper, pole), start=1):
+                c = _light(raw)
+                if c == 0:
+                    continue
+                if j == 1:
+                    terms.append(mul(c, log(_light(mul(to_upper, pow(to_lower, Integer(-1)))))))
+                else:
+                    power = Integer(1 - j)
+                    terms.append(mul(c, pow(power, Integer(-1)),
+                                     add(pow(to_upper, power), mul(Integer(-1), pow(to_lower, power)))))
+    value = _light(add(*terms))
+    if _is_bad(value):
+        return None
+    return ConditionalValue(value)
+
+
+# ---------------------------------------------------------------------------
 # Verification and the entry point
 
 #: the samples of the parameters at which a value placed by sampling is
@@ -2829,8 +3020,10 @@ def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     f : Expr
     x : Symbol
     a, b : Expr
-        The bounds: ``(-oo, oo)``, ``(0, oo)`` or a range of length
-        ``2*pi*k``.
+        The bounds: ``(-oo, oo)``, ``(0, oo)``, a range of length
+        ``2*pi*k``, or a finite range for a rational function with
+        numbers, not all real, for coefficients
+        (:func:`finite_rational_integral`).
     assumptions : Boolean or list of Booleans, optional
         Assumptions on the parameters, used to place the poles.
 
@@ -2844,7 +3037,7 @@ def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols, oo, pi
+    >>> from sympy_extras.core import symbols, oo, pi, I
     >>> from sympy_extras.functions import sin, log
     >>> from sympy_extras.integrals.residues import residue_integral
     >>> x = symbols('x')
@@ -2856,6 +3049,8 @@ def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     ConditionalValue(pi/2)
     >>> residue_integral(1/(x**2 + 1), x, 0, 1) is None
     True
+    >>> residue_integral(1/(x - I)**2, x, 0, 1)
+    ConditionalValue(-1/2 + I/2)
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
     if not e.has(x):
@@ -2874,6 +3069,9 @@ def residue_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         if rest.has(*_TRIGONOMETRIC):
             return None
         return keyhole_integral(rest, x, assumptions)
+    if lower.is_number and upper.is_number and lower.is_finite and upper.is_finite \
+            and rest.is_rational_function(x) is True:
+        return finite_rational_integral(rest, x, lower, upper, assumptions)
     if lower.is_number and upper.is_number and _periods(lower, upper) is not None:
         return period_integral(rest, x, lower, upper, assumptions)
     return None
