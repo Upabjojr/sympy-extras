@@ -4711,6 +4711,67 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Wrong values of sums and products found by a random audit of
+  `concrete.summations.summation`, `concrete.products.product`,
+  `concrete.zeilberger.zeilberger_sum` and `concrete.gosper.gosper_sum`
+  against exact sums of the terms (fractions, at the special values of the
+  parameter and of the upper limit, `n = -3, ..., 6` with Karr's
+  convention) and mpmath's `nsum`/`nprod` at 40 digits for the infinite
+  ones:
+  - the hypergeometric series of a term by the ratio of its consecutive
+    terms ends at a zero of the term, where the later terms need not
+    vanish: `summation((k - 10)/((k - 1)*k*(k + 2)), (k, 2, oo))` was
+    `-76/55` (the terms from 2 to 9) instead of `-4/3`; such a series is no
+    longer used, and a zero which depends on a parameter gets a condition
+    (the sum of `(k*(a - 2) + 5/4)/((a + k)*(k + 2)*(a + k + 1))` from 0
+    was `10/21` at `a = 3/4` instead of 0.2295..., the sum of `(a/2)**k*(a
+    + k*(a - 2) + 2)` from 1 was `5/4` at `a = 1` instead of 1); the series of the tail
+    from `n + 1` gets the condition that it reaches no such zero: the sum
+    of `binomial(n, k)**2/2**k` from 0 to `n - 1` was 104 at `n = -3`, where
+    it is 0; a finite series past the zero of a rising factorial in the
+    denominator, `RisingFactorial(a + 1, k)` at a negative integer `a`, is
+    no longer used there: the sum of `2**k*binomial(n, k)/RisingFactorial(a
+    + 1, k)` from 1 to `n` was `exp(-2) - 1` at `a = -2, n = 1` (by
+    `hyper((-1,), (-1,), -2)`, its equal parameters cancelled) instead of
+    `-2`;
+  - the sum of `a**(-k)` from 0 to `n` was 0 at `a = 0, n = 0` (the
+    parameter substituted first), where it is 1: the cases at a zero base
+    of a power in the limit are also made where the closed form is a
+    number other than the sum;
+  - a closed form undefined at the small ends of the range (the empty sum,
+    and the sums of one or two terms, also Karr's negative ones) gets a
+    case there: the sum of `(-1)**k*binomial(n, k)/(k + 2)` from 0 to
+    `n - 1`, telescoped by its Gosper certificate, was `nan` at `n = 0`;
+    a closed form with `zoo` or `nan` among its terms (the sum of `1/(k*(k
+    - 1))` from 1 to `n` was `zoo - 1/n`, also at the empty sum `n = 0`) is
+    left unevaluated;
+  - a quotient `gamma(u)/gamma(u + m)` of an integer shift `m` is written
+    as a rising factorial: the sum of `binomial(a, k)/2**k` from 2 to `oo`
+    was undefined at every negative integer `a`; divergent series
+    `lerchphi(1, 1, z)` whose coefficients add up to 0 are written
+    `-digamma(z)` (the sum of `1/(k**2 - a**2)` from 1 to `oo` had no
+    value at any `a`);
+  - `product` gets the cases of the isolated values of the parameters
+    (`with_product_special_values`, the new argument `special_values`):
+    the product of `a*k + 1` from 1 to `n`, `a**n*RisingFactorial(1 + 1/a,
+    n)`, is 1 at `a = 0`;
+  - `zeilberger_sum` compares its closed form with the sums below the
+    start of the recurrence and gives it the condition `n >= m` when it is
+    shown wrong at `m - 1`: `zeilberger_sum(binomial(n, k), (k, 0, n))` is
+    `Piecewise((2**n, n >= 0), (Sum(...), True))` for an integer `n` which
+    may be negative (`2**n` for a nonnegative `n`); the sum of
+    `(-1)**k*binomial(n, k)*binomial(n + k, k)` from 0 to `n` was `(-1)**n`
+    at `n = -1`, an empty sum; its closed forms write `gamma(u + n)/gamma(u)`
+    as `RisingFactorial(u, n)`: the sum of
+    `(-1)**k*RisingFactorial(a, k)*binomial(n, k)/factorial(k)` from 1 to `n`
+    was `-1 + gamma(n - a + 1)/(gamma(1 - a)*gamma(n + 1))`, -1 at `a = 1,
+    n = 0`, an empty sum (`gamma(n + 1)/RisingFactorial(a, n + 1)` for the
+    sum of `(-1)**k*binomial(n, k)/(k + a)`, formerly
+    `gamma(a)*gamma(n + 1)/gamma(a + n + 1)`), and they get the cases at
+    the zero of the base of a power in `n` (the sum of
+    `k*(-a)**k*binomial(n, k)` from 0 to `n`, `(-1)**n*a*n*(a - 1)**(n -
+    1)`, was undefined at `a = 1, n = 0`).
+
 - Wrong values of integrals found by a random audit of
   `integrals.definite.definite_integral` and
   `integrals.indefinite.indefinite_integral` against mpmath (quadrature at

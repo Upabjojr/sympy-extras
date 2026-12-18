@@ -15,7 +15,7 @@ from sympy_extras.interop import to_sympy
 from sympy_extras.simplify.gammasimp import combsimp
 from sympy_extras.simplify.simplify import simplify
 
-n, k = Symbol('n', integer=True), Symbol('k', integer=True)
+n, k = Symbol('n', integer=True, nonnegative=True), Symbol('k', integer=True)
 x = Symbol('x')
 ZERO = Integer(0)
 
@@ -174,10 +174,11 @@ def test_hypergeometric_right_hand_side_with_factorials() -> None:
 def test_parametric_leading_coefficient() -> None:
     # SymPy's real_roots, which found the integer zeros of the leading
     # coefficient of the recurrence, raised NotImplementedError over
-    # ZZ[a]; the sums are Beta(a, n + 1) and binomial(2n, n + a)
+    # ZZ[a]; the sums are Beta(a, n + 1) (as a rising factorial, defined at a = -5 where the sum is) and
+    # binomial(2n, n + a)
     from sympy_extras.core import Rational
     a = Symbol('a')
-    for term, expected in [((-1)**k*binomial(n, k)/(k + a), 'gamma(a)*gamma(n + 1)/gamma(a + n + 1)'),
+    for term, expected in [((-1)**k*binomial(n, k)/(k + a), 'gamma(n + 1)/RisingFactorial(a, n + 1)'),
                            (binomial(n, k)*binomial(n, k + a), 'gamma(2*n + 1)/(gamma(-a + n + 1)*gamma(a + n + 1))')]:
         value = zeilberger_sum(term, (k, 0, n), n)
         assert str(value) == expected
@@ -194,3 +195,50 @@ def test_sympy_face() -> None:
     assert sympy_sum(sympy.binomial(ns, ks)**2, (ks, 0, ns)) == sympy.binomial(2*ns, ns)
     assert isinstance(sympy_sum(sympy.factorial(ks), (ks, 0, ns)), sympy.Eq)
     assert str(sympy_wz(sympy.binomial(ns, ks), 2**ns, ns, ks)) == 'k/(2*(k - n - 1))'
+
+
+def test_closed_form_below_the_start_of_the_recurrence() -> None:
+    # the bug: the sum of (-1)**k*binomial(n, k)*binomial(n + k, k) from 0 to n was (-1)**n, also at n = -1, where
+    # the sum is empty (0); that of a**k*k*binomial(n, k) from 0 to n + 1 was a*n*(a + 1)**(n - 1), -2*a/(a + 1)**3
+    # at n = -2, where it is empty too
+    m, a = Symbol('m', integer=True), Symbol('a')
+    for term, high in (((-1)**k*binomial(m, k)*binomial(m + k, k), m), (a**k*k*binomial(m, k), m + 1),
+                       (binomial(m, k), m)):
+        value = _ex(zeilberger_sum(term, (k, 0, high), m))
+        assert isinstance(value, Piecewise), value
+        for v in range(-4, 5):
+            at = value.subs({m: Integer(v), a: Integer(3)})
+            direct = Sum(term.subs({m: Integer(v), a: Integer(3)}), (k, Integer(0), high.subs(m, Integer(v)))).doit()
+            assert at.doit() == direct, (term, v, at)
+
+
+def test_closed_form_with_gamma_functions_at_a_parameter_value() -> None:
+    # the bug: the sum of (-1)**k*RisingFactorial(a, k)*binomial(n, k)/factorial(k) from 1 to n was
+    # -1 + gamma(n - a + 1)/(gamma(1 - a)*gamma(n + 1)), which is -1 at a = 1, n = 0 (the parameter substituted
+    # first), where the sum is empty; RisingFactorial(1 - a, n) is 1 there
+    from sympy_extras.core import Integer, Rational, add
+    from sympy_extras.functions import rf, factorial
+    a = Symbol('a')
+    term = (-1)**k*rf(a, k)*binomial(n, k)/factorial(k)
+    found = zeilberger_sum(term, (k, 1, n), n=n)
+    assert found is not None
+    for value in (Integer(1), Integer(2), Integer(-1), Integer(0), Rational(1, 2)):
+        for last in range(4):
+            direct = add(*[term.subs({a: value, n: Integer(last)}).subs(k, Integer(j)) for j in range(1, last + 1)])
+            assert found.subs(a, value).subs(n, Integer(last)) == direct, (value, last)
+
+
+def test_closed_form_at_the_zero_of_the_base_of_a_power() -> None:
+    # the bug: the sum of k*(-a)**k*binomial(n, k) from 0 to n was (-1)**n*a*n*(a - 1)**(n - 1), undefined at
+    # a = 1, n = 0, where the sum is empty
+    from sympy_extras.core import Integer
+    a = Symbol('a')
+    m = Symbol('m', integer=True)
+    term = k*(-a)**k*binomial(m, k)
+    found = zeilberger_sum(term, (k, 0, m), n=m)
+    assert found is not None
+    for value in (Integer(1), Integer(0), Integer(2)):
+        for last in range(4):
+            direct = add(*[term.subs({a: value, m: Integer(last)}).subs(k, Integer(j)) for j in range(last + 1)])
+            assert found.subs(a, value).subs(m, Integer(last)) == direct, (value, last)
+            assert found.subs(m, Integer(last)).subs(a, value) == direct, (value, last)
