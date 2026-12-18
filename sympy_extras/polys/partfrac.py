@@ -17,17 +17,28 @@ factored.
 >>> apart(1/((x - a)*(x + 1)), x)
 -1/((a + 1)*(x + 1)) + 1/((-a + x)*(a + 1))
 
+Coefficients which are algebraic numbers (``I``, ``sqrt(2)``), and the
+option ``extension`` (``True`` or the algebraic numbers to adjoin;
+``gaussian=True`` adjoins ``I``), take the decomposition over the number
+field they generate, the denominator split into its irreducible factors
+over it (:func:`~sympy_extras.polys.numberfieldpolys.ext_apart`):
+
+>>> from sympy_extras.core import I, sqrt
+>>> apart(1/(x**2 + 1), x, extension=I), apart(1/(x**2 - 2), x, extension=sqrt(2))
+(I/(2*(x + I)) - I/(2*(x - I)), -sqrt(2)/(4*(x + sqrt(2))) + sqrt(2)/(4*(x - sqrt(2))))
+
 Not ported yet: ``full=True`` (Bronstein's algorithm with ``RootSum``),
-algebraic coefficients (``extension=True``: ``sqrt(2)`` in the
-coefficients), divisors whose leading coefficient depends on the
-parameters (SymPy's fraction field ``ZZ(a)``), noncommutative factors.
+algebraic coefficients together with parameters (``1/(x - I*a)``),
+divisors whose leading coefficient depends on the parameters (SymPy's
+fraction field ``ZZ(a)``), noncommutative factors.
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/polys/partfrac.py (apart, apart_undetermined_coeffs) (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
 # Changes: typed; the linear system solved by Gauss-Jordan elimination
-# with cancel instead of solve; the cases listed above not ported.
+# with cancel instead of solve; algebraic coefficients through
+# numberfieldpolys.ext_apart; the cases listed above not ported.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
@@ -39,8 +50,8 @@ from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Integer, Number
 from sympy_extras.core.power import pow
 
-from .polyerrors import CoercionFailed
-from .polytools import Poly, _common_gens, cancel, factor
+from .polyerrors import CoercionFailed, PolynomialError
+from .polytools import Extension, Poly, _common_gens, _extension_option, cancel, factor
 
 __all__ = ['apart']
 
@@ -96,10 +107,32 @@ def _undetermined_coefficients(P: Poly, Q: Poly) -> Expr:
     return result
 
 
+def _ext_apart(e: Expr, x: Optional[ExprLike], atoms: list[Expr]) -> Optional[Expr]:
+    """The decomposition over the number field of ``atoms`` and of the
+    algebraic coefficients
+    (:func:`~sympy_extras.polys.numberfieldpolys.ext_apart`); ``None`` when
+    there is no algebraic number, a coefficient is not one, or ``x`` is
+    not given and ``e`` has several symbols."""
+    from .numberfieldpolys import ext_apart
+    if x is not None:
+        variable = to_expr(x)
+    else:
+        symbols = sorted(e.free_symbols, key=str)
+        if len(symbols) != 1:
+            return None
+        variable = symbols[0]
+    try:
+        return ext_apart(e, variable, atoms)
+    except (CoercionFailed, PolynomialError):
+        return None
+
+
 # PORTED FROM SYMPY: sympy/polys/partfrac.py:apart
-def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False) -> Expr:
+def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extension: Extension = None,
+          gaussian: bool = False) -> Expr:
     """The partial fraction decomposition of ``f`` in ``x`` (the only
-    generator when ``x`` is not given)."""
+    generator when ``x`` is not given); over the number field of
+    ``extension`` and of the algebraic coefficients when there are some."""
     e = to_expr(f)
     if not e.args:
         return e
@@ -107,16 +140,30 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False) -> Expr
         raise NotImplementedError('the full partial fraction decomposition (RootSum) is not ported yet')
     if e.is_commutative is False:
         raise NotImplementedError('apart of noncommutative expressions is not ported yet')
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None:
+        found = _ext_apart(e, x, atoms)
+        if found is not None:
+            return found
     numer, denom = e.as_numer_denom()
     gens = (to_expr(x),) if x is not None else _common_gens(numer, denom)
     if x is None and any(g.is_number for g in gens):
-        raise CoercionFailed('algebraic coefficients (extension=True) are not ported yet')
+        found = _ext_apart(e, x, [])
+        if found is None:
+            raise CoercionFailed('algebraic coefficients with parameters are not ported yet')
+        return found
     if len(gens) > 1:
         cancelled = cancel(e)
         if cancelled != e:
             return apart(cancelled, x, full)
         raise NotImplementedError('multivariate partial fraction decomposition')
-    common, P, Q = Poly(numer, *gens).cancel(Poly(denom, *gens))
+    try:
+        common, P, Q = Poly(numer, *gens).cancel(Poly(denom, *gens))
+    except CoercionFailed:
+        found = _ext_apart(e, x, [])
+        if found is None:
+            raise
+        return found
     polynomial, P = P.div(Q)
     if Q.degree() <= 1:
         partial = mul(P.as_expr(), pow(Q.as_expr(), Integer(-1)))

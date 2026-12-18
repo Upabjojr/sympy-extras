@@ -10,6 +10,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `polys.polytools`, `polys.partfrac`, `polys.polyroots`: **algebraic
+  coefficients** (SymPy's `ZZ_I`, `QQ_I`, `QQ<alpha>` and the algebraic
+  part of `EX`) through the new native module `polys.numberfieldpolys`,
+  which builds the number field of `I` and the radicals of rationals in the
+  coefficients (a primitive element for several of them):
+  `gcd(x**2 + 1, x - I)` is `x - I`, `lcm`, `resultant(x**2 + 1, x - I*a,
+  x)` is `1 - a**2`, `apart(1/((x - I)*(x + 2)), x)` and
+  `roots(x**2 - 2*I*x - 1)` (`{I: 2}`) give results where they raised
+  `CoercionFailed ... not ported yet`; `roots(x**2 - 2*sqrt(2)*x + 2, x)`
+  and `roots(pi*x - 1, x)` (explicit generator, SymPy's `EX`) too;
+  `roots` answers only when it finds every root (factors of degree one or
+  two over the number field, binomials, SymPy's `EX` formulas), and keeps
+  the `CoercionFailed` otherwise (cubic and quartic factors). The
+  option `extension` (`True`, an algebraic number or a list; `gaussian=True`
+  for `I`) is accepted by `gcd`, `lcm`, `cancel`, `factor`, `factor_list`
+  and `apart`: `factor(x**2 + 1, extension=I)` is `(x - I)*(x + I)`,
+  `apart(1/(x**2 - 2), x, extension=sqrt(2))` splits the denominator,
+  `cancel((x**2 - 2)/(x - sqrt(2)), extension=True)` is `x + sqrt(2)`.
+  Without the option `sqrt(2)` stays a generator, as in SymPy
+  (`gcd(x**2 - 2, x - sqrt(2))` is `1`). Over a number field the gcd is
+  monic; over `ZZ_I` it keeps SymPy's content and canonical unit.
+
 - `integrals.definite.definite_integral`: **rational integrands with
   radicals in the coefficients and repeated poles** whose roots in
   radicals are unwieldy: the multiplicity of each root of the norm is the
@@ -4580,6 +4602,13 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `assumptions.refine.refine` raised `ValueError: The argument '_z**(1/3)'
+  is not comparable` from `Max` when an assumption such as
+  `Max(z**(1/3), 1) > z` was rewritten with the negative dummy of `z`
+  (`z < -3/4` makes `z**(1/3)` non-real): such a conjunct is now dropped
+  from the predicates, and an expression which does not evaluate with the
+  dummies is returned as it is.
 
 - `solvers.isolation.TranscendentalRoot`: its variable is bound under
   `xreplace` too, as under `subs`: a value for it leaves the root alone and

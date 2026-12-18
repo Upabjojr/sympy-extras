@@ -33,7 +33,12 @@ domains ``EX`` (coefficients like ``exp(y)`` with explicit generators),
 multivariate polynomials (over ``ZZ[a]`` only when the leading
 coefficient of the divisor is a number, over ``ZZ(a)`` not at all);
 ``monic`` over ``ZZ[a]`` with a numerical leading coefficient stays in
-``QQ[a]`` (SymPy goes to ``ZZ(a)``). ``cancel``, ``factor`` and ``invert`` of expressions which need such a
+``QQ[a]`` (SymPy goes to ``ZZ(a)``). The functions ``gcd``, ``lcm`` and
+``resultant`` of expressions with algebraic coefficients (``I``;
+``sqrt(2)`` with explicit generators), and ``gcd``, ``lcm``, ``cancel``,
+``factor`` and ``factor_list`` with the option ``extension``, compute over
+the number field of :mod:`~sympy_extras.polys.numberfieldpolys`.
+``cancel``, ``factor`` and ``invert`` of expressions which need such a
 domain are computed natively all the same: ``cancel`` over ``CC`` (the gcd
 over the exact ``QQ_I``, as SymPy's inexact domains do), over ``EX``
 (numbers such as ``zoo`` among the coefficients) and with generators over
@@ -124,6 +129,10 @@ __all__ = ['Poly', 'poly', 'degree', 'LC', 'gcd', 'lcm', 'gcd_list', 'lcm_list',
            'cancel_fraction', 'factor', 'factor_list_fraction', 'sqf', 'sqf_list_fraction']
 
 PolyLike = Union['Poly', ExprLike]
+#: the option ``extension`` of SymPy's polynomial functions: ``True`` (the
+#: algebraic numbers of the coefficients), an algebraic number or several
+#: (:mod:`~sympy_extras.polys.numberfieldpolys`)
+Extension = Union[None, bool, ExprLike, Sequence[ExprLike]]
 
 # ---------------------------------------------------------------------
 # the generators
@@ -1755,10 +1764,91 @@ def _numbers_only(f: PolyLike, g: PolyLike, gens: Sequence[ExprLike]) -> Optiona
     return ef, eg
 
 
-def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
+def _extension_option(extension: Extension, gaussian: bool) -> Optional[list[Expr]]:
+    """The algebraic atoms of the options ``extension`` and ``gaussian``
+    (``None`` when neither asks for an extension: the domain is then
+    constructed from the coefficients); ``OptionError`` for an extension
+    which is not built from ``I`` and radicals of rational numbers."""
+    from .numberfieldpolys import extension_atoms
+    if extension is None or extension is False:
+        return [I] if gaussian else None
+    try:
+        atoms = extension_atoms(extension)
+    except (ValueError, TypeError) as error:
+        raise OptionError(str(error)) from None
+    if gaussian and I not in atoms:
+        atoms.append(I)
+    return atoms
+
+
+def _ext_gens(exprs: Sequence[Expr], gens: Sequence[ExprLike]) -> tuple[Expr, ...]:
+    """The generators given followed by the other symbols of the
+    expressions (the parameters of the coefficients, which a number field
+    cannot hold); none when none are given."""
+    if not gens:
+        return ()
+    generators = tuple(to_expr(g) for g in gens)
+    taken: set[Expr] = set()
+    for g in generators:
+        taken |= g.free_symbols
+    others: set[Expr] = set()
+    for e in exprs:
+        others |= {s for s in e.free_symbols if s not in taken}
+    return generators + sort_gens(list(others))
+
+
+def _as_plain(f: PolyLike) -> Expr:
+    return f.as_expr() if isinstance(f, Poly) else to_expr(f)
+
+
+def _gens_of(f: PolyLike, g: PolyLike, gens: Sequence[ExprLike]) -> Sequence[ExprLike]:
+    if gens:
+        return gens
+    if isinstance(f, Poly):
+        return f.gens
+    if isinstance(g, Poly):
+        return g.gens
+    return ()
+
+
+def _ext_gcd_or_lcm(lcm: bool, f: PolyLike, g: PolyLike, gens: Sequence[ExprLike], atoms: Sequence[Expr]
+                    ) -> Optional[Expr]:
+    """The gcd (the lcm) over the number field of ``atoms`` and of the
+    algebraic numbers of the coefficients
+    (:mod:`~sympy_extras.polys.numberfieldpolys`); ``None`` when there is
+    none or a coefficient is not in it."""
+    from .numberfieldpolys import ext_gcd_expr, ext_lcm_expr
+    ef, eg = _as_plain(f), _as_plain(g)
+    generators = _ext_gens([ef, eg], _gens_of(f, g, gens))
+    try:
+        if lcm:
+            return ext_lcm_expr(ef, eg, generators, atoms, True)
+        return ext_gcd_expr(ef, eg, generators, atoms, True)
+    except (CoercionFailed, PolynomialError):
+        return None
+
+
+def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False) -> Expr:
     """The gcd of two polynomial expressions, as an expression (of two
     rationals, the gcd of the numerators over the lcm of the denominators;
-    of other numbers, 1)."""
+    of other numbers, 1).
+
+    Coefficients with ``I`` are taken in ``ZZ_I`` (or ``QQ_I``); other
+    algebraic numbers (``sqrt(2)``) are generators unless ``extension``
+    is given (``True`` or the algebraic numbers to adjoin; ``gaussian``
+    adjoins ``I``) or the generators are: the gcd is then the monic gcd
+    over the number field (:mod:`~sympy_extras.polys.numberfieldpolys`).
+
+    >>> from sympy_extras.core import Symbol, I, sqrt
+    >>> x = Symbol('x')
+    >>> gcd(x**2 + 1, x - I), gcd(x**2 - 2, x - sqrt(2)), gcd(x**2 - 2, x - sqrt(2), extension=True)
+    (x - I, 1, x - sqrt(2))
+    """
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None:
+        found = _ext_gcd_or_lcm(False, f, g, gens, atoms)
+        if found is not None:
+            return found
     numbers = _numbers_only(f, g, gens)
     if numbers is not None:
         na, nb = numbers
@@ -1766,14 +1856,32 @@ def gcd(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
             from math import lcm as integer_lcm
             return number_from_fraction(Fraction(integer_gcd(na.p, nb.p), integer_lcm(na.q, nb.q)))
         return Integer(1)
-    pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
-    return pf.gcd(g).as_expr()
+    try:
+        pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
+        return pf.gcd(g).as_expr()
+    except CoercionFailed:
+        found = _ext_gcd_or_lcm(False, f, g, gens, [])
+        if found is None:
+            raise
+        return found
 
 
-def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
+def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False) -> Expr:
     """The lcm of two polynomial expressions, as an expression (of two
     rationals, the lcm of the numerators over the gcd of the
-    denominators; of other numbers, their product)."""
+    denominators; of other numbers, their product); algebraic
+    coefficients as in :func:`gcd`.
+
+    >>> from sympy_extras.core import Symbol, I
+    >>> x = Symbol('x')
+    >>> lcm(x**2 + 1, x - I), lcm(I*x + 1, x + 2)
+    (x**2 + 1, x**2 + x*(2 - I) - 2*I)
+    """
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None:
+        found = _ext_gcd_or_lcm(True, f, g, gens, atoms)
+        if found is not None:
+            return found
     numbers = _numbers_only(f, g, gens)
     if numbers is not None:
         na, nb = numbers
@@ -1781,8 +1889,14 @@ def lcm(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
             from math import lcm as integer_lcm
             return number_from_fraction(Fraction(integer_lcm(na.p, nb.p), integer_gcd(na.q, nb.q)))
         return mul(na, nb)
-    pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
-    return pf.lcm(g).as_expr()
+    try:
+        pf = _as_poly(f, gens) if gens or isinstance(f, Poly) else Poly(to_expr(f), *_common_gens(f, g))
+        return pf.lcm(g).as_expr()
+    except CoercionFailed:
+        found = _ext_gcd_or_lcm(True, f, g, gens, [])
+        if found is None:
+            raise
+        return found
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:gcd_list (the API; computed by folding gcd)
@@ -1843,7 +1957,25 @@ def _denominators_lcm(f: PolyElement[Fraction]) -> int:
 
 
 def resultant(f: PolyLike, g: PolyLike, *gens: ExprLike) -> Expr:
-    r = _as_poly(f, gens).resultant(g if isinstance(g, Poly) else Poly(g, *(gens or _as_poly(f, gens).gens)))
+    """The resultant in the first generator; algebraic coefficients
+    (``I``, ``sqrt(2)`` with the generators given) over their number
+    field.
+
+    >>> from sympy_extras.core import Symbol, I
+    >>> x, a = Symbol('x'), Symbol('a')
+    >>> resultant(x**2 + 1, x - 2*I), resultant(x**2 + 1, x - I*a, x)
+    (-3, 1 - a**2)
+    """
+    try:
+        r = _as_poly(f, gens).resultant(g if isinstance(g, Poly) else Poly(g, *(gens or _as_poly(f, gens).gens)))
+    except CoercionFailed:
+        from .numberfieldpolys import ext_resultant
+        ef, eg = _as_plain(f), _as_plain(g)
+        generators = _gens_of(f, g, gens) or _common_gens(ef, eg)
+        try:
+            return ext_resultant(ef, eg, _ext_gens([ef, eg], generators), [])
+        except (CoercionFailed, PolynomialError):
+            raise CoercionFailed('the coefficients of %s and %s are not ported yet' % (ef, eg)) from None
     return r.as_expr() if isinstance(r, Poly) else r
 
 
@@ -2563,7 +2695,7 @@ def cancel_fraction(p: ExprLike, q: ExprLike) -> tuple[Expr, Expr]:
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:cancel
-def cancel(f: ExprLike, *gens: Expr) -> Expr:
+def cancel(f: ExprLike, *gens: Expr, extension: Extension = None, gaussian: bool = False) -> Expr:
     """A rational function in lowest terms, ``P/Q`` with ``P`` and ``Q``
     expanded polynomials without common factors, the leading coefficient
     of ``Q`` positive; the generators are every non-numeric factor of the
@@ -2583,12 +2715,28 @@ def cancel(f: ExprLike, *gens: Expr) -> Expr:
     ((-x*y - y)/(x*(y + 1)), (x + y)/y)
 
     Gaussian coefficients are cancelled over ``ZZ_I``, floats over ``RR``
-    and ``CC``, other numbers (``zoo``) over ``EX``.
+    and ``CC``, other numbers (``zoo``) over ``EX``. With ``extension``
+    (``True`` or algebraic numbers; ``gaussian`` for ``I``) the
+    fraction is cancelled over the number field generated by them and the
+    algebraic numbers of the coefficients, the denominator monic:
+
+    >>> from sympy_extras.core import sqrt
+    >>> cancel((x**2 - 2)/(x - sqrt(2))), cancel((x**2 - 2)/(x - sqrt(2)), extension=True)
+    ((x**2 - 2)/(x - sqrt(2)), x + sqrt(2))
     """
     from sympy_extras.simplify.signsimp import signsimp
     e = signsimp(to_expr(f))
     if isinstance(e, Number) or e.is_commutative is False:
         return e
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None:
+        from .numberfieldpolys import ext_cancel
+        from .rationaltools import together
+        numer, denom = together(e).as_numer_denom()
+        try:
+            return ext_cancel(_expanded(numer), _expanded(denom), _ext_gens([numer, denom], gens), atoms)
+        except (CoercionFailed, PolynomialError):
+            pass
     from sympy_extras.functions.elementary.piecewise import Piecewise
     if e.has(Piecewise):
         rebuilt = e._evaluated(tuple(cancel(a, *gens) if isinstance(a, Expr) else a for a in e.args))
@@ -2906,16 +3054,30 @@ def _factor_lists(f: ExprLike, gens: Sequence[ExprLike], method: Method = 'facto
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:factor_list, _generic_factor_list
-def factor_list(f: PolyLike, *gens: ExprLike) -> tuple[Expr, list[tuple[Expr, Expr]]]:
+def factor_list(f: PolyLike, *gens: ExprLike, extension: Extension = None, gaussian: bool = False
+                ) -> tuple[Expr, list[tuple[Expr, Expr]]]:
     """The constant and the irreducible factors with their multiplicities
     of a polynomial expression, sorted as SymPy sorts them; a ``Poly`` is
-    factored over its domain.
+    factored over its domain. With ``extension`` (``True`` or algebraic
+    numbers; ``gaussian`` for ``I``) the factors are the monic irreducible
+    factors over the number field which they and the algebraic numbers of
+    the coefficients generate.
 
-    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.core import Symbol, sqrt
     >>> x, y = Symbol('x'), Symbol('y')
     >>> factor_list(2*x**3*y - 2*x*y**3)
     (2, [(x, 1), (y, 1), (x - y, 1), (x + y, 1)])
+    >>> factor_list(2*x**2 - 4, extension=sqrt(2))
+    (2, [(x - sqrt(2), 1), (x + sqrt(2), 1)])
     """
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None:
+        from .numberfieldpolys import ext_factor_list_expr
+        try:
+            c, ext_factors = ext_factor_list_expr(_expanded(_as_plain(f)), [to_expr(g) for g in gens], atoms)
+            return c, [(g, Integer(k)) for g, k in ext_factors]
+        except CoercionFailed:
+            pass
     if isinstance(f, Poly):
         c, factors = f.factor_list()
         return c, [(g.as_expr(), Integer(k)) for g, k in factors]
@@ -2933,18 +3095,31 @@ def factor_list_fraction(f: ExprLike, *gens: ExprLike) -> tuple[Expr, list[tuple
 
 
 # PORTED FROM SYMPY: sympy/polys/polytools.py:factor, _generic_factor, _symbolic_factor
-def factor(f: ExprLike, *gens: ExprLike, deep: bool = False, fraction: bool = True) -> Expr:
+def factor(f: ExprLike, *gens: ExprLike, deep: bool = False, fraction: bool = True, extension: Extension = None,
+           gaussian: bool = False) -> Expr:
     """The expression as a product of irreducible factors over ``ZZ``/``QQ``
     (rational expressions over a common denominator first, see
     :func:`~sympy_extras.polys.rationaltools.together`); with ``deep`` the
-    subexpressions too.
+    subexpressions too. With ``extension`` (``True`` or algebraic numbers;
+    ``gaussian`` for ``I``) over the number field generated by them and the
+    algebraic numbers of the coefficients.
 
-    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.core import Symbol, I, sqrt
     >>> x, y = Symbol('x'), Symbol('y')
     >>> factor(x**2*y - y**3), factor((x**2 - 1)/(x**2 + 2*x + 1)), factor(x**2 + 1)
     (y*(x - y)*(x + y), (x - 1)/(x + 1), x**2 + 1)
+    >>> factor(x**2 + 1, extension=I), factor(x**2 - 2*y**2, extension=sqrt(2))
+    ((x - I)*(x + I), (x - sqrt(2)*y)*(x + sqrt(2)*y))
     """
     e = to_expr(f)
+    atoms = _extension_option(extension, gaussian)
+    if atoms is not None and not deep and e.is_commutative is not False:
+        from .numberfieldpolys import ext_factor_expr
+        from .rationaltools import together
+        try:
+            return ext_factor_expr(together(e), [to_expr(g) for g in gens], atoms)
+        except (CoercionFailed, PolynomialError):
+            pass
     if deep:
         from sympy_extras.core.traversal import bottom_up
 

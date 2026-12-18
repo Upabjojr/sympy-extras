@@ -42,7 +42,7 @@ from sympy_extras.core.ask import Q
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import count_ops, expand_log
-from sympy_extras.core.logic import Boolean, BooleanAtom, BooleanLike, false, not_, to_boolean, true
+from sympy_extras.core.logic import And, Boolean, BooleanAtom, BooleanLike, and_, false, not_, to_boolean, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, nan, pi
@@ -296,12 +296,21 @@ class _Refiner:
 
     def through(self, expr: Basic, operation: Callable[[Basic], Basic]) -> Basic:
         """Apply an operation to the abstracted expression and substitute
-        the dummies back."""
-        abstracted, back_sub, back_symbols = self.abstract(expr)
+        the dummies back. The expression is returned as it is when it does
+        not evaluate with the dummies (``Max(z**(1/3), 1)`` with ``z`` a
+        negative dummy: ``ValueError``, the maximum of a number which is
+        not real)."""
+        try:
+            abstracted, back_sub, back_symbols = self.abstract(expr)
+        except ValueError:
+            return expr
         result = operation(abstracted)
-        if back_sub:
-            result = result._xreplace_evaluated(back_sub)
-        return result._xreplace_evaluated(back_symbols)
+        try:
+            if back_sub:
+                result = result._xreplace_evaluated(back_sub)
+            return result._xreplace_evaluated(back_symbols)
+        except ValueError:
+            return expr
 
     def core_refine(self, expr: Basic) -> Basic:
         """The core's :func:`~sympy_extras.core.refine.refine` on the
@@ -309,9 +318,9 @@ class _Refiner:
         subexpressions (relations, the conditions of ``Piecewise``) are
         left to the handlers: the predicates are not reliable on them."""
         def operation(e: Basic) -> Basic:
-            predicates = self.facts.predicates._xreplace_evaluated(
-                {s: d for s, d in self._dummies.items() if isinstance(s, Symbol)})
-            return _refine_around_booleans(e, to_boolean(predicates))
+            predicates = _substituted(self.facts.predicates,
+                                      {s: d for s, d in self._dummies.items() if isinstance(s, Symbol)})
+            return _refine_around_booleans(e, predicates)
         return self.through(expr, operation)
 
     # ------------------------------------------------------------------
@@ -621,6 +630,27 @@ class _Refiner:
 
 def _has_boolean(expr: Basic) -> bool:
     return any(isinstance(node, Boolean) for node in preorder_traversal(expr))
+
+
+def _substituted(predicates: Basic, rule: dict[Basic, Basic]) -> Boolean:
+    """The predicates with the dummies of ``rule`` in place of the
+    symbols; a conjunct whose evaluation fails after the substitution
+    (``Max(z**(1/3), 1)`` with ``z`` a negative dummy: ``Max`` of a number
+    which is not real raises ``ValueError``) is dropped, which only
+    weakens the assumptions."""
+    try:
+        return to_boolean(predicates._xreplace_evaluated(rule))
+    except ValueError:
+        pass
+    if not isinstance(predicates, And):
+        return true
+    kept: list[Boolean] = []
+    for conjunct in predicates.args:
+        try:
+            kept.append(to_boolean(conjunct._xreplace_evaluated(rule)))
+        except ValueError:
+            continue
+    return and_(*kept)
 
 
 def _refine_around_booleans(expr: Basic, predicates: Boolean) -> Basic:
