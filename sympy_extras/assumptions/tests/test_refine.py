@@ -412,3 +412,22 @@ def test_refine_with_the_maximum_of_a_power_which_is_not_real() -> None:
     # the expression itself: left as it is
     e = NativeMax(w**third, 1) + w
     assert native_refine(e, w < -1) == e
+
+
+def test_relation_with_the_maximum_of_a_number_which_is_not_real() -> None:
+    # Max(z**(1/3), 1) > z was refined to True under z < -1: the variables
+    # are real, but z**(1/3) is not, the maximum is not defined there
+    from sympy_extras.assumptions.refine import refine as native_refine
+    from sympy_extras.assumptions.ask import ask as native_ask
+    from sympy_extras.core import Symbol as NativeSymbol, Rational as NativeRational, sqrt as native_sqrt
+    from sympy_extras.functions import Max as NativeMax, log as native_log
+    from sympy_extras.core.logic import true as native_true
+    w = NativeSymbol('z')
+    third = NativeRational(1, 3)
+    for statement in [NativeMax(w**third, 1) > w, NativeMax(native_sqrt(w), 1) > w,
+                      NativeMax(native_log(w), 1) > w]:
+        assert native_refine(statement, w < -1) != native_true
+        assert native_ask(statement, w < -1) is not True
+    # where the sides are real the relation is still decided
+    assert native_ask(NativeMax(w, 1) > w - 1, w < -1) is True
+    assert native_ask(native_sqrt(w) < w + 1, w > 0) is True

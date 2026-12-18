@@ -884,6 +884,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Equations over the complex numbers left as a `ConditionSet` now have
+  their exact solutions, in `solvers.solveset.solveset` and
+  `assumptions.solve.solve` (`domain=Complexes`): equations rational in
+  exponentials `exp(c_k*x + d_k)` and powers `b**(c_k*x + d_k)` of numbers
+  whose slopes are rational multiples of one another (`2**x = 5`,
+  `exp(2*x) + 2*exp(x) - 4 = 0`, `4**x - 2**x = 1`, `exp(x/2) + exp(x) = 2`)
+  through the rational equation in `t = exp(c*x)`, each root `r` giving
+  `(log(r) + 2*I*pi*n)/c` for the integers `n`; `log(u) = r` as `u =
+  exp(r)` under `-pi < im(r) <= pi` (`ConditionSet(x, (-pi < im(a)) &
+  (im(a) <= pi), {exp(a)})` for `log(x) = a`, nothing for `log(x) =
+  -I*pi`); Lambert's equations whose denominator is an exponential
+  (`x*exp(-x) = 6`: `-LambertW(-6, n)`). `exp(x) = a` is under `Ne(a, 0)`
+  (it gave `log(a) + 2*I*pi*n` at `a = 0`), and `x*exp(x) = a` has the case
+  `Eq(a, 0)` with the root `0` (it gave `LambertW(0, n)`, `-oo` for `n !=
+  0`).
+- `assumptions.ask`/`refine`: an inequality with roots, logarithms or
+  inverse functions in its sides is decided only when the sides are real
+  by their structure, not because its variables are: `refine(Max(z**(1/3),
+  1) > z, z < -1)` was `True`, where `z**(1/3)` is not real and the maximum
+  is not defined (now unchanged). `Max`/`Min` of real arguments, `LambertW`
+  on `[-1/e, oo)`, `asec`, `acsc`, `acoth`, `asech`, `acsch` on their real
+  domains are known real.
+- `assumptions.solve.solve` of a rational equation over the complex
+  numbers with roots in radicals of degree 3 to 5 checks each root by its
+  residual with 30 digits and compares two roots by their values before
+  simplifying their difference: `-4 - (2*x**5 - 3*x**4 - 5*x**3 +
+  x**2)/(2*x) = 0` took about a minute (the time limit), now under a second,
+  with the same result.
+
 - Wrong solutions of equations found by a random numerical audit of
   `assumptions.solve.solve` and `solvers.solveset.solveset`:
   `solveset` over the complex numbers listed the roots of the numerator of

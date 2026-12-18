@@ -3,7 +3,7 @@
 or hand computations, the elements checked by substitution."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, I, Ne, Rational, Symbol, as_expr, oo, pi, sqrt
+from sympy_extras.core import Basic, Eq, Expr, I, Ne, Rational, Symbol, as_expr, oo, pi, sqrt
 from sympy_extras.functions import cos, exp, log, sin, sinh, tan, zeta
 from sympy_extras.sets import Complexes, ConditionSet, EmptySet, FiniteSet, ImageSet, Interval, Reals
 from sympy_extras.sets.sets import Union, interval
@@ -87,7 +87,10 @@ def test_branches_of_lambert_function_over_the_complex_numbers() -> None:
     equations = [4*x*exp(2*x) + 4*exp(2*x) + 1, x*exp(x) - 1, (3*x - 2)*exp(1 - x/2) + 5,
                  x*exp(x + y) + 2*exp(x) - y, x*exp(x) - a]
     for f in equations:
-        found = solveset(Eq(f, 0), x, Complexes)
+        solved = solveset(Eq(f, 0), x, Complexes)
+        # (where the constant term vanishes the root of the linear factor is the solution: the family is
+        # under Ne(constant, 0), the root under Eq(constant, 0))
+        found = solved.subs({y: 2, a: 3}) if f.has(a) or f.has(y) else solved
         assert isinstance(found, ImageSet), f
         index = found.variables[0]
         image = as_expr(found.image)
@@ -148,3 +151,77 @@ def test_poles_which_together_cancels_are_not_solutions() -> None:
     g = 3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x)
     assert solveset(Eq(g, 0), x, Reals) == EmptySet
     assert solveset(Eq(g, 0), x, Complexes) == FiniteSet(Rational(-1, 2) - I/2, Rational(-1, 2) + I/2)
+
+
+def _members(s: Basic, count: int) -> list[Basic]:
+    """The elements of a union of finite sets and images of the integers,
+    the images at -count..count."""
+    if isinstance(s, FiniteSet):
+        return list(s.elements)
+    if isinstance(s, Union):
+        found: list[Basic] = []
+        for part in s.sets:
+            found.extend(_members(part, count))
+        return found
+    assert isinstance(s, ImageSet)
+    (k,) = s.variables
+    return [s.image.subs(k, m) for m in range(-count, count + 1)]
+
+
+def _check_roots(f: Expr, s: Basic, number: int) -> None:
+    """Every listed member is a root of f, and there are number of them for
+    each value of the integer (the branches)."""
+    found = _members(s, 3)
+    assert len(found) == 7*number if not isinstance(s, FiniteSet) else number
+    for r in found:
+        value = as_expr(f.subs(x, as_expr(r))).evalf(30)
+        assert abs(complex(value)) < 1e-20
+
+
+def test_exponential_equations_over_the_complex_numbers() -> None:
+    # ConditionSet(x, Eq(2**x - 5, 0), Complexes) before: 2**x = exp(x*log(2))
+    found = solveset(Eq(2**x - 5, 0), x, Complexes)
+    _check_roots(2**x - 5, found, 1)
+    # ConditionSet before: a quadratic in exp(x), roots -1 + sqrt(5) and -1 - sqrt(5)
+    f = exp(2*x) + 2*exp(x) - 4
+    _check_roots(f, solveset(Eq(f, 0), x, Complexes), 2)
+    g = 4**x - 2**x - 1
+    _check_roots(g, solveset(Eq(g, 0), x, Complexes), 2)
+    h = exp(x/2) + exp(x) - 2
+    _check_roots(h, solveset(Eq(h, 0), x, Complexes), 2)
+    # exp(x + I) and exp(2*x + 2*I) are one variable and its square
+    k = exp(2*x + 2*I) - 3*exp(x + I) + 2
+    _check_roots(k, solveset(Eq(k, 0), x, Complexes), 2)
+    # exp(x) = a has no solution at a = 0, where log(a) + 2*I*pi*n was given
+    found = solveset(Eq(exp(x), a), x, Complexes)
+    assert isinstance(found, ConditionSet) and found.condition == Ne(a, 0)
+    assert found.subs(a, 0) == EmptySet
+    _check_roots(exp(x) - 3, found.subs(a, 3), 1)
+    assert solveset(Eq(exp(x), 0), x, Complexes) == EmptySet
+
+
+def test_logarithmic_equations_over_the_complex_numbers() -> None:
+    # ConditionSet(x, Eq(log(x), a), Complexes) before: exp(a) where -pi < im(a) <= pi
+    found = solveset(Eq(log(x), a), x, Complexes)
+    assert isinstance(found, ConditionSet)
+    assert found.subs(a, 2) == FiniteSet(exp(2))
+    assert found.subs(a, I*pi) == FiniteSet(-1)
+    assert found.subs(a, -I*pi) == EmptySet
+    assert found.subs(a, 4*I) == EmptySet
+    assert solveset(Eq(log(2*x + 1), 3), x, Complexes) == FiniteSet(exp(3)/2 - Rational(1, 2))
+    assert solveset(Eq(log(x), -I*pi), x, Complexes) == EmptySet
+    real = Symbol('r', real=True)
+    assert solveset(Eq(log(x), real), x, Complexes) == FiniteSet(exp(real))
+
+
+def test_lambert_equation_with_a_negative_exponent() -> None:
+    # ConditionSet before: x*exp(-x) - 6 was brought together as (x - 6*exp(x))/exp(x), and the
+    # denominator exp(x), which does not vanish, stopped the branches of Lambert's function
+    f = x*exp(-x) - 6
+    found = solveset(Eq(f, 0), x, Complexes)
+    assert isinstance(found, ImageSet)
+    _check_roots(f, found, 1)
+    # LambertW(0, n) for x*exp(x) = a at a = 0 before, -oo for n != 0: there the root of x is the solution
+    found = solveset(Eq(x*exp(x), a), x, Complexes)
+    assert found.subs(a, 0) == FiniteSet(0)
+    _check_roots(x*exp(x) - 2, found.subs(a, 2), 1)

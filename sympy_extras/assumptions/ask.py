@@ -36,12 +36,12 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Im, Re
-from sympy_extras.functions.elementary.exponential import Exp, Log
-from sympy_extras.functions.elementary.hyperbolic import Acosh, Asinh, Atanh, Cosh, Sinh, Tanh
+from sympy_extras.functions.elementary.exponential import Exp, LambertW, Log
+from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Sinh, Tanh
 from sympy_extras.functions.elementary.integers import Ceiling, Floor
 from sympy_extras.functions.elementary.miscellaneous import MinMaxBase
 from sympy_extras.functions.elementary.piecewise import Piecewise
-from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Cos, Sin, Tan
+from sympy_extras.functions.elementary.trigonometric import Acos, Acsc, Asec, Asin, Atan, Cos, Sin, Tan
 from sympy_extras.sets.sets import Contains, Reals, Set
 
 from .context import global_assumptions
@@ -172,8 +172,13 @@ def _evaluate_atom(atom: Boolean, facts: Facts) -> Truth:
 def _real_sides(atom: Relational, facts: Facts) -> bool:
     """Whether the sides of an inequality are known to be real: its
     variables (outside ``Abs``, ``re``, ``im``, ...) are, or the sides are
-    by their structure."""
-    if all(s in facts.real or s.is_real for s in _real_variables(atom)):
+    by their structure. Real variables do not make the sides real when
+    they hold a root, a logarithm or an inverse function, which leave the
+    reals for real arguments: ``Max(z**(1/3), 1) > z`` was True under
+    ``z < -1``, where ``z**(1/3)`` is not real and the maximum is not
+    defined."""
+    if (all(s in facts.real or s.is_real for s in _real_variables(atom))
+            and not any(_leaves_the_reals(side) for side in (atom.lhs, atom.rhs))):
         return True
     return all(_realness(side, facts) is True for side in (atom.lhs, atom.rhs))
 
@@ -499,6 +504,14 @@ def _fragile(e: Expr) -> bool:
     return _has_fractional_power(e) or bool(e.atoms(Log, Asin, Acos, Acosh, Atanh))
 
 
+def _leaves_the_reals(e: Expr) -> bool:
+    """Whether ``e`` holds a function which may take a non-real value at
+    real arguments: a power whose exponent is not an integer, a
+    logarithm, an inverse trigonometric or hyperbolic function other than
+    ``atan`` and ``asinh``, ``LambertW``."""
+    return _fragile(e) or bool(e.atoms(Asec, Acsc, Acoth, Asech, Acsch, LambertW))
+
+
 def _realness(e: Expr, facts: Facts) -> Truth:
     """Whether ``e`` is a real number, by the structure of the expression
     and the facts about the signs of its parts.
@@ -566,6 +579,44 @@ def _realness(e: Expr, facts: Facts) -> Truth:
         if argument.is_finite or _realness(argument, facts) is True:
             return True
         return True if _predicate_ask(Q.finite(argument), facts) is True else None
+    if isinstance(e, LambertW) and (len(e.args) == 1 or e.args[1] == 0):
+        argument = as_expr(e.args[0])
+        if _evaluate(argument >= -1/E, facts) is True:
+            return True
+        if _evaluate(argument < -1/E, facts) is True:
+            return False
+        return None
+    if isinstance(e, (Asec, Acsc)):
+        argument = as_expr(e.args[0])
+        if _evaluate(or_(argument >= 1, argument <= -1), facts) is True:
+            return True
+        if _evaluate(and_(argument > -1, argument < 1), facts) is True:
+            return False
+        return None
+    if isinstance(e, Acoth):
+        argument = as_expr(e.args[0])
+        if _evaluate(or_(argument > 1, argument < -1), facts) is True:
+            return True
+        if _evaluate(and_(argument > -1, argument < 1), facts) is True:
+            return False
+        return None
+    if isinstance(e, Asech):
+        argument = as_expr(e.args[0])
+        if _evaluate(and_(argument > 0, argument <= 1), facts) is True:
+            return True
+        if _evaluate(or_(argument > 1, argument < 0), facts) is True:
+            return False
+        return None
+    if isinstance(e, Acsch):
+        argument = as_expr(e.args[0])
+        if _realness(argument, facts) is True and _nonzero(argument, facts):
+            return True
+        return None
+    if isinstance(e, MinMaxBase):
+        # the maximum is defined between real numbers only
+        if all(_realness(as_expr(a), facts) is True for a in e.args):
+            return True
+        return None
     if isinstance(e, Tan):
         argument = as_expr(e.args[0])
         if _realness(argument, facts) is True and _nonzero(Cos(argument), facts):
