@@ -52,3 +52,23 @@ def test_product_of_a_polynomial_with_some_roots_not_found() -> None:
         for top in range(2, 5):
             want = product(f, (nk, Integer(1), Integer(top)))
             assert (got.subs(nn, Integer(top)).doit() - want).expand() == 0, (f, top)
+
+
+def test_product_of_a_linear_factor_has_a_case_where_its_closed_form_is_undefined() -> None:
+    # the bug: the product of a*k + 1 from 1 to n was a**n*RisingFactorial(1 + 1/a, n), undefined at a = 0, where
+    # every factor is 1; that of (a + k)/(a*k + 1) was undefined there too, where it is factorial(n)
+    from fractions import Fraction
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core import Symbol as CoreSymbol
+    kk, nn, a = CoreSymbol('k', integer=True), CoreSymbol('n', integer=True), CoreSymbol('a')
+    for term, low in ((a*kk + 1, 1), (a*kk + 1, 0), ((a + kk)/(a*kk + 1), 1), (kk/(a*kk + 1), 1)):
+        closed = product(term, (kk, Integer(low), nn))
+        for value in (Integer(0), Integer(2), Rational(1, 3)):
+            for last in range(low, low + 5):
+                direct = Fraction(1)
+                for index in range(low, last + 1):
+                    factor = term.subs(a, value).subs(kk, Integer(index))
+                    assert isinstance(factor, Rational)
+                    direct *= Fraction(int(factor.p), int(factor.q))
+                got = closed.subs({a: value, nn: Integer(last)})
+                assert got == Rational(direct.numerator, direct.denominator), (term, low, value, last, got)

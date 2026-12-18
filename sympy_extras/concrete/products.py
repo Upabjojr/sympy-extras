@@ -36,10 +36,11 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, NaN
 from sympy_extras.core.power import Pow
+from sympy_extras.core.symbol import Symbol
 
 from .expr_with_limits import LimitLike, Limits, Product, product_
 
-__all__ = ['product', 'product_doit', 'eval_product']
+__all__ = ['product', 'product_doit', 'eval_product', 'with_product_special_values']
 
 ONE = Integer(1)
 
@@ -209,9 +210,11 @@ def _through_delta(term: Expr, limits: Limits) -> Optional[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/products.py:Product.doit
-def product_doit(p: Product, deep: bool = True) -> Expr:
+def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> Expr:
     """The product evaluated: each limit by :func:`eval_product`, the
-    product kept where no method works."""
+    product kept where no method works; with ``special_values`` a case for
+    the isolated values of the parameters at which the closed form is
+    undefined (:func:`with_product_special_values`)."""
     from sympy_extras.simplify.powsimp import powsimp
     from .summations import _dummy_with_inherited_properties
     reps: dict[Basic, Basic] = {}
@@ -223,7 +226,7 @@ def product_doit(p: Product, deep: bool = True) -> Expr:
         undo = {v: k for k, v in reps.items()}
         replaced = p.xreplace(reps)
         assert isinstance(replaced, Product)
-        return _e(product_doit(replaced, deep).xreplace(undo))
+        return _e(product_doit(replaced, deep, special_values).xreplace(undo))
     f = p.function
     for index, limit in enumerate(p.limits):
         i, a, b = limit
@@ -234,16 +237,64 @@ def product_doit(p: Product, deep: bool = True) -> Expr:
         g = eval_product(f, (i, a, b))
         if g is None or isinstance(g, NaN):
             return product_(powsimp(f), *p.limits[index:])
+        if special_values:
+            g = with_product_special_values(g, f, (i, a, b))
         f = g
     if deep:
         return f.doit()
     return powsimp(f)
 
 
-def product(f: ExprLike, *limits: LimitLike) -> Expr:
+def product(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:
     """The product of ``f`` over the limits (SymPy's ``product``:
-    ``Product(f, *limits).doit(deep=False)``)."""
+    ``Product(f, *limits).doit(deep=False)``), with a case for the
+    isolated values of the parameters at which the closed form is
+    undefined unless ``special_values`` is ``False``."""
     p = product_(to_expr(f), *limits)
     if not isinstance(p, Product):
         return p
-    return product_doit(p, deep=False)
+    return product_doit(p, deep=False, special_values=special_values)
+
+
+def with_product_special_values(value: Expr, term: Expr, limits: Limits) -> Expr:
+    """``value``, the product of ``term`` over ``limits`` (bounds which
+    are not both integers), with a case for each isolated value of the
+    parameters of ``term`` at which it is undefined and the factors are
+    defined, the product computed again there
+    (:func:`sympy_extras._special_values.with_special_values`): the
+    product of ``a*k + 1`` from 0 to ``n``, ``a**(n + 1)*RisingFactorial(1/a,
+    n + 1)``, was undefined at ``a = 0``, where it is 1.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.concrete.products import product
+    >>> k, n, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    >>> product(a*k + 1, (k, 1, n))
+    Piecewise((1, Eq(a, 0)), (a**n*RisingFactorial(1 + 1/a, n), True))
+    """
+    from sympy_extras._special_values import Point, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    from sympy_extras.core.numbers import ComplexInfinity
+    from .karr import _pole_in_range
+    k, a, n = limits
+    if isinstance(a, Integer) and isinstance(n, Integer):
+        return value
+    excluded = {k} | a.free_symbols | n.free_symbols
+    parameters = sorted((s for s in term.free_symbols - excluded if isinstance(s, Symbol)), key=lambda s: s.name)
+    if not parameters:
+        return value
+
+    def at(point: Point) -> Expr:
+        return _e(term._xreplace_evaluated({s: v for s, v in point.items()}))
+
+    def defined(point: Point) -> bool:
+        factor = at(point)
+        return not factor.has(NaN, ComplexInfinity) and not _pole_in_range(factor, k, a, n)
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        factor = at(point)
+        found = eval_product(factor, (k, a, n))
+        return product_(factor, (k, a, n)) if found is None else found
+    return with_special_values(value, parameters, None, compute, defined)

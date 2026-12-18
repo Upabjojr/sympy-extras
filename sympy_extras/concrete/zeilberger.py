@@ -395,7 +395,7 @@ def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbo
     >>> from sympy_extras.core import symbols, oo
     >>> from sympy_extras.functions import binomial
     >>> from sympy_extras.concrete.zeilberger import zeilberger_sum
-    >>> n, k = symbols('n k', integer=True)
+    >>> n, k = symbols('n k', integer=True, nonnegative=True)
     >>> zeilberger_sum(binomial(n, k), (k, 0, n))
     2**n
     >>> zeilberger_sum(binomial(n, k)**2, (k, 0, n))
@@ -409,6 +409,15 @@ def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbo
     >>> zeilberger_sum(1/k, (k, 1, n))
     harmonic(n)
 
+    The closed form is compared with the sums below the first ``n`` of the
+    recurrence (the empty sum, and Karr's convention), and holds from the
+    first ``n`` where it is not shown wrong; for an ``n`` which may be
+    negative:
+
+    >>> m = symbols('m', integer=True)
+    >>> zeilberger_sum(binomial(m, k), (k, 0, m))
+    Piecewise((2**m, m >= 0), (Sum(binomial(m, k), (k, 0, m)), True))
+
     With ``special_values`` (the default) a closed form gets a case for
     each isolated value of the parameters of the summand (other than
     ``n``) at which it is undefined, the sum computed again there
@@ -416,8 +425,8 @@ def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbo
     recurrence gets none, being an identity in the parameters:
 
     >>> y = symbols('y')
-    >>> zeilberger_sum(y**k, (k, 0, n))
-    Piecewise((n + 1, Eq(y, 1)), ((y**(n + 1) - 1)/(y - 1), True))
+    >>> zeilberger_sum(y**k, (k, 0, m))
+    Piecewise((m + 1, Eq(y, 1)), ((y**(m + 1) - 1)/(y - 1), True))
     """
     if len(limits) != 3:
         raise ValueError("the limits of a sum are (k, lo, hi), not %s" % (limits,))
@@ -529,6 +538,11 @@ def _zeilberger_sum(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, max_order
     if solution is None:
         return _Recurrence(recurrence)
     solution = _nicer(solution, n)
+    if not infinite:
+        # gamma(n - a + 1)/gamma(1 - a) as RisingFactorial(1 - a, n), defined at the integers a > 0: the sum of
+        # (-1)**k*RisingFactorial(a, k)*binomial(n, k)/factorial(k) from 1 to n was -1 at a = 1, n = 0 (an empty sum)
+        from ._sum_checks import with_rising_factorials
+        solution = with_rising_factorials(solution, n)
     # the closed form is checked at a few values
     for v in range(n0, n0 + J + 3):
         direct = _direct_sum(F.subs(n, Integer(v)), k, lo, hi.subs(n, Integer(v)))
@@ -538,7 +552,49 @@ def _zeilberger_sum(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, max_order
             # an order-zero recurrence a0 S(n) = rhs would only re-assert
             # the answer the check has just rejected (sympy-extras#33)
             return None if J == 0 else _Recurrence(recurrence)
-    return solution
+    if infinite:
+        return solution
+    # the cases at the zero of the base of a power in n: (-1)**n*a*n*(a - 1)**(n - 1), the sum of
+    # k*(-a)**k*binomial(n, k) from 0 to n, is undefined at a = 1, n = 0, an empty sum
+    from ._sum_checks import with_cases_at_zero_powers
+    return with_cases_at_zero_powers(_below_the_start(solution, F, k, lo, hi, n, n0), F, k, lo, hi)
+
+
+#: the values of ``n`` below the start of the recurrence at which a closed form is compared with the sum
+_BELOW = 6
+
+
+def _below_the_start(solution: Expr, F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, n0: int) -> Expr:
+    """``solution``, the sum of ``F`` from ``lo`` to ``hi(n)`` for ``n >=
+    n0``, compared with the sums below ``n0`` (the empty sum, and those of
+    Karr's convention); on the condition ``n >= m`` when it is shown wrong
+    at ``m - 1``, the unevaluated sum below. The sum of
+    ``(-1)**k*binomial(n, k)*binomial(n + k, k)`` from 0 to ``n`` was
+    ``(-1)**n``, also at ``n = -1``, where the sum is empty; that of
+    ``a**k*k*binomial(n, k)`` from 0 to ``n + 1`` was ``a*n*(a +
+    1)**(n - 1)`` at ``n = -2``."""
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.relational import ge
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    if n.is_nonnegative is True and n0 <= 0:
+        return solution
+    lowest = n0
+    for v in range(n0 - 1, n0 - 1 - _BELOW, -1):
+        if n.is_nonnegative is True and v < 0:
+            return solution
+        direct = _direct_sum(F.subs(n, Integer(v)), k, lo, hi.subs(n, Integer(v)))
+        if isinstance(direct, Sum):
+            break
+        if direct.has(NaN, ComplexInfinity):
+            # (no sum there: any value will do)
+            continue
+        at = solution.subs(n, Integer(v))
+        if at.has(NaN, ComplexInfinity) or simplify(direct - at) != ZERO:
+            break
+        lowest = v
+    else:
+        return solution
+    return piecewise((solution, ge(n, Integer(lowest))), (Sum(F, (k, lo, hi)), true))
 
 
 def _expr(b: Basic) -> Expr:

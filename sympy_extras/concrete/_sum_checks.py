@@ -38,7 +38,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Dummy, Symbol
 
 __all__ = ['partial_fraction_sum', 'checked_closed_form', 'with_pole_cases', 'with_point_cases',
-           'with_cases_at_zero_powers', 'with_cases_below_a_bound', 'with_range_condition',
+           'with_cases_at_zero_powers', 'with_cases_below_a_bound', 'with_range_condition', 'with_cases_at_the_ends',
            'joined_cases', 'sum_of_zero_powers', 'zero_powers']
 
 #: the small integers at which the symbols of the condition of a pole are sampled
@@ -125,7 +125,7 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
             return rational
     if closed is None or undefined:
         return None
-    closed = _powers_combined(_factors_cancelled(closed))
+    closed = _powers_combined(_factors_cancelled(_divergent_lerchphis_cancelled(closed)))
     if isinstance(b, Infinity):
         return closed
     if not _shown_wrong(f, i, a, b, closed):
@@ -134,6 +134,27 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
     if reflected is not None and not _shown_wrong(f, i, a, b, reflected):
         return _with_small_ends(f, i, a, b, reflected)
     return None
+
+
+def _divergent_lerchphis_cancelled(closed: Expr) -> Expr:
+    """``closed`` with its divergent series ``lerchphi(1, 1, z) = sum(1/(k +
+    z))`` written ``-digamma(z)`` when their coefficients add up to 0, so
+    that the divergent parts cancel: the sum of ``1/(k**2 - a**2)`` from 1
+    to ``oo`` was ``(lerchphi(1, 1, 1 - a) - lerchphi(1, 1, a + 1))/(2*a)``,
+    which has no value (``oo - oo``) at any ``a``."""
+    from sympy_extras.functions.special.gamma_functions import digamma
+    from sympy_extras.functions.special.zeta_functions import LerchPhi
+    divergent = [node for node in closed.atoms(LerchPhi)
+                 if isinstance(node, LerchPhi) and node.args[0] == 1 and node.args[1] == 1]
+    if not divergent:
+        return closed
+    expanded = closed.expand()
+    coefficients = [expanded.coeff(node) for node in divergent]
+    rest = (expanded - add(*[c*node for c, node in zip(coefficients, divergent)])).expand()
+    if rest.has(*divergent) or add(*coefficients).cancel() != 0:
+        return closed
+    rule: dict[Basic, Basic] = {node: -digamma(as_expr(node.args[2])) for node in divergent}
+    return as_expr(closed._xreplace_evaluated(rule))
 
 
 def _with_small_ends(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Expr) -> Expr:
@@ -317,6 +338,18 @@ def with_rising_factorials(closed: Expr, b: Expr) -> Expr:
     gamma functions have a pole. ``Sum((-1)**k*binomial(n, k)/(k + z),
     (k, 0, n))`` was ``gamma(n + 1)*gamma(z + 1)/(z*gamma(n + z + 1))``,
     undefined at ``z = -4``, ``n = 3``, where the sum is ``1/4``."""
+    # (the nodes inside a replaced one in the next pass: gamma(n + 1)/gamma(n) outside, gamma(z + 1)/gamma(n + z +
+    # 1) inside)
+    for _ in range(4):
+        replaced = _rising_factorials_once(closed, b)
+        if replaced == closed:
+            break
+        closed = replaced
+    return closed
+
+
+def _rising_factorials_once(closed: Expr, b: Expr) -> Expr:
+    """One pass of :func:`with_rising_factorials`."""
     from sympy_extras.functions.combinatorial.factorials import rf
     from sympy_extras.functions.special.gamma_functions import Gamma
     ends = {s for s in b.free_symbols if isinstance(s, Symbol)}
@@ -332,6 +365,14 @@ def with_rising_factorials(closed: Expr, b: Expr) -> Expr:
                 u, v = as_expr(u_node.args[0]), as_expr(v_node.base.args[0])
                 m = (v - u).expand()
                 inverse = False
+                if isinstance(m, Integer) and 0 < abs(m.p) <= 8 and u.free_symbols and u.is_positive is not True \
+                        and u.is_integer is not False and u_node in factors and v_node in factors:
+                    # (an integer shift: gamma(a + 1)/gamma(a - 1), in the sum of binomial(a, k)/2**k from 2 to
+                    # oo, was undefined at every integer a < 0, where it is a*(a - 1))
+                    factors.remove(u_node)
+                    factors.remove(v_node)
+                    factors.append(rf(v, -m.p).expand(func=True) if m.p < 0 else 1/rf(u, m).expand(func=True))
+                    continue
                 if not m.free_symbols or not m.free_symbols <= ends:
                     continue
                 slopes = [m.diff(s) for s in m.free_symbols if isinstance(s, Symbol)]
@@ -780,6 +821,19 @@ def _bad_at_the_empty_sum(closed: Expr, rule: dict[Basic, Basic], end: tuple[Sym
     return False
 
 
+def _other_at_the_end(closed: Expr, rule: dict[Basic, Basic], end: tuple[Symbol, Expr], direct: Expr) -> bool:
+    """Whether ``closed`` at the parameters ``rule`` and the ``end`` of the
+    range, the substitutions made in one order or in the other, is a
+    number other than the sum ``direct``."""
+    at_end: dict[Basic, Basic] = {end[0]: end[1]}
+    for first, second in ((rule, at_end), (at_end, rule)):
+        second = {s: e._xreplace_evaluated(first) for s, e in second.items()}
+        at = as_expr(as_expr(closed._xreplace_evaluated(first))._xreplace_evaluated(second))
+        if not at.free_symbols and not at.has(NaN, ComplexInfinity) and (at - direct).expand() != 0:
+            return True
+    return False
+
+
 def _wrong_below_the_range(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool) -> bool:
     """Whether ``value`` is a number other than the sum of ``f`` for an
     upper limit ``b = a - 1`` (0), ``a - 2`` or ``a - 3`` (``-(f(b + 1) +
@@ -1060,15 +1114,60 @@ def with_cases_at_zero_powers(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr)
                 for end in ends:
                     both: dict[Basic, Basic] = {**rule, end[0]: end[1]}
                     where = and_(eq(end[0], end[1]), eq(s, zero))
-                    if where in known or not _bad_at_the_empty_sum(closed, rule, end) \
-                            or not _may_be_taken(branches, position, both):
+                    if where in known or not _may_be_taken(branches, position, both):
                         continue
+                    # (also a number other than the sum: (1 - a**(-n - 1))/(1 - 1/a), the sum of a**(-k) from 0 to
+                    # n, was 0 at a = 0, n = 0, the parameter substituted first, where the sum is 1)
+                    bad = _bad_at_the_empty_sum(closed, rule, end)
                     direct = _sum_at(f, i, low, high, both)
-                    if direct is not None:
+                    if direct is not None and (bad or _other_at_the_end(closed, rule, end, direct)):
                         known.append(where)
                         cases.append((direct, where))
                 break
     return piecewise(*cases, *branches) if cases else value
+
+
+def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
+    with a case for each value of a symbol of ``b`` at which the range has
+    -2 to 2 terms (the negative ones by Karr's convention) and ``value``
+    is undefined while the terms are not: the telescoped Gosper
+    certificate may have a pole at the end of the range. The sum of
+    ``(-1)**k*binomial(n, k)/(k + 2)`` from 0 to ``n - 1`` was
+    ``-((-1)**n*n*binomial(n, n - 1) + (-1)**n*binomial(n, n - 1) -
+    n)/(n*(n + 1)*(n + 2))``, ``nan`` at ``n = 0``, the empty sum.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.concrete._sum_checks import with_cases_at_the_ends
+    >>> k = symbols('k', integer=True)
+    >>> n = symbols('n', integer=True)
+    >>> with_cases_at_the_ends((n**3 + n**2)/(2*n), k, k, 1, n)
+    Piecewise((0, Eq(n, 0)), ((n**3 + n**2)/(2*n), True))
+    """
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if isinstance(high, Infinity) or isinstance(low, NegativeInfinity):
+        return value
+    cases: list[tuple[Expr, Boolean]] = []
+    for terms in (0, 1, 2, -1, -2):
+        end = _last_of_the_sum(low, high, terms)
+        if end is None:
+            continue
+        rule: dict[Basic, Basic] = {end[0]: end[1]}
+        at = as_expr(value._xreplace_evaluated(rule))
+        if not at.has(NaN, ComplexInfinity):
+            continue
+        direct = _sum_at(f, i, low, high, rule)
+        if direct is not None:
+            cases.append((direct, eq(end[0], end[1])))
+    if not cases:
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, and_())]
+    return piecewise(*cases, *branches)
 
 
 def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefined: bool = True) -> Expr:

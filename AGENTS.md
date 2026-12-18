@@ -286,7 +286,8 @@ sympy_extras/
                              cases of the poles of the Gosper certificate in the parameters, issue #75)
         delta.py             deltasummation, deltaproduct: sums and products of Kronecker deltas (native, PORTED FROM SYMPY;
                              the equations by linsolve, assumptions.solve, solve_equation and solve_system)
-        products.py          product, product_doit, eval_product: SymPy's Product.doit (native, PORTED FROM SYMPY; the
+        products.py          product, product_doit, eval_product: SymPy's Product.doit, with_product_special_values: the
+                             cases of the isolated values of the parameters (native, PORTED FROM SYMPY; the
                              polynomials over EX by ex_roots)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)

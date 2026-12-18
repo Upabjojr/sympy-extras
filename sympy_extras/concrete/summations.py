@@ -194,8 +194,8 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import (joined_cases, with_cases_at_zero_powers, with_cases_below_a_bound, with_point_cases,
-                                  with_pole_cases, with_range_condition)
+        from ._sum_checks import (joined_cases, with_cases_at_the_ends, with_cases_at_zero_powers,
+                                  with_cases_below_a_bound, with_point_cases, with_pole_cases, with_range_condition)
         # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
         value = joined_cases(_merge_point_cases(value), f, i, a, b)
         value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
@@ -203,11 +203,37 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         value = with_point_cases(value, f, i, a, b, special_values)
         if special_values:
             value = with_cases_at_zero_powers(value, f, i, a, b)
+        value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+def _without_undefined_branches(value: Expr, f: Expr, limits: Limits) -> Expr:
+    """``value`` with the unevaluated sum for each of its branches (all of
+    it if it is no ``Piecewise``) which has ``zoo`` or ``nan`` among its
+    terms, for upper limits which are symbols: the sum of ``1/(k*(k -
+    1))`` from 1 to ``n`` was ``zoo - 1/n``, also at ``n = 0``, the empty
+    sum; that of ``a**k`` from -1 to ``n`` had the branch ``zoo +
+    0**(n + 1)`` at ``a = 0``, also at ``n = -2``. The infinite sums are
+    left alone."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = limits[1], limits[2]
+    if (isinstance(low, Integer) and isinstance(high, Integer)) or _infinite_part(low) or _infinite_part(high):
+        # (and the infinite sums: nan for the divergent Sum(k, (k, -oo, oo)) as in SymPy)
+        return value
+    left = sum_(f, limits)
+
+    def undefined(e: Basic) -> bool:
+        # (outside the inner Piecewise, whose undefined branches may never be taken)
+        if isinstance(e, (NaN, ComplexInfinity)):
+            return True
+        return not isinstance(e, Piecewise) and any(undefined(arg) for arg in e.args)
+    if isinstance(value, Piecewise):
+        return piecewise(*[(left if undefined(pair.expr) else pair.expr, pair.cond) for pair in value.args])
+    return left if undefined(value) else value
 
 
 def _infinite_part(e: Expr) -> bool:
@@ -710,6 +736,140 @@ def _under_the_condition(head: Expr, tail: Expr, b: Expr, of_head: Boolean, cond
     return head - tail, cond
 
 
+def _tail_from(f: Expr, i: Symbol, start: Expr, parametric: bool = False) -> Boolean:
+    """The condition on the symbols of ``start`` under which the series
+    of ``f`` from ``start``, written by the ratio of its consecutive terms
+    from the first one (:func:`_eval_sum_hyper`), is the sum of its terms:
+    no pole of the ratio ``f(i + 1)/f(i)`` at an integer ``i >= start``,
+    where a term ``0`` may be followed by nonzero ones. The ratio of
+    ``binomial(n, k)**2/2**k`` has its pole at ``k = -1``: the series from
+    ``n``, ``binomial(n, n)**2/2**n``, is the sum from ``n`` for ``n >=
+    -1`` only, and the sum from 0 to ``n - 1``, ``hyper((-n, -n), (1,),
+    1/2) - binomial(n, n)**2/2**n``, was ``104`` at ``n = -3`` instead of
+    0 (Karr's convention, the terms at negative ``k`` being 0). For a
+    number ``start`` ``false`` when a term from ``start`` to the pole is
+    not 0 (the leading zeros are skipped): the series of ``(k - 10)/((k -
+    1)*k*(k + 2))`` from 2 ends at its zero ``k = 10``, and the sum to
+    ``oo`` was ``-76/55``, that of the terms from 2 to 9, instead of
+    ``-4/3``. With ``parametric`` (a finite sum, whose terms beyond a pole
+    of the term are not in the range) also the condition that a pole which
+    depends on the parameters is not such an integer: the sum of
+    ``2**k*k**2*binomial(n, k)/RisingFactorial(a + 1, k)`` from 0 to ``n -
+    1`` was 1.7293... at ``a = -2, n = 1``, where it is 0."""
+    from sympy_extras.core.logic import and_, false, not_
+    from ._sum_checks import integer_in_range
+    from sympy_extras.core.relational import ge, gt
+    from sympy_extras.polys.polytools import factor
+    from sympy_extras.simplify.radsimp import fraction
+    from .gosper import hypersimp, _UPoly
+    if start.free_symbols and not any(s.is_integer is True for s in start.free_symbols):
+        return true
+    ratio = hypersimp(f, i)
+    if ratio is None:
+        return true
+    holds: list[Boolean] = []
+    factorial_zeros = _rising_factorial_zeros(f, i) if parametric else []
+    denominator = fraction(factor(ratio))[1]
+    for fac in (denominator.args if isinstance(denominator, Mul) else (denominator,)):
+        if not isinstance(fac, Expr):
+            continue
+        if fac.is_Pow:
+            fac = _e(fac.args[0])
+        if not fac.has(i):
+            continue
+        try:
+            p = _UPoly.of(fac, i)
+        except ValueError:
+            continue
+        if p.degree() != 1:
+            continue
+        pole = -p.nth(0)/p.nth(1)
+        if parametric and pole.free_symbols and not pole.has(i):
+            # (only the zeros of the rising factorials in the denominator: a pole of the term itself, k + z in its
+            # denominator, has the cases of with_pole_cases, and 1/factorial(b + k) is 0 before the pole)
+            if not any((pole - r).expand() == 0 for r in factorial_zeros):
+                continue
+            try:
+                holds.append(not_(integer_in_range(pole, pole, start, Infinity())))
+            except TypeError:
+                pass
+            continue
+        if not isinstance(pole, Integer):
+            continue
+        # (the first index past the pole is a start which is no longer reached: start > pole)
+        length = (start - pole).expand()
+        if isinstance(length, Integer):
+            if length.p < 1 and (-length.p > 60 or any(
+                    _e(f.subs(i, start + j)).is_zero is not True for j in range(-length.p + 1))):
+                return false
+            continue
+        symbols = [s for s in length.free_symbols if isinstance(s, Symbol)]
+        if len(symbols) == 1 and length.diff(symbols[0]) == 1 and symbols[0].is_integer is True:
+            holds.append(ge(symbols[0], (symbols[0] - length + 1).expand()))
+        else:
+            holds.append(gt(length, ZERO))
+    return and_(*holds)
+
+
+def _rising_factorial_zeros(f: Expr, i: Symbol) -> list[Expr]:
+    """The poles ``-c - d`` of the ratio of consecutive terms of ``f`` which
+    come from a factor ``RisingFactorial(c, i + d)`` of its denominator
+    (``c`` free of ``i``): past them the factor is 0 when ``c`` is a
+    nonpositive integer."""
+    from sympy_extras.functions.combinatorial.factorials import RisingFactorial
+    zeros: list[Expr] = []
+    for term in Add.make_args(f):
+        for factor in Mul.make_args(term):
+            base, exponent = factor.as_base_exp()
+            if not isinstance(base, RisingFactorial) or not isinstance(exponent, Integer) or exponent.p >= 0:
+                continue
+            c, m = _e(base.args[0]), _e(base.args[1])
+            if c.has(i) or m.diff(i) != 1:
+                continue
+            zeros.append((-c - (m - i)).expand())
+    return zeros
+
+
+def _no_zero_inside(f: Expr, i: Symbol, a: Expr, b: Expr) -> Boolean:
+    """The condition on the parameters under which no zero of a factor
+    linear in ``i`` of the numerator of ``f`` which depends on them is an
+    integer from ``a`` to ``b``: the series by the ratio of the terms ends
+    there (:func:`_tail_from`), and a zero beyond ``b`` ends the series of
+    the tail too. The sum of ``(k*(a - 2) + 5/4)/((a + k)*(k + 2)*(a + k +
+    1))`` from 0 to ``oo`` was ``10/21`` at ``a = 3/4``, where the term is
+    0 at ``k = 1``, instead of 0.2295907547..."""
+    from sympy_extras.core.logic import and_, not_
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polytools import factor_list
+    from sympy_extras.polys.rationaltools import together
+    from ._sum_checks import integer_in_range
+    from .gosper import _UPoly
+    # (the polynomial factors: (a/2)**k*(a + k*(a - 2) + 2) is 0 at k = 3 for a = 1)
+    numerator = mul(*[g for g in Mul.make_args(together(f).as_numer_denom()[0]) if g.is_polynomial(i) is True])
+    if not numerator.has(i):
+        return true
+    try:
+        _, factors = factor_list(numerator, i)
+    except (PolynomialError, CoercionFailed, NotImplementedError):
+        return true
+    holds: list[Boolean] = []
+    for fac, _ in factors:
+        try:
+            p = _UPoly.of(fac, i)
+        except ValueError:
+            continue
+        if p.degree() != 1:
+            continue
+        zero = (-p.nth(0)/p.nth(1)).cancel()
+        if not zero.free_symbols or zero.has(i):
+            continue
+        try:
+            holds.append(not_(integer_in_range(zero, zero, a, b)))
+        except TypeError:
+            continue
+    return and_(*holds)
+
+
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_hyper
 def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     """An infinite (or symbolic) sum of a hypergeometric term by
@@ -739,7 +899,11 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
         if cond is false:
             return None
         closed, cond = _under_the_condition(res1[0], res2[0], b, _cond(res1[1]), cond)
-        return piecewise(*_short_sum_cases(f, i, a, b, closed, cond), (closed, cond), (old_sum, true))
+        # (the short sums below the range by the terms, then the closed form where its tail is the series)
+        short = _short_sum_cases(f, i, a, b, closed, cond)
+        return piecewise(*short, (closed, and_(cond, _tail_from(f, i, a, True), _tail_from(f, i, b + 1, True),
+                                                  _no_zero_inside(f, i, a, b))),
+                         (old_sum, true))
     if isinstance(a, NegativeInfinity):
         r1 = _eval_sum_hyper(_e(f.subs(i, -i)), i, ONE)
         r2 = _eval_sum_hyper(f, i, ZERO)
@@ -753,7 +917,11 @@ def _hyperexpanded_sum(f: Expr, limits: Limits) -> Optional[Expr]:
     if res is None:
         return None
     r, c = res
-    if c is False or c is false:
+    head = _tail_from(f, i, a)
+    if head is false:
+        return None
+    c = and_(_cond(c), head, _no_zero_inside(f, i, a, b))
+    if c is false:
         if r.is_number:
             shifted = _e(f.subs(i, Dummy('i', integer=True, positive=True) + a))
             if shifted.is_positive is True or shifted.is_zero is True:

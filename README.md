@@ -403,7 +403,7 @@ statement assumptions and case distinctions.
 Eq(u(x, y), a*x + b + y/a)
 >>> from sympy_extras.core import Symbol as CoreSymbol
 >>> from sympy_extras.functions import binomial as core_binomial
->>> n, k = CoreSymbol('n', integer=True), CoreSymbol('k', integer=True)
+>>> n, k = CoreSymbol('n', integer=True, nonnegative=True), CoreSymbol('k', integer=True)
 >>> zeilberger_sum((-1)**k*core_binomial(2*n, k)**3, (k, 0, 2*n))
 (-1)**n*factorial(3*n)/factorial(n)**3
 >>> wz_prove(core_binomial(n, k)**2, core_binomial(2*n, n), n, k)

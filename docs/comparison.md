@@ -467,7 +467,7 @@ exists there, and returns it or a proof that there is none.
 
 ```python
 >>> zeilberger_sum((-1)**k*binomial(2*n, k)**3, (k, 0, 2*n))
-(-1)**n*gamma(3*n + 1)/gamma(n + 1)**3
+Piecewise(((-1)**n*gamma(3*n + 1)/gamma(n + 1)**3, n >= 0), (Sum((-1)**k*binomial(2*n, k)**3, (k, 0, 2*n)), True))
 >>> wz_prove(binomial(n, k)**2, binomial(2*n, n), n, k)
 True
 

@@ -149,7 +149,7 @@ The module is native: it takes and returns core expressions
 >>> from sympy_extras.core import Symbol
 >>> from sympy_extras.functions import binomial
 >>> from sympy_extras.concrete.zeilberger import zeilberger, zeilberger_sum, wz_prove
->>> n, k = Symbol('n', integer=True), Symbol('k', integer=True)
+>>> n, k = Symbol('n', integer=True, nonnegative=True), Symbol('k', integer=True)
 >>> zeilberger(binomial(n, k)**2, n, k)
 Telescoper([-2*(2*n + 1), n + 1], k**2*(2*k - 3*n - 3)/(k - n - 1)**2)
 >>> zeilberger_sum((-1)**k*binomial(2*n, k)**3, (k, 0, 2*n))

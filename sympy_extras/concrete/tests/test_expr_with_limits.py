@@ -75,7 +75,30 @@ def test_random_simplify_of_sums_and_products_matches_sympy() -> None:
         c = rng.choice([1, 2, x, -1])
         e = a + c*b if k < 0.7 else a*b**rng.choice([1, 1, 2])
         for doit in (True, False):
-            assert _s(simplify(expr_from_sympy(e), doit=doit)) == str(sympy.simplify(e, doit=doit)), (e, doit)
+            assert _s(_without_point_cases(simplify(expr_from_sympy(e), doit=doit))) \
+                == str(sympy.simplify(e, doit=doit)), (e, doit)
+
+
+def _without_point_cases(e: Expr) -> Expr:
+    """``e`` with its ``Piecewise`` of the cases of isolated values of the
+    parameters (conditions ``Eq(j, 0)``), which SymPy's products do not
+    have, as their last branch: the product of ``i*j + 1`` from 0 to ``n``
+    is 1 at ``j = 0``, where SymPy's ``j**(n + 1)*RisingFactorial(1/j, n +
+    1)`` is undefined."""
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.logic import And, true
+    from sympy_extras.core.relational import Equality
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+
+    def point(c: object) -> bool:
+        return isinstance(c, Equality) or (isinstance(c, And) and all(isinstance(a, Equality) for a in c.args))
+    rule: dict[Basic, Basic] = {node: node.args[-1].expr for node in e.atoms(Piecewise) if isinstance(node, Piecewise)
+            and node.args[-1].cond == true and all(point(pair.cond) for pair in node.args[:-1])}
+    if not rule:
+        return e
+    replaced = e.xreplace(rule)
+    assert isinstance(replaced, Expr)
+    return replaced
 
 
 def test_expand_splits_sums_as_sympy() -> None:

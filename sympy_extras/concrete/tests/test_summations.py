@@ -363,3 +363,204 @@ def test_divergent_partial_fractions_with_symbolic_coefficients_are_not_added() 
     # a divergent one is no sum of infinities with coefficients either (oo*(2 - a) + oo*(a - 1) before)
     divergent = summation((a + n)/((n + 1)*(n + 2)), (n, 1, oo_))
     assert not (divergent.has(Infinity) and divergent.free_symbols)
+
+
+def test_geometric_sum_of_negative_powers_at_a_zero_base() -> None:
+    # the bug: the sum of a**(-k) from 0 to n, (1 - a**(-n - 1))/(1 - 1/a), was 0 at a = 0, n = 0 (the parameter
+    # substituted first), where the sum is its one term 0**0 = 1; the same for c/a**k from 0 to n - 1 at n = 1
+    from sympy_extras.core import Integer
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term, high, last, value in ((a**(-kk), nn, 0, 1), (-3/a**kk, nn - 1, 1, -3), ((a + 2)/a**kk, nn, 0, 2)):
+        closed = summation(term, (kk, Integer(0), high))
+        assert closed.subs({a: Integer(0), nn: Integer(last)}) == value
+        assert closed.subs(a, Integer(0)).subs(nn, Integer(last)) == value
+        assert closed.subs(nn, Integer(last)).subs(a, Integer(0)) == value
+
+
+def test_closed_forms_with_zoo_are_left_unevaluated() -> None:
+    # the bug: the sum of 1/(k*(k - 1)) from 1 to n was zoo - 1/n, also at n = 0 (the empty sum, 0); that of
+    # (2*a)**k*(2 - 3*k) from -1 to n had the branch -2*0**(n + 1) - 3*Sum(...) + zoo at a = 0, zoo also at the
+    # empty sum n = -2
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term, low in ((1/(kk*(kk - 1)), 1), (1/((kk + 1)*(kk + 3)), -1)):
+        closed = summation(term, (kk, Integer(low), nn))
+        assert not closed.has(ComplexInfinity, NaN)
+        assert closed.subs(nn, Integer(low - 1)).doit() == 0
+        assert closed.subs(nn, Integer(low + 3)).has(Sum)
+    closed = summation((2*a)**kk*(2 - 3*kk), (kk, Integer(-1), nn))
+    assert not closed.has(ComplexInfinity, NaN)
+    assert closed.subs({a: Integer(0), nn: Integer(-2)}).doit() == 0
+    assert closed.subs({a: Integer(1), nn: Integer(2)}) == Rational(-27, 2)
+
+
+def test_hypergeometric_sum_with_a_binomial_below_the_range() -> None:
+    # the bug: the sum of binomial(n, k)**2/2**k from 0 to n - 1 was hyper((-n, -n), (1,), 1/2) - binomial(n,
+    # n)**2/2**n for every integer n but -1, -2 (the series of the tail from n, by the ratio of its terms, skips
+    # the pole of that ratio at k = -1): 104 at n = -3, where the sum is 0 (Karr's convention: minus the terms
+    # from -3 to -1, which are 0); k**2*binomial(n, k)/2**k gave 8/81 there
+    from fractions import Fraction
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term in (binomial_(nn, kk)**2/2**kk, kk**2*binomial_(nn, kk)/2**kk, a**kk*(a + kk)*binomial_(nn, kk)):
+        closed = summation(term, (kk, Integer(0), nn - 1))
+        for last in range(-5, 5):
+            at = closed.subs({nn: Integer(last), a: Rational(-1, 2)})
+            if at.has(Sum):
+                continue
+            direct = Fraction(0)
+            low, high, sign = (0, last - 1, 1) if last >= 0 else (last, -1, -1)
+            for index in range(low, high + 1):
+                value = term.subs({nn: Integer(last), a: Rational(-1, 2)}).subs(kk, Integer(index))
+                assert isinstance(value, Rational)
+                direct += Fraction(int(value.p), int(value.q))
+            got = numeric_value(at, 60)
+            assert got is not None and abs(got - sign*direct) < 1e-12, (term, last, at)
+
+
+def test_gosper_sum_at_the_empty_range() -> None:
+    # the bug: the sum of (-1)**k*binomial(n, k)/(k + 2) from 0 to n - 1, telescoped by its Gosper certificate
+    # (with a pole at k = -1), was -((-1)**n*n*binomial(n, n - 1) + (-1)**n*binomial(n, n - 1) - n)/(n*(n + 1)*(n
+    # + 2)), nan at n = 0, the empty sum; that of (-1)**k*binomial(n, k)/(k + 1) from 1 to n - 1 was nan at n = 0,
+    # where it is -1 by Karr's convention
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn = Symbol('k', integer=True), Symbol('n', integer=True)
+    closed = summation((-1)**kk*binomial_(nn, kk)/(kk + 2), (kk, Integer(0), nn - 1))
+    assert closed.subs(nn, Integer(0)) == 0
+    assert closed.subs(nn, Integer(2)) == Rational(1, 2) - Rational(2, 3)
+    closed = summation((-1)**kk*binomial_(nn, kk)/(kk + 1), (kk, Integer(1), nn - 1))
+    assert closed.subs(nn, Integer(0)) == -1
+    assert closed.subs(nn, Integer(3)) == -Rational(3, 2) + 1
+
+
+def test_hypergeometric_series_which_ends_at_a_zero_of_the_term() -> None:
+    # the bug: the series of (k - 10)/((k - 1)*k*(k + 2)) from 2 by the ratio of its terms ends at the zero k = 10,
+    # and the sum to oo was -76/55 (the terms from 2 to 9) instead of -4/3; that of (k/2 - 5)/((k - 1)*k*(k + 2))
+    # was -38/55 instead of -2/3, and (k - 3)*x**k/factorial(k) from 0 lost the terms from k = 4 on
+    import mpmath
+    from sympy_extras.core import Integer, Rational, oo as oo_
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import factorial as factorial_
+    kk, x = Symbol('k', integer=True), Symbol('x')
+    assert summation((kk - 10)/((kk - 1)*kk*(kk + 2)), (kk, Integer(2), oo_)) == Rational(-4, 3)
+    assert summation((kk/2 - 5)/((kk - 1)*kk*(kk + 2)), (kk, Integer(2), oo_)) == Rational(-2, 3)
+    found = summation((kk - 3)*x**kk/factorial_(kk), (kk, Integer(0), oo_))
+    for value in (Rational(1, 2), Integer(2), Integer(-3)):
+        got = numeric_value(found.subs(x, value), 60)
+        reference = (mpmath.mpf(value.p)/value.q - 3)*mpmath.exp(mpmath.mpf(value.p)/value.q)
+        assert got is not None and abs(got - reference) < 1e-12, (value, found)
+
+
+def test_infinite_sum_with_a_quotient_of_gamma_functions_at_their_poles() -> None:
+    # the bug: the sum of binomial(a, k)/2**k from 2 to oo had the factor gamma(a + 1)/gamma(a - 1), undefined at
+    # every negative integer a, where the series converges (43/54 at a = -3)
+    import mpmath
+    from sympy_extras.core import Integer, oo as oo_
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import binomial as binomial_
+    kk, a = Symbol('k', integer=True), Symbol('a')
+    found = summation(binomial_(a, kk)/2**kk, (kk, Integer(2), oo_))
+    for value in (-1, -2, -3, 3):
+        got = numeric_value(found.subs(a, Integer(value)), 60)
+        reference = mpmath.nsum(lambda j: mpmath.binomial(value, j)/2**j, [2, mpmath.inf])
+        assert got is not None and abs(got - reference) < 1e-12, (value, found)
+
+
+def test_hypergeometric_series_with_a_zero_of_the_term_at_a_parameter_value() -> None:
+    # the bug: the sum of (k*(a - 2) + 5/4)/((a + k)*(k + 2)*(a + k + 1)) from 0 to oo, a hypergeometric series by
+    # the ratio of the terms, was 10/21 at a = 3/4, where the term is 0 at k = 1 and the series ends there, instead
+    # of 0.2295907547...
+    import mpmath
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Integer, Rational, oo as oo_
+    from sympy_extras.core.evalf import numeric_value
+    kk, a = Symbol('k', integer=True), Symbol('a')
+    term = (kk*(a - 2) + Rational(5, 4))/((a + kk)*(kk + 2)*(a + kk + 1))
+    found = summation(term, (kk, Integer(0), oo_))
+    for value in (Rational(3, 4), Rational(1, 3), Integer(3), Rational(11, 8)):
+        at = found.subs(a, value)
+        if value == Rational(3, 4) and at.has(Sum):
+            continue  # (left unevaluated there)
+        got = numeric_value(at, 60)
+        v = mpmath.mpf(value.p)/value.q
+        reference = mpmath.nsum(lambda j: (j*(v - 2) + mpmath.mpf(5)/4)/((v + j)*(j + 2)*(v + j + 1)), [0, mpmath.inf])
+        assert got is not None and abs(got - reference) < 1e-12, (value, at)
+
+
+def test_sum_by_divergent_lerchphi_functions() -> None:
+    # the bug: the sum of 1/(k**2 - a**2) from 1 to oo was (lerchphi(1, 1, 1 - a) - lerchphi(1, 1, a + 1))/(2*a)
+    # (over a**2 - 1), two divergent series, with no value at any a (2 at a = -1/2)
+    import mpmath
+    from sympy_extras.core import Integer, Rational, oo as oo_
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.zeta_functions import LerchPhi
+    kk, a = Symbol('k', integer=True), Symbol('a')
+    found = summation(1/(kk**2 - a**2), (kk, Integer(1), oo_))
+    assert not found.has(LerchPhi)
+    for value in (Rational(-1, 2), Rational(1, 3), Rational(7, 2)):
+        got = numeric_value(found.subs(a, value), 60)
+        v = mpmath.mpf(value.p)/value.q
+        reference = mpmath.nsum(lambda j: 1/(j**2 - v**2), [1, mpmath.inf])
+        assert got is not None and abs(got - reference) < 1e-12, (value, found)
+
+
+def test_finite_hypergeometric_sum_before_a_pole_of_the_term() -> None:
+    # the bug: the sum of 2**k*k**2*binomial(n, k)/RisingFactorial(a + 1, k) from 0 to n - 1 (the series from 0
+    # and from n by the ratio of the terms, which passes the pole k = -a - 1 of that ratio) was 1.7293... at a = -2,
+    # n = 1, where the sum is its one term 0 (the terms from k = 2 on divide by RisingFactorial(-1, k) = 0)
+    from sympy_extras.core import Integer, Rational, add
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import binomial as binomial_, rf
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    term = 2**kk*kk**2*binomial_(nn, kk)/rf(a + 1, kk)
+    closed = summation(term, (kk, Integer(0), nn - 1))
+    assert closed.subs({a: Integer(-2), nn: Integer(1)}).doit() == 0
+    for value in (Rational(1, 2), Integer(3)):
+        for last in range(1, 5):
+            direct = add(*[term.subs({a: value, nn: Integer(last)}).subs(kk, Integer(j)) for j in range(last)])
+            got = numeric_value(closed.subs({a: value, nn: Integer(last)}), 60)
+            reference = numeric_value(direct, 60)
+            assert got is not None and reference is not None and abs(got - reference) < 1e-12, (value, last)
+
+
+def test_finite_hypergeometric_sum_with_a_lower_parameter_which_cancels() -> None:
+    # the bug: the sum of 2**k*binomial(n, k)/RisingFactorial(a + 1, k) from 1 to n has the term
+    # hyper((-n,), (a + 1,), -2), which at a = -2, n = 1 is hyper((-1,), (-1,), -2), the parameters cancelled
+    # (exp(-2)) where the series of the sum ends; it was exp(-2) - 1 instead of -2. Likewise
+    # k*binomial(n, k)/(2**k*RisingFactorial(a + 1, k)) from 0 to n was -exp(-1/2)/2 instead of -1/2
+    from sympy_extras.core import Integer, Rational, add
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import binomial as binomial_, rf
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term, low, value in ((2**kk*binomial_(nn, kk)/rf(a + 1, kk), 1, -2),
+                             (kk*binomial_(nn, kk)/(2**kk*rf(a + 1, kk)), 0, Rational(-1, 2))):
+        closed = summation(term, (kk, Integer(low), nn))
+        assert closed.subs({a: Integer(-2), nn: Integer(1)}).doit() == value
+        for last in range(4):
+            direct = add(*[term.subs({a: Rational(1, 3), nn: Integer(last)}).subs(kk, Integer(j))
+                           for j in range(low, last + 1)])
+            got = numeric_value(closed.subs({a: Rational(1, 3), nn: Integer(last)}), 60)
+            reference = numeric_value(direct, 60)
+            assert got is not None and reference is not None and abs(got - reference) < 1e-12, (term, last)
+
+
+def test_infinite_sum_with_a_zero_of_a_polynomial_factor_at_a_parameter_value() -> None:
+    # the bug: the sum of (a/2)**k*(a + k*(a - 2) + 2) from 1 to oo was 5/4 at a = 1, where the term is 0 at
+    # k = 3 and the series by the ratio of the terms ends there; the sum is 1 (the factor (a/2)**k hid the zero)
+    from sympy_extras.core import Integer, Rational, oo as oo_
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core.evalf import numeric_value
+    kk, a = Symbol('k', integer=True), Symbol('a')
+    found = summation((a/2)**kk*(a + kk*(a - 2) + 2), (kk, Integer(1), oo_))
+    for value, expected in ((Integer(1), 1.0), (Rational(1, 2), 1/6), (Integer(-1), 1/3)):
+        got = found.subs(a, value)
+        if got.has(Sum):
+            got = got.doit()
+        number = numeric_value(got, 60)
+        assert number is not None and abs(number - expected) < 1e-12, (value, got)
