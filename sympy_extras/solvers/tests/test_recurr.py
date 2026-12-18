@@ -518,3 +518,116 @@ def test_sums_whose_poles_do_not_cancel_are_not_returned() -> None:
     if solution is not None:
         for v in (-3, -4, -5, Rational(1, 2)):
             assert agrees_with_iteration(solution, coefficients, a, [ONE, ZERO], {a: number(v)}, count=8), v
+
+
+def holds_from_zero(solution: Expr, coefficients: list[Expr], rhs: Expr, dimension: int, count: int = 11) -> bool:
+    """Whether ``solution``, its constants set to random rationals, satisfies
+    the recurrence exactly at ``n = 0, ..., count - 1``, and its values at
+    ``n = 0, ..., 7`` span a family of the given ``dimension``."""
+    d = len(coefficients) - 1
+    constants = sorted([s for s in solution.free_symbols if isinstance(s, Symbol) and s.name.startswith('C')],
+                       key=lambda s: s.name)
+    values = [_value(solution, n, i) for i in range(count + d)]
+    if any(v.has(nan, zoo) for v in values):
+        return False
+    rows = [[to_sympy(expand(values[i].diff(c))) for c in constants] for i in range(8)]
+    if (sympy.Matrix(rows).rank() if constants else 0) != dimension:
+        return False
+    rng = random.Random(5)
+    for _ in range(2):
+        chosen = {c: Rational(rng.randint(-9, 9), rng.randint(1, 5)) for c in constants}
+        at = [cancel(expand(v.subs(chosen))) for v in values]
+        for m in range(count):
+            residual = sum((c.subs(n, m)*at[m + i] for i, c in enumerate(coefficients)), ZERO) - rhs.subs(n, m)
+            if cancel(expand(residual)) != 0:
+                return False
+    return True
+
+
+def test_general_solutions_hold_from_the_first_index() -> None:
+    # the bug: the general solution was the closed form as it is, whose
+    # sums start at k = 2, so that it failed the recurrence at n = 0 and 1
+    coefficients: list[Expr] = [n**2 + 5*n + 6, -(2*n**2 + 8*n + 6), n**2 + 3*n + 2]
+    rhs = (-1)**n
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - rhs, y(n))
+    assert solution is not None
+    assert holds_from_zero(solution, coefficients, rhs, 2)
+    # the bug: the case Eq(a, -1) of a parametric recurrence (this one at
+    # a = -1), 2**n*C0/n + ..., undefined at n = 0, and wrong at n = 1, 2:
+    # its trailing coefficient vanishes at n = 0 (and n = 2), so that y(0)
+    # is free
+    coefficients = [-2*n**3 + 8*n, n**3 - n**2 - 8*n - 6, n**2 + 3*n + 2]
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - 1, y(n))
+    assert solution is not None
+    assert holds_from_zero(solution, coefficients, ONE, 2)
+
+
+def test_general_solutions_after_a_zero_of_the_leading_coefficient() -> None:
+    # the bug: C0*(n - 2) for (n - 2)*y(n + 1) = (n - 1)*y(n), which is
+    # not general: the equation at n = 2 is 0 = y(2), so that y(3) is free
+    # as well as y(1) (y(0) = 2*y(1), y(2) = 0)
+    coefficients: list[Expr] = [-(n - 1), n - 2]
+    solution = rsolve_linear((n - 2)*y(n + 1) - (n - 1)*y(n), y(n))
+    assert solution is not None
+    assert holds_from_zero(solution, coefficients, ZERO, 2)
+    # with an initial value, the other constant stays
+    solution = rsolve_linear((n - 2)*y(n + 1) - (n - 1)*y(n), y(n), {y(0): 2})
+    assert solution is not None
+    assert [_value(solution, n, i) for i in range(3)] == [2, 1, 0]
+    assert holds_from_zero(solution, coefficients, ZERO, 1)
+    # n*y(n + 1) = (n + 1)*y(n) keeps its single constant: y(0) = 0
+    solution = rsolve_linear(n*y(n + 1) - (n + 1)*y(n), y(n))
+    assert solution is not None
+    assert holds_from_zero(solution, [-(n + 1), n], ZERO, 1)
+    # a parameter: (n - 2)*y(n + 1) = (n + a)*y(n) gives y(0) = y(1) = y(2)
+    # = 0 but at a = 0, -1, -2, where a value before y(3) is free (the
+    # pivots of the equations of the first values vanish there)
+    a = Symbol('a')
+    solution = rsolve_linear((n - 2)*y(n + 1) - (n + a)*y(n), y(n))
+    assert solution is not None
+    for v, dimension in ((0, 2), (-1, 2), (-2, 2), (1, 1), (Rational(1, 2), 1)):
+        at = solution.subs(a, number(v))
+        assert holds_from_zero(at, [-(n + number(v)), n - 2], ZERO, dimension), v
+
+
+def test_equations_of_order_zero_with_free_values() -> None:
+    a = Symbol('a')
+    # the bug: at a = 0 the order drops to zero, p(n)*y(n) = rhs(n), and p
+    # vanishing at a nonnegative integer gave no case: the generic solution,
+    # (1/a)**n*..., undefined there, was returned for a = 0, where
+    # n*(n + 2)*y(n) = -n has the solutions y(0) free, y(n) = -1/(n + 2)
+    solution = rsolve_linear(a*y(n + 1) - n*(n + 2)*y(n) - n, y(n))
+    assert solution is not None
+    assert holds_from_zero(solution.subs(a, ZERO), [-n*(n + 2), ZERO], n, 1)
+    # (n - 1)*y(n + 1) = 2*a*y(n): at a = 0, y(0) and y(2) are free
+    solution = rsolve_linear((n - 1)*y(n + 1) - 2*a*y(n), y(n))
+    assert solution is not None
+    assert holds_from_zero(solution.subs(a, ZERO), [ZERO, n - 1], ZERO, 2)
+    assert holds_from_zero(solution.subs(a, Rational(1, 3)), [-Rational(2, 3), n - 1], ZERO, 1)
+
+
+def test_parameter_values_where_first_values_are_free() -> None:
+    a = Symbol('a')
+    # the bug: at a = 0 every coefficient vanishes at n = 0 and n = 1, so
+    # that y(0), ..., y(3) are free; the point was found (a pivot of the
+    # equations of the first values) but not taken, the cases Eq(n, m) of
+    # the first values standing for branches in the parameters: the
+    # generic solution, with three constants, was returned there
+    coefficients: list[Expr] = [2*a*n**2 - 2*a*n + 2*n**3 - 2*n**2,
+                                -a*n**3 + a*n**2 - a*n + a - n**4 + n**3 - n**2 + n,
+                                a*n**2 - 2*a*n + a + n**3 - 2*n**2 + n]
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO), y(n))
+    assert solution is not None
+    for v, dimension in ((0, 4), (Rational(1, 2), 3), (2, 3)):
+        at = solution.subs(a, number(v))
+        assert holds_from_zero(at, [c.subs(a, number(v)) for c in coefficients], ZERO, dimension), v
+    # the bug: the case at a = 0 of (n + 1)*y(n + 1) = a*(n - 2)*y(n),
+    # Piecewise((C0, Eq(n, 0)), (0, True)), lost its last branch, equal to
+    # the generic one (0 from n = 3 on), so that the first values of the
+    # generic solution, -2*C0/a at n = 1, were taken at a = 0
+    coefficients = [-a*(n - 2), n + 1]
+    solution = rsolve_linear((n + 1)*y(n + 1) - a*(n - 2)*y(n), y(n))
+    assert solution is not None
+    for v in (0, 1, Rational(-1, 2)):
+        at = solution.subs(a, number(v))
+        assert holds_from_zero(at, [c.subs(a, number(v)) for c in coefficients], ZERO, 1), v

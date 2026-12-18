@@ -862,6 +862,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.recurr.rsolve_linear`: **general solutions (no initial values)
+  hold from `n = 0`**: the closed form was returned as it is when its sums
+  start later, so that the general solution of `(n**2 + 5*n + 6)*y(n) -
+  (2*n**2 + 8*n + 6)*y(n + 1) + (n**2 + 3*n + 2)*y(n + 2) = (-1)**n`
+  (sums from `k = 2`) failed the recurrence at `n = 0, 1`, and an
+  `Eq(a, -1)` case `2**n*C0/n + ...` was undefined at `n = 0` and wrong at
+  `n = 1, 2`. The first values and the constants now solve the equations
+  before the index from which the closed form holds, the values that
+  differ get `Eq(n, m)` cases, and a value that no equation determines
+  (trailing coefficient zero there) gets a constant of its own. **Zeros of
+  the leading coefficient** at nonnegative integers free the value after
+  them: `(n - 2)*y(n + 1) = (n - 1)*y(n)` was `C0*(n - 2)`, now two
+  constants (`y(0) = 2*C1`, `y(1) = C1`, `C0*(1 - n/2)` from `n = 2` on);
+  with initial values the constants they leave free stay, and initial
+  values after the start no longer leave the first values undefined
+  (`y(n + 1) = n*y(n) + 1`, `y(3) = 5` was undefined at `n = 0`, now a
+  constant there). The pivots of these equations are special values of
+  the parameters: `(n - 2)*y(n + 1) = (n + a)*y(n)` gets cases at `a = 0,
+  -1, -2`, where a value before `y(3)` is free; the `Eq(n, m)` cases no
+  longer hide such points (`(n + 1)*y(n + 1) = a*(n - 2)*y(n)` took
+  `-2*C0/a` at `a = 0`, `n = 1`). A zero beyond `n = 40` gives `None`. **Equations of order zero** at a parameter value (`a*y(n +
+  1) = n*(n + 2)*y(n) + n` at `a = 0`) whose coefficient vanishes at a
+  nonnegative integer have a free value there (a constant, or the initial
+  value) instead of no case.
+
+- `series`: **functions of an argument of the order `x**0` through
+  logarithms**: `exp(1/log(x)).series(x, 0, 3)` never returned from the
+  left and raised `ValueError` from the right (SymPy hangs); it is
+  `exp(1/log(x)) + O(x**3)`, `exp(x + 1/log(x))` is `exp(1/log(x))*(1 + x
+  + x**2/2) + O(x**3)`. `x*exp(1/log(x))` was `x + O(x**3)` (the product
+  took the term `exp(1/log(x))` as its leading coefficient `1`). The order
+  term keeps the logarithms of the Taylor remainder: `atan(x*log(x))` and
+  `exp(x*log(x) + 1/log(x))` were given `O(x**3)` for an error of the order
+  of `x**3*log(x)**3` (SymPy has the same for `atan`).
+
 - `solvers.recurr.rsolve_linear`, `rsolve_dalembertian`: **no wrong values
   at the parameters which make a rising factorial in a sum vanish**: the
   solution of `(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n` was

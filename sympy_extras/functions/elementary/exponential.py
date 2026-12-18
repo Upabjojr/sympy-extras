@@ -285,6 +285,15 @@ class Exp(DefinedFunction):
         # undecided sign terms in arg0
         if any(isinstance(a, Sign) for a in arg0.args):
             return self
+        # an argument with a part of the order x**0 through logarithms only
+        # (1/log(x)): exp of that part times the Taylor terms of the rest.
+        # The Taylor terms in the whole argument left O((1/log(x))**n),
+        # which is not O(x**n): exp(1/log(x)).series(x, 0, 3) raised
+        # ValueError from the right and hung from the left
+        from sympy_extras.core.function import _logarithmic_nseries
+        logarithmic = _logarithmic_nseries(self, x, n, logx)
+        if logarithmic is not None:
+            return logarithmic
         t = Dummy("t")
         nterms = n
         cf: Optional[Expr]

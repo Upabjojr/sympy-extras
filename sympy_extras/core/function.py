@@ -253,7 +253,8 @@ class Application(Expr):
         g: Optional[Expr] = None
         # the number of terms predicted
         nterms = n + 2
-        cf = order(arg.as_leading_term(x), x).getn()
+        lead = arg.as_leading_term(x)
+        cf = order(lead, x).getn()
         if cf is not None and cf != Integer(0):
             from .add import _ceiling_int
             # (the first term, the pole of coth and csch, whatever the order: coth(x) was O(1) for n = 0, so that
@@ -263,7 +264,7 @@ class Application(Expr):
             g = self.taylor_term(i, arg, g)
             g = g.nseries(x, n=n, logx=logx)
             lst.append(g)
-        return add(*lst) + order(x**n, x)
+        return add(*lst) + _taylor_remainder(lead, nterms, x, n)
 
     # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
@@ -276,6 +277,21 @@ class Application(Expr):
             # class must give the first nonzero term (sin(x) is x)
             raise NotImplementedError('%s has no _eval_as_leading_term routine' % (type(self).__name__,))
         return self
+
+
+def _taylor_remainder(lead: Expr, nterms: int, x: Symbol, n: int) -> Expr:
+    """The order term of the Taylor series of ``f(a)`` in ``a`` cut after
+    ``nterms`` terms, ``lead`` the leading term of ``a``: ``O(x**n)``, and
+    ``O(lead**nterms)`` when ``lead`` has logarithms of ``x``, which the
+    count of the terms (by the power of ``x`` only) ignores
+    (``atan(x*log(x)).series(x, 0, 3)`` was ``x*log(x) + O(x**3)``, the
+    error ``-x**3*log(x)**3/3``; SymPy has the same)."""
+    from sympy_extras.functions.elementary.exponential import Log
+    from .order import order
+    remainder = order(x**n, x)
+    if any(isinstance(node, Log) and node.has(x) for node in preorder_traversal(lead)):
+        return remainder + order(lead**nterms, x)
+    return remainder
 
 
 def _is_zero_number(e: Expr) -> bool:
@@ -2410,7 +2426,7 @@ def _logarithmic_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Op
     the order of ``O(1/log(x))`` taken as ``-1``; SymPy has the same.)"""
     from sympy_extras.functions.elementary.exponential import Log
     from .numbers import ComplexInfinity, NaN
-    from .order import Order
+    from .order import Order, order
     moving = [i for i, a in enumerate(f.args) if a.has(x)]
     if len(moving) != 1:
         return None
@@ -2419,6 +2435,10 @@ def _logarithmic_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Op
         return None
     series = a.nseries(x, n=n, logx=logx)
     body = series.removeO()
+    # (the order of the series of a bounds the error of f(b + distance),
+    # f' bounded near b: O(x**3*log(x)) stays so)
+    o_a = series.getO()
+    remainder: Expr = o_a if isinstance(o_a, Order) else Order(x**n, x)
     logarithmic: list[Expr] = []
     rest: list[Expr] = []
     for term in terms_of(body.expand()):
@@ -2440,7 +2460,7 @@ def _logarithmic_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Op
         return None
     if distance == 0 or not distance.has(x):
         value = g.subs(xi, b + distance)
-        return value + Order(x**n, x) if isinstance(value, Expr) else None
+        return value + remainder if isinstance(value, Expr) else None
     exponent = distance.leadterm(x, logx=logx)[1]
     if not isinstance(exponent, Rational) or not exponent > 0:
         return None
@@ -2457,7 +2477,10 @@ def _logarithmic_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Op
         power = (power*distance).expand()
         k += 1
         fact *= k
-    return total + Order(x**n, x)
+    # the first Taylor term left out, of the order of distance**k: with
+    # the logarithms of distance (exp(x*log(x) + 1/log(x)) was given
+    # O(x**3) for an error of the order of x**3*log(x)**3)
+    return total + order(power, x) + remainder
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries
@@ -2535,7 +2558,8 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
     arg = args[0]
     terms: list[Expr] = []
     nterms = n + 2
-    cf = Order(arg.as_leading_term(x), x).getn()
+    lead = arg.as_leading_term(x)
+    cf = Order(lead, x).getn()
     if cf is not None and cf != 0:
         count = ceiling(Integer(n) / cf)
         assert isinstance(count, Integer)
@@ -2548,7 +2572,7 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
         g = f.taylor_term(i, arg, g)
         g = g.nseries(x, n=n, logx=logx)
         terms.append(g)
-    return add(*terms) + Order(x**n, x)
+    return add(*terms) + _taylor_remainder(lead, nterms, x, n)
 
 
 #: the classes whose SymPy counterpart has an ``_eval_aseries`` of its own

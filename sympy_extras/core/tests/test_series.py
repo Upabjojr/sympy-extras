@@ -679,3 +679,29 @@ def test_functions_of_a_logarithmic_argument() -> None:
             point = Rational(1, 10**k)
             difference = numeric_value((e - series).subs(x, point), 200)
             assert difference is not None and abs(difference) < 10.0**(-2.5*k), (e, k, found)
+
+
+def test_exponential_of_a_logarithmic_argument() -> None:
+    # the bug: exp(1/log(x)).series(x, 0, 3) never returned from the left and raised ValueError from the
+    # right (SymPy hangs): exp took the Taylor terms in 1/log(x), whose remainder O(log(x)**-3) is not
+    # O(x**3); x*exp(1/log(x)) was x + O(x**3), Mul's series taking the coefficient of the leading term of
+    # exp(1/log(x)), 1, for the term; exp(x*log(x) + 1/log(x)) and atan(x*log(x)) had the order O(x**3) for
+    # an error of the order of x**3*log(x)**3 (SymPy has the last)
+    from sympy_extras.core import Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import atan, exp, log
+    x = Symbol('x')
+    assert exp(1/log(x)).series(x, 0, 3) == exp(1/log(x)) + order(x**3, x)
+    for e in (exp(1/log(x)), x*exp(1/log(x)), exp(x + 1/log(x)), exp(x*log(x) + 1/log(x)), atan(x*log(x)),
+              exp(3 + 1/log(x) + x/log(x))):
+        for sign, direction in ((1, '+'), (-1, '-')):
+            found = e.series(x, 0, 3, dir=direction)
+            o = found.getO()
+            assert isinstance(o, Order), (e, found)
+            series = found.removeO()
+            for k in (10, 20):
+                point = Rational(sign, 10**k)
+                difference = numeric_value((e - series).subs(x, point), 200)
+                bound = numeric_value(o.expr.subs(x, point), 200)
+                assert difference is not None and bound is not None, (e, found)
+                assert abs(difference) < 100*abs(bound), (e, direction, k, found)

@@ -122,9 +122,9 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, diff, expand
-from sympy_extras.core.logic import true
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, Rational
+from sympy_extras.core.numbers import ComplexInfinity, I, Integer, NaN, Rational
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -1741,9 +1741,11 @@ def _is_zero(value: Expr) -> bool:
     return approximation is not None
 
 
-def _row_reduce(rows: list[list[Expr]]) -> tuple[list[list[Expr]], list[int]]:
+def _row_reduce(rows: list[list[Expr]], pivot_values: Optional[list[Expr]] = None
+                ) -> tuple[list[list[Expr]], list[int]]:
     """The reduced row echelon form of a matrix of expressions and its
-    pivot columns (the pivots decided by :func:`_is_zero`)."""
+    pivot columns (the pivots decided by :func:`_is_zero`); the pivots
+    divided by are appended to ``pivot_values`` when it is given."""
     matrix = [[_normal(e) for e in row] for row in rows]
     pivots: list[int] = []
     columns = len(matrix[0]) if matrix else 0
@@ -1756,6 +1758,8 @@ def _row_reduce(rows: list[list[Expr]]) -> tuple[list[list[Expr]], list[int]]:
             continue
         matrix[r], matrix[p] = matrix[p], matrix[r]
         pivot = matrix[r][c]
+        if pivot_values is not None:
+            pivot_values.append(pivot)
         matrix[r] = [ONE if j == c else _normal(e/pivot) for j, e in enumerate(matrix[r])]
         for i in range(len(matrix)):
             if i != r and not _is_zero(matrix[i][c]):
@@ -1990,7 +1994,7 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
     found = _generic_solution(coefficients, rhs, n, points)
     if found is None:
         return None
-    value, valid, constants = found
+    value, valid, constants, divisors = found
     exprs = coefficients + [rhs] + ([] if points is None else list(points.values()))
     parameters = sorted({s for e in exprs for s in e.free_symbols
                          if isinstance(s, Symbol) and not isinstance(s, Dummy) and s != n}, key=lambda s: s.name)
@@ -2005,6 +2009,16 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
     inner = sorted([s for s in value.atoms(Sum, Product) if isinstance(s, (Sum, Product))], key=str)
     masks: dict[Basic, Basic] = {s: Dummy('s%d' % i) for i, s in enumerate(inner)}
     unmasks: dict[Basic, Basic] = {v: k for k, v in masks.items()}
+    masked = to_expr(value.xreplace(masks)) if masks else value
+    # the cases of the first values, Eq(n, m), are not branches in the
+    # parameters: the special values are those of the last branch and of
+    # the values of the cases (the point is degenerate whichever n)
+    heads: list[tuple[Expr, Boolean]] = []
+    tail = masked
+    if isinstance(masked, Piecewise) and masked.args[-1].cond == true \
+            and all(pair.cond.free_symbols <= {n} for pair in masked.args[:-1]):
+        heads = [(pair.expr, pair.cond) for pair in masked.args[:-1]]
+        tail = masked.args[-1].expr
 
     def unmasked(e: Expr) -> Expr:
         return to_expr(e.xreplace(unmasks)) if unmasks else e
@@ -2019,11 +2033,15 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
     def degenerate(branch: Expr) -> list[Expr]:
         e = unmasked(branch)
         parts = _casoratian(e, n, [c for c in constants if e.has(c)], valid)
+        # the pivots of the equations of the first values: where one
+        # vanishes, a value is free or the constants are not determined
+        parts.extend(d for d in divisors if set(parameters) & d.free_symbols)
         for point in points_of_inner_sums(e, parameters):
             if len(point) == 1:
                 [(p, v)] = point.items()
                 parts.append(p - v)
-        for node in branch.atoms(Pow):
+        powers = branch.atoms(Pow).union(*[h.atoms(Pow) for h, _ in heads])
+        for node in sorted(powers, key=str):
             if isinstance(node, Pow) and node.exp.is_negative and set(parameters) & node.base.free_symbols:
                 # a denominator: its zeros are candidates whether or not the
                 # substitution shows the 0 (at a = b + 1, the denominator
@@ -2037,9 +2055,21 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
                         parts.append(r.args[0])
         return parts
 
-    masked = to_expr(value.xreplace(masks)) if masks else value
-    return unmasked(with_special_values(masked, parameters, None, compute, defined, degenerate=degenerate,
-                                        max_points=_MAX_POINTS))
+    if not heads:
+        return unmasked(with_special_values(masked, parameters, None, compute, defined, degenerate=degenerate,
+                                            max_points=_MAX_POINTS))
+    # (a marker, so that no case equal to the last branch merges with it:
+    # the cases of the first values go between them)
+    marker = Dummy('generic')
+    marked = add(tail, marker)
+    found_cases = with_special_values(marked, parameters, None, compute, defined, degenerate=degenerate,
+                                      max_points=_MAX_POINTS)
+    if found_cases == marked:
+        return unmasked(masked)
+    if not (isinstance(found_cases, Piecewise) and found_cases.args[-1].cond == true
+            and found_cases.args[-1].expr == marked and not any(pair.has(marker) for pair in found_cases.args[:-1])):
+        return None
+    return unmasked(Piecewise(*found_cases.args[:-1], *heads, (tail, true)))
 
 
 def _casoratian(general: Expr, n: Symbol, constants: list[Symbol], start: int) -> list[Expr]:
@@ -2106,33 +2136,58 @@ def _solution_at(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optiona
             index += 1
         cases.append((Symbol('C%d' % index), Eq(n, Integer(m))))
         index += 1
-    cases.append((inner.subs(n, n - k), true))
+    moved = inner.subs(n, n - k)
+    if isinstance(moved, Piecewise):
+        # (the cases of the free values of an equation of order zero)
+        cases.extend(moved.args)
+    else:
+        cases.append((moved, true))
     return Piecewise(*cases)
 
 
 def _order_zero(p: Expr, rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]]) -> Optional[Expr]:
-    """The solution ``rhs/p`` of ``p(n) y(n) = rhs(n)``, ``None`` when
-    ``p`` vanishes at a nonnegative integer; ``ValueError`` when an
-    initial value differs from it."""
+    """The solution ``rhs/p`` of ``p(n) y(n) = rhs(n)``: at a nonnegative
+    integer zero ``m`` of ``p`` where ``rhs`` vanishes, ``y(m)`` is free (a
+    constant, or its initial value), a case of its own; ``None`` when
+    ``rhs`` does not vanish there (no solution) or the zeros are not
+    found; ``ValueError`` when an initial value differs from it. (The
+    bug: ``None`` at any such zero, so that ``a*y(n + 1) = n*(n + 2)*y(n)
+    + n`` had no case at ``a = 0``, where ``y(0)`` is free and ``y(n) =
+    -1/(n + 2)`` after.)"""
     value = _normal(rhs/p)
+    free: list[int] = []
     if p.has(n):
         try:
             zeros = roots(Poly(p, n))
         except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
             return None
-        if any(isinstance(r, Integer) and r.p >= 0 for r in zeros):
+        free = sorted(r.p for r in zeros if isinstance(r, Integer) and r.p >= 0)
+        if any(not _is_zero(_value(rhs, n, m)) for m in free):
             return None
+    cases: list[PairLike] = []
+    index = 0
+    for m in free:
+        if points is not None and m in points:
+            cases.append((points[m], Eq(n, Integer(m))))
+        else:
+            cases.append((Symbol('C%d' % index), Eq(n, Integer(m))))
+            index += 1
     for m, v in (points or {}).items():
-        if not _is_zero(_value(value, n, m) - v):
+        if m not in free and not _is_zero(_value(value, n, m) - v):
             raise ValueError("the initial values are inconsistent with the recurrence")
-    return value
+    if not cases:
+        return value
+    cases.append((value, true))
+    return Piecewise(*cases)
 
 
 def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]]
-                      ) -> Optional[tuple[Expr, int, list[Symbol]]]:
+                      ) -> Optional[tuple[Expr, int, list[Symbol], list[Expr]]]:
     """The solution of :func:`rsolve_linear` for generic values of the
-    parameters, the index from which it satisfies the recurrence, and
-    the constants of the general solution."""
+    parameters, the index from which it satisfies the recurrence, the
+    constants of the general solution, and the pivots of the equations of
+    its first values (:func:`_head_solved`), whose zeros are special
+    values of the parameters."""
     terms = [] if rhs == ZERO else list(Add.make_args(expand(rhs)))
     # the terms with a power 0**(n - m) (a parameter base taken at zero:
     # a**n at a = 0) are nonzero at n = m only: the closed form is that
@@ -2183,20 +2238,38 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
     valid = max(starts)
+    # the closed form is general from ``head_end`` on, where the leading
+    # coefficient no longer vanishes (before, the values after a zero of it
+    # are free); the values before ``head_end`` come from the recurrence
+    head_end = _determined_from(coefficients, n, valid)
+    if head_end is None:
+        return None
     if points is None:
-        if impulses:
-            backwards = _backwards(coefficients, rhs, n, general, max(impulses) + 1)
-            return (None if backwards is None else (backwards, valid, constants))
-        return general, valid, constants
-    if not points or min(points) >= valid:
-        return _fitted(general, n, constants, points), valid, []
+        if head_end == 0:
+            return general, valid, constants, []
+        # (the bug: the closed form was returned as it is, its sums from
+        # k = 2 on, so that it did not satisfy the recurrence at n = 0, 1)
+        head = _head_solved(coefficients, rhs, n, general, constants, head_end)
+        return None if head is None else (head[0], head_end, head[2], head[3])
+    if not points or head_end == 0:
+        return _fitted(general, n, constants, points), valid, [], []
     # the closed form satisfies the recurrence from ``valid`` on only: the
     # sequence of the initial values is run up to there, the constants
     # fitted on its values from ``valid`` on, and the points before it at
     # which the closed form differs get cases of their own
-    sequence = _iterated(coefficients, rhs, n, points, valid + order - 1)
+    sequence = None
+    if head_end == valid and min(points) < valid:
+        sequence = _iterated(coefficients, rhs, n, points, valid + order - 1)
     if sequence is None:
-        return None
+        # the initial values do not determine the values up to
+        # ``head_end``, or come after it: the general solution with its
+        # first values, fitted to them (y(n + 1) = n*y(n) + 1 with y(3) =
+        # 5 was (n - 1)!*(1 + Sum(1/k!, (k, 1, n - 1))), undefined at n =
+        # 0, where y(0) is free)
+        headed = _head_solved(coefficients, rhs, n, general, constants, head_end)
+        if headed is None:
+            return None
+        return _fitted(headed[0], n, headed[1], points), head_end, [], headed[3]
     closed = _fitted(general, n, constants, {m: v for m, v in sequence.items() if m >= valid})
     cases: list[PairLike] = []
     for m in range(min(points), valid):
@@ -2204,9 +2277,9 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         if at_m.is_finite is False or not _is_zero(at_m - sequence[m]):
             cases.append((sequence[m], Eq(n, Integer(m))))
     if not cases:
-        return closed, valid, []
+        return closed, valid, [], []
     cases.append((closed, true))
-    return Piecewise(*cases), valid, []
+    return Piecewise(*cases), valid, [], []
 
 
 def _impulse(term: Expr, n: Symbol) -> Optional[int]:
@@ -2238,27 +2311,93 @@ def _impulse(term: Expr, n: Symbol) -> Optional[int]:
     return -1 if _is_zero(_value(term, n, 0)) else 0
 
 
-def _backwards(coefficients: Sequence[Expr], rhs: Expr, n: Symbol, general: Expr, start: int) -> Optional[Expr]:
-    """The general solution which is ``general`` from ``start`` on, the
-    values before it computed backwards by the recurrence (``None`` when
-    its trailing coefficient vanishes at one of them)."""
-    order = len(coefficients) - 1
-    values: dict[int, Expr] = {m: _value(general, n, m) for m in range(start, start + order)}
-    cases: list[PairLike] = []
-    for m in range(start - 1, -1, -1):
-        trailing = _normal(_value(coefficients[0], n, m))
-        if _is_zero(trailing):
+def _determined_from(coefficients: Sequence[Expr], n: Symbol, valid: int) -> Optional[int]:
+    """The least index ``start >= valid`` after every nonnegative integer
+    zero ``m`` of the leading coefficient (``m + 1`` at least, so that
+    from ``start`` on the values ``y(start), ..., y(start + order - 1)``
+    determine the sequence); ``None`` when the zeros are not found or
+    lie beyond ``_MAX_HEAD``."""
+    leading = together(coefficients[-1]).as_numer_denom()[0]
+    start = valid
+    if leading.has(n):
+        try:
+            zeros = roots(Poly(leading, n))
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
             return None
-        rest = add(*[_value(c, n, m)*values[m + i] for i, c in enumerate(coefficients) if i > 0])
-        values[m] = _normal((_value(rhs, n, m) - rest)/trailing)
-        at_m = _value(general, n, m)
-        if at_m.is_finite is False or not _is_zero(at_m - values[m]):
-            cases.append((values[m], Eq(n, Integer(m))))
+        for r in zeros:
+            if isinstance(r, Integer) and r.p >= start:
+                start = r.p + 1
+    return start if start <= _MAX_HEAD else None
+
+
+#: the most values before the index from which the closed form of a
+#: general solution holds which are computed from the recurrence
+_MAX_HEAD: Final[int] = 40
+
+
+def _head_solved(coefficients: Sequence[Expr], rhs: Expr, n: Symbol, general: Expr, constants: list[Symbol],
+                 start: int) -> Optional[tuple[Expr, list[Symbol], list[Symbol], list[Expr]]]:
+    """The general solution for every ``n >= 0`` from ``general``, the
+    general solution from ``start`` on: the values ``y(0), ...,
+    y(start - 1)`` and the constants solve the equations of the recurrence
+    at ``n = 0, ..., start - 1`` (with the values of ``general`` from
+    ``start`` on), the free unknowns are the constants of the result (a
+    value ``y(m)`` which no equation determines, its trailing coefficient
+    zero, gets a new constant), and the indices before ``start`` at which
+    ``general`` differs get cases of their own. Returns the solution, the
+    constants, those of its last branch and the pivots of the equations
+    (their zeros are the values of the parameters at which the first
+    values are no longer determined so); ``None`` when the equations have
+    no solution."""
+    order = len(coefficients) - 1
+    heads: list[Symbol] = [Dummy('y%d' % m) for m in range(start)]
+    unknowns: list[Symbol] = heads + constants
+    tail: dict[int, Expr] = {m: _value(general, n, m) for m in range(start, start + order)}
+    zeros: dict[Expr, Expr] = {u: ZERO for u in unknowns}
+    rows: list[list[Expr]] = []
+    for m in range(start):
+        left = add(*[_value(c, n, m)*(heads[m + i] if m + i < start else tail[m + i])
+                     for i, c in enumerate(coefficients)])
+        left = expand(left)
+        rows.append([diff(left, u) for u in unknowns] + [_value(rhs, n, m) - left.subs(zeros)])
+    divisors: list[Expr] = []
+    reduced, pivots = _row_reduce(rows, divisors)
+    columns = len(unknowns)
+    if columns in pivots:
+        return None
+    free = [f for f in range(columns) if f not in pivots]
+    # the free values get the names of the constants of ``general`` which
+    # the equations determine, then those after them
+    determined_columns = {unknowns[c] for c in pivots}
+    used = {s.name for s in general.free_symbols if isinstance(s, Symbol) and s not in determined_columns}
+    names: dict[Symbol, Symbol] = {}
+    index = 0
+    for f in free:
+        if f < start:
+            while 'C%d' % index in used:
+                index += 1
+            names[unknowns[f]] = Symbol('C%d' % index)
+            used.add('C%d' % index)
+    renaming: dict[Basic, Basic] = {k: v for k, v in names.items()}
+    solution: dict[Symbol, Expr] = {}
+    for row, column in enumerate(pivots):
+        value = reduced[row][columns] - add(*[reduced[row][f]*unknowns[f] for f in free])
+        solution[unknowns[column]] = to_expr(_normal(value).xreplace(renaming))
+    determined = {c: v for c, v in solution.items() if c in constants}
+    closed = to_expr(general.subs(determined)) if determined else general
+    cases: list[PairLike] = []
+    for m in range(start):
+        value_m = solution[heads[m]] if heads[m] in solution else names[heads[m]]
+        at_m = _value(closed, n, m)
+        if at_m.is_finite is False or at_m.has(ComplexInfinity, NaN) or not _is_zero(at_m - value_m):
+            cases.append((value_m, Eq(n, Integer(m))))
+    every = [unknowns[f] for f in free if f >= start] + list(names.values())
+    every.sort(key=lambda s: s.name)
+    left_free = [s for s in every if closed.has(s)]
     if not cases:
-        return general
-    cases.reverse()
-    cases.append((general, true))
-    return Piecewise(*cases)
+        return closed, every, left_free, divisors
+    cases.append((closed, true))
+    return Piecewise(*cases), every, left_free, divisors
 
 
 def _fitted(general: Expr, n: Symbol, constants: list[Symbol], points: dict[int, Expr]) -> Expr:

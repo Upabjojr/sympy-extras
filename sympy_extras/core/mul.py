@@ -102,6 +102,12 @@ class Mul(AssocOp):
                     lt = term.leadterm(x)
                 except ValueError:
                     return term, Integer(0)
+                # not SymPy's: the term itself over the power of its
+                # leading term, not the coefficient of the leading term,
+                # which dropped the variation of exp(1/log(x)) (of the
+                # order x**0): x*exp(1/log(x)) had the series x + O(x**3)
+                if not lt[0].has(x) and _has_logarithm_of(term, x):
+                    return mul(term, pow(x, mul(Integer(-1), lt[1]))), lt[1]
             return lt
 
         ords: list[tuple[Expr, Expr]] = []
@@ -234,6 +240,13 @@ class Mul(AssocOp):
         if c.p < 0:
             return (Rational(-c.p, c.q), mul(Integer(-1), rest))
         return (c, rest)
+
+
+def _has_logarithm_of(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` has a logarithm whose argument has ``x``."""
+    from sympy_extras.functions.elementary.exponential import Log
+    from .basic import preorder_traversal
+    return any(isinstance(node, Log) and node.has(x) for node in preorder_traversal(e))
 
 
 def _raw(factors: list[Expr]) -> Expr:
