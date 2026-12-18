@@ -524,3 +524,18 @@ def test_exponential_and_logarithmic_equations_over_the_complex_numbers() -> Non
     assert isinstance(found.subs(a, 2), ImageSet)
     assert solve(log(x) - a, x, domain=Complexes).subs(a, 4*I) == EmptySet
     assert solve(log(x) - 2, x, domain=Complexes) == finite_set(exp(2))
+
+
+def test_systems_with_a_family_under_a_condition_on_the_parameters() -> None:
+    # exp(x) = a is solved under Ne(a, 0): the branch of the system with the images under that condition
+    # made the splitting give up (a family with a condition was refused)
+    found = solve([exp(x) - a, y - x], [x, y], domain=Complexes)
+    assert found.subs(a, 0) == EmptySet
+    at = found.subs(a, 3)
+    assert isinstance(at, ImageSet)
+    (k,) = at.variables
+    point = at.image
+    assert isinstance(point, Tuple)
+    for m in range(-2, 3):
+        values: dict[Basic, Basic] = {x: point.args[0].subs(k, m), y: point.args[1].subs(k, m)}
+        assert _vanishes(exp(x) - 3, values) and _vanishes(y - x, values)

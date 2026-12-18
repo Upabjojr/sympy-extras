@@ -898,7 +898,10 @@ remove public functions. Breaking changes are listed here when they happen.
   (`x*exp(-x) = 6`: `-LambertW(-6, n)`). `exp(x) = a` is under `Ne(a, 0)`
   (it gave `log(a) + 2*I*pi*n` at `a = 0`), and `x*exp(x) = a` has the case
   `Eq(a, 0)` with the root `0` (it gave `LambertW(0, n)`, `-oo` for `n !=
-  0`).
+  0`). The callers take the generic solutions where they need them: the
+  point of an `Order` (`core.order`: `-log(k)` for `k - exp(-d)`, the
+  parts under `Ne` on the parameters opened, those under `Eq` dropped), and
+  `solve` of systems (a family under a condition on the parameters).
 - `assumptions.ask`/`refine`: an inequality with roots, logarithms or
   inverse functions in its sides is decided only when the sides are real
   by their structure, not because its variables are: `refine(Max(z**(1/3),

@@ -785,8 +785,8 @@ def _algebraic_roots(e: Expr, gens: Sequence[ExprLike]) -> Optional[RootsResult]
     attempts = [_number_field_roots, _ex_roots_counted]
     if algebraic_atoms(e) != [I]:
         attempts.reverse()
-    for attempt in attempts:
-        found = attempt(e, x)
+    for method in attempts:
+        found = method(e, x)
         if found is not None and sum(found.values()) == n:
             return found
     return None
