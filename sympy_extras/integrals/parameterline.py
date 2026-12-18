@@ -70,6 +70,7 @@ from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.polys.complexrootof import real_roots
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import Poly, cancel
+from sympy_extras.polys.rationaltools import together
 
 __all__ = ['pole_pair_polynomials', 'exponential_end', 'Cell', 'ParameterLine', 'parameter_line', 'singular_polynomials', 'removable_polynomials',
            'merged_condition']
@@ -147,8 +148,8 @@ class ParameterLine:
         return 'ParameterLine(%s, %s)' % (self.parameter, self.cuts)
 
 
-def singular_polynomials(f: Expr, x: Symbol, exponents: Optional[list[Expr]] = None
-                         ) -> Optional[tuple[list[Expr], list[Expr]]]:
+def singular_polynomials(f: Expr, x: Symbol, exponents: Optional[list[Expr]] = None,
+                         rational_exponents: bool = False) -> Optional[tuple[list[Expr], list[Expr]]]:
     """The polynomials in ``x`` from which ``f`` is built by sums,
     products, rational powers and logarithms: those whose zeros can be
     singularities of ``f`` (the bases of the powers which are not
@@ -157,7 +158,11 @@ def singular_polynomials(f: Expr, x: Symbol, exponents: Optional[list[Expr]] = N
     neither, a power whose exponent is not a rational number). With a
     list ``exponents`` the exponentials of polynomials outside the
     denominators, the roots and the logarithms are taken too, they have
-    no singularity, and their arguments are added to the list.
+    no singularity, and their arguments are added to the list. With
+    ``rational_exponents`` the exponentials of rational functions are
+    taken as well: their arguments go to the list and their denominators
+    are singular (the exponential has an essential singularity at their
+    zeros).
 
     >>> from sympy_extras.core import symbols, sqrt
     >>> from sympy_extras.functions import log, exp
@@ -196,6 +201,13 @@ def singular_polynomials(f: Expr, x: Symbol, exponents: Optional[list[Expr]] = N
                 if argument not in exponents:
                     exponents.append(argument)
                 return True
+            if rational_exponents and argument.is_rational_function(x):
+                denominator = together(argument).as_numer_denom()[1]
+                if not denominator.is_polynomial(x):
+                    return False
+                if argument not in exponents:
+                    exponents.append(argument)
+                return walk(denominator, True)
         return False
 
     if not walk(f, False):
@@ -359,7 +371,7 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
     singularities of ``f``; ``None`` when ``f`` is not built from
     polynomials with rational coefficients (:func:`singular_polynomials`)."""
     exponents: list[Expr] = []
-    parts = singular_polynomials(f, x, exponents)
+    parts = singular_polynomials(f, x, exponents, True)
     if parts is None:
         return None
     infinite = a == -oo or b == oo
@@ -378,8 +390,21 @@ def _cut_polynomials(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol) -> Optiona
         # an exponential decays on one side and grows on the other, and
         # on a finite range an error function is a real one on one side
         # and an imaginary one on the other
+        # (an exponential of a rational function N/D: at a pole of the
+        # exponent its principal part changes its sign where N vanishes
+        # there too, at the zeros of the resultant of N and D, and at an
+        # infinite end where the leading coefficient of N/D does, when the
+        # exponent is unbounded there; the bug: exp(a/t) over (0, 1)
+        # came back unevaluated for every real a, the line being refused)
         try:
-            cuts.append(Poly(exponent, x).LC())
+            if exponent.is_polynomial(x):
+                cuts.append(Poly(exponent, x).LC())
+                continue
+            top, bottom = together(exponent).as_numer_denom()
+            above, below = Poly(top, x), Poly(bottom, x)
+            cuts.append(_expression(above.resultant(below)))
+            if infinite and above.degree() > below.degree():
+                cuts.extend([above.LC(), below.LC()])
         except (BasePolynomialError, ValueError, TypeError):
             return None
     # (the zero of the imaginary part of the radicand at a complex pole:

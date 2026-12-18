@@ -23,6 +23,24 @@ remove public functions. Breaking changes are listed here when they happen.
   Cardano or Ferrari (`1/(x**3 + sqrt(2)*x + 1)`, at once instead of 43 s in
   nested radicals; its definite integral over `(0, 1)` was unevaluated).
 
+- `integrals.definite.definite_integral`: **exponentials whose exponent has
+  a pole**, `x**k*exp(c*a/x**m)` over a range which touches 0, case by case
+  on the sign of the real parameter (`exp(a/x)` over `(0, 1)` is
+  `-a*Ei(a) + exp(a)` for `a < 0`, 1 at `a = 0` and `oo` for `a > 0`);
+  they were unevaluated for every `a`, or had the case `a > 0` alone. **Rational functions over the
+  real line whose coefficients have radicals** and whose poles have no
+  usable radicals, by the `CRootOf` of the norm of the denominator
+  (`x/(x**4 + sqrt(2)*x + 3)`); they were unevaluated.
+
+- `integrals.indefinite.indefinite_integral`: rational functions with
+  rational coefficients whose denominator has an irreducible cubic with
+  three real roots or a quartic which is not biquadratic come as a
+  `RootSum` over its poles, as SymPy has them (`1/(x**4 + x + 1)`, 3 s
+  instead of 43 s in nested complex radicals; `1/(x**3 - 3*x + 1)`, 2 s
+  instead of 30 s); the antiderivatives in cube roots are checked by their
+  numbers after a short cancellation (`1/(x**5 + x + 1)` 4 s instead of 20,
+  `(x**2 + x + 1)/(x**3 + sqrt(2))` 2 s instead of 17).
+
 - `assumptions.solve.solve` over the reals: **inequalities in `tan`, `cot`,
   `sec`, `csc` and quotients** of a linear argument and plain numbers
   (`tan(x) > 2` is a condition on `Mod(x, pi)`), which only those with a

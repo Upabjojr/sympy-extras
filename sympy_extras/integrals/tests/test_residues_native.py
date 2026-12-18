@@ -248,6 +248,29 @@ def test_numerical_poles_through_the_face() -> None:
     assert abs(_number(value) - expected) < 1e-15
 
 
+def test_poles_of_algebraic_coefficients_by_the_norm() -> None:
+    # the bug: x/(x**4 + sqrt(2)*x + 3) over (-oo, oo) stayed unevaluated,
+    # its roots in radicals being unwieldy and CRootOf taking rational
+    # coefficients alone: the roots of the norm x**8 + 6*x**4 - 2*x**2 + 9
+    # at which the quartic vanishes
+    from sympy_extras.integrals.definite import definite_integral
+    two = Integer(2)
+    for f, g in ((x / (x**4 + sqrt(2) * x + 3), lambda t: t / (t**4 + mpmath.sqrt(2) * t + 3)),
+                 (1 / (x**4 + sqrt(3) * x**3 + 1), lambda t: 1 / (t**4 + mpmath.sqrt(3) * t**3 + 1)),
+                 (1 / ((x**2 + sqrt(2) * x + 3) * (x**4 + x + 1)),
+                  lambda t: 1 / ((t**2 + mpmath.sqrt(2) * t + 3) * (t**4 + t + 1)))):
+        value = definite_integral(f, (x, -oo, oo))
+        expected = _quadrature(g, -mpmath.inf, mpmath.inf)
+        assert abs(_number(value) - expected) < 1e-15, f
+    fraction = rational_function(1 / (x**4 + sqrt(2) * x + 3), x)
+    assert fraction is not None
+    found = poles(fraction.denominator)
+    assert found is not None and len(found) == 4 and all(pole.numeric for pole in found)
+    # a double root: the distinct roots kept are fewer than the degree
+    fraction = rational_function(1 / (x**2 + sqrt(two) * x + 3)**2, x)
+    assert fraction is not None and residues._algebraic_poles(fraction.denominator) is None
+
+
 def test_numerically() -> None:
     # the relations unevaluated, as the questions about the poles come
     assert residues._numerically(Gt(sqrt(2), Rational(14, 10))) is True

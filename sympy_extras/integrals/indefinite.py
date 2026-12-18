@@ -90,8 +90,9 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
-from sympy_extras.core.function import Derivative
+from sympy_extras.core.function import Derivative, expand
 from sympy_extras.core.logic import Boolean, BooleanFalse, and_, to_boolean, true
+from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, NegativeInfinity, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import gt
@@ -107,7 +108,8 @@ from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.partfrac import apart
-from sympy_extras.polys.polytools import cancel
+from sympy_extras.polys.polyerrors import BasePolynomialError
+from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import logcombine, simplify
 
@@ -168,8 +170,17 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
     if is_unevaluated(F_) or F_.has(nan, zoo):
         return None
     difference = _almost_everywhere(F_.diff(x)) - f_
-    reduced = attempt(lambda: cancel(difference), _budget(), native=True)
+    radical = _radical_rational_antiderivative(F_, f_, x)
+    reduced = attempt(lambda: cancel(difference), _QUICK_SECONDS if radical else _budget(), native=True)
     if reduced is not None and reduced == S.Zero:
+        return True
+    if radical and _vanishes_on_both_sides(difference, f_, x, assumptions) is True:
+        # a rational function without parameters with an antiderivative
+        # in cube roots or nested radicals (Cardano's formulas, the roots
+        # of x**3 + sqrt(2)): the exact checks take their whole budgets in
+        # vain there (17 s for (x**2 + x + 1)/(x**3 + sqrt(2)), 20 s for
+        # 1/(x**5 + x + 1)), the numbers at the points below take a second;
+        # a difference seen there goes on to the exact checks, as before
         return True
     # exactly, by the structure theorem: a proof where the heuristics of
     # simplify and the sample points below are evidence
@@ -194,6 +205,25 @@ def is_antiderivative(F: ExprLike, f: ExprLike, x: Symbol, assumptions: Assumpti
 
 #: the budget of the exact zero test of :func:`is_antiderivative`
 _EXACT_SECONDS = 2.0
+
+#: the budget of the cancellation in :func:`is_antiderivative` for the
+#: antiderivatives of :func:`_radical_rational_antiderivative`
+_QUICK_SECONDS: Final = 1.0
+
+
+def _radical_rational_antiderivative(F: Expr, f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` is a rational function of ``x`` with number
+    coefficients and ``F`` has a root of a number which is not a square
+    root of a positive rational one (``(-1)**(1/3)``, a cube root, a
+    radical under a radical)."""
+    if f.free_symbols != {x} or F.free_symbols != {x} or not f.is_rational_function(x):
+        return False
+    for node in F.atoms(Pow):
+        if not isinstance(node, Pow) or node.has(x) or not isinstance(node.exp, Rational) or node.exp.q == 1:
+            continue
+        if node.exp.q != 2 or not isinstance(node.base, Rational) or node.base.p < 0:
+            return True
+    return False
 
 
 def _exactly_zero(difference: Expr, assumptions: Assumptions) -> bool:
@@ -549,7 +579,12 @@ def _split_over_constants(f: Expr, x: Symbol) -> list[tuple[Expr, bool]]:
     from sympy_extras.polys.factortools import dup_ext_factor
     from ._ellipticfractions import _number_field
     whole = [(f, False)]
-    if not _roots_of_rationals(f) or f.free_symbols != {x} or f.has(I):
+    if f.free_symbols != {x} or f.has(I):
+        return whole
+    radicals = _roots_of_rationals(f)
+    if radicals is not None and not radicals:
+        return _split_over_rationals(f, x)
+    if not radicals:
         return whole
     numerator, denominator = f.as_numer_denom()
     p, q = _coefficients(numerator, x), _coefficients(denominator, x)
@@ -596,6 +631,68 @@ def _split_over_constants(f: Expr, x: Symbol) -> list[tuple[Expr, bool]]:
     return terms
 
 
+def _needs_formulas(q: Poly, x: Symbol) -> bool:
+    """Whether the roots of the irreducible ``q`` with rational
+    coefficients are written by Cardano's formulas in complex radicals (a
+    cubic with three real roots, the casus irreducibilis) or by Ferrari's
+    (a quartic which is not biquadratic in ``x - s``, ``s`` the mean of
+    its roots)."""
+    n = q.degree()
+    if n == 3:
+        discriminant = q.discriminant()
+        return isinstance(discriminant, Rational) and discriminant.p > 0
+    if n == 4:
+        coefficients = q.all_coeffs()
+        mean = -coefficients[1] / (4 * coefficients[0])
+        centred = Poly(expand(_replaced(q.as_expr(), {x: x + mean})), x)
+        return centred.nth(1) != 0
+    return False
+
+
+def _split_over_rationals(f: Expr, x: Symbol) -> list[tuple[Expr, bool]]:
+    """:func:`_split_over_constants` for rational coefficients: the
+    partial fractions over the irreducible factors of the denominator
+    whose roots need the formulas of :func:`_needs_formulas`, each with
+    ``True``, and the rest of ``f`` as one term with ``False``; ``f``
+    alone when no factor needs them. (The bug: ``1/(x**4 + x + 1)`` had
+    Ferrari's formulas in nested complex radicals, whose checks took 43
+    s, and ``1/(x**3 - 3*x + 1)`` Cardano's, 30 s: the sum over the
+    poles is SymPy's answer for both.)"""
+    whole = [(f, False)]
+    denominator = f.as_numer_denom()[1]
+    try:
+        below = Poly(denominator, x, domain='QQ')
+        if below.degree() < 3:
+            return whole
+        factors = below.factor_list()[1]
+    except (BasePolynomialError, ValueError, TypeError):
+        return whole
+    needing = [(q, k) for q, k in factors if _needs_formulas(q, x)]
+    if not needing:
+        return whole
+    groups: list[list[Expr]] = [[] for _ in needing]
+    rest: list[Expr] = []
+    for term in Add.make_args(apart(f, x)):
+        try:
+            bottom = Poly(term.as_numer_denom()[1], x, domain='QQ')
+        except (BasePolynomialError, ValueError, TypeError):
+            return whole
+        for (q, _), group in zip(needing, groups):
+            if bottom.degree() > 0 and bottom.rem(q).is_zero:
+                group.append(term)
+                break
+        else:
+            rest.append(term)
+    terms: list[tuple[Expr, bool]] = [(add(*rest), False)] if rest else []
+    for (q, k), group in zip(needing, groups):
+        if group:
+            # (over q**k itself: the rational part of Hermite's reduction
+            # needs the power as the denominator)
+            power = q.as_expr()**k
+            terms.append((cancel(add(*group) * power) / power, True))
+    return terms
+
+
 def _by_residues(f: Expr, x: Symbol) -> Expr:
     """The antiderivative of the proper ``f``, its denominator a power of
     an irreducible polynomial: the rational part of Hermite's reduction
@@ -603,7 +700,8 @@ def _by_residues(f: Expr, x: Symbol) -> Expr:
     from .risch.rationaltools import ratint_ratpart
     numerator, denominator = f.as_numer_denom()
     rational: Expr = S.Zero
-    if isinstance(denominator, Pow):
+    if any(isinstance(factor, Pow) and factor.base.has(x) for factor in Mul.make_args(denominator)):
+        # (a power, or a power times a number: 127*(x**3 - 3*x + 1)**2)
         rational, rest = ratint_ratpart(numerator, denominator, x)
         if rest == S.Zero:
             return rational
