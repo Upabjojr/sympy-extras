@@ -570,6 +570,37 @@ def _solve_for(equation: Expr, d: Symbol) -> Optional[Expr]:
     return _solveset_first_of_many(equation, d)
 
 
+def _generic(solutions: Basic, d: Symbol) -> Basic:
+    """The solutions for generic values of the parameters: a part under
+    inequations ``Ne(c, 0)`` on the parameters alone is taken without
+    them, a part under an equation ``Eq(c, 0)`` on them is dropped from a
+    union (``exp(-d) = k`` is solved under ``Ne(k, 0)``, ``d*exp(d) = k``
+    has the case ``Eq(k, 0)``: SymPy's ``solveset``, whose first solution
+    ``Order`` takes, has neither). Other conditions (``-pi < im(k) <= pi``
+    for ``log(d) = k``) are kept."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import Union, union, Set
+    from .logic import And
+    from .relational import Eq, Ne
+    if isinstance(solutions, Union):
+        kept: list[Set] = []
+        for part in solutions.args:
+            if isinstance(part, ConditionSet) and d not in part.condition.free_symbols \
+                    and isinstance(part.condition, Eq):
+                continue
+            generic = _generic(part, d)
+            if not isinstance(generic, Set):
+                return solutions
+            kept.append(generic)
+        return union(*kept) if kept else solutions
+    if isinstance(solutions, ConditionSet) and d not in solutions.condition.free_symbols:
+        condition = solutions.condition
+        parts = condition.args if isinstance(condition, And) else (condition,)
+        if all(isinstance(c, Ne) for c in parts):
+            return _generic(solutions.base_set, d)
+    return solutions
+
+
 # PORTED FROM SYMPY: sympy/series/order.py:Order.__new__ (the first solution of solveset)
 def _solveset_first(equation: Expr, d: Symbol) -> tuple[bool, Optional[Expr]]:
     """``(True, s)`` with ``s`` the first solution of the native
@@ -585,7 +616,7 @@ def _solveset_first(equation: Expr, d: Symbol) -> tuple[bool, Optional[Expr]]:
     from sympy_extras.solvers.solveset import solveset
     from .relational import Eq
     try:
-        solutions = solveset(Eq(equation, Integer(0)), d, Complexes)
+        solutions = _generic(solveset(Eq(equation, Integer(0)), d, Complexes), d)
     except (NotImplementedError, ValueError, TypeError):
         return False, None
     if isinstance(solutions, EmptySetClass):
@@ -625,7 +656,7 @@ def _solveset_first_of_many(equation: Expr, d: Symbol) -> Optional[Expr]:
     from sympy_extras.solvers.solveset import solveset
     from .relational import Eq
     try:
-        solutions = solveset(Eq(equation, Integer(0)), d, Complexes)
+        solutions = _generic(solveset(Eq(equation, Integer(0)), d, Complexes), d)
     except (NotImplementedError, ValueError, TypeError):
         return None
     from sympy_extras.sets.conditionset import ConditionSet

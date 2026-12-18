@@ -2530,12 +2530,17 @@ def _one_unknown(equation: Expr, v: Symbol, dom: Set) -> Optional[list[_Branch]]
         return unsolved
     branches: list[_Branch] = []
     for piece in (solved.sets if isinstance(solved, SetUnion) else (solved,)):
+        # (a part under a condition on the other symbols, Ne(y, 0) for exp(x) = y: the condition of its
+        # branches)
+        where: Boolean = true
+        if isinstance(piece, ConditionSet) and piece.sym == v and v not in piece.condition.free_symbols:
+            where, piece = piece.condition, piece.base_set
         if isinstance(piece, EmptySetClass):
             continue
         if isinstance(piece, FiniteSet):
-            branches.extend(_Branch({v: as_expr(value)}, (), (), true) for value in piece.elements)
+            branches.extend(_Branch({v: as_expr(value)}, (), (), where) for value in piece.elements)
         elif isinstance(piece, ImageSet) and isinstance(piece.image, Expr):
-            branches.append(_Branch({v: piece.image}, piece.variables, piece.base_sets, true))
+            branches.append(_Branch({v: piece.image}, piece.variables, piece.base_sets, where))
         else:
             return unsolved
     return branches
@@ -2659,7 +2664,18 @@ def _by_splitting(equations: Sequence[Expr], symbols: Sequence[Symbol], dom: Set
     pieces: list[Set] = []
     for branch in branches:
         point = Tuple(*[branch.values.get(v, v) for v in symbols])
-        if branch.condition is not true:
+        if branch.condition is not true and branch.parameters and not branch.condition.free_symbols & set(symbols):
+            # (a family under a condition on the parameters alone, Ne(a, 0) for exp(x) = a)
+            # (the memberships of the unknowns in the complex numbers hold for every point of the family)
+            asked = and_(*[c for c in conjuncts(required)
+                           if not (isinstance(c, Contains) and c.args[0] in symbols and c.args[1] == Complexes)])
+            at: dict[Basic, Basic] = {v: value for v, value in zip(symbols, point.args)}
+            met = _holds_at(asked, at, facts) if asked is not true else True
+            if met is False:
+                continue
+            pieces.append(condition_set(unknown, branch.condition if met is True else and_(asked, branch.condition),
+                                        image_set(Tuple(*branch.parameters), point, *branch.base_sets)))
+        elif branch.condition is not true:
             if branch.parameters:
                 return None
             solved = [eq(v, value) for v, value in branch.values.items()]
