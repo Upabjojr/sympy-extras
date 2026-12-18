@@ -65,6 +65,7 @@ from typing import Final, Optional
 
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
+from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.limits import limit
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Application
@@ -75,6 +76,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp
+from sympy_extras.sets import Reals
 from sympy_extras.settings import settings
 
 from .conditions import ConditionalValue, _items
@@ -192,10 +194,22 @@ def parametric_integral(f: Expr, x: Symbol, a: ExprLike, b: ExprLike, parameter:
         # checked (the bug: log(t**2 - a) over (0, 1) with its constant
         # fixed by the limit a -> 0 from the right, for a value under a < 0)
         condition = and_(inner.condition, value.condition)
+        if not _real_parameter(p, assumptions):
+            # the primitive was taken along the real line of the parameter
+            # (its symbol real), where its cuts may lie: the value holds
+            # for real values only (the bug: -Ei(-a), the integral of
+            # exp(-a/x)/x over (0, 1), was given for Abs(arg(a)) < pi/2,
+            # wrong by I*pi off the real line, where it is expint(1, a))
+            condition = and_(condition, element(p, Reals))
         if settings.numerical_checks and integrator.verify(result, f, x, a_, b_, condition) is False:
             return None
         return ConditionalValue(result, condition)
     return None
+
+
+def _real_parameter(p: Symbol, assumptions: Assumptions) -> bool:
+    """Whether the parameter is real: by its flags or by the assumptions."""
+    return p.is_extended_real is True or ask(element(p, Reals), assumptions) is True
 
 
 def _anchor_value(f: Expr, x: Symbol, a: Expr, b: Expr, p: Symbol, anchor: Expr,

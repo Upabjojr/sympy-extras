@@ -1085,6 +1085,18 @@ def _part(e: Expr, real: bool, assumptions: Assumptions) -> Optional[Expr]:
     return _replace(found, back)
 
 
+def _real_fraction(fraction: _Fraction, assumptions: Assumptions) -> bool:
+    """Whether the coefficients of the numerator and the denominator of
+    ``fraction`` are real for the real values of the parameters."""
+    for c in fraction.numerator.coefficients + fraction.denominator.coefficients:
+        if c.is_extended_real is True:
+            continue
+        imaginary = _part(c, False, assumptions)
+        if imaginary is None or imaginary != 0:
+            return False
+    return True
+
+
 def fourier_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
                      half: bool = False) -> Optional[ConditionalValue]:
     """``Integral(R(x)*exp(I*k*x), (x, -oo, oo))``, and with ``cos(k*x)`` or
@@ -1152,8 +1164,10 @@ def fourier_integral(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
                 return None
             value = mul(Integer(-2), pi, I, lower)
     else:
-        # the real and imaginary parts of E(kappa) when the coefficients are real
-        value = _part(plus, kind == 'cos', assumptions)
+        # the real and imaginary parts of E(kappa) when the coefficients are
+        # real (the bug: the integral of (1 + I*x**2)*cos(3*x)/((x**2 + 3)*(x**2
+        # + 4)) over the real line was its real part)
+        value = _part(plus, kind == 'cos', assumptions) if _real_fraction(fraction, assumptions) else None
         if value is None:
             lower = _sum_residues(fraction, exp(mul(Integer(-1), I, kappa, z)), z, locator, False)
             if lower is None:
