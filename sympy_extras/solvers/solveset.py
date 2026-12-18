@@ -90,6 +90,7 @@ ConditionSet(x, Eq(x, cos(x)), Reals)
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+import math
 from typing import Optional
 
 from sympy_extras._timeout import attempt
@@ -98,7 +99,7 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.function import Application, diff
-from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or
+from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow
@@ -609,6 +610,15 @@ def _periodic(f: Expr, x: Symbol) -> Optional[Set]:
     n = Dummy('n', integer=True)
     a = diff(u, x)
     linear = not a.has(x) and a != _ZERO
+    # exp(u) = r has no solution where r = 0: the inverse images are under
+    # Ne(r, 0) when r may vanish (exp(x) = a gave log(a) + 2*I*pi*n at a = 0)
+    nonzero: Optional[Boolean] = None
+    if isinstance(g, Exp) and r.free_symbols:
+        verdict = _pole_truth(r)
+        if verdict is True:
+            return EmptySet
+        if verdict is None:
+            nonzero = Ne(r, _ZERO)
     b = _expr(u.subs(x, _ZERO)) if linear else _ZERO
     images: list[Set] = []
     seen: list[Expr] = []
@@ -629,7 +639,8 @@ def _periodic(f: Expr, x: Symbol) -> Optional[Set]:
                 continue
             seen.append(expression)
             images.append(image_set(Tuple(n), expression, Integers))
-    return union(*images) if images else EmptySet
+    found_ = union(*images) if images else EmptySet
+    return found_ if nonzero is None else condition_set(x, nonzero, found_)
 
 
 def _periodic_real(f: Expr, x: Symbol) -> Optional[Set]:
@@ -701,7 +712,147 @@ def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
         return None
     n = Dummy('n', integer=True)
     z = -(c*e/quotient)*exp(c*b/quotient)
-    return image_set(Tuple(n), lambertw(z, n)/c - b/quotient, Integers)
+    family = image_set(Tuple(n), lambertw(z, n)/c - b/quotient, Integers)
+    if _pole_truth(e) is False:
+        return family
+    # e = 0 for some values of the parameters: there the solution is the root -b/a of the linear factor
+    # (x*exp(x) = a gave LambertW(0, n), -oo for n != 0, at a = 0)
+    from sympy_extras.core.relational import Eq
+    return union(condition_set(x, Ne(e, _ZERO), family),
+                 condition_set(x, Eq(e, _ZERO), finite_set(cancel(-b/quotient))))
+
+
+def _exponential_atoms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, Expr]]]:
+    """The exponentials of ``f`` with ``x`` in them, ``exp(c*x + d)`` and
+    ``b**(c*x + d)`` for a nonzero number ``b`` free of ``x``, as triples
+    ``(atom, slope, offset)`` with the slope and the value at ``x = 0``
+    of the exponent of ``e`` (``c*log(b)``, ``d*log(b)``); ``None`` when ``x`` occurs elsewhere or in an
+    exponent which is not linear."""
+    found: list[tuple[Expr, Expr, Expr]] = []
+    for a in f.atoms(Exp, Pow):
+        if not isinstance(a, Expr) or not a.has(x):
+            continue
+        exponent: Expr
+        if isinstance(a, Exp):
+            exponent, base = _expr(a.args[0]), None
+        elif isinstance(a, Pow) and a.exp.has(x) and not a.base.has(x) and a.base.is_number \
+                and a.base.is_zero is False:
+            exponent, base = _expr(a.exp), _expr(a.base)
+        elif isinstance(a, Pow) and not a.exp.has(x):
+            # (x in the base: an exponential there is replaced, x elsewhere stays and fails below)
+            continue
+        else:
+            return None
+        slope = diff(exponent, x)
+        if slope.has(x) or slope == _ZERO:
+            return None
+        at_zero = _expr(exponent.subs(x, _ZERO))
+        found.append((a, slope if base is None else slope*log(base), at_zero if base is None else at_zero*log(base)))
+    return found
+
+
+def _exponential_polynomial(f: Expr, x: Symbol) -> Optional[Set]:
+    """``f = 0`` for ``f`` rational in exponentials ``exp(c_k*x + d_k)``
+    and powers ``b_k**(c_k*x + d_k)`` whose slopes are rational multiples
+    of one another (``exp(2*x) + 2*exp(x) = 4``, ``2**x = 5``,
+    ``4**x - 2**x = 1``): with ``t = exp(c*x)`` for the common measure
+    ``c`` of the slopes it is a rational equation in ``t``, and each of
+    its roots ``r`` gives the images ``(log(r) + 2*I*pi*n)/c`` of the
+    integers; a root ``0`` gives none, and a root which may vanish with
+    the parameters gives them under ``Ne(r, 0)``."""
+    from sympy_extras.functions.elementary.exponential import exp
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.sets import FiniteSet, Union as SetUnion
+    atoms = _exponential_atoms(f, x)
+    if not atoms:
+        return None
+    first = atoms[0][1]
+    ratios: list[Rational] = []
+    for _, slope, _ in atoms:
+        q = cancel(slope/first)
+        if not isinstance(q, Rational):
+            return None
+        ratios.append(q)
+    common = 1
+    for q in ratios:
+        d = int(q.q)
+        common = common*d//math.gcd(common, d)
+    from sympy_extras.core.function import expand
+    c = first/Integer(common)
+    # t = exp(c*x + shift), the shift of the exponentials which most share it: exp(x + I) and
+    # exp(2*x + 2*I) are t and t**2 (with numbers such as exp(I) as coefficients the roots in t were not found)
+    powers = [int(q.p)*(common//int(q.q)) for q in ratios]
+    shifts = [offset/Integer(m) for (_, _, offset), m in zip(atoms, powers)]
+    shift = max(shifts, key=lambda d: sum(1 for (_, _, offset), m in zip(atoms, powers)
+                                          if expand(offset - m*d) == _ZERO))
+    t = Dummy('t')
+    rule: dict[Basic, Basic] = {}
+    for (atom, _, offset), m in zip(atoms, powers):
+        rest = expand(offset - m*shift)
+        coefficient = _ONE if rest == _ZERO else _expr(atom.subs(x, _ZERO))*exp(-m*shift)
+        rule[atom] = coefficient*t**Integer(m)
+    g = _expr(f.xreplace(rule))
+    if g.has(x):
+        return None
+    solved = _solve_complex(g, t)
+    if solved is None:
+        return None
+    pieces = solved.sets if isinstance(solved, SetUnion) else (solved,)
+    n = Dummy('n', integer=True)
+    images: list[Set] = []
+    for piece in pieces:
+        condition: Boolean = BooleanTrue()
+        if isinstance(piece, ConditionSet):
+            if t in piece.condition.free_symbols:
+                return None
+            condition = piece.condition
+            piece = piece.base_set
+        if piece == EmptySet:
+            continue
+        if not isinstance(piece, FiniteSet):
+            return None
+        for r in piece.args:
+            root = _expr(r)
+            verdict = _pole_truth(root)
+            if verdict is True:
+                continue
+            image = image_set(Tuple(n), cancel((log(root) + 2*pi*I*n - shift)/c), Integers)
+            where = condition if verdict is False else and_(condition, Ne(root, _ZERO))
+            images.append(image if isinstance(where, BooleanTrue) else condition_set(x, where, image))
+    return union(*images) if images else EmptySet
+
+
+def _logarithmic(f: Expr, x: Symbol) -> Optional[Set]:
+    """``log(u(x)) = r`` with ``r`` free of ``x``: ``u(x) = exp(r)`` where
+    ``-pi < im(r) <= pi`` (the range of the principal logarithm), no
+    solution elsewhere; the condition is kept on the solutions when it is
+    not decided."""
+    from sympy_extras.functions.elementary.complexes import im
+    from sympy_extras.functions.elementary.exponential import Log, exp
+    g, r = _peel(f, x)
+    if not isinstance(g, Log) or r.has(x):
+        return None
+    part = im(r)
+    bounds = [-pi < part, part <= pi]
+    if any(isinstance(b, BooleanFalse) for b in bounds):
+        return EmptySet
+    solved = _solve_complex(_expr(g.args[0]) - exp(r), x)
+    if solved is None:
+        return None
+    open_ = [b for b in bounds if not isinstance(b, BooleanTrue)]
+    return condition_set(x, and_(*open_), solved) if open_ else solved
+
+
+def _exponentials_only(e: Expr, x: Symbol) -> bool:
+    """Whether ``e`` is a product of factors free of ``x`` and powers of
+    exponentials (it is nowhere zero)."""
+    factors = e.args if isinstance(e, Mul) else (e,)
+    for factor in factors:
+        base = factor.base if isinstance(factor, Pow) and not factor.exp.has(x) else factor
+        if base.has(x) and not isinstance(base, Exp):
+            return False
+    return True
 
 
 def _pole_truth(value: Expr) -> Optional[bool]:
@@ -715,6 +866,12 @@ def _pole_truth(value: Expr) -> Optional[bool]:
     top = _fraction(value)[0]
     if top.is_number and top.is_zero is False:
         return False
+    if value.is_number:
+        # a number which a reliable value shows not to be zero (x + 1 at a quartic root in radicals: the root
+        # was under Ne(x + 1, 0))
+        from .solvers import _numeric_truth
+        if _numeric_truth(value) is False:
+            return False
     return None
 
 
@@ -753,7 +910,16 @@ def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
     periodic = _periodic(f, x)
     if periodic is not None:
         return periodic
-    family = _lambert(numerator, x) if not denominator.has(x) else None
+    exponential = _exponential_polynomial(f, x)
+    if exponential is not None:
+        return exponential
+    logarithmic = _logarithmic(f, x)
+    if logarithmic is not None:
+        return logarithmic
+    # (a denominator which is a product of exponentials does not vanish: x*exp(-x) = 6, brought together
+    # as (x - 6*exp(x))/exp(x), was left unsolved)
+    family = _lambert(numerator, x) if not denominator.has(x) else \
+        (_lambert(f, x) if _exponentials_only(denominator, x) else None)
     if family is not None:
         return family
     if _algebraic(f, x):

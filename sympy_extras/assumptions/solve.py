@@ -62,7 +62,7 @@ from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfi
     pi)
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.power import Pow, sqrt
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, abs_, im
 from sympy_extras.functions.elementary.integers import floor
@@ -160,6 +160,16 @@ def _intersect_two(a: Set, b: Set) -> Set:
     if not isinstance(plain, Intersection):
         return plain
     for first, second in ((a, b), (b, a)):
+        if isinstance(first, ConditionSet) and isinstance(second, FiniteSet) and isinstance(first.sym, Symbol) \
+                and first.condition.free_symbols == {first.sym} and all(e.is_number for e in second.elements) \
+                and all(isinstance(c, Ne) for c in conjuncts(first.condition)):
+            # numbers against inequations Ne(x + 1, 0) (of the poles of a rational equation): by their values
+            # (the roots in radicals of 2 + (-x**4 + 2*x**3 + 4*x - 5)/(x + 1) = 0 were left under the condition)
+            unknown = first.sym
+            verdicts = [_numeric_instance(first.condition, unknown, e, None) for e in second.elements]
+            if all(v is not None for v in verdicts):
+                kept = [e for e, v in zip(second.elements, verdicts) if v]
+                return _intersect_two(first.base_set, finite_set(*kept) if kept else EmptySet)
         if isinstance(first, ConditionSet):
             return condition_set(first.sym, first.condition, _intersect_two(first.base_set, second))
         if isinstance(first, FiniteSet):
@@ -885,6 +895,15 @@ def _same_number(first: Basic, second: Basic) -> bool:
         return False
     if first.free_symbols or second.free_symbols:
         return False
+    # two numbers which reliable values tell apart first: simplifying the difference of two quartic roots in
+    # radicals took 10 s each (solve of a rational equation of degree 5 over C took a minute)
+    apart, size = _reliable_value(first - second, 60), _reliable_value(first, 60)
+    if apart is not None and size is not None:
+        try:
+            if abs(complex(apart)) > 1e-50*max(1.0, abs(complex(size))):
+                return False
+        except (TypeError, ValueError, OverflowError):
+            pass
     from sympy_extras.simplify.simplify import simplify
     difference = attempt(lambda: simplify(first - second), settings.timeout, native=True)
     if difference is not None and difference == 0:
@@ -944,6 +963,11 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
     # (the roots of a polynomial equation are roots of it for every value of the parameters: asking the
     # facts whether the equation holds at a root with a parameter took 10 to 15 s for a complex cube root)
     polynomial_equation = isinstance(formula, Eq) and as_expr(formula.lhs - formula.rhs).is_polynomial(x)
+    # (a number which is a root of the numerator of a rational equation fails it only at a pole, which the
+    # evaluation with 30 digits sees: asking the facts whether -4 - (2*x**5 - 3*x**4 - 5*x**3 + x**2)/(2*x)
+    # = 0 holds at each quartic root in radicals took a minute, through their minimal polynomials)
+    rational_equation = all(isinstance(c, (Eq, Ne)) and as_expr(c.lhs - c.rhs).is_rational_function(x) is True
+                            for c in conjuncts(formula)) and any(isinstance(c, Eq) for c in conjuncts(formula))
     # (a candidate which contradicts the flags of the unknown is none, and the condition sets refuse it:
     # solve(3*x**2 - 1, x, Ne(x, b)) was a TypeError for an integer x)
     flags = _flags(x) if set(x.given_assumptions) - {'real', 'commutative'} else true
@@ -977,7 +1001,13 @@ def _filter_finite(elements: Sequence[Expr], x: Symbol, condition: Boolean, fact
             if real_form is None:
                 continue
             e = real_form
-        if formula is not true and not (polynomial_equation and e.free_symbols):
+        if formula is not true and rational_equation and not e.free_symbols:
+            numeric = _numeric_instance(formula, x, e, facts)
+            if numeric is False:
+                continue
+        else:
+            numeric = None
+        if formula is not true and not (polynomial_equation and e.free_symbols) and numeric is not True:
             at_point = _instance(formula, {x: e})
             # (log(a) < I*pi, sqrt(x) - log(a) > 0 at x = -pi**2, is an error of ask: it holds for -1 < a < 0)
             unreal = at_point is not None and any(c.has(I) for c in at_point.atoms(Gt, Lt, Ge, Le))
@@ -1154,6 +1184,41 @@ def _numeric_root(instance: Boolean) -> Truth:
             return None
         if (abs_(residual) > Rational(1, 10)**(digits*2//3)) is true:
             return False
+    return True
+
+
+def _numeric_instance(formula: Boolean, x: Symbol, e: Expr, facts: Optional[Facts]) -> Truth:
+    """Whether a conjunction of rational equations and inequations in
+    ``x`` holds at the number ``e``, a root of the numerator of the
+    equations (exact by construction): the equations by their residuals
+    with 30 digits, the inequations by a value which is clearly not zero,
+    or else by the facts (if given); ``None`` when this cannot be told. The formula
+    is not normalized at the number: bringing the polynomial at a quartic
+    root in radicals together took seconds."""
+    if not settings.numerical_checks:
+        return None
+    digits = settings.precision
+    small = Rational(1, 10)**(digits*2//3)
+    for c in conjuncts(formula):
+        if not isinstance(c, (Eq, Ne)):
+            return None
+        difference = as_expr(c.lhs - c.rhs)._xreplace_evaluated({x: e})
+        if not isinstance(difference, Expr):
+            return None
+        if isinstance(c, Ne) and difference == 0:
+            return False
+        value = _reliable_value(difference, digits)
+        if isinstance(c, Eq):
+            if value is None:
+                return None
+            if (abs_(value) > small) is true:
+                return False
+            continue
+        if value is not None and (abs_(value) > Rational(1, 10)**(digits//2)) is true:
+            continue
+        verdict = _evaluate(normalize(ne(difference, 0)), facts) if facts is not None else None
+        if verdict is not True:
+            return verdict
     return True
 
 

@@ -479,3 +479,48 @@ def test_cancelled_poles_are_not_solutions() -> None:
     assert solve(1 + (x**2 - x)/x, x, domain=Reals) == EmptySet
     # interval(0, oo) before
     assert solve(1 + (x**2 - x)/x >= 0, x, domain=Reals) == interval(0, oo, True, True)
+
+
+def test_quartic_roots_of_a_rational_equation_are_checked_numerically() -> None:
+    # about 60 s before, at the time limit, against 0.3 s for solveset: each quartic root in radicals
+    # was checked by bringing the equation at it together and by its minimal polynomial, and each pair
+    # of roots was compared by simplifying their difference
+    import time
+    from sympy_extras.settings import configure
+    f = -4 - (2*x**5 - 3*x**4 - 5*x**3 + x**2)/(2*x)
+    with configure(timeout=10):
+        started = time.perf_counter()
+        found = solve(f, x, domain=Complexes)
+        assert time.perf_counter() - started < 30
+    assert isinstance(found, FiniteSet) and len(found.elements) == 4
+    for r in found.elements:
+        assert _vanishes(f, {x: r})
+    # the quartic roots in radicals of the numerator were left under Ne(x + 1, 0), the pole
+    g = 2 + (-x**4 + 2*x**3 + 4*x - 5)/(x + 1)
+    found = solve(g, x, domain=Complexes)
+    assert isinstance(found, FiniteSet) and len(found.elements) == 4
+    for r in found.elements:
+        assert _vanishes(g, {x: r})
+    # a pole is still no solution, and a repeated root is listed once
+    assert solve((x**3 - x)/x, x, domain=Complexes) == finite_set(-1, 1)
+    assert solve((x - 1)**2*(x**2 + x + 1)/(x - 2), x, domain=Complexes) == \
+        finite_set(1, Rational(-1, 2) - sqrt(3)*I/2, Rational(-1, 2) + sqrt(3)*I/2)
+
+
+def test_exponential_and_logarithmic_equations_over_the_complex_numbers() -> None:
+    # ConditionSet(x, Eq(2**x - 5, 0), Complexes) and the like before
+    for f, branches in [(2**x - 5, 1), (exp(2*x) + 2*exp(x) - 4, 2), (x*exp(-x) - 6, 1)]:
+        found = solve(f, x, domain=Complexes)
+        parts = found.sets if isinstance(found, Union) else (found,)
+        assert len(parts) == branches
+        for part in parts:
+            assert isinstance(part, ImageSet)
+            (k,) = part.variables
+            for m in range(-3, 4):
+                assert _vanishes(f, {x: part.image.subs(k, m)})
+    # log(a) + 2*I*pi*n at a = 0 before, where exp(x) = a has no solution
+    found = solve(exp(x) - a, x, domain=Complexes)
+    assert found.subs(a, 0) == EmptySet
+    assert isinstance(found.subs(a, 2), ImageSet)
+    assert solve(log(x) - a, x, domain=Complexes).subs(a, 4*I) == EmptySet
+    assert solve(log(x) - 2, x, domain=Complexes) == finite_set(exp(2))
