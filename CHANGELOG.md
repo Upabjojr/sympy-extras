@@ -4380,6 +4380,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `solvers.recurr.rsolve_linear` with initial values before the index
+  from which the d'Alembertian solutions satisfy the recurrence: the
+  constants were fitted there, and `(n + 1) y(n + 2) - (n + 1) y(n + 1) +
+  2 y(n) = n 3**n`, `y(0) = 0`, `y(1) = 3` gave `3/2` at `n = 2` instead of
+  `3` (and `(n + 2) y(n + 2) + (n + 1) y(n + 1) + 2 y(n) = n!` declared any
+  initial values inconsistent). The sequence is now run from the initial
+  values up to that index, the constants are fitted after it, and the
+  points before it where the closed form differs are `Piecewise` cases
+  `Eq(n, m)`.
+
 - `assumptions.solve.solve`:
   - a system of inequalities (or of equations with infinitely many
     solutions) in several unknowns reads their flags, the statements
