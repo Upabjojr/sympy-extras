@@ -139,3 +139,39 @@ def test_radsimp_keeps_the_absolute_value() -> None:
             for value in (-3, 3):
                 left, right = (to_complex(v.subs(s, Integer(value))) for v in (e, radsimp(e)))
                 assert abs(left - right) < 1e-12, (e, value)
+
+
+def test_radsimp_does_not_multiply_by_a_vanishing_conjugate() -> None:
+    # 1/(sqrt(Abs(r)) + sqrt(2)) was (sqrt(Abs(r)) - sqrt(2))/(Abs(r) - 2), 0/0 at r = 2 and r = -2 where the
+    # input is sqrt(2)/4 (SymPy 1.14 gives (sqrt(Abs(r)) - sqrt(2))/(r - 2), wrong for r < 0 too): the
+    # conjugate which rationalizes the denominator vanishes there
+    from sympy_extras.core import Integer, Pow, Rational, sqrt
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import abs_
+    from sympy_extras.simplify.radsimp import radsimp
+    from sympy_extras.simplify.ratsimp import ratsimp
+    from sympy_extras.simplify.simplify import simplify
+    r, x, p = Symbol('r', real=True), Symbol('x'), Symbol('p', positive=True)
+    s6 = sqrt(Integer(6))
+    # (input, symbol, the points where the conjugate vanishes and the input is defined)
+    cases: list[tuple[Expr, Symbol, list[Expr]]] = [
+        (1/(sqrt(abs_(r)) + sqrt(Integer(2))), r, [Integer(2), Integer(-2)]),
+        (1/(sqrt(x) + 1), x, [Integer(1)]), (1/(sqrt(p) + 3), p, [Integer(9)]),
+        (r/(sqrt(r) + 2), r, [Integer(4)]), (1/(sqrt(r**2 + 1) + 2), r, [sqrt(Integer(3)), -sqrt(Integer(3))]),
+        (1/(sqrt(r) + sqrt(Integer(2)) + sqrt(Integer(3))), r, [5 - 2*s6]),
+        (1/(sqrt(r) + sqrt(r + 1) + 1), r, [Integer(0)]),
+        (1/(sqrt(r) + sqrt(2*r) + 1), r, [Rational(1, 1)/(3 + 2*sqrt(Integer(2)))])]
+    for e, s, points in cases:
+        for f in (radsimp, simplify, ratsimp):
+            result = f(e)
+            for v in points + [Integer(7), Rational(1, 3)]:
+                assert abs(to_complex(e.subs(s, v)) - to_complex(result.subs(s, v))) < 1e-9, (f, e, result, v)
+    # a conjugate which cannot vanish is still used: sqrt(r) + 1, sqrt(r**2 + 1) - r
+    for e in (1/(sqrt(r) - 1), 1/(r + sqrt(r**2 + 1)), 1/(sqrt(Integer(2)) + sqrt(Integer(3)) + sqrt(Integer(5)))):
+        result = radsimp(e)
+        den = fraction(result)[1]
+        assert result != e and not any(isinstance(a, Pow) and a.exp == Rational(1, 2) for a in den.atoms(Pow))
+        for v in (Integer(4), Integer(-3), Rational(1, 3)):
+            assert abs(to_complex(e.subs(r, v)) - to_complex(result.subs(r, v))) < 1e-9, (e, result, v)
+    # SymPy's generic rationalization on request
+    assert radsimp(1/(1 + sqrt(x)), generic=True) == (sqrt(x) - 1)/(x - 1)

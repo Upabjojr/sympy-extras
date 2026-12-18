@@ -53,6 +53,10 @@ def test_binary_functions_match_sympy() -> None:
                 # sympy/sympy#31275 (V70): the reciprocal of a polynomial tends to 0, SymPy has oo
                 assert (ours, theirs) == ('0', 'oo'), (name, a, b)
                 continue
+            if name == 'binomial' and a.is_integer is True and a.is_negative is True and b.is_integer is None:
+                # SymPy's zoo for a k which may be an integer is not ours (binomial(-1, 2) = 1): the node stays
+                assert theirs == 'zoo' and ours in ('nan', f'binomial({a}, {b})'), (a, b, ours)
+                continue
             if ours != theirs:
                 different.append((name, str(a), str(b), ours, theirs))
     assert not different, different[:20]
@@ -93,3 +97,20 @@ def test_numbers() -> None:
         ours = complex(sympy_value(e.evalf(20)))
         assert abs(ours - complex(sympy.N(s, 20))) < 1e-15, e
     assert factorial(30) == Integer(265252859812191058636308480000000)
+
+
+def test_binomial_of_a_negative_integer_and_a_symbol_is_not_zoo() -> None:
+    # binomial(-4, k) was zoo for a symbol k (SymPy 1.14 too), although it is (-1)**k*binomial(k + 3, 3) at every
+    # integer k >= 0: zoo only when k is known to be no integer
+    from fractions import Fraction
+    from sympy_extras.core.numbers import zoo
+    j = Symbol('j')
+    for top in (-1, -4):
+        value = binomial(Integer(top), j)
+        assert value != zoo
+        for i in range(6):
+            expected = Fraction(1)
+            for t in range(i):
+                expected = expected*(top - t)/(t + 1)
+            assert value.subs(j, Integer(i)) == Rational(expected.numerator, expected.denominator)
+    assert binomial(Integer(-4), Symbol('t', integer=False)) == zoo

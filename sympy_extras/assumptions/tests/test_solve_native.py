@@ -365,3 +365,43 @@ def test_inequalities_with_poles_over_a_period() -> None:
     _check_periodic(And(tan(x) > 2, tan(x) < 5))
     _check_periodic(And(sin(x) > 0, cos(x) < 0))
     _check_periodic(Or(tan(x) > 2, tan(x) < -1))
+
+
+def test_inequalities_in_exponentials_of_integer_unknowns() -> None:
+    # solve([exp(m) + exp(n) < 30], [m, n], domain=Integers) and [exp(m*n) < 3] raised NotImplementedError: no
+    # relation bounds an unknown linearly. Each unknown is now solved after the others by the univariate solver,
+    # its cases on them solved in turn; checked against the integer points of a box (and points 1/3 apart over
+    # the reals) with mpmath
+    import itertools
+
+    import mpmath
+    from sympy_extras.core.logic import BooleanFalse, or_
+    from sympy_extras.sets.sets import EmptySetClass, Union as SetUnion
+    m, n = Symbol('m'), Symbol('n')
+    e = mpmath.e
+
+    def member(found: object, values: dict[Basic, Basic]) -> Boolean:
+        if isinstance(found, EmptySetClass):
+            return BooleanFalse()
+        if isinstance(found, SetUnion):
+            return or_(*[member(part, values) for part in found.args])
+        assert isinstance(found, ConditionSet), found
+        return to_boolean(found.condition._xreplace_evaluated(values))
+
+    with mpmath.workdps(40):
+        systems = [([exp(m) + exp(n) < 30], lambda u, v: e**u + e**v < 30),
+                   ([exp(m*n) < 3], lambda u, v: e**(u*v) < 3),
+                   ([exp(m) - exp(n) > 2], lambda u, v: e**u - e**v > 2),
+                   ([exp(m)*exp(n) > 5, m < 2, n < 2], lambda u, v: e**(u + v) > 5 and u < 2 and v < 2),
+                   ([exp(m**2) + exp(n) < 100], lambda u, v: e**(u*u) + e**v < 100)]
+        for statements, oracle in systems:
+            found = solve(statements, [m, n], domain=Integers)
+            for u, v in itertools.product(range(-6, 7), repeat=2):
+                truth = member(found, {m: Integer(u), n: Integer(v)})
+                assert isinstance(truth, (BooleanTrue, BooleanFalse)), (statements, u, v, truth)
+                assert isinstance(truth, BooleanTrue) == bool(oracle(u, v)), (statements, u, v)
+            real = solve(statements, [m, n], domain=Reals)
+            for i, j in itertools.product(range(-13, 14, 4), repeat=2):
+                truth = member(real, {m: Rational(i, 3), n: Rational(j, 3)})
+                assert isinstance(truth, (BooleanTrue, BooleanFalse)), (statements, i, j, truth)
+                assert isinstance(truth, BooleanTrue) == bool(oracle(mpmath.mpf(i)/3, mpmath.mpf(j)/3)), (statements, i, j)

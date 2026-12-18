@@ -10,6 +10,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `assumptions.solve.solve`: **systems of inequalities which bound no
+  unknown linearly**, over the reals and over the integers, one unknown
+  solved after the other by the univariate solver with the others as real
+  parameters: `solve([exp(m) + exp(n) < 30], [m, n], domain=Integers)` is
+  `ConditionSet((m, n), (m < log(30)) & (n < log(30 - exp(m))),
+  ProductSet(Integers, Integers))`, `exp(m*n) < 3` three cases on the sign
+  of `m`, `log(m)**2 < n` for integers keeps `m = -1`; they raised
+  `NotImplementedError`.
+
 - Limits: **differences of powers with a symbolic exponent**, case by case
   on the exponent: `(x + 1)**p - x**p` at `oo` for `p > 0` is
   `Piecewise((oo, p > 1), (1, Eq(p, 1)), (0, p < 1))`, and so are `(x +
@@ -813,6 +822,24 @@ remove public functions. Breaking changes are listed here when they happen.
   `simplify=True` the relations are not simplified, SymPy's `deep`).
 
 ### Changed
+
+- `simplify.radsimp.radsimp` **no longer multiplies by a conjugate which
+  may vanish** where the input is defined: `radsimp(1/(sqrt(Abs(r)) +
+  sqrt(2)))` was `(sqrt(Abs(r)) - sqrt(2))/(Abs(r) - 2)`, `0/0` at `r = 2`
+  and `r = -2` (SymPy 1.14 has `(sqrt(Abs(r)) - sqrt(2))/(r - 2)`, wrong for
+  `r < 0` too). A symbolic denominator is rationalized when the conjugate is
+  a sum of principal square roots and positive numbers, or the core proves
+  it (or the new denominator) nonzero: `1/(sqrt(x) - 1)` still is,
+  `1/(1 + sqrt(x))` stays; `generic=True` gives SymPy's form.
+- `binomial(n, k)` for a negative integer `n` is `zoo` only for a `k` known
+  to be no integer: `binomial(-4, k)` stays for a symbol `k` (SymPy has
+  `zoo`, although the value at every integer `k >= 0` is finite), so the
+  sum of `(-1)**k*binomial(z, k)` from 0 to `n` at `z = -4` is no longer
+  `zoo*(-1)**n*(-n - 4)`.
+- Sums: **a term `0/0` makes the sum undefined**: `Sum((-1)**k*k*binomial(n,
+  k)/(k + z), (k, 0, n)).doit()` has the unevaluated sum for the integers
+  `z <= 0` (it was `-1` at `z = 0` for `n >= 1`, the term at `k = 0` having
+  been computed with the index substituted first, `0*binomial(n, 0)/z`).
 
 - Limits and sums with parameters: **the poles of gamma functions in a
   parameter are cases of their own**. `limit(x*gamma(x - b), x, 0)` is a

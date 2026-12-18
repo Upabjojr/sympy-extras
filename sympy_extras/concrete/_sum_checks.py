@@ -495,6 +495,19 @@ def _gamma_poles(f: Expr, i: Symbol, a: Expr) -> list[Boolean]:
     return found
 
 
+def _undefined_term(f: Expr, i: Symbol, j: Expr, point: dict[Basic, Basic]) -> bool:
+    """Whether the term of ``f`` at ``i = j`` is undefined at ``point``:
+    ``nan`` or ``zoo`` with the index substituted first, or with the index
+    and the point substituted together (``k*binomial(n, k)/(k + z)`` at
+    ``k = 0``, ``z = 0`` is ``0/0``; the index first gives ``0``, and the
+    point first ``binomial(n, k)``, the factor ``k`` cancelled)."""
+    if as_expr(as_expr(f.subs(i, j))._xreplace_evaluated(point)).has(NaN, ComplexInfinity):
+        return True
+    together: dict[Basic, Basic] = dict(point)
+    together[i] = j
+    return as_expr(f._xreplace_evaluated(together)).has(NaN, ComplexInfinity)
+
+
 def _hidden_at(value: Expr, condition: Boolean, f: Expr, i: Symbol, a: Expr, b: Expr) -> bool:
     """Whether ``value`` is a number at one of a few small values of the
     symbols where ``condition`` holds and ``f`` has an undefined term in
@@ -518,8 +531,7 @@ def _hidden_at(value: Expr, condition: Boolean, f: Expr, i: Symbol, a: Expr, b: 
             if not isinstance(first, Integer):
                 return True
             length = min(12, last.p - first.p + 1) if isinstance(last, Integer) else 12
-            if any(as_expr(as_expr(f.subs(i, first + j))._xreplace_evaluated(point)).has(NaN, ComplexInfinity)
-                   for j in range(length)):
+            if any(_undefined_term(f, i, first + j, point) for j in range(length)):
                 return True
         found += 1
         if found >= 40:

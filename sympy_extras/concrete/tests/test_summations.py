@@ -298,3 +298,46 @@ def test_exponential_partial_sum_where_it_is_empty() -> None:
     m = Symbol('m', integer=True, nonnegative=True)
     assert not Sum(x**i/factorial(i), (i, 0, m)).doit().has(Eq(m, -1))
     assert Sum(x**i/factorial(i), (i, 0, m)).doit().subs(m, 2).subs(x, 3).doit().expand() == Rational(17, 2)
+
+
+def test_a_term_which_is_zero_over_zero_makes_the_sum_undefined() -> None:
+    # Sum((-1)**k*k*binomial(n, k)/(k + z), (k, 0, n)).doit() was -1 at z = 0 for n >= 1 (the limit z -> 0), where
+    # the first term is 0/0: the closed form had no case there because the term at k = 0 was computed with the
+    # index substituted first, 0*binomial(n, 0)/z = 0
+    from fractions import Fraction
+    from math import comb
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, z = Symbol('k', integer=True, nonnegative=True), Symbol('n', integer=True, nonnegative=True), Symbol('z')
+    closed = Sum((-1)**kk*kk*binomial_(nn, kk)/(kk + z), (kk, 0, nn)).doit()
+    for top in range(4):
+        at = closed.subs(z, 0).subs(nn, Integer(top))
+        assert at.has(Sum, NaN, ComplexInfinity), (top, at)
+    for value in (Fraction(1, 3), Fraction(2), Fraction(-5, 2)):
+        for top in range(6):
+            direct = sum(Fraction((-1)**j*j*comb(top, j))/(j + value) for j in range(top + 1))
+            at = closed.subs(z, Rational(value.numerator, value.denominator)).subs(nn, Integer(top))
+            assert at == Rational(direct.numerator, direct.denominator), (value, top, at)
+
+
+def test_alternating_binomial_sum_at_a_negative_integer_top() -> None:
+    # the sum of (-1)**k*binomial(z, k) from 0 to n, (-1)**n*(z - n)*binomial(z, n)/z, was zoo*(-1)**n*(-n - 4) at
+    # z = -4 for a plain n: binomial(-4, n) was zoo for a symbol n
+    from fractions import Fraction
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.numbers import zoo
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, z = Symbol('k', integer=True, nonnegative=True), Symbol('n'), Symbol('z')
+    closed = Sum((-1)**kk*binomial_(z, kk), (kk, 0, nn)).doit()
+    for top in (-4, -1, -6):
+        at = closed.subs(z, Integer(top))
+        assert not at.has(zoo)
+        for last in range(6):
+            terms = [Fraction(1)]
+            for t in range(last):
+                terms.append(terms[-1]*(top - t)/(t + 1))
+            direct = sum((-1)**j*v for j, v in enumerate(terms))
+            assert at.subs(nn, Integer(last)) == Rational(direct.numerator, direct.denominator), (top, last)

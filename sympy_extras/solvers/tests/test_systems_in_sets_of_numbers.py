@@ -170,9 +170,14 @@ def test_bounds_which_are_real_for_some_values_of_the_other_unknown() -> None:
     _check(solve([sqrt(2 - m) > n, m > -3], [m, n]),
            lambda s, t: _integer(s, t) and -3 < s <= 2 and math.sqrt(2 - s) > t)
     # log(-1)**2 = -pi**2 is real, and log(-1) is not 1: not solved rather than without these points
-    for relation in (log(m)**2 < n, (m + 3)*log(m) < n, to_boolean(Ne(log(m), n)), exp(m*n) < 3):
+    for relation in ((m + 3)*log(m) < n, to_boolean(Ne(log(m), n))):
         with pytest.raises(NotImplementedError):
             solve([relation], [m, n])
+    # (these were refused: no relation bounds an unknown linearly; the unknowns are now solved one after the
+    # other by the univariate solver, which keeps m = -1 for log(m)**2)
+    _check(solve([log(m)**2 < n], [m, n]),
+           lambda s, t: _integer(s, t) and ((s > 0 and math.log(s)**2 < t) or (s == -1 and -math.pi**2 < t)))
+    _check(solve([exp(m*n) < 3], [m, n]), lambda s, t: _integer(s, t) and math.exp(s*t) < 3)
 
 
 def test_bounds_with_a_parameter() -> None:

@@ -587,16 +587,60 @@ def _radsimp_numerator(rterms: list[tuple[Expr, Expr]]) -> Expr:
     raise NotImplementedError('radsimp of more than four radical terms')
 
 
+def _conjugate_nonzero(num: Expr) -> bool:
+    """True when the conjugate factor ``num`` is proved nonzero wherever
+    it is defined: a sum of principal square roots (whose real parts are
+    nonnegative) times positive numbers and of positive numbers, at
+    least one of them, has a positive real part (or the negation of such
+    a sum); otherwise the core's assumptions decide."""
+    from sympy_extras.functions import sqrt
+
+    def sign_of(e: Expr) -> int:
+        # 1 or -1: e is that sign times (a positive number or a positive
+        # number times principal square roots); 2: a nonzero real number
+        # of that sign is not part of e; 0: neither
+        coeff, rest = e.as_coeff_Mul()
+        if not isinstance(coeff, Rational) or coeff.p == 0:
+            return 0
+        sgn = 1 if coeff.p > 0 else -1
+        if rest == Integer(1):
+            return 2 * sgn
+        factors = rest.args if isinstance(rest, Mul) else (rest,)
+        if len(factors) == 1 and isinstance(factors[0], Pow) and factors[0] == sqrt(_as_expr(factors[0].base)) \
+                and factors[0].exp == Rational(1, 2):
+            return sgn
+        return 0
+
+    signs = [sign_of(_as_expr(t)) for t in (num.args if isinstance(num, Add) else (num,))]
+    if all(v > 0 for v in signs) and 2 in signs:
+        return True
+    if all(v < 0 for v in signs) and -2 in signs:
+        return True
+    return num.is_zero is False
+
+
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:radsimp
-def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4) -> Expr:
+def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generic: bool = False) -> Expr:
     """The denominator rationalized: square roots (and roots of index a
     power of two) removed from the denominator when it has at most
     ``max_terms`` radical terms; ``symbolic`` allows symbolic radicands.
 
+    Rationalizing multiplies the numerator and the denominator by a
+    conjugate factor; when the radicands are symbolic that factor can
+    vanish where the input is defined (``sqrt(x) - 1`` at ``x = 1`` for
+    ``1/(1 + sqrt(x))``), and the result would be ``0/0`` there. Unlike
+    SymPy, such a denominator is rationalized only when the conjugate is
+    proved nonzero (or the new denominator is); ``generic=True`` gives
+    SymPy's result, equal to the input at generic values of the symbols
+    only.
+
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.functions import sqrt
-    >>> radsimp(1/(2 + sqrt(2))), radsimp(1/(sqrt(2) + sqrt(3))), radsimp(1/(1 + sqrt(Symbol('x'))))
-    ((2 - sqrt(2))/2, -sqrt(2) + sqrt(3), (sqrt(x) - 1)/(x - 1))
+    >>> x = Symbol('x')
+    >>> radsimp(1/(2 + sqrt(2))), radsimp(1/(sqrt(2) + sqrt(3))), radsimp(1/(sqrt(x) - 1))
+    ((2 - sqrt(2))/2, -sqrt(2) + sqrt(3), (sqrt(x) + 1)/(x - 1))
+    >>> radsimp(1/(1 + sqrt(x))), radsimp(1/(1 + sqrt(x)), generic=True)
+    (1/(sqrt(x) + 1), (sqrt(x) - 1)/(x - 1))
     """
     from sympy_extras.core.exprtools import gcd_terms
     from sympy_extras.core.function import expand_mul
@@ -680,9 +724,14 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4) -> Expr:
                     keep = False
                 break
             num = powsimp(_radsimp_numerator(rterms))
+            new_d = powdenest(_mexpand(mul(d, num)))
+            if not generic and len(rterms) > 1 and num.free_symbols and not _conjugate_nonzero(num) \
+                    and new_d.is_zero is not False:
+                # the conjugate may vanish where the input is defined: the result would be 0/0 there
+                # (1/(sqrt(Abs(r)) + sqrt(2)) at r = 2); a single radical term vanishes with d
+                return x
             n = mul(n, num)
-            d = mul(d, num)
-            d = powdenest(_mexpand(d))
+            d = new_d
             # SymPy's d.has(S.Zero, nan, zoo)
             if any(isinstance(t, (NaN, ComplexInfinity)) or (isinstance(t, Integer) and t.p == 0) for t in _atoms_of(d)):
                 return x

@@ -157,7 +157,9 @@ class Binomial(DefinedFunction):
                     return None
                 return expand(result) if result != 0 else result
             return None
-        if n_nonnegative is False and n_integer:
+        if n_nonnegative is False and n_integer and k.is_integer is False:
+            # (only for a k which is no integer: binomial(-4, k) is (-1)**k*binomial(k + 3, 3), finite, at every
+            # integer k >= 0; SymPy 1.14 gives zoo for a symbol k)
             return zoo
         if k.is_number:
             from sympy_extras.functions.special.gamma_functions import gamma

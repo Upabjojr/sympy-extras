@@ -2018,6 +2018,133 @@ def _by_bounds(conditions: Sequence[Boolean], symbols: Sequence[Symbol], facts: 
                                           product_set(*[Reals] * len(symbols))))
 
 
+def _solution_pieces(solutions: Set, y: Symbol) -> Optional[list[tuple[Boolean, Set]]]:
+    """A univariate solution set in ``y`` with parameters as pieces
+    ``(condition on the parameters, set of y)``; ``None`` for a set which
+    is not a union of condition sets of sets free of ``y``."""
+    if isinstance(solutions, EmptySetClass):
+        return []
+    if isinstance(solutions, SetUnion):
+        found: list[tuple[Boolean, Set]] = []
+        for part in solutions.sets:
+            pieces = _solution_pieces(_as_set(part), y)
+            if pieces is None:
+                return None
+            found.extend(pieces)
+        return found
+    if isinstance(solutions, ConditionSet):
+        if solutions.sym != y or y in solutions.condition.free_symbols:
+            return None
+        inner = _solution_pieces(solutions.base_set, y)
+        if inner is None:
+            return None
+        return [(and_(solutions.condition, c), part) for c, part in inner]
+    if y in solutions.free_symbols:
+        return None
+    return [(true, solutions)]
+
+
+def _membership_relations(y: Symbol, region: Set) -> Optional[Boolean]:
+    """``y`` in ``region``, made of intervals and finite sets of real
+    numbers by unions and intersections, as relations; ``None`` for
+    another set."""
+    if isinstance(region, EmptySetClass):
+        return false
+    if isinstance(region, RealsClass):
+        return true
+    if isinstance(region, (SetUnion, Intersection)):
+        parts: list[Boolean] = []
+        for part in region.args:
+            member = _membership_relations(y, _as_set(part))
+            if member is None:
+                return None
+            parts.append(member)
+        return or_(*parts) if isinstance(region, SetUnion) else and_(*parts)
+    if isinstance(region, FiniteSet):
+        return or_(*[eq(y, as_expr(e)) for e in region.args])
+    if isinstance(region, Interval):
+        found: list[Boolean] = []
+        if not isinstance(region.start, NegativeInfinity):
+            found.append(to_boolean(y > region.start if region.left_open else y >= region.start))
+        if not isinstance(region.end, Infinity):
+            found.append(to_boolean(y < region.end if region.right_open else y <= region.end))
+        return and_(*found)
+    return None
+
+
+def _cylinders(formula: Boolean, unknowns: Sequence[Symbol]) -> Optional[list[Boolean]]:
+    """``formula``, a statement on the real ``unknowns``, as a disjunction
+    of cylinders: each a conjunction of the condition on the unknowns but
+    the last and of the membership of the last one in the set which the
+    univariate solver gives for it there (its cases on the others).
+    ``None`` when the univariate solver refuses or gives another set."""
+    if formula is false:
+        return []
+    y = unknowns[-1]
+    others = list(unknowns[:-1])
+    if y not in formula.free_symbols:
+        if not others:
+            return None if formula is not true else [true]
+        inner = _cylinders(formula, others)
+        return inner
+    solutions = solve(formula, y, domain=Reals)
+    pieces = _solution_pieces(solutions, y)
+    if pieces is None:
+        return None
+    found: list[Boolean] = []
+    for condition, region in pieces:
+        member = _membership_relations(y, region)
+        if member is None:
+            return None
+        if member is false or condition is false:
+            continue
+        if not others:
+            if condition is not true:
+                return None
+            found.append(member)
+            continue
+        if y in condition.free_symbols:
+            return None
+        outer = _cylinders(condition, others)
+        if outer is None:
+            return None
+        found.extend(and_(c, member) for c in outer)
+    return found
+
+
+def _by_elimination(conditions: Sequence[Boolean], symbols: Sequence[Symbol], facts: Facts) -> Optional[Set]:
+    """The real solutions of a system of inequalities which are not
+    polynomial, one unknown solved after the other by the univariate solver
+    with the unknowns before it as real parameters, and the cases on them
+    solved in turn: ``exp(m) + exp(n) < 30`` is ``m < log(30)`` and ``n <
+    log(30 - exp(m))``. The sets of numbers of the unknowns (the integers)
+    are met afterwards, as for :func:`_by_bounds`. ``None`` when a step is
+    refused or gives a set which is no union of cases."""
+    numbers = _Numbers(symbols, [c for c in conditions if _informative(c)], facts)
+    if not numbers.known or numbers.relations is true:
+        return None
+    names = list(numbers.names)
+    extra = _sorted_symbols(numbers.relations.free_symbols - set(names))
+    if extra:
+        # (parameters: their cases are not discussed here)
+        return None
+    stand_ins: list[Symbol] = [Dummy(name.name, real=True) for name in names]
+    real: dict[Basic, Basic] = dict(zip(names, stand_ins))
+    back: dict[Basic, Basic] = dict(zip(stand_ins, names))
+    formula = to_boolean(numbers.relations._xreplace_evaluated(real))
+    try:
+        found = _cylinders(formula, stand_ins)
+    except NotImplementedError:
+        return None
+    if found is None:
+        return None
+    if not found:
+        return EmptySet
+    space = product_set(*[Reals] * len(symbols))
+    return numbers.met_with(union(*[condition_set(Tuple(*names), to_boolean(c._xreplace_evaluated(back)), space)
+                                    for c in found]))
+
+
 def _bounds_of(y: Symbol, statements: Sequence[Boolean],
                real: dict[Basic, Basic]) -> Optional[tuple[list[Boolean], list[Boolean]]]:
     """The inequalities in ``y`` as bounds ``y > e``, and the conditions on
@@ -2085,6 +2212,9 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
             if isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS) else None
         if region is None and isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS):
             region = attempt(lambda: _by_bounds(conditions, symbols, facts), settings.timeout, native=True)
+        if region is None and isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS):
+            # (exp(m) + exp(n) < 30, which bounds no unknown linearly)
+            region = attempt(lambda: _by_elimination(conditions, symbols, facts), settings.timeout, native=True)
         if region is None:
             raise NotImplementedError("systems of inequalities in several unknowns are solved over the reals "
                                       "(domain=S.Reals, or real unknowns), for polynomial relations with "
