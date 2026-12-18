@@ -39,6 +39,17 @@ or over $\mathbb{Q}(i)$ when ``I`` remains in it (Trager's algorithm,
 its coefficients, or with other kernels, the factorisation over the
 field they generate would be needed (``NotImplementedError``).
 
+As everywhere in the linear algebra of the package
+(:mod:`sympy_extras.matrices.linalg`), the answers for a matrix with
+symbols are the *generic* ones: the factorisation of the characteristic
+polynomial, the multiplicities, the eigenvectors and the Jordan
+structure hold for the values of the symbols at which no denominator
+vanishes and no two of the eigenvalues found meet
+(``[[1, a], [a, 1]]`` has the eigenvalues ``1 - a`` and ``1 + a``, which
+are one double eigenvalue at ``a = 0``). The functions of matrices
+(:mod:`sympy_extras.matrices.functions`), whose values do not depend on
+such a structure, carry cases for those values.
+
 **Floating point entries** are the rational numbers they store (see
 :mod:`sympy_extras.matrices.linalg`): the characteristic polynomial, its
 factorisation and the eliminations are exact, so that the multiplicities,

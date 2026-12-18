@@ -25,6 +25,16 @@ tested for zero; the eigenvalues are substituted at the end.
 :func:`matrix_exp` writes the pair of complex eigenvalues of a quadratic
 factor with rational coefficients with cosines and sines.
 
+With symbols in the entries the components are those of generic values
+of the symbols: they divide by the differences of the eigenvalues, which
+vanish at the isolated values where two eigenvalues meet. ``f(M)`` is
+defined there all the same, and each entry which the generic form leaves
+undefined at such a value gets a ``Piecewise`` case for it, the function
+of the matrix at that value computed again
+(:mod:`sympy_extras._special_values`, as for the integrals and the
+differential equations): ``exp(t*M)`` for ``M = [[a, 1], [0, 0]]`` has
+the entry ``(exp(a*t) - 1)/a`` with the case ``t`` at ``a = 0``.
+
 Examples
 ========
 
@@ -40,6 +50,9 @@ ExprMatrix([[exp(t), t*exp(t)], [0, exp(t)]])
 ExprMatrix([[2**n, 2**n*n/2], [0, 2**n]])
 >>> matrix_function(ExprMatrix.from_rows([[4, 0], [0, 9]]), x**2 + 1/x, x)
 ExprMatrix([[65/4, 0], [0, 730/9]])
+>>> a = Symbol('a')
+>>> matrix_exp(ExprMatrix.from_rows([[a, 1], [0, 0]]), t)
+ExprMatrix([[exp(a*t), Piecewise((t, Eq(a, 0)), (exp(a*t)/a - 1/a, True))], [0, 1]])
 
 References
 ==========
@@ -55,6 +68,7 @@ from __future__ import annotations
 from typing import Callable, Final, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import add
+from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, number_from_fraction
 from sympy_extras.core.power import pow, sqrt
@@ -165,6 +179,54 @@ def _explicit_values(group: MatrixComponents) -> list[Expr]:
     return values
 
 
+def _parameters(M: ExprMatrix, others: Sequence[Expr]) -> list[Symbol]:
+    """The symbols of the entries of ``M`` which are not in ``others``
+    (the variable of the exponential, the exponent of the power)."""
+    excluded: set[Symbol] = set()
+    for e in others:
+        excluded |= {s for s in e.free_symbols if isinstance(s, Symbol)}
+    found: set[Symbol] = set()
+    for e in M.entries:
+        found |= {s for s in e.free_symbols if isinstance(s, Symbol) and s not in excluded}
+    return sorted(found, key=lambda s: s.name)
+
+
+def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Expr],
+                          compute: Callable[[ExprMatrix], ExprMatrix]) -> ExprMatrix:
+    """``result``, the generic value of a function of ``M``, with a case
+    for each isolated value of the parameters of ``M`` at which one of its
+    entries is undefined: the components divide by the differences of the
+    eigenvalues, which vanish where two of them meet (``exp(t*M)`` for
+    ``M = [[a, 1], [0, 0]]`` has the entry ``(exp(a*t) - 1)/a``, ``t`` at
+    ``a = 0``). The value at such a point is ``compute`` of the matrix
+    there, so that it gets the cases of the parameters left in turn
+    (:func:`sympy_extras._special_values.with_special_values`). An entry
+    which is defined at the point is the value there, the function of the
+    matrix being continuous in the parameters."""
+    parameters = _parameters(M, others)
+    if not parameters:
+        return result
+    # (imported here: the special values import much of the package, the
+    # integrals, the sums and the solvers, which the matrices must not load)
+    from sympy_extras._special_values import Point, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    computed: dict[tuple[tuple[Symbol, Expr], ...], ExprMatrix] = {}
+
+    def at(point: Point) -> ExprMatrix:
+        key = tuple(sorted(point.items(), key=lambda item: item[0].name))
+        if key not in computed:
+            rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
+            computed[key] = compute(M.xreplace(rule))
+        return computed[key]
+
+    entries: list[Expr] = []
+    for index, e in enumerate(result.entries):
+        def entry(point: Point, assumptions: Assumptions, index: int = index) -> Optional[Expr]:
+            return at(point).entries[index]
+        entries.append(with_special_values(e, parameters, None, entry))
+    return ExprMatrix(result.rows, result.cols, entries)
+
+
 def _spectral_sum(M: ExprMatrix, symbol: Symbol, derivative: Callable[[int, Expr], Expr]) -> ExprMatrix:
     """The sum over the eigenvalues of ``derivative(j, eigenvalue)`` times
     the component matrices. A component which is zero (the eigenvalue has
@@ -222,7 +284,8 @@ def matrix_function(M: ExprMatrix, f: ExprLike, x: Symbol) -> ExprMatrix:
             derivatives.append(derivatives[-1].diff(x))
         return derivatives[j].subs(x, value)
 
-    return _spectral_sum(M, symbol, derivative)
+    return _with_parameter_cases(M, _spectral_sum(M, symbol, derivative), [x],
+                                 lambda N: matrix_function(N, function, x))
 
 
 def _real_exponential(group: MatrixComponents, t: Expr) -> Optional[list[Expr]]:
@@ -293,7 +356,8 @@ def matrix_exp(M: ExprMatrix, t: ExprLike = 1) -> ExprMatrix:
                 scalar = pow(time, Integer(j))*growth
                 matrix = component.subs(symbol, value)
                 total = [a + scalar*b for a, b in zip(total, matrix.entries)]
-    return ExprMatrix(n, n, [add(e.expand()) for e in total])
+    return _with_parameter_cases(M, ExprMatrix(n, n, [add(e.expand()) for e in total]), [time],
+                                 lambda N: matrix_exp(N, time))
 
 
 def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
@@ -348,4 +412,5 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
             falling = falling * (exponent - i)
         return falling * pow(value, exponent - j)
 
-    return _spectral_sum(M, symbol, derivative)
+    return _with_parameter_cases(M, _spectral_sum(M, symbol, derivative), [exponent],
+                                 lambda N: matrix_power(N, exponent))

@@ -884,6 +884,24 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `matrices.functions` (`matrix_exp`, `matrix_power` with a symbolic
+  exponent, `matrix_function`; `ExprMatrix.exp` and `.power`): the
+  isolated values of the symbols of the matrix where two eigenvalues meet
+  get `Piecewise` cases. The generic components divide by the differences
+  of the eigenvalues, so `exp(t*[[a, 1], [0, 0]])` had the entry
+  `exp(a*t)/a - 1/a`, undefined at `a = 0`; it is now `Piecewise((t, Eq(a,
+  0)), (exp(a*t)/a - 1/a, True))`, the function computed again at the
+  value (`[[a, 1, 0], [0, 0, 1], [0, 0, b]]` gets `a = 0`, `b = 0`, `a = b`
+  and `a = b = 0`; the powers of `[[a, 1], [0, b]]` get `n*b**(n - 1)` at
+  `a = b`). Found by a random audit of the linear algebra of
+  `sympy_extras.matrices` against mpmath at 400 bits (no wrong result was
+  found in the determinants, inverses, adjugates, ranks, echelon forms,
+  null spaces, linear systems, characteristic polynomials,
+  pseudoinverses, LU/LDL/Cholesky/QR, inertia, eigenvalues, eigenvectors,
+  diagonalisation, Jordan and Frobenius forms, invariant factors, Smith and
+  Hermite forms and exponentials at generic values). The documentation of
+  `matrices.eigen` now says that its answers with symbols are the generic
+  ones, as those of `matrices.linalg` are.
 - Wrong solutions of equations found by a random numerical audit of
   `assumptions.solve.solve` and `solvers.solveset.solveset`:
   `solveset` over the complex numbers listed the roots of the numerator of

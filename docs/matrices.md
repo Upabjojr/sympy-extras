@@ -319,6 +319,18 @@ ExprMatrix([[2, 1], [1, 2]])
 The eigenvalues must be found in radicals (`NotImplementedError`
 otherwise; `matrix_components` always works).
 
+With symbols the components are the generic ones, and they divide by the
+differences of the eigenvalues; where two eigenvalues meet the entries
+which the generic form leaves undefined get a `Piecewise` case, the
+function computed again at that value of the symbols (the cases of the
+other symbols follow in turn):
+
+```python
+>>> ExprMatrix.from_rows([[a, 1], [0, 0]]).exp(t)
+ExprMatrix([[exp(a*t), Piecewise((t, Eq(a, 0)), (exp(a*t)/a - 1/a, True))], [0, 1]])
+
+```
+
 ## Singular values
 
 `sympy_extras.matrices.svd` computes the singular value decomposition of

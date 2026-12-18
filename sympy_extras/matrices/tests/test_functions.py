@@ -9,7 +9,7 @@ import mpmath
 import pytest
 import sympy
 
-from sympy_extras.core import I, Integer, Rational, Symbol
+from sympy_extras.core import Expr, I, Integer, Rational, Symbol
 from sympy_extras.functions import cos, exp, sin, sqrt
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.matrices import ExprMatrix
@@ -193,3 +193,25 @@ def test_power_of_a_nilpotent_block_in_closed_form() -> None:
     # sympy/sympy#30900 (review of matrix powers): [[0, 1], [0, 0]]**n had nan and zoo entries
     assert matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), n) == ExprMatrix.from_rows(
         [[Integer(0)**n, Integer(0)**(n - 1)*n], [0, Integer(0)**n]])
+
+
+def test_cases_where_two_eigenvalues_meet() -> None:
+    # exp(t*[[a, 1], [0, 0]]) had the entry exp(a*t)/a - 1/a, undefined at a = 0, where the
+    # exponential is [[1, t], [0, 1]]: the components divide by the difference of the eigenvalues
+    E = matrix_exp(ExprMatrix.from_rows([[a, 1], [0, 0]]), t)
+    assert E.subs(a, 0) == ExprMatrix.from_rows([[1, t], [0, 1]])
+    assert E.subs(a, 2) == ExprMatrix.from_rows([[exp(2*t), exp(2*t)/2 - Rational(1, 2)], [0, 1]])
+    # (exp(a*t) - exp(b*t))/(a - b) at a = b, and the cases of the cases (a = b = 0)
+    E = matrix_exp(ExprMatrix.from_rows([[a, 1, 0], [0, 0, 1], [0, 0, b]]), t)
+    origin: dict[Symbol, Expr] = {a: Integer(0), b: Integer(0)}
+    assert E.subs(origin) == ExprMatrix.from_rows([[1, t, t**2/2], [0, 1, t], [0, 0, 1]])
+    assert E.subs(a, b).subs(b, 3) == matrix_exp(ExprMatrix.from_rows([[3, 1, 0], [0, 0, 1], [0, 0, 3]]), t)
+    # the eigenvalues +-sqrt(a) meet at a = 0, where the generic entry divided by sqrt(a)
+    assert matrix_exp(ExprMatrix.from_rows([[0, 1], [a, 0]]), t).subs(a, 0) == ExprMatrix.from_rows([[1, t], [0, 1]])
+    # the powers: (a**n - b**n)/(a - b) at a = b is n*b**(n - 1)
+    P = matrix_power(ExprMatrix.from_rows([[a, 1], [0, b]]), n)
+    assert P.subs(a, b) == ExprMatrix.from_rows([[b**n, b**(n - 1)*n], [0, b**n]])
+    # any function: the square root of [[1, 1], [0, 1]] at a = 1
+    F = matrix_function(ExprMatrix.from_rows([[a, 1], [0, 1]]), sqrt(x), x)
+    assert F.subs(a, 1) == ExprMatrix.from_rows([[1, Rational(1, 2)], [0, 1]])
+    assert F.subs(a, 4) == ExprMatrix.from_rows([[2, Rational(1, 3)], [0, 1]])
