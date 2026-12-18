@@ -112,13 +112,14 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import AppliedUndef, diff, expand
+from sympy_extras.core.logic import true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial, RisingFactorial, factorial, rf
-from sympy_extras.functions.elementary.piecewise import Piecewise
+from sympy_extras.functions.elementary.piecewise import PairLike, Piecewise
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma, UpperGamma
 from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.functions.special.zeta_functions import LerchPhi, PolyLog, Zeta
@@ -1664,8 +1665,13 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
         raise ValueError("the recurrence is trivial")
     order = operator.order
     avoid = _avoided(coefficients + [rhs], n)
-    homogeneous = [_closed_form(expr) for expr, start in operator.dalembertian_solutions(avoid)
-                   if operator.checked(expr, ZERO, start)]
+    homogeneous: list[Expr] = []
+    # the index from which each solution satisfies the recurrence
+    starts: list[int] = [0]
+    for expr, start in operator.dalembertian_solutions(avoid):
+        if operator.checked(expr, ZERO, start):
+            homogeneous.append(_closed_form(expr))
+            starts.append(start)
     if len(homogeneous) < order:
         return None
     particular: Expr = ZERO
@@ -1676,13 +1682,12 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
         if found is None:
             return None
         particular = particular + _closed_form(found[0])
+        starts.append(found[1])
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
     if init is None:
         return general
-    rows: list[list[Expr]] = []
-    values: list[Expr] = []
-    zeros: dict[Expr, Expr] = {c: ZERO for c in constants}
+    points: dict[int, Expr] = {}
     for point, value in init.items():
         at = point.args[0] if len(point.args) == 1 else None
         if not isinstance(at, Integer):
@@ -1692,10 +1697,72 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
             # solution: substituting it gives a sequence which does not
             # satisfy the recurrence
             raise ValueError("the initial value of %s depends on %s: %s" % (point, n, value))
-        evaluated = _value(general, n, at.p)
+        points[at.p] = to_expr(value)
+    valid = max(starts)
+    if not points or min(points) >= valid:
+        return _fitted(general, n, constants, points)
+    # the closed form satisfies the recurrence from ``valid`` on only: the
+    # sequence of the initial values is run up to there, the constants
+    # fitted on its values from ``valid`` on, and the points before it at
+    # which the closed form differs get cases of their own
+    sequence = _iterated(coefficients, rhs, n, points, valid + order - 1)
+    if sequence is None:
+        return None
+    closed = _fitted(general, n, constants, {m: v for m, v in sequence.items() if m >= valid})
+    cases: list[PairLike] = []
+    for m in range(min(points), valid):
+        at_m = _value(closed, n, m)
+        if at_m.is_finite is False or not _is_zero(at_m - sequence[m]):
+            cases.append((sequence[m], Eq(n, Integer(m))))
+    if not cases:
+        return closed
+    cases.append((closed, true))
+    return Piecewise(*cases)
+
+
+def _fitted(general: Expr, n: Symbol, constants: list[Symbol], points: dict[int, Expr]) -> Expr:
+    """The general solution with the constants which give it the values
+    ``points`` (``ValueError`` when no constants do)."""
+    rows: list[list[Expr]] = []
+    values: list[Expr] = []
+    zeros: dict[Expr, Expr] = {c: ZERO for c in constants}
+    for at, value in points.items():
+        evaluated = _value(general, n, at)
         rows.append([diff(evaluated, c) for c in constants])
-        values.append(to_expr(value) - evaluated.subs(zeros))
+        values.append(value - evaluated.subs(zeros))
     solution = _solve_linear(rows, values, len(constants))
     if solution is None:
         raise ValueError("the initial values are inconsistent with the recurrence")
     return general.subs(dict(zip(constants, solution)))
+
+
+def _iterated(coefficients: Sequence[Expr], rhs: Expr, n: Symbol, points: dict[int, Expr], last: int
+              ) -> Optional[dict[int, Expr]]:
+    """The values of the sequence from the least initial point to
+    ``last`` (at least), computed by the recurrence ``sum coefficients[i]
+    y(n + i) = rhs`` from the initial values; ``None`` when they do not
+    determine it (a missing value which the recurrence does not give, its
+    leading coefficient zero there). ``ValueError`` when an initial value
+    contradicts the recurrence."""
+    order = len(coefficients) - 1
+    lo = min(points)
+    sequence: dict[int, Expr] = {}
+    for m in range(lo, lo + order):
+        if m not in points:
+            return None
+        sequence[m] = points[m]
+    for m in range(lo, max([last] + list(points)) - order + 1):
+        leading = _normal(_value(coefficients[order], n, m))
+        rest = add(*[_value(c, n, m)*sequence[m + i] for i, c in enumerate(coefficients[:order])])
+        if _is_zero(leading):
+            if not _is_zero(_value(rhs, n, m) - rest):
+                raise ValueError("the initial values are inconsistent with the recurrence")
+            if m + order not in points:
+                return None
+            sequence[m + order] = points[m + order]
+            continue
+        value = _normal((_value(rhs, n, m) - rest)/leading)
+        if m + order in points and not _is_zero(points[m + order] - value):
+            raise ValueError("the initial values are inconsistent with the recurrence")
+        sequence[m + order] = value
+    return sequence

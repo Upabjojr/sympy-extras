@@ -267,3 +267,33 @@ def test_right_hand_side_with_factorials_in_the_denominator() -> None:
     solution = rsolve_linear(S(n + 1) - 4*S(n) + rhs, S(n), {S(Integer(0)): 1})
     assert solution is not None
     assert [solution.subs(n, Integer(i)).doit() for i in range(5)] == [1, 3, 11, 42, 163]
+
+
+def iterated(coefficients: list[Expr], rhs: Expr, initial: list[Expr], count: int) -> list[Expr]:
+    """The first ``count`` terms of the sequence, by running the recurrence
+    ``sum coefficients[i] y(n + i) = rhs`` from its initial values."""
+    values = list(initial)
+    d = len(coefficients) - 1
+    for m in range(count - d):
+        rest = sum((c.subs(n, m)*values[m + i] for i, c in enumerate(coefficients[:d])), ZERO)
+        values.append(cancel((rhs.subs(n, m) - rest)/coefficients[d].subs(n, m)))
+    return values
+
+
+def test_initial_values_before_the_solutions_start() -> None:
+    # the bug: the constants were fitted at y(0), y(1) although the
+    # d'Alembertian solutions of (n + 1) y(n + 2) - (n + 1) y(n + 1) + 2 y(n)
+    # = n 3**n satisfy it from n = 4 on only (1 - n/3 vanishes at 3, the
+    # sums start at 4): the result was 3/2 at n = 2 instead of 3; with
+    # (n + 2) y(n + 2) + (n + 1) y(n + 1) + 2 y(n) = n! the initial values
+    # were declared inconsistent (ValueError)
+    cases: list[tuple[list[Expr], Expr, list[Expr]]] = [
+        ([Integer(2), -n - 1, n + 1], n*3**n, [ZERO, Integer(3)]),
+        ([Integer(2), n + 1, n + 2], factorial(n), [ONE, -ONE]),
+        ([Integer(2), -n - 1, n + 1], ZERO, [ONE, Integer(2)])]
+    for coefficients, rhs, initial in cases:
+        equation = sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - rhs
+        solution = rsolve_linear(equation, y(n), {y(Integer(i)): v for i, v in enumerate(initial)})
+        assert solution is not None
+        expected = iterated(coefficients, rhs, initial, 10)
+        assert [cancel(_value(solution, n, i) - expected[i]) for i in range(10)] == [ZERO]*10, equation
