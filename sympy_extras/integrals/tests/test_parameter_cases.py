@@ -812,3 +812,33 @@ def test_a_linear_denominator_has_no_complex_logarithms() -> None:
     found = numeric_value(value.subs({r: Rational(1, 2), s: Integer(2)}), 60)
     expected = mpmath.quad(lambda t: 1/((2 + t)*(t/2 - 1)), [0, 1])
     assert found is not None and abs(found - expected) < 1e-12
+
+
+def test_exponentials_with_a_pole_in_the_exponent() -> None:
+    # the bug: exp(a/t) over (0, 1) came back unevaluated for every real a
+    # (it diverges for a > 0, is 1 at a = 0 and -a*Ei(a) + exp(a) for a <
+    # 0): the line of the parameter refused an exponential of a rational
+    # function, whose principal part at the pole changes its sign at a = 0
+    zero = Integer(0)
+    line = parameter_line(exp(a / x), x, zero, Integer(1), a, [])
+    assert line is not None and line.cuts == [zero]
+    below = _points((-3, 1), (-1, 1), (-1, 4))
+    above = _points((1, 4), (2, 1))
+    value = definite_integral(exp(a/t), (t, 0, 1))
+    assert value.subs(a, zero) == 1
+    _check(value, lambda u, c: mpmath.exp(c/u), (0, 1), below, above)
+    # and from the other side of the pole, where the signs change places
+    value = definite_integral(exp(a/t), (t, -1, 0))
+    assert value.subs(a, zero) == 1
+    _check(value, lambda u, c: mpmath.exp(c/u), (-1, 0), above, below)
+    # exp(-a/t**2) over (0, 2) had a value for a > 0 alone: it is 2 at a =
+    # 0 and diverges for a < 0
+    value = definite_integral(exp(-a/t**2), (t, 0, 2))
+    assert value.subs(a, zero) == 2
+    _check(value, lambda u, c: mpmath.exp(-c/u**2), (0, 2), above, below)
+    # the bug: t*exp(2*a/t**3) over (0, 2) had no case at all, the
+    # antiderivative of the cell a < 0 having no limit at 0 in its forms
+    # (the methods under a < 0 give an incomplete gamma function at once)
+    value = definite_integral(t*exp(2*a/t**3), (t, 0, 2))
+    assert value.subs(a, zero) == 2
+    _check(value, lambda u, c: u*mpmath.exp(2*c/u**3), (0, 2), below, above)

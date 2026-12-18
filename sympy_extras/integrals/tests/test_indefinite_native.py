@@ -213,3 +213,27 @@ def test_rational_functions_with_radicals_in_the_coefficients() -> None:
         F = indefinite_integral(f, x)
         assert not is_unevaluated(F) and not F.has(RootSum), f
         _checked_derivative(F, f)
+
+
+def test_rational_functions_whose_roots_need_the_formulas() -> None:
+    from sympy_extras._timeout import clock
+    from sympy_extras.polys.rootoftools import RootSum
+    # the bugs: 1/(x**4 + x + 1) took 43 s, Ferrari's formulas in nested complex radicals which no rewriting
+    # made real, and 1/(x**3 - 3*x + 1) 30 s, Cardano's in the casus irreducibilis: the sums over the poles,
+    # as SymPy has them; with a cubic of one real root, a quartic and a factor which needs no formula
+    for f in (1/(x**4 + x + 1), 1/(x**3 - 3*x + 1), x**6/((x**3 - 3*x + 1)*(x**4 + x + 1)),
+              (x**2 + 1)/((x**3 - 3*x + 1)**2*(x - 1)*(x**2 + 1))):
+        start = clock()
+        F = indefinite_integral(f, x)
+        assert clock() - start < 15, f
+        assert F.has(RootSum) and not F.has(I), f
+        _checked_derivative(F, f)
+    # Cardano's formulas in real radicals stay (1/(x**3 + x + 1) is SymPy's form), the biquadratic and binomial
+    # quartics keep their radicals; the checks of the cube roots, 20 s for 1/(x**5 + x + 1) and 17 s for the
+    # (-1)**(1/3) of (x**2 + x + 1)/(x**3 + sqrt(2)), go to the numbers at once
+    for f in (1/(x**3 + x + 1), 1/(x**5 + x + 1), (x**2 + x + 1)/(x**3 + sqrt(2)), 1/(x**4 + 4)):
+        start = clock()
+        F = indefinite_integral(f, x)
+        assert clock() - start < 12, f
+        assert not is_unevaluated(F) and not F.has(RootSum), f
+        _checked_derivative(F, f)

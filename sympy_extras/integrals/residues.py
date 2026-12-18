@@ -525,8 +525,10 @@ def poles(q: _Polynomial) -> Optional[list[_Pole]]:
     if found is not None and sum(found.values()) == q.degree() \
             and (parametric or not any(_unwieldy(r) for r in found)):
         return [_Pole(r, m) for r, m in found.items()]
-    if parametric or not all(isinstance(c, Rational) for c in q.coefficients):
+    if parametric:
         return None
+    if not all(isinstance(c, Rational) for c in q.coefficients):
+        return _algebraic_poles(q)
     try:
         _, factors = Poly(q.as_expr(), q.x).factor_list()
     except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
@@ -548,6 +550,75 @@ def poles(q: _Polynomial) -> Optional[list[_Pole]]:
     if sum(p.multiplicity for p in result) != q.degree():
         return None
     return result
+
+
+def _algebraic_poles(q: _Polynomial) -> Optional[list[_Pole]]:
+    """The roots of ``q`` whose coefficients are polynomials with
+    rational coefficients in roots ``b**(p/k)`` of positive rational
+    numbers, as ``CRootOf`` of the irreducible factors of its norm over
+    the rationals (the resultants with ``y**k - b**p`` for each root
+    ``y``, a multiple of ``q``), each kept where ``q`` vanishes at it
+    (at 60 digits, a value below ``1e-40`` of the size of the terms; one
+    between that and ``1e-20`` decides nothing); ``None`` when the
+    distinct roots kept are not the degree of ``q`` (a multiple root
+    among them), or the norm is too large (the bug: ``x/(x**4 +
+    sqrt(2)*x + 3)`` over ``(-oo, oo)``, whose roots in radicals are
+    unwieldy, stayed unevaluated)."""
+    x = q.x
+    roots_: list[Pow] = []
+    for c in q.coefficients:
+        for node in c.atoms(Pow):
+            if not isinstance(node, Pow) or not isinstance(node.exp, Rational) or node.exp.q == 1:
+                continue
+            if not isinstance(node.base, Rational) or node.base.p <= 0:
+                return None
+            if node not in roots_:
+                roots_.append(node)
+    if not roots_:
+        return None
+    ys = [_fresh('y') for _ in roots_]
+    rule: dict[Basic, Basic] = {node: y for node, y in zip(roots_, ys)}
+    norm = _replace(q.as_expr(), rule)
+    if norm.free_symbols - set(ys) - {x}:
+        return None
+    try:
+        for node, y in zip(roots_, ys):
+            exponent = node.exp
+            assert isinstance(exponent, Rational)
+            norm = resultant(norm, y**exponent.q - node.base**exponent.p, y, x, *[v for v in ys if v != y])
+        if norm.free_symbols - {x}:
+            return None
+        polynomial = Poly(norm, x)
+        if polynomial.degree() < 1 or polynomial.degree() > _MAX_NORM_DEGREE:
+            return None
+        _, factors = polynomial.factor_list()
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    result: list[_Pole] = []
+    for g, _ in factors:
+        found_roots = _complex_roots(g, x) if g.degree() > 0 else []
+        if found_roots is None:
+            return None
+        for r in found_roots:
+            with working_digits(60):
+                value = numeric_value(_replace(q.as_expr(), {x: r}), mpmath.mp.prec)
+                scale = numeric_value(add(*[abs_(c) for c in q.coefficients]) * (1 + abs_(r))**q.degree(),
+                                      mpmath.mp.prec)
+            if value is None or scale is None:
+                return None
+            if abs(value) < mpmath.mpf(10)**-40 * abs(scale):
+                result.append(_Pole(r, 1, True))
+            elif abs(value) < mpmath.mpf(10)**-20 * abs(scale):
+                # (neither zero nor clearly not)
+                return None
+    if len(result) != q.degree():
+        return None
+    return result
+
+
+#: the degree of the norm of a polynomial with algebraic coefficients
+#: beyond which its roots are not looked for
+_MAX_NORM_DEGREE: Final = 24
 
 
 def _complex_roots(g: Poly, x: Symbol) -> Optional[list[Expr]]:

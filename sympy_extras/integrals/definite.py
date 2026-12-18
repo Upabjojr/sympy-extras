@@ -1831,6 +1831,41 @@ class _ParameterCases(_Timed):
         return any(isinstance(node, Pow) and isinstance(node.exp, Rational) and node.exp.q == 2
                    for node in self.f.atoms(Pow))
 
+    def _has_essential_singularity(self) -> bool:
+        """Whether an exponential in the integrand has an exponent with a
+        pole in ``x`` (``exp(a/x)``)."""
+        return any(isinstance(node, Exp) and node.has(self.x) and not as_expr(node.args[0]).is_polynomial(self.x)
+                   for node in self.f.atoms(Exp))
+
+    def _exponential_infinity(self, state: _CellState) -> Optional[Expr]:
+        """``oo`` or ``-oo`` where the integrand of a cell grows like an
+        exponential of a pole and keeps one sign
+        (:meth:`_Integrator._exponential_divergence`), ``None`` otherwise."""
+        integrator = _Integrator(_with(self.assumptions, [state.cell.condition(self.p)]))
+        found = integrator._exponential_divergence(self.f, self.x, self.a, self.b)
+        if found is None or found.condition is not true or found.value not in (oo, -oo):
+            return None
+        return found.value
+
+    def _methods_in_cell(self, state: _CellState) -> Optional[Expr]:
+        """The value of the methods on the integral under the condition of
+        the cell, in the positive symbol of a half-line (the forms of
+        Mellin's method and of the incomplete gamma functions need the
+        sign of the coefficient of the pole of the exponent)."""
+        substitution = self._substitution(state.cell)
+        if substitution is not None:
+            s, forward, backward = substitution
+            g = _xr(self.f, {self.p: forward})
+            found = conditional_integral(g, self.x, self.a, self.b, self.assumptions)
+            if found is None or found.condition is not true or found.value.has(Integral, ExpPolar):
+                return None
+            return _xr(found.value, {s: backward})
+        under = _with(self.assumptions, [state.cell.condition(self.p)])
+        found = conditional_integral(self.f, self.x, self.a, self.b, under)
+        if found is None or found.condition is not true or found.value.has(Integral, ExpPolar):
+            return None
+        return found.value
+
     def _sampled_antiderivative(self, sample: Expr) -> Optional[Expr]:
         """The antiderivative of ``log(P)*R`` by parts
         (:func:`.logarithmic.logarithm_times_rational`), or of a rational
@@ -2054,6 +2089,15 @@ class _ParameterCases(_Timed):
         inside = None if expected is None else self._symbolic_inside(self.f, under, self.p, sample, expected)
         if inside is not None:
             yield from self._limit_values(self._shared_antiderivative(), under, inside)
+        if self._has_essential_singularity():
+            # an exponential whose exponent has a pole: the integral by the
+            # methods in the cell, where the sign of the coefficient of the
+            # pole is known (the bug: x*exp(2*a/x**3) over (0, 2) had no
+            # value for a < 0, which the methods give under a < 0 at once,
+            # the antiderivative having no limit at 0 in its forms)
+            in_cell = self._attempt(lambda: self._methods_in_cell(state), 4)
+            if in_cell is not None:
+                yield in_cell
 
     def _binomial_cubics(self) -> list[tuple[Rational, Expr, Rational, Rational]]:
         """The binomial cubics ``c*x**3 + alpha*p + beta`` among the
@@ -2438,6 +2482,14 @@ class _ParameterCases(_Timed):
             if (cut is not None and state.divergent is True and isinstance(cut, Rational)
                     and self._has_half_powers()):
                 state.value = self._signed_divergence(cut)
+            if cut is None and state.divergent is True and state.value is None and self._has_essential_singularity():
+                # an interval in which an exponential grows faster than
+                # every power at a pole of its exponent: the signed
+                # infinity, as the methods give it under the condition of
+                # the cell (the bug: exp(-a**2/t) over (-1, 1) lost its
+                # value oo off a = 0 when the line took the exponentials
+                # of rational functions)
+                state.value = self._exponential_infinity(state)
         if not first:
             self._unify_lengths(intervals)
         self._unify_signs(intervals)
