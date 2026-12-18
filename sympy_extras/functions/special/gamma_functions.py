@@ -542,8 +542,17 @@ class LowerGamma(DefinedFunction):
         return DefinedFunction._eval_aseries(self, n, args0, x, logx)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
+        s, z = mpmath.mpc(values[0]), mpmath.mpc(values[1])
         try:
-            return mpmath.mpc(mpmath.gammainc(values[0], 0, values[1]))
+            if z.real < 0:
+                # mpmath's gammainc(s, 0, z) recursed without end (or ran
+                # for minutes) at a negative z, gammainc(12.6, 0, -1) at
+                # any precision (mpmath 1.3.0): Kummer's z**s/s*1F1(s; s +
+                # 1; -z), the principal branch of z**s as mpmath's
+                if s.imag == 0 and mpmath.isint(s.real) and s.real <= 0:
+                    return None
+                return mpmath.mpc(mpmath.power(z, s)/s*mpmath.hyp1f1(s, s + 1, -z))
+            return mpmath.mpc(mpmath.gammainc(s, 0, z))
         except (ValueError, ZeroDivisionError):
             return None
 

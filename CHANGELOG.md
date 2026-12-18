@@ -862,6 +862,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.recurr.rsolve_linear`, `rsolve_dalembertian`: **no wrong values
+  at the parameters which make a rising factorial in a sum vanish**: the
+  solution of `(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n` was
+  `RisingFactorial(a, n)*Sum(2**k*factorial(k)/RisingFactorial(a + 1, k),
+  ...)/(a*factorial(n))`, `0` from `n = 1 - a` on at every negative integer
+  `a` (the factor outside zero, the sum infinite): `y(3) = 0` at `a = -1`
+  instead of `5/3`. The factors multiplying a sum whose terms have a
+  denominator depending on a parameter now go inside it, the quotients of
+  rising factorials and of products cancelled (`Sum(2**k*factorial(k)*
+  RisingFactorial(a + k + 1, n - k - 1)/factorial(n), ...)`, a polynomial
+  in `a`), so that the value is right there, or undefined, never another
+  value; the `Eq(a, 0)` case is gone (the formula holds there). The pairs
+  are a maximum matching (linear denominators `a + k` count as rising
+  factorials of length one); a solution in which a denominator of the
+  terms still vanishes on such a family beside a factor which may vanish
+  (`RisingFactorial(a, n)/RisingFactorial(a + 3, j)`, whose `a + n` does
+  not cancel) is not returned: `None` where wrong values were (an
+  equation of order two with `y(4) = 0` at `a = -3` instead of
+  `-13/48`). The closed forms of the sums run under the time limit of
+  the settings: `y(n + 1) = (n + a + 1)*y(n) + (-1)**n` took 699 s, now
+  about a second; so does the check of a candidate particular solution
+  (minutes on some equations of order two with a parameter, now `None`
+  after the limit).
+  `lowergamma` at a negative argument is evaluated by Kummer's series:
+  mpmath's `gammainc(63/5, 0, -1)` recurses without end (mpmath 1.3.0).
+  `solvers.isolation.isolate_real_roots`: an exact rational root inside an
+  isolating interval (a denominator up to 16) comes back exactly: the root
+  `0` of `4*x**2 + exp(x) - 1` was a `TranscendentalRoot` around it, on
+  which membership tests at `x = 0` failed.
+
 - `solvers.recurr.rsolve_linear`: **isolated values of the parameters get
   `Piecewise` cases**, the recurrence solved again at each: where two
   characteristic roots meet (`y(n + 2) - (a + 1)*y(n + 1) + a*y(n)` with

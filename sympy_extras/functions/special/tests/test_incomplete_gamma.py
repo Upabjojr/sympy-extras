@@ -98,3 +98,25 @@ def test_values_of_the_closed_forms_at_half_integers_keep_their_digits() -> None
                 with mpmath.workdps(digits + 10):
                     assert abs(mpmath.mpf(str(found)) - value) <= abs(value)*mpmath.mpf(10)**(2 - digits), (e, digits)
     assert abs(to_complex(lowergamma(h, 6)) - 6.89938241458468e+25) < 1e12
+
+
+def test_lower_gamma_at_a_negative_argument() -> None:
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    # the bug: mpmath's gammainc(63/5, 0, -1) recursed without end (between
+    # gammainc and _gamma3, mpmath 1.3.0; SymPy's
+    # lowergamma(Rational(63, 5), -1).evalf() hangs the same way): the value
+    # of lowergamma at a negative argument hung the closed forms of the
+    # summation. The oracle: the integral of t**(s - 1)*exp(-t) from 0 to z
+    # integrated termwise, z**s times the sum of (-z)**k/(k!*(s + k))
+    for s, z in [(Rational(63, 5), Integer(-1)), (Rational(1, 2), Integer(-3)), (Rational(7, 3), Rational(-1, 2)),
+                 (Integer(4), Integer(-2))]:
+        value = numeric_value(lowergamma(s, z), 80)
+        assert value is not None
+        with mpmath.workdps(30):
+            sv, zv = mpmath.mpf(s.p)/s.q, mpmath.mpf(z.p)/z.q
+            expected = mpmath.power(mpmath.mpc(zv), sv)*mpmath.fsum((-zv)**k/(mpmath.factorial(k)*(sv + k))
+                                                                     for k in range(120))
+            assert abs(value - expected) < mpmath.mpf(10)**-20*max(1, abs(expected)), (s, z)
+    # a pole of the function: no value
+    assert numeric_value(lowergamma(Integer(-2), Integer(-1)), 53) is None

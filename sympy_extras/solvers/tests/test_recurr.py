@@ -20,6 +20,7 @@ from sympy_extras.interop import to_sympy
 from sympy_extras.polys.densetools import dup_shift
 from sympy_extras.polys.domains import QQ
 from sympy_extras.polys.polytools import cancel, lcm
+from sympy_extras.settings import configure
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.solvers.recurr import (_value, gosper_form, is_recurrence_solution, rsolve_dalembertian,
     rsolve_hypergeometric, rsolve_linear, rsolve_polynomial)
@@ -440,3 +441,80 @@ def test_isolated_values_of_two_parameters() -> None:
               {a: Integer(2), b: Integer(5)}]
     for values in points:
         assert agrees_with_iteration(solution, coefficients, ONE, [a, Integer(-3)], values), values
+
+
+def test_vanishing_rising_factorials_of_a_parameter_in_sums() -> None:
+    a = Symbol('a')
+    # the bug: RisingFactorial(a, n)*Sum(2**k*factorial(k)/RisingFactorial(a
+    # + 1, k), (k, 0, n - 1))/(a*factorial(n)): at a = -1, -2, ... the
+    # factor outside is 0 from n = 1 - a on and the sum infinite, and the
+    # product was 0 (y(3) = 0 at a = -1 instead of 5/3), an infinite family
+    # of wrong values which cases cannot list
+    coefficients: list[Expr] = [-(n + a), n + 1]
+    rhs = 2**n
+    solution = rsolve_linear(Eq((n + 1)*y(n + 1), (n + a)*y(n) + 2**n), y(n), {y(0): 1})
+    assert solution is not None
+    for v in (-1, -2, -3, -5, 0, 1, Rational(1, 2), Rational(-3, 2)):
+        assert agrees_with_iteration(solution, coefficients, rhs, [ONE], {a: number(v)}), v
+    general = rsolve_linear(Eq((n + 1)*y(n + 1), (n + a)*y(n) + 2**n), y(n))
+    assert general is not None
+    for v in (-1, -2, -4, 0, 3, Rational(1, 3)):
+        assert general_at(general, coefficients, rhs, {a: number(v)}), v
+    # the factor outside a sum whose terms divide by a product of a
+    # parameter: inside it, Product(k**2 + a, (k, 0, n - 1))/Product(j**2 +
+    # a, (j, 0, k)) cancelled to Product(j**2 + a, (j, k + 1, n - 1))
+    coefficients = [-(n**2 + a), ONE]
+    solution = rsolve_linear(y(n + 1) - (n**2 + a)*y(n) - 1, y(n), {y(0): 2})
+    assert solution is not None
+    for v in (-1, -4, -9, 0, 2):
+        assert agrees_with_iteration(solution, coefficients, ONE, [Integer(2)], {a: number(v)}, count=7), v
+
+
+def test_closed_forms_of_sums_are_bounded() -> None:
+    a = Symbol('a')
+    # the bug: the closed form of the sum of the particular solution ran
+    # for 699 s (the summation checked a candidate in mpmath's lower
+    # incomplete gamma function at a negative argument, which recursed
+    # without end); the summation now runs under the time limit, and the
+    # value of lowergamma there is Kummer's
+    coefficients: list[Expr] = [-a - n - 1, ONE]
+    rhs = (-1)**n
+    solution = rsolve_linear(-(-1)**n + (-a - n - 1)*y(n) + y(n + 1), y(n), {y(0): 1})
+    assert solution is not None
+    for v in (-1, -2, -3, 0, 2, Rational(1, 2)):
+        assert agrees_with_iteration(solution, coefficients, rhs, [ONE], {a: number(v)}), v
+    general = rsolve_linear(-(-1)**n + (-a - n - 1)*y(n) + y(n + 1), y(n))
+    assert general is not None
+    for v in (-2, 0, Rational(5, 3)):
+        assert general_at(general, coefficients, rhs, {a: number(v)}), v
+
+
+def test_the_check_of_a_particular_solution_is_bounded() -> None:
+    a = Symbol('a')
+    # the bug: the residuals of the candidate particular solution, written
+    # out and expanded, ran for minutes; the check runs under the time
+    # limit, and a solution which is not checked in time is not returned
+    coefficients: list[Expr] = [a*n**2 + 3*a*n + 2*a, -a*n**2 - 2*a*n - a - n**2 - 3*n - 2, n**2 + 2*n + 1]
+    rhs = 3**n
+    with configure(timeout=2):
+        solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - rhs, y(n))
+    if solution is not None:
+        for v in (-2, 3):
+            assert general_at(solution, coefficients, rhs, {a: number(v)}), v
+
+
+def test_sums_whose_poles_do_not_cancel_are_not_returned() -> None:
+    a = Symbol('a')
+    # the bug: RisingFactorial(a, n)*Sum((k/(a + 1) + 1)*Sum(2*factorial(j +
+    # 1)**2/(RisingFactorial(a + 3, j)*factorial(j + 2)), ...), ...): the
+    # quotient RisingFactorial(a, n)/RisingFactorial(a + 3, j) keeps the
+    # factor a + n of the denominator at j = n - 2, and the terms were 0
+    # where they are undefined (y(4) = 0 at a = -3 instead of -13/48);
+    # such a solution is not returned
+    coefficients: list[Expr] = [a**2*n + 2*a**2 + 2*a*n**2 + 6*a*n + 4*a + n**3 + 4*n**2 + 4*n,
+                                -a*n**2 - 5*a*n - 6*a - n**3 - 6*n**2 - 12*n - 8, n**2 + 4*n + 4]
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - a, y(n),
+                             {y(0): 1, y(1): 0})
+    if solution is not None:
+        for v in (-3, -4, -5, Rational(1, 2)):
+            assert agrees_with_iteration(solution, coefficients, a, [ONE, ZERO], {a: number(v)}, count=8), v

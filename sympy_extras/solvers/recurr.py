@@ -87,8 +87,15 @@ solution which needs that is not found). The roots of the irreducible
 factors of degree two are written with a square root, those of higher
 degree as SymPy's ``roots`` (ported) writes them; the roots it does not
 find (``CRootOf`` in SymPy) are left out. The closed forms of the sums in
-the solutions come from the ported summation (``Sum.doit``) without a
-time limit.
+the solutions come from the ported summation (``Sum.doit``) within the
+time limit of the settings (``settings.timeout``). A sum which stays has
+the factors multiplying it inside when its terms have a denominator
+depending on a parameter, the quotients of rising factorials cancelled
+(``RisingFactorial(a, n)*Sum(f(k)/RisingFactorial(a + 1, k), ...)`` is
+``Sum(a*f(k)*RisingFactorial(a + k + 1, n - k - 1), ...)``): the solution
+is then right at the values of the parameters at which a term of the sum
+would vanish, the negative integers ``a`` here, an infinite family which
+cases cannot list.
 
 References
 ==========
@@ -109,6 +116,7 @@ from typing import Callable, Final, Generic, Optional, Sequence, TypeVar, Union
 
 import mpmath
 
+from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import numeric_value
@@ -136,6 +144,7 @@ from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
+from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import gammasimp
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 
@@ -160,6 +169,9 @@ ONE = Integer(1)
 _MAX_POINTS = 12
 #: the variable of the polynomials handed to the native factorisation and roots
 _X = Symbol('_rx')
+#: the largest shift of the variable of a product looked for when the
+#: quotients of products in the terms of a sum are cancelled
+_MAX_SHIFT = 4
 
 
 # ---------------------------------------------------------------------------
@@ -700,7 +712,12 @@ class _OperatorOver(_Operator, Generic[T]):
                 if _is_zero(kappa):
                     break
                 candidate = u/kappa
-                if _checked(coefficients, n, candidate, f, start):
+                # the check under the time limit (the bug: the residuals of
+                # the particular solution of a recurrence of order two with
+                # a parameter, expanded, ran for more than 300 s)
+                verified = attempt(lambda: _checked(coefficients, n, candidate, f, start), settings.timeout,
+                                   native=True)
+                if verified is True:
                     return candidate, start
                 break
         return None
@@ -1008,9 +1025,19 @@ def _closed_form(expr: Expr) -> Expr:
     if not expr.has(Sum):
         return expr
     if any(isinstance(s, Sum) and s.function.has(Sum) for s in expr.atoms(Sum)):
-        return expr  # the symbolic summation of nested sums took minutes
+        return _merged_sums(expr)  # the symbolic summation of nested sums took minutes
     from_one = expr.replace(lambda e: isinstance(e, Sum), _from_one)
     forms = [expr] + ([from_one] if isinstance(from_one, Expr) else [])
+    # the summation has no time limit of its own (the bug: the closed form
+    # of the particular solution of y(n + 1) = (n + a + 1)*y(n) + (-1)**n
+    # ran for 699 s, in mpmath's lower incomplete gamma function)
+    found = attempt(lambda: _first_closed_form(forms), settings.timeout, native=True)
+    return found if found is not None else _merged_sums(expr)
+
+
+def _first_closed_form(forms: Sequence[Expr]) -> Optional[Expr]:
+    """The first of the ``forms`` whose sums the summation evaluates to
+    an expression without sums, products or special functions."""
     for form in forms:
         try:
             candidate = form.doit()
@@ -1018,7 +1045,7 @@ def _closed_form(expr: Expr) -> Expr:
             continue
         if not candidate.has(Sum, Product, Gamma, UpperGamma, LowerGamma, Hyper, PolyLog, LerchPhi, Piecewise, Zeta):
             return candidate
-    return expr
+    return None
 
 
 def _from_one(s: Basic) -> Basic:
@@ -1028,6 +1055,243 @@ def _from_one(s: Basic) -> Basic:
         k, _, hi = s.limits[0]
         return Sum(s.function.subs(k, k - 1), (k, ONE, hi + 1))
     return s
+
+
+def _merged_sums(expr: Expr) -> Expr:
+    """``expr`` with each term ``c*Sum(f(k), (k, lo, hi))`` whose summand
+    has a denominator depending on a parameter written
+    ``Sum(c*f(k), (k, lo, hi))``, the quotients of rising factorials and
+    of products in the summand cancelled (:func:`_cancelled_quotients`).
+
+    Outside, the factor ``c`` multiplied the sum as a whole: where it
+    vanished (``RisingFactorial(a, n)`` at ``a = -1, -2, ...`` and ``n``
+    large) the product was ``0``, whatever the sum, which is infinite
+    there (its terms ``2**k*factorial(k)/RisingFactorial(a + 1, k)``), so
+    that the solution of ``(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n`` was
+    ``0`` at every negative integer ``a`` from some ``n`` on, a wrong
+    value. Inside, ``RisingFactorial(a, n)/RisingFactorial(a + 1, k)`` is
+    ``a*RisingFactorial(a + k + 1, n - k - 1)``, a polynomial in ``a``:
+    the sum is right at every ``a``; a quotient which does not cancel
+    makes its term undefined, not zero."""
+    if not expr.has(Sum):
+        return expr
+    return add(*[_merged_term(term) for term in Add.make_args(expr)])
+
+
+def _merged_term(term: Expr) -> Expr:
+    factors = list(Mul.make_args(term))
+    sums = [f for f in factors if isinstance(f, Sum)]
+    if len(sums) != 1 or len(sums[0].limits) != 1:
+        return term
+    s = sums[0]
+    k, lo, hi = s.limits[0]
+    if not _vanishing_denominator(s.function, {k}):
+        return term
+    inside = [f for f in factors if f is not s and f.free_symbols]
+    outside = [f for f in factors if f is not s and not f.free_symbols]
+    if any(f.has(k) for f in inside):
+        # a product outside with the index of the sum as its variable:
+        # renamed, so that it stays bound inside the sum
+        taken = {v.name for f in factors for v in f.atoms(Symbol) if isinstance(v, Symbol)}
+        fresh = Symbol(next('%s%d' % (k.name, i) for i in range(1, len(taken) + 2)
+                            if '%s%d' % (k.name, i) not in taken), integer=True)
+        inside = [_renamed_bound(f, k, fresh) for f in inside]
+    summand = _cancelled_quotients(mul(*inside, s.function), k, lo, hi)
+    return mul(*outside, Sum(_merged_sums(summand), (k, lo, hi)))
+
+
+def _hidden_zeros(expr: Expr) -> bool:
+    """Whether a term of ``expr`` (or of the summand of a sum in it) has
+    a denominator vanishing for a family of values of the parameters (one
+    depending on a summation index, ``a + k``, ``RisingFactorial(a + 1,
+    k)``: undefined at ``a = -k``) next to a factor which may vanish for
+    such a family (``RisingFactorial(a, n)``, ``a + n``): substituting
+    ``n`` first makes the term ``0`` before ``k`` makes it undefined, a
+    value which is not that of the solution there (the limit). Such a
+    solution is not returned."""
+    sums = [s for s in expr.atoms(Sum) if isinstance(s, Sum)]
+    variables: set[Symbol] = set()
+    for s in sums:
+        for index, lo, hi in s.limits:
+            variables |= {index} | lo.free_symbols | hi.free_symbols
+    parameters = expr.free_symbols - variables
+
+    def vanishing_denominator(factor: Expr, indices: set[Symbol]) -> bool:
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p < 0:
+            symbols = factor.base.free_symbols
+            return bool(symbols & indices and symbols & parameters)
+        if isinstance(factor, Sum) and len(factor.limits) == 1:
+            return any(vanishing_denominator(f, indices | {factor.limits[0][0]})
+                       for term in Add.make_args(factor.function) for f in Mul.make_args(term))
+        return False
+
+    def vanishing_factor(factor: Expr) -> bool:
+        base = factor.base if isinstance(factor, Pow) and isinstance(factor.exp, Integer) and factor.exp.p > 0 \
+            else factor
+        if not isinstance(base, (RisingFactorial, Product, Add)):
+            return False
+        symbols = base.free_symbols
+        return bool(symbols & variables and symbols & parameters)
+
+    def check(e: Expr, indices: set[Symbol]) -> bool:
+        for term in Add.make_args(e):
+            factors = Mul.make_args(term)
+            for f in factors:
+                if isinstance(f, Sum) and len(f.limits) == 1 and check(f.function, indices | {f.limits[0][0]}):
+                    return True
+            if any(vanishing_denominator(f, indices) for f in factors) and any(vanishing_factor(f) for f in factors):
+                return True
+        return False
+
+    return check(expr, set())
+
+
+def _renamed_bound(e: Expr, old: Symbol, new: Symbol) -> Expr:
+    """``e`` with the sums and products whose variable is ``old`` written
+    with the variable ``new``."""
+    def rename(node: Basic) -> Basic:
+        if isinstance(node, (Sum, Product)) and len(node.limits) == 1 and node.limits[0][0] == old:
+            _, lo, hi = node.limits[0]
+            return type(node)(node.function.subs(old, new), (new, lo, hi))
+        return node
+    renamed = e.replace(lambda node: isinstance(node, (Sum, Product)), rename)
+    if not isinstance(renamed, Expr):
+        raise TypeError('%s is not an expression' % (renamed,))
+    return renamed
+
+
+def _vanishing_denominator(f: Expr, indices: set[Symbol]) -> bool:
+    """Whether ``f`` (or the summand of a sum in it) has a denominator
+    depending on a summation index and on another symbol, which vanishes
+    for some values of that symbol (``RisingFactorial(a + 1, k)`` at the
+    negative integers ``a``)."""
+    for node in f.atoms(Pow, Sum):
+        if isinstance(node, Sum) and len(node.limits) == 1:
+            if _vanishing_denominator(node.function, indices | {node.limits[0][0]}):
+                return True
+        elif isinstance(node, Pow) and node.exp.is_negative:
+            symbols = node.base.free_symbols
+            if symbols & indices and symbols - indices:
+                return True
+    return False
+
+
+def _cancelled_quotients(summand: Expr, k: Symbol, lo: Expr, hi: Expr) -> Expr:
+    """The summand of ``Sum(summand, (k, lo, hi))`` with each quotient
+    ``RisingFactorial(x, A)/RisingFactorial(x + s, B)`` (``A`` free of
+    ``k``, the factors of the denominator among those of the numerator for
+    ``lo <= k <= hi``: ``s`` an integer, ``B = k + c``, ``0 <= s + B <= A``,
+    or ``s = k + c``, ``B`` a constant, ``0 <= s``, ``s + B <= A``) written
+    ``RisingFactorial(x, s)*RisingFactorial(x + s + B, A - s - B)``
+    (``RisingFactorial(x, s) = 1/RisingFactorial(x + s, -s)`` for a
+    negative ``s``), a linear denominator ``x + k + c`` being
+    ``RisingFactorial(x + k + c, 1)``, and each quotient of products of the
+    same factor ``Product(g(i), (i, L, U))/Product(g(i + c), (i, M, V))``
+    written ``Product(g(i), (i, V + c + 1, U))`` (times the factors between
+    ``L`` and ``M + c``). The pairs are a maximum matching of the factors
+    of the numerator and of the denominator (one at a time, each power
+    counted): ``RisingFactorial(a, n)*RisingFactorial(a - 1, n)`` over
+    ``RisingFactorial(a + 1, k)*RisingFactorial(a, k)`` cancels in full
+    only with ``RisingFactorial(a, n)`` over ``RisingFactorial(a + 1,
+    k)``."""
+    numerators: list[Expr] = []
+    denominators: list[tuple[Expr, Expr]] = []
+    rest: list[Expr] = []
+    for factor in Mul.make_args(summand):
+        base, e = (factor.base, factor.exp) if isinstance(factor, Pow) else (factor, ONE)
+        if not isinstance(e, Integer) or e.p == 0:
+            rest.append(factor)
+        elif isinstance(base, (RisingFactorial, Product)) and e.p > 0:
+            numerators.extend([base]*e.p)
+        elif isinstance(base, (RisingFactorial, Product)):
+            denominators.extend([(base, base)]*(-e.p))
+        elif e.p < 0 and base.free_symbols - {k} and _normal(diff(base, k)) == ONE:
+            denominators.extend([(RisingFactorial(base, ONE), base)]*(-e.p))
+        else:
+            rest.append(factor)
+    pieces: dict[tuple[int, int], Expr] = {}
+    for j, num in enumerate(numerators):
+        for i, (den, _) in enumerate(denominators):
+            piece = _cancelled_pair(num, den, k, lo, hi)
+            if piece is not None:
+                pieces[(j, i)] = piece
+    # Kuhn's augmenting paths: the denominator matched to each numerator
+    matched: dict[int, int] = {}
+
+    def augment(j: int, seen: set[int]) -> bool:
+        for i in range(len(denominators)):
+            if (j, i) in pieces and i not in seen:
+                seen.add(i)
+                if i not in matched or augment(matched[i], seen):
+                    matched[i] = j
+                    return True
+        return False
+
+    for j in range(len(numerators)):
+        augment(j, set())
+    paired = set(matched.values())
+    rest.extend(pieces[(j, i)] for i, j in matched.items())
+    rest.extend(num for j, num in enumerate(numerators) if j not in paired)
+    rest.extend(1/original for i, (_, original) in enumerate(denominators) if i not in matched)
+    return mul(*rest)
+
+
+def _cancelled_pair(num: Expr, den: Expr, k: Symbol, lo: Expr, hi: Expr) -> Optional[Expr]:
+    """``num/den`` written without a denominator vanishing for a family of
+    values of the parameters (see :func:`_cancelled_quotients`), ``None``
+    when the pair is not of that form."""
+    def nonnegative_integer(e: Expr) -> bool:
+        value = _normal(e)
+        return isinstance(value, Integer) and value.p >= 0
+
+    if isinstance(num, RisingFactorial) and isinstance(den, RisingFactorial):
+        x, A = num.args
+        y, B = den.args
+        if not (isinstance(x, Expr) and isinstance(A, Expr) and isinstance(y, Expr) and isinstance(B, Expr)):
+            return None
+        s = _normal(y - x)
+        if A.has(k):
+            return None
+        length = _normal(A - s - B)
+        if isinstance(s, Integer):
+            # the denominator from x + s on, of length k + c
+            if _normal(diff(B, k)) != ONE or not (nonnegative_integer(length.subs(k, hi))
+                                                  and nonnegative_integer((s + B).subs(k, lo))
+                                                  and nonnegative_integer(B.subs(k, lo))):
+                return None
+        elif _normal(diff(s, k)) == ONE and isinstance(_normal(s - k), Integer):
+            # the denominator from x + k + c on, of a constant length
+            if not (isinstance(B, Integer) and B.p >= 0 and nonnegative_integer(s.subs(k, lo))
+                    and nonnegative_integer(length.subs(k, hi))):
+                return None
+        else:
+            return None
+        return rf(x, s)*rf(x + s + B, length)
+    if isinstance(num, Product) and isinstance(den, Product) and len(num.limits) == 1 and len(den.limits) == 1:
+        i, L, U = num.limits[0]
+        j, M, V = den.limits[0]
+        g = num.function
+        if g.has(k) or U.has(k) or L.has(k) or den.function.has(k) or _normal(diff(V, k)) != ONE:
+            return None
+        # the factor of the denominator a shift of that of the numerator:
+        # Product(g(j + c), (j, M, V)) = Product(g(i), (i, M + c, V + c))
+        t = Dummy('t')
+        shift = next((c for c in range(-_MAX_SHIFT, _MAX_SHIFT + 1)
+                      if _normal(g.subs(i, t + c) - den.function.subs(j, t)) == ZERO), None)
+        if shift is None:
+            return None
+        first, last = _normal(M + shift), _normal(V + shift)
+        below = _normal(first - L)
+        if not (isinstance(below, Integer) and nonnegative_integer((U - last).subs(k, hi))
+                and nonnegative_integer((last - first + 1).subs(k, lo))
+                and nonnegative_integer((last - L + 1).subs(k, lo))):
+            return None
+        rest = Product(g, (i, last + 1, U))
+        if below.p >= 0:
+            # the factors of the numerator below those of the denominator
+            return mul(rest, *[g.subs(i, L + m) for m in range(below.p)])
+        return rest/mul(*[g.subs(i, first + m) for m in range(-below.p)])
+    return None
 
 
 class _Hyper(ABC):
@@ -1403,8 +1667,9 @@ def rsolve_dalembertian(coefficients: Coefficients, n: Symbol) -> list[Expr]:
     if operator.order < 0:
         raise ValueError("the recurrence is trivial")
     avoid = _avoided(exprs, n)
-    return [context.restored(_closed_form(expr)) for expr, start in operator.dalembertian_solutions(avoid)
-            if operator.checked(expr, ZERO, start)]
+    closed = [_closed_form(expr) for expr, start in operator.dalembertian_solutions(avoid)
+              if operator.checked(expr, ZERO, start)]
+    return [context.restored(expr) for expr in closed if not _hidden_zeros(expr)]
 
 
 # ---------------------------------------------------------------------------
@@ -1649,7 +1914,11 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     ``_MAX_POINTS`` of them within the time given to the cases (see
     :mod:`sympy_extras._special_values`); the values which are not
     isolated (the poles of ``1/RisingFactorial(a + 1, k)`` in a sum, at
-    every negative integer) are not.
+    every negative integer) are not: there the factors multiplying such a
+    sum are inside it, the quotients of rising factorials and of products
+    cancelled, so that the solution is right at them (the solution of
+    ``(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n`` below), or undefined (a
+    term of the sum undefined), never another value.
 
     Examples
     ========
@@ -1676,6 +1945,14 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     Piecewise((n + 1, Eq(a, 1)), (a**n/(a - 1) + (a - 2)/(a - 1), True))
     >>> rsolve_linear(y(n + 1) - a*y(n) - 1, y(n))
     Piecewise((C0 + n, Eq(a, 1)), (C0*a**n + 1/(1 - a), True))
+
+    A rising factorial of the parameter, ``RisingFactorial(a + k + 1, n -
+    k - 1)``, which is ``0`` at ``a = -1, -2, ...`` when ``k < -a <= n -
+    1``, inside the sum rather than ``RisingFactorial(a, n)`` outside and
+    its inverse inside, infinite there:
+
+    >>> rsolve_linear(Eq((n + 1)*y(n + 1), (n + a)*y(n) + 2**n), y(n), {y(0): 1})
+    RisingFactorial(a, n)/factorial(n) + Sum(2**k*RisingFactorial(a + k + 1, -k + n - 1)*factorial(k)/factorial(n), (k, 0, n - 1))
 
     The derangement numbers, ``y(n + 1) = n (y(n) + y(n - 1))``:
 
@@ -1883,7 +2160,11 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
     starts: list[int] = [0] + [m + 1 for m in impulses]
     for expr, start in operator.dalembertian_solutions(avoid):
         if operator.checked(expr, ZERO, start):
-            homogeneous.append(_closed_form(expr))
+            closed = _closed_form(expr)
+            if _hidden_zeros(closed):
+                # wrong values at a family of values of the parameters
+                continue
+            homogeneous.append(closed)
             starts.append(start)
     if len(homogeneous) < order:
         return None
@@ -1894,7 +2175,10 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         found = operator.particular(context.rename(term), context.rename(ratio), avoid)
         if found is None:
             return None
-        particular = particular + _closed_form(found[0])
+        closed = _closed_form(found[0])
+        if _hidden_zeros(closed):
+            return None
+        particular = particular + closed
         starts.append(found[1])
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))

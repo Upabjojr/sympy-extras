@@ -472,7 +472,32 @@ def _isolate_between(f: Expr, x: Symbol, p: Point, q: Point, sp: Sign, sq: Sign)
         lo, hi = _bisect_once(f, x, lo, hi)
         if lo == hi:
             return _number(lo)
+    # an exact rational root inside the bracket comes back exactly (the
+    # bug: the root 0 of 4*x**2 + exp(x) - 1 was TranscendentalRoot(..., x,
+    # -3/32, 1/32), which the membership tests at x = 0 could not decide)
+    exact = _rational_zero_inside(f, x, lo, hi)
+    if exact is not None:
+        return _number(exact)
     return TranscendentalRoot(f, x, lo, hi)
+
+
+#: the largest denominator of the rational points of an isolating
+#: interval at which an exact root is looked for
+_EXACT_DENOMINATOR = 16
+
+
+def _rational_zero_inside(f: Expr, x: Symbol, lo: Fraction, hi: Fraction) -> Optional[Fraction]:
+    """A rational point of ``(lo, hi)`` with a denominator up to
+    ``_EXACT_DENOMINATOR`` at which ``f`` vanishes exactly, if any (the
+    interval is narrow: a few points per denominator)."""
+    if hi - lo > 1:
+        return None
+    for q in range(1, _EXACT_DENOMINATOR + 1):
+        for p in range(_floor(lo*q), _ceiling(hi*q) + 1):
+            point = Fraction(p, q)
+            if point.denominator == q and lo < point < hi and _sign_at(f, x, point) == 0:
+                return point
+    return None
 
 
 def _dyadic_bracket(f: Expr, x: Symbol, lo: Fraction, hi: Fraction, p: Point, q: Point, sp: Sign, sq: Sign

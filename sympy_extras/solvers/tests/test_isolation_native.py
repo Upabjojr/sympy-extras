@@ -98,3 +98,16 @@ def test_points() -> None:
     below = point_between(NegativeInfinity(), r)
     assert below is not None and compare_points(below, r) == -1
     assert point_between(sqrt(2), s) is None
+
+
+def test_exact_rational_roots_come_back_exactly() -> None:
+    # the bug: the root 0 of 4*x**2 + exp(x) - 1 was TranscendentalRoot(...,
+    # x, -3/32, 1/32), and a membership test at x = 0 raised
+    # NonRealComparison (log(0))
+    roots = isolate_real_roots(4*x**2 + exp(x) - 1, x)
+    assert roots is not None and len(roots) == 2
+    assert roots[1] == 0
+    assert isinstance(roots[0], TranscendentalRoot)
+    expected = mpmath.findroot(lambda t: 4*t**2 + mpmath.exp(t) - 1, (-0.25, -0.125), solver='anderson')
+    assert abs(_value(roots[0]) - expected) < mpmath.mpf(10)**-12
+    assert isolate_real_roots(exp(x - Rational(2, 3)) - 1 + (x - Rational(2, 3))**3, x) == [Rational(2, 3)]
