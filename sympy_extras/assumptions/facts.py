@@ -54,6 +54,7 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.logic import (ITE, And, Boolean, BooleanAtom, BooleanLike, Equivalent, Implies, Not, Or,
     Xor, and_, false, not_, or_, to_boolean, true)
 from sympy_extras.core.numbers import Infinity, NegativeInfinity
+from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Conjugate, Im, Re
@@ -158,6 +159,32 @@ def _rebuilt(formula: Boolean, args: list[Boolean]) -> Boolean:
     return to_boolean(formula._evaluated(tuple(args)))
 
 
+def _cancelled_denominators(e: Expr, denominator: Expr) -> list[Expr]:
+    """The polynomial bases of the negative integer powers in ``e`` which
+    do not divide ``denominator``, the denominator of ``e`` brought
+    together (where ``x**2/x`` became ``x``)."""
+    from sympy_extras.polys.polytools import cancel
+    from sympy_extras.polys.polyerrors import PolynomialError
+    found: list[Expr] = []
+    for p in e.atoms(Pow):
+        if not (isinstance(p, Pow) and p.base.free_symbols and p.exp.is_integer is True
+                and p.exp.is_negative is True):
+            continue
+        base = p.base
+        symbols = sorted(base.free_symbols, key=lambda s: s.name)
+        if not base.is_polynomial(*symbols):
+            continue
+        if denominator.free_symbols:
+            # (the part of the base which is not a factor of the denominator)
+            try:
+                base = cancel(base/denominator).as_numer_denom()[0]
+            except (PolynomialError, ValueError, TypeError):
+                pass
+        if base.free_symbols and base not in found:
+            found.append(base)
+    return found
+
+
 def _cleared_denominator(atom: Relational) -> Optional[Boolean]:
     """The relation with a symbolic denominator cleared, as a polynomial
     relation with ``den != 0`` alongside; ``None`` when there is none.
@@ -168,8 +195,10 @@ def _cleared_denominator(atom: Relational) -> Optional[Boolean]:
     parameter in a denominator before (sympy-extras#32).
     """
     from sympy_extras.polys.rationaltools import together
-    numerator, denominator = together(atom.lhs - atom.rhs).as_numer_denom()
-    if not denominator.free_symbols:
+    difference = atom.lhs - atom.rhs
+    numerator, denominator = together(difference).as_numer_denom()
+    cancelled = _cancelled_denominators(difference, denominator)
+    if not denominator.free_symbols and not cancelled:
         return None
     # only a polynomial denominator: the point is polynomial quantifier
     # elimination, and a transcendental one (exp(-x) - x**2 < 0 has exp(x)
@@ -177,16 +206,18 @@ def _cleared_denominator(atom: Relational) -> Optional[Boolean]:
     symbols = sorted(denominator.free_symbols | numerator.free_symbols, key=lambda s: s.name)
     if not (denominator.is_polynomial(*symbols) and numerator.is_polynomial(*symbols)):
         return None
-    nonzero = ne(denominator, 0)
+    # (with the denominators which together cancelled: 3 + (4*x**4 - 3*x)/(2*x**2 + x) = 0 lost
+    # Ne(x, 0), and x = 0 was a solution where the left-hand side is not defined)
+    nonzero = and_(ne(denominator, 0), *[ne(b, 0) for b in cancelled])
     if isinstance(atom, Eq):
         return and_(eq(numerator, 0), nonzero)
     if isinstance(atom, Ne):
         return and_(ne(numerator, 0), nonzero)
     product = numerator*denominator
     if isinstance(atom, Gt):
-        return gt(product, 0)
+        return and_(gt(product, 0), nonzero) if cancelled else gt(product, 0)
     if isinstance(atom, Lt):
-        return lt(product, 0)
+        return and_(lt(product, 0), nonzero) if cancelled else lt(product, 0)
     if isinstance(atom, Ge):
         return and_(ge(product, 0), nonzero)
     if isinstance(atom, Le):

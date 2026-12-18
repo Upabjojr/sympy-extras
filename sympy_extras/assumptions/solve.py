@@ -3081,7 +3081,8 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             # (the alternatives one by one: the candidates of all of them together were the generic ones,
             # {-2, 0} for Eq(a*x, 0) | Eq(x + 2, 0) over the reals, without the case a = 0)
             return union(*[solve(d, x, assumptions, domain) for d in formula.args if isinstance(d, Boolean)])
-        return _respecting_flags(_univariate(formula, x, facts, domain), unknowns, facts)
+        generic = _univariate(formula, x, facts, domain)
+        return _respecting_flags(_with_pinned_cases(formula, x, facts, domain, generic), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
 
 
@@ -3663,6 +3664,57 @@ def _without_elements(solutions: Set, listed: Sequence[Expr], x: Symbol) -> Set:
     if isinstance(solutions, ConditionSet) and solutions.sym == x and x not in solutions.condition.free_symbols:
         return condition_set(x, solutions.condition, _without_elements(solutions.base_set, listed, x))
     return solutions
+
+
+def _excluded_values(solutions: Set, x: Symbol) -> list[tuple[Symbol, Expr]]:
+    """The values of a parameter which the conditions of the solutions
+    exclude, ``Ne(2*a, 0)`` as ``(a, 0)``: the conditions ``Ne(c, 0)``
+    for an expression ``c`` linear in one parameter
+    (:func:`_pinned_parameter`)."""
+    found: list[tuple[Symbol, Expr]] = []
+    parts = solutions.sets if isinstance(solutions, SetUnion) else (solutions,)
+    for part in parts:
+        if not (isinstance(part, ConditionSet) and part.sym == x and x not in part.condition.free_symbols):
+            continue
+        for c in conjuncts(part.condition):
+            if isinstance(c, Ne) and c.rhs == 0:
+                pinned = _pinned_parameter(as_expr(c.lhs))
+                if pinned is not None and pinned not in found:
+                    found.append(pinned)
+    return found
+
+
+def _with_pinned_cases(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set], generic: Set) -> Set:
+    """The real solutions of an equation with the cases of the values of
+    a parameter which the conditions of the generic solutions exclude
+    (:func:`_excluded_values`): there the equation is solved again, as
+    :func:`_vanishing_leading_coefficient` does for a polynomial.
+    ``solve(a*exp(x) + b*exp(-x) - c, x, domain=Reals)`` had the roots
+    of the quadratic in ``exp(x)`` under ``Ne(2*a, 0)`` alone, and no
+    solution at ``a = 0``, where ``log(b/c)`` is one when ``b/c > 0``."""
+    if not isinstance(formula, Eq) or not isinstance(_domain_set(facts, [x], domain), RealsClass) \
+            or set(x.given_assumptions) - {'real', 'commutative'}:
+        return generic
+    pins = _excluded_values(generic, x)
+    if not pins:
+        return generic
+    pieces: list[Set] = [generic]
+    for parameter, value in pins:
+        if parameter == x:
+            continue
+        statements = [to_boolean(c.subs(parameter, value)) for c in facts.conjuncts]
+        if any(c is false for c in statements):
+            continue
+        statements = [c for c in statements if c is not true]
+        lower = normalize(to_boolean(formula.subs(parameter, value)))
+        if lower is false:
+            continue
+        where = eq(parameter, value)
+        if x not in lower.free_symbols:
+            pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
+        else:
+            pieces.append(_joined(x, _tidied(where, facts), solve(lower, x, statements, domain), facts))
+    return union(*pieces)
 
 
 def _coefficient_which_may_vanish(formula: Boolean, x: Symbol, facts: Facts,

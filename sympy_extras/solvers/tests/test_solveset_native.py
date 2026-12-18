@@ -106,3 +106,45 @@ def test_branches_of_lambert_function_over_the_complex_numbers() -> None:
     assert isinstance(solveset(Eq(x*exp(x) + x - 1, 0), x, Complexes), ConditionSet)
     # over the reals the real branches, as before
     assert solveset(Eq(4*x*exp(2*x) + 4*exp(2*x) + 1, 0), x, Reals) == EmptySet
+
+
+def test_parametric_roots_at_a_pole_are_conditional() -> None:
+    # {b/2 - sqrt(4*a + b**2 - 4*b)/2, b/2 + sqrt(4*a + b**2 - 4*b)/2} before, without SymPy's
+    # Complement with {1}: at a = 1, b = 2 both roots are 1, the pole of (x**2 - 1)/(x - 1) = x + 1
+    b = Symbol('b')
+    found = solveset(Eq((x**2 - a)/(x - 1) - b, 0), x, Complexes)
+    assert found.subs({a: 1, b: 2}) == EmptySet
+    assert found.subs({a: 1, b: 0}) == FiniteSet(-1)
+    at = found.subs({a: 2, b: 3})
+    assert isinstance(at, FiniteSet) and len(at.elements) == 2
+    for r in at.elements:
+        assert abs(complex((r**2 - 3*r + 1).evalf(30))) < 1e-25
+    # {a} for (x - a)/(x - b) = 0 held at a = b too
+    assert solveset(Eq((x - a)/(x - b), 0), x, Complexes).subs(b, a) == EmptySet
+    # a root where the denominator is a number over something is never a pole: no condition
+    assert solveset(Eq(1/(x - a) - b, 0), x, Complexes) == FiniteSet(a + 1/b)
+
+
+def test_real_logarithms_need_positive_arguments() -> None:
+    # {4*(1 + 4*exp(3/2) + 3*exp(3))/(1 - 9*exp(3))} before, about -1.76: there both arguments are
+    # negative, the complex logarithms differ by a real number but the real ones are not defined
+    assert solveset(Eq(log(3*x + 4) - log(x - 4) + Rational(3, 2), 0), x, Reals) == EmptySet
+    found = solveset(Eq(log(x + 4) - log(x - 4) - 1, 0), x, Reals)
+    assert isinstance(found, FiniteSet) and len(found.elements) == 1
+    r = found.elements[0]
+    assert complex((r - 4).evalf(20)).real > 0
+    assert abs(complex((log(r + 4) - log(r - 4) - 1).evalf(30))) < 1e-25
+
+
+def test_poles_which_together_cancels_are_not_solutions() -> None:
+    # {0} before over the reals and the complex numbers: together(1 + (x**2 - x)/x) is x, and the
+    # pole x = 0 of (x**2 - x)/x was taken for a root
+    f = 1 + (x**2 - x)/x
+    assert solveset(Eq(f, 0), x, Reals) == EmptySet
+    assert solveset(Eq(f, 0), x, Complexes) == EmptySet
+    # Interval(0, oo) before: f >= 0 does not hold at x = 0
+    assert solveset(f >= 0, x, Reals) == interval(0, oo, True, True)
+    # {0, -1/2 - I/2, -1/2 + I/2} before over the complex numbers, {0} over the reals
+    g = 3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x)
+    assert solveset(Eq(g, 0), x, Reals) == EmptySet
+    assert solveset(Eq(g, 0), x, Complexes) == FiniteSet(Rational(-1, 2) - I/2, Rational(-1, 2) + I/2)

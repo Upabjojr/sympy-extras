@@ -247,3 +247,13 @@ def test_native_facts() -> None:
     m = from_sympy(Contains(x, S.Reals**2))
     assert isinstance(m, CBoolean)
     assert nf.to_predicates(m) is None and nf.normalize(m) == m
+
+
+def test_denominators_which_together_cancels_stay_nonzero() -> None:
+    # Ne(2*x + 1, 0) & Eq(4*x**3 + 4*x**2 + 2*x, 0) before: together turned x/(2*x**2 + x) into
+    # 1/(2*x + 1) and lost x != 0, so that solve gave x = 0, where the left-hand side is 0/0
+    found = normalize(Eq(3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x), 0))
+    assert Ne(x, 0) in conjuncts(found)
+    # 1 + (x**2 - x)/x is x where it is defined, and never 0 there
+    assert normalize(Eq(1 + (x**2 - x)/x, 0)) is false
+    assert Ne(x, 0) in conjuncts(normalize(1 + (x**2 - x)/x >= 0))

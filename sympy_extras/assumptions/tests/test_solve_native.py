@@ -4,7 +4,7 @@ the solvers' tests)."""
 from __future__ import annotations
 
 from sympy_extras.core import Basic, Eq, Expr, I, Integer, Rational, Symbol, Tuple, as_expr, sqrt
-from sympy_extras.core import And, Ge, Gt, Le, Lt, Or, nan, pi, zoo
+from sympy_extras.core import And, Ge, Gt, Le, Lt, Or, nan, oo, pi, zoo
 from sympy_extras.core.relational import Relational
 from sympy_extras.core.logic import Boolean, BooleanTrue, to_boolean, true
 from sympy_extras.core.mod import Mod
@@ -449,3 +449,33 @@ def test_inequalities_in_exponentials_solved_for_the_other_unknown() -> None:
             truth = to_boolean(found.condition._xreplace_evaluated({m: Integer(u), n: Integer(v)}))
             assert isinstance(truth, (BooleanTrue, BooleanFalse)), (u, v, truth)
             assert isinstance(truth, BooleanTrue) == bool(mpmath.e**u < v + mpmath.e**v/5), (u, v)
+
+
+def test_values_which_the_conditions_exclude_are_cases() -> None:
+    # the roots of the quadratic in exp(x) under Ne(2*a, 0) alone before: no solution at a = 0, where
+    # b*exp(-x) = c has x = log(b/c) (b = -4, c = -2/3: log(6)); every real number at a = b = c = 0
+    c = Symbol('c')
+    found = solve(Eq(a*exp(x) + b*exp(-x), c), x, domain=Reals)
+    at = found.subs({a: Integer(0), b: Integer(-4), c: Rational(-2, 3)})
+    assert isinstance(at, FiniteSet) and len(at.elements) == 1
+    assert abs(complex((at.elements[0] - log(6)).evalf(30))) < 1e-25
+    assert found.subs({a: 0, b: 1, c: -1}) == EmptySet
+    assert found.subs({a: 0, b: 0, c: 0}) == Reals
+    # elsewhere the generic roots, checked by substitution
+    at = found.subs({a: 1, b: 2, c: 3})
+    assert isinstance(at, FiniteSet) and len(at.elements) == 2
+    for r in at.elements:
+        assert _vanishes(exp(x) + 2*exp(-x) - 3, {x: r})
+    # a*exp(x) = c: every real number at a = c = 0
+    assert solve(Eq(a*exp(x), c), x, domain=Reals).subs({a: 0, c: 0}) == Reals
+
+
+def test_cancelled_poles_are_not_solutions() -> None:
+    # {0, -1/2 - I/2, -1/2 + I/2} and {0} over the reals before: x = 0 is a pole of the left-hand
+    # side which together cancelled (facts.normalize lost Ne(x, 0))
+    f = 3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x)
+    assert solve(f, x) == finite_set(Rational(-1, 2) - I/2, Rational(-1, 2) + I/2)
+    assert solve(f, x, domain=Reals) == EmptySet
+    assert solve(1 + (x**2 - x)/x, x, domain=Reals) == EmptySet
+    # interval(0, oo) before
+    assert solve(1 + (x**2 - x)/x >= 0, x, domain=Reals) == interval(0, oo, True, True)

@@ -102,7 +102,7 @@ from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, oo, pi
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Relational
+from sympy_extras.core.relational import Ne, Relational
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -126,6 +126,27 @@ def _fraction(f: Expr) -> tuple[Expr, Expr]:
     from sympy_extras.polys.rationaltools import together
     from sympy_extras.simplify.radsimp import fraction
     return fraction(together(f))
+
+
+def _cancelled_denominators(f: Expr, x: Symbol, denominator: Expr) -> list[Expr]:
+    """The parts of the bases of the negative powers of ``f`` with ``x``
+    in them which are not factors of ``denominator`` (the denominator of
+    ``f`` brought together, where ``x**2/x`` became ``x``): ``f`` is not
+    defined where they vanish either."""
+    from sympy_extras.polys.polytools import cancel
+    found: list[Expr] = []
+    for p in f.atoms(Pow):
+        if not (isinstance(p, Pow) and p.base.has(x) and not p.exp.has(x) and p.exp.is_negative is True):
+            continue
+        base = p.base
+        if denominator.has(x):
+            # (the part of the base which is not a factor of the denominator)
+            quotient = attempt(lambda: cancel(base/denominator), settings.timeout, native=True)
+            if quotient is not None:
+                base = _fraction(quotient)[0]
+        if base.has(x) and base not in found:
+            found.append(base)
+    return found
 
 
 def _flipped(op: str) -> str:
@@ -267,14 +288,21 @@ def real_polynomial_solutions(f: Expr, x: Symbol, op: str) -> Optional[Set]:
         if undecided:
             return None
     poles: list[Expr] = []
-    if max(den_coefficients) > 0:
-        found_poles = _polynomial_roots(denominator, x, max(den_coefficients))
+    # (with the zeros of the denominators which together cancelled: 1 + (x**2 - x)/x = 0 had the
+    # solution 0, where (x**2 - x)/x is not defined)
+    for d in [denominator] + _cancelled_denominators(f, x, denominator):
+        d_coefficients = _coefficients(d, x)
+        if d_coefficients is None or any(c.free_symbols for c in d_coefficients.values()):
+            return None
+        if not d_coefficients or max(d_coefficients) == 0:
+            continue
+        found_poles = _polynomial_roots(d, x, max(d_coefficients))
         if found_poles is None:
             return None
-        decided_poles = _real_roots(found_poles, real_coefficients)
+        decided_poles = _real_roots(_expanded_numbers(found_poles), real_coefficients)
         if decided_poles is None or decided_poles[1]:
             return None
-        poles = decided_poles[0]
+        poles.extend(q for q in decided_poles[0] if q not in poles)
     from .solvers import zero_truth
     roots = [r for r in roots if not any(zero_truth(r - p) is True for p in poles)]
     if op == '==':
@@ -320,7 +348,7 @@ def _parametric_real(f: Expr, x: Symbol, op: str) -> Optional[Set]:
     coefficients = _coefficients(numerator, x)
     if coefficients is None or any(c.has(x) for c in coefficients.values()):
         return None
-    if denominator.has(x):
+    if denominator.has(x) or _cancelled_denominators(f, x, denominator):
         return None
     if not coefficients:
         return Reals if op in ('==', '<=', '>=') else EmptySet
@@ -420,8 +448,45 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
             continue
         if verdict is None:
             return None
+        # checksol decides with the complex functions: log(3*x + 4) - log(x - 4)
+        # = -3/2 held at a negative x, where neither logarithm is real
+        real_valued = _real_functions_at(f, x, v)
+        if real_valued is False:
+            continue
+        if real_valued is None:
+            return None
         kept.append(v)
     return finite_set(*kept) if kept else EmptySet
+
+
+def _real_functions_at(f: Expr, x: Symbol, v: Expr) -> Optional[bool]:
+    """Whether the logarithms of ``f`` have positive arguments and its
+    powers with exponents which are not integers nonnegative bases at
+    ``x = v`` (the real functions are defined there); ``None`` when a sign
+    is not decided."""
+    from sympy_extras.assumptions.analysis import certified_sign
+    from sympy_extras.functions.elementary.exponential import Log
+    for a in f.atoms(Log, Pow):
+        if not a.has(x):
+            continue
+        if isinstance(a, Log):
+            argument, strict = a.args[0], True
+        elif isinstance(a, Pow) and not a.exp.has(x) and a.exp.is_integer is not True:
+            argument, strict = a.base, a.exp.is_nonnegative is not True
+        else:
+            continue
+        value = _expr(argument.subs(x, v))
+        positive = value.is_positive if strict else value.is_nonnegative
+        if positive is True:
+            continue
+        if positive is False and value.is_real is True:
+            return False
+        s = certified_sign(value) if value.is_number else None
+        if s is None:
+            return None
+        if s < 0 or (strict and s == 0):
+            return False
+    return True
 
 
 def _formula_solver(formula: Boolean, v: Symbol) -> Optional[Set]:
@@ -639,8 +704,22 @@ def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
     return image_set(Tuple(n), lambertw(z, n)/c - b/quotient, Integers)
 
 
+def _pole_truth(value: Expr) -> Optional[bool]:
+    """Whether the denominator ``value`` at a root is zero for every value of
+    the parameters (``True``), for none (``False``: a nonzero number over
+    something, ``1/b``), or this is not decided."""
+    from .solvers import zero_truth
+    verdict = zero_truth(value, positive=False)
+    if verdict is not None:
+        return verdict
+    top = _fraction(value)[0]
+    if top.is_number and top.is_zero is False:
+        return False
+    return None
+
+
 def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
-    from .solvers import _coefficients, _polynomial_roots, checksol, solve_equation, zero_truth
+    from .solvers import _coefficients, _polynomial_roots, checksol, solve_equation
     numerator, denominator = _fraction(f)
     coefficients = _coefficients(numerator, x)
     if coefficients is not None and not any(c.has(x) for c in coefficients.values()) \
@@ -653,8 +732,23 @@ def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
             found = attempt(lambda: solve_equation(numerator, x), settings.timeout, native=True)
         if found is not None:
             found = _expanded_numbers(found)
-            kept = [r for r in found if not denominator.has(x) or zero_truth(_expr(denominator.subs(x, r))) is not True]
-            return finite_set(*kept) if kept else EmptySet
+            kept: list[Expr] = []
+            open_: list[Expr] = []
+            denominators = [d for d in [denominator] + _cancelled_denominators(f, x, denominator) if d.has(x)]
+            for r in found:
+                verdicts = [_pole_truth(_expr(d.subs(x, r))) for d in denominators]
+                if all(v is False for v in verdicts):
+                    kept.append(r)
+                elif not any(v is True for v in verdicts):
+                    open_.append(r)
+            # a root which is a root of the denominator for some values of the
+            # parameters is a solution under the condition that it is not
+            # (SymPy's Complement with the roots of the denominator): {b - 1}
+            # for (x**2 - 1)/(x - 1) = b held at b = 2, where b - 1 = 1 is a pole
+            sure = finite_set(*kept) if kept else EmptySet
+            if not open_:
+                return sure
+            return union(sure, condition_set(x, Ne(Mul(*denominators), _ZERO), finite_set(*open_)))
         return None
     periodic = _periodic(f, x)
     if periodic is not None:

@@ -862,6 +862,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Wrong solutions of equations found by a random numerical audit of
+  `assumptions.solve.solve` and `solvers.solveset.solveset`:
+  `solveset` over the complex numbers listed the roots of the numerator of
+  a parametric rational equation even where they are poles
+  (`(x**2 - a)/(x - 1) = b` gave `x = 1` at `a = 1, b = 2`, `(x - a)/(x -
+  b) = 0` gave `{a}` at `a = b`): such a root is now under the condition
+  `Ne(denominator, 0)` (SymPy's `Complement` with the poles); over the reals
+  a logarithmic equation kept a root where the logarithms are not real
+  (`log(3*x + 4) - log(x - 4) = -3/2` had `x ≈ -1.76`, where the complex
+  logarithms differ by a real number): the arguments of the logarithms and
+  the bases of fractional powers must be positive (nonnegative) at a root.
+  A pole which `together` cancels (`x**2/x` is `x`) was taken for a root:
+  `3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x) = 0` had the solution
+  `0` in `solve` and `solveset`, over the reals and the complex numbers,
+  and `1 + (x**2 - x)/x >= 0` was `Interval(0, oo)`; `facts.normalize`
+  now keeps `Ne(x, 0)` for such a denominator, and `solveset` removes its
+  zeros. `solve` over the reals had no case for a value of a parameter which the
+  conditions of its solutions exclude when the equation is not a
+  polynomial: `a*exp(x) + b*exp(-x) = c` had the roots of the quadratic in
+  `exp(x)` under `Ne(2*a, 0)` alone, now also `{-log(c/b)}` under `a = 0`
+  (and every real number at `a = b = c = 0`).
+
 - `solvers.recurr.rsolve_linear`: **general solutions (no initial values)
   hold from `n = 0`**: the closed form was returned as it is when its sums
   start later, so that the general solution of `(n**2 + 5*n + 6)*y(n) -
