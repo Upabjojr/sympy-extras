@@ -405,3 +405,47 @@ def test_inequalities_in_exponentials_of_integer_unknowns() -> None:
                 truth = member(real, {m: Rational(i, 3), n: Rational(j, 3)})
                 assert isinstance(truth, (BooleanTrue, BooleanFalse)), (statements, i, j, truth)
                 assert isinstance(truth, BooleanTrue) == bool(oracle(mpmath.mpf(i)/3, mpmath.mpf(j)/3)), (statements, i, j)
+
+
+def test_inequalities_of_an_unknown_and_a_transcendental_function_on_their_domain() -> None:
+    # the bug: tan(x) > x under 0 < x < 10, tan(x) < 2*x under 0 < x < 4 and log(x) > x - 2 were ConditionSets:
+    # the isolation of the real roots refused a region with a pole of the tangent or outside the domain of the
+    # logarithm. The poles in the region are now removed, the region of the logarithm is (0, oo); the
+    # solutions are checked against the formula at points 1/7 apart
+    from sympy_extras.solvers.isolation import TranscendentalRoot
+    for formula, assumptions in ((tan(x) > x, (x > 0) & (x < 10)), (tan(x) < 2*x, (x > 0) & (x < 4)),
+                                 (log(x) > x - 2, true), (tan(x) > x, (x > -pi/2) & (x < pi/2))):
+        found = solve(formula, x, assumptions)
+        assert not found.has(ConditionSet), (formula, found)
+        for k in range(-70, 71):
+            point = Rational(k, 7)
+            inside = isinstance(to_boolean(found.contains(point)), BooleanTrue)
+            wanted = _holds_at(formula, point) and _holds_at(to_boolean(assumptions), point) \
+                if assumptions is not true else (point > 0) is true and _holds_at(formula, point)
+            assert inside == wanted, (formula, point)
+    assert solve(tan(x) > x, x, (x > -pi/2) & (x < pi/2)) == interval(0, pi/2, True, True)
+    found = solve([tan(x) > x, x > 0, x < 10], x)
+    assert isinstance(found, Union) and len(found.args) == 3 and found.has(TranscendentalRoot)
+    # infinitely many poles and roots on the real line: no finite description, the ConditionSet stays
+    assert isinstance(solve(tan(x) > x, x), ConditionSet)
+    # a relation Ne holds where a side is not real (x = -1 for log(x) != x - 2): not solved on (0, oo) alone
+    from sympy_extras.core import Ne
+    assert isinstance(solve(to_boolean(Ne(log(x), x - 2)), x), ConditionSet)
+
+
+def test_inequalities_in_exponentials_solved_for_the_other_unknown() -> None:
+    # the bug: solve([exp(m) < n + exp(n)/5], [m, n], domain=Integers) raised NotImplementedError: the
+    # inequality is not solved for n with m as a parameter. It is solved for m, m < log(n + exp(n)/5) where
+    # n + exp(n)/5 > 0; checked against the integer points of a box with mpmath
+    import itertools
+
+    import mpmath
+    from sympy_extras.core.logic import BooleanFalse
+    m, n = Symbol('m'), Symbol('n')
+    found = solve([exp(m) < n + exp(n)/5], [m, n], domain=Integers)
+    assert isinstance(found, ConditionSet)
+    with mpmath.workdps(40):
+        for u, v in itertools.product(range(-7, 8), repeat=2):
+            truth = to_boolean(found.condition._xreplace_evaluated({m: Integer(u), n: Integer(v)}))
+            assert isinstance(truth, (BooleanTrue, BooleanFalse)), (u, v, truth)
+            assert isinstance(truth, BooleanTrue) == bool(mpmath.e**u < v + mpmath.e**v/5), (u, v)
