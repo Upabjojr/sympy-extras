@@ -718,6 +718,15 @@ def _flattened(special: Expr, point: Point) -> list[tuple[Expr, Boolean, int]]:
                 cases.append((e, point_condition(composed), len(composed)))
         else:
             cases.append((e, and_(point_condition(point), condition), len(point)))
+    # the cases are sorted by their number of equations, and the order of
+    # the branches of the value at the point must survive it: a branch
+    # counts at least as many as those after it (the bug: the free values
+    # y(0), y(1) of a recurrence at a = 0, b = 0, under a condition which
+    # is no point, Eq(b, 0) & Eq(a, -2*b) & (Eq(n, 0) | Eq(n, 1)), were
+    # put after the branch of n >= 2, which then took them)
+    for i in range(len(cases) - 2, -1, -1):
+        if cases[i][2] < cases[i + 1][2]:
+            cases[i] = (cases[i][0], cases[i][1], cases[i + 1][2])
     return cases
 
 
@@ -823,7 +832,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                         keep_unevaluated: bool = True,
                         degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
                         condition_points: bool = False,
-                        settled: Sequence[Boolean] = ()) -> Expr:
+                        settled: Sequence[Boolean] = (), max_points: int = _MAX_POINTS) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -858,7 +867,8 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     left to the fallback there, and the problem at the point decides.
 
     ``settled`` are the conditions of branches whose points the caller
-    has found: they are not looked into.
+    has found: they are not looked into. At most ``max_points`` points
+    get cases.
 
     >>> from sympy_extras.core import symbols, Integer
     >>> from sympy_extras.functions import exp
@@ -905,7 +915,7 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     cases: list[tuple[Expr, Boolean, int]] = []
     listed = 0
     for point in points:
-        if listed >= _MAX_POINTS or deadline.up():
+        if listed >= max_points or deadline.up():
             break
         at = _point_assumptions(point, assumptions, deadline)
         failing = None if at is None else _taken_undefined(branches, point)

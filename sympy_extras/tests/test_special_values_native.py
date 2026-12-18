@@ -206,3 +206,27 @@ def test_logarithmic_singularities_of_exponential_integrals() -> None:
     assert _special_points(Ci(c - 1) - Chi(c - 1), [c]) == [{c: _Integer(1)}]
     assert _special_points(expint(_Integer(1), c + 2) - expint(_Integer(1), 2 * c + 4), [c]) == [{c: _Integer(-2)}]
     assert _special_points(li(c) - li(c**2), [c]) == [{c: _Integer(-1)}, {c: _Integer(1)}]
+
+
+def test_the_order_of_the_branches_at_a_point_survives_the_sort() -> None:
+    # the bug: the cases were sorted by their number of equations, and a
+    # branch of the value at the point whose condition is no point
+    # (Eq(b, 0) & (Eq(x, 0) | Eq(x, 1)), one equation counted) went after
+    # the next branch (Eq(b, 0): Eq(a, 0) & Eq(b, 0), two), which then took
+    # its values: the free initial values of a recurrence were lost
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return Piecewise((Integer(1), Eq(b, 0) & (Eq(x, 0) | Eq(x, 1))), (Integer(2), Eq(b, 0)), (Integer(3), true))
+
+    value = with_special_values(1/a, [a, b], None, at_point)
+    assert _value_at(value, {a: Integer(0), b: Integer(0), x: Integer(0)}) == 1
+    assert _value_at(value, {a: Integer(0), b: Integer(0), x: Integer(2)}) == 2
+    assert _value_at(value, {a: Integer(0), b: Integer(1), x: Integer(0)}) == 3
+
+
+def test_the_number_of_points_is_a_parameter() -> None:
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return point[a]
+
+    value = 1/((a - 1)*(a - 2)*(a - 3)*(a - 4)*(a - 5))
+    assert len(with_special_values(value, [a], None, at_point).args) == 5
+    assert len(with_special_values(value, [a], None, at_point, max_points=5).args) == 6

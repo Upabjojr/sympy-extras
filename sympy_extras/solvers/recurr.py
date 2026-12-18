@@ -55,7 +55,9 @@ The algorithms
   sum of hypergeometric terms (each term `f_j` has an annihilator
   `N - f_j(n + 1)/f_j(n)`, the operator `(N - \rho_j) \circ L` has a
   d'Alembertian solution `u` with `L u = \kappa f_j`, `\kappa` a constant
-  found by evaluating at one point), and initial values.
+  found by evaluating at one point), and initial values. With parameters,
+  the isolated values at which the solution is undefined or no longer
+  general get ``Piecewise`` cases, the recurrence solved again there.
 
 The solutions are exact expressions in ``RisingFactorial``, ``factorial``,
 ``Product`` (for the irreducible factors of degree two and more),
@@ -152,6 +154,10 @@ Coefficients = Sequence[Union[Expr, int]]
 
 ZERO = Integer(0)
 ONE = Integer(1)
+#: the most isolated values of the parameters given cases of their own in
+#: the solution of one recurrence (each characteristic root may meet each
+#: other and the ratios of the right-hand side)
+_MAX_POINTS = 12
 #: the variable of the polynomials handed to the native factorisation and roots
 _X = Symbol('_rx')
 
@@ -1628,7 +1634,22 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     order), or when the right-hand side is not a sum of hypergeometric
     terms with a d'Alembertian particular solution. With ``init``, the
     values ``{y(0): ..., y(1): ...}`` determine the constants; they must
-    not depend on the index (``ValueError``).
+    not depend on the index (``ValueError``); the constants which they
+    leave free stay.
+
+    With parameters, the isolated values at which the solution is
+    undefined, or is no longer general (two characteristic roots which
+    meet, the Casoratian of its solutions zero there), get cases of their
+    own, ``Eq(a, 1)`` first, solved again at the point: the poles of the
+    particular solution (a right-hand side which solves the homogeneous
+    equation there), of the constants fitted to the initial values and of
+    the terms of its sums, and the coefficients which vanish there (the
+    order drops, or the first values of the sequence are free). The real
+    values described by one equation each are listed, at most
+    ``_MAX_POINTS`` of them within the time given to the cases (see
+    :mod:`sympy_extras._special_values`); the values which are not
+    isolated (the poles of ``1/RisingFactorial(a + 1, k)`` in a sum, at
+    every negative integer) are not.
 
     Examples
     ========
@@ -1648,6 +1669,14 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     >>> rsolve_linear(y(n + 2) - (n + 1)*y(n + 1) + y(n), y(n)) is None
     True
 
+    A parameter: the characteristic roots ``1`` and ``a`` meet at ``a = 1``:
+
+    >>> a = Symbol('a')
+    >>> rsolve_linear(y(n + 2) - (a + 1)*y(n + 1) + a*y(n), y(n), {y(0): 1, y(1): 2})
+    Piecewise((n + 1, Eq(a, 1)), (a**n/(a - 1) + (a - 2)/(a - 1), True))
+    >>> rsolve_linear(y(n + 1) - a*y(n) - 1, y(n))
+    Piecewise((C0 + n, Eq(a, 1)), (C0*a**n + 1/(1 - a), True))
+
     The derangement numbers, ``y(n + 1) = n (y(n) + y(n - 1))``:
 
     >>> d = rsolve_linear(y(n + 1) - n*(y(n) + y(n - 1)), y(n), {y(0): 1, y(1): 0})
@@ -1657,7 +1686,191 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     [1, 0, 1, 2, 9, 44, 265]
     """
     coefficients, rhs, n = _parse(equation, y)
+    points: Optional[dict[int, Expr]] = None
+    if init is not None:
+        points = {}
+        for point, value in init.items():
+            at = point.args[0] if len(point.args) == 1 else None
+            if not isinstance(at, Integer):
+                raise ValueError("the initial values must be given at integers: %s" % (point,))
+            if to_expr(value).has(n):
+                # a value depending on the index is not a constant of the
+                # solution: substituting it gives a sequence which does not
+                # satisfy the recurrence
+                raise ValueError("the initial value of %s depends on %s: %s" % (point, n, value))
+            points[at.p] = to_expr(value)
+    problem = equation.lhs - equation.rhs if isinstance(equation, Eq) else equation
+    return _solution(coefficients, rhs, n, points, problem)
+
+
+def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]],
+              problem: Expr) -> Optional[Expr]:
+    """The solution of :func:`rsolve_linear` with a case for each isolated
+    value of the parameters at which the generic one is undefined or no
+    longer general (the Casoratian of its fundamental system zero there:
+    two characteristic roots which coincide, ``C0 + C1*a**n`` at ``a =
+    1``), solved again at the point (:func:`_solution_at`)."""
+    found = _generic_solution(coefficients, rhs, n, points)
+    if found is None:
+        return None
+    value, valid, constants = found
+    exprs = coefficients + [rhs] + ([] if points is None else list(points.values()))
+    parameters = sorted({s for e in exprs for s in e.free_symbols
+                         if isinstance(s, Symbol) and not isinstance(s, Dummy) and s != n}, key=lambda s: s.name)
+    if not parameters:
+        return value
+    from sympy_extras._special_values import Point, points_of_inner_sums, undefined_at, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    given = points
+    # the sums and products are closed forms here, not unevaluated
+    # fallbacks: they are masked, so that the poles outside them are found,
+    # and the points at which their terms are undefined are candidates
+    inner = sorted([s for s in value.atoms(Sum, Product) if isinstance(s, (Sum, Product))], key=str)
+    masks: dict[Basic, Basic] = {s: Dummy('s%d' % i) for i, s in enumerate(inner)}
+    unmasks: dict[Basic, Basic] = {v: k for k, v in masks.items()}
+
+    def unmasked(e: Expr) -> Expr:
+        return to_expr(e.xreplace(unmasks)) if unmasks else e
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return _solution_at(coefficients, rhs, n, given, problem, point)
+
+    def defined(point: Point) -> bool:
+        # the equation itself, and the initial values, defined at the point
+        return not undefined_at(problem, point) and not any(undefined_at(v, point) for v in (given or {}).values())
+
+    def degenerate(branch: Expr) -> list[Expr]:
+        e = unmasked(branch)
+        parts = _casoratian(e, n, [c for c in constants if e.has(c)], valid)
+        for point in points_of_inner_sums(e, parameters):
+            if len(point) == 1:
+                [(p, v)] = point.items()
+                parts.append(p - v)
+        for node in branch.atoms(Pow):
+            if isinstance(node, Pow) and node.exp.is_negative and set(parameters) & node.base.free_symbols:
+                # a denominator: its zeros are candidates whether or not the
+                # substitution shows the 0 (at a = b + 1, the denominator
+                # a**2 - a*b - 2*a + b + 1 is not expanded to 0)
+                parts.append(node.base)
+                # a rising factorial (x)_n in it vanishes at x = 0 (and at
+                # the negative integers, which are not isolated: not listed)
+                for r in node.base.atoms(RisingFactorial):
+                    if isinstance(r, RisingFactorial) and isinstance(r.args[0], Expr) \
+                            and set(parameters) & r.args[0].free_symbols:
+                        parts.append(r.args[0])
+        return parts
+
+    masked = to_expr(value.xreplace(masks)) if masks else value
+    return unmasked(with_special_values(masked, parameters, None, compute, defined, degenerate=degenerate,
+                                        max_points=_MAX_POINTS))
+
+
+def _casoratian(general: Expr, n: Symbol, constants: list[Symbol], start: int) -> list[Expr]:
+    """The Casoratian of the solutions multiplying the ``constants`` in
+    ``general``, at ``n = start``, whose zeros are the values of the
+    parameters at which they are no longer independent (an empty list
+    without constants)."""
+    from sympy_extras.solvers._special_values import determinant
+    if not constants:
+        return []
+    rows: list[list[Expr]] = []
+    for i in range(len(constants)):
+        at = _value(general, n, start + i)
+        rows.append([_normal(diff(at, c)) for c in constants])
+    return [_normal(determinant(rows))]
+
+
+def _solution_at(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]],
+                 problem: Expr, point: dict[Symbol, Expr]) -> Optional[Expr]:
+    """The solution of the recurrence at a point of its parameters,
+    ``None`` when there is none in closed form or the initial values
+    contradict it there. The coefficients which vanish there are dropped:
+    the leading ones lower the order, and when the trailing ones
+    ``p_0, ..., p_{k - 1}`` vanish the values ``y(0), ..., y(k - 1)`` are
+    free (or given) and ``y(n + k)`` satisfies a recurrence of a lower
+    order."""
+    at = [_normal(c.subs(point)) for c in coefficients]
+    rhs_at = expand(rhs.subs(point))
+    points_at = None if points is None else {m: _normal(v.subs(point)) for m, v in points.items()}
+    problem_at = problem.subs(point)
+    while at and at[-1] == ZERO:
+        at.pop()
+    if not at:
+        return None
+    k = 0
+    while at[k] == ZERO:
+        k += 1
+    try:
+        if k == 0 and len(at) > 1:
+            return _solution(at, rhs_at, n, points_at, problem_at)
+        shifted = None if points_at is None else {m - k: v for m, v in points_at.items() if m >= k}
+        inner: Optional[Expr]
+        if len(at) == k + 1:
+            inner = _order_zero(at[k], rhs_at, n, shifted)
+        else:
+            inner = _solution(at[k:], rhs_at, n, shifted if shifted else None, problem_at)
+    except ValueError:
+        # the initial values contradict the recurrence at the point
+        return None
+    if inner is None:
+        return None
+    if k == 0:
+        return inner
+    # the free values y(0), ..., y(k - 1) get the constants after those of
+    # the solution from y(k) on
+    used = {s.name for s in inner.free_symbols if isinstance(s, Symbol)}
+    cases: list[PairLike] = []
+    index = len(at) - 1 - k
+    for m in range(k):
+        if points_at is not None and m in points_at:
+            cases.append((points_at[m], Eq(n, Integer(m))))
+            continue
+        while 'C%d' % index in used:
+            index += 1
+        cases.append((Symbol('C%d' % index), Eq(n, Integer(m))))
+        index += 1
+    cases.append((inner.subs(n, n - k), true))
+    return Piecewise(*cases)
+
+
+def _order_zero(p: Expr, rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]]) -> Optional[Expr]:
+    """The solution ``rhs/p`` of ``p(n) y(n) = rhs(n)``, ``None`` when
+    ``p`` vanishes at a nonnegative integer; ``ValueError`` when an
+    initial value differs from it."""
+    value = _normal(rhs/p)
+    if p.has(n):
+        try:
+            zeros = roots(Poly(p, n))
+        except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+            return None
+        if any(isinstance(r, Integer) and r.p >= 0 for r in zeros):
+            return None
+    for m, v in (points or {}).items():
+        if not _is_zero(_value(value, n, m) - v):
+            raise ValueError("the initial values are inconsistent with the recurrence")
+    return value
+
+
+def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[dict[int, Expr]]
+                      ) -> Optional[tuple[Expr, int, list[Symbol]]]:
+    """The solution of :func:`rsolve_linear` for generic values of the
+    parameters, the index from which it satisfies the recurrence, and
+    the constants of the general solution."""
     terms = [] if rhs == ZERO else list(Add.make_args(expand(rhs)))
+    # the terms with a power 0**(n - m) (a parameter base taken at zero:
+    # a**n at a = 0) are nonzero at n = m only: the closed form is that
+    # of the other terms, from m + 1 on
+    impulses: list[int] = []
+    smooth: list[Expr] = []
+    for term in terms:
+        support = _impulse(term, n)
+        if support is None:
+            smooth.append(term)
+        elif support == -2:
+            return None
+        elif support >= 0:
+            impulses.append(support)
+    terms = smooth
     ratios = [_hypergeometric_ratio(term, n) for term in terms]
     context = _context(coefficients + [r for r in ratios if r is not None], n)
     operator = context.operator(coefficients, n)
@@ -1667,7 +1880,7 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     avoid = _avoided(coefficients + [rhs], n)
     homogeneous: list[Expr] = []
     # the index from which each solution satisfies the recurrence
-    starts: list[int] = [0]
+    starts: list[int] = [0] + [m + 1 for m in impulses]
     for expr, start in operator.dalembertian_solutions(avoid):
         if operator.checked(expr, ZERO, start):
             homogeneous.append(_closed_form(expr))
@@ -1685,22 +1898,14 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
         starts.append(found[1])
     constants = [Symbol('C%d' % i) for i in range(order)]
     general = context.restored(particular + add(*[c*h for c, h in zip(constants, homogeneous)]))
-    if init is None:
-        return general
-    points: dict[int, Expr] = {}
-    for point, value in init.items():
-        at = point.args[0] if len(point.args) == 1 else None
-        if not isinstance(at, Integer):
-            raise ValueError("the initial values must be given at integers: %s" % (point,))
-        if to_expr(value).has(n):
-            # a value depending on the index is not a constant of the
-            # solution: substituting it gives a sequence which does not
-            # satisfy the recurrence
-            raise ValueError("the initial value of %s depends on %s: %s" % (point, n, value))
-        points[at.p] = to_expr(value)
     valid = max(starts)
+    if points is None:
+        if impulses:
+            backwards = _backwards(coefficients, rhs, n, general, max(impulses) + 1)
+            return (None if backwards is None else (backwards, valid, constants))
+        return general, valid, constants
     if not points or min(points) >= valid:
-        return _fitted(general, n, constants, points)
+        return _fitted(general, n, constants, points), valid, []
     # the closed form satisfies the recurrence from ``valid`` on only: the
     # sequence of the initial values is run up to there, the constants
     # fitted on its values from ``valid`` on, and the points before it at
@@ -1715,25 +1920,87 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
         if at_m.is_finite is False or not _is_zero(at_m - sequence[m]):
             cases.append((sequence[m], Eq(n, Integer(m))))
     if not cases:
-        return closed
+        return closed, valid, []
     cases.append((closed, true))
+    return Piecewise(*cases), valid, []
+
+
+def _impulse(term: Expr, n: Symbol) -> Optional[int]:
+    """For a term with a factor ``0**e`` whose exponent depends on ``n``:
+    ``0`` when the term is nonzero at ``n = 0`` only (``0**n``, the
+    exponent zero there and positive after), ``-1`` when it is zero for
+    every ``n >= 0`` (``0**(n + 1)``, ``n*0**n``), ``-2`` when it is
+    undefined at some (``0**(n - 1)`` at ``n = 0``) or its exponent is
+    not of the form ``s*n + t`` with rational ``s > 0`` and ``t``;
+    ``None`` without such a factor."""
+    zeros = [f for f in Mul.make_args(term) if isinstance(f, Pow) and f.base == ZERO and f.exp.has(n)]
+    if not zeros:
+        return None
+    vanishing = False
+    for f in zeros:
+        exponent = expand(f.exp)
+        slope = _normal(diff(exponent, n))
+        offset = _normal(exponent.subs(n, ZERO))
+        if exponent.is_polynomial(n) is not True or not isinstance(slope, Rational) or not slope.is_positive \
+                or not isinstance(offset, Rational):
+            return -2
+        if offset.is_negative:
+            # a negative exponent at n = 0
+            return -2
+        if offset.is_positive:
+            vanishing = True
+    if vanishing:
+        return -1
+    return -1 if _is_zero(_value(term, n, 0)) else 0
+
+
+def _backwards(coefficients: Sequence[Expr], rhs: Expr, n: Symbol, general: Expr, start: int) -> Optional[Expr]:
+    """The general solution which is ``general`` from ``start`` on, the
+    values before it computed backwards by the recurrence (``None`` when
+    its trailing coefficient vanishes at one of them)."""
+    order = len(coefficients) - 1
+    values: dict[int, Expr] = {m: _value(general, n, m) for m in range(start, start + order)}
+    cases: list[PairLike] = []
+    for m in range(start - 1, -1, -1):
+        trailing = _normal(_value(coefficients[0], n, m))
+        if _is_zero(trailing):
+            return None
+        rest = add(*[_value(c, n, m)*values[m + i] for i, c in enumerate(coefficients) if i > 0])
+        values[m] = _normal((_value(rhs, n, m) - rest)/trailing)
+        at_m = _value(general, n, m)
+        if at_m.is_finite is False or not _is_zero(at_m - values[m]):
+            cases.append((values[m], Eq(n, Integer(m))))
+    if not cases:
+        return general
+    cases.reverse()
+    cases.append((general, true))
     return Piecewise(*cases)
 
 
 def _fitted(general: Expr, n: Symbol, constants: list[Symbol], points: dict[int, Expr]) -> Expr:
     """The general solution with the constants which give it the values
-    ``points`` (``ValueError`` when no constants do)."""
+    ``points`` (``ValueError`` when no constants do); the constants which
+    the values leave free stay (the bug: they were set to zero, so that
+    ``n*y(n + 1) = (n + 1)*y(n)`` with ``y(0) = 0`` gave ``0`` and lost the
+    solutions ``C0*n``)."""
     rows: list[list[Expr]] = []
-    values: list[Expr] = []
     zeros: dict[Expr, Expr] = {c: ZERO for c in constants}
+    columns = len(constants)
     for at, value in points.items():
         evaluated = _value(general, n, at)
-        rows.append([diff(evaluated, c) for c in constants])
-        values.append(value - evaluated.subs(zeros))
-    solution = _solve_linear(rows, values, len(constants))
-    if solution is None:
+        rows.append([diff(evaluated, c) for c in constants] + [value - evaluated.subs(zeros)])
+    if not rows or not constants:
+        if any(not _is_zero(row[-1]) for row in rows):
+            raise ValueError("the initial values are inconsistent with the recurrence")
+        return general
+    reduced, pivots = _row_reduce(rows)
+    if columns in pivots:
         raise ValueError("the initial values are inconsistent with the recurrence")
-    return general.subs(dict(zip(constants, solution)))
+    free = [f for f in range(columns) if f not in pivots]
+    solution: dict[Expr, Expr] = {}
+    for row, column in enumerate(pivots):
+        solution[constants[column]] = reduced[row][columns] - add(*[reduced[row][f]*constants[f] for f in free])
+    return general.subs(solution)
 
 
 def _iterated(coefficients: Sequence[Expr], rhs: Expr, n: Symbol, points: dict[int, Expr], last: int

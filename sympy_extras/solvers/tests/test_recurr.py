@@ -7,13 +7,15 @@ from __future__ import annotations
 
 import random
 from fractions import Fraction
+from typing import Union
 
 import sympy
 from sympy.testing.pytest import raises
 
 from sympy_extras.core import Eq, Expr, Function, I, Integer, Rational, Symbol, expand, sqrt
+from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.concrete.expr_with_limits import Product, Sum
-from sympy_extras.functions import RisingFactorial, factorial, harmonic
+from sympy_extras.functions import Piecewise, RisingFactorial, factorial, harmonic
 from sympy_extras.interop import to_sympy
 from sympy_extras.polys.densetools import dup_shift
 from sympy_extras.polys.domains import QQ
@@ -211,7 +213,7 @@ def test_rsolve_linear_with_parameters() -> None:
     """Parameters in the coefficients: the field QQ(a) (the outputs of the
     SymPy-based version of the module)."""
     a, C0, C1 = Symbol('a'), Symbol('C0'), Symbol('C1')
-    assert rsolve_linear(y(n + 1) - a*y(n) - 1, y(n)) == C0*a**n + 1/(1 - a)
+    assert rsolve_linear(y(n + 1) - a*y(n) - 1, y(n)) == Piecewise((C0 + n, Eq(a, 1)), (C0*a**n + 1/(1 - a), True))
     assert rsolve_linear(y(n + 2) - 2*y(n + 1) + y(n) - a, y(n)) == C0 + C1*n + a*n**2/2
     assert rsolve_linear(y(n + 1) - (n + a)*y(n), y(n)) == C0*RisingFactorial(a, n)
     # a parameter with assumptions keeps them (the field renames the parameters)
@@ -297,3 +299,144 @@ def test_initial_values_before_the_solutions_start() -> None:
         assert solution is not None
         expected = iterated(coefficients, rhs, initial, 10)
         assert [cancel(_value(solution, n, i) - expected[i]) for i in range(10)] == [ZERO]*10, equation
+
+
+def number(v: Union[int, Rational]) -> Expr:
+    return Integer(v) if isinstance(v, int) else v
+
+
+def substituted(e: Expr, values: dict[Symbol, Expr]) -> Expr:
+    for s, v in values.items():
+        e = e.subs(s, v)
+    return e
+
+
+def agrees_with_iteration(solution: Expr, coefficients: list[Expr], rhs: Expr, initial: list[Expr],
+                          values: dict[Symbol, Expr], count: int = 11) -> bool:
+    """Whether ``solution`` at the values of the parameters is the sequence
+    run by the recurrence from its initial values."""
+    at = substituted(solution, values)
+    expected = iterated([substituted(c, values) for c in coefficients], substituted(rhs, values),
+                        [substituted(v, values) for v in initial], count)
+    return all(cancel(expand(_value(at, n, i) - expected[i])) == 0 for i in range(count))
+
+
+def general_at(solution: Expr, coefficients: list[Expr], rhs: Expr, values: dict[Symbol, Expr]) -> bool:
+    """Whether ``solution`` at the values of the parameters is defined,
+    satisfies the recurrence for every value of its constants and gives
+    every sequence of initial values (for a recurrence of order d with
+    nonzero leading and trailing coefficients there)."""
+    d = len(coefficients) - 1
+    constants = [Symbol('C%d' % i) for i in range(d)]
+    at = substituted(solution, values)
+    if any(_value(at, n, i).has(nan, zoo) for i in range(d + 4)):
+        return False
+    if not is_recurrence_solution([substituted(c, values) for c in coefficients], n, at, substituted(rhs, values)):
+        return False
+    rows = [[to_sympy(expand(_value(at, n, i).diff(c))) for c in constants] for i in range(d)]
+    return bool(sympy.Matrix(rows).rank() == d)
+
+
+def test_isolated_parameter_values_get_cases() -> None:
+    a = Symbol('a')
+    # the bug: a**n/(a - 1) + (a - 2)/(a - 1), undefined at a = 1, where
+    # the solution is n + 1
+    coefficients: list[Expr] = [a, -(a + 1), ONE]
+    solution = rsolve_linear(y(n + 2) - (a + 1)*y(n + 1) + a*y(n), y(n), {y(0): 1, y(1): 2})
+    assert solution is not None
+    for v in (-2, 0, 1, Rational(1, 2), 3):
+        assert agrees_with_iteration(solution, coefficients, ZERO, [ONE, Integer(2)], {a: number(v)})
+    # the bug: C0 + C1*a**n, which is no general solution at a = 1
+    solution = rsolve_linear(y(n + 2) - (a + 1)*y(n + 1) + a*y(n), y(n))
+    assert solution is not None
+    for v in (-1, 1, 2, Rational(1, 3)):
+        assert general_at(solution, coefficients, ZERO, {a: number(v)})
+    # the bug: a double characteristic root at a = 1 and at a = -1, where
+    # C0*(a - sqrt(a**2 - 1))**n + C1*(a + sqrt(a**2 - 1))**n is not general
+    # and the solution with initial values divides by sqrt(a**2 - 1)
+    coefficients = [ONE, -2*a, ONE]
+    solution = rsolve_linear(y(n + 2) - 2*a*y(n + 1) + y(n), y(n))
+    assert solution is not None
+    for v in (-1, 1, 2, 0):
+        assert general_at(solution, coefficients, ZERO, {a: number(v)})
+    solution = rsolve_linear(y(n + 2) - 2*a*y(n + 1) + y(n), y(n), {y(0): 1, y(1): 2})
+    assert solution is not None
+    for v in (-1, 1, 2, 0):
+        assert agrees_with_iteration(solution, coefficients, ZERO, [ONE, Integer(2)], {a: number(v)})
+    # the bug: C0*a**n + 1/(1 - a) at a = 1 (C0 + n there)
+    solution = rsolve_linear(y(n + 1) - a*y(n) - 1, y(n), {y(0): 0})
+    assert solution is not None
+    for v in (0, 1, 2):
+        assert agrees_with_iteration(solution, [-a, ONE], ONE, [ZERO], {a: number(v)})
+
+
+def test_resonant_right_hand_sides_get_cases() -> None:
+    # the particular solutions 2**n/(2 - a) and n/(1 - a) - 1/(1 - a)**2
+    # have a pole where the right-hand side solves the homogeneous equation
+    a = Symbol('a')
+    for rhs in (2**n, n, n*a**n, a**n, 3**n*n):
+        solution = rsolve_linear(y(n + 1) - a*y(n) - rhs, y(n), {y(0): 1})
+        assert solution is not None, rhs
+        for v in (0, 1, 2, 3, -1):
+            assert agrees_with_iteration(solution, [-a, ONE], rhs, [ONE], {a: number(v)}), (rhs, v)
+        general = rsolve_linear(y(n + 1) - a*y(n) - rhs, y(n))
+        assert general is not None, rhs
+        for v in (1, 2, 3, -1):
+            assert general_at(general, [-a, ONE], rhs, {a: number(v)}), (rhs, v)
+
+
+def test_vanishing_coefficients_at_parameter_values() -> None:
+    a = Symbol('a')
+    C0, C1 = Symbol('C0'), Symbol('C1')
+    # the bug: C0*(1/a)**n at a = 0, where the recurrence says y(n) = 0
+    solution = rsolve_linear(a*y(n + 1) - y(n), y(n))
+    assert solution is not None and substituted(solution, {a: ZERO}) == 0
+    # the bug: C0*(-sqrt(a))**n + C1*a**(n/2) at a = 0, where y(0) and
+    # y(1) are free and y(n) = 0 after them
+    solution = rsolve_linear(y(n + 2) - a*y(n), y(n))
+    assert solution is not None
+    at = substituted(solution, {a: ZERO})
+    assert [_value(at, n, i) for i in range(5)] == [C0, C1, 0, 0, 0]
+    # the trailing coefficient zero at a = 0 and the right-hand side a**n
+    # an impulse there (0**n): the sequence from the initial values
+    coefficients: list[Expr] = [2*a*(1 - a), -(a + 1), ONE]
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - a**n, y(n),
+                             {y(0): -3, y(1): -1})
+    assert solution is not None
+    for v in (0, Rational(1, 2), Rational(1, 3), 1, 2):
+        assert agrees_with_iteration(solution, coefficients, a**n, [Integer(-3), -ONE], {a: number(v)})
+
+
+def test_initial_values_which_leave_constants_free() -> None:
+    # the bug: the constants which the initial values leave free were set
+    # to zero: n*y(n + 1) = (n + 1)*y(n) with y(0) = 0 gave 0, and lost the
+    # solutions C0*n (y(1) is free)
+    C0 = Symbol('C0')
+    assert rsolve_linear(n*y(n + 1) - (n + 1)*y(n), y(n), {y(0): 0}) == C0*n
+
+
+def test_isolated_values_of_two_parameters() -> None:
+    a, b = Symbol('a'), Symbol('b')
+    # the bug: the free values y(0) = y(1) = 2 at a = b = 0 (y(n + 2) =
+    # (-1)**n there) came after the case (-1)**(n - 2) of n >= 2, which took
+    # them
+    coefficients: list[Expr] = [-a*b/2, b - a/2, ONE]
+    rhs = (-1)**n
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - rhs, y(n),
+                             {y(0): 2, y(1): 2})
+    assert solution is not None
+    points: list[dict[Symbol, Expr]] = [{a: ZERO, b: ZERO}, {a: Integer(-2), b: ONE}, {a: Integer(2), b: -ONE},
+                                        {a: Integer(-2), b: Integer(3)}, {a: ONE, b: Integer(2)}]
+    for values in points:
+        assert agrees_with_iteration(solution, coefficients, rhs, [Integer(2), Integer(2)], values), values
+    # the bug: no case at a = b + 1, where the denominator
+    # a**2 - a*b - 2*a + b + 1 of the solution is zero but is not expanded
+    # to 0 by the substitution
+    coefficients = [a*(b + 1), -a - b - 1, ONE]
+    solution = rsolve_linear(sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - 1, y(n),
+                             {y(0): a, y(1): -3})
+    assert solution is not None
+    points = [{a: Rational(1, 2), b: Rational(-1, 2)}, {a: Integer(3), b: Integer(2)}, {a: ONE, b: ZERO},
+              {a: Integer(2), b: Integer(5)}]
+    for values in points:
+        assert agrees_with_iteration(solution, coefficients, ONE, [a, Integer(-3)], values), values

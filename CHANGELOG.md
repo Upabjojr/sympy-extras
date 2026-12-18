@@ -841,6 +841,27 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.recurr.rsolve_linear`: **isolated values of the parameters get
+  `Piecewise` cases**, the recurrence solved again at each: where two
+  characteristic roots meet (`y(n + 2) - (a + 1)*y(n + 1) + a*y(n)` with
+  `y(0) = 1, y(1) = 2` was `a**n/(a - 1) + (a - 2)/(a - 1)`, now with the
+  case `(n + 1, Eq(a, 1))`; `C0 + C1*a**n` and `y(n + 2) - 2*a*y(n + 1) +
+  y(n)` were no general solutions at `a = 1`, `a = -1`), where the
+  particular solution has a pole (`y(n + 1) - a*y(n) - 1` gets `(C0 + n,
+  Eq(a, 1))`, `2**n/(2 - a)` the case `a = 2`), where the constants fitted
+  to the initial values or the terms of a sum have one, and where the
+  leading or trailing coefficients vanish (the order drops; `y(n + 2) -
+  a*y(n)` at `a = 0` has the free values `y(0)`, `y(1)` and then `0`). A
+  right-hand side `0**n` (`a**n` at `a = 0`) is solved as an impulse at
+  `n = 0`. The poles at every negative integer (`1/RisingFactorial(a + 1,
+  k)` in a sum) are not isolated and get no case. Initial values which
+  leave constants free keep them (`n*y(n + 1) = (n + 1)*y(n)` with `y(0) =
+  0` was `0`, now `C0*n`). `_special_values.with_special_values` takes
+  `max_points`, and keeps the order of the branches of the value at a
+  point when it sorts the cases (a branch whose condition was no point
+  could be put after the next one, which then took its values).
+
+
 - `simplify.radsimp.radsimp` **no longer multiplies by a conjugate which
   may vanish** where the input is defined: `radsimp(1/(sqrt(Abs(r)) +
   sqrt(2)))` was `(sqrt(Abs(r)) - sqrt(2))/(Abs(r) - 2)`, `0/0` at `r = 2`
