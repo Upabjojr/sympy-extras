@@ -658,3 +658,24 @@ def test_expansions_which_depend_on_a_symbol() -> None:
     except UnknownSignError:
         refused = True
     assert refused
+
+
+def test_functions_of_a_logarithmic_argument() -> None:
+    # the bug: atan(1/log(x)), sin(1/log(x)), tanh(1/log(x)) and atan(log(x)) had the series O(x**4) and
+    # -pi/2 + O(x**4): 1/log(x) is of the order x**0, but the order of O(1/log(x)) was taken as -1 and the
+    # Taylor terms of the function stopped at the first; log(1 + 1/log(x)) kept a dummy of its expansion,
+    # log((log(_t) + 1)/log(_t)) (SymPy has both)
+    from sympy_extras.core import Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import atan, log, sin, sqrt, tanh
+    x = Symbol('x')
+    assert order(1/log(x), x).getn() == 0
+    for e in (atan(1/log(x)), sin(1/log(x)), tanh(1/log(x)), atan(log(x)), atan(log(log(x))), atan(log(x) + x),
+              atan(1/log(x) + x), sin(2 + 1/log(x) + sqrt(x)), log(1 + 1/log(x)), log(2 + 1/log(x) + x)):
+        found = e.series(x, 0, 3)
+        assert found.free_symbols == {x}, (e, found)
+        series = found.removeO()
+        for k in (10, 20):
+            point = Rational(1, 10**k)
+            difference = numeric_value((e - series).subs(x, point), 200)
+            assert difference is not None and abs(difference) < 10.0**(-2.5*k), (e, k, found)

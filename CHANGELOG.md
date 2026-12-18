@@ -891,6 +891,31 @@ remove public functions. Breaking changes are listed here when they happen.
   isolating interval (a denominator up to 16) comes back exactly: the root
   `0` of `4*x**2 + exp(x) - 1` was a `TranscendentalRoot` around it, on
   which membership tests at `x = 0` failed.
+- **Wrong limits and series found by a random numerical audit** (series,
+  limits, Mellin and Laplace transforms, sums and products to `oo`
+  against mpmath; SymPy has the same bugs):
+  - one-sided limits through a function whose argument jumps at the
+    point: the leading terms of `exp`, `sin`, `cos`, `tan`, `tanh`,
+    `atan`, `gamma`, `digamma`, `floor`, `frac` and of the functions
+    without a rule of their own (`zeta`, `loggamma`, `besselj`, ...) took
+    the argument at the point, not from the side: at 0 from the left
+    `exp(acot(x))` was `exp(pi/2)` (now `exp(-pi/2)`), `sin(acot(x))` 1,
+    `gamma(acot(x))` `gamma(pi/2)`, `exp(floor(x) + 1/3)` `exp(1/3)`,
+    `zeta(floor(x) + 13/3)` `zeta(13/3)`; `gamma(atan(x))` at `-oo` was
+    `gamma(AccumBounds(-pi/2, pi/2))`, now `gamma(-pi/2)`;
+  - series of a function of an argument of the order `x**0` through
+    logarithms: `atan(1/log(x))`, `sin(1/log(x))`, `tanh(1/log(x))` were
+    `O(x**n)` and `atan(log(x))` was `-pi/2 + O(x**n)` (the order of
+    `O(1/log(x))` was taken as `-1`, `getn()` now gives 0); they are
+    `atan(1/log(x)) + O(x**n)`, `-pi/2 - atan(1/log(x)) + O(x**n)`, with
+    the terms of the powers of `x` beside the logarithmic part;
+    `log(1 + 1/log(x))` kept a dummy of its expansion;
+  - `concrete.summations.summation`: the partial fractions of a convergent
+    sum with symbolic coefficients were summed one by one, the infinities
+    of the divergent ones left with their coefficients: the sum of `(a +
+    n)/((n + 1)**2*(n + 5/2))` from 1 was `oo*(10/9 - 4*a/9) + ... +
+    oo*(8*a/9 - 20/9)`; it is now the closed form, and a divergent sum of
+    this kind stays unevaluated.
 
 - `solvers.recurr.rsolve_linear`: **isolated values of the parameters get
   `Piecewise` cases**, the recurrence solved again at each: where two

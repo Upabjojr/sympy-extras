@@ -1271,3 +1271,34 @@ def test_a_symbolic_power_hidden_in_the_leading_coefficient() -> None:
             gruntz(e, t, oo)
     for k, expected in ((Rational(1, 2), 5), (pi/4, 5), (5*pi/4, oo), (Rational(5, 2), oo)):
         assert gruntz((t + 1)**k - t**k + 5, t, oo) == expected
+
+
+def test_functions_of_an_argument_which_jumps_at_the_point() -> None:
+    # the bug: the leading terms of exp, sin, cos, tan, tanh, gamma, digamma and of the functions without a
+    # rule (zeta, loggamma, besselj) took their argument at the point, not from the side of the limit: at 0
+    # from the left exp(acot(x)) was exp(pi/2) (acot(x) tends to -pi/2), sin(acot(x)) was 1, gamma(acot(x))
+    # gamma(pi/2), exp(floor(x) + 1/3) exp(1/3), zeta(floor(x) + 13/3) zeta(13/3), sin(ceiling(x) - 1/3) at 0
+    # from the right -sin(1/3); gamma(atan(x)) at -oo was gamma(AccumBounds(-pi/2, pi/2)) and atan(cos(atan(x)))
+    # at oo AccumBounds(0, pi/4), the bounds of the substitution (SymPy has the same)
+    from sympy_extras.core import Rational, Symbol, oo
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import (acot, atan, besselj, ceiling, cos, digamma, exp, floor, gamma, loggamma,
+                                        sin, tan, tanh, zeta)
+    x = Symbol('x')
+    third = Rational(1, 3)
+    cases = [(exp(acot(x)), '-'), (exp(atan(1/x)), '-'), (exp(floor(x) + third), '-'), (exp(ceiling(x) - third), '-'),
+             (sin(acot(x)), '-'), (sin(floor(x) + third), '-'), (sin(ceiling(x) - third), '+'),
+             (sin(acot(x)/2 + 1), '-'), (cos(acot(x) + 1), '-'), (tan(acot(x)/2), '-'), (tanh(acot(x)), '-'),
+             (tanh(floor(x) + third), '-'), (gamma(acot(x)), '-'), (digamma(acot(x)), '-'),
+             (gamma(floor(x)/4 + Rational(1, 2)), '-'), (zeta(floor(x) + Rational(13, 3)), '-'),
+             (loggamma(ceiling(x) - third), '+'), (besselj(1, floor(x) + third), '-'), (atan(acot(x)), '-')]
+    for e, side in cases:
+        found = limit(e, x, 0, side)
+        near = e.subs(x, Rational(1 if side == '+' else -1, 10**30))
+        difference = numeric_value(found - near, 400)
+        assert difference is not None and abs(difference) < 1e-20, (e, side, found)
+    for e in (gamma(atan(x)), atan(cos(atan(x))), x*sin(cos(atan(x)))):
+        for point, near_point in ((-oo, -10**30), (oo, 10**30)):
+            found = limit(e, x, point)
+            difference = numeric_value(found - e.subs(x, Rational(near_point)), 400)
+            assert difference is not None and abs(difference) < 1e-20, (e, point, found)

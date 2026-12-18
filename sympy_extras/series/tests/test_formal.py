@@ -552,3 +552,16 @@ def test_fps_of_asech_with_a_factor_and_of_a_scaled_argument() -> None:
     point = Rational(1, 10)
     assert abs(to_complex(shifted.removeO().subs(x, point)) - complex(mpmath.asech(0.1)/10)) < 1e-9
     assert abs(to_complex(scaled.removeO().subs(x, point)) - complex(mpmath.asech(mpmath.sqrt(0.1)))) < 1e-4
+
+
+def test_factored_polynomials() -> None:
+    # the bug: the coefficients of a polynomial not written expanded were read off the unexpanded product, 0:
+    # fps((x + 1/3)*(x + 1)) was 1/3 + O(x**6), fps((x + 1/3)/sqrt(2)) sqrt(2)/6 + O(x**6) (SymPy: O(x**6))
+    from sympy_extras.core import Rational, Symbol, expand, sqrt
+    from sympy_extras.core.order import order
+    from sympy_extras.series.formal import FormalPowerSeries, fps
+    x = Symbol('x')
+    for p in ((x + Rational(1, 3))*(x + 1), (x + Rational(1, 3))/sqrt(2), (x + 1)**3*(2*x - 5)):
+        found = fps(p, x)
+        assert isinstance(found, FormalPowerSeries)
+        assert found.truncate(6) == expand(p) + order(x**6, x), p
