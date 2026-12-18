@@ -341,3 +341,25 @@ def test_alternating_binomial_sum_at_a_negative_integer_top() -> None:
                 terms.append(terms[-1]*(top - t)/(t + 1))
             direct = sum((-1)**j*v for j, v in enumerate(terms))
             assert at.subs(nn, Integer(last)) == Rational(direct.numerator, direct.denominator), (top, last)
+
+
+def test_divergent_partial_fractions_with_symbolic_coefficients_are_not_added() -> None:
+    # the bug: the sum of (a + n)/((n + 1)**2*(n + 5/2)) from 1, convergent, was summed as its partial fractions
+    # A/(n + 1) + B/(n + 1)**2 - A/(n + 5/2) one by one, and the infinities with the coefficients in a did not
+    # cancel: oo*(10/9 - 4*a/9) + (-1 + pi**2/6)*(2*a/3 - 2/3) + oo*(8*a/9 - 20/9) (SymPy has the same)
+    import mpmath
+    from sympy_extras.core import Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.numbers import ComplexInfinity, Infinity, NegativeInfinity
+    from sympy_extras.core.numbers import oo as oo_
+    n, a = Symbol('n', integer=True), Symbol('a', positive=True)
+    found = summation((a + n)/((n + 1)**2*(n + Rational(5, 2))), (n, 1, oo_))
+    assert not found.has(Infinity, NegativeInfinity, ComplexInfinity)
+    for value in (Rational(1, 2), Rational(2), Rational(7)):
+        reference = mpmath.nsum(lambda k: (mpmath.mpf(value.p)/value.q + k)/((k + 1)**2*(k + mpmath.mpf(5)/2)),
+                                [1, mpmath.inf])
+        got = numeric_value(found.subs(a, value), 100)
+        assert got is not None and abs(got - reference) < 1e-12, value
+    # a divergent one is no sum of infinities with coefficients either (oo*(2 - a) + oo*(a - 1) before)
+    divergent = summation((a + n)/((n + 1)*(n + 2)), (n, 1, oo_))
+    assert not (divergent.has(Infinity) and divergent.free_symbols)

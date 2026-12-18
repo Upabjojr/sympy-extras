@@ -289,7 +289,7 @@ class Tanh(DefinedFunction):
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series
-        return _series.tanh_coth_leading_term(self, x, False)
+        return _series.tanh_coth_leading_term(self, x, False, cdir)
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -379,7 +379,7 @@ class Coth(DefinedFunction):
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series
-        return _series.tanh_coth_leading_term(self, x, True)
+        return _series.tanh_coth_leading_term(self, x, True, cdir)
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:

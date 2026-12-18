@@ -43,7 +43,7 @@ from typing import Callable, Final, Iterable, Iterator, Mapping, Optional, Seque
 
 from .accumbounds import AccumBounds
 from .add import Add, add
-from .basic import Basic, NodePrinter
+from .basic import Basic, NodePrinter, preorder_traversal
 from .containers import Tuple
 from .coreerrors import PoleError
 from .expr import AtomicExpr, Expr, ExprLike, UnevaluatedExpr, as_expr, factors_of, terms_of, to_expr
@@ -218,6 +218,9 @@ class Application(Expr):
             series = series.removeO()
             o_expr = o.expr if isinstance(o, Order) else Integer(0)
             return series.subs(v, zv).expand() + order(o_expr.subs(v, zv), x)
+        logarithmic = _logarithmic_nseries(self, x, n, logx)
+        if logarithmic is not None:
+            return logarithmic
         nargs = self._series_nargs()
         if nargs is None or (nargs == frozenset({1}) and not _is_zero_number(args0[0])) or any(c > 1 for c in nargs):
             e: Expr = self
@@ -620,13 +623,13 @@ class DefinedFunction(Application):
         if regular is not None:
             return regular.as_leading_term(x, logx=logx, cdir=cdir)
         if type(self).__name__ not in _SYMPY_OWN_LEADING_TERM:
-            return _generic_leading_term(self, x, logx)
+            return _generic_leading_term(self, x, logx, cdir)
         # the ported rules of the classes without a method of their own
         from sympy_extras.functions._leading_terms import rules
         rule = rules().get(type(self).__name__)
         if rule is not None:
             return rule(self, x, logx, cdir)
-        return _generic_leading_term(self, x, logx)
+        return _generic_leading_term(self, x, logx, cdir)
 
     def __init__(self, *args: ExprLike) -> None:
         if not self.variadic and len(args) not in self.nargs:
@@ -2396,6 +2399,67 @@ def _composed_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Ex
     return total + Order(x**n, x)
 
 
+def _logarithmic_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr]) -> Optional[Expr]:
+    """The series of ``f(a)``, ``a`` the only argument with ``x``, when the
+    series of ``a`` has a part ``b`` with ``x`` only in logarithms
+    (``1/log(x)``, ``2 + 1/log(x)``: of order ``x**0``, as the
+    coefficients of the series): ``f(b)`` and the derivatives of ``f`` at
+    ``b`` times the powers of ``a - b``, which vanishes as a power of
+    ``x``. ``None`` when ``a`` has no such part. (The Taylor terms of
+    ``f`` in ``a`` dropped the part: ``atan(1/log(x))`` was ``O(x**4)``,
+    the order of ``O(1/log(x))`` taken as ``-1``; SymPy has the same.)"""
+    from sympy_extras.functions.elementary.exponential import Log
+    from .numbers import ComplexInfinity, NaN
+    from .order import Order
+    moving = [i for i, a in enumerate(f.args) if a.has(x)]
+    if len(moving) != 1:
+        return None
+    a = f.args[moving[0]]
+    if not isinstance(a, Expr) or not any(isinstance(node, Log) and node.has(x) for node in preorder_traversal(a)):
+        return None
+    series = a.nseries(x, n=n, logx=logx)
+    body = series.removeO()
+    logarithmic: list[Expr] = []
+    rest: list[Expr] = []
+    for term in terms_of(body.expand()):
+        # (the logarithms of the term: the series of 1/log(-x) has log(x))
+        marks: dict[Basic, Basic] = {node: Dummy('L') for node in preorder_traversal(term)
+                                     if isinstance(node, Log) and node.has(x)}
+        marked = term.xreplace(marks)
+        if not marked.has(x):
+            logarithmic.append(term)
+        else:
+            rest.append(term)
+    b = add(*logarithmic)
+    if not (b.has(x) or (logx is not None and logx.free_symbols & b.free_symbols)):
+        return None
+    distance = add(*rest)
+    xi = _uniquely_named_symbol('xi', f)
+    g = f._evaluated(tuple(xi if i == moving[0] else c for i, c in enumerate(f.args)))
+    if not isinstance(g, Expr):
+        return None
+    if distance == 0 or not distance.has(x):
+        value = g.subs(xi, b + distance)
+        return value + Order(x**n, x) if isinstance(value, Expr) else None
+    exponent = distance.leadterm(x, logx=logx)[1]
+    if not isinstance(exponent, Rational) or not exponent > 0:
+        return None
+    total: Expr = Integer(0)
+    power: Expr = Integer(1)
+    fact = 1
+    k = 0
+    while k*exponent < n:
+        value = g.subs(xi, b)
+        if not isinstance(value, Expr) or value.is_finite is False or value.has(ComplexInfinity, NaN):
+            return None
+        total = total + (value*power/Integer(fact)).expand()
+        g = g.diff(xi)
+        power = (power*distance).expand()
+        k += 1
+        fact *= k
+    return total + Order(x**n, x)
+
+
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_nseries
 def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
                               cdir: Expr = Integer(0)) -> Optional[Expr]:
@@ -2427,6 +2491,9 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
             if any(t.has(oo, -oo, zoo, nan) for t in a0):
                 return f._eval_aseries(n, args0, x, logx)
         return None
+    logarithmic = _logarithmic_nseries(f, x, n, logx)
+    if logarithmic is not None:
+        return logarithmic
     one_argument = (isinstance(f, DefinedFunction) and not type(f).sympy_variadic
                     and len(f.nargs) == 1 and 1 in f.nargs)
     if not one_argument or not (args0[0] == 0):
@@ -2504,10 +2571,14 @@ _SYMPY_OWN_LEADING_TERM: Final[frozenset[str]] = frozenset({
 
 
 # PORTED FROM SYMPY: sympy/core/function.py:Function._eval_as_leading_term
-def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr]) -> Expr:
+def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     """The function itself, unless an argument vanishes at ``x = 0`` (an
     argument in ``O(1)`` depending on ``x``): then SymPy raises, the class
-    needing a rule of its own."""
+    needing a rule of its own. An argument which jumps at ``x = 0``
+    (``floor(x) + 1/3``) is replaced by its value from the side ``cdir``
+    (the function was taken at the point: ``zeta(floor(x) + 13/3)`` at 0
+    from the left was ``zeta(13/3)``, SymPy has the same)."""
+    from sympy_extras.functions.elementary._series import one_sided_value
     from .order import Order
     args = [a.as_leading_term(x, logx=logx) for a in f.args if isinstance(a, Expr)]
     o = Order(Integer(1), x)
@@ -2516,6 +2587,16 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr]) -
     value = _value_at(f, x, Integer(0))
     if value is not None and _unknown_value(f, x, value):
         raise NotImplementedError('%s has no value at this point' % f.function_name)
+    sided: list[Basic] = []
+    for a in f.args:
+        if isinstance(a, Expr) and a.has(x):
+            at = a.subs(x, Integer(0))
+            one = one_sided_value(a, x, at, cdir) if isinstance(at, Expr) else a
+            sided.append(one if one != at else a)
+        else:
+            sided.append(a)
+    if any(b is not a for a, b in zip(f.args, sided)):
+        return as_expr(f._evaluated(tuple(sided)))
     return f
 
 

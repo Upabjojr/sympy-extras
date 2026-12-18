@@ -187,7 +187,7 @@ def trig_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     ``lt`` of ``arg - shift(n)``."""
     arg = node.args[0]
     from sympy_extras.core.accumbounds import AccumBounds
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, ComplexInfinity) or x0.has(AccumBounds):
         # not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
         # tends to pi/2 from the right; the limit of cos(atan(x)/2) at oo was AccumBounds(sqrt(2)/2, 1)
@@ -195,7 +195,7 @@ def trig_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
         x0 = arg.limit(x, Integer(0), dir=_limit_dir(cdir))
     k = multiple(x0)
     if k.is_integer is True:
-        lt = add(arg, mul(Integer(-1), shift(k))).as_leading_term(x)
+        lt = add(arg, mul(Integer(-1), shift(k))).as_leading_term(x, cdir=cdir)
         return at_multiple(k, lt)
     if isinstance(x0, (Infinity, NegativeInfinity)):
         return _accum_bounds(node, x, logx, cdir)
@@ -297,9 +297,10 @@ def cosh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:tanh._eval_as_leading_term (and coth)
-def tanh_coth_leading_term(node: Application, x: Symbol, inverted: bool) -> Expr:
+def tanh_coth_leading_term(node: Application, x: Symbol, inverted: bool, cdir: Expr) -> Expr:
     from sympy_extras.core.order import Order, order
-    arg = node.args[0].as_leading_term(x)
+    # (from the side cdir: tanh(acot(x)) at 0 from the left was tanh(pi/2))
+    arg = node.args[0].as_leading_term(x, cdir=cdir)
     o = order(Integer(1), x)
     if x in arg.free_symbols and isinstance(o, Order) and o.contains(arg):
         return pow(arg, Integer(-1)) if inverted else arg
@@ -357,17 +358,59 @@ def acot_taylor_term(n: int, x: Expr) -> Expr:
     return _div(mul(Integer((-1) ** ((n + 1) // 2)), pow(x, Integer(n))), Integer(n))
 
 
-def _value_at_zero(arg: Expr, x: Symbol) -> Expr:
+def _value_at_zero(arg: Expr, x: Symbol, cdir: Expr) -> Expr:
     """The value of ``arg`` at ``x = 0``; where the substitution gives
     ``nan`` (``sin(x)/x``) and the leading term is a constant, that
     constant. SymPy goes on with ``f(constant)`` there, which is not the
     leading term at a branch point: ``acos(sin(x)/x)`` is
-    ``sqrt(3)*sqrt(x**2)/3``, not ``acos(1) = 0``."""
+    ``sqrt(3)*sqrt(x**2)/3``, not ``acos(1) = 0``. Where ``arg`` may jump
+    at ``x = 0`` (see :func:`one_sided_value`), the constant leading term
+    from the side ``cdir``."""
     x0 = arg.subs(x, Integer(0)).cancel()
     if isinstance(x0, NaN):
         leading = arg.as_leading_term(x)
         if not leading.has(x) and leading.is_finite is True:
             return leading
+        return x0
+    return one_sided_value(arg, x, x0, cdir)
+
+
+def _may_jump(arg: Expr, x: Symbol) -> bool:
+    """Whether ``arg`` has a function of ``x`` which may jump where its
+    argument is a real number (``floor``, ``ceiling``, ``frac``, ``sign``,
+    ``Heaviside``, ``acot`` at 0; ``atan`` at an infinity is
+    ``AccumBounds(-pi/2, pi/2)`` by substitution)."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.elementary.complexes import Sign
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
+    from sympy_extras.functions.elementary.trigonometric import Acot
+    from sympy_extras.functions.special.delta_functions import Heaviside
+    return any(isinstance(node, (Floor, Ceiling, Frac, Sign, Heaviside, Acot)) and node.has(x)
+               for node in preorder_traversal(arg))
+
+
+def one_sided_value(arg: Expr, x: Symbol, x0: Expr, cdir: Expr) -> Expr:
+    """The value ``x0`` of ``arg`` at ``x = 0`` found by substitution,
+    replaced by the constant leading term of ``arg`` from the side
+    ``cdir`` when ``arg`` has a function which may jump there (the
+    substitution gives the value at the point, not the one-sided limit:
+    ``acot(x)`` is ``pi/2`` at 0 and tends to ``-pi/2`` from the left,
+    ``floor(x)`` is 0 and tends to ``-1``; ``sin(acot(x))`` at 0 from the
+    left was 1, SymPy has the same for ``exp`` and ``gamma``)."""
+    from sympy_extras.core.accumbounds import AccumBounds
+    if not (x0.has(AccumBounds) or _may_jump(arg, x)):
+        return x0
+    try:
+        leading = arg.as_leading_term(x, cdir=cdir)
+    except (NotImplementedError, PoleError, ValueError):
+        return x0
+    if not leading.has(x) and leading.is_finite is True:
+        return leading
+    c, e = leading.as_coeff_exponent(x)
+    if not c.has(x) and e.is_positive is True:
+        # (a vanishing argument: atan(cos(atan(x))) at oo was AccumBounds(0, pi/4), the bounds of cos at
+        # AccumBounds(-pi/2, pi/2))
+        return Integer(0)
     return x0
 
 
@@ -379,7 +422,7 @@ def _is_number(e: Expr, value: int) -> bool:
 def asin_acos_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: Expr, is_acos: bool) -> Expr:
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if not is_acos and x0.is_zero is True:
@@ -458,7 +501,7 @@ def atan_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if x0.is_zero is True:
@@ -514,7 +557,7 @@ def acot_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if isinstance(x0, ComplexInfinity):
@@ -654,7 +697,7 @@ def acsc_taylor_term(n: int, x: Expr) -> Expr:
 def asec_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if _is_number(x0, 1):
@@ -704,7 +747,7 @@ def asec_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], cdi
 def acsc_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, NaN):
         return node._rebuilt([arg.as_leading_term(x)])
     if x0 in (Integer(-1), Integer(1), Integer(0)):
@@ -826,7 +869,7 @@ def asinh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if x0.is_zero is True:
         return arg.as_leading_term(x)
     if isinstance(x0, NaN):
@@ -876,7 +919,7 @@ def acosh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if _is_number(x0, 1):
         # acosh(1 + u) = sqrt(2*u) + ... (the logarithmic form does not
         # always have a leading term: acosh(sin(x)/x))
@@ -924,7 +967,7 @@ def atanh_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if x0.is_zero is True:
         return arg.as_leading_term(x)
     if isinstance(x0, NaN):
@@ -974,7 +1017,7 @@ def acoth_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if isinstance(x0, ComplexInfinity):
         return (Integer(1) / arg).as_leading_term(x)
     if isinstance(x0, NaN):
@@ -1024,7 +1067,7 @@ def asech_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if _is_number(x0, 1):
         # asech(1 - u) = acosh(1 + u + ...) = sqrt(2*u) + ...
         return _sqrt(Integer(2)) * _sqrt((Integer(1) - arg).as_leading_term(x))
@@ -1073,7 +1116,7 @@ def acsch_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir:
     from sympy_extras.core.numbers import I
     from sympy_extras.functions.elementary.complexes import im, re
     arg = node.args[0]
-    x0 = _value_at_zero(arg, x)
+    x0 = _value_at_zero(arg, x, cdir)
     if x0 in (-I, I, Integer(0)):
         return _log_lt(node, x, logx, cdir, False)
     if isinstance(x0, NaN):

@@ -320,7 +320,9 @@ class Exp(DefinedFunction):
         from sympy_extras.core.coreerrors import PoleError
         from sympy_extras.core.accumbounds import AccumBounds
         from sympy_extras.functions.elementary.complexes import re
-        arg = self.args[0].cancel().as_leading_term(x, logx=logx)
+        # (the leading term of the argument from the side cdir: exp(acot(x)) and exp(floor(x)) at 0 from the
+        # left were exp(pi/2) and 1, the leading terms of acot(x) and floor(x) from the right; SymPy has the same)
+        arg = self.args[0].cancel().as_leading_term(x, logx=logx, cdir=cdir)
         arg0 = arg.subs(x, Integer(0))
         if isinstance(arg, NaN):
             return nan
@@ -577,8 +579,11 @@ class Log(DefinedFunction):
                 nn = found
         _, d = coeff_exp(p)
         logx_ = log(x) if logx is None else logx
+        # (a leading coefficient with t in logarithms, 1 + 1/log(t) for log(1 + 1/log(x)), is written in x: the
+        # dummy t was left in the series)
+        a_x = a.subs(t, mul(x, pow(cdir, Integer(-1)))) if a.has(t) else a
         if d.is_positive is not True:
-            res = add(log(a), mul(Integer(-1), b, log(cdir)), mul(b, logx_))
+            res = add(log(a_x), mul(Integer(-1), b, log(cdir)), mul(b, logx_))
             expr = _expand_logs(self, True, True, False)
             if not a.could_extract_minus_sign() and logx_.could_extract_minus_sign():
                 _res = _expand_logs(res.subs(mul(Integer(-1), logx_), mul(Integer(-1), log(x))), True, True, False)
@@ -613,7 +618,7 @@ class Log(DefinedFunction):
                 terms[ex] = add(terms.get(ex, Integer(0)), mul(coeff, pk[ex]))
             pk = product(pk, pterms)
             kk += 1
-        res = add(log(a), mul(Integer(-1), b, log(cdir)), mul(b, logx_))
+        res = add(log(a_x), mul(Integer(-1), b, log(cdir)), mul(b, logx_))
         for ex in terms:
             res = add(res, mul(terms[ex].cancel(), pow(t, ex)))
         if a.is_negative is True and im(z) != Integer(0):

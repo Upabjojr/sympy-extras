@@ -1619,6 +1619,11 @@ class Expr(Basic):
             if isinstance(oe, _Symbol):
                 return Integer(1)
             if isinstance(oe, Pow):
+                from sympy_extras.functions.elementary.exponential import Log
+                if isinstance(oe.base, Log):
+                    # (a power of log(x) is of order x**0: O(1/log(x)) was of order -1, in SymPy too, and the
+                    # Taylor terms of atan(1/log(x)) stopped at the first, 0)
+                    return Integer(0)
                 return oe.exp
             if isinstance(oe, Mul):  # x**n*log(x)**n or x**n/log(x)**n
                 for oi in oe.args:

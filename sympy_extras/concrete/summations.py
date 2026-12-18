@@ -210,6 +210,11 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     return None
 
 
+def _infinite_part(e: Expr) -> bool:
+    """Whether ``e`` has an infinity."""
+    return e.has(Infinity, NegativeInfinity, ComplexInfinity)
+
+
 # PORTED FROM SYMPY: sympy/concrete/summations.py:eval_sum_direct
 def eval_sum_direct(expr: Expr, limits: Limits) -> Optional[Expr]:
     """A definite sum term by term (the factors and terms free of the
@@ -318,7 +323,11 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
             rsum = eval_sum_symbolic(R, (i, a, b))
             if lsum is not None and rsum is not None:
                 r = lsum + rsum
-                if not isinstance(r, NaN):
+                # (two divergent parts whose infinities do not cancel by numbers: the partial fractions of a
+                # convergent sum, A/(n + 1) - A/(n + 5/2) with a symbolic A, were summed to oo*(10/9 - 4*a/9)
+                # + oo*(8*a/9 - 20/9) + ...; SymPy has the same)
+                if not isinstance(r, NaN) and not (_infinite_part(lsum) and _infinite_part(rsum)
+                                                   and not isinstance(r, (Infinity, NegativeInfinity, ComplexInfinity))):
                     return r
     nw = Wild('n')
     result = f.match(i**nw)

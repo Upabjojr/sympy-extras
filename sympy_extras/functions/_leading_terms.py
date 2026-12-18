@@ -56,6 +56,15 @@ def _limit_dir(arg: Expr, x: Symbol, negative: bool) -> Expr:
     return limit(arg, x, Integer(0), '-' if negative else '+')
 
 
+def _at_zero(arg: Expr, x: Symbol, cdir: Expr) -> Expr:
+    """The value of ``arg`` at ``x = 0``, from the side ``cdir`` where
+    ``arg`` may jump there (``acot(x)``, ``floor(x)``: the substitution
+    gave the value at the point, ``gamma(acot(x))`` at 0 from the left was
+    ``gamma(pi/2)``, in SymPy too)."""
+    from sympy_extras.functions.elementary._series import one_sided_value
+    return one_sided_value(arg, x, _e(arg.subs(x, Integer(0))), cdir)
+
+
 def _log_term(arg: Expr, x: Symbol, logx: Optional[Expr]) -> Expr:
     """``log(c) + e*log(x) + EulerGamma`` for the leading term ``c*x**e``."""
     from sympy_extras.functions.elementary.exponential import log
@@ -74,7 +83,7 @@ def _lambertw(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.polys.polytools import cancel
     if len(f.args) == 1:
         arg = _arg(f)
-        arg0 = cancel(_e(arg.subs(x, Integer(0))))
+        arg0 = cancel(_at_zero(arg, x, cdir))
         if arg0.is_zero is not True:
             return _same(f, arg0)
         return arg.as_leading_term(x)
@@ -85,7 +94,7 @@ def _lambertw(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/functions/combinatorial/factorials.py:factorial._eval_as_leading_term
 def _factorial(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.coreerrors import PoleError
-    arg = _arg(f).as_leading_term(x)
+    arg = _arg(f).as_leading_term(x, cdir=cdir)
     arg0 = _e(arg.subs(x, Integer(0)))
     if arg0.is_zero is True:
         return Integer(1)
@@ -110,7 +119,7 @@ def _binomial(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 def _gamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.coreerrors import PoleError
     arg = _arg(f)
-    x0 = _e(arg.subs(x, Integer(0)))
+    x0 = _at_zero(arg, x, cdir)
     if x0.is_integer is True and x0.is_nonpositive is True:
         n = -x0
         res = Integer(-1)**n / _same(f, n + 1)
@@ -125,7 +134,7 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.order import Order, order
     from sympy_extras.functions.combinatorial.factorials import factorial
     from sympy_extras.functions.elementary.exponential import log
-    n, z = [a.as_leading_term(x) for a in f.args if isinstance(a, Expr)]
+    n, z = [a.as_leading_term(x, cdir=cdir) for a in f.args if isinstance(a, Expr)]
     o = order(z, x)
     assert isinstance(o, Order)
     if n == 0 and o.contains(1 / x):
@@ -139,7 +148,7 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         if c.is_positive is True and ex == n_o:
             return log(c) + n_o * lx
         return n_o * lx
-    at = _e(_arg(f, 1).subs(x, Integer(0)))
+    at = _at_zero(_arg(f, 1), x, cdir)
     if isinstance(n, Integer) and n >= 0 and isinstance(at, Integer) and at <= 0:
         # not SymPy's, which has the value zoo at the poles -1, -2, ... (the limit of gamma(2*x - 1)/digamma(x
         # - 2) at 0 was 0, it is -1/2; digamma(x) had none): the leading term of the pole
@@ -150,13 +159,13 @@ def _polygamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:digamma._eval_as_leading_term
 def _digamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.special.gamma_functions import polygamma
-    return polygamma(Integer(0), _arg(f)).as_leading_term(x)
+    return polygamma(Integer(0), _arg(f)).as_leading_term(x, cdir=cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/gamma_functions.py:trigamma._eval_as_leading_term
 def _trigamma(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.functions.special.gamma_functions import polygamma
-    return polygamma(Integer(1), _arg(f)).as_leading_term(x)
+    return polygamma(Integer(1), _arg(f)).as_leading_term(x, cdir=cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:zeta._eval_as_leading_term
@@ -172,7 +181,7 @@ def _zeta(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         raise NotImplementedError
     from sympy_extras.core.function import DefinedFunction
     assert isinstance(f, DefinedFunction)
-    return _generic_leading_term(f, x, logx)
+    return _generic_leading_term(f, x, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:erf._eval_as_leading_term
@@ -249,7 +258,7 @@ def _ei(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
             return term - ex * I * pi
         return term - (I * pi if _re_negative(direction) else Integer(0))
     assert isinstance(f, DefinedFunction)
-    return _generic_leading_term(f, x, logx)
+    return _generic_leading_term(f, x, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Si._eval_as_leading_term and Shi._eval_as_leading_term
@@ -271,7 +280,7 @@ def _si(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
 
 
 def _shi(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
-    return _odd_integral(f, x, logx, cdir, _arg(f).as_leading_term(x))
+    return _odd_integral(f, x, logx, cdir, _lead(_arg(f), x, logx, cdir))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Ci._eval_as_leading_term and Chi._eval_as_leading_term
@@ -336,7 +345,7 @@ def _abs(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         # no power of x (a logarithm) or no leading term at all (an
         # oscillating argument, bounds): SymPy's rule of functions
         assert isinstance(f, DefinedFunction)
-        return _generic_leading_term(f, x, logx)
+        return _generic_leading_term(f, x, logx, cdir)
     return _e(abs_(_e(lead.subs(x, d * t))).subs(t, x / d))
 
 
@@ -346,6 +355,10 @@ def _round(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, up: bool) -> Ex
     arg = _arg(f)
     arg0 = _e(arg.subs(x, Integer(0)))
     r = _e(f.subs(x, Integer(0)))
+    one_sided = _at_zero(arg, x, cdir)
+    if one_sided != arg0 and not isinstance(arg0, (NaN, AccumBounds)):
+        # (floor(acot(x)) at 0 from the left was floor(pi/2) = 1)
+        arg0, r = one_sided, _same(f, one_sided)
     if isinstance(arg0, (NaN, AccumBounds)):
         arg0 = _limit_dir(arg, x, _re_negative(cdir))
         r = _same(f, arg0)
@@ -368,6 +381,10 @@ def _frac(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     arg = _arg(f)
     arg0 = _e(arg.subs(x, Integer(0)))
     r = _e(f.subs(x, Integer(0)))
+    one_sided = _at_zero(arg, x, cdir)
+    if one_sided != arg0 and not isinstance(arg0, (NaN, AccumBounds)):
+        # (frac(acot(x)) at 0 from the left was frac(pi/2))
+        arg0, r = one_sided, frac(one_sided)
     if arg0.is_finite is True:
         if r.is_zero is True:
             # (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
@@ -396,10 +413,10 @@ def _bessel_parts(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr, Expr, Expr, 
     return nu, z, lead, c, ex
 
 
-def _generic(f: Expr, x: Symbol, logx: Optional[Expr]) -> Expr:
+def _generic(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     from sympy_extras.core.function import DefinedFunction, _generic_leading_term
     assert isinstance(f, DefinedFunction)
-    return _generic_leading_term(f, x, logx)
+    return _generic_leading_term(f, x, logx, cdir)
 
 
 def _large_positive(c: Expr, ex: Expr, cdir: Expr) -> bool:
@@ -427,7 +444,7 @@ def _bessel_ji(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, modified: b
                 return exp(z) / sqrt(2 * pi * z)
             return sqrt(2) * cos(z - pi * (2 * nu + 1) / 4) / sqrt(pi * z)
         return f
-    return _generic(f, x, logx)
+    return _generic(f, x, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:bessely._eval_as_leading_term
@@ -461,7 +478,7 @@ def _bessel_y(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
             return (sqrt(2) * (-sin(pi * nu / 2 - z + pi / 4) + 3 * cos(pi * nu / 2 - z + pi / 4) / (8 * z))
                     * sqrt(1 / z) / sqrt(pi))
         return f
-    return _generic(f, x, logx)
+    return _generic(f, x, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:besselk._eval_as_leading_term

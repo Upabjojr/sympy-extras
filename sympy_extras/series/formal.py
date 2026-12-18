@@ -1101,7 +1101,9 @@ class Coeff(DefinedFunction):
                 return _ZERO
             if int(n) == 0:
                 return _constant_term(p, x)
-            return p.coeff(x, int(n))
+            # (of the expanded polynomial: the coefficients of (x + 1/3)*(x + 1) were 0, and its formal power
+            # series 1/3 + O(x**6); SymPy has the same, with 0 for the constant term too)
+            return expand(p).coeff(x, int(n))
         return None
 
 
