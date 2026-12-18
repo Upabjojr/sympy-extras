@@ -45,7 +45,7 @@ from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Co
 from sympy_extras.sets.sets import Contains, Reals, Set
 
 from .context import global_assumptions
-from .facts import Facts, _predicate_of_atom, element, normalize, to_polynomial, to_predicates
+from .facts import Facts, _predicate_of_atom, _real_variables, element, normalize, to_polynomial, to_predicates
 from .quantifiers import Prefix, Quantifier
 
 __all__ = ['ask', 'Assumptions', 'Truth']
@@ -161,6 +161,24 @@ def _predicate_ask(predicate: Boolean, facts: Facts) -> Truth:
 
 
 def _evaluate_atom(atom: Boolean, facts: Facts) -> Truth:
+    value = _decide_atom(atom, facts)
+    if value is True and isinstance(atom, (Gt, Lt, Ge, Le)) and not _real_sides(atom, facts):
+        # an inequality holds only between real numbers: x <= x + 5 was True
+        # for a complex x, through its difference -5
+        return None
+    return value
+
+
+def _real_sides(atom: Relational, facts: Facts) -> bool:
+    """Whether the sides of an inequality are known to be real: its
+    variables (outside ``Abs``, ``re``, ``im``, ...) are, or the sides are
+    by their structure."""
+    if all(s in facts.real or s.is_real for s in _real_variables(atom)):
+        return True
+    return all(_realness(side, facts) is True for side in (atom.lhs, atom.rhs))
+
+
+def _decide_atom(atom: Boolean, facts: Facts) -> Truth:
     if isinstance(atom, BooleanAtom):
         return isinstance(atom, BooleanTrue)
     if isinstance(atom, (Gt, Lt, Ge, Le)):
@@ -623,6 +641,12 @@ def _evaluate(formula: Boolean, facts: Facts) -> Truth:
             value = _cad_ask(formula, facts)
         if value is None:
             value = _bounded_cad_ask(formula, facts)
+        if value is True and not all(_real_sides(atom, facts) for atom in formula.atoms(Gt, Lt, Ge, Le)
+                                     if isinstance(atom, Relational)):
+            # the methods on the whole formula decide its inequalities
+            # through their differences, which may be real when the sides
+            # are not
+            return None
         return value
     return _evaluate_atom(formula, facts)
 

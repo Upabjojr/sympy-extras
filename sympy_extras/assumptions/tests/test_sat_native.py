@@ -3,7 +3,7 @@ core, checked against hand computations (the SymPy face is tested in
 test_sat.py)."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, Integer, Ne, Q, Rational, Symbol, oo
+from sympy_extras.core import Eq, Expr, Integer, Ne, Q, Rational, Symbol, oo
 from sympy_extras.core.logic import BooleanTrue, Implies, and_, or_
 from sympy_extras.functions import sin
 from sympy_extras.sets import FiniteSet, Integers, Interval, Naturals, Reals, Union
@@ -95,3 +95,39 @@ def test_floor_and_compare_of_real_algebraic_numbers() -> None:
     # not a real algebraic number of these forms
     raises(ValueError, lambda: _floor(sin(Integer(1))))
     raises(ValueError, lambda: _compare(IndexedRoot(x**2 + 1, x, 0), Integer(0)))
+
+
+def _values(m: object, *symbols: Symbol) -> list[Expr]:
+    """The values of a model at the symbols, checked to be expressions."""
+    assert isinstance(m, dict)
+    values = [m[s] for s in symbols]
+    assert all(isinstance(v, Expr) for v in values)
+    return [v for v in values if isinstance(v, Expr)]
+
+
+def test_a_model_satisfies_the_predicates_and_the_assumptions() -> None:
+    from sympy_extras.functions import atan, exp
+    from sympy_extras.core import sqrt
+    # the witness came from the polynomial literals alone: satisfiable(Q.even(x) & (x > 0)) was {x: 1} and
+    # satisfiable(Q.even(y) & (y <= z), z > -2, domain=Integers) was {y: -3, z: 0}
+    m = satisfiable(and_(Q.even(x), x > 0))
+    assert m is None or _values(m, x) == [Integer(2)]
+    vy, vz = _values(satisfiable(and_(Q.even(y), y <= z), z > -2, domain=Integers), y, z)
+    assert vy.is_even and isinstance(and_(vy <= vz, vz > -2), BooleanTrue)
+    [vx] = _values(satisfiable(and_((4 + x)**2 >= 4, Q.even(x)), domain=Reals), x)
+    assert vx.is_even and isinstance((4 + vx)**2 >= 4, BooleanTrue)
+    vx, vy = _values(satisfiable(and_(Q.even(x), Q.odd(y), x + y > 3, x < y)), x, y)
+    assert vx.is_even and vy.is_odd and isinstance(and_(vx + vy > 3, vx < vy), BooleanTrue)
+    m = satisfiable(and_(Q.even(x), x > 0, x < 2))
+    assert m is None or m is False
+    # consistent predicates of compound arguments do not make a model: the assumption atan(sin(z)) < -2 has no
+    # solution, Q.positive(atan(z)) & Q.negative(z) neither; both were the model {}
+    assert satisfiable(Q.nonnegative(atan(z)), atan(sin(z)) < -2, domain=Reals) is None
+    assert satisfiable(and_(Q.positive(atan(z)), Q.negative(z))) is None
+    # a model of the polynomial part must satisfy the assumptions it leaves out
+    m = satisfiable(y**2 + z**2 < 10, sqrt(z) - exp(y) >= 5, domain=Integers)
+    if m is not None:
+        vy, vz = _values(m, y, z)
+        assert isinstance(sqrt(vz) - exp(vy) >= 5, BooleanTrue)
+    # a predicate of a variable the witness does not fix is left to the consistency of the predicates
+    assert satisfiable(Q.even(x)) == {}

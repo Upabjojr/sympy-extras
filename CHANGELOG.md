@@ -862,6 +862,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- **Assumptions: wrong definite answers found by a random numerical
+  audit** (random expressions and contexts checked against mpmath at
+  sample points consistent with the assumptions):
+  - `tan(pi*a)`, `cot`, `sec` and `csc` of a rational multiple of `pi`
+    with a symbolic coefficient were algebraic, hence finite (SymPy's rule),
+    while `tan(pi*a)` is `zoo` at `a = -5/2`: they are algebraic only when
+    the coefficient is known to avoid the poles (`is_finite` is `None`).
+  - `binomial(n, k)` with integer `n` and odd `k` was negative whatever the
+    sign of `n` (SymPy's rule): `binomial(i2 - i, 3)` for negative integers
+    `i`, `i2` is `binomial(1, 3) = 0` at `i = -4`, `i2 = -3`. It is
+    negative only for a negative `n` and a nonnegative odd `k`.
+  - `assumptions.sat.satisfiable` returned models which do not satisfy the
+    formula: the witness came from the polynomial literals alone, the
+    predicates (`Q.even(x)`) and the non-polynomial assumptions only checked
+    for consistency, so `satisfiable(Q.even(x) & (x > 0))` was `{x: 1}`,
+    `satisfiable(Q.positive(atan(z)) & Q.negative(z))` was `{}`. A model is
+    now checked on every literal and assumption the polynomial part leaves
+    out (a predicate of a variable the witness does not fix is still left
+    to the consistency of the predicates); integer predicates of a variable
+    make the search integer; otherwise the answer is `None`.
+  - `assumptions.ask.ask` answered `True` for an inequality whose sides are
+    not known to be real when their difference is a number (`x <= x + 5`
+    for a complex `x`, also inside a conjunction): such an answer now needs
+    real sides, otherwise it is `None`.
+
 - `solvers.recurr.rsolve_linear`, `rsolve_dalembertian`: **no wrong values
   at the parameters which make a rising factorial in a sum vanish**: the
   solution of `(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n` was
