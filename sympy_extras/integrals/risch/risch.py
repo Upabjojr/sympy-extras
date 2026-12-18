@@ -2635,7 +2635,7 @@ def integrate_hyperexponential(a: TowerPoly, d: TowerPoly, DE: DifferentialExten
     qexpr = _subs(qexpr, s)
     qds = _subs(qd_expr, s)
     if (conds == 'piecewise' and DE.x not in qds.free_symbols and
-            qds.is_zero is not False):
+            qds.is_zero is not False and _exponent_vanishes(qds, _subs(_dtt(DE).as_expr(), s))):
         # We have to be careful if the exponent is S.Zero!
 
         # XXX: Does qd = 0 always necessarily correspond to the exponential
@@ -2654,6 +2654,36 @@ def integrate_hyperexponential(a: TowerPoly, d: TowerPoly, DE: DifferentialExten
     else:
         i = i0.as_expr()
     return (ret, i, b)
+
+
+def _dtt(DE: DifferentialExtension) -> RationalFunction:
+    """``Dt/t`` for the hyperexponential monomial ``t``, in the field below."""
+    return DE.d.exquo(TowerPoly.monomial(DE.t, 1)).as_element()
+
+
+def _exponent_vanishes(qds: Expr, dtt: Expr) -> bool:
+    """Whether ``Dt/t`` vanishes wherever the denominator ``qds`` of the
+    terms of :func:`integrate_hyperexponential` does: each irreducible
+    factor of ``qds`` divides the numerator of ``Dt/t``. Only then is the
+    exponential ``t`` (a constant) taken for ``1`` where ``qds`` is zero
+    (``exp(a*x)`` at ``a = 0``); a denominator which vanishes for another
+    reason (``exp(x)*exp(-a*x)``, ``t = exp(-a*x)`` over ``exp(x)``, with
+    the denominator ``a - 1``, where ``t = exp(-x)``) gets no case here
+    (the bug: the case ``exp(x)`` at ``a = 1``, where the antiderivative is
+    ``x``)."""
+    from sympy_extras.polys.polytools import cancel, factor_list
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, _ = fraction(cancel(dtt))
+    if numerator == 0:
+        return True
+    _, factors = factor_list(qds)
+    for f, _ in factors:
+        if not f.free_symbols:
+            continue
+        _, d = fraction(cancel(numerator/f))
+        if d.free_symbols:
+            return False
+    return True
 
 
 def _laurent_expr(terms: list[tuple[int, RationalFunction]], t: Expr) -> tuple[Expr, Expr]:

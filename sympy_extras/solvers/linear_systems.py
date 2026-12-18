@@ -68,6 +68,20 @@ b` are quotients of determinants (Cramer's rule) and `\\det \\Phi` is taken
 from Liouville's formula `\\det \\Phi = C \\exp \\int \\operatorname{tr} A`
 when it matches. A rational particular solution is looked for first.
 
+**Parameters.** The fundamental matrix and the particular solution found
+for generic values of the parameters of ``A`` and ``b`` may be undefined
+at isolated values of them, or the fundamental matrix singular there: for
+``A = [[a, 1], [0, 0]]`` the cyclic vector ``(1, 0)`` gives ``u'' - a u'
+= 0``, whose solutions ``1`` and ``exp(a x)`` meet at ``a = 0``, and the
+fundamental matrix ``[[1, exp(a x)], [-a, 0]]`` is singular there. Such
+values get ``Piecewise`` cases (the zeros of the denominators and of the
+determinant of the fundamental matrix, found as for the scalar equations,
+:mod:`sympy_extras.solvers._special_values`): the system is solved again
+at the value and the solutions there are checked by substitution, the
+fundamental matrix by a sample value of its determinant. A value which is
+not a point of one parameter solved for (a zero of ``a*b - 1``) gets no
+case.
+
 SymPy's ``dsolve`` solves linear systems with constant coefficients,
 systems whose coefficient matrix commutes with its antiderivative, and a
 few special types of two and three equations; it has no algorithm for
@@ -133,6 +147,7 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Function, count_ops, expand
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import ExpPolar, exp
@@ -820,11 +835,12 @@ def _is_constant(A: Rows, x: Symbol) -> bool:
 
 def _exponential_columns(A: Rows, x: Symbol) -> Rows:
     """The columns of ``exp(A x)`` for a constant matrix (Putzer's
-    algorithm), none when its eigenvalues are not found."""
-    from .dae import matrix_exponential
+    algorithm), none when its eigenvalues are not found; for generic values
+    of the parameters (the cases are those of :func:`_parameter_cases`)."""
+    from .dae import _putzer
     n = len(A)
     try:
-        Phi = matrix_exponential(_matrix(A), x)
+        Phi = _putzer(_matrix(A), x)
     except NotImplementedError:
         return []
     return [[Phi[i, j] for i in range(n)] for j in range(n)]
@@ -837,7 +853,7 @@ def _commuting_columns(A: Rows, x: Symbol) -> Rows:
     not of that form, the antiderivative or the eigenvalues of ``M`` are
     not found."""
     from sympy_extras.integrals.indefinite import closed_antiderivative
-    from .dae import matrix_exponential
+    from .dae import _putzer
     from .linear_ode import _normal
     n = len(A)
     pivots = [e for row in A for e in row if e != _ZERO]
@@ -852,7 +868,7 @@ def _commuting_columns(A: Rows, x: Symbol) -> Rows:
         return []
     s = Dummy('s')
     try:
-        Phi = matrix_exponential(_matrix(M), s)
+        Phi = _putzer(_matrix(M), s)
     except NotImplementedError:
         return []
     columns: Rows = []
@@ -868,6 +884,45 @@ def _replaced_value(e: Expr, s: Symbol, value: Expr) -> Expr:
     if not isinstance(replaced, Expr):
         raise TypeError("%s is not an expression" % (replaced,))
     return replaced
+
+
+def _needed(cases: list[tuple[Expr, Boolean]]) -> list[tuple[Expr, Boolean]]:
+    """The cases of one entry without those whose point the following
+    cases give the same value (the entry of a fundamental matrix which is
+    defined at the point of a case which another entry needs)."""
+    from sympy_extras._special_values import condition_point
+    kept: list[tuple[Expr, Boolean]] = []
+    for value, condition in reversed(cases):
+        point = condition_point(condition)
+        if point and kept and _taken(kept, {s: v for s, v in point.items()}) == value:
+            continue
+        kept.insert(0, (value, condition))
+    return kept
+
+
+def _taken(cases: list[tuple[Expr, Boolean]], rule: dict[Basic, Basic]) -> Optional[Expr]:
+    """The value of the first of the ``cases`` which holds at the point
+    ``rule``, ``None`` when a condition is not decided there."""
+    for value, holds in cases:
+        there = holds._xreplace_evaluated(rule)
+        if isinstance(there, BooleanFalse):
+            continue
+        if isinstance(there, BooleanTrue):
+            return _replaced_expr(value, rule)
+        return None
+    return None
+
+
+def _replaced_expr(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    """``e`` with ``rule`` substituted and evaluated."""
+    replaced = e._xreplace_evaluated(rule)
+    if not isinstance(replaced, Expr):
+        raise TypeError("%s is not an expression" % (replaced,))
+    return replaced
+
+
+def _replaced_matrix(M: ExprMatrix, rule: dict[Basic, Basic]) -> ExprMatrix:
+    return M.applyfunc(lambda e: _replaced_expr(e, rule))
 
 
 def _liouville(A: Rows, determinant_: Expr, x: Symbol) -> Expr:
@@ -1016,6 +1071,15 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
     >>> S.complete
     True
     """
+    return _dsolve_system(A, x, b, True, True)
+
+
+def _dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix], fundamental_cases: bool,
+                   particular_cases: bool) -> LinearSystemSolution:
+    """:func:`dsolve_system`, with the cases of the parameters of the
+    fundamental matrix and of the particular solution when asked (the
+    system solved again at a point needs only those of the part which
+    was undefined there)."""
     rows = _entries(A, x)
     n = len(rows)
     vector: Optional[list[Expr]] = None
@@ -1024,8 +1088,18 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
         if all(e == _ZERO for e in vector):
             vector = None
     R = _reduction(rows, x)
-    scalar = _solve_operator(R.operator, Function('y')(x), True, True)
-    columns = [R.to_system(u) for u in scalar]
+    columns: list[ExprMatrix] = []
+    if _is_constant(rows, x) and R.vector.has(x):
+        # a constant matrix without a constant cyclic vector (its minimal
+        # polynomial a proper factor of the characteristic one, as for
+        # [[0, 1, 1], [0, b, 0], [0, 0, b]]): the scalar equation of a
+        # polynomial vector has rational coefficients, slow to solve, and
+        # its solutions mapped back carry spurious denominators (3*b - 8);
+        # the exponential is direct
+        columns = [ExprMatrix.column(c) for c in _exponential_columns(rows, x)]
+    if len(columns) < n:
+        scalar = _solve_operator(R.operator, Function('y')(x), True, True)
+        columns = [R.to_system(u) for u in scalar]
     if len(columns) < n:
         found = _exponential_columns(rows, x) if _is_constant(rows, x) else []
         if len(found) < n:
@@ -1044,7 +1118,98 @@ def dsolve_system(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix] = None) -> L
         else:
             particular = None
     complete: Truth = True if len(columns) == n and particular is not None else None
+    if complete is True and particular is not None:
+        fundamental, particular = _parameter_cases(A, x, b, fundamental, particular, fundamental_cases,
+                                                   particular_cases)
     return LinearSystemSolution(fundamental, particular, complete, R)
+
+
+def _parameters(A: ExprMatrix, b: Optional[ExprMatrix], x: Symbol) -> list[Symbol]:
+    found: set[Symbol] = set()
+    for e in list(A.entries) + (list(b.entries) if b is not None else []):
+        found |= {s for s in e.free_symbols if isinstance(s, Symbol) and s != x}
+    return sorted(found, key=lambda s: s.name)
+
+
+def _parameter_cases(A: ExprMatrix, x: Symbol, b: Optional[ExprMatrix], fundamental: ExprMatrix,
+                     particular: ExprMatrix, fundamental_cases: bool, particular_cases: bool
+                     ) -> tuple[ExprMatrix, ExprMatrix]:
+    """The fundamental matrix and the particular solution with a case for
+    each isolated value of the parameters of the system at which they are
+    undefined, or the fundamental matrix singular (two solutions of the
+    scalar equation of the cyclic vector, ``1`` and ``exp(a*x)``, become
+    one at ``a = 0``, or the cyclic vector is no longer cyclic): the
+    system is solved again at the point, and its solutions there are
+    checked (each column, or the particular solution, substituted into the
+    system, the fundamental matrix nonsingular at a sample point). The
+    fundamental matrix and the particular solution get their cases in
+    turn, each within its own budget (the particular solution at a point
+    costs a variation of constants)."""
+    from ._special_values import (_function_cases, _generic, defined_equation, nonsingular_at_samples,
+                                  solves_identically, vector_solution_cases)
+    n = fundamental.rows
+
+    def at(point: dict[Symbol, Expr]) -> tuple[ExprMatrix, Optional[ExprMatrix]]:
+        rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+        return _replaced_matrix(A, rule), (_replaced_matrix(b, rule) if b is not None else None)
+
+    def defined(point: dict[Symbol, Expr]) -> bool:
+        A_at, b_at = at(point)
+        return all(defined_equation(e, x) for e in list(A_at.entries) + (list(b_at.entries) if b_at is not None else []))
+
+    def solves(A_at: ExprMatrix, Y: list[Expr], rhs: Optional[ExprMatrix]) -> bool:
+        for i in range(n):
+            residual = Y[i].diff(x) - _sum([A_at[i, k]*Y[k] for k in range(n)])
+            if rhs is not None:
+                residual = residual - rhs[i, 0]
+            if not solves_identically(residual, x):
+                return False
+        return True
+
+    constants: list[Symbol] = [Dummy('C%d' % (j + 1)) for j in range(n)]
+
+    def combination(F: ExprMatrix) -> list[Expr]:
+        return [_sum([constants[j]*F[i, j] for j in range(n)]) for i in range(n)]
+
+    def fundamental_at(point: dict[Symbol, Expr]) -> Optional[list[Expr]]:
+        A_at, _ = at(point)
+        S = _dsolve_system(A_at, x, None, True, False)
+        if S.complete is not True or S.fundamental.cols != n:
+            return None
+        F = S.fundamental.applyfunc(_generic)
+        rows = [list(F.row(i)) for i in range(n)]
+        if not all(solves(A_at, [rows[i][j] for i in range(n)], None) for j in range(n)):
+            return None
+        if not nonsingular_at_samples(rows, x):
+            return None
+        return combination(S.fundamental)
+
+    def particular_at(point: dict[Symbol, Expr]) -> Optional[list[Expr]]:
+        A_at, b_at = at(point)
+        S = _dsolve_system(A_at, x, b_at, False, True)
+        if S.complete is not True or S.particular is None:
+            return None
+        if not solves(A_at, [_generic(e) for e in S.particular.entries], b_at):
+            return None
+        return list(S.particular.entries)
+
+    F = fundamental
+    parameters = _parameters(A, None, x)
+    if fundamental_cases and parameters:
+        cases = vector_solution_cases(combination(fundamental), constants, parameters, x, fundamental_at, defined)
+        if len(cases) > 1:
+            F = ExprMatrix(n, n, [_function_cases(_needed([(components[i].diff(constants[j]), condition)
+                                                           for components, condition in cases]))
+                                  for i in range(n) for j in range(n)])
+    p = particular
+    parameters = _parameters(A, b, x)
+    if particular_cases and b is not None and parameters:
+        cases = vector_solution_cases(list(particular.entries), [], parameters, x, particular_at, defined)
+        if len(cases) > 1:
+            p = ExprMatrix.column([_function_cases(_needed([(components[i], condition)
+                                                            for components, condition in cases]))
+                                   for i in range(n)])
+    return F, p
 
 
 def dsolve_linear_system(A: ExprMatrix, x: Symbol) -> list[ExprMatrix]:

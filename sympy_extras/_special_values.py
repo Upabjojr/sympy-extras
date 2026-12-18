@@ -759,7 +759,31 @@ def undefined_at(e: Expr, point: Point) -> bool:
         return True
     if at.has(nan, zoo):
         return True
+    if any(_symbols(v) for v in point.values()) and _vanishing_denominator(e, point):
+        return True
     return _infinite(at) and not _infinite(e)
+
+
+def _vanishing_denominator(e: Expr, point: Point) -> bool:
+    """Whether the base of a negative power in ``e``, or the argument of a
+    logarithm, vanishes identically at a point whose values are symbolic:
+    substituted it is not zero until expanded (the bug: the particular
+    solution ``a*exp(2*x)/(a**2 + a*b - 4*a - 2*b + 4)`` was taken for
+    defined at ``a = 2 - b``)."""
+    def vanishes(node: Basic) -> bool:
+        if _not_looked_into(node):
+            return False
+        base: Optional[Expr] = None
+        if isinstance(node, Pow) and node.exp.is_negative is True:
+            base = node.base
+        elif isinstance(node, Log):
+            base = _expr(node.args[0])
+        if base is not None and _symbols(base) & set(point):
+            if expand(_replaced(base, point)) == 0:
+                return True
+        return any(vanishes(argument) for argument in node.args)
+
+    return vanishes(e)
 
 
 def _branches(value: Expr) -> list[tuple[Expr, Boolean]]:
@@ -816,6 +840,25 @@ def _disjuncts(condition: Boolean) -> list[Boolean]:
     return [condition]
 
 
+def _contradictory(condition: Boolean) -> bool:
+    """Whether ``condition`` is a conjunction with two equations giving a
+    symbol different numbers (``Eq(b, -3/2) & Eq(b, 1)``)."""
+    parts = condition.args if isinstance(condition, And) else (condition,)
+    values: dict[Symbol, Expr] = {}
+    for part in parts:
+        if not isinstance(part, Eq):
+            continue
+        lhs, rhs = part.lhs, part.rhs
+        if isinstance(rhs, Symbol) and lhs.is_number:
+            lhs, rhs = rhs, lhs
+        if not (isinstance(lhs, Symbol) and rhs.is_number):
+            continue
+        if lhs in values and isinstance(eq(values[lhs], rhs), BooleanFalse):
+            return True
+        values[lhs] = rhs
+    return False
+
+
 def _flattened(special: Expr, point: Point) -> list[tuple[Expr, Boolean, int]]:
     """The value at the point as cases ``(value, condition, equations)``:
     the branches of a ``Piecewise`` under the point's equations and their
@@ -823,6 +866,10 @@ def _flattened(special: Expr, point: Point) -> list[tuple[Expr, Boolean, int]]:
     ``Eq(a, b)`` into ``Eq(a, 0) & Eq(b, 0)``."""
     cases: list[tuple[Expr, Boolean, int]] = []
     for e, condition in _branches(special):
+        if all(_contradictory(c) for c in _disjuncts(condition)):
+            # (a branch which never holds: piecewise_fold of the cases of
+            # two components, Eq(b, -3/2) & Eq(b, 1))
+            continue
         inners = [condition_point(c) for c in _disjuncts(condition)]
         found = [inner for inner in inners if inner is not None]
         if len(found) == len(inners):
@@ -890,11 +937,17 @@ def condition_point(condition: Boolean) -> Optional[Point]:
             return None
         lhs, rhs = part.lhs, part.rhs
         if isinstance(lhs, Symbol) and not rhs.has(lhs):
-            point[lhs] = rhs
+            symbol, value = lhs, rhs
         elif isinstance(rhs, Symbol) and not lhs.has(rhs):
-            point[rhs] = lhs
+            symbol, value = rhs, lhs
         else:
             return None
+        if symbol in point and point[symbol] != value:
+            # two values for one symbol (the bug: Eq(b, -3/2) & Eq(b, 1),
+            # which piecewise_fold makes of two Piecewise in b, was the
+            # point b = 1): no point, or one this does not solve for
+            return None
+        point[symbol] = value
     # the equations solved: Eq(a, b) & Eq(b, 0) is a = 0, b = 0
     for _ in range(len(point)):
         solved = point

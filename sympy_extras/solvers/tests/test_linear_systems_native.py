@@ -201,3 +201,115 @@ def test_scalar_equation_is_that_of_the_vector() -> None:
     for Y in rational_system_solutions(A, x):
         u = (R.vector*Y)[0, 0]
         assert cancel(R.operator(u)) == ZERO
+
+
+def _is_zero_matrix(M: ExprMatrix) -> bool:
+    return all(simplify(e) == 0 for e in M.entries)
+
+
+def test_dsolve_system_at_the_special_values_of_a_parameter() -> None:
+    # the bug: Y' = [[a, 1], [0, 0]] Y had the fundamental matrix
+    # [[1, exp(a*x)], [-a, 0]], singular at a = 0 (the solutions 1 and
+    # exp(a*x) of the scalar equation u'' - a*u' = 0 of the cyclic vector
+    # meet there), and the particular solution -exp(x)/(a - 1) of the
+    # right-hand side (exp(x), 0) was undefined at a = 1 (resonance)
+    from sympy_extras.core import Eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    A = E([[a, 1], [0, 0]])
+    S = dsolve_system(A, x)
+    assert S.complete is True
+    assert S.fundamental == E([[1, Piecewise((x, Eq(a, 0)), (exp(a*x), True))],
+                               [-a, Piecewise((1, Eq(a, 0)), (0, True))]])
+    for value in (0, 1, 2):
+        F = S.fundamental.subs(a, value)
+        assert simplify(determinant([list(F.row(i)) for i in range(2)])) != 0
+        assert _is_zero_matrix(F.diff(x) - A.subs(a, value)*F)
+    S = dsolve_system(A, x, ExprMatrix.column([exp(x), 0]))
+    assert S.particular is not None
+    assert S.particular[0, 0] == Piecewise((x*exp(x), Eq(a, 1)), (-exp(x)/(a - 1), True))
+    for value in (0, 1, 2):
+        p = S.particular.subs(a, value)
+        assert _is_zero_matrix(p.diff(x) - A.subs(a, value)*p - ExprMatrix.column([exp(x), 0]))
+    # two parameters: the case a = b
+    b = Symbol('b')
+    S = dsolve_system(E([[a, 1], [0, b]]), x)
+    F = S.fundamental.subs(a, b)
+    assert F == E([[exp(b*x), x*exp(b*x)], [0, exp(b*x)]])
+
+
+def test_dsolve_system_euler_system_where_two_exponents_meet() -> None:
+    # Y' = [[a/x, 1/x], [0, 0]] Y: the solutions x**a and log(x) meet at a = 0
+    A = E([[a/x, 1/x], [0, 0]])
+    S = dsolve_system(A, x)
+    assert S.complete is True
+    F = S.fundamental.subs(a, 0)
+    assert simplify(determinant([list(F.row(i)) for i in range(2)])) != 0
+    assert _is_zero_matrix(F.diff(x) - A.subs(a, 0)*F)
+
+
+def test_dsolve_system_two_parameters_where_two_eigenvalues_meet() -> None:
+    # found by the random audit: the eigenvalues -b and a meet at a = -b,
+    # which got no case (the budget spent on the points of the particular
+    # solution first), and the branch Eq(b, -3/2) & Eq(b, 1), which
+    # piecewise_fold made of the cases at a = -1, was read as b = 1
+    b = Symbol('b')
+    A = E([[-5*a + 4*b, 15*a - 10*b], [-2*a + 2*b, 6*a - 5*b]])
+    S = dsolve_system(A, x)
+    for point in ({a: -b}, {a: -b, b: Rational(1, 3)}, {a: Integer(0), b: Integer(0)}, {a: 2*b/3}):
+        F = S.fundamental.subs(list(point.items()))
+        Ap = A.subs(list(point.items()))
+        assert _is_zero_matrix(F.diff(x) - Ap*F)
+        W = determinant([list(F.row(i)) for i in range(2)])
+        assert simplify(W.subs([(b, Rational(1, 3)), (x, ONE)])) != 0
+
+
+def test_dsolve_system_derogatory_constant_matrix_with_parameters() -> None:
+    # found by the random audit: Y' = [[a, 1, 1], [0, a + b, 0], [0, 0, b]] Y
+    # + (0, 0, 1) had the particular solution 1/(a*b), -1/b without the case
+    # a = b = 0 (the system at a = 0, [[0, 1, 1], [0, b, 0], [0, 0, b]], has
+    # no constant cyclic vector, and the scalar equation of a polynomial one
+    # took the whole budget of the cases; the matrix exponential is now
+    # taken directly, with no spurious denominator 3*b - 8)
+    b = Symbol('b')
+    A = E([[a, 1, 1], [0, a + b, 0], [0, 0, b]])
+    r = ExprMatrix.column([0, 0, 1])
+    S = dsolve_system(A.subs(a, 0), x, r)
+    assert S.fundamental.subs(b, Rational(8, 3)) == E([[1, 3*exp(8*x/3)/8 - Rational(3, 8), 3*exp(8*x/3)/8 - Rational(3, 8)],
+                                                    [0, exp(8*x/3), 0], [0, 0, exp(8*x/3)]])
+    S = dsolve_system(A, x, r)
+    assert S.particular is not None
+    for point in ({a: Integer(0), b: Integer(0)}, {a: Integer(0)}, {b: Integer(0)}):
+        p = S.particular.subs(list(point.items()))
+        F = S.fundamental.subs(list(point.items()))
+        Ap = A.subs(list(point.items()))
+        assert _is_zero_matrix(p.diff(x) - Ap*p - r)
+        assert _is_zero_matrix(F.diff(x) - Ap*F)
+        W = determinant([list(F.row(i)) for i in range(3)])
+        assert simplify(W.subs([(a, Rational(1, 3)), (b, Rational(2, 7)), (x, ONE)])) != 0
+    assert S.particular.subs([(a, ZERO), (b, ZERO)]) == ExprMatrix.column([x**2/2, 0, x])
+
+
+def test_dsolve_system_resonance_on_a_line_of_two_parameters() -> None:
+    # found by the random audit: Y' = [[2*a + b, a], [-a - b, 0]] Y + (0,
+    # exp(2*x)) has the eigenvalues a and a + b, and the particular solution
+    # a*exp(2*x)/((a - 2)*(a + b - 2)) had no case at a = 2 - b (its
+    # denominator was not expanded there); and the variation of constants
+    # was given the fundamental matrix with the cases of the exponential,
+    # whose Piecewise it left unevaluated in an Integral
+    from sympy_extras.integrals.integral import Integral
+    b = Symbol('b')
+    A = E([[2*a + b, a], [-a - b, 0]])
+    r = ExprMatrix.column([0, exp(2*x)])
+    S = dsolve_system(A, x, r)
+    assert S.particular is not None
+    for point in ({a: 2 - b}, {a: Integer(1), b: Integer(1)}, {a: Integer(0), b: Integer(2)}):
+        p = S.particular.subs(list(point.items()))
+        assert not p.has(Integral)
+        assert _is_zero_matrix(p.diff(x) - A.subs(list(point.items()))*p - r)
+    A = E([[a, 0, 1], [0, a, 1], [0, 0, 1]])
+    r = ExprMatrix.column([0, 0, exp(-x)])
+    S = dsolve_system(A, x, r)
+    assert S.particular is not None and not S.particular.has(Integral)
+    for value in (-1, 1, 2):
+        p = S.particular.subs(a, value)
+        assert _is_zero_matrix(p.diff(x) - A.subs(a, value)*p - r)
