@@ -884,6 +884,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.linear_systems.dsolve_system`, `solvers.dae.dsolve_dae` and
+  `solvers.dae.matrix_exponential`: the isolated values of the parameters
+  where the generic answer is undefined or no longer general get
+  `Piecewise` cases, the problem solved again at the value and its
+  solution checked by substitution. `Y' = [[a, 1], [0, 0]] Y` had the
+  fundamental matrix `[[1, exp(a*x)], [-a, 0]]`, singular at `a = 0` (the
+  solutions `1` and `exp(a*x)` of the scalar equation of the cyclic
+  vector meet); it is now `[[1, Piecewise((x, Eq(a, 0)), (exp(a*x),
+  True))], [-a, Piecewise((1, Eq(a, 0)), (0, True))]]`, and the particular
+  solution `-exp(x)/(a - 1)` of the right-hand side `(exp(x), 0)` gets
+  `x*exp(x)` at `a = 1`. `matrix_exponential` (Putzer) gets the cases of
+  `matrices.functions.matrix_exp`. The cases of a system with two
+  parameters include the lines where two eigenvalues meet (`a = -b`);
+  a curve which is not one parameter solved with a numerical coefficient
+  (`4*a*b - 3*a + 2*b**2 - b = 0`) gets none, as for the scalar
+  equations. A constant matrix without a constant cyclic vector (its
+  minimal polynomial a proper factor of the characteristic one,
+  `[[0, 1, 1], [0, b, 0], [0, 0, b]]`) now gets its fundamental matrix
+  from the exponential directly: the scalar equation of a polynomial
+  cyclic vector was slow and its solutions carried spurious denominators
+  (`3*b - 8`).
+- `integrals.risch.risch_integrate`: `exp(x)*exp(-a*x)` had the case
+  `exp(x)` at `a = 1`, where the antiderivative is `x` (the exponential
+  `exp(-a*x)` over `exp(x)` was taken for `1` where the denominator
+  `a - 1` vanishes); the case is now made only where the exponent of the
+  monomial vanishes with the denominator (`exp(a*x)` at `a = 0`).
+  `dsolve_dae` took its wrong particular solution at `a = 1` for `y1' =
+  a*y1 + y2 + exp(x)`, `y2' = 0`.
+- `_special_values`: a branch whose condition gives one parameter two
+  values (`Eq(b, -3/2) & Eq(b, 1)`, made by `piecewise_fold` of two
+  components with cases in `b`) was read as the point `b = 1`, its value
+  then taken there; `condition_point` no longer gives a point for such a
+  condition, and the branch, which never holds, is dropped. A value
+  whose denominator vanishes at a point with symbolic values only once
+  expanded (`a*exp(2*x)/(a**2 + a*b - 4*a - 2*b + 4)` at `a = 2 - b`) is
+  now undefined there (`undefined_at`), so that the point gets its case.
 - `matrices.functions` (`matrix_exp`, `matrix_power` with a symbolic
   exponent, `matrix_function`; `ExprMatrix.exp` and `.power`): the
   isolated values of the symbols of the matrix where two eigenvalues meet

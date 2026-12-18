@@ -127,6 +127,44 @@ def test_nested_cases_are_flattened_the_most_specific_first() -> None:
     assert _value_at(single, {k: Rational(1, 2)}) == 2*exp(Rational(1, 2))
 
 
+def test_contradictory_branches_of_the_value_at_a_point() -> None:
+    # the bug: piecewise_fold of two Piecewise in b at the point a = 1 had
+    # the branch Eq(b, -3/2) & Eq(b, 1), which never holds and was read as
+    # the point b = 1 (its value then taken at b = 1 in place of the right
+    # one); and a symbol given two values by the equations of a condition
+    # is no point
+    assert condition_point(Eq(b, Rational(-3, 2)) & Eq(b, 1)) is None
+    assert condition_point(Eq(a, b) & Eq(a, 0)) is None
+    assert condition_point(Eq(b, 1) & Eq(a, b)) == {a: 1, b: 1}
+
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return piecewise((Integer(10), Eq(b, Rational(-3, 2)) & Eq(b, 1)), (Integer(20), Eq(b, 1)), (Integer(30), true))
+
+    value = with_special_values(1/(a - 1), [a, b], None, at_point)
+    assert isinstance(value, Piecewise)
+    assert [(pair.expr, pair.cond) for pair in value.args] == [
+        (20, Eq(a, 1) & Eq(b, 1)), (30, Eq(a, 1)), (1/(a - 1), true)]
+
+
+def test_undefined_at_a_point_with_symbolic_values() -> None:
+    # the bug: the particular solution a*exp(2*x)/(a**2 + a*b - 4*a - 2*b + 4)
+    # of a system was taken for defined at a = 2 - b, where its denominator
+    # (a - 2)*(a + b - 2) vanishes once expanded
+    x = Symbol('x')
+    value = a*exp(2*x)/(a**2 + a*b - 4*a - 2*b + 4)
+    assert undefined_at(value, {a: 2 - b})
+    assert undefined_at(log(a**2 - b**2), {a: b})
+    assert not undefined_at(value, {a: b})
+
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return Integer(7)
+
+    cases = with_special_values(value, [a, b], None, at_point)
+    assert isinstance(cases, Piecewise)
+    assert _value_at(cases, {a: 2 - b}) == 7 and _value_at(cases, {a: Integer(2)}) == 7
+    assert _value_at(cases, {a: b}) == value.subs(a, b)
+
+
 def test_problems_undefined_at_the_point() -> None:
     z, u = Symbol('z'), Symbol('u')
     zero_power = (a**(b*z)/z).subs(a, 0)

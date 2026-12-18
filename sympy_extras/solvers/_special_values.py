@@ -79,6 +79,7 @@ Piecewise((C1*exp(x) + x*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
+from itertools import combinations
 from typing import Callable, Optional, Sequence
 
 from sympy_extras.core.add import Add
@@ -86,7 +87,7 @@ from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, expand
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.logic import Boolean, BooleanTrue, or_
+from sympy_extras.core.logic import Boolean, BooleanTrue, or_, true
 from sympy_extras.core.numbers import Float, Integer, Rational, nan, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import Eq
@@ -104,7 +105,8 @@ from sympy_extras.settings import settings
 from sympy_extras.assumptions.ask import Assumptions
 
 __all__ = ['general_solution_cases', 'basis_cases', 'solution_jacobian', 'explicit_solution', 'solution_cases',
-           'as_zero', 'ode_order', 'determinant', 'dotprodsimp', 'defined_equation', 'Point', 'SolveAt', 'BasisAt']
+           'as_zero', 'ode_order', 'determinant', 'dotprodsimp', 'defined_equation', 'Point', 'SolveAt', 'BasisAt',
+           'VectorAt', 'vector_solution_cases', 'solves_identically', 'nonsingular_at_samples']
 
 #: the values of some parameters, ``{a: b, b: 0}``
 Point = dict[Symbol, Expr]
@@ -114,6 +116,18 @@ SolveAt = Callable[[Expr], Optional[Expr]]
 #: the independent solutions of a linear equation (with a point
 #: substituted), or ``None`` when they are not found
 BasisAt = Callable[[Expr], Optional[list[Expr]]]
+
+#: the components of the general solution of a system at a point of
+#: the parameters (with the cases of the parameters left), or ``None``
+#: when it is not found or not checked
+VectorAt = Callable[[Point], Optional[list[Expr]]]
+
+#: the most points of the parameters which get cases in the solution of
+#: a system
+_MAX_SYSTEM_POINTS = 8
+#: the share of ``settings.timeout`` given to the cases of the solution of
+#: a system (that of a scalar value is a tenth)
+_SYSTEM_BUDGET_SHARE = 0.3
 
 #: the seconds given to the symbolic check of a solution at a point
 _CHECK_SECONDS = 2.0
@@ -780,6 +794,121 @@ def basis_cases(basis: list[Expr], equation: Expr, f: AppliedUndef, solve_at: Ba
     if not isinstance(value, Piecewise):
         return basis
     return [_function_cases([(pair.expr.diff(c), pair.cond) for pair in value.args]) for c in constants]
+
+
+def solves_identically(residual: Expr, x: Symbol) -> bool:
+    """Whether the ``residual`` of a solution (the solution substituted
+    into its equation, the derivatives done) vanishes: proved to vanish
+    identically (:func:`proved_identically_zero`), or, where no proof is
+    found, negligible at every sample point (:func:`_vanishes_numerically`).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.solvers._special_values import solves_identically
+    >>> x, a = symbols('x a')
+    >>> solves_identically(exp(a*x).diff(x) - a*exp(a*x), x), solves_identically(exp(x) - 1, x)
+    (True, False)
+    """
+    if residual.has(Derivative):
+        return False
+    if proved_identically_zero(residual):
+        return True
+    return _vanishes_numerically(residual, x)
+
+
+def nonsingular_at_samples(rows: Sequence[Sequence[Expr]], x: Symbol) -> bool:
+    """Whether the determinant of the square matrix ``rows`` (a matrix of
+    solutions, whose determinant is their Wronskian) is not zero at a
+    sample point of ``x`` and of its other symbols.
+
+    >>> from sympy_extras.core import Integer, symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.solvers._special_values import nonsingular_at_samples
+    >>> x = symbols('x')
+    >>> one, zero = Integer(1), Integer(0)
+    >>> nonsingular_at_samples([[one, exp(x)], [zero, exp(x)]], x), nonsingular_at_samples([[one, x], [zero, zero]], x)
+    (True, False)
+    """
+    return _zero_at_samples(determinant(rows), x) is False
+
+
+def _maximal_minor(rows: list[list[Expr]]) -> Optional[Expr]:
+    """A maximal minor of the ``n x r`` matrix ``rows`` (``n >= r``) which
+    is not zero identically, the rows taken in order; ``None`` when all
+    are."""
+    if not rows:
+        return None
+    r = len(rows[0])
+    for chosen in combinations(range(len(rows)), r):
+        minor = cancel(determinant([rows[i] for i in chosen]))
+        if minor != 0:
+            return minor
+    return None
+
+
+def vector_solution_cases(solution: Sequence[Expr], constants: Sequence[Symbol], parameters: Sequence[Symbol],
+                          x: Symbol, solve_at: VectorAt, defined: Callable[[Point], bool]
+                          ) -> list[tuple[list[Expr], Boolean]]:
+    """The general solution of a system of differential equations, the
+    components ``solution`` in the ``constants``, with its cases at the
+    isolated values of the ``parameters`` where it is undefined or no
+    longer general: the Jacobian matrix of the components with respect to
+    the constants loses its rank there (for a linear system, the
+    fundamental matrix becomes singular: ``[[1, exp(a*x)], [-a, 0]]`` at
+    ``a = 0``). The components at a point are ``solve_at`` of it (which
+    checks them), at the points where ``defined`` holds. The result is the
+    list of the branches, the components and their condition, the cases
+    first and the generic solution last (with the condition ``true``).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp
+    >>> from sympy_extras.solvers._special_values import vector_solution_cases
+    >>> x, a, C1, C2 = symbols('x a C1 C2')
+    >>> vector_solution_cases([C1 + C2*exp(a*x), -a*C1], [C1, C2], [a], x,
+    ...                       lambda point: [C1 + C2*x, C2], lambda point: True)
+    [([C1 + C2*x, C2], Eq(a, 0)), ([C1 + C2*exp(a*x), -C1*a], True)]
+    """
+    generic = list(solution)
+    if not parameters:
+        return [(generic, true)]
+    markers = [Dummy('z%d' % i) for i in range(len(generic))]
+
+    def encoded(components: Sequence[Expr]) -> Expr:
+        total: Expr = Integer(0)
+        for z, e in zip(markers, components):
+            total = total + z*e
+        return piecewise_fold(total)
+
+    def degenerate(branch: Expr) -> list[Expr]:
+        components = [branch.diff(z) for z in markers]
+        if not constants or any(c not in branch.free_symbols for c in constants):
+            return []
+        minor = _maximal_minor([[e.diff(c) for c in constants] for e in components])
+        if minor is None:
+            return []
+        numerator, _ = fraction(minor)
+        return [numerator]
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        found = solve_at(point)
+        if found is None or len(found) != len(generic):
+            return None
+        return encoded(found)
+
+    start = encoded(generic)
+    # (more points than for a scalar value: the zeros of the denominators
+    # of the particular solution come before those of the Wronskian)
+    # (a larger budget too: the problem at a point is a whole system, with
+    # the cases of the parameters left, which get half of what is left)
+    budget = None if settings.timeout is None else _SYSTEM_BUDGET_SHARE*settings.timeout
+    value = with_special_values(start, parameters, None, compute, defined, degenerate=degenerate,
+                                max_points=_MAX_SYSTEM_POINTS, budget=budget)
+    if value == start or not isinstance(value, Piecewise):
+        return [(generic, true)]
+    return [([pair.expr.diff(z) for z in markers], pair.cond) for pair in value.args]
 
 
 def _function_cases(cases: list[tuple[Expr, Boolean]]) -> Expr:

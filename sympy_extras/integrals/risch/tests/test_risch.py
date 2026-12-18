@@ -1323,3 +1323,15 @@ def test_parameters_in_the_constant_field() -> None:
     for f in (exp(v*log(-log(x))), (a*x + a)*exp(a*log(x))/(a*x*log(x) + b*x),
               exp(b*x*log(a) + (v - 1)*log(x)), x*exp(v*log(-log(x**2 + 1)))):
         assert isinstance(risch_integrate(f, x), NonElementaryIntegral), f
+
+
+def test_exponential_over_another_exponential_gets_no_wrong_case() -> None:
+    # the bug: exp(x)*exp(-a*x), the monomial exp(-a*x) over exp(x), had the
+    # case exp(x) at a = 1 (the exponential taken for 1 where the
+    # denominator a - 1 vanishes, while it is exp(-x) there and the
+    # antiderivative is x); the case is kept where the exponent vanishes
+    # with the denominator (exp(a*x) at a = 0)
+    assert risch_integrate(exp(x)*exp(-a*x), x) == -exp(x)*exp(-a*x)/(a - 1)
+    assert risch_integrate(exp(2*x)*exp(a*x), x) == exp(2*x)*exp(a*x)/(a + 2)
+    assert risch_integrate(exp(a*x), x) == Piecewise((exp(a*x)/a, Ne(a, 0)), (x, True))
+    assert risch_integrate(exp((1 - a)*x), x) == Piecewise((-exp(x*(1 - a))/(a - 1), Ne(a, 1)), (x, True))

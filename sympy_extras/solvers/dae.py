@@ -43,6 +43,14 @@ and `r_{k+1}(x) = \\int_0^x e^{\\lambda_{k+1}(x - s)} r_k(s)\\, ds`, sums of
 polynomials times exponentials integrated in closed form. For a real
 matrix the complex exponentials are then written with sines and cosines.
 
+With parameters in the matrices, the exponential and the general
+solution get ``Piecewise`` cases at the isolated values of the parameters
+where the generic forms are undefined or the general solution loses a
+constant (two eigenvalues meeting, a resonance of the right-hand side),
+computed again there and checked by substitution
+(:mod:`sympy_extras.solvers._special_values`); a value where the regular
+part of the pencil shrinks (``a y' + y = 0`` at ``a = 0``) gets none.
+
 SymPy's ``dsolve`` handles systems of ordinary differential equations
 only (`A` invertible); a singular `A` is rejected.
 
@@ -75,6 +83,7 @@ References
 """
 from __future__ import annotations
 
+from itertools import combinations
 from math import factorial
 from typing import Final, Optional, Sequence
 
@@ -91,6 +100,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, exp
 from sympy_extras.functions.elementary.trigonometric import Cos
 from sympy_extras.matrices.dense import ExprMatrix
+from sympy_extras.matrices.functions import _with_parameter_cases
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
@@ -311,12 +321,28 @@ def matrix_exponential(M: ExprMatrix, x: Symbol) -> ExprMatrix:
     ExprMatrix([[exp(x), x*exp(x)], [0, exp(x)]])
     >>> matrix_exponential(ExprMatrix.from_rows([[0, 1], [-1, 0]]), x)[0, 0]
     exp(I*x)/2 + exp(-I*x)/2
+
+    With parameters in ``M``, an entry which the generic form leaves
+    undefined where two eigenvalues meet gets a ``Piecewise`` case for
+    that value, the exponential computed again there (as
+    :func:`~sympy_extras.matrices.functions.matrix_exp` does):
+
+    >>> a = Symbol('a')
+    >>> matrix_exponential(ExprMatrix.from_rows([[a, 1], [0, 0]]), x)[0, 1]
+    Piecewise((x, Eq(a, 0)), (exp(a*x)/a - 1/a, True))
     """
     n = M.rows
     if M.cols != n:
         raise ValueError("a square matrix is expected, got shape %s" % (M.shape,))
     if n == 0:
         return ExprMatrix.zeros(0, 0)
+    return _with_parameter_cases(M, _putzer(M, x), [x], lambda N: matrix_exponential(N, x))
+
+
+def _putzer(M: ExprMatrix, x: Symbol) -> ExprMatrix:
+    """``exp(M*x)`` by Putzer's algorithm, for generic values of the
+    parameters of ``M``."""
+    n = M.rows
     eigenvalues = _eigenvalues(M)
     r: ExponentialPolynomial = {eigenvalues[0]: [Integer(1)]}
     P = ExprMatrix.eye(n)
@@ -463,7 +489,10 @@ def _integrate(e: Expr, x: Symbol) -> Expr:
 
 def _real_exponential(M: ExprMatrix, x: Symbol) -> ExprMatrix:
     """``exp(M*x)`` with the complex exponentials of a real matrix written
-    with sines and cosines."""
+    with sines and cosines (with the cases of the parameters of ``M``,
+    which the solution keeps where its integrals are found: those
+    :func:`_parameter_cases` adds are bounded by a budget, and the
+    exponential is the cheaper place)."""
     result = matrix_exponential(M, x)
     if all((e * x).is_extended_real is not False for e in M.entries):
         result = result.applyfunc(lambda e: simplify(e.rewrite(Cos)))
@@ -553,7 +582,70 @@ def dsolve_dae(A: ExprMatrix, B: ExprMatrix, f: Optional[ExprMatrix], x: Symbol)
         z2 = z2.applyfunc(simplify)
     z = _vstack(z1, z2)
     y = (T * z).applyfunc(simplify)
-    return DAESolution(y, constants, k)
+    return DAESolution(_parameter_cases(A, B, f, x, y, constants), constants, k)
+
+
+def _parameter_cases(A: ExprMatrix, B: ExprMatrix, f: Optional[ExprMatrix], x: Symbol, y: ExprMatrix,
+                     constants: list[Symbol]) -> ExprMatrix:
+    """The solution ``y`` of ``A y' + B y = f`` with a case for each
+    isolated value of the parameters of the system at which it is
+    undefined or no longer general (its Jacobian matrix with respect to
+    the constants losing its rank), the system solved again there with
+    as many constants (a point where the regular part shrinks, a singular
+    perturbation such as ``a y' + y = 0`` at ``a = 0``, gets no case) and
+    its solution checked by substitution."""
+    from ._special_values import (_function_cases, _generic, defined_equation, nonsingular_at_samples,
+                                  solves_identically, vector_solution_cases)
+    found: set[Symbol] = set()
+    for e in list(A.entries) + list(B.entries) + (list(f.entries) if f is not None else []):
+        found |= {s for s in e.free_symbols if isinstance(s, Symbol) and s != x}
+    parameters = sorted(found, key=lambda s: s.name)
+    if not parameters:
+        return y
+    n = A.rows
+    r = len(constants)
+
+    def replaced(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+        value = e._xreplace_evaluated(rule)
+        if not isinstance(value, Expr):
+            raise TypeError("%s is not an expression" % (value,))
+        return value
+
+    def at(point: dict[Symbol, Expr]) -> tuple[ExprMatrix, ExprMatrix, Optional[ExprMatrix]]:
+        rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+        return (A.applyfunc(lambda e: replaced(e, rule)), B.applyfunc(lambda e: replaced(e, rule)),
+                f.applyfunc(lambda e: replaced(e, rule)) if f is not None else None)
+
+    def defined(point: dict[Symbol, Expr]) -> bool:
+        A_at, B_at, f_at = at(point)
+        entries = list(A_at.entries) + list(B_at.entries) + (list(f_at.entries) if f_at is not None else [])
+        return all(defined_equation(e, x) for e in entries)
+
+    def solve_at(point: dict[Symbol, Expr]) -> Optional[list[Expr]]:
+        A_at, B_at, f_at = at(point)
+        S = dsolve_dae(A_at, B_at, f_at, x)
+        if len(S.constants) != r:
+            return None
+        rename: dict[Basic, Basic] = {c: d for c, d in zip(S.constants, constants)}
+        solution = [replaced(e, rename) for e in S.solution.entries]
+        generic = ExprMatrix.column([_generic(e) for e in solution])
+        residual = A_at * generic.diff(x) + B_at * generic
+        if f_at is not None:
+            residual = residual - f_at
+        if not all(solves_identically(e.doit(), x) for e in residual.entries):
+            return None
+        if r:
+            jacobian = [[e.diff(c) for c in constants] for e in generic.entries]
+            if not any(nonsingular_at_samples([jacobian[i] for i in chosen], x)
+                       for chosen in combinations(range(n), r)):
+                return None
+        return solution
+
+    cases = vector_solution_cases(list(y.entries), constants, parameters, x, solve_at, defined)
+    if len(cases) == 1:
+        return y
+    return ExprMatrix.column([_function_cases([(components[i], condition) for components, condition in cases])
+                              for i in range(n)])
 
 
 def _row(equation: Basic) -> Expr:

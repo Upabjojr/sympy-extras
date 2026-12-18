@@ -639,7 +639,12 @@ fundamental matrix, SymPy's `linodesolve` of a matrix `A = g'(x) M` with
   than `n` columns. The scalar equation goes through `dsolve_linear`'s
   solvers, so equations of order three and more are factored (Beke), and
   the matrix exponential of a constant system (Putzer) and SymPy's
-  `linodesolve` are tried when they fall short.
+  `linodesolve` are tried when they fall short. With parameters in `A`
+  or `b`, the isolated values where the fundamental matrix or the
+  particular solution is undefined, or the fundamental matrix singular,
+  get `Piecewise` cases, the system solved again there and checked:
+  `[[a, 1], [0, 0]]` has the fundamental matrix `[[1, exp(a*x)], [-a, 0]]`
+  with the case `[[1, x], [0, 1]]` at `a = 0`.
 - **Rational solutions** (`rational_system_solutions`, Barkatou 1999): the
   pole order of a rational solution at a simple pole of `A` is bounded by
   the negative integer eigenvalues of the residue (found over Q through a

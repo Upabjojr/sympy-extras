@@ -121,3 +121,37 @@ def test_check_dae_with_exponential_and_hyperbolic_forms() -> None:
     wrong = ExprMatrix.column([result.solution.entries[0] + exp(2*x), result.solution.entries[1],
                                result.solution.entries[2]])
     assert not check_dae(A, B, f, wrong, x)
+
+
+def test_matrix_exponential_where_two_eigenvalues_meet() -> None:
+    # the bug: exp(x*[[a, 1], [0, 0]]) had the entry exp(a*x)/a - 1/a,
+    # undefined at a = 0 where the exponential is [[1, x], [0, 1]]
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    Phi = matrix_exponential(E([[a, 1], [0, 0]]), x)
+    assert Phi[0, 1] == Piecewise((x, Eq(a, 0)), (exp(a*x)/a - 1/a, True))
+    assert Phi.subs(a, 0) == E([[1, x], [0, 1]])
+    b = Symbol('b')
+    Phi = matrix_exponential(E([[a, 1], [0, b]]), x)
+    assert Phi.subs(a, b) == E([[exp(b*x), x*exp(b*x)], [0, exp(b*x)]])
+
+
+def test_dsolve_dae_at_the_special_values_of_a_parameter() -> None:
+    # the bugs: y1' = a*y1 + y2, y2' = 0 had the solution
+    # (C1*a*exp(a*x) - C2*(1 - exp(a*x)))/a, undefined at a = 0; with the
+    # right-hand side exp(x) the generic solution was taken at a = 1 from
+    # the risch integrator's wrong case exp(x) (a*(C1 + exp(x))*exp(a*x)/a,
+    # which does not solve the system there)
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    M = E([[a, 1], [0, 0]])
+    result = dsolve_dae(ExprMatrix.eye(2), -M, None, x)
+    C1, C2 = result.constants
+    assert result.solution.subs(a, 0) == E([[C1 + C2*x], [C2]])
+    f = ExprMatrix.column([exp(x), 0])
+    result = dsolve_dae(ExprMatrix.eye(2), -M, f, x)
+    y = result.solution
+    assert isinstance(y[0, 0], Piecewise)
+    for value in (0, 1, 2):
+        at = y.subs(a, value)
+        assert not at.has(Piecewise)
+        assert check_dae(ExprMatrix.eye(2), -M.subs(a, value), f, at, x)
+    assert simplify(y[0, 0].subs(a, 1) - (C2*(exp(x) - 1) + (C1 + x)*exp(x))) == 0
