@@ -114,3 +114,16 @@ def test_the_arctangent_of_a_real_number_is_real() -> None:
     r = Symbol('r', real=True)
     assert atan(r).is_real is True and atan(Symbol('p', positive=True)).is_positive is True
     assert atan(Symbol('z')).is_real is None
+
+
+def test_a_rational_multiple_of_pi_may_be_a_pole() -> None:
+    # tan(pi*a) for a rational a was algebraic, so finite (as in SymPy), but tan(pi*a) is zoo at a = -5/2;
+    # cot, sec and csc had the same rule (poles at the integers and at the halves)
+    a = Symbol('a', rational=True)
+    n = Symbol('n', integer=True)
+    for e in (tan(pi*a), tan(pi*n/2), cot(pi*a), sec(pi*a), csc(pi*a), cot(pi*n/3)):
+        assert e.is_finite is None and e.is_algebraic is None, e
+    assert tan(pi*a).subs(a, Rational(-5, 2)).is_finite is False
+    assert cot(pi*n/3).subs(n, 3).is_finite is False
+    # off the poles the rule stays: tan(pi/7) is an algebraic number, sin and cos have no poles
+    assert tan(pi/7).is_algebraic is True and sin(pi*a).is_finite is True and cos(pi*a).is_algebraic is True

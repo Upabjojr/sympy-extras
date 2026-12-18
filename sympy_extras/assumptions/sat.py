@@ -43,10 +43,11 @@ from __future__ import annotations
 
 from fractions import Fraction
 from itertools import product
-from typing import Literal, Optional, Sequence, Union, overload
+from typing import Final, Literal, Optional, Sequence, Union, overload
 
+from sympy_extras.core.ask import Q
 from sympy_extras.core.assume import AppliedPredicate
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import (Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, and_, false, not_,
     to_boolean, true)
@@ -70,6 +71,9 @@ __all__ = ['satisfiable', 'tautology', 'find_instance', 'Model', 'Witness']
 Model = dict[Basic, Union[bool, Expr]]
 #: a witness point
 Witness = dict[Symbol, Expr]
+
+#: the predicates which make their argument an integer
+_INTEGER_PREDICATES: Final = (Q.integer, Q.even, Q.odd, Q.prime, Q.composite)
 
 #: the seconds given to the count of real solutions of a zero-dimensional
 #: system before the decomposition of the space is used instead
@@ -187,7 +191,7 @@ def _integer_in(sets: Set) -> Optional[Expr]:
 
 
 def _integer_witness(formula: Boolean, points: Sequence[Witness], integer: set[Symbol],
-                     gens: Sequence[Symbol]) -> Union[Witness, bool, None]:
+                     gens: Sequence[Symbol], residual: Sequence[Boolean] = ()) -> Union[Witness, bool, None]:
     """A point with integer values for the variables in ``integer`` (and
     real values for the others) satisfying the polynomial ``formula``.
 
@@ -195,7 +199,10 @@ def _integer_witness(formula: Boolean, points: Sequence[Witness], integer: set[S
     not be decided. With a single integer variable the answer is exact:
     the formula is projected on that variable and the resulting union of
     intervals is searched for an integer. With several integer variables
-    only the neighbourhood of the real sample points is searched.
+    only the neighbourhood of the real sample points is searched. The
+    point must satisfy the literals ``residual`` the formula leaves out
+    (``Q.even(n)``) as well; the neighbourhood is searched when the integer
+    of the projection does not.
     """
     from sympy_extras.polys.cad.qe import sample_points, solution_set
     integer_gens = [g for g in gens if g in integer]
@@ -217,7 +224,8 @@ def _integer_witness(formula: Boolean, points: Sequence[Witness], integer: set[S
                 if not points_:
                     return None
                 witness.update(points_[0])
-            return witness
+            if _satisfies(residual, witness):
+                return witness
     for point in points:
         choices: list[list[Expr]] = []
         for g in gens:
@@ -230,7 +238,7 @@ def _integer_witness(formula: Boolean, points: Sequence[Witness], integer: set[S
         for combo in product(*choices):
             candidate: Witness = dict(zip(gens, combo))
             value = formula.subs(list(candidate.items()))
-            if isinstance(value, BooleanTrue):
+            if isinstance(value, BooleanTrue) and _satisfies(residual, candidate):
                 return candidate
     return None
 
@@ -287,6 +295,11 @@ def _theory_check(literals: Sequence[Boolean], facts: Facts) -> Union[Witness, b
                     real.add(x)
                 if not isinstance(s, RealsClass):
                     integer.add(x)
+        if isinstance(lit, AppliedPredicate) and lit.function in _INTEGER_PREDICATES:
+            x = lit.arguments[0]
+            if isinstance(x, Symbol):
+                real.add(x)
+                integer.add(x)
 
     # a real solution of the polynomial atoms is a solution whatever the
     # domain of the variables, so every variable is taken as real to look
@@ -313,6 +326,12 @@ def _theory_check(literals: Sequence[Boolean], facts: Facts) -> Union[Witness, b
     if not isinstance(premise, BooleanTrue):
         polynomial.append(premise)
 
+    # the literals and assumptions the polynomial formula leaves out: the
+    # consistency of their predicates does not prove that they hold together
+    # with the polynomial ones, so the witness must satisfy them
+    residual = [lit for lit in literals if to_polynomial(lit, candidates) is None]
+    residual.extend(c for c in facts.conjuncts if to_polynomial(c, facts.real) is None)
+
     witness: Witness = {}
     if polynomial:
         formula = and_(*polynomial)
@@ -325,18 +344,59 @@ def _theory_check(literals: Sequence[Boolean], facts: Facts) -> Union[Witness, b
         integer_gens = [g for g in gens if g in integer]
         if integer_gens:
             exact = [p for p in points if all(p[g].is_integer for g in integer_gens)]
-            if exact:
-                witness = exact[0]
-            else:
-                found = _integer_witness(formula, points, integer, gens)
+            witness = next((p for p in exact if _satisfies(residual, p)), {})
+            if not witness:
+                found = _integer_witness(formula, points, integer, gens, residual)
                 if found is None or found is False or found is True:
                     return None if found is None else bool(found)
                 witness = found
         else:
-            witness = points[0]
+            witness = next((p for p in points if _satisfies(residual, p)), points[0])
     if unknown:
         return None
+    if not _satisfies(residual, witness):
+        return None
     return witness
+
+
+def _on_free_symbol(lit: Boolean) -> Optional[Symbol]:
+    """The symbol of a predicate or a membership of a plain symbol, or of
+    its negation (``Q.even(x)``, ``~Contains(x, Integers)``)."""
+    atom = lit.arg if isinstance(lit, Not) else lit
+    if isinstance(atom, AppliedPredicate) and len(atom.arguments) == 1 and isinstance(atom.arguments[0], Symbol):
+        return atom.arguments[0]
+    if isinstance(atom, Contains) and isinstance(atom.args[0], Symbol):
+        return atom.args[0]
+    return None
+
+
+def _satisfies(residual: Sequence[Boolean], witness: Witness) -> bool:
+    """Whether the literals and assumptions left out of the polynomial
+    formula hold at the witness. A predicate or a membership of a symbol
+    the witness does not fix is left to the consistency check of the
+    predicates (the known facts about the predicates of one number); any
+    other one must be proved true at the witness, by the core's ``ask``
+    on the substituted formula: before, ``satisfiable(Q.even(x) & (x > 0))``
+    was ``{x: 1}`` and ``satisfiable(Q.positive(atan(z)) & Q.negative(z))``
+    was ``{}``."""
+    from sympy_extras.core.ask import ask as core_ask
+    for lit in residual:
+        s = _on_free_symbol(lit)
+        if s is not None and s not in witness:
+            continue
+        if lit.free_symbols - set(witness):
+            return False
+        try:
+            value = lit.subs(list(witness.items())) if witness else lit
+        except NonRealComparison:
+            return False  # an inequality between numbers which are not both real is false
+        if not isinstance(value, Boolean):
+            return False
+        if isinstance(value, BooleanTrue):
+            continue
+        if isinstance(value, BooleanFalse) or core_ask(value) is not True:
+            return False
+    return True
 
 
 @overload

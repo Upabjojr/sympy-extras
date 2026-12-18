@@ -175,10 +175,14 @@ def _chebyshev_t(n: int, x: Expr) -> Expr:
     return expand(current)
 
 
-def _trig_facts(arg: Expr) -> dict[str, bool]:
+def _trig_facts(arg: Expr, pole: Optional[Rational] = None) -> dict[str, bool]:
     """The facts shared by the trigonometric functions: a nonzero rational
     (algebraic) argument gives an irrational (transcendental) value, a
-    rational multiple of ``pi`` an algebraic one."""
+    rational multiple of ``pi`` an algebraic one, unless it may be a pole:
+    ``pole`` is the multiple of ``pi`` (modulo ``pi``) where the function
+    is infinite, ``1/2`` for ``tan`` and ``sec``, ``0`` for ``cot`` and
+    ``csc`` (SymPy says ``tan(pi*a)`` is algebraic and finite for a
+    rational ``a``, which is ``zoo`` at ``a = 1/2``)."""
     a = facts_of(arg)
     facts: dict[str, bool] = {'commutative': True}
     if a.get('zero') is False:
@@ -187,7 +191,8 @@ def _trig_facts(arg: Expr) -> dict[str, bool]:
         if a.get('algebraic'):
             facts['algebraic'] = False
     coefficient = pi_coeff(arg)
-    if coefficient is not None and coefficient.is_rational:
+    if coefficient is not None and coefficient.is_rational and (
+            pole is None or facts_of(add(coefficient, mul(Integer(-1), pole))).get('integer') is False):
         facts['algebraic'] = True
     return facts
 
@@ -563,7 +568,7 @@ class Tan(DefinedFunction):
         return mpmath.mpc(mpmath.tan(values[0]))
 
     def _eval_facts(self) -> dict[str, bool]:
-        facts = _trig_facts(self.args[0])
+        facts = _trig_facts(self.args[0], Rational(1, 2))
         arg = self.args[0]
         a = facts_of(arg)
         if a.get('extended_real') is not None:
@@ -686,7 +691,7 @@ class Cot(DefinedFunction):
         return mpmath.mpc(mpmath.cot(values[0]))
 
     def _eval_facts(self) -> dict[str, bool]:
-        return _trig_facts(self.args[0])
+        return _trig_facts(self.args[0], Integer(0))
 
 
 def _reciprocal_value(t: Expr) -> Expr:
@@ -769,7 +774,7 @@ class Sec(DefinedFunction):
         return mpmath.mpc(mpmath.sec(values[0]))
 
     def _eval_facts(self) -> dict[str, bool]:
-        return _trig_facts(self.args[0])
+        return _trig_facts(self.args[0], Rational(1, 2))
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:csc
@@ -816,7 +821,7 @@ class Csc(DefinedFunction):
         return mpmath.mpc(mpmath.csc(values[0]))
 
     def _eval_facts(self) -> dict[str, bool]:
-        return _trig_facts(self.args[0])
+        return _trig_facts(self.args[0], Integer(0))
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sin.eval (the AccumBounds argument)

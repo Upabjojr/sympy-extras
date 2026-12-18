@@ -189,7 +189,9 @@ class Binomial(DefinedFunction):
             facts['integer'] = True
             if n.get('nonnegative') or k.get('negative') or k.get('even'):
                 facts['nonnegative'] = True
-            elif k.get('even') is False:
+            elif k.get('even') is False and k.get('nonnegative') and n.get('negative'):
+                # not SymPy's rule (an odd k, whatever n): binomial(1, 3) = 0 and binomial(n, -1) = 0;
+                # a negative n and an odd positive k give (-1)**k*binomial(k - n - 1, k) < 0
                 facts['nonnegative'] = False
         elif k.get('integer') is False:
             facts['integer'] = False

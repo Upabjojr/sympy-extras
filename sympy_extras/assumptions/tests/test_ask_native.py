@@ -177,3 +177,16 @@ def test_issue_74_native() -> None:
     assert ask(element(tan(x), Reals), (x > 0) & (x < 1)) is True
     assert ask(element(x**2, Reals), element(x, Reals)) is True
     assert ask(element(abs_(x), Reals), element(x, Reals)) is True
+
+
+def test_an_inequality_whose_difference_is_a_number_needs_real_sides() -> None:
+    from sympy_extras.core.relational import Le, Lt
+    z = Symbol('z')
+    # x <= x + 5 was True for a complex x (its difference -5 is negative), but an inequality states that its
+    # sides are real: x = I does not satisfy it
+    assert ask(Le(x, x + 5)) is None and ask(Lt(z, z + 5), Q.nonzero(y)) is None
+    assert ask(and_(z > -1, Le(x, x + 5)), z > 0) is None
+    # with real sides it holds
+    assert ask(Le(x, x + 5), element(x, Reals)) is True and ask(Le(x, x + 5), x > 0) is True
+    assert ask(and_(z > -1, Le(x, x + 5)), and_(z > 0, x < 3)) is True
+    assert ask(abs_(z) >= 0) is True

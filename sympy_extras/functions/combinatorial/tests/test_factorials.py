@@ -114,3 +114,18 @@ def test_binomial_of_a_negative_integer_and_a_symbol_is_not_zoo() -> None:
                 expected = expected*(top - t)/(t + 1)
             assert value.subs(j, Integer(i)) == Rational(expected.numerator, expected.denominator)
     assert binomial(Integer(-4), Symbol('t', integer=False)) == zoo
+
+
+def test_binomial_with_an_odd_k_is_negative_only_for_a_negative_n() -> None:
+    # binomial(i2 - i, 3) for negative integers i, i2 was negative (SymPy's rule: n integer, k odd), but it is
+    # binomial(1, 3) = 0 at i = -4, i2 = -3; binomial(n, -1) = 0 as well
+    i = Symbol('i', integer=True, negative=True)
+    i2 = Symbol('i2', integer=True, negative=True)
+    odd = Symbol('o', odd=True)
+    for e in (binomial(i2 - i, 3), binomial(n, 3), binomial(i, odd)):
+        assert e.is_negative is None and e.is_nonnegative is None, e
+    assert binomial(i2 - i, 3).subs({i: -4, i2: -3}) == 0
+    assert binomial(i, -1) == 0
+    # a negative n and an odd positive k: (-1)**k*binomial(k - n - 1, k) < 0
+    assert binomial(i, 3).is_negative is True and binomial(i, Symbol('k', odd=True, positive=True)).is_negative is True
+    assert binomial(-2, 3) == -4
