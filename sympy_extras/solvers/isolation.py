@@ -737,7 +737,27 @@ def _roots_with_bounded_tails(f: Expr, x: Symbol, a: Point, b: Point, depth: int
         return None
     if not _compare(lo, hi) == -1:
         return None
-    return _roots_between(f, x, lo, hi, depth)
+    inside = _roots_between(f, x, lo, hi, depth)
+    if inside is None:
+        return None
+    # a bound which cut a tail is in neither the open tail nor the open
+    # interval searched: a root there was lost ([] for sqrt(x) + sqrt(3*x
+    # - 2) - 2 on [2/3, oo), whose root 1 is the bound of the tail (1, oo))
+    found: list[Expr] = []
+    if not isinstance(lo, NegativeInfinity) and isinstance(a, NegativeInfinity):
+        s = certified_sign(as_expr(f.subs(x, lo)))
+        if s is None:
+            return None
+        if s == 0:
+            found.append(lo)
+    found.extend(inside)
+    if not isinstance(hi, Infinity) and isinstance(b, Infinity):
+        s = certified_sign(as_expr(f.subs(x, hi)))
+        if s is None:
+            return None
+        if s == 0:
+            found.append(hi)
+    return found
 
 
 def _tail_sign(f: Expr, x: Symbol, tail: Set) -> Optional[Sign]:

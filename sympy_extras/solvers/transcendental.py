@@ -118,6 +118,7 @@ from sympy_extras.sets.fancysets import ImageSet, Integers, image_set
 from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval, Reals,
     RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
+from sympy_extras.solvers.inequalities import denominators
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
            'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition']
@@ -1717,10 +1718,30 @@ def _without_abs(formula: Boolean, x: Symbol) -> Boolean:
         found = [a for a in formula.atoms(Abs) if a.has(x)]
         if not found:
             return formula
-        a = found[0]
+        a = as_expr(found[0])
         inner = as_expr(a.args[0])
-        formula = or_(and_(inner >= 0, _xreplace(formula, {a: inner})),
-                      and_(inner < 0, _xreplace(formula, {a: -inner})))
+        formula = or_(and_(inner >= 0, _replaced_where_defined(formula, a, inner, x)),
+                      and_(inner < 0, _replaced_where_defined(formula, a, -inner, x)))
+
+
+def _replaced_where_defined(formula: Boolean, atom: Expr, value: Expr, x: Symbol) -> Boolean:
+    """``formula`` with ``value`` for ``atom``, each relation with the
+    inequations of its denominators in ``x`` which the replacement
+    cancels: the relation is not defined where they vanish (``x/Abs(x)``
+    is ``1`` with ``x`` for ``Abs(x)``, ``Abs(x - 1)/(x - 1)`` is ``1``
+    with ``x - 1``), and the other relations of a disjunction still hold
+    there."""
+    rule: dict[Basic, Basic] = {atom: value}
+
+    def replaced(relation: Relational) -> Boolean:
+        result = _xreplace(relation, rule)
+        if not relation.has(atom):
+            return result
+        before = {as_expr(d._xreplace_evaluated(rule)) for d in denominators(relation) if d.has(x)}
+        lost = before - denominators(result)
+        return and_(*[ne(d, 0) for d in sorted(lost, key=str) if d.has(x)], result)
+
+    return _map_atoms(formula, replaced)
 
 
 def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] = None,
@@ -2179,11 +2200,18 @@ def _cleared(formula: Boolean, x: Symbol) -> Optional[Boolean]:
 
     cleared: dict[Basic, Basic] = {}
     for atom in _atoms(formula):
-        numerator, denominator = together(atom.lhs - atom.rhs).as_numer_denom()
+        difference = atom.lhs - atom.rhs
+        numerator, denominator = together(difference).as_numer_denom()
         if not rational(numerator) or not rational(denominator):
             return None
         relation = _relation(atom.rel_op, expand(numerator*denominator), Integer(0))
-        cleared[atom] = and_(relation, ne(denominator, 0)) if denominator.has(x) else relation
+        # the denominators which together cancelled (x - 1 in (2*x - 2)/(x - 1)) vanish where the relation is
+        # not defined, and so does the one left
+        lost = [d for d in denominators(difference) if d.has(x)]
+        if not all(rational(d) for d in lost):
+            return None
+        kept = [ne(d, 0) for d in lost + ([denominator] if denominator.has(x) else [])]
+        cleared[atom] = and_(relation, *kept)
     return _xreplace(formula, cleared)
 
 
@@ -2765,7 +2793,7 @@ def _leaves(formula: Boolean, x: Symbol) -> Optional[list[tuple[Boolean, Boolean
             inside = and_(region, condition)
             if _empty_region(inside, x):
                 continue
-            there = _xreplace(current, {atom: value})
+            there = _replaced_where_defined(current, atom, value, x)
             there = _map_atoms(there, lambda a: _relation(a.rel_op, a.lhs, a.rhs))
             if isinstance(there, BooleanFalse):
                 continue

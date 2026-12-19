@@ -539,3 +539,15 @@ def test_systems_with_a_family_under_a_condition_on_the_parameters() -> None:
     for m in range(-2, 3):
         values: dict[Basic, Basic] = {x: point.args[0].subs(k, m), y: point.args[1].subs(k, m)}
         assert _vanishes(exp(x) - 3, values) and _vanishes(y - x, values)
+
+
+def test_radical_inequality_keeps_the_ends_of_its_domain() -> None:
+    # sqrt(x**2 + 3*x - 2) <= 2 - x was (-oo, -sqrt(17)/2 - 3/2) U
+    # (-3/2 + sqrt(17)/2, 6/7]: the ends of the domain, where the root is 0,
+    # were left out because the sign there was undecided
+    from sympy_extras.sets.sets import union
+    found = solve(sqrt(x**2 + 3*x - 2) <= 2 - x, x, domain=Reals)
+    low, high = -sqrt(17)/2 - Rational(3, 2), sqrt(17)/2 - Rational(3, 2)
+    assert found == union(interval(-oo, low), interval(high, Rational(6, 7)))
+    for end in (low, high):
+        assert found.contains(end) is true

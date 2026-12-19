@@ -163,11 +163,19 @@ def certified_sign(value: Expr) -> Optional[Sign]:
             continue
         approximation = value.evalf(digits)
         if not isinstance(approximation, Float) or not approximation.is_finite:
-            return None
+            break
         # a value which is not zero to that precision has a certain sign
         threshold = Float(10)**Integer(-(digits//2))
         if isinstance(threshold, Float) and abs(approximation.as_fraction()) > threshold.as_fraction():
             return 1 if approximation.as_fraction() > 0 else -1
+    # a hidden zero under a root or a function, which the rounding makes a
+    # small negative or complex number (sqrt((-sqrt(17)/2 - 3/2)**2 -
+    # 13/2 - 3*sqrt(17)/2) + 13/2 + sqrt(17)/2 was undecided): the value
+    # with the zero written 0
+    from sympy_extras._numeric import reliable_form
+    resolved = reliable_form(value, settings.precision)
+    if resolved is not None and resolved != value:
+        return certified_sign(resolved)
     return None
 
 

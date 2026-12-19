@@ -2016,6 +2016,10 @@ def _isolated(formula: Boolean, x: Symbol, facts: Facts, dom: Set) -> Optional[S
         for closed, point in ((not piece.left_open, a), (not piece.right_open, b)):
             if closed and point.is_finite:
                 s = certified_sign(as_expr(f.subs(x, point)))
+                if s is None:
+                    # (an undecided endpoint was left out: sqrt(x**2 + 3*x - 2) >= x - 5 lost the ends of
+                    # its domain, where the root is a hidden zero)
+                    return None
                 if s == wanted or (s == 0 and not strict):
                     parts.append(finite_set(point))
     return union(*parts) if parts else EmptySet

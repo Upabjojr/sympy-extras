@@ -927,6 +927,21 @@ remove public functions. Breaking changes are listed here when they happen.
   repeated factors and this quartic branch among them), every root of
   `roots` and `all_roots` and its multiplicity checked against mpmath's
   `polyroots`, no failure.
+- Inequalities over the reals (random audit against dense sampling):
+  `solvers.isolation.isolate_real_roots` lost a root at the bound where a
+  tail of constant sign was cut off (`sqrt(x) + sqrt(3*x - 2) - 2` on
+  `[2/3, oo)` had no root, and `solve(sqrt(x) + sqrt(3*x - 2) >= 2, x,
+  domain=Reals)` was `(2/3, oo)` instead of `[1, oo)`); the denominators
+  which `together` cancels, or which the cases of an absolute value cancel,
+  keep their points out of the solutions (`solve_inequality((2*x - 2)/(x -
+  1) >= -3, x)`, `solve_transcendental(x/Abs(x) > -1, x)` and
+  `Abs(x - 1)/(x - 1) > -2` contained the point where they are not
+  defined; `solvers.inequalities.denominators` is public);
+  `assumptions.analysis.certified_sign` decides a value with a hidden zero
+  under a root by its reliable form (it was undecided), and `solve` leaves
+  an inequality unsolved rather than drop an undecided closed end
+  (`sqrt(x**2 + 3*x - 2) <= 2 - x` lost the ends `-3/2 -+ sqrt(17)/2` of
+  its domain).
 - `concrete.summations`: two terms which telescope, and hypergeometric
   terms with factorials, binomials, gamma functions or a sign `(-1)**k`, are
   summed (telescoping, Gosper) before the summand is expanded; a series whose
