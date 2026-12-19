@@ -5092,7 +5092,13 @@ def _quadrature_at_rest(f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[E
     scale = 1 + max(abs(v1), abs(v2))
     if abs(v1 - v2) > 1e-8 * scale or e1 > 1e-6 * scale:
         return _oscillatory_quadrature(f, x, lo, hi)
-    if not integrable and abs(v1 - v3) > 1e-6 * scale and abs(v2 - v3) > 1e-6 * scale and e1 > 1e-12 * scale:
+    # the error of the first rule measured against the smallest of the three numbers: a rule which does
+    # not converge gives a huge number, which made its own error small (the bug: the tanh-sinh rule gave
+    # -9.3e20 with the error 1 for x**(-1/8)*sin(x) over (0, oo), the Gauss-Legendre rule -4.5e5, and the
+    # value gamma(7/8)*sin(7*pi/16) = 1.07 of the Mellin method was refuted by the first)
+    least_scale = 1 + min(abs(v1), abs(v2), abs(v3)) if cmath.isfinite(v3) else scale
+    if not integrable and abs(v1 - v3) > 1e-6 * scale and abs(v2 - v3) > 1e-6 * scale \
+            and e1 > 1e-12 * least_scale:
         return _oscillatory_quadrature(f, x, lo, hi)
     return v1
 
@@ -5197,14 +5203,71 @@ def _oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, hi: mpmath.mpf) 
         with working_digits(20):
             g = _numeric_function(f, x)
             period = 2 * mpmath.pi * denominator / numerator
+            # the integrand must decay for the integral to converge: quadosc sums the periods of
+            # cos(x) - cos(2*x) to 0 (the bug: its integral over (0, oo), which oscillates without
+            # converging, came out 0 from the regularised Mellin method, which this check confirmed)
+            near = _envelope(g, lo + 100, period)
+            far = _envelope(g, lo + 10**6, period)
+            if not (mpmath.isfinite(near) and mpmath.isfinite(far) and far < near * mpmath.mpf('0.9')):
+                return None
             first = complex(mpmath.quadosc(lambda u: g(mpmath.mpc(u)), [lo, hi], period=period))
             second = complex(mpmath.quadosc(lambda u: g(mpmath.mpc(u)), [lo, hi], period=2 * period))
     except (ValueError, TypeError, ZeroDivisionError, OverflowError, NameError, AttributeError,
             NotImplementedError, mpmath.libmp.NoConvergence):
         return None
     if abs(first - second) > 1e-8 * (1 + abs(first)):
-        return None
+        return _split_oscillatory_quadrature(f, x, lo, period)
     return first
+
+
+def _envelope(g: _Numeric, start: mpmath.mpf, period: mpmath.mpf) -> mpmath.mpf:
+    """The largest modulus of ``g`` at 64 points of the period from
+    ``start``."""
+    return max(abs(g(mpmath.mpc(start + period * k / 64))) for k in range(64))
+
+
+def _split_oscillatory_quadrature(f: Expr, x: Symbol, lo: mpmath.mpf, period: mpmath.mpf) -> Optional[complex]:
+    """``Integral(f, (x, lo, oo))`` as the quadrature of a head ``(lo,
+    c)`` (:func:`_quadrature`, which resolves a singularity at ``lo`` or
+    gives nothing) plus ``quadosc`` of the tail from ``c`` with the period
+    of ``f``, trusted when two choices of ``c`` agree: the sums over
+    twice the period do not converge for a slow decay (the bug:
+    ``x**(-1/8)*sin(x)`` over ``(0, oo)`` gave 1.0687 and 0.8224 with the
+    two periods, and nothing was checked)."""
+    if not mpmath.isfinite(lo) or lo != int(lo):
+        return None
+    start = int(lo)
+    # the extrapolation of quadosc is trusted for an integrand whose periods nearly cancel: a part which
+    # does not oscillate gives sums of one sign, which it gets wrong in the fifth digit, the same for
+    # every start ((1 - cos(9*x/8))/x**2 over (0, oo) came out 1.767082 rather than 9*pi/16 = 1.767146)
+    try:
+        with working_digits(20):
+            g = _numeric_function(f, x)
+            far = mpmath.mpf(start + 100)
+            one_period = mpmath.quad(lambda u: g(mpmath.mpc(u)), [far, far + period])
+            size = period * _envelope(g, far, period)
+    except (ValueError, TypeError, ZeroDivisionError, OverflowError, NameError, AttributeError,
+            NotImplementedError, mpmath.libmp.NoConvergence):
+        return None
+    if not (mpmath.isfinite(one_period) and mpmath.isfinite(size)) or abs(one_period) > size / 10:
+        return None
+    values: list[complex] = []
+    for c in (start + 1, start + 2):
+        head = _quadrature(f, x, Integer(start), Integer(c))
+        if head is None:
+            return None
+        try:
+            with working_digits(20):
+                g = _numeric_function(f, x)
+                tail = complex(mpmath.quadosc(lambda u: g(mpmath.mpc(u)), [mpmath.mpf(c), mpmath.inf],
+                                              period=period))
+        except (ValueError, TypeError, ZeroDivisionError, OverflowError, NameError, AttributeError,
+                NotImplementedError, mpmath.libmp.NoConvergence):
+            return None
+        values.append(head + tail)
+    if not all(cmath.isfinite(v) for v in values) or abs(values[0] - values[1]) > 1e-8 * (1 + abs(values[0])):
+        return None
+    return values[0]
 
 
 def _quadrature_converges(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions = None) -> bool:

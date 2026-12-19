@@ -338,3 +338,21 @@ def test_systems_drop_the_poles_of_the_equations() -> None:
     _system_solutions([(-3*x**2 - 4*x*y + 2*y)/(3*x + 4), (-2*x*y - 4*x)/(x - 2)], [x, y], 2)
     _system_solutions([(x*y - 2*x)/(3*y), (-x*y - 2*y**2)/(2*y + 1)], [x, y], 1)
     _system_solutions([(3 - 3*x)/(2*x + 2*y - 2), (x*y + 3*y**2)/(3*x - 2*y + 2)], [x, y], 1)
+
+
+def test_systems_in_shape_position_are_solved_by_the_shape_lemma() -> None:
+    from time import perf_counter
+    # the general system of two quadrics took more than ten minutes: the lex basis is
+    # [x - p(y), q(y)] with q an irreducible quartic, whose roots in radicals were substituted into
+    # the cubic p and cancelled (the gcds over ZZ_I[radicals] of the cancellation), then every
+    # solution checked by the zero test; the shape lemma gives x as p(r) mod q at each root r
+    started = perf_counter()
+    _system_solutions([3*x**2 + 4*x*y - 3*x - 5*y**2 + 2, 4*x**2 - 5*x*y + 4*x + 5*y**2 + 5*y + 2], [x, y], 4)
+    assert perf_counter() - started < 30
+    z = Symbol('z')
+    # three unknowns, degrees (1, 2, 2): four solutions, the degree of the lex basis
+    _system_solutions([3*x - 2*y + z - 1, x**2 + y*z - 2*y + 3, y**2 - x*z + z - 2], [x, y, z], 4)
+    # a cubic factor and a linear one: the remainder of p by each factor
+    _system_solutions([x - y**2, (y**3 - 2)*(y - 1)], [x, y], 4)
+    # a denominator: the solution where it vanishes is still dropped
+    _system_solutions([(x - y**2)/(x - 1), (y**3 - 2)*(y - 1)], [x, y], 3)

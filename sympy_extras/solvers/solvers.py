@@ -2155,6 +2155,13 @@ def _verified(solution: Solution, equations: Sequence[Expr]) -> bool:
     return True
 
 
+def _has_denominator(e: Expr) -> bool:
+    """Whether ``e`` has a denominator with symbols."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    return bool(fraction(together(e))[1].free_symbols)
+
+
 def _groebner(equations: list[Expr], unknowns: list[Symbol]) -> Optional[list[Expr]]:
     """The reduced lexicographic Gröbner basis of polynomial equations
     with rational coefficients and no other symbol (as SymPy's ``solve``
@@ -2177,6 +2184,71 @@ def _groebner(equations: list[Expr], unknowns: list[Symbol]) -> Optional[list[Ex
             return [Integer(1)]
         return [ideal.to_expr(g) for g in ideal.groebner_basis()]
     return attempt(basis, settings.timeout, native=True)
+
+
+def _shape_solutions(basis: list[Expr], unknowns: list[Symbol]) -> Optional[list[Solution]]:
+    """The solutions of a reduced lexicographic Gröbner basis with
+    rational coefficients in shape position, ``[u_1 - p_1(v), ...,
+    u_k - p_k(v), q(v)]`` with ``v`` the last unknown, when ``q`` has an
+    irreducible factor of degree three or more: for each root ``r`` of
+    each irreducible factor ``q_j`` of ``q``, ``v = r`` and ``u_i`` the
+    remainder of ``p_i`` by ``q_j`` at ``r``, a polynomial of degree less
+    than that of ``q_j`` in ``r`` (the shape lemma). These are the
+    solutions, each once, by construction: nothing is substituted back
+    and nothing checked (the bug: the general system of two quadrics
+    ``[3*x**2 + 4*x*y - 3*x - 5*y**2 + 2, 4*x**2 - 5*x*y + 4*x + 5*y**2 +
+    5*y + 2]`` took more than ten minutes, all of them in the
+    cancellation of the quartic's roots in radicals substituted into the
+    cubic ``p_1``, which the substitution and the zero tests of the
+    solutions repeated). ``None`` for a basis of another form, or one
+    whose univariate polynomial has factors of degree one and two only
+    (solved by substitution as before), or when a factor's roots are not
+    all found."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polytools import Poly
+    if len(unknowns) < 2 or len(basis) != len(unknowns):
+        return None
+    last = unknowns[-1]
+    univariate: Optional[Expr] = None
+    lines: dict[Symbol, Expr] = {}
+    for g in basis:
+        present = _unknowns_in(g, unknowns)
+        if present == [last]:
+            if univariate is not None:
+                return None
+            univariate = g
+            continue
+        others = [u for u in present if u != last]
+        if len(others) != 1 or others[0] in lines:
+            return None
+        u = others[0]
+        coefficients = _coefficients(g, u)
+        if coefficients is None or max(coefficients) != 1 or coefficients[1].free_symbols:
+            return None
+        lines[u] = -coefficients.get(0, _ZERO) / coefficients[1]
+    if univariate is None or len(lines) != len(unknowns) - 1:
+        return None
+    try:
+        _, factors = Poly(univariate, last).factor_list()
+        tails = {u: Poly(value, last) for u, value in lines.items()}
+    except (BasePolynomialError, TypeError, ValueError):
+        return None
+    if max(f.degree() for f, _ in factors) < 3:
+        return None
+    solutions: list[Solution] = []
+    for f, _ in factors:
+        found = solve_equation(f.as_expr(), last)
+        if found is None or len(found) != f.degree():
+            return None
+        remainders = {u: tail.rem(f).all_coeffs() for u, tail in tails.items()}
+        for r in found:
+            solution: Solution = {last: r}
+            for u, coefficients_ in remainders.items():
+                n = len(coefficients_) - 1
+                solution[u] = add(*[c * pow(r, Integer(n - k)) for k, c in enumerate(coefficients_)
+                                    if c != _ZERO])
+            solutions.append(solution)
+    return solutions
 
 
 def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optional[list[Solution]]:
@@ -2208,17 +2280,24 @@ def solve_system(equations: Sequence[Expr], unknowns: Sequence[Symbol]) -> Optio
     unknowns_ = list(unknowns)
     system = _numerators(equations)
     basis = _groebner(system, unknowns_)
+    shaped: Optional[list[Solution]] = None
     if basis is not None:
         if any(_nonzero_constant(g, unknowns_) for g in basis):
             return []
         system = basis
+        shaped = _shape_solutions(basis, unknowns_)
     out: list[Solution] = []
-    if not _branches(system, unknowns_, 0, out):
+    if shaped is not None:
+        out = shaped
+    elif not _branches(system, unknowns_, 0, out):
         return None
+    # the solutions of a basis in shape position are those of the numerators by construction: only a
+    # vanishing denominator is left to check
+    by_construction = shaped is not None and not any(_has_denominator(e) for e in equations)
     result: list[Solution] = []
     keys: list[str] = []
     for s in out:
-        if not _verified(s, equations):
+        if not by_construction and not _verified(s, equations):
             continue
         key = str(sorted((str(k), str(v)) for k, v in s.items()))
         if key in keys:

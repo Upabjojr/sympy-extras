@@ -264,3 +264,20 @@ def test_every_branch_of_a_piecewise_candidate_is_tested() -> None:
             value = numeric_value(found[0].diff(x).subs(x, point), 100)
             expected = numeric_value(f.subs(x, point), 100)
             assert value is not None and expected is not None and abs(value - expected) < 1e-20, (f, point)
+
+
+def test_cubic_denominator_has_the_case_of_its_double_root() -> None:
+    from sympy_extras.core.function import diff
+    from sympy_extras.functions.elementary.piecewise import piecewise_fold
+    # the RootSum of 1/(x**3 + a*x + 1) degenerates where the leading coefficient 4*a**3 + 27 of its
+    # polynomial vanishes, the double root of the denominator: the real root -3*2**(1/3)/2, a cubic
+    # radical, was not listed (square roots only), and the answer had no case there
+    value = indefinite_integral(1/(x**3 + a*x + 1), x)
+    point = Rational(-3, 2) * Integer(2)**Rational(1, 3)
+    special = piecewise_fold(value.xreplace({a: point}))
+    assert isinstance(value, Piecewise) and not special.has(Piecewise)
+    for sample in (Rational(1, 3), Integer(3), Rational(-5, 2)):
+        derivative = numeric_value(diff(special, x).xreplace({x: sample}), 100)
+        expected = numeric_value((1/(x**3 + a*x + 1)).xreplace({a: point, x: sample}), 100)
+        assert derivative is not None and expected is not None
+        assert abs(derivative - expected) < mpmath.mpf(10)**-20
