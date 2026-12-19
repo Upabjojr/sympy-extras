@@ -37,6 +37,8 @@ from sympy_extras.interop import from_sympy, to_sympy
 from sympy_extras.sets.sets import PointSet as CorePointSet
 from sympy_extras.sets.sets import Set as CoreSet
 
+from sympy_extras.solvers.domainrule import DomainRule
+
 from . import solve as native
 from .ask_sympy import Assumptions, _sympy_symbol, core_assumptions, core_boolean, core_domain
 from .intervals_sympy import core_expr, core_symbol
@@ -97,7 +99,8 @@ def _refuted(solutions: FiniteSet, equations: Sequence[Expr], symbols: Sequence[
 
 def solve(equations: Union[Statement, Sequence[Statement]],
           symbols: Union[None, Symbol, Sequence[Symbol]] = None,
-          assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False) -> Set:
+          assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False,
+          domain_rule: Optional[DomainRule] = 'formula') -> Set:
     """Solve equations and inequalities under assumptions
     (:func:`sympy_extras.assumptions.solve.solve` on SymPy objects), the
     counterpart of Mathematica's ``Solve[eqns, vars, dom]`` with
@@ -133,6 +136,13 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         decomposition with the parameters first
         (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_cases`). Without it
         the solutions are the generic ones: ``{b/a}`` for ``a*x = b``.
+    domain_rule : 'formula' or 'branch'
+        Where a Boolean combination over the reals holds when one of its
+        relations is undefined (a division by zero, a root of a negative
+        number, ...): ``'formula'`` (the default, as Mathematica's
+        ``Reduce``) makes such a point no solution, ``'branch'`` makes
+        the relation false there and keeps the point when another
+        alternative holds (:mod:`sympy_extras.solvers.domainrule`).
 
     Returns
     =======
@@ -180,6 +190,10 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     Union(Interval.open(-oo, -sqrt(2)), Interval.open(sqrt(2), 3))
     >>> solve(x**2 < 10, x, domain=S.Integers)
     Range(-3, 4, 1)
+    >>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals)
+    Interval.open(1, oo)
+    >>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals, domain_rule='branch')
+    Union(Interval.open(-oo, 0), Interval.open(1, oo))
     >>> solve(x**2 - a, x, (x > 0) & (a > 0))
     {sqrt(a)}
     >>> solve(x**2 - a, x, x > 0)
@@ -210,5 +224,6 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         unknowns = core_symbol(symbols)
     else:
         unknowns = [core_symbol(s) for s in symbols]
-    found = native.solve(statements, unknowns, core_assumptions(assumptions), core_domain(domain), cases)
+    found = native.solve(statements, unknowns, core_assumptions(assumptions), core_domain(domain), cases,
+                         domain_rule)
     return as_set(to_sympy(found))

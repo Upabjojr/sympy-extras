@@ -119,6 +119,7 @@ from sympy_extras.sets.sets import (Contains, EmptySet, EmptySetClass, FiniteSet
     RealsClass, Set, Union as SetUnion, contains, finite_set, intersection, interval, union)
 from sympy_extras.settings import settings
 from sympy_extras.solvers.inequalities import denominators
+from sympy_extras.solvers.domainrule import DomainRule, pieces_by_domain_rule
 
 __all__ = ['solve_transcendental', 'polynomialize', 'Reduction', 'Solver', 'Decider', 'interval_cases',
            'restricted_to', 'truth_alone', 'alternatives', 'parameter_condition']
@@ -1745,7 +1746,8 @@ def _replaced_where_defined(formula: Boolean, atom: Expr, value: Expr, x: Symbol
 
 
 def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] = None,
-                         decide: Optional[Decider] = None, lambert: bool = True) -> Optional[Set]:
+                         decide: Optional[Decider] = None, lambert: bool = True,
+                         domain_rule: Optional[DomainRule] = 'formula') -> Optional[Set]:
     """The real solutions of a transcendental formula in ``x``, or
     ``None`` when the formula is not reducible to a polynomial one.
 
@@ -1772,6 +1774,15 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
         exponential or a logarithm are tried with the Lambert W candidates
         of the native port of SymPy's ``solve``; ``False`` gives ``None``
         for them.
+    domain_rule : 'formula' or 'branch', optional
+        Where a Boolean combination holds when one of its relations is
+        undefined (a division by zero, a root of a negative number, ...):
+        ``'formula'`` (the default, as Mathematica's ``Reduce`` over the
+        reals) makes such a point no solution, ``'branch'`` makes the
+        relation false there and keeps the point when another alternative
+        holds (:mod:`sympy_extras.solvers.domainrule`; the parameters
+        are taken for real numbers where their flags say so); ``None``
+        takes the formula as it is.
 
     Examples
     ========
@@ -1786,7 +1797,22 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
     {0}
     >>> solve_transcendental(exp(x) < 2, x)
     Interval.open(-oo, log(2))
+    >>> solve_transcendental((log(x) < 0) | (x < -1), x)
+    Interval.open(0, 1)
+    >>> solve_transcendental((log(x) < 0) | (x < -1), x, domain_rule='branch')
+    Union(Interval.open(-oo, -1), Interval.open(0, 1))
     """
+    real = {x} | {s for s in formula.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
+    pieces = pieces_by_domain_rule(formula, domain_rule, real)
+    if pieces is not None:
+        # (the alternatives one by one, each read the same way by every path)
+        parts: list[Set] = []
+        for piece in pieces:
+            part = solve_transcendental(piece, x, solver, decide, lambert, domain_rule=None)
+            if part is None:
+                return None
+            parts.append(part)
+        return union(*parts)
     ctx = _Context(solver, decide, 0, lambert)
     found = _with_real_sides(formula, x, ctx)
     return _solve_transcendental(formula, x, ctx) if found is None else found

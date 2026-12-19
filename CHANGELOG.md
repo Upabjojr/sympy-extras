@@ -10,6 +10,16 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `solvers.domainrule` and the keyword **`domain_rule`** of
+  `assumptions.solve.solve` (and its SymPy face) and of
+  `solvers.transcendental.solve_transcendental` (and its SymPy face):
+  `'branch'` takes each relation of a Boolean combination over the reals on
+  its own domain, false where it is undefined (and so is its negation), so
+  that a disjunction keeps a point where another alternative holds:
+  `solve((sqrt(x) > 1) | (x < 0), x, domain=Reals, domain_rule='branch')`
+  is `Union(Interval.open(-oo, 0), Interval.open(1, oo))`. `defined_where`
+  writes the conditions under which an expression is defined and real.
+
 - `concrete.products`: **infinite products of rational terms**,
   `product(P(k)/Q(k), (k, m, oo))` (and from `-oo`), by
   `infinite_rational_product`: `prod(Gamma(m - beta_j))/prod(Gamma(m -
@@ -903,6 +913,25 @@ remove public functions. Breaking changes are listed here when they happen.
   `simplify=True` the relations are not simplified, SymPy's `deep`).
 
 ### Changed
+
+- `assumptions.solve.solve` and `solve_transcendental` over the reals
+  follow **one domain rule on every path**, by default `'formula'`
+  (Mathematica's `Reduce` over the reals): a point where any part of a
+  Boolean combination is undefined (a division by zero, a root of a
+  negative number, the logarithm of a nonpositive number, a pole of `tan`,
+  `asin` outside `[-1, 1]`) is no solution. `(1/x > 1) | (x**2 < 1)` is
+  `Union(Interval.open(-1, 0), Interval.open(0, 1))` (it was
+  `Interval.open(-1, 1)`), `(log(x) < 0) | (x < -1)` is `Interval.open(0,
+  1)` (it was `Union(Interval.open(-oo, -1), Interval.open(0, 1))`), while
+  `(sqrt(x) > 1) | (x < 0)` was `Interval.open(1, oo)` already: the paths
+  followed different rules. A disjunction whose alternatives are defined on
+  different sets is solved alternative by alternative, and a negation of a
+  conjunction or disjunction is moved to the relations first:
+  `~(Ne(x, 1) | (1/(x - 1) < -1))` was `{1}`, where `1/(x - 1)` is not
+  defined; it is `EmptySet`. An inequation is false where its sides are
+  not real numbers: `Ne(asin(x), 0) & Eq(sqrt(x), 2)` was `{4}`, and
+  `Ne(asin(x), 0)` alone, a `ConditionSet` over the reals, is
+  `Union(Interval.Ropen(-1, 0), Interval.Lopen(0, 1))`.
 
 - `polys.polyroots.roots`: **cubic and quartic factors with algebraic
   coefficients** (`I`, square roots, ...: SymPy's `ZZ_I`, `QQ_I` and the
@@ -4918,6 +4947,12 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `sets.conditionset.condition_set`: an element of a finite base set at
+  which a relation of the condition compares numbers which are not real is
+  dropped (it raised `NonRealComparison`; the points of a `PointSet` were
+  dropped already): `solve((asin(x) <= 1/2) & Eq(tan(x), 1), x,
+  domain=Interval(-6, 6))` failed.
 
 - Special functions (round 25 of the functions and series audit, against
   mpmath; SymPy has each of these bugs too): `Ei(x).rewrite(Shi)` (`Si`,

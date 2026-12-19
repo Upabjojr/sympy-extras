@@ -35,6 +35,7 @@ from sympy_extras.core.logic import Boolean as CoreBoolean
 from sympy_extras.core.symbol import Symbol as CoreSymbol
 from sympy_extras.interop import from_sympy, to_sympy
 from sympy_extras.sets.sets import Set as CoreSet
+from sympy_extras.solvers.domainrule import DomainRule
 
 from . import transcendental as native
 
@@ -107,11 +108,15 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
 
 
 def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] = None,
-                         decide: Optional[Decider] = None) -> Optional[Set]:
+                         decide: Optional[Decider] = None,
+                         domain_rule: Optional[DomainRule] = 'formula') -> Optional[Set]:
     """:func:`sympy_extras.solvers.transcendental.solve_transcendental` on
     SymPy objects: the real solutions of a transcendental formula in
     ``x``, or ``None`` when the formula is not reducible to a polynomial
-    one.
+    one. ``domain_rule`` says where a Boolean combination holds when one
+    of its relations is undefined: nowhere with ``'formula'`` (the
+    default), where another alternative holds with ``'branch'``
+    (:mod:`sympy_extras.solvers.domainrule`).
 
     Examples
     ========
@@ -125,6 +130,8 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
     {E, exp(2)}
     >>> solve_transcendental(Eq(sqrt(x + 1) + cbrt(x + 1), 2), x)
     {0}
+    >>> solve_transcendental((log(x) < 0) | (x < -1), x, domain_rule='branch')
+    Union(Interval.open(-oo, -1), Interval.open(0, 1))
     """
     native_solver: Optional[native.Solver] = None
     native_decide: Optional[native.Decider] = None
@@ -142,7 +149,7 @@ def solve_transcendental(formula: Boolean, x: Symbol, solver: Optional[Solver] =
             return sympy_decide(sympy_boolean(c))
         native_decide = decide_on_core
     found = native.solve_transcendental(core_boolean(as_boolean(formula)), core_symbol(x), native_solver,
-                                        native_decide)
+                                        native_decide, domain_rule=domain_rule)
     return None if found is None else sympy_set(found)
 
 

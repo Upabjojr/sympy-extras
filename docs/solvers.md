@@ -105,6 +105,32 @@ ConditionSet(x, Eq(im(a), 0) & (re(a) > 0), Interval.open(-sqrt(a), sqrt(a)))
 
 ```
 
+Over the reals, a Boolean combination follows one **domain rule** where
+one of its relations is undefined (a division by zero, a root of a
+negative number, the logarithm of a number which is not positive, a pole
+of `tan`, `asin` outside `[-1, 1]`), chosen by the keyword `domain_rule`
+of `solve` and of `solve_transcendental`
+(`sympy_extras.solvers.domainrule`). With `'formula'`, the default and
+the rule of Mathematica's `Reduce` over the reals, a point where any part
+of the formula is undefined is no solution. With `'branch'` each relation
+is taken on its own domain: it is false where it is undefined, and so is
+its negation (`~(sqrt(x) > 1)` is `sqrt(x) <= 1`), so that a disjunction
+keeps the point when another alternative holds. `Implies`, `Xor` and
+`Equivalent` are read through `And`, `Or` and negated relations.
+
+```python
+>>> from sympy import sqrt
+>>> solve((1/x > 1) | (x**2 < 1), x, domain=S.Reals)
+Union(Interval.open(-1, 0), Interval.open(0, 1))
+>>> solve((1/x > 1) | (x**2 < 1), x, domain=S.Reals, domain_rule='branch')
+Interval.open(-1, 1)
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals)
+Interval.open(1, oo)
+>>> solve((sqrt(x) > 1) | (x < 0), x, domain=S.Reals, domain_rule='branch')
+Union(Interval.open(-oo, 0), Interval.open(1, oo))
+
+```
+
 The alternatives of a disjunction are solved one by one, those without
 an inequality over the complex numbers. An inequality with a polynomial
 of odd degree which is monotone on the real line and a parameter is the

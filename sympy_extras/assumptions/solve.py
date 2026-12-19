@@ -55,8 +55,8 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.evalf import N
 from sympy_extras.core.expr import Expr, as_expr
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Not, Or, and_, false, or_,
-    to_boolean, true)
+from sympy_extras.core.logic import (ITE, And, Boolean, BooleanFalse, BooleanLike, BooleanTrue, Equivalent, Implies, Not,
+    Or, Xor, and_, false, or_, to_boolean, true)
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.numbers import (Float, I, Infinity, Integer, NegativeInfinity, Rational, number_from_fraction,
     pi)
@@ -74,6 +74,7 @@ from sympy_extras.sets.sets import (Complement, Contains, EmptySet, EmptySetClas
     Interval, PointSet, Reals, RealsClass, Set, Union as SetUnion, complement, finite_set, intersection, interval,
     point_set, product_set, union)
 from sympy_extras._timeout import attempt
+from sympy_extras.solvers.domainrule import DomainRule, check_domain_rule, pieces_by_domain_rule
 from sympy_extras.settings import settings
 
 from .analysis import _continuous_on, _pieces, certified_sign, domain_of
@@ -1590,8 +1591,8 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
         def decide(c: Boolean) -> Truth:
             return _decided_condition(c, to_boolean(c._xreplace_evaluated(plain_symbols)), facts_, x)
 
-        transcendental = attempt(lambda: solve_transcendental(with_real, x, solver, decide), settings.timeout,
-                                 native=True)
+        transcendental = attempt(lambda: solve_transcendental(with_real, x, solver, decide, domain_rule=None),
+                                 settings.timeout, native=True)
         if transcendental is not None and bounds:
             regions = [to_boolean(c._xreplace_evaluated(real_symbols)) for c in bounds]
             unrestricted = transcendental
@@ -2080,13 +2081,14 @@ def _defined_region(f: Expr, x: Symbol, region: Set) -> Optional[Set]:
         current = keep
         if holds is not None:
             condition = holds
-            found = attempt(lambda: solve(condition, x, domain=current), settings.timeout, native=True)
+            found = attempt(lambda: solve(condition, x, domain=current, domain_rule=None), settings.timeout,
+                            native=True)
             if found is None or found.has(ConditionSet) or _pieces(found) is None:
                 return None
             keep = found
         elif excluded is not None:
             equation = excluded
-            found = attempt(lambda: solve(equation, x, domain=current), settings.timeout, native=True)
+            found = attempt(lambda: solve(equation, x, domain=current, domain_rule=None), settings.timeout, native=True)
             if not isinstance(found, (FiniteSet, EmptySetClass)):
                 return None
             keep = _evaluated_set(complement(keep, found))
@@ -2136,7 +2138,7 @@ def _statement_on_one_unknown(statements: Sequence[Boolean], x: Symbol) -> Boole
     if together in (true, false) or together.free_symbols != {x}:
         return together
     try:
-        found = solve(together, x, domain=Reals)
+        found = solve(together, x, domain=Reals, domain_rule=None)
     except (NotImplementedError, NonRealComparison):
         return together
     if isinstance(found, (EmptySetClass, RealsClass)):
@@ -2266,7 +2268,7 @@ def _cylinders(formula: Boolean, unknowns: Sequence[Symbol]) -> Optional[list[Bo
             return None if formula is not true else [true]
         inner = _cylinders(formula, others)
         return inner
-    solutions = solve(formula, y, domain=Reals)
+    solutions = solve(formula, y, domain=Reals, domain_rule=None)
     pieces = _solution_pieces(solutions, y)
     if pieces is None:
         return None
@@ -2955,7 +2957,8 @@ def _integer_linear_system(equations: Sequence[Expr], conditions: Sequence[Boole
 
 def solve(equations: Union[Statement, Sequence[Statement]],
           symbols: Union[None, Symbol, Sequence[Symbol]] = None,
-          assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False) -> Set:
+          assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False,
+          domain_rule: Optional[DomainRule] = 'formula') -> Set:
     """Solve equations and inequalities under assumptions, the counterpart
     of Mathematica's ``Solve[eqns, vars, dom]`` with ``Assumptions``.
 
@@ -2998,6 +3001,26 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         decomposition with the parameters first
         (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_cases`). Without it
         the solutions are the generic ones: ``{b/a}`` for ``a*x = b``.
+    domain_rule : 'formula' or 'branch'
+        Where a Boolean combination over the reals (a domain in the reals,
+        real unknowns or an inequality in an unknown) holds when one of
+        its relations is undefined: a division by zero, a root of a
+        negative number, the logarithm of a number which is not positive,
+        a pole of ``tan``, ``asin`` outside ``[-1, 1]``
+        (:func:`~sympy_extras.solvers.domainrule.defined_where`). With
+        ``'formula'`` (the default, as Mathematica's ``Reduce`` over the
+        reals) a point where a part of the formula is undefined is no
+        solution: ``(1/x > 1) | (x**2 < 1)`` is ``Union(Interval.open(-1,
+        0), Interval.open(0, 1))``. With ``'branch'`` each relation is
+        taken on its own domain, false where it is undefined (and so is
+        its negation): a disjunction keeps the point when another
+        alternative holds, ``(sqrt(x) > 1) | (x < 0)`` is
+        ``Union(Interval.open(-oo, 0), Interval.open(1, oo))`` (``(1,
+        oo)`` with ``'formula'``). The two rules differ on disjunctions
+        whose alternatives are defined on different sets only, which are
+        solved alternative by alternative
+        (:mod:`sympy_extras.solvers.domainrule`). ``None`` takes the
+        formula as it is, for the callers which applied a rule already.
 
     Returns
     =======
@@ -3094,6 +3117,13 @@ def solve(equations: Union[Statement, Sequence[Statement]],
     ConditionSet(x, Ne(a, 0), {1/a})
     >>> solve(Eq(3*x + 5*y, 22), [x, y], (x >= 0) & (y >= 0), domain=Integers)
     {(4, 2)}
+    >>> from sympy_extras.core import sqrt
+    >>> solve((1/x > 1) | (x**2 < 1), x, domain=Reals)
+    Union(Interval.open(-1, 0), Interval.open(0, 1))
+    >>> solve((1/x > 1) | (x**2 < 1), x, domain=Reals, domain_rule='branch')
+    Interval.open(-1, 1)
+    >>> solve((sqrt(x) > 1) | (x < 0), x, domain=Reals, domain_rule='branch')
+    Union(Interval.open(-oo, 0), Interval.open(1, oo))
     """
     items: list[Statement] = [equations] if isinstance(equations, (Basic, bool)) else list(equations)
     statements = [_as_statement(item) for item in items]
@@ -3115,11 +3145,15 @@ def solve(equations: Union[Statement, Sequence[Statement]],
         # by the rounding error they leave in the equation: y**2 = 2.0 had no solution
         # (sympy/sympy#31275 V254)
         exact = [to_boolean(_without_floats(s)) for s in statements]
-        return _as_set(_with_floats(solve(exact, unknowns, assumptions, domain, cases), digits))
+        return _as_set(_with_floats(solve(exact, unknowns, assumptions, domain, cases, domain_rule), digits))
     try:
         facts = _facts(assumptions, domain, all_symbols | set(unknowns))
     except ValueError:
         return EmptySet
+    pieces = _pieces_by_domain_rule(statements, unknowns, facts, domain, domain_rule)
+    if pieces is not None:
+        # (the alternatives of a disjunction one by one, each read the same way by every solving path)
+        return union(*[solve(piece, unknowns, assumptions, domain, cases, domain_rule=None) for piece in pieces])
     if any(u.is_finite is False for u in unknowns):
         # a solution is a number (the unknown was refused by the sets: TypeError)
         return EmptySet
@@ -3155,11 +3189,11 @@ def solve(equations: Union[Statement, Sequence[Statement]],
                 pinned = _pinned_value(c)
                 if pinned is not None:
                     rest = to_boolean(rest.subs(pinned[0], pinned[1]))
-            inner = solve(rest, x, _with_statements(assumptions, [apart[0]]), domain)
+            inner = solve(rest, x, _with_statements(assumptions, [apart[0]]), domain, domain_rule=None)
             return _joined(x, _tidied(apart[0], facts), inner, facts)
         bounded = _equations_under_inequalities(formula, x, facts, domain)
         if bounded is not None:
-            return solve(bounded[0], x, _with_statements(assumptions, bounded[1]), domain)
+            return solve(bounded[0], x, _with_statements(assumptions, bounded[1]), domain, domain_rule=None)
         by_cases = _vanishing_leading_coefficient(formula, x, facts, domain)
         if by_cases is not None:
             return _respecting_flags(by_cases, unknowns, facts)
@@ -3167,10 +3201,38 @@ def solve(equations: Union[Statement, Sequence[Statement]],
                                            for d in formula.args if isinstance(d, Boolean) for c in conjuncts(d)):
             # (the alternatives one by one: the candidates of all of them together were the generic ones,
             # {-2, 0} for Eq(a*x, 0) | Eq(x + 2, 0) over the reals, without the case a = 0)
-            return union(*[solve(d, x, assumptions, domain) for d in formula.args if isinstance(d, Boolean)])
+            return union(*[solve(d, x, assumptions, domain, domain_rule=None)
+                           for d in formula.args if isinstance(d, Boolean)])
         generic = _univariate(formula, x, facts, domain)
         return _respecting_flags(_with_pinned_cases(formula, x, facts, domain, generic), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _pieces_by_domain_rule(statements: Sequence[Boolean], unknowns: Sequence[Symbol], facts: Facts,
+                           domain: Optional[Set], rule: Optional[DomainRule]) -> Optional[list[Boolean]]:
+    """The conjunctions to solve one by one for the domain rule
+    (:func:`~sympy_extras.solvers.domainrule.pieces_by_domain_rule`), for
+    statements over the reals: a domain in the reals (the parameters are
+    then real numbers too), real unknowns, or an inequality in an
+    unknown; ``None`` otherwise, or when the statements are read the same
+    way by both rules."""
+    check_domain_rule(rule)
+    if rule is None:
+        return None
+    formula = and_(*statements)
+    if formula.free_symbols == set() or not isinstance(formula, (And, Or, Not, Xor, Implies, Equivalent, ITE, Ne)):
+        return None
+    real: set[Symbol] = set(unknowns) | {s for s in facts.real if isinstance(s, Symbol)}
+    if domain is not None:
+        if domain.is_subset(Reals) is not True:
+            return None
+        real |= {s for s in formula.free_symbols if isinstance(s, Symbol)}
+    elif not all(u in facts.real for u in unknowns) and not any(
+            isinstance(a, (Lt, Le, Gt, Ge)) and any(u in a.free_symbols for u in unknowns)
+            for a in formula.atoms(Lt, Le, Gt, Ge)):
+        return None
+    real |= {s for s in formula.free_symbols if isinstance(s, Symbol) and s.is_extended_real is True}
+    return pieces_by_domain_rule(formula, rule, real)
 
 
 def _conjunction(statements: Sequence[Boolean]) -> Boolean:
@@ -3379,7 +3441,7 @@ def _inequality_in_a_set_of_numbers(formula: Boolean, x: Symbol, facts: Facts, c
             return None
         real: Set = decomposed
     else:
-        real = solve(of_unknown, unknown, statements + signs, Reals, cases)
+        real = solve(of_unknown, unknown, statements + signs, Reals, cases, domain_rule=None)
     found = _met_with(real, unknown, [s for i, s in enumerate(sets) if s not in sets[:i]], and_(*others), facts)
     # (the bound symbol of a condition on the unknown has no flags: Contains(n/2, Integers) is true of an even n)
     return _with_bound_symbol(found, unknown, x, x if not flags else Symbol(x.name))
@@ -3516,7 +3578,7 @@ def _by_disjuncts(formula: Boolean, x: Symbol, facts: Facts, assumptions: Assump
     alternatives = to_dnf(formula)
     if not isinstance(alternatives, Or) or len(alternatives.args) > _MAX_DISJUNCTS:
         return None
-    return union(*[solve(alternative, x, assumptions) for alternative in alternatives.args])
+    return union(*[solve(alternative, x, assumptions, domain_rule=None) for alternative in alternatives.args])
 
 
 def _inequality_over_the_reals(formula: Boolean, x: Symbol, facts: Facts, statements: Sequence[Boolean],
@@ -3545,7 +3607,7 @@ def _inequality_over_the_reals(formula: Boolean, x: Symbol, facts: Facts, statem
     unreal = [p for p in parameters if p not in facts.real and p.is_real is not True]
     if any(p.is_real is False for p in unreal) or (x in facts.real and not unreal):
         return None
-    real = solve(list(statements), x, assumptions, Reals)
+    real = solve(list(statements), x, assumptions, Reals, domain_rule=None)
     if not unreal:
         return real
     pieces: list[Set] = []
@@ -3596,7 +3658,7 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
             if all(as_expr(e._xreplace_evaluated(as_real)).is_real is True for e in (free_part, factor)):
                 # the imaginary part of the difference of the sides is im(a)*B(x)
                 relation = to_boolean(formula._evaluated((free_part, Integer(0))))
-                inner = solve(and_(eq(factor, 0), relation), x, assumptions, Reals)
+                inner = solve(and_(eq(factor, 0), relation), x, assumptions, Reals, domain_rule=None)
                 return _joined(x, not_real, inner, facts)
     if not any(c.free_symbols & set(unreal) for c in facts.conjuncts):
         pieces: list[Set] = []
@@ -3610,7 +3672,7 @@ def _at_unreal_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Seq
             pieces.append(piece)
         else:
             return union(*pieces)
-    return condition_set(x, and_(not_real, formula), solve(true, x, assumptions, Reals))
+    return condition_set(x, and_(not_real, formula), solve(true, x, assumptions, Reals, domain_rule=None))
 
 
 def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: Sequence[Symbol], position: int,
@@ -3664,7 +3726,8 @@ def _with_complex_parameters(formula: Boolean, x: Symbol, facts: Facts, unreal: 
             return None
     parameter = unreal[position]
     in_parts = to_boolean(formula._xreplace_evaluated(written))
-    inner = solve(in_parts, x, _with_statements(assumptions, [to_boolean(Ne(imaginary_parts[parameter], 0))]), Reals)
+    inner = solve(in_parts, x, _with_statements(assumptions, [to_boolean(Ne(imaginary_parts[parameter], 0))]), Reals,
+                  domain_rule=None)
     on_parameters: dict[Basic, Basic] = {}
     for index, p in enumerate(unreal):
         on_parameters[real_parts[p]] = p if index < position else Re(p)
@@ -3713,7 +3776,8 @@ def _whole_region(x: Symbol, statements: Sequence[Boolean], domain: Optional[Set
             if x in c.free_symbols and not (isinstance(c, Contains) and c.args[0] == x and c.args[1] == Reals)]
     if not on_x and not set(x.given_assumptions) - {'real', 'commutative'}:
         return Reals
-    return solve(and_(*on_x), x, [c for c in statements if x not in c.free_symbols], Reals if domain is None else domain)
+    return solve(and_(*on_x), x, [c for c in statements if x not in c.free_symbols], Reals if domain is None else domain,
+                 domain_rule=None)
 
 
 def _where_nonzero(x: Symbol, leading: Expr, solutions: Set, facts: Facts) -> Set:
@@ -3800,7 +3864,7 @@ def _with_pinned_cases(formula: Boolean, x: Symbol, facts: Facts, domain: Option
         if x not in lower.free_symbols:
             pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
         else:
-            pieces.append(_joined(x, _tidied(where, facts), solve(lower, x, statements, domain), facts))
+            pieces.append(_joined(x, _tidied(where, facts), solve(lower, x, statements, domain, domain_rule=None), facts))
     return union(*pieces)
 
 
@@ -3877,7 +3941,7 @@ def _vanishing_leading_coefficient(formula: Boolean, x: Symbol, facts: Facts, do
         # (an equation between the parameters alone: every real number of the statements, where it holds)
         pieces.append(_joined(x, _tidied(and_(where, lower), facts), _whole_region(x, statements, domain), facts))
     else:
-        degenerate = solve(lower, x, statements, domain)
+        degenerate = solve(lower, x, statements, domain, domain_rule=None)
         # a solution for every value of the parameters, with the coefficient zero or not, is under no
         # condition: {0} for a*x**2 - x, not {0} under Eq(a, 0) beside {0} under Ne(a, 0)
         plain = [part for part in (generic.sets if isinstance(generic, SetUnion) else (generic,))
