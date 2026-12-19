@@ -48,6 +48,7 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
@@ -687,7 +688,7 @@ class Jacobi(DefinedFunction):
         # binomial(n + a, n - k)*binomial(n + b, k)*((x - 1)/2)**k*((x + 1)/2)**(n - k)
         # gives, as the evaluated function does
         degree = int(mpmath.re(n))
-        with mpmath.workprec(mpmath.mp.prec + 2*degree + 20):
+        with working_precision(mpmath.mp.prec + 2*degree + 20):
             total = mpmath.fsum(mpmath.binomial(n + a, degree - k)*mpmath.binomial(n + b, k)
                                 * ((x - 1)/2)**k*((x + 1)/2)**(degree - k) for k in range(degree + 1))
         return mpmath.mpc(total)
