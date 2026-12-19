@@ -234,7 +234,12 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
         kept: list[Expr] = []
         undecided: list[Expr] = []
         for e in base.elements:
-            value = _fuzzy(cond.subs(sym, e))
+            try:
+                value = _fuzzy(cond.subs(sym, e))
+            except NonRealComparison:
+                # (a relation between numbers which are not both real does not hold, as for the points below:
+                # ConditionSet(x, asin(x) <= 1/2, {3*pi/4}) raised)
+                value = False
             if value is True:
                 kept.append(e)
             elif value is None:

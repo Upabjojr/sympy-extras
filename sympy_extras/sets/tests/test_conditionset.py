@@ -146,6 +146,18 @@ def test_a_condition_between_numbers_which_are_not_real_is_no_error() -> None:
     assert condition_set(x, b < -sqrt(a), Reals).subs({a: Integer(4), b: Integer(-3)}) == Reals
 
 
+def test_an_element_at_which_a_relation_is_not_real_is_dropped() -> None:
+    # ConditionSet(x, asin(x) <= 1/2, {-3*pi/4}) raised NonRealComparison (asin(-3*pi/4) is not real):
+    # solve((asin(x) <= 1/2) & Eq(tan(x), 1), x, domain=Interval(-6, 6)) failed with it
+    from sympy_extras.core import Eq, Rational, pi
+    from sympy_extras.functions import asin, tan
+    from sympy_extras.assumptions.solve import solve
+    assert condition_set(x, asin(x) <= Rational(1, 2), finite_set(-3*pi/4, Rational(1, 4))) == finite_set(
+        Rational(1, 4))
+    found = solve((asin(x) <= Rational(1, 2)) & Eq(tan(x), 1), x, domain=interval(-6, 6))
+    assert found.contains(-3*pi/4) == False and found.contains(pi/4) == False
+
+
 def test_nested_conditions_which_contradict_each_other() -> None:
     # ConditionSet(x, Eq(c, 0), ConditionSet(x, Ne(c, 0), {1})) was
     # ConditionSet(x, False, {1}) (the conditions joined into False after
