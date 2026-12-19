@@ -40,6 +40,8 @@ def test_values_match_sympy() -> None:
                              (uppergamma(nu, z), sympy.uppergamma(snu, sz)), (expint(nu, z), sympy.expint(snu, sz))]:
             if z == 0 and nu != 1 and ours == 1/(nu - 1):
                 continue  # expint(nu, 0), for which SymPy has no value or nan, see test_expint_at_zero
+            if theirs.func == sympy.lowergamma and str(ours) == 'zoo' and snu.is_integer and snu.is_nonpositive:
+                continue  # a pole, which SymPy leaves, see test_lowergamma_at_its_poles
             if str(to_sympy(ours, evaluate=False)) != str(theirs):
                 different.append((str(ours), str(theirs)))
     for z in points():
@@ -73,6 +75,10 @@ def test_branch_factors_of_polar_arguments_match_sympy() -> None:
         for s in [R(1), R(2), R(1, 2), R(1, 3), R(0), R(-1), R(-2), R(-3, 2), a]:
             for x in points:
                 got = str(to_sympy(ours(expr_from_sympy(s), expr_from_sympy(x)), evaluate=False))
+                if ours is lowergamma and x.is_number and s.is_integer and s.is_nonpositive:
+                    # (a pole, which SymPy leaves: see test_lowergamma_at_its_poles)
+                    assert got == 'zoo', (s, x)
+                    continue
                 assert got == str(theirs(s, x)), (theirs.__name__, s, x)
 
 
@@ -120,3 +126,16 @@ def test_lower_gamma_at_a_negative_argument() -> None:
             assert abs(value - expected) < mpmath.mpf(10)**-20*max(1, abs(expected)), (s, z)
     # a pole of the function: no value
     assert numeric_value(lowergamma(Integer(-2), Integer(-1)), 53) is None
+
+
+def test_lowergamma_at_its_poles() -> None:
+    # the bug: lowergamma(0, 1) was left as it is, and 0*lowergamma(0, 1) was 0; it is infinite (mpmath's
+    # gammainc(0, 0, 1) is +inf), the term x**0/0 of the series at every x != 0 (SymPy leaves it too)
+    from sympy_extras.core import Integer as Integer_, Symbol as Symbol_
+    from sympy_extras.core.numbers import ComplexInfinity, nan as nan_
+    from sympy_extras.functions import lowergamma as lowergamma_
+    assert isinstance(lowergamma_(Integer_(0), Integer_(1)), ComplexInfinity)
+    assert isinstance(lowergamma_(Integer_(-2), Integer_(3)), ComplexInfinity)
+    assert Integer_(0)*lowergamma_(Integer_(0), Integer_(1)) == nan_
+    assert lowergamma_(Integer_(0), Integer_(0)) == 0
+    assert not isinstance(lowergamma_(Integer_(0), Symbol_('x')), ComplexInfinity)

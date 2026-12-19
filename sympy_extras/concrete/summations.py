@@ -194,7 +194,7 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return None
     value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
-        from ._sum_checks import (joined_cases, with_cases_at_the_ends, with_cases_at_zero_powers,
+        from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
                                   with_cases_below_a_bound, with_point_cases, with_pole_cases, with_range_condition)
         # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
         value = joined_cases(_merge_point_cases(value), f, i, a, b)
@@ -202,7 +202,7 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         value = with_pole_cases(value, f, i, a, b, special_values)
         value = with_point_cases(value, f, i, a, b, special_values)
         if special_values:
-            value = with_cases_at_zero_powers(value, f, i, a, b)
+            value = with_cases_at_joint_points(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
         value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
@@ -399,12 +399,13 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
                     sols = _solve(den, v)
                 except NotImplementedError:
                     continue
-                if sols:
-                    cond = Eq(v, sols[0])
-                    inner = sum_(_e(f_orig.subs(v, sols[0])), limits)
+                # (not SymPy's, which takes the first solution only: k*binomial(a, k)/binomial(n, k) summed from 1
+                # to n has the denominator (a - n - 2)*(a - n - 1), and the value was nan on a = n + 2)
+                for sol in sols:
+                    inner = sum_(_e(f_orig.subs(v, sol)), limits)
                     at = sum_doit(inner) if isinstance(inner, Sum) else inner
                     if not at.has(NaN, ComplexInfinity):  # (not SymPy's: a term 1/0 at the point)
-                        args.append((at, cond))
+                        args.append((at, Eq(v, sol)))
                 break
             args.append((gr, true))
             return piecewise(*(cases + args))

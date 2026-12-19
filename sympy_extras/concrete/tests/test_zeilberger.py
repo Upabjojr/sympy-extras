@@ -242,3 +242,48 @@ def test_closed_form_at_the_zero_of_the_base_of_a_power() -> None:
             direct = add(*[term.subs({a: value, m: Integer(last)}).subs(k, Integer(j)) for j in range(last + 1)])
             assert found.subs(a, value).subs(m, Integer(last)) == direct, (value, last)
             assert found.subs(m, Integer(last)).subs(a, value) == direct, (value, last)
+
+
+def _agrees_at_the_points(found: Basic, term: Expr, low: int, high: Expr, m: Symbol, a: Symbol,
+                          values: list[Expr], lasts: range) -> None:
+    """``found`` is the sum of ``term`` from ``low`` to ``high`` at each
+    value of ``a`` and of ``m`` where its terms are defined, the values
+    substituted in one order and in the other."""
+    from sympy_extras.core import ComplexInfinity, NaN
+    for value in values:
+        for last in lasts:
+            top = high.subs(m, Integer(last))
+            assert isinstance(top, Integer)
+            terms = [term.subs({a: value, m: Integer(last)}).subs(k, Integer(j)) for j in range(low, top.p + 1)]
+            if any(t.has(NaN, ComplexInfinity) for t in terms):
+                continue
+            direct = add(*terms)
+            assert found.subs(a, value).subs(m, Integer(last)) == direct, (value, last)
+            assert found.subs(m, Integer(last)).subs(a, value) == direct, (value, last)
+
+
+def test_closed_form_at_a_point_of_the_parameter_and_the_limit() -> None:
+    # the bug: the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n (or n + 1) was a/(a + n), 0 at
+    # a = 0, n = 0 (the parameter substituted first), where the sum is 1; from 2 to n + 1 it was
+    # n*(n - 1)/((a + 1)*(a + n)), -1 there, where the sum is empty: neither value is special alone
+    from sympy_extras.core import Rational
+    a = Symbol('a')
+    m = Symbol('m', integer=True)
+    term = (-1)**k*binomial(m, k)/binomial(a + k, k)
+    values: list[Expr] = [Integer(0), Integer(-1), Integer(-2), Integer(1), Rational(1, 2)]
+    for low, high in ((0, m), (0, m + 1), (2, m + 1)):
+        found = zeilberger_sum(term, (k, low, high), n=m)
+        assert isinstance(found, Piecewise), found
+        _agrees_at_the_points(found, term, low, high, m, a, values, range(0, 4))
+
+
+def test_closed_form_at_a_parameter_value_below_the_range() -> None:
+    # the bug: the sum of (-1)**k*RisingFactorial(a, k)*binomial(n, k)/factorial(k) from 0 to n was
+    # RisingFactorial(1 - a, n)/gamma(n + 1), nan at a = 0, n = -1, where the sum is empty
+    from sympy_extras.functions import rf
+    a = Symbol('a')
+    m = Symbol('m', integer=True)
+    term = (-1)**k*rf(a, k)*binomial(m, k)/factorial(k)
+    found = zeilberger_sum(term, (k, 0, m), n=m)
+    assert found is not None
+    _agrees_at_the_points(found, term, 0, m, m, a, [Integer(0), Integer(-1), Integer(1), Integer(2)], range(-3, 4))

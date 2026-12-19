@@ -485,6 +485,11 @@ class LowerGamma(DefinedFunction):
             if n != 0:
                 return add(div(mul(Integer(2), pi, I, n, pow(Integer(-1), mul(Integer(-1), a))),
                                factorial(mul(Integer(-1), a))), lowergamma(a, nx))
+            if x.is_number and x.is_zero is False:
+                # not SymPy's: a pole, the term x**0/0 of the series (0*lowergamma(0, 1) was 0, the value of
+                # E*(a - 1)*lowergamma(a - 1, 1) in the sum of 1/RisingFactorial(a, k) from 0 to n at a = 1;
+                # SymPy leaves lowergamma(0, 1) and evaluates it to +inf numerically)
+                return zoo
         elif n != 0:
             return mul(exp(mul(Integer(2), pi, I, n, a)), lowergamma(a, nx))
         half = Rational(1, 2)

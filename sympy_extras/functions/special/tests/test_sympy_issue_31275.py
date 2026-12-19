@@ -188,14 +188,17 @@ def test_radius_of_convergence_of_a_series_which_ends() -> None:
     m = Symbol('m', integer=True)
     radius = _series((one, 1 - n), (-m,), z).radius_of_convergence
     assert isinstance(radius, Piecewise)
-    for values, expected in (({n: three, m: Integer(5)}, oo), ({n: three, m: two}, 1), ({n: Integer(6), m: two}, 0),
-                             ({n: three, m: Integer(-2)}, oo), ({n: one, m: Integer(0)}, 1),
+    # (n = 3, m = 2: 1 + z + z**2, n = 1, m = 0: 1, the equal parameters not cancelled: the series ends there)
+    for values, expected in (({n: three, m: Integer(5)}, oo), ({n: three, m: two}, oo), ({n: Integer(6), m: two}, 0),
+                             ({n: three, m: Integer(-2)}, oo), ({n: one, m: Integer(0)}, oo),
                              ({n: three, m: Integer(0)}, 0)):
         assert radius.subs(values) == expected, values
         assert _series((one, 1 - n.subs(values)), (-m.subs(values),), z).radius_of_convergence == expected, values
     assert _series((-n, one), (two,), z).radius_of_convergence == oo
-    # equal parameters cancel, as in hyper: hyper((1, -2), (-2,), z) is hyper((1,), (), z)
-    assert Hyper([-two, one], [-two], z).radius_of_convergence == 1
+    # the bug: equal parameters which are nonpositive integers were cancelled, hyper((1, -2), (-2,), z) taken for
+    # hyper((1,), (), z) of radius 1; the series ends: 1 + z + z**2 (mpmath's value)
+    assert Hyper([-two, one], [-two], z).radius_of_convergence == oo
+    assert abs(mpmath.hyper([1, -2], [-2], 3) - 13) < 1e-9
 
 
 def test_singularity_function_series_at_its_point() -> None:
@@ -247,20 +250,18 @@ def test_ei_as_li_and_the_conjugate_of_li_for_arguments_of_no_assumption() -> No
 
 
 def test_convergence_statement_of_a_series_which_may_end() -> None:
-    # sympy/sympy#31275 V104, V105: the statement follows the cases of the radius: true for a polynomial,
-    # false where a denominator divides by zero first, the unit disc where the parameters cancel
+    # sympy/sympy#31275 V104, V105: the statement follows the cases of the radius: true for a polynomial (also
+    # where equal parameters are nonpositive integers: the series ends there), false where a denominator divides
+    # by zero first
     from sympy_extras.core.logic import Boolean, false, true
-    from sympy_extras.core.relational import lt
-    from sympy_extras.functions import Abs
     one, two, three = Integer(1), Integer(2), Integer(3)
     n = Symbol('n', integer=True, positive=True)
     m = Symbol('m', integer=True)
     statement = _series((one, 1 - n), (-m,), z).convergence_statement
     assert isinstance(statement, Boolean)
-    disc = lt(Abs(z), one)
     cases: list[tuple[dict[Symbol, Integer], Boolean]] = [
-        ({n: three, m: Integer(5)}, true), ({n: three, m: two}, disc), ({n: Integer(6), m: two}, false),
-        ({n: three, m: Integer(-2)}, true), ({n: one, m: Integer(0)}, disc), ({n: three, m: Integer(0)}, false)]
+        ({n: three, m: Integer(5)}, true), ({n: three, m: two}, true), ({n: Integer(6), m: two}, false),
+        ({n: three, m: Integer(-2)}, true), ({n: one, m: Integer(0)}, true), ({n: three, m: Integer(0)}, false)]
     for values, expected in cases:
         assert statement.subs(values) == expected, values
     assert Hyper([one, two], [-one], z).convergence_statement is False

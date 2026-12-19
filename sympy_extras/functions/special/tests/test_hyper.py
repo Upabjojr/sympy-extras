@@ -350,3 +350,24 @@ def test_terminating_series_are_summed_exactly() -> None:
     # a term 1/0: no finite value
     undefined = numeric_value(Hyper([Integer(-3), half], [Integer(-2)], Integer(2)), 60)
     assert undefined is None or not mpmath.isfinite(undefined)
+
+
+def test_equal_nonpositive_integer_parameters_are_not_cancelled() -> None:
+    # the bug: hyper((0,), (0,), z) was hyper((), (), z), exp(z), where the series ends at its first term, 1 (mpmath
+    # agrees, and the sum of (-1)**k*binomial(n, k)/RisingFactorial(a, k) from 0 to n, hyper((-n,), (a,), 1), is 1
+    # at a = 0, n = 0); SymPy cancels them as well
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    for ap, bq in (([Integer(0)], [Integer(0)]), ([Integer(-1)], [Integer(-1)]), ([Integer(-2), Integer(3)], [Integer(-2)])):
+        h = hyper(ap, bq, z)
+        assert isinstance(h, Hyper) and len(h.ap) == len(ap), h
+        assert h.radius_of_convergence == oo, h
+        for value in (Rational(1, 2), Integer(2)):
+            expected = mpmath.hyper([int(p) for p in ap], [int(p) for p in bq], float(value))
+            at = hyper(ap, bq, value)
+            assert abs(float(sympy_value(hyperexpand(at))) - expected) < 1e-12, at
+            numeric = reliable_value(at, 20)
+            assert numeric is not None and abs(float(sympy_value(numeric)) - expected) < 1e-12, at
+    # (the parameters which may be equal to others stay cancelled as in SymPy)
+    cancelled = hyper([a, Integer(1)], [a], z)
+    assert isinstance(cancelled, Hyper) and len(cancelled.ap) == 1

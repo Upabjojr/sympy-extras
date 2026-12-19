@@ -564,3 +564,93 @@ def test_infinite_sum_with_a_zero_of_a_polynomial_factor_at_a_parameter_value() 
             got = got.doit()
         number = numeric_value(got, 60)
         assert number is not None and abs(number - expected) < 1e-12, (value, got)
+
+
+def test_infinite_sum_without_polar_numbers_on_the_principal_sheet() -> None:
+    # the bug: the sum of 1/((a + k)*factorial(k)) from 0 to oo was exp(-I*pi*a)*lowergamma(a, exp_polar(I*pi)),
+    # which has no numerical value; exp_polar(I*pi) is -1 on the principal sheet of lowergamma
+    import mpmath
+    from sympy_extras.core import Integer, Rational, oo as oo_
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import factorial as factorial_
+    from sympy_extras.functions.elementary.exponential import ExpPolar
+    kk, a = Symbol('k', integer=True), Symbol('a')
+    found = summation(1/((a + kk)*factorial_(kk)), (kk, Integer(0), oo_))
+    assert not found.has(ExpPolar), found
+    for value in (Rational(5, 2), Rational(-1, 3), Integer(2)):
+        expected = mpmath.nsum(lambda j: 1/((mpmath.mpf(value.p)/value.q + j)*mpmath.factorial(j)), [0, mpmath.inf])
+        number = numeric_value(found.subs(a, value), 60)
+        assert number is not None and abs(number - complex(expected)) < 1e-12, (value, number)
+
+
+def test_finite_sum_at_a_pole_of_lowergamma() -> None:
+    # the bug: the sum of 1/RisingFactorial(a, k) from 0 to n has the term E*(a - 1)*lowergamma(a - 1, 1), 0 at
+    # a = 1 (lowergamma(0, 1) was left, and taken for finite), where the sum is that of 1/factorial(k): the value
+    # was wrong at a = 1 for every n
+    from fractions import Fraction
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import rf
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    found = summation(1/rf(a, kk), (kk, Integer(0), nn))
+    for last in range(6):
+        expected = sum((Fraction(1, 1)/Fraction(int(sympy.factorial(j))) for j in range(last + 1)), Fraction(0))
+        for at in (found.subs(a, Integer(1)).subs(nn, Integer(last)), found.subs(nn, Integer(last)).subs(a, Integer(1))):
+            number = numeric_value(at, 60)
+            assert number is not None and abs(number - float(expected)) < 1e-12, (last, at)
+
+
+def test_finite_sum_at_a_point_of_the_parameter_and_the_limit() -> None:
+    # the bug: the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 2 to n + 1 was
+    # (a + 2)*binomial(n, 2)/((a + n)*binomial(a + 2, 2)), -1 at a = 0, n = 0 (the parameter substituted first),
+    # where the sum is empty
+    from sympy_extras.core import Integer
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    found = summation((-1)**kk*binomial_(nn, kk)/binomial_(a + kk, kk), (kk, Integer(2), nn + 1))
+    assert found.subs(a, Integer(0)).subs(nn, Integer(0)) == 0
+    assert found.subs(nn, Integer(0)).subs(a, Integer(0)) == 0
+
+
+def test_finite_sum_at_every_pole_of_the_gosper_closed_form() -> None:
+    # the bug: the sum of k*binomial(a, k)/binomial(n, k) from 1 to n has a closed form with the denominator
+    # (a - n - 2)*(a - n - 1); only the first solution, a = n + 1, got a case (SymPy's rule), and the value was nan
+    # on a = n + 2 (12 at a = 3, n = 1)
+    from sympy_extras.core import Integer, add
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term in (kk*binomial_(a, kk)/binomial_(nn, kk), (a + kk)*binomial_(a, kk)/binomial_(nn, kk)):
+        found = summation(term, (kk, Integer(1), nn))
+        for last in range(1, 5):
+            for value in (last + 1, last + 2, last + 3):
+                at = found.subs({a: Integer(value), nn: Integer(last)}).doit()
+                direct = add(*[term.subs({a: Integer(value), nn: Integer(last)}).subs(kk, Integer(j))
+                               for j in range(1, last + 1)])
+                assert at == direct, (term, value, last, at)
+
+
+def test_finite_sum_at_a_zero_base_with_a_negative_exponent_at_the_point() -> None:
+    # the bug: the sum of k*(k - 1)*(-a)**k*binomial(n, k) from -1 to 2*n was
+    # -a*n*(1 - a)**(n - 2)*(1 - a*n) + a*n*(1 - a)**(n - 1), nan at a = 1, n = 1 (0*0**(-1)), where the sum is 0:
+    # n = 1 is the range of four terms, and the exponent n - 2 is negative there only
+    from sympy_extras.core import ComplexInfinity, Integer, NaN, add
+    from sympy_extras.functions import binomial as binomial_
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    term = kk*(kk - 1)*(-a)**kk*binomial_(nn, kk)
+    found = summation(term, (kk, Integer(-1), 2*nn))
+    for value in (Integer(1), Integer(2), Integer(-1)):
+        for last in range(0, 4):
+            direct = add(*[term.subs(kk, Integer(j)).subs({a: value, nn: Integer(last)}) for j in range(-1, 2*last + 1)])
+            for at in (found.subs(a, value).subs(nn, Integer(last)), found.subs(nn, Integer(last)).subs(a, value)):
+                assert not at.has(NaN, ComplexInfinity) and at.doit() == direct, (value, last, at)
+
+
+def test_empty_sum_whose_term_has_a_pole_at_a_parameter_value() -> None:
+    # the bug: the sum of a**k*(a - 4*k**2 - 5*k/3 - 1) from -1 to n, a sum of Piecewise with an unevaluated sum
+    # in a branch, was nan at a = 0, n = -2, where the sum is empty (0); the term at k = -1 is 1/0 there
+    from sympy_extras.core import ComplexInfinity, Integer, NaN, Rational
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    for term in (a**kk*(a - 4*kk**2 - Rational(5, 3)*kk - 1), (a/2)**kk*(a + kk*(a - 5) - 3)):
+        found = summation(term, (kk, Integer(-1), nn))
+        for at in (found.subs(a, Integer(0)).subs(nn, Integer(-2)), found.subs(nn, Integer(-2)).subs(a, Integer(0))):
+            assert not at.has(NaN, ComplexInfinity) and at.doit() == 0, (term, at)
