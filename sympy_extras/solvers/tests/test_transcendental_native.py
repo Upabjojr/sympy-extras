@@ -190,3 +190,25 @@ def test_root_kernel_vanishing_in_a_denominator() -> None:
     assert solve_transcendental(1/sqrt(x - 1) >= 1, x) == interval(1, 2, True, False)
     # a root in the numerator keeps its endpoint
     assert solve_transcendental(sqrt(x) < 1, x) == interval(0, 1, False, True)
+
+
+def test_denominators_lost_in_the_cases() -> None:
+    # x/Abs(x) > -1 was [0, oo), Abs(x - 1)/(x - 1) > -2 and (2*x - 2)/(x - 1)
+    # >= -3 the real line: the replacement of Abs and together cancelled
+    # the denominators, and the points where they vanish were solutions
+    from sympy_extras.sets.sets import Reals
+    assert solve_transcendental(x/Abs(x) > -1, x) == interval(0, oo, True, True)
+    one = Reals - finite_set(1)
+    assert solve_transcendental(Abs(x - 1)/(x - 1) > -2, x) == one
+    assert solve_transcendental((2*x - 2)/(x - 1) >= -3, x) == one
+    assert solve_transcendental((2*x - 2)/Abs(x - 1) >= 0, x) == interval(1, oo, True, True)
+
+
+def test_radical_inequality_with_a_root_at_the_bound_of_a_tail() -> None:
+    # sqrt(x) + sqrt(3*x - 2) >= 2 was solved as (2/3, oo) by assumptions.solve:
+    # the root 1 of the isolation was lost (the bound of a tail), the
+    # solution is [1, oo)
+    from sympy_extras.assumptions.solve import solve
+    from sympy_extras.sets.sets import Reals
+    assert solve(sqrt(x) + sqrt(3*x - 2) >= 2, x, domain=Reals) == interval(1, oo)
+

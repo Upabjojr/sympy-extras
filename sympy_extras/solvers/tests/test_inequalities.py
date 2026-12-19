@@ -50,3 +50,25 @@ def test_rational_by_the_cad() -> None:
     assert solve_inequality(Eq(x**2, 4), x) == (Eq(x, -2) | Eq(x, 2))
     assert str(solve_inequality(x**2 > 2, x)) == '(sqrt(2) < x) | (x < -sqrt(2))'
     assert str(solve_inequality(x**2 - 2*x + 1 > 0, x)) == '(x < oo) & Ne(x, 1)'
+
+
+def test_denominators_cancelled_by_together() -> None:
+    # (2*x - 2)/(x - 1) >= -3 came back true everywhere, and (x**2 - x)/(x - 1)
+    # < 5 as x < 5: together cancelled x - 1, so the point 1, where the
+    # relational is not defined, was a solution
+    for ie in [(2*x - 2)/(x - 1) >= -3, (x**2 - x)/(x - 1) < 5]:
+        solved = solve_inequality(ie, x)
+        assert solved.subs(x, 1) is false
+        assert solved.subs(x, 0) is true and solved.subs(x, Rational(3, 2)) is true
+
+
+def test_denominators_of_absolute_values() -> None:
+    # x/Abs(x) > -1 came back x >= 0 and Abs(x - 1)/(x - 1) > -2 true
+    # everywhere: Abs(x) replaced by x cancelled the denominator, so the
+    # point where it vanishes was a solution
+    from sympy_extras.functions import Abs
+    for ie, bad, good in [(x/Abs(x) > -1, 0, 2), (Abs(x - 1)/(x - 1) > -2, 1, 0),
+                          ((2*x - 2)/Abs(x - 1) >= -3, 1, -5)]:
+        solved = solve_inequality(ie, x)
+        assert solved.subs(x, bad) is false
+        assert solved.subs(x, good) is true

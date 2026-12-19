@@ -111,3 +111,15 @@ def test_exact_rational_roots_come_back_exactly() -> None:
     expected = mpmath.findroot(lambda t: 4*t**2 + mpmath.exp(t) - 1, (-0.25, -0.125), solver='anderson')
     assert abs(_value(roots[0]) - expected) < mpmath.mpf(10)**-12
     assert isolate_real_roots(exp(x - Rational(2, 3)) - 1 + (x - Rational(2, 3))**3, x) == [Rational(2, 3)]
+
+
+def test_root_at_the_bound_of_a_tail() -> None:
+    # sqrt(x) + sqrt(3*x - 2) - 2 on [2/3, oo) had no root: the tail (1, oo)
+    # of constant sign was cut off at its bound 1, which the open interval
+    # (2/3, 1) left to search does not contain, and 1 is the root
+    f = sqrt(x) + sqrt(3*x - 2) - 2
+    assert isolate_real_roots(f, x, interval(Rational(2, 3), oo)) == [Integer(1)]
+    g = sqrt(-x) + sqrt(-3*x - 2) - 2
+    assert isolate_real_roots(g, x, interval(NegativeInfinity(), Rational(-2, 3))) == [Integer(-1)]
+    for r in isolate_real_roots(f, x, interval(Rational(2, 3), oo)) or []:
+        assert f.subs(x, r) == 0

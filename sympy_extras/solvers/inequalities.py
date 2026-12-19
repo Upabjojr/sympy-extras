@@ -44,7 +44,7 @@ from sympy_extras.core.relational import Relational, eq, ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.sets.sets import Set
 
-__all__ = ['solve_inequality']
+__all__ = ['solve_inequality', 'denominators']
 
 
 def _degree(e: Expr, s: Symbol) -> Optional[int]:
@@ -97,9 +97,14 @@ def _rational_set(ie: Relational, s: Symbol) -> Optional[Set]:
         coefficients = _coefficients(part, s)
         if coefficients is None or not all(c.is_rational is True for c in coefficients):
             return None
+    # the denominators which together cancelled (x - 1 in (2*x - 2)/(x - 1)) vanish where ie is not defined
+    lost = [d for d in denominators(ie.lhs - ie.rhs) if d.has(s)]
+    for d in lost:
+        coefficients = _coefficients(d, s)
+        if coefficients is None or not all(c.is_rational is True for c in coefficients):
+            return None
     formula = _relation(ie.rel_op, numerator*denominator, Integer(0))
-    if denominator.has(s):
-        formula = and_(formula, ne(denominator, 0))
+    formula = and_(formula, *[ne(d, 0) for d in lost + ([denominator] if denominator.has(s) else [])])
     return in_radicals(solution_set(formula, s))
 
 
@@ -170,9 +175,16 @@ def _boolean(b: Basic) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/solvers/solvers.py:denoms
-def _denominators(b: Basic) -> set[Expr]:
+def denominators(b: Basic) -> set[Expr]:
     """SymPy's ``denoms``: the factors of the denominators of every
-    subexpression."""
+    subexpression, those which a cancellation removes included.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.solvers.inequalities import denominators
+    >>> x = Symbol('x')
+    >>> denominators((2*x - 2)/(x - 1) + 1/x) == {x - 1, x}
+    True
+    """
     from sympy_extras.core.basic import preorder_traversal
     from sympy_extras.core.mul import Mul
     from sympy_extras.simplify.radsimp import denom
@@ -227,8 +239,8 @@ def solve_inequality(ie: Boolean, s: Symbol) -> Boolean:
             rv = _relation(_REVERSED[ie.rel_op], e, rhs)
         # the denominators of ie which rv lost: the values of s where they
         # vanish are not solutions (x < x*(2/x - 1) is x < 1 with x != 0)
-        current = _denominators(rv)
-        for d in _denominators(ie) - current:
+        current = denominators(rv)
+        for d in denominators(ie) - current:
             c = solve_inequality(eq(d, 0), s)
             if isinstance(c, Relational) and c.rel_op == '==' and c.lhs == s:
                 if _classify(rv, s, c.rhs) is true:

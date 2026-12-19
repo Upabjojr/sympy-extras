@@ -144,3 +144,14 @@ def test_sign_on_of_an_integer_symbol() -> None:
     assert sign_on((-1)**k, k, half_line) is None
     assert sign_on((-1)**k/k, k, half_line) is None
     assert sign_on(1/k, k, half_line) == frozenset({1})
+
+
+def test_certified_sign_with_a_hidden_zero_under_a_root() -> None:
+    # the radicand is exactly zero (the polynomial x**2 + 3*x - 2 at its
+    # root): the rounding made the root complex and the sign of the sum
+    # was undecided, which cost solve the ends of the domain of a radical
+    # inequality
+    p = -sqrt(17)/2 - Rational(3, 2)
+    value = sqrt(p**2 + 3*p - 2) + Rational(13, 2) + sqrt(17)/2
+    assert certified_sign(value) == 1
+    assert certified_sign(sqrt(p**2 + 3*p - 2) - Rational(13, 2) - sqrt(17)/2) == -1
