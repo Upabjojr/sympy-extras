@@ -565,3 +565,19 @@ def test_factored_polynomials() -> None:
         found = fps(p, x)
         assert isinstance(found, FormalPowerSeries)
         assert found.truncate(6) == expand(p) + order(x**6, x), p
+
+
+def test_fps_recurrence_gets_as_many_initial_values_as_its_order() -> None:
+    # the bug: the recurrence of the coefficients got as many initial values as it has terms, not its
+    # order, and the constants left free stayed: the coefficient of x**3 of the series of 1/(1 + x**2 + x**4)
+    # was (4*sqrt(3)*C3 - sqrt(3) + I)/(sqrt(3) - I) (SymPy counts the terms too)
+    from sympy_extras.core import Symbol
+    from sympy_extras.core.order import order
+    from sympy_extras.series.formal import FormalPowerSeries, fps
+    x = Symbol('x')
+    s = fps(1/(1 + x**2 + x**4), x)
+    assert isinstance(s, FormalPowerSeries)
+    assert s.truncate(10) == 1 - x**2 + x**6 - x**8 + order(x**10, x)
+    s = fps(1/(1 - x**2 + x**4), x)
+    assert isinstance(s, FormalPowerSeries)
+    assert s.truncate(10) == 1 + x**2 - x**6 - x**8 + order(x**10, x)

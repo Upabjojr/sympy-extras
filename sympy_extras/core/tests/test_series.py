@@ -705,3 +705,113 @@ def test_exponential_of_a_logarithmic_argument() -> None:
                 bound = numeric_value(o.expr.subs(x, point), 200)
                 assert difference is not None and bound is not None, (e, found)
                 assert abs(difference) < 100*abs(bound), (e, direction, k, found)
+
+
+def _assert_expansion(e: Basic, found: Basic, x: Symbol, points: list[Basic]) -> None:
+    """``e - found.removeO()`` is within a bounded multiple of the order term
+    of ``found`` at the points, which go to the point of the expansion."""
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.core.numbers import Integer
+    assert isinstance(e, Expr) and isinstance(found, Expr)
+    # (the order terms of an asymptotic series may sit in factors, (1/x + O(x**(-3), (x, oo)))*sin(x): their
+    # cofactors are bounded here)
+    orders = [o for o in found.atoms(Order) if isinstance(o, Order)]
+    assert orders, (e, found)
+    zeros: dict[Basic, Basic] = {o: Integer(0) for o in orders}
+    series = found.xreplace(zeros)
+    for point in points:
+        difference = numeric_value((e - series).subs(x, point), 300)
+        bounds = [numeric_value(o.expr.subs(x, point), 300) for o in orders]
+        assert difference is not None and all(b is not None for b in bounds), (e, found)
+        assert abs(difference) < 10*sum(abs(b) for b in bounds if b is not None), (e, point, found)
+
+
+def test_order_term_does_not_contain_an_oscillating_term() -> None:
+    # the bug: O(exp(-3*x), (x, oo)) contained sin(exp(x)), the ratio of the two accumulating on
+    # AccumBounds(-oo, oo) (which is not 0), and the asymptotic series of Ci(x), on its way through
+    # Ci(exp(x)), was O(x**(-3), (x, oo)); so was Ci(x) + cos(x/(x**2 + 1)) at oo
+    from sympy_extras.core import Rational, oo
+    from sympy_extras.functions import Ci, Si, cos, exp, sin
+    x = Symbol('x')
+    o = order(exp(-3*x), (x, oo))
+    assert isinstance(o, Order)
+    assert o.contains(sin(exp(x))) is not True
+    assert o.contains(exp(-x)*sin(exp(x))) is not True
+    assert o.contains(exp(-4*x)*sin(exp(x))) is True
+    assert o + exp(-x)*sin(exp(x)) != o
+    assert Ci(x).aseries(x, 3) == sin(x)/x - cos(x)/x**2 + order(x**-3, (x, oo))
+    points: list[Basic] = [Rational(10**k) for k in (3, 4, 5)]
+    for e in (Ci(x) + cos(x/(x**2 + 1)), Ci(x) + exp(x/(x**2 + 1))*cos(x/(x**2 + 1)), Si(x) + cos(1/x)):
+        found = e.series(x, oo, 3)
+        assert found.has(sin(x)) and found.has(cos(x)), (e, found)
+        _assert_expansion(e, found, x, points)
+
+
+def test_sine_of_an_argument_written_with_a_pole_at_zero() -> None:
+    # the bug: cos(1/(x*(1 + x**(-2)))), which is cos(x/(x**2 + 1)), was a PoleError at 0, its argument
+    # being nan there (SymPy has the same)
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import cos, sin
+    x = Symbol('x')
+    assert cos(1/(x*(1 + x**-2))).series(x, 0, 3) == 1 - x**2/2 + order(x**3, x)
+    assert sin(1/(x + 1/x)).series(x, 0, 4) == x - 7*x**3/6 + order(x**4, x)
+    _assert_expansion(sin(1/(x + 1/x)), sin(1/(x + 1/x)).series(x, 0, 6), x, [Rational(1, 10**k) for k in (2, 3)])
+
+
+def test_power_of_a_series_which_stops_short() -> None:
+    # the bug: the series of Shi(sqrt(x)) to O(x**4) is sqrt(x) + x**(3/2)/18 + O(x**2), and Pow's series
+    # dropped its order term: 1/Shi(sqrt(x)) was the geometric series of 1/(sqrt(x) + x**(3/2)/18),
+    # 1/sqrt(x) - sqrt(x)/18 + x**(3/2)/324 + ..., and so was (gamma(x + 1/2)/gamma(x))/Shi(1/sqrt(x)) at oo
+    from sympy_extras.core import Rational, oo
+    from sympy_extras.functions import Shi, Si, gamma, sqrt
+    x = Symbol('x')
+    assert (1/Shi(sqrt(x))).series(x, 0, 3) == (1/sqrt(x) - sqrt(x)/18 + 23*x**Rational(3, 2)/16200
+                                               - 209*x**Rational(5, 2)/14288400 + order(x**3, x))
+    small: list[Basic] = [Rational(1, 10**k) for k in (4, 6, 8)]
+    for e in (1/Shi(sqrt(x)), 1/Si(sqrt(x)), Shi(sqrt(x))**Rational(-3, 2), 1/Si(x**Rational(2, 3))):
+        for n in (2, 3, 4):
+            _assert_expansion(e, e.series(x, 0, n), x, small)
+    e = gamma(x + Rational(1, 2))/gamma(x)/Shi(1/sqrt(x))
+    _assert_expansion(e, e.series(x, oo, 3), x, [Rational(10**k) for k in (3, 4, 5)])
+
+
+def test_function_of_an_argument_with_fractional_powers() -> None:
+    # the bug: the Taylor series in x of f(a) needs an argument a with a power series in x; with
+    # zeta(2 + x**(3/2)) to O(x**2) the first derivative was 0 at 0, the second (infinite) was not reached
+    # and the series was pi**2/6 + O(x**2), sin(1 + x**(3/2)) was sin(1) + O(x**2), atan(1 + x**(3/2)) was
+    # pi/4 + O(x**2) (SymPy has the same)
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import atan, besselj, cos, erf, sin, zeta
+    x = Symbol('x')
+    t = x**Rational(3, 2)
+    assert sin(1 + t).series(x, 0, 2) == sin(1) + t*cos(1) + order(x**2, x)
+    assert atan(1 + t).series(x, 0, 2) == atan(1) + t/2 + order(x**2, x)
+    assert zeta(2 + t).series(x, 0, 2) != zeta(2) + order(x**2, x)
+    small: list[Basic] = [Rational(1, 10**k) for k in (4, 6, 8)]
+    for e in (sin(1 + t), atan(1 + t), 1/(2 + sin(1 + t)), erf(1 + t + x**3), besselj(0, 1 + t)):
+        for n in (2, 3):
+            _assert_expansion(e, e.series(x, 0, n), x, small)
+
+
+def test_leading_term_of_terms_which_cancel_on_the_side_only() -> None:
+    # the bug: x**(-1/3) - (1/x)**(1/3) is 0 for x > 0 only, and the leading term of
+    # (1/x + 1)**(1/3) - (1/x)**(1/3) was (x**(1/3)*(1/x)**(1/3) - 1)/x**(1/3), which is 0 for x > 0 and does
+    # not tend to 0 for x < 0; that of sqrt(1/x**2 + 1/x) - 1/x was (x*sqrt(x**(-2)) - 1)/x (SymPy has the same)
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import sqrt
+    x = Symbol('x')
+    assert ((1/x + 1)**Rational(1, 3) - (1/x)**Rational(1, 3)).as_leading_term(x) == x**Rational(2, 3)/3
+    assert (sqrt(1/x**2 + 1/x) - 1/x).as_leading_term(x) == Rational(1, 2)
+
+
+def test_function_of_an_argument_flat_at_zero() -> None:
+    # the bug: the generic expansion took the function at x = 0 by substitution, and exp(-1/x) has no
+    # value there: elliptic_k(exp(-1/x)).series(x, 0, 2) was elliptic_k(polar_lift(nan)) + O(x**2), and so
+    # was elliptic_k(exp(-x)) at oo
+    from sympy_extras.core import oo, pi
+    from sympy_extras.functions import elliptic_e, elliptic_k, exp
+    x = Symbol('x')
+    assert elliptic_k(exp(-1/x)).series(x, 0, 2) == pi/2 + order(x**2, x)
+    assert elliptic_k(exp(-x)).series(x, oo, 2) == pi/2 + order(x**-2, (x, oo))
+    assert (elliptic_e(exp(-x))/x).series(x, oo, 3) == pi/(2*x) + order(x**-3, (x, oo))

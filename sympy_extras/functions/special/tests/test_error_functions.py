@@ -140,3 +140,18 @@ def test_erf2_of_two_numbers_where_erf_is_near_one() -> None:
         for node in (erf2(x, y), Erf2(x, y)):
             value = to_complex(node.evalf(20))
             assert abs(value - complex(expected)) <= 1e-15*abs(complex(expected)), (x, y)
+
+
+def test_ei_series_from_the_left_of_a_real_argument_is_real() -> None:
+    # the bug: Ei is real on the negative half-line, and its series at a real argument with a negative
+    # leading coefficient, of unknown sign as an expression (-sin(x) on the positive dummy of the left side),
+    # had the I*pi of the logarithm: Ei(sin(x)).series(x, 0, 3, '-') was I*pi + EulerGamma + log(-x) + ...
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.numbers import EulerGamma
+    from sympy_extras.core.order import order
+    from sympy_extras.functions import Ei, log, sin, tan
+    assert Ei(sin(x)).series(x, 0, 3, '-') == EulerGamma + log(-x) + x + x**2/12 + order(x**3, x)
+    for e in (Ei(sin(x)), Ei(tan(x) + x**2), Ei(x - x**3)):
+        found = e.series(x, 0, 4, '-').removeO()
+        value = numeric_value((e - found).subs(x, Rational(-1, 10**6)), 60)
+        assert value is not None and abs(value) < 1e-10, (e, found)

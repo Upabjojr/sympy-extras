@@ -171,6 +171,19 @@ class Add(AssocOp):
             is_zero = new_expr.is_zero
         if is_zero is not True and isinstance(new_expr, Add) and _vanishing(new_expr, x):
             is_zero = True
+        if is_zero is None and new_expr.has(x) and x.is_positive is None and x.is_negative is None:
+            # not SymPy's: the terms cancel on the side of the expansion only (x**(-1/3) - (1/x)**(1/3) is 0
+            # for x > 0): the leading term of (1/x + 1)**(1/3) - (1/x)**(1/3) was (x**(1/3)*(1/x)**(1/3) -
+            # 1)/x**(1/3), which is 0 for x > 0 and does not tend to 0 for x < 0 (SymPy has the same)
+            side = Dummy('x', positive=True) if not (cdir.is_number and cdir.is_negative is True) \
+                else Dummy('x', negative=True)
+            if cdir.is_zero is True or cdir.is_extended_real is True:
+                on_side = new_expr.subs(x, side)
+                if on_side.is_zero is None:
+                    on_side = on_side.trigsimp().cancel()
+                if on_side.is_zero is True:
+                    # the leading term of the sum on that side, in x again
+                    return old.subs(x, side).as_leading_term(side, logx=logx, cdir=cdir).subs(side, x)
         if is_zero is True:
             # the simple analysis cancelled the terms, but a term must be
             # returned: the leading term of the series

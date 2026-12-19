@@ -324,7 +324,23 @@ class Pow(Expr):
                 _, d = g.leadterm(x, logx=logx)
                 if d.is_positive is not True:
                     raise NotImplementedError()
-        gpoly = g._eval_nseries(x, _ceiling_int(maxpow), logx, cdir).removeO()
+        gseries = g._eval_nseries(x, _ceiling_int(maxpow), logx, cdir)
+        # not SymPy's: an nseries may stop short of the order asked for (the series of Shi(sqrt(x)) to
+        # O(x**4) is sqrt(x) + x**(3/2)/18 + O(x**2)); the order of g is asked for until it reaches
+        # maxpow, and the expansion is known to that of g only when it does not. Its order term was
+        # dropped: 1/Shi(sqrt(x)) was 1/sqrt(x) - sqrt(x)/18 + x**(3/2)/324 + ... + O(x**3), the
+        # geometric series of 1/(sqrt(x) + x**(3/2)/18)
+        short = False
+        gotn = gseries.getn()
+        more = 1
+        while gotn is not None and gotn.is_number and _less(gotn, maxpow) and more <= 8:
+            gseries = g._eval_nseries(x, _ceiling_int(maxpow) + more, logx, cdir)
+            gotn = gseries.getn()
+            more += 1
+        if gotn is not None and gotn.is_number and _less(gotn, maxpow):
+            short = True
+            maxpow = gotn
+        gpoly = gseries.removeO()
         gterms: dict[Expr, Expr] = {}
         for term in (gpoly.args if isinstance(gpoly, Add) else (gpoly,)):
             if not isinstance(term, Expr):
@@ -370,7 +386,10 @@ class Pow(Expr):
         if not (e.is_integer is True and e.is_positive is True
                 and add(mul(e, d), Integer(-n)).is_nonpositive is True and res == mexpand(me)):
             try:
-                res = add(res, order(pow(x, Integer(n)), x))
+                if short and _less(add(maxpow, mul(m, e)), Integer(n)):
+                    res = add(res, order(pow(x, add(maxpow, mul(m, e))), x))
+                else:
+                    res = add(res, order(pow(x, Integer(n)), x))
             except NotImplementedError:
                 return exp(mul(e, log(b)))._eval_nseries(x, n, logx, cdir)
         return res

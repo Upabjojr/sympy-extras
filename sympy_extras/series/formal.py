@@ -761,12 +761,13 @@ def _solve_explike_DE(f: Expr, x: Symbol, DE: Expr, g: UndefinedFunction, k: Sym
             return None
     RE = exp_re(DE, g, k)
     init: dict[AppliedUndef, Union[Expr, int]] = {}
-    for i in range(len(terms_of(RE))):
+    f0 = f
+    for i in range(_initial_count(RE, g, k)):
         if i:
             f = f.diff(x)
         init[g(Integer(i))] = _limit0(f, x)
     sol = _rsolve(RE, g(k), init)
-    if sol is not None and sol != 0:
+    if sol is not None and sol != 0 and _determined(sol, f0, k):
         return (sol / factorial(k), _ZERO, _ZERO)
     return None
 
@@ -776,14 +777,36 @@ def _solve_simple(f: Expr, x: Symbol, DE: Expr, g: UndefinedFunction, k: Symbol)
     """Turns the differential equation into a recurrence solved by ``rsolve``."""
     RE = hyper_re(DE, g, k)
     init: dict[AppliedUndef, Union[Expr, int]] = {}
-    for i in range(len(terms_of(RE))):
+    f0 = f
+    for i in range(_initial_count(RE, g, k)):
         if i:
             f = f.diff(x)
         init[g(Integer(i))] = _limit0(f, x) / factorial(i)
     sol = _rsolve(RE, g(k), init)
-    if sol is not None and sol != 0:
+    if sol is not None and sol != 0 and _determined(sol, f0, k):
         return (sol, _ZERO, _ZERO)
     return None
+
+
+def _initial_count(RE: Expr, g: UndefinedFunction, k: Symbol) -> int:
+    """The number of initial values of the recurrence: its order (the
+    spread of the shifts of ``g``), not only its number of terms (SymPy's,
+    two for ``g(k + 4) + g(k)``; not SymPy's: the constants left free
+    stayed in the formula, and the coefficient of ``x**3`` in the series of
+    ``1/(1 + x**2 + x**4)`` had a ``C3``)."""
+    shifts: list[int] = []
+    for a in _function_terms(RE, g):
+        shift = a.args[0] - k
+        if isinstance(shift, Integer):
+            shifts.append(shift.p)
+    spread = max(shifts) - min(shifts) if shifts else 0
+    return max(len(terms_of(RE)), spread)
+
+
+def _determined(sol: Expr, f: Expr, k: Symbol) -> bool:
+    """Whether the solution of the recurrence has no constant left free by
+    the initial values (no symbol which is not of ``f`` or ``k``)."""
+    return sol.free_symbols <= f.free_symbols | {k}
 
 
 def _sorted_symbols(syms: set[Symbol]) -> list[Symbol]:

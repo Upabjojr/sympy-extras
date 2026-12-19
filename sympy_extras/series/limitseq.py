@@ -1993,6 +1993,14 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
             if not _monotone_unbounded(den, n):
                 return None
             differenced = True
+        else:
+            # not SymPy's: nor without sums when the denominator is bounded: fibonacci(n)**(1/n) has the
+            # numerator (GoldenRatio**(2*n) + 1)**(1/n) and the denominator ((2*GoldenRatio - 1)*
+            # GoldenRatio**n)**(1/n), which tends to GoldenRatio, and its limit was 0, that of the
+            # quotient of the differences (SymPy has the same)
+            bound = _limit_inf(den, n)
+            if bound is not None and bound.is_finite is True:
+                return None
         num, den = difference_delta(num.expand(), n), difference_delta(den.expand(), n)
         expr = (num/den).gammasimp(generic=True)
 

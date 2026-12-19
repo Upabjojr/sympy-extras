@@ -1331,3 +1331,17 @@ def test_arctangent_of_an_argument_with_an_infinite_value_and_a_parameter() -> N
                     expected = mpmath.atan(1/(w*t)) if e.args[0] == 1/(a*x) else \
                         mpmath.atan(w/t) if e.args[0] == a/x else mpmath.atan(w*t)
                     assert value is not None and abs(value - expected) < 1e-20, (e, side, v, found)
+
+
+def test_limit_of_a_power_with_an_unexpanded_base() -> None:
+    # the bugs: the leading term of exp(z*log(catalan(1/z))) took the argument at 0 by substitution,
+    # 0*log(catalan(zoo)), which is 0; and the heuristics evaluated lucas(1/z)**z at 0 as oo**0 = 1. The
+    # limits of fibonacci(n)**(1/n), catalan(n)**(1/n) and lucas(n)**(1/n) at oo were 1 (SymPy has the same)
+    from sympy_extras.core.numbers import GoldenRatio, oo
+    from sympy_extras.functions import catalan, fibonacci, lucas
+    n = Symbol('n')
+    assert limit(fibonacci(n)**(1/n), n, oo) == GoldenRatio
+    for e, value in ((catalan(n)**(1/n), Integer(4)), (lucas(n)**(1/n), GoldenRatio), (lucas(n)**(2/n), GoldenRatio**2)):
+        found = limit(e, n, oo)
+        assert isinstance(found, Limit) or found == value, (e, found)
+    assert limit(n**(1/n), n, oo) == 1

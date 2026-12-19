@@ -84,6 +84,24 @@ def _lambertw(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
     if len(f.args) == 1:
         arg = _arg(f)
         arg0 = cancel(_at_zero(arg, x, cdir))
+        if arg0.is_finite is not True or arg0.has(NaN, ComplexInfinity):
+            # not SymPy's, which gave LambertW(zoo) for LambertW(1/x) and LambertW(nan) for
+            # LambertW(exp(1/x)): at an infinite argument LambertW(z) = log(z) - log(log(z)) + o(1), whose
+            # leading term is that of log(z) when it is a power of x. When it is a logarithm (LambertW(1/x)),
+            # log(log(z)) is no smaller for the leading terms, which cannot tell them apart: -log(x) - (-log(x))
+            # + log(-log(x)) made the limit of LambertW(x) - log(x) + log(log(x)) at oo oo, for 0
+            from sympy_extras.core.coreerrors import PoleError
+            from sympy_extras.core.limits import limit
+            from sympy_extras.functions.elementary.exponential import log
+            lim = limit(arg, x, Integer(0), '-' if _re_negative(cdir) else '+')
+            if lim.is_infinite is True:
+                lead = log(arg).as_leading_term(x, logx=logx, cdir=cdir)
+                coeff, exponent = lead.as_coeff_exponent(x)
+                if exponent.is_zero is False and not coeff.has(x):
+                    return lead
+                raise PoleError('Cannot expand %s around 0' % (f,))
+            if lim.is_finite is True and not lim.has(NaN, ComplexInfinity):
+                arg0 = lim
         if arg0.is_zero is not True:
             return _same(f, arg0)
         return arg.as_leading_term(x)

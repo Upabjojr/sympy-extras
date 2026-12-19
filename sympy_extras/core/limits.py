@@ -149,6 +149,11 @@ def heuristics(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[Expr]:
             if isinstance(lim, NaN):
                 return None
             r.append(lim)
+        if r and isinstance(e, Pow) and len(r) == 2 and r[1].is_zero is True \
+                and (r[0].is_zero is True or r[0].is_infinite is True or r[0].has(oo)):
+            # not SymPy's: oo**0 and 0**0 are 1 by evaluation, no limit: lucas(1/z)**z at 0, and so the limit
+            # of lucas(n)**(1/n) at oo, was 1 for GoldenRatio (SymPy has the same)
+            return None
         if r:
             rebuilt = e._evaluated(tuple(r))
             rv = as_expr(rebuilt)
