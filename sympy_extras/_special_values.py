@@ -515,8 +515,8 @@ def shared_zeros() -> Iterator[None]:
     >>> from sympy_extras._special_values import shared_zeros, with_special_values
     >>> k = symbols('k')
     >>> with shared_zeros():
-    ...     [with_special_values(e/k, [k], None, lambda point, assumptions: Integer(0)) for e in (k, k**2)]
-    [Piecewise((0, Eq(k, 0)), (k/k, True)), Piecewise((0, Eq(k, 0)), (k, True))]
+    ...     [with_special_values(e/k, [k], None, lambda point, assumptions: Integer(0)) for e in (Integer(1), Integer(2))]
+    [Piecewise((0, Eq(k, 0)), (1/k, True)), Piecewise((0, Eq(k, 0)), (2/k, True))]
     """
     outer = _shared_zeros[0]
     if outer is None:
