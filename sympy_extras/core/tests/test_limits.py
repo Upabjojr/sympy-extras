@@ -1302,3 +1302,32 @@ def test_functions_of_an_argument_which_jumps_at_the_point() -> None:
             found = limit(e, x, point)
             difference = numeric_value(found - e.subs(x, Rational(near_point)), 400)
             assert difference is not None and abs(difference) < 1e-20, (e, point, found)
+
+
+def test_arctangent_of_an_argument_with_an_infinite_value_and_a_parameter() -> None:
+    # the bug: the limit of atan(1/(a*x)) at 0 for a real a was atan(zoo/a),
+    # the arctangent taken at the value zoo/a of the argument (SymPy 1.14 has
+    # the same); the leading term of an infinite argument with a factor of
+    # unknown sign now goes through the logarithms, as that of zoo does:
+    # pi/2*sign(a) from the right for a real a. atan(a/x) and atan(a*x) at oo
+    # were left unevaluated
+    import mpmath
+    from sympy_extras.core import I, Rational, oo
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import atan
+    x = Symbol('x')
+    for a in (Symbol('a', real=True), Symbol('a')):
+        for e, point, side in ((atan(1/(a*x)), Integer(0), '+'), (atan(1/(a*x)), Integer(0), '-'),
+                               (atan(a/x), Integer(0), '+'), (atan(a*x), oo, '-')):
+            found = limit(e, x, point, side)
+            assert not isinstance(found, Limit) and not found.has(zoo), (e, side, found)
+            for v in (Integer(2), Rational(-1, 3), 1 + I, -3*I):
+                if a.is_real and v.is_real is not True:
+                    continue
+                value = numeric_value(as_expr(found._xreplace_evaluated({a: v})), 100)
+                with mpmath.workdps(60):
+                    t = mpmath.mpf(10)**30 if point == oo else mpmath.mpf(10)**-30 * (1 if side == '+' else -1)
+                    w = numeric_value(v, 200)
+                    expected = mpmath.atan(1/(w*t)) if e.args[0] == 1/(a*x) else \
+                        mpmath.atan(w/t) if e.args[0] == a/x else mpmath.atan(w*t)
+                    assert value is not None and abs(value - expected) < 1e-20, (e, side, v, found)

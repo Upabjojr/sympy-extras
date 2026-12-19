@@ -328,7 +328,9 @@ def _solveset(formula: Boolean, x: Symbol, domain: Set) -> Set:
         if rational is not None:
             return rational
         from sympy_extras.solvers.solveset import solveset
-        return solveset(formula, x, domain)
+        # (the generic solutions: the cases of the parameters are made
+        # here, by _vanishing_leading_coefficient and cases=True)
+        return solveset(formula, x, domain, generic=True)
     return condition_set(x, formula, domain)
 
 

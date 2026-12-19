@@ -273,7 +273,19 @@ def _infimum_key(s: Basic) -> tuple[float, object]:
             # which is not comparable (a complex number) as well
             infimum = oo
         if infimum.is_comparable:
-            value = float(infimum.evalf())
+            try:
+                value = float(infimum.evalf())
+            except TypeError:
+                # a real number written with complex radicals, whose value
+                # has a rounding error in its imaginary part (the bug:
+                # Intersection({(-1/2 - sqrt(3)*I/2)*(...)**(1/3) + ...},
+                # Reals), a root of a cubic, raised a TypeError when the
+                # parameter of a solution set was substituted): its real
+                # part
+                from sympy_extras.core.evalf import numeric_value
+                z = numeric_value(infimum, 53)
+                if z is not None:
+                    value = float(z.real)
     return (value, default_sort_key(s))
 
 

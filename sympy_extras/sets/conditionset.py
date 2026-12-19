@@ -277,6 +277,9 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
             sym = sym._xreplace_evaluated(reps_)
             cond = and_(to_boolean(cond._xreplace_evaluated(reps_)), c)
             base = b
+    if cond is false:
+        # (the conditions of nested sets which contradict each other: Eq(c, 0) under Ne(c, 0))
+        return EmptySet if know is None else know
     if isinstance(cond, Contains) and sym == cond.args[0]:
         member_of = cond.args[1]
         if isinstance(member_of, Set):

@@ -16,7 +16,7 @@ from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.core import I, Integer, Rational, S, Symbol, oo, pi, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean
-from sympy_extras.core.relational import Eq, Gt, Lt
+from sympy_extras.core.relational import Eq, Gt, Lt, Ne
 from sympy_extras.functions import abs_, cos, exp, log, sin, tan
 from sympy_extras.integrals import residues
 from sympy_extras.integrals.conditions import ConditionalValue
@@ -391,7 +391,8 @@ def test_finite_rational_integral_with_complex_coefficients() -> None:
     # a real pole on the range, real coefficients, parameters: not this method
     assert finite_rational_integral(1 / ((x - Rational(1, 2)) * (x - I)), x, S.Zero, one) is None
     assert finite_rational_integral(1 / (x**2 + 1), x, S.Zero, one) is None
-    assert finite_rational_integral(1 / (x - c * I), x, S.Zero, one) is None
+    # (a real parameter, c, in a complex coefficient is one: see
+    # test_complex_rational_functions_with_a_parameter)
 
 
 def test_complex_rational_functions_over_finite_ranges_are_fast() -> None:
@@ -410,3 +411,92 @@ def test_complex_rational_functions_over_finite_ranges_are_fast() -> None:
         started = clock()
         assert is_unevaluated(definite_integral(f, (x, 0, 1)))
         assert clock() - started < 10, f
+
+
+def _at(value: Expr, symbol: Symbol, v: Expr) -> Expr:
+    """``value`` (a ``Piecewise`` of cases too) at ``symbol = v``."""
+    replaced = value._xreplace_evaluated({symbol: v})
+    assert isinstance(replaced, Expr)
+    return replaced
+
+
+def test_complex_rational_functions_with_a_parameter() -> None:
+    # the bugs: 1/(x - 1/2 - c*I) over (0, 1) was -log(-2*I*c - 1) +
+    # log(1 - 2*I*c) for every real c, I*pi at c = 0, where the pole 1/2 is on
+    # the range and the integral diverges; 1/(x - a*I) for a > 0 spent 2.4 s
+    # (6 s for a real c) in the methods for real coefficients, and
+    # 1/((x - b)*(x - I)) for b > 0 came back unevaluated after 8 s. The
+    # partial fractions hold wherever no pole is on the range: at every
+    # value of the parameter except the isolated ones at which a pole is
+    # real (the real roots of the resultant of the real and the imaginary
+    # parts of the denominator) and those of a real factor x - b off it
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.residues import finite_rational_integral
+    from sympy_extras.integrals.integral import Integral
+    half, one = Rational(1, 2), Integer(1)
+    found = finite_rational_integral(1 / (x - half - c * I), x, S.Zero, one)
+    assert found is not None and found.condition == Ne(c, 0)
+    started = clock()
+    value = definite_integral(1 / (x - half - c * I), (x, 0, 1))
+    assert clock() - started < 10
+    assert _at(value, c, S.Zero).has(Integral)
+    # a pole at an end at c = 0: the integral is oo there, a case of its own
+    started = clock()
+    value = definite_integral(1 / (x - c * I), (x, 0, 1))
+    assert clock() - started < 10
+    assert _at(value, c, S.Zero) == oo
+    value = definite_integral(1 / (x**2 - x + Rational(1, 4) + c * I), (x, 0, 1))
+    assert _at(value, c, S.Zero) == oo
+    cases: list[tuple[Expr, Symbol, list[Expr]]] = [
+        (1 / (x - half - c * I), c, [one, Integer(-2), Rational(1, 3)]),
+        (1 / (x - c * I), c, [one, Integer(-3)]), (1 / (x - a * I), a, [one, Rational(1, 5)]),
+        (1 / (x**2 - x + Rational(1, 4) + c * I), c, [one, Integer(-2)]),
+        (x / (x**2 + I * c * x - Rational(3, 2)), c, [one, Integer(-3)]),
+        (1 / ((x - b) * (x - I)), b, [Integer(2), Integer(5)])]
+    for f, p, points in cases:
+        started = clock()
+        value = definite_integral(f, (x, 0, 1))
+        assert clock() - started < 10, f
+        for v in points:
+            at = _at(value, p, v)
+            assert not at.has(Integral), (f, v, value)
+            expected = _mpmath_value(_at(f, p, v), S.Zero, one, (0.5,))
+            assert abs(_number(at) - expected) < 1e-12 * max(1.0, abs(expected)), (f, v)
+    # 0 < b < 1 puts the pole x = b inside the range: no value there
+    assert _at(definite_integral(1 / ((x - b) * (x - I)), (x, 0, 1)), b, half).has(Integral)
+
+
+def test_complex_rational_function_over_a_range_through_zero_is_fast() -> None:
+    # the bug: 1/(x**2 + I) over (-2, 1/2) took 19 s (0.6 s over (0, 1)): the
+    # radsimp of the logarithms of the partial fractions never returned
+    # (test_radsimp_drops_a_radical_whose_terms_cancel)
+    from sympy_extras.integrals.definite import definite_integral
+    started = clock()
+    value = definite_integral(1 / (x**2 + I), (x, -2, Rational(1, 2)))
+    assert clock() - started < 8
+    expected = _mpmath_value(1 / (x**2 + I), Integer(-2), Rational(1, 2), (0.0,))
+    assert abs(_number(value) - expected) < 1e-14
+
+
+def test_complex_rational_functions_sampled_off_their_moving_real_pole() -> None:
+    # the bug: the numerical check of the value of x/((x - b)*(x - I)) over
+    # (-1, 3) drew samples of b at which the real pole b is inside the range,
+    # where the formula is not meant to hold, refuted it, and the integral
+    # came back unevaluated after 9 s (19 s for (x - 3)/((x - r)*(x + 6 - I))
+    # over (0, 1) with a real r); the samples are drawn where the pole is off
+    # the range
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import Integral
+    r = Symbol('r', real=True)
+    cases: list[tuple[Expr, Symbol, Expr, Expr, list[Expr]]] = [
+        (x / ((x - b) * (x - I)), b, Integer(-1), Integer(3), [Integer(4), Integer(7)]),
+        ((x - 3) / ((x - r) * (x + 6 - I)), r, S.Zero, Integer(1), [Integer(2), Integer(-1), Rational(-1, 3)])]
+    for f, p, lower, upper, points in cases:
+        started = clock()
+        value = definite_integral(f, (x, lower, upper))
+        assert clock() - started < 8, f
+        for v in points:
+            at = _at(value, p, v)
+            assert not at.has(Integral), (f, v, value)
+            expected = _mpmath_value(_at(f, p, v), lower, upper, (0.5,))
+            assert abs(_number(at) - expected) < 1e-12 * max(1.0, abs(expected)), (f, v)

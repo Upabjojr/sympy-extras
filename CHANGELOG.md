@@ -884,6 +884,51 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `integrals.residues.finite_rational_integral` (and `definite_integral`
+  through it, first for these integrands): **real parameters in the
+  complex coefficients**. The partial fractions hold wherever no pole is
+  on the range, so at every value of the parameter except the isolated
+  ones at which a pole is real (the real roots of the resultant of the
+  real and imaginary parts of the denominator), which get cases of their
+  own computed at the point, and under the condition that a real factor
+  `x - b` of both parts has its root off the range: `1/(x - a*I)` over
+  `(0, 1)` is `Piecewise((oo, Eq(a, 0)), (log((a + I)/a), True))` in 0.3 s
+  (6 s), `1/((x - b)*(x - I))` for `b > 0` has its value for `b > 1` (it
+  was unevaluated after 8 s). Fixed: `1/(x - 1/2 - a*I)` over `(0, 1)` was
+  `log(1 - 2*I*a) - log(-2*I*a - 1)` for every `a`, `I*pi` at `a = 0`,
+  where the integral diverges; the value is now under `Ne(a, 0)`.
+  `1/(x**2 + I)` over `(-2, 1/2)` takes 1 s (19 s); `x/((x - b)*(x - I))`
+  over `(-1, 3)` (`b > 3`) and `(x - 3)/((x - r)*(x + 6 - I))` over
+  `(0, 1)` (`r < 0` or `r > 1`) are evaluated in 0.7 s (unevaluated after
+  9 s and 19 s).
+- `simplify.radsimp.radsimp`: a radical whose terms cancel once their
+  integer powers are taken out is no term of the denominator (the bug:
+  `radsimp(1/(sqrt(-I) - 2))` never returned, as in SymPy 1.14).
+- `solvers.solveset.solveset`: a polynomial equation whose leading
+  coefficient vanishes for some values of the parameters gets the case of
+  the equation of lower degree (`a*x**2 + x - 1` gives
+  `Union(ConditionSet(x, Eq(a, 0), {1}), ConditionSet(x, Ne(a, 0), ...))`;
+  the solutions were `EmptySet`, or `{nan}` over the complex numbers, at
+  `a = 0`); Cardano's formula for a cubic with one parameter gets a case at
+  each value where it is `0/0` (the real root `2**(1/3) - 1` of
+  `(1 - a)*x**3 + 3*x**2 + 3*x - a - 1` at `a = 0` was missing);
+  `g(c*x + d) = r` for a periodic or exponential `g` gets the case of a
+  slope `c` which vanishes (`sin(a*x) = 1/2` had `zoo` images at `a = 0`,
+  `sin(a*x) = 0` holds for every `x` there); `sqrt(x**2 + a) = x` is left
+  unsolved (it had no solution, and every `x >= 0` is one at `a = 0`).
+  The new keyword `generic=True` gives the generic solutions alone, as
+  SymPy's (`assumptions.solve.solve` uses it, since it makes these cases
+  itself).
+- `sets`: the sorting key of the sets of a union no longer raises a
+  `TypeError` on a real number written with complex radicals
+  (`(1/2 + sqrt(3)*I/2)**(1/3) + (1/2 + sqrt(3)*I/2)**(-1/3)`);
+  `condition_set` of a `ConditionSet` whose conditions contradict each
+  other (`Eq(c, 0)` around `Ne(c, 0)`) is `EmptySet` (it was a
+  `ConditionSet` under `False`).
+- `core.limits.limit`: the limit of `atan(1/(a*x))` at 0 for a real `a`
+  was `atan(zoo/a)` (as in SymPy 1.14); it is `pi/2*sign(a)` written with
+  logarithms, and `atan(a/x)` at 0, `atan(a*x)` at `oo` are evaluated.
+
 - `integrals.definite.definite_integral`: rational functions times
   `exp(I*k*x)`, `cos(k*x)` or `sin(k*x)` over the real line are given to
   the residues before the line is cut at 0, and the antiderivatives with

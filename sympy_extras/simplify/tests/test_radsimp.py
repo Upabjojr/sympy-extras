@@ -175,3 +175,23 @@ def test_radsimp_does_not_multiply_by_a_vanishing_conjugate() -> None:
             assert abs(to_complex(e.subs(r, v)) - to_complex(result.subs(r, v))) < 1e-9, (e, result, v)
     # SymPy's generic rationalization on request
     assert radsimp(1/(1 + sqrt(x)), generic=True) == (sqrt(x) - 1)/(x - 1)
+
+
+def test_radsimp_drops_a_radical_whose_terms_cancel() -> None:
+    # the bug: radsimp(1/(sqrt(-I) - 2)) never returned (SymPy 1.14 hangs on
+    # it too): powsimp writes the conjugate -2 - sqrt(-I) as -2 + (-I)**(5/2),
+    # and the new denominator 4 - 2*(-I)**(5/2) + I - 2*sqrt(-I) kept the
+    # radical sqrt(-I) with the coefficient 0, whose conjugates squared the
+    # rest without end; it made definite_integral(1/(x**2 + I), (x, -2, 1/2))
+    # take 19 s
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core import I, Rational, sqrt
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import log
+    from sympy_extras.simplify.radsimp import radsimp
+    r = sqrt(-I)
+    for e in (1/(r - 2), log(1/(r - 2)), log((Rational(1, 2) + r)/(r - 2)) - log((Rational(1, 2) - r)/(-r - 2))):
+        result = attempt(lambda: radsimp(e), 10.0, native=True)
+        assert result is not None, e
+        assert abs(to_complex(result) - to_complex(e)) < 1e-12, (e, result)
+    assert not fraction(radsimp(1/(r - 2)))[1].has(r)

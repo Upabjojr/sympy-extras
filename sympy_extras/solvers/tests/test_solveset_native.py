@@ -56,7 +56,8 @@ def test_unsolved_relations_are_condition_sets() -> None:
 def test_complex_equations() -> None:
     assert solveset(Eq(2*x - I, 0), x, Complexes) == FiniteSet(I/2)
     assert str(solveset(Eq(sinh(x), I), x, Complexes)) == 'ImageSet(Lambda(_n, 2*_n*I*pi + I*pi/2), Integers)'
-    found = solveset(Eq(sin(a*x), 0), x, Complexes)
+    # (the generic solutions; at a = 0 every number is one, a case of its own without generic=True)
+    found = solveset(Eq(sin(a*x), 0), x, Complexes, generic=True)
     assert isinstance(found, Union) and all(isinstance(s, ImageSet) for s in found.sets)
     # a radical equation without solution (SymPy: EmptySet)
     c = Symbol('c')
@@ -125,7 +126,9 @@ def test_parametric_roots_at_a_pole_are_conditional() -> None:
     # {a} for (x - a)/(x - b) = 0 held at a = b too
     assert solveset(Eq((x - a)/(x - b), 0), x, Complexes).subs(b, a) == EmptySet
     # a root where the denominator is a number over something is never a pole: no condition
-    assert solveset(Eq(1/(x - a) - b, 0), x, Complexes) == FiniteSet(a + 1/b)
+    # (it was {a + 1/b} at b = 0 too, where there is no solution)
+    assert solveset(Eq(1/(x - a) - b, 0), x, Complexes) == ConditionSet(x, Ne(b, 0), FiniteSet(a + 1/b))
+    assert solveset(Eq(1/(x - a) - b, 0), x, Complexes, generic=True) == FiniteSet(a + 1/b)
 
 
 def test_real_logarithms_need_positive_arguments() -> None:
@@ -225,3 +228,88 @@ def test_lambert_equation_with_a_negative_exponent() -> None:
     found = solveset(Eq(x*exp(x), a), x, Complexes)
     assert found.subs(a, 0) == FiniteSet(0)
     _check_roots(x*exp(x) - 2, found.subs(a, 2), 1)
+
+
+def _numeric_members(s: Basic) -> list[complex]:
+    """The elements of a finite set (or of a union of finite sets) as
+    complex numbers."""
+    from sympy_extras._numeric import reliable_complex
+    if s == EmptySet:
+        return []
+    if isinstance(s, Union):
+        return [z for part in s.args for z in _numeric_members(part)]
+    assert isinstance(s, FiniteSet), s
+    found: list[complex] = []
+    for e in s.elements:
+        z = reliable_complex(as_expr(e), 30)
+        assert z is not None, (s, e)
+        found.append(z)
+    return found
+
+
+def _at(s: Basic, p: Symbol, v: Expr) -> Basic:
+    replaced = s._xreplace_evaluated({p: v})
+    assert isinstance(replaced, Basic)
+    return replaced
+
+
+def test_polynomials_whose_leading_coefficient_vanishes() -> None:
+    # the bug: the roots of a*x**2 + x - 1 were (-1 +- sqrt(4*a + 1))/(2*a),
+    # EmptySet over the reals and {nan} over the complex numbers at a = 0,
+    # where the equation is x - 1 = 0: the case of the vanishing leading
+    # coefficient is now one of its own
+    r = Symbol('r', real=True)
+    for domain in (Reals, Complexes):
+        found = solveset(Eq(r*x**2 + x - 1, 0), x, domain)
+        assert _numeric_members(_at(found, r, Rational(0))) == [1.0]
+        assert sorted(z.real for z in _numeric_members(_at(found, r, Rational(2)))) == [-1.0, 0.5]
+        # the degree drops by two, and at a = 1/2 by one
+        found = solveset(Eq((2*r - 1)*x**3 + r*x**2 + x + 3, 0), x, domain)
+        members = _numeric_members(_at(found, r, Rational(1, 2)))
+        assert all(abs(z**2/2 + z + 3) < 1e-12 for z in members) and len(members) == (2 if domain == Complexes else 0)
+    # with a parameter which is never zero, as before
+    assert solveset(Eq(Symbol('p', positive=True)*x - 1, 0), x, Reals) == FiniteSet(1/Symbol('p', positive=True))
+
+
+def test_cardano_formula_at_its_degenerate_values() -> None:
+    # the bug: the roots of (1 - a)*x**3 + 3*x**2 + 3*x - a - 1 by Cardano's
+    # formula were nan at a = 0 (its cube root vanishes where the depressed
+    # cubic has no linear term), and the real root 2**(1/3) - 1 was missing
+    # over the reals; the value is a case of its own
+    r = Symbol('r', real=True)
+    e = (1 - r)*x**3 + 3*x**2 + 3*x - r - 1
+    for domain in (Reals, Complexes):
+        found = solveset(Eq(e, 0), x, domain)
+        members = _numeric_members(_at(found, r, Rational(0)))
+        assert len(members) == (1 if domain == Reals else 3)
+        for z in members:
+            assert abs(-z**3 - 3*z**2 - 3*z + 1) < 1e-12
+        assert any(abs(z - (2**(1/3) - 1)) < 1e-12 for z in members)
+
+
+def test_radical_equation_which_holds_on_an_interval_at_a_parameter_value() -> None:
+    # the bug: sqrt(x**2 + a) - x = 0 had no solution (the elimination of the
+    # root left a, free of x, which was taken for a nonzero constant), and at
+    # a = 0 every x >= 0 is one: the equation is left unsolved
+    r = Symbol('r', real=True)
+    for domain in (Reals, Complexes):
+        found = solveset(Eq(sqrt(x**2 + r) - x, 0), x, domain)
+        assert isinstance(found, ConditionSet), found
+    assert solveset(Eq(sqrt(x**2 + 1) - x, 0), x, Reals) == EmptySet
+
+
+def test_periodic_equations_whose_slope_vanishes() -> None:
+    # the bug: sin(a*x) = 1/2 had the images (12*n*pi + pi)/(6*a), zoo at
+    # a = 0, where there is no solution, and sin(a*x) = 0 holds for every x
+    # there; exp(a*x) = 2 over the complex numbers had (2*n*I*pi + log(2))/a
+    r = Symbol('r', real=True)
+    for domain in (Reals, Complexes):
+        assert _at(solveset(Eq(sin(r*x), Rational(1, 2)), x, domain), r, Rational(0)) == EmptySet
+        assert _at(solveset(Eq(sin(r*x), 0), x, domain), r, Rational(0)) == domain
+        found = _at(solveset(Eq(sin(r*x), Rational(1, 2)), x, domain), r, Rational(2))
+        assert isinstance(found, Union) and all(isinstance(s, ImageSet) for s in found.args)
+    assert _at(solveset(Eq(exp(r*x), 2), x, Complexes), r, Rational(0)) == EmptySet
+    # (r - 1)*x + 2 is never constant where sin(2) = 0 fails: no case
+    found = solveset(Eq(sin((r - 1)*x + 2), 0), x, Complexes)
+    assert _at(found, r, Rational(1)) == EmptySet
+

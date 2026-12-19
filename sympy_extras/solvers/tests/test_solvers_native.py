@@ -193,7 +193,8 @@ def test_quadratic_roots_with_parameters_are_distributed() -> None:
     k = Symbol('k', integer=True, positive=True)
     m = Symbol('m')
     found = solveset(Eq(2/(k + m)**2 - 2*cos(k*pi/2)/k**2, 0), m, Complexes)
-    assert str(found) == '{-k - k/sqrt(cos(pi*k/2)), -k + k/sqrt(cos(pi*k/2))}'
+    # (under the condition that the leading coefficient is not zero: at an odd k the equation is 2 = 0)
+    assert str(found) == 'ConditionSet(m, Ne(cos(pi*k/2), 0), {-k - k/sqrt(cos(pi*k/2)), -k + k/sqrt(cos(pi*k/2))})'
 
 
 def test_systems_with_float_coefficients_keep_their_solutions() -> None:

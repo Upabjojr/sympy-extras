@@ -129,7 +129,7 @@ from __future__ import annotations
 
 import itertools
 import random
-from typing import Final, Iterable, Optional, Sequence
+from typing import Callable, Final, Iterable, Optional, Sequence
 
 import mpmath
 
@@ -151,7 +151,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, Float, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        oo, pi)
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, gt, lt, ne
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, gt, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import factorial
@@ -2848,6 +2848,13 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     the integrand is not of this form; the coefficients real, the other
     methods have the real forms.
 
+    Real parameters may be among the coefficients (``I`` among them too):
+    the formula holds at every value of the parameters at which no pole
+    is on the range, which are found exactly
+    (:func:`_parametric_rational_integral`); the isolated values which put
+    a pole on the range get cases computed at the point, ``oo`` or
+    ``-oo`` where the integral diverges to an infinity of one sign.
+
     Examples
     ========
 
@@ -2856,17 +2863,27 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     >>> x = symbols('x')
     >>> finite_rational_integral(1/(x - I)**2, x, Integer(0), Integer(1))
     ConditionalValue(-1/2 + I/2)
+    >>> a = symbols('a')
+    >>> finite_rational_integral(1/(x - a*I), x, Integer(0), Integer(1))
+    ConditionalValue(Piecewise((oo, Eq(a, 0)), (log(1 + I/a), True)))
     """
     e, lower, upper = to_expr(f), to_expr(a), to_expr(b)
-    if e.free_symbols != {x} or lower.free_symbols or upper.free_symbols:
+    if x not in e.free_symbols or lower.free_symbols or upper.free_symbols:
         return None
     if lower.is_extended_real is not True or upper.is_extended_real is not True \
             or lower.is_finite is not True or upper.is_finite is not True:
+        return None
+    parameters = _sorted_symbols(e.free_symbols - {x})
+    if any(s.is_extended_real is False for s in parameters):
         return None
     fraction = rational_function(e, x)
     if fraction is None:
         return None
     coefficients = fraction.numerator.coefficients + fraction.denominator.coefficients
+    if parameters:
+        if not any(c.has(I) for c in coefficients):
+            return None
+        return _parametric_rational_integral(e, fraction, x, lower, upper, parameters, assumptions)
     if any(not c.is_number for c in coefficients) or all(c.is_extended_real is True for c in coefficients):
         return None
     found = poles(fraction.denominator)
@@ -2880,10 +2897,329 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         # CRootOf of the norms of degree 12 of x**6 + x + I and of degree
         # 20 of x**5 + sqrt(3)*x + I
         return None
+    span = _span(lower, upper)
+    if span is None:
+        return None
+    low, high = span
+    if not _poles_off_the_path(found, low, high):
+        return None
+    value = _partial_fractions_value(fraction, found, lower, upper)
+    return None if value is None else ConditionalValue(value)
+
+
+def _real_and_imaginary_parts(q: _Polynomial, parameters: Sequence[Symbol]) -> Optional[tuple[Expr, Expr]]:
+    """``(A, B)`` with ``q = A + I*B`` and ``A``, ``B`` polynomials in
+    ``x`` with real coefficients for real values of the parameters;
+    ``None`` when the coefficients of ``q`` are not polynomials in ``I``
+    with real parts of that kind."""
+    j = Dummy('j')
+    real: dict[Basic, Basic] = {s: Dummy(s.name, real=True) for s in parameters}
+    real_terms: list[Expr] = []
+    imaginary_terms: list[Expr] = []
+    n = q.degree()
+    for i, c in enumerate(q.coefficients):
+        found = _coefficients(_replace(c, {I: j}), j)
+        if found is None:
+            return None
+        parts: list[Expr] = [S.Zero, S.Zero]
+        for d, v in found.items():
+            sign = Integer(-1 if d % 4 in (2, 3) else 1)
+            parts[d % 2] = add(parts[d % 2], mul(sign, v))
+        for part in parts:
+            if part.has(I, j) or (part != 0 and _replace(part, real).is_extended_real is not True):
+                return None
+        power = pow(q.x, Integer(n - i))
+        real_terms.append(mul(parts[0], power))
+        imaginary_terms.append(mul(parts[1], power))
+    return (add(*real_terms), add(*imaginary_terms))
+
+
+class _RealPoles:
+    """Where the poles of a fraction with real parameters can be real:
+    ``values``, the values of the one parameter at which a pole may be
+    real (isolated), and ``conditions``, under which the poles which are
+    real at every value of the parameters (those of the real factor
+    ``x - r``) lie off the range."""
+
+    __slots__ = ('values', 'conditions')
+
+    def __init__(self, values: list[Expr], conditions: list[Boolean]) -> None:
+        self.values: Final[list[Expr]] = values
+        self.conditions: Final[list[Boolean]] = conditions
+
+
+def _resultant(f: Expr, g: Expr, x: Symbol, parameters: Sequence[Symbol]) -> Optional[Expr]:
+    try:
+        found = attempt(lambda: resultant(f, g, x, *parameters), _budget(), native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    return None if found is None else expand(found)
+
+
+def _real_pole_parameters(q: _Polynomial, parameters: Sequence[Symbol], lower: Expr, upper: Expr,
+                          assumptions: Assumptions) -> Optional[_RealPoles]:
+    """The values of the one parameter at which ``q`` may have a real
+    root, which the assumptions allow: the real roots of the resultant
+    of the real and the imaginary parts of ``q`` (a real root of ``q`` is
+    a common root of both). When the two parts have a common factor
+    ``x - r`` (``x - a`` in ``(x - a)*(x - I)``), its root is real at
+    every value of the parameters, and the condition that it lies off the
+    range is returned, the resultant being that of the cofactors. The
+    values are empty when the assumptions keep every other root off the
+    real axis; ``None`` when this cannot be told (a common factor of
+    another kind, the roots of the resultant not found, several
+    parameters with a resultant whose sign the assumptions do not
+    settle)."""
+    parts = _real_and_imaginary_parts(q, parameters)
+    if parts is None or parts[1] == 0:
+        return None
+    real_part, imaginary_part = parts
+    x = q.x
+    conditions: list[Boolean] = []
+    r = _resultant(real_part, imaginary_part, x, parameters)
+    if r is not None and r == 0:
+        common = attempt(lambda: gcd(real_part, imaginary_part, x, *parameters), _budget(), native=True)
+        factor_ = None if common is None else _Polynomial.from_expr(common, x)
+        if common is None or factor_ is None or factor_.degree() != 1 or not factor_.coefficients[0].is_number \
+                or factor_.coefficients[0] == 0:
+            return None
+        root = mul(Integer(-1), factor_.coefficients[1], pow(factor_.coefficients[0], Integer(-1)))
+        left, right = (lower, upper) if ask(lt(lower, upper)) is True else (upper, lower)
+        off = or_(lt(root, left), gt(root, right))
+        decided = ask(off, assumptions)
+        if decided is False:
+            return None
+        if decided is None:
+            conditions.append(off)
+        real_part = cancel(mul(real_part, pow(common, Integer(-1))))
+        imaginary_part = cancel(mul(imaginary_part, pow(common, Integer(-1))))
+        r = _resultant(real_part, imaginary_part, x, parameters)
+    if r is None or r == 0:
+        return None
+    if not r.free_symbols:
+        return _RealPoles([], conditions)
+    if len(parameters) > 1:
+        return _RealPoles([], conditions) if ask(ne(r, 0), assumptions) is True else None
+    p = parameters[0]
+    degree = _coefficients(r, p)
+    if degree is None:
+        return None
+    try:
+        zeros = attempt(lambda: roots(r, p), _budget(), native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        return None
+    if zeros is None or not isinstance(zeros, dict) or sum(zeros.values()) != max(degree):
+        return None
+    values: list[Expr] = []
+    for zero in zeros:
+        if not isinstance(zero, Expr) or zero.free_symbols:
+            return None
+        if zero.is_extended_real is not True:
+            z = reliable_complex(zero, 30)
+            if z is None:
+                return None
+            if z.imag != 0 or zero.is_extended_real is False:
+                continue
+        if ask(ne(p, zero), assumptions) is True:
+            continue
+        values.append(zero)
+    return _RealPoles(sorted(values, key=str), conditions)
+
+
+def _parametric_rational_integral(e: Expr, fraction: _Fraction, x: Symbol, lower: Expr, upper: Expr,
+                                  parameters: Sequence[Symbol],
+                                  assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """:func:`finite_rational_integral` with real parameters in the
+    coefficients: the formula holds wherever no pole lies on the range,
+    so at every value of the parameters except those at which a pole is
+    real (:func:`_real_pole_parameters`); at those which put a pole on
+    the range the integral is computed again at the point, a case of its
+    own (``1/(x - 1/2 - a*I)`` at ``a = 0``, where the integral
+    diverges and the formula gives ``I*pi``), the point being left out
+    of the condition when it has no value."""
+    real_poles = _real_pole_parameters(fraction.denominator, parameters, lower, upper, assumptions)
+    if real_poles is None:
+        return None
+    span = _span(lower, upper)
+    if span is None:
+        return None
+    low, high = span
+    found = poles(fraction.denominator)
+    if found is None:
+        return None
+    radicals = any(isinstance(node, Pow) and not isinstance(node.exp, Integer) and bool(node.free_symbols)
+                   for pole in found for node in pole.point.atoms(Pow))
+    generic = _partial_fractions_value(fraction, found, lower, upper, not radicals)
+    if generic is None:
+        return None
+    # (sampled where the real poles which move with the parameters are off
+    # the range: x/((x - a)*(x - I)) over (-1, 3) holds for a > 3 only)
+    from .conditions import _items
+    within = _items(assumptions) + real_poles.conditions
+    if settings.numerical_checks and not _rational_samples_agree(generic, fraction, parameters, lower, upper,
+                                                                 within):
+        return None
+    cases: list[tuple[Expr, Boolean]] = []
+    excluded: list[Boolean] = []
+    for v in real_poles.values:
+        p = parameters[0]
+        rule: dict[Basic, Basic] = {p: v}
+        if all(_off_the_path(reliable_complex(_replace(pole.point, rule), 30), low, high) for pole in found):
+            continue
+        at_point = _value_at_point(_replace(e, rule), x, lower, upper, low, high)
+        if at_point is None:
+            excluded.append(ne(p, v))
+        else:
+            cases.append((at_point, eq(p, v)))
+    condition = and_(*real_poles.conditions, *excluded)
+    if not cases:
+        return ConditionalValue(generic, condition)
+    return ConditionalValue(piecewise(*cases, (generic, condition)), or_(*[c for _, c in cases], condition))
+
+
+def _rational_samples_agree(value: Expr, fraction: _Fraction, parameters: Sequence[Symbol], lower: Expr,
+                            upper: Expr, assumptions: Assumptions) -> bool:
+    """Whether ``value`` agrees with a quadrature of the fraction at two
+    samples of the parameters (mpmath at 30 digits, the range cut at the
+    real parts of the poles near it); ``True`` also when no sample could
+    be had or evaluated (nothing refutes the value)."""
+    rng = random.Random(str((fraction.as_expr(), lower, upper)))
+    ends = [reliable_complex(lower, 30), reliable_complex(upper, 30)]
+    if ends[0] is None or ends[1] is None:
+        return True
+    start, stop = ends[0].real, ends[1].real
+    for _ in range(2):
+        values = sample_values(list(parameters), assumptions, rng)
+        if values is None:
+            return True
+        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+        numerator = [reliable_complex(_replace(c, rule), 30) for c in fraction.numerator.coefficients]
+        denominator = [reliable_complex(_replace(c, rule), 30) for c in fraction.denominator.coefficients]
+        ours = reliable_complex(value, 20, values)
+        if ours is None or any(c is None for c in numerator + denominator):
+            continue
+        top = [mpmath.mpc(c) for c in numerator if c is not None]
+        bottom = [mpmath.mpc(c) for c in denominator if c is not None]
+        with working_digits(30):
+            try:
+                cuts = [r for r in mpmath.polyroots(bottom, maxsteps=200, extraprec=60)
+                        if min(start, stop) < float(mpmath.re(r)) < max(start, stop)]
+                points = sorted([start, stop] + [float(mpmath.re(r)) for r in cuts])
+                if start > stop:
+                    points.reverse()
+                expected = complex(mpmath.quad(lambda t: mpmath.polyval(top, t) / mpmath.polyval(bottom, t),
+                                               points))
+            except (ZeroDivisionError, ValueError, mpmath.libmp.NoConvergence):
+                continue
+        if abs(ours - expected) > 1e-8 * (1 + abs(expected)):
+            return False
+    return True
+
+
+def _value_at_point(e: Expr, x: Symbol, lower: Expr, upper: Expr, low: float, high: float) -> Optional[Expr]:
+    """``Integral(e, (x, lower, upper))`` for a rational function ``e``
+    with numbers for coefficients, at a value of the parameters which may
+    put a pole on the range: ``oo`` or ``-oo`` when it diverges to an
+    infinity of one sign (the poles on the range at an end, or inside
+    with an even order, the highest coefficients of their principal parts
+    real and the infinities of one sign), the value when no pole remains
+    on the range (a factor cancelled there), ``None`` otherwise."""
+    fraction = rational_function(e, x)
+    if fraction is None:
+        return None
+    found = poles(fraction.denominator)
+    if found is None:
+        return None
+    on: list[_Pole] = []
+    for pole in found:
+        if _off_the_path(reliable_complex(pole.point, 30), low, high):
+            continue
+        if pole.point.is_extended_real is not True:
+            return None
+        on.append(pole)
+    if not on:
+        computed = finite_rational_integral(e, x, lower, upper)
+        if computed is None:
+            from .definite import conditional_integral
+            computed = attempt(lambda: conditional_integral(e, x, lower, upper), _budget(), native=True)
+        if computed is None or computed.condition is not true or _is_bad(computed.value):
+            return None
+        return computed.value
+    _, remainder = _divide(fraction.numerator, fraction.denominator)
+    proper = _Fraction(remainder, fraction.denominator, x)
+    lower_value = reliable_complex(lower, 30)
+    if lower_value is None:
+        return None
+    left, right = (lower, upper) if lower_value.real == low else (upper, lower)
+    signs: set[int] = set()
+    for pole in on:
+        m = pole.multiplicity
+        leading = reliable_complex(_principal_part(proper, pole)[-1], 30)
+        if leading is None or leading.imag != 0 or leading.real == 0:
+            return None
+        sign = 1 if leading.real > 0 else -1
+        if add(pole.point, mul(Integer(-1), left)) == 0:
+            signs.add(sign)
+        elif add(pole.point, mul(Integer(-1), right)) == 0:
+            signs.add(sign * (-1)**m)
+        elif m % 2 == 0:
+            z = reliable_complex(pole.point, 30)
+            if z is None or not low + 1e-20 < z.real < high - 1e-20:
+                return None
+            signs.add(sign)
+        else:
+            return None
+    if len(signs) != 1:
+        return None
+    direction = 1 if left == lower else -1
+    return oo if signs.pop() * direction > 0 else S.NegativeInfinity
+
+
+def _span(lower: Expr, upper: Expr) -> Optional[tuple[float, float]]:
+    """The ends of the range as floats, in increasing order."""
     ends = [reliable_complex(lower, 30), reliable_complex(upper, 30)]
     if ends[0] is None or ends[1] is None:
         return None
     low, high = sorted((ends[0].real, ends[1].real))
+    return (low, high)
+
+
+def _off_the_path(z: Optional[complex], low: float, high: float) -> bool:
+    """Whether a pole of value ``z`` is clearly off the closed segment
+    ``[low, high]`` of the real axis (the margin of the reliable values:
+    a pole at an end is not separated from it)."""
+    if z is None:
+        return False
+    if abs(z.imag) > 1e-20:
+        return True
+    return not low - 1e-20 <= z.real <= high + 1e-20
+
+
+def _poles_off_the_path(found: list[_Pole], low: float, high: float) -> bool:
+    """Whether every pole, a number, is off the range."""
+    for pole in found:
+        real = _pole_is_real(pole.point)
+        if real is None:
+            return False
+        if real and not _off_the_path(reliable_complex(pole.point, 30), low, high):
+            return False
+    return True
+
+
+def _unchanged(e: Expr) -> Expr:
+    return e
+
+
+def _partial_fractions_value(fraction: _Fraction, found: list[_Pole], lower: Expr, upper: Expr,
+                             tidy: bool = True) -> Optional[Expr]:
+    """The integral of the fraction over ``(lower, upper)`` by its
+    partial fractions at the poles ``found``, none of which lies on the
+    range: the formula of :func:`finite_rational_integral`; with ``tidy``
+    the numbers rationalised by :func:`_light` (with parameters under
+    the radicals of the poles it spent seconds on each term: the value is
+    left as it is, the caller tidying it)."""
+    x = fraction.x
+    light: Callable[[Expr], Expr] = _light if tidy else _unchanged
     quotient, remainder = _divide(fraction.numerator, fraction.denominator)
     proper = _Fraction(remainder, fraction.denominator, x)
     terms: list[Expr] = []
@@ -2894,32 +3230,23 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
             terms.append(mul(c, pow(k, Integer(-1)), add(pow(upper, k), mul(Integer(-1), pow(lower, k)))))
     if not remainder.is_zero:
         for pole in found:
-            real = _pole_is_real(pole.point)
-            if real is None:
-                return None
-            if real:
-                z = reliable_complex(pole.point, 30)
-                # the margin of the reliable values: a pole at an end is
-                # not separated from it
-                if z is None or low - 1e-20 <= z.real <= high + 1e-20:
-                    return None
             r = pole.point
             to_upper = add(upper, mul(Integer(-1), r))
             to_lower = add(lower, mul(Integer(-1), r))
             for j, raw in enumerate(_principal_part(proper, pole), start=1):
-                c = _light(raw)
+                c = light(raw)
                 if c == 0:
                     continue
                 if j == 1:
-                    terms.append(mul(c, log(_light(mul(to_upper, pow(to_lower, Integer(-1)))))))
+                    terms.append(mul(c, log(light(mul(to_upper, pow(to_lower, Integer(-1)))))))
                 else:
                     power = Integer(1 - j)
                     terms.append(mul(c, pow(power, Integer(-1)),
                                      add(pow(to_upper, power), mul(Integer(-1), pow(to_lower, power)))))
-    value = _light(add(*terms))
+    value = light(add(*terms))
     if _is_bad(value):
         return None
-    return ConditionalValue(value)
+    return value
 
 
 # ---------------------------------------------------------------------------

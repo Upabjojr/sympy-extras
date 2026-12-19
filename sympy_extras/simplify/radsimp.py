@@ -688,10 +688,13 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generi
                 return inverse(nd)
         while True:
             collected: dict[tuple[Expr, ...], list[Expr]] = {}
+            # the radical factors of each key, their integer powers taken out
+            radicals: dict[tuple[Expr, ...], Expr] = {}
             for m in (d.args if isinstance(d, Add) else (d,)):
                 m = _as_expr(m)
                 p2: list[Expr] = []
                 other: list[Expr] = []
+                radical: list[Expr] = []
                 for i in factors_of(m):
                     if _ispow2(i, symbolic, log2=True) and isinstance(i, Pow):
                         ie = i.exp
@@ -703,13 +706,30 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generi
                             other.append(pow(i.base, Integer(whole)))
                             ie = add(ie, Integer(-whole))
                         p2.append(i.base if ie == Rational(1, 2) else pow(i.base, mul(Integer(2), ie)))
+                        radical.append(pow(i.base, ie))
                     elif i == I_unit():
                         p2.append(Integer(-1))
+                        radical.append(i)
                     else:
                         other.append(i)
                 key = tuple(_as_expr(v) for v in ordered(p2))
                 collected.setdefault(key, []).append(mul(*other))
-            rterms = [(mul(*k), add(*collected[k])) for k in _ordered_tuples(list(collected))]
+                radicals.setdefault(key, mul(*radical))
+            keys = _ordered_tuples(list(collected))
+            rterms = [(mul(*k), add(*collected[k])) for k in keys]
+            if any(isinstance(c, Integer) and c.p == 0 for _, c in rterms):
+                # a radical whose terms cancel once their integer powers
+                # are taken out is no term, and d is written again without
+                # it (the bug: powsimp writes -sqrt(-I) as (-I)**(5/2), and
+                # 4 - 2*(-I)**(5/2) + I - 2*sqrt(-I) kept the radical
+                # sqrt(-I) with the coefficient 0, whose conjugates squared
+                # the rest without end: radsimp(1/(sqrt(-I) - 2)) never
+                # returned, as in SymPy)
+                kept = [(k, t) for k, t in zip(keys, rterms) if not (isinstance(t[1], Integer) and t[1].p == 0)]
+                if not kept:
+                    return x
+                d = add(*[mul(radicals[k], t[1]) for k, t in kept])
+                rterms = [t for _, t in kept]
             nrad = len(rterms) - (1 if isinstance(rterms[0][0], Integer) and rterms[0][0].p == 1 else 0)
             if nrad < 1:
                 break
