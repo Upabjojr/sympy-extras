@@ -93,3 +93,32 @@ def test_random_formulas_keep_their_truth_table() -> None:
                 assert is_cnf(g), g
             elif form == 'dnf':
                 assert is_dnf(g), g
+
+
+def test_normal_forms_of_xor_with_a_repeated_argument() -> None:
+    # to_nnf(Xor(a, a, a)) was False and to_nnf(Xor(a, b, a)) was
+    # (a | b) & (b | ~a) & (~a | ~b), that is b & ~a: the clauses chose
+    # arguments and tested membership (SymPy's Xor.to_nnf), which merges the
+    # repeated ones; Xor(a, a, a) is a and Xor(a, b, a) is b
+    from sympy_extras.core.logic import Not, Xor
+    from sympy_extras.logic.boolalg import to_cnf, to_dnf, to_nnf
+    for f in [Xor(a, a, a), Xor(a, b, a), Xor(a, a, a, a), Not(Xor(a, a, b)), Xor(a, b, a, c, b)]:
+        for g in [to_nnf(f), to_nnf(f, False), to_cnf(f), to_dnf(f)]:
+            assert _same_function(f, g, [a, b, c]), (f, g)
+    assert to_nnf(Xor(a, a, a)) == a
+
+
+def test_unevaluated_negations_of_constants_and_negations() -> None:
+    # simplify_logic raised TypeError ('the formula ~True is not decided by
+    # its atoms') on an unevaluated Not(True), and to_nnf(..., False)
+    # raised ValueError ('Illegal operator Not') on an unevaluated ~~p
+    # under a Xor (SymPy's Not evaluates both)
+    from sympy_extras.core.logic import ITE, Equivalent, Implies, Not, Xor, to_boolean
+    from sympy_extras.logic.boolalg import to_cnf, to_nnf
+    f = ITE(Implies(a, c), Equivalent(Not(true), ITE(c, c, a)), Implies(c, b))
+    g = Equivalent(Equivalent(true, true), Not(a), Equivalent(Not(a), a))
+    h = Xor(Not(Not(Xor(a, b))), Not(and_(b, not_(a))))
+    for e in [f, g, h]:
+        for r in [simplify_logic(e), simplify_logic(e, 'cnf'), to_nnf(e, False), to_nnf(e), to_cnf(e, True)]:
+            assert _same_function(to_boolean(e.doit()), r, [a, b, c]), (e, r)
+    assert simplify_logic(g) == false and simplify_logic(f) == not_(c)

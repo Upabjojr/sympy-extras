@@ -933,6 +933,29 @@ remove public functions. Breaking changes are listed here when they happen.
   `Ne(asin(x), 0)` alone, a `ConditionSet` over the reals, is
   `Union(Interval.Ropen(-1, 0), Interval.Lopen(0, 1))`.
 
+- Assumptions and logic audit (random queries against sampled values and
+  truth tables), wrong answers fixed: `ask(Q.even(E*n))`, `Q.even(n/pi)`,
+  `Q.integer(sqrt(2)*n**2/2)` and `Q.even(E*Mod(k, 3))` were `False` for an
+  integer `n` (0 at `n = 0`): an irrational multiple of an integer is now
+  `None` unless the integer is nonzero; `Q.even((sqrt(2)*p)**p)` was
+  `False` for a prime `p` (8 at `p = 2`): the even power of a base which is
+  not an integer is undecided; `Q.nonzero(sqrt(x - 3)*sqrt(x))` was `False`
+  for a negative `x` (two imaginary factors make a real negative product):
+  a product with a factor which is not `Q.nonzero` is `False` only when a
+  factor is zero, and otherwise as real as the product
+  (`assumptions.ask` with `x < -1/2` gave the same for `sqrt(x -
+  3)*sqrt(log((x + 2)**2))`); `refine((x**3)**(1/3), Q.real(x))` was
+  `Abs(x)` and `(x**3)**(2/3)` was `x**2` (principal roots, complex at `x
+  < 0`): `(b**e)**r` becomes `Abs(b)**(e*r)` only when `b**e` is
+  nonnegative. `logic.boolalg.to_nnf`, `to_cnf`, `to_dnf` of an
+  unevaluated `Xor` with a repeated argument were wrong (`Xor(a, a, a)`
+  gave `False`, `Xor(a, b, a)` gave `b & ~a`); `simplify_logic` of a
+  formula with an unevaluated `Not(True)` raised `TypeError` and `to_nnf`
+  of an unevaluated `~~p` under `Xor` raised `ValueError`.
+  `ask(Q.nonzero(asin(pi)))` was `True` (the value of a number was only
+  tested for 0; `asin(pi)` is not real). SymPy 1.14 gives the same wrong
+  answers for the irrational multiples, the even power and the
+  `refine` of `(x**3)**(1/3)` (issue #25).
 - `polys.polyroots.roots`: **cubic and quartic factors with algebraic
   coefficients** (`I`, square roots, ...: SymPy's `ZZ_I`, `QQ_I` and the
   algebraic part of `EX`) are solved by Cardano's and Ferrari's formulas

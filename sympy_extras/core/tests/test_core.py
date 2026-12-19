@@ -1402,3 +1402,21 @@ def test_is_commutative_without_the_other_facts() -> None:
         fast = e.is_commutative
         assert fast == e.assumptions0.get('commutative'), e
     assert exp(A).is_commutative is False and (A + 1).is_commutative is False
+
+
+def test_refine_power_of_a_power_of_a_negative_base() -> None:
+    # refine((x**3)**(1/3), Q.real(x)) was Abs(x) and (x**3)**(2/3) was
+    # x**2 (SymPy's refine_Pow, issue #25): at x = -2 the principal roots
+    # are 1 + sqrt(3)*I and -2 + 2*sqrt(3)*I, not 2 and 4
+    from sympy_extras.core import Q, refine
+    from sympy_extras.core.evalf import numeric_value
+    x = Symbol('x')
+    for e in [(x**3)**Rational(1, 3), (x**3)**Rational(2, 3), (x**5)**Rational(1, 5), (x**3)**Rational(3, 2)]:
+        r = refine(e, Q.real(x))
+        for v in [Integer(-2), Integer(3), Rational(-1, 3)]:
+            a, b = numeric_value(as_expr(e.subs(x, v)), 100), numeric_value(as_expr(r.subs(x, v)), 100)
+            assert a is not None and b is not None and abs(a - b) < 1e-20, (e, r, v)
+    # the rule is kept where it holds: an even inner power, a positive base
+    assert refine((x**2)**Rational(1, 2), Q.real(x)) == expr('Abs(x)')
+    assert refine((x**4)**Rational(3, 2), Q.real(x)) == x**6
+    assert refine((x**3)**Rational(1, 3), Q.positive(x)) == x

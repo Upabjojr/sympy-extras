@@ -2,7 +2,7 @@
 of the core's ``ask`` (:mod:`sympy_extras.assumptions.handlers`)."""
 from __future__ import annotations
 
-from sympy_extras.core import I, Integer, Q, Rational, Symbol, ask, pi, sqrt
+from sympy_extras.core import E, I, Integer, Q, Rational, Symbol, ask, mod, pi, sqrt
 from sympy_extras.functions import Abs, acos, asin, atan, exp, factorial, log, re
 from sympy_extras.functions.elementary.exponential import ExpPolar
 
@@ -210,3 +210,46 @@ def test_sympy_issue_31275_nonzero_power_and_inverse_functions() -> None:
     assert ask(Q.positive(acot(x)), Q.real(x)) is None
     assert ask(Q.positive(acot(x)), Q.nonnegative(x)) is True
     assert ask(Q.positive(acot(x)), Q.negative(x)) is False
+
+
+def test_irrational_multiple_of_an_integer_may_be_zero() -> None:
+    # Q.even(E*n), Q.even(n/pi) and Q.integer(sqrt(2)*n**2/2) (through
+    # Q.even(sqrt(2)*n**2)) were False for an integer n, and
+    # Q.even(E*Mod(k, 3)) for a positive integer k: all are 0, an even
+    # integer, at n = 0 and k = 3 (SymPy answers False too, issue #25)
+    n, k = Symbol('n', integer=True), Symbol('k', integer=True, positive=True)
+    assert ask(Q.even(E * n)) is None and ask(Q.even(n / pi)) is None
+    assert ask(Q.integer(sqrt(2) * n**2 / 2)) is None and ask(Q.even(E * mod(k, 3))) is None
+    assert ask(Q.even(E * k)) is False and ask(Q.integer(E * k)) is False
+    assert ask(Q.even(E * n), Q.nonzero(n)) is False
+
+
+def test_even_power_of_a_base_which_is_not_an_integer() -> None:
+    # Q.even((sqrt(2)*p)**p) was False for a prime p, from Q.even of the
+    # base: it is 8 at p = 2 (SymPy answers False too, issue #25)
+    p, n = Symbol('p', prime=True), Symbol('n', integer=True)
+    assert ask(Q.even((sqrt(2) * p)**p)) is None and ask(Q.even((sqrt(3) * n)**p)) is None
+    assert ask(Q.even((2 * n + 1)**3)) is False and ask(Q.even((2 * n)**3)) is True
+
+
+def test_product_of_two_imaginary_factors_is_nonzero() -> None:
+    # Q.nonzero(sqrt(x - 3)*sqrt(x)) was False for a negative x (the Mul
+    # handler, ported from SymPy, answered False when a factor is not
+    # Q.nonzero): the product of the two imaginary roots is real and negative
+    x, r = Symbol('x', negative=True), Symbol('r', real=True)
+    assert ask(Q.nonzero(sqrt(x - 3) * sqrt(x))) is True and ask(Q.zero(sqrt(x - 3) * sqrt(x))) is False
+    assert ask(Q.nonzero(I * x)) is False and ask(Q.nonzero(0 * x + x * r)) is None
+    assert ask(Q.nonzero(I * sqrt(x))) is True and ask(Q.nonzero(x * sqrt(x))) is False
+
+
+def test_number_which_is_not_real_is_not_nonzero() -> None:
+    # Q.nonzero(asin(pi)) was True (and so Q.nonzero(x*asin(pi)) for a
+    # negative x): the handler of numbers asked whether the value is not 0,
+    # but Q.nonzero is real and not zero; asin(pi) is
+    # pi/2 - I*acosh(pi)
+    from sympy_extras.functions import acos, asin, atanh
+    x = Symbol('x', negative=True)
+    for e in [asin(pi), acos(pi), atanh(Integer(2)), x * asin(pi)]:
+        assert ask(Q.nonzero(e)) is not True and ask(Q.zero(e)) is False
+    assert ask(Q.nonzero(asin(pi))) is False
+    assert ask(Q.nonzero(asin(Rational(1, 3)))) is True and ask(Q.nonzero(sqrt(2) - 1)) is True
