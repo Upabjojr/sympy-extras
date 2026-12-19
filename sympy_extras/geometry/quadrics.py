@@ -215,15 +215,26 @@ def classify_conic(equation: ExprLike, x: Symbol, y: Symbol) -> Conic:
         constant = normal(big/delta)
         canonical = (first, second, constant)
         squares = [normal(-constant/first), normal(-constant/second)]
+        # which square is the transverse (or the major) one follows from the signs, known from the
+        # inertia of A and M: 'first' is the smaller eigenvalue of A; the core cannot always tell
+        # the sign of the squares themselves, which contain a square root
+        positive_a, _, _ = inertia(A)
+        _, negative_m, _ = inertia(M)
         if kind == 'hyperbola':
-            transverse = squares[0] if squares[0].is_positive else squares[1]
-            conjugate = squares[1] if squares[0].is_positive else squares[0]
+            # det A < 0: the constant det M/det A is positive exactly when det M < 0, and then the
+            # square -constant/first (first < 0) is the positive one
+            if negative_m % 2 == 1:
+                transverse, conjugate = squares[0], squares[1]
+            else:
+                transverse, conjugate = squares[1], squares[0]
             semi_axes = (sqrt(transverse), sqrt(normal(-conjugate)))
             eccentricity = sqrt(normal(1 - conjugate/transverse))
         else:
-            larger, smaller = squares[0], squares[1]
-            if (smaller - larger).is_positive:
-                larger, smaller = smaller, larger
+            # A positive definite: -constant/first is the larger square; negative definite: the smaller
+            if positive_a == 2:
+                larger, smaller = squares[0], squares[1]
+            else:
+                larger, smaller = squares[1], squares[0]
             semi_axes = (sqrt(larger), sqrt(smaller))
             eccentricity = sqrt(normal(1 - smaller/larger))
     elif kind == 'parabola':

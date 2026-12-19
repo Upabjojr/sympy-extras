@@ -19,7 +19,11 @@ terms [1]_ [2]_
    \Delta f &= \nabla \cdot \nabla f.
 
 The gradient, the divergence and the Laplacian hold in any dimension;
-the curl is that of three dimensions. :func:`cartesian`,
+the curl is that of three dimensions, and the formula above is that of a
+right-handed system ($\mathbf{e}_1 \times \mathbf{e}_2 = \mathbf{e}_3$):
+in a left-handed one (spherical coordinates in the order $r, \varphi,
+\theta$) the curl changes its sign, which the ``orientation`` of the
+system ($\pm 1$, the sign of the Jacobian determinant) records. :func:`cartesian`,
 :func:`cylindrical` and :func:`spherical` are the usual systems;
 :meth:`OrthogonalCoordinates.from_transformation` computes the scale
 factors of any other from the Cartesian coordinates as functions of the
@@ -77,10 +81,13 @@ class OrthogonalCoordinates:
     """Orthogonal coordinates ``coordinates`` with the scale factors
     ``scale_factors`` (the lengths of the tangent vectors of the
     coordinate lines). Vector fields are sequences of physical
-    components, along the unit tangent vectors."""
+    components, along the unit tangent vectors. ``orientation`` is ``1``
+    for a right-handed system (the default), ``-1`` for a left-handed
+    one, or an expression in the coordinates with these values (the sign
+    of the Jacobian determinant): the curl is multiplied by it."""
 
     def __init__(self, coordinates: Sequence[Symbol], scale_factors: Sequence[ExprLike],
-                 simplifier: Optional[Callable[[Expr], Expr]] = None) -> None:
+                 simplifier: Optional[Callable[[Expr], Expr]] = None, orientation: ExprLike = 1) -> None:
         if len(coordinates) != len(scale_factors):
             raise ValueError('%d scale factors for %d coordinates' % (len(scale_factors), len(coordinates)))
         if len(set(coordinates)) != len(coordinates):
@@ -89,6 +96,7 @@ class OrthogonalCoordinates:
         self.scale_factors: Final[tuple[Expr, ...]] = tuple(to_expr(h) for h in scale_factors)
         self.dimension: Final[int] = len(coordinates)
         self.simplifier: Final[Callable[[Expr], Expr]] = _default_simplifier if simplifier is None else simplifier
+        self.orientation: Final[Expr] = to_expr(orientation)
 
     @classmethod
     def from_transformation(cls, coordinates: Sequence[Symbol], cartesian_coordinates: Sequence[ExprLike],
@@ -97,7 +105,9 @@ class OrthogonalCoordinates:
         functions of ``coordinates``; ``ValueError`` when the coordinate
         lines are not orthogonal. The scale factors are the square roots
         of the squared lengths of the tangent vectors, as they come (the
-        square root of a square is not taken).
+        square root of a square is not taken). In three dimensions the
+        orientation is the Jacobian determinant divided by the product of
+        the scale factors.
 
         >>> from sympy_extras.core import Symbol
         >>> from sympy_extras.vector import OrthogonalCoordinates
@@ -116,7 +126,14 @@ class OrthogonalCoordinates:
             for j in range(i):
                 if tidy(add(*[a*b for a, b in zip(tangents[i], tangents[j])])) != 0:
                     raise ValueError('the coordinates %s and %s are not orthogonal' % (coordinates[j], coordinates[i]))
-        return cls(coordinates, [sqrt(tidy(add(*[a*a for a in tangent]))) for tangent in tangents], simplifier)
+        scale_factors = [sqrt(tidy(add(*[a*a for a in tangent]))) for tangent in tangents]
+        orientation: Expr = Integer(1)
+        if n == 3:
+            from sympy_extras.matrices.dense import ExprMatrix
+            from sympy_extras.matrices.linalg import det
+            # the curl formula is that of a right-handed system: the sign of the Jacobian decides
+            orientation = tidy(det(ExprMatrix.from_rows(tangents))/mul(*scale_factors))
+        return cls(coordinates, scale_factors, simplifier, orientation)
 
     def __repr__(self) -> str:
         return 'OrthogonalCoordinates(%s, %s)' % (list(self.coordinates), list(self.scale_factors))
@@ -144,7 +161,8 @@ class OrthogonalCoordinates:
         return self.simplifier(add(*terms)/volume)
 
     def curl(self, field: Sequence[ExprLike]) -> list[Expr]:
-        """The curl of a vector field, in three dimensions."""
+        """The curl of a vector field, in three dimensions (times the
+        ``orientation``: its sign changes in a left-handed system)."""
         if self.dimension != 3:
             raise ValueError('the curl is defined in dimension three')
         F = self._vector(field)
@@ -152,7 +170,7 @@ class OrthogonalCoordinates:
         result: list[Expr] = []
         for i in range(3):
             j, k = (i + 1) % 3, (i + 2) % 3
-            result.append(self.simplifier(((h[k]*F[k]).diff(q[j]) - (h[j]*F[j]).diff(q[k]))/(h[j]*h[k])))
+            result.append(self.simplifier(self.orientation*((h[k]*F[k]).diff(q[j]) - (h[j]*F[j]).diff(q[k]))/(h[j]*h[k])))
         return result
 
     def laplacian(self, f: ExprLike) -> Expr:

@@ -121,3 +121,26 @@ def test_known_examples_and_rejections() -> None:
         classify_conic(x**3 + y, x, y)
     with pytest.raises(ValueError):
         classify_conic(1/x + y, x, y)
+
+
+def test_axes_of_negated_symbolic_conics() -> None:
+    # the equation multiplied by -1 with positive symbols: the semi-axes were ordered by the sign of
+    # square roots the core cannot decide, giving (b, a) and an imaginary eccentricity for the ellipse
+    # and the imaginary semi-axes (2*I, 3*I) for the hyperbola; the signs come from the inertia now
+    a, b = Symbol('a', positive=True), Symbol('b', positive=True)
+    def at(e: Expr) -> Expr:
+        return normal(e.subs(a, Integer(3)).subs(b, Integer(2)))
+
+    ellipse = classify_conic(1 - x**2/a**2 - y**2/b**2, x, y)
+    assert ellipse.kind == 'ellipse' and ellipse.semi_axes is not None and ellipse.eccentricity is not None
+    assert [at(s) for s in ellipse.semi_axes] == [3, 2]
+    assert at(ellipse.eccentricity) == sqrt(5)/3
+    hyperbola = classify_conic(1 - x**2/a**2 + y**2/b**2, x, y)
+    assert hyperbola.kind == 'hyperbola' and hyperbola.semi_axes is not None and hyperbola.eccentricity is not None
+    assert [at(s) for s in hyperbola.semi_axes] == [3, 2]
+    assert at(hyperbola.eccentricity) == sqrt(13)/3
+    # the transverse axis along y, the equation negated
+    turned = classify_conic(1 + x**2/a**2 - y**2/b**2, x, y)
+    assert turned.semi_axes is not None and turned.eccentricity is not None
+    assert [at(s) for s in turned.semi_axes] == [2, 3]
+    assert at(turned.eccentricity) == sqrt(13)/2

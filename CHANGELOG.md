@@ -932,6 +932,21 @@ remove public functions. Breaking changes are listed here when they happen.
   -2/9)}`). `polys.cad.cylindrical.cylindrical_cases` (and `solve(cases=True,
   domain=Reals)`) dropped an unknown left free after a point: `(Eq(a, 2/3),
   {(0,)})` for `(x, y)`; it is `{(0, y)}`.
+- `vector.OrthogonalCoordinates`: the **curl in left-handed coordinates**
+  had the wrong sign. `from_transformation` computes the new attribute
+  `orientation` (the Jacobian determinant over the product of the scale
+  factors: `-1` for `[y, x, z]`; the sign of `sin(theta)` for spherical
+  coordinates, whose last scale factor is `r*|sin(theta)|`) and
+  `curl` multiplies by it; the constructor takes it as a keyword (default
+  `1`, right-handed). The rotation `[y, -x, 0]` in the coordinates `[x, y,
+  z]` with `X = y, Y = x` had the curl `[0, 0, -2]`; it is `[0, 0, 2]`.
+
+- `geometry.quadrics.classify_conic`: the semi-axes and the eccentricity of
+  an ellipse or a hyperbola with symbolic coefficients were chosen by signs
+  the core could not decide: `1 - x**2/a**2 - y**2/b**2` (`a = 3`, `b = 2`)
+  had the semi-axes `(2, 3)` (minor first) and an imaginary eccentricity,
+  `1 - x**2/a**2 + y**2/b**2` the semi-axes `(2*I, 3*I)`. The transverse
+  and the major axis are read from the inertia of the two matrices now.
 
 - `assumptions.solve.solve` and `solve_transcendental` over the reals
   follow **one domain rule on every path**, by default `'formula'`

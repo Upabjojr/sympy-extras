@@ -10,7 +10,7 @@ import sympy
 from sympy_extras.core import Function, Integer, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.diffgeom import Metric
-from sympy_extras.functions import cos, exp, sin
+from sympy_extras.functions import cos, exp, sin, sqrt
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.simplify.normalform import normal_form
 from sympy_extras.vector import OrthogonalCoordinates, cartesian, cylindrical, spherical
@@ -94,3 +94,25 @@ def test_transformations() -> None:
         parabolic.curl([1, 0])
     with pytest.raises(ValueError):
         parabolic.divergence([1, 0, 0])
+
+
+def test_curl_in_left_handed_coordinates() -> None:
+    # the curl formula is that of a right-handed system: in coordinates ordered left-handedly it
+    # came out with the opposite sign (the rigid rotation about z had the curl -2 e_z)
+    swapped = OrthogonalCoordinates.from_transformation([x, y, z], [y, x, z])
+    # the rotation (-Y, X, 0) of the Cartesian X = y, Y = x: components along e_1 = Y-hat, e_2 = X-hat
+    assert swapped.curl([y, -x, 0]) == [0, 0, 2]
+    assert swapped.orientation == -1
+    # spherical coordinates in the order (r, phi, theta): the curl of the rotation is
+    # 2 e_z = 2 cos(theta) e_r - 2 sin(theta) e_theta, whatever the sign of sin(theta); the unit
+    # vector e_phi is sign(sin(theta)) times the usual one (the scale factor is r*|sin(theta)|)
+    rp = Symbol('r', positive=True)
+    S = OrthogonalCoordinates.from_transformation([rp, phi, theta],
+                                                  [rp*sin(theta)*cos(phi), rp*sin(theta)*sin(phi), rp*cos(theta)])
+    curl = S.curl([0, rp*sin(theta)**2/sqrt(sin(theta)**2), 0])
+    for value in (Integer(1), Integer(4)):              # sin(4) < 0
+        assert [normal_form(c.xreplace({theta: value})) for c in curl] == [2*cos(value), 0, -2*sin(value)]
+    # right-handed systems keep their orientation
+    assert cylindrical(rho, phi, z).orientation == 1
+    right = OrthogonalCoordinates.from_transformation([u, v, z], [(u**2 - v**2)/2, u*v, z])
+    assert right.orientation == 1 and right.curl([-u*v, (u**2 - v**2)/2, 0])[2] != 0
