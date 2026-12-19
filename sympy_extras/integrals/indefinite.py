@@ -83,7 +83,7 @@ import mpmath
 from sympy_extras.core._precision import working_precision
 
 from sympy_extras._numeric import reliable_value
-from sympy_extras._special_values import Point, defined_problem, with_special_values
+from sympy_extras._special_values import Point, defined_problem, replaced_at_point, with_special_values
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions
 from sympy_extras.core.add import Add, add
@@ -1062,16 +1062,16 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     parameters = sorted((s for s in f.free_symbols if s != x), key=lambda s: s.name)
 
     def at_point(point: Point, at: Assumptions) -> Optional[Expr]:
-        return _indefinite(_replaced(f, {s: v for s, v in point.items()}), x, at, True, False)
+        return _indefinite(replaced_at_point(f, point), x, at, True, False)
 
     def defined(point: Point) -> bool:
-        return defined_problem(_replaced(f, {s: v for s, v in point.items()}), [x])
+        return defined_problem(replaced_at_point(f, point), [x])
 
     # (a point whose antiderivative is not found gets no case: an
     # unevaluated Integral in a case made the whole answer unevaluated,
     # the integral of a**(b*z)/z at a = 0 among them)
     return with_special_values(found[0], parameters, assumptions, at_point, defined, sympy_style=sympy_style,
-                               keep_unevaluated=False,
+                               keep_unevaluated=False, algebraic_points=True,
                                degenerate=lambda e: (_vanishing_radical_norms(e, x)
                                                      + _vanishing_leading_coefficients(e, x)))
 

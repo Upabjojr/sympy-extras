@@ -447,3 +447,71 @@ def test_a_non_decaying_oscillation_has_no_value() -> None:
     # method: the integral does not converge
     assert _quadrature(cos(x) - cos(2*x), x, Integer(0), oo) is None
     assert definite_integral(cos(x) - cos(2*x), (x, 0, oo)) != 0
+
+
+def test_mellin_values_of_sums_whose_terms_converge_nowhere_together() -> None:
+    from sympy_extras.functions import besselj
+    from sympy_extras.functions.elementary.piecewise import piecewise_fold
+    s = Symbol('s')
+
+    def at(value: Expr, point: Expr) -> complex:
+        return _number(piecewise_fold(value.xreplace({s: point})))
+
+    # log(1 + x) converges for -1 < s < 0 and -x nowhere: the integral of the sum, which converges for
+    # -2 < s < -1, was left unevaluated; it is the continuation pi/(s*sin(pi*s)) of the first term
+    value = definite_integral(x**(s - 1)*(log(1 + x) - x), (x, 0, oo))
+    with mpmath.workdps(80):
+        for point in (Rational(-3, 2), Rational(-7, 4)):
+            p = mpmath.mpf(point.p)/point.q
+            # (the tail of -t**p integrated by hand)
+            expected = (mpmath.quad(lambda t: t**(p - 1)*(mpmath.log1p(t) - t), [0, 1])
+                        + mpmath.quad(lambda t: t**(p - 1)*mpmath.log1p(t), [1, mpmath.inf]) + 1/(p + 1))
+            assert abs(at(value, point) - complex(expected)) < 1e-12
+    # (and nothing outside the strip)
+    assert is_unevaluated(piecewise_fold(value.xreplace({s: Rational(-1, 2)})))
+    # exp(-x) - 1 + x: gamma(s) for -2 < s < -1
+    value = definite_integral(x**(s - 1)*(exp(-x) - 1 + x), (x, 0, oo))
+    with mpmath.workdps(80):
+        p = mpmath.mpf(-1.5)
+        expected = (mpmath.quad(lambda t: t**(p - 1)*(mpmath.expm1(-t) + t), [0, 1])
+                    + mpmath.quad(lambda t: t**(p - 1)*mpmath.exp(-t), [1, mpmath.inf]) + 1/p - 1/(p + 1))
+    assert abs(at(value, Rational(-3, 2)) - complex(expected)) < 1e-12
+    # besselj(0, x) - 1 for -2 < s < 0: the order of decay of besselj was not found
+    value = definite_integral(x**(s - 1)*(besselj(0, x) - 1), (x, 0, oo))
+    with mpmath.workdps(30):
+        p = mpmath.mpf(-1)/3
+        expected = (mpmath.quad(lambda t: t**(p - 1)*(mpmath.besselj(0, t) - 1), [0, 1])
+                    + mpmath.quadosc(lambda t: t**(p - 1)*mpmath.besselj(0, t), [1, mpmath.inf], omega=1) + 1/p)
+    assert abs(at(value, Rational(-1, 3)) - complex(expected)) < 1e-12
+    # a product with a sum: x**(s - 1)*(x/(1 + x)**2 - exp(-x)) was left unevaluated (expanded, (1 + x)**2
+    # is no kernel of the table); it is pi*s/sin(pi*s) - gamma(s) for 0 < s < 1
+    value = definite_integral(x**(s - 1)*(x/(1 + x)**2 - exp(-x)), (x, 0, oo))
+    with mpmath.workdps(30):
+        expected = mpmath.quad(lambda t: t**mpmath.mpf(-0.5)*(t/(1 + t)**2 - mpmath.exp(-t)), [0, 1, mpmath.inf])
+    assert abs(at(value, Rational(1, 2)) - complex(expected)) < 1e-12
+
+
+def test_cases_at_real_roots_of_an_irreducible_cubic() -> None:
+    from sympy_extras._special_values import equality_points
+    from sympy_extras.integrals.indefinite import indefinite_integral
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    from sympy_extras.functions.elementary.trigonometric import Cos
+    s = Symbol('s')
+    # the roots of s**3 - 3*s + 1 are complex radicals (casus irreducibilis), and the integral of
+    # exp((s**3 - 3*s + 1)*x) over (0, 1), (exp(c) - 1)/c, had no case where c is 0: they are
+    # 2*cos(2*pi/9), 2*cos(4*pi/9) and -2*cos(pi/9), where the integral is 1
+    value = definite_integral(exp((s**3 - 3*s + 1)*x), (x, 0, 1))
+    points = equality_points(value, [s])
+    assert len(points) == 3
+    for point in points:
+        root = point[s]
+        assert root.has(Cos)
+        assert abs(_number(root**3 - 3*root + 1)) < 1e-20
+    assert isinstance(value, Piecewise) and value.args[0].expr == 1
+    # the antiderivative too
+    assert len(equality_points(indefinite_integral(exp((s**3 - 3*s + 1)*x), x), [s])) == 3
+    # no trigonometric form (the angle acos(-3*sqrt(3)/16) is no rational multiple of pi): CRootOf
+    value = definite_integral(exp((s**3 - 4*s + 1)*x), (x, 0, 1))
+    points = equality_points(value, [s])
+    assert len(points) == 3 and all(isinstance(point[s], ComplexRootOf) for point in points), value
+    assert isinstance(value, Piecewise) and value.args[0].expr == 1

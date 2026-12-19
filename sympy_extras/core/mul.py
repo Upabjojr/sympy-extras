@@ -123,6 +123,13 @@ class Mul(AssocOp):
             for t, m in ords:
                 n1 = _ceiling_int(add(nn, mul(Integer(-1), n0), m if m.is_number else Integer(0)))
                 series = t.nseries(x, n=n1, logx=logx, cdir=cdir)
+                if any(isinstance(term, Mul) and any(isinstance(f, Add) and f.has(x) for f in term._args)
+                       for term in Add.make_args(series)):
+                    # not SymPy's: a series written as a product with a sum (the asymptotic series of
+                    # _besseli, sqrt(2)*(sqrt(w) - 3*w**(3/2)/8)/(2*sqrt(pi)) + O(w**(5/2))) distributed, the
+                    # terms below being read one by one (only its leading term was kept)
+                    from .function import expand_mul
+                    series = expand_mul(series)
                 ns = series.getn()
                 if ns is not None and _less(ns, Integer(n1)):
                     # fewer terms than expected: n reduced

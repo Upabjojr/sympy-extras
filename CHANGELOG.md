@@ -5086,6 +5086,59 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Leading terms and series of special functions (the core): the leading
+  term of a function without a rule of its own is that of its series where
+  an argument vanishes (`polylog(2, x)`, `loggamma(x)`, `lowergamma(a, x)`,
+  `expint(2, x)`, `elliptic_k(x)`, `airyai(x)` raised NotImplementedError),
+  where the function is infinite (`elliptic_k(1 - x)` is `-log(x)/2 +
+  2*log(2)`) and where an argument goes to an infinity and the class has an
+  asymptotic series (`loggamma(1/x)`, `expint(2, 1/x)`, `airyai(1/x)` were
+  the nodes themselves). New series: `lowergamma(a, z)` and `uppergamma(a,
+  z)` at `z -> 0` (DLMF 8.7.1, 8.2.3, 8.4.13; `lowergamma(a, x)` was
+  `0**(a - 1)*x + ...`), `expint(nu, z)` at 0 for an order which is no
+  integer (DLMF 8.19.10; `expint(1/3, x)` was `expint(1/3, 0) - ...`,
+  without `gamma(2/3)/x**(2/3)`; an order which may be an integer now
+  raises PoleError), the asymptotic series of `airyai` and `airybi` at
+  `oo` and `-oo` (DLMF 9.7). A function of an argument which tends to its
+  limit faster than any power (`besselj(0, exp(-1/x))`) has the series of
+  its value there plus the order term, and the leading term of that value
+  (or of the function in the argument: `besselj(1, exp(-1/x))` is
+  `exp(-1/x)/2`); the leading term of `gamma(1 + exp(-1/x))` was `nan`.
+  The series of a product with a factor whose series is written as a
+  product with a sum (the asymptotic series of `_besseli`) is distributed
+  first (its terms after the first were dropped).
+- `integrals.marichev.mellin_integrate` (and `definite_integral`): a sum
+  whose terms converge on no common strip (`x**(a - 1)*(log(1 + x) - x)`,
+  `exp(-x) - 1 + x`, `besselj(0, x) - 1`, `atan(x) - x`, `cos(x) - 1`)
+  is the sum of the continuations of the transforms of its terms (the
+  powers of `x` add nothing) on the strip of the whole integrand: `pi/(a*
+  sin(pi*a))` for `-2 < a < -1`; it was left unevaluated. A product with
+  a sum (`x**(a - 1)*(x/(1 + x)**2 - exp(-x))`) is distributed before the
+  table is read. The order at infinity of `besselj` and `bessely` of a
+  real order is found (an oscillation times `x**(-1/2)`), and that of a sum
+  whose first term cancels from the series to the fourth order
+  (`x/(1 + x) - 1 + exp(-x)`, which held for `a < 0` instead of `a < 1`).
+  (`log(1 + x) - c/(1 + x)` and `log(1 + x) - exp(-x)` converge for no
+  `a`: they stay unevaluated.)
+- `_special_values`: the real roots of an irreducible polynomial of degree
+  three to six which are no small radicals are candidates of the isolated
+  values, as cosines for a cubic with three real roots whose angle is a
+  rational multiple of `pi` (`a**3 - 3*a + 1`: `2*cos(2*pi/9)`,
+  `2*cos(4*pi/9)`, `-2*cos(pi/9)`, whose radicals are complex) and as
+  `CRootOf` otherwise; the real root of a binomial as its radical
+  (`2**(1/3)`). `replaced_at_point` substitutes such a point with the
+  polynomials in the parameter reduced by its minimal polynomial, so that
+  those which vanish there are 0; `definite_integral` and
+  `indefinite_integral` use it (`with_special_values(...,
+  algebraic_points=True)`), so that the integral of `exp((a**3 - 3*a +
+  1)*x)` over `(0, 1)` has the case `1` at the three roots (it had none).
+  The sums do not yet (their substitution is their own).
+  `condition_point` reads `Eq(a, CRootOf(a**3 - 4*a + 1, 0))`. The points
+  where the branch taken is undefined are tried before those left to the
+  fallback, the simpler first, within the budget of the cases (`x**(a -
+  1)*(exp(-x) - 1/(1 + x))` lacked its case `a = 0`); the cases found
+  keep the order of the points.
+
 - `solvers.solvers.solve_system`: a polynomial system whose lexicographic
   Gröbner basis is in shape position, `[u_1 - p_1(v), ..., q(v)]` with an
   irreducible factor of `q` of degree three or more, is solved by the shape

@@ -680,6 +680,48 @@ class SphericalY(SphericalBesselBase):
         return _spherical('y', values[0], values[1])
 
 
+def _airy_asymptotic(z: Expr, n: int, x: Symbol, point: Expr, kind: str) -> Optional[Expr]:
+    """The asymptotic series of ``airyai`` (``kind`` ``'ai'``) or
+    ``airybi`` (``'bi'``) at an argument ``z`` going to ``oo`` or ``-oo``
+    (DLMF 9.7.5, 9.7.7, 9.7.9, 9.7.11): with ``zeta = 2/3*w**(3/2)``, ``w
+    = |z|`` and ``u_k = gamma(3k + 1/2)/(54**k k! gamma(k + 1/2))``,
+    ``airyai(z) ~ exp(-zeta)/(2 sqrt(pi) z**(1/4)) sum (-1)**k
+    u_k/zeta**k`` and ``airybi(z) ~ exp(zeta)/(sqrt(pi) z**(1/4)) sum
+    u_k/zeta**k`` at ``oo``; at ``-oo`` the oscillating forms
+    ``(cos(zeta - pi/4) P - sin(zeta - pi/4) Q)``-like sums of the even
+    and odd terms. ``None`` at another point."""
+    from sympy_extras.core.order import order
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.elementary.trigonometric import cos, sin
+    from .gamma_functions import gamma
+    if isinstance(point, Infinity):
+        w = z
+    elif isinstance(point, NegativeInfinity):
+        w = mul(MINUS_ONE, z)
+    else:
+        return None
+    zeta = mul(Rational(2, 3), pow(w, Rational(3, 2)))
+    count = max(n, 1)
+    u = [div(gamma(Rational(6 * k + 1, 2)), mul(pow(Integer(54), Integer(k)), factorial(Integer(k)),
+                                                gamma(Rational(2 * k + 1, 2)))) for k in range(count)]
+    o = order(pow(zeta, Integer(-count)), x)
+    root = mul(sqrt(pi), pow(w, Rational(1, 4)))
+    if isinstance(point, Infinity):
+        if kind == 'ai':
+            terms = [mul(Integer((-1)**k), u[k], pow(zeta, Integer(-k))) for k in range(count)]
+            return mul(div(exp(mul(MINUS_ONE, zeta)), mul(Integer(2), root)), add(*terms, o))
+        terms = [mul(u[k], pow(zeta, Integer(-k))) for k in range(count)]
+        return mul(div(exp(zeta), root), add(*terms, o))
+    even = add(*[mul(Integer((-1)**(k // 2)), u[k], pow(zeta, Integer(-k))) for k in range(0, count, 2)])
+    odd = add(*[mul(Integer((-1)**(k // 2)), u[k], pow(zeta, Integer(-k))) for k in range(1, count, 2)])
+    phase = sub(zeta, div(pi, Integer(4)))
+    if kind == 'ai':
+        body = add(mul(cos(phase), even), mul(sin(phase), odd))
+    else:
+        body = add(mul(MINUS_ONE, sin(phase), even), mul(cos(phase), odd))
+    return mul(div(ONE, root), add(body, o))
+
+
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:AiryBase
 class AiryBase(DefinedFunction):
     """The common methods of the Airy functions: conjugate, complex parts
@@ -754,6 +796,14 @@ class AiryAi(AiryBase):
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.airyai(values[0]))
 
+    # own code: SymPy has no asymptotic series of the Airy functions (PoleError)
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis (DLMF 9.7)."""
+        found = _airy_asymptotic(self._args[0], n, x, args0[0], 'ai')
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
+
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:airybi
 class AiryBi(AiryBase):
@@ -797,6 +847,14 @@ class AiryBi(AiryBase):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         return mpmath.mpc(mpmath.airybi(values[0]))
+
+    # own code: SymPy has no asymptotic series of the Airy functions (PoleError)
+    def _eval_aseries(self, n: int, args0: Sequence[Expr], x: Symbol, logx: Optional[Expr]) -> Expr:
+        """The asymptotic series along the real axis (DLMF 9.7)."""
+        found = _airy_asymptotic(self._args[0], n, x, args0[0], 'bi')
+        if found is None:
+            return DefinedFunction._eval_aseries(self, n, args0, x, logx)
+        return found
 
 
 # PORTED FROM SYMPY: sympy/functions/special/bessel.py:airyaiprime

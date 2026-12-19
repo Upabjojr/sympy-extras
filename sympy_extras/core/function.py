@@ -617,6 +617,16 @@ class DefinedFunction(Application):
         return None
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+        try:
+            return self._dispatched_nseries(x, n, logx, cdir)
+        except PoleError:
+            # an argument tending to its limit faster than any power (besselj(0, exp(-1/x)) raised PoleError)
+            flat = _flat_limits_nseries(self, x, n, logx, cdir)
+            if flat is None:
+                raise
+            return flat
+
+    def _dispatched_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions._series_rules import rules
         from .bridge import bridge
         regular = self._regular_form(x)
@@ -640,6 +650,22 @@ class DefinedFunction(Application):
         return Application._eval_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        from .numbers import NaN
+        try:
+            found = self._dispatched_leading_term(x, logx, cdir)
+        except PoleError:
+            flat = _flat_leading_term(self, x, logx, cdir)
+            if flat is None:
+                raise
+            return flat
+        if isinstance(found, NaN) and self.has(x):
+            # (the leading term of gamma(1 + exp(-1/x)) was nan)
+            flat = _flat_leading_term(self, x, logx, cdir)
+            if flat is not None:
+                return flat
+        return found
+
+    def _dispatched_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         regular = self._regular_form(x)
         if regular is not None:
             return regular.as_leading_term(x, logx=logx, cdir=cdir)
@@ -2488,6 +2514,76 @@ def _flat_arguments_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cd
     return value + Order(x**n, x)
 
 
+def _flat_limits(f: Expr, x: Symbol, cdir: Expr) -> Optional[list[Expr]]:
+    """The finite limits of the arguments of ``f`` at ``x = 0`` from the
+    side ``cdir``, ``None`` when one is infinite or not found."""
+    from sympy_extras.core.limits import limit
+    side = '-' if cdir.is_number and cdir.is_negative is True else '+'
+    limits: list[Expr] = []
+    for a in f.args:
+        if not isinstance(a, Expr):
+            continue
+        try:
+            value = limit(a, x, Integer(0), side) if a.has(x) else a
+        except (PoleError, ValueError, NotImplementedError, TypeError):
+            return None
+        if value.is_finite is not True or value.has(x):
+            return None
+        limits.append(value)
+    return limits
+
+
+def _flat_limits_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """:func:`_flat_arguments_nseries` at the limits of the arguments."""
+    limits = _flat_limits(f, x, cdir)
+    if limits is None:
+        return None
+    return _flat_arguments_nseries(f, x, n, logx, cdir, limits)
+
+
+def _flat_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``f`` whose arguments tend to their limits
+    faster than any power of ``x`` (``exp(-1/x)``): the value at the
+    limits when it is not 0, else, for one such argument, the leading
+    term of ``f`` in it with the argument put back (``besselj(1,
+    exp(-1/x))`` is ``exp(-1/x)/2``)."""
+    from .numbers import ComplexInfinity, NaN
+    flat = _flat_limits_nseries(f, x, 1, logx, cdir)
+    if flat is None:
+        return None
+    value = flat.removeO()
+    if not (value.is_zero is True or value == 0):
+        return value
+    moving = [i for i, a in enumerate(f.args) if isinstance(a, Expr) and a.has(x)]
+    if len(moving) != 1:
+        return None
+    limits = _flat_limits(f, x, cdir)
+    assert limits is not None
+    i = moving[0]
+    at = list(f.args)
+    argument = as_expr(at[i])
+    # the side from which the argument reaches its limit (frac(2 - exp(-1/x)) tends to 1, from below 2)
+    side = '-' if cdir.is_number and cdir.is_negative is True else '+'
+    variable = Dummy('x', negative=True) if side == '-' else Dummy('x', positive=True)
+    offset = as_expr(add(argument, mul(Integer(-1), limits[i]))._xreplace_evaluated({x: variable}))
+    if offset.is_extended_real is not True or offset.is_zero is not False:
+        return None
+    if offset.is_positive is True:
+        u, direction = Dummy('u', positive=True), Integer(1)
+    elif offset.is_negative is True:
+        u, direction = Dummy('u', positive=True), Integer(-1)
+    else:
+        return None
+    at[i] = add(limits[i], mul(direction, u))
+    try:
+        lead = as_expr(f._evaluated(tuple(at))).as_leading_term(u)
+    except (PoleError, NotImplementedError, ValueError, TypeError):
+        return None
+    if lead.has(NaN, ComplexInfinity) or lead.has(type(f)):
+        return None
+    return as_expr(lead.subs(u, mul(direction, add(argument, mul(Integer(-1), limits[i])))))
+
+
 def _not_power_series(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> bool:
     """Whether an argument of ``f`` has a series at ``x = 0`` with a
     fractional power of ``x`` or a logarithm of ``x`` below ``x**n``."""
@@ -2756,10 +2852,18 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], c
     args = [a.as_leading_term(x, logx=logx) for a in f.args if isinstance(a, Expr)]
     o = Order(Integer(1), x)
     if any(x in a.free_symbols and o.contains(a) for a in args):
+        found = _leading_term_by_series(f, x, logx, cdir)
+        if found is not None:
+            return found
         raise NotImplementedError('%s has no _eval_as_leading_term routine' % f.function_name)
     value = _value_at(f, x, Integer(0))
     if value is not None and _unknown_value(f, x, value):
         raise NotImplementedError('%s has no value at this point' % f.function_name)
+    if f.free_symbols and ((value is not None and value.is_finite is False) or _infinite_argument(f, x, args)):
+        # a singularity at the point (elliptic_k(1 - x), loggamma(1/x)): the node was its own leading term
+        found = _leading_term_by_series(f, x, logx, cdir)
+        if found is not None:
+            return found
     sided: list[Basic] = []
     for a in f.args:
         if isinstance(a, Expr) and a.has(x):
@@ -2771,6 +2875,100 @@ def _generic_leading_term(f: DefinedFunction, x: Symbol, logx: Optional[Expr], c
     if any(b is not a for a, b in zip(f.args, sided)):
         return as_expr(f._evaluated(tuple(sided)))
     return f
+
+
+#: the depth of the leading terms being found from series, bounded (a
+#: series which asks for the leading term of the function again does not
+#: recurse without end)
+_LEADING_BY_SERIES: list[int] = [0]
+_MAX_LEADING_BY_SERIES = 3
+
+
+#: the functions whose leading term at an argument going to an infinity is
+#: that of their asymptotic series (the others, and the helpers of the
+#: Gruntz algorithm, _besseli, _erfs, ..., stay their own leading terms)
+_LEADING_BY_ASERIES: Final[frozenset[str]] = frozenset({'LogGamma', 'Expint', 'AiryAi', 'AiryBi'})
+
+
+def _infinite_argument(f: DefinedFunction, x: Symbol, leads: Sequence[Expr]) -> bool:
+    """Whether an argument of ``f`` goes to an infinity at ``x = 0`` where
+    ``f`` has an asymptotic series of its own whose leading term is
+    taken (:data:`_LEADING_BY_ASERIES`)."""
+    from .order import Order
+    if type(f).__name__ not in _LEADING_BY_ASERIES:
+        return False
+    o = Order(Integer(1), x)
+    return any(x in a.free_symbols and not o.contains(a) for a in leads)
+
+
+def _leading_term_by_series(f: DefinedFunction, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """The leading term of ``f`` at ``x = 0`` as that of its series, for
+    the functions without a rule of their own (the leading term of
+    ``polylog(2, x)``, ``loggamma(x)``, ``elliptic_k(x)`` at 0 raised
+    NotImplementedError, that of ``elliptic_k(1 - x)`` was the node);
+    ``None`` when no series is found (an oscillation, ``sin(1/x)``) or
+    its terms do not start before the fourth order."""
+    if _LEADING_BY_SERIES[0] >= _MAX_LEADING_BY_SERIES:
+        return None
+    # on the side of cdir, as series does (li(1 - x) for a symbol x of no sign has I*pi + log(x) + ...)
+    if cdir.is_number and cdir.is_negative is True:
+        side = Dummy('x', negative=True)
+    else:
+        side = Dummy('x', positive=True)
+    _LEADING_BY_SERIES[0] += 1
+    try:
+        found = _leading_term_on_side(as_expr(f._xreplace_evaluated({x: side})), side, logx, cdir, type(f))
+    finally:
+        _LEADING_BY_SERIES[0] -= 1
+    return None if found is None else as_expr(found._xreplace_evaluated({side: x}))
+
+
+def _leading_term_on_side(f: Expr, x: Symbol, logx: Optional[Expr], cdir: Expr, cls: type) -> Optional[Expr]:
+    """:func:`_leading_term_by_series` on a variable of a sign."""
+    for n in (1, 2, 4):
+        try:
+            series = f._eval_nseries(x, n, logx, cdir)
+        except (PoleError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+            return None
+        if series.has(Subs, Derivative) or series == f:
+            return None
+        terms = _without_orders(series)
+        if terms.is_zero is True or terms == 0:
+            continue
+        try:
+            lead = terms.as_leading_term(x, logx=logx, cdir=cdir)
+        except PoleError:
+            # an exponential with an essential singularity (airyai(1/x)): a single term is its own
+            if isinstance(terms, Add):
+                return None
+            lead = terms
+        except (NotImplementedError, ValueError, TypeError):
+            # (the terms not ordered: gamma(1 - n)*x**(n - 1) - 1/(1 - n) for a symbolic n)
+            return None
+        if lead.has(cls) or lead.has(AccumBounds):
+            # (an oscillation, airyai(-1/x): its bounds are no leading term; the function at the point
+            # itself, where the generic series put its value at a pole: lowergamma(h, z) at h = 0 had the
+            # leading term lowergamma(0, z), and the Laplace transform of b/(t + a) was -oo)
+            return None
+        return lead
+    return None
+
+
+def _without_orders(e: Expr) -> Expr:
+    """``e`` with its order terms dropped, inside products and powers too
+    (``(1 + O(x))*exp(-1/x)*x`` is ``x*exp(-1/x)``)."""
+    from .order import Order
+    if isinstance(e, Order):
+        return Integer(0)
+    if not e.has(Order):
+        return e
+    if isinstance(e, Add):
+        return add(*[_without_orders(as_expr(a)) for a in e.args])
+    if isinstance(e, Mul):
+        return mul(*[_without_orders(as_expr(a)) for a in e.args])
+    if isinstance(e, Pow):
+        return pow(_without_orders(e.base), _without_orders(e.exp))
+    return e
 
 
 def _unknown_value(f: Expr, x: Symbol, value: Expr) -> bool:

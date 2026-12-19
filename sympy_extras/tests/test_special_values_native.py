@@ -56,9 +56,11 @@ def test_candidates_not_described_by_isolated_values_are_left_out() -> None:
     assert special_points(1/(x + k), [k]) == []
     assert special_points(1/k, [k], k > 1) == []
     assert special_points(1/p, [p]) == []
-    # the irrational roots of a cubic are not listed, its rational ones are
-    assert special_points(1/(a**3 - 2), [a]) == []
-    assert special_points(1/((a - 1)*(a**3 - 2)), [a]) == [{a: 1}]
+    # the real root of a binomial is listed as its radical (it was not: the roots in radicals of
+    # a**3 - 2 were complex expressions), the other real roots of an irreducible cubic as CRootOf or
+    # cosines (below)
+    assert special_points(1/(a**3 - 2), [a]) == [{a: 2**Rational(1, 3)}]
+    assert special_points(1/((a - 1)*(a**3 - 2)), [a]) == [{a: 1}, {a: 2**Rational(1, 3)}]
 
 
 def test_candidates_with_irrational_coefficients() -> None:
@@ -286,3 +288,29 @@ def test_shared_zeros_give_the_same_cases() -> None:
         shared = [with_special_values(v, [a], None, compute) for v in values]
     assert shared == alone
     assert all(isinstance(e, Piecewise) for e in alone)
+
+
+def test_real_roots_of_irreducible_cubics_are_candidates() -> None:
+    # the bug: the roots of a**3 - 3*a + 1 are complex radicals (casus irreducibilis), and none was a
+    # candidate; they are 2*cos(2*pi/9), 2*cos(4*pi/9) and -2*cos(pi/9) (DLMF 1.11.iii), and the roots of
+    # a**3 - 4*a + 1, whose angle is no rational multiple of pi, are CRootOf
+    from sympy_extras._special_values import algebraic_value, replaced_at_point
+    from sympy_extras.functions import cos
+    from sympy_extras.polys.complexrootof import ComplexRootOf, rootof
+    found = special_points((exp(a**3 - 3*a + 1) - 1)/(a**3 - 3*a + 1), [a])
+    assert sorted(found, key=lambda point: str(point[a])) == [{a: -2*cos(pi/9)}, {a: 2*cos(2*pi/9)},
+                                                             {a: 2*cos(4*pi/9)}]
+    found = special_points(1/(a**3 - 4*a + 1), [a])
+    assert found == [{a: rootof(a**3 - 4*a + 1, i)} for i in range(3)]
+    assert all(isinstance(point[a], ComplexRootOf) and algebraic_value(point[a]) for point in found)
+    # the polynomials which vanish there are 0 once substituted, and the value undefined
+    root = 2*cos(2*pi/9)
+    assert replaced_at_point(x*(a**3 - 3*a + 1) + a**4, {a: root}) == replaced_at_point(3*a**2 - a, {a: root})
+    assert replaced_at_point(exp((a**3 - 3*a + 1)*x), {a: root}) == 1
+    assert undefined_at((exp(a**3 - 4*a + 1) - 1)/(a**3 - 4*a + 1), found[0])
+    assert condition_point(Eq(a, found[0][a])) == {a: found[0][a]}
+    # the cases need callers which substitute them so: those of the other callers have none
+    value = (exp(a**3 - 3*a + 1) - 1)/(a**3 - 3*a + 1)
+    assert with_special_values(value, [a], None, lambda point, assumptions: Integer(1)) == value
+    cases = with_special_values(value, [a], None, lambda point, assumptions: Integer(1), algebraic_points=True)
+    assert len(equality_points(cases, [a])) == 3

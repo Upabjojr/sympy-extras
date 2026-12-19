@@ -1000,11 +1000,30 @@ def mellin_integrate(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     >>> mellin_integrate(log(x)**2, x, cutoff='lower')
     ConditionalValue(2)
     """
+    g = _distributed(to_expr(f))
     found = _mellin_integrate(to_expr(f), x, assumptions, cutoff, regularize)
+    if found is None and g != f:
+        # x**(a - 1)*(x/(1 + x)**2 - exp(-x)): a product with a sum,
+        # distributed over its terms (expand writes (1 + x)**2 out, which
+        # the table does not read; the integral was left unevaluated)
+        found = _mellin_integrate(g, x, assumptions, cutoff, regularize)
     if regularize or (found is not None and found.condition is true):
         return found
-    widened = _widened_strip(to_expr(f), x, assumptions, cutoff)
+    widened = _widened_strip(g, x, assumptions, cutoff)
     return found if widened is None else widened
+
+
+def _distributed(f: Expr) -> Expr:
+    """The products of ``f`` with a sum among their factors distributed
+    over its terms, one level deep, the exponentials of each term
+    combined (``exp(-b*t)*exp(-s*t)`` is ``exp(-t*(b + s))``, one kernel
+    of the table, not a product of two)."""
+    from sympy_extras.core.function import expand_mul
+    from sympy_extras.simplify.powsimp import powsimp
+    if not any(isinstance(term, Mul) and any(isinstance(factor_, Add) for factor_ in term.args)
+               for term in Add.make_args(f)):
+        return f
+    return add(*[powsimp(term, combine='exp') for term in Add.make_args(expand_mul(f, deep=False))])
 
 
 def _mellin_integrate(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optional[str],
@@ -1052,9 +1071,16 @@ def _widened_strip(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optiona
     when there is one, hence on the whole strip of ``h`` (the order of
     ``h`` at 0 and its decay at infinity), the poles there cancelling:
     the points at which the formula is undefined are the isolated values
-    which the callers give their own cases. ``None`` when the integrand
-    is not of that form, the orders are not found, or the strips of the
-    terms have nothing in common."""
+    which the callers give their own cases. When the strips of the terms
+    have nothing in common (``x**(a - 1)*(log(1 + x) - x)``, whose terms
+    converge nowhere together but whose sum converges for ``-2 < a <
+    -1``), the same holds on the range ``(0, oo)``: the transform of
+    each term, a gamma quotient, is the sum of the continuations of its
+    integrals over ``(0, 1)`` and ``(1, oo)``, and these add up to the
+    integrals of ``h`` on its strip; a term ``c*x**p`` has the
+    continuations ``c/(s + p)`` and ``-c/(s + p)``, and adds nothing.
+    ``None`` when the integrand is not of that form or the orders are not
+    found."""
     # each term x**alpha_i * h_i, the exponents differing by numbers
     alpha: Optional[Expr] = None
     parts: list[Expr] = []
@@ -1080,11 +1106,17 @@ def _widened_strip(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optiona
     parameters = alpha.free_symbols - {x}
     if not parameters or h.free_symbols != {x} or len(Add.make_args(h)) < 2:
         return None
-    generic = _mellin_integrate(expand(f), x, None, cutoff, False)
-    if generic is None or generic.condition is true or generic.value.has(ExpPolar, PolarLift, PrincipalBranch):
-        return None
+    generic = _mellin_integrate(f, x, None, cutoff, False)
+    if generic is None and expand(f) != f:
+        generic = _mellin_integrate(expand(f), x, None, cutoff, False)
     from sympy_extras.assumptions.sat import satisfiable
-    if satisfiable(generic.condition) is False:
+    if (generic is None or satisfiable(generic.condition) is False) and cutoff is None:
+        # the strips of the terms have no common point: the sum of the
+        # continuations of the transforms of the terms with a kernel
+        generic = _continued_terms(f, x)
+    elif generic is not None and generic.condition is true:
+        return None
+    if generic is None or generic.value.has(ExpPolar, PolarLift, PrincipalBranch):
         return None
     strip: list[Boolean] = []
     # (on the exponent itself, as the strips of the terms are written)
@@ -1110,6 +1142,26 @@ def _widened_strip(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optiona
     if value.has(ExpPolar, PolarLift, PrincipalBranch, Limit):
         return None
     return ConditionalValue(value, condition)
+
+
+def _continued_terms(f: Expr, x: Symbol) -> Optional[ConditionalValue]:
+    """The sum of the analytic continuations of the Mellin transforms of
+    the terms of ``f`` over ``(0, oo)``, the terms ``c*x**p`` left out
+    (their continuation is 0); ``None`` when a term is not read by the
+    table or the sum is only of powers."""
+    kept: list[Expr] = []
+    for term in Add.make_args(f):
+        rest = term.as_independent(x, as_Add=False)[1]
+        if not all(factor_ == x or (isinstance(factor_, Pow) and factor_.base == x and not factor_.exp.has(x))
+                   for factor_ in Mul.make_args(rest)):
+            kept.append(term)
+    if not kept or len(kept) == len(Add.make_args(f)) == 1:
+        return None
+    continued = _mellin_integrate(add(*kept), x, None, None, True)
+    if continued is None or continued.condition is not true:
+        # (a condition on the kernels, which carry no parameter here)
+        return None
+    return continued
 
 
 def _decay(h: Expr, x: Symbol) -> Optional[Expr]:
