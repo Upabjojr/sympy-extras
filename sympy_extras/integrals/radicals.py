@@ -102,7 +102,7 @@ from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import log
 from sympy_extras.functions.elementary.hyperbolic import asinh
-from sympy_extras.functions.elementary.trigonometric import asin
+from sympy_extras.functions.elementary.trigonometric import asin, atan
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
@@ -280,8 +280,11 @@ class _Table:
                     # a primitive up to the constant I*pi on x < 0, as the m = -1 logarithm above
                     return -log((2 * sqrt(c) * sqrt(Q) + b * x + 2 * c) / x) / sqrt(c)
                 if self.negative(c) and self.positive(self.discriminant):
-                    # sqrt(x**2), whose derivative is taken for a symbol not declared real (Abs gives re and im)
-                    return asin((2 * c + b * x) / (sqrt(x**2) * sqrt(self.discriminant))) / sqrt(-c)
+                    # GR's asin((2*c + b*x)/(Abs(x)*sqrt(b**2 - 4*a*c)))/sqrt(-c) has the same derivative for
+                    # a real x, but Abs, or sqrt(x**2), is not analytic: off the real line its derivative was
+                    # not the integrand (the bug: the antiderivative of sqrt(-2*x - 1)/x had
+                    # asin((-2*x - 2)/(2*sqrt(x**2))))
+                    return atan((2 * c + b * x) / (2 * sqrt(-c) * sqrt(Q))) / sqrt(-c)
                 return None
             if m > 0:
                 # Q**(m/2)/x = x*Q**(m/2 - 1)*a + Q**(m/2 - 1)*b + Q**(m/2 - 1)*c/x

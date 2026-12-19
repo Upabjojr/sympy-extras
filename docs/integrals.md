@@ -1090,7 +1090,7 @@ log(x + sqrt(a + x**2))
 >>> trager_antiderivative(1/(x*(x**4 + 1)**Rational(1, 4)), x)
 log((x**4 + 1)**(1/4) - 1)/4 - log((x**4 + 1)**(1/4) + 1)/4 + atan((x**4 + 1)**(1/4))/2
 >>> trager_antiderivative(1/(x**3 + 1)**Rational(1, 3), x)
--log(x - (x**3 + 1)**(1/3))/3 + log(x**2 + x*(x**3 + 1)**(1/3) + (x**3 + 1)**(2/3))/6 - sqrt(3)*atan(sqrt(3)*(x**3 + 1)**(1/3)/(2*x + (x**3 + 1)**(1/3)))/3
+-log(x - (x**3 + 1)**(1/3))/3 + log(x**2 + x*(x**3 + 1)**(1/3) + (x**3 + 1)**(2/3))/6 + sqrt(3)*atan(sqrt(3)*(2*x + (x**3 + 1)**(1/3))/(3*(x**3 + 1)**(1/3)))/3
 >>> trager_antiderivative(x/(x**3 + 1)**Rational(1, 3), x) is None
 True
 >>> is_nonelementary_algebraic(1/sqrt(x**3 + 1), x)

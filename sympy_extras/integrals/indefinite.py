@@ -102,7 +102,7 @@ from sympy_extras.functions.elementary.complexes import PolarLift, Sign, im
 from sympy_extras.functions.elementary.exponential import ExpPolar, Log, log
 from sympy_extras.functions.elementary.hyperbolic import (Acosh, Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch,
                                                           Sech, Sinh, Tanh)
-from sympy_extras.functions.elementary.piecewise import piecewise
+from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.zeta_functions import PolyLog
@@ -363,6 +363,7 @@ def _tested_points(difference: Expr, f: Expr, x: Symbol, values: dict[Symbol, Ex
     were tested."""
     tested = 0
     signs: set[int] = set()
+    piecewise_difference = difference.has(Piecewise)
     rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
     integrand = _replaced(f, rule) if rule else f
     conditions = [to_boolean(fact._xreplace_evaluated(rule)) for fact in facts] if rule else facts
@@ -395,6 +396,13 @@ def _tested_points(difference: Expr, f: Expr, x: Symbol, values: dict[Symbol, Ex
         at_both[x] = point
         number = attempt(lambda: reliable_value(difference, 30, at_both), _budget(), native=True)
         if number is None or number.has(nan, zoo, oo, NegativeInfinity):
+            if piecewise_difference:
+                # the branch taken at a point where the integrand is real
+                # and its difference has no value is not tested (the bug:
+                # the Meijer G antiderivative of sqrt(Abs(x + 1)), right on
+                # its branch for Abs(x) < 1 and I times the right one beyond,
+                # was accepted on the points of the first branch alone)
+                return None, signs
             continue
         with working_precision(128):
             residual = numeric_value(number, 128)
@@ -1031,7 +1039,6 @@ def closed_antiderivative(f: ExprLike, x: Symbol, cases: bool = False, closed: b
     >>> closed_antiderivative(exp(k*x), x, cases=True, closed=True) is None
     True
     """
-    from sympy_extras.functions.elementary.piecewise import Piecewise
     f_ = to_expr(f)
     limit = settings.timeout if seconds is None else seconds
     found = attempt(lambda: _indefinite(f_, x, None, cases, True), limit, native=True)
@@ -1064,7 +1071,32 @@ def _indefinite(f: Expr, x: Symbol, assumptions: Assumptions, special_values: bo
     # unevaluated Integral in a case made the whole answer unevaluated,
     # the integral of a**(b*z)/z at a = 0 among them)
     return with_special_values(found[0], parameters, assumptions, at_point, defined, sympy_style=sympy_style,
-                               keep_unevaluated=False, degenerate=lambda e: _vanishing_radical_norms(e, x))
+                               keep_unevaluated=False,
+                               degenerate=lambda e: (_vanishing_radical_norms(e, x)
+                                                     + _vanishing_leading_coefficients(e, x)))
+
+
+def _vanishing_leading_coefficients(e: Expr, x: Symbol) -> list[Expr]:
+    """The leading coefficients with parameters of the polynomials of the
+    ``RootSum`` in ``e``: at a zero the degree drops, roots (residues) go
+    to infinity and the sum over the remaining ones is no longer an
+    antiderivative, though it is defined (the bug: the antiderivative of
+    ``1/(x**3 + a)``, ``RootSum(27*_t**3*a**2 - 1, Lambda(_t,
+    _t*log(3*_t*a + x)))``, had no case at ``a = 0``, where the sum over
+    the roots of ``-1`` is ``0``)."""
+    from sympy_extras.polys.rootoftools import RootSum
+    leading: list[Expr] = []
+    for node in e.atoms(RootSum):
+        if not isinstance(node, RootSum):
+            continue
+        coefficients = node.coefficients
+        if not coefficients:
+            continue
+        lc = coefficients[0]
+        if lc.has(x) or not lc.free_symbols or lc in leading:
+            continue
+        leading.append(lc)
+    return leading
 
 
 def _vanishing_radical_norms(e: Expr, x: Symbol) -> list[Expr]:

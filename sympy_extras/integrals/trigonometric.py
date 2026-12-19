@@ -37,14 +37,18 @@ returned (``None`` otherwise, never an unevaluated ``Integral``):
   sum; when a frequency `a - b` of the sum may vanish (symbolic `a`,
   `b`), the antiderivative is a ``Piecewise`` with the case `a = b`
   integrated separately;
-- rational functions of `\sin ax`, `\cos ax` by the Weierstrass
-  substitution `t = \tan(ax/2)`, the rational function of `t`
-  integrated by :func:`~sympy_extras.integrals.risch.rationaltools.ratint`
-  and `t` written back; the result is an antiderivative on each interval
-  where `\tan(ax/2)` is finite, with a jump at the odd multiples of
-  `\pi/a` (the docstring of :func:`trigonometric_antiderivative` says
-  how to integrate across them); rational functions of `\sinh ax`,
-  `\cosh ax` by `u = e^{ax}`;
+- rational functions of `\sin ax`, `\cos ax` by Bioche's rules when
+  one applies (`u = \cos ax` for an integrand odd in `\sin ax`, `u =
+  \sin ax` for one odd in `\cos ax`, `u = \tan ax` for one even in both
+  together: half the degree, and no jump for the first two), otherwise by
+  the Weierstrass substitution `t = \tan(ax/2)`, the rational function
+  of `u` or `t` integrated by
+  :func:`~sympy_extras.integrals.risch.rationaltools.ratint` and written
+  back (`\arctan\tan v` as `v`); the result is an antiderivative on each
+  interval where `\tan ax` or `\tan(ax/2)` is finite, with a jump at
+  the odd multiples of `\pi/(2a)` or `\pi/a` (the docstring of
+  :func:`trigonometric_antiderivative` says how to integrate across
+  them); rational functions of `\sinh ax`, `\cosh ax` by `u = e^{ax}`;
 - `p(x)\,g(cx)` for a polynomial `p` and `g` an inverse trigonometric or
   hyperbolic function, by parts, the algebraic remainder through
   :func:`~sympy_extras.integrals.radicals.quadratic_radical_antiderivative`
@@ -110,7 +114,7 @@ from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.assumptions import check_assumptions
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.function import count_ops, expand
 from sympy_extras.core.logic import Boolean, true
@@ -208,6 +212,30 @@ def _frequency(argument: Expr, x: Symbol) -> Optional[Expr]:
         return None
     a = cancel(argument / x)
     return None if a.has(x) else a
+
+
+def _common_shift(f: Expr, x: Symbol) -> Optional[Expr]:
+    """``c`` when the argument of every function of ``x`` in ``f`` (the
+    trigonometric, hyperbolic and inverse functions, the exponentials) is
+    ``a*(x + c)`` with ``a`` and the same ``c != 0`` free of ``x``:
+    ``tan(2*x + 2)`` is ``tan(2*y)`` in ``y = x + 1``, a form of the
+    families (the bug: it was left to the Risch algorithm, whose
+    ``-log(tan(2*x) - 1/tan(2))/2 + log(tan(2*x)**2 + 1)/4`` jumps by
+    ``I*pi/2`` at ``x = -pi/4``, where the integrand is continuous)."""
+    shifts: set[Expr] = set()
+    for node in f.atoms(*_TRIGONOMETRIC, *_HYPERBOLIC, *_INVERSE, Exp):
+        if not node.has(x):
+            continue
+        argument = expand(_argument(node))
+        a = argument.coeff(x)
+        b = expand(argument - a * x)
+        if a == 0 or a.has(x) or b.has(x):
+            return None
+        shifts.add(cancel(b / a))
+    if len(shifts) != 1:
+        return None
+    shift = shifts.pop()
+    return None if shift == 0 else shift
 
 
 def _parse(term: Expr, x: Symbol) -> Optional[_Term]:
@@ -648,6 +676,9 @@ def _rational_in_sincos(f: Expr, x: Symbol) -> Optional[Expr]:
         h = g.xreplace(to_symbols)
         if h.has(x) or not h.is_rational_function(s, c):
             return None
+        by_bioche = _bioche(h, s, c, a, x)
+        if by_bioche is not None:
+            return by_bioche
         rational = cancel(h.xreplace(to_t) * 2 / (a * (1 + t**2)))
         back: Expr = tan(a * x / 2)
     else:
@@ -661,7 +692,64 @@ def _rational_in_sincos(f: Expr, x: Symbol) -> Optional[Expr]:
     found = _ratint(rational, t)
     if found is None:
         return None
-    return found.subs(t, back)
+    return _unwound(found.subs(t, back))
+
+
+def _bioche(h: Expr, s: Symbol, c: Symbol, a: Expr, x: Symbol) -> Optional[Expr]:
+    """An antiderivative of ``h(sin(a x), cos(a x))`` by Bioche's rules,
+    ``h`` rational in ``s``, ``c``: ``u = cos(a x)`` when ``h`` is odd in
+    ``s`` (``h dx`` invariant under ``x -> -x``), ``u = sin(a x)`` when it
+    is odd in ``c`` (under ``x -> pi - x``), ``u = tan(a x)`` when it is
+    even in ``(s, c)`` together (under ``x -> x + pi``); ``None`` when no
+    rule applies or the rational integral is not found. The degree of the
+    rational function in ``u`` is half that in ``tan(a x/2)``, and the
+    first two substitutions are continuous: the logarithms with a
+    parameter of the Weierstrass substitution jump where their argument
+    crosses the negative axis (the bug: the antiderivative of ``1/(1 +
+    a*sin(x)**2)`` was ``sqrt(-1/(a + 1))*(log(2*sqrt(-1/(a + 1))*(a +
+    1)*tan(x/2) + tan(x/2)**2 - 1) - log(...))/2``, which jumps at ``x =
+    0`` for ``a > -1``) (Bioche, 1902; Gradshteyn–Ryzhik 2.50)."""
+    u = Dummy('u')
+
+    def vanishes(e: Expr) -> bool:
+        return attempt(lambda: cancel(e), _budget(), native=True) == 0
+
+    rules: list[tuple[Expr, Expr]] = []                  # (the integrand in u, u in x)
+    if vanishes(_evaluated(h, {s: -s}) + h):
+        k = cancel(h / s)
+        rules.append((-_evaluated(k, {s: sqrt(1 - u**2), c: u}) / a, cos(a * x)))
+    if vanishes(_evaluated(h, {c: -c}) + h):
+        k = cancel(h / c)
+        rules.append((_evaluated(k, {s: u, c: sqrt(1 - u**2)}) / a, sin(a * x)))
+    if vanishes(_evaluated(h, {s: -s, c: -c}) - h):
+        root = sqrt(1 + u**2)
+        rules.append((_evaluated(h, {s: u / root, c: 1 / root}) / (a * (1 + u**2)), tan(a * x)))
+    for integrand, back in rules:
+        rational = attempt(lambda: cancel(integrand), _budget(), native=True)
+        if rational is None or not rational.is_rational_function(u):
+            continue
+        found = _ratint(rational, u)
+        if found is not None:
+            return _unwound(found.subs(u, back))
+    return None
+
+
+def _unwound(F: Expr) -> Expr:
+    """``F`` with ``atan(tan(v))`` written ``v``, which has the same
+    derivative and does not jump (the antiderivative of ``1/(1 + u**2)``
+    in ``u = tan(a x)`` or ``tan(a x/2)``)."""
+    replacement: dict[Basic, Basic] = {}
+    for node in F.atoms(Atan):
+        inner = node.args[0]
+        if isinstance(inner, Tan):
+            replacement[node] = inner.args[0]
+    return _evaluated(F, replacement) if replacement else F
+
+
+def _evaluated(e: Expr, rule: dict[Basic, Basic]) -> Expr:
+    """``e`` with the subtrees of ``rule`` replaced, the rebuilt nodes
+    evaluated."""
+    return as_expr(e._xreplace_evaluated(rule))
 
 
 # ---------------------------------------------------------------------------
@@ -690,17 +778,41 @@ def _inverse_times_power(term: _Term, integrate: Callable[[Expr], Optional[Expr]
         rest = _algebraic_or_rational(remainder, x)
         if rest is None:
             return None
-        return term.coefficient * (primitive * g - rest)
+        found = term.coefficient * (primitive * g - rest)
+        return _acosh_radicals(found, argument) if function is Acosh else found
     if power == 2 and term.polynomial == 1:
         squares: dict[type[Expr], Expr] = {
             Asin: x * g**2 + 2 * sqrt(1 - argument**2) * g / c - 2 * x,
             Acos: x * g**2 - 2 * sqrt(1 - argument**2) * g / c - 2 * x,
             Asinh: x * g**2 - 2 * sqrt(1 + argument**2) * g / c + 2 * x,
-            Acosh: x * g**2 - 2 * sqrt(argument**2 - 1) * g / c + 2 * x}
+            Acosh: x * g**2 - 2 * sqrt(argument - 1) * sqrt(argument + 1) * g / c + 2 * x}
         if function not in squares:
             return None
         return term.coefficient * squares[function]
     return None
+
+
+def _acosh_radicals(F: Expr, argument: Expr) -> Expr:
+    """``F`` with the powers ``(argument**2 - 1)**(k/2)`` written
+    ``(sqrt(argument - 1)*sqrt(argument + 1))**k``: the derivative of
+    ``acosh(z)`` is ``1/(sqrt(z - 1)*sqrt(z + 1))``, which is
+    ``1/sqrt(z**2 - 1)`` for ``z > 1`` only, and the radical table
+    integrates the remainder of the integration by parts in the latter
+    (the bug: the antiderivative of ``x*acosh(x)`` was ``(2*x**2*acosh(x)
+    - x*sqrt(x**2 - 1) - log(2*(x + sqrt(x**2 - 1))))/4``, whose
+    derivative is not ``x*acosh(x)`` for ``x < -1`` nor off the real
+    line); both radicals have the same square and the same derivative
+    in terms of themselves, so the rewritten ``F`` is an antiderivative
+    everywhere."""
+    square = expand(argument**2 - 1)
+    split = sqrt(argument - 1) * sqrt(argument + 1)
+    replacement: dict[Basic, Basic] = {}
+    for node in F.atoms(Pow):
+        if not isinstance(node, Pow) or not isinstance(node.exp, Rational) or node.exp.q != 2:
+            continue
+        if expand(node.base) == square:
+            replacement[node] = split**(2 * node.exp)
+    return F.subs(replacement) if replacement else F
 
 
 def _algebraic_or_rational(f: Expr, x: Symbol) -> Optional[Expr]:
@@ -839,6 +951,12 @@ def trigonometric_antiderivative(f: Expr, x: Symbol) -> Optional[Expr]:
     if not f.has(*_TRIGONOMETRIC, *_HYPERBOLIC, *_INVERSE):
         return None
     found = _antiderivative(f, x, 0)
+    shift = _common_shift(f, x) if found is None else None
+    if shift is not None:
+        # every argument a*x + b with the same b/a: x = y - b/a
+        y = Dummy('y')
+        shifted = _antiderivative(expand(f.subs(x, y - shift)), y, 0)
+        found = None if shifted is None else shifted.subs(y, x + shift)
     if found is None:
         return None
     found = _simpler(found)

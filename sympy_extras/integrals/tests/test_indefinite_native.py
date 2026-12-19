@@ -237,3 +237,30 @@ def test_rational_functions_whose_roots_need_the_formulas() -> None:
         assert clock() - start < 12, f
         assert not is_unevaluated(F) and not F.has(RootSum), f
         _checked_derivative(F, f)
+
+
+def test_the_vanishing_leading_coefficient_of_a_root_sum_gets_a_case() -> None:
+    # the bug: 1/(x**3 + a) gave RootSum(27*_t**3*a**2 - 1, Lambda(_t, _t*log(3*_t*a + x))) alone, which at a = 0
+    # is the sum over the roots of -1, 0, not an antiderivative of 1/x**3; 1/(a*x**3 + x + 1) had no case at
+    # a = -4/27, where the cubic has a double root
+    for f, value in ((1/(x**3 + a), Integer(0)), (1/(x**4 + a), Integer(0)), (x/(x**3 + a), Integer(0)),
+                     (1/(a*x**3 + x + 1), Rational(-4, 27))):
+        F = indefinite_integral(f, x)
+        assert isinstance(F, Piecewise), f
+        _checked_derivative(F.subs(a, value), f.subs(a, value))
+
+
+def test_every_branch_of_a_piecewise_candidate_is_tested() -> None:
+    from sympy_extras.functions import abs_
+    # the bug: the Meijer G antiderivative of sqrt(Abs(x + 1)), Piecewise((2*(x + 1)**(3/2)/3 in gamma
+    # functions, Abs(x) < 1), (-sqrt(2)*sqrt(pi)*x*meijerg(((0, 3/2), (3/4,)), ((0,), (-1, 3/4)),
+    # x*exp_polar(-I*pi))/2, True)), was accepted: the second branch, I times an antiderivative for x > 1,
+    # has no numerical value, and the points of the first branch alone were tested
+    for f in (sqrt(abs_(x + 1)), sqrt(abs_(3*x + 2))):
+        found = verified_antiderivative(f, x)
+        if found is None:
+            continue
+        for point in (Integer(2), Integer(-3)):
+            value = numeric_value(found[0].diff(x).subs(x, point), 100)
+            expected = numeric_value(f.subs(x, point), 100)
+            assert value is not None and expected is not None and abs(value - expected) < 1e-20, (f, point)

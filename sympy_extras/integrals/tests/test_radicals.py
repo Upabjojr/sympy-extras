@@ -1,7 +1,7 @@
 """Tests of the real antiderivatives of x**n * Q**(m/2)."""
 from __future__ import annotations
 
-from sympy import symbols, sqrt, Rational, asin, asinh, log, simplify, diff, S, N, Integral, pi
+from sympy import symbols, sqrt, Rational, asin, asinh, atan, log, simplify, diff, S, N, Integral, pi
 
 from sympy_extras._typing_sympy import as_expr
 from sympy_extras.integrals.radicals_sympy import quadratic_radical_antiderivative
@@ -91,10 +91,11 @@ def test_negative_powers_of_x() -> None:
     # Maxima's rtestint 20-30: Q**(m/2)/x**k by the recurrence solved for
     # the lowest power, from 1/(x*sqrt(Q)) (GR 2.266: a logarithm for a
     # positive constant term, an arcsine for a negative one, checked in
-    # Mathematica on both sides of zero) and from Q taken out of the radical
+    # Mathematica on both sides of zero, written as an arctangent analytic
+    # off the real line) and from Q taken out of the radical
     from sympy_extras.integrals.indefinite_sympy import is_antiderivative
     assert quadratic_radical_antiderivative(1 / (x * sqrt(x**2 + 1)), x) == -log((2 * sqrt(x**2 + 1) + 2) / x)
-    assert quadratic_radical_antiderivative(1 / (x * sqrt(x**2 - 1)), x) == -asin(1 / sqrt(x**2))
+    assert quadratic_radical_antiderivative(1 / (x * sqrt(x**2 - 1)), x) == -atan(1 / sqrt(x**2 - 1))
     for f in [1 / (x * sqrt(1 - x**2)), 1 / (x**2 * sqrt(1 - x**2)), (1 - x**2)**Rational(3, 2) / x,
               1 / (x * (x**2 + 1)**Rational(3, 2)), 1 / (x**3 * sqrt(x**2 + 1)) + 1 / x, sqrt(x**2 + 2 * x + 5) / x**2,
               1 / (x**2 * (1 - x**2)**Rational(3, 2))]:
