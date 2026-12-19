@@ -143,3 +143,12 @@ def test_the_cases_of_the_parameters() -> None:
     [(condition, region)] = cylindrical_cases(x**2 + y**2 < a, [a], [x, y])
     assert condition == (a > 0) and isinstance(region, ConditionSet)
     assert cylindrical_cases(x**2 < a, [a], [x]) == [(a > 0, Interval.open(-sqrt(a), sqrt(a)))]
+
+
+def test_a_free_unknown_after_a_point_stays_in_the_solutions() -> None:
+    # at a = 2/3 the description is x = 0 and then True: y is free. The points of the description
+    # dropped it, and the case was (Eq(a, 2/3), {(0,)}), a 1-tuple for (x, y) which also lost the line
+    found = cylindrical_cases(Eq(a**2*x + 3*x, 0) & Eq(2*a*x*y + 3*a*y**2 - 2*y**2, 0), [a], [x, y])
+    assert (Eq(a, Rational(2, 3)), FiniteSet((0, y))) in found
+    for condition, solutions in found:
+        assert isinstance(solutions, FiniteSet) and all(len(p) == 2 for p in solutions)

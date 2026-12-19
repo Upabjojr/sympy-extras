@@ -914,6 +914,25 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Polynomial systems (a random audit of `solve_system`, `solve(cases=True)`
+  over the complex numbers and the reals, Gröbner bases, ideal operations,
+  RUR, triangular decompositions, resultants): **`solvers.solvers.solve_system`
+  lost solutions** when an equation became a number after substitution
+  which no expansion writes 0 (a cube root of a radical in the remaining
+  equation of a triangular system): it was taken for an inconsistency, and
+  `solve_system([x**3 + 4*x*y, 2*x*y + y**3 + 3*y**2], [x, y])` gave 2 of
+  the 5 solutions; such a number is now decided by the zero test. It also
+  **kept points where a denominator vanishes**: `(2, -2)` of
+  `(-2*x*y - 4*x)/(x - 2) = 0`. `solvers.parametric.parametric_cases` (and
+  `solve(cases=True)`) wrote the formula of an unknown at a root of the
+  polynomials below it where its denominator vanishes (`{(-1, -2/9), (zoo,
+  0)}` at `a = -1/2` for `[-3*a*x*y - 6*x*y + 1, a*x*y - 2*a*x + a*y - x*y
+  - x - y]`): the inequation was decided against the whole chain; such
+  values of the parameters now get their own case (`Eq(a, -1/2)`, `{(-1,
+  -2/9)}`). `polys.cad.cylindrical.cylindrical_cases` (and `solve(cases=True,
+  domain=Reals)`) dropped an unknown left free after a point: `(Eq(a, 2/3),
+  {(0,)})` for `(x, y)`; it is `{(0, y)}`.
+
 - `assumptions.solve.solve` and `solve_transcendental` over the reals
   follow **one domain rule on every path**, by default `'formula'`
   (Mathematica's `Reduce` over the reals): a point where any part of a

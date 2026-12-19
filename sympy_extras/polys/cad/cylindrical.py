@@ -432,9 +432,12 @@ def _all_points(description: _Description) -> bool:
 
 def _points(description: _Description, gens: Sequence[Symbol]) -> list[tuple[Expr, ...]]:
     """The points of a description whose runs are all points: a coordinate
-    is a function of the ones before, whose values are put in it."""
+    is a function of the ones before, whose values are put in it. A
+    description ``True`` before the last variable leaves the variables
+    after it free: they stand for themselves (``x = 0`` then ``True`` of
+    ``(x, y)`` is ``(0, y)``, not the point ``(0,)``)."""
     if isinstance(description, bool):
-        return [()]
+        return [tuple(gens)]
     found: list[tuple[Expr, ...]] = []
     for run in description:
         value = run.lower

@@ -6,8 +6,9 @@ decomposition)."""
 from __future__ import annotations
 
 import random
+from typing import Sequence
 
-from sympy_extras.core import Integer, Symbol, Tuple, expand
+from sympy_extras.core import Integer, Rational, Symbol, Tuple, expand
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue
@@ -23,11 +24,13 @@ def _at(e: Basic, values: dict[Basic, Basic]) -> Basic:
     return e._xreplace_evaluated(values)
 
 
-def _check(equations: list[Expr], unknowns: list[Symbol], parameters: list[Symbol], tries: int = 12) -> None:
+def _check(equations: list[Expr], unknowns: list[Symbol], parameters: list[Symbol], tries: int = 12,
+           special: Sequence[dict[Basic, Basic]] = ()) -> None:
     cases = parametric_cases(equations, unknowns)
     generator = random.Random(1)
-    for _ in range(tries):
-        values: dict[Basic, Basic] = {p: Integer(generator.randint(-2, 2)) for p in parameters}
+    trials: list[dict[Basic, Basic]] = [{p: Integer(generator.randint(-2, 2)) for p in parameters}
+                                        for _ in range(tries)]
+    for values in trials + list(special):
         points: set[Tuple] = set()
         for case in cases:
             holds = _at(case.condition, values)
@@ -86,3 +89,17 @@ def test_inequations_and_higher_degrees() -> None:
     # the parameters given: the other symbols are unknowns' coefficients no more
     cases = parametric_cases([a*x - b], [x], parameters=[a, b])
     assert all(isinstance(case, ParametricCase) for case in cases) and len(cases) == 2
+
+
+def test_the_formulas_are_not_written_where_they_divide_by_zero() -> None:
+    # the initial 3*y*(a + 2) of (3*a + 6)*x*y - 1 does not vanish on the chain (y = 0 makes it -1),
+    # and y != 0 was dropped; but at a = -1/2 the polynomial below it has the root y = 0, where the
+    # formula of x divides by zero: {(-1, -2/9), (zoo, 0)} was the solution there. The case is split
+    system = [-3*a*x*y - 6*x*y + 1, a*x*y - 2*a*x + a*y - x*y - x - y]
+    cases = parametric_cases(system, [x, y])
+    assert any(str(case.condition) == 'Eq(a, -1/2)' and str(case.solutions) == '{(-1, -2/9)}' for case in cases)
+    _check(system, [x, y], [a], special=[{a: Rational(-1, 2)}])
+    # (at a = 1/2 both roots of 6*a*y + 4*a + y**2 - 3*y - 2 are y = 0, where x*y + 3*y + 2 has none)
+    _check([-x*y - 3*y - 2, 2*a*x**2 - x**2 - x*y], [x, y], [a], special=[{a: Rational(1, 2)}])
+    _check([2*a*x*y - 2*a*y - x*y - x - y - 3, -3*a*x*y + 2*a + x*y + 3], [x, y], [a],
+           special=[{a: Rational(-3, 2)}, {a: Rational(-1, 2)}, {a: Rational(1, 3)}])

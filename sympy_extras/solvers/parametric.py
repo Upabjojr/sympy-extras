@@ -109,21 +109,62 @@ def _factors(h: Expr) -> list[Expr]:
     return [f for f, _ in factor_list(h)[1]]
 
 
-def _kept_inequations(chain: RegularChain, inequations: list[Expr], symbols: Sequence[Symbol],
-                      unknowns: Sequence[Symbol]) -> list[Expr]:
-    """The inequations in the parameters, and those in the unknowns which
-    the chain and the others do not imply. One in the parameters stays
-    even when it is implied: the chain ``(a + 1)*y - 1, (a + 1)*x - 1``
-    has no zero with ``a = -1``, but its solution ``1/(a + 1)`` is only
-    written for the other values."""
-    kept = list(inequations)
-    for h in list(inequations):
+def _kept_inequations(chain: RegularChain, inequations: list[tuple[Expr, int]], symbols: Sequence[Symbol],
+                      unknowns: Sequence[Symbol]) -> tuple[list[Expr], list[Expr]]:
+    """The inequations to write in the case of a chain, and the polynomials
+    in the parameters at whose zeros the case is split.
+
+    An inequation in the parameters stays even when it is implied: the
+    chain ``(a + 1)*y - 1, (a + 1)*x - 1`` has no zero with ``a = -1``, but
+    its solution ``1/(a + 1)`` is only written for the other values. One in
+    the unknowns is dropped when it is implied, kept otherwise, but for one
+    which vanishes at some values of the parameters only: the case is then
+    split at them (the polynomials returned), and the inequation holds in
+    the generic case.
+
+    Each inequation comes with the number of polynomials of the chain,
+    from the smallest, which must imply it: a factor of the initial of the
+    ``k``-th polynomial divides the formula of its main variable, which is
+    written at every zero of the ``k`` polynomials below it, also at those
+    where no zero of the chain lies above. The whole chain implied ``y != 0``
+    for ``(3*a + 6)*x*y - 1`` above ``3*a**2*y**2 + ... - 2*a - 1`` (with
+    ``y = 0`` the first is ``-1``), but at ``a = -1/2`` the second has the
+    root ``y = 0``, at which the formula of ``x`` divided by zero. The
+    implication is decided with the inequations in the parameters only:
+    two inequations in the unknowns may not each be dropped because of the
+    other."""
+    in_parameters = [h for h, _ in inequations if not h.has(*unknowns)]
+    case = [p for p, v in zip(chain.polys, chain.main_variables) if v not in unknowns]
+    kept = list(in_parameters)
+    splits: list[Expr] = []
+    for h, below in inequations:
         if not h.has(*unknowns):
             continue
-        others = [other for other in kept if other != h]
-        if not triangularize(list(chain.polys) + [h], *symbols, inequations=others):
-            kept = others
-    return kept
+        meets = triangularize(list(chain.polys)[:below] + [h], *symbols, inequations=in_parameters)
+        if not meets:
+            continue
+        # where h vanishes at a zero of the polynomials below, in the parameters: a polynomial in the
+        # parameters of each chain which is not one of the case already (y != 0 for x*y - 1 with
+        # 3*a - 1 below: the chain 3*a - 1, y restricts no parameter, y is free)
+        bad: list[Expr] = []
+        for c in meets:
+            new = [p for p, v in zip(c.polys, c.main_variables)
+                   if v not in unknowns and not any(_proportional(p, q) for q in case)]
+            if not new:
+                bad = []
+                break
+            bad.append(new[0])
+        if bad:
+            splits.extend(g for g in bad if g not in splits)
+        else:
+            kept.append(h)
+    return kept, splits
+
+
+def _proportional(p: Expr, q: Expr) -> bool:
+    """Whether two polynomials differ by a constant factor."""
+    ratio = cancel(p/q)
+    return not ratio.free_symbols
 
 
 def parametric_cases(equations: Iterable[Expr], unknowns: Sequence[Symbol],
@@ -162,23 +203,46 @@ def parametric_cases(equations: Iterable[Expr], unknowns: Sequence[Symbol],
     symbols = names + [p for p in parameters if p not in names]
     cases: list[ParametricCase] = []
     for chain in triangularize(given, *symbols, inequations=excluded):
-        nonzero: list[Expr] = []
-        for h in list(chain.initials) + excluded:
-            for factor in _factors(h):
-                if factor.free_symbols and factor not in nonzero:
-                    nonzero.append(factor)
-        nonzero = _kept_inequations(chain, nonzero, symbols, names)
-        conditions: list[Boolean] = []
-        in_unknowns: list[tuple[Expr, Symbol]] = []
-        for p, v in zip(chain.polys, chain.main_variables):
-            if v in names:
-                in_unknowns.append((p, v))
-            else:
-                conditions.append(_solved_parameter(p, v))
-        conditions.extend(ne(h, 0) for h in nonzero)
-        solutions = _families(in_unknowns, names)
-        cases.append(ParametricCase(and_(*conditions), solutions, [p for p, _ in in_unknowns]))
+        _chain_cases(chain, names, symbols, excluded, cases, 0)
     return cases
+
+
+def _chain_cases(chain: RegularChain, names: list[Symbol], symbols: list[Symbol], excluded: list[Expr],
+                 cases: list[ParametricCase], depth: int) -> None:
+    """Append the cases of a chain: the generic one, and those of the values
+    of the parameters at which the formulas of its unknowns fail (a
+    division by zero at a root of the polynomials below), from the chain
+    with their equation added."""
+    # each factor with the number of polynomials of the chain below the first whose initial it
+    # divides (the whole chain for the inequations of the system)
+    factors: list[tuple[Expr, int]] = []
+    height = len(chain.polys)
+    for k, h in list(enumerate(chain.initials)) + [(height, h) for h in excluded]:
+        for factor in _factors(h):
+            if factor.free_symbols and factor not in [f for f, _ in factors]:
+                factors.append((factor, k))
+    nonzero, splits = _kept_inequations(chain, factors, symbols, names)
+    if splits and depth > len(symbols):
+        # (no more splitting: the inequations are written)
+        nonzero = nonzero + [f for f, _ in factors if f.has(*names) and f not in nonzero]
+        splits = []
+    conditions: list[Boolean] = []
+    in_unknowns: list[tuple[Expr, Symbol]] = []
+    for p, v in zip(chain.polys, chain.main_variables):
+        if v in names:
+            in_unknowns.append((p, v))
+        else:
+            conditions.append(_solved_parameter(p, v))
+    conditions.extend(ne(h, 0) for h in nonzero)
+    conditions.extend(ne(g, 0) for g in splits)
+    solutions = _families(in_unknowns, names)
+    cases.append(ParametricCase(and_(*conditions), solutions, [p for p, _ in in_unknowns]))
+    # the zeros of the chain at the values of the splits: those of the chain with the equation added
+    # where its initials and the inequations of the system do not vanish
+    nonvanishing = [f for f, _ in factors]
+    for g in splits:
+        for special in triangularize(list(chain.polys) + [g], *symbols, inequations=nonvanishing):
+            _chain_cases(special, names, symbols, excluded, cases, depth + 1)
 
 
 def _solved_parameter(p: Expr, v: Symbol) -> Boolean:

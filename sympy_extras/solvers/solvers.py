@@ -2071,7 +2071,11 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
     if depth > 3*len(unknowns) + 6 or len(out) > 200:
         return False
     equations = _numerators(equations)
-    if any(_nonzero_constant(e, unknowns) for e in equations):
+    # an equation left without unknowns is a number which no expansion may write 0 (a cube root of a
+    # radical substituted into the remaining equation of a triangular system); the zero test decides:
+    # refuted, the branch is inconsistent, otherwise the equation holds or is left to the final check.
+    # One with parameters holds for some values of them only: inconsistent for generic ones
+    if any(_nonzero_constant(e, unknowns) and (not e.is_number or zero_truth(e) is False) for e in equations):
         return True    # inconsistent
     equations = [e for e in equations if _unknowns_in(e, unknowns)]
     if not equations:
@@ -2137,8 +2141,18 @@ def _solve_low(coefficients: dict[int, Expr], u: Symbol) -> Optional[list[Expr]]
 def _verified(solution: Solution, equations: Sequence[Expr]) -> bool:
     """Whether a solution is not refuted by substitution into the
     equations."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
     rule: dict[Basic, Basic] = {k: v for k, v in solution.items()}
-    return all(zero_truth(_expr(e.subs(rule))) is not False for e in equations)
+    for e in equations:
+        if zero_truth(_expr(e.subs(rule))) is False:
+            return False
+        # a point where a denominator vanishes is no solution, even when the numerator does too
+        # ((2, -2) of (-2*x*y - 4*x)/(x - 2) = 0)
+        denominator = fraction(together(e))[1]
+        if denominator.free_symbols and zero_truth(_expr(denominator.subs(rule))) is True:
+            return False
+    return True
 
 
 def _groebner(equations: list[Expr], unknowns: list[Symbol]) -> Optional[list[Expr]]:

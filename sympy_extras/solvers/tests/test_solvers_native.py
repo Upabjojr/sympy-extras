@@ -5,7 +5,8 @@ substitution, and the expected sets are those of SymPy's ``solve`` (SymPy
 from __future__ import annotations
 
 from sympy_extras.core import Dummy, Eq, Function, I, Integer, Rational, Symbol, and_, eq, nan, or_, pi, sqrt
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import BooleanFalse, BooleanTrue
 from sympy_extras.functions import Piecewise, arg, asin, atan, cos, exp, im, log, sin
 from sympy_extras.functions.elementary.exponential import LambertW
@@ -301,3 +302,39 @@ def test_a_root_under_a_condition_on_the_parameters_is_a_case() -> None:
     assert solve_equation(log(x) - a, x, cases=False) == [exp(a)]
     assert solve_equation(log(x) - Symbol('r', real=True), x) == [exp(Symbol('r', real=True))]
     assert solve_equation(sqrt(x) + p, x) == []
+
+
+def _system_solutions(system: list[Expr], unknowns: list[Symbol], count: int) -> list[dict[Symbol, Expr]]:
+    """The solutions of a zero-dimensional system: as many as expected, each
+    one checked by substitution into every equation at 30 digits."""
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    found = solve_system(system, unknowns)
+    assert found is not None and len(found) == count, found
+    for s in found:
+        rule: dict[Basic, Basic] = {k: v for k, v in s.items()}
+        for e in system:
+            numerator, denominator = fraction(together(e))
+            assert abs(to_complex(as_expr(numerator.subs(rule)).evalf(30))) < 1e-20, (s, e)
+            assert abs(to_complex(as_expr(denominator.subs(rule)).evalf(30))) > 1e-20, (s, e)
+    return found
+
+
+def test_systems_keep_the_roots_of_a_cube_root_lifting() -> None:
+    # x was solved first from x**3 = 2*y**3 + 6*y**2 (degree 3 < 7, the degree of the univariate
+    # polynomial of the basis); at the radical roots of y**3 + 6*y**2 + 9*y + 16 the remaining
+    # equation became a constant which is zero for one cube root only, but which no expansion
+    # writes 0, and _branches took it for an inconsistency: [{x: 0, y: -3}, {x: 0, y: 0}] came out,
+    # three of the five solutions lost
+    _system_solutions([x**3 + 4*x*y, 2*x*y + y**3 + 3*y**2], [x, y], 5)
+    # (-3*x**2 - 4*x*y + 2*y**2 = 0 and -x**3 + 4*x*y + y**3 = 0 were [{x: 0, y: 0}], two lost)
+    _system_solutions([-3*x**2 - 4*x*y + 2*y**2, -x**3 + 4*x*y + y**3], [x, y], 3)
+
+
+def test_systems_drop_the_poles_of_the_equations() -> None:
+    # (2, -2) was a solution of (-2*x*y - 4*x)/(x - 2) = 0: the numerator vanishes there but so does
+    # the denominator, the equation is undefined; _verified did not look at the denominators
+    _system_solutions([(-3*x**2 - 4*x*y + 2*y)/(3*x + 4), (-2*x*y - 4*x)/(x - 2)], [x, y], 2)
+    _system_solutions([(x*y - 2*x)/(3*y), (-x*y - 2*y**2)/(2*y + 1)], [x, y], 1)
+    _system_solutions([(3 - 3*x)/(2*x + 2*y - 2), (x*y + 3*y**2)/(3*x - 2*y + 2)], [x, y], 1)
