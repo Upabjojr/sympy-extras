@@ -195,7 +195,11 @@ def refine_Pow(expr: Expr, assumptions: Boolean) -> Optional[Basic]:
             if _ask(Q.odd(exp), assumptions):
                 return sign(base) * abs_(base) ** exp
         if isinstance(exp, Rational):
-            if isinstance(base, Pow):
+            if isinstance(base, Pow) and _ask(Q.real(base.exp), assumptions) \
+                    and _ask(Q.nonnegative(base), assumptions):
+                # SymPy rewrites any real b**e1 so: (x**3)**(1/3) became
+                # Abs(x), which is wrong at x < 0 (issue #25); the rule holds
+                # when b**e1 is nonnegative and e1 real
                 return abs_(base.base) ** (base.exp * exp)
         if base == Integer(-1):
             if isinstance(exp, Add):

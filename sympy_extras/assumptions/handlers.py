@@ -720,12 +720,19 @@ def _nonzero(e: Expr, assumptions: Boolean) -> Truth:
             return True
         return None
     if isinstance(e, Mul):
-        for a in e.args:
-            result = _ask(_q('nonzero', _e(a)), assumptions)
-            if result:
-                continue
-            return result
-        return True
+        factors = [_e(a) for a in e.args]
+        if all(_ask(_q('nonzero', f), assumptions) for f in factors):
+            return True
+        # a factor which is not Q.nonzero is zero or not real, and two
+        # imaginary factors make a real product: SymPy's Mul handler answers
+        # False for sqrt(x - 3)*sqrt(x), real and negative at x < 0 (SymPy's
+        # ask gets True by its other steps)
+        zeros = [_ask(_q('zero', f), assumptions) for f in factors]
+        if any(z is True for z in zeros):
+            return False
+        if all(z is False for z in zeros):
+            return _ask(_q('real', e), assumptions)
+        return None
     if isinstance(e, Pow):
         # Q.nonzero is real and not zero. SymPy answers with the base alone:
         # 5**(I*n) is real at n = 0 only, I**2 is -1 (sympy/sympy#31275, V26, V27)
@@ -742,7 +749,18 @@ def _nonzero(e: Expr, assumptions: Boolean) -> Truth:
         z = _value(e)
         if z is None:
             return None
-        return fuzzy_not(fuzzy_and([_is_zero_part(z.real, z), _is_zero_part(z.imag, z)]))
+        # Q.nonzero is real and not zero: the value was only tested for 0
+        # (True for asin(pi), where SymPy's ask answers False)
+        real = _is_zero_part(z.imag, z)
+        if real is False:
+            return False
+        zero_real_part = _is_zero_part(z.real, z)
+        if zero_real_part is True:
+            # 0 or an imaginary number
+            return False
+        if real is True:
+            return fuzzy_not(zero_real_part)
+        return None
     return None
 
 
@@ -753,6 +771,10 @@ def _zero(e: Expr, assumptions: Boolean) -> Truth:
         return True
     if isinstance(e, Mul):
         return fuzzy_or(_ask(_q('zero', _e(a)), assumptions) for a in e.args)
+    if e.is_number:
+        z = _value(e)
+        if z is not None and (_is_zero_part(z.real, z) is False or _is_zero_part(z.imag, z) is False):
+            return False
     return fuzzy_and([fuzzy_not(_ask(_q('nonzero', e), assumptions)), _ask(_q('real', e), assumptions)])
 
 
@@ -958,7 +980,9 @@ def _even(e: Expr, assumptions: Boolean) -> Truth:
                 return None
             acc = arg
         if irrational:
-            return False
+            # an integer times an irrational number is not an integer, but 0
+            # (even) when the integer is: SymPy answers False (issue #25)
+            return _zero_factor([_e(a) for a in e.args], assumptions)
         if even:
             return True
         if odd == len(e.args):
@@ -979,7 +1003,12 @@ def _even(e: Expr, assumptions: Boolean) -> Truth:
         base, exp = e.base, e.exp
         if _ask(_q('integer', exp), assumptions):
             if _ask(_q('positive', exp), assumptions):
-                return _ask(_q('even', base), assumptions)
+                even_base = _ask(_q('even', base), assumptions)
+                if even_base is False and not _ask(_q('integer', base), assumptions):
+                    # (sqrt(2)*x)**2 is even at x = 2 although sqrt(2)*x is
+                    # not: SymPy answers False (issue #25)
+                    return None
+                return even_base
             if _ask(and_(not_(_q('negative', exp)), _q('odd', base)), assumptions):
                 return False
             if base == Integer(-1):

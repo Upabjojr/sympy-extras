@@ -354,6 +354,9 @@ def _get_truthtable(variables: list[Boolean], expr: Boolean, const: list[int]) -
     res: list[Term] = []
     for e, bits in rows:
         if not isinstance(e, BooleanAtom):
+            # the unevaluated parts without variables (Not(True)) evaluated
+            e = to_boolean(e.doit())
+        if not isinstance(e, BooleanAtom):
             raise TypeError('the formula %s is not decided by its atoms' % (e,))
         if isinstance(e, BooleanTrue):
             res.append(const + bits)
@@ -448,7 +451,7 @@ def _lattice_nnf(conjunction: bool, args: Sequence[Boolean], simplify: bool) -> 
     kept: list[Boolean] = []
     seen: set[Boolean] = set()
     for arg in args:
-        if not is_literal(arg):
+        if not is_literal(arg) or isinstance(arg, Not) and isinstance(arg.arg, (Not, BooleanAtom)):
             arg = _nnf(arg, simplify)
         if simplify:
             parts: tuple[Boolean, ...] = arg.args if isinstance(arg, cls) else (arg,)
@@ -467,11 +470,14 @@ def _lattice_nnf(conjunction: bool, args: Sequence[Boolean], simplify: bool) -> 
 def _xor_clauses(args: Sequence[Boolean], first: int) -> list[Boolean]:
     """The clauses of ``Xor`` (``first = 0``) or of its negation
     (``first = 1``): one for each choice of an even (odd) number of negated
-    arguments."""
+    arguments. The choices are of positions: SymPy chooses arguments and
+    tests membership, which is wrong for an unevaluated ``Xor`` with a
+    repeated argument (``Xor(a, a, a)`` became ``False``; SymPy's ``Xor``
+    removes the repeated pairs when it is built)."""
     clauses: list[Boolean] = []
     for i in range(first, len(args) + 1, 2):
-        for negated in combinations(args, i):
-            clauses.append(or_(*[not_(a) if a in negated else a for a in args]))
+        for negated in combinations(range(len(args)), i):
+            clauses.append(or_(*[not_(a) if k in negated else a for k, a in enumerate(args)]))
     return clauses
 
 
@@ -484,9 +490,13 @@ def _nnf(expr: Boolean, simplify: bool) -> Boolean:
     if isinstance(expr, Or):
         return _lattice_nnf(False, expr.args, simplify)
     if isinstance(expr, Not):
+        inner = expr.arg
+        if isinstance(inner, (Not, BooleanAtom)):
+            # an unevaluated ~~a or ~True (SymPy's Not evaluates them)
+            evaluated = not_(inner)
+            return evaluated if isinstance(evaluated, BooleanAtom) else _nnf(evaluated, simplify)
         if is_literal(expr):
             return expr
-        inner = expr.arg
         args: tuple[Boolean, ...] = inner.args if isinstance(inner, BooleanFunction) else ()
         if isinstance(inner, And):
             return _lattice_nnf(False, [not_(a) for a in args], simplify)
