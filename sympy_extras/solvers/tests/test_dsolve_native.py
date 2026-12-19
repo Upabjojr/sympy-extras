@@ -122,6 +122,23 @@ def test_first_order_nonlinear() -> None:
     _check_general(2*x*y + 1 + (x**2 + 2*y**3)*y.diff(x), 1)
 
 
+def test_explicit_solutions_and_branches_of_first_order_equations() -> None:
+    # y' = -2*k*y - 2*y**2 was the separable log(k + y)/(2*k) - log(y)/(2*k)
+    # = C1 + x, undefined at k = 0 (no case can be made of an implicit
+    # solution); Bernoulli's explicit solution comes first now
+    k = Symbol('k')
+    for equation in (y.diff(x) + 2*k*y + 2*y**2, y.diff(x) - y - y**2):
+        [found] = _check_general(equation, 1)
+        assert found.lhs == y
+    # y**(-2) = v was inverted to y = 1/sqrt(v) only: the general solution of
+    # y' = y**3 lacked its branch y = -1/sqrt(v)
+    branches = _check_general(y.diff(x) - y**3, 1)
+    assert len(branches) == 2 and all(s.lhs == y for s in branches)
+    assert branches[0].rhs + branches[1].rhs == 0
+    branches = _check_general(y.diff(x) - x*y**5, 1)
+    assert len(branches) == 2 and branches[0].rhs + branches[1].rhs == 0
+
+
 def test_factorable() -> None:
     found = dsolve((y.diff(x) - y)*(y.diff(x) + y), y)
     assert len(found) == 2

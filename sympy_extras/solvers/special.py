@@ -85,7 +85,18 @@ def whittaker_m(kappa: Expr, mu: Expr, t: Expr) -> Expr:
     >>> whittaker_m(Integer(0), Rational(1, 2), t)
     t*exp(-t/2)*hyper((1,), (2,), t)
     """
-    return exp(-t/2)*t**(mu + _HALF)*hyper([mu - kappa + _HALF], [1 + 2*mu], t)
+    return exp(-t/2)*t**(mu + _HALF)*_hyper([mu - kappa + _HALF], [1 + 2*mu], t)
+
+
+def _hyper(ap: list[Expr], bq: list[Expr], z: Expr) -> Expr:
+    """``hyper(ap, bq, z)``, ``1`` when an upper parameter is zero (the
+    series is its first term for every lower parameter: the node
+    ``hyper((0,), (3/2 - k/2,), z)`` became ``hyper((), (), z) = exp(z)``
+    at ``k = 3``, where the equal parameters cancel, and the Riccati
+    solution made of it did not solve its equation there)."""
+    if any(a == _ZERO for a in ap):
+        return _ONE
+    return hyper(ap, bq, z)
 
 
 def _shifted_terms(r: Expr, c: Expr, x: Symbol) -> Optional[dict[int, Expr]]:
@@ -352,12 +363,12 @@ def hypergeometric_solutions(r: Expr, x: Symbol) -> Optional[list[Expr]]:
     a1 = (1 + lam + mu + nu)/2
     b1 = (1 + lam + mu - nu)/2
     c_ = 1 + lam
-    w = phi**alpha*(1 - phi)**beta*hyper([a1, b1], [c_], phi)
+    w = phi**alpha*(1 - phi)**beta*_hyper([a1, b1], [c_], phi)
     solutions = [_without_constant(w/sqrt(dphi), x)]
     if lam.is_integer is not True:
         a2 = (1 - lam + mu + nu)/2
         b2 = (1 - lam + mu - nu)/2
-        w2 = phi**alpha_*(1 - phi)**beta*hyper([a2, b2], [1 - lam], phi)
+        w2 = phi**alpha_*(1 - phi)**beta*_hyper([a2, b2], [1 - lam], phi)
         solutions.append(_without_constant(w2/sqrt(dphi), x))
     return solutions
 

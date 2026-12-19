@@ -505,6 +505,12 @@ def _invert(g: Expr, y: Symbol, value: Expr) -> list[Expr]:
         if not exponent.has(y):
             if exponent == Integer(2):
                 return _invert(base, y, sqrt(value)) + _invert(base, y, -sqrt(value))
+            if isinstance(exponent, Integer) and int(exponent) % 2 == 0:
+                # both real branches of an even power (y**(-2) = v gave
+                # y = 1/sqrt(v) alone, the general solution of y' = y**3
+                # without its branch y = -1/sqrt(v))
+                root = value**(1/exponent)
+                return _invert(base, y, root) + _invert(base, y, -root)
             return _invert(base, y, value**(1/exponent))
         if not base.has(y):
             return _invert(exponent, y, log(value)/log(base))
@@ -644,6 +650,12 @@ def _homogeneous(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> O
     return _implicit_or_explicit(relation, C, u, f)
 
 
+def _one_branch(value: Expr) -> bool:
+    """Whether ``value`` is a power with an exponent which is not an
+    integer (one branch of a root)."""
+    return isinstance(value, Pow) and not (isinstance(value.exp, Integer))
+
+
 def _first_order(e: Expr, f: AppliedUndef, taken: set[Symbol]) -> Optional[list[Eq]]:
     x = _variable(f)
     u, p = Dummy('y'), Dummy('p')
@@ -660,13 +672,28 @@ def _first_order(e: Expr, f: AppliedUndef, taken: set[Symbol]) -> Optional[list[
     N, M = terms[1], terms.get(0, _ZERO)
     [C] = _constants(taken, 1)
     R = _normal(-M/N)
+    fallback: Optional[list[Eq]] = None
     for method in (_separable, _bernoulli):
         try:
             found = method(R, x, u, f, C)
         except _FAILURES:
             found = None
-        if found is not None:
+        if found is None:
+            continue
+        if all(solution.lhs == f and not _one_branch(solution.rhs) for solution in found) or \
+                (fallback is None and method is _bernoulli):
             return found
+        # an implicit separable solution (or one branch of a root):
+        # Bernoulli's explicit one first
+        # (log(y + k)/(2*k) - log(y)/(2*k) = C1 + x for y' = -2*k*y - 2*y**2
+        # was undefined at k = 0, and the cases of the isolated values of
+        # the parameters are made of explicit solutions only), unless it is
+        # one branch of a root (y = 1/sqrt(v) of y' = 2*k*y - y**3, whose
+        # relation has y = -1/sqrt(v) too)
+        if fallback is None:
+            fallback = found
+    if fallback is not None:
+        return fallback
     try:
         exact = _exact(M, N, x, u, f, C)
     except _FAILURES:

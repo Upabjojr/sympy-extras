@@ -884,6 +884,45 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers` (random audit of the scalar ODE solvers, round 23): **cases
+  of the parameters for implicit solutions**. A single implicit solution
+  `Eq(F, G)` of a first order equation with parameters (from `solve_ode`,
+  `dsolve_first_order`, `dsolve_lie`) is returned as `Eq(Piecewise(...),
+  0)`, with a case, first, for each isolated value at which the relation
+  is undefined while the equation is defined: `y' + (2*k + 2)*y = 0` by
+  `dsolve_first_order` is `Eq(Piecewise((y - C1, Eq(k, -1)), (x +
+  log(y)/(2*k + 2) - C1, True)), 0)`, the homogeneous `y' = 1 + 2*y/x +
+  k*y**2/x**2` gets its cases `k = 0` and `k = 1/4` (the relation was in
+  `sqrt(-1/(4*k - 1))` and `1/k`); the case is the relation of the
+  solution at the point (the product of the `y - g_i` for explicit
+  branches `y = g_i`), proved by `check_ode_solution`
+  (`_special_values.implicit_solution_cases`). Explicit solutions keep
+  `Eq(y, Piecewise(...))`.
+  `check_ode_solution` checks a solution with cases in the parameters
+  branch by branch (the first branches on open sets identically, each
+  branch at the points where it is the one used: the `True` after
+  `Ne(k, 3)` at `k = 3`); the residual of the whole `Piecewise` was not
+  simplified to zero, so `solve_ode` dropped dsolve's valid
+  `x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)), (log(x),
+  True)))` of `x*y' + (k - 3)*y = 1` for an implicit solution undefined at
+  `k = 3` (likewise `y' + (k*x + 2*x/(x**2 + 1))*y = 1` at `k = 0`).
+  Fixed: `riccati_ode` (and `dsolve_first_order`, `solve_ode` through it)
+  returned the particular solution `-u1'/(a*u1)` without a constant as
+  the general solution when the linear equation gave one solution `u1`
+  (`y = 0` for `y' = y**2/x - x*y`, `y = 2/x` for `y' = y - y**2 + (2 -
+  2*x)/x**2`); the second solution now comes from reduction of order, and
+  there is no answer when its integral is not elementary. Fixed: the
+  Whittaker and hypergeometric solutions of `solvers.special` kept
+  `hyper((0,), (3/2 - k/2,), z)` (which is 1), whose equal parameters
+  cancel at `k = 3` into `hyper((), (), z) = exp(z)`: the Riccati solution
+  of `y' = -y**2 + (k/x + x)*y - (k + x**2)/x**2` did not solve the
+  equation at `k = 3, 5, ...`; a zero upper parameter gives 1 now. `dsolve`
+  prefers Bernoulli's explicit solution to the implicit separable one
+  (`y' = -2*k*y - 2*y**2` is `exp(-2*k*x)/(C1 - exp(-2*k*x)/k)`, with the
+  case `k = 0` in `solve_ode`; the relation was undefined at `k = 0`)
+  unless it is one branch of a root, and an even power `y**(-2) = v` is
+  inverted into both branches (`y' = y**3` had `y = 1/sqrt(-2*C1 - 2*x)`
+  only).
 - `integrals.residues.finite_rational_integral` (and `definite_integral`
   through it, first for these integrands): **real parameters in the
   complex coefficients**. The partial fractions hold wherever no pole is

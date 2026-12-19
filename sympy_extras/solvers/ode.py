@@ -58,19 +58,22 @@ Examples
 from __future__ import annotations
 
 import random
-from typing import Callable, Final, Optional, Sequence, TypeVar
+from typing import Callable, Final, Optional, Sequence, TypeVar, Union
 
 from sympy_extras._numeric import reliable_complex
+from sympy_extras._special_values import Point, condition_point
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Application, AppliedUndef, Derivative, Function, count_ops, diff, expand
-from sympy_extras.core.numbers import Integer, Rational, nan
+from sympy_extras.core.logic import And, BooleanFalse, BooleanTrue, Or, not_, true
+from sympy_extras.core.numbers import Integer, Rational, nan, zoo
 from sympy_extras.core.order import Order
-from sympy_extras.core.relational import Eq
+from sympy_extras.core.relational import Eq, Ne
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp
+from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.settings import configure, settings
@@ -576,6 +579,10 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
         sol_lhs, sol_rhs = func, _expr(solution)
     order = ode_order(lhs_ode - rhs_ode, func)
     solved = sol_lhs == func and not sol_rhs.has(func)
+    if solved:
+        by_cases = _piecewise_verdict(lhs_ode - rhs_ode, sol_rhs, func, x, timeout)
+        if not isinstance(by_cases, _NotCases):
+            return by_cases
     relation = sol_lhs - sol_rhs
     implicit: Optional[Expr] = None
     if not solved and not relation.has(Order):
@@ -631,6 +638,95 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
     if derived is not None and _zero_residual(derived, func):
         return True
     return None if residual is None else _nonzero_residual(residual, x)
+
+
+class _NotCases:
+    """The marker of :func:`_piecewise_verdict` for a solution which is
+    not a set of cases in the parameters."""
+
+
+_NOT_CASES: Final = _NotCases()
+
+
+def _piecewise_verdict(equation: Expr, rhs: Expr, func: AppliedUndef, x: Symbol,
+                       timeout: Optional[float]) -> Union[Optional[bool], _NotCases]:
+    """The verdict on an explicit solution with cases in the parameters
+    (a ``Piecewise`` whose conditions are free of ``x``), branch by
+    branch. The branches used on open sets of the parameters (up to the
+    first whose condition is ``True`` or made of ``Ne`` only) must solve
+    the equation identically; at each point named by a condition
+    (``Eq(k, 3)``, or the ``Ne(k, 3)`` which a later branch takes over),
+    the branch whose condition holds there first is checked against the
+    equation at the point (the ``True`` after ``Ne(k, 3)`` is the value
+    at ``k = 3``). ``_NOT_CASES`` when the solution is not such a set of
+    cases or a branch is not proved (the residual of the whole is tried
+    then).
+
+    The residual of the whole ``Piecewise`` is not simplified to zero:
+    the valid ``x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)),
+    (log(x), True)))`` of ``x*y' + (k - 3)*y = 1`` was not proved and
+    ``solve_ode`` returned an implicit solution undefined at ``k = 3``."""
+    if not any(isinstance(node, Piecewise) for node in preorder_traversal(rhs)):
+        return _NOT_CASES
+    folded = piecewise_fold(rhs)
+    if not isinstance(folded, Piecewise):
+        return _NOT_CASES
+    pairs = [(pair.expr, pair.cond) for pair in folded.args]
+    # (branch, point) to check; the point {} is the equation itself
+    checks: list[tuple[Expr, Point]] = []
+    points: list[Point] = []
+    generic_full = False
+    for branch, condition in pairs:
+        if condition.has(x) or condition.has(func):
+            return _NOT_CASES
+        disjuncts = condition.args if isinstance(condition, Or) else (condition,)
+        named = [condition_point(d) for d in disjuncts]
+        if all(point is not None and point for point in named):
+            points.extend(point for point in named if point is not None and point not in points)
+            continue
+        if len(disjuncts) > 1:
+            return _NOT_CASES
+        parts = condition.args if isinstance(condition, And) else (condition,)
+        only_ne = True
+        for part in parts:
+            if isinstance(part, Ne):
+                point = condition_point(not_(part))
+                if point is None or not point:
+                    return _NOT_CASES
+                if point not in points:
+                    points.append(point)
+            elif part != true:
+                only_ne = False
+        if not generic_full:
+            checks.append((branch, {}))
+            generic_full = only_ne
+    if not generic_full:
+        # the branches may leave an open set of the parameters out
+        return _NOT_CASES
+    for point in points:
+        rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+        used: Optional[Expr] = None
+        for branch, condition in pairs:
+            holds = condition._xreplace_evaluated(rule)
+            if isinstance(holds, BooleanTrue):
+                used = branch
+                break
+            if not isinstance(holds, BooleanFalse):
+                return _NOT_CASES
+        if used is None:
+            return _NOT_CASES
+        checks.append((used, point))
+    verdicts: list[Optional[bool]] = []
+    for branch, point in checks:
+        rule = {s: v for s, v in point.items()}
+        at = _replaced(equation, rule) if point else equation
+        value = _replaced(branch, rule) if point else branch
+        if at.has(nan) or value.has(nan) or at.has(zoo) or value.has(zoo):
+            return _NOT_CASES
+        verdicts.append(_checkodesol(at, Eq(func, value), func, timeout, False))
+    if any(v is False for v in verdicts):
+        return False
+    return True if verdicts and all(v is True for v in verdicts) else _NOT_CASES
 
 
 def _derivatives_substituted(lhs_ode: Expr, rhs_ode: Expr, relation: Expr, func: AppliedUndef, x: Symbol,
@@ -894,8 +990,11 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     (the repeated characteristic root of ``y'' - (a + b)*y' + a*b*y = 0``
     at ``a = b``, where the Wronskian of the fundamental system vanishes);
     the equation is solved again at the point and the solution there is
-    checked (:mod:`sympy_extras.solvers._special_values`). A point where
-    the order of the equation drops gets no case.
+    checked (:mod:`sympy_extras.solvers._special_values`). A single
+    implicit solution ``Eq(F, G)`` of a first order equation becomes
+    ``Eq(F - G with cases, 0)`` for the values at which the relation is
+    undefined. A point where the order of the equation drops gets no
+    case.
 
     Examples
     ========

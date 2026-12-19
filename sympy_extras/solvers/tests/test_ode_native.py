@@ -4,11 +4,12 @@ is checked by substitution into the equation (the residual simplified by
 the native ``simplify``), not against the printed form."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, Function, Integer, Rational, Symbol
+from sympy_extras.core import Eq, Function, Integer, Ne, Rational, Symbol
+from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative
-from sympy_extras.functions import besselj, cos, exp, hyper, log, sin, sqrt
+from sympy_extras.functions import Piecewise, besselj, cos, exp, hyper, log, sin, sqrt
 from sympy_extras.settings import configure
 from sympy_extras.simplify.simplify import simplify
 from sympy_extras.solvers.lie import JetSpace, Symmetry
@@ -115,6 +116,70 @@ def test_check_ode_solution() -> None:
     # derivative proves it
     assert check_ode_solution(y.diff(x) - 1/(y*exp(y)), Eq(x - (y - 1)*exp(y), C1), y) is True
     assert check_ode_solution(y*y.diff(x) - x, Eq(x**2 + y**2, C1), y) is False
+
+
+def test_solutions_with_cases_are_checked_by_branch() -> None:
+    # dsolve's x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)),
+    # (log(x), True))) of x*y' + (k - 3)*y = 1 was not proved (the residual
+    # of the whole Piecewise is not simplified to zero): solve_ode dropped
+    # it for the implicit x*(y - 1/(k - 3))**(1/(k - 3)) = C1, undefined
+    # at k = 3, where the equation is x*y' = 1
+    C1 = Symbol('C1')
+    equation = x*y.diff(x) + (k - 3)*y - 1
+    good = Eq(y, x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)), (log(x), True))))
+    assert check_ode_solution(equation, good, y) is True
+    # the branch used at k = 3 only (after Ne(k, 3)) is checked there
+    wrong = Eq(y, x**(3 - k)*(C1 + Piecewise((x**(k - 3)/(k - 3), Ne(k, 3)), (2*log(x), True))))
+    assert check_ode_solution(equation, wrong, y) is False
+    [solution] = solve_ode(equation, y)
+    assert solution.lhs == y and isinstance(solution.rhs, Expr) and not solution.rhs.has(y)
+    for value in (Integer(3), Integer(2), Rational(7, 2)):
+        at = solution.rhs._xreplace_evaluated({k: value})
+        point = equation._xreplace_evaluated({k: value})
+        assert isinstance(at, Expr) and not at.has(nan, zoo) and isinstance(point, Expr)
+        assert _residual(point, y, at) == 0
+    # cases nested in cases on k < 0 (erf and erfi): the implicit solution
+    # which replaced dsolve's was undefined at k = 0, where y' + 2*x*y/(x**2
+    # + 1) = 1 is y = (x**3/3 + x + C1)/(x**2 + 1)
+    equation = y.diff(x) + (k*x + 2*x/(x**2 + 1))*y - 1
+    [solution] = solve_ode(equation, y)
+    assert solution.lhs == y and isinstance(solution.rhs, Expr) and not solution.rhs.has(y)
+    at = solution.rhs._xreplace_evaluated({k: Integer(0)})
+    point = equation._xreplace_evaluated({k: Integer(0)})
+    assert isinstance(at, Expr) and not at.has(nan, zoo) and isinstance(point, Expr)
+    assert _residual(point, y, at) == 0
+
+
+def test_implicit_solutions_get_cases_of_the_parameters() -> None:
+    # the homogeneous y' = 1 + 2*y/x + k*y**2/x**2 has an implicit solution
+    # in sqrt(-1/(4*k - 1)) and 1/k, undefined at k = 1/4 and k = 0 where the
+    # equation is defined: no case was made of an implicit solution
+    equation = y.diff(x) - 1 - 2*y/x - k*y**2/x**2
+    [found] = solve_ode(equation, y)
+    assert found.rhs == 0
+    for value in (Integer(0), Rational(1, 4), Integer(2)):
+        relation = found.lhs._xreplace_evaluated({k: value})
+        assert isinstance(relation, Expr) and not relation.has(nan, zoo) and relation.has(y)
+        at = equation._xreplace_evaluated({k: value})
+        assert isinstance(at, Expr)
+        assert check_ode_solution(at, Eq(relation, 0), y) is True
+
+
+def test_case_from_one_of_the_branches_at_the_point() -> None:
+    # y' = y**3/x - 2*k*x*y at k = 0 is separable with the two branches
+    # y = +-1/sqrt(-2*C1 - 2*log(x)): the case k = 0 of Bernoulli's
+    # 1/sqrt((C1 - Ei(-2*k*x**2))*exp(2*k*x**2)) (Ei(0) there) was lost when
+    # the solution at the point was not a single one; the branch nearest
+    # to the generic solution is the case
+    equation = y.diff(x) + 2*k*x*y - y**3/x
+    [solution] = solve_ode(equation, y)
+    assert solution.lhs == y and isinstance(solution.rhs, Expr)
+    for value in (Integer(0), Integer(1)):
+        at = solution.rhs._xreplace_evaluated({k: value})
+        point = equation._xreplace_evaluated({k: value})
+        assert isinstance(at, Expr) and not at.has(nan, zoo) and isinstance(point, Expr)
+        assert _residual(point, y, at) == 0
+        assert at.has(Symbol('C1'))
 
 
 def test_unproved_correct_solutions_are_not_rejected() -> None:
