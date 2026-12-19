@@ -89,7 +89,12 @@ def _lambertw(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> O
         return _generic(f, x, n, logx, cdir)
     arg = _arg(f).nseries(x, n=n, logx=logx)
     lt = arg.as_leading_term(x, logx=logx)
-    lte: Expr = lt.exp if isinstance(lt, Pow) else Integer(1)
+    # not SymPy's, which takes the exponent of a power only: the leading term I*sqrt(x) (a product) counted
+    # as of order 1, and LambertW(I*sqrt(x)) was I*sqrt(x) + x + O(x**3) without the terms of x**(3/2),
+    # x**2 and x**(5/2)
+    lte: Expr = lt.as_coeff_exponent(x)[1]
+    if not (isinstance(lte, Rational) and lte > 0):
+        lte = lt.exp if isinstance(lt, Pow) else Integer(1)
     top = ceiling(Integer(n) / lte)
     if not isinstance(top, Integer):
         raise TypeError('cannot determine truth value of %s >= 1' % (top,))
@@ -278,8 +283,11 @@ def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         from sympy_extras.functions.elementary.complexes import PolarLift
         from sympy_extras.functions.elementary.exponential import ExpPolar
         polar = z.has(ExpPolar, PolarLift)
-        negative = z.is_negative is True and not polar
         c = z.as_leading_term(x, cdir=cdir).as_coeff_exponent(x)[0]
+        # (not SymPy's: a real argument with a negative leading coefficient is negative near 0 too, where
+        # Ei is real; Ei(sin(x)) from the left, -sin(x) on the positive dummy, had I*pi + EulerGamma +
+        # log(-x) + ...)
+        negative = (z.is_negative is True or (z.is_extended_real is True and c.is_negative is True)) and not polar
         if (not negative and not polar and c.is_extended_real is True and c.is_nonnegative is not True
                 and c.is_negative is not True):
             # not SymPy's: a real coefficient whose sign is not known (a*x
@@ -332,8 +340,29 @@ def _li(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
     # has no expansion in powers of z and log(z), the function is kept.
     z0 = _limit0(z, x)
     if z0.is_Number and z0 == 1:
-        s = [log(z)**k / (factorial(Integer(k)) * k) for k in range(1, n)]
-        return _ns(EulerGamma + log(log(z)) + add(*s), x, n, logx, cdir)
+        # not SymPy's: as many terms as log(z) ~ x**m needs to reach x**n, and the order term of the
+        # first one left out (SymPy takes n terms whatever m is: li(1 + x**(2/3)) had the term -x**2/24
+        # of log(z)**2 and lacked x**2/18 of log(z)**3, with O(x**3))
+        from sympy_extras.core.add import _ceiling_int
+        from sympy_extras.core.order import order
+        try:
+            m = log(z).leadterm(x)[1]
+        except (ValueError, NotImplementedError):
+            return f
+        if not (isinstance(m, Rational) and m > 0):
+            return f
+        terms = max(n, _ceiling_int(Integer(n) / m))
+        s = [log(z)**k / (factorial(Integer(k)) * k) for k in range(1, terms)]
+        # li(z) = Ei(log(z)) is real on (0, 1), where log(z) < 0: log(-log(z)) there (not SymPy's, which
+        # had li(1 - x) = I*pi + EulerGamma + log(x) + ...)
+        loglog = log(log(z))
+        from sympy_extras.core.symbol import Dummy
+        # (log(x) < 0 near 0 in the coefficient: li(1 + x*log(x)))
+        minus_log = Dummy('L', positive=True)
+        c = log(z).as_leading_term(x, cdir=cdir).subs(log(x), -minus_log).as_coeff_exponent(x)[0]
+        if z.is_extended_real is True and c.is_negative is True:
+            loglog = log(-log(z))
+        return _ns(EulerGamma + loglog + add(*s), x, n, logx, cdir) + order(log(z)**terms, x)
     if z0.is_zero is True or z0.is_finite is not True:
         return f
     return _generic(f, x, n, logx, cdir)

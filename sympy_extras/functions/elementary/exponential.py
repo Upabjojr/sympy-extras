@@ -61,7 +61,7 @@ from sympy_extras.core.kind import Kind, NumberKind
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import (ComplexInfinity, E, Exp1, I, Infinity, Integer, NaN, NegativeInfinity, Rational,
                                        nan, number_from_fraction, oo, pi, zoo)
-from sympy_extras.core.power import pow
+from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Symbol
 
 __all__ = ['Exp', 'Log', 'LambertW', 'ExpPolar', 'exp', 'log', 'ln', 'lambertw', 'exp_polar']
@@ -345,6 +345,15 @@ class Exp(DefinedFunction):
             return exp(arg0)
         if isinstance(arg0, NaN):
             arg0 = arg.limit(x, Integer(0))
+        elif _unresolved_leading_term(arg, x):
+            # not SymPy's: a leading term which is not c*x**e (that of x*log(catalan(1/x)) is itself) has no
+            # value by substitution: 0*log(catalan(zoo)) is 0, and the limit of catalan(n)**(1/n) at oo was 1
+            # for 4 (SymPy has the same)
+            found = arg.limit(x, Integer(0), '-' if re(cdir).is_negative is True else '+')
+            if found.is_finite is True and not found.has(x):
+                arg0 = found
+            else:
+                raise PoleError("Cannot expand %s around 0" % (self,))
         if arg0.is_infinite is False:
             return exp(arg0)
         raise PoleError("Cannot expand %s around 0" % (self,))
@@ -1037,3 +1046,15 @@ def exp_polar(z: ExprLike) -> Expr:
 
 
 COMMUTING_WITH_ARGS.add(Exp)
+
+
+def _unresolved_leading_term(lead: Expr, x: Symbol) -> bool:
+    """Whether the leading term ``lead`` has a term which is not
+    ``c*x**e*log(x)**k`` with ``c`` free of ``x``."""
+    for t in Add.make_args(lead):
+        coeff, _ = t.as_coeff_exponent(x)
+        for factor in Mul.make_args(coeff):
+            base = factor.base if isinstance(factor, Pow) else factor
+            if base.has(x) and not (isinstance(base, Log) and base.args[0] == x):
+                return True
+    return False

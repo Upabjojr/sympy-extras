@@ -1058,3 +1058,13 @@ def test_polygamma_functions_of_an_argument_which_tends_to_minus_infinity() -> N
     closed = summation(m/((k + m)*(k - m + third)), (k, Integer(1), 2*m))
     assert closed.has(polygamma(0, 4*third - m))
     assert limit_seq(closed, m) == -log(3)/2 + sqrt(3)*pi/6
+
+
+def test_no_differences_over_a_bounded_denominator() -> None:
+    # the bug: the quotient of the differences was taken whatever the denominator, and the limit of
+    # fibonacci(n)**(1/n), whose denominator ((2*GoldenRatio - 1)*GoldenRatio**n)**(1/n) tends to
+    # GoldenRatio, was 0 (SymPy has the same)
+    found = limit_seq(fibonacci(n)**(1/n), n)
+    assert found is None or found == GoldenRatio
+    assert limit_seq((2**n + 3**n)**(1/n), n) == 3
+    assert limit_seq(n**3/2**n, n) == 0

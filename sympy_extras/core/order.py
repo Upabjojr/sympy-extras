@@ -416,8 +416,25 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     """``Limit(ratio, s, point).doit(heuristics=False) != 0``, ``None``
     when the limit is not found."""
     from .limits import Limit
+    from .accumbounds import AccumBounds
     value = Limit(ratio, s, point).doit()
     if isinstance(value, Limit):
+        return None
+    if isinstance(value, AccumBounds):
+        # the ratio oscillates: the order term contains the expression when the ratio stays away from 0
+        # (not SymPy's, for which any limit but 0 meant True: O(exp(-3*x), (x, oo)) contained
+        # sin(exp(x)), whose ratio accumulates on AccumBounds(-oo, oo), and the aseries of Ci(x) was
+        # O(x**(-3), (x, oo)))
+        lower, upper = value.min, value.max
+        if lower.is_extended_positive is True or upper.is_extended_negative is True:
+            return True
+        # or when the inverse ratio is bounded (exp(-4*x)*sin(exp(x)) in O(exp(-3*x), (x, oo)))
+        inverse = Limit(1 / ratio, s, point).doit()
+        if isinstance(inverse, AccumBounds):
+            if inverse.min.is_finite is True and inverse.max.is_finite is True:
+                return True
+        elif not isinstance(inverse, Limit) and inverse.is_finite is True:
+            return True
         return None
     return not (isinstance(value, Integer) and value.p == 0)
 

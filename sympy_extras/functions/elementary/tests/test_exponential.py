@@ -113,3 +113,43 @@ def test_nodes_and_conversions() -> None:
     assert exp(-x).as_numer_denom() == (1, exp(x))
     assert str(exp(x)*exp(y)) == 'exp(x)*exp(y)'
     assert (exp(x + y)).expand() == exp(x)*exp(y)
+
+
+def test_lambertw_series_of_a_product_leading_term() -> None:
+    # the bug: the number of terms of the series of LambertW(a) came from the exponent of a power only,
+    # and the leading term I*sqrt(x), a product, counted as of order 1: LambertW(I*sqrt(x)) was
+    # I*sqrt(x) + x + O(x**3), LambertW(sqrt(x)) from the left I*sqrt(-x) - x + O(x**3), and
+    # 1/LambertW(sqrt(x) + x) from the left had the term -7*x/2 (SymPy has the same)
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.order import Order, order
+    from sympy_extras.functions import LambertW, sqrt
+    assert LambertW(I*sqrt(x)).series(x, 0, 3) == (I*sqrt(x) + x - 3*I*x**Rational(3, 2)/2 - 8*x**2/3
+                                                   + 125*I*x**Rational(5, 2)/24 + order(x**3, x))
+    for e in (LambertW(I*sqrt(x)), LambertW(2*x**Rational(2, 3)), 1/LambertW(sqrt(x) + x)):
+        for sign, direction in ((1, '+'), (-1, '-')):
+            found = e.series(x, 0, 3, dir=direction)
+            o = found.getO()
+            assert isinstance(o, Order), found
+            for k in (6, 9):
+                point = Rational(sign, 10**k)
+                difference = numeric_value((e - found.removeO()).subs(x, point), 300)
+                bound = numeric_value(o.expr.subs(x, point), 300)
+                assert difference is not None and bound is not None
+                assert abs(difference) < 100*abs(bound), (e, direction, k, found)
+
+
+def test_lambertw_leading_term_at_an_infinite_argument() -> None:
+    # the bug: the leading term of LambertW(1/x) at 0 was LambertW(zoo), that of LambertW(exp(1/x)) for a
+    # positive x LambertW(nan), and the limit of LambertW(exp(x))/LambertW(x/(x**2 + 1)) at oo came out as 1
+    # (it is oo; SymPy has the first two)
+    from sympy_extras.core import oo
+    from sympy_extras.core.limits import limit
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.functions import LambertW
+    from pytest import raises
+    # (a logarithm, -log(x), is no leading term: log(log(1/x)) is no smaller for the leading terms of a sum)
+    with raises(PoleError):
+        LambertW(1/x).as_leading_term(x)
+    assert limit(LambertW(x) - log(x) + log(log(x)), x, oo) == 0
+    assert LambertW(exp(1/p)).as_leading_term(p) == 1/p
+    assert limit(LambertW(exp(x))/LambertW(x/(x**2 + 1)), x, oo) == oo

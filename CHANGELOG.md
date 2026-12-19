@@ -914,6 +914,45 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Series expansions and asymptotics (a random audit of `series`, `nseries`,
+  `lseries`, `as_leading_term`, `limit`, `limit_seq`, `fps` and `pade` of
+  compositions of elementary and special functions at 0, from both sides,
+  at finite points and at `oo`, against mpmath): **wrong expansions
+  fixed**. An `Order` term contained an oscillating term whose ratio to it
+  accumulates on `AccumBounds(-oo, oo)`: `O(exp(-3*x), (x, oo))` contained
+  `sin(exp(x))`, the asymptotic series of `Ci(x)` was `O(x**(-3), (x,
+  oo))` and that of `Ci(x) + cos(x/(x**2 + 1))` lost its `sin(x)/x` and
+  `cos(x)/x**2`. The series of a power whose base has a series stopping
+  short of the order asked for dropped its order term: `1/Shi(sqrt(x))`
+  was the geometric series of `1/(sqrt(x) + x**(3/2)/18)` (so was
+  `(gamma(x + 1/2)/gamma(x))/Shi(1/sqrt(x))` at `oo`), and
+  `1/(exp(sqrt(x) + x) - 1) + elliptic_k(log(1 + x))` had `9*sqrt(x)/4`
+  for `13*sqrt(x)/12`. The Taylor series in `x` of a function of an
+  argument with fractional powers stopped before the first infinite
+  derivative: `zeta(2 + x**(3/2))` and `sin(1 + x**(3/2))` to `O(x**2)`
+  were their values at 0. `li(z)` at `z -> 1` took `n` terms of its series
+  in `log(z)` whatever the order of `log(z)` (`li(1 + x**(2/3))` had
+  `-x**2/24` for `x**2/72`), and had `I*pi` below 1, where it is real
+  (`li(1 - x)`); so had `Ei(sin(x))` from the left. `LambertW` of an
+  argument with a leading term which is a product (`I*sqrt(x)`, and
+  `sqrt(x)` from the left) lost terms, its leading term at an infinite
+  argument was `LambertW(zoo)` or `LambertW(nan)` (now that of `log(z)`
+  when it is a power of `x`, a `PoleError` otherwise; the limit of
+  `LambertW(exp(x))/LambertW(x/(x**2 + 1))` at `oo` was 1, it is `oo`), and `asin(1 - x**(1/3))` stopped at
+  `x**(5/6)` with `O(x**3)`. The leading term of a sum whose terms cancel
+  for `x > 0` only, `(1/x + 1)**(1/3) - (1/x)**(1/3)`, was an expression
+  which is 0 there. `elliptic_k(exp(-x))` at `oo` was
+  `elliptic_k(polar_lift(nan))`, and `fps(1/(1 + x**2 + x**4))` had an
+  arbitrary constant `C3` in its coefficients (its recurrence got as many
+  initial values as terms, not its order). `cos(1/(x*(1 + x**(-2))))` at 0
+  is expanded (it was a `PoleError`). The limits at `oo` of
+  `fibonacci(n)**(1/n)`, `catalan(n)**(1/n)` and `lucas(n)**(1/n)` were 1
+  (the first is now `GoldenRatio`, the others unevaluated: the leading
+  term of `exp(z*log(catalan(1/z)))` substituted 0 in `0*log(catalan(zoo))`,
+  and the heuristics evaluated `oo**0`), and `limit_seq(fibonacci(n)**(1/n),
+  n)` was 0 (now `None`: the quotient of the differences was taken over a
+  bounded denominator). SymPy has most of these.
+
 - Polynomial systems (a random audit of `solve_system`, `solve(cases=True)`
   over the complex numbers and the reals, Gröbner bases, ideal operations,
   RUR, triangular decompositions, resultants): **`solvers.solvers.solve_system`

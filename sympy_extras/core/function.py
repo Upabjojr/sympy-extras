@@ -232,6 +232,11 @@ class Application(Expr):
                 term = e.subs(x, Integer(0))
                 if term.is_finite is False or isinstance(term, _NaN):
                     raise PoleError("Cannot expand %s around 0" % (self,))
+                if _not_power_series(self, x, n, logx, cdir):
+                    # (not SymPy's: sin(1 + x**(3/2)) was sin(1) + O(x**2), see _generic_function_nseries)
+                    composed = _composed_nseries(self, x, n, logx, cdir)
+                    if composed is not None:
+                        return composed
                 result: Expr = term
                 fact = 1
                 _x = _uniquely_named_symbol('xi', self)
@@ -2451,6 +2456,58 @@ def _diff_wrt(e: Basic) -> bool:
     return isinstance(e, (Symbol, AppliedUndef))
 
 
+def _flat_arguments_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr,
+                            args0: list[Expr]) -> Optional[Expr]:
+    """``f`` at the limits ``args0`` of its arguments plus ``O(x**n)``
+    when every argument tends to its limit faster than any power of ``x``
+    (its series is an order term, as that of ``exp(-1/x)``); ``None``
+    otherwise."""
+    from .numbers import ComplexInfinity, NaN
+    from .order import Order
+    values: list[Basic] = []
+    i = 0
+    for a in f.args:
+        if not isinstance(a, Expr):
+            values.append(a)
+            continue
+        limit_value = args0[i]
+        i += 1
+        if a.has(x):
+            try:
+                s = a.nseries(x, n=n, logx=logx, cdir=cdir)
+            except (PoleError, ValueError, NotImplementedError, TypeError):
+                return None
+            if s.removeO().has(x) or limit_value.has(x) or limit_value.is_finite is not True:
+                return None
+            if (s.removeO() - limit_value).is_zero is not True:
+                return None
+        values.append(limit_value if a.has(x) else a)
+    value = f._evaluated(tuple(values))
+    if not isinstance(value, Expr) or value.is_finite is False or value.has(NaN, ComplexInfinity):
+        return None
+    return value + Order(x**n, x)
+
+
+def _not_power_series(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> bool:
+    """Whether an argument of ``f`` has a series at ``x = 0`` with a
+    fractional power of ``x`` or a logarithm of ``x`` below ``x**n``."""
+    from sympy_extras.functions.elementary.exponential import Log
+    for a in f.args:
+        if not (isinstance(a, Expr) and a.has(x)):
+            continue
+        try:
+            body = a.nseries(x, n=n, logx=logx, cdir=cdir).removeO()
+        except (PoleError, ValueError, NotImplementedError, TypeError):
+            return False
+        for t in terms_of(body.expand()):
+            coeff, exponent = t.as_coeff_exponent(x)
+            if not isinstance(exponent, Integer) or coeff.has(x):
+                return True
+            if any(isinstance(node, Log) and node.has(x) for node in preorder_traversal(t)):
+                return True
+    return False
+
+
 def _composed_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
     """The series of ``f(a)``, ``a`` the only argument with ``x``, by the
     derivatives of ``f`` at the limit ``a0`` of ``a`` and the series of
@@ -2608,8 +2665,22 @@ def _generic_function_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr],
                 e = rebuilt
             term = e.subs(x, Integer(0))
             assert isinstance(term, Expr)
+            if term.has(NaN, ComplexInfinity) and not isinstance(term, (NaN, ComplexInfinity)):
+                # not SymPy's: an argument with no value at 0 (exp(-1/x)), whose limit is finite; the
+                # series of elliptic_k(exp(-1/x)) was elliptic_k(polar_lift(nan)) + O(x**2)
+                flat = _flat_arguments_nseries(f, x, n, logx, cdir, args0)
+                if flat is not None:
+                    return flat
+                raise PoleError('Cannot expand %s around 0' % (f,))
             if term.is_finite is False or isinstance(term, NaN) or _unknown_value(f, x, term):
                 raise PoleError('Cannot expand %s around 0' % (f,))
+            if _not_power_series(f, x, n, logx, cdir):
+                # not SymPy's: the Taylor series in x needs an argument with a power series in x; with
+                # zeta(2 + x**(3/2)) to O(x**2) the first derivative was 0 at 0, the second (infinite) was
+                # not reached, and the series was pi**2/6 + O(x**2) (SymPy has the same)
+                composed = _composed_nseries(f, x, n, logx, cdir)
+                if composed is not None:
+                    return composed
             series: Expr = term
             fact: Expr = Integer(1)
             xi = _uniquely_named_symbol('xi', f)

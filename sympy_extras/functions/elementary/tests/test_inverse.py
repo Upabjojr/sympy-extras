@@ -80,3 +80,22 @@ def test_compositions_and_nodes() -> None:
         node = cls(argument)
         assert node.args == (argument,) and function(argument) != node and node.doit() == function(argument)
     assert cosh(Integer(0)) == 1 and cot(pi/4) == 1 and csc(pi/2) == 1 and sec(Integer(0)) == 1
+
+
+def test_asin_at_the_branch_point_of_a_fractional_power() -> None:
+    # the bug: the series of asin(a) at a -> 1 is that of asin(1 - t**2) in t = sqrt(1 - a), taken to
+    # t**(2*n), enough when 1 - a is of order x**m with m >= 1 only: asin(1 - x**(1/3)).series(x, 0, 3)
+    # stopped at the term of x**(5/6), with O(x**3) (SymPy has the same)
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.order import Order
+    x = Symbol('x')
+    for e in (asin(1 - x**Rational(1, 3)), acos(1 - x**Rational(1, 3)), asin(-1 + x**Rational(1, 2))):
+        found = e.series(x, 0, 3)
+        o = found.getO()
+        assert isinstance(o, Order), found
+        for k in (6, 9):
+            point = Rational(1, 10**k)
+            difference = numeric_value((e - found.removeO()).subs(x, point), 200)
+            bound = numeric_value(o.expr.subs(x, point), 200)
+            assert difference is not None and bound is not None
+            assert abs(difference) < 10*abs(bound), (e, k, found)

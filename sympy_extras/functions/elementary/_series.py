@@ -23,7 +23,7 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, nan, pi, zoo
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, nan, pi, zoo
 from sympy_extras.core.power import pow
 from sympy_extras.core.symbol import Symbol
 
@@ -156,7 +156,10 @@ def sincos_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr], c
     if logx is not None:
         arg = arg.subs(log(x), logx)
     if arg.subs(x, Integer(0)).has(nan, zoo):
-        raise PoleError("Cannot expand %s around 0" % (node,))
+        # not SymPy's: an argument written as 1/(x*(1 + x**(-2))) is nan at 0 and goes to 0 there
+        # (cos(x/(x**2 + 1)) at oo was a PoleError, and the series went to aseries)
+        if arg.limit(x, Integer(0), _limit_dir(cdir)).is_finite is not True:
+            raise PoleError("Cannot expand %s around 0" % (node,))
     return Application._eval_nseries(node, x, n, logx, cdir)
 
 
@@ -462,9 +465,18 @@ def asin_acos_nseries(node: Application, x: Symbol, n: int, logx: Optional[Expr]
         # the branch points
         t = Dummy('t', positive=True)
         at = add(Integer(point), mul(Integer(-point), pow(t, Integer(2))))
-        ser = _rewrite_log(node._rebuilt([at])).nseries(t, 0, 2 * n)
         arg1 = add(Integer(1), mul(Integer(-point), node.args[0]))
         f = arg1.as_leading_term(x)
+        # t = sqrt(arg1) is of order x**(m/2): the series in t to t**(2*n/m) (not SymPy's, which goes to
+        # t**(2*n), enough for m >= 1 only: asin(1 - x**(1/3)).series(x, 0, 3) stopped at x**(5/6))
+        m = f.as_coeff_exponent(x)[1]
+        terms = 2 * n
+        if isinstance(m, Rational) and 0 < m < 1:
+            from sympy_extras.functions.elementary.integers import ceiling
+            more = ceiling(Integer(2 * n) / m)
+            if isinstance(more, Integer):
+                terms = more.p
+        ser = _rewrite_log(node._rebuilt([at])).nseries(t, 0, terms)
         g = _div(add(arg1, mul(Integer(-1), f)), f)
         if not g.is_meromorphic(x, 0):
             # cannot be expanded
