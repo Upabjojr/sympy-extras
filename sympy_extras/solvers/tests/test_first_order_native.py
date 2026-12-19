@@ -12,6 +12,7 @@ from typing import Optional
 from sympy_extras.core import Eq, Function, Integer, Rational, Symbol, Tuple
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.functions import exp
 from sympy_extras.core.evalf import evalf, to_complex
 from sympy_extras.simplify.simplify import simplify
@@ -130,6 +131,52 @@ def test_riccati() -> None:
     equation = y.diff(x) + y**2 + a*x + b
     assert _explicit_holds(equation, riccati_ode(equation, y, special_values=False))
     assert riccati_ode(y.diff(x) - y**3, y) is None
+
+
+def test_riccati_particular_solution_is_not_the_general_one() -> None:
+    # y' = y**2/x - x*y (c = 0): the linear equation's only solution found
+    # was u = 1, and its particular y = 0 was returned as the general
+    # solution (no constant); the second solution comes from reduction of
+    # order when its integral is elementary, else there is no answer
+    for equation in (y.diff(x) + x*y - y**2/x, y.diff(x) + 2*x*y - y**2/x, y.diff(x) - y**2/x + y/x):
+        found = riccati_ode(equation, y)
+        assert found is None or (isinstance(found, Eq) and found.rhs.has(C1) and _explicit_holds(equation, found))
+
+
+def test_riccati_solution_at_cancelling_hypergeometric_parameters() -> None:
+    # the Whittaker solution carried hyper((0,), (3/2 - k/2,), x**2/2) (which
+    # is 1), and at k = 3 the equal parameters cancelled into hyper((), (),
+    # x**2/2) = exp(x**2/2): the solution did not solve the equation there
+    k = Symbol('k')
+    equation = y.diff(x) + y**2 - (k/x + x)*y + (k + x**2)/x**2
+    solution = riccati_ode(equation, y)
+    assert isinstance(solution, Eq) and solution.lhs == y
+    for value in (Integer(3), Integer(5), Rational(7, 3)):
+        rhs = solution.rhs._xreplace_evaluated({k: value})
+        point = equation._xreplace_evaluated({k: value})
+        assert isinstance(rhs, Expr) and isinstance(point, Expr)
+        assert _explicit_holds(point, Eq(y, rhs))
+
+
+def test_implicit_solutions_get_cases_of_the_parameters() -> None:
+    # Eq(x + log(y)/(2*k + 2), C1) for y' + (2*k + 2)*y = 0 was undefined at
+    # k = -1, where the equation is y' = 0: implicit solutions got no cases
+    k = Symbol('k')
+    equation = y.diff(x) + (2*k + 2)*y
+    found = dsolve_first_order(equation, y)
+    assert isinstance(found, Eq) and found.rhs == 0
+    for value in (Integer(-1), Integer(2)):
+        relation = found.lhs._xreplace_evaluated({k: value})
+        point = equation._xreplace_evaluated({k: value})
+        assert isinstance(relation, Expr) and not relation.has(nan, zoo) and relation.has(y)
+        assert isinstance(point, Expr) and _implicit_holds(point, Eq(relation, 0))
+    equation = x*y.diff(x) - k*y
+    found = dsolve_first_order(equation, y)
+    assert isinstance(found, Eq)
+    relation = found.lhs._xreplace_evaluated({k: Integer(0)})
+    point = equation._xreplace_evaluated({k: Integer(0)})
+    assert isinstance(relation, Expr) and not relation.has(nan, zoo) and relation.has(y)
+    assert isinstance(point, Expr) and _implicit_holds(point, Eq(relation, 0))
 
 
 def test_lagrange() -> None:

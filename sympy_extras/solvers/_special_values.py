@@ -701,13 +701,53 @@ def defined_equation(equation: Expr, x: Symbol) -> bool:
     return True
 
 
-def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve_at: SolveAt) -> Expr:
+def _nearest_branch(general: Expr, point: Point, branches: Sequence[Expr], x: Symbol) -> Optional[Expr]:
+    """The branch, among the explicit ``branches`` of the solution at
+    ``point``, nearest to ``general`` at a point next to it (the parameters
+    moved by ``10**-6``), at a sample of ``x`` and of the constants; the
+    first branch when they cannot be told apart, ``None`` when there is
+    none. The case of ``y' = 2*k*x*y + y**3/x`` at ``k = 0`` is the branch
+    ``1/sqrt(...)`` of the generic ``1/sqrt(...)``, not ``-1/sqrt(...)``."""
+    from sympy_extras._numeric import reliable_value
+    if not branches:
+        return None
+    if len(branches) == 1:
+        return branches[0]
+    near: dict[Basic, Basic] = {p: v + Rational(1, 10**6) for p, v in point.items()}
+    moved = _replaced(general, near)
+    sample = _SAMPLES[0]
+    symbols = _symbols(moved)
+    for branch in branches:
+        symbols |= _symbols(branch)
+    values = _values(x, _sorted(symbols - {x}), sample)
+    reference = reliable_value(moved, _DIGITS, values)
+    if reference is None:
+        return branches[0]
+    best: Optional[Expr] = None
+    distance: Optional[Expr] = None
+    for branch in branches:
+        value = reliable_value(branch, _DIGITS, values)
+        if value is None:
+            continue
+        gap = abs_(value - reference)
+        if not isinstance(gap, (Float, Rational)):
+            continue
+        if distance is None or isinstance(gap < distance, BooleanTrue):
+            best, distance = branch, gap
+    return best if best is not None else branches[0]
+
+
+def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve_at: SolveAt,
+                           branches_at: Optional[Callable[[Expr], list[Expr]]] = None) -> Expr:
     """``general``, the general solution of ``equation = 0`` for ``f`` (its
     constants are the symbols not in the equation), with a case for each
     isolated value of the parameters of the equation at which it is
     undefined or not general (see the module documentation); the value
     at a point is ``solve_at`` of the equation with the point
-    substituted, checked, and must carry the same constants.
+    substituted, checked, and must carry the same constants. When
+    ``solve_at`` finds no single solution, ``branches_at`` (if given) gives
+    the explicit branches there, and the one nearest to ``general`` next to
+    the point is taken.
 
     Examples
     ========
@@ -736,6 +776,8 @@ def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve
     def compute(point: Point) -> Optional[Expr]:
         at = _replaced(equation, {s: v for s, v in point.items()})
         value = solve_at(at)
+        if value is None and branches_at is not None:
+            value = _nearest_branch(general, point, branches_at(at), x)
         if value is None:
             return None
         generic = _generic(value)
@@ -970,8 +1012,10 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
                    solve: Callable[[Expr], Sequence[Basic]]) -> Optional[Eq]:
     """The only solution ``Eq(f, rhs)`` of ``equation`` with the cases of
     :func:`general_solution_cases`, the equation at a point solved by
-    ``solve`` (whose only solution must be explicit too); ``None`` when
-    the solutions are not a single explicit one, or nothing changes.
+    ``solve`` (whose only solution must be explicit too); an only implicit
+    solution of a first order equation, ``Eq(F, G)``, becomes ``Eq(relation
+    with cases, 0)`` (:func:`implicit_solution_cases`). ``None`` when the
+    solutions are not a single one, or nothing changes.
 
     >>> from sympy_extras.core import Function, Eq, symbols
     >>> from sympy_extras.functions import exp
@@ -984,10 +1028,130 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
     """
     general = explicit_solution(solutions, f)
     if general is None:
-        return None
+        relation = implicit_relation(solutions, f)
+        if relation is None:
+            return None
+        cased = implicit_solution_cases(relation, as_zero(equation), f, solve)
+        return None if cased == relation else Eq(cased, Integer(0))
+
+    found_at: dict[Expr, Sequence[Basic]] = {}
+
+    def solutions_at(at: Expr) -> Sequence[Basic]:
+        if at not in found_at:
+            found_at[at] = solve(at)
+        return found_at[at]
 
     def solve_at(at: Expr) -> Optional[Expr]:
-        return explicit_solution(solve(at), f)
+        return explicit_solution(solutions_at(at), f)
 
-    value = general_solution_cases(general, as_zero(equation), f, solve_at)
+    def branches_at(at: Expr) -> list[Expr]:
+        # the explicit branches f = g_i of the solution at the point (the
+        # separable y' = y**3/x there has y = +-1/sqrt(...)): the one nearest
+        # to the generic solution is the case
+        branches: list[Expr] = []
+        for solution in solutions_at(at):
+            if not isinstance(solution, Eq) or solution.lhs != f or not isinstance(solution.rhs, Expr) \
+                    or solution.rhs.has(f):
+                return []
+            branches.append(solution.rhs)
+        return branches
+
+    value = general_solution_cases(general, as_zero(equation), f, solve_at, branches_at)
     return None if value == general else Eq(f, value)
+
+
+def implicit_relation(solutions: Sequence[Basic], f: AppliedUndef) -> Optional[Expr]:
+    """``F - G`` of the only solution, when there is one and it is an
+    implicit relation ``Eq(F, G)`` (``f`` in it, not solved for ``f``);
+    ``None`` otherwise.
+
+    >>> from sympy_extras.core import Function, Eq, symbols
+    >>> from sympy_extras.solvers._special_values import implicit_relation
+    >>> x, C1 = symbols('x C1')
+    >>> y = Function('y')(x)
+    >>> implicit_relation([Eq(y**2, C1 + x)], y), implicit_relation([Eq(y, C1 + x)], y)
+    (-C1 - x + y(x)**2, None)
+    """
+    if len(solutions) != 1:
+        return None
+    solution = solutions[0]
+    if not isinstance(solution, Eq) or not isinstance(solution.lhs, Expr) or not isinstance(solution.rhs, Expr):
+        return None
+    if solution.lhs == f and not solution.rhs.has(f):
+        return None
+    relation = solution.lhs - solution.rhs
+    if not relation.has(f) or relation.has(Derivative):
+        return None
+    return relation
+
+
+def implicit_solution_cases(relation: Expr, equation: Expr, f: AppliedUndef,
+                            solve: Callable[[Expr], Sequence[Basic]]) -> Expr:
+    """The implicit general solution ``relation = 0`` of the first order
+    ``equation = 0`` (its constants are the symbols not in the equation)
+    with a case, first, for each isolated value of the parameters of the
+    equation at which the relation is undefined while the equation is
+    defined and of the same order (``log(y)/(2*k + 2) + x - C1`` of
+    ``y' + (2*k + 2)*y = 0`` at ``k = -1``): the equation there is solved
+    by ``solve``, whose only solution, explicit or implicit, or whose
+    explicit branches, must carry the same constants and are checked
+    (:func:`~sympy_extras.solvers.ode.check_ode_solution` proves them);
+    the case is the relation (``y - C1`` for ``f = C1``, the product of
+    the ``f - g_i`` for the branches ``f = g_i``).
+    The relation itself when it has no such point, or at another order.
+
+    >>> from sympy_extras.core import Function, Eq, symbols
+    >>> from sympy_extras.functions import log
+    >>> from sympy_extras.solvers._special_values import implicit_solution_cases
+    >>> x, k, C1 = symbols('x k C1')
+    >>> y = Function('y')(x)
+    >>> implicit_solution_cases(x + log(y)/(k + 1) - C1, y.diff(x) + (k + 1)*y, y, lambda e: [Eq(y, C1)])
+    Piecewise((-C1 + y(x), Eq(k, -1)), (-C1 + x + log(y(x))/(k + 1), True))
+    """
+    from .ode import check_ode_solution
+    x = _variable(f)
+    parameters = _sorted(_symbols(equation) - {x})
+    order = ode_order(equation, f)
+    if not parameters or order != 1:
+        return relation
+    constants = _sorted(_symbols(relation) - _symbols(equation))
+    u = Dummy('y')
+    to_dummy: dict[Basic, Basic] = {f: u}
+    to_function: dict[Basic, Basic] = {u: f}
+    value = _replaced(relation, to_dummy)
+    if value.has(f):
+        return relation
+
+    def defined(point: Point) -> bool:
+        at = _replaced(equation, {s: v for s, v in point.items()})
+        return defined_equation(at, x) and ode_order(at, f) == order
+
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        at = _replaced(equation, {s: v for s, v in point.items()})
+        found = solve(at)
+        if not found:
+            return None
+        # one solution, or the explicit branches f = g_i (the relation
+        # is the product of the f - g_i: y' = x*y**3 has y = +-1/sqrt(...))
+        factors: list[Expr] = []
+        for solution in found:
+            if not isinstance(solution, Eq) or not isinstance(solution.lhs, Expr) or \
+                    not isinstance(solution.rhs, Expr):
+                return None
+            if len(found) > 1 and (solution.lhs != f or solution.rhs.has(f)):
+                return None
+            local = solution.lhs - solution.rhs
+            if not local.has(f) or local.has(Derivative) or local.has(Piecewise):
+                return None
+            if set(_sorted(_symbols(local) - _symbols(at))) != set(constants):
+                return None
+            if check_ode_solution(at, solution, f) is not True:
+                return None
+            factors.append(local)
+        product: Expr = Integer(1)
+        for local in factors:
+            product = product*local
+        return _replaced(product, to_dummy)
+
+    cased = with_special_values(value, parameters, None, at_point, defined)
+    return _replaced(cased, to_function)

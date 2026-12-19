@@ -463,18 +463,40 @@ def _riccati(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     if not solutions:
         return None
     C1 = Symbol('C1')
+    u1 = solutions[0]
     if len(solutions) >= 2:
-        u1, u2 = solutions[0], solutions[1]
-        numerator = u1.diff(x) + C1*u2.diff(x)
-        denominator = a*(u1 + C1*u2)
+        u2 = solutions[1]
     else:
-        # a particular solution only
-        u1 = solutions[0]
-        numerator, denominator = u1.diff(x), a*u1
+        # a particular solution only: the second by reduction of order,
+        # u2 = u1*Integral(W/u1**2) with the Wronskian W = a*exp(Integral(b))
+        # (the particular y = -u1'/(a u1) alone, without a constant, was
+        # returned as the general solution: y = 0 for y' = y**2/x - x*y)
+        u2_found = _second_solution(u1, a, b, x)
+        if u2_found is None:
+            return None
+        u2 = u2_found
+    numerator = u1.diff(x) + C1*u2.diff(x)
+    denominator = a*(u1 + C1*u2)
     value = -numerator/denominator
     if value.is_rational_function(x):
         value = _normal(value)
     return Eq(f, value)
+
+
+def _second_solution(u1: Expr, a: Expr, b: Expr, x: Symbol) -> Optional[Expr]:
+    """A second solution of ``u'' - (a'/a + b) u' + a c u = 0`` from the
+    solution ``u1`` by reduction of order, ``u1*Integral(W/u1**2)`` with
+    the Wronskian ``W = a*exp(Integral(b))``; ``None`` when an integral has
+    no closed form."""
+    from sympy_extras.integrals.indefinite import closed_antiderivative
+    B = closed_antiderivative(b, x) if b != _ZERO else _ZERO
+    if B is None:
+        return None
+    w = _normal(a*exp(B)/u1**2)
+    V = closed_antiderivative(w, x)
+    if V is None or V == _ZERO:
+        return None
+    return u1*V
 
 
 def _prelle_singer(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
@@ -491,7 +513,9 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     equation, else ``None``. With ``special_values``, an explicit
     solution of an equation with parameters gets cases for the isolated
     values of the parameters at which it is undefined or loses its
-    constant (:mod:`sympy_extras.solvers._special_values`).
+    constant, an implicit one ``Eq(F, G)`` becomes ``Eq(F - G with cases,
+    0)`` for the values at which it is undefined
+    (:mod:`sympy_extras.solvers._special_values`).
 
     Examples
     ========
