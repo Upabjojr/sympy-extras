@@ -348,6 +348,10 @@ def polynomialize(formula: Boolean, x: Symbol) -> Optional[Reduction]:
     >>> polynomialize(Eq(sin(x) + cos(x), 1), x)
     Reduction(Eq(-2*_w**2 + 2*_w, 0), _w = tan(x/2))
     """
+    if any(p.has(x) for p in formula.atoms(Piecewise)):
+        # (a pair is the value where its condition holds only: the root of x in Piecewise((sqrt(x), x > -1),
+        # (x, True)) < 1, x = _y**2, lost the solutions x <= -1; the cases are solved one by one)
+        return None
     rewritten = _map_atoms(formula, lambda a: _relation(a.rel_op, _rewrite(a.lhs, x), _rewrite(a.rhs, x)))
     kernels: list[Expr] = []
     for atom in _atoms(rewritten):

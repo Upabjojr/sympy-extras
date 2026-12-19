@@ -1304,17 +1304,72 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
             # not SymPy's: the Fourier series of the Bernoulli polynomials, sum(sin(k)/k) = (pi - 1)/2
             from .fouriersums import fourier_series_sum
             newf = fourier_series_sum(f, i, a)
+        if newf is not None and len(s.limits) == 1 and isinstance(b, Infinity) and not isinstance(newf, Piecewise) \
+                and newf.has(Infinity, NegativeInfinity) and newf.free_symbols - {i}:
+            # (a divergent sum whose infinity vanishes with its factor: oo*(a + b + 3) for (a + b + 3)/k, nan
+            # at a + b = -3, where the sum is 0)
+            converging = _where_converging(sum_(f, (i, a, b)), f, (i, a, b), special_values, newf)
+            if converging is not None:
+                return converging
         if newf is None:
             if f == s.function:
                 zeta_function = _eval_zeta_function(s, f, (i, a, b))
                 if zeta_function is not None:
                     return zeta_function
+                if len(s.limits) == 1:
+                    converging = _where_converging(s, f, (i, a, b), special_values)
+                    if converging is not None:
+                        return converging
                 return s
-            return sum_(f, *s.limits[n:])
+            left = sum_(f, *s.limits[n:])
+            if n == len(s.limits) - 1 and isinstance(left, Sum):
+                converging = _where_converging(left, f, (i, a, b), special_values)
+                if converging is not None:
+                    return converging
+            return left
         f = newf
     if deep and not isinstance(f, Piecewise):
         return f.doit()
     return f
+
+
+def _where_converging(s: Expr, f: Expr, limits: Limits, special_values: bool,
+                      otherwise: Optional[Expr] = None) -> Optional[Expr]:
+    """The sum ``s`` (unevaluated) of ``f``, a rational function of the index, to
+    infinity, which does not converge for the generic values of its
+    parameters, with a case for each set of values of one or two of them
+    at which it does (:mod:`~sympy_extras.concrete._common_zeros`): the
+    sum of ``(a*k + b)/(k*(k + 1))`` from 1, which was left unevaluated,
+    is ``b`` at ``a = 0``, that of ``((a - b)*k + 1)/(k**2 + 1)`` is
+    ``(pi*coth(pi) - 1)/2`` on ``a = b``; the last case is ``otherwise``
+    (the closed form with an infinity, ``oo*(a + b + 3)`` for ``(a + b +
+    3)/k``, ``nan`` where the sum is 0) when it is given, ``s`` otherwise.
+    ``None`` when there are none."""
+    from sympy_extras.core.logic import and_
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from ._common_zeros import common_zeros, sum_convergence_conditions
+    i, a, b = limits
+    if not isinstance(b, Infinity) or _infinite_part(a):
+        return None
+    parameters = sorted((p for p in f.free_symbols - {i} - a.free_symbols if isinstance(p, Symbol)),
+                        key=lambda p: p.name)
+    if not parameters or len(parameters) > 2:
+        return None
+    conditions = sum_convergence_conditions(f, i, parameters)
+    if conditions is None:
+        return None
+    pairs: list[tuple[Expr, Boolean]] = []
+    for condition, rule in common_zeros(conditions, parameters):
+        at = _e(f._xreplace_evaluated({p: v for p, v in rule.items()}))
+        value = summation(at, (i, a, b), special_values=special_values)
+        branches = [(pair.expr, and_(condition, pair.cond)) for pair in value.args] \
+            if isinstance(value, Piecewise) else [(value, condition)]
+        for expr, where in branches:
+            if not expr.has(Sum) and not expr.has(NaN, ComplexInfinity, Infinity, NegativeInfinity):
+                pairs.append((expr, where))
+    if not pairs:
+        return None
+    return piecewise(*pairs, (s if otherwise is None else otherwise, true))
 
 
 def summation(f: ExprLike, *limits: LimitLike, special_values: bool = True) -> Expr:

@@ -24,10 +24,11 @@ The mechanism is independent of the problem (:func:`with_special_values`):
    gives ``a = b``, a hyperplane), the real roots of a polynomial in one
    parameter (explicit ones: of degree two, or rational), the finite
    real solution sets of a transcendental factor in one parameter
-   (``log(y)`` gives ``y = 1``, ``exp(k) - 1`` gives ``k = 0``). A factor
-   whose zeros are not of this form (``a*b - 1``, ``a**2 + b**2`` over
-   the reals, which vanishes at one point only, ``sin(a)``, zero at
-   infinitely many points) gives none: those values are not listed,
+   (``log(y)`` gives ``y = 1``, ``exp(k) - 1`` gives ``k = 0``), a
+   definite form in several parameters (``a**2 + b**2``, zero over the
+   reals where they all are 0) the point ``a = b = 0``. A factor
+   whose zeros are not of this form (``a**2 + b**2 - 1``, ``sin(a)``,
+   zero at infinitely many points) gives none: those values are not listed,
    except the zeros of a periodic factor inside the bounded interval of
    the parameter which the condition of the branch or the assumptions
    state (``sin(pi*a)`` in ``pi*a/sin(pi*a)`` for ``-1 < a < 1``: ``a =
@@ -136,7 +137,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import count_ops, expand
 from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import Integer, NegativeInfinity, nan, oo, zoo
+from sympy_extras.core.numbers import Integer, NegativeInfinity, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.evalf import to_float
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
@@ -613,7 +614,7 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
                 if max(coefficients, default=0) == 1 and (not constant or not _symbols(coefficients[1])):
                     return [{p: _expr(-coefficients.get(0, Integer(0)) / coefficients[1])}]
         if len(symbols) != 1:
-            return []
+            return [{p: Integer(0) for p in symbols}] if _definite_form(g, symbols) else []
         p, coefficients = polynomials[0]
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if seconds is not None and seconds <= 0:
@@ -641,6 +642,38 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             if inside:
                 return [{p: v} for v in inside]
     return []
+
+
+def _definite_form(g: Expr, symbols: list[Symbol]) -> bool:
+    """Whether ``g``, a polynomial in two or more parameters, is a sum of
+    terms with numerical coefficients of one sign and even powers of every
+    parameter, a pure power of each among them, without a constant term
+    (``a**2 + b**2``, ``-a**2 - a**2*b**2 - b**4``): over the reals it
+    vanishes where all its parameters are 0 only, an isolated point (the sum of ``1/(k*(k + a**2 + b**2))`` had no
+    case at ``a = b = 0``, where it is ``pi**2/6``)."""
+    terms = Add.make_args(expand(g))
+    signs: set[bool] = set()
+    if not terms:
+        return False
+    pure: set[Symbol] = set()
+    for t in terms:
+        rest = t
+        powers: list[Symbol] = []
+        for s in symbols:
+            c, k = rest.as_coeff_exponent(s)
+            if c.has(s) or not isinstance(k, Integer) or k.p < 0 or k.p % 2:
+                return False
+            if k.p:
+                powers.append(s)
+            rest = c
+        if len(powers) == 1:
+            pure.add(powers[0])
+        if rest == t or not isinstance(rest, Rational):
+            # (a constant term, or a coefficient which is not a number)
+            return False
+        signs.add(rest.is_positive is True)
+    # (a pure power of each parameter: a**2*b**2 + b**4 is zero on the line b = 0)
+    return len(signs) == 1 and pure == set(symbols)
 
 
 def _operations(e: Expr) -> int:

@@ -166,9 +166,14 @@ def _cancelled_denominators(e: Expr, denominator: Expr) -> list[Expr]:
     from sympy_extras.polys.polytools import cancel
     from sympy_extras.polys.polyerrors import PolynomialError
     found: list[Expr] = []
+    free = e.free_symbols
     for p in e.atoms(Pow):
         if not (isinstance(p, Pow) and p.base.free_symbols and p.exp.is_integer is True
                 and p.exp.is_negative is True):
+            continue
+        if not p.base.free_symbols <= free:
+            # (a power under a sum or an integral, in its bound variable: x - k in Sum(1/(x - k), (k, 1, 3))
+            # > 0 was cleared as Ne(x - k, 0) beside the relation, again and again, without end)
             continue
         base = p.base
         symbols = sorted(base.free_symbols, key=lambda s: s.name)

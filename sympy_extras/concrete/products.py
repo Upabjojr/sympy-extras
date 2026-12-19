@@ -33,7 +33,7 @@ from typing import Optional
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.logic import Boolean, true
+from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow
@@ -338,38 +338,40 @@ def _integer_roots(polynomial: Expr, k: Symbol) -> list[Integer]:
 
 def _isolated_points(term: Expr, k: Symbol, m: Expr, conditions: list[Expr]) -> Optional[Expr]:
     """The product of ``term`` from ``m`` to infinity, which does not
-    converge or has an undefined factor for the generic value of its one
-    parameter, at the isolated values where the ``conditions`` (the
-    numerators of expressions which vanish there: the conditions of
-    convergence, the numerator at a pole) hold, as ``Piecewise`` cases
-    before the unevaluated product; ``None`` when there are none."""
-    from sympy_extras.core.relational import eq
-    from sympy_extras.functions.elementary.piecewise import piecewise
-    from sympy_extras.polys.polyroots import roots
-    from sympy_extras.polys.polytools import gcd
+    converge or has an undefined factor for the generic values of its
+    parameters, at the real points where the ``conditions`` (expressions
+    whose numerators vanish there: the conditions of convergence, the
+    numerator at a pole) hold, as ``Piecewise`` cases before the
+    unevaluated product (:func:`~sympy_extras.concrete._common_zeros.common_zeros`:
+    isolated values of one parameter, and for two parameters the points
+    and the curves, ``Eq(a + b, 1)`` for ``(k + a)*(k + b)/(k*(k + 1))``,
+    which had none); ``None`` when there are none."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    from ._common_zeros import common_zeros
     parameters = sorted((s for s in term.free_symbols - {k} - m.free_symbols if isinstance(s, Symbol)),
                         key=lambda s: s.name)
-    if len(parameters) != 1:
+    if not parameters or len(parameters) > 2:
         return None
-    a = parameters[0]
-    common: Expr = Integer(0)
-    for c in conditions:
-        numerator = c.as_numer_denom()[0]
-        if numerator.is_polynomial(a) is not True:
-            return None
-        common = gcd(common, numerator, a)
-    if not common.has(a):
-        return None
-    found = roots(common, a)
-    assert isinstance(found, dict)
     pairs: list[tuple[Expr, Boolean]] = []
-    for r in sorted(found, key=str)[:_MAX_POINTS]:
-        if r.free_symbols:
+    for condition, rule in common_zeros(conditions, parameters)[:_MAX_POINTS]:
+        at = _e(term._xreplace_evaluated({p: v for p, v in rule.items()}))
+        value: Optional[Expr] = ONE if at == ONE else None
+        if at.has(k):
+            # (with the special values of the parameters left: the product of (k**2 + a*k + b)/(k**2 + 1) at
+            # a = 0, sin(pi*sqrt(-b))/(sqrt(-b)*sinh(pi)), at b = 0 too)
+            inner = product_(at, (k, m, oo))
+            value = product_doit(inner, deep=False) if isinstance(inner, Product) else inner
+            if isinstance(value, Product):
+                value = None
+        if value is None or value.has(NaN, ComplexInfinity):
             continue
-        at = _e(term._xreplace_evaluated({a: r}))
-        value = infinite_rational_product(at, k, m) if at.has(k) else (ONE if at == ONE else None)
-        if value is not None and not value.has(NaN, ComplexInfinity):
-            pairs.append((value, eq(a, r)))
+        if isinstance(value, Piecewise):
+            # (the cases of the product on the curve, with the condition of the curve)
+            for pair in value.args:
+                if not isinstance(pair.expr, Product):
+                    pairs.append((pair.expr, and_(condition, pair.cond)))
+        else:
+            pairs.append((value, condition))
     if not pairs:
         return None
     return piecewise(*pairs, (product_(term, (k, m, oo)), true))
@@ -455,6 +457,7 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
     product kept where no method works; with ``special_values`` a case for
     the isolated values of the parameters at which the closed form is
     undefined (:func:`with_product_special_values`)."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise
     from sympy_extras.simplify.powsimp import powsimp
     from .summations import _dummy_with_inherited_properties
     reps: dict[Basic, Basic] = {}
@@ -480,7 +483,9 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
         if special_values:
             g = with_product_special_values(g, f, (i, a, b))
         f = g
-    if deep:
+    if deep and not isinstance(f, Piecewise):
+        # (a Piecewise with the unevaluated product as its last case: Product((k**2 + a*k)/(k**2 + 1), (k, 1,
+        # oo)).doit() evaluated it again and again, a Piecewise nested 200 deep)
         return f.doit()
     return powsimp(f)
 
