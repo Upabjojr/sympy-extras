@@ -841,6 +841,14 @@ class LerchPhi(DefinedFunction):
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         try:
+            z, s, a = values
+            if z == -1 and s.imag == 0 and s.real >= 1 and s.real == int(s.real):
+                # (the alternating series by the Hurwitz zeta function, by the digamma function for s = 1:
+                # the same values, a hundred times faster than mpmath's lerchphi, which made the checks of the
+                # sums with (-1)**k take minutes)
+                if s.real == 1:
+                    return mpmath.mpc((mpmath.digamma((a + 1)/2) - mpmath.digamma(a/2))/2)
+                return mpmath.mpc((mpmath.zeta(s, a/2) - mpmath.zeta(s, (a + 1)/2))/mpmath.mpf(2)**int(s.real))
             return mpmath.mpc(mpmath.lerchphi(*values))
         except (ValueError, ZeroDivisionError):
             return None

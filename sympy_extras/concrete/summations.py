@@ -192,23 +192,65 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return eval_sum_direct(f, (i, a, b))
     if isinstance(f, Piecewise):
         return None
-    value = eval_sum_symbolic(f.expand(), (i, a, b))
+    value = _summed_whole(f, (i, a, b))
+    if value is None:
+        value = eval_sum_symbolic(f.expand(), (i, a, b))
     if value is not None:
         from ._sum_checks import (joined_cases, with_cases_at_joint_points, with_cases_at_the_ends, with_cases_at_zero_powers,
-                                  with_cases_below_a_bound, with_point_cases, with_pole_cases, with_range_condition)
+                                  with_cases_below_a_bound, with_cases_on_reversed_ranges, with_point_cases,
+                                  with_pole_cases, with_range_condition)
         # (the sum of z**k*(k + 1)*binomial(n, k) from 2 was the sum of two Piecewise, without a case at z = 0)
         value = joined_cases(_merge_point_cases(value), f, i, a, b)
         value = with_range_condition(with_cases_below_a_bound(value, f, i, a, b), f, i, a, b)
         value = with_pole_cases(value, f, i, a, b, special_values)
         value = with_point_cases(value, f, i, a, b, special_values)
         if special_values:
-            value = with_cases_at_joint_points(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
+            value = with_cases_on_reversed_ranges(with_cases_at_zero_powers(value, f, i, a, b), f, i, a, b)
+            value = with_cases_at_joint_points(value, f, i, a, b)
         value = _without_undefined_branches(with_cases_at_the_ends(value, f, i, a, b), f, (i, a, b))
         # (a pole in the range whatever the parameters: not evaluated)
         return None if value == sum_(f, (i, a, b)) else value
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+def _summed_whole(f: Expr, limits: Limits) -> Optional[Expr]:
+    """The sum of ``f`` before it is expanded into its terms: two terms
+    which telescope, a hypergeometric term with factorials, binomials,
+    gamma functions or a sign ``(-1)**k`` by Gosper's algorithm (over a
+    finite range); ``None`` otherwise. Not SymPy's: the expanded terms
+    are summed one by one, each as a hypergeometric series, and the sum of
+    ``-k*rf(a, k)/k! + (k + 1)*rf(a, k + 1)/(k + 1)!`` from 0 to ``n``
+    took minutes, that of ``(-1)**k*(2*k + a + 1)/((k + a)*(k + a +
+    1))`` 90 seconds."""
+    i, a, b = limits
+    if isinstance(f, Add) and len(f.args) == 2:
+        L, R = _two_terms(f)
+        telescoped = telescopic(L, R, limits)
+        if telescoped is not None:
+            return telescoped
+    if _infinite_part(a) or _infinite_part(b) or not _combinatorial_or_alternating(f, i) \
+            or f.is_hypergeometric(i) is not True:
+        return None
+    return _gosper_sum(f, f, limits)
+
+
+def _combinatorial_or_alternating(f: Expr, i: Symbol) -> bool:
+    """Whether ``f`` has a factorial, binomial, rising or falling
+    factorial or gamma function of ``i``, or a power of a negative number
+    with ``i`` in the exponent and a denominator with ``i``."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, FallingFactorial, RisingFactorial
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    for node in preorder_traversal(f):
+        if isinstance(node, (Binomial, Factorial, FallingFactorial, RisingFactorial, Gamma)) and node.has(i):
+            return True
+        if isinstance(node, Pow) and _e(node.args[1]).has(i) and _e(node.args[0]).is_negative is True:
+            # (a rational function times the sign: a power alone, (-1)**(2*k), is a geometric sum)
+            return f.as_numer_denom()[1].has(i)
+    return False
 
 
 def _without_undefined_branches(value: Expr, f: Expr, limits: Limits) -> Expr:
@@ -296,16 +338,13 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
     """A sum by the symbolic methods: linearity, telescoping, powers of
     the index, geometric sums, Gosper's algorithm, the hypergeometric and
     residue methods, the factored summand."""
-    from sympy_extras.core.relational import Eq, eq
-    from sympy_extras.core.sorting import ordered
+    from sympy_extras.core.relational import eq
     from sympy_extras.functions.combinatorial.numbers import bernoulli, harmonic
     from sympy_extras.functions.elementary.piecewise import piecewise
     from sympy_extras.polys.partfrac import apart
     from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
     from sympy_extras.polys.polytools import factor
-    from sympy_extras.polys.rationaltools import together
     from sympy_extras.simplify.powsimp import powsimp
-    from sympy_extras.simplify.radsimp import denom
     f_orig = f
     i, a, b = limits
     if not f.has(i):
@@ -383,34 +422,9 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
                 r = p * (q**a - q**(b + 1)) / (1 - q)
                 l_ = p * (b - a + 1)
                 return piecewise((l_, eq(q, ONE)), (r, True))
-        from .gosper import gosper_definite, gosper_term
-        certificate = gosper_term(f, i)
-        gr = gosper_definite(f, certificate, (i, a, b)) if certificate is not None else None
-        cases = _certificate_cases(f_orig, certificate, gr, limits) if certificate is not None and gr is not None \
-            else []
-        if isinstance(gr, (Mul, Add)):
-            non_limit = gr.free_symbols - (a.free_symbols | b.free_symbols)
-            den = denom(together(gr))
-            den_sym = non_limit & den.free_symbols
-            args: list[tuple[Expr, Boolean]] = []
-            for v in ordered(list(den_sym)):
-                assert isinstance(v, Symbol)
-                try:
-                    sols = _solve(den, v)
-                except NotImplementedError:
-                    continue
-                # (not SymPy's, which takes the first solution only: k*binomial(a, k)/binomial(n, k) summed from 1
-                # to n has the denominator (a - n - 2)*(a - n - 1), and the value was nan on a = n + 2)
-                for sol in sols:
-                    inner = sum_(_e(f_orig.subs(v, sol)), limits)
-                    at = sum_doit(inner) if isinstance(inner, Sum) else inner
-                    if not at.has(NaN, ComplexInfinity):  # (not SymPy's: a term 1/0 at the point)
-                        args.append((at, Eq(v, sol)))
-                break
-            args.append((gr, true))
-            return piecewise(*(cases + args))
-        if gr is not None and not isinstance(gr, NaN):
-            return piecewise(*(cases + [(gr, true)])) if cases else gr
+        gosper = _gosper_sum(f, f_orig, limits)
+        if gosper is not None:
+            return gosper
     h = eval_sum_hyper(f_orig, (i, a, b))
     if h is not None:
         return h
@@ -420,6 +434,48 @@ def eval_sum_symbolic(f: Expr, limits: Limits) -> Optional[Expr]:
     factored = factor(f_orig)
     if factored != f_orig:
         return eval_sum_symbolic(factored, (i, a, b))
+    return None
+
+
+def _gosper_sum(f: Expr, f_orig: Expr, limits: Limits) -> Optional[Expr]:
+    """The sum of ``f`` (the summand ``f_orig`` before its partial
+    fractions) by Gosper's algorithm, with the cases of the poles of the
+    certificate and of the denominator of the value in the parameters;
+    ``None`` when ``f`` is not Gosper-summable."""
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.core.sorting import ordered
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import denom
+    from .gosper import gosper_definite, gosper_term
+    i, a, b = limits
+    certificate = gosper_term(f, i)
+    gr = gosper_definite(f, certificate, (i, a, b)) if certificate is not None else None
+    cases = _certificate_cases(f_orig, certificate, gr, limits) if certificate is not None and gr is not None \
+        else []
+    if isinstance(gr, (Mul, Add)):
+        non_limit = gr.free_symbols - (a.free_symbols | b.free_symbols)
+        den = denom(together(gr))
+        den_sym = non_limit & den.free_symbols
+        args: list[tuple[Expr, Boolean]] = []
+        for v in ordered(list(den_sym)):
+            assert isinstance(v, Symbol)
+            try:
+                sols = _solve(den, v)
+            except NotImplementedError:
+                continue
+            # (not SymPy's, which takes the first solution only: k*binomial(a, k)/binomial(n, k) summed from 1
+            # to n has the denominator (a - n - 2)*(a - n - 1), and the value was nan on a = n + 2)
+            for sol in sols:
+                inner = sum_(_e(f_orig.subs(v, sol)), limits)
+                at = sum_doit(inner) if isinstance(inner, Sum) else inner
+                if not at.has(NaN, ComplexInfinity):  # (not SymPy's: a term 1/0 at the point)
+                    args.append((at, Eq(v, sol)))
+            break
+        args.append((gr, true))
+        return piecewise(*(cases + args))
+    if gr is not None and not isinstance(gr, NaN):
+        return piecewise(*(cases + [(gr, true)])) if cases else gr
     return None
 
 
@@ -560,6 +616,10 @@ def _without_moduli_in_denominators(c: Boolean) -> Boolean:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:_eval_sum_hyper
+#: the terms 0 at the start of a series looked at before its term is simplified
+_LEADING_ZEROS = 64
+
+
 def _eval_sum_hyper(f: Expr, i: Symbol, a: Expr) -> Optional[tuple[Expr, Condition]]:
     """The sum of ``f`` from ``a`` to ``oo`` as a hypergeometric function
     expanded, with its condition of convergence; ``None`` when ``f`` is not
@@ -575,9 +635,16 @@ def _eval_sum_hyper(f: Expr, i: Symbol, a: Expr) -> Optional[tuple[Expr, Conditi
     if a != 0:
         return _eval_sum_hyper(_e(f.subs(i, i + a)), i, ZERO)
     if _e(f.subs(i, ZERO)) == 0:
+        # not SymPy's, which shifts by one and simplifies the term at each
+        # step: the first term which is not 0 is looked for at the integers
+        # (a term 0 at every one of them, rf(0, k), made the recursion run
+        # for minutes)
+        for first in range(1, _LEADING_ZEROS + 1):
+            if _e(f.subs(i, Integer(first))) != 0:
+                return _eval_sum_hyper(_e(f.subs(i, i + first)), i, ZERO)
         if simplify(_e(f.subs(i, Dummy('i', integer=True, positive=True)))) == 0:
             return ZERO, True
-        return _eval_sum_hyper(_e(f.subs(i, i + 1)), i, ZERO)
+        return None
     hs = hypersimp(f, i)
     if hs is None:
         return None

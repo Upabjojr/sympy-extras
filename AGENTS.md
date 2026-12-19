@@ -288,7 +288,8 @@ sympy_extras/
                              the equations by linsolve, assumptions.solve, solve_equation and solve_system)
         products.py          product, product_doit, eval_product: SymPy's Product.doit, with_product_special_values: the
                              cases of the isolated values of the parameters (native, PORTED FROM SYMPY; the
-                             polynomials over EX by ex_roots)
+                             polynomials over EX by ex_roots); infinite_rational_product: products of rational terms to infinity as
+                             quotients of gamma functions of the roots (original)
         tests/
     integrals/               definite integration extending sympy.integrals (exports nothing: import the modules)
         mellin.py            Mellin transforms as gamma quotients (GammaQuotient), the table of kernels, the matching of

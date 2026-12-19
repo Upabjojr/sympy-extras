@@ -158,3 +158,24 @@ def test_lerchphi_of_order_one_at_roots_of_unity() -> None:
             found = numeric_value(expanded.subs(shift, point), 60)
             assert found is not None, expanded
             assert abs(complex(found) - complex(mpmath.lerchphi(at, 1, mpmath.mpf(point.p) / point.q))) < 1e-12
+
+
+def test_numerical_lerchphi_of_the_alternating_series() -> None:
+    # lerchphi(-1, s, a), s a positive integer, by the digamma and Hurwitz zeta functions: mpmath's lerchphi took 50 to
+    # 140 ms a value, and the checks of sums with (-1)**k (which evaluate it often) minutes; the values are the same
+    import mpmath
+    from sympy_extras._timeout import clock
+    from sympy_extras.functions.special.zeta_functions import LerchPhi
+    from sympy_extras.settings import settings
+    with mpmath.workdps(40):
+        node = LerchPhi(Integer(-1), Integer(1), x)
+        for order in (1, 2, 3):
+            for a in (mpmath.mpf(1)/3 + 5, mpmath.mpf(-7)/2, mpmath.mpc(2, -3), mpmath.mpc(-5.25, 0.5)):
+                values = [mpmath.mpc(-1), mpmath.mpc(order), mpmath.mpc(a)]
+                found = node.numeric(values)
+                assert found is not None
+                assert abs(found - mpmath.lerchphi(-1, order, a)) < mpmath.mpf(10)**-35*max(1, abs(found))
+        start = clock()
+        for j in range(300):
+            node.numeric([mpmath.mpc(-1), mpmath.mpc(1), mpmath.mpf(j)/7 + 1])
+        assert clock() - start < 2*settings.time_scale

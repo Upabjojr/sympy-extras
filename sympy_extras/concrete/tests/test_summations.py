@@ -8,6 +8,7 @@ from sympy_extras.concrete.summations import summation
 from sympy_extras.interop import to_sympy
 from sympy_extras.interop import expr_from_sympy, from_sympy
 from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.expr import Expr
 
 i = sympy.Symbol('i', integer=True)
 k = sympy.Symbol('k', integer=True)
@@ -654,3 +655,77 @@ def test_empty_sum_whose_term_has_a_pole_at_a_parameter_value() -> None:
         found = summation(term, (kk, Integer(-1), nn))
         for at in (found.subs(a, Integer(0)).subs(nn, Integer(-2)), found.subs(nn, Integer(-2)).subs(a, Integer(0))):
             assert not at.has(NaN, ComplexInfinity) and at.doit() == 0, (term, at)
+
+
+def _direct_sum(term: Expr, kk: Symbol, low: int, last: int) -> Expr:
+    """The sum of ``term`` from ``low`` to ``last`` term by term, Karr's convention below the empty range."""
+    from sympy_extras.core import Integer, add
+    if last >= low - 1:
+        return add(*[term.subs(kk, Integer(j)) for j in range(low, last + 1)])
+    return -add(*[term.subs(kk, Integer(j)) for j in range(last + 1, low)])
+
+
+def test_telescoping_sums_with_rising_factorials_and_signs_are_fast() -> None:
+    # the bug: the sum of -k*rf(a, k)/k! + (k + 1)*rf(a, k + 1)/(k + 1)! from 0 to n took minutes (its expanded terms
+    # summed one by one as hypergeometric series, the leading zeros of rf(0, k) shifted one at a time with combsimp),
+    # those of (-1)**k*(2*k + 2*a + 1)/((k + a)*(k + a + 1)) (which telescopes) and of (-1)**k*(2*k + a + 1)/((k + a)*
+    # (k + a + 1)) (which does not: lerchphi(-1, 1, x) evaluated by mpmath's lerchphi in the checks) 20 to 90 seconds
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import ComplexInfinity, Integer, NaN, Rational
+    from sympy_extras.functions import factorial as factorial_, rf
+    from sympy_extras.settings import settings
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    terms = [-kk*rf(a, kk)/factorial_(kk) + (kk + 1)*rf(a, kk + 1)/factorial_(kk + 1),
+             (-1)**kk*(2*kk + 2*a + 1)/((kk + a)*(kk + a + 1)),
+             (-1)**kk*(2*kk + a + 1)/((kk + a)*(kk + a + 1)),
+             (-1)**(kk + 1)/(kk + 1 + a) - (-1)**kk/(kk + a)]
+    for term in terms:
+        start = clock()
+        found = summation(term, (kk, Integer(0), nn))
+        assert clock() - start < 20*settings.time_scale, term
+        for value in (Rational(1, 3), Rational(-7, 2)):
+            at_a = term.subs(a, value)
+            for last in range(-4, 6):
+                direct = _direct_sum(at_a, kk, 0, last)
+                at = found.subs(a, value).subs(nn, Integer(last)).doit()
+                if direct.has(NaN, ComplexInfinity):
+                    continue
+                difference = reliable_complex(at - direct, 25)
+                assert difference is not None and abs(difference) < 1e-15, (term, value, last, at, direct)
+
+
+def test_hypergeometric_series_whose_term_vanishes_at_every_integer() -> None:
+    # the bug: _eval_sum_hyper shifted the term -k*rf(0, k)/k! (0 at every integer, which simplify does not see)
+    # by one and simplified it again, without end
+    from sympy_extras._timeout import clock
+    from sympy_extras.concrete.summations import _eval_sum_hyper
+    from sympy_extras.core import Integer
+    from sympy_extras.functions import factorial as factorial_, rf
+    from sympy_extras.settings import settings
+    kk = Symbol('k', integer=True)
+    start = clock()
+    found = _eval_sum_hyper(-kk*rf(Integer(0), kk)/factorial_(kk), kk, Integer(0))
+    assert clock() - start < 20*settings.time_scale
+    assert found is None or found[0] == 0
+
+
+def test_sum_at_a_zero_base_over_the_reversed_half_line() -> None:
+    # the bug: the sum of -5/(2*a**k) from 1 to n - 1 had the value 5/2 at a = 0 for n = 0, ..., -3 only (cases at
+    # single points) and was nan for n <= -4, where by Karr's convention it is -(-5/2*0**0) = 5/2: the terms of the
+    # reversed range k = n, ..., 0 are 0**(-k), defined
+    from fractions import Fraction
+    from sympy_extras.core import ComplexInfinity, Integer, NaN, Rational
+    kk, nn, a = Symbol('k', integer=True), Symbol('n', integer=True), Symbol('a')
+    term = -Rational(5, 2)/a**kk
+    found = summation(term, (kk, Integer(1), nn - 1))
+    for last in range(-12, 2):
+        direct = Integer(0) if last == 1 else Rational(5, 2)
+        at = found.subs(a, Integer(0)).subs(nn, Integer(last))
+        assert at == direct, (last, at)
+    # (the direct sums of the reversed ranges: the term at a = 0 is 0 for k < 0 and -5/2 at k = 0)
+    for last in range(-6, 1):
+        reflected = -sum((Fraction(-5, 2) if j == 0 else Fraction(0)) for j in range(last, 1))
+        assert found.subs(a, Integer(0)).subs(nn, Integer(last)) == Rational(reflected.numerator, reflected.denominator)
+    # at a = 0 and n >= 2 the term 1/0 is summed: no value
+    assert found.subs(a, Integer(0)).subs(nn, Integer(3)).has(NaN, ComplexInfinity)

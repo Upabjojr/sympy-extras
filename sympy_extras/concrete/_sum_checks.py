@@ -1202,6 +1202,93 @@ def with_cases_at_zero_powers(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr)
     return piecewise(*cases, *branches) if cases else value
 
 
+def with_cases_on_reversed_ranges(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` (an
+    integer) to ``b`` (linear in one symbol), with a case for the value of
+    a parameter at which the base of a power ``base**(c*i + d)`` of ``f``
+    vanishes, over the whole half-line of the symbol of ``b`` where the
+    range is reversed (``b < a - 1``): by Karr's convention the sum is
+    ``-(f(b + 1) + ... + f(a - 1))`` there, whose powers of ``0`` are
+    defined when the summed ones are not. The case is given when that sum
+    is found (:func:`sum_of_zero_powers`, the index reflected), agrees
+    with the terms added up at a few values of the limit, and ``value``
+    is not that number six terms below the empty range.
+
+    The sum of ``-5/(2*a**k)`` from 1 to ``n - 1`` has a pole at ``a = 0``
+    for every ``n >= 2``, and is ``-(-5/2*0**0) = 5/2`` there for every
+    ``n <= 0``: the cases at isolated values of ``n`` stopped at ``n =
+    -3``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Rational, symbols
+    >>> from sympy_extras.concrete.summations import summation
+    >>> k, n = symbols('k n', integer=True)
+    >>> a = symbols('a')
+    >>> summation(-Rational(5, 2)/a**k, (k, 1, n - 1)).args[0]
+    (5/2, Eq(a, 0) & (n < 1))
+    """
+    from sympy_extras._timeout import attempt
+    from sympy_extras.concrete.summations import _allowed_value
+    from sympy_extras.core.relational import eq, lt
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if not isinstance(low, Integer) or _infinite(high):
+        return value
+    excluded = high.free_symbols | {i}
+    parameters = sorted((s for s in f.free_symbols - excluded if isinstance(s, Symbol)), key=lambda s: s.name)
+    if not parameters:
+        return value
+    farthest = _last_of_the_sum(low, high, -6)
+    if farthest is None:
+        return value
+    reflected = as_expr(f._xreplace_evaluated({i: -i}))
+    reversed_range = lt(high, low - 1)
+    cases: list[tuple[Expr, Boolean]] = []
+    points: list[dict[Basic, Basic]] = []
+    for power in sorted((p for p in preorder_traversal(f) if isinstance(p, Pow) and p.exp.has(i)), key=str):
+        symbols = [s for s in parameters if s in power.base.free_symbols]
+        if len(symbols) != 1 or power.base.free_symbols - {symbols[0]}:
+            continue
+        p = symbols[0]
+        slope = power.base.diff(p)
+        if not isinstance(slope, Rational) or slope == 0:
+            continue
+        zero = (p - power.base/slope).expand()
+        rule: dict[Basic, Basic] = {p: zero}
+        if not isinstance(zero, Rational) or not _allowed_value(p, zero) or rule in points:
+            continue
+        points.append(rule)
+        term = as_expr(reflected._xreplace_evaluated(rule))
+        if not zero_powers(term, i):
+            continue
+        found = attempt(lambda: sum_of_zero_powers(term, i, 1 - low, -high - 1), _POINT_SECONDS, native=True)
+        if found is None or found.has(NaN, ComplexInfinity) or found.has(i):
+            continue
+        reversed_value = -found
+        at_farthest: dict[Basic, Basic] = {**rule, farthest[0]: farthest[1]}
+        before = as_expr(value._xreplace_evaluated(at_farthest))
+        if not before.has(NaN, ComplexInfinity) and (before - as_expr(reversed_value._xreplace_evaluated(at_farthest))).expand() == 0:
+            continue
+        agrees = True
+        for terms in (-1, -2, -4, -6):
+            end = _last_of_the_sum(low, high, terms)
+            if end is None:
+                agrees = False
+                break
+            direct = _sum_at(f, i, low, high, {**rule, end[0]: end[1]})
+            if direct is None or (direct - as_expr(reversed_value._xreplace_evaluated({end[0]: end[1]}))).expand() != 0:
+                agrees = False
+                break
+        if agrees:
+            cases.append((reversed_value, and_(eq(p, zero), reversed_range)))
+    if not cases:
+        return value
+    branches = [(pair.expr, pair.cond) for pair in value.args] if isinstance(value, Piecewise) else [(value, and_())]
+    return piecewise(*cases, *branches)
+
+
 #: the numbers of terms of the ranges at which the closed forms are compared with the sums at the joint points
 _JOINT_TERMS = (0, 1, 2, 3, 4, 5, -1, -2, -3, -4)
 #: the values around 0 of the arguments of the gamma functions at which the joint points are looked for

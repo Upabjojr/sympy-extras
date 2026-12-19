@@ -33,14 +33,16 @@ from typing import Optional
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import Integer, NaN
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, oo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Symbol
 
 from .expr_with_limits import LimitLike, Limits, Product, product_
+from .gosper import _UPoly
 
-__all__ = ['product', 'product_doit', 'eval_product', 'with_product_special_values']
+__all__ = ['product', 'product_doit', 'eval_product', 'with_product_special_values', 'infinite_rational_product']
 
 ONE = Integer(1)
 
@@ -79,6 +81,12 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
         if (term - 1).is_zero is True:
             return ONE
         return term**(n - a + 1)
+    if isinstance(n, Infinity) and not isinstance(a, NegativeInfinity):
+        if _is_rational_in(term, k):
+            return infinite_rational_product(term, k, a)
+    if isinstance(a, NegativeInfinity) and not isinstance(n, Infinity):
+        if _is_rational_in(term, k):
+            return infinite_rational_product(_e(term._xreplace_evaluated({k: -k})), k, -n)
     if a == n:
         return _e(term.subs(k, a))
     if term.has(KroneckerDeltaNode):
@@ -169,7 +177,6 @@ def _eval_polynomial_ex(term: Expr, limits: Limits) -> Optional[Expr]:
     would not end) or only some of them are."""
     from sympy_extras.functions.combinatorial.factorials import rf
     from sympy_extras.polys.polyroots import ex_roots
-    from .gosper import _UPoly
     k, a, n = limits
     try:
         poly = _UPoly.of(term, k)
@@ -199,6 +206,239 @@ def _eval_polynomial_ex(term: Expr, limits: Limits) -> Optional[Expr]:
         # #25): the cofactor of the roots found is not known here
         return None
     return poly.lc()**(n - a + 1) * A
+
+
+_CANCEL_SECONDS = 5.0
+_GAMMASIMP_SECONDS = 5.0
+_MAX_POINTS = 8
+
+
+def _is_rational_in(term: Expr, k: Symbol) -> bool:
+    return term.is_rational_function(k) is True
+
+
+def _roots_of(p: _UPoly, k: Symbol) -> Optional[list[Expr]]:
+    """The roots of ``p`` with their multiplicities (rational numbers,
+    radicals or ``CRootOf`` for rational coefficients, else the closed
+    forms of ``roots`` or ``ex_roots``), ``None`` when not all are
+    found."""
+    from sympy_extras.polys.complexrootof import all_roots
+    from sympy_extras.polys.polyerrors import CoercionFailed, PolynomialError
+    from sympy_extras.polys.polyroots import ex_roots, roots
+    from sympy_extras.polys.polytools import Poly
+    d = p.degree()
+    if d <= 0:
+        return []
+    e = p.as_expr(k)
+    if all(isinstance(c, Rational) for c in p.c):
+        return all_roots(e, k)
+    found: list[Expr] = []
+    try:
+        counted = roots(Poly(e, k))
+        assert isinstance(counted, dict)
+        for r, multiplicity in counted.items():
+            found.extend([r] * multiplicity)
+    except (CoercionFailed, NotImplementedError, PolynomialError):
+        try:
+            found = ex_roots(e, k)
+        except NotImplementedError:
+            return None
+    return found if len(found) == d else None
+
+
+def infinite_rational_product(term: Expr, k: Symbol, m: Expr) -> Optional[Expr]:
+    """The product of ``term``, a rational function of ``k``, from ``m``
+    to infinity, the limit of the partial products; ``None`` when it is
+    not found or does not exist.
+
+    With ``term = c*prod(k - alpha_i)/prod(k - beta_j)`` (``alpha_i``,
+    ``beta_j`` the roots of the numerator and the denominator in lowest
+    terms) the partial product up to ``N`` is ``c**(N - m + 1)*prod(
+    Gamma(N + 1 - alpha_i)/Gamma(m - alpha_i))*prod(Gamma(m - beta_j)/
+    Gamma(N + 1 - beta_j))``, whose limit is ``prod(Gamma(m - beta_j))/
+    prod(Gamma(m - alpha_i))`` when the degrees are equal, ``c = 1`` and
+    ``sum(alpha_i) = sum(beta_j)`` (otherwise it is ``0``, infinite or
+    does not exist: ``None``). A root of the denominator at an integer of
+    the range is a factor which is undefined (``None``); a root of the
+    numerator there, a factor zero: the product is ``0`` (the partial
+    products are zero from that factor on). The quotient of gamma
+    functions is simplified by ``gammasimp``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Symbol, Integer
+    >>> from sympy_extras.concrete.products import infinite_rational_product
+    >>> k, a = Symbol('k', integer=True), Symbol('a')
+    >>> infinite_rational_product(1 - 1/k**2, k, Integer(2))
+    1/2
+    >>> infinite_rational_product(1 - a**2/k**2, k, Integer(1))
+    sin(pi*a)/(pi*a)
+    >>> infinite_rational_product((k - 3)/(k + 1), k, Integer(1))
+    0
+    >>> infinite_rational_product(1 + 1/k, k, Integer(1)) is None
+    True
+
+    References
+    ==========
+
+    .. [1] E. T. Whittaker, G. N. Watson, A Course of Modern Analysis,
+       section 12.13.
+    """
+    from sympy_extras._timeout import attempt
+    from sympy_extras.polys.polytools import cancel
+    numerator, denominator = term.as_numer_denom()
+    if isinstance(m, Integer):
+        poles = [r for r in _integer_roots(denominator, k) if r.p >= m.p]
+        if poles:
+            # a factor undefined, 0/0 too (cancel would remove it); the
+            # values of the parameter which cancel the factor are cases
+            return _isolated_points(term, k, m, [_e(numerator._xreplace_evaluated({k: r})) for r in poles])
+    reduced = attempt(lambda: cancel(term), _CANCEL_SECONDS, native=True)
+    if reduced is None:
+        return None
+    if k not in reduced.free_symbols:
+        return ONE if reduced == ONE else None
+    numerator, denominator = reduced.as_numer_denom()
+    try:
+        P = _UPoly.of(numerator, k)
+        Q = _UPoly.of(denominator, k)
+    except ValueError:
+        return None
+    if isinstance(m, Integer) and any(r.p >= m.p for r in _integer_roots(numerator, k)):
+        # the partial products are 0 from that factor on
+        return Integer(0)
+    d = max(P.degree(), Q.degree())
+    conditions = [cancel(P.nth(j)*Q.lc() - Q.nth(j)*P.lc()) for j in (d, d - 1)] + [cancel(P.lc() - Q.lc())]
+    if P.degree() != Q.degree() or any(c != 0 for c in conditions):
+        return _isolated_points(term, k, m, conditions)
+    return _gamma_quotient(P, Q, k, m)
+
+
+def _integer_roots(polynomial: Expr, k: Symbol) -> list[Integer]:
+    """The integer roots of ``polynomial`` in ``k`` (those of its linear
+    factors), whatever its other coefficients."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.polys.polytools import Poly, cancel, factor_list
+    if not polynomial.has(k):
+        return []
+    factored = attempt(lambda: factor_list(polynomial, k), _CANCEL_SECONDS, native=True)
+    if factored is None:
+        return []
+    found: list[Integer] = []
+    for factor_, _ in factored[1]:
+        p = Poly(factor_, k)
+        if p.degree() != 1:
+            continue
+        root = cancel(-p.nth(0)/p.LC())
+        if isinstance(root, Integer):
+            found.append(root)
+    return found
+
+
+def _isolated_points(term: Expr, k: Symbol, m: Expr, conditions: list[Expr]) -> Optional[Expr]:
+    """The product of ``term`` from ``m`` to infinity, which does not
+    converge or has an undefined factor for the generic value of its one
+    parameter, at the isolated values where the ``conditions`` (the
+    numerators of expressions which vanish there: the conditions of
+    convergence, the numerator at a pole) hold, as ``Piecewise`` cases
+    before the unevaluated product; ``None`` when there are none."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.polys.polyroots import roots
+    from sympy_extras.polys.polytools import gcd
+    parameters = sorted((s for s in term.free_symbols - {k} - m.free_symbols if isinstance(s, Symbol)),
+                        key=lambda s: s.name)
+    if len(parameters) != 1:
+        return None
+    a = parameters[0]
+    common: Expr = Integer(0)
+    for c in conditions:
+        numerator = c.as_numer_denom()[0]
+        if numerator.is_polynomial(a) is not True:
+            return None
+        common = gcd(common, numerator, a)
+    if not common.has(a):
+        return None
+    found = roots(common, a)
+    assert isinstance(found, dict)
+    pairs: list[tuple[Expr, Boolean]] = []
+    for r in sorted(found, key=str)[:_MAX_POINTS]:
+        if r.free_symbols:
+            continue
+        at = _e(term._xreplace_evaluated({a: r}))
+        value = infinite_rational_product(at, k, m) if at.has(k) else (ONE if at == ONE else None)
+        if value is not None and not value.has(NaN, ComplexInfinity):
+            pairs.append((value, eq(a, r)))
+    if not pairs:
+        return None
+    return piecewise(*pairs, (product_(term, (k, m, oo)), true))
+
+
+def _gamma_quotient(P: _UPoly, Q: _UPoly, k: Symbol, m: Expr) -> Optional[Expr]:
+    """``prod(Gamma(m - beta))/prod(Gamma(m - alpha))`` over the roots of
+    ``Q`` and ``P``, simplified by ``gammasimp`` when no root is a
+    ``CRootOf``."""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions.special.gamma_functions import gamma
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    from sympy_extras.simplify.gammasimp import gammasimp
+    alphas = _roots_of(P, k)
+    betas = _roots_of(Q, k)
+    if alphas is None or betas is None:
+        return None
+    for r in list(alphas):
+        # a factor which cancel left (coefficients it does not take)
+        if r in betas:
+            alphas.remove(r)
+            betas.remove(r)
+    value = mul(*[gamma(m - r) for r in betas]) / mul(*[gamma(m - r) for r in alphas])
+    if value.has(NaN, ComplexInfinity):
+        return None
+    if value.has(ComplexRootOf):
+        return value
+    simplified = attempt(lambda: gammasimp(value), _GAMMASIMP_SECONDS, native=True)
+    if simplified is None or simplified.has(NaN, ComplexInfinity) or _periodic_poles(simplified):
+        return value
+    if simplified.free_symbols and _size(simplified) > _size(value):
+        # (gammasimp's pi/sin(pi*x) with the polynomial factors of the
+        # shifts: their zeros, removable, would each need a case)
+        return value
+    if isinstance(simplified, Mul):
+        # (1 - I)*(1 + I)*sinh(pi)/(2*pi): the constant factors expanded
+        factors = [f for f in simplified.args if isinstance(f, Expr)]
+        constant = mul(*[f for f in factors if not f.free_symbols])
+        expanded = attempt(lambda: expand(constant), _GAMMASIMP_SECONDS, native=True)
+        if expanded is not None:
+            return mul(expanded, *[f for f in factors if f.free_symbols])
+    return simplified
+
+
+def _size(e: Expr) -> int:
+    from sympy_extras.core.basic import preorder_traversal
+    return sum(1 for _ in preorder_traversal(e))
+
+
+def _periodic_poles(e: Expr) -> bool:
+    """Whether ``e`` divides by a trigonometric or hyperbolic function of
+    its parameters: ``gammasimp`` writes ``gamma(x)*gamma(1 - x)`` as
+    ``pi/sin(pi*x)``, undefined at every integer ``x`` where the product
+    of the gamma functions in a quotient may be finite (the product of
+    ``(a + k**2 + 4*k + 11)/(k**2 + 4*k + 6)`` from 3 at ``a = -8``):
+    infinitely many isolated values which cannot all get cases."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.elementary.hyperbolic import Coth, Cosh, Csch, Sech, Sinh, Tanh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
+    for node in preorder_traversal(e):
+        if not isinstance(node, Expr) or not node.free_symbols:
+            continue
+        if isinstance(node, (Tan, Cot, Sec, Csc, Tanh, Coth, Sech, Csch)):
+            return True
+        if isinstance(node, Pow) and _e(node.args[1]).is_negative is True \
+                and _e(node.args[0]).has(Sin, Cos, Sinh, Cosh):
+            return True
+    return False
 
 
 def _through_delta(term: Expr, limits: Limits) -> Optional[Expr]:
@@ -276,7 +516,6 @@ def with_product_special_values(value: Expr, term: Expr, limits: Limits) -> Expr
     """
     from sympy_extras._special_values import Point, with_special_values
     from sympy_extras.assumptions.ask import Assumptions
-    from sympy_extras.core.numbers import ComplexInfinity
     from .karr import _pole_in_range
     k, a, n = limits
     if isinstance(a, Integer) and isinstance(n, Integer):

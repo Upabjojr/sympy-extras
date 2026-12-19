@@ -10,6 +10,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `concrete.products`: **infinite products of rational terms**,
+  `product(P(k)/Q(k), (k, m, oo))` (and from `-oo`), by
+  `infinite_rational_product`: `prod(Gamma(m - beta_j))/prod(Gamma(m -
+  alpha_j))` over the roots of the denominator and the numerator (rational,
+  radicals, `CRootOf`, with parameters) when the degrees and leading
+  coefficients are equal and so are the sums of the roots (the condition of
+  convergence), simplified by `gammasimp` where that adds no removable
+  singularities: `product(1 - 1/k**2, (k, 2, oo))` is `1/2`,
+  `product(1 - a**2/k**2, (k, 1, oo))` is `Piecewise((1, Eq(a, 0)),
+  (sin(pi*a)/(pi*a), True))`, `(k**2 + 1)/(k**2 - 1)` from 2 gives
+  `sinh(pi)/pi`; a zero factor in the range gives 0, a pole (0/0 too) no
+  value, and a product which converges, or has no pole, at isolated values
+  of its parameter only gets those values as cases (`(k + a)/k` at `a =
+  0`). They were left unevaluated.
+- `concrete.summations`: the sum of a term with a power `a**(c*k + d)` at
+  the value of `a` where the base vanishes, over the reversed range of
+  Karr's convention, for the whole half-line of the upper limit:
+  `summation(-5/(2*a**k), (k, 1, n - 1))` has the case `(5/2, Eq(a, 0) &
+  (n < 1))` (it had cases at `n = 0, ..., -3` only and was `nan` below).
+
 - `polys.polytools`, `polys.partfrac`, `polys.polyroots`: **algebraic
   coefficients** (SymPy's `ZZ_I`, `QQ_I`, `QQ<alpha>` and the algebraic
   part of `EX`) through the new native module `polys.numberfieldpolys`,
@@ -883,6 +903,18 @@ remove public functions. Breaking changes are listed here when they happen.
   `simplify=True` the relations are not simplified, SymPy's `deep`).
 
 ### Changed
+
+- `concrete.summations`: two terms which telescope, and hypergeometric
+  terms with factorials, binomials, gamma functions or a sign `(-1)**k`, are
+  summed (telescoping, Gosper) before the summand is expanded; a series whose
+  first terms vanish is shifted to its first nonzero term at once instead of
+  one step and one `combsimp` at a time; `lerchphi(-1, s, a)` (`s` a
+  positive integer) is evaluated numerically by the digamma and Hurwitz zeta
+  functions. The sum of `-k*rf(a, k)/k! + (k + 1)*rf(a, k + 1)/(k + 1)!`
+  from 0 to `n` took minutes (0.2 s now), that of `(-1)**k*(2*k + a +
+  1)/((k + a)*(k + a + 1))` 90 s (3 s), `(-1)**(k + 1)/(k + 1 + a) -
+  (-1)**k/(k + a)` 21 s (0.1 s), `(-1)**k*(2*k + 1)/(k*(k + 1))` 16 s
+  (0.1 s); some results are written differently (the telescoped form).
 
 - `integrals.residues.finite_rational_integral` (and `definite_integral`
   through it, first for these integrands): **real parameters in the
