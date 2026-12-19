@@ -56,9 +56,11 @@ def test_candidates_not_described_by_isolated_values_are_left_out() -> None:
     assert special_points(1/(x + k), [k]) == []
     assert special_points(1/k, [k], k > 1) == []
     assert special_points(1/p, [p]) == []
-    # the irrational roots of a cubic are not listed, its rational ones are
-    assert special_points(1/(a**3 - 2), [a]) == []
-    assert special_points(1/((a - 1)*(a**3 - 2)), [a]) == [{a: 1}]
+    # the irrational roots of a cubic are listed only as small radicals
+    # (2**(1/3)), not as Cardano forms; its rational ones are
+    assert special_points(1/(a**3 - 2), [a]) == [{a: 2**Rational(1, 3)}]
+    assert special_points(1/(a**3 - 3*a - 3), [a]) == []
+    assert special_points(1/((a - 1)*(a**3 - 3*a - 3)), [a]) == [{a: 1}]
 
 
 def test_candidates_with_irrational_coefficients() -> None:
