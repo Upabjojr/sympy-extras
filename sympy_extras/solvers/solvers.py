@@ -596,8 +596,11 @@ def _unrad(numerator: Expr, x: Symbol, depth: int, keep: bool = False) -> Option
     if eliminated is None:
         return None
     if not eliminated.has(x):
-        # a nonzero constant: no solution (x - sqrt(x**2 - 1) = 0)
-        return [] if eliminated != _ZERO else None
+        # a nonzero constant: no solution (x - sqrt(x**2 - 1) = 0); one
+        # which vanishes for some values of the parameters leaves the
+        # equation unsolved (the bug: sqrt(x**2 + a) - x = 0 had no
+        # solution, and at a = 0 every x >= 0 is one)
+        return [] if eliminated.is_zero is False else None
     candidates = _solve(eliminated, x, depth + 1, keep)
     if candidates is None or eliminated.free_symbols != {x}:
         return candidates

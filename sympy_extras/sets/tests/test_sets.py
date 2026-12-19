@@ -133,3 +133,18 @@ def test_ends_compared_by_their_values() -> None:
     a, b = Symbol('a', real=True), Symbol('b', real=True)
     assert isinstance(N.interval(a, infinity).intersect(N.interval(b, infinity)), N.Intersection) \
         or N.interval(a, infinity).intersect(N.interval(b, infinity)).has(a, b)
+
+
+def test_union_sorted_with_a_real_number_written_with_complex_radicals() -> None:
+    # the bug: the sorting key of the sets of a union took float() of the
+    # value of a real root of x**3 - 3*x - 1 written with complex radicals,
+    # 1.879 + 4.6e-100*I, which raised a TypeError (found when a parameter of
+    # a solution set was substituted): the key is its real part
+    from sympy_extras.core import I, Integer, sqrt
+    from sympy_extras.sets.sets import _infimum_key, finite_set, interval, union
+    w = Integer(1)/2 + sqrt(3)*I/2
+    root = w**(-Integer(1)/3) + w**(Integer(1)/3)
+    assert root.is_comparable
+    assert abs(_infimum_key(finite_set(root))[0] - 1.8793852415718) < 1e-12
+    found = union(interval(Integer(5), Integer(6)), finite_set(root))
+    assert isinstance(found, N.Union) and len(found.args) == 2

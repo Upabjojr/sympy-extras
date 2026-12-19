@@ -91,7 +91,7 @@ ConditionSet(x, Eq(x, cos(x)), Reals)
 from __future__ import annotations
 
 import math
-from typing import Optional
+from typing import Callable, Optional
 
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add
@@ -108,7 +108,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, log
 from sympy_extras.functions.elementary.piecewise import Piecewise
 from sympy_extras.sets.conditionset import condition_set
-from sympy_extras.sets.fancysets import ComplexesClass, Integers, image_set
+from sympy_extras.sets.fancysets import Complexes, ComplexesClass, Integers, image_set
 from sympy_extras.sets.sets import (EmptySet, Reals, RealsClass, Set, finite_set, intersection,
     interval, union)
 from sympy_extras.settings import settings
@@ -341,9 +341,125 @@ def _complement_of_points(points: list[Expr], removed: list[Expr]) -> Set:
 
 
 # ---------------------------------------------------------------------------
+# a leading coefficient which vanishes for some values of the parameters
+
+def _with_vanishing_lead(numerator: Expr, x: Symbol, coefficients: dict[int, Expr], generic: Set,
+                         lower_solutions: Callable[[Expr, Optional[tuple[Symbol, Expr]]], Optional[Set]],
+                         domain: Set) -> Set:
+    """The solutions ``generic`` of a polynomial equation whose roots were
+    found for its degree, under the condition that its leading
+    coefficient is not zero, and those of the equation of lower degree
+    where it is: a coefficient linear in one parameter ``p`` gives the
+    case ``Eq(p, v)``, solved with ``p = v`` substituted
+    (``lower_solutions`` with the polynomial of lower degree and the
+    substitution); another the case ``Eq(lead, 0)`` with the roots of the
+    polynomial of lower degree (the bug: the roots of ``a*x**2 + x - 1``
+    are ``(-1 +- sqrt(4*a + 1))/(2*a)``, ``nan`` at ``a = 0``, where the
+    equation is ``x - 1 = 0``). A case which is not solved is a
+    ``ConditionSet`` of the equation under its condition."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.logic import to_boolean
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.core.relational import eq, ne
+    from .solvers import _coefficients
+    degree = max(coefficients)
+    lead = coefficients[degree]
+    generic = _with_degenerate_cubic(numerator, x, coefficients, generic, lower_solutions, domain)
+    if not lead.free_symbols or lead.is_zero is False:
+        return generic
+    lower = expand(add(numerator, mul(Integer(-1), lead, pow(x, Integer(degree)))))
+    parameters = sorted((s for s in lead.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+    linear = _coefficients(lead, parameters[0]) if len(parameters) == 1 else None
+    substitution: Optional[tuple[Symbol, Expr]] = None
+    if linear is not None and max(linear, default=0) == 1:
+        value = mul(Integer(-1), linear.get(0, _ZERO), pow(linear[1], Integer(-1)))
+        if not value.free_symbols:
+            substitution = (parameters[0], value)
+    case: Boolean
+    if substitution is not None:
+        case = eq(substitution[0], substitution[1])
+        lower = _expr(lower._xreplace_evaluated({substitution[0]: substitution[1]}))
+    else:
+        case = eq(lead.primitive()[1].as_coeff_Mul()[1], _ZERO)
+    if isinstance(case, BooleanFalse):
+        return generic
+    found = lower_solutions(lower, substitution)
+    if found is None:
+        found = condition_set(x, to_boolean(eq(lower, _ZERO)), domain)
+    # (the condition on the leading coefficient without its numerical factor: Ne(b, 0), not Ne(-b, 0))
+    nonzero = lead.primitive()[1].as_coeff_Mul()[1]
+    return union(condition_set(x, ne(nonzero, _ZERO), generic), condition_set(x, case, found))
+
+
+def _elements(s: Basic) -> list[Expr]:
+    """The elements of the finite sets inside a set built from them."""
+    from sympy_extras.sets.sets import FiniteSet
+    if isinstance(s, FiniteSet):
+        return [_expr(e) for e in s.args]
+    found: list[Expr] = []
+    for a in s.args:
+        if isinstance(a, Set):
+            found.extend(_elements(a))
+    return found
+
+
+def _with_degenerate_cubic(numerator: Expr, x: Symbol, coefficients: dict[int, Expr], generic: Set,
+                           point_solutions: Callable[[Expr, Optional[tuple[Symbol, Expr]]], Optional[Set]],
+                           domain: Set) -> Set:
+    """The roots of a cubic in one real parameter ``p`` with Cardano's
+    formula, with a case of its own for each value of ``p`` at which the
+    formula is ``0/0``: Cardano's cube root vanishes where the depressed
+    cubic has no term of degree one and the branch of the square root
+    cancels the constant term, so the candidates are the real zeros of
+    ``3*c3*c1 - c2**2`` (the bug: the roots of ``(1 - a)*x**3 + 3*x**2 +
+    3*x - a - 1`` were ``nan`` at ``a = 0``, where the real root is
+    ``2**(1/3) - 1``). The equation at such a point is solved with ``p``
+    substituted (``point_solutions``)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.numbers import NaN, ComplexInfinity
+    from sympy_extras.core.power import pow
+    from sympy_extras.core.relational import eq, ne
+    from sympy_extras.polys.polyroots import roots
+    if max(coefficients) != 3:
+        return generic
+    parameters = [s for s in numerator.free_symbols if isinstance(s, Symbol) and s != x]
+    if len(parameters) != 1 or parameters[0].is_real is not True and domain is Reals:
+        return generic
+    p = parameters[0]
+    c3, c2, c1 = coefficients[3], coefficients.get(2, _ZERO), coefficients.get(1, _ZERO)
+    depressed = expand(add(mul(Integer(3), c3, c1), mul(Integer(-1), pow(c2, Integer(2)))))
+    if not depressed.has(p):
+        return generic
+    try:
+        found = attempt(lambda: roots(depressed, p, filter='R'), settings.timeout, native=True)
+    except (ValueError, NotImplementedError, TypeError):
+        return generic
+    if not isinstance(found, dict):
+        return generic
+    cases: list[Set] = []
+    excluded: list[Boolean] = []
+    for v in sorted((r for r in found if isinstance(r, Expr) and not r.free_symbols), key=str):
+        rule: dict[Basic, Basic] = {p: v}
+        if not any(_expr(e._xreplace_evaluated(rule)).has(NaN, ComplexInfinity) for e in _elements(generic)):
+            continue
+        solved = point_solutions(_expr(numerator._xreplace_evaluated({p: v})), (p, v))
+        if solved is None:
+            solved = condition_set(x, eq(_expr(numerator._xreplace_evaluated({p: v})), _ZERO), domain)
+        cases.append(condition_set(x, eq(p, v), solved))
+        excluded.append(ne(p, v))
+    if not cases:
+        return generic
+    return union(*cases, condition_set(x, and_(*excluded), generic))
+
+
+# ---------------------------------------------------------------------------
 # polynomials with parameters over the reals
 
-def _parametric_real(f: Expr, x: Symbol, op: str) -> Optional[Set]:
+def _parametric_real(f: Expr, x: Symbol, op: str, generic: bool = False) -> Optional[Set]:
     from .solvers import _coefficients, _polynomial_roots
     numerator, denominator = _fraction(f)
     coefficients = _coefficients(numerator, x)
@@ -365,7 +481,19 @@ def _parametric_real(f: Expr, x: Symbol, op: str) -> Optional[Set]:
         result = finite_set(*kept) if kept else EmptySet
         if undecided:
             result = union(result, intersection(finite_set(*undecided), Reals))
-        return result
+
+        def lower_solutions(g: Expr, substitution: Optional[tuple[Symbol, Expr]]) -> Optional[Set]:
+            if g == 0:
+                return Reals
+            from sympy_extras.core.relational import eq
+            relation = eq(g, _ZERO)
+            if isinstance(relation, BooleanFalse):
+                return EmptySet
+            return _solve_real(relation, x) if isinstance(relation, Relational) else None
+
+        if generic:
+            return result
+        return _with_vanishing_lead(numerator, x, coefficients, result, lower_solutions, Reals)
     if any(c.is_real is not True for c in coefficients.values()):
         return None
     lead = coefficients[degree]
@@ -513,7 +641,7 @@ def _formula_solver(formula: Boolean, v: Symbol) -> Optional[Set]:
     return None
 
 
-def _solve_real(relation: Relational, x: Symbol) -> Optional[Set]:
+def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optional[Set]:
     f = _expr(relation.lhs - relation.rhs)
     op = relation.rel_op
     if not f.has(x):
@@ -524,7 +652,7 @@ def _solve_real(relation: Relational, x: Symbol) -> Optional[Set]:
     if rational:
         if not (f.free_symbols - {x}):
             return real_polynomial_solutions(f, x, op)
-        return _parametric_real(f, x, op)
+        return _parametric_real(f, x, op, generic)
     from .transcendental import solve_transcendental
     found = attempt(lambda: solve_transcendental(relation, x, _formula_solver), settings.timeout, native=True)
     if found is not None:
@@ -532,7 +660,7 @@ def _solve_real(relation: Relational, x: Symbol) -> Optional[Set]:
     if op == '==' and _without_periodic(f, x):
         return _candidates_real(f, x)
     if op == '==':
-        return _periodic_real(f, x)
+        return _periodic_real(f, x, generic)
     return None
 
 
@@ -594,10 +722,41 @@ def _peel(f: Expr, x: Symbol) -> tuple[Expr, Expr]:
     return lhs, r
 
 
-def _periodic(f: Expr, x: Symbol) -> Optional[Set]:
+def _with_vanishing_slope(f: Expr, x: Symbol, slope: Expr, generic: Set, domain: Set) -> Set:
+    """The solutions ``generic`` of ``g(slope*x + b) = c``, found by a
+    division by ``slope``, under the condition that it is not zero, and
+    where it is, the whole domain or nothing as ``f``, then free of
+    ``x``, vanishes or not (the bug: ``sin(a*x) = 1/2`` had the images
+    ``(2*n*pi + pi/6)/a``, ``zoo`` at ``a = 0``, where there is no
+    solution; ``sin(a*x) = 0`` holds for every ``x`` there). A slope
+    linear in one parameter gives the case ``Eq(p, v)`` with ``p = v``
+    substituted."""
+    from sympy_extras.core.logic import to_boolean
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.core.relational import eq, ne
+    from .solvers import _coefficients
+    if not slope.free_symbols or slope.is_zero is False:
+        return generic
+    constant = _expr(f._xreplace_evaluated({x: _ZERO}))
+    parameters = sorted((p for p in slope.free_symbols if isinstance(p, Symbol)), key=lambda p: p.name)
+    linear = _coefficients(slope, parameters[0]) if len(parameters) == 1 else None
+    case: Boolean
+    if linear is not None and max(linear, default=0) == 1 and not linear[1].free_symbols \
+            and not linear.get(0, _ZERO).free_symbols:
+        p = parameters[0]
+        value = mul(Integer(-1), linear.get(0, _ZERO), pow(linear[1], Integer(-1)))
+        case = and_(eq(p, value), to_boolean(eq(_expr(constant._xreplace_evaluated({p: value})), _ZERO)))
+    else:
+        case = and_(eq(slope, _ZERO), eq(constant, _ZERO))
+    return union(condition_set(x, ne(slope, _ZERO), generic), condition_set(x, case, domain))
+
+
+def _periodic(f: Expr, x: Symbol, cases: bool = True) -> Optional[Set]:
     """``g(u(x)) = c`` for an exponential, trigonometric or hyperbolic
     ``g``: the images of the integers, ``u(x) = v + n*period`` solved for
-    ``x`` (by a division for a linear ``u``)."""
+    ``x`` (by a division for a linear ``u``, whose slope may vanish:
+    :func:`_with_vanishing_slope`, unless not ``cases``)."""
     from sympy_extras.polys.polytools import cancel
     from .solvers import solve_equation
     g, r = _peel(f, x)
@@ -640,10 +799,11 @@ def _periodic(f: Expr, x: Symbol) -> Optional[Set]:
             seen.append(expression)
             images.append(image_set(Tuple(n), expression, Integers))
     found_ = union(*images) if images else EmptySet
-    return found_ if nonzero is None else condition_set(x, nonzero, found_)
+    found_ = found_ if nonzero is None else condition_set(x, nonzero, found_)
+    return _with_vanishing_slope(f, x, a, found_, Complexes) if linear and cases else found_
 
 
-def _periodic_real(f: Expr, x: Symbol) -> Optional[Set]:
+def _periodic_real(f: Expr, x: Symbol, generic: bool = False) -> Optional[Set]:
     """``g(u(x)) = c`` over the reals for a sine, a cosine or a tangent of
     a real argument and a real ``c`` (``|c| <= 1`` for the sine and the
     cosine): the images of the integers which are real."""
@@ -655,7 +815,7 @@ def _periodic_real(f: Expr, x: Symbol) -> Optional[Set]:
         from sympy_extras.functions.elementary.complexes import abs_
         if not isinstance(abs_(r) <= 1, BooleanTrue):
             return None
-    found = _periodic(f, x)
+    found = _periodic(f, x, False)
     if found is None:
         return None
     from sympy_extras.sets.fancysets import ImageSet
@@ -669,7 +829,8 @@ def _periodic_real(f: Expr, x: Symbol) -> Optional[Set]:
         # not a number, and SymPy keeps such images too)
         if not isinstance(image, Expr) or image.is_real is False:
             return None
-    return found
+    slope = diff(_expr(g.args[0]), x)
+    return _with_vanishing_slope(f, x, slope, found, Reals) if not slope.has(x) and not generic else found
 
 
 def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
@@ -875,7 +1036,7 @@ def _pole_truth(value: Expr) -> Optional[bool]:
     return None
 
 
-def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
+def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[Set]:
     from .solvers import _coefficients, _polynomial_roots, checksol, solve_equation
     numerator, denominator = _fraction(f)
     coefficients = _coefficients(numerator, x)
@@ -903,11 +1064,23 @@ def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
             # (SymPy's Complement with the roots of the denominator): {b - 1}
             # for (x**2 - 1)/(x - 1) = b held at b = 2, where b - 1 = 1 is a pole
             sure = finite_set(*kept) if kept else EmptySet
-            if not open_:
-                return sure
-            return union(sure, condition_set(x, Ne(Mul(*denominators), _ZERO), finite_set(*open_)))
+            generic = sure if not open_ else \
+                union(sure, condition_set(x, Ne(Mul(*denominators), _ZERO), finite_set(*open_)))
+
+            def lower_solutions(g: Expr, substitution: Optional[tuple[Symbol, Expr]]) -> Optional[Set]:
+                d = denominator if substitution is None else \
+                    _expr(denominator._xreplace_evaluated({substitution[0]: substitution[1]}))
+                if g == 0:
+                    return None
+                from sympy_extras.core.mul import mul
+                from sympy_extras.core.power import pow
+                return _solve_complex(mul(g, pow(d, Integer(-1))), x)
+
+            if generic_only:
+                return generic
+            return _with_vanishing_lead(numerator, x, coefficients, generic, lower_solutions, Complexes)
         return None
-    periodic = _periodic(f, x)
+    periodic = _periodic(f, x, not generic_only)
     if periodic is not None:
         return periodic
     exponential = _exponential_polynomial(f, x)
@@ -942,7 +1115,7 @@ def _solve_complex(f: Expr, x: Symbol) -> Optional[Set]:
 # ---------------------------------------------------------------------------
 # the entry point
 
-def solveset(relation: Boolean, x: Symbol, domain: Set) -> Set:
+def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False) -> Set:
     """The solutions of a relation in ``x`` in ``domain`` (SymPy's
     ``solveset(relation, x, domain)``): a set of the core, the
     ``ConditionSet`` of the relation when it is not solved (see the
@@ -955,10 +1128,24 @@ def solveset(relation: Boolean, x: Symbol, domain: Set) -> Set:
     >>> x, a = Symbol('x'), Symbol('a')
     >>> solveset(Eq(2*x - I, 0), x, Reals), solveset(Eq(2*x - I, 0), x, Complexes)
     (EmptySet, {I/2})
-    >>> solveset(Eq(sin(a*x), 0), x, Complexes)
+    >>> solveset(Eq(sin(a*x), 0), x, Complexes, generic=True)
     Union(ImageSet(Lambda(_n, (2*_n*pi + pi)/a), Integers), ImageSet(Lambda(_n, 2*_n*pi/a), Integers))
+    >>> solveset(Eq(sin(a*x), 0), x, Complexes)
+    Union(ConditionSet(x, Eq(a, 0), Complexes), ConditionSet(x, Ne(a, 0), Union(ImageSet(Lambda(_n, (2*_n*pi + pi)/a), Integers), ImageSet(Lambda(_n, 2*_n*pi/a), Integers))))
     >>> solveset(Eq(log(x) + log(x - 1), log(2)), x, Reals)
     {2}
+
+    The values of the parameters at which a formula fails get cases of
+    their own: a vanishing leading coefficient, a slope ``c`` of
+    ``g(c*x + d) = r`` which vanishes, a degenerate value of Cardano's
+    formula. With ``generic=True`` (keyword) the solutions are the
+    generic ones, as SymPy's are (for callers which make these cases
+    themselves).
+
+    >>> solveset(Eq(a*x**2 + x - 1, 0), x, Complexes)
+    Union(ConditionSet(x, Eq(a, 0), {1}), ConditionSet(x, Ne(a, 0), {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}))
+    >>> solveset(Eq(a*x**2 + x - 1, 0), x, Complexes, generic=True)
+    {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}
     """
     if isinstance(relation, BooleanTrue):
         return domain
@@ -969,13 +1156,13 @@ def solveset(relation: Boolean, x: Symbol, domain: Set) -> Set:
         return unsolved
     real = isinstance(domain, RealsClass) or domain.is_subset(Reals) is True
     if real:
-        found = _solve_real(relation, x)
+        found = _solve_real(relation, x, generic)
         if found is None:
             return unsolved
         return found if isinstance(domain, RealsClass) else intersection(found, domain)
     if relation.rel_op != '==':
         return unsolved
-    found = _solve_complex(_expr(relation.lhs - relation.rhs), x)
+    found = _solve_complex(_expr(relation.lhs - relation.rhs), x, generic)
     if found is None:
         return unsolved
     return found if isinstance(domain, ComplexesClass) else intersection(found, domain)

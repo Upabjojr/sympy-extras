@@ -732,6 +732,20 @@ def _complex_rational(f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
                                         fraction.numerator.all_coeffs() + fraction.denominator.all_coeffs())
 
 
+def _parametric_complex_rational(f: Expr, x: Symbol, a: Expr, b: Expr) -> bool:
+    """Whether ``f`` is a rational function of ``x`` with parameters and
+    ``I`` in its coefficients over a finite range with numerical ends:
+    the integrals which :func:`.residues.finite_rational_integral` tries
+    first, the other methods following when it has no value."""
+    if not (f.has(I) and len(f.free_symbols) > 1 and x in f.free_symbols and a.is_number and b.is_number
+            and a.is_finite is True and b.is_finite is True and f.is_rational_function(x) is True):
+        return False
+    from .residues import rational_function
+    fraction = rational_function(f, x)
+    return fraction is not None and any(c.has(I) for c in
+                                        fraction.numerator.all_coeffs() + fraction.denominator.all_coeffs())
+
+
 def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumptions,
                           principal_value: bool, finite_part: bool, regularize: bool,
                           open_cells: Optional[list[Boolean]] = None,
@@ -827,6 +841,12 @@ def _conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         # (:meth:`_Integrator.integrate`); the last one spent 8 s on the
         # antiderivative of 1/(x**13 + x + I) in RootSum
         return None
+    if found is not None and _parametric_complex_rational(f, x, a, b):
+        # the condition is that of the values of the parameters at which a
+        # pole lies on the range and the integral has no value (Ne(a, 0)
+        # for 1/(x - 1/2 - a*I) over (0, 1)): the last method's value there
+        # cannot be checked, and it was I*pi at a = 0
+        return found
     fallback = _guarded(integrator._last(f, x, a, b), guard, assumptions)
     if fallback is not None and found is not None and fallback.condition is true and settings.numerical_checks \
             and not _holds_outside(fallback.value, found.condition, f, x, a, b, assumptions):
@@ -5606,6 +5626,18 @@ class _Integrator:
         if constant != 1:
             found = self.integrate(rest, x, a, b, depth, fallback, mapped)
             return None if found is None else found.scaled(constant)
+        if _parametric_complex_rational(f, x, a, b):
+            # complex coefficients with parameters, first: the partial
+            # fractions with the cases of the parameters at which a pole
+            # meets the range, before the range is cut where the poles may
+            # be (the bug: 1/(x - 1/2 - a*I) over (0, 1) was
+            # -log(-2*I*a - 1) + log(1 - 2*I*a) from the Mellin method, I*pi
+            # at a = 0, where the integral diverges; 1/(x - a*I) spent 6 s
+            # in the other methods, and 1/((x - a)*(x - I)) for a > 0 8 s
+            # in the cases of the pole x = a, unevaluated)
+            found = self._residues(f, x, a, b, depth)
+            if found is not None:
+                return found
         found = self._split_integer_parts(f, x, a, b, depth)
         if found is not None:
             return found

@@ -144,3 +144,14 @@ def test_a_condition_between_numbers_which_are_not_real_is_no_error() -> None:
         assert condition_set(x, b < -sqrt(a), finite_set(-sqrt(a), sqrt(a))).subs(values) == EmptySet
         assert condition_set(x, b < -sqrt(a), finite_set(-sqrt(a), sqrt(a)))._xreplace_evaluated(values) == EmptySet
     assert condition_set(x, b < -sqrt(a), Reals).subs({a: Integer(4), b: Integer(-3)}) == Reals
+
+
+def test_nested_conditions_which_contradict_each_other() -> None:
+    # ConditionSet(x, Eq(c, 0), ConditionSet(x, Ne(c, 0), {1})) was
+    # ConditionSet(x, False, {1}) (the conditions joined into False after
+    # the test of the constructor): it is the empty set
+    from sympy_extras.core import Eq, Ne
+    from sympy_extras.sets.conditionset import condition_set
+    from sympy_extras.sets.sets import finite_set
+    x, c = Symbol('x'), Symbol('c')
+    assert condition_set(x, Eq(c, 0), condition_set(x, Ne(c, 0), finite_set(Integer(1)))) == EmptySet

@@ -506,8 +506,10 @@ def atan_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
         return node._rebuilt([arg.as_leading_term(x)])
     if x0.is_zero is True:
         return arg.as_leading_term(x)
-    # the branch points
-    if x0 in (mul(Integer(-1), I), I, zoo):
+    # the branch points; an argument which is infinite with a factor
+    # whose sign is not known (zoo/a for 1/(a*x), a real: atan(zoo/a) was
+    # the limit of atan(1/(a*x)) at 0, and is SymPy's) goes the way of zoo
+    if x0 in (mul(Integer(-1), I), I, zoo) or x0.has(zoo):
         return _rewrite_log(node)._eval_as_leading_term(x, logx, cdir).expand()
     # the points on the branch cuts (-I*oo, -I) U (I, I*oo)
     if add(Integer(1), pow(x0, Integer(2))).is_negative is True:
