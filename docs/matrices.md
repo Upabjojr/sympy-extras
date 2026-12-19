@@ -70,13 +70,18 @@ factorisation `M = B*C` (the pivot columns and the nonzero rows of the
 echelon form): `M.pinv()` is `C.T*(C*C.T)**-1*(B.T*B)**-1*B.T`, and
 `M.pinv()*b` is the least squares solution of least norm. With `I` in
 the entries the transposes are conjugate transposes (the symbols stand
-for real numbers).
+for real numbers). With symbols the factorisation is that of the
+generic rank; where the rank drops the pseudoinverse jumps, and each
+isolated value of the symbols at which the generic form is undefined
+gets a `Piecewise` case with the pseudoinverse there.
 
 ```python
 >>> ExprMatrix.from_rows([[1, 0], [0, 1], [1, 1]]).pinv()
 ExprMatrix([[2/3, -1/3, 1/3], [-1/3, 2/3, 1/3]])
 >>> ExprMatrix.from_rows([[1, a], [1, a]]).pinv()
 ExprMatrix([[1/(2*a**2 + 2), 1/(2*a**2 + 2)], [a/(2*a**2 + 2), a/(2*a**2 + 2)]])
+>>> ExprMatrix.from_rows([[1, 0], [0, a]]).pinv()
+ExprMatrix([[1, 0], [0, Piecewise((0, Eq(a, 0)), (1/a, True))]])
 
 ```
 

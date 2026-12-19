@@ -101,7 +101,7 @@ from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.exponential import Exp, exp
 from sympy_extras.functions.elementary.trigonometric import Cos
 from sympy_extras.matrices.dense import ExprMatrix
-from sympy_extras.matrices.functions import _with_parameter_cases
+from sympy_extras.matrices.linalg import _with_parameter_cases
 from sympy_extras.polys.polyroots import roots
 from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
