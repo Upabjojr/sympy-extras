@@ -1125,7 +1125,22 @@ class Erf2(DefinedFunction):
         return erf2(conjugate(self.args[0]), conjugate(self.args[1]))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return mpmath.mpc(mpmath.erf(values[1]) - mpmath.erf(values[0]))
+        from sympy_extras.core.evalf import record_cancellation
+        x, y = values
+        # erf(y) - erf(x) as a difference of complementary error functions
+        # on the side where both are near 1 or -1 (erf2(55/2, 12), -1.4e-64,
+        # was 0.0: erf(12) and erf(55/2) are 1 to 64 digits); the bits which
+        # the difference loses are recorded as a sum's, for evalf to raise
+        # the working precision (of the arguments too)
+        if mpmath.re(x) >= 0 and mpmath.re(y) >= 0:
+            first, second = mpmath.erfc(x), mpmath.erfc(y)
+        elif mpmath.re(x) <= 0 and mpmath.re(y) <= 0:
+            first, second = mpmath.erfc(-y), mpmath.erfc(-x)
+        else:
+            first, second = mpmath.erf(y), mpmath.erf(x)
+        difference = mpmath.mpc(first - second)
+        record_cancellation([mpmath.mpc(first), mpmath.mpc(-second)], difference, int(mpmath.mp.prec))
+        return difference
 
     def _eval_facts(self) -> dict[str, bool]:
         from sympy_extras.core.logic import false, true

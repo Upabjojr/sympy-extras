@@ -53,7 +53,16 @@ def test_derivatives_and_numbers() -> None:
     sx = sympy.Symbol('x')
     for f, g in INVERSES:
         e = f(x**2 + 3)
-        assert sympy.simplify(sympy_expr(to_sympy(e.diff(x))) - g(sx**2 + 3).diff(sx)) == 0, f
+        if f is asech:
+            # x**2 + 3 may be on the cut x < -1 for a complex x, where SymPy's derivative has the other sign (see
+            # test_derivative_of_asech_on_the_negative_axis): equal for a real x
+            point: Expr
+            for point in [Rational(1, 3), Integer(3)]:
+                ours_d = complex(sympy_expr(to_sympy(e.diff(x).subs(x, point).evalf(30))))
+                theirs_d = complex(sympy.N(g(sx**2 + 3).diff(sx).subs(sx, to_sympy(point)), 30))
+                assert abs(ours_d - theirs_d) < 1e-25, point
+        else:
+            assert sympy.simplify(sympy_expr(to_sympy(e.diff(x))) - g(sx**2 + 3).diff(sx)) == 0, f
         for value in [Rational(1, 3), Integer(3), 2 + I]:
             ours = complex(sympy_expr(to_sympy(f(value).evalf(30))))
             theirs = complex(sympy.N(g(to_sympy(value)), 30))

@@ -28,6 +28,9 @@ from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float,
 __all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_fraction', 'PrecisionExhausted']
 
 _GUARD_BITS = 20
+#: the most bits which the size of the terms of a cancelling sum adds to
+#: the largest working precision of :func:`_value_to`
+_TOP_BITS = 8192
 
 
 class _EvaluationState(threading.local):
@@ -48,6 +51,10 @@ class _EvaluationState(threading.local):
         #: cancellation since :func:`_value_to` reset it (the working
         #: precision itself for a sum which is exactly zero)
         self.bits: int = 0
+        #: the binary exponent of the largest term of the sum which lost
+        #: those bits: a sum of terms near ``2**top`` which cancels to a
+        #: number near 1 needs ``top`` bits more than one of terms near 1
+        self.top: int = 0
         #: the precision which the innermost :func:`numeric_value` in
         #: progress in this thread has set, ``0`` outside one
         self.scope: int = 0
@@ -60,18 +67,22 @@ def _exponent(x: mpmath.mpf) -> int:
     return int(mpmath.frexp(x)[1])
 
 
-def _record_cancellation(parts: Sequence[mpmath.mpc], total: mpmath.mpc, prec: int) -> None:
+def record_cancellation(parts: Sequence[mpmath.mpc], total: mpmath.mpc, prec: int) -> None:
     """Record the bits which the sum ``total`` of ``parts`` has lost, in
-    its real and in its imaginary part."""
+    its real and in its imaginary part (also for a sum inside the
+    numerical rule of a function: ``erf2`` is ``erfc(x) - erfc(y)``), for
+    :func:`evalf` to raise the working precision."""
     for part_of in (mpmath.re, mpmath.im):
         terms = [part_of(p) for p in parts]
         terms = [t for t in terms if t != 0 and mpmath.isfinite(t)]
         value = part_of(total)
         if len(terms) < 2 or not mpmath.isfinite(value):
             continue
-        lost = prec if value == 0 else max(_exponent(t) for t in terms) - _exponent(value)
+        top = max(_exponent(t) for t in terms)
+        lost = prec if value == 0 else top - _exponent(value)
         if lost > _STATE.bits:
             _STATE.bits = lost
+            _STATE.top = top
 
 
 def mpf_to_fraction(x: mpmath.mpf) -> Fraction:
@@ -153,7 +164,7 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
         for p in known:
             result = result + p if isinstance(e, Add) else result * p
         if isinstance(e, Add):
-            _record_cancellation(known, result, prec)
+            record_cancellation(known, result, prec)
         return result
     if isinstance(e, Pow):
         b, x = _numeric_value_at(e.base, prec), _numeric_value_at(e.exp, prec)
@@ -222,22 +233,30 @@ def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     exception (an error of a rule, a time limit) which the outer one
     catches: it went on with the count of a sum it had not evaluated."""
     state = _STATE
-    outer = state.bits
+    outer, outer_top = state.bits, state.top
     working = prec + _GUARD_BITS
-    limit = working + max(4*prec, 256)
+    base = working + max(4*prec, 256)
+    limit = base
     value: Optional[mpmath.mpc] = None
     try:
         for _ in range(4):
-            state.bits = 0
+            state.bits, state.top = 0, 0
             value = numeric_value(e, working)
             lost = state.bits
             if value is None or lost <= working - prec - _GUARD_BITS//2 or working >= limit:
                 break
+            # terms of a size 2**top which cancel: the result may be of a
+            # size 1 under them, the bits above 1 come on top of the usual
+            # limit (erf(x).rewrite(fresnels) at 24 + 9*I/5, terms of 10**248
+            # and the value 1, was 0.0, airyai(x).rewrite(hyper) at 40 was
+            # 7.3e-40 for 6.4e-75)
+            limit = max(limit, base + min(max(state.top, 0), _TOP_BITS))
             working = limit if lost >= working else min(limit, working + lost)
     finally:
         # (the bits of the last evaluation, whole or not: more of them
         # only make the outer evaluation more careful)
-        state.bits = max(outer, state.bits)
+        if state.bits < outer:
+            state.bits, state.top = outer, outer_top
     return value
 
 

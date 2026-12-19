@@ -6,7 +6,8 @@ Ported from SymPy's ``sympy.functions.special.spherical_harmonics``: the
 minus signs of ``m``, ``theta`` and ``phi`` taken out
 (``Ynm(n, -m, theta, phi) = (-1)**m*exp(-2*I*m*phi)*Ynm(n, m, theta,
 phi)``), the derivatives in ``theta`` and ``phi``, the conjugate
-``(-1)**m*Ynm(n, -m, theta, phi)``, the real harmonics ``Znm`` and
+``(-1)**m*Ynm(n, -m, theta, phi)`` (for integer ``n`` and ``m`` and real
+angles only, unlike SymPy), the real harmonics ``Znm`` and
 mpmath values. Not ported: the expansion into trigonometric polynomials
 (``expand(func=True)``), the rewrites and ``as_real_imag``.
 
@@ -17,7 +18,11 @@ Examples
 >>> from sympy_extras.functions.special.spherical_harmonics import Ynm, Znm, Ynm_c
 >>> n, m, t, p = Symbol('n'), Symbol('m'), Symbol('theta'), Symbol('phi')
 >>> Ynm(n, m, -t, p), Ynm(n, m, t, p).diff(p), Ynm_c(n, m, t, p)
-(Ynm(n, m, theta, phi), I*m*Ynm(n, m, theta, phi), (-1)**(2*m)*exp(-2*I*m*phi)*Ynm(n, m, theta, phi))
+(Ynm(n, m, theta, phi), I*m*Ynm(n, m, theta, phi), conjugate(Ynm(n, m, theta, phi)))
+>>> k, j = Symbol('k', integer=True), Symbol('j', integer=True)
+>>> r, s = Symbol('r', real=True), Symbol('s', real=True)
+>>> Ynm_c(k, j, r, s)
+exp(-2*I*j*s)*Ynm(k, j, r, s)
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/functions/special/spherical_harmonics.py (SymPy 1.14)
@@ -87,7 +92,14 @@ class YnmNode(DefinedFunction):
 
     def _eval_conjugate(self) -> Optional[Expr]:
         n, m, theta, phi = self.args
-        return mul(pow(MINUS_ONE, m), Ynm(n, mul(MINUS_ONE, m), theta, phi))
+        # conjugate(exp(I*m*phi)) is exp(-I*m*phi) for real angles only, and
+        # P(n, -m) the multiple of P(n, m) for integer orders (SymPy's for
+        # any arguments: the conjugate of Ynm(2, 1, 1/3, 1/5 + I) was off by a
+        # factor exp(2))
+        if n.is_integer is True and m.is_integer is True and theta.is_extended_real is True \
+                and phi.is_extended_real is True:
+            return mul(pow(MINUS_ONE, m), Ynm(n, mul(MINUS_ONE, m), theta, phi))
+        return None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         # mpmath wants real orders and angles where they are real

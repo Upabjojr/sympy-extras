@@ -230,8 +230,10 @@ def test_log_and_special_rewrites_match_sympy() -> None:
               (sympy.bessely(half, z), sympy.besselj, B.BesselJ), (sympy.bessely(n, z), sympy.besselj, B.BesselJ),
               (sympy.besselk(half, z), sympy.besselj, B.BesselJ), (sympy.erfc(z), sympy.erf, ER.Erf),
               (sympy.erfi(z), sympy.erf, ER.Erf), (sympy.erf2(z, 2*z), sympy.erf, ER.Erf),
-              (sympy.expint(1, z), sympy.Ei, ER.EiNode), (sympy.expint(3, z), sympy.Ei, ER.EiNode),
-              (sympy.Ei(z), sympy.expint, ER.Expint)]
+              (sympy.expint(1, z), sympy.Ei, ER.EiNode), (sympy.expint(3, z), sympy.Ei, ER.EiNode)]
+    # not Ei(z) in expint: SymPy's -expint(1, z*exp_polar(I*pi)) - I*pi is Ei(z) - I*pi at a
+    # negative z, ours carries the logarithms which vanish off the negative axis
+    # (test_values_on_sheets.test_ei_of_a_complex_symbol)
     for e, theirs, ours in pairs:
         got = to_sympy(expr_from_sympy(e).rewrite(ours), evaluate=False)
         assert str(got) == str(e.rewrite(theirs)), (e, ours)

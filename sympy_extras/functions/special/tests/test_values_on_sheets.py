@@ -20,7 +20,7 @@ from sympy_extras.functions import (AssocLegendre, Beta, BesselK, Binomial, Cheb
                                     elliptic_pi, erf, exp_polar, expint, jacobi, jn, log, lowergamma, Shi, Si,
                                     unbranched_argument, uppergamma, zeta)
 from sympy_extras.functions.special.bessel import BesselI, BesselJ, SphericalJ
-from sympy_extras.functions.special.error_functions import EiNode
+from sympy_extras.functions.special.error_functions import EiNode, ShiNode
 
 HALF = Rational(1, 2)
 THIRD = Rational(1, 3)
@@ -206,6 +206,24 @@ def test_ei_of_a_real_symbol() -> None:
                 # (Shi(x) and Chi(x) in Ei were off by I*pi/2 for a negative x)
                 at = Integer(1)*value
                 assert close(f(x).rewrite(other).subs(x, at), to_complex(f(at))), (f(x), other, value)
+
+
+def test_ei_of_a_complex_symbol() -> None:
+    # audit of 2026-12-19: for a symbol with no assumption the rewrites were the forms of a number off the negative
+    # axis, Ei(x).rewrite(Shi) was Chi(x) + Shi(x) (I*pi too much at x = -3), Ei(x).rewrite(expint) and
+    # rewrite(uppergamma) -expint(1, x*exp_polar(I*pi)) - I*pi, Shi(x).rewrite(Ei) and Chi(x).rewrite(Ei) were off by
+    # -I*pi/2 and I*pi/2 at a negative x (SymPy too)
+    x = Symbol('x')
+    for value in (Integer(-3), -HALF, Integer(2), -2 + I, 1 - 3*I, 3*I, -2*I):
+        for target in (SiNode, ShiNode, Expint, UpperGamma):
+            assert close(Ei(x).rewrite(target).subs(x, value), to_complex(Ei(value))), (target, value)
+        for f in (Shi, Chi, Si, Ci):
+            assert close(f(x).rewrite(EiNode).subs(x, value), to_complex(f(value))), (f, value)
+    assert close(Ei(x).rewrite(ShiNode).subs(x, Integer(-3)), mpmath.ei(-3))
+    assert close(Chi(x).rewrite(EiNode).subs(x, Integer(-3)), mpmath.chi(-3))
+    # a positive symbol keeps SymPy's forms
+    p = Symbol('p', positive=True)
+    assert Ei(p).rewrite(ShiNode) == Chi(p) + Shi(p)
 
 
 def test_rewrites_of_nested_functions_keep_the_value() -> None:

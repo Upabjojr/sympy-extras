@@ -84,3 +84,17 @@ def test_subfactorial_factorial2_match_sympy() -> None:
                     if got is not None:
                         assert got == getattr(s, 'is_' + name), (node, name)
     assert not different, different
+
+
+def test_limits_of_sinc_at_its_removable_singularity() -> None:
+    # sinc had no leading term: limit(sinc(x), x, 0) raised NotImplementedError (SymPy too)
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions import exp, sinc
+    x = Symbol('x')
+    assert limit(sinc(x), x, 0) == 1
+    assert limit((sinc(x) - 1)/x**2, x, 0) == Rational(-1, 6)
+    assert limit((1 - sinc(x))/x**2, x, 0, '-') == Rational(1, 6)
+    assert limit(sinc(x - 1), x, 1) == 1
+    assert limit(sinc(x)**(1/x**2), x, 0) == exp(Rational(-1, 6))
+    assert sinc(x + 1).as_leading_term(x) == sinc(x + 1)
+    assert limit(sinc(x), x, oo) == 0

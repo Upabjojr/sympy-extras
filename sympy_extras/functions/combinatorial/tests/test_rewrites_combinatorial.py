@@ -8,7 +8,7 @@ from sympy_extras.concrete.expr_with_limits import Limits, Product, Sum
 from sympy_extras.core.add import add
 from sympy_extras.core.expr import as_expr
 from sympy_extras.core.mul import mul
-from sympy_extras.core import Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol, sqrt
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import GoldenRatio, TribonacciConstant
 from sympy_extras.core.rewriting import RewriteTarget, has_rule
@@ -84,6 +84,20 @@ def test_fibonacci_lucas_tribonacci_closed_forms() -> None:
     assert has_rule(nb.Tribonacci, 'sqrt') and has_rule(nb.Fibonacci, 'GoldenRatio')
 
 
+def test_fibonacci_and_lucas_closed_forms_between_the_integers() -> None:
+    # audit of 2026-12-19 (SymPy too): Binet's form, in ((1 - sqrt(5))/2)**x, was the rewrite for any x, where the
+    # nodes have mpmath's values (phi**x - cos(pi*x)*phi**-x)/sqrt(5) and phi**x + cos(pi*x)*phi**-x:
+    # fibonacci(x).rewrite(sqrt) at x = 3/2 was 0.92 + 0.22*I for 0.92
+    points: list[dict[Symbol, Expr]] = [{x: Rational(3, 2)}, {x: Rational(-33, 7)}, {x: Integer(5)},
+                                         {x: -15 - Rational(3, 4)*I}, {x: Integer(-4)}]
+    _check(nb.Fibonacci(x), 'sqrt', points)
+    _check(nb.Fibonacci(x), GoldenRatio, points)
+    _check(nb.Lucas(x), 'sqrt', points)
+    # an integer index keeps Binet's form
+    k = Symbol('k', integer=True)
+    assert nb.Fibonacci(k).rewrite('sqrt').has(1 - sqrt(5))
+
+
 def test_harmonic_bernoulli_genocchi_euler_andre_special_function_forms() -> None:
     points: list[dict[Symbol, Expr]] = [{x: Rational(7, 10), y: Integer(3)}, {x: Rational(23, 10), y: Integer(2)}]
     for node in (nb.Harmonic(x), nb.Harmonic(x, Integer(2)), nb.Harmonic(x, Integer(3))):
@@ -130,3 +144,15 @@ def test_sums_and_products() -> None:
     assert f.Factorial(x).rewrite('Product') == f.Factorial(x)
     assert nb.Catalan(x).rewrite('Product') == nb.Catalan(x)
     assert nb.Bell(x).rewrite('Sum') == nb.Bell(x)
+
+
+def test_rising_and_falling_factorials_of_a_complex_number_in_gamma() -> None:
+    # audit of 2026-12-19 (SymPy too): the Piecewise of the rewrite compared x with 0, a NonRealComparison for
+    # x = 3 - 3*I (the numerical value of hyper([], [3 - 3*I], z).rewrite(Sum) raised it)
+    k = Symbol('k', integer=True)
+    a = 3 - 3*I
+    from sympy_extras.functions import gamma
+    assert f.RisingFactorial(a, k).rewrite('gamma') == gamma(a + k)/gamma(a)
+    assert f.FallingFactorial(a, k).rewrite('gamma') == gamma(a + 1)/gamma(a - k + 1)
+    _check(f.RisingFactorial(a, x), 'gamma', [{x: Integer(4)}, {x: Integer(-2)}])
+    _check(f.FallingFactorial(a, x), 'gamma', [{x: Integer(4)}, {x: Integer(-2)}])

@@ -497,7 +497,10 @@ class AssocLaguerre(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         n, alpha, x = self.args
-        return assoc_laguerre(n, conjugate(alpha), conjugate(x))
+        # binomial(n + alpha, n)*hyper([-n], [alpha + 1], x) has no cut: every
+        # argument conjugated (SymPy keeps the degree, assoc_laguerre(1 + I, 2,
+        # 1/3) was conjugated to assoc_laguerre(1 + I, 2, 1/3) itself)
+        return assoc_laguerre(conjugate(n), conjugate(alpha), conjugate(x))
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         n, alpha, x = values
@@ -627,7 +630,11 @@ class Jacobi(DefinedFunction):
                 return legendre(n, x)
             if a == HALF:
                 return _lmul(div(rf(Rational(3, 2), n), factorial(add(n, ONE))), chebyshevu(n, x))
-            return _lmul(div(rf(add(a, ONE), n), rf(add(mul(Integer(2), a), ONE), n)), gegenbauer(n, add(a, HALF), x))
+            twice = add(mul(Integer(2), a), ONE)
+            if not (twice.is_integer is True and twice.is_nonpositive is True):
+                # (rf(2*a + 1, n) is 0 for 2*a + 1 = 0, -1, ... and n > -2*a - 1:
+                # jacobi(3, -1, -1, 11) was nan, the polynomial is 660; SymPy too)
+                return _lmul(div(rf(add(a, ONE), n), rf(twice, n)), gegenbauer(n, add(a, HALF), x))
         if (b == mul(MINUS_ONE, a) and not isinstance(n, Integer)
                 and not (n.is_number and x.is_number and not _between_cuts(x))):
             # (Ferrers' function is the one between -1 and 1, infinite at the ends: in SymPy jacobi(4, 3/2,
@@ -671,7 +678,19 @@ class Jacobi(DefinedFunction):
         return jacobi(n, conjugate(a), conjugate(b), conjugate(x)) if _off_cut(n, x) else None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return value_or_zero(lambda options: mpmath.jacobi(*values, **options))
+        value = value_or_zero(lambda options: mpmath.jacobi(*values, **options))
+        n, a, b, x = values
+        if mpmath.isfinite(value) or mpmath.im(n) != 0 or not mpmath.isint(mpmath.re(n)) or mpmath.re(n) < 0:
+            return value
+        # mpmath's quotients of gamma functions at their poles: nan for the
+        # polynomial jacobi(7, -7, -12, -7) = 5406720, which the sum of
+        # binomial(n + a, n - k)*binomial(n + b, k)*((x - 1)/2)**k*((x + 1)/2)**(n - k)
+        # gives, as the evaluated function does
+        degree = int(mpmath.re(n))
+        with mpmath.workprec(mpmath.mp.prec + 2*degree + 20):
+            total = mpmath.fsum(mpmath.binomial(n + a, degree - k)*mpmath.binomial(n + b, k)
+                                * ((x - 1)/2)**k*((x + 1)/2)**(degree - k) for k in range(degree + 1))
+        return mpmath.mpc(total)
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}
@@ -826,10 +845,21 @@ class AssocLegendre(DefinedFunction):
     def _eval_conjugate(self) -> Optional[Expr]:
         from sympy_extras.functions.elementary.complexes import conjugate
         n, m, x = self.args
-        return assoc_legendre(n, conjugate(m), conjugate(x))
+        # (1 - x**2)**(m/2) and the hypergeometric function in (1 - x)/2 have
+        # their cuts on the real axis out of [-1, 1]: conjugate values at
+        # conjugate arguments off them, or for a polynomial (SymPy conjugates
+        # for any x and keeps the degree: conjugate(assoc_legendre(1, 1, 2)),
+        # I*sqrt(3), was assoc_legendre(1, 1, 2) = -I*sqrt(3))
+        polynomial = n.is_integer is True and n.is_nonnegative is True and m.is_even is True
+        inside = sub(ONE, pow(x, Integer(2))).is_extended_nonnegative is True
+        if polynomial or inside or x.is_extended_real is False:
+            return assoc_legendre(conjugate(n), conjugate(m), conjugate(x))
+        return None
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        n, m, x = values
+        # mpmath compares the orders, which must be real where they are
+        # (legenp of the complex 1 + 0j raised a TypeError)
+        n, m, x = (mpmath.re(v) if mpmath.im(v) == 0 else v for v in values)
         return value_or_zero(lambda options: mpmath.legenp(n, m, x, **options))
 
     def _eval_facts(self) -> dict[str, bool]:

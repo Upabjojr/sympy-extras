@@ -121,3 +121,22 @@ def test_expint_at_infinity() -> None:
     assert refused or found == expint(x, x)
     with mpmath.workdps(30):
         assert abs(50*mpmath.exp(50)*mpmath.expint(50, 50) - 0.5) < 0.01
+
+
+def test_erf2_of_two_numbers_where_erf_is_near_one() -> None:
+    # audit of 2026-12-19: erf2(x, y) was erf(y) - erf(x) at the working precision, 0.0 for erf2(55/2, 12) =
+    # -1.36e-64 (erf(12) and erf(55/2) are 1 to 64 digits) and for erf2(1/3, 1/3 + 10**-30) = 1.0097e-30
+    import mpmath
+    from sympy_extras.core import I, Integer, Rational
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import Erf2, erf2
+    with mpmath.workdps(100):
+        third = mpmath.mpf(1)/3
+        cases = [(Rational(55, 2), Integer(12), mpmath.erfc(27.5) - mpmath.erfc(12)),
+                 (Integer(-12), Rational(-55, 2), mpmath.erfc(27.5) - mpmath.erfc(12)),
+                 (Rational(1, 3), Rational(1, 3) + Rational(1, 10**30), mpmath.erf(third + mpmath.mpf(10)**-30) - mpmath.erf(third)),
+                 (2 + I, 3 - I, mpmath.erf(3 - 1j) - mpmath.erf(2 + 1j))]
+    for x, y, expected in cases:
+        for node in (erf2(x, y), Erf2(x, y)):
+            value = to_complex(node.evalf(20))
+            assert abs(value - complex(expected)) <= 1e-15*abs(complex(expected)), (x, y)
