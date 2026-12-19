@@ -116,7 +116,7 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
     from sympy_extras.functions.elementary.exponential import ExpPolar
     from sympy_extras.functions.special.zeta_functions import LerchPhi
     if closed is not None and closed.has(ExpPolar, PolarLift) and not f.has(ExpPolar, PolarLift):
-        closed = unpolarify(_ordinary_terms(closed))
+        closed = principal_polars(unpolarify(_ordinary_terms(closed)))
     undefined = closed is None or closed.has(NaN, ComplexInfinity)
     if closed is None or undefined or closed.has(LerchPhi, ExpPolar) \
             or (closed.has(ImaginaryUnit) and not f.has(ImaginaryUnit)):
@@ -134,6 +134,81 @@ def checked_closed_form(f: Expr, i: Symbol, a: Expr, b: Expr, closed: Optional[E
     if reflected is not None and not _shown_wrong(f, i, a, b, reflected):
         return _with_small_ends(f, i, a, b, reflected)
     return None
+
+
+def principal_polars(e: Expr) -> Expr:
+    """``e`` with each ``exp_polar(I*t)`` which is a number of the principal
+    sheet where it stands made ``exp(I*t)``: anywhere for ``-pi < t <=
+    pi``, where the functions with a branch cut take their principal
+    value, and as a factor or a term, or in the argument of an entire
+    function, for any real ``t``. ``exp(-I*pi*a)*lowergamma(a,
+    exp_polar(I*pi))``, the sum of ``1/((a + k)*factorial(k))`` from 0 to
+    ``oo``, is ``exp(-I*pi*a)*lowergamma(a, -1)``.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import I, pi, symbols
+    >>> from sympy_extras.functions import exp, exp_polar, lowergamma
+    >>> from sympy_extras.concrete._sum_checks import principal_polars
+    >>> a = symbols('a')
+    >>> principal_polars(exp(-I*pi*a)*lowergamma(a, exp_polar(I*pi)))
+    exp(-I*pi*a)*lowergamma(a, -1)
+    >>> principal_polars(a*exp_polar(3*I*pi/2)), principal_polars(lowergamma(a, a*exp_polar(I*pi)))
+    (-I*a, lowergamma(a, a*exp_polar(I*pi)))
+    """
+    from sympy_extras.core.numbers import ImaginaryUnit
+    from sympy_extras.functions.elementary.exponential import ExpPolar, exp
+    safe: dict[Basic, bool] = {}
+
+    def principal(node: Basic) -> bool:
+        ratio = (as_expr(node.args[0])/(ImaginaryUnit()*pi)).expand()
+        return isinstance(ratio, Rational) and -ratio.q < ratio.p <= ratio.q
+
+    def walk(node: Basic, sheet: int) -> None:
+        if isinstance(node, ExpPolar):
+            ok = sheet == _ANY_SHEET or (sheet == _PRINCIPAL_SHEET and principal(node))
+            safe[node] = safe.get(node, True) and ok
+            return
+        for argument, inside in _sheets_of_the_arguments(node, sheet):
+            walk(argument, inside)
+
+    walk(e, _ANY_SHEET)
+    rules: dict[Basic, Basic] = {node: exp(as_expr(node.args[0])) for node, ok in safe.items() if ok}
+    return as_expr(e._xreplace_evaluated(rules)) if rules else e
+
+
+#: a polar number taken as its value, on the principal sheet of a function with a branch cut, or on another one
+_ANY_SHEET, _PRINCIPAL_SHEET, _OTHER_SHEET = 0, 1, 2
+
+
+def _sheets_of_the_arguments(node: Basic, sheet: int) -> list[tuple[Basic, int]]:
+    """The arguments of ``node`` with how a polar number there is taken
+    (:data:`_ANY_SHEET`, ...): on the principal sheet in the argument of
+    a function with a branch cut and in the base of a power with a
+    noninteger exponent; in a product as the product is when the other
+    factors are positive numbers, else on a sheet which is not known."""
+    from sympy_extras.functions.elementary.exponential import Exp, ExpPolar
+    from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.functions.special.error_functions import Erf, Erfc, Erfi
+    from sympy_extras.functions.special.gamma_functions import LowerGamma, UpperGamma
+    if sheet == _OTHER_SHEET:
+        return [(argument, _OTHER_SHEET) for argument in node.args]
+    if isinstance(node, Add) or (isinstance(node, Mul) and sheet == _ANY_SHEET):
+        return [(argument, _ANY_SHEET) for argument in node.args]
+    if isinstance(node, Mul):
+        others = [argument for argument in node.args if not argument.has(ExpPolar)]
+        positive = len(others) == len(node.args) - 1 and all(isinstance(o, Expr) and o.is_positive is True
+                                                               for o in others)
+        return [(argument, _PRINCIPAL_SHEET if positive else _OTHER_SHEET) for argument in node.args]
+    if isinstance(node, Pow):
+        return [(node.base, _ANY_SHEET if isinstance(node.exp, Integer) else _PRINCIPAL_SHEET), (node.exp, _ANY_SHEET)]
+    if isinstance(node, (Exp, Sin, Cos, Sinh, Cosh, Erf, Erfc, Erfi)):
+        return [(argument, _ANY_SHEET) for argument in node.args]
+    if isinstance(node, (LowerGamma, UpperGamma)):
+        return [(node.args[0], _ANY_SHEET), (node.args[1], _PRINCIPAL_SHEET)]
+    return [(argument, _PRINCIPAL_SHEET) for argument in node.args]
 
 
 def _divergent_lerchphis_cancelled(closed: Expr) -> Expr:
@@ -1125,6 +1200,207 @@ def with_cases_at_zero_powers(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr)
                         cases.append((direct, where))
                 break
     return piecewise(*cases, *branches) if cases else value
+
+
+#: the numbers of terms of the ranges at which the closed forms are compared with the sums at the joint points
+_JOINT_TERMS = (0, 1, 2, 3, 4, 5, -1, -2, -3, -4)
+#: the values around 0 of the arguments of the gamma functions at which the joint points are looked for
+_JOINT_WINDOW = range(-3, 4)
+#: the numbers of terms at which a value of a parameter is seen to be wrong for every n, not at a point
+_FARTHER_TERMS = (7, 8)
+
+
+def with_cases_at_joint_points(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:
+    """``value``, a closed form of the sum of ``f`` from ``a`` to ``b``,
+    with a case for each isolated point made of a value of a parameter of
+    ``f`` and one of a symbol of ``b`` at which the range has -4 to 5
+    terms (the negative ones by Karr's convention), at which the closed
+    form is undefined, or another number, the substitutions made in one
+    order or in the other, while the terms of the range are defined. The
+    candidates are the zeros of the denominators of ``value`` and the
+    small integer values of the arguments of its gamma functions, rising
+    factorials and hypergeometric parameters, there. A value of a
+    parameter at which the closed form is wrong at 7 and 8 terms too gets
+    a case of its own, the sum computed again there.
+
+    The sum of ``(-1)**k*binomial(n, k)/binomial(a + k, k)`` from 0 to
+    ``n`` is ``a/(a + n)``, which was 0 at ``a = 0``, ``n = 0``, where the
+    sum is 1: neither value is special alone.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import binomial
+    >>> from sympy_extras.concrete._sum_checks import with_cases_at_joint_points
+    >>> a, k = symbols('a k')
+    >>> n = symbols('n', integer=True, nonnegative=True)
+    >>> with_cases_at_joint_points(a/(a + n), (-1)**k*binomial(n, k)/binomial(a + k, k), k, 0, n)
+    Piecewise((1, Eq(a, 0) & Eq(n, 0)), (a/(a + n), True))
+    """
+    from sympy_extras._special_values import _Deadline, point_condition
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    low, high = to_expr(a), to_expr(b)
+    if _infinite(low) or _infinite(high):
+        return value
+    excluded = low.free_symbols | high.free_symbols | {i}
+    parameters = sorted((s for s in f.free_symbols - excluded if isinstance(s, Symbol)), key=lambda s: s.name)
+    if not parameters:
+        return value
+    branches: list[tuple[Expr, Boolean]] = [(value, true)]
+    if isinstance(value, Piecewise):
+        branches = [(pair.expr, pair.cond) for pair in value.args]
+    ends = [end for end in (_last_of_the_sum(low, high, terms) for terms in _JOINT_TERMS) if end is not None]
+    farther = [end for end in (_last_of_the_sum(low, high, terms) for terms in _FARTHER_TERMS) if end is not None]
+    deadline = _Deadline(_POINT_SECONDS)
+    # (the value, then the parameter and the symbol of the limit, then the value of the parameter: those of the limit)
+    found: dict[Expr, dict[tuple[Symbol, Symbol], dict[Expr, list[Expr]]]] = {}
+    known: list[Boolean] = []
+    # (the values of a parameter at which the closed form is wrong farther from the start too: a case of their own)
+    alone: list[dict[Symbol, Expr]] = []
+    looked: list[dict[Symbol, Expr]] = []
+    cases: list[tuple[Expr, Boolean]] = []
+    for position, (closed, _) in enumerate(branches):
+        if not closed.free_symbols & set(parameters) or deadline.up():
+            continue
+        for end in ends:
+            for point in _joint_candidates(closed, parameters, end):
+                if deadline.up():
+                    break
+                if point in alone:
+                    continue
+                rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+                where = and_(eq(end[0], end[1]), point_condition(point))
+                if where in known or not _may_be_taken(branches, position, {**rule, end[0]: end[1]}):
+                    continue
+                direct = _sum_at(f, i, low, high, {**rule, end[0]: end[1]})
+                if direct is None or direct.free_symbols:
+                    continue
+                if not _wrong_at_the_point(closed, rule, end, direct):
+                    continue
+                if point not in looked:
+                    looked.append(point)
+                    if farther and all(_wrong_at_the_end(f, i, low, high, closed, rule, other) for other in farther):
+                        # (the sum of (-1)**k*binomial(a, k)/((k + 1)*RisingFactorial(a, k)) from 1 to n was -1 at
+                        # a = 1 for n >= 4, where it is -1/2)
+                        alone.append(point)
+                        term = as_expr(f._xreplace_evaluated(rule))
+                        cases.extend(_cases_at(term, i, low, high, point))
+                        continue
+                known.append(where)
+                ((p, v),) = point.items()
+                found.setdefault(direct, {}).setdefault((p, end[0]), {}).setdefault(v, []).append(end[1])
+    for direct, by_symbols in found.items():
+        # (the values of the parameter with the same values of the limit together: a grid is a conjunction)
+        conditions: list[Boolean] = []
+        for (p, m), by_value in by_symbols.items():
+            grouped: list[tuple[list[Expr], list[Expr]]] = []
+            for v, limits in by_value.items():
+                if {p: v} in alone:
+                    continue
+                for values, same in grouped:
+                    if same == limits:
+                        values.append(v)
+                        break
+                else:
+                    grouped.append(([v], limits))
+            conditions.extend(and_(or_(*[eq(p, v) for v in values]), or_(*[eq(m, w) for w in limits]))
+                              for values, limits in grouped)
+        if conditions:
+            cases.append((direct, or_(*conditions)))
+    if not cases:
+        return value
+    # (the neighbouring cases of the same value as one, which piecewise would join in a conjunctive form)
+    joined: list[tuple[Expr, Boolean]] = []
+    for e, c in cases + branches:
+        if joined and joined[-1][0] == e and not isinstance(c, BooleanTrue):
+            joined[-1] = (e, or_(joined[-1][1], c))
+        else:
+            joined.append((e, c))
+    return piecewise(*joined)
+
+
+def _wrong_at_the_end(f: Expr, i: Symbol, low: Expr, high: Expr, closed: Expr, rule: dict[Basic, Basic],
+                      end: tuple[Symbol, Expr]) -> bool:
+    """Whether ``closed`` at the parameters ``rule`` and the ``end`` is
+    undefined or another number than the sum there (defined)."""
+    direct = _sum_at(f, i, low, high, {**rule, end[0]: end[1]})
+    if direct is None or direct.free_symbols:
+        return False
+    return _wrong_at_the_point(closed, rule, end, direct)
+
+
+def _wrong_at_the_point(closed: Expr, rule: dict[Basic, Basic], end: tuple[Symbol, Expr], direct: Expr) -> bool:
+    """Whether ``closed`` at the parameters ``rule`` and the ``end`` of the
+    range, the substitutions made in one order or in the other, is
+    undefined or a number other than the sum ``direct``, numerically where
+    the difference is no rational number (an unevaluated ``hyper((0,),
+    (1,), 1)`` is 1); the sums left in it computed (undecided when they
+    stay)."""
+    from sympy_extras.concrete.expr_with_limits import Product, Sum
+    from sympy_extras.concrete.summations import _numerically_different
+    at_end: dict[Basic, Basic] = {end[0]: end[1]}
+    for first, second in ((rule, at_end), (at_end, rule)):
+        second = {s: e._xreplace_evaluated(first) for s, e in second.items()}
+        at = as_expr(as_expr(closed._xreplace_evaluated(first))._xreplace_evaluated(second))
+        if at.has(Sum, Product):
+            at = as_expr(at.doit())
+            if at.has(Sum, Product):
+                continue
+        if at.has(NaN, ComplexInfinity):
+            return True
+        if at.free_symbols or at == direct:
+            continue
+        difference = (at - direct).expand()
+        if isinstance(difference, Rational) and difference != 0 or _numerically_different(at, direct):
+            return True
+    return False
+
+
+def _infinite(e: Expr) -> bool:
+    return e.has(Infinity, NegativeInfinity, ComplexInfinity)
+
+
+def _joint_candidates(closed: Expr, parameters: list[Symbol], end: tuple[Symbol, Expr]) -> list[dict[Symbol, Expr]]:
+    """The values of one parameter at which, with the ``end`` substituted,
+    a denominator of ``closed`` vanishes or the argument of a gamma
+    function, a rising or falling factorial, a factorial, a binomial or
+    a parameter of a hypergeometric function is a small integer: the
+    arguments linear in one parameter only, with rational coefficients."""
+    from sympy_extras.concrete.summations import _allowed_value
+    from sympy_extras.functions.combinatorial.factorials import Binomial, Factorial, FallingFactorial, RisingFactorial
+    from sympy_extras.functions.special.gamma_functions import Gamma
+    from sympy_extras.functions.special.hyper import Hyper
+    at_end: dict[Basic, Basic] = {end[0]: end[1]}
+    parts: list[tuple[Expr, bool]] = []
+    for node in preorder_traversal(closed):
+        if isinstance(node, Pow) and as_expr(node.exp._xreplace_evaluated(at_end)).is_negative is True:
+            # (also a power whose exponent is negative at the end: (1 - a)**(n - 2) at n = 1)
+            parts.append((node.base, False))
+        elif isinstance(node, (Gamma, RisingFactorial, FallingFactorial, Factorial, Binomial)):
+            parts.extend((as_expr(argument), True) for argument in node.args)
+        elif isinstance(node, Hyper):
+            parts.extend((p, True) for p in node.ap + node.bq)
+    points: list[dict[Symbol, Expr]] = []
+    for part, window in parts:
+        at = as_expr(part._xreplace_evaluated(at_end)).expand()
+        symbols = [s for s in parameters if s in at.free_symbols]
+        if len(symbols) != 1 or at.free_symbols - set(parameters):
+            continue
+        p = symbols[0]
+        slope = at.diff(p)
+        if not isinstance(slope, Rational) or slope == 0:
+            continue
+        constant = as_expr(at._xreplace_evaluated({p: Integer(0)}))
+        if not isinstance(constant, Rational):
+            continue
+        for j in (_JOINT_WINDOW if window else (0,)):
+            point: dict[Symbol, Expr] = {p: (Integer(j) - constant)/slope}
+            if point not in points and _allowed_value(p, point[p]):
+                points.append(point)
+    return points
 
 
 def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) -> Expr:

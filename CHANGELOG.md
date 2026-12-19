@@ -4741,6 +4741,47 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Sums at the points made of a value of a parameter and one of the upper
+  limit (round 22 of the concrete audit): `zeilberger_sum`, `summation`
+  (`concrete.summations` and `concrete.karr`) compare a closed form with
+  the sum of the terms at the values of a parameter where, the limit at
+  `-4, ..., 5` terms substituted, a denominator vanishes or a gamma
+  function, rising factorial or hypergeometric parameter is a small
+  integer, and give each point where the closed form is undefined or
+  another number (in either order of the substitutions) a case
+  (`concrete._sum_checks.with_cases_at_joint_points`): the sum of
+  `(-1)**k*binomial(n, k)/binomial(a + k, k)` from 0 to `n` was `a/(a +
+  n)`, 0 at `a = 0, n = 0` where it is 1 (`Eq(a, 0) & Eq(n, 0)` now); from
+  2 to `n + 1` it was -1 there instead of 0;
+  `RisingFactorial(1 - a, n)/gamma(n + 1)` was `nan` at `a = 0` and
+  negative `n` (empty sums). A value of the parameter at which the closed
+  form is wrong farther from the start too gets a case of its own: the sum
+  of `(-1)**k*binomial(a, k)/((k + 1)*RisingFactorial(a, k))` from 1 to `n`
+  was -1 at `a = 1` for `n >= 4` instead of -1/2. The candidates include
+  the bases of powers whose exponent is negative at the point (`(1 -
+  a)**(n - 2)` at `n = 1`) and closed forms which are sums of `Piecewise`
+  with unevaluated sums in their branches: the sum of `a**k*(a - 4*k**2 -
+  5*k/3 - 1)` from -1 to `n` was `nan` at `a = 0, n = -2`, an empty sum.
+- The telescoped Gosper closed form of `summation` gets a case at every
+  zero of its denominator in a parameter, not the first one only (SymPy's
+  rule): the sum of `k*binomial(a, k)/binomial(n, k)` from 1 to `n` was
+  `nan` on `a = n + 2`.
+- `hyper` no longer cancels equal parameters which are nonpositive
+  integers (SymPy does): the series ends there, `hyper((0,), (0,), z)` is
+  1 (it was `exp(z)`), `hyper((-1,), (-1,), z)` is `1 + z` (mpmath's
+  values); the radius of convergence of such a series is `oo`.
+- `lowergamma(s, x)` is `zoo` at a nonpositive integer `s` and a nonzero
+  number `x` (SymPy leaves `lowergamma(0, 1)`), and its poles are
+  candidate special values: `E*(a - 1)*lowergamma(a - 1, 1)` in the sum
+  of `1/RisingFactorial(a, k)` from 0 to `n` was 0 at `a = 1`, a wrong
+  value for every `n`; that point has its case now.
+- The closed forms of infinite sums by `hyperexpand` lose their polar
+  numbers on the principal sheet (`concrete._sum_checks.principal_polars`):
+  the sum of `1/((a + k)*factorial(k))` from 0 to `oo` is
+  `exp(-I*pi*a)*lowergamma(a, -1)`, it was
+  `exp(-I*pi*a)*lowergamma(a, exp_polar(I*pi))`, which had no numerical
+  value.
+
 - Wrong values of sums and products found by a random audit of
   `concrete.summations.summation`, `concrete.products.product`,
   `concrete.zeilberger.zeilberger_sum` and `concrete.gosper.gosper_sum`

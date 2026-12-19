@@ -309,11 +309,12 @@ def _reciprocal_gamma(e: Expr) -> Expr:
 
 
 def _cancelled(ap: Sequence[Expr], bq: Sequence[Expr]) -> tuple[list[Expr], list[Expr]]:
-    """The parameters without those common to the two lists."""
+    """The parameters without those common to the two lists (but for the
+    nonpositive integers, at which the series ends, as in :func:`hyper`)."""
     upper = list(ap)
     lower: list[Expr] = []
     for b in bq:
-        if b in upper:
+        if b in upper and not _nonpositive_integer(b):
             upper.remove(b)
         else:
             lower.append(b)
@@ -1570,10 +1571,11 @@ class Hyper(Expr):
 def _radius_of_convergence(ap: list[Expr], bq: list[Expr]) -> Expr:
     """The radius of the series of the parameters ``ap``, ``bq``.
 
-    Equal parameters cancel (the convention of ``hyper``). A numerator a
-    which is a nonpositive integer ends the series after the term -a; a
-    denominator b which is one makes the term 1 - b a division by zero,
-    unless some a > b ended the series before. The series is not defined
+    A numerator a which is a nonpositive integer ends the series after the
+    term -a; a denominator b which is one makes the term 1 - b a division
+    by zero, unless some a >= b ended the series before (equal parameters
+    which are nonpositive integers are not cancelled by ``hyper``: the
+    series ends there; the others do not change the radius). The series is not defined
     (radius 0) when a division by zero comes first, a polynomial (radius
     oo) when it ends, and the general rule holds otherwise. SymPy pairs
     every b with an a of its own and forgets the end of the series once
@@ -1581,30 +1583,16 @@ def _radius_of_convergence(ap: list[Expr], bq: list[Expr]) -> Expr:
     radius 0 there, and a symbolic nonpositive integer gets the general
     rule."""
     from sympy_extras.core.logic import and_, false, not_, or_, true
-    from sympy_extras.core.relational import eq, gt, le
+    from sympy_extras.core.relational import ge, gt, le
     from sympy_extras.functions.elementary.piecewise import piecewise
 
     def may_be_nonpositive_integer(a: Expr) -> bool:
         return a.is_integer is True and a.is_positive is not True
 
-    def without(parameters: list[Expr], parameter: Expr) -> list[Expr]:
-        rest = list(parameters)
-        rest.remove(parameter)
-        return rest
-
     tops = [a for a in ap if may_be_nonpositive_integer(a)]
     bottoms = [b for b in bq if may_be_nonpositive_integer(b)]
-    # the pairs which are, or may be, equal: cancelled, in a case of their own
-    cancelled: list[tuple[Expr, Boolean]] = []
-    for a in tops:
-        for b in bottoms:
-            equal = eq(a, b)
-            if equal == true:
-                return _radius_of_convergence(without(ap, a), without(bq, b))
-            if equal != false and len(cancelled) < 2:
-                cancelled.append((_radius_of_convergence(without(ap, a), without(bq, b)), equal))
     zero = Integer(0)
-    defined = and_(*[or_(gt(b, zero), *[and_(le(a, zero), gt(a, b)) for a in tops]) for b in bottoms])
+    defined = and_(*[or_(gt(b, zero), *[and_(le(a, zero), ge(a, b)) for a in tops]) for b in bottoms])
     ends = or_(*[le(a, zero) for a in tops])
     general: Expr
     if len(ap) == len(bq) + 1:
@@ -1613,7 +1601,7 @@ def _radius_of_convergence(ap: list[Expr], bq: list[Expr]) -> Expr:
         general = oo
     else:
         general = zero
-    cases: list[tuple[Expr, Boolean]] = list(cancelled)
+    cases: list[tuple[Expr, Boolean]] = []
     if defined == false:
         cases.append((zero, true))
     else:
@@ -1637,7 +1625,10 @@ def hyper(ap: Parameters, bq: Parameters, z: ExprLike) -> Expr:
     if not global_parameters.evaluate:
         return Hyper(_ordered(top), _ordered(bottom), z)
     counted_top, counted_bottom = Counter(top), Counter(bottom)
-    common = counted_top & counted_bottom
+    # (not a nonpositive integer: the series ends there, the terms beyond being 0/0, and hyper((0,), (0,), z) is 1,
+    # not exp(z), the value of the sum of (-1)**k*binomial(n, k)/RisingFactorial(a, k) at a = 0, n = 0, where it was
+    # e; SymPy cancels them too)
+    common = Counter({p: c for p, c in (counted_top & counted_bottom).items() if not _nonpositive_integer(p)})
     counted_top -= common
     counted_bottom -= common
     new_top = [k for k in sorted(counted_top, key=default_sort_key) for _ in range(counted_top[k])]

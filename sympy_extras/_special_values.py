@@ -145,6 +145,7 @@ from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
+from sympy_extras.functions.special.gamma_functions import LowerGamma
 from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -439,6 +440,11 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             add(_expr(node.args[0]))
         elif isinstance(node, Expint):
             add(_expr(node.args[1]))
+        elif isinstance(node, LowerGamma):
+            # (the first poles in the order, at 0, -1, -2: E*(a - 1)*lowergamma(a - 1, 1), in the sum of
+            # 1/RisingFactorial(a, k) from 0 to n, had no case at a = 1)
+            for shift in range(3):
+                add(_expr(node.args[0]) + shift)
         elif isinstance(node, LiNode):
             add(_expr(node.args[0]) - 1)
         elif isinstance(node, Mul) and any(f in (oo, NegativeInfinity(), zoo) for f in node.args):

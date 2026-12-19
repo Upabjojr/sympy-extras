@@ -67,7 +67,7 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 
-from ._sum_checks import (sum_of_zero_powers, with_cases_at_zero_powers, with_pole_cases, with_range_condition,
+from ._sum_checks import (sum_of_zero_powers, with_cases_at_joint_points, with_cases_at_zero_powers, with_pole_cases, with_range_condition,
                           zero_powers)
 from .expr_with_limits import Product, Sum
 from .gosper import hypersimp
@@ -814,7 +814,9 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
     f_ = to_expr(f)
     limits: list[tuple[Symbol, Expr, Expr]] = [(_symbol(s[0]), to_expr(s[1]), to_expr(s[2])) for s in symbols]
     result = _native_summation(f_, *limits, special_values=special_values)
-    if result.has(Sum):
+    # (the native summation has its cases at the joint points of a parameter and the limit already)
+    native = not result.has(Sum)
+    if not native:
         result = _karr_on_sums(result, extensions, auto)
         if special_values and len(limits) == 1:
             # (n*z*(z + 1)**(n - 1), the sum of k*binomial(n, k)*z**k from 1 to n, was nan at n = 0, z = -1)
@@ -828,7 +830,11 @@ def summation(f: ExprLike, *symbols: tuple[Symbol, ExprLike, ExprLike],
         at_limits = [(s[0], s[1].xreplace(point), s[2].xreplace(point)) for s in limits]
         return summation(f_.xreplace(point), *at_limits, extensions=extensions, auto=auto, special_values=True)
 
-    return _with_special_values(result, f_, indices, bounds, at_point)
+    found = _with_special_values(result, f_, indices, bounds, at_point)
+    if native or len(limits) != 1:
+        return found
+    # (after the cases of the values of the parameters alone, which come first)
+    return with_cases_at_joint_points(found, f_, limits[0][0], limits[0][1], limits[0][2])
 
 
 def _karr_on_sums(expr: Expr, extensions: Sequence[Expr], auto: bool) -> Expr:

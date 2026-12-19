@@ -71,6 +71,7 @@ from sympy_extras.solvers.recurr import _row_reduce, rsolve_linear
 
 from .expr_with_limits import Product, Sum
 from .gosper import _UPoly, gosper_normal
+from ._sum_checks import with_cases_at_joint_points
 from .karr import SumPoint, _with_special_values, summation
 from .products import product
 
@@ -452,7 +453,9 @@ def zeilberger_sum(term: ExprLike, limits: Sequence[ExprLike], n: Optional[Symbo
     def at_point(point: SumPoint) -> Optional[Expr]:
         return _sum_at_point(F.xreplace(point), k, lo, hi, n_, max_order)
 
-    return _with_special_values(solution, F, [k, n], [lo, hi], at_point)
+    found = _with_special_values(solution, F, [k, n], [lo, hi], at_point)
+    # (a/(a + n), the sum of (-1)**k*binomial(n, k)/binomial(a + k, k) from 0 to n, was 0 at a = 0, n = 0)
+    return with_cases_at_joint_points(found, F, k, lo, hi)
 
 
 def _sum_at_point(F: Expr, k: Symbol, lo: Expr, hi: Expr, n: Symbol, max_order: int) -> Optional[Expr]:
