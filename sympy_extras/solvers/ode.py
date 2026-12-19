@@ -931,8 +931,8 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     verified by :func:`check_ode_solution` are returned. Every step handed
     to SymPy is abandoned after ``timeout`` seconds (by default the
     ``timeout`` of :data:`sympy_extras.settings.settings`). With
-    ``special_values``, a single explicit general solution gets cases for
-    the isolated values of the parameters at which it is undefined or no
+    ``special_values``, explicit general solutions get cases for the
+    isolated values of the parameters at which they are undefined or no
     longer general, as in :func:`solve_ode`.
 
     Examples
@@ -970,7 +970,7 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     if special_values and symmetries_ is None:
         cased = solution_cases(solutions, ode, y, lambda at: dsolve_lie(at, y, degree, basis, None, check, limit))
         if cased is not None:
-            return [cased]
+            return cased
     return solutions
 
 
@@ -983,8 +983,9 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     Riccati, Abel and Chini classes and the Prelle–Singer procedure) and
     through its point symmetries (:func:`dsolve_lie`).
 
-    With ``special_values``, a single explicit general solution of an
-    equation with parameters gets a case of its own, first, for each
+    With ``special_values``, each explicit general solution of an
+    equation with parameters (each branch ``y = +-sqrt(...)`` of one with
+    several) gets a case of its own, first, for each
     isolated value of the parameters at which it is undefined (the
     resonance of ``y' - k*y = exp(x)`` at ``k = 1``) or no longer general
     (the repeated characteristic root of ``y'' - (a + b)*y' + a*b*y = 0``
@@ -1012,7 +1013,7 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     if special_values:
         cased = solution_cases(found, ode, y, lambda at: solve_ode(at, y, degree, check, limit))
         if cased is not None:
-            return [cased]
+            return cased
     return found
 
 

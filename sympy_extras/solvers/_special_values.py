@@ -105,7 +105,8 @@ from sympy_extras.settings import settings
 from sympy_extras.assumptions.ask import Assumptions
 
 __all__ = ['general_solution_cases', 'basis_cases', 'solution_jacobian', 'explicit_solution', 'solution_cases',
-           'as_zero', 'ode_order', 'determinant', 'dotprodsimp', 'defined_equation', 'Point', 'SolveAt', 'BasisAt',
+           'as_zero', 'explicit_solutions', 'ode_order', 'determinant', 'dotprodsimp', 'defined_equation', 'Point',
+           'SolveAt', 'BasisAt',
            'VectorAt', 'vector_solution_cases', 'solves_identically', 'nonsingular_at_samples']
 
 #: the values of some parameters, ``{a: b, b: 0}``
@@ -1008,14 +1009,65 @@ def explicit_solution(solutions: Sequence[Basic], f: AppliedUndef) -> Optional[E
     return None
 
 
+def explicit_solutions(solutions: Sequence[Basic], f: AppliedUndef) -> Optional[list[Expr]]:
+    """The right-hand sides of the solutions, when there are some and every
+    one is explicit, ``Eq(f, rhs)`` with ``rhs`` free of ``f``; ``None``
+    otherwise.
+
+    >>> from sympy_extras.core import Function, Eq, symbols, sqrt
+    >>> from sympy_extras.solvers._special_values import explicit_solutions
+    >>> x, C1 = symbols('x C1')
+    >>> y = Function('y')(x)
+    >>> explicit_solutions([Eq(y, sqrt(C1 + x)), Eq(y, -sqrt(C1 + x))], y)
+    [sqrt(C1 + x), -sqrt(C1 + x)]
+    >>> print(explicit_solutions([Eq(y**2, C1 + x)], y))
+    None
+    """
+    found: list[Expr] = []
+    for solution in solutions:
+        if not isinstance(solution, Eq) or solution.lhs != f or not isinstance(solution.rhs, Expr) \
+                or solution.rhs.has(f):
+            return None
+        found.append(solution.rhs)
+    return found or None
+
+
+def _inverted(solution: Basic, f: AppliedUndef) -> list[Expr]:
+    """The explicit branches ``f = g_i`` of a solution: its right-hand side
+    when it is explicit, the inversion of an implicit relation ``F = G``
+    by elementary steps (``x + log(x - y - 1) = C1`` is ``y = x - 1 -
+    exp(C1 - x)``), ``[]`` when it is not inverted so."""
+    from .dsolve import _invert
+    if not isinstance(solution, Eq) or not isinstance(solution.lhs, Expr) or not isinstance(solution.rhs, Expr):
+        return []
+    if solution.lhs == f and not solution.rhs.has(f):
+        return [solution.rhs]
+    relation = solution.lhs - solution.rhs
+    if not relation.has(f) or relation.has(Derivative):
+        return []
+    u = Dummy('y')
+    value = _replaced(relation, {f: u})
+    if value.has(f):
+        return []
+    branches = attempt(lambda: _invert(value, u, Integer(0)), _CHECK_SECONDS, native=True)
+    if not branches:
+        return []
+    return [b for b in branches if not b.has(u)]
+
+
 def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
-                   solve: Callable[[Expr], Sequence[Basic]]) -> Optional[Eq]:
-    """The only solution ``Eq(f, rhs)`` of ``equation`` with the cases of
-    :func:`general_solution_cases`, the equation at a point solved by
-    ``solve`` (whose only solution must be explicit too); an only implicit
-    solution of a first order equation, ``Eq(F, G)``, becomes ``Eq(relation
-    with cases, 0)`` (:func:`implicit_solution_cases`). ``None`` when the
-    solutions are not a single one, or nothing changes.
+                   solve: Callable[[Expr], Sequence[Basic]]) -> Optional[list[Eq]]:
+    """The explicit solutions ``Eq(f, rhs)`` of ``equation``, each with the
+    cases of :func:`general_solution_cases` (the branches ``y = +-sqrt(...)``
+    each get theirs), the equation at a point solved by ``solve``: its only
+    explicit solution, else the branch of its solutions nearest to the
+    generic one (an implicit relation there is inverted by elementary
+    steps; with several branches or an inverted relation, each candidate
+    must be proved by :func:`~sympy_extras.solvers.ode.check_ode_solution`);
+    an only implicit solution of a first order equation, ``Eq(F, G)``,
+    becomes ``[Eq(relation with cases, 0)]``
+    (:func:`implicit_solution_cases`). ``None`` when the solutions are
+    neither explicit nor a single implicit one, or nothing changes.
 
     >>> from sympy_extras.core import Function, Eq, symbols
     >>> from sympy_extras.functions import exp
@@ -1024,17 +1076,18 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
     >>> y = Function('y')(x)
     >>> solution_cases([Eq(y, C1*exp(k*x) - exp(x)/(k - 1))], y.diff(x) - k*y - exp(x), y,
     ...                lambda e: [Eq(y, (C1 + x)*exp(x))])
-    Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))
+    [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
     """
-    general = explicit_solution(solutions, f)
-    if general is None:
+    generals = explicit_solutions(solutions, f)
+    if generals is None:
         relation = implicit_relation(solutions, f)
         if relation is None:
             return None
         cased = implicit_solution_cases(relation, as_zero(equation), f, solve)
-        return None if cased == relation else Eq(cased, Integer(0))
+        return None if cased == relation else [Eq(cased, Integer(0))]
 
     found_at: dict[Expr, Sequence[Basic]] = {}
+    branches_found: dict[Expr, list[Expr]] = {}
 
     def solutions_at(at: Expr) -> Sequence[Basic]:
         if at not in found_at:
@@ -1042,22 +1095,39 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
         return found_at[at]
 
     def solve_at(at: Expr) -> Optional[Expr]:
-        return explicit_solution(solutions_at(at), f)
+        from .ode import check_ode_solution
+        value = explicit_solution(solutions_at(at), f)
+        if value is not None and len(generals) > 1 and \
+                check_ode_solution(at, Eq(f, value), f, _PROOF_SECONDS) is not True:
+            # the case of each branch y = +-sqrt(...) is proved
+            return None
+        return value
 
     def branches_at(at: Expr) -> list[Expr]:
         # the explicit branches f = g_i of the solution at the point (the
-        # separable y' = y**3/x there has y = +-1/sqrt(...)): the one nearest
-        # to the generic solution is the case
-        branches: list[Expr] = []
+        # separable y' = y**3/x there has y = +-1/sqrt(...)), or those of
+        # an implicit relation inverted (y' = x - y has x + log(x - y - 1)
+        # = C1 from the first order solvers): the one nearest to the
+        # generic solution is the case, each proved to solve the equation
+        from .ode import check_ode_solution
+        if at in branches_found:
+            return branches_found[at]
+        candidates: list[Expr] = []
         for solution in solutions_at(at):
-            if not isinstance(solution, Eq) or solution.lhs != f or not isinstance(solution.rhs, Expr) \
-                    or solution.rhs.has(f):
-                return []
-            branches.append(solution.rhs)
-        return branches
+            for branch in _inverted(solution, f):
+                if branch not in candidates:
+                    candidates.append(branch)
+        proved = [b for b in candidates if check_ode_solution(at, Eq(f, b), f, _PROOF_SECONDS) is True]
+        branches_found[at] = proved
+        return proved
 
-    value = general_solution_cases(general, as_zero(equation), f, solve_at, branches_at)
-    return None if value == general else Eq(f, value)
+    results: list[Eq] = []
+    changed = False
+    for general in generals:
+        value = general_solution_cases(general, as_zero(equation), f, solve_at, branches_at)
+        changed = changed or value != general
+        results.append(Eq(f, value))
+    return results if changed else None
 
 
 def implicit_relation(solutions: Sequence[Basic], f: AppliedUndef) -> Optional[Expr]:

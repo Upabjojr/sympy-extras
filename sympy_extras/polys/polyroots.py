@@ -154,7 +154,14 @@ def _sqrt(d: Expr) -> Expr:
 # PORTED FROM SYMPY: sympy/polys/polyroots.py:roots_quadratic
 def roots_quadratic(f: Poly) -> list[Expr]:
     a, b, c = f.all_coeffs()
-    numerical = _numerical(f)
+    return _quadratic(a, b, c, _numerical(f))
+
+
+def _quadratic(a: Expr, b: Expr, c: Expr, numerical: bool) -> list[Expr]:
+    """:func:`roots_quadratic` of ``a x**2 + b x + c`` from its
+    coefficients (``numerical``: their domain is ``ZZ`` or ``QQ``), for
+    the coefficients of SymPy's domain ``EX``, which the native ``Poly``
+    does not take."""
 
     def simplified(e: Expr) -> Expr:
         return e if numerical else factor(e)
@@ -600,9 +607,12 @@ def roots_quartic(f: Poly) -> list[Expr]:
         m = mul(c, pow(a, Integer(-1)))
         gq = Poly(add(pow(x, Integer(2)), mul(a, x), b, mul(Integer(-2), m)), x)
         z1, z2 = roots_quadratic(gq)
-        h1 = Poly(add(pow(x, Integer(2)), mul(Integer(-1), z1, x), m), x)
-        h2 = Poly(add(pow(x, Integer(2)), mul(Integer(-1), z2, x), m), x)
-        return roots_quadratic(h1) + roots_quadratic(h2)
+        # SymPy's Poly(x**2 - z1*x + m) is over EX when z1 is irrational, which the native Poly does
+        # not take (CoercionFailed on -5*x**4 + 5*x**3 - 2*x**2 + 5*x - 5): the formula on the
+        # coefficients, with EX's non-numerical simplification
+        numerical = isinstance(z1, Rational) and isinstance(z2, Rational) and isinstance(m, Rational)
+        return _quadratic(Integer(1), mul(Integer(-1), z1), m, numerical) + \
+            _quadratic(Integer(1), mul(Integer(-1), z2), m, numerical)
     a2 = pow(a, Integer(2))
     e = add(b, mul(Integer(-3), a2, _q(1, 8)))
     ff = _mexpand(add(c, mul(a, add(mul(a2, _q(1, 8)), mul(Integer(-1), b, _q(1, 2))))))

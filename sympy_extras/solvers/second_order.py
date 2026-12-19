@@ -821,8 +821,8 @@ def dsolve_second_order(equation: Basic, f: AppliedUndef, degree: int = 3,
     (the first integral solved by ``dsolve``, or returned as an implicit
     first order equation), through its linearisation, or through two
     commuting symmetries (polynomial infinitesimals of degree at most
-    ``degree``); ``None`` when none applies. With ``special_values``, a
-    single explicit solution of an equation with parameters gets cases
+    ``degree``); ``None`` when none applies. With ``special_values``, the
+    explicit solutions of an equation with parameters get cases
     for the isolated values of the parameters at which it is undefined
     or no longer general (:mod:`sympy_extras.solvers._special_values`).
 
@@ -841,7 +841,7 @@ def dsolve_second_order(equation: Basic, f: AppliedUndef, degree: int = 3,
     if special_values and found:
         cased = solution_cases(found, equation, f, lambda at: dsolve_second_order(at, f, degree) or [])
         if cased is not None:
-            return [cased]
+            return list(cased)
     return found
 
 

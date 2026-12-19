@@ -904,6 +904,29 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- ODE solvers, isolated values of the parameters: **each explicit branch**
+  of a solution gets the cases (`solve_ode(y' - k*(y + 1/y)/x)` gives
+  `y = +-sqrt(exp(2*k*(C1 + log(x))) - 1)`, each with the case `C1` at
+  `k = 0`, where `y' = 0`; only a single explicit solution had cases); a
+  solution at the point given as an implicit relation is inverted by
+  elementary steps and proved by `check_ode_solution` (`dsolve_first_order(y'
+  - x + (k*x + 1)*y)` has the case `C1*exp(-x) + x - 1` at `k = 0`); the
+  first order solvers try the classical hints of the native `dsolve`
+  (separable, Bernoulli, linear, ...) and the other first order solvers at a
+  point where their own method fails; `riccati_ode` takes the basis of
+  `dsolve_linear` when the special functions give one solution only (`y' =
+  x*y**2 + (k + 1)*y - (k + 2)/(x + 1)` at `k = -3`, where the general
+  solution in `Ei((k + 3)*(x + 1))` is undefined, was unsolved and had no
+  case). `solvers._special_values.solution_cases` (and its SymPy face)
+  returns a list of solutions.
+- `polys.polyroots.roots`: the quartic `a*x**4 + ... + d` with `(c/a)**2 ==
+  d` whose quadratic factors have irrational coefficients
+  (`-5*x**4 + 5*x**3 - 2*x**2 + 5*x - 5`) raised `CoercionFailed` (a `Poly`
+  over SymPy's `EX`); the quadratic formula is applied to the coefficients.
+  Audit: 1000 random integer polynomials of degree 2 to 6 (products with
+  repeated factors and this quartic branch among them), every root of
+  `roots` and `all_roots` and its multiplicity checked against mpmath's
+  `polyroots`, no failure.
 - `concrete.summations`: two terms which telescope, and hypergeometric
   terms with factorials, binomials, gamma functions or a sign `(-1)**k`, are
   summed (telescoping, Gosper) before the summand is expanded; a series whose

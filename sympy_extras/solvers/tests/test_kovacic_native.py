@@ -136,7 +136,25 @@ def test_general_solution_cases() -> None:
     assert [c.args[0].expr for c in cases if isinstance(c, Piecewise)] == [exp(b*x), x*exp(b*x)]
     found = solution_cases([Eq(y, C1*exp(k*x) - exp(x)/(k - 1))], y.diff(x) - k*y - exp(x), y,
                            lambda e: [Eq(y, (C1 + x)*exp(x))])
-    assert found is not None and isinstance(found.rhs, Piecewise)
+    assert found is not None and len(found) == 1 and isinstance(found[0].rhs, Piecewise)
+
+
+def test_implicit_solution_at_the_point_is_inverted() -> None:
+    equation = y.diff(x) - k*y - exp(x)
+    # the bug: a solution at the point given as an implicit relation
+    # (y*exp(-x) - x = C1 at k = 1) left the explicit generic solution
+    # without its case; it is inverted, y = (C1 + x)*exp(x), and checked
+    found = solution_cases([Eq(y, C1*exp(k*x) - exp(x)/(k - 1))], equation, y,
+                           lambda e: [Eq(y*exp(-x) - x, C1)])
+    assert found is not None and len(found) == 1
+    value = found[0].rhs
+    assert isinstance(value, Piecewise) and value.args[0].cond == Eq(k, 1)
+    case = value.args[0].expr
+    assert isinstance(case, Expr) and _solves(equation.subs(k, 1), case)
+    assert simplify(case.diff(C1)) != 0
+    # an implicit relation which is no solution there gives no case
+    assert solution_cases([Eq(y, C1*exp(k*x) - exp(x)/(k - 1))], equation, y,
+                          lambda e: [Eq(y*exp(-2*x) - x, C1)]) is None
 
 
 def test_helpers() -> None:

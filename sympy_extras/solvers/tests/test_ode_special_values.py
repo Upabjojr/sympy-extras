@@ -157,3 +157,49 @@ def test_no_case_where_the_order_drops() -> None:
 def test_problems_without_parameters_are_unchanged() -> None:
     solutions: list[Basic] = list(solve_ode(y.diff(x, 2) + y, y))
     assert len(solutions) == 1 and not solutions[0].has(Piecewise)
+
+
+def _check_solutions(equation: Expr, solutions: list[Eq], points: list[Point]) -> None:
+    """Each solution (each branch) has the cases of the ``points``, each a
+    general solution of the equation at its point."""
+    assert solutions
+    for solution in solutions:
+        _check_solution(equation, [solution], points)
+
+
+def test_each_branch_gets_the_cases() -> None:
+    equation = as_expr(y.diff(x) - k*(y + 1/y)/x)
+    # the bug: y = +-sqrt(exp(2*k*(C1 + log(x))) - 1) had no case at k = 0,
+    # where both branches are y = 0, no general solution of y' = 0 (y = C1):
+    # the cases were made for a single explicit solution only
+    solutions = solve_ode(equation, y)
+    assert len(solutions) == 2
+    _check_solutions(equation, solutions, [{k: Integer(0)}])
+
+
+def test_riccati_point_solved_through_the_basis_of_dsolve_linear() -> None:
+    equation = as_expr(y.diff(x) - x*y**2 - (k + 1)*y + (k + 2)/(x + 1))
+    # the bug: the general solution in Ei((k + 3)*(x + 1)) is undefined at
+    # k = -3 and got no case: the Riccati solver failed there, the only
+    # special solution of the linearised equation (a hyper of x + 1) being
+    # kept although dsolve_linear finds two, (x + 1)*exp(-x) and
+    # (x + 1)*(log(x + 1) + 1/(x + 1))*exp(-x)
+    solution = riccati_ode(equation, y)
+    assert isinstance(solution, Eq)
+    value = as_expr(solution.rhs)
+    assert isinstance(value, Piecewise)
+    assert [point for _, point in _cases(value) if point] == [{k: Integer(-3)}]
+    at = as_expr(equation.xreplace({k: Integer(-3)}))
+    case = as_expr(value.args[0].args[0])
+    assert _solves(at, case) and _general(case, [C1])
+
+
+def test_linear_equation_whose_solution_at_the_point_is_implicit() -> None:
+    equation = as_expr(y.diff(x) - x + (k*x + 1)*y)
+    # the bug: the solution in erfi was undefined at k = 0 and got no case,
+    # the solution there (y' = x - y) being the implicit x + log(x - y - 1)
+    # = C1 of the first order solvers, which is now inverted (and the
+    # classical linear hint tried first)
+    solution = dsolve_first_order(equation, y)
+    assert isinstance(solution, Eq)
+    _check_solution(equation, [solution], [{k: Integer(0)}])

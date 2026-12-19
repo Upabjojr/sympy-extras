@@ -57,3 +57,22 @@ def test_roots_of_the_zero_polynomial() -> None:
     z = Symbol('z')
     assert roots(Poly(Integer(0), z)) == {}
     assert solveset_rational(z - z, z) is None
+
+
+def test_quartic_with_irrational_quadratic_factors() -> None:
+    # the bug: CoercionFailed "the domain of -1/2 + sqrt(185)/10 (EX, RR or an
+    # extension) is not ported yet": the quartic with (c/a)**2 == d splits into
+    # x**2 - z*x + m for the irrational roots z of a quadratic, a Poly over EX
+    # which the native Poly does not take; the four roots are those of mpmath
+    import mpmath
+    from sympy_extras.core import Symbol
+    from sympy_extras._numeric import reliable_complex
+    z = Symbol('z')
+    coefficients = [-5, 5, -2, 5, -5]
+    found = roots(-5*z**4 + 5*z**3 - 2*z**2 + 5*z - 5, z)
+    assert isinstance(found, dict) and sum(found.values()) == 4
+    expected = [complex(r) for r in mpmath.polyroots(coefficients, maxsteps=200, extraprec=200)]
+    for r in found:
+        value = reliable_complex(r, 30)
+        assert value is not None
+        assert sum(1 for e in expected if abs(e - value) < 1e-12) == 1, (r, value)

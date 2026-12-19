@@ -170,7 +170,7 @@ def explicit_solution(solutions: Sequence[Basic], f: AppliedUndef) -> Optional[E
 
 
 def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
-                   solve: Callable[[Expr], Sequence[Basic]]) -> Optional[Eq]:
+                   solve: Callable[[Expr], Sequence[Basic]]) -> Optional[list[Eq]]:
     """:func:`sympy_extras.solvers._special_values.solution_cases` on SymPy
     objects, ``solve`` taking a SymPy expression and returning SymPy
     solutions.
@@ -181,9 +181,9 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
     >>> y = Function('y')(x)
     >>> solution_cases([Eq(y, C1*exp(k*x) - exp(x)/(k - 1))], y.diff(x) - k*y - exp(x), y,
     ...                lambda e: [Eq(y, (C1 + x)*exp(x))])
-    Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))
+    [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
     """
-    if explicit_solution(solutions, f) is None:
+    if not solutions or any(not isinstance(s, Eq) or s.lhs != f or s.rhs.has(f) for s in solutions):
         return None
 
     def solve_core(at: CoreExpr) -> Sequence[CoreBasic]:
@@ -193,7 +193,10 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
                                   solve_core)
     if found is None:
         return None
-    converted = to_sympy(found)
-    if not isinstance(converted, Eq):
-        raise TypeError("%s is not an equation" % (converted,))
-    return converted
+    result: list[Eq] = []
+    for solution in found:
+        converted = to_sympy(solution)
+        if not isinstance(converted, Eq):
+            raise TypeError("%s is not an equation" % (converted,))
+        result.append(converted)
+    return result

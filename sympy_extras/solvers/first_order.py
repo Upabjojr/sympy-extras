@@ -429,14 +429,45 @@ def riccati_ode(equation: Basic, f: AppliedUndef, special_values: bool = True) -
     """
     found = _riccati(equation, f)
     if special_values and found is not None:
-        cased = solution_cases([found], equation, f, lambda at: _solutions_of(riccati_ode(at, f)))
+        cased = solution_cases([found], equation, f, lambda at: _solutions_at(at, f, riccati_ode))
         if cased is not None:
-            return cased
+            return cased[0]
     return found
 
 
 def _solutions_of(solution: Optional[Basic]) -> list[Basic]:
     return [] if solution is None else [solution]
+
+
+def _explicit(solutions: list[Basic], f: AppliedUndef) -> bool:
+    return bool(solutions) and all(isinstance(s, Eq) and s.lhs == f and not s.rhs.has(f) for s in solutions)
+
+
+def _solutions_at(at: Basic, f: AppliedUndef, solver: Solver) -> list[Basic]:
+    """The solutions of the equation ``at`` (an equation with a point of
+    its parameters substituted) by ``solver``, and when they are not
+    explicit, or not found, by the classical hints of the native
+    :func:`~sympy_extras.solvers.dsolve.dsolve` (separable, Bernoulli,
+    linear, exact and homogeneous equations), then by the other first order
+    solvers: ``y' = x*y**2 - 2*y + 1/(x + 1)`` (the point ``k = -3`` of
+    ``y' = x*y**2 + (k + 1)*y - (k + 2)/(x + 1)``) or the linear ``y' = x
+    - y`` (whose Prelle-Singer solution is implicit). The explicit
+    solutions first; the implicit ones are inverted by the caller."""
+    from .dsolve import dsolve
+    found = _solutions_of(attempt(lambda: solver(at, f), settings.timeout, native=True))
+    if _explicit(found, f):
+        return found
+    classical = attempt(lambda: dsolve(at, f), settings.timeout, native=True)
+    others: list[Basic] = [s for s in classical] if classical else []
+    if _explicit(others, f):
+        return others
+    if solver is not dsolve_first_order:
+        first = _solutions_of(attempt(lambda: dsolve_first_order(at, f), settings.timeout, native=True))
+        if _explicit(first, f):
+            return first
+        if not found:
+            found = first
+    return found or others
 
 
 def _riccati(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
@@ -458,8 +489,14 @@ def _riccati(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     # (inside dsolve_linear) is slow to fail on equations without
     # Liouvillian solutions
     solutions = attempt(lambda: special_solutions(linear, w), settings.timeout, native=True)
-    if not solutions:
-        solutions = attempt(lambda: dsolve_linear(linear, w, special_values=False), settings.timeout, native=True)
+    if not solutions or len(solutions) < 2:
+        # one special solution only: the basis of dsolve_linear when it has two (at k = -3, y' = x*y**2
+        # - 2*y + 1/(x + 1) has u'' - (1/x - 2)*u' + x*u/(x + 1) = 0, whose only special solution is a
+        # hyper((2,), (), x + 1) which reduction of order does not integrate, while dsolve_linear finds
+        # (x + 1)*exp(-x) and (x + 1)*(log(x + 1) + 1/(x + 1))*exp(-x))
+        basis = attempt(lambda: dsolve_linear(linear, w, special_values=False), settings.timeout, native=True)
+        if basis and (not solutions or len(basis) >= 2):
+            solutions = basis
     if not solutions:
         return None
     C1 = Symbol('C1')
@@ -534,9 +571,9 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
         if solution is not None:
             if special_values and isinstance(solution, Eq):
                 cased = solution_cases([solution], equation, f,
-                                       lambda at: _solutions_of(dsolve_first_order(at, f)))
+                                       lambda at: _solutions_at(at, f, dsolve_first_order))
                 if cased is not None:
-                    return cased
+                    return cased[0]
             return solution
     parametric = attempt(lambda: lagrange_ode(equation, f), settings.timeout, native=True)
     if parametric:
