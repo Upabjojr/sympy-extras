@@ -430,3 +430,31 @@ def test_eigenvalues_as_isolated_roots() -> None:
     # the roots in radicals are not replaced
     from sympy_extras.core import sqrt
     assert eigenvalues(ExprMatrix.from_rows([[0, 2], [1, 0]])) == {-sqrt(Integer(2)): 1, sqrt(Integer(2)): 1}
+
+
+def test_eigen_of_a_quartic_with_gaussian_quadratic_factors() -> None:
+    # the bug: eigenvals, eigenvects, jordan_form and diagonalize raised
+    # CoercionFailed "the domain ZZ_I of 3 + sqrt(3)*I is not ported yet": the
+    # characteristic polynomial x**4 + 6*x**3 + 16*x**2 + 12*x + 4 splits into
+    # quadratics with the coefficients -3 +- sqrt(3)*I, a Poly over a domain the
+    # native Poly does not take (fixed in roots_quartic); A v = lambda v at 30 digits
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.matrices import ExprMatrix
+    rows = [[-1, 0, 0, -3], [-2, -2, 0, 3], [3, 2, -1, 0], [3, 2, -1, -2]]
+    A = ExprMatrix.from_rows(rows)
+    assert sum(A.eigenvals().values()) == 4
+    count = 0
+    for value, _, vectors in A.eigenvects():
+        lam = reliable_complex(value, 30)
+        assert lam is not None
+        for v in vectors:
+            numbers = [reliable_complex(e, 30) for e in v.entries]
+            assert all(c is not None for c in numbers)
+            vector = mpmath.matrix([complex(c) if c is not None else 0j for c in numbers])
+            residual = mpmath.matrix(rows) * vector - lam * vector
+            assert mpmath.mnorm(residual, 1) < 1e-10 * mpmath.mnorm(vector, 1)
+            count += 1
+    assert count == 4
+    P, J = A.diagonalize()
+    assert all(J.entries[i*4 + j] == 0 for i in range(4) for j in range(4) if i != j)

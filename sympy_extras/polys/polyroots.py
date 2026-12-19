@@ -21,7 +21,8 @@ roots are factored.
 Irreducible cubics and quartics are solved by Cardano's and Ferrari's
 formulas (Euler's resolvent when it has a rational root). Gaussian
 coefficients (SymPy's ``ZZ_I``) are factored over ``QQ(I)`` and the
-factors of degree one or two and the binomials solved; other
+factors of degree one to four and the binomials solved (the cubics and
+quartics by the formulas computed in the number field); other
 coefficients (SymPy's ``EX``: ``sqrt(2)``, ``pi``, with the generator
 given) by the formulas of :func:`ex_roots`, the factorisation over the
 number field of algebraic coefficients when they fail; when some roots
@@ -32,8 +33,9 @@ are still missing, ``CoercionFailed`` as before:
 ({I: 2}, {-I: 1, -sqrt(3)/2 + I/2: 1, sqrt(3)/2 + I/2: 1})
 
 Not ported yet: quintics, numerical coefficients (``nroots``), the
-cubic and quartic factors over ``QQ(I)`` or ``EX`` (SymPy's
-``simplify`` and ``to_rational_coeffs``), the ``trig`` option.
+cubic and quartic factors over ``EX`` with coefficients which are not
+algebraic numbers (SymPy's ``simplify`` and ``to_rational_coeffs``), the
+``trig`` option.
 """
 # ---------------------------------------------------------------------
 # PORTED FROM SYMPY: sympy/polys/polyroots.py (roots, roots_linear, roots_quadratic,
@@ -72,6 +74,7 @@ from . import densebasic, factortools, sqfreetools
 from .domains import QQ, ZZ
 from .domains.rationalfield import RationalField
 from .polyerrors import CoercionFailed, GeneratorsNeeded, PolynomialError
+from .numberfieldpolys import NumberField
 from .polytools import Poly, cancel, factor
 
 __all__ = ['roots', 'roots_linear', 'roots_quadratic', 'roots_binomial', 'roots_cyclotomic', 'preprocess_roots']
@@ -845,9 +848,208 @@ def _number_field_roots(e: Expr, x: Symbol) -> Optional[RootsResult]:
             minus_half_b = mul(Integer(-1), half, F.expr(b))
             root = mul(half, _sqrt(F.expr(d)))
             found_roots = [add(minus_half_b, mul(Integer(-1), root)), add(minus_half_b, root)]
+        elif n == 3:
+            found_roots = _field_cubic(F, g)
+        elif n == 4:
+            found_roots = _field_quartic(F, g)
         for r in found_roots:
             result[r] = result.get(r, 0) + k
     return result
+
+
+def _field_cubic(F: NumberField, g: list[list[Fraction]]) -> list[Expr]:
+    """The roots of the monic cubic ``g = x**3 + b x**2 + c x + d`` over
+    the number field of ``F`` (an irreducible factor with ``I`` or
+    radicals in its coefficients, which ``roots_cubic`` does not take:
+    its ``Poly`` has no such domain) by Cardano's formula ``-(b + u C +
+    D0/(u C))/3``, ``D0 = b**2 - 3 c``, ``D1 = 2 b**3 - 9 b c + 27 d``,
+    ``C`` a cube root of ``(D1 + sqrt(D1**2 - 4 D0**3))/2`` and ``u`` the
+    cube roots of 1. ``D0`` and ``D1`` are computed in the field, so
+    that their zero tests are exact; the formula holds for every choice
+    of the square root and of the cube root as long as ``C`` is not 0,
+    which it is only for ``D0 = 0`` (``C`` is then a cube root of
+    ``D1``)."""
+    from sympy_extras.functions import root, sqrt
+    K = F.field
+    b, c, d = g[1], g[2], g[3]
+    bb = K.mul(b, b)
+    D0 = K.sub(bb, K.mul(K.from_int(3), c))
+    D1 = K.add(K.sub(K.mul(K.from_int(2), K.mul(bb, b)), K.mul(K.from_int(9), K.mul(b, c))),
+               K.mul(K.from_int(27), d))
+    b_expr = F.expr(b)
+    third = Rational(1, 3)
+    if K.is_zero(D0):
+        if K.is_zero(D1):
+            return [mul(Integer(-1), third, b_expr)] * 3
+        C = root(F.expr(D1), Integer(3))
+    else:
+        discriminant = K.sub(K.mul(D1, D1), K.mul(K.from_int(4), K.mul(D0, K.mul(D0, D0))))
+        C = root(mul(Rational(1, 2), add(F.expr(D1), sqrt(F.expr(discriminant)))), Integer(3))
+    D0_expr = F.expr(D0)
+    turn = mul(Rational(1, 2), sqrt(Integer(3)), I)
+    units: list[Expr] = [Integer(1), add(Rational(-1, 2), turn), add(Rational(-1, 2), mul(Integer(-1), turn))]
+    found: list[Expr] = []
+    for u in units:
+        uC = mul(u, C)
+        found.append(mul(Integer(-1), third, add(b_expr, uC, mul(D0_expr, pow(uC, Integer(-1))))))
+    return found
+
+
+def _field_quartic(F: NumberField, g: list[list[Fraction]]) -> list[Expr]:
+    """The roots of the monic quartic ``g = x**4 + b x**3 + c x**2 + d x +
+    e`` over the number field of ``F`` (see :func:`_field_cubic`) by
+    Ferrari's method: with ``x = y - b/4`` it is ``y**4 + p y**2 + q y +
+    r``; for ``q = 0`` a quadratic in ``y**2``, otherwise, for a root
+    ``m`` of the resolvent ``m**3 + p m**2 + (p**2/4 - r) m - q**2/8``
+    (not 0: their product is ``q**2/8``) and ``s = sqrt(2 m)``, the
+    product of ``y**2 - s y + p/2 + m + q/(2 s)`` and ``y**2 + s y + p/2 +
+    m - q/(2 s)``. Every choice of ``m`` and of the square roots gives the
+    four roots; ``m`` is the first whose roots have reliable numerical
+    values among the positive roots of the resolvent written with real
+    radicals when the field is real (:func:`_real_resolvent_roots`), then
+    its roots by :func:`roots`, the simplest first (one in the field when
+    it has one), or by Cardano's formula when that fails."""
+    from sympy_extras.functions import sqrt
+    K = F.field
+    b, c, d, e = g[1], g[2], g[3], g[4]
+
+    def scaled(n: int, k: int, a: list[Fraction]) -> list[Fraction]:
+        return K.mul(K.from_rational(Fraction(n, k)), a)
+
+    bb = K.mul(b, b)
+    p = K.sub(c, scaled(3, 8, bb))
+    q = K.add(K.sub(d, scaled(1, 2, K.mul(b, c))), scaled(1, 8, K.mul(bb, b)))
+    r = K.sub(K.add(K.sub(e, scaled(1, 4, K.mul(b, d))), scaled(1, 16, K.mul(bb, c))), scaled(3, 256, K.mul(bb, bb)))
+    shift = mul(Rational(-1, 4), F.expr(b))
+    p_expr = F.expr(p)
+    if K.is_zero(q):
+        inner = sqrt(F.expr(K.sub(K.mul(p, p), K.mul(K.from_int(4), r))))
+        found: list[Expr] = []
+        for z in (add(mul(Integer(-1), p_expr), inner), add(mul(Integer(-1), p_expr), mul(Integer(-1), inner))):
+            y = sqrt(mul(Rational(1, 2), z))
+            found.extend([add(y, shift), add(mul(Integer(-1), y), shift)])
+        return found
+    resolvent = [K.one, p, K.sub(scaled(1, 4, K.mul(p, p)), r), K.neg(scaled(1, 8, K.mul(q, q)))]
+    z = Dummy('z')
+    candidates: list[Expr] = []
+    try:
+        found_roots = _roots(add(*[mul(F.expr(k), pow(z, Integer(3 - i))) for i, k in enumerate(resolvent)]),
+                             (z,), True, True, None, None)
+        if sum(found_roots.values()) == 3:
+            candidates = sorted(found_roots, key=lambda u: (len(str(u)), compare_key(u)))
+    except (CoercionFailed, PolynomialError, NotImplementedError):
+        pass
+    if not candidates:
+        candidates = _field_cubic(F, resolvent)
+    real = _real_resolvent_roots(F, resolvent)
+    if real:
+        candidates = real + candidates
+    q_expr = F.expr(q)
+    half = Rational(1, 2)
+
+    def ferrari(m: Expr) -> list[Expr]:
+        s = sqrt(mul(Integer(2), m))
+        base = add(mul(Integer(-2), m), mul(Integer(-2), p_expr))
+        twisted = mul(Integer(2), q_expr, pow(s, Integer(-1)))
+        plus = sqrt(add(base, mul(Integer(-1), twisted)))
+        minus = sqrt(add(base, twisted))
+        return [add(mul(half, add(s, plus)), shift), add(mul(half, add(s, mul(Integer(-1), plus))), shift),
+                add(mul(half, add(mul(Integer(-1), s), minus)), shift),
+                add(mul(half, add(mul(Integer(-1), s), mul(Integer(-1), minus))), shift)]
+
+    # every root m gives the roots exactly; the first whose roots have a
+    # reliable numerical value (a root m with a rounding error in the
+    # imaginary part of a real value puts the square roots of the formula
+    # on their cut when the coefficients are real: x**4 + (3 - sqrt(2))*x**3
+    # + (3 - 2*sqrt(2))*x - sqrt(3) + 3)
+    for m in candidates:
+        found = ferrari(m)
+        if _evaluable_roots(F, g, found):
+            return found
+    return ferrari(candidates[0])
+
+
+def _real_resolvent_roots(F: NumberField, cubic: list[list[Fraction]]) -> list[Expr]:
+    """The positive roots of a monic cubic over a real number field (the
+    resolvent of :func:`_field_quartic`, which has one) written with real
+    radicals, without the rounding errors in the imaginary part that
+    Cardano's formula leaves in a real root: with ``m = t - a/3`` the
+    cubic is ``t**3 + P t + Q``; for ``Q**2/4 + P**3/27 < 0`` (three real
+    roots) ``t = 2 sqrt(-P/3) cos(acos(3 Q/(2 P) sqrt(-3/P))/3 - 2 pi
+    k/3)``, otherwise ``t = u + v`` with the real cube roots ``u, v`` of
+    ``-Q/2 +- sqrt(Q**2/4 + P**3/27)``. Nothing for a field which is not
+    real."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions import acos, cos, sqrt
+    if any(atom.is_extended_real is not True for atom in F.atoms):
+        return []
+    K = F.field
+    a, b, c = cubic[1], cubic[2], cubic[3]
+    aa = K.mul(a, a)
+    third = K.from_rational(Fraction(1, 3))
+    P = K.sub(b, K.mul(third, aa))
+    Q = K.add(K.sub(K.mul(K.from_rational(Fraction(2, 27)), K.mul(aa, a)), K.mul(third, K.mul(a, b))), c)
+    delta = K.add(K.mul(K.from_rational(Fraction(1, 4)), K.mul(Q, Q)),
+                  K.mul(K.from_rational(Fraction(1, 27)), K.mul(P, K.mul(P, P))))
+    sign = reliable_complex(F.expr(delta), 30)
+    if sign is None:
+        return []
+    P_expr, Q_expr = F.expr(P), F.expr(Q)
+    ts: list[Expr] = []
+    if not K.is_zero(delta) and sign.real < 0:
+        # (P < 0 then)
+        rho = mul(Integer(2), sqrt(mul(Rational(-1, 3), P_expr)))
+        angle = acos(mul(Rational(3, 2), Q_expr, pow(P_expr, Integer(-1)), sqrt(mul(Integer(-3), pow(P_expr, Integer(-1))))))
+        for k in range(3):
+            ts.append(mul(rho, cos(add(mul(Rational(1, 3), angle), mul(Rational(-2*k, 3), pi)))))
+    else:
+        root_delta = sqrt(F.expr(delta))
+        half_q = mul(Rational(-1, 2), Q_expr)
+        t: Expr = Integer(0)
+        for v in (add(half_q, root_delta), add(half_q, mul(Integer(-1), root_delta))):
+            value = reliable_complex(v, 30)
+            if value is None:
+                return []
+            if value.real > 0:
+                t = add(t, pow(v, Rational(1, 3)))
+            elif value.real < 0:
+                t = add(t, mul(Integer(-1), pow(mul(Integer(-1), v), Rational(1, 3))))
+        ts.append(t)
+    shift = mul(Rational(-1, 3), F.expr(a))
+    found: list[Expr] = []
+    for t in ts:
+        m = add(t, shift)
+        value = reliable_complex(m, 30)
+        if value is not None and value.real > 0:
+            found.append(m)
+    return found
+
+
+def _evaluable_roots(F: NumberField, g: list[list[Fraction]], found: Sequence[Expr]) -> bool:
+    """Whether the roots ``found`` of ``g`` (over the number field of
+    ``F``) have reliable numerical values (30 digits) which are roots of
+    ``g`` and are different from each other."""
+    from sympy_extras._numeric import reliable_complex
+    coefficients: list[complex] = []
+    for element in g:
+        number = reliable_complex(F.expr(element), 30)
+        if number is None:
+            return False
+        coefficients.append(number)
+    scale = max(1.0, max(abs(k) for k in coefficients))
+    values: list[complex] = []
+    for r in found:
+        value = reliable_complex(r, 30)
+        if value is None:
+            return False
+        residual = 0j
+        for k in coefficients:
+            residual = residual*value + k
+        if abs(residual) > 1e-9*scale*max(1.0, abs(value))**(len(coefficients) - 1):
+            return False
+        values.append(value)
+    size = max(1.0, max(abs(v) for v in values))
+    return all(abs(u - v) > 1e-9*size for i, u in enumerate(values) for v in values[i + 1:])
 
 
 def _rescaled_binomial(f: Poly, cubics: bool, quartics: bool, filter: Optional[str],
@@ -889,7 +1091,17 @@ def _try_decompose(f: Poly, cubics: bool, quartics: bool) -> list[Expr]:
             try:
                 h = Poly(shifted, f.gen)
             except CoercionFailed:
-                found.extend(_ex_heuristics(shifted, f.gen))
+                # an irrational or complex root r of the outer part: the
+                # roots of h - r over the number field of r (the bug: a
+                # NotImplementedError for a cubic h, x**6 + 2*x**4 + 2*x**3 +
+                # x**2 + 2*x - 1 = (x**3 + x + 1)**2 - 2), the formulas over
+                # EX when r is not an algebraic number
+                algebraic = _algebraic_roots(shifted, (f.gen,)) if isinstance(f.gen, Symbol) else None
+                if algebraic is not None:
+                    for r2, k in algebraic.items():
+                        found.extend([r2] * k)
+                else:
+                    found.extend(_ex_heuristics(shifted, f.gen))
                 continue
             found.extend(_try_heuristics(h, cubics, quartics))
     return found

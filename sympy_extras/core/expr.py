@@ -163,6 +163,12 @@ def _one() -> 'Number':
     return _ONE
 
 
+#: the classes whose node commutes when all its arguments commute, as
+#: their facts say (``Add``, ``Mul``, ``Pow``, ``Exp``): ``is_commutative``
+#: is answered without computing the other facts
+COMMUTING_WITH_ARGS: set[type] = set()
+
+
 class Expr(Basic):
     """An algebraic expression.
 
@@ -1969,6 +1975,12 @@ class Expr(Basic):
 
     @property
     def is_commutative(self) -> Truth:
+        if self._facts_cache is None and type(self) in COMMUTING_WITH_ARGS \
+                and all(isinstance(a, Expr) and a.is_commutative is True for a in self.args):
+            # (the facts state it: a product asks it of every factor, and
+            # all the facts of a new exponential of a sum in radicals took
+            # a third of the time of the expansion of a matrix exponential)
+            return True
         return self._ask('commutative')
 
     @property

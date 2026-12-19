@@ -55,7 +55,7 @@ from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.assumptions import facts_of
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import COMMUTING_WITH_ARGS, Expr, ExprLike, to_expr
 from sympy_extras.core.function import DefinedFunction, ExpandHints, expand_mul
 from sympy_extras.core.kind import Kind, NumberKind
 from sympy_extras.core.mul import Mul, mul
@@ -1034,3 +1034,6 @@ class ExpPolar(DefinedFunction):
 def exp_polar(z: ExprLike) -> Expr:
     """``exp_polar(z)`` (never evaluates)."""
     return ExpPolar.apply(to_expr(z))
+
+
+COMMUTING_WITH_ARGS.add(Exp)

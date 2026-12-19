@@ -1352,3 +1352,36 @@ def test_sympy_derivative_by_a_function() -> None:
         pass
     else:
         raise AssertionError("expected TypeError")
+
+
+def test_expand_repeated_subexpressions_once() -> None:
+    # the bug (a slowness): expand walked a tree with a large subexpression
+    # repeated many times (the eigenvalues of a cubic in radicals in the entries of
+    # a matrix exponential) as many times as it occurs, 49 seconds for the
+    # exponential of [[0, 1, 1], [2, 1, 0], [-1, 2, 1 - a]]; the memo of a pass and
+    # the shared one of expand_all give the same expansions
+    from sympy_extras.core.function import expand_all
+    x, y = Symbol('x'), Symbol('y')
+    r = (sqrt(2) + x)**3
+    exprs = [(r + y)**2*(r - 1), r*(x + 1)**2 + (r + y)*r, sqrt(x)*(x + y)**3]
+    plain = [expand(e) for e in exprs]
+    assert expand_all(exprs) == plain
+    assert all(not isinstance(t, Pow) or not isinstance(t.base, Add) for e in plain for t in Add.make_args(e))
+    assert expand_all([(x + 1)**2], mul=False, multinomial=True) == [expand((x + 1)**2, mul=False)]
+    # a float of 15 digits equals the same float of 50: no memo stands one for the other
+    low, high = Float('0.5', dps=15), Float('0.5', dps=50)
+    expanded = expand(x*low*(y + 1) + y*x*high*(y + 1))
+    assert sorted(f._prec for f in expanded.atoms(Float) if isinstance(f, Float)) == [53, 169]
+
+
+def test_is_commutative_without_the_other_facts() -> None:
+    # (a slowness: a product asked every new factor whether it commutes, which
+    # computed all the facts of an exponential of a sum in radicals); the answer
+    # is that of the facts, False for a noncommutative argument
+    from sympy_extras.functions import exp
+    x = Symbol('x')
+    A = Symbol('A', commutative=False)
+    for e in [exp(x + sqrt(3)), x*exp(x)**2, (x + 1)**Rational(1, 3), exp(A), A*x + 1, (A + 1)**2]:
+        fast = e.is_commutative
+        assert fast == e.assumptions0.get('commutative'), e
+    assert exp(A).is_commutative is False and (A + 1).is_commutative is False

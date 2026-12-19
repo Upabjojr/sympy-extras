@@ -215,3 +215,23 @@ def test_cases_where_two_eigenvalues_meet() -> None:
     F = matrix_function(ExprMatrix.from_rows([[a, 1], [0, 1]]), sqrt(x), x)
     assert F.subs(a, 1) == ExprMatrix.from_rows([[1, Rational(1, 2)], [0, 1]])
     assert F.subs(a, 4) == ExprMatrix.from_rows([[2, Rational(1, 3)], [0, 1]])
+
+
+def test_exponential_with_a_parameter_and_cubic_eigenvalues() -> None:
+    # the bug (a slowness): 49 seconds, the expansion walking the eigenvalues in
+    # radicals once for each occurrence and the zeros of the same denominators
+    # solved for each of the nine entries; the value at a = 2 against expm
+    from sympy_extras._timeout import clock
+    from sympy_extras.settings import settings
+    from sympy_extras._numeric import reliable_complex
+    rows: list[list[Expr]] = [[Integer(0), Integer(1), Integer(1)], [Integer(2), Integer(1), Integer(0)],
+                              [Integer(-1), Integer(2), 1 - a]]
+    started = clock()
+    E = matrix_exp(ExprMatrix.from_rows(rows))
+    assert clock() - started < 35 * settings.time_scale
+    expected = mpmath.expm(mpmath.matrix([[0, 1, 1], [2, 1, 0], [-1, 2, -1]]))
+    for i in range(3):
+        for j in range(3):
+            value = reliable_complex(E.entries[3*i + j], 30, {a: Integer(2)})
+            assert value is not None
+            assert abs(value - complex(expected[i, j])) < 1e-12 * (1 + abs(complex(expected[i, j])))

@@ -76,3 +76,59 @@ def test_quartic_with_irrational_quadratic_factors() -> None:
         value = reliable_complex(r, 30)
         assert value is not None
         assert sum(1 for e in expected if abs(e - value) < 1e-12) == 1, (r, value)
+
+
+def _assert_all_roots(coefficients: list[complex], found: object, degree: int) -> None:
+    """Every root of ``found`` (a dictionary of roots) has a reliable value
+    which is a root of the polynomial with these coefficients (highest
+    degree first), and together they are all of mpmath's roots."""
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    assert isinstance(found, dict) and sum(found.values()) == degree
+    expected = [complex(r) for r in mpmath.polyroots(coefficients, maxsteps=400, extraprec=400)]
+    for r, multiplicity in found.items():
+        value = reliable_complex(r, 30)
+        assert value is not None, r
+        for _ in range(multiplicity):
+            closest = min(expected, key=lambda e: abs(e - value))
+            assert abs(closest - value) < 1e-12*max(1.0, abs(value)), (r, value)
+            expected.remove(closest)
+
+
+def test_cubic_and_quartic_factors_over_gaussian_rationals() -> None:
+    # the bug: CoercionFailed "the domain ZZ_I of 5 - 5*I is not ported yet": an
+    # irreducible cubic or quartic with I in its coefficients had no formula (only
+    # the factors of degree 1 and 2 and the binomials over QQ(I) were solved)
+    from sympy_extras.core import I, Symbol
+    z = Symbol('z')
+    _assert_all_roots([1, 0, 5 - 5j, -5], roots(z**3 + (5 - 5*I)*z - 5, z), 3)
+    _assert_all_roots([-3, -4 + 1j, -4 - 3j, -3 + 4j, 4],
+                      roots(-3*z**4 + (-4 + I)*z**3 + (-4 - 3*I)*z**2 + (-3 + 4*I)*z + 4, z), 4)
+    # a quartic over QQ(I) whose depressed form has no linear term (biquadratic)
+    _assert_all_roots([1, 0, 2 + 1j, 0, 3], roots(z**4 + (2 + I)*z**2 + 3, z), 4)
+    # a cubic with D0 = 0 (C is a cube root of D1)
+    _assert_all_roots([1, 3j, -3, -1j + 2], roots(z**3 + 3*I*z**2 - 3*z + 2 - I, z), 3)
+
+
+def test_quartic_over_a_real_number_field() -> None:
+    # the bug: CoercionFailed for a quartic whose coefficients have square roots;
+    # its resolvent has three real roots, and Cardano's formula leaves a rounding
+    # error in the imaginary part of each, which put the square roots of
+    # Ferrari's formula on their cut (no reliable value): the positive root of the
+    # resolvent is written with a cosine
+    from sympy_extras.core import Integer, Symbol, sqrt
+    z = Symbol('z')
+    s2, s3 = sqrt(Integer(2)), sqrt(Integer(3))
+    found = roots(z**4 + (3 - s2)*z**3 + (3 - 2*s2)*z - s3 + 3, z)
+    import math
+    _assert_all_roots([1, 3 - math.sqrt(2), 0, 3 - 2*math.sqrt(2), 3 - math.sqrt(3)], found, 4)
+
+
+def test_decomposition_with_irrational_roots_of_the_outer_part() -> None:
+    # the bug: NotImplementedError "the formulas of degree 3 over EX are not
+    # ported": f = g(h) with g = y**2 - 2 left h - sqrt(2) to the formulas over EX,
+    # which have no cubic; the roots of h -+ sqrt(2) over QQ(sqrt(2)) now
+    from sympy_extras.core import Symbol
+    z = Symbol('z')
+    _assert_all_roots([1, 0, 2, 2, 1, 2, -1], roots(z**6 + 2*z**4 + 2*z**3 + z**2 + 2*z - 1, z), 6)
+    _assert_all_roots([1, 0, 4, 2, 4, 4, 2], roots(z**6 + 4*z**4 + 2*z**3 + 4*z**2 + 4*z + 2, z), 6)

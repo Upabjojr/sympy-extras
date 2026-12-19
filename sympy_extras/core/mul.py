@@ -35,7 +35,7 @@ from typing import Callable, Iterable, Optional
 
 from .add import Add, add
 from .basic import Basic
-from .expr import Expr, ExprLike, to_expr
+from .expr import COMMUTING_WITH_ARGS, Expr, ExprLike, to_expr
 from .numbers import (ComplexInfinity, Exp1, Infinity, Integer, NaN, NegativeInfinity, Number, Rational, nan,
     number_from_fraction)
 from .operations import AssocOp
@@ -866,3 +866,6 @@ def _with_bounds(factors: list[Expr]) -> Expr:
     if isinstance(rest, Integer) and rest.p == 1:
         return coeff
     return Mul(coeff, *(list(rest.args) if isinstance(rest, Mul) else [rest]))
+
+
+COMMUTING_WITH_ARGS.add(Mul)

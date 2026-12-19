@@ -124,7 +124,8 @@ Piecewise((2, Eq(y, 1)), ((y**2 - 1)/log(y), True))
 from __future__ import annotations
 
 import math
-from typing import Callable, Mapping, Optional, Sequence
+from contextlib import contextmanager
+from typing import Callable, Iterator, Mapping, Optional, Sequence
 
 from sympy_extras._timeout import attempt, clock, remaining_time
 from sympy_extras.assumptions.ask import Assumptions
@@ -286,12 +287,19 @@ def _total_degree(e: Expr, symbols: Sequence[Symbol]) -> Optional[int]:
 
 def _unevaluated(e: Expr) -> bool:
     """Whether ``e`` has an unevaluated sum or product, or an unevaluated
-    integral (of SymPy, wrapped in a node of the core)."""
-    for node in preorder_traversal(e):
-        if isinstance(node, (Sum, Product, Integral)):
+    integral (of SymPy, wrapped in a node of the core). Each different
+    subexpression is looked at once (an expression in radicals repeats a
+    few large ones many times)."""
+    seen: set[Basic] = set()
+    stack: list[Basic] = [e]
+    while stack:
+        node = stack.pop()
+        if node in seen:
+            continue
+        seen.add(node)
+        if _not_looked_into(node):
             return True
-        if node._is_foreign_node() and node._compare_name() in _UNEVALUATED_FOREIGN:
-            return True
+        stack.extend(node.args)
     return False
 
 
@@ -417,12 +425,19 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
     with an infinity; the unevaluated integrals, sums and products are not
     looked into."""
     parts: list[Expr] = []
+    # (each different subexpression is walked once: the parts which a
+    # repeated one gives are listed at its first occurrence, the order of
+    # the parts is that of the walk of the whole tree)
+    seen: set[Basic] = set()
 
     def add(u: Expr) -> None:
         if _symbols(u) & parameters and u not in parts:
             parts.append(u)
 
     def walk(node: Basic) -> None:
+        if node in seen:
+            return
+        seen.add(node)
         if _not_looked_into(node):
             return
         if isinstance(node, Pow):
@@ -479,6 +494,39 @@ def _condition_parts(condition: Boolean, parameters: set[Symbol]) -> list[Expr]:
     return parts
 
 
+#: the key of the zeros of a part: the part, the parameters, the windows
+_ZerosKey = tuple[Expr, frozenset[Symbol], tuple[tuple[Symbol, tuple[float, float]], ...]]
+
+#: the zeros found inside :func:`shared_zeros`, ``None`` outside
+_shared_zeros: list[Optional[dict[_ZerosKey, list[Point]]]] = [None]
+
+
+@contextmanager
+def shared_zeros() -> Iterator[None]:
+    """Inside, the zeros of each part of the candidates are computed once
+    for all the calls of :func:`with_special_values`: for the entries of
+    a function of a matrix, whose denominators (the differences of the
+    eigenvalues, in radicals) are the same in every entry (the bug: the
+    exponential of ``[[0, 1, 1], [2, 1, 0], [-1, 2, 1 - a]]`` solved them
+    again for each of its nine entries). Zeros found when the time was up
+    are not kept.
+
+    >>> from sympy_extras.core import symbols, Integer
+    >>> from sympy_extras._special_values import shared_zeros, with_special_values
+    >>> k = symbols('k')
+    >>> with shared_zeros():
+    ...     [with_special_values(e/k, [k], None, lambda point, assumptions: Integer(0)) for e in (k, k**2)]
+    [Piecewise((0, Eq(k, 0)), (k/k, True)), Piecewise((0, Eq(k, 0)), (k, True))]
+    """
+    outer = _shared_zeros[0]
+    if outer is None:
+        _shared_zeros[0] = {}
+    try:
+        yield
+    finally:
+        _shared_zeros[0] = outer
+
+
 def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
            windows: Optional[Windows] = None) -> list[Point]:
     """The zeros of ``part`` in the parameters which are points of the
@@ -486,7 +534,24 @@ def _zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
     another symbol (the variable of integration) gives none. A part
     which is a parameter, or is linear in the parameters, is not
     factored (the factorisation of every candidate made the cases cost
-    more than the integrals of the census)."""
+    more than the integrals of the census). Inside :func:`shared_zeros`
+    the zeros of a part are computed once."""
+    memo = _shared_zeros[0]
+    if memo is None:
+        return _part_zeros(part, parameters, deadline, windows)
+    key: _ZerosKey = (part, frozenset(parameters),
+                      tuple(sorted(windows.items(), key=lambda item: item[0].name)) if windows else ())
+    found = memo.get(key)
+    if found is None:
+        found = _part_zeros(part, parameters, deadline, windows)
+        if deadline.up():
+            return found
+        memo[key] = found
+    return [dict(point) for point in found]
+
+
+def _part_zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
+                windows: Optional[Windows] = None) -> list[Point]:
     symbols = _symbols(part)
     if not symbols & parameters:
         return []

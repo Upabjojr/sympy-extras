@@ -39,7 +39,7 @@ from sympy_extras.ntheory.factor_ import factorint
 from ._precision import working_precision
 from .add import Add, add
 from .basic import Basic
-from .expr import Expr, ExprLike, factors_of, to_expr
+from .expr import COMMUTING_WITH_ARGS, Expr, ExprLike, factors_of, to_expr
 from .mul import Mul, mul
 from .numbers import check_exact_size
 from .numbers import mpf_to_fraction as _mpf_to_fraction
@@ -1200,3 +1200,6 @@ def _order_power(base: Expr, exp: Expr) -> Expr:
         if exp == order(Integer(1)):
             return base
     return Pow(base, exp)
+
+
+COMMUTING_WITH_ARGS.add(Pow)

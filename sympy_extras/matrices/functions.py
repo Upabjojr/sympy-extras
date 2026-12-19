@@ -70,6 +70,7 @@ from typing import Callable, Final, Optional, Sequence, TypeVar
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.function import expand_all
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, number_from_fraction
 from sympy_extras.core.power import pow, sqrt
 from sympy_extras.core.symbol import Symbol
@@ -208,7 +209,7 @@ def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Ex
         return result
     # (imported here: the special values import much of the package, the
     # integrals, the sums and the solvers, which the matrices must not load)
-    from sympy_extras._special_values import Point, with_special_values
+    from sympy_extras._special_values import Point, shared_zeros, with_special_values
     from sympy_extras.assumptions.ask import Assumptions
     computed: dict[tuple[tuple[Symbol, Expr], ...], ExprMatrix] = {}
 
@@ -220,10 +221,12 @@ def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Ex
         return computed[key]
 
     entries: list[Expr] = []
-    for index, e in enumerate(result.entries):
-        def entry(point: Point, assumptions: Assumptions, index: int = index) -> Optional[Expr]:
-            return at(point).entries[index]
-        entries.append(with_special_values(e, parameters, None, entry))
+    # (the entries have the same denominators: their zeros are found once)
+    with shared_zeros():
+        for index, e in enumerate(result.entries):
+            def entry(point: Point, assumptions: Assumptions, index: int = index) -> Optional[Expr]:
+                return at(point).entries[index]
+            entries.append(with_special_values(e, parameters, None, entry))
     return ExprMatrix(result.rows, result.cols, entries)
 
 
@@ -356,7 +359,7 @@ def matrix_exp(M: ExprMatrix, t: ExprLike = 1) -> ExprMatrix:
                 scalar = pow(time, Integer(j))*growth
                 matrix = component.subs(symbol, value)
                 total = [a + scalar*b for a, b in zip(total, matrix.entries)]
-    return _with_parameter_cases(M, ExprMatrix(n, n, [add(e.expand()) for e in total]), [time],
+    return _with_parameter_cases(M, ExprMatrix(n, n, [add(e) for e in expand_all(total)]), [time],
                                  lambda N: matrix_exp(N, time))
 
 

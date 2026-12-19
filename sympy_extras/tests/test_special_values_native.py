@@ -268,3 +268,21 @@ def test_the_number_of_points_is_a_parameter() -> None:
     value = 1/((a - 1)*(a - 2)*(a - 3)*(a - 4)*(a - 5))
     assert len(with_special_values(value, [a], None, at_point).args) == 5
     assert len(with_special_values(value, [a], None, at_point, max_points=5).args) == 6
+
+
+def test_shared_zeros_give_the_same_cases() -> None:
+    # (a slowness: the nine entries of the exponential of [[0, 1, 1], [2, 1, 0],
+    # [-1, 2, 1 - a]] have the same denominators, whose zeros were solved for each
+    # entry); with the zeros shared the cases are the same as without
+    from sympy_extras._special_values import shared_zeros, with_special_values
+    a = Symbol('a')
+    values = [(exp(a) - 1)/a, (exp(2*a) - 1)/(a*(a - 1)), exp(a)/(a - 1) - 1/(a - 1)]
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return Integer(7)
+
+    alone = [with_special_values(v, [a], None, compute) for v in values]
+    with shared_zeros():
+        shared = [with_special_values(v, [a], None, compute) for v in values]
+    assert shared == alone
+    assert all(isinstance(e, Piecewise) for e in alone)

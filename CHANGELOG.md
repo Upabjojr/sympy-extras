@@ -904,6 +904,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `polys.polyroots.roots`: **cubic and quartic factors with algebraic
+  coefficients** (`I`, square roots, ...: SymPy's `ZZ_I`, `QQ_I` and the
+  algebraic part of `EX`) are solved by Cardano's and Ferrari's formulas
+  computed in the number field (exact zero tests), with the root of the
+  resolvent taken real and positive (a cosine for three real roots) when
+  the field is real, so that the roots have reliable numerical values:
+  `roots(x**3 + (5 - 5*I)*x - 5, x)` and the quartic `x**4 + (3 -
+  sqrt(2))*x**3 + (3 - 2*sqrt(2))*x - sqrt(3) + 3` raised `CoercionFailed`.
+  A decomposition `g(h)` whose outer part has irrational roots solves `h -
+  r` over the number field of `r` (`(x**3 + x + 1)**2 - 2` raised
+  `NotImplementedError`). The eigenvalues, eigenvectors, Jordan form and
+  functions of `[[-1, 0, 0, -3], [-2, -2, 0, 3], [3, 2, -1, 0], [3, 2,
+  -1, -2]]`, whose quartic splits into quadratics with the coefficients
+  `-3 +- sqrt(3)*I`, now have a regression test (fixed with the irrational
+  quadratic factors of `roots_quartic`).
+- Speed: `matrices.functions.matrix_exp` of `[[0, 1, 1], [2, 1, 0], [-1,
+  2, 1 - a]]` takes 13 s instead of 51 s, with the same result: `expand`
+  expands each different subexpression once per pass (a memo), the new
+  `core.function.expand_all` shares it between the entries of a matrix, the
+  cases of the entries share the zeros of their denominators
+  (`_special_values.shared_zeros`), `is_commutative` of a sum, product,
+  power or exponential whose arguments commute no longer computes all its
+  other facts, and the special values walk each different subexpression
+  once.
 - ODE solvers, isolated values of the parameters: **each explicit branch**
   of a solution gets the cases (`solve_ode(y' - k*(y + 1/y)/x)` gives
   `y = +-sqrt(exp(2*k*(C1 + log(x))) - 1)`, each with the case `C1` at

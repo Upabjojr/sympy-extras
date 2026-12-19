@@ -31,7 +31,7 @@ from typing import Callable, Optional, Sequence
 
 from .basic import Basic
 from .containers import Tuple
-from .expr import Expr, ExprLike, factors_of, to_expr
+from .expr import COMMUTING_WITH_ARGS, Expr, ExprLike, factors_of, to_expr
 from .numbers import (ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Number, Rational,
     nan, number_from_fraction)
 from .operations import AssocOp
@@ -679,3 +679,6 @@ def _with_bounds(stack: list[Expr]) -> Expr:
         return coeff
     terms = list(rest._args) if isinstance(rest, Add) else [rest]
     return Add(coeff, *terms)
+
+
+COMMUTING_WITH_ARGS.add(Add)

@@ -1523,21 +1523,80 @@ def expand(expr: ExprLike, deep: bool = True, mul: bool = True, multinomial: boo
         trig = False
         if not (mul or multinomial or log):
             return e
+    return _expand_passes(e, deep, mul, multinomial, power_exp, log, power_base, force, _ExpandMemos())
+
+
+class _ExpandMemos:
+    """The subexpressions already expanded by the passes of
+    :func:`_expand_passes`, one table for each set of hints (see
+    :func:`_expand`), shared by the expansions of :func:`expand_all`."""
+
+    __slots__ = ('log', 'first', 'again')
+
+    def __init__(self) -> None:
+        self.log: dict[Expr, Expr] = {}
+        self.first: dict[Expr, Expr] = {}
+        self.again: dict[Expr, Expr] = {}
+
+
+def _has_float(e: Basic, seen: set[Basic]) -> bool:
+    """Whether ``e`` has a float (each different subexpression looked at
+    once)."""
+    from .numbers import Float
+    if isinstance(e, Float):
+        return True
+    if e in seen:
+        return False
+    seen.add(e)
+    return any(_has_float(a, seen) for a in e.args)
+
+
+def _expand_passes(e: Expr, deep: bool, mul: bool, multinomial: bool, power_exp: bool, log: bool,
+                   power_base: bool, force: bool, memos: _ExpandMemos) -> Expr:
+    # (no memo with floats: a float of 15 digits equals the same float of
+    # 50, the expansion of one would stand for the other)
+    floats = _has_float(e, set())
+    log_memo = None if floats else memos.log
+    first_memo = None if floats else memos.first
+    again_memo = None if floats else memos.again
     if log and (mul or multinomial):
         # SymPy's sorted hints run the log hint over the whole tree before
         # the mul hint: log(a*(-1 - I)) with a < 0 is split into
         # log(-a) + log(1 + I) before the product is distributed into
         # -a - a*I, where it no longer splits
-        e = _expand(e, deep, False, False, False, True, False, force)
-    result = _expand(e, deep, mul, multinomial, power_exp, log, power_base, force)
+        e = _expand(e, deep, False, False, False, True, False, force, log_memo)
+    result = _expand(e, deep, mul, multinomial, power_exp, log, power_base, force, first_memo)
     # SymPy's Expr.expand repeats the multinomial and mul hints until
     # nothing changes (sqrt(c)**2 = c may create a new product with a sum)
     while mul or multinomial or log:
         was = result
-        result = _expand(result, deep, mul, multinomial, False, log, False, force)
+        result = _expand(result, deep, mul, multinomial, False, log, False, force, again_memo)
         if result == was:
             break
     return result
+
+
+def expand_all(exprs: Sequence[ExprLike], deep: bool = True, mul: bool = True, multinomial: bool = True,
+               power_base: bool = True, power_exp: bool = True, log: bool = False,
+               force: bool = False) -> list[Expr]:
+    """``[expand(e, ...) for e in exprs]`` with the hints of
+    :meth:`Expr.expand <sympy_extras.core.expr.Expr.expand>` (``log`` off)
+    by default, each subexpression which the expressions share expanded
+    once (the entries of a matrix function, with the same eigenvalues in
+    radicals in all of them).
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.core.function import expand_all
+    >>> x, y = symbols('x y')
+    >>> expand_all([(x + y)**2, x*(x + y)**2])
+    [x**2 + 2*x*y + y**2, x**3 + 2*x**2*y + x*y**2]
+    """
+    memos = _ExpandMemos()
+    return [_expand_passes(to_expr(e), deep, mul, multinomial, power_exp, log, power_base, force, memos)
+            for e in exprs]
 
 
 class ExpandHints:
@@ -1635,9 +1694,28 @@ def _expand_complex(e: Basic, deep: bool, hints: ExpandHints) -> Basic:
 
 
 def _expand(e: Expr, deep: bool, distribute: bool, multinomial: bool, power_exp: bool, log: bool,
-            power_base: bool = False, force: bool = False) -> Expr:
+            power_base: bool = False, force: bool = False, memo: Optional[dict[Expr, Expr]] = None) -> Expr:
+    """One pass of the hints over ``e`` (its arguments first when
+    ``deep``). ``memo`` holds the subexpressions already expanded in this
+    pass with the same hints (:func:`_expand_passes`): an expression in radicals is a tree with a
+    few large subexpressions repeated many times (the eigenvalues of a
+    cubic with a parameter in the matrix exponential, whose entries took
+    49 seconds to expand), each expanded once; without it (an expression
+    with floats, see :func:`_expand_passes`), every occurrence is
+    expanded."""
+    if memo is None or not deep or not e.args:
+        return _expand_node(e, deep, distribute, multinomial, power_exp, log, power_base, force, memo)
+    found = memo.get(e)
+    if found is None:
+        found = _expand_node(e, deep, distribute, multinomial, power_exp, log, power_base, force, memo)
+        memo[e] = found
+    return found
+
+
+def _expand_node(e: Expr, deep: bool, distribute: bool, multinomial: bool, power_exp: bool, log: bool,
+                 power_base: bool, force: bool, memo: Optional[dict[Expr, Expr]]) -> Expr:
     if deep and e.args and not isinstance(e, (Derivative, UnevaluatedExpr)):
-        args = tuple(_expand(a, deep, distribute, multinomial, power_exp, log, power_base, force)
+        args = tuple(_expand(a, deep, distribute, multinomial, power_exp, log, power_base, force, memo)
                      if isinstance(a, Expr) else a for a in e.args)
         # SymPy's _expand_hint rebuilds a node only when an argument
         # changed: 2*(y*log(2) + 2) stays under the log hint alone
