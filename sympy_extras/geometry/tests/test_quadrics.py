@@ -9,6 +9,7 @@ import pytest
 
 from sympy_extras.core import Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
+from sympy_extras.core.function import expand
 from sympy_extras.functions import sqrt
 from sympy_extras.geometry.quadrics import classify_conic, classify_quadric, quadric_matrices
 from sympy_extras.matrices import ExprMatrix
@@ -144,3 +145,48 @@ def test_axes_of_negated_symbolic_conics() -> None:
     assert turned.semi_axes is not None and turned.eccentricity is not None
     assert [at(s) for s in turned.semi_axes] == [2, 3]
     assert at(turned.eccentricity) == sqrt(13)/2
+
+
+def test_rotated_conics_and_quadrics_with_parameters() -> None:
+    # the bug: classify_conic and classify_quadric raised ValueError "the sign of 9*a/25 - 16*b/25 is
+    # not known" for about a third of the rotated and translated conics with positive parameters (all
+    # the hyperbolas, some ellipses), the pivots of the congruence (inertia) not having a known sign;
+    # the inertia comes from the characteristic polynomial (Descartes' rule of signs), the Schur
+    # complement det M/det A and a sample point now. Checked: the kind, the centre, and the semi-axes
+    # at sample values of a and b against those of the canonical equation
+    a, b, c = Symbol('a', positive=True), Symbol('b', positive=True), Symbol('c', positive=True)
+    cosine, sine, t1, t2 = Rational(3, 5), Rational(4, 5), Rational(2, 3), Integer(-1)
+    X = cosine*(x - t1) + sine*(y - t2)
+    Y = -sine*(x - t1) + cosine*(y - t2)
+    cases: list[tuple[Expr, str, list[Expr]]] = [
+        (a*X**2 - b*Y**2 - 1, 'hyperbola', [1/sqrt(a), 1/sqrt(b)]),
+        (-a*X**2 + b*Y**2 - 1, 'hyperbola', [1/sqrt(b), 1/sqrt(a)]),
+        (X**2/a**2 - Y**2/b**2 - 1, 'hyperbola', [a, b]),
+        (2 - 2*X**2/a**2 + 2*Y**2/b**2, 'hyperbola', [a, b]),
+        (X**2/a**2 + Y**2/b**2 - 1, 'ellipse', [a, b]),
+        (a*X**2 + b*Y**2 - a*b, 'ellipse', [sqrt(b), sqrt(a)])]
+    for equation, kind, axes in cases:
+        conic = classify_conic(expand(equation), x, y)
+        assert conic.kind == kind and conic.center == (t1, t2) and conic.semi_axes is not None
+        for va, vb in ((Integer(3), Integer(2)), (Rational(1, 3), Integer(5))):
+            got = [normal(s.subs(a, va).subs(b, vb)) for s in conic.semi_axes]
+            want = [normal(s.subs(a, va).subs(b, vb)) for s in axes]
+            if kind == 'ellipse':
+                want = sorted(want, key=lambda e: float(e), reverse=True)        # the major axis first
+            assert all(abs(float(g - w)) < 1e-12 for g, w in zip(got, want))
+    assert classify_conic(expand(Y**2 - a*X), x, y).kind == 'parabola'
+    assert classify_conic(expand(a*X**2 - b*Y**2), x, y).kind == 'two intersecting lines'
+    # a rotation of space: the hyperboloids, the cone and the paraboloids raised ValueError the same way
+    Q = [[Rational(2, 3), Rational(-1, 3), Rational(2, 3)], [Rational(2, 3), Rational(2, 3), Rational(-1, 3)],
+         [Rational(-1, 3), Rational(2, 3), Rational(2, 3)]]
+    shifted: list[Expr] = [x - 1, y + Rational(1, 2), z - 2]
+    U, V, W = [Q[i][0]*shifted[0] + Q[i][1]*shifted[1] + Q[i][2]*shifted[2] for i in range(3)]
+    for equation, kind in ((a*U**2 + b*V**2 - c*W**2 - 1, 'hyperboloid of one sheet'),
+                           (a*U**2 - b*V**2 - c*W**2 - 1, 'hyperboloid of two sheets'),
+                           (a*U**2 - b*V**2 - c*W**2, 'cone'), (a*U**2 - b*V**2 - W, 'hyperbolic paraboloid'),
+                           (a*U**2 + b*V**2 - W, 'elliptic paraboloid'), (a*U**2 - b*V**2 - 1, 'hyperbolic cylinder')):
+        assert classify_quadric(expand(equation), x, y, z).kind == kind
+    # a real parameter of unknown sign still decides nothing
+    k = Symbol('k', real=True)
+    with pytest.raises(ValueError):
+        classify_conic(x**2 + k*y**2 - 1, x, y)

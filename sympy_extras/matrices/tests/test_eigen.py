@@ -6,11 +6,12 @@ from __future__ import annotations
 import random
 from fractions import Fraction
 
+import mpmath
 import pytest
 import sympy
 
 from sympy_extras.core import Float, I, Integer, Rational, Symbol
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, ExprLike
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.matrices import ExprMatrix
 from sympy_extras.matrices.eigen import (diagonalize, eigenspaces, eigenvalues, eigenvectors, is_diagonalizable, jordan_chains,
@@ -293,8 +294,10 @@ def test_square_roots() -> None:
     P, J = (_sympy_matrix(m) for m in jordan_form(M))
     difference = _sympy_matrix(M)*P - P*J
     assert all(sympy.simplify(difference[i, j]) == 0 for i in range(2) for j in range(2))
-    with pytest.raises(NotImplementedError):
-        eigenvalues(ExprMatrix.from_rows([[sqrt(two), 1], [1, 0]]))
+    # NotImplementedError before ("its factorisation over the field they generate is needed"): the
+    # roots of x**2 - sqrt(2)*x - 1 are (sqrt(2) -+ sqrt(6))/2
+    assert set(eigenvalues(ExprMatrix.from_rows([[sqrt(two), 1], [1, 0]]))) == \
+        {(sqrt(two) - sqrt(Integer(6)))/2, (sqrt(two) + sqrt(Integer(6)))/2}
 
 
 def _floats(rows: list[list[float]]) -> ExprMatrix:
@@ -458,3 +461,92 @@ def test_eigen_of_a_quartic_with_gaussian_quadratic_factors() -> None:
     assert count == 4
     P, J = A.diagonalize()
     assert all(J.entries[i*4 + j] == 0 for i in range(4) for j in range(4) if i != j)
+
+
+def _mp(e: Expr) -> mpmath.mpc:
+    """The value of a number at 60 digits (the core's reliable value)."""
+    from sympy_extras._numeric import reliable_value
+    value = reliable_value(e, 60)
+    assert value is not None
+    re, im = value.as_real_imag()
+    return mpmath.mpc(mpmath.mpf(str(re)), mpmath.mpf(str(im)))
+
+
+def _check_numerically(M: ExprMatrix) -> None:
+    """At 50 digits: ``A v = lambda v`` for every eigenvector, the
+    eigenvalues distinct and the roots of the characteristic polynomial
+    with their multiplicities, and ``M P = P J`` with ``P`` invertible."""
+    n = M.rows
+    with mpmath.workdps(50):
+        A = mpmath.matrix([[_mp(M[i, j]) for j in range(n)] for i in range(n)])
+        tolerance = mpmath.mpf(10)**-40
+        values: list[mpmath.mpc] = []
+        total = 0
+        for value, multiplicity, vectors in eigenvectors(M):
+            lam = _mp(value)
+            assert all(abs(lam - other) > tolerance for other in values)
+            values.append(lam)
+            total += multiplicity
+            assert 1 <= len(vectors) <= multiplicity
+            for v in vectors:
+                vector = mpmath.matrix([_mp(v[i, 0]) for i in range(n)])
+                assert mpmath.mnorm(vector, 1) > tolerance
+                assert mpmath.mnorm(A*vector - lam*vector, 1) < tolerance*mpmath.mnorm(vector, 1)
+        assert total == n
+        point = mpmath.mpc('0.37', '0.11')
+        product = mpmath.mpc(1)
+        for (_, multiplicity, _), lam in zip(eigenvectors(M), values):
+            product *= (point - lam)**multiplicity
+        assert abs(product - mpmath.det(point*mpmath.eye(n) - A)) < tolerance
+        P, J = jordan_form(M)
+        Pn = mpmath.matrix([[_mp(P[i, j]) for j in range(n)] for i in range(n)])
+        Jn = mpmath.matrix([[_mp(J[i, j]) for j in range(n)] for i in range(n)])
+        assert mpmath.mnorm(A*Pn - Pn*Jn, 1) < tolerance and abs(mpmath.det(Pn)) > tolerance
+
+
+def test_characteristic_polynomial_with_square_roots() -> None:
+    # the bug: eigenvalues, eigenvectors and jordan_form raised NotImplementedError ("the characteristic
+    # polynomial ... has irrational coefficients: its factorisation over the field they generate is
+    # needed") for every matrix whose characteristic polynomial keeps a square root, even of degree 2
+    # (x**2 - 3*x + 2 - sqrt(6)) or with rational roots ((x - 1)*(x - sqrt(2))); it is factored over
+    # the number field now (Trager), and the roots of the factors are written in radicals (checked
+    # numerically) or, without radicals, are the isolated roots of the norm which are their own
+    from sympy_extras.core import sqrt
+    s2, s3 = sqrt(Integer(2)), sqrt(Integer(3))
+    zero, one = Integer(0), Integer(1)
+    cases: list[list[list[ExprLike]]] = [[[one, s2], [s3, Integer(2)]],
+             [[s2, one, zero], [zero, s2, one], [one, zero, zero]],
+             [[s2, zero], [zero, one]],
+             [[s2, one], [zero, s2]],                                     # a Jordan block of sqrt(2)
+             [[s2*I, one], [one, s3]],                                    # splits over QQ(I, sqrt(2), sqrt(3))
+             [[3, 1, -1], [-1, 3, 2*s2], [-1, 3, 3]],                     # three real roots, by Cardano
+             [[1, 1 + s2, 0, s3], [0, 1, s2, 0], [1, 0, 2, 1], [s2, 0, 1, 0]],
+             # x**5 - sqrt(2)*x - sqrt(2) - 1: no radicals, the roots of its norm of degree 10
+             [[0, 0, 0, 0, 1 + s2], [1, 0, 0, 0, s2], [0, 1, 0, 0, 0], [0, 0, 1, 0, 0], [0, 0, 0, 1, 0]]]
+    for rows in cases:
+        _check_numerically(ExprMatrix.from_rows(rows))
+    assert eigenvalues(ExprMatrix.from_rows([[s2, 0], [0, 1]])) == {one: 1, s2: 1}
+    assert eigenvalues(ExprMatrix.from_rows([[s2, 1], [0, s2]])) == {s2: 2}
+    # with a parameter: the roots a -+ 6**(1/4) of (x - a)**2 - sqrt(6), checked at a = 2/3
+    M = ExprMatrix.from_rows([[a, s2], [s3, a]])
+    assert set(eigenvalues(M)) == {a - Integer(6)**Rational(1, 4), a + Integer(6)**Rational(1, 4)}
+    _check_numerically(M.subs(a, Rational(2, 3)))
+    for value, _, vectors in eigenvectors(M):
+        for v in vectors:
+            residual = M*v - v*value
+            assert all(sympy.simplify(to_sympy(e)) == 0 for e in residual.entries)
+
+
+def test_factors_irreducible_over_the_field_of_the_entries() -> None:
+    # the bug: a characteristic polynomial with rational coefficients was factored over QQ even when
+    # the entries contain I or square roots, and the elimination over K[x]/(factor) failed with
+    # ValueError "... are not coprime" on a factor which splits over the field of the entries:
+    # x**2 + 1 for [[I, 0], [0, -I]], x**2 - 2 for [[-sqrt(2), 2*sqrt(2)], [0, sqrt(2)]]
+    from sympy_extras.core import sqrt
+    s2 = sqrt(Integer(2))
+    cases: list[list[list[ExprLike]]] = [[[I, 0], [0, -I]], [[-s2, 2*s2], [0, s2]], [[0, 2*I], [I, 0]], [[1, s2], [s2, 1]]]
+    for rows in cases:
+        M = ExprMatrix.from_rows(rows)
+        _check_numerically(M)
+        assert all(len(space.basis) == 1 for space in eigenspaces(M, x))
+    assert eigenvalues(ExprMatrix.from_rows([[I, 0], [0, -I]])) == {I: 1, -I: 1}

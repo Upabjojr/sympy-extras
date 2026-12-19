@@ -914,6 +914,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Eigenvalues over algebraic coefficients: `matrices.eigen` (`eigenvalues`,
+  `eigenvectors`, `diagonalize`, `jordan_form`, `eigenspaces`,
+  `jordan_chains`) raised `NotImplementedError` for every matrix whose
+  characteristic polynomial keeps a square root (`[[1, sqrt(2)],
+  [sqrt(3), 2]]`, `[[sqrt(2), 0], [0, 1]]`); the characteristic polynomial
+  is factored over the number field of the entries now (Trager's
+  algorithm, also when its coefficients are rational: `[[I, 0], [0, -I]]`
+  and `[[-sqrt(2), 2*sqrt(2)], [0, sqrt(2)]]` raised `ValueError` "not
+  coprime"), the roots of the factors are written in radicals (those of
+  numbers checked numerically) or, without a radical form, are the
+  isolated roots of the norm which are their own (`CRootOf` of a
+  polynomial over `QQ`). New `polys.algebraicfactor.ext_norm`.
+- `geometry.quadrics`: `classify_conic` and `classify_quadric` raised
+  `ValueError` "the sign of ... is not known" for about a third of the
+  rotated and translated conics with positive parameters (every rotated
+  hyperbola) and for most rotated quadrics; the inertia comes from
+  Descartes' rule of signs on the characteristic polynomial (exact for a
+  real symmetric matrix), from the sign of `det M/det A` for a central
+  one, and from a sample point of the parameters when the product of the
+  nonzero eigenvalues has a known sign, before the congruence. A
+  parameter of unknown sign still raises `ValueError`.
+- `calculus.periodicity` returns the **fundamental period** where the
+  simplification proves it: the period found is divided by 2, 3, 5 and 7
+  as long as the shift leaves the function unchanged. `sin(x)**4` and
+  `sin(x)**2` have the period `pi` (was `2*pi`, as in SymPy),
+  `sin(x)**3 + cos(x/2)**4` `2*pi` (was `4*pi`), `log(cos(x)**2 + 1)`
+  `pi`. A shift which is not proved a period (`sin(a*x)**2` with `a`
+  real only) keeps the larger period.
+
 - Series expansions and asymptotics (a random audit of `series`, `nseries`,
   `lseries`, `as_leading_term`, `limit`, `limit_seq`, `fps` and `pade` of
   compositions of elementary and special functions at 0, from both sides,

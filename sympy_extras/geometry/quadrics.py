@@ -14,10 +14,20 @@ $\operatorname{rank} M < 3$ or $M$ definite. The table for surfaces
 (ellipsoids, the two hyperboloids, the two paraboloids, cones, cylinders,
 pairs of planes) is read in the same way.
 
-The signatures are computed without eigenvalues, by Sylvester's law of
-inertia (:func:`sympy_extras.matrices.decompositions.inertia`), so that
-the type is decided exactly for rational coefficients and for symbols
-whose signs are declared.
+The signatures are computed without eigenvalues, so that the type is
+decided exactly for rational coefficients and for symbols whose signs
+are declared: by Descartes' rule of signs on the coefficients of the
+characteristic polynomial, exact for a real symmetric matrix, whose
+eigenvalues are all real (the coefficients are sums of principal minors,
+invariants under rotations, which keep simple signs where the pivots of
+an elimination do not); for $M$ of a central conic or quadric from that
+of $A$ and the sign of $\det M / \det A$ (the constant of the equation
+centred); when the product of the nonzero eigenvalues has a known sign
+over the connected set of values of the parameters, at a sample point
+(no eigenvalue changes its sign there); and otherwise by Sylvester's law
+of inertia (:func:`sympy_extras.matrices.decompositions.inertia`).
+``ValueError`` when none decides, the type then depending on the values
+of the parameters.
 
 For a central conic ($\det A \ne 0$) the centre solves $A x_0 = -b$ and
 in the coordinates of the principal axes the equation is $\lambda_1 X^2 +
@@ -53,6 +63,7 @@ References
 """
 from __future__ import annotations
 
+from itertools import product
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -62,7 +73,7 @@ from sympy_extras.core.power import sqrt
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.matrices.decompositions import inertia
-from sympy_extras.matrices.linalg import det, linear_solve, normal
+from sympy_extras.matrices.linalg import charpoly_coefficients, det, linear_solve, normal
 
 __all__ = ['Conic', 'Quadric', 'quadric_matrices', 'classify_conic', 'classify_quadric']
 
@@ -104,10 +115,165 @@ def quadric_matrices(equation: ExprLike, variables: Sequence[Symbol]) -> tuple[E
     return ExprMatrix.from_rows(A), ExprMatrix.from_rows(rows)
 
 
-def _signature(M: ExprMatrix) -> tuple[int, int]:
-    """``(rank, |positive - negative|)``."""
-    positive, negative, _ = inertia(M)
-    return positive + negative, abs(positive - negative)
+def _sign(e: Expr) -> Optional[int]:
+    """The sign of ``e`` (``-1``, ``0``, ``1``) when the core decides it,
+    ``None`` otherwise."""
+    value = normal(e)
+    if value == 0:
+        return 0
+    if value.is_positive is True:
+        return 1
+    if value.is_negative is True:
+        return -1
+    return None
+
+
+def _charpoly_inertia(M: ExprMatrix) -> Optional[tuple[int, int, int]]:
+    """The inertia of the real symmetric matrix ``M`` (its parameters
+    real) from the signs of the coefficients of its characteristic
+    polynomial, ``None`` when they do not decide it.
+
+    The roots of the characteristic polynomial of a real symmetric matrix
+    are all real, and for such a polynomial Descartes' rule of signs is
+    exact: the number of positive roots is the number of sign changes of
+    its coefficients (zeros skipped), the number of negative ones that of
+    ``p(-x)``, and the multiplicity of the root 0 the number of trailing
+    zero coefficients. A coefficient whose sign is not known takes every
+    sign (and 0): the inertia is the one which all the sign patterns of a
+    polynomial with real roots give (``x**2 - (a - b)*x - a*b`` has one
+    positive and one negative root whatever the sign of ``a - b``). The
+    coefficients are the sums of the principal
+    minors, invariants which simplify where the entries of a pivoted
+    elimination (:func:`~sympy_extras.matrices.decompositions.inertia`)
+    do not (a rotated conic with parameters).
+    """
+    if any(s.is_real is not True for e in M.entries for s in e.free_symbols):
+        return None             # a complex parameter: the matrix need not have real eigenvalues
+    try:
+        coefficients = charpoly_coefficients(M)
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    known = [_sign(c) for c in coefficients]
+    unknown = [k for k, sign in enumerate(known) if sign is None]
+    if len(unknown) > 4:
+        return None
+    n = len(known) - 1
+
+    def changes(sequence: Sequence[int]) -> int:
+        nonzero = [s for s in sequence if s]
+        return sum(1 for u, v in zip(nonzero, nonzero[1:]) if u != v)
+
+    found: Optional[tuple[int, int, int]] = None
+    for choice in product((-1, 0, 1), repeat=len(unknown)):
+        signs = [0 if sign is None else sign for sign in known]
+        for k, sign in zip(unknown, choice):
+            signs[k] = sign
+        zero = 0
+        while zero < n and signs[n - zero] == 0:
+            zero += 1
+        positive = changes(signs)
+        negative = changes([s if (n - k) % 2 == 0 else -s for k, s in enumerate(signs)])
+        if positive + negative + zero != n:
+            continue            # not the signs of a polynomial whose roots are all real
+        if found is not None and found != (positive, negative, zero):
+            return None
+        found = (positive, negative, zero)
+    return found
+
+
+def _sample_value(s: Symbol) -> Optional[Expr]:
+    """A value of the real symbol ``s`` in the interval which its
+    assumptions allow, ``None`` when they do not allow an interval (no
+    real symbol, an integer, a rational, a nonzero real)."""
+    if s.is_real is not True or s.is_integer is True or s.is_rational is True or s.is_irrational is True:
+        return None
+    if s.is_positive is True or s.is_nonnegative is True:
+        return Integer(1)
+    if s.is_negative is True or s.is_nonpositive is True:
+        return Integer(-1)
+    if s.is_nonzero is True or s.is_zero is True:
+        return None
+    return Integer(0)
+
+
+def _sampled_inertia(M: ExprMatrix) -> Optional[tuple[int, int, int]]:
+    """The inertia of ``M`` at a sample point of its parameters, when it
+    is the same at every point: ``None`` otherwise.
+
+    The parameters range over a connected set (each over the interval of
+    its assumptions) where the entries are continuous (their denominators
+    have a known sign). The trailing coefficients of the characteristic
+    polynomial which are identically zero give the zero eigenvalues,
+    present everywhere; the last nonzero coefficient is, up to its sign,
+    the product of the other eigenvalues: when its sign is known it
+    vanishes nowhere, so that no eigenvalue changes its sign over the
+    connected set, and the inertia there is that of any point
+    (``x**2 - (a + b - c)*x ...`` of a rotated hyperboloid: two positive
+    and one negative eigenvalue for all positive ``a``, ``b``, ``c``).
+    """
+    values: dict[Symbol, Expr] = {}
+    for e in M.entries:
+        for s in e.free_symbols:
+            if not isinstance(s, Symbol):
+                return None
+            if s not in values:
+                value = _sample_value(s)
+                if value is None:
+                    return None
+                values[s] = value
+        if _sign(normal(e).as_numer_denom()[1]) in (None, 0):
+            return None
+    if not values:
+        return None
+    try:
+        coefficients = [normal(c) for c in charpoly_coefficients(M)]
+    except (NotImplementedError, ValueError, TypeError):
+        return None
+    n = len(coefficients) - 1
+    zero = 0
+    while zero < n and coefficients[n - zero] == 0:
+        zero += 1
+    if _sign(coefficients[n - zero]) in (None, 0):
+        return None
+    point = M
+    for s, value in values.items():
+        point = point.subs(s, value)
+    try:
+        found = inertia(point)
+    except ValueError:
+        return None
+    return found if found[2] == zero else None
+
+
+def _inertia(M: ExprMatrix) -> tuple[int, int, int]:
+    """The inertia of ``M``: by the characteristic polynomial, at a
+    sample point of the parameters, then by a congruence (``ValueError``
+    when no sign is known)."""
+    found = _charpoly_inertia(M)
+    if found is None:
+        found = _sampled_inertia(M)
+    return found if found is not None else inertia(M)
+
+
+def _inertias(A: ExprMatrix, M: ExprMatrix) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+    """The inertias of ``A`` and of ``M``. When ``det A`` is not zero,
+    ``M`` is congruent to the block diagonal matrix of ``A`` and the
+    Schur complement ``det M / det A`` (the constant of the equation in
+    the coordinates of the centre), whose sign completes the inertia of
+    ``A``."""
+    of_a = _inertia(A)
+    if of_a[2] == 0:
+        sign = _sign(det(M)/det(A))
+        if sign is not None:
+            positive, negative, _ = of_a
+            return of_a, (positive + int(sign > 0), negative + int(sign < 0), int(sign == 0))
+    return of_a, _inertia(M)
+
+
+def _signatures(A: ExprMatrix, M: ExprMatrix) -> tuple[tuple[int, int], tuple[int, int]]:
+    """``(rank, |positive - negative|)`` of ``A`` and of ``M``."""
+    of_a, of_m = _inertias(A, M)
+    return (of_a[0] + of_a[1], abs(of_a[0] - of_a[1])), (of_m[0] + of_m[1], abs(of_m[0] - of_m[1]))
 
 
 class Conic:
@@ -158,8 +324,7 @@ def _center(A: ExprMatrix, M: ExprMatrix) -> Optional[tuple[Expr, ...]]:
 
 
 def _conic_kind(A: ExprMatrix, M: ExprMatrix) -> str:
-    rank_a, sign_a = _signature(A)
-    rank_m, sign_m = _signature(M)
+    (rank_a, sign_a), (rank_m, sign_m) = _signatures(A, M)
     if rank_m == 3:
         if rank_a == 2:
             if sign_a == 0:
@@ -218,8 +383,7 @@ def classify_conic(equation: ExprLike, x: Symbol, y: Symbol) -> Conic:
         # which square is the transverse (or the major) one follows from the signs, known from the
         # inertia of A and M: 'first' is the smaller eigenvalue of A; the core cannot always tell
         # the sign of the squares themselves, which contain a square root
-        positive_a, _, _ = inertia(A)
-        _, negative_m, _ = inertia(M)
+        (positive_a, _, _), (_, negative_m, _) = _inertias(A, M)
         if kind == 'hyperbola':
             # det A < 0: the constant det M/det A is positive exactly when det M < 0, and then the
             # square -constant/first (first < 0) is the positive one
@@ -244,8 +408,7 @@ def classify_conic(equation: ExprLike, x: Symbol, y: Symbol) -> Conic:
 
 
 def _quadric_kind(A: ExprMatrix, M: ExprMatrix) -> str:
-    rank_a, sign_a = _signature(A)
-    rank_m, sign_m = _signature(M)
+    (rank_a, sign_a), (rank_m, sign_m) = _signatures(A, M)
     if rank_m == 4:
         if rank_a == 3:
             if sign_a == 3:

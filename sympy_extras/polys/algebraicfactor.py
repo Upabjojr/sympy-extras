@@ -68,7 +68,7 @@ from .domains.rationalfield import QQ
 from .domains.sparsepolynomialring import RationalPolynomialRing, SparsePolynomialRing
 from .rings import Monomial, PolyElement, PolyRing
 
-__all__ = ['AlgebraicPolynomialRing', 'ext_factor_list', 'ext_gcd']
+__all__ = ['AlgebraicPolynomialRing', 'ext_factor_list', 'ext_gcd', 'ext_norm']
 
 #: a polynomial over a number field
 ExtPoly = PolyElement[list[Fraction]]
@@ -183,6 +183,24 @@ def _norm(f: ExtPoly) -> PolyElement[Fraction]:
     result = _resultant_first(minimal, ring.from_dict(terms), names, False)
     target = PolyRing(QQ, f.ring.names)
     return target.from_dict({m[1:]: c for m, c in result.terms.items()})
+
+
+def ext_norm(f: ExtPoly) -> PolyElement[Fraction]:
+    """The norm of ``f`` over ``QQ``: the product of its conjugates, the
+    resultant ``Res_y(m(y), f(X, y))`` (``m`` the minimal polynomial of
+    the generator of the field).
+
+    >>> from fractions import Fraction
+    >>> from sympy_extras.core import Integer, sqrt
+    >>> from sympy_extras.polys.domains.algebraicfield import AlgebraicField
+    >>> from sympy_extras.polys.rings import PolyRing
+    >>> from sympy_extras.polys.algebraicfactor import ext_norm
+    >>> K = AlgebraicField([Fraction(1), Fraction(0), Fraction(-2)], sqrt(Integer(2)))
+    >>> x, = PolyRing(K, ['x']).gens
+    >>> ext_norm(x - x.ring.ground(K.alpha))
+    x**2 - 2
+    """
+    return _norm(f)
 
 
 # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dmp_sqf_p

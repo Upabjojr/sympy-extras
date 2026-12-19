@@ -8,7 +8,10 @@ of their parts (when their ratios are rational); ``exp`` of an imaginary
 argument the common period of its real and imaginary parts; ``Abs`` of a
 sine possibly half the period of the sine (checked by substitution);
 ``Mod(x, n)`` the period ``n``; and a composition ``g(h(x))`` the period
-of an inner function ``h``.
+of an inner function ``h``. The period found is then reduced to the
+fundamental one: it is a multiple of it, and the quotients by 2, 3, 5 and
+7 are taken as long as the simplification proves them periods (unlike
+SymPy, whose period of ``sin(x)**2`` is ``2*pi``).
 
 This module is a typed port of SymPy's ``periodicity``, ``_periodicity``
 and ``lcim`` (``sympy/calculus/util.py``), with the periods of the
@@ -28,7 +31,9 @@ Examples
 >>> periodicity(sin(2*x), x), periodicity(sin(x) + cos(x/3), x), periodicity(tan(x), x)
 (pi, 6*pi, pi)
 >>> periodicity(Abs(sin(x)), x), periodicity(exp(sin(x)), x), periodicity(log(cos(x)**2 + 1), x)
-(pi, 2*pi, 2*pi)
+(pi, 2*pi, pi)
+>>> periodicity(sin(x)**4, x), periodicity(sin(x)**3 + cos(x/2)**4, x)
+(pi, 2*pi)
 >>> periodicity(x*sin(x), x) is None
 True
 """
@@ -190,7 +195,7 @@ def periodicity(f: Basic, symbol: Symbol, check: bool = False) -> Optional[Expr]
     >>> from sympy_extras.calculus.util import periodicity
     >>> x = Symbol('x')
     >>> periodicity(sin(x)**2, x), periodicity(cos(x)*sin(x/2), x), periodicity(Mod(3*x, 5), x)
-    (2*pi, 4*pi, 5/3)
+    (pi, 4*pi, 5/3)
     >>> periodicity(Abs(sin(x)) + 1, x), periodicity(sin(x) + x, x)
     (pi, None)
     """
@@ -205,7 +210,46 @@ def periodicity(f: Basic, symbol: Symbol, check: bool = False) -> Optional[Expr]
     found = _periodicity_of(g, temp, check)
     if found is None:
         return None
+    if found != 0:
+        found = _fundamental(g, temp, found)
     return as_expr(found.subs(temp, symbol))
+
+
+#: the primes tried as divisors of a period found
+_DIVISORS = (2, 3, 5, 7)
+
+
+def _shift_differs(f: Expr, symbol: Symbol, period: Expr) -> bool:
+    """Whether ``f(x + period) - f(x)`` is seen to be nonzero at a sample
+    point (reliable values at 30 digits, above ``1e-20``; ``False`` when
+    nothing is decided)."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.numbers import Rational
+    difference = as_expr(f.subs(symbol, symbol + period)) - f
+    for point in (Rational(3, 7), Rational(-11, 13)):
+        value = reliable_complex(difference, 30, {symbol: point})
+        if value is not None and abs(value) > 1e-20:
+            return True
+    return False
+
+
+def _fundamental(f: Expr, symbol: Symbol, period: Expr) -> Expr:
+    """The smallest period of the form ``period/k`` (``k`` a product of
+    the primes of :data:`_DIVISORS`): ``f`` has the period ``period``, the
+    periods of a continuous periodic function which is not constant are
+    the multiples of its fundamental period, so ``period`` is an integer
+    multiple of it; each prime is divided out as long as the shift by the
+    quotient leaves ``f`` unchanged, which is proved by the simplification
+    of the difference (:func:`_checked`), after a numerical test at two
+    points which discards most candidates cheaply. A candidate which is
+    not proved a period is not taken (the period found is kept)."""
+    for prime in _DIVISORS:
+        while True:
+            candidate = period/prime
+            if _shift_differs(f, symbol, candidate) or _checked(f, symbol, candidate) is None:
+                break
+            period = candidate
+    return period
 
 
 def _periodicity_of(f: Expr, symbol: Symbol, check: bool) -> Optional[Expr]:

@@ -27,7 +27,8 @@ def _period(f: Basic, v: Symbol = x) -> object:
 def test_periodicity_of_trigonometric_functions() -> None:
     assert _period(sin(2*x)) == pi
     assert _period((-2)*tan(4*x)) == pi/4
-    assert _period(sin(x)**2) == 2*pi
+    # SymPy gives 2*pi, a period but not the fundamental one: sin(x + pi)**2 = sin(x)**2
+    assert _period(sin(x)**2) == pi
     assert _period(3**tan(3*x)) == pi/3
     assert _period(tan(x)*cos(x)) == 2*pi
     assert _period(sin(x)**(tan(x))) == 2*pi
@@ -107,3 +108,33 @@ def test_lcim() -> None:
     assert lcim([2*pi, pi/2]) == 2*pi
     assert lcim([Integer(1), 2*pi]) is None
     assert lcim([Rational(1, 2), Rational(3, 4), Rational(5, 6)]) == Rational(15, 2)
+
+
+def test_fundamental_periods() -> None:
+    # the bug: the period of a power or a sum was the one of its parts, a multiple of the fundamental
+    # period: 2*pi for sin(x)**4 (pi is a period) and 4*pi for sin(x)**3 + cos(x/2)**4 (2*pi is one);
+    # the period found is now divided by 2, 3, 5 and 7 as long as the shift is proved to leave the
+    # function unchanged. Checked: f(x + T) = f(x) by substitution, and no T/k a period at 30 digits
+    from sympy_extras._numeric import reliable_complex
+    b = Symbol('b', positive=True)
+    cases: list[tuple[Expr, Expr]] = [
+        (sin(x)**4, pi), (sin(x)**3 + cos(x/2)**4, 2*pi), (cos(x)**6, pi), (sin(3*x)*sin(5*x), pi),
+        (exp(sin(x)**2), pi), (log(cos(x)**2 + 1), pi), (sin(x)**2*cos(x)**2 + cos(x)**2, pi),
+        (Abs(sin(x))**2, pi), (sin(x/3)**3*cos(x/3), 3*pi), (sin(b*x)**2, pi/b),
+        # already fundamental: kept
+        (sin(x)**3, 2*pi), (sin(x) + cos(x/3), 6*pi), (tan(x)*cos(x), 2*pi)]
+    for f, fundamental in cases:
+        period = periodicity(f, x)
+        assert period == fundamental
+        assert isinstance(period, Expr)
+        for point in (Rational(1, 3), Rational(-7, 5)):
+            values = {x: point, b: Rational(3, 2)}
+            here = reliable_complex(f, 30, values)
+            assert here is not None
+            shifted = reliable_complex(as_expr(f.subs(x, x + period)), 30, values)
+            assert shifted is not None and abs(shifted - here) < 1e-20
+        smaller = [k for k in range(2, 7)
+                   if all(abs((reliable_complex(as_expr(f.subs(x, x + period/k)), 30, {x: p, b: Rational(3, 2)}) or 0)
+                              - (reliable_complex(f, 30, {x: p, b: Rational(3, 2)}) or 0)) < 1e-20
+                          for p in (Rational(1, 3), Rational(-7, 5)))]
+        assert smaller == []
