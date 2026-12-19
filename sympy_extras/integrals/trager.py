@@ -1498,6 +1498,9 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     if parsed is None:
         return None
     P_, n, components = parsed
+    linear = _linear_radicand(components, P_, n, x)
+    if linear is not None and _verified(linear, f, x, P_):
+        return linear, _ZERO
     F: Expr = ratint(components[0], x) if components[0] != 0 else _ZERO
     h: Expr = _ZERO
     for k in range(1, n):
@@ -1517,6 +1520,35 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     if not _verified(F, f - h, x, P_):
         return None
     return F, h
+
+
+def _linear_radicand(components: list[Expr], P: Expr, n: int, x: Symbol) -> Optional[Expr]:
+    """The antiderivative of ``sum(components[k]*P**(k/n))`` for a radicand
+    ``P = a*x + b`` of degree one, by the rational substitution ``x = (t**n
+    - b)/a``, ``t = P**(1/n)``: one rational integral, whose logarithms
+    are those of its own poles; ``None`` when ``P`` is not linear or the
+    rational integral is not found. The components integrated one by one
+    have poles which cancel in their sum, and their logarithms jump
+    there (the bug: the antiderivative of ``1/(sqrt(x) + x**(1/3))`` was
+    ``-log(x - 1) + 2*log(x**(1/6) - 1) - 2*log(x**(1/3) - 1) - ...``,
+    real for ``x > 1`` and ``2*I*pi`` off for ``0 < x < 1``, where the
+    integrand is continuous; it is ``6*x**(1/6) - 3*x**(1/3) + 2*sqrt(x) -
+    6*log(x**(1/6) + 1)``)."""
+    from .risch.rationaltools import ratint
+    coefficients = _powers_of(expand(P), x)
+    if max(coefficients) != 1 or any(c.free_symbols for c in coefficients.values()):
+        return None
+    a, b = coefficients[1], coefficients.get(0, _ZERO)
+    t = _fresh('t')
+    in_t: dict[Basic, Basic] = {x: (pow(t, Integer(n)) - b) / a}
+    integrand = add(*[_replaced(A, in_t) * pow(t, Integer(k)) for k, A in enumerate(components) if A != 0])
+    rational = cancel(integrand * n * pow(t, Integer(n - 1)) / a)
+    if not rational.is_rational_function(t):
+        return None
+    found = attempt(lambda: ratint(rational, t), _FIELD_SECONDS * 5, native=True)
+    if found is None or found.has(I):
+        return None
+    return _replaced(found, {t: pow(P, Rational(1, n))})
 
 
 # ---------------------------------------------------------------------------
@@ -2345,13 +2377,56 @@ def _real_logarithms(logs: list[_LogTermN], L: _Field[Number], P: DensePoly[Frac
         if b_i != 0:
             for numerator, denominator_, sign_ in ((u_i, u_r, -term.power), (d_i, d_r, 1)):
                 if numerator != 0 and denominator_ != 0:
-                    contribution = contribution + sign_ * b_i * atan(factor(numerator) / factor(denominator_))
+                    contribution = contribution + sign_ * b_i * _continuous_arctangent(numerator, denominator_, X, Y,
+                                                                                       n, P_X)
         # the coefficient distributed over the logarithms, so that the
         # logarithms of the denominators of conjugate terms cancel
         total = total + add(*[expand_mul(part, deep=False) for part in Add.make_args(contribution)])
     if not real:
         return complex_form
     return _replaced(total, back)
+
+
+def _continuous_arctangent(numerator: Expr, denominator: Expr, X: Symbol, Y: Symbol, n: int, P_X: Expr) -> Expr:
+    """``atan(numerator/denominator)``, an argument of ``denominator + I*numerator``
+    up to a piecewise constant, in ``X`` and ``Y = P_X**(1/n)``: or
+    ``-atan(denominator/numerator)``, which differs from it by a constant
+    where neither vanishes, when ``denominator`` vanishes where ``P_X >
+    0`` and ``numerator`` does not, so that the arctangent does not jump
+    inside the real domain (the bug: the antiderivative of ``1/(x**3 +
+    1)**(1/3)`` had ``atan(sqrt(3)*(x**3 + 1)**(1/3)/(2*x + (x**3 +
+    1)**(1/3)))``, which jumps by ``pi`` at ``x = -3**(1/3)/3``: its
+    increase over ``(-0.79, 0.64)`` was wrong by ``sqrt(3)*pi/3``)."""
+    first = atan(factor(numerator) / factor(denominator))
+    if _vanishes_inside(denominator, X, Y, n, P_X) is not True:
+        return first
+    if _vanishes_inside(numerator, X, Y, n, P_X) is not False:
+        return first
+    return -atan(factor(denominator) / factor(numerator))
+
+
+def _vanishes_inside(e: Expr, X: Symbol, Y: Symbol, n: int, P_X: Expr) -> Optional[bool]:
+    """Whether ``e``, in ``X`` and ``Y = P_X**(1/n)``, vanishes at a real
+    ``X`` where ``P_X > 0``; ``None`` when the native solver does not say
+    within its time."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.sets import FiniteSet, Reals
+    from sympy_extras.solvers.solveset import solveset
+    on_curve = _replaced(e, {Y: pow(P_X, Rational(1, n))})
+    found = attempt(lambda: solveset(eq(on_curve, _ZERO), X, Reals), _FIELD_SECONDS, native=True)
+    if found is None:
+        return None
+    if found.is_empty is True:
+        return False
+    if not isinstance(found, FiniteSet):
+        return None
+    for root in found.args:
+        inside = _replaced(P_X, {X: root}).is_positive
+        if inside is None:
+            return None
+        if inside:
+            return True
+    return False
 
 
 def _log_of_factors(p: Expr, X: Symbol, Y: Symbol, n: int, P_X: Expr) -> Expr:

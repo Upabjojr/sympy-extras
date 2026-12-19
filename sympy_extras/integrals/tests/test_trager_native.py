@@ -107,6 +107,44 @@ def test_roots_of_index_n() -> None:
     assert trager._root_components((x + 1)**Rational(1, 3) * (x + 2)**Rational(1, 3), x) is None
 
 
+def test_the_arctangents_of_index_n_do_not_jump_inside_the_real_domain() -> None:
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.integrals.definite import _numeric_function
+    # the bug: the antiderivative of 1/(x**3 + 1)**(1/3) had atan(sqrt(3)*(x**3 + 1)**(1/3)/(2*x + (x**3 +
+    # 1)**(1/3))), which jumps by pi at x = -3**(1/3)/3: its increase over (-79/100, 16/25) was -0.3567 where
+    # the integral is 1.4571 (sqrt(3)*pi/3 apart)
+    for f, low, high in ((1 / (x**3 + 1)**Rational(1, 3), Rational(-79, 100), Rational(16, 25)),
+                         (1 / (x**4 + 1)**Rational(1, 4), Rational(-2), Rational(3, 2))):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        with mpmath.workdps(30):
+            increase = numeric_value(F.subs(x, high) - F.subs(x, low), 100)
+            assert increase is not None
+            ends = [mpmath.mpf(end.p) / end.q for end in (low, high) if isinstance(end, Rational)]
+            quadrature = mpmath.quad(_numeric_function(f, x), ends)
+            assert abs(increase - quadrature) < 1e-20, f
+
+
+def test_a_linear_radicand_is_one_rational_integral() -> None:
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.elementary.exponential import Log
+    from sympy_extras.integrals.definite import _numeric_function
+    # the bug: the components of 1/(sqrt(x) + x**(1/3)) in x**(k/6), integrated one by one, have poles at x = 1
+    # which cancel in their sum, and their logarithms, -log(x - 1) + 2*log(x**(1/6) - 1) - 2*log(x**(1/3) - 1)
+    # - ..., made the antiderivative 2*I*pi off for 0 < x < 1: its increase over (1/2, 3/2) was not real
+    for f in (1 / (sqrt(x) + x**Rational(1, 3)), 1 / (sqrt(3*x - 2) + (3*x - 2)**Rational(1, 3))):
+        F = trager_antiderivative(f, x)
+        assert F is not None, f
+        assert len(F.atoms(Log)) == 1, F
+        with mpmath.workdps(30):
+            increase = numeric_value(F.subs(x, Rational(3, 2)) - F.subs(x, Rational(9, 10)), 100)
+            assert increase is not None
+            quadrature = mpmath.quad(_numeric_function(f, x), [mpmath.mpf(9)/10, mpmath.mpf(3)/2])
+            assert abs(increase - quadrature) < 1e-20, f
+
+
 def test_hermite_reduction_and_residues_on_the_curve_of_index_n() -> None:
     P = DensePoly.from_expr(x**3 + 1, x, QQ)
     y = (x**3 + 1)**Rational(1, 3)

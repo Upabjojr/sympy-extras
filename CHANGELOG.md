@@ -4977,6 +4977,35 @@ remove public functions. Breaking changes are listed here when they happen.
   dropped already): `solve((asin(x) <= 1/2) & Eq(tan(x), 1), x,
   domain=Interval(-6, 6))` failed.
 
+- Indefinite integration (round 26, a random audit of `indefinite_integral`
+  against mpmath: derivatives at real and complex points, increases on real
+  intervals against quadratures, the parameters at their special values):
+  the antiderivatives of `1/(x**3 + a)`, `1/(x**4 + a)`, `x/(x**3 + a)`
+  had no case at `a = 0`, nor `1/(a*x**3 + x + 1)` at `a = -4/27`: the
+  leading coefficient of the polynomial of a `RootSum` vanished there,
+  and the sum over the remaining roots was no antiderivative (now
+  `Piecewise((RootSum(...), Ne(a, 0)), (-1/(2*x**2), True))`); the
+  antiderivative of `1/(x**3 + 1)**(1/3)` had an arctangent which jumped
+  by `pi` at `x = -3**(1/3)/3` (the orientation whose denominator does
+  not vanish where the radicand is positive is taken); `1/(sqrt(x) +
+  x**(1/3))` (a radicand of degree one) gave logarithms of components
+  whose poles cancel, `2*I*pi` off on `0 < x < 1`, now one rational
+  integral in `t = x**(1/6)`, `6*x**(1/6) - 3*x**(1/3) + 2*sqrt(x) -
+  6*log(x**(1/6) + 1)`; rational functions of `sin` and `cos` take
+  Bioche's substitutions `u = cos(x)`, `sin(x)`, `tan(x)` before
+  `tan(x/2)` (`1/(1 + a*sin(x)**2)` had logarithms which jumped at `x =
+  0` for `a > -1`; `atan(tan(v))` is written `v`); the trigonometric
+  families take arguments with a common shift (`tan(2*x + 2)` gave the
+  Risch algorithm's `-log(tan(2*x) - 1/tan(2))/2 + ...`, which jumped by
+  `I*pi/2` at `x = -pi/4`; now `-log(cos(2*x + 2))/2`); the integrals by
+  parts of `p(x)*acosh(c*x)` and `acosh(c*x)**2` took `sqrt(x**2 - 1)`
+  for `sqrt(x - 1)*sqrt(x + 1)`, wrong for `x < -1` and off the real
+  line; `1/(x*sqrt(Q))` with a negative constant term had GR's
+  `asin((2*c + b*x)/(sqrt(x**2)*sqrt(b**2 - 4*a*c)))`, not analytic, now
+  `atan((2*c + b*x)/(2*sqrt(-c)*sqrt(Q)))/sqrt(-c)`; and a `Piecewise`
+  candidate was accepted on the points of one branch when the others had
+  no numerical value (the Meijer G antiderivative of `sqrt(Abs(x + 1))`,
+  `I` times the right one for `x > 1`): a branch must be tested.
 - Special functions (round 25 of the functions and series audit, against
   mpmath; SymPy has each of these bugs too): `Ei(x).rewrite(Shi)` (`Si`,
   `Ci`, `Chi`), `rewrite(expint)` and `rewrite(uppergamma)` of a symbol

@@ -90,3 +90,63 @@ def test_rational_functions_and_inverse_functions() -> None:
 def test_every_result_is_verified() -> None:
     assert _verified(-cos(x), sin(x), x) and not _verified(cos(x), sin(x), x)
     assert not _verified(x * asin(x), asin(x), x)
+
+
+def test_bioches_rules_keep_the_antiderivatives_with_a_parameter_continuous() -> None:
+    import mpmath
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.integrals.definite import _numeric_function
+    c = Symbol('c')
+    # the bug: by tan(x/2), 1/(1 + c*sin(x)**2) gave sqrt(-1/(c + 1))*(log(2*sqrt(-1/(c + 1))*(c + 1)*tan(x/2) +
+    # tan(x/2)**2 - 1) - log(-2*sqrt(-1/(c + 1))*(c + 1)*tan(x/2) + tan(x/2)**2 - 1))/2, whose logarithms cross
+    # their cut at x = 0 for c > -1: a jump inside (-pi/2, pi/2), where the integrand is continuous; now by
+    # u = tan(x), Bioche's rule of an integrand even in sin(x) and cos(x) together
+    for f in (1/(1 + c*sin(x)**2), 1/(c + sin(x)**2)):
+        F = trigonometric_antiderivative(f, x)
+        assert F is not None
+        for value in (Rational(1, 2), Integer(3)):
+            g, G = f.subs(c, value), F.subs(c, value)
+            with mpmath.workdps(30):
+                increase = numeric_value(G.subs(x, Rational(1, 2)) - G.subs(x, Rational(-1, 2)), 100)
+                assert increase is not None
+                quadrature = mpmath.quad(_numeric_function(g, x), [-0.5, 0.5])
+                assert abs(increase - quadrature) < 1e-20, (f, value)
+    # odd in sin(x): u = cos(x), continuous; atan(tan(x)) of u = tan(x) is written x
+    assert trigonometric_antiderivative(sin(x)/(1 + cos(x)**2), x) == -atan(cos(x))
+    F = trigonometric_antiderivative(cos(x)**2/(1 + sin(x)**2), x)
+    assert F is not None and not F.has(atan(tan(x))) and _verified(F, cos(x)**2/(1 + sin(x)**2), x)
+
+
+def test_arguments_with_a_common_shift() -> None:
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.integrals.definite import _numeric_function
+    # the bug: tan(2*x + 2) was not one of the families, and the Risch algorithm gave -log(tan(2*x) -
+    # 1/tan(2))/2 + log(tan(2*x)**2 + 1)/4, which jumps by I*pi/2 at x = -pi/4, where the integrand is
+    # continuous; now x = y - 1 and -log(cos(2*x + 2))/2
+    for f in (tan(2*x + 2), tan(2*x + 2)**3, exp(x + 1)*sin(x + 1), 1/(3 + cos(2*x + 2))):
+        F = trigonometric_antiderivative(f, x)
+        assert F is not None and _verified(F, f, x), f
+        with mpmath.workdps(30):
+            increase = numeric_value(F.subs(x, Rational(-1, 2)) - F.subs(x, Rational(-6, 5)), 100)
+            assert increase is not None
+            quadrature = mpmath.quad(_numeric_function(f, x), [mpmath.mpf(-6)/5, mpmath.mpf(-1)/2])
+            assert abs(increase - quadrature) < 1e-20, f
+
+
+def test_the_antiderivatives_of_acosh_hold_off_the_half_line() -> None:
+    from sympy_extras.core import I, Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import acosh
+    # the bug: the integration by parts took 1/sqrt(x**2 - 1) for the derivative of acosh(x), which is
+    # 1/(sqrt(x - 1)*sqrt(x + 1)): x*acosh(x) gave (2*x**2*acosh(x) - x*sqrt(x**2 - 1) - log(2*(x + sqrt(x**2 -
+    # 1))))/4, whose derivative at x = -3 is not -3*acosh(-3), nor off the real line
+    for f in (x*acosh(x), acosh(2 - 2*x), acosh(x)**2, x**3*acosh(x)):
+        F = trigonometric_antiderivative(f, x)
+        assert F is not None, f
+        derivative = F.diff(x)
+        for point in (Integer(-3), Integer(3), Rational(1, 2) + I, -2 - I):
+            value = numeric_value(derivative.subs(x, point), 100)
+            expected = numeric_value(f.subs(x, point), 100)
+            assert value is not None and expected is not None and abs(value - expected) < 1e-20, (f, point)

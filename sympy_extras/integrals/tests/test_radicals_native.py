@@ -78,3 +78,19 @@ def test_euler_substitutions() -> None:
         F = euler_substitution_antiderivative(f, x)
         assert _checks(F, f, [x > 2, x < 3]), f
     assert euler_substitution_antiderivative(1 / ((x + 1) * sqrt(x**3 + 1)), x) is None
+
+
+def test_one_over_x_sqrt_q_is_analytic_for_a_negative_constant_term() -> None:
+    from sympy_extras.core import I
+    from sympy_extras.core.evalf import numeric_value
+    # the bug: GR 2.266 for c < 0, asin((2*c + b*x)/(sqrt(x**2)*sqrt(b**2 - 4*a*c)))/sqrt(-c), whose sqrt(x**2)
+    # stands for Abs(x): the antiderivative of sqrt(-2*x - 1)/x had asin((-2*x - 2)/(2*sqrt(x**2))), right for a
+    # real x only; atan((2*c + b*x)/(2*sqrt(-c)*sqrt(Q)))/sqrt(-c) is the same function there, and analytic
+    for f in (sqrt(-2*x - 1)/x, 1/(x*sqrt(x**2 + x - 1)), sqrt(x**2 + x - 1)/x**2):
+        F = quadratic_radical_antiderivative(f, x)
+        assert F is not None and not F.has(sqrt(x**2)), f
+        derivative = F.diff(x)
+        for point in (Integer(-3), Rational(1, 2) + I, -2 - 3*I):
+            value = numeric_value(derivative.subs(x, point), 100)
+            expected = numeric_value(f.subs(x, point), 100)
+            assert value is not None and expected is not None and abs(value - expected) < 1e-20, (f, point)
