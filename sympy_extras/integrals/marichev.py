@@ -79,15 +79,16 @@ from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.refine import refine
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.evalf import evalf
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.exprtools import factor_terms
-from sympy_extras.core.function import DefinedFunction, Derivative, Subs, count_ops, expand_complex, expand_func
+from sympy_extras.core.function import DefinedFunction, Derivative, Subs, count_ops, expand, expand_complex, expand_func
 from sympy_extras.core.limits import Limit, limit
 from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to_boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Integer, Rational, pi
-from sympy_extras.core.power import Pow
+from sympy_extras.core.power import Pow, pow as pow_
 from sympy_extras.core.relational import Relational, lt
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -999,7 +1000,18 @@ def mellin_integrate(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
     >>> mellin_integrate(log(x)**2, x, cutoff='lower')
     ConditionalValue(2)
     """
-    terms = list(Add.make_args(reduce_positive_powers(to_expr(f), x)))
+    found = _mellin_integrate(to_expr(f), x, assumptions, cutoff, regularize)
+    if regularize or (found is not None and found.condition is true):
+        return found
+    widened = _widened_strip(to_expr(f), x, assumptions, cutoff)
+    return found if widened is None else widened
+
+
+def _mellin_integrate(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optional[str],
+                      regularize: bool) -> Optional[ConditionalValue]:
+    """:func:`mellin_integrate` term by term, each term in its own
+    strip."""
+    terms = list(Add.make_args(reduce_positive_powers(f, x)))
     total: Optional[ConditionalValue] = None
     for term in terms:
         pieces = [term]
@@ -1025,3 +1037,100 @@ def mellin_integrate(f: ExprLike, x: Symbol, assumptions: Assumptions = None,
         # a branch which could not be resolved: not an answer
         return None
     return ConditionalValue(value, condition)
+
+
+def _widened_strip(f: Expr, x: Symbol, assumptions: Assumptions, cutoff: Optional[str]) -> Optional[ConditionalValue]:
+    """The value of ``x**alpha * h(x)``, ``h`` a sum free of the
+    parameters, on the whole strip of convergence of the integral rather
+    than on the intersection of the strips of the terms of ``h`` (the
+    bug: ``x**(a - 1)*(exp(-x) - exp(-2*x))`` over ``(0, oo)`` had the
+    value ``gamma(a) - gamma(a)/2**a`` for ``a > 0`` alone, where each
+    exponential converges, and neither the values for ``-1 < a < 0`` nor
+    the isolated value ``log(2)`` at ``a = 0``). The sum of the Mellin
+    transforms of the terms, continued analytically, is meromorphic and
+    agrees with the transform of ``h`` on the common strip of the terms
+    when there is one, hence on the whole strip of ``h`` (the order of
+    ``h`` at 0 and its decay at infinity), the poles there cancelling:
+    the points at which the formula is undefined are the isolated values
+    which the callers give their own cases. ``None`` when the integrand
+    is not of that form, the orders are not found, or the strips of the
+    terms have nothing in common."""
+    # each term x**alpha_i * h_i, the exponents differing by numbers
+    alpha: Optional[Expr] = None
+    parts: list[Expr] = []
+    for term in Add.make_args(f):
+        exponent: Expr = S.Zero
+        rest: list[Expr] = []
+        for factor_ in Mul.make_args(term):
+            if isinstance(factor_, Pow) and factor_.base == x and not factor_.exp.has(x):
+                exponent = exponent + factor_.exp
+            elif factor_ == x:
+                exponent = exponent + 1
+            else:
+                rest.append(factor_)
+        if alpha is None:
+            alpha = exponent
+        shift = exponent - alpha
+        if shift.free_symbols:
+            return None
+        parts.append(mul(pow_(x, shift), *rest))
+    if alpha is None:
+        return None
+    h = add(*parts)
+    parameters = alpha.free_symbols - {x}
+    if not parameters or h.free_symbols != {x} or len(Add.make_args(h)) < 2:
+        return None
+    generic = _mellin_integrate(expand(f), x, None, cutoff, False)
+    if generic is None or generic.condition is true or generic.value.has(ExpPolar, PolarLift, PrincipalBranch):
+        return None
+    from sympy_extras.assumptions.sat import satisfiable
+    if satisfiable(generic.condition) is False:
+        return None
+    strip: list[Boolean] = []
+    # (on the exponent itself, as the strips of the terms are written)
+    exponent = alpha + 1
+    if cutoff != 'upper':
+        try:
+            lead = attempt(lambda: h.leadterm(x), settings.timeout, native=True)
+        except (PoleError, ValueError, NotImplementedError, ArithmeticError):
+            return None
+        if lead is None or not isinstance(lead[1], Rational):
+            return None
+        strip.append(lt(-lead[1], exponent))
+    if cutoff != 'lower':
+        decay = _decay(h, x)
+        if decay is None:
+            return None
+        if decay != S.Infinity:
+            strip.append(lt(exponent, decay))
+    condition = decide(and_(*strip), assumptions)
+    if condition is None or isinstance(condition, BooleanFalse):
+        return None
+    value = tidy(generic.value, assumptions, condition)
+    if value.has(ExpPolar, PolarLift, PrincipalBranch, Limit):
+        return None
+    return ConditionalValue(value, condition)
+
+
+def _decay(h: Expr, x: Symbol) -> Optional[Expr]:
+    """The order of decay of ``h`` at infinity (``h ~ x**(-e)``, or the
+    bound of convergence of an oscillation, ``oo`` for an exponential
+    decay) as a number or ``oo``; for a sum whose order is not found as a
+    whole the least order of its terms, a bound which cancellations
+    between them can only raise. ``None`` when an order is not found."""
+    from .brackets import _order_at_infinity
+    whole = _order_at_infinity(h, x)
+    if whole is not None and (isinstance(whole, Rational) or whole == S.Infinity):
+        return whole
+    if not isinstance(h, Add):
+        return None
+    least: Expr = S.Infinity
+    for term in h.args:
+        if not isinstance(term, Expr):
+            return None
+        order = _order_at_infinity(term, x)
+        if order is None or not (isinstance(order, Rational) or order == S.Infinity):
+            return None
+        if order != S.Infinity and (least == S.Infinity or (order - least).is_negative is True):
+            least = order
+    return least

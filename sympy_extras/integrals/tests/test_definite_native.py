@@ -5,6 +5,8 @@ helpers which replaced SymPy's ``Poly``, ``singularities`` and
 ``lambdify``."""
 from __future__ import annotations
 
+import math
+
 import mpmath
 
 from sympy_extras._timeout import clock
@@ -395,3 +397,53 @@ def test_binomial_differentials_in_a_sum() -> None:
         assert abs(_number(found) - complex(mpmath.quad(g, [ends[0], *cuts, ends[1]]))) < 1e-9
     # nothing is claimed across a pole of the rational part
     assert is_unevaluated(definite_integral(sqrt(x**4 + 2) + 1/(x + 1), (x, -3, 0)))
+
+
+def test_mellin_values_on_the_whole_strip_with_their_isolated_values() -> None:
+    from sympy_extras.functions.elementary.piecewise import piecewise_fold
+    s = Symbol('s')
+
+    def at(value: Expr, point: Expr) -> complex:
+        return _number(piecewise_fold(value.xreplace({s: point})))
+
+    # gamma(s) - gamma(s)/2**s held for s > 0 alone, where each exponential converges, and had no case at
+    # s = 0, where it is nan: the integral converges for s > -1 and is log(2) at s = 0
+    value = definite_integral(x**(s - 1)*(exp(-x) - exp(-2*x)), (x, 0, oo))
+    assert abs(at(value, Integer(0)) - math.log(2)) < 1e-12
+    with mpmath.workdps(30):
+        expected = mpmath.quad(lambda t: t**mpmath.mpf(-1.5)*(mpmath.exp(-t) - mpmath.exp(-2*t)), [0, 1, mpmath.inf])
+    assert abs(at(value, Rational(-1, 2)) - complex(expected)) < 1e-12
+    # the same over (0, 1): lowergamma(s, 1) - lowergamma(s, 2)/2**s for s > -1, its case at s = 0
+    value = definite_integral(x**(s - 1)*(exp(-x) - exp(-2*x)), (x, 0, 1))
+    with mpmath.workdps(30):
+        expected = mpmath.quad(lambda t: t**mpmath.mpf(-1.5)*(mpmath.exp(-t) - mpmath.exp(-2*t)), [0, 1])
+        at_zero = mpmath.quad(lambda t: (mpmath.exp(-t) - mpmath.exp(-2*t))/t, [0, 1])
+    assert abs(at(value, Rational(-1, 2)) - complex(expected)) < 1e-12
+    assert abs(at(value, Integer(0)) - complex(at_zero)) < 1e-12
+    # cos(x) - cos(2*x): the strip (-2, 1), with the case log(2) at s = 0 (gamma(s/2)*(2**s - 1))
+    value = definite_integral(x**(s - 1)*(cos(x) - cos(2*x)), (x, 0, oo))
+    assert abs(at(value, Integer(0)) - math.log(2)) < 1e-12
+    assert abs(at(value, Integer(-1)) - math.pi/2) < 1e-12
+
+
+def test_power_times_sine_is_not_refuted_by_a_diverging_quadrature() -> None:
+    # the tanh-sinh rule gave -9.3e20 with an error estimate of 1 for x**(-1/8)*sin(x) over (0, oo), an
+    # error small against that number: the correct value 2**a*sqrt(pi)*gamma((a + 1)/2)/(2*gamma(1 -
+    # a/2)) of the Mellin method was refuted at a = 7/8 and the integral left unevaluated
+    found = _quadrature(x**Rational(-1, 8)*sin(x), x, Integer(0), oo)
+    assert found is not None and abs(found - complex(mpmath.gamma(0.875)*mpmath.sin(mpmath.pi*0.4375))) < 1e-9
+    # (but a part which does not oscillate is beyond the extrapolation of quadosc: 1.767082, not
+    # 9*pi/16 = 1.767146, refuted the value of (1 - cos(a*x))/x**2, GR 3.782.2)
+    found = _quadrature((1 - cos(Rational(9, 8)*x))/x**2, x, Integer(0), oo)
+    assert found is None or abs(found - 9*math.pi/16) < 1e-9
+    s = Symbol('s')
+    value = definite_integral(x**(s - 1)*sin(x), (x, 0, oo), [s > -1, s < 1])
+    assert not is_unevaluated(value)
+    assert abs(_number(value.xreplace({s: Rational(1, 2)})) - math.sqrt(math.pi/2)) < 1e-12
+
+
+def test_a_non_decaying_oscillation_has_no_value() -> None:
+    # quadosc summed cos(x) - cos(2*x) over (0, oo) to 0, which confirmed the 0 of the regularised Mellin
+    # method: the integral does not converge
+    assert _quadrature(cos(x) - cos(2*x), x, Integer(0), oo) is None
+    assert definite_integral(cos(x) - cos(2*x), (x, 0, oo)) != 0

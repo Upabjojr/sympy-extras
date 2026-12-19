@@ -133,7 +133,7 @@ from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import expand
+from sympy_extras.core.function import count_ops, expand
 from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, nan, oo, zoo
@@ -146,7 +146,7 @@ from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
-from sympy_extras.functions.special.gamma_functions import LowerGamma
+from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma
 from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -181,6 +181,11 @@ _REMAINING_SHARE = 0.5
 #: the largest degree of a polynomial in one parameter whose irrational
 #: real roots are listed (explicit square roots)
 _MAX_RADICAL_DEGREE = 2
+#: the most operations of a real root in radicals of a polynomial of a
+#: higher degree which is listed (``-3*2**(1/3)/2``, the root of the
+#: discriminant ``4*a**3 + 27`` of ``x**3 + a*x + 1``, has 4; Cardano's
+#: forms of the roots of a general cubic have 15 and more)
+_MAX_RADICAL_OPS = 8
 #: the names of the unevaluated integrals, sums and products of SymPy
 #: (wrapped in nodes of the core), which are not looked into
 _UNEVALUATED_FOREIGN = ('Integral', 'Sum', 'Product')
@@ -455,6 +460,12 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             add(_expr(node.args[0]))
         elif isinstance(node, Expint):
             add(_expr(node.args[1]))
+        elif isinstance(node, Gamma) and _symbols(node.args[0]) & parameters:
+            # the first poles, at 0, -1, -2 (the bug: gamma(a) - gamma(a)/2**a, the integral of
+            # x**(a - 1)*(exp(-x) - exp(-2*x)) over (0, oo) for a > -1, had no case at a = 0, where it is
+            # nan and the integral log(2))
+            for shift in range(3):
+                add(_expr(node.args[0]) + shift)
         elif isinstance(node, LowerGamma):
             # (the first poles in the order, at 0, -1, -2: E*(a - 1)*lowergamma(a - 1, 1), in the sum of
             # 1/RisingFactorial(a, k) from 0 to n, had no case at a = 1)
@@ -611,7 +622,11 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
         if not found:
             return []
         degree = max(coefficients, default=0)
-        return [{p: r} for r in found if degree <= _MAX_RADICAL_DEGREE or r.is_rational]
+        # (a small real radical of a higher degree too: the bug was that 1/(x**3 + a*x + 1) had no case at
+        # the double root of the denominator, a = -3*2**(1/3)/2, where the RootSum of its antiderivative
+        # degenerates, its leading coefficient 4*a**3 + 27 zero)
+        return [{p: r} for r in found
+                if degree <= _MAX_RADICAL_DEGREE or r.is_rational or _operations(r) <= _MAX_RADICAL_OPS]
     for p in symbols:
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if seconds is not None and seconds <= 0:
@@ -626,6 +641,12 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             if inside:
                 return [{p: v} for v in inside]
     return []
+
+
+def _operations(e: Expr) -> int:
+    """The number of operations of ``e`` (SymPy's ``count_ops``)."""
+    n = count_ops(e)
+    return int(n.p) if isinstance(n, Integer) else _MAX_RADICAL_OPS + 1
 
 
 def _windows(conditions: Sequence[Boolean], parameters: Sequence[Symbol]) -> Windows:

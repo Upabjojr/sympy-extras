@@ -5086,6 +5086,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `solvers.solvers.solve_system`: a polynomial system whose lexicographic
+  Gröbner basis is in shape position, `[u_1 - p_1(v), ..., q(v)]` with an
+  irreducible factor of `q` of degree three or more, is solved by the shape
+  lemma: at each root `r` of each factor `q_j`, `u_i` is the remainder of
+  `p_i` by `q_j` at `r`, with no substitution, cancellation or zero test of
+  the radicals (only a vanishing denominator of the equations is still
+  checked). The general pair of quadrics `[3*x**2 + 4*x*y - 3*x - 5*y**2 +
+  2, 4*x**2 - 5*x*y + 4*x + 5*y**2 + 5*y + 2]` took more than ten minutes
+  and takes 0.4 s; the coordinates other than the last are now written as
+  polynomials in the root of the last one.
+- `integrals.marichev.mellin_integrate` (and through it
+  `definite_integral`): the value of `x**alpha*h(x)`, `h` a sum free of the
+  parameters, holds on the whole strip of convergence of `h` (its order at
+  0 and its decay at infinity), not only where every term converges, the
+  formula being the analytic continuation: `x**(a - 1)*(exp(-x) -
+  exp(-2*x))` over `(0, oo)` is `gamma(a) - gamma(a)/2**a` for `a > -1`
+  (it was `a > 0`), `x**(a - 1)*(cos(x) - cos(2*x))` holds for `-2 < a < 1`.
+- `_special_values`: the poles of `gamma` (its argument at 0, -1, -2) are
+  candidates of the isolated values, which gives those values their cases:
+  `log(2)` at `a = 0` for the integral above (it was `nan`), `EulerGamma/2`
+  for `exp(-x**2) - exp(-x)`. Small real radicals of degree three and more
+  (at most eight operations) are listed among the real roots of a
+  polynomial in one parameter: `indefinite_integral(1/(x**3 + a*x + 1), x)`
+  has the case `a = -3*2**(1/3)/2`, the double root of the denominator,
+  where its `RootSum` degenerates. (The roots of an irreducible cubic with
+  three real roots are complex radicals and are still not listed.)
+- `integrals.definite`: the quadrature which checks the values trusted a
+  rule that does not converge when its error was small against its own
+  huge number (`-9.3e20` for `x**(-1/8)*sin(x)` over `(0, oo)`), and
+  refuted the right value of the Mellin method: `x**(a - 1)*sin(x)` over
+  `(0, oo)` was left unevaluated. The oscillatory quadrature splits off the
+  head of the range when the sums over two periods disagree, and gives
+  nothing for an integrand that does not decay (`cos(x) - cos(2*x)` over
+  `(0, oo)`, which it summed to 0).
+
 - `sets.conditionset.condition_set`: an element of a finite base set at
   which a relation of the condition compares numbers which are not real is
   dropped (it raised `NonRealComparison`; the points of a `PointSet` were
