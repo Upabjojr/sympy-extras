@@ -1896,6 +1896,39 @@ def _fourier_series(expr: Expr, n: Symbol) -> Optional[Expr]:
     return fourier_series_sum(expr.function, k, lower)
 
 
+def _limit_of_closed_form(closed: Expr, n: Symbol) -> Optional[Expr]:
+    """The limit of ``closed``, a closed form of sums, with its polygamma
+    functions of an argument which tends to ``-oo`` written by
+    :func:`_polygamma_at`; ``None`` when one of them is not (their limit
+    was taken as that of ``log``: the closed form of ``Sum(n/((k + n)*(k -
+    n + 1/3)), (k, 1, 2*n))``, with ``polygamma(0, 4/3 - n)``, gave
+    ``-log(3)/2`` without the term ``sqrt(3)*pi/6`` of the pole at ``k = n -
+    1/3``)."""
+    from sympy_extras.functions.special.gamma_functions import DiGamma, PolyGamma, TriGamma
+    rules: dict[Basic, Basic] = {}
+    for node in closed.atoms(PolyGamma, DiGamma, TriGamma):
+        if not node.has(n):
+            continue
+        if isinstance(node, PolyGamma):
+            order, argument = as_expr(node.args[0]), as_expr(node.args[1])
+        elif isinstance(node, (DiGamma, TriGamma)):
+            order, argument = Integer(0 if isinstance(node, DiGamma) else 1), as_expr(node.args[0])
+        else:
+            continue
+        form = _real_linear(argument, n)
+        if form is not None and form[0].is_positive is True:
+            continue
+        if not isinstance(order, Integer) or order.p < 0:
+            return None
+        reflected = _polygamma_at(order.p, argument, n)
+        if reflected is None:
+            return None
+        rules[node] = reflected
+    if rules:
+        closed = as_expr(closed._xreplace_evaluated(rules))
+    return _limit_inf(closed, n)
+
+
 # PORTED FROM SYMPY: sympy/series/limitseq.py:_limit_seq
 def _summed(expr: Expr) -> Expr:
     """``expr.doit()``, or ``expr`` when the summation meets a domain of
@@ -1923,7 +1956,7 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
         # and the sums with a closed form
         closed = _summed(_with_trigonometric_sums(expr))
         if not _has_sum(closed):
-            result = _limit_inf(closed, n)
+            result = _limit_of_closed_form(closed, n)
             if result is not None:
                 return result
         # and the convergent sums are constants in the limit. The quotient of the differences
@@ -1945,13 +1978,13 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
     differenced = False
     for _ in range(trials):
         if not _has_sum(expr):
-            result = _limit_inf(expr, n)
+            result = _limit_of_closed_form(expr, n)
             if result is not None:
                 return None if differenced and result.has(AccumBounds) else result
 
         num, den = expr.as_numer_denom()
         if not den.has(n) or not num.has(n):
-            result = _limit_inf(_summed(expr), n)
+            result = _limit_of_closed_form(_summed(expr), n)
             if result is not None:
                 return result
             return None
@@ -1964,7 +1997,7 @@ def _limit_seq(expr: Expr, n: Symbol, trials: int, depth: int) -> Optional[Expr]
         expr = (num/den).gammasimp(generic=True)
 
         if not _has_sum(expr):
-            result = _limit_inf(expr, n)
+            result = _limit_of_closed_form(expr, n)
             if result is not None:
                 return None if differenced and result.has(AccumBounds) else result
 

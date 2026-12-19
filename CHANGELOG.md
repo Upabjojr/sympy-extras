@@ -4771,6 +4771,13 @@ remove public functions. Breaking changes are listed here when they happen.
     the zero of the base of a power in `n` (the sum of
     `k*(-a)**k*binomial(n, k)` from 0 to `n`, `(-1)**n*a*n*(a - 1)**(n -
     1)`, was undefined at `a = 1, n = 0`).
+  - `series.limitseq.limit_seq` writes the polygamma functions of an
+    argument which tends to `-oo` in a closed form of sums by the
+    reflection formula (or gives up): with the closed form now found for
+    `Sum(n/((k + n)*(k - n + 1/3)), (k, 1, 2*n))`, its limit was
+    `-log(3)/2`, without the term `sqrt(3)*pi/6` of the pole at `k = n -
+    1/3`; `limit_seq(polygamma(0, n + 1) - polygamma(0, 4/3 - n), n)` is
+    `sqrt(3)*pi/3` (it was `None`).
 
 - Wrong values of integrals found by a random audit of
   `integrals.definite.definite_integral` and

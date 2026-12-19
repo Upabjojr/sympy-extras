@@ -1044,3 +1044,17 @@ def test_interior_poles_with_a_rational_factor() -> None:
         total = mpmath.fsum(size*mpmath.cos(mpmath.mpf(j)/size)/((j + size)*(j - mpmath.mpf(size)/2 + mpmath.mpf(1)/3))
                             for j in range(1, size + 1))
         assert abs(total - mpmath.re(value)) < 2e-3, size
+
+
+def test_polygamma_functions_of_an_argument_which_tends_to_minus_infinity() -> None:
+    # the bug: the closed form of Sum(n/((k + n)*(k - n + 1/3)), (k, 1, 2*n)), with polygamma(0, 4/3 - n),
+    # tended to -log(3)/2: the limit of polygamma(0, 4/3 - n) was taken as that of log(n), without the term
+    # pi*cot(pi*(n - 1/3)) = -sqrt(3)*pi/3 of the reflection formula (the pole at k = n - 1/3)
+    from sympy_extras.concrete.summations import summation
+    from sympy_extras.functions.special.gamma_functions import polygamma
+    third = Rational(1, 3)
+    assert limit_seq(polygamma(0, n + 1) - polygamma(0, 4*third - n), n) == sqrt(3)*pi/3
+    m = Symbol('m', integer=True, positive=True)
+    closed = summation(m/((k + m)*(k - m + third)), (k, Integer(1), 2*m))
+    assert closed.has(polygamma(0, 4*third - m))
+    assert limit_seq(closed, m) == -log(3)/2 + sqrt(3)*pi/6
