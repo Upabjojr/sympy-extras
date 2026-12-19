@@ -129,3 +129,30 @@ def test_binomial_with_an_odd_k_is_negative_only_for_a_negative_n() -> None:
     # a negative n and an odd positive k: (-1)**k*binomial(k - n - 1, k) < 0
     assert binomial(i, 3).is_negative is True and binomial(i, Symbol('k', odd=True, positive=True)).is_negative is True
     assert binomial(-2, 3) == -4
+
+
+def test_factorial_powers_and_binomials_of_noninteger_arguments_may_be_integers() -> None:
+    # audit of 2026-12-19 (SymPy too): rf(x, k), ff(x, k) were not integers when x or k was not one, nor binomial(n, k)
+    # for a noninteger k, and so not zero: rf(x, 0) = ff(x, 0) = 1, rf(-26, -19/3) = ff(-1/2, 27/2) = 0,
+    # binomial(k, k) = 1, binomial(-49/2, 59/2) = 0
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import FallingFactorial, RisingFactorial
+    h = Symbol('h', positive=True, noninteger=True)
+    k = Symbol('k', integer=True, nonnegative=True)
+    g = Symbol('g', negative=True)
+    i = Symbol('i', imaginary=True)
+    j = Symbol('j', integer=True, negative=True)
+    q = Symbol('q', noninteger=True)
+    cases: list[tuple[Expr, dict[Symbol, Expr]]] = [
+                        (RisingFactorial(h, k), {h: Rational(55, 2), k: Integer(0)}),
+                        (FallingFactorial(h, k), {h: Rational(55, 2), k: Integer(0)}),
+                        (RisingFactorial(i, k), {i: 3*I, k: Integer(0)}),
+                        (RisingFactorial(j, q), {j: Integer(-26), q: Rational(-19, 3)}),
+                        (FallingFactorial(g, h), {g: Rational(-1, 2), h: Rational(27, 2)}),
+                        (Binomial(q, h), {q: Rational(1, 2), h: Rational(1, 2)}),
+                        (Binomial(g, h), {g: Rational(-49, 2), h: Rational(59, 2)})]
+    for node, point in cases:
+        value = to_complex(node.xreplace(point))
+        assert min(abs(value), abs(value - 1)) < 1e-12, (node, value)
+        assert node.is_integer is not False and node.is_zero is not False, node
+    assert RisingFactorial(Symbol('n', integer=True), k).is_integer is True

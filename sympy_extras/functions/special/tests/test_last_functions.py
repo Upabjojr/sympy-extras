@@ -32,7 +32,8 @@ def same(ours: Expr, theirs: sympy.Basic) -> bool:
 def test_sequences_match_sympy() -> None:
     different: list[tuple[str, ...]] = []
     for i in range(0, 15):
-        for ours, theirs in [(tribonacci(i), sympy.tribonacci(i)), (motzkin(i), sympy.motzkin(i)),
+        # (SymPy's motzkin(i) is the Motzkin number of i - 1, see test_motzkin_numbers)
+        for ours, theirs in [(tribonacci(i), sympy.tribonacci(i)), (motzkin(i), sympy.motzkin(i + 1)),
                              (tribonacci(i, x), sympy.tribonacci(i, sympy.Symbol('x')))]:
             if not same(ours, theirs):
                 different.append((str(ours), str(theirs)))
@@ -50,6 +51,16 @@ def test_sequences_match_sympy() -> None:
             tribonacci(bad)
         with pytest.raises(ValueError):
             motzkin(bad)
+
+
+def test_motzkin_numbers() -> None:
+    # audit of 2026-12-19: motzkin(n) was SymPy's, the Motzkin number of n - 1 (motzkin(2) = 1, motzkin(5) = 9);
+    # M_n = sum(binomial(n, 2*k)*catalan(k)) (OEIS A001006: 1, 1, 2, 4, 9, 21, 51, 127, 323, 835)
+    from math import comb
+    for n in range(16):
+        expected = sum(comb(n, 2*j)*comb(2*j, j)//(j + 1) for j in range(n//2 + 1))
+        assert motzkin(Integer(n)) == expected, n
+    assert [motzkin(Integer(n)) for n in range(10)] == [1, 1, 2, 4, 9, 21, 51, 127, 323, 835]
 
 
 def test_bessel_leftovers_match_sympy() -> None:

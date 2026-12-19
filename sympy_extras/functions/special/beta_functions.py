@@ -186,8 +186,25 @@ class _IncompleteBeta(DefinedFunction):
 
     def _eval_facts(self) -> dict[str, bool]:
         facts: dict[str, bool] = {'commutative': True}
-        if all(x.is_real for x in self.args):
-            facts['real'] = True
+        a, b, x1, x2 = self.args
+        if a.is_real is not True or b.is_real is not True:
+            return facts
+        if self.regularized and not (a.is_positive is True and b.is_positive is True):
+            # (1/beta(a, b) has poles where a + b is a nonpositive integer)
+            return facts
+        for x in (x1, x2):
+            # the integral of t**(a - 1)*(1 - t)**(b - 1) is real on [0, 1]
+            # only, and finite at 0 for a > 0 and at 1 for b > 0 (SymPy's
+            # real for any real arguments: betainc(12, -11, 0, 7) is -4.16 +
+            # 3.14*I, betainc(48/5, -4, 1, -7) infinite)
+            inside = x.is_extended_nonnegative is True and sub(ONE, x).is_extended_nonnegative is True
+            if not inside:
+                return facts
+            if x.is_positive is not True and a.is_positive is not True:
+                return facts
+            if sub(ONE, x).is_positive is not True and b.is_positive is not True:
+                return facts
+        facts['real'] = True
         return facts
 
 

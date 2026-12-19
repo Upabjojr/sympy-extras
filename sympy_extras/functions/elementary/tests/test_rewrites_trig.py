@@ -163,7 +163,9 @@ def test_derivative_of_asech_on_the_negative_axis() -> None:
     step = Rational(1, 10**6)
     positive: list[Expr] = [Rational(1, 2), Integer(2)]
     negative: list[Expr] = [Integer(-3), Rational(-3, 2), Rational(-1, 2)]
-    for symbol, values in ((r, negative + positive), (p, positive)):
+    # audit of 2026-12-19: a symbol with no assumption had the form of the other side of the cut too
+    x = Symbol('x')
+    for symbol, values in ((r, negative + positive), (p, positive), (x, negative + positive)):
         for at in values:
             difference = (h.asech(at + step) - h.asech(at - step)) / (2*step)
             left, right = (reliable_complex(e, 15) for e in (difference, h.asech(symbol).diff(symbol).subs(symbol, at)))

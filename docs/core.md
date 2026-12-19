@@ -471,8 +471,8 @@ The smaller special functions `erf2`, `erf2inv` (in `error_functions.py`),
 facts; `multigamma` of a symbolic order stays a node (SymPy's answer is a
 `Product`). Also `hn1`, `hn2` and `marcumq` (in `bessel.py`), the
 Chebyshev roots and `jacobi_normalized` (functions, in `polynomials.py`),
-and `tribonacci`, `motzkin` (with SymPy's shift: `motzkin(n)` is the
-Motzkin number of `n - 1`) and `andre` (in `numbers.py`).
+and `tribonacci`, `motzkin` (the Motzkin number `M_n`; SymPy's
+`motzkin(n)` is `M_(n - 1)`) and `andre` (in `numbers.py`).
 
 The polar numbers are ported from SymPy: `exp_polar` (`ExpPolar`, in
 `exponential.py`: it never evaluates, its powers are `exp_polar(z*b)`

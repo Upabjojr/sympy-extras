@@ -880,6 +880,17 @@ class Acoth(DefinedFunction):
         return {'commutative': True}
 
 
+def _principal_root(x: Expr) -> bool:
+    """Whether ``x`` is a principal power ``b**e`` with ``-1 < e < 1``,
+    whose argument is at most ``|e|*pi`` in size: never a negative
+    number (``sqrt(z)`` for a complex ``z``)."""
+    from sympy_extras.core.power import Pow
+    if not isinstance(x, Pow) or not isinstance(x.exp, Rational):
+        return False
+    e = x.exp
+    return e != 0 and -e.q < e.p < e.q
+
+
 # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:asech
 class Asech(DefinedFunction):
     """The inverse hyperbolic secant, unevaluated (``asech`` evaluates)."""
@@ -926,8 +937,11 @@ class Asech(DefinedFunction):
 
     def fdiff(self, argindex: int) -> Expr:
         x = self.args[0]
-        if x.is_extended_real and x.is_nonnegative is not True:
-            # the cut x < -1: SymPy's form below has the other sign there
+        if x.is_extended_real is not False and x.is_nonnegative is not True and not _principal_root(x):
+            # the cut x < -1, of a real x or of a complex one: SymPy's form
+            # below has the other sign there (asech(x).diff(x) at x = -3/2 was
+            # -0.596*I, mpmath's derivative is 0.596*I); this form holds for
+            # every x
             return sqrt((1 - x)/(1 + x)) / (x*(x - 1))
         return mul(Integer(-1), pow(mul(x, sqrt(1 - pow(x, Integer(2)))), Integer(-1)))
 

@@ -193,8 +193,8 @@ class Binomial(DefinedFunction):
                 # not SymPy's rule (an odd k, whatever n): binomial(1, 3) = 0 and binomial(n, -1) = 0;
                 # a negative n and an odd positive k give (-1)**k*binomial(k - n - 1, k) < 0
                 facts['nonnegative'] = False
-        elif k.get('integer') is False:
-            facts['integer'] = False
+        # (not SymPy's integer False for a noninteger k: binomial(k, k) is 1,
+        # binomial(-49/2, 59/2) is 0, which is_zero False denied)
         return facts
 
 
@@ -233,8 +233,9 @@ def _factorial_power_facts(args: tuple[Expr, ...]) -> dict[str, bool]:
     values = (x.get('integer'), k.get('integer'), k.get('nonnegative'))
     if all(v is True for v in values):
         facts['integer'] = True
-    elif any(v is False for v in values):
-        facts['integer'] = False
+    # (not SymPy's False when one of them fails: rf(x, 0) is 1 for any x,
+    # rf(-26, -19/3) is 0, x*(x + 1) is 1 at the noninteger (sqrt(5) - 1)/2;
+    # integer False made is_zero False too)
     return facts
 
 

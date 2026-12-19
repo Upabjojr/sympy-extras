@@ -4919,6 +4919,54 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Special functions (round 25 of the functions and series audit, against
+  mpmath; SymPy has each of these bugs too): `Ei(x).rewrite(Shi)` (`Si`,
+  `Ci`, `Chi`), `rewrite(expint)` and `rewrite(uppergamma)` of a symbol
+  with no assumption had the forms of a number off the negative axis, off
+  by `I*pi` at `x = -3`, and `Shi(x).rewrite(Ei)`, `Chi(x).rewrite(Ei)` by
+  `-I*pi/2` and `I*pi/2`: the forms of a complex `x` which may be negative
+  carry the logarithms which vanish off the axis (`Chi(x) + Shi(x) -
+  log(x)/2 - log(1/x)/2`); `asech(x).diff(x)` of such an `x` had the sign
+  of the other side of the cut `x < -1` (`sqrt((1 - x)/(1 + x))/(x*(x -
+  1))` now, SymPy's form for a principal root such as `sqrt(x)`); `conjugate(assoc_laguerre(n, a,
+  x))` kept the degree `n`, `conjugate(assoc_legendre(n, m, x))` kept the
+  degree and conjugated on the cuts `|x| > 1` (it is left unevaluated
+  there), `conjugate(Ynm(n, m, theta, phi))` used `(-1)**m*Ynm(n, -m,
+  theta, phi)` for complex angles and orders of any kind (integer orders
+  and real angles now); the numerical value of `AssocLegendre(1, 1, 2)`
+  raised mpmath's `TypeError`; `jacobi(3, -1, -1, 11)` was `nan` (`rf(0,
+  3)/rf(-1, 3)` times a Gegenbauer polynomial; 660) and the node
+  `Jacobi(7, -7, -12, -7)` had mpmath's `nan` (5406720);
+  `fibonacci(x).rewrite(sqrt)` (`GoldenRatio`) and `lucas(x).rewrite(sqrt)`
+  were Binet's forms, not real between the integers, for an `x` not known
+  to be an integer: `(phi**x - cos(pi*x)*phi**-x)/sqrt(5)`, the value of
+  the node, now; `rf(x, k).rewrite(gamma)` and `ff` of a complex `x`
+  raised a `NonRealComparison` (and so did the value of
+  `hyper([], [3 - 3*I], z).rewrite(Sum)`); `rf(x, k)`, `ff(x, k)` were not
+  integers (and so not zero) when `x` or `k` was not known to be one, nor
+  `binomial(n, k)` for a noninteger `k` (`rf(x, 0) = 1`, `binomial(-49/2,
+  59/2) = 0`); `betainc` and `betainc_regularized` were real for any real
+  arguments (`betainc(12, -11, 0, 7)` is `-4.16 + 3.14*I`): on `[0, 1]`
+  only, with `a > 0` where an end may be 0 and `b > 0` where it may be 1.
+  The numerical value of `erf2(x, y)` was `erf(y) - erf(x)` at the
+  working precision: `erf2(55/2, 12)` (`-1.36e-64`) was `0.0`; it is a
+  difference of `erfc` on the side where both are near 1, and the bits it
+  loses raise `evalf`'s precision as a sum's do
+  (`core.evalf.record_cancellation`, public now).
+- `limit(sinc(x), x, 0)` and every limit through the leading term of
+  `sinc` at its removable singularity raised `NotImplementedError` (SymPy
+  too); `sinc` takes the leading term of `sin(x)/x` there.
+- **Changed**: `motzkin(n)` is the Motzkin number `M_n` (`1, 1, 2, 4, 9,
+  21, ...`); it was SymPy's, `M_(n - 1)` (`motzkin(2) = 1`, `motzkin(5) =
+  9`), against SymPy's own `find_first_n_motzkins`. `to_sympy` writes it
+  as `motzkin(n + 1)`.
+- `evalf` of a sum of large terms which cancel: the working precision
+  stopped `4*prec` bits above the precision asked whatever the size of the
+  terms, so `erf(x).rewrite(fresnels)` at `24 + 9*I/5` (terms of
+  `10**248`, the value 1) was `0.0` and `airyai(x).rewrite(hyper)` at 40
+  was `7.3e-40` for `6.4e-75`; the size of the terms (up to 8192 bits) now
+  adds to the largest working precision.
+
 - Sums at the points made of a value of a parameter and one of the upper
   limit (round 22 of the concrete audit): `zeilberger_sum`, `summation`
   (`concrete.summations` and `concrete.karr`) compare a closed form with

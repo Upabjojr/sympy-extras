@@ -19,8 +19,8 @@ facts, the partition numbers. Not ported: the incomplete Bell
 polynomials ``bell(n, k, symbols)`` (a tuple argument, which the core's
 functions, taking expressions, cannot hold) and ``carmichael`` (a class
 of static tests in SymPy). ``tribonacci`` (numbers and polynomials),
-``motzkin`` (with SymPy's shift: ``motzkin(n)`` is the Motzkin number of
-``n - 1``, ``motzkin(0) = 1``) and ``andre`` are ported. The number-theoretic functions ``totient``,
+``motzkin`` (the Motzkin number ``M_n``, not SymPy's ``M_(n - 1)``) and
+``andre`` are ported. The number-theoretic functions ``totient``,
 ``reduced_totient``, ``divisor_sigma``, ``udivisor_sigma``, ``primenu``,
 ``primeomega``, ``mobius``, ``primepi``, ``legendre_symbol``,
 ``jacobi_symbol``, ``kronecker_symbol`` are here too, on the typed
@@ -1127,9 +1127,10 @@ def _motzkin_number(n: int) -> int:
 
 # PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:motzkin
 class Motzkin(DefinedFunction):
-    """SymPy's ``motzkin(n)``: the Motzkin number of ``n - 1`` (``1`` at
-    ``n = 0``), as SymPy computes it; unevaluated (``motzkin``
-    evaluates)."""
+    """The Motzkin number ``motzkin(n)``, ``1, 1, 2, 4, 9, 21, ...``;
+    unevaluated (``motzkin`` evaluates). SymPy's ``motzkin(n)`` is the
+    number of ``n - 1`` (``motzkin(2) = 1``, ``motzkin(5) = 9``), against
+    its own ``find_first_n_motzkins``."""
 
     function_name = 'motzkin'
 
@@ -1139,7 +1140,7 @@ class Motzkin(DefinedFunction):
         k = _integer(n)
         if k is None or k < 0:
             raise ValueError('The provided number must be a positive integer')
-        return Integer(_motzkin_number(max(k - 1, 0)))
+        return Integer(_motzkin_number(k))
 
     def _eval_facts(self) -> dict[str, bool]:
         return {'commutative': True}

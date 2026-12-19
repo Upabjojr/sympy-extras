@@ -94,3 +94,31 @@ def test_facts_derivatives_numbers() -> None:
     for e, s in [(Beta(Rational(1, 3), Rational(2, 7)), sympy.beta(sympy.Rational(1, 3), sympy.Rational(2, 7))),
                  (Catalan(Rational(1, 2)), sympy.catalan(sympy.Rational(1, 2)))]:
         assert abs(complex(sympy_value(e.evalf(20))) - complex(sympy.N(s, 20))) < 1e-14, e
+
+
+def test_incomplete_beta_is_real_on_the_unit_interval_only() -> None:
+    # audit of 2026-12-19 (SymPy too): betainc and betainc_regularized were real for any real arguments:
+    # betainc(12, -11, 0, 7) is -4.16 + 3.14*I, betainc_regularized(4, 23/8, 3, -3) is 8804 + 854*I,
+    # betainc(48/5, -4, 1, -7) is infinite
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import betainc, betainc_regularized
+    r, s, u, v = (Symbol(name, real=True) for name in 'rsuv')
+    p, q = Symbol('p', positive=True), Symbol('q', positive=True)
+    assert betainc(r, s, u, v).is_real is None and betainc_regularized(r, s, u, v).is_real is None
+    cases: list[tuple[Expr, int, int, int]] = [(Integer(12), -11, 0, 7), (Rational(48, 5), -4, 1, -7),
+                                               (Rational(3, 2), -3, -9, 13)]
+    for a, b, x1, x2 in cases:
+        node = betainc(a, Integer(b), Integer(x1), Integer(x2))
+        assert node.is_real is not True, node
+    value = to_complex(betainc(Integer(12), Integer(-11), Integer(0), Integer(7)))
+    assert abs(value.imag) > 1
+    value = to_complex(betainc_regularized(Integer(4), Rational(23, 8), Integer(3), Integer(-3)))
+    assert abs(value.imag) > 1
+    # on [0, 1], finite at 0 for a > 0 and at 1 for b > 0
+    half = Rational(1, 2)
+    assert betainc(p, q, Integer(0), half).is_real is True
+    assert betainc(p, Integer(-1), Integer(0), half).is_real is True
+    assert betainc(p, Integer(-1), Integer(0), Integer(1)).is_real is not True
+    assert betainc(r, s, Rational(1, 3), half).is_real is True
+    assert betainc_regularized(p, q, Integer(0), Integer(1)).is_real is True
+    assert betainc_regularized(r, s, Rational(1, 3), half).is_real is None

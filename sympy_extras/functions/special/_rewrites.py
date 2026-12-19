@@ -141,6 +141,16 @@ def _any_sign(z: Expr) -> bool:
     return z.is_extended_real is True and z.is_nonnegative is not True and not has_polar_factor(z)
 
 
+def _may_be_negative(z: Expr) -> bool:
+    """Whether ``z`` may be a negative real number, not a polar one: a
+    real number of unknown sign, or a complex one of which no fact puts
+    it off the negative axis (``Ei(x)`` of a complex ``x`` is ``Ei(-2)``
+    at ``x = -2``, where ``Ei`` has the mean of its values on both sides
+    of its cut)."""
+    from sympy_extras.functions.elementary.complexes import has_polar_factor
+    return z.is_extended_real is not False and z.is_extended_nonnegative is not True and not has_polar_factor(z)
+
+
 def _ei_expint(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
     from sympy_extras.functions.elementary.complexes import polar_lift
     from sympy_extras.functions.elementary.exponential import log
@@ -148,9 +158,10 @@ def _ei_expint(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional
     z = args[0]
     if _negative(z):
         return -expint(Integer(1), -z)
-    if _any_sign(z):
+    if _may_be_negative(z):
         # Ei is real on the negative axis, where SymPy's form (of a polar
-        # number) has an imaginary part pi: the form at any real number
+        # number) has an imaginary part pi: the form at any complex number
+        # (Ei(z) = -E1(-z) + (log(z) - log(1/z))/2 - log(-z))
         return -expint(Integer(1), -z) - (log(-z) - log(z) / 2 + log(1 / z) / 2)
     return -expint(Integer(1), polar_lift(Integer(-1)) * z) - I * pi
 
@@ -396,9 +407,10 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
         z = args[0]
         if _negative(z):
             return Shi(z) + Chi(z) - I * pi
-        if _any_sign(z):
-            # a real number of either sign: -I*pi on the negative axis
-            # only (SymPy's value has the imaginary part pi there)
+        if _may_be_negative(z):
+            # a real number of either sign, or a complex one: -I*pi on
+            # the negative axis only (SymPy's value has the imaginary part
+            # pi there), log(z) + log(1/z) is 0 off it
             return Shi(z) + Chi(z) - HALF * (log(z) + log(one / z))
         return Shi(z) + Chi(z)
 
@@ -422,7 +434,7 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
     def ei_uppergamma(args: tuple[Expr, ...]) -> Optional[Expr]:
         if _negative(args[0]):
             return -uppergamma(zero, -args[0])
-        if _any_sign(args[0]):
+        if _may_be_negative(args[0]):
             return -uppergamma(zero, -args[0]) - (log(-args[0]) - log(args[0]) / 2 + log(one / args[0]) / 2)
         return -uppergamma(zero, polar_lift(Integer(-1)) * args[0]) - I * pi
 
@@ -494,6 +506,17 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
                     return (Ei(z) - Ei(-z)) / 2
                 if isinstance(e, er.ChiNode):
                     return (Ei(z) + Ei(-z) + log(z) + log(one / z)) / 2
+            if target is er.EiNode and _may_be_negative(z) and isinstance(e, (er.ShiNode, er.ChiNode)):
+                # a complex number which may be on the negative axis, where
+                # the form in Ei(z*exp_polar(I*pi)) is off by I*pi/2: the
+                # logarithms of Ei(z) = EulerGamma + (log(z) - log(1/z))/2 +
+                # sum(z**k/(k*k!)) and of Chi(z) = EulerGamma + log(z) + ...
+                # taken out, which hold for every z
+                odd = HALF * HALF * (log(z) - log(one / z) - log(-z) + log(-one / z))
+                if isinstance(e, er.ShiNode):
+                    return (Ei(z) - Ei(-z)) / 2 - odd
+                even = HALF * HALF * (log(z) - log(one / z) + log(-z) - log(-one / z))
+                return (Ei(z) + Ei(-z)) / 2 + log(z) - even
             return _rewritten(expint_form(e, z), target, hints)
         return rule
 

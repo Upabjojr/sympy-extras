@@ -13,7 +13,8 @@ from sympy_extras._typing_sympy import as_expr as sympy_expr
 from sympy_extras.core import I, Integer, Rational, Symbol, oo, zoo
 from sympy_extras.interop import to_sympy
 from sympy_extras.core.expr import Expr
-from sympy_extras.functions import assoc_laguerre, chebyshevt, chebyshevu, conjugate, hermite, laguerre, legendre
+from sympy_extras.functions import (AssocLegendre, Conjugate, assoc_laguerre, assoc_legendre, chebyshevt, chebyshevu,
+                                    conjugate, hermite, laguerre, legendre)
 
 x, y, a = Symbol('x'), Symbol('y'), Symbol('a')
 n = Symbol('n', integer=True)
@@ -214,6 +215,10 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
             sbeta = sympy_value(beta)
             if beta == alpha and alpha in (Integer(-1), Rational(-1, 2)) and not order.is_Number:
                 continue  # the gegenbauer polynomials of the parameter -1/2 or 0, as above
+            if beta == alpha and alpha == -1 and order.is_Number and order.is_nonnegative:
+                # SymPy's rf(0, n)/rf(-1, n)*gegenbauer(...) is nan: the polynomial here, see
+                # test_jacobi_with_parameters_at_the_poles_of_the_gamma_functions
+                continue
             if beta == -alpha and alpha != 0 and (order.is_Number or not alpha.is_integer and alpha.is_number):
                 continue  # SymPy's form in assoc_legendre, see test_jacobi_of_opposite_parameters
             check('jacobi', lambda: jacobi(order, alpha, beta, z), lambda: sympy.jacobi(so, sa, sbeta, sz))
@@ -229,7 +234,39 @@ def test_jacobi_gegenbauer_assoc_legendre_hermite_prob_match_sympy() -> None:
                          (assoc_legendre(n, m, x), sympy.assoc_legendre(sn, sympy_value(m), sx)),
                          (hermite_prob(n, x), sympy.hermite_prob(sn, sx))]:
         assert same(ours.diff(x), theirs.diff(sx)), ours
+        if isinstance(ours, AssocLegendre):
+            # SymPy conjugates on the cuts x < -1 and x > 1 of (1 - x**2)**(m/2), see
+            # test_conjugates_of_the_associated_functions
+            assert str(conjugate(ours)) == 'conjugate(assoc_legendre(n, m, x))'
+            continue
         assert same(conjugate(ours), sympy.conjugate(theirs)), ours
+
+
+def test_conjugates_of_the_associated_functions() -> None:
+    # audit of 2026-12-19 (SymPy too): conjugate(assoc_laguerre(n, a, x)) kept the degree, conjugate(assoc_legendre(n,
+    # m, x)) kept the degree and conjugated on the cuts of (1 - x**2)**(m/2): conjugate(assoc_legendre(1, 1, x)) at
+    # x = 2, I*sqrt(3), was -I*sqrt(3)
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import AssocLaguerre
+    u, v, z = Symbol('u'), Symbol('v'), Symbol('z')
+    conjugated = conjugate(AssocLaguerre(u, v, z))
+    for point in ({u: 1 + I, v: Integer(2), z: Rational(1, 3)}, {u: Rational(1, 2) - 2*I, v: I, z: -3 + I}):
+        value = to_complex(AssocLaguerre(u, v, z).xreplace(point)).conjugate()
+        assert abs(to_complex(conjugated.xreplace(point)) - value) < 1e-12*(1 + abs(value))
+    assert conjugate(AssocLegendre(u, v, z)) == Conjugate(AssocLegendre(u, v, z))
+    assert conjugate(assoc_legendre(u, Integer(1), Integer(2))) == Conjugate(AssocLegendre(u, Integer(1), Integer(2)))
+    assert abs(to_complex(conjugate(assoc_legendre(Integer(1), Integer(1), Integer(2)))) - complex(0, 3**0.5)) < 1e-12
+    k = Symbol('k', integer=True, nonnegative=True)
+    # a polynomial (an even order), an argument in [-1, 1], or off the real axis
+    assert conjugate(assoc_legendre(k, Integer(2), z)) == assoc_legendre(k, Integer(2), conjugate(z))
+    half = Rational(1, 2)
+    assert conjugate(AssocLegendre(u, v, half)) == AssocLegendre(conjugate(u), conjugate(v), half)
+    for point in ({u: Rational(1, 2), v: Rational(1, 3), z: Rational(-1, 3) + I}, {u: 1 + I, v: Integer(1), z: Rational(1, 2)}):
+        value = to_complex(AssocLegendre(u, v, z).xreplace(point)).conjugate()
+        conjugated_node = AssocLegendre(*[conjugate(a.xreplace(point)) for a in (u, v, z)])
+        assert abs(to_complex(conjugated_node) - value) < 1e-12*(1 + abs(value))
+    # the numerical value of an order 1 + 0*I (mpmath compared it, a TypeError)
+    assert abs(to_complex(AssocLegendre(Integer(1), Integer(1), Integer(2))) - complex(0, -3**0.5)) < 1e-12
 
 
 def test_hermite_functions_of_an_argument_which_is_not_meromorphic() -> None:
@@ -262,3 +299,33 @@ def test_hermite_functions_of_an_argument_which_is_not_meromorphic() -> None:
     series = hermite(order, x).series(x, 0, 2).removeO()
     value = reliable_complex(series, 30, {x: Rational(1, 1000), order: Rational(1, 3)})
     assert value is not None and abs(value - complex(mpmath.hermite(mpmath.mpf(1)/3, 0.001))) < 1e-5
+
+
+def test_jacobi_with_parameters_at_the_poles_of_the_gamma_functions() -> None:
+    # audit of 2026-12-19: jacobi(3, -1, -1, 11) was nan (rf(0, 3)/rf(-1, 3) times a Gegenbauer polynomial, SymPy
+    # too), the polynomial sum(binomial(n + a, n - k)*binomial(n + b, k)*((x - 1)/2)**k*((x + 1)/2)**(n - k)) is 660;
+    # the numerical value of the node Jacobi(7, -7, -12, -7) was nan (mpmath's), it is 5406720
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import Jacobi, jacobi
+
+    def polynomial(n: int, a: int, b: int, z: int) -> Expr:
+        total: Expr = Rational(0)
+        for k in range(n + 1):
+            total += binomial_of_integers(n + a, n - k)*binomial_of_integers(n + b, k)*Rational(z - 1, 2)**k*Rational(z + 1, 2)**(n - k)
+        return total
+
+    for n, a, b, z in [(3, -1, -1, 11), (4, -1, -1, 11), (6, -2, -2, 11), (2, -1, -1, -3), (7, -7, -12, -7)]:
+        expected = polynomial(n, a, b, z)
+        assert jacobi(Integer(n), Integer(a), Integer(b), Integer(z)) == expected, (n, a, b, z)
+        assert abs(to_complex(Jacobi(Integer(n), Integer(a), Integer(b), Integer(z))) - complex(expected)) < 1e-9, (n, a, b)
+    assert jacobi(Integer(3), Integer(-1), Integer(-1), x).subs(x, Integer(11)) == 660
+
+
+def binomial_of_integers(n: int, k: int) -> Expr:
+    # the binomial coefficient of an integer n of any sign (n*(n - 1)*...*(n - k + 1)/k!)
+    if k < 0:
+        return Rational(0)
+    value: Expr = Rational(1)
+    for j in range(k):
+        value = value*(n - j)/(j + 1)
+    return value

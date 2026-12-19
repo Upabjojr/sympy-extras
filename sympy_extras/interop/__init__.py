@@ -685,6 +685,10 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
             return sympy.Max(*args, evaluate=evaluate)
         if isinstance(e, Min):
             return sympy.Min(*args, evaluate=evaluate)
+    from sympy_extras.functions.combinatorial.numbers import Motzkin
+    if isinstance(e, Motzkin):
+        # SymPy's motzkin(n) is the Motzkin number of n - 1
+        return sympy.motzkin(_sympy_expr(args[0]) + 1, evaluate=evaluate)
     if isinstance(e, DefinedFunction):
         sympy_class = _native_to_sympy().get(type(e))
         if sympy_class is None:
@@ -1432,7 +1436,7 @@ def _fill_function_tables() -> None:
         (bs.Hankel1, sympy.hankel1), (bs.Hankel2, sympy.hankel2), (bs.SphericalJ, sympy.jn), (bs.SphericalY, sympy.yn),
         (bs.AiryAi, sympy.airyai), (bs.AiryBi, sympy.airybi), (bs.AiryAiPrime, sympy.airyaiprime),
         (bs.AiryBiPrime, sympy.airybiprime), (bs.SphericalHankel1, sympy.hn1), (bs.SphericalHankel2, sympy.hn2),
-        (bs.MarcumQ, sympy.marcumq), (hy.AppellF1, sympy.appellf1), (cn.Tribonacci, sympy.tribonacci), (cn.Motzkin, sympy.motzkin),
+        (bs.MarcumQ, sympy.marcumq), (hy.AppellF1, sympy.appellf1), (cn.Tribonacci, sympy.tribonacci),
         (cn.Andre, sympy.andre), (op.Legendre, sympy.legendre), (op.ChebyshevT, sympy.chebyshevt),
         (op.ChebyshevU, sympy.chebyshevu), (op.Hermite, sympy.hermite), (op.Laguerre, sympy.laguerre),
         (op.AssocLaguerre, sympy.assoc_laguerre), (op.Jacobi, sympy.jacobi), (op.Gegenbauer, sympy.gegenbauer),

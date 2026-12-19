@@ -96,6 +96,11 @@ def _rising(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional
         # the reflected form is the rising factorial only at the integers k (their quotient is
         # sin(pi*(x + k))/((-1)**k*sin(pi*x))); SymPy gives it for every k (sympy/sympy#31275, V230)
         return positive
+    if x.is_extended_real is False:
+        # no pole of gamma(x) off the real axis, and no comparison of a
+        # complex x with 0 (SymPy's Piecewise raised the TypeError of x > 0,
+        # the numerical value of hyper([], [3 - 3*I], z).rewrite(Sum) too)
+        return positive
     if not hints.piecewise:
         return other if le(x, Integer(0)) == true else positive
     return piecewise((positive, gt(x, Integer(0))), (other, true))
@@ -110,6 +115,9 @@ def _falling(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optiona
     other = mul(mul(pow(MINUS_ONE, k), gamma(add(k, neg(x)))), _inv(gamma(neg(x))))
     if k.is_integer is not True:
         # as in _rising: the reflected form holds at the integers k only
+        return nonnegative
+    if x.is_extended_real is False:
+        # as in _rising: gamma(x + 1) has no pole off the real axis
         return nonnegative
     if not hints.piecewise:
         return other if lt(x, Integer(0)) == true else nonnegative
@@ -278,7 +286,23 @@ def _fibonacci_as_sqrt(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) 
         return None  # SymPy's rule takes no polynomial variable (a TypeError there)
     n = args[0]
     five = sqrt(Integer(5))
+    if n.is_integer is not True:
+        return _fibonacci_of_any(n, (1 + five) / 2, five, -1)
     return (Integer(2)**(-n) * five * ((1 + five)**n - (-five + 1)**n)) / 5
+
+
+def _fibonacci_of_any(n: Expr, phi: Expr, five: Expr, sign: int) -> Expr:
+    """``fibonacci(n)`` (``sign = -1``) or ``lucas(n)`` (``sign = 1``) at
+    any ``n``: ``(phi**n - cos(pi*n)*phi**-n)/sqrt(5)`` and ``phi**n +
+    cos(pi*n)*phi**-n``, the values of the nodes (mpmath's); Binet's
+    ``((1 - sqrt(5))/2)**n`` is not real between the integers
+    (``fibonacci(x).rewrite(sqrt)`` at ``x = 3/2`` was ``0.92 + 0.22*I``, the
+    value of ``fibonacci(3/2)`` is ``0.92``)."""
+    from sympy_extras.functions.elementary.trigonometric import cos
+    other = cos(pi * n) * phi**(-n)
+    if sign < 0:
+        return (phi**n - other) / five
+    return phi**n + other
 
 
 # PORTED FROM SYMPY: sympy/functions/combinatorial/numbers.py:fibonacci._eval_rewrite_as_GoldenRatio
@@ -287,6 +311,8 @@ def _fibonacci_as_golden_ratio(node: Expr, args: tuple[Expr, ...], hints: Rewrit
     if len(args) != 1:
         return None
     n = args[0]
+    if n.is_integer is not True:
+        return _fibonacci_of_any(n, GoldenRatio, 2 * GoldenRatio - 1, -1)
     return (GoldenRatio**n - 1 / (-GoldenRatio)**n) / (2 * GoldenRatio - 1)
 
 
@@ -295,6 +321,8 @@ def _lucas_as_sqrt(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> O
     from sympy_extras.core.power import sqrt
     n = args[0]
     five = sqrt(Integer(5))
+    if n.is_integer is not True:
+        return _fibonacci_of_any(n, (1 + five) / 2, five, 1)
     return Integer(2)**(-n) * ((1 + five)**n + (-five + 1)**n)
 
 

@@ -1500,6 +1500,14 @@ class Sinc(DefinedFunction):
         x = self.args[0]
         return sub(div(cos(x), x), div(sin(x), pow(x, Integer(2))))
 
+    def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
+        # the leading term of sin(arg)/arg (none here nor in SymPy: limit(sinc(x), x, 0)
+        # raised NotImplementedError)
+        arg = self.args[0]
+        if arg.subs(x, Integer(0)).is_zero is not False:
+            return div(sin(arg), arg).as_leading_term(x, logx=logx, cdir=cdir)
+        return self
+
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
         x = values[0]
         return mpmath.mpc(1) if x == 0 else mpmath.mpc(mpmath.sin(x) / x)

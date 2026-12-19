@@ -1210,6 +1210,23 @@ def test_evalf_of_a_sum_which_cancels_has_the_digits_asked() -> None:
     assert abs(hidden.evalf()) < Rational(1, 10**60)
 
 
+def test_evalf_of_a_sum_of_large_terms_which_cancel() -> None:
+    # audit of 2026-12-19: the working precision stopped 4*prec bits above the precision asked, whatever the size of
+    # the terms: erf(z) as (1 + I)*(fresnelc(w) - I*fresnels(w)) at z = 24 + 9*I/5, terms of size 10**248, was 0.0
+    # (it is 1), airyai(x).rewrite(hyper) at x = 40, terms of size 10**73, was 7.3e-40 (it is 6.4e-75)
+    import mpmath
+    from sympy_extras.core.evalf import to_complex
+    from sympy_extras.functions import airyai, erf
+    x = Symbol('x')
+    z = 24 + Rational(9, 5)*I
+    found = erf(x).rewrite('fresnels').subs(x, z).evalf(20)
+    assert abs(to_complex(found) - 1) < 1e-15
+    found = airyai(x).rewrite('hyper').subs(x, Integer(40)).evalf(20)
+    with mpmath.workdps(40):
+        expected = mpmath.airyai(40)
+    assert abs(to_complex(found)/complex(expected) - 1) < 1e-15
+
+
 def test_subs_is_equal_whatever_its_bound_variable() -> None:
     # sympy/sympy#31275 V238: every differentiation of F(u/x) makes Subs(Derivative(F(xi), xi), xi, u/x)
     # with a new dummy xi, and two of them were different nodes: F(u/x).diff(u) != F(u/x).diff(u), their
