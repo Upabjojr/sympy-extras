@@ -15,7 +15,7 @@ from sympy_extras.functions import cos, sin, sqrt
 from sympy_extras.interop import to_sympy
 from sympy_extras.matrices import ExprMatrix
 from sympy_extras.matrices.linalg import (adjugate, approximate, charpoly, charpoly_coefficients, det, exact_matrix,
-                                          float_precision, inverse, linear_solve, nullspace, pseudoinverse, rank, rref)
+                                          float_precision, inverse, linear_solve, normal, nullspace, pseudoinverse, rank, rref)
 
 x, y, z, t = Symbol('x'), Symbol('y'), Symbol('z'), Symbol('t')
 
@@ -144,10 +144,12 @@ def test_pseudoinverse() -> None:
         P = _sympy_matrix(pseudoinverse(M))
         # the four Penrose conditions
         assert S*P*S == S and P*S*P == P and (S*P).T == S*P and (P*S).T == P*S
-    # parameters: the generic rank
+    # parameters: the generic rank, with the case x = 1 where it drops to 1
     A = ExprMatrix.from_rows([[x, 1], [1, x], [x, x]])
-    S, P = _sympy_matrix(A), _sympy_matrix(pseudoinverse(A))
-    assert _same(S*P*S, S) and _same(P*S*P, P) and _same((S*P).T, S*P) and _same((P*S).T, P*S)
+    pseudo = pseudoinverse(A)
+    for value in (Integer(1), Integer(2), Rational(-1, 3)):
+        S, P = _sympy_matrix(A.subs(x, value)), _sympy_matrix(pseudo.subs(x, value))
+        assert _same(S*P*S, S) and _same(P*S*P, P) and _same((S*P).T, S*P) and _same((P*S).T, P*S)
     assert pseudoinverse(ExprMatrix.zeros(2, 3)) == ExprMatrix.zeros(3, 2)
     square = ExprMatrix.from_rows([[2, 1], [1, 1]])
     assert pseudoinverse(square) == inverse(square) == square.pinv()
@@ -375,3 +377,33 @@ def test_rref_of_an_invertible_float_matrix() -> None:
     assert pivots == (0, 1)
     assert echelon == ExprMatrix.from_rows([[Float(1.0), 0], [0, Float(1.0)]])
     assert isinstance(echelon[0, 0], Float) and isinstance(echelon[1, 1], Float)
+
+
+def _is_pseudoinverse(M: ExprMatrix, P: ExprMatrix) -> bool:
+    """The four conditions of Moore and Penrose, exactly (real entries)."""
+    def vanishes(A: ExprMatrix) -> bool:
+        return all(normal(e) == 0 for e in A.entries)
+
+    MP, PM = M*P, P*M
+    return vanishes(MP*M - M) and vanishes(PM*P - P) and vanishes(MP.transpose() - MP) and vanishes(PM.transpose() - PM)
+
+
+def test_pseudoinverse_at_the_values_where_the_rank_drops() -> None:
+    # pseudoinverse([[1, 0], [0, a]]) was [[1, 0], [0, 1/a]], undefined at a = 0 where the pseudoinverse is
+    # [[1, 0], [0, 0]]: the generic rank was taken for every a; the values where the rank drops are cases now
+    a = Symbol('a')
+    cases: list[tuple[list[list[Expr]], list[Expr]]] = [
+        ([[Integer(1), Integer(0)], [Integer(0), a]], [Integer(0)]),
+        ([[a, Integer(1)], [Integer(1), a]], [Integer(1), Integer(-1)]),
+        ([[Integer(1), a], [Integer(1), Integer(1)], [Integer(0), a - 1]], [Integer(1)]),
+        ([[a, Integer(0), Integer(1)], [Integer(0), a, Integer(0)]], [Integer(0)]),
+        ([[a**2 - 2, Integer(1)], [Integer(0), Integer(0)]], [sqrt(2), -sqrt(2)]),
+    ]
+    for rows, special in cases:
+        M = ExprMatrix.from_rows(rows)
+        P = pseudoinverse(M)
+        for value in special + [Integer(3), Rational(-2, 7)]:
+            assert _is_pseudoinverse(M.subs(a, value), P.subs(a, value)), (rows, value)
+    # the generic value is unchanged, and a matrix whose rank never drops gets no case
+    assert pseudoinverse(ExprMatrix.from_rows([[1, 0], [0, a]])).subs(a, 2) == ExprMatrix.from_rows([[1, 0], [0, Rational(1, 2)]])
+    assert pseudoinverse(ExprMatrix.from_rows([[1, a]])) == ExprMatrix.from_rows([[1/(a**2 + 1)], [a/(a**2 + 1)]])

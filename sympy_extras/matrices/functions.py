@@ -68,7 +68,6 @@ from __future__ import annotations
 from typing import Callable, Final, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import add
-from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand_all
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, number_from_fraction
@@ -82,8 +81,8 @@ from .dense import ExprMatrix
 from .domainmatrix import DomainMatrix
 from .eigen import (_Field, _FunctionField, _GaussianField, _RationalField, _characteristic_factors, _coefficients, _column,
                     _extension, _fresh_symbol, _roots_in_radicals, _shifted)
-from .linalg import (_PolynomialLift, _complex_lift, _square, approximate_matrix, exact_matrix, float_precision, inverse,
-                     normal)
+from .linalg import (_PolynomialLift, _complex_lift, _square, _with_parameter_cases, approximate_matrix, exact_matrix,
+                     float_precision, inverse, normal)
 
 __all__ = ['MatrixComponents', 'matrix_components', 'matrix_function', 'matrix_exp', 'matrix_power']
 
@@ -178,56 +177,6 @@ def _explicit_values(group: MatrixComponents) -> list[Expr]:
     if values is None:
         raise NotImplementedError('the roots of %s are not expressed in radicals: see matrix_components' % (group.factor,))
     return values
-
-
-def _parameters(M: ExprMatrix, others: Sequence[Expr]) -> list[Symbol]:
-    """The symbols of the entries of ``M`` which are not in ``others``
-    (the variable of the exponential, the exponent of the power)."""
-    excluded: set[Symbol] = set()
-    for e in others:
-        excluded |= {s for s in e.free_symbols if isinstance(s, Symbol)}
-    found: set[Symbol] = set()
-    for e in M.entries:
-        found |= {s for s in e.free_symbols if isinstance(s, Symbol) and s not in excluded}
-    return sorted(found, key=lambda s: s.name)
-
-
-def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Expr],
-                          compute: Callable[[ExprMatrix], ExprMatrix]) -> ExprMatrix:
-    """``result``, the generic value of a function of ``M``, with a case
-    for each isolated value of the parameters of ``M`` at which one of its
-    entries is undefined: the components divide by the differences of the
-    eigenvalues, which vanish where two of them meet (``exp(t*M)`` for
-    ``M = [[a, 1], [0, 0]]`` has the entry ``(exp(a*t) - 1)/a``, ``t`` at
-    ``a = 0``). The value at such a point is ``compute`` of the matrix
-    there, so that it gets the cases of the parameters left in turn
-    (:func:`sympy_extras._special_values.with_special_values`). An entry
-    which is defined at the point is the value there, the function of the
-    matrix being continuous in the parameters."""
-    parameters = _parameters(M, others)
-    if not parameters:
-        return result
-    # (imported here: the special values import much of the package, the
-    # integrals, the sums and the solvers, which the matrices must not load)
-    from sympy_extras._special_values import Point, shared_zeros, with_special_values
-    from sympy_extras.assumptions.ask import Assumptions
-    computed: dict[tuple[tuple[Symbol, Expr], ...], ExprMatrix] = {}
-
-    def at(point: Point) -> ExprMatrix:
-        key = tuple(sorted(point.items(), key=lambda item: item[0].name))
-        if key not in computed:
-            rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
-            computed[key] = compute(M.xreplace(rule))
-        return computed[key]
-
-    entries: list[Expr] = []
-    # (the entries have the same denominators: their zeros are found once)
-    with shared_zeros():
-        for index, e in enumerate(result.entries):
-            def entry(point: Point, assumptions: Assumptions, index: int = index) -> Optional[Expr]:
-                return at(point).entries[index]
-            entries.append(with_special_values(e, parameters, None, entry))
-    return ExprMatrix(result.rows, result.cols, entries)
 
 
 def _spectral_sum(M: ExprMatrix, symbol: Symbol, derivative: Callable[[int, Expr], Expr]) -> ExprMatrix:

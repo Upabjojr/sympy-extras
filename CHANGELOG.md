@@ -914,6 +914,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Matrices (a random audit of `sympy_extras.matrices` against exact
+  fraction arithmetic and the defining identities at 50 digits, over
+  rational, Gaussian, `sqrt` and one-parameter entries):
+  **`matrices.linalg.pseudoinverse`** (and `ExprMatrix.pinv`) took the
+  generic rank for every value of the symbols, so that its entries were
+  undefined where the rank drops although the pseudoinverse exists there:
+  `pseudoinverse([[1, 0], [0, a]])` was `[[1, 0], [0, 1/a]]`. Each
+  isolated value of the symbols at which the generic form is undefined now
+  gets a `Piecewise` case with the pseudoinverse of the matrix there, in
+  every entry it changes (the pseudoinverse is not continuous there):
+  `[[1, 0], [0, Piecewise((0, Eq(a, 0)), (1/a, True))]]`. The helper which
+  adds such cases to the functions of a matrix moved from
+  `matrices.functions` to `matrices.linalg`.
 - Polynomial systems (a random audit of `solve_system`, `solve(cases=True)`
   over the complex numbers and the reals, Gröbner bases, ideal operations,
   RUR, triangular decompositions, resultants): **`solvers.solvers.solve_system`

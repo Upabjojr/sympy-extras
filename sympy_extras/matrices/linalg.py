@@ -95,7 +95,7 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import gcd
-from typing import Final, Generic, Optional, Sequence, TypeVar
+from typing import Callable, Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr
@@ -858,9 +858,76 @@ def conjugate_transpose(M: ExprMatrix) -> ExprMatrix:
     return transposed.xreplace({I: -I}).applyfunc(normal)
 
 
+def _parameters(M: ExprMatrix, others: Sequence[Expr]) -> list[Symbol]:
+    """The symbols of the entries of ``M`` which are not in ``others``
+    (the variable of the exponential, the exponent of the power)."""
+    excluded: set[Symbol] = set()
+    for e in others:
+        excluded |= {s for s in e.free_symbols if isinstance(s, Symbol)}
+    found: set[Symbol] = set()
+    for e in M.entries:
+        found |= {s for s in e.free_symbols if isinstance(s, Symbol) and s not in excluded}
+    return sorted(found, key=lambda s: s.name)
+
+
+def _with_parameter_cases(M: ExprMatrix, result: ExprMatrix, others: Sequence[Expr],
+                          compute: Callable[[ExprMatrix], ExprMatrix], continuous: bool = True) -> ExprMatrix:
+    """``result``, the generic value of a function of ``M``, with a case
+    for each isolated value of the parameters of ``M`` at which one of its
+    entries is undefined: the components of a function of a matrix divide
+    by the differences of the eigenvalues, which vanish where two of them
+    meet (``exp(t*M)`` for ``M = [[a, 1], [0, 0]]`` has the entry
+    ``(exp(a*t) - 1)/a``, ``t`` at ``a = 0``). The value at such a point
+    is ``compute`` of the matrix there, so that it gets the cases of the
+    parameters left in turn
+    (:func:`sympy_extras._special_values.with_special_values`).
+
+    When the function is ``continuous`` in the parameters (the functions
+    of a matrix), an entry which is defined at the point is the value
+    there. Otherwise (the pseudoinverse, whose generic form assumes the
+    generic rank) every entry gets the case of each point where one of
+    them is undefined: an entry may be defined there and still not be the
+    value."""
+    parameters = _parameters(M, others)
+    if not parameters:
+        return result
+    # (imported here: the special values import much of the package, the
+    # integrals, the sums and the solvers, which the matrices must not load)
+    from sympy_extras._special_values import Point, shared_zeros, undefined_at, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+    computed: dict[tuple[tuple[Symbol, Expr], ...], ExprMatrix] = {}
+
+    def at(point: Point) -> ExprMatrix:
+        key = tuple(sorted(point.items(), key=lambda item: item[0].name))
+        if key not in computed:
+            rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
+            computed[key] = compute(M.xreplace(rule))
+        return computed[key]
+
+    denominators = [e.as_numer_denom()[1] for e in result.entries]
+
+    def degenerate(e: Expr) -> list[Expr]:
+        return [d for d in denominators if d.free_symbols]
+
+    entries: list[Expr] = []
+    # (the entries have the same denominators: their zeros are found once)
+    with shared_zeros():
+        for index, e in enumerate(result.entries):
+            def entry(point: Point, assumptions: Assumptions, index: int = index, generic: Expr = e) -> Optional[Expr]:
+                value = at(point).entries[index]
+                if not continuous and not undefined_at(generic, point):
+                    rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
+                    if normal(generic.xreplace(rule) - value) == 0:
+                        # (no case: the generic entry is the value there)
+                        return None
+                return value
+            entries.append(with_special_values(e, parameters, None, entry, degenerate=None if continuous else degenerate))
+    return ExprMatrix(result.rows, result.cols, entries)
+
+
 def pseudoinverse(M: ExprMatrix) -> ExprMatrix:
-    r"""The Moore–Penrose pseudoinverse (symbols taken to be real, the
-    rank the generic one), by a full rank factorisation [3]_: with $B$
+    r"""The Moore–Penrose pseudoinverse (symbols taken to be real), by a
+    full rank factorisation [3]_: with $B$
     the pivot columns of $M$ and $C$ the nonzero rows of its reduced row
     echelon form, $M = B C$ and
 
@@ -871,6 +938,17 @@ def pseudoinverse(M: ExprMatrix) -> ExprMatrix:
 
     ``pseudoinverse(M) * b`` is the least squares solution of ``M x = b``
     of least norm.
+
+    With symbols the factorisation is that of the generic rank. The
+    pseudoinverse is not continuous where the rank drops, and the generic
+    form is undefined there: each isolated value of the symbols at which
+    an entry is undefined gets a ``Piecewise`` case, the pseudoinverse of
+    the matrix at that value (in every entry which it changes).
+
+    >>> from sympy_extras.core import Symbol
+    >>> a = Symbol('a')
+    >>> pseudoinverse(ExprMatrix.from_rows([[1, 0], [0, a]]))
+    ExprMatrix([[1, 0], [0, Piecewise((0, Eq(a, 0)), (1/a, True))]])
 
     >>> from sympy_extras.matrices import ExprMatrix
     >>> from sympy_extras.matrices.linalg import pseudoinverse
@@ -895,4 +973,5 @@ def pseudoinverse(M: ExprMatrix) -> ExprMatrix:
     C = ExprMatrix(r, M.cols, [reduced[i, j] for i in range(r) for j in range(M.cols)])
     Bt, Ct = conjugate_transpose(B), conjugate_transpose(C)
     product = Ct * inverse(C * Ct) * inverse(Bt * B) * Bt
-    return product.applyfunc(normal)
+    # the generic rank: where it drops, the pseudoinverse of the matrix at that value
+    return _with_parameter_cases(M, product.applyfunc(normal), [], pseudoinverse, continuous=False)
