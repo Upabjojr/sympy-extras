@@ -93,7 +93,7 @@ from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Derivative, expand
 from sympy_extras.core.logic import Boolean, BooleanFalse, and_, to_boolean, true
 from sympy_extras.core.mul import Mul
-from sympy_extras.core.numbers import I, NegativeInfinity, Rational, nan, oo, zoo
+from sympy_extras.core.numbers import I, Integer, NegativeInfinity, Rational, nan, oo, zoo
 from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import gt
 from sympy_extras.core.singleton import S
@@ -109,7 +109,8 @@ from sympy_extras.functions.special.zeta_functions import PolyLog
 from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polytools import Poly, cancel
+from sympy_extras.polys.polytools import Poly, cancel, gcd
+from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import logcombine, simplify
 
@@ -1126,13 +1127,71 @@ def _vanishing_radical_norms(e: Expr, x: Symbol) -> list[Expr]:
             continue
         t = Dummy('t')
         rule: dict[Basic, Basic] = {radical: t}
-        linear = expand(base.xreplace(rule))
-        u = _replaced(linear, {t: S.Zero})
-        v = cancel(expand(linear - u) / t)
-        if v.has(t) or v == 0:
+        reduced = _modulo_square(expand(base.xreplace(rule)), t, radical.base)
+        if reduced is None:
+            continue
+        u, v = reduced
+        if v == 0:
             continue
         norm = expand(u**2 - v**2 * radical.base)
-        if norm.has(x) or not norm.free_symbols or norm in norms:
-            continue
-        norms.append(norm)
+        if norm.has(x):
+            # a norm (x + 1)**2*(a**2 - 4) (or (2 - a)/x) vanishes
+            # identically where the content in x of its numerator does (the
+            # bug: the antiderivative of the derivative of 3*log(x + 1 +
+            # sqrt(x**2 + a*x + 1)) - sqrt(x**2 + a*x + 1)/(x + 1) has the
+            # denominator 2*x**2 + (a + 2)*x + a + 2*(x + 1)*sqrt(x**2 + a*x +
+            # 1), which vanishes for x < 1 at a = -2 and for x < -1 at a = 2,
+            # and had no case there)
+            norm = _content_in(fraction(cancel(norm))[0], x)
+        if not norm.has(x) and norm.free_symbols and norm not in norms:
+            norms.append(norm)
+        # the base of an Euler substitution, -1 + (sqrt(a*x**2 + 1) - 1)/x,
+        # is constant where the radicand loses its degree in x (the bug: the
+        # antiderivative of 2/((x + 1)*sqrt(a*x**2 + 1)) had no case at a =
+        # 0, where it is a constant, log(0))
+        if radical.base.is_polynomial(x):
+            try:
+                leading = Poly(radical.base, x).LC()
+            except BasePolynomialError:
+                continue
+            if leading.free_symbols and leading not in norms:
+                norms.append(leading)
     return norms
+
+
+def _modulo_square(e: Expr, t: Dummy, R: Expr) -> Optional[tuple[Expr, Expr]]:
+    """``(u, v)`` with ``e == u + v*t`` modulo ``t**2 == R``, ``e`` a
+    polynomial in ``t``; ``None`` when it is not one."""
+    u: Expr = S.Zero
+    v: Expr = S.Zero
+    for term in Add.make_args(expand(e)):
+        coefficient, power_of_t = term.as_independent(t, as_Add=False)
+        if power_of_t == S.One:
+            power = 0
+        elif power_of_t == t:
+            power = 1
+        elif isinstance(power_of_t, Pow) and power_of_t.base == t and isinstance(power_of_t.exp, Integer) \
+                and power_of_t.exp.p > 0:
+            power = power_of_t.exp.p
+        else:
+            return None
+        if power % 2 == 0:
+            u = u + coefficient * R**(power // 2)
+        else:
+            v = v + coefficient * R**(power // 2)
+    return expand(u), cancel(expand(v))
+
+
+def _content_in(e: Expr, x: Symbol) -> Expr:
+    """The gcd of the coefficients of the polynomial ``e`` in ``x``; ``e``
+    itself when it is not a polynomial in ``x``."""
+    if not e.is_polynomial(x):
+        return e
+    try:
+        coefficients: list[Expr] = Poly(e, x).all_coeffs()
+        content = coefficients[0]
+        for coefficient in coefficients[1:]:
+            content = gcd(content, coefficient)
+    except BasePolynomialError:
+        return e
+    return content
