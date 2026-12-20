@@ -170,3 +170,30 @@ def test_helpers() -> None:
     C1, C2 = Symbol('C1'), Symbol('C2')
     [s] = dsolve(y.diff(x) - C1*y, y)
     assert C1 in s.free_symbols and _constants(s) == 2 and C2 in s.free_symbols
+
+
+def test_undetermined_coefficients_with_parameters() -> None:
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.function import expand
+    k, a = Symbol('k'), Symbol('a')
+    # the bug: with parameters the particular solution came from variation
+    # of parameters, quadratures of exponentials with symbolic exponents
+    # and their simplification, too slow for the budget of the cases of
+    # the special values (the resonance a = -4*k - 4 of a*y'' + 2*y' +
+    # k*y = exp(x/2) had no case) and left as products of exponentials,
+    # (-x*exp(x*(k/(k + 1) + 1)/2)/2 + ...)*exp(-k*x/(2*(k + 1)))/(2*k + 1);
+    # it is c*x*exp(x/2) by undetermined coefficients
+    equation = (-4*k - 4)*y.diff(x, 2) + 2*y.diff(x) + k*y - exp(x/2)
+    [solution] = _check_general(equation, 2)
+    particular = [t for t in Add.make_args(expand(solution.rhs)) if _constants(t) == 0]
+    assert len(particular) == 1
+    assert not simplify(particular[0]/(x*exp(x/2))).has(x)
+    # Euler's equations too, through the indicial polynomial
+    from sympy_extras.solvers._special_values import proved_identically_zero
+    euler = (a*x**2*y.diff(x, 2) + 2*k*x*y.diff(x) - k*y - x**k).subs(a, (1 - 2*k)/(k - 1))
+    [solution] = dsolve(euler, y)
+    residual = euler.subs(y, solution.rhs)
+    assert isinstance(residual, Expr) and proved_identically_zero(residual.doit())
+    particular = [t for t in Add.make_args(expand(solution.rhs)) if _constants(t) == 0]
+    assert particular
+    assert all(not simplify(t/(x**k*log(x))).has(x) for t in particular)

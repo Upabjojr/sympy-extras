@@ -21,7 +21,12 @@ The mechanism is independent of the problem (:func:`with_special_values`):
    is factored, and a factor gives a set of points which is described
    by equations ``Eq(p, v)`` with one parameter ``p`` solved for: a
    factor linear in a parameter with a numerical coefficient (``a - b``
-   gives ``a = b``, a hyperplane), the real roots of a polynomial in one
+   gives ``a = b``, a hyperplane), or with a coefficient ``c1`` in the
+   other parameters (``b**2 - 4*a*c`` gives ``a = b**2/(4*c)``, and
+   the points where ``c1`` and the rest vanish together, ``b = c =
+   0``), a factor of degree two in a parameter whose discriminant is a
+   positive number times a square (``b**2 - 12*k**2`` gives ``b =
+   2*sqrt(3)*k`` and ``b = -2*sqrt(3)*k``), the real roots of a polynomial in one
    parameter (explicit ones: of degree two, or rational), the finite
    real solution sets of a transcendental factor in one parameter
    (``log(y)`` gives ``y = 1``, ``exp(k) - 1`` gives ``k = 0``), a
@@ -152,7 +157,7 @@ from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import factor
+from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.sets.fancysets import ImageSet, Integers
 from sympy_extras.sets.sets import FiniteSet, Reals, Set, Union
 from sympy_extras.settings import settings
@@ -673,12 +678,18 @@ def _part_zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
     points: list[Point] = []
     for factor_ in factors:
         g = factor_
+        fractional = False
         while isinstance(g, Pow) and g.exp.is_positive:
+            fractional = fractional or not isinstance(g.exp, Integer)
             g = g.base
         g_symbols = _sorted(_symbols(g))
         if not g_symbols or set(g_symbols) - parameters:
             continue
-        for point in _factor_zeros(g, g_symbols, deadline, windows):
+        # the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
+        # general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
+        zeros = _part_zeros(g, parameters, deadline, windows) if fractional \
+            else _factor_zeros(g, g_symbols, deadline, windows)
+        for point in zeros:
             if _real_for_real_parameters(list(point.values())[0]) and point not in points:
                 points.append(point)
     return points
@@ -703,9 +714,14 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
         for constant in (True, False):
             for p, coefficients in polynomials:
                 if max(coefficients, default=0) == 1 and (not constant or not _symbols(coefficients[1])):
-                    return [{p: _expr(-coefficients.get(0, Integer(0)) / coefficients[1])}]
+                    solved: Point = {p: _expr(-coefficients.get(0, Integer(0)) / coefficients[1])}
+                    if constant:
+                        return [solved]
+                    return [solved] + _vanishing_coefficient_points(coefficients, symbols, deadline)
         if len(symbols) != 1:
-            return [{p: Integer(0) for p in symbols}] if _definite_form(g, symbols) else []
+            if _definite_form(g, symbols):
+                return [{p: Integer(0) for p in symbols}]
+            return _split_quadratic(polynomials, deadline)
         p, coefficients = polynomials[0]
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if seconds is not None and seconds <= 0:
@@ -736,6 +752,78 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             if inside:
                 return [{p: v} for v in inside]
     return []
+
+
+def _split_quadratic(polynomials: Sequence[tuple[Symbol, dict[int, Expr]]], deadline: _Deadline) -> list[Point]:
+    """The zeros of an irreducible polynomial in several parameters which
+    is of degree two in one of them, ``A p**2 + B p + C`` with a
+    numerical ``A``, whose discriminant is a positive number times a
+    square: the two hyperplanes ``p = (-B +- sqrt(B**2 - 4 A C))/(2 A)``
+    over a real quadratic field (the bug: the double characteristic root
+    of ``3*y'' + b*y' + k**2*y = x**3 - 3`` at ``b**2 = 12*k**2``, ``b =
+    2*sqrt(3)*k`` and ``b = -2*sqrt(3)*k``, had no case). ``[]`` for
+    another polynomial."""
+    for p, coefficients in polynomials:
+        if max(coefficients, default=0) != 2 or _symbols(coefficients[2]):
+            continue
+        seconds = deadline.left(_CANDIDATE_SECONDS)
+        if seconds is not None and seconds <= 0:
+            return []
+        A = coefficients[2]
+        B = coefficients.get(1, Integer(0))
+        C = coefficients.get(0, Integer(0))
+        discriminant = expand(B**2 - 4*A*C)
+        factored = attempt(lambda: factor(discriminant), seconds, native=True)
+        if factored is None:
+            continue
+        number: Expr = Integer(1)
+        root: Expr = Integer(1)
+        square = True
+        for f in Mul.make_args(factored):
+            if not _symbols(f):
+                number = number*f
+            elif isinstance(f, Pow) and isinstance(f.exp, Integer) and int(f.exp) % 2 == 0:
+                root = root*f.base**(int(f.exp)//2)
+            else:
+                square = False
+        if not square or not isinstance(number, Rational) or not number.is_positive:
+            continue
+        from sympy_extras.core.power import sqrt
+        half = sqrt(number)*root
+        return [{p: _expr(expand((-B + half)/(2*A)))}, {p: _expr(expand((-B - half)/(2*A)))}]
+    return []
+
+
+def _vanishing_coefficient_points(coefficients: dict[int, Expr], symbols: list[Symbol],
+                                  deadline: _Deadline) -> list[Point]:
+    """The zeros of ``c1*p + c0`` (the ``coefficients``) which the solution
+    ``p = -c0/c1`` misses: those where ``c1`` and ``c0`` both vanish, a
+    point of ``c1 = 0`` completed by a zero of ``c0`` there (the
+    discriminant ``b**2 - 4*a*c`` is ``a = b**2/(4*c)`` and also ``b = c
+    = 0``; the bug was that ``a*y'' + b*y' + c*y = 0`` had no case at
+    ``b = c = 0``, where its general solution ``C1*exp(r1*x) +
+    C2*exp(r2*x)`` collapses to ``(C1 + C2)``)."""
+    lead = coefficients[1]
+    rest = coefficients.get(0, Integer(0))
+    others = set(symbols)
+    found: list[Point] = []
+    for point in _part_zeros(lead, others, deadline):
+        if deadline.up():
+            break
+        remainder = expand(_replaced(rest, point))
+        if remainder == 0:
+            completed: list[Point] = [point]
+        else:
+            free = others - _symbols_of_point(point)
+            completed = []
+            for zero in _part_zeros(remainder, free, deadline):
+                merged: Point = {s: _expr(expand(_replaced(v, zero))) for s, v in point.items()}
+                merged.update(zero)
+                completed.append(merged)
+        for merged in completed:
+            if merged not in found and all(_real_for_real_parameters(v) for v in merged.values()):
+                found.append(merged)
+    return found[:_MAX_POINTS]
 
 
 def _definite_form(g: Expr, symbols: list[Symbol]) -> bool:
@@ -927,7 +1015,10 @@ def _real_for_real_parameters(v: Expr) -> bool:
     """Whether ``v`` is real for real nonzero values of its symbols (``1/b``
     is, ``sqrt(b)`` is not known to be)."""
     replacement: Point = {s: Dummy(s.name, real=True, nonzero=True) for s in _sorted(_symbols(v))}
-    return _replaced(v, replacement).is_extended_real is True
+    # the numerator and the denominator apart: (1 - 2*k)/(k - 1) is real wherever it is defined (the
+    # bug: it was not known real, k - 1 may vanish, and a*x**2*y'' + 2*k*x*y' - k*y = x**k had no case at
+    # a = (1 - 2*k)/(k - 1), where its particular solution x**k/(k*(a*k - a + 2*k - 1)) divides by zero)
+    return all(_replaced(part, replacement).is_extended_real is True for part in v.as_numer_denom())
 
 
 def _point_size(point: Point) -> tuple[int, float]:
@@ -1027,7 +1118,10 @@ def undefined_at(e: Expr, point: Point) -> bool:
         return True
     if at.has(nan, zoo):
         return True
-    if any(_symbols(v) for v in point.values()) and _vanishing_denominator(e, point):
+    # (and at irrational values: the bug was that the resonance n = -1/2 + sqrt(21)/2 of -x**2*y''/2 +
+    # 3*x*y' - n*(n + 1)*y = x**2, where the particular solution -x**2/(n**2 + n - 5) divides by
+    # (-1/2 + sqrt(21)/2)**2 + sqrt(21)/2 - 11/2, zero but not until expanded, had no case)
+    if any(_symbols(v) or not isinstance(v, Rational) for v in point.values()) and _vanishing_denominator(e, point):
         return True
     return _infinite(at) and not _infinite(e)
 
@@ -1047,11 +1141,24 @@ def _vanishing_denominator(e: Expr, point: Point) -> bool:
         elif isinstance(node, Log):
             base = _expr(node.args[0])
         if base is not None and _symbols(base) & set(point):
-            if expand(_replaced(base, point)) == 0:
+            substituted = expand(_replaced(base, point))
+            if substituted == 0 or _cancels(substituted):
                 return True
         return any(vanishes(argument) for argument in node.args)
 
     return vanishes(e)
+
+
+def _cancels(e: Expr) -> bool:
+    """Whether ``e``, a rational function of the parameters, is zero in
+    lowest terms (the bug: the base ``a*k - a + 2*k - 1`` at ``a = (1 -
+    2*k)/(k - 1)``, zero, was not found zero by ``expand`` alone)."""
+    if not e.is_rational_function():
+        return False
+    try:
+        return cancel(e) == 0
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return False
 
 
 def _branches(value: Expr) -> list[tuple[Expr, Boolean]]:
@@ -1525,4 +1632,14 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     if single:
         generic = or_(*[ne(p, v) for p, v in sorted(single.items(), key=lambda item: item[0].name)])
         return piecewise((value, generic), (cases[0][0], true))
-    return piecewise(*[(e, condition) for e, condition, _ in cases], *_pruned_branches(branches, cases))
+    # consecutive cases with one value are joined here, as a disjunction of
+    # points: piecewise would join them in conjunctive form (SymPy's
+    # distribute_and_over_or), Eq(b, -1) & (Eq(b, -1) | Eq(k, -1/2)) & ...
+    # for the two points b = -1, k = -1/2 and b = -1, k = 1/2
+    joined: list[tuple[Expr, Boolean]] = []
+    for e, condition, _ in cases:
+        if joined and joined[-1][0] == e:
+            joined[-1] = (e, or_(joined[-1][1], condition))
+        else:
+            joined.append((e, condition))
+    return piecewise(*joined, *_pruned_branches(branches, cases))

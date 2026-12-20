@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from sympy import Function, symbols, exp, log, sqrt, simplify, Eq, dsolve, Integral
+from sympy import Function, Rational, symbols, exp, log, sqrt, simplify, Eq, dsolve, Integral
 from sympy.solvers.ode import checkodesol
 
 from sympy_extras.solvers.ode_sympy import ode_symmetries, canonical_coordinates, reduce_order, dsolve_lie, solve_ode
@@ -111,3 +111,17 @@ def test_check_applies_to_the_dsolve_branch() -> None:
         # substituted instead
         explicit = sol.lhs == y and not sol.rhs.has(y)
         assert checkodesol(homogeneous, sol, y, solve_for_func=explicit)[0], sol
+
+
+def test_bernoulli_solution_valid_where_its_base_is_positive() -> None:
+    equation = y.diff(x) + y - sqrt(y)*exp(x)
+    C1 = symbols('C1')
+    # the bug: no solution; the classical (C1 + exp(3*x/2)/3)**2*exp(-x),
+    # which solves the equation where C1 + exp(3*x/2)/3 > 0, was not
+    # proved by the check (sqrt((C1 + exp(3*x/2)/3)**2*exp(-x)) left as it
+    # is) and dropped
+    found = solve_ode(equation, y)
+    assert len(found) == 1 and found[0].lhs == y
+    value = found[0].rhs
+    residual = (equation.subs(y, value).doit()).subs({C1: 2, x: Rational(1, 3)})
+    assert abs(residual.evalf(30)) < 1e-25

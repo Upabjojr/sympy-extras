@@ -931,6 +931,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- ODE solvers (`solvers.ode.solve_ode` and the solvers which make the cases
+  of the isolated values of the parameters): cases which were missing,
+  found by a random audit of the single ODE solvers (substitution at 50
+  digits, Jacobian of the constants, initial value problems against
+  `mpmath.odefun`). The double characteristic root of `a*y'' + b*y' + c*y
+  = 0` at `b = c = 0` (the generic `C1*exp(r1*x) + C2*exp(r2*x)` is `C1 +
+  C2` there); the double roots of `y'' + b*y' + k**2*y = exp(x/2)` at `b =
+  2*k`, `b = -2*k` (a Wronskian under a square root was not factored) and
+  of `3*y'' + b*y' + k**2*y = x**3 - 3` at `b = 2*sqrt(3)*k`, `b =
+  -2*sqrt(3)*k`; the resonance `a = (1 - 2*k)/(k - 1)` of `a*x**2*y'' +
+  2*k*x*y' - k*y = x**k`; resonances and double roots whose equation took
+  longer than the budget of the cases (`a = -4*k - 4` for `a*y'' + 2*y' +
+  k*y = exp(x/2)`, `a = -5 +- 2*sqrt(6)` for `a*x**2*y'' - x*y' - 2*y =
+  x**(3/2)`, `a = -b + n**2/2 + n/2` for `a*x**2*y'' + b*x*y' - n*(n +
+  1)*y = x**2`). `_special_values`: the zeros of `c1*p + c0` where `c1` and
+  `c0` vanish together, of a quadratic whose discriminant is a square over
+  a real quadratic field, of the base of a root; `(1 - 2*k)/(k - 1)` is
+  real; a vanishing denominator found in lowest terms, and at irrational
+  values (the resonances `n = -1/2 +- sqrt(21)/2` of `-x**2*y''/2 + 3*x*y'
+  - n*(n + 1)*y = x**2`, where `-x**2/(n**2 + n - 5)` divides by zero, had
+  no case); consecutive cases
+  with one value joined as a disjunction of points (`(Eq(b, -1) & Eq(k,
+  -1/2)) | (Eq(b, -1) & Eq(k, 1/2))`, not a conjunctive form).
+  `solvers.dsolve`: particular solutions of constant coefficient and Euler
+  equations with parameters (or irrational coefficients), and of every
+  constant coefficient equation from the third order on, by undetermined
+  coefficients, without quadratures (the triple root `k = -1` of `y'''' +
+  (k - 3)*y''' + (3 - 3*k)*y'' + (3*k - 1)*y' - k*y = sin(x)` had no case:
+  variation of parameters there took the whole budget) (`-x*exp(x/2)/(2*(2*k + 1))` rather
+  than a product of exponentials of variation of parameters).
+  `solvers.ode.check_ode_solution` proves a residual by the normal forms
+  first, then with its symbols positive: `solve_ode(y' + y - sqrt(y)*exp(x),
+  y)` gives `(C1 + exp(3*x/2)/3)**2*exp(-x)` (it gave no solution), and
+  `sqrt(x)*x**(-a/2)*besselj(a/2 - 1/2, sqrt(b)*x)` is proved a solution of
+  `x*y'' + a*y' + b*x*y = 0` (`True`, was `None`).
+
 - `solvers.recurr.rsolve_linear`: three kinds of isolated parameter values
   which had no case of their own and gave wrong values there. A solution of
   the homogeneous equation with a factor free of `n` which vanishes there
