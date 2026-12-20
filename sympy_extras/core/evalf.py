@@ -245,41 +245,59 @@ def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     known to 73 bits, absolutely to 2**27), of an argument near a point
     where the function is flat or steep (``acos(1 - 10**-40)``,
     ``log(1 + 10**-50)`` were ``0.0``: the argument rounds to 1). Such an
-    expression is evaluated again at the largest precision of the sums,
-    where an argument ``1 + 10**-50`` is no longer 1, then at twice the
-    precision until two evaluations agree on the bits asked, in the real
-    and in the imaginary part, at most :data:`_DOUBLINGS` times (the last
-    value, as SymPy's ``evalf`` returns a value without its digits, when
-    they never agree). An evaluation with no value (the argument rounded
-    onto a pole: ``atanh(1 - 10**-53)``) is passed over."""
+    expression is evaluated again at the largest precision of the sums
+    plus the bits before the point of the arguments of its functions
+    (an argument ``1 + 10**-50`` is no longer 1, ``exp(10**5)`` is
+    reduced modulo ``pi`` with its 144270 bits), then with twice as many
+    bits more above those of the arguments, until two evaluations agree on the bits asked, in the real
+    and in the imaginary part, at most :data:`_DOUBLINGS` times. When they
+    never agree the value is ``None`` (``evalf`` leaves the expression),
+    except a value which shrinks with the precision (a hidden zero), the
+    last one. An evaluation with no value (the argument rounded onto a
+    pole: ``atanh(1 - 10**-53)``) is passed over."""
     value = _value_of_sums(e, prec)
     if not _may_lose_bits(e) or (value is None and not e.is_number):
         return value
-    working = prec + max(4*prec, 256)
+    # the bits before the point of the arguments of the functions: an
+    # argument near 2**k is needed to k bits more for its reduction
+    # (sin(exp(10**5)), 144270 bits)
+    extra, reduction = max(4*prec, 256), _argument_bits(e)
+    if reduction >= _ARGUMENT_EXPONENT_BITS:
+        # (a function of an argument beyond reach, no value at any precision)
+        return value
+    previous: Optional[mpmath.mpc] = None
     for _ in range(_DOUBLINGS):
-        again = _value_of_sums(e, working)
+        again = _value_of_sums(e, prec + extra + reduction)
         if again is not None:
             if value is not None and _agree(value, again, prec):
                 return again
-            value = again
-        working *= 2
-    return value
+            previous, value = value, again
+        extra *= 2
+    if value is not None and previous is not None and _vanishing(previous, value, prec):
+        # a number which shrinks as the precision grows, a sum which is
+        # exactly zero: its last value, below any digit asked
+        return value
+    # values of a size which never agree: the digits are not found, no
+    # value rather than a wrong one
+    return None
 
 
 #: the most times :func:`_value_to` doubles the precision of a function
 #: or a power to confirm the bits asked
-_DOUBLINGS = 5
+_DOUBLINGS = 3
 
 
 def _may_lose_bits(e: Expr) -> bool:
     """Whether ``e`` is made of numbers, constants, sums, products, powers
-    and functions, with one power or function at least, whose value can
+    and elementary functions (``DefinedFunction.elementary_numeric``),
+    with one power or function at least, whose value can
     lose more bits than its argument (sums, products and constants keep
     their relative precision, a cancellation is counted by the sums). A
-    node of another kind (a sum or an integral evaluated numerically, a
-    foreign node) is not evaluated again: its value at a higher
-    precision costs a computation of its own, minutes for
-    ``Sum(1/i**(3/2), (i, 1, oo))``."""
+    node of another kind (a special function, a sum or an integral
+    evaluated numerically, a foreign node) is not evaluated again: its
+    value at a higher precision costs a computation of its own, minutes
+    for ``Sum(1/i**(3/2), (i, 1, oo))``, more than an hour for the Bessel
+    functions of a Riccati equation's solution."""
     found = _bits_lost_by(e)
     return found is not None and found
 
@@ -295,7 +313,13 @@ def _bits_lost_by(e: Expr) -> Optional[bool]:
         return False
     if not isinstance(e, (Add, Mul, Pow, DefinedFunction)):
         return None
-    lost = isinstance(e, (Pow, DefinedFunction))
+    if isinstance(e, DefinedFunction) and not type(e).elementary_numeric:
+        return None
+    # (a power with a rational exponent of moderate size multiplies the
+    # relative error of its base by the exponent: the radicals of the
+    # roots of a quartic need no second evaluation, which made solving a
+    # system of two quadrics five times slower)
+    lost = isinstance(e, DefinedFunction) or (isinstance(e, Pow) and not _moderate_exponent(e.exp))
     for a in e.args:
         if not isinstance(a, Expr):
             return None
@@ -304,6 +328,38 @@ def _bits_lost_by(e: Expr) -> Optional[bool]:
             return None
         lost = lost or found
     return lost
+
+
+def _argument_bits(e: Expr) -> int:
+    """The largest binary exponent, at most :data:`_ARGUMENT_EXPONENT_BITS`,
+    of the real and imaginary parts of the arguments of the functions in
+    ``e``, 0 when they are below 1 (evaluated at 53 bits)."""
+    from .function import DefinedFunction
+    found = 0
+    for a in e.args:
+        if not isinstance(a, Expr):
+            continue
+        if isinstance(e, DefinedFunction):
+            v = numeric_value(a, 53)
+            if v is not None:
+                for part in (mpmath.re(v), mpmath.im(v)):
+                    if part != 0 and mpmath.isfinite(part):
+                        found = max(found, min(int(mpmath.mag(part)), _ARGUMENT_EXPONENT_BITS))
+        found = max(found, _argument_bits(a))
+    return found
+
+
+def _vanishing(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> bool:
+    """Whether ``b`` is below ``2**-prec`` times ``a``: the rounding error
+    of a hidden zero, which shrinks as the precision grows."""
+    with working_precision(max(prec, 53)):
+        return bool(abs(b) <= mpmath.ldexp(abs(a), -prec))
+
+
+def _moderate_exponent(x: Expr) -> bool:
+    """Whether ``x`` is a rational number of absolute value at most 64."""
+    from .numbers import Rational
+    return isinstance(x, Rational) and abs(x.p) <= 64*x.q
 
 
 def _agree(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> bool:

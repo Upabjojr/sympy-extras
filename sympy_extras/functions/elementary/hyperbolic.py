@@ -110,6 +110,7 @@ class Sinh(DefinedFunction):
     unbranched = True
 
     function_name = 'sinh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sinh.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -192,6 +193,7 @@ class Cosh(DefinedFunction):
     unbranched = True
 
     function_name = 'cosh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:cosh.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -277,6 +279,7 @@ class Tanh(DefinedFunction):
     unbranched = True
 
     function_name = 'tanh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:tanh.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -367,6 +370,7 @@ class Coth(DefinedFunction):
     unbranched = True
 
     function_name = 'coth'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:coth.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -460,6 +464,7 @@ class Sech(DefinedFunction):
     unbranched = True
 
     function_name = 'sech'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:sech.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -506,6 +511,7 @@ class Csch(DefinedFunction):
     unbranched = True
 
     function_name = 'csch'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:csch.taylor_term
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -636,6 +642,7 @@ class Asinh(DefinedFunction):
     """The inverse hyperbolic sine, unevaluated (``asinh`` evaluates)."""
 
     function_name = 'asinh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:asinh (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -700,6 +707,7 @@ class Acosh(DefinedFunction):
     """The inverse hyperbolic cosine, unevaluated (``acosh`` evaluates)."""
 
     function_name = 'acosh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:acosh (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -759,6 +767,7 @@ class Atanh(DefinedFunction):
     """The inverse hyperbolic tangent, unevaluated (``atanh`` evaluates)."""
 
     function_name = 'atanh'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:atanh (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -824,6 +833,7 @@ class Acoth(DefinedFunction):
     """The inverse hyperbolic cotangent, unevaluated (``acoth`` evaluates)."""
 
     function_name = 'acoth'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:acoth (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -896,6 +906,7 @@ class Asech(DefinedFunction):
     """The inverse hyperbolic secant, unevaluated (``asech`` evaluates)."""
 
     function_name = 'asech'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:asech (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:
@@ -959,6 +970,7 @@ class Acsch(DefinedFunction):
     """The inverse hyperbolic cosecant, unevaluated (``acsch`` evaluates)."""
 
     function_name = 'acsch'
+    elementary_numeric = True
 
     # PORTED FROM SYMPY: sympy/functions/elementary/hyperbolic.py:acsch (taylor_term, _eval_nseries, _eval_as_leading_term)
     def taylor_term(self, n: int, x: Expr, previous: Optional[Expr] = None) -> Expr:

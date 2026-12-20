@@ -320,6 +320,7 @@ class Re(DefinedFunction):
     unbranched = True
 
     function_name = 're'
+    elementary_numeric = True
     generic_nseries = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
@@ -370,6 +371,7 @@ class Im(DefinedFunction):
     unbranched = True
 
     function_name = 'im'
+    elementary_numeric = True
     generic_nseries = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
@@ -420,6 +422,7 @@ class Sign(DefinedFunction):
     evaluates)."""
 
     function_name = 'sign'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
 
@@ -506,6 +509,7 @@ class Abs(DefinedFunction):
     unbranched = True
 
     function_name = 'Abs'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
 
@@ -672,6 +676,7 @@ class Arg(DefinedFunction):
     (``arg`` evaluates)."""
 
     function_name = 'arg'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
 
@@ -757,6 +762,7 @@ class Conjugate(DefinedFunction):
     """The complex conjugate, unevaluated (``conjugate`` evaluates)."""
 
     function_name = 'conjugate'
+    elementary_numeric = True
     generic_nseries = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = True
@@ -792,6 +798,7 @@ class Atan2(DefinedFunction):
     evaluates)."""
 
     function_name = 'atan2'
+    elementary_numeric = True
     generic_nseries = True
     nargs = frozenset({2})
     call_nargs = frozenset({2})
