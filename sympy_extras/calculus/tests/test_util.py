@@ -58,6 +58,10 @@ def test_periodicity_of_mod() -> None:
     found = _period(Mod(sqrt(2)*(x + 1) + x, 3))
     assert isinstance(found, Expr) and (found*(sqrt(2) + 1)).expand() == 3
     assert _period(Mod(x**2 + 1, x)) is None
+    # was -3 (as in SymPy), the modulus itself: a period is positive, Mod(x, -3) repeats every 3
+    assert _period(Mod(x, -3)) == 3
+    b = Symbol('b')
+    assert _period(Mod(x, b)) == Abs(b)
 
 
 def test_periodicity_of_exponentials() -> None:
@@ -100,6 +104,23 @@ def test_periods_shift_the_function_onto_itself() -> None:
         period = periodicity(f, x)
         assert isinstance(period, Expr)
         assert as_expr(f.subs(x, x + period)).expand() == f.expand()
+
+
+def test_isolated_parameter_values_get_cases() -> None:
+    # the period 2*pi/Abs(b) of sin(b*x) is undefined at b = 0, where the function is the constant 0
+    # (period 0); it was returned without that case
+    from sympy_extras.core.logic import Or
+    from sympy_extras.core.relational import Eq
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    b, c = Symbol('b'), Symbol('c')
+    assert _period(sin(b*x)) == piecewise((Integer(0), Eq(b, 0)), (2*pi/Abs(b), True))
+    assert _period(Mod(b*x, 3)) == piecewise((Integer(0), Eq(b, 0)), (3/Abs(b), True))
+    # the zeros of Abs(b*c) are those of b and of c (the special values did not look into Abs)
+    found = _period(sin(b*c*x))
+    assert isinstance(found, Piecewise) and found.args[0].cond == Or(Eq(b, 0), Eq(c, 0))
+    assert found.args[0].expr == 0 and found.args[1].expr == 2*pi/Abs(b*c)
+    # defined everywhere: no case
+    assert _period(tan(x/b)) == pi*Abs(b) and _period(b*sin(x)**2) == pi
 
 
 def test_lcim() -> None:

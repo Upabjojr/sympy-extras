@@ -185,7 +185,9 @@ def periodicity(f: Basic, symbol: Symbol, check: bool = False) -> Optional[Expr]
     """The period of ``f`` in ``symbol`` (``0`` when ``f`` does not depend
     on it), ``None`` when ``f`` is not periodic or no period is found.
     With ``check`` the period is verified by substitution and ``None``
-    returned when that fails (SymPy raises).
+    returned when that fails (SymPy raises). A period with parameters
+    which is undefined at isolated values of them comes with a
+    ``Piecewise`` case for each, the period of the function there.
 
     Examples
     ========
@@ -198,6 +200,9 @@ def periodicity(f: Basic, symbol: Symbol, check: bool = False) -> Optional[Expr]
     (pi, 4*pi, 5/3)
     >>> periodicity(Abs(sin(x)) + 1, x), periodicity(sin(x) + x, x)
     (pi, None)
+    >>> a = Symbol('a')
+    >>> periodicity(sin(a*x), x), periodicity(Mod(x, -3), x)
+    (Piecewise((0, Eq(a, 0)), (2*pi/Abs(a), True)), 3)
     """
     temp = Dummy('x', real=True)
     if isinstance(f, Relational):
@@ -206,13 +211,37 @@ def periodicity(f: Basic, symbol: Symbol, check: bool = False) -> Optional[Expr]
         g = f
     else:
         raise TypeError("periodicity takes an expression or a relation, not %s" % (f,))
+    original = g
     g = as_expr(g.subs(symbol, temp))
     found = _periodicity_of(g, temp, check)
     if found is None:
         return None
     if found != 0:
         found = _fundamental(g, temp, found)
-    return as_expr(found.subs(temp, symbol))
+    period = as_expr(found.subs(temp, symbol))
+    parameters = sorted((s for s in period.free_symbols if isinstance(s, Symbol) and s != symbol), key=lambda s: s.name)
+    if not parameters:
+        return period
+    return _with_parameter_cases(original, symbol, period, parameters, check)
+
+
+def _with_parameter_cases(f: Expr, symbol: Symbol, period: Expr, parameters: Sequence[Symbol], check: bool) -> Expr:
+    """``period`` with a ``Piecewise`` case for each isolated value of
+    the ``parameters`` at which it is undefined while ``f`` is defined:
+    ``2*pi/Abs(a)`` for ``sin(a*x)`` has the case ``a = 0``, where the
+    function is constant and the period is ``0`` (the rule of
+    :mod:`sympy_extras._special_values`). A point whose function has no
+    period found is left out."""
+    from sympy_extras._special_values import Point, defined_problem, with_special_values
+    from sympy_extras.assumptions.ask import Assumptions
+
+    def compute(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return periodicity(as_expr(f.subs(point)), symbol, check)
+
+    def defined(point: Point) -> bool:
+        return defined_problem(as_expr(f.subs(point)), [symbol])
+
+    return with_special_values(period, parameters, None, compute, defined)
 
 
 #: the primes tried as divisors of a period found
@@ -312,7 +341,8 @@ def _periodicity_of(f: Expr, symbol: Symbol, check: bool) -> Optional[Expr]:
     elif isinstance(f, Mod):
         a, n = as_expr(f.args[0]), as_expr(f.args[1])
         if a == symbol:
-            period = n
+            # Mod(x, -3) repeats every 3: a period is positive (SymPy's is -3)
+            period = abs_(n)
         elif _is_trigonometric(a):
             period = _periodicity_of(a, symbol, False)
         elif symbol not in n.free_symbols and a.is_polynomial(symbol) is True and \

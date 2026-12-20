@@ -16,7 +16,7 @@ from sympy_extras.core.logic import Boolean, false, true
 from sympy_extras.calculus.optimization import (Optimum, maximize, maximize_parametric, minimize, minimize_parametric,
                                                 value_range)
 from sympy_extras.interop import sympy_expr, to_sympy
-from sympy_extras.sets.sets import EmptySet, Interval
+from sympy_extras.sets.sets import EmptySet, Interval, Union
 from sympy_extras.solvers.simplex import linear_program
 
 x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
@@ -189,6 +189,20 @@ def test_value_range_and_rejections() -> None:
     # a pole inside the region is not a value
     result = minimize(1/x, x > 0)
     assert result.value == 0 and not result.attained and maximize(1/x**2).value == oo
+
+
+def test_cancelled_denominators_stay_excluded() -> None:
+    # (x**2 - 1)/(x - 1) is undefined at x = 1: the normal form x + 1 made 2 a value, attained at x = 1
+    f = (x**2 - 1)/(x - 1)
+    assert value_range(f) == Union(Interval(-oo, 2, True, True), Interval(2, oo, True, True))
+    result = minimize(f, (x >= 1) & (x <= 2))
+    assert result.value == 2 and not result.attained and result.points == ()
+    # (x**3 - x)/x = x**2 - 1 away from 0: the minimum -1 was attained at x = 0
+    assert not minimize((x**3 - x)/x).attained
+    # the parametric optimum was not computed at all (a quotient in the CAD), and must not use x = 1 either
+    cases = minimize_parametric(z*f, (x >= 1) & (x <= 2), parameters=[z])
+    for number, expected in ((Integer(1), Integer(2)), (Integer(-1), Integer(-3)), (Integer(0), Integer(0))):
+        assert _case_value(cases, {z: number}) == [expected]
 
 
 def _case_value(cases: list[tuple[Boolean, Expr]], values: dict[Symbol, Expr]) -> list[Expr]:

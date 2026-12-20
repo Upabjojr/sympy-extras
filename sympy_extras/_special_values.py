@@ -147,6 +147,7 @@ from sympy_extras.core.power import Pow
 from sympy_extras.core.evalf import to_float
 from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ne
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.complexes import Abs
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
@@ -684,6 +685,13 @@ def _part_zeros(part: Expr, parameters: set[Symbol], deadline: _Deadline,
             g = g.base
         g_symbols = _sorted(_symbols(g))
         if not g_symbols or set(g_symbols) - parameters:
+            continue
+        if isinstance(g, Abs):
+            # |u| vanishes where u does, whose factors are looked into (the period 2*pi/Abs(a*b) of
+            # sin(a*b*x) had no case at a = 0 nor at b = 0)
+            for point in _part_zeros(_expr(g.args[0]), parameters, deadline, windows):
+                if point not in points:
+                    points.append(point)
             continue
         # the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
         # general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)

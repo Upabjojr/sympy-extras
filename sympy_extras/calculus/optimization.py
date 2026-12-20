@@ -115,6 +115,26 @@ def _fresh(used: set[str]) -> Symbol:
     return Symbol(name)
 
 
+def _defined(objective: Expr) -> list[Boolean]:
+    """The conditions ``d != 0`` for the numerators of the bases ``d``
+    of the negative powers of ``objective``: where the function is
+    defined. The normal form of the objective cancels the common factors
+    of its numerator and denominator, and with them the points where the
+    function, as written, is undefined (``(x**2 - 1)/(x - 1)`` at
+    ``x = 1``), which this restores."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.power import Pow
+    from sympy_extras.matrices.linalg import normal
+    from sympy_extras.simplify.radsimp import fraction
+    found: list[Expr] = []
+    for node in preorder_traversal(objective):
+        if isinstance(node, Pow) and node.exp.is_negative is True:
+            numerator, _ = fraction(normal(node.base))
+            if numerator.free_symbols and numerator not in found:
+                found.append(numerator)
+    return [Ne(numerator, 0) for numerator in found]
+
+
 class _Problem:
     """The formula ``C(x) and f(x) = t`` with its variables."""
 
@@ -138,6 +158,7 @@ class _Problem:
         parts: list[Boolean] = [Eq(numerator, self.value*denominator)]
         if denominator.free_symbols:
             parts.append(Ne(denominator, 0))
+        parts.extend(condition for condition in _defined(objective) if condition not in parts)
         if condition is not true:
             parts.append(condition)
         self.formula: Final[Boolean] = parts[0] if len(parts) == 1 else And(*parts)
@@ -289,11 +310,16 @@ def _parametric(f: ExprLike, constraints: BooleanLike, variables: Optional[Seque
     numerator, denominator = fraction(normal(objective))
     if not isinstance(denominator, Rational):
         raise NotImplementedError('a parametric optimum of a rational function: the objective must be a polynomial')
+    defined = _defined(objective)
+    if defined:
+        # a polynomial written as a quotient: undefined where the cancelled denominators vanish
+        condition = And(*defined) if condition is true else And(condition, *defined)
     bound = _fresh({s.name for s in symbols} | {s.name for s in chosen} | {s.name for s in names})
     inner: list[tuple[str, Symbol]] = [('forall', v) for v in chosen]
     beyond: list[tuple[str, Symbol]] = [('forall', bound)] + [('exists', v) for v in chosen]
-    within: Boolean = Ge(objective, bound) if lowest else Le(objective, bound)
-    outside: Boolean = Lt(objective, bound) if lowest else Gt(objective, bound)
+    polynomial = numerator/denominator
+    within: Boolean = Ge(polynomial, bound) if lowest else Le(polynomial, bound)
+    outside: Boolean = Lt(polynomial, bound) if lowest else Gt(polynomial, bound)
     if condition is not true:
         within = Implies(condition, within)
         outside = And(condition, outside)
