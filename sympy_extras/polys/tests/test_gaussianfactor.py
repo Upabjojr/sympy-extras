@@ -149,3 +149,19 @@ def test_gaussian_factor_list_contents() -> None:
     assert QQ_I.to_expr(coefficient) == expr_from_sympy(2 + 2*s.I)
     assert [str(g.to_expr()) for g, _ in factors] == ['x', 'x - I*y', 'x + y', 'x + I*y']  # SymPy's order
     assert factors == sorted(factors, key=gaussian_sort_key)
+
+
+def test_factor_invariant_along_the_diagonal() -> None:
+    # (x - y)*(x - 1)*(x + 2 + I) looped for ever (as in SymPy): every
+    # diagonal shift keeps (x - y)**2 in the norm, the unit shifts leave
+    # x - 1 or x + 2 rational
+    from sympy_extras.polys.rings import PolyRing
+    R = PolyRing(QQ_I, ['x', 'y'])
+    x, y = R.gens
+    f = (x - y) * (x - R.one) * (x + R.ground(GaussianRational(Fraction(2), Fraction(1))))
+    lc, factors = gaussian_ext_factor(f)
+    assert len(factors) == 3 and all(k == 1 for _, k in factors)
+    product = R.ground(lc)
+    for g, k in factors:
+        product = product * g**k
+    assert product == f

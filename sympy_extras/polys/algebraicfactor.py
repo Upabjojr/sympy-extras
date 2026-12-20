@@ -8,7 +8,10 @@ whose norm $N(g) = \operatorname{Res}_y(m(y), g(X, y))$ ($m$ the minimal
 polynomial of $\alpha$, the coefficients of $g$ written as polynomials in
 $y = \alpha$) is square-free over $\mathbb{Q}$: the shifts $(0, \dots,
 0)$, then one variable at a time ($1$ in a single position, the variables
-of lowest degree first), then $(j, \dots, j)$ for $j = 1, 2, \dots$. The
+of lowest degree first), then $(j, \dots, j)$ and the other shifts with
+$\max |s_i| = j$ for $j = 1, 2, \dots$ (:func:`norm_shifts`; SymPy tries
+the diagonal only, and loops for ever on ``(x - y)*(x - 1)*(x + 2 +
+sqrt(5))``). The
 norm is factored over $\mathbb{Q}$ (Wang's algorithm,
 :mod:`~sympy_extras.polys.multifactor`); each of its irreducible factors
 $h$ gives the irreducible factor $\gcd(h, g)$ of $g$ over
@@ -57,6 +60,7 @@ References
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import product
 from math import comb
 from typing import Iterator
 
@@ -68,7 +72,7 @@ from .domains.rationalfield import QQ
 from .domains.sparsepolynomialring import RationalPolynomialRing, SparsePolynomialRing
 from .rings import Monomial, PolyElement, PolyRing
 
-__all__ = ['AlgebraicPolynomialRing', 'ext_factor_list', 'ext_gcd', 'ext_norm']
+__all__ = ['AlgebraicPolynomialRing', 'ext_factor_list', 'ext_gcd', 'ext_norm', 'norm_shifts']
 
 #: a polynomial over a number field
 ExtPoly = PolyElement[list[Fraction]]
@@ -217,27 +221,58 @@ def _sqf_p(r: PolyElement[Fraction]) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:_dmp_sqf_norm_shifts
-def _shifts(f: ExtPoly) -> Iterator[list[int]]:
-    """The candidate shifts: zero, one variable at a time (those of lowest
-    degree first), then ``(j, ..., j)``."""
-    n = f.ring.ngens
+def norm_shifts(degrees: Sequence[int]) -> Iterator[list[int]]:
+    """The candidate shifts of a polynomial with these degrees in its
+    variables: zero, one variable at a time (those of lowest degree
+    first), then for ``j = 1, 2, ...`` the diagonal ``(j, ..., j)`` and the
+    other shifts of the variables which occur with ``max |s_i| = j``.
+
+    SymPy tries the diagonal only, which never terminates when a factor
+    is invariant along it and another one is not shifted away from QQ by
+    the units: ``(x - y)*(x - 1)*(x + 2 + sqrt(5))`` over
+    ``QQ(sqrt(5))``, whose norm keeps the square ``(x - y)**2`` on the
+    diagonal. The shifts with a norm which is not square-free lie on
+    finitely many proper affine subspaces (Trager [1]_), which cannot
+    cover a whole box, so the enumeration of the boxes terminates.
+
+    >>> from itertools import islice
+    >>> from sympy_extras.polys.algebraicfactor import norm_shifts
+    >>> list(islice(norm_shifts([1, 2]), 8))
+    [[0, 0], [1, 0], [0, 1], [1, 1], [-1, -1], [-1, 0], [-1, 1], [0, -1]]
+    """
+    n = len(degrees)
     yield [0] * n
-    degrees = [f.degree_in(i) for i in range(n)]
-    for _, i in sorted((d, i) for i, d in enumerate(degrees) if d > 0):
+    active = [i for _, i in sorted((d, i) for i, d in enumerate(degrees) if d > 0)]
+    seen: set[tuple[int, ...]] = {tuple([0] * n)}
+    for i in active:
         s = [0] * n
         s[i] = 1
+        seen.add(tuple(s))
         yield s
+    order = sorted(active)
     j = 0
     while True:
         j += 1
-        yield [j] * n
+        diagonal = [j] * n
+        seen.add(tuple(diagonal))
+        yield diagonal
+        for values in product(range(-j, j + 1), repeat=len(order)):
+            if max(abs(v) for v in values) != j:
+                continue
+            s = [0] * n
+            for i, v in zip(order, values):
+                s[i] = v
+            key = tuple(s)
+            if key not in seen:
+                seen.add(key)
+                yield s
 
 
 # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dmp_sqf_norm
 def _sqf_norm(f: ExtPoly) -> tuple[list[int], ExtPoly, PolyElement[Fraction]]:
     """``(s, g, r)``: ``g = f(X - s*alpha)`` with the square-free norm ``r``."""
     K = _field(f)
-    for s in _shifts(f):
+    for s in norm_shifts([f.degree_in(i) for i in range(f.ring.ngens)]):
         g = _shift(f, [K.mul(K.from_int(-si), K.alpha) for si in s]) if any(s) else f
         r = _norm(g)
         if _sqf_p(r):

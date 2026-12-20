@@ -931,6 +931,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `polys`: **the option `extension` is the field of the numbers given**,
+  not the field of their radicals. `extension=sqrt(-3)` (written
+  `sqrt(3)*I`), a cube root of unity `-1/2 + sqrt(3)*I/2` or
+  `2**(1/4)*(1 + I)` adjoined `I` and the real radicals separately, so
+  `factor(x**2 + 1, extension=sqrt(-3))` was `(x - I)*(x + I)` and
+  `x**4 + 1` split into `(x**2 - I)*(x**2 + I)`, neither over
+  `QQ(sqrt(-3))`; a nested radical (`extension=sqrt(1 + sqrt(2))`) gave
+  the field of its inner radical, where `x**2 - 1 - sqrt(2)` stayed
+  irreducible. Such a number is now a generator itself
+  (`numberfieldpolys.extension_atoms`, `algebraic_value`), a coefficient
+  whose radicals are not in the field but which is (`2*sqrt(3)*I`) is
+  converted by the linear factors of its minimal polynomial, and only a
+  coefficient outside the field adjoins its radicals. This affects
+  `factor`, `factor_list`, `gcd`, `lcm`, `cancel` and `apart` with
+  `extension`.
+- `polys.algebraicfactor`, `polys.gaussianfactor`: the factorisation over
+  a number field (Trager's square-free norm) **looped for ever** when a
+  factor is invariant along the diagonal shift and the unit shifts leave
+  another factor rational: `factor((x - y)*(x - 1)*(x + 2 + sqrt(5)),
+  extension=sqrt(5))`, or with `I`. After the diagonal `(j, ..., j)` every
+  shift with `max |s_i| = j` of the variables which occur is tried
+  (`algebraicfactor.norm_shifts`); SymPy has the same hang.
 - `solvers.recurr.rsolve_linear`: three kinds of isolated parameter values
   which had no case of their own and gave wrong values there. A solution of
   the homogeneous equation with a factor free of `n` which vanishes there
