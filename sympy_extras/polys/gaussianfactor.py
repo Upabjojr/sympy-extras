@@ -156,22 +156,14 @@ def _sqf_p(r: PolyElement[Fraction]) -> bool:
     return True
 
 
-# PORTED FROM SYMPY: sympy/polys/sqfreetools.py:_dmp_sqf_norm_shifts
 def _sqf_norm_shifts(f: GaussPoly) -> Iterator[tuple[list[int], GaussPoly]]:
-    """The candidate shifts ``s`` and ``f(X - s*I)``, in SymPy's order."""
+    """The candidate shifts ``s`` of
+    :func:`~sympy_extras.polys.algebraicfactor.norm_shifts` and
+    ``f(X - s*I)``."""
+    from .algebraicfactor import norm_shifts
     n = f.ring.ngens
-    s0 = [0] * n
-    yield s0, f
-    degrees = [f.degree_in(i) for i in range(n)]
-    var_indices = [i for di, i in sorted(zip(degrees, range(n))) if di > 0]
-    for i in var_indices:
-        s1 = list(s0)
-        s1[i] = 1
-        yield s1, _shift(f, [GaussianRational(Fraction(0), Fraction(-si)) for si in s1])
-    j = 0
-    while True:
-        j += 1
-        yield [j] * n, _shift(f, [GaussianRational(Fraction(0), Fraction(-j))] * n)
+    for s in norm_shifts([f.degree_in(i) for i in range(n)]):
+        yield s, (_shift(f, [GaussianRational(Fraction(0), Fraction(-si)) for si in s]) if any(s) else f)
 
 
 # PORTED FROM SYMPY: sympy/polys/sqfreetools.py:dmp_sqf_norm

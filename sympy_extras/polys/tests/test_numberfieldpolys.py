@@ -14,7 +14,7 @@ from sympy_extras.polys.numberfieldpolys import NumberField, algebraic_atoms
 from sympy_extras.polys.partfrac import apart
 from sympy_extras.polys.polyerrors import OptionError
 from sympy_extras.polys.polyroots import roots
-from sympy_extras.polys.polytools import cancel, factor, factor_list, gcd, lcm, resultant
+from sympy_extras.polys.polytools import Extension, cancel, factor, factor_list, gcd, lcm, resultant
 from sympy.testing.pytest import raises
 
 x, y, a = Symbol('x'), Symbol('y'), Symbol('a')
@@ -176,3 +176,63 @@ def test_number_field_of_atoms() -> None:
     G = NumberField([2**Rational(1, 3)])
     u = G.element(2**Rational(2, 3) + 1)
     assert is_zero(G.expr(G.field.mul(u, G.field.invert(u))) - 1)
+
+
+def test_extension_generated_by_a_product_of_atoms() -> None:
+    # extension=sqrt(-3) (the core writes sqrt(3)*I) or a cube root of
+    # unity is the field QQ(sqrt(-3)) of degree 2: its atoms I and sqrt(3)
+    # were adjoined separately, so x**2 + 1 split into (x - I)*(x + I) and
+    # x**4 + 1 into (x**2 - I)*(x**2 + I), neither of which is over the field
+    omega = Rational(-1, 2) + s3*I/2
+    extensions: list[Extension] = [s3*I, omega, [omega]]
+    for extension in extensions:
+        assert factor_list(x**2 + 1, extension=extension) == (Integer(1), [(x**2 + 1, Integer(1))])
+        c, factors = factor_list(x**4 + 1, extension=extension)
+        assert [f for f, _ in factors] == [x**4 + 1]
+        assert factor(x**2 + 1, extension=extension) == x**2 + 1
+        assert gcd(x**2 + 3, x**2 + 2*s3*I*x - 3, extension=extension) == x + s3*I
+    # sqrt(-3) itself is in the field: x**2 + 3 splits, and so does a
+    # coefficient written with the atoms (2*sqrt(3)*I)
+    c, factors = factor_list(x**2 + 3, extension=s3*I)
+    assert len(factors) == 2 and c == 1
+    c, factors = factor_list(x**2 + 2*s3*I*x - 3, extension=omega)
+    assert factors == [(x + s3*I, Integer(2))]
+    # x**2 + x + 1 splits over QQ(omega), x**2 - 2 does not
+    assert len(factor_list(x**2 + x + 1, extension=omega)[1]) == 2
+    assert len(factor_list(x**2 - 2, extension=omega)[1]) == 1
+    # the same over QQ(sqrt(-2)) = QQ(I*sqrt(2)), not QQ(I, sqrt(2))
+    assert len(factor_list(x**2 + 1, extension=I*s2)[1]) == 1
+    assert len(factor_list(x**2 + 2, extension=I*s2)[1]) == 2
+    # alpha = 2**(1/4)*(1 + I), a root of x**4 + 8: a quartic field whose
+    # only quadratic subfield is QQ(sqrt(-2)), not QQ(2**(1/4), I)
+    alpha = 2**Rational(1, 4)*(1 + I)
+    assert any(f == x - alpha for f, _ in factor_list(x**4 + 8, extension=alpha)[1])
+    assert len(factor_list(x**2 + 2, extension=alpha)[1]) == 2
+    assert len(factor_list(x**2 + 1, extension=alpha)[1]) == 1
+    # a coefficient outside the field adjoins its atoms, as before
+    assert len(factor_list(expand((x - I)*(x - s3)), extension=s3*I)[1]) == 2
+    # the decomposition and the cancellation follow the same field
+    assert apart(1/(x**2 + 1), x, extension=omega) == 1/(x**2 + 1)
+    assert same_function(apart(1/(x**2 + 3), x, extension=s3*I), 1/(x**2 + 3))
+    assert len(apart(1/(x**2 + 3), x, extension=s3*I).args) == 2
+
+
+def test_factor_with_a_factor_invariant_along_the_diagonal() -> None:
+    # looped for ever, as SymPy does: no diagonal or unit shift gave a
+    # square-free norm (x - y stays rational along the diagonal)
+    s5 = sqrt(Integer(5))
+    for f, extension in [((x - y)*(x - 1)*(x + 2 + s5), s5), ((x - y)*(x - 1)*(x + 2 + I), I)]:
+        c, factors = factor_list(expand(f), extension=extension)
+        assert c == 1 and len(factors) == 3
+        assert is_zero(expand(Mul(*[g**k for g, k in factors]) - f))
+
+
+def test_extension_with_a_nested_radical() -> None:
+    # extension=sqrt(1 + sqrt(2)) was the field QQ(sqrt(2)) of the inner
+    # atom: x**2 - 1 - sqrt(2) stayed irreducible
+    alpha = sqrt(1 + s2)
+    c, factors = factor_list(x**2 - 1 - s2, extension=alpha)
+    assert len(factors) == 2
+    assert is_zero(expand(c*Mul(*[g**k for g, k in factors]) - (x**2 - 1 - s2)))
+    assert len(factor_list(x**4 - 2*x**2 - 1, extension=alpha)[1]) == 3
+    assert len(factor_list(x**2 + 1, extension=alpha)[1]) == 1

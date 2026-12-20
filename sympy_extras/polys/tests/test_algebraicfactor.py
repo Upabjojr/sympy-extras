@@ -4,11 +4,12 @@ SymPy's (``factor_list`` with an extension, the oracle)."""
 from __future__ import annotations
 
 from fractions import Fraction
+from itertools import islice
 
 import sympy
 
 from sympy_extras.core import I, Integer, sqrt
-from sympy_extras.polys.algebraicfactor import AlgebraicPolynomialRing, ext_factor_list, ext_gcd
+from sympy_extras.polys.algebraicfactor import AlgebraicPolynomialRing, ext_factor_list, ext_gcd, norm_shifts
 from sympy_extras.polys.domains.algebraicfield import AlgebraicField
 from sympy_extras.polys.rings import PolyElement, PolyRing
 
@@ -68,3 +69,23 @@ def test_the_gcd_over_a_number_field() -> None:
     S = AlgebraicPolynomialRing(SQRT2, ['x', 'y'])
     assert S.gcd(a * a, b) == (x - s * y)**2
     assert S.canonical_unit(s * x) * (s * x) == x and not S.is_negative(-x) and S.is_nonnegative(-x)
+
+
+def test_factor_invariant_along_the_diagonal() -> None:
+    # (x - y)*(x - 1)*(x + 2 + sqrt(5)) looped for ever (as in SymPy): the
+    # norm of every diagonal shift kept (x - y)**2, and the unit shifts
+    # left x - 1 or x + 2 rational; the box of radius 1 has (-1, 0)
+    S5 = AlgebraicField([Fraction(1), Fraction(0), Fraction(-5)], sqrt(Integer(5)))
+    for K in [S5, SQRT2]:
+        R = PolyRing(K, ['x', 'y'])
+        x, y = R.gens
+        a = R.ground(K.alpha)
+        for f, count in [((x - y) * (x - R.one) * (x + R.ground(K.from_int(2)) + a), 3),
+                         ((x - y) * (y + R.one) * (x - a) * (x + y + a), 4)]:
+            lc, factors = ext_factor_list(f)
+            assert _product(lc, factors, R) == f
+            assert len(factors) == count and all(max(g.degree_in(0), g.degree_in(1)) == 1 for g, _ in factors)
+    # every shift of the box of radius 2 over the variables which occur
+    shifts = [tuple(s) for s in islice(norm_shifts([1, 0, 2]), 27)]
+    assert len(set(shifts)) == 27 and all(s[1] == 0 for s in shifts if s != (2, 2, 2) and s != (1, 1, 1))
+    assert {(a, 0, b) for a in range(-2, 3) for b in range(-2, 3)} <= set(shifts) | {(0, 0, 0)}

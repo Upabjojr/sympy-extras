@@ -11,6 +11,11 @@ combined into a primitive element $\theta = a_1 + c_2 a_2 + \dots$
 (:func:`~sympy_extras.polys.numberfields.qqbar.primitive_element`, each
 atom written as a polynomial in $\theta$). The values of the atoms are the
 principal roots, as the core evaluates them, and are checked numerically.
+A number of the extension which generates a smaller field than its atoms
+(``sqrt(3)*I``, ``-1/2 + sqrt(3)*I/2``) is a generator itself: the field
+is ``QQ(sqrt(-3))``, not ``QQ(I, sqrt(3))``, and a coefficient whose atoms
+are not in it is converted by the linear factors of its minimal polynomial
+over the field (its atoms are adjoined only when it is not in the field).
 The polynomials are sparse polynomials over the typed
 :class:`~sympy_extras.polys.domains.algebraicfield.AlgebraicField`: the
 gcd is the monic gcd of
@@ -53,7 +58,7 @@ from typing import Final, Optional, Sequence
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf
-from sympy_extras.core.expr import Expr, to_expr
+from sympy_extras.core.expr import Expr, as_expr, to_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational
@@ -127,9 +132,17 @@ def algebraic_atoms(e: Expr) -> list[Expr]:
 
 
 def extension_atoms(extension: Extension) -> list[Expr]:
-    """The atoms of the option ``extension`` (``ValueError`` for a
-    number which is not built from ``I`` and radicals of rationals; none
-    for ``True``, whose atoms come from the coefficients)."""
+    """The generators of the field of the option ``extension``: the atoms
+    of each number, or the number itself when it generates a smaller field
+    than its atoms (``sqrt(3)*I``, a cube root of unity); ``ValueError``
+    for a number which is not built from ``I`` and radicals of rationals;
+    none for ``True``, whose atoms come from the coefficients.
+
+    >>> from sympy_extras.core import I, sqrt, Integer
+    >>> from sympy_extras.polys.numberfieldpolys import extension_atoms
+    >>> extension_atoms([sqrt(Integer(2)) + I, sqrt(Integer(3))*I])
+    [I, sqrt(2), sqrt(3)*I]
+    """
     if extension is None or isinstance(extension, bool):
         return []
     items: list[Expr] = []
@@ -147,10 +160,71 @@ def extension_atoms(extension: Extension) -> list[Expr]:
         atoms = algebraic_atoms(item)
         if not atoms and not isinstance(item, Rational):
             raise ValueError('the extension %s is not built from I and radicals of rational numbers' % (item,))
+        if atoms and not _is_atom(item) and (_nested(item) or _generates_less(item, atoms)):
+            # sqrt(3)*I, a cube root of unity, 2**(1/4)*(1 + I): QQ(item) is
+            # smaller than the field of its atoms; sqrt(1 + sqrt(2)): it is
+            # not in it. The item itself is the generator
+            if item not in found:
+                found.append(item)
+            continue
         for atom in atoms:
             if atom not in found:
                 found.append(atom)
     return ordered(found)
+
+
+def _nested(e: Basic) -> bool:
+    """Whether ``e`` has a radical of a number which is not rational."""
+    if isinstance(e, Pow) and not isinstance(e.exp, Integer) and not isinstance(e.base, Rational):
+        return True
+    return any(_nested(a) for a in e.args)
+
+
+def _generates_less(item: Expr, atoms: Sequence[Expr]) -> bool:
+    """Whether ``QQ(item)`` is a proper subfield of the field of its
+    atoms (their degrees differ)."""
+    return algebraic_value(item).degree < NumberField(atoms).field.degree
+
+
+def algebraic_value(e: Expr) -> Algebraic:
+    """The algebraic number of an expression built from rationals and
+    algebraic atoms by sums, products, integer powers and principal
+    radicals (``ValueError`` for any other expression).
+
+    >>> from sympy_extras.core import I, sqrt, Integer, Rational
+    >>> from sympy_extras.polys.numberfieldpolys import algebraic_value
+    >>> algebraic_value(Rational(-1, 2) + sqrt(Integer(3))*I/2).minpoly
+    [1, 1, 1]
+    >>> algebraic_value(sqrt(1 + sqrt(Integer(2)))).minpoly
+    [1, 0, -2, 0, -1]
+    """
+    if isinstance(e, Rational):
+        return Algebraic.from_rational(e.as_fraction())
+    if _is_atom(e):
+        return _value(e)
+    if isinstance(e, Add):
+        total = Algebraic.from_rational(0)
+        for a in e.args:
+            total = total + algebraic_value(as_expr(a))
+        return total
+    if isinstance(e, Mul):
+        product = Algebraic.from_rational(1)
+        for a in e.args:
+            product = product * algebraic_value(as_expr(a))
+        return product
+    if isinstance(e, Pow) and isinstance(e.exp, Integer):
+        base = algebraic_value(e.base)
+        n = e.exp.p
+        return base**n if n >= 0 else base.inverse()**(-n)
+    if isinstance(e, Pow) and isinstance(e.exp, Rational):
+        root = algebraic_value(e.base).nth_root(e.exp.q)
+        n = e.exp.p
+        value = root**n if n >= 0 else root.inverse()**(-n)
+        numeric = complex(evalf(e, 30))
+        if abs(complex(value) - numeric) > 1e-9 * (1 + abs(numeric)):
+            raise ValueError('the value of %s is not its principal root' % (e,))
+        return value
+    raise ValueError('%s is not built from rationals and algebraic atoms' % (e,))
 
 
 def _value(atom: Expr) -> Algebraic:
@@ -195,22 +269,25 @@ class NumberField:
         if not atoms:
             raise ValueError('a number field needs at least one generator')
         atoms = list(atoms)
-        values = [_value(a) for a in atoms]
+        values = [algebraic_value(a) for a in atoms]
         self.atoms: Final[tuple[Expr, ...]] = tuple(atoms)
-        field, forms = (self._single(atoms[0], values[0]) if len(atoms) == 1
-                        else self._primitive(atoms, values))
+        field, forms, theta = (self._single(atoms[0], values[0]) if len(atoms) == 1
+                               else self._primitive(atoms, values))
         self.field: Final[AlgebraicField] = field
         self.forms: Final[dict[Expr, list[Fraction]]] = forms
+        #: the value of the generator of ``field``
+        self.theta: Final[Algebraic] = theta
+        self._members: Final[dict[Expr, Optional[list[Fraction]]]] = {}
 
     @staticmethod
-    def _single(atom: Expr, value: Algebraic) -> tuple[AlgebraicField, dict[Expr, list[Fraction]]]:
+    def _single(atom: Expr, value: Algebraic) -> tuple[AlgebraicField, dict[Expr, list[Fraction]], Algebraic]:
         minpoly = value.minpoly
         K = AlgebraicField([Fraction(c, minpoly[0]) for c in minpoly], atom)
-        return K, {atom: K.alpha}
+        return K, {atom: K.alpha}, value
 
     @staticmethod
     def _primitive(atoms: Sequence[Expr], values: Sequence[Algebraic]
-                   ) -> tuple[AlgebraicField, dict[Expr, list[Fraction]]]:
+                   ) -> tuple[AlgebraicField, dict[Expr, list[Fraction]], Algebraic]:
         """The field of a primitive element ``a_1 + c_2 a_2 + ...`` and
         each atom as a polynomial in it."""
         theta = Symbol('_theta')
@@ -227,11 +304,44 @@ class NumberField:
             c = next(k for k in range(0, 4 * gamma.degree * value.degree + 2) if gamma + k * value == new)
             gamma, gamma_expr = new, add(gamma_expr, mul(Integer(c), atom))
         field = AlgebraicField([Fraction(c, gamma.minpoly[0]) for c in gamma.minpoly], gamma_expr)
-        return field, {atom: list(form) for atom, form in zip(atoms, coordinates)}
+        return field, {atom: list(form) for atom, form in zip(atoms, coordinates)}, gamma
 
     def element(self, e: Expr) -> list[Fraction]:
         """The number ``e`` as an element of the field (``ValueError``
-        when it is not built from rationals and the atoms)."""
+        when it is not built from rationals and algebraic atoms, or is not
+        in the field)."""
+        try:
+            return self._element(e)
+        except ValueError:
+            pass
+        # an atom of e is not in the field (sqrt(3) in QQ(sqrt(3)*I)):
+        # e may still be
+        if e not in self._members:
+            self._members[e] = self._member(e)
+        found = self._members[e]
+        if found is None:
+            raise ValueError('%s is not an element of %s' % (e, self.field.name))
+        return found
+
+    def _member(self, e: Expr) -> Optional[list[Fraction]]:
+        """``e`` in the field, by the linear factors of its minimal
+        polynomial over the field; ``None`` when it is not in it."""
+        value = algebraic_value(e)
+        K = self.field
+        if K.degree % value.degree:
+            return None
+        ring = PolyRing(K, ['_g0'])
+        n = value.degree
+        m = ring.from_dict({(n - i,): K.from_rational(Fraction(c)) for i, c in enumerate(value.minpoly) if c})
+        _, factors = ext_factor_list(m)
+        for g, _ in factors:
+            if g.degree() == 1:
+                r = K.neg(g.terms.get((0,), K.zero))
+                if self.theta.polynomial_value(r) == value:
+                    return r
+        return None
+
+    def _element(self, e: Expr) -> list[Fraction]:
         K = self.field
         if isinstance(e, Rational):
             return K.from_rational(e.as_fraction())
@@ -241,17 +351,17 @@ class NumberField:
         if isinstance(e, Add):
             total = K.zero
             for a in e.args:
-                total = K.add(total, self.element(a))
+                total = K.add(total, self._element(a))
             return total
         if isinstance(e, Mul):
             product = K.one
             for a in e.args:
-                product = K.mul(product, self.element(a))
+                product = K.mul(product, self._element(a))
             return product
         if isinstance(e, Pow):
             exponent = e.exp
             if isinstance(exponent, Integer):
-                base = self.element(e.base)
+                base = self._element(e.base)
                 n = exponent.p
                 return K.pow(base, n) if n >= 0 else K.pow(K.invert(base), -n)
             if _is_atom(e) and isinstance(exponent, Rational):
@@ -297,17 +407,26 @@ def ext_polys(exprs: Sequence[Expr], gens: Sequence[Expr], extension: Sequence[E
     generators)."""
     generators, terms = _gens_and_terms(exprs, gens)
     atoms: list[Expr] = list(extension)
+    # an extension generated by a product of atoms (sqrt(3)*I) holds the
+    # coefficients which are in its field, not their atoms
+    given: Optional[NumberField] = None
+    if any(not _is_atom(a) for a in atoms):
+        try:
+            given = NumberField(ordered(atoms))
+        except (ValueError, ArithmeticError) as error:
+            raise CoercionFailed(str(error)) from None
     for t in terms:
         for c in t.values():
             if c.free_symbols:
                 raise CoercionFailed('the coefficient %s is not a number' % (c,))
-            for atom in algebraic_atoms(c):
-                if atom not in atoms:
-                    atoms.append(atom)
+            new = [atom for atom in algebraic_atoms(c) if atom not in atoms]
+            if new and given is not None and _holds(given, c):
+                continue
+            atoms.extend(new)
     if not atoms or (not automatic and not extension):
         return None
     try:
-        F = NumberField(ordered(atoms))
+        F = given if given is not None and len(atoms) == len(extension) else NumberField(ordered(atoms))
         names = ['_g%d' % i for i in range(len(generators))] or ['_g0']
         ring = PolyRing(F.field, names)
         polys: list[ExtPoly] = []
@@ -321,6 +440,15 @@ def ext_polys(exprs: Sequence[Expr], gens: Sequence[Expr], extension: Sequence[E
     except (ValueError, ArithmeticError) as error:
         raise CoercionFailed(str(error)) from None
     return F, generators, polys
+
+
+def _holds(F: NumberField, c: Expr) -> bool:
+    """Whether the number ``c`` is an element of the field."""
+    try:
+        F.element(c)
+    except (ValueError, ArithmeticError):
+        return False
+    return True
 
 
 def _expr_of(F: NumberField, f: ExtPoly, gens: Sequence[Expr]) -> Expr:
