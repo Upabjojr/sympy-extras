@@ -131,3 +131,44 @@ def test_a_model_satisfies_the_predicates_and_the_assumptions() -> None:
         assert isinstance(sqrt(vz) - exp(vy) >= 5, BooleanTrue)
     # a predicate of a variable the witness does not fix is left to the consistency of the predicates
     assert satisfiable(Q.even(x)) == {}
+
+
+def test_relations_without_variables_are_decided() -> None:
+    # satisfiable(Eq(1, 1)) and satisfiable(1 < 2) raised PolynomialError, so did tautology(Eq(1, 2));
+    # tautology(Eq(sqrt(2), 0)) was None (found by the audit of the two faces: SymPy evaluates these atoms)
+    from sympy_extras.core import Lt, sqrt
+    from sympy_extras.functions import sin as sin_
+    one, two = Integer(1), Integer(2)
+    assert satisfiable(Eq(one, one)) == {} and tautology(Eq(one, one)) is True
+    assert satisfiable(Lt(one, two)) == {} and tautology(Lt(one, two)) is True
+    assert satisfiable(Eq(one, two)) is False and tautology(Eq(one, two)) is False
+    assert satisfiable(Eq(sqrt(two), 0)) is False and tautology(Eq(sqrt(two), 0)) is False
+    assert satisfiable(and_(Lt(one, two), x > 0)) == {x: Integer(1)}
+    assert satisfiable(or_(Eq(sin_(one), 0), Eq(x, 2))) == {x: Integer(2)}
+
+
+def test_flags_of_the_symbols_are_assumptions() -> None:
+    # the sign given to a symbol was ignored: satisfiable((a - 1)*(a + 2) < -2) gave {a: -1/2} for a positive
+    # a, satisfiable(a < 0) gave {a: -1} (both faces)
+    a = Symbol('a', positive=True)
+    n = Symbol('n', integer=True, negative=True)
+    assert satisfiable((a - 1)*(a + 2) < -2) is False
+    assert tautology((a - 1)*(a + 2) >= -2) is True
+    assert satisfiable(a < 0) is False and satisfiable(Eq(a, 0)) is False
+    assert find_instance((a - 1)*(a + 2) < -2, [a]) == []
+    m = satisfiable((a - 1)*(a + 2) < 0)
+    assert isinstance(m, dict) and set(m) == {a}
+    [va] = _values(m, a)
+    assert 0 < va < 1
+    m = satisfiable(Eq(n**2, 4))
+    assert isinstance(m, dict) and _values(m, n) == [Integer(-2)]
+    instances = find_instance(a**2 < 4, [a])
+    assert instances is not None
+    [instance] = instances
+    assert set(instance) == {a} and 0 < instance[a] < 2
+    # the global assumptions on the symbol are kept
+    from sympy_extras.assumptions.context import assuming
+    with assuming(a > 3):
+        assert satisfiable(a < 2) is False
+        m = satisfiable(a < 5)
+        assert isinstance(m, dict) and 3 < _values(m, a)[0] < 5

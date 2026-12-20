@@ -1190,6 +1190,9 @@ class PrincipalBranch(DefinedFunction):
             return principal_branch(x.args[0], period)
         if period == oo:
             return x
+        if x.is_zero is True:
+            # (not SymPy's, which raises TypeError for principal_branch(0, 2*pi): 0 on every branch)
+            return ZERO
         whole = periodic_argument(x, oo)
         branch = periodic_argument(x, period)
         if whole != branch and not whole.has(PeriodicArgument) and not branch.has(PeriodicArgument):

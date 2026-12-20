@@ -207,3 +207,15 @@ def test_zero_dimensional_systems_without_real_solution() -> None:
     assert not _without_real_solution(Eq(x**2 + y**2, -1) & (x > 0), [x, y])
     assert satisfiable(Eq(x**2 + y**2, -1) & Eq(x, y)) is None
     assert satisfiable(Eq(x**2 + y**2, -1) & Eq(x, y), assumptions=reals) is False
+
+
+def test_flags_of_the_symbols_are_assumptions() -> None:
+    # SymPy's symbols carry their sign as flags: satisfiable((a - 1)*(a + 2) < -2) gave {a: -1/2} for a
+    # positive a
+    from sympy import Symbol
+    a = Symbol('a', positive=True)
+    assert satisfiable((a - 1)*(a + 2) < -2) is False
+    assert tautology((a - 1)*(a + 2) >= -2) is True
+    assert find_instance((a - 1)*(a + 2) < -2, [a]) == []
+    m = _model(satisfiable((a - 1)*(a + 2) < 0))
+    assert set(m) == {a} and _holds((a - 1)*(a + 2) < 0, m) and _holds(a > 0, m)

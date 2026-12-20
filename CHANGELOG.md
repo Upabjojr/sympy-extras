@@ -968,6 +968,44 @@ remove public functions. Breaking changes are listed here when they happen.
   bits), `tanh(sinh(10**17*pi)).evalf()` raised a `MemoryError`.
   `asec(-csc(t))` is `pi/2 + acsc(csc(t))`: `asec(csc(-36*pi/17))` is
   `21*pi/34` (was `13*pi/34`, as in SymPy).
+- `interop.to_sympy` (and so every SymPy face which returns the native
+  result through it) keeps the nodes of the orthogonal polynomials
+  (`legendre`, `chebyshevt`, `chebyshevu`, `hermite`, `hermite_prob`,
+  `laguerre`, `assoc_laguerre`, `gegenbauer`, `jacobi`,
+  `assoc_legendre`), of `Ynm`, `Znm`, `binomial`, `Coeff` and their
+  conjugates which the native rules keep, instead of letting SymPy's
+  constructors evaluate them by rules which are wrong at those arguments:
+  `gegenbauer(-3/2, x, -6/5)` was 0, `jacobi(1/2, 3, 0, x)` and
+  `assoc_laguerre(1/2, 1, -x)` were 1, `chebyshevt(n + 1/2, -x)`,
+  `jacobi(n, a, b, -x)`, `gegenbauer(n, a, -x)`, `chebyshevu(-I, -1/3)`
+  were reflected as for an integer degree, `legendre(n, oo)` was `oo`
+  (1 at `n = 0`), `gegenbauer(n, 2, -1)` was `zoo`, `Ynm(1, -1/2, 1, 1)`
+  and `conjugate(Ynm(1, 1/2, 1, 1))` got the reflection of the integer
+  orders, `binomial(-2, y)` was `zoo` (-2 at `y = 1`); `chebyshevu(-1/2,
+  x)` and `Coeff` with a symbolic index raised `TypeError` and
+  `ValueError`. `principal_branch(0, p)` is 0 for every period (it was
+  kept, and its conversion raised `TypeError`: SymPy's
+  `principal_branch(0, 2*pi)` compares with nan). Undefined functions keep their numbers of arguments in
+  both directions (`Function('f', nargs=2)(x, y)` came back as the
+  application of another function), and their assumptions: two undefined
+  functions are equal when their assumptions have the same consequences,
+  as the symbols (and in SymPy), so that `Function('g', real=True)(z)`
+  comes back from SymPy, which keeps the consequences
+  (`Function('g', complex=True, ..., real=True)`), as the same function
+  (it was another one, and `from_sympy(to_sympy(e)) != e`). Found by a random audit of the two
+  faces (native and SymPy) and of the round trips of the interop.
+- `assumptions.sat` (both faces): `satisfiable`, `tautology` and
+  `find_instance` take the sign given to a symbol by its flags as an
+  assumption: `satisfiable((a - 1)*(a + 2) < -2)` for a positive `a` is
+  `False` (was the model `{a: -1/2}`), `satisfiable(a < 0)` too (was
+  `{a: -1}`), `find_instance` gives no instance. The symbols are replaced
+  by plain ones with the flags as statements (the assumptions given and
+  the global ones are carried over), and the models are given on the
+  original symbols. Relations without variables are decided by `ask`
+  before the theory check: `satisfiable(Eq(1, 1))` is `{}` and
+  `tautology(Eq(1, 2))` is `False` (both raised `PolynomialError` in the
+  native face, where such relations stay unevaluated),
+  `tautology(Eq(sqrt(2), 0))` is `False` (was `None`).
 
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,

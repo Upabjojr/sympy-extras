@@ -316,16 +316,20 @@ class UndefinedFunction(FunctionClass):
     (f(x), True, (x,))
     """
 
-    __slots__ = ('_name', '_nargs', '_assumptions')
+    __slots__ = ('_name', '_nargs', '_assumptions', '_closed')
 
     def __init__(self, name: str, nargs: NargsSpec = None, **assumptions: bool) -> None:
-        from .assumptions import PREDICATES
+        from .assumptions import PREDICATES, closure
         for k in assumptions:
             if k not in PREDICATES:
                 raise ValueError("unknown assumption %r" % (k,))
         self._name: Final[str] = name
         self._nargs: Final[Optional[frozenset[int]]] = _nargs_set(nargs)
         self._assumptions: Final[tuple[tuple[str, bool], ...]] = tuple(sorted(assumptions.items()))
+        # the assumptions with their consequences, which decide the equality as for the symbols (and in SymPy):
+        # Function('g', real=True) and Function('g', real=True, finite=True) are one function (the conversion
+        # from SymPy, which keeps the consequences, made another one)
+        self._closed: Final[tuple[tuple[str, bool], ...]] = tuple(sorted(closure(dict(assumptions)).items()))
 
     @property
     def name(self) -> str:
@@ -348,7 +352,7 @@ class UndefinedFunction(FunctionClass):
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, UndefinedFunction):
             return NotImplemented
-        return self._name == other._name and self._assumptions == other._assumptions and self._nargs == other._nargs
+        return self._name == other._name and self._closed == other._closed and self._nargs == other._nargs
 
     def __ne__(self, other: object) -> bool:
         result = self.__eq__(other)
@@ -357,7 +361,7 @@ class UndefinedFunction(FunctionClass):
         return not result
 
     def __hash__(self) -> int:
-        return hash(('UndefinedFunction', self._name, self._assumptions, self._nargs))
+        return hash(('UndefinedFunction', self._name, self._closed, self._nargs))
 
 
 def Function(name: str, nargs: NargsSpec = None, **assumptions: bool) -> UndefinedFunction:
