@@ -17,7 +17,7 @@ packages of SymPy (``series``, ``simplify``, ``integrate``, ...) use it.
 from __future__ import annotations
 
 from fractions import Fraction
-from functools import partial
+from functools import lru_cache, partial
 from typing import Callable, Final, Mapping, Optional, Sequence, Union
 
 import mpmath
@@ -676,6 +676,11 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
     if isinstance(e, Mod):
         return sympy.Mod(*[_sympy_expr(a) for a in args], evaluate=evaluate)
     if isinstance(e, AppliedUndef):
+        nargs = e.function.nargs
+        if nargs is not None:
+            # (the numbers of arguments too: the round trip lost them, and f(x) of Function('f', nargs=1)
+            # came back as the application of another function)
+            return sympy.Function(e.name, nargs=tuple(sorted(nargs)), **e.function.assumptions)(*args)
         return sympy.Function(e.name, **e.function.assumptions)(*args)
     if isinstance(e, AppliedSymPyFunction):
         return e.sympy_class(*args, evaluate=evaluate)
@@ -695,6 +700,14 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
             raise TypeError('no SymPy counterpart of %s' % (e.function_name,))
         if sympy_class in (sympy.betainc, sympy.betainc_regularized):
             return sympy_class(*args)  # their __new__ takes no evaluate (they never evaluate)
+        if evaluate:
+            # SymPy's constructor would rewrite the node by rules which are wrong for these arguments (see
+            # _sympy_unsound_eval): the node which the rules here keep stays, the value they give is converted
+            native = _native_value(e)
+            if native is e:
+                return sympy_class(*args, evaluate=False)
+            if native is not None:
+                return to_sympy(native)
         return sympy_class(*args, evaluate=evaluate)
     if isinstance(e, Derivative):
         counts = [(to_sympy(s), to_sympy(n)) for s, n in e.variable_orders]
@@ -738,6 +751,48 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
         from sympy_extras.assumptions.quantifiers_sympy import sympy_quantifier
         return sympy_quantifier(e)
     raise TypeError("cannot convert %s to SymPy" % (e,))
+
+
+@lru_cache(maxsize=None)
+def _sympy_unsound_eval() -> frozenset[type[DefinedFunction]]:
+    """The classes whose SymPy constructor evaluates nodes wrongly at
+    arguments where the rules here keep the node (sympy-extras#25):
+    reflections ``f(n, -x) = (-1)**n*f(n, x)`` for a degree ``n`` not known
+    to be an integer (``chebyshevt(n + 1/2, -x)``, ``jacobi(n, a, b, -x)``,
+    ``gegenbauer(n, a, -x)``), the value 0 or 1 at a negative or
+    noninteger degree (``gegenbauer(-3/2, x, -6/5)``, ``jacobi(1/2, 3, 0,
+    x)``, ``assoc_laguerre(1/2, 1, -x)``), ``oo`` at infinity for a degree
+    which may be 0 (``legendre(n, oo)``), ``zoo`` at -1 (``gegenbauer(n,
+    2, -1)``), a ``TypeError`` (``chebyshevu(-1/2, x)``); the reflection
+    of the order of ``Ynm`` and the conjugate of ``Ynm`` for an order which
+    is not an integer (``Ynm(1, -1/2, 1, 1)``); ``zoo`` for ``binomial(-2,
+    k)`` where ``k`` may be an integer; a ``ValueError`` for the symbolic
+    index of ``Coeff``; a ``TypeError`` for ``principal_branch`` at a
+    number whose argument SymPy compares with nan."""
+    from sympy_extras.functions.combinatorial.factorials import Binomial
+    from sympy_extras.functions.elementary.complexes import PrincipalBranch
+    from sympy_extras.functions.special import polynomials as op, spherical_harmonics as shm
+    from sympy_extras.series.formal import Coeff
+    return frozenset([op.Legendre, op.ChebyshevT, op.ChebyshevU, op.Hermite, op.HermiteProb, op.Laguerre,
+                      op.AssocLaguerre, op.Gegenbauer, op.Jacobi, op.AssocLegendre, shm.YnmNode, shm.ZnmNode, Coeff,
+                      Binomial, PrincipalBranch])
+
+
+def _native_value(e: DefinedFunction) -> Optional[Basic]:
+    """For a node of a class of :func:`_sympy_unsound_eval` (or the
+    conjugate of one: SymPy's ``conjugate`` applies their rules of
+    conjugation, wrong at the same arguments), ``e`` itself if its own
+    rules keep it, else the value they give; ``None`` for the other nodes
+    (and when the rules raise), which SymPy evaluates."""
+    from sympy_extras.functions.elementary.complexes import Conjugate
+    unsound = _sympy_unsound_eval()
+    if not (type(e) in unsound or (isinstance(e, Conjugate) and type(e.args[0]) in unsound)):
+        return None
+    try:
+        value = type(e).eval(*[as_expr(a) for a in e.args])
+    except (ValueError, TypeError):
+        return None
+    return e if value is None else value
 
 
 def _series_to_sympy(e: Basic, evaluate: bool) -> Optional[SymPyBasic]:
@@ -938,9 +993,14 @@ def _from_sympy(e: SymPyBasic) -> Basic:
         f = e.func
         if not isinstance(f, SymPyUndefinedFunction):
             raise TypeError("cannot convert %s" % (e,))
-        from sympy_extras.core.assumptions import PREDICATES
-        assumptions = {str(k): bool(v) for k, v in f._kwargs.items() if str(k) in PREDICATES and v is not None}
-        return Function(f.__name__, **assumptions)(*[_expr(a) for a in e.args])
+        from sympy_extras.core.assumptions import PREDICATES, minimal_generators
+        # (SymPy keeps the consequences of the assumptions given: the generators of them, as for the symbols)
+        assumptions = minimal_generators({str(k): bool(v) for k, v in f._kwargs.items()
+                                          if str(k) in PREDICATES and v is not None})
+        nargs = f.nargs
+        arities = [int(n) for n in nargs.args if isinstance(n, sympy.Integer)] \
+            if isinstance(nargs, sympy.FiniteSet) else None
+        return Function(f.__name__, arities, **assumptions)(*[_expr(a) for a in e.args])
     if isinstance(e, sympy.Derivative):
         if not all(isinstance(s, sympy.Symbol) for s, _ in e.variable_count):
             return _derivative_by_expressions(e)

@@ -84,3 +84,13 @@ def test_exp_polar_of_a_real_number_is_positive() -> None:
     assert exp_polar(Integer(2)).is_positive is True
     assert exp_polar(I * pi).is_positive is not True
     assert exp_polar(x).is_positive is None
+
+
+def test_principal_branch_of_zero() -> None:
+    # 0 on every branch: the node was kept, and its conversion to SymPy raised TypeError (Invalid NaN
+    # comparison, SymPy's principal_branch(0, 2*pi))
+    from sympy_extras.functions.elementary.complexes import PrincipalBranch
+    for period in [2*pi, Integer(3), oo, -Symbol('w', negative=True)]:
+        assert principal_branch(Integer(0), period) == 0
+        assert to_sympy(PrincipalBranch(Integer(0), period)) == 0
+    assert principal_branch(q, 2*pi) != 0

@@ -60,8 +60,9 @@ from sympy_extras.sets.sets import Contains, FiniteSet, Interval, Reals, RealsCl
 from sympy_extras.polys.numberfields.qqbar import Algebraic
 from sympy_extras._timeout import attempt
 
-from .ask import Assumptions, _facts
-from .facts import Facts, _REAL_SETS, _consequences, _is_atom, normalize, to_polynomial, to_predicates
+from .ask import Assumptions, _facts, ask
+from .context import global_assumptions
+from .facts import Facts, _REAL_SETS, _consequences, _is_atom, element, normalize, to_polynomial, to_predicates
 from .quantifiers import Quantifier
 
 __all__ = ['satisfiable', 'tautology', 'find_instance', 'Model', 'Witness']
@@ -98,6 +99,14 @@ def _abstract(formula: Boolean) -> tuple[Boolean, dict[Basic, Boolean]]:
     for atom in formula.atoms(Relational, Contains, AppliedPredicate):
         if not isinstance(atom, Boolean):
             continue
+        if not atom.free_symbols:
+            # an atom without variables is true or false: decided here, since the theory check takes the
+            # polynomials of its variables (satisfiable(Eq(1, 1)) and tautology(Eq(1, 2)) raised
+            # PolynomialError, tautology(Eq(sqrt(2), 0)) was None)
+            truth = ask(atom)
+            if truth is not None:
+                mapping[atom] = true if truth else false
+                continue
         d = Dummy('p%d' % len(atoms))
         atoms[d] = atom
         mapping[atom] = d
@@ -399,6 +408,66 @@ def _satisfies(residual: Sequence[Boolean], witness: Witness) -> bool:
     return True
 
 
+def _signed(s: Symbol) -> bool:
+    """Whether the flags of ``s`` say something of its sign."""
+    return any(flag is True for flag in (s.is_positive, s.is_negative, s.is_nonnegative, s.is_nonpositive,
+                                         s.is_zero, s.is_nonzero))
+
+
+def _flag_statements(s: Symbol, p: Symbol) -> list[Boolean]:
+    """The flags of ``s`` as statements on the plain symbol ``p``."""
+    from sympy_extras.core.relational import eq, ge, gt, le, lt, ne
+    from sympy_extras.sets.fancysets import Integers
+    statements: list[Boolean] = []
+    if s.is_zero:
+        statements.append(eq(p, Integer(0)))
+    elif s.is_positive:
+        statements.append(gt(p, Integer(0)))
+    elif s.is_negative:
+        statements.append(lt(p, Integer(0)))
+    elif s.is_nonnegative:
+        statements.append(ge(p, Integer(0)))
+    elif s.is_nonpositive:
+        statements.append(le(p, Integer(0)))
+    elif s.is_nonzero:
+        statements.append(ne(p, Integer(0)))
+    if s.is_integer:
+        statements.append(element(p, Integers))
+    elif s.is_real:
+        statements.append(element(p, Reals))
+    return statements
+
+
+def _on_plain_symbols(formula: Boolean, assumptions: Assumptions, symbols: set[Symbol]
+                      ) -> tuple[Boolean, list[BooleanLike], dict[Symbol, Symbol]]:
+    """``formula`` and the assumptions (the global ones too) on plain
+    symbols in place of the symbols of ``symbols`` whose flags give a sign,
+    with the flags as statements, and the map from the plain symbols back.
+    A relation on a flagged symbol is decided at once (``a > 0`` is
+    ``true`` for a positive ``a``), so the flags are not in the facts of
+    the theory check: ``satisfiable((a - 1)*(a + 2) < -2)`` gave the model
+    ``{a: -1/2}`` for a positive ``a``."""
+    plain = {s: Dummy(s.name) for s in _sorted_symbols(symbols) if _signed(s)}
+    rule: dict[Basic, Basic] = {s: p for s, p in plain.items()}
+    items: list[BooleanLike] = []
+    if isinstance(assumptions, (Basic, bool)):
+        items.append(assumptions)
+    elif assumptions is not None:
+        items.extend(assumptions)
+    if not plain:
+        return formula, items, {}
+    items.extend(global_assumptions)
+    replaced: list[BooleanLike] = [to_boolean(to_boolean(a).xreplace(rule)) for a in items]
+    for s, p in plain.items():
+        replaced.extend(_flag_statements(s, p))
+    return to_boolean(formula.xreplace(rule)), replaced, {p: s for s, p in plain.items()}
+
+
+def _model_back(model: Model, back: dict[Symbol, Symbol]) -> Model:
+    """``model`` with the original symbols in place of the plain ones."""
+    return {back.get(k, k) if isinstance(k, Symbol) else k: v for k, v in model.items()}
+
+
 @overload
 def satisfiable(formula: BooleanLike, assumptions: Assumptions = None, domain: Optional[Set] = None,
                 all_models: Literal[False] = False) -> Union[Model, bool, None]: ...
@@ -464,6 +533,18 @@ def satisfiable(formula: BooleanLike, assumptions: Assumptions = None, domain: O
     if formula_.has(Quantifier):
         from .resolve import resolve
         formula_ = resolve(formula_, assumptions=assumptions, domain=domain)
+    formula_, items, back = _on_plain_symbols(formula_, assumptions, _symbols(formula_))
+    if back:
+        found = _satisfiable(formula_, items, domain, all_models)
+        if isinstance(found, list):
+            return [_model_back(m, back) for m in found]
+        return _model_back(found, back) if isinstance(found, dict) else found
+    return _satisfiable(formula_, items, domain, all_models)
+
+
+def _satisfiable(formula_: Boolean, assumptions: Assumptions, domain: Optional[Set], all_models: bool
+                 ) -> Union[Model, bool, None, list[Model]]:
+    """The body of :func:`satisfiable`, on a formula without quantifiers."""
     facts = _facts(assumptions, domain, formula_.free_symbols)
     formula_ = normalize(formula_)
     abstract, atoms = _abstract(formula_)
@@ -572,7 +653,14 @@ def find_instance(formula: BooleanLike, variables: Union[Symbol, Sequence[Symbol
     if formula_.has(Quantifier):
         from .resolve import resolve
         formula_ = resolve(formula_, assumptions=assumptions, domain=Reals)
-    facts = _facts(assumptions, None, set(variables_))
+    formula_, items, back = _on_plain_symbols(formula_, assumptions, _symbols(formula_) | set(variables_))
+    if back:
+        forward = {s: p for p, s in back.items()}
+        instances = find_instance(formula_, [forward.get(v, v) for v in variables_], domain, items, count)
+        if instances is None:
+            return None
+        return [{back.get(k, k): v for k, v in instance.items()} for instance in instances]
+    facts = _facts(items, None, set(variables_))
     formula_ = normalize(and_(formula_, facts.formula))
     if isinstance(domain, RealsClass):
         real = facts.real | set(variables_)
