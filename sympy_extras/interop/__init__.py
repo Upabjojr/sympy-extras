@@ -35,6 +35,7 @@ from sympy.core.relational import Relational as SymPyRelational
 from sympy.logic.boolalg import Boolean as SymPyBoolean
 from sympy.concrete.expr_with_limits import ExprWithLimits
 from sympy.functions.elementary.piecewise import ExprCondPair as SymPyExprCondPair
+from sympy.polys.polyerrors import GeneratorsNeeded
 from sympy.printing.precedence import precedence_traditional as sympy_precedence
 from sympy.printing.pretty.pretty import PrettyPrinter as _SymPyPrettyPrinterBase
 from sympy.printing.pretty.pretty_symbology import pretty_use_unicode
@@ -1560,7 +1561,14 @@ def _set_to_sympy(e: Basic, args: list[SymPyBasic], evaluate: bool) -> SymPyBasi
     if isinstance(e, native_sets.FiniteSet):
         return sympy.FiniteSet(*args, evaluate=evaluate)
     if isinstance(e, native_sets.Union):
-        return sympy.Union(*args, evaluate=evaluate)
+        try:
+            return sympy.Union(*args, evaluate=evaluate)
+        except GeneratorsNeeded:
+            # SymPy's evaluation tests the points of a finite set in a ConditionSet by xreplace, which
+            # reaches the bound variable of a CRootOf in the condition and fails (sympy-extras#25:
+            # CRootOf(x**3 + 8*x**2 + 22*x + 22, 0).xreplace({x: 2}) raises GeneratorsNeeded); the
+            # native union is already simplified
+            return sympy.Union(*args, evaluate=False)
     if isinstance(e, native_sets.Intersection):
         return sympy.Intersection(*args, evaluate=evaluate)
     if isinstance(e, native_sets.Complement):

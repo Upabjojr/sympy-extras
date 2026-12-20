@@ -96,6 +96,22 @@ def test_real_solutions_in_positive_dimension() -> None:
     assert isinstance(solve([Eq(x**2 + y**2, 1)], [x, y]), FiniteSet)
 
 
+def test_two_curves_crossing_at_an_irrational_point() -> None:
+    # raised GeneratorsNeeded: the union of the curves and of their crossing points was evaluated by SymPy,
+    # which tests the points in the ConditionSet by xreplace and reaches the bound variable x of the
+    # CRootOf(x**3 + x**2 - 1, 0) in the condition (a SymPy bug, sympy-extras#25)
+    # (found.contains((2, 4)) still fails in SymPy for the same reason; subs does not reach the variable)
+    found = solve(Eq((y - x**2)*(y**3 + y - x), 0), [x, y], domain=S.Reals)
+    r = CRootOf(x**3 + x**2 - 1, 0)
+    assert isinstance(found, Union)
+    curves = [s for s in found.args if isinstance(s, ConditionSet)]
+    points = [s for s in found.args if isinstance(s, FiniteSet)]
+    assert len(curves) == 1 and points == [FiniteSet((0, 0), (r, r**2))]
+    condition = curves[0].condition
+    assert condition.subs({x: 2, y: 4}) is S.true and condition.subs({x: 10, y: 2}) is S.true
+    assert condition.subs({x: 2, y: 5}) is S.false and condition.subs({x: r, y: r**2}) is S.false
+
+
 def test_solve_errors() -> None:
     raises(ValueError, lambda: solve(S(1), []))
     raises(TypeError, lambda: untyped(solve)(S.Reals, x))
