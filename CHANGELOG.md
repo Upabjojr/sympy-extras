@@ -968,6 +968,18 @@ remove public functions. Breaking changes are listed here when they happen.
   symbols has a power on another sheet: `hyper((1,), (a,), x**2)` was
   `x**(2 - 2*a)*(a - 1)*exp(x**2)*lowergamma(a - 1, x**2)` (SymPy's too),
   of the wrong sign at `x = -1`, so the sum of `x**(2*k)/rf(a, k)`.
+- `solve` over the reals in several unknowns (a random audit of
+  multivariate real algebra: polynomial systems and formulas in two and
+  three unknowns, quantifier elimination, `cylindrical_cases`,
+  `solve(cases=True)` with parameters, Hermite root counting, rational
+  and radical inequalities under both domain rules, checked by exact
+  sampling): a set of curves which cross at an irrational point raised
+  `GeneratorsNeeded`, `solve(Eq((y - x**2)*(y**3 + y - x), 0), [x, y],
+  domain=S.Reals)`. SymPy's evaluation of the union of the curves and of
+  their crossing points substitutes the points in the condition by
+  `xreplace`, which reaches the bound variable of a `CRootOf` in `x`;
+  the SymPy face now keeps the native union unevaluated when that
+  happens. (`ConditionSet.contains` of such a set still fails in SymPy.)
 - `geometry.quadrics` (a random audit of `classify_conic` and
   `classify_quadric`, 2850 equations against exact and 50-digit
   oracles): equations with a coefficient not known to be real raise
