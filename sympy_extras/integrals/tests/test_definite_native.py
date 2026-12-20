@@ -515,3 +515,23 @@ def test_cases_at_real_roots_of_an_irreducible_cubic() -> None:
     points = equality_points(value, [s])
     assert len(points) == 3 and all(isinstance(point[s], ComplexRootOf) for point in points), value
     assert isinstance(value, Piecewise) and value.args[0].expr == 1
+
+
+def test_cases_at_roots_of_a_cubic_for_a_real_parameter_are_not_repeated() -> None:
+    # for a real parameter the integrator's generic branch holds under inequalities with the CRootOf of
+    # the roots, followed by unevaluated integrals at each CRootOf; after the cases at the same roots in
+    # cosine form these were unreachable (the bug: four disjunctions of inequalities, three
+    # Integral(..., Eq(a, CRootOf(...))) branches and a final Integral(..., True))
+    from sympy_extras.core.logic import or_
+    from sympy_extras.functions.elementary.piecewise import piecewise
+    from sympy_extras.polys.complexrootof import rootof
+    a = Symbol('a', real=True)
+    c = a**3 - 3*a + 1
+    value = definite_integral(exp(c*x), (x, 0, 1))
+    roots = or_(eq(a, -2*cos(pi/9)), eq(a, 2*cos(2*pi/9)), eq(a, 2*cos(4*pi/9)))
+    assert value == piecewise((Integer(1), roots), ((exp(c) - 1)/c, True)), value
+    # CRootOf only (no cosine form): the generic condition is True too
+    c = a**3 - 4*a + 1
+    value = definite_integral(exp(c*x), (x, 0, 1))
+    roots = or_(*[eq(a, rootof(c, i)) for i in range(3)])
+    assert value == piecewise((Integer(1), roots), ((exp(c) - 1)/c, True)), value

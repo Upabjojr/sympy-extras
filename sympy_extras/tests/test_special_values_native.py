@@ -314,3 +314,26 @@ def test_real_roots_of_irreducible_cubics_are_candidates() -> None:
     assert with_special_values(value, [a], None, lambda point, assumptions: Integer(1)) == value
     cases = with_special_values(value, [a], None, lambda point, assumptions: Integer(1), algebraic_points=True)
     assert len(equality_points(cases, [a])) == 3
+
+
+def test_branches_at_the_points_of_the_cases_are_pruned() -> None:
+    # a CRootOf point and its cosine form are one point: the branch at the CRootOf after the case at the
+    # cosine is dropped, and a condition which only excludes the points becomes True (the branches after
+    # it unreachable)
+    from sympy_extras._special_values import _pruned_branches
+    from sympy_extras.core.logic import or_
+    from sympy_extras.core.relational import Gt, Lt
+    from sympy_extras.functions import cos
+    from sympy_extras.integrals.integral import Integral
+    from sympy_extras.polys.complexrootof import rootof
+    r = Symbol('r', real=True)
+    roots = [rootof(r**3 - 3*r + 1, i) for i in range(3)]
+    cases = [(Integer(1), or_(Eq(r, -2*cos(pi/9)), Eq(r, 2*cos(2*pi/9)), Eq(r, 2*cos(4*pi/9))), 1)]
+    off = (Lt(r, roots[0]) | (Gt(r, roots[0]) & Lt(r, roots[1])) | (Gt(r, roots[1]) & Lt(r, roots[2]))
+           | Gt(r, roots[2]))
+    unevaluated = Integral(exp(r*x), x)
+    branches = [(1/r, off), (unevaluated, Eq(r, roots[0])), (unevaluated, true)]
+    assert _pruned_branches(branches, cases) == [(1/r, true)]
+    # a condition which also excludes another number is kept, the branch at a root dropped
+    other = (Lt(r, roots[0]) | Gt(r, roots[0])) & (Lt(r, 5) | Gt(r, 5))
+    assert _pruned_branches([(unevaluated, Eq(r, roots[1])), (1/r, other)], cases) == [(1/r, other)]

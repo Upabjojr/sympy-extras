@@ -1229,6 +1229,113 @@ def defined_problem(integrand: Expr, variables: Sequence[Symbol]) -> bool:
 # ---------------------------------------------------------------------------
 # the cases
 
+def _same_point_value(v: Expr, w: Expr) -> bool:
+    """Whether the numbers ``v`` and ``w`` are equal, one written as a
+    ``CRootOf`` and the other as cosines or radicals (``CRootOf(a**3 -
+    3*a + 1, 1)`` and ``2*cos(4*pi/9)``): the same minimal polynomial and
+    the same numerical value."""
+    if v == w:
+        return True
+    if v.free_symbols or w.free_symbols or not (algebraic_value(v) or algebraic_value(w)):
+        return False
+    u = Dummy('u')
+    mv, mw = _minimal_coefficients(v, u), _minimal_coefficients(w, u)
+    if mv is None or mw is None or mv != mw:
+        return False
+    try:
+        return abs(to_float(v) - to_float(w)) < 1e-9
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+
+
+def _covered_values(cases: Sequence[tuple[Expr, Boolean, int]]) -> list[tuple[Symbol, Expr]]:
+    """The points of one parameter of the cases (``Eq(a, v)``, or a
+    disjunction of such)."""
+    covered: list[tuple[Symbol, Expr]] = []
+    for _, condition, _ in cases:
+        for c in _disjuncts(condition):
+            point = condition_point(c)
+            if point is not None and len(point) == 1:
+                ((symbol, v),) = point.items()
+                if not v.free_symbols:
+                    covered.append((symbol, v))
+    return covered
+
+
+def _off_the_points(condition: Boolean, symbol: Symbol, values: Sequence[Expr]) -> bool:
+    """Whether ``condition``, a formula of comparisons of the real
+    ``symbol`` with numbers, holds wherever ``symbol`` is none of the
+    ``values`` (the condition ``a`` is no root of ``a**3 - 3*a + 1``
+    written with inequalities with its CRootOf): it is sampled between
+    and beyond all the numbers it compares with."""
+    from sympy_extras.core.numbers import Rational
+    if symbol.is_extended_real is not True:
+        return False
+    numbers: list[Expr] = list(values)
+    for atom in preorder_traversal(condition):
+        if isinstance(atom, Relational):
+            lhs, rhs = atom.args[0], atom.args[1]
+            if not (isinstance(lhs, Expr) and isinstance(rhs, Expr)):
+                return False
+            if lhs == symbol and not rhs.free_symbols:
+                numbers.append(rhs)
+            elif rhs == symbol and not lhs.free_symbols:
+                numbers.append(lhs)
+            else:
+                return False
+    if condition.free_symbols != {symbol}:
+        return False
+    try:
+        floats = sorted(to_float(v) for v in numbers)
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+    if any(math.isnan(f) or math.isinf(f) for f in floats):
+        return False
+    samples = [floats[0] - 1, floats[-1] + 1] + [(f + g)/2 for f, g in zip(floats, floats[1:]) if g - f > 1e-12]
+    uncovered = [v for v in numbers if not any(_same_point_value(v, w) for w in values)]
+    try:
+        points: list[Expr] = [Rational(*f.as_integer_ratio()) for f in samples]
+    except (OverflowError, ValueError):
+        return False
+    for point in points + uncovered:
+        if condition._xreplace_evaluated({symbol: point}) != true:
+            return False
+    return True
+
+
+def _pruned_branches(branches: Sequence[tuple[Expr, Boolean]],
+                     cases: Sequence[tuple[Expr, Boolean, int]]) -> list[tuple[Expr, Boolean]]:
+    """The branches of the value after the cases, without those which the
+    cases already take: a branch at points of the cases in another form
+    (``Eq(a, CRootOf(a**3 - 3*a + 1, 0))`` after ``Eq(a, -2*cos(pi/9))``)
+    is dropped, and a branch whose condition only excludes the points of
+    the cases holds wherever it is reached, so that its condition is
+    ``True`` and the branches after it are dropped (the bug: the integral
+    of ``exp((a**3 - 3*a + 1)*x)`` over ``(0, 1)`` had a generic branch
+    under four disjunctions of inequalities with the roots, then three
+    unreachable unevaluated integrals at them)."""
+    covered = _covered_values(cases)
+    if not covered:
+        return list(branches)
+    kept: list[tuple[Expr, Boolean]] = []
+    for e, condition in branches:
+        disjuncts = _disjuncts(condition)
+        inners = [condition_point(c) for c in disjuncts]
+        if condition != true and all(inner is not None and len(inner) == 1 for inner in inners):
+            if all(any(symbol in inner and _same_point_value(inner[symbol], v) for symbol, v in covered)
+                   for inner in inners if inner is not None):
+                continue
+        symbols = list(condition.free_symbols)
+        if condition != true and len(symbols) == 1 and isinstance(symbols[0], Symbol):
+            symbol = symbols[0]
+            values = [v for s, v in covered if s == symbol]
+            if values and _off_the_points(condition, symbol, values):
+                kept.append((e, true))
+                return kept
+        kept.append((e, condition))
+    return kept
+
+
 def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
                         compute: Compute, defined: Optional[Callable[[Point], bool]] = None,
                         sympy_style: bool = False, budget: Optional[float] = None,
@@ -1385,4 +1492,4 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     if single:
         generic = or_(*[ne(p, v) for p, v in sorted(single.items(), key=lambda item: item[0].name)])
         return piecewise((value, generic), (cases[0][0], true))
-    return piecewise(*[(e, condition) for e, condition, _ in cases], *branches)
+    return piecewise(*[(e, condition) for e, condition, _ in cases], *_pruned_branches(branches, cases))

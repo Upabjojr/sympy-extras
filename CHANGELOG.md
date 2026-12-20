@@ -5138,6 +5138,14 @@ remove public functions. Breaking changes are listed here when they happen.
   fallback, the simpler first, within the budget of the cases (`x**(a -
   1)*(exp(-x) - 1/(1 + x))` lacked its case `a = 0`); the cases found
   keep the order of the points.
+  The branches of the value after the cases are pruned against them: a
+  branch at a point of a case in another form (`Eq(a, CRootOf(a**3 - 3*a
+  + 1, 0))` after `Eq(a, -2*cos(pi/9))`) is dropped, and a condition which
+  only excludes the points of the cases (inequalities with the roots, for
+  a real `a`) is `True`, the branches after it dropped: the integral above
+  for a real `a` is `Piecewise((1, Eq(a, -2*cos(pi/9)) | ...), ((exp(c) -
+  1)/c, True))` (it had the generic branch under four disjunctions of
+  inequalities and four unreachable unevaluated integrals).
 
 - `solvers.solvers.solve_system`: a polynomial system whose lexicographic
   Gröbner basis is in shape position, `[u_1 - p_1(v), ..., q(v)]` with an
