@@ -931,6 +931,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Calculus, differential geometry, vector calculus and dimensional
+  analysis (a random audit of `calculus.optimization`, `calculus.util`,
+  `calculus.interpolation`, `diffgeom`, `vector` and
+  `physics.dimensional` against numerical and exact oracles):
+  `minimize`, `maximize`, `value_range` and the parametric optima keep
+  the points where a denominator cancelled by the normal form vanishes
+  out of the domain: `(x**2 - 1)/(x - 1)` on `[1, 2]` has the infimum 2,
+  not attained (was attained at `x = 1`, where the function is
+  undefined), `value_range` of it is `Union(Interval.open(-oo, 2),
+  Interval.open(2, oo))` (was all the reals); `minimize_parametric` of a
+  polynomial written as such a quotient is computed (was a
+  `PolynomialError` of the CAD). `periodicity` of `Mod(x, n)` is `Abs(n)`
+  (was `n`, negative for `Mod(x, -3)`, as in SymPy), and a period
+  undefined at isolated values of the parameters gets their cases:
+  `periodicity(sin(a*x), x)` is `Piecewise((0, Eq(a, 0)), (2*pi/Abs(a),
+  True))` (was `2*pi/Abs(a)`); the Laplace transform of a periodic
+  function takes the generic period when the assumptions exclude the
+  cases. `_special_values`: the zeros of an absolute value are those of
+  its factored argument (`1/Abs(a*b)` gave no candidate).
+
 - ODE solvers (`solvers.ode.solve_ode` and the solvers which make the cases
   of the isolated values of the parameters): cases which were missing,
   found by a random audit of the single ODE solvers (substitution at 50

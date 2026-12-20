@@ -57,6 +57,16 @@ def test_periodic() -> None:
     assert numerically_equal(found.value, a / ((s**2 + a**2)) / S(1) * (1 / (1 - exp(-pi * s / a)) * (1 + exp(-pi * s / a))))
 
 
+def test_periodic_with_a_parameter_of_known_sign() -> None:
+    # the period of sin(c*t) is Piecewise((0, Eq(c, 0)), (2*pi/Abs(c), True)) for a plain symbol c: the
+    # assumption c > 0 excludes the case c = 0, and the generic period is taken
+    c = symbols('c')
+    found = laplace_rules(Abs(sin(c * t)), t, s, [c > 0])
+    assert found is not None
+    expected = a * (1 + exp(-pi * s / a)) / ((s**2 + a**2) * (1 - exp(-pi * s / a)))
+    assert numerically_equal(found.value.subs(c, a), expected)
+
+
 def test_convolution() -> None:
     found = laplace_of_convolution(Integral(sin(t - u) * u, (u, 0, t)), t, s)
     assert found == ConditionalValue(1 / (s**2 * (s**2 + 1)))

@@ -48,6 +48,10 @@ def test_candidates_are_the_zeros_of_denominators_and_logarithms() -> None:
     assert special_points(1/(c**2 - 2), [c]) == [{c: -sqrt(2)}, {c: sqrt(2)}]
     # a transcendental factor in one parameter: exp(k) = 1 at k = 0 only
     assert special_points(1/(exp(2*k) - 1), [k]) == [{k: 0}]
+    # the zeros of an absolute value are those of its argument, factored: 1/Abs(a*b) (the period of
+    # sin(a*b*x)) gave no candidate
+    from sympy_extras.functions import Abs
+    assert special_points(1/Abs(a*b), [a, b]) == [{a: 0}, {b: 0}]
 
 
 def test_candidates_not_described_by_isolated_values_are_left_out() -> None:

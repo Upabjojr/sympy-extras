@@ -276,6 +276,17 @@ def _periodic_rule(f: Expr, t: Symbol, s: Expr, assumptions: Assumptions) -> Opt
         return None
     from sympy_extras.calculus.util import periodicity
     found = attempt(lambda: periodicity(f, t), settings.timeout, native=True)
+    if isinstance(found, Piecewise):
+        # the cases of the parameters (0 at a = 0 for sin(a*t)): the generic period when the
+        # assumptions exclude the others
+        generic: Optional[Expr] = None
+        for pair in found.args:
+            if pair.cond is true:
+                generic = pair.expr
+                break
+            if ask(pair.cond, assumptions) is not False:
+                return None
+        found = generic
     if found is None or found == 0 or found.has(t):
         return None
     period: Expr = found
