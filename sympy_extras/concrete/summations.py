@@ -44,7 +44,7 @@ from typing import Optional, Union
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
-from sympy_extras.core.logic import Boolean, true
+from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, oo
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
@@ -112,12 +112,59 @@ def telescopic_direct(L: Expr, R: Expr, n: int, limits: Limits) -> Optional[Expr
         # x**2/2 for every x, also where |x| > 1 and the sum diverges
         end = _finite_limit(R, i, oo) if isinstance(b, Infinity) else None
         start = _finite_limit(L, i, -oo) if isinstance(a, NegativeInfinity) else None
-        if (isinstance(b, Infinity) and end is None) or (isinstance(a, NegativeInfinity) and start is None):
-            return None
+        condition: Boolean = true
+        if isinstance(b, Infinity) and end is None:
+            # (the term at oo vanishes where its geometric part does not grow: -x**(k + 1)/(k + 1) for |x| <= 1, and
+            # the sum of x**k/k - x**(k + 1)/(k + 1) from 2 is x**2/2 there, not the hypergeometric series it was)
+            vanishing = _vanishing_condition(R, i)
+            if vanishing is None:
+                return None
+            end, condition = ZERO, vanishing
+        if isinstance(a, NegativeInfinity) and start is None:
+            vanishing = _vanishing_condition(_e(L.subs(i, -i)), i)
+            if vanishing is None:
+                return None
+            start, condition = ZERO, and_(condition, vanishing)
         first = n*start if start is not None else add(*[_e(L.subs(i, a + m)) for m in range(n)])
         last = n*end if end is not None else add(*[_e(R.subs(i, b - m)) for m in range(n)])
-        return first + last
+        if condition == true:
+            return first + last
+        from sympy_extras.functions.elementary.piecewise import piecewise
+        return piecewise((first + last, condition), (sum_(L + R, limits), true))
     return add(*[_e(L.subs(i, a + m)) + _e(R.subs(i, b - m)) for m in range(n)])
+
+
+def _vanishing_condition(e: Expr, i: Symbol) -> Optional[Boolean]:
+    """The condition on the parameters under which ``e``, a product of
+    powers ``c**(p*i + q)`` (``c``, ``p`` and ``q`` free of ``i``), of a
+    rational function of ``i`` and of factors free of ``i``, tends to 0 as
+    ``i`` tends to oo: ``Abs(r) <= 1``, ``r`` the product of the ``c**p``,
+    where the rational function tends to 0, ``Abs(r) < 1`` otherwise;
+    ``None`` for another ``e`` or without powers."""
+    from sympy_extras.core.power import Pow
+    from sympy_extras.core.relational import Le, Lt
+    from sympy_extras.functions.elementary.complexes import Abs
+    ratio: Expr = ONE
+    rest: list[Expr] = []
+    for factor in Mul.make_args(e):
+        factor = _e(factor)
+        if i not in factor.free_symbols:
+            continue
+        if isinstance(factor, Pow) and i not in factor.base.free_symbols:
+            exponent = factor.exp.expand()
+            slope = _e(exponent.diff(i))
+            if i in slope.free_symbols:
+                return None
+            ratio = ratio * factor.base**slope
+        else:
+            rest.append(factor)
+    if ratio == 1 or i in ratio.free_symbols:
+        return None
+    h = mul(*rest)
+    if not h.is_rational_function(i):
+        return None
+    tail = _finite_limit(h, i, oo)
+    return Le(Abs(ratio), ONE) if tail is not None and tail == 0 else Lt(Abs(ratio), ONE)
 
 
 def _finite_limit(e: Expr, i: Symbol, point: Expr) -> Optional[Expr]:

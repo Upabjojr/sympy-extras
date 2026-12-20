@@ -936,10 +936,13 @@ remove public functions. Breaking changes are listed here when they happen.
   limits against exact sums term by term, by Karr's convention below the
   empty range, and 500 series and infinite products against 50-digit
   `mpmath` sums and partial-sum growth): a telescoping series takes the
-  limit of its shifted term at the infinite end and is left to the other
-  methods where that limit is not shown finite (the sum of `x**k/k -
-  x**(k + 1)/(k + 1)` from 2 was `x**2/2` for every `x`, also where
-  `|x| > 1` and it diverges); `binomial(u, j)` with an integer `1 <= j <=
+  limit of its shifted term at the infinite end, or, for a geometric
+  term times a rational function, the condition under which it tends to
+  0 (`Abs(x) <= 1`, `Abs(x) < 1` where the rational part does not tend
+  to 0) with the unevaluated sum otherwise (the sum of `x**k/k - x**(k +
+  1)/(k + 1)` from 2 was `x**2/2` for every `x`, also where `|x| > 1` and
+  it diverges; it is `Piecewise((x**2/2, Abs(x) <= 1), (Sum(...),
+  True))`); `binomial(u, j)` with an integer `1 <= j <=
   8` and the index in `u` is summed as its polynomial (the sum of
   `binomial(k, 2)` from 0 to `n` was `(n + 1)*gamma(n + 1)/(6*gamma(n -
   1))`, undefined at every `n <= -4`; that of `binomial(k, 3)*x**k` was

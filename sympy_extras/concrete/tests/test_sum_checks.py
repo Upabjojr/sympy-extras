@@ -422,6 +422,24 @@ def test_telescoping_series_with_a_parameter_converges_where_the_shifted_term_va
     assert summation(1/(k + 3) - 1/(k + 4), (k, 0, oo)) == third
 
 
+def test_telescoping_series_with_a_parameter_has_the_telescoped_value_where_it_converges() -> None:
+    # the hypergeometric series -x**2*(2*x - 3)*hyper((1, 2, 3*x/(x - 1) - 4/(x - 1)), ...)/6 under a long
+    # condition: the telescoped value x**2/2 is taken where the term x**(k + 1)/(k + 1) tends to 0
+    from sympy_extras.core import Le
+    from sympy_extras.functions import Abs
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    x = Symbol('x')
+    f = x**k/k - x**(k + 1)/(k + 1)
+    total = summation(f, (k, 2, oo))
+    assert total == Piecewise((x**2/2, Le(Abs(x), 1)), (Sum(f, (k, 2, oo)), True))
+    assert as_expr(total.subs(x, half)) == Rational(1, 8)
+    assert as_expr(total.subs(x, Integer(-1))) == half
+    assert as_expr(total.subs(x, Integer(2))).has(Sum)
+    # x**k - x**(k + 1) tends to 0 for |x| < 1 only
+    g = x**k - x**(k + 1)
+    assert summation(g, (k, 2, oo)) == Piecewise((x**2, Abs(x) < 1), (Sum(g, (k, 2, oo)), True))
+
+
 def test_binomial_coefficients_of_the_index_are_summed_as_polynomials() -> None:
     # (n + 1)*gamma(n + 1)/(6*gamma(n - 1)) was undefined at every n <= -4; the closed form of the sum of
     # binomial(k, 3)*x**k had the factor binomial(n, 3)/(n*(n - 1)*(n - 2)), nan at n = 2, where the sum is 0
