@@ -279,7 +279,10 @@ def _mul(p: PrettyPrinter, e: Mul, context: PrettyContext) -> PrettyResult:
     if not denominator:
         product, open_right = _product(p, numerator, context, None)
         if signed:
-            return PrettyResult(product.ltext('-'), Binding.NEGATION, unsigned=product, open_ended=open_right)
+            # (SymPy's prettyForm.__mul__: a space when the product starts with a '-' on its baseline, a fraction
+            # bar: -(x/y) was printed with the sign glued to the bar, '--', which reads as the bar of x/y)
+            sign = '- ' if product.rows[product.baseline].startswith('-') else '-'
+            return PrettyResult(product.ltext(sign), Binding.NEGATION, unsigned=product, open_ended=open_right)
         return PrettyResult(product, Binding.PRODUCT, open_ended=open_right)
     top, _ = _product(p, numerator, context, None if signed else context.numerator(False))
     bottom, _ = _product(p, denominator, context, context.denominator(False))

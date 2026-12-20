@@ -939,6 +939,12 @@ remove public functions. Breaking changes are listed here when they happen.
   points are `(0, +-sqrt(2))`), `x**2 + I*x*y + y**2 - 1` an ellipse with
   complex semi-axes, `(x - t)**2 + y**2 - 1` with `t` without
   assumptions a circle (declare `t` real).
+- Printers (a random audit of `sstr`, `srepr`, `latex` and `pretty` on
+  unevaluated trees read back by independent readers of each output):
+  the pretty printer leaves a space between a minus sign and a fraction
+  bar, as SymPy does: `Mul(-1, x/y)` and `Mul(-1, conjugate(1/x))`
+  printed their sign glued to the bar in ASCII (`--`, read as the bar
+  of `x/y`), now `- -`.
 
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,
