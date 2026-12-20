@@ -18,7 +18,13 @@ function by the methods of the textbooks, as SymPy's
   particular solution of an inhomogeneous equation by variation of
   parameters (:func:`~sympy_extras.solvers.factorization.variation_of_parameters`,
   which gives what SymPy's undetermined coefficients give when the
-  quadratures are elementary);
+  quadratures are elementary), and, for constant coefficients and
+  Euler's equations with parameters or irrational numbers, by
+  undetermined coefficients (``nth_linear_constant_coeff_undetermined_coefficients``,
+  the right-hand side a sum of ``x**j exp(s x) cos(w x + phi)``, ``x**j
+  exp(s x) sin(w x + phi)``, or of ``x**s log(x)**j cos(w log(x) + phi)``,
+  ... for Euler's equations: linear algebra over the field of the
+  parameters, no quadrature);
 * **first order equations** ``y' = R(x, y)``: ``separable`` ones
   (``R = g(x) h(y)``), ``Bernoulli`` ones (``R = P y + Q y**n``),
   ``1st_exact`` ones (``M + N y' = 0`` with ``M_y = N_x``) and those with
@@ -77,11 +83,11 @@ from __future__ import annotations
 from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, diff, expand
 from sympy_extras.core.mul import Mul, mul
-from sympy_extras.core.numbers import I, Integer, Number
+from sympy_extras.core.numbers import I, Integer, Number, Rational, nan, zoo
 from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
@@ -418,7 +424,21 @@ def _linear(coefficients: list[Expr], b: Expr, f: AppliedUndef, taken: set[Symbo
     # of the solutions, as SymPy's are (C2*erf(z/2), not sqrt(pi)*C2*erf(z/2))
     basis = [_without_number(b, x) for b in found_basis]
     particular: Expr = _ZERO
-    if b != _ZERO:
+    leading = coefficients[-1]
+    p = [_normal(c/leading) for c in coefficients]
+    # (with parameters or irrational numbers, whose equations at the special values of the parameters
+    # must be solved within the budget of the cases, and from the third order on: the bug was that
+    # y(4) + (k - 3)*y(3) + (3 - 3*k)*y(2) + (3*k - 1)*y(1) - k*y = sin(x) at k = -1 took variation
+    # of parameters 3 seconds, the whole budget, and its triple root had no case)
+    parametric = any(_symbols(c) - {x} or not _rational_numbers(c) for c in coefficients + [b])
+    undetermined = _parametric_particular(p, _normal(b/leading), x) \
+        if b != _ZERO and (parametric or n >= 3) else None
+    if undetermined is not None:
+        # (with parameters: variation of parameters and the simplification of its quadratures took more
+        # than the budget of the cases of the special values, which were then missing: the resonance
+        # a = -4*k - 4 of a*y'' + 2*y' + k*y = exp(x/2))
+        particular = _reduced_particular(undetermined, basis, x)
+    elif b != _ZERO:
         from .factorization import variation_of_parameters
         from .linear_ode import LinearOperator
         L = LinearOperator(list(coefficients), x)
@@ -471,6 +491,248 @@ def _without_number(b: Expr, x: Symbol) -> Expr:
         return b
     rest = [f for f in b.args if isinstance(f, Expr) and f.free_symbols]
     return mul(*rest) if rest else b
+
+
+#: a term ``c x**j exp(s x) cos(w x + phi)`` (``sin`` when the flag is
+#: set, no trigonometric factor when ``w`` is 0) of a right-hand side:
+#: ``(c, j, s, w, phi, is_sin)``
+_ForcingTerm = tuple[Expr, int, Expr, Expr, Expr, bool]
+#: a polynomial in ``x`` by its coefficients, from the constant term
+_Coefficients = list[Expr]
+
+
+def _linear_in(argument: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(slope, rest)`` with ``argument = slope x + rest``, both free of
+    ``x``, when it is so."""
+    slope = diff(argument, x)
+    if slope.has(x):
+        return None
+    rest = expand(argument - slope*x)
+    if rest.has(x):
+        return None
+    return slope, rest
+
+
+def _forcing_term(term: Expr, x: Symbol, euler: bool) -> Optional[_ForcingTerm]:
+    """``term`` as ``c t**j g(s) cos(w t + phi)`` or ``... sin(w t +
+    phi)`` (see :data:`_ForcingTerm`), with ``t = x``, ``g(s) = exp(s x)``
+    or, for an Euler equation, ``t = log(x)``, ``g(s) = x**s``; ``None``
+    when it is not of that form (two trigonometric factors, a power of
+    one, a negative power of ``t``)."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    t: Symbol = Dummy('t') if euler else x
+    if euler:
+        term = _replaced(term, {log(x): t})
+    c: Expr = _ONE
+    j = 0
+    s: Expr = _ZERO
+    trigonometric: Optional[tuple[Expr, Expr, bool]] = None
+    for factor_ in Mul.make_args(term):
+        if not factor_.has(x) and not factor_.has(t):
+            c = c*factor_
+        elif factor_ == t:
+            j += 1
+        elif isinstance(factor_, Pow) and factor_.base == t and isinstance(factor_.exp, Integer) \
+                and factor_.exp.is_positive:
+            j += int(factor_.exp)
+        elif euler and factor_ == x:
+            s = s + _ONE
+        elif euler and isinstance(factor_, Pow) and factor_.base == x and not factor_.exp.has(x) \
+                and not factor_.exp.has(t):
+            s = s + factor_.exp
+        elif not euler and isinstance(factor_, Exp):
+            linear = _linear_in(factor_.args[0], x)
+            if linear is None:
+                return None
+            s = s + linear[0]
+            c = c*exp(linear[1])
+        elif isinstance(factor_, (Sin, Cos)) and trigonometric is None:
+            argument = factor_.args[0]
+            linear = None if euler and argument.has(x) else _linear_in(argument, t)
+            if linear is None or linear[0] == _ZERO:
+                return None
+            trigonometric = (linear[0], linear[1], isinstance(factor_, Sin))
+        else:
+            return None
+    if trigonometric is None:
+        return c, j, s, _ZERO, _ZERO, False
+    return c, j, s, trigonometric[0], trigonometric[1], trigonometric[2]
+
+
+def _polynomial_derivative(p: _Coefficients) -> _Coefficients:
+    return [mul(Integer(i + 1), p[i + 1]) for i in range(len(p) - 1)] + [_ZERO]
+
+
+def _shifted_derivative(A: _Coefficients, B: _Coefficients, s: Expr, w: Expr
+                        ) -> tuple[_Coefficients, _Coefficients]:
+    """The derivative of ``exp(s x) (A cos(t) + B sin(t))``, ``t = w x +
+    phi``, as the pair of polynomials of the same form."""
+    dA = _polynomial_derivative(A)
+    dB = _polynomial_derivative(B)
+    return ([add(mul(s, a), da, mul(w, b)) for a, da, b in zip(A, dA, B)],
+            [add(mul(s, b), db, mul(-w, a)) for a, db, b in zip(A, dB, B)])
+
+
+def _undetermined_term(p: list[Expr], term: _ForcingTerm, x: Symbol, euler: bool) -> Optional[Expr]:
+    """A solution of ``sum p_i y^(i) = c x**j exp(s x) cos(w x + phi)``
+    (or ``sin``), constant ``p_i``, by undetermined coefficients: ``exp(s
+    x) x**m (A cos + B sin)`` with polynomials ``A``, ``B`` of degree
+    ``j``, ``m`` the multiplicity of ``s + w I`` as a root of the
+    characteristic polynomial (identically in the parameters). For an
+    Euler equation (``euler``), ``p`` are the coefficients of the
+    indicial polynomial and the same in ``t = log(x)``: ``x**s t**m (A
+    cos(w t + phi) + B sin(w t + phi))``."""
+    from .linsolve import solve_linear_unique
+    c, j, s, w, phi, is_sin = term
+    trigonometric = w != _ZERO
+    root = add(s, mul(w, I))
+    m = 0
+    derivative = list(p)
+    while m < len(p) - 1:
+        value = _normal(expand(_sum([mul(a, root**i) if i else a for i, a in enumerate(derivative)])))
+        if value != _ZERO:
+            break
+        derivative = [mul(Integer(i), a) for i, a in enumerate(derivative)][1:]
+        m += 1
+    size = m + j + 1
+    us: list[Symbol] = [Dummy('u%d' % i) for i in range(j + 1)]
+    vs: list[Symbol] = [Dummy('v%d' % i) for i in range(j + 1)] if trigonometric else []
+    A: _Coefficients = [_ZERO]*m + list(us)
+    B: _Coefficients = [_ZERO]*m + list(vs) if trigonometric else [_ZERO]*size
+    total_A: _Coefficients = [mul(p[0], a) for a in A]
+    total_B: _Coefficients = [mul(p[0], b) for b in B]
+    current = (A, B)
+    for p_i in p[1:]:
+        current = _shifted_derivative(current[0], current[1], s, w)
+        total_A = [add(total, mul(p_i, a)) for total, a in zip(total_A, current[0])]
+        total_B = [add(total, mul(p_i, b)) for total, b in zip(total_B, current[1])]
+    equations: list[Expr] = []
+    for d in range(size):
+        target_A = _ONE if d == j and not is_sin else _ZERO
+        target_B = _ONE if d == j and is_sin else _ZERO
+        equations.append(expand(total_A[d] - target_A))
+        if trigonometric:
+            equations.append(expand(total_B[d] - target_B))
+    unknowns: list[Symbol] = list(us) + list(vs)
+    generic, back = _placeholders(equations, set(unknowns))
+    try:
+        solution = solve_linear_unique(generic, unknowns)
+    except _FAILURES:
+        return None
+    if solution is None:
+        return None
+    values: dict[Basic, Basic] = {u: _normal(_replaced(v, back)) for u, v in zip(unknowns, solution)}
+    if any(isinstance(v, Expr) and v.has(nan, zoo) for v in values.values()):
+        return None
+    t: Expr = log(x) if euler else x
+
+    def polynomial(q: _Coefficients) -> Expr:
+        coefficients = [_normal(mul(c, _replaced(a, values))) for a in q]
+        return _sum([mul(a, t**i) if i else a for i, a in enumerate(coefficients)])
+
+    shape = polynomial(A)
+    if trigonometric:
+        angle = add(mul(w, t), phi)
+        shape = add(mul(shape, cos(angle)), mul(polynomial(B), sin(angle)))
+    return mul(x**s if euler else exp(mul(s, x)), shape)
+
+
+def _rational_numbers(e: Expr) -> bool:
+    """Whether the numbers of ``e`` (outside the arguments of its
+    functions) are rational: no ``sqrt(6)``, ``pi``, ``I``."""
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and not node.free_symbols and not isinstance(node, Rational):
+            return False
+        if isinstance(node, Number) and not isinstance(node, Rational):
+            return False
+        if node == I or (isinstance(node, Expr) and node.is_number and not node.args
+                         and not isinstance(node, Rational)):
+            return False
+    return True
+
+
+def _placeholders(equations: list[Expr], unknowns: set[Symbol]) -> tuple[list[Expr], dict[Basic, Basic]]:
+    """The ``equations`` with the numbers which are not rational
+    (``sqrt(6)``, ``I``, ``pi``) and the functions of the parameters
+    (``sqrt(a)``) replaced by symbols, the same in every equation, so that
+    their coefficients are rational functions; and the replacements back."""
+    forward: dict[Expr, Expr] = {}
+    back: dict[Basic, Basic] = {}
+
+    def walk(node: Expr) -> Expr:
+        if isinstance(node, (Symbol, Rational)):
+            return node
+        if isinstance(node, Add):
+            return _sum([walk(a) for a in node.args if isinstance(a, Expr)])
+        if isinstance(node, Mul):
+            return mul(*[walk(a) for a in node.args if isinstance(a, Expr)])
+        if isinstance(node, Pow) and isinstance(node.exp, Integer):
+            return walk(node.base)**node.exp
+        if _symbols(node) & unknowns:
+            return node
+        if node not in forward:
+            d = Dummy('g%d' % len(forward))
+            forward[node] = d
+            back[d] = node
+        return forward[node]
+
+    return [walk(e) for e in equations], back
+
+
+def _parametric_particular(p: list[Expr], b: Expr, x: Symbol) -> Optional[Expr]:
+    """A particular solution of ``sum p_i y^(i) = b`` (``p_n = 1``) by
+    undetermined coefficients, for constant coefficients and for Euler's
+    equations (through the indicial polynomial); ``None`` otherwise."""
+    n = len(p) - 1
+    if all(not c.has(x) for c in p):
+        return _undetermined_coefficients(p, b, x)
+    scaled = [_normal(c*x**(n - i)) for i, c in enumerate(p)]
+    if any(c.has(x) for c in scaled):
+        return None
+    from .kovacic import _coefficients
+    m = Dummy('m')
+    indicial: Expr = _ZERO
+    for i, c in enumerate(scaled):
+        falling: Expr = _ONE
+        for j in range(i):
+            falling = falling*(m - j)
+        indicial = indicial + c*falling
+    try:
+        terms = _coefficients(expand(indicial), m)
+    except ValueError:
+        return None
+    if max(terms, default=0) != n:
+        return None
+    return _undetermined_coefficients([terms.get(i, _ZERO) for i in range(n + 1)], _normal(b*x**n), x, euler=True)
+
+
+def _undetermined_coefficients(p: list[Expr], b: Expr, x: Symbol, euler: bool = False) -> Optional[Expr]:
+    """A particular solution of ``sum p_i y^(i) = b`` with constant
+    coefficients ``p_i`` and a right-hand side which is a sum of terms
+    ``x**j exp(s x) cos(w x + phi)``, ``x**j exp(s x) sin(w x + phi)``
+    (SymPy's ``nth_linear_constant_coeff_undetermined_coefficients``,
+    written with the exponential shift: linear algebra over the field of
+    the parameters, no quadrature); ``None`` for another right-hand side
+    or coefficients outside that field. With ``euler``, ``p`` are the
+    coefficients of the indicial polynomial of an Euler equation and the
+    terms ``x**s log(x)**j cos(w log(x) + phi)``, ... of ``b`` are those
+    of the right-hand side ``x**n b/a_n``."""
+    terms: list[_ForcingTerm] = []
+    from sympy_extras.core.exprtools import factor_terms
+    for summand in Add.make_args(expand(b)):
+        # (the common factors of a denominator taken out: -3/(4*k*sqrt(x) + 2*sqrt(x)) is
+        # -3/((4*k + 2)*sqrt(x)))
+        found = _forcing_term(factor_terms(summand), x, euler)
+        if found is None:
+            return None
+        terms.append(found)
+    parts: list[Expr] = []
+    for term in terms:
+        part = _undetermined_term(p, term, x, euler)
+        if part is None:
+            return None
+        parts.append(part)
+    return _sum(parts)
 
 
 def _tidy(e: Expr, x: Symbol) -> Expr:

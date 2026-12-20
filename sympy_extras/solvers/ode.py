@@ -80,7 +80,7 @@ from sympy_extras.settings import configure, settings
 from sympy_extras.simplify.simplify import besselsimp, posify, simplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
-from ._special_values import ode_order, solution_cases
+from ._special_values import ode_order, proved_identically_zero, solution_cases
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
 from .linear_ode import has_integral
 from .undefinedpartials import UndefinedPartials
@@ -99,6 +99,8 @@ _ONE: Final[Expr] = Integer(1)
 
 #: what the polynomial routines raise on coefficients they cannot take
 _FAILURES = (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError)
+#: the seconds of the quick proof that a residual is zero, before simplify
+_QUICK_PROOF_SECONDS = 1.0
 #: the failures of a numerical check of a residual
 _CHECK_FAILURES = _FAILURES + (ArithmeticError, RecursionError)
 
@@ -619,6 +621,17 @@ def _checkodesol(ode: Equation, solution: Basic, func: AppliedUndef, timeout: Op
     # first pass: the solution substituted into the equation
     if sol_lhs == func:
         residual = _sub_func_doit(lhs_ode - rhs_ode, func, sol_rhs)
+        # the normal forms first (the bug: the residual of the solution of an Euler equation at a
+        # resonance of its parameters, x**2 times powers of x with symbolic exponents, took simplify 20
+        # seconds, more than the budget of the cases, which were then missing)
+        if not residual.has(Derivative) and proved_identically_zero(residual, _QUICK_PROOF_SECONDS):
+            return True
+        # and with the symbols positive, as the residual of the derivatives substituted is (the
+        # bug: y = (C1 + exp(3*x/2)/3)**2*exp(-x), the Bernoulli solution of y' + y = sqrt(y)*exp(x)
+        # where C1 + exp(3*x/2)/3 > 0, was not proved, sqrt((C1 + exp(3*x/2)/3)**2*exp(-x)) left as
+        # it is, and solve_ode returned no solution)
+        if not residual.has(Derivative) and proved_identically_zero(posify(residual)[0], _QUICK_PROOF_SECONDS):
+            return True
         substituted = besselsimp(residual)
         simplified = simplify(substituted.rewrite(Exp))
         s = expand(simplified, force=True) if simplified != 0 else _ZERO

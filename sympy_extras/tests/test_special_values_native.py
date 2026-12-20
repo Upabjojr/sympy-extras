@@ -337,3 +337,59 @@ def test_branches_at_the_points_of_the_cases_are_pruned() -> None:
     # a condition which also excludes another number is kept, the branch at a root dropped
     other = (Lt(r, roots[0]) | Gt(r, roots[0])) & (Lt(r, 5) | Gt(r, 5))
     assert _pruned_branches([(unevaluated, Eq(r, roots[1])), (1/r, other)], cases) == [(1/r, other)]
+
+
+def test_zeros_where_the_coefficient_of_the_solved_parameter_vanishes() -> None:
+    # the bug: the zeros of b**2 - 4*a*c were a = b**2/(4*c) only, without
+    # the line b = c = 0, which the solution for a misses
+    points = special_points(1/(b**2 - 4*a*c), [a, b, c])
+    assert {b: Integer(0), c: Integer(0)} in points
+    assert {a: b**2/(4*c)} in points
+
+
+def test_the_base_of_a_root_is_factored() -> None:
+    # the bug: sqrt(b**2 - 4*k**2), a part whose zeros are candidates (the
+    # Wronskian of a general solution), gave no zeros: its base was not
+    # factored into b - 2*k, b + 2*k
+    value = with_special_values(b + k, [b, k], None, _two, degenerate=lambda e: [sqrt(b**2 - 4*k**2)])
+    assert isinstance(value, Piecewise)
+    assert value.args[0].cond == Eq(b, -2*k) | Eq(b, 2*k)
+
+
+def test_a_solved_parameter_whose_denominator_may_vanish_is_real() -> None:
+    # the bug: a = (1 - 2*k)/(k - 1), the zero of a*k - a + 2*k - 1, was
+    # not known real (k - 1 may vanish) and was dropped
+    assert {a: (1 - 2*k)/(k - 1)} in special_points(1/(k*(a*k - a + 2*k - 1)), [a, k])
+    # and the denominator vanishes there once cancelled, not expanded
+    assert undefined_at(x/(a*k - a + 2*k - 1), {a: (1 - 2*k)/(k - 1)})
+
+
+def test_a_quadratic_whose_discriminant_is_a_square_splits() -> None:
+    # the bug: b**2 - 12*k**2, irreducible over the rationals, gave no
+    # zeros; they are b = 2*sqrt(3)*k and b = -2*sqrt(3)*k
+    points = special_points(1/(b**2 - 12*k**2), [b, k])
+    assert {b: 2*sqrt(3)*k} in points and {b: -2*sqrt(3)*k} in points
+    # a**2 + b**2 - 1 still gives none: no square discriminant
+    assert special_points(1/(a**2 + b**2 - 1), [a, b]) == []
+
+
+def test_cases_with_one_value_are_joined_as_points() -> None:
+    def at(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return piecewise((x, Eq(k, Rational(-1, 2)) | Eq(k, Rational(1, 2))), (x**2, true))
+    value = with_special_values(1/(4*b + 4*k**2 + 3), [b, k], None, at)
+    # the bug: the two points b = -1, k = -1/2 and b = -1, k = 1/2 with one
+    # value were joined by piecewise in conjunctive form, Eq(b, -1) &
+    # (Eq(b, -1) | Eq(k, -1/2)) & ..., which is no disjunction of points
+    assert isinstance(value, Piecewise)
+    first = value.args[0].cond
+    assert first == (Eq(b, -1) & Eq(k, Rational(-1, 2))) | (Eq(b, -1) & Eq(k, Rational(1, 2)))
+
+
+def test_undefined_at_an_irrational_point() -> None:
+    n = Symbol('n')
+    # the bug: (-1/2 + sqrt(21)/2)**2 + sqrt(21)/2 - 11/2 is zero but not
+    # until expanded, and the denominators were expanded at symbolic
+    # values only: the resonance n = -1/2 + sqrt(21)/2 of an Euler equation
+    # had no case
+    assert undefined_at(x**2/(n**2 + n - 5), {n: -Rational(1, 2) + sqrt(21)/2})
+    assert not undefined_at(x**2/(n**2 + n - 4), {n: -Rational(1, 2) + sqrt(21)/2})

@@ -194,7 +194,9 @@ def test_unproved_correct_solutions_are_not_rejected() -> None:
     assert check_ode_solution(kummer, Eq(y, x*hyper((a + 1,), (2,), x)), y) is None
     assert check_ode_solution(kummer, Eq(y, x*hyper((a + 2,), (2,), x)), y) is False
     bessel = sqrt(x)*x**(-a/2)*besselj(a/2 - Rational(1, 2), sqrt(b)*x)
-    assert check_ode_solution(x*y.diff(x, 2) + a*y.diff(x) + b*x*y, Eq(y, bessel), y) is None
+    # (proved since the residual is first tried by the normal forms with its
+    # symbols positive)
+    assert check_ode_solution(x*y.diff(x, 2) + a*y.diff(x) + b*x*y, Eq(y, bessel), y) is True
     # without the numerical checks a wrong solution is not proved wrong
     assert check_ode_solution(y.diff(x) - y, Eq(y, Symbol('C1')*exp(2*x)), y) is False
     with configure(numerical_checks=False):

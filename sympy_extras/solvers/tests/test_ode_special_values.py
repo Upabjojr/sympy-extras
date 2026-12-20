@@ -4,7 +4,7 @@ substitution into the equation at its point, and the solution there must
 be general (its Jacobian with respect to the constants not zero)."""
 from __future__ import annotations
 
-from sympy import Eq, Function, Integer, Or, Piecewise, Rational, exp, simplify, sin, symbols
+from sympy import Derivative, Eq, Function, Integer, Or, Piecewise, Rational, exp, simplify, sin, sqrt, symbols
 from sympy.core.basic import Basic
 from sympy.core.expr import Expr
 from sympy.core.symbol import Symbol
@@ -18,7 +18,7 @@ from sympy_extras.solvers.second_order_sympy import dsolve_second_order
 from sympy_extras.solvers.ode_sympy import solve_ode
 from sympy_extras.solvers._special_values_sympy import solution_jacobian
 
-x, k, a, b = symbols('x k a b')
+x, k, a, b, c = symbols('x k a b c')
 C1, C2 = symbols('C1 C2')
 y = Function('y')(x)
 
@@ -203,3 +203,117 @@ def test_linear_equation_whose_solution_at_the_point_is_implicit() -> None:
     solution = dsolve_first_order(equation, y)
     assert isinstance(solution, Eq)
     _check_solution(equation, [solution], [{k: Integer(0)}])
+
+
+def _check_points_among(equation: Expr, solutions: list[Eq], points: list[Point]) -> None:
+    """The only solution has a case for each of the ``points`` (and maybe
+    others), each case a general solution of the equation at its point."""
+    assert len(solutions) == 1 and solutions[0].lhs == y
+    cases = _cases(as_expr(solutions[0].rhs))
+    listed = [point for _, point in cases if point]
+    for point in points:
+        assert point in listed, (point, listed)
+    for value, point in cases:
+        at = as_expr(equation.xreplace(point))
+        constants = sorted_symbols(free_symbols(value) - free_symbols(at))
+        assert len(constants) == max(d.derivative_count for d in at.atoms(Derivative))
+        assert _solves(at, value) or _solves_at_samples(at, value), (value, point)
+        assert _general(value, constants), (value, point)
+
+
+def _solves_at_samples(equation: Expr, solution: Expr) -> bool:
+    """The residual of ``y = solution`` negligible (to 30 digits, beside
+    its terms) at two sample points of ``x``, the constants and the
+    parameters (simplify does not reduce powers of ``x`` with symbolic
+    exponents)."""
+    residual = as_expr(equation.subs(y, solution).doit())
+    others = sorted_symbols(free_symbols(residual) - {x})
+    for shift in (0, 1):
+        values: dict[Basic | complex, Expr | complex] = {s: Rational(3 + 2*i + shift, 7 + i) for i, s in enumerate(others)}
+        values[x] = Rational(13 + shift, 5)
+        at = as_expr(residual.subs(values))
+        size = max([abs(as_expr(t.subs(values)).evalf(40)) for t in residual.expand().args] + [Integer(1)])
+        if not abs(at.evalf(40)) < size*Rational(1, 10**30):
+            return False
+    return True
+
+
+def test_double_root_where_the_coefficient_of_the_solved_parameter_vanishes() -> None:
+    equation = as_expr(a*y.diff(x, 2) + b*y.diff(x) + c*y)
+    # the bug: the discriminant b**2 - 4*a*c gave the case a = b**2/(4*c)
+    # only; at b = c = 0 the generic C1*exp(r1*x) + C2*exp(r2*x) is
+    # C1 + C2, one constant, where the solution of a*y'' = 0 is C1 + C2*x
+    _check_points_among(equation, solve_ode(equation, y), [{b: Integer(0), c: Integer(0)}])
+
+
+def test_double_root_under_a_root_of_a_reducible_discriminant() -> None:
+    equation = as_expr(y.diff(x, 2) + b*y.diff(x) + k**2*y - exp(x/2))
+    # the bug: the Wronskian sqrt(b**2 - 4*k**2) was not factored under
+    # its root, and the double roots at b = 2*k and b = -2*k got no case
+    # (the generic solution there has one constant)
+    _check_points_among(equation, solve_ode(equation, y), [{b: 2*k}, {b: -2*k}])
+
+
+def test_resonance_found_within_the_budget_of_the_cases() -> None:
+    equation = as_expr(a*y.diff(x, 2) + 2*y.diff(x) + k*y - exp(x/2))
+    # the bug: the particular solution 4*exp(x/2)/(a + 4*k + 4) is undefined
+    # at a = -4*k - 4, whose equation took variation of parameters and
+    # simplifications longer than the budget of the cases: no case; the
+    # constant coefficients now take undetermined coefficients
+    _check_points_among(equation, solve_ode(equation, y), [{a: -4*k - 4}])
+
+
+def test_double_root_on_a_quadratic_split_over_a_real_field() -> None:
+    equation = as_expr(3*y.diff(x, 2) + b*y.diff(x) + k**2*y - x**3 + 3)
+    # the bug: the discriminant b**2 - 12*k**2 is irreducible over the
+    # rationals, and the double roots at b = 2*sqrt(3)*k, b = -2*sqrt(3)*k
+    # got no case
+    _check_points_among(equation, solve_ode(equation, y), [{b: 2*sqrt(3)*k}, {b: -2*sqrt(3)*k}])
+
+
+def test_euler_double_root_at_irrational_values() -> None:
+    equation = as_expr(a*x**2*y.diff(x, 2) - x*y.diff(x) - 2*y - x**Rational(3, 2))
+    # the bug: the indicial roots coincide at a = -5 + 2*sqrt(6) and a = -5
+    # - 2*sqrt(6); the equation there (irrational coefficients) took
+    # variation of parameters and its check longer than the budget: no case
+    points = [{a: -5 + 2*sqrt(6)}, {a: -5 - 2*sqrt(6)}, {a: Rational(14, 3)}]
+    _check_points_among(equation, solve_ode(equation, y), points)
+
+
+def test_euler_resonance_at_a_rational_function_of_a_parameter() -> None:
+    equation = as_expr(a*x**2*y.diff(x, 2) + 2*k*x*y.diff(x) - k*y - x**k)
+    # the bug: the particular solution x**k/(k*(a*k - a + 2*k - 1)) is
+    # undefined at a = (1 - 2*k)/(k - 1), which was not known real (k - 1
+    # may vanish) and whose denominator expand did not find zero: no case
+    _check_points_among(equation, solve_ode(equation, y), [{a: (1 - 2*k)/(k - 1)}, {k: Integer(0)}])
+
+
+def test_euler_resonances_with_three_parameters() -> None:
+    n = symbols('n')
+    equation = as_expr(a*x**2*y.diff(x, 2) + b*x*y.diff(x) - n*(n + 1)*y - x**2)
+    # the bug: x**2/(2*a + 2*b - n**2 - n) had no case at a = -b + n**2/2 +
+    # n/2: the check of the solution there by simplify took 20 seconds
+    _check_points_among(equation, solve_ode(equation, y), [{a: -b + n**2/2 + n/2}])
+    equation = as_expr(a*x**2*y.diff(x, 2) + x*(1 - 2*k)*y.diff(x) + y - 1/sqrt(x))
+    # (the right-hand side -3/(4*k*sqrt(x) + 2*sqrt(x)) of the equation at the
+    # point is now read as a power of x)
+    _check_points_among(equation, solve_ode(equation, y), [{a: -4*k/3 - Rational(2, 3)}])
+
+
+def test_triple_root_of_a_fourth_order_equation_within_the_budget() -> None:
+    equation = as_expr(y.diff(x, 4) + (k - 3)*y.diff(x, 3) + (3 - 3*k)*y.diff(x, 2) + (3*k - 1)*y.diff(x)
+                       - k*y - sin(x))
+    # the bug: the equation at k = -1 (the root -k is the triple root 1 of
+    # the others, a fourth power) took variation of parameters the whole
+    # budget of the cases: no case, the generic solution lost a constant
+    _check_points_among(equation, solve_ode(equation, y), [{k: Integer(-1)}])
+
+
+def test_euler_resonance_at_irrational_values() -> None:
+    n = symbols('n')
+    equation = as_expr(-x**2*y.diff(x, 2)/2 + 3*x*y.diff(x) - n*(n + 1)*y - x**2)
+    # the bug: -x**2/(n**2 + n - 5) was not seen undefined at n = -1/2 +
+    # sqrt(21)/2 and n = -1/2 - sqrt(21)/2 (the denominator not expanded at
+    # irrational values): only the double roots had cases
+    points = [{n: -Rational(1, 2) + sqrt(21)/2}, {n: -Rational(1, 2) - sqrt(21)/2}]
+    _check_points_among(equation, solve_ode(equation, y), points)
