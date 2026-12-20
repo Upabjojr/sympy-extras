@@ -11,6 +11,7 @@ import sympy
 
 from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr, ExprLike
+from sympy_extras.sets.fancysets import Complexes
 from sympy_extras.sets.sets import Reals, Set
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.functions import exp, sqrt
@@ -226,3 +227,25 @@ def test_cancelling_unknown_and_partial_systems() -> None:
     assert set(partial.solutions()) == {(Integer(-2), Integer(2)), (Integer(2), Integer(2))} and not partial.complete()
     assert format_steps(partial, depth=0).endswith('(not all)')
     assert system_steps_in([(x + y, 3), (x - y, 1)], [x, y]).complete()
+
+
+def test_real_solutions_with_restricted_isolations() -> None:
+    # x = +-sqrt(1 - y**2) is a solution over the reals only where it is real: substituted, y = 2 gives no real solution
+    x, y = Symbol('x'), Symbol('y')
+    assert manual_system_in([(x**2 + y**2, 1), (y, 2)], [x, y], Reals) == ()
+    assert manual_system_in([(x**2, y), (y, 4)], [x, y], Reals) == ((-2, 4), (2, 4))
+
+
+def test_coefficient_vanishing_with_another_unknown() -> None:
+    # x*y = 0 solved for x is x = 0 only where y != 0: the alternatives which began so lost (4, 0)
+    x, y = Symbol('x'), Symbol('y')
+    for domain in (Reals, Complexes):
+        steps = system_steps_in([(x*y, 0), (x + y, 4)], [x, y], domain, branch=True)
+        ways = steps.substeps() if isinstance(steps, AlternativeRule) else (steps,)
+        assert len(ways) > 1
+        for way in ways:
+            assert isinstance(way, SystemStep) and set(way.solutions()) == {(4, 0), (0, 4)}, format_steps(way)
+    # x*y = y is x = 1 or y = 0
+    steps = system_steps_in([(x*y, y), (x + y, 3)], [x, y], Complexes, branch=True)
+    for way in (steps.substeps() if isinstance(steps, AlternativeRule) else (steps,)):
+        assert isinstance(way, SystemStep) and set(way.solutions()) == {(3, 0), (1, 2)}, format_steps(way)

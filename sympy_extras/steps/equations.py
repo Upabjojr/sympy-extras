@@ -84,7 +84,12 @@ real.
 ``solutions()`` gives the set of the solutions of a step in the domain,
 assembled from its substeps. With symbols other than the unknown the solution is
 the generic one (a coefficient by which a side is divided is taken to be
-nonzero).
+nonzero). Over the reals the parameters are real: a solution which is
+not real for some of their values (``sqrt(a)`` for $x^2 = a$) is one
+only where it is real (an ``Intersection`` with ``Reals``), and a
+candidate whose check depends on them (``1/2 + sqrt(4*a + 1)/2`` for
+$\sqrt{x + a} = x$) is one only where it satisfies the equation (a
+``ConditionSet``).
 
 Examples
 ========
@@ -123,7 +128,7 @@ References
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, ClassVar, Generator, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
@@ -131,16 +136,20 @@ from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
+from sympy_extras.core.logic import Boolean, and_, true
 from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, pi, zoo
 from sympy_extras.core.power import Pow, pow, sqrt
+from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import acos, asin, atan, cos, exp, log, sin
-from sympy_extras.functions.elementary.complexes import Abs
+from sympy_extras.functions.elementary.complexes import Abs, abs_, sign
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.functions.elementary.trigonometric import Cos, Sin, Tan
 from sympy_extras.sets.fancysets import Complexes, Integers, image_set
-from sympy_extras.sets.sets import EmptySet, FiniteSet, Reals, Set, finite_set, union
+from sympy_extras.sets.conditionset import ConditionSet, condition_set
+from sympy_extras.sets.sets import (Contains, EmptySet, FiniteSet, Intersection, Reals, Set, Union, finite_set, intersection,
+                                    union)
 
 from .core import AlternativeStep, Context, Step, StepSolver, atomic
 
@@ -185,12 +194,15 @@ class EquationStep(Step):
 
 @dataclass(frozen=True)
 class SolvedRule(EquationStep):
-    """``variable = value``."""
+    """``variable = value``; over the reals with a ``value`` which is
+    not real for some real values of the parameters (``sqrt(a)``),
+    ``real`` says that it is a solution only where it is real."""
 
     value: Expr
+    real: bool = False
 
     def solutions(self) -> Set:
-        return finite_set(self.value)
+        return intersection(finite_set(self.value), Reals) if self.real else finite_set(self.value)
 
 
 @dataclass(frozen=True)
@@ -285,12 +297,14 @@ class QuadraticFormulaRule(EquationStep):
     domain: Set
 
     def solutions(self) -> Set:
-        if self.domain is Reals and self.discriminant.is_negative is True:
+        if self.domain is Reals and _with_real_parameters(self.discriminant).is_negative is True:
             return EmptySet
         if self.discriminant == 0:
-            return finite_set(-self.b/(2*self.a))
+            return _in_domain([-self.b/(2*self.a)], self.domain, self.variable)
         root = sqrt(self.discriminant)
-        return finite_set((-self.b - root)/(2*self.a), (-self.b + root)/(2*self.a))
+        # over the reals a discriminant which is negative for some values of the parameters gives roots which
+        # are solutions only where they are real ({-sqrt(a), sqrt(a)} for x**2 = a at a = -1 before)
+        return _in_domain([(-self.b - root)/(2*self.a), (-self.b + root)/(2*self.a)], self.domain, self.variable)
 
 
 @dataclass(frozen=True)
@@ -331,16 +345,14 @@ class _Checked(EquationStep):
     substep: EquationStep
     rejected: tuple[Expr, ...]
     unverified: tuple[Expr, ...]
+    #: the equation is solved over the reals (an unverified candidate must make both sides real)
+    real: bool = field(default=False, kw_only=True)
 
     def substeps(self) -> tuple[Step, ...]:
         return (self.substep,)
 
     def solutions(self) -> Set:
-        found = self.substep.solutions()
-        if not isinstance(found, FiniteSet):
-            return found
-        kept = [e for e in found.args if isinstance(e, Expr) and e not in self.rejected]
-        return finite_set(*kept) if kept else EmptySet
+        return _kept(self, self.substep.solutions(), self.rejected, self.unverified, self.real)
 
 
 @dataclass(frozen=True)
@@ -372,6 +384,7 @@ class AbsoluteValueRule(EquationStep):
     rejected: tuple[Expr, ...]
     unverified: tuple[Expr, ...]
     partial: bool
+    real: bool = False
 
     def substeps(self) -> tuple[Step, ...]:
         return self.cases
@@ -380,21 +393,114 @@ class AbsoluteValueRule(EquationStep):
         return not self.partial and all(case.complete() for case in self.cases)
 
     def solutions(self) -> Set:
-        found = union(*[case.solutions() for case in self.cases])
-        if not isinstance(found, FiniteSet):
-            return found
-        kept = [e for e in found.args if isinstance(e, Expr) and e not in self.rejected]
-        return finite_set(*kept) if kept else EmptySet
+        return _kept(self, union(*[case.solutions() for case in self.cases]), self.rejected, self.unverified, self.real)
 
 
-def _families(found: Set, parameter: Symbol) -> Set:
+#: a candidate solution: the value, whether it is one only where it is real (over the reals, with parameters), and
+#: the condition on the unknown under which it is one (``true`` when there is none)
+_Candidate = tuple[Expr, bool, Boolean]
+
+
+def _with_real_parameters(e: Expr) -> Expr:
+    """``e`` with its symbols real and nonzero: over the reals the
+    parameters are real, and the solution is the generic one."""
+    rule: dict[Basic, Basic] = {s: Symbol(s.name, real=True, nonzero=True) for s in e.free_symbols
+                                if isinstance(s, Symbol) and s.is_real is not True}
+    return e.xreplace(rule) if rule else e
+
+
+def _in_domain(values: Sequence[Expr], domain: Set, x: Symbol) -> Set:
+    """The values as solutions: over the reals a value which is not
+    real for some real values of the parameters is one only where it is
+    real (an intersection with the reals), and one which is real for none
+    is dropped."""
+    return _assembled([(v, domain is Reals and _with_real_parameters(v).is_real is not True, true) for v in values
+                       if domain is not Reals or _with_real_parameters(v).is_real is not False], x)
+
+
+def _assembled(candidates: Sequence[_Candidate], x: Symbol) -> Set:
+    """The set of the candidates (see :func:`_candidates_of`)."""
+    groups: list[tuple[bool, Boolean, list[Expr]]] = []
+    for value, real, condition in candidates:
+        for group in groups:
+            if group[0] == real and group[1] == condition:
+                if value not in group[2]:
+                    group[2].append(value)
+                break
+        else:
+            groups.append((real, condition, [value]))
+    parts: list[Set] = []
+    for real, condition, values in groups:
+        part = finite_set(*values)
+        if real:
+            part = intersection(part, Reals)
+        if condition is not true:
+            part = condition_set(x, condition, part)
+        parts.append(part)
+    return union(*parts) if parts else EmptySet
+
+
+def _candidates_of(found: Set) -> Optional[list[_Candidate]]:
+    """The values of a finite set of solutions with their restrictions
+    (see ``_Candidate``); ``None`` for a set of another kind."""
+    if found is EmptySet:
+        return []
+    if isinstance(found, FiniteSet):
+        return [(e, False, true) for e in found.args if isinstance(e, Expr)]
+    if isinstance(found, Intersection) and len(found.sets) == 2 and Reals in found.sets:
+        finite = [part for part in found.sets if part is not Reals][0]
+        if isinstance(finite, FiniteSet):
+            return [(e, True, true) for e in finite.args if isinstance(e, Expr)]
+        return None
+    if isinstance(found, ConditionSet) and isinstance(found.sym, Symbol):
+        inner = _candidates_of(found.base_set)
+        if inner is None:
+            return None
+        return [(value, real, and_(condition, found.condition)) for value, real, condition in inner]
+    if isinstance(found, Union):
+        listed: list[_Candidate] = []
+        for part in found.sets:
+            values = _candidates_of(part)
+            if values is None:
+                return None
+            listed.extend(values)
+        return listed
+    return None
+
+
+def _kept(step: EquationStep, found: Set, rejected: tuple[Expr, ...], unverified: tuple[Expr, ...], real: bool) -> Set:
+    """The candidates of a step which checks them: the rejected ones
+    dropped, and those whose check was not decided (with parameters) kept
+    only where they satisfy the equation (a ``ConditionSet``)."""
+    candidates = _candidates_of(found)
+    if candidates is None:
+        return found
+    # sqrt(x + a) = x: x = 1/2 - sqrt(4*a + 1)/2 is a solution only for -1/4 <= a <= 0 (kept unconditionally before)
+    holds: Boolean = Eq(step.lhs, step.rhs)
+    if real:
+        # over the reals the sides must be real too (sqrt(x - a) = sqrt(2*x - b) at x = b - a when b < 2*a)
+        for side in (step.lhs, step.rhs):
+            if _with_real_parameters(side.xreplace({step.variable: Symbol(step.variable.name, real=True)})).is_real is not True:
+                holds = and_(holds, Contains(side, Reals))
+    return _assembled([(e, r, c if e not in unverified else and_(c, holds)) for e, r, c in candidates if e not in rejected],
+                      step.variable)
+
+
+def _families(found: Set, parameter: Symbol, x: Symbol) -> Set:
     """The images of the integers by the expressions of a finite set,
-    which depend on ``parameter``."""
-    if not isinstance(found, FiniteSet):
-        if found is EmptySet:
-            return found
+    which depend on ``parameter`` (over the reals restricted to the real
+    numbers when they are not real for every value of the parameters)."""
+    candidates = _candidates_of(found)
+    if candidates is None:
         raise ValueError('the solutions %s of a periodic case are not expressions in %s' % (found, parameter))
-    families: list[Set] = [image_set(Tuple(parameter), expression, Integers) for expression in found.args]
+    families: list[Set] = []
+    for expression, real, condition in candidates:
+        family = image_set(Tuple(parameter), expression, Integers)
+        if real:
+            family = intersection(family, Reals)
+        if condition is not true:
+            family = intersection(family, condition_set(x, condition, Reals if real else Complexes))
+        families.append(family)
     return union(*families) if families else EmptySet
 
 
@@ -409,7 +515,7 @@ class _OneFamily(_OneStep):
 
     def solutions(self) -> Set:
         found = self.substep.solutions()
-        return found if self.parameter is None else _families(found, self.parameter)
+        return found if self.parameter is None else _families(found, self.parameter, self.variable)
 
 
 @dataclass(frozen=True)
@@ -481,7 +587,7 @@ class PeriodicRule(EquationStep):
         return self.cases
 
     def solutions(self) -> Set:
-        families = [_families(case.solutions(), self.parameter) for case in self.cases]
+        families = [_families(case.solutions(), self.parameter, self.variable) for case in self.cases]
         return union(*families) if families else EmptySet
 
 
@@ -624,6 +730,17 @@ def _radicals(e: Expr, x: Symbol) -> list[Expr]:
     return [node for node in e.atoms(Pow) if isinstance(node, Pow) and node.exp == Rational(1, 2) and node.base.has(x)]
 
 
+def _nonzero(e: Expr) -> bool:
+    """Whether the number ``e`` is not zero by its value (with the
+    numerical checks of the settings: no rounding error decides it)."""
+    from sympy_extras.settings import settings
+    if not settings.numerical_checks or e.free_symbols:
+        return False
+    from sympy_extras._numeric import reliable_complex
+    value = reliable_complex(e, 30)
+    return value is not None and abs(value) > 1e-12
+
+
 def _satisfies(problem: EquationProblem, value: Expr) -> Optional[bool]:
     """Whether ``value`` is a solution, when that is decided exactly."""
     x = problem.variable
@@ -631,27 +748,38 @@ def _satisfies(problem: EquationProblem, value: Expr) -> Optional[bool]:
     if left.is_finite is False or right.is_finite is False or left.has(nan, zoo) or right.has(nan, zoo):
         # a pole of one of the sides: not a solution
         return False
-    if problem.domain is Reals and (left.is_real is False or right.is_real is False):
-        # a side is not a real number there (the logarithm of a negative number): not a solution over the reals,
-        # even when the two complex values are equal
-        return False
+    sides_real: Optional[bool] = True
+    if problem.domain is Reals:
+        left_real, right_real = _with_real_parameters(left).is_real, _with_real_parameters(right).is_real
+        if left_real is False or right_real is False:
+            # a side is not a real number there (the logarithm of a negative number): not a solution over the reals,
+            # even when the two complex values are equal
+            return False
+        if left_real is None or right_real is None:
+            # (sqrt(x - a) = sqrt(2*x - b) at x = b - a: equal sides, real only where b >= 2*a; accepted before)
+            sides_real = None
     try:
         difference = _normal(left - right)
     except ZeroDivisionError:
         return False
     if difference == 0 or difference.is_zero is True:
-        return True
+        return sides_real
     if difference.is_zero is False or (difference.is_number and difference.is_real is False):
         return False
     if difference.is_positive is True or difference.is_negative is True:
         return False
     if difference.free_symbols:
         return None
+    if _nonzero(difference):
+        # a difference whose value is far from zero is not a hidden zero (before the exact test, which can take
+        # minutes on the radicals of Cardano's formula)
+        return False
     from sympy_extras.simplify.structure import is_zero
     try:
-        return is_zero(difference)
+        verdict = is_zero(difference)
     except (ValueError, NotImplementedError, TypeError):
         return None
+    return None if verdict is True and sides_real is None else verdict
 
 
 # ---------------------------------------------------------------------
@@ -667,9 +795,14 @@ def _trivial(problem: EquationProblem) -> Optional[EquationStep]:
 
 
 def _solved(problem: EquationProblem) -> Optional[EquationStep]:
-    if problem.domain is Reals and problem.rhs.is_real is False:
-        # x = I: not a real number
-        return ContradictionRule(problem.lhs, problem.rhs, problem.variable)
+    if problem.domain is Reals:
+        real = _with_real_parameters(problem.rhs).is_real
+        if real is False:
+            # x = I: not a real number
+            return ContradictionRule(problem.lhs, problem.rhs, problem.variable)
+        if real is None:
+            # x = sqrt(a): a solution where a >= 0 only
+            return SolvedRule(problem.lhs, problem.rhs, problem.variable, problem.rhs, True)
     return SolvedRule(problem.lhs, problem.rhs, problem.variable, problem.rhs)
 
 
@@ -738,12 +871,12 @@ def _zero_product(problem: EquationProblem, context: Context) -> _Run:
     x = problem.variable
     if problem.rhs != 0:
         return None
-    from sympy_extras.polys.polyerrors import PolynomialError
+    from sympy_extras.polys.polyerrors import BasePolynomialError
     from sympy_extras.polys.polytools import factor_list
     symbols = sorted((s for s in problem.lhs.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
     try:
         constant, listed = factor_list(problem.lhs, x, *symbols)
-    except (PolynomialError, NotImplementedError, ValueError):
+    except (BasePolynomialError, NotImplementedError, ValueError):
         return None
     factors = [factor for factor, _ in listed if factor.has(x)]
     outside = mul(constant, *[pow(factor, multiplicity) for factor, multiplicity in listed if not factor.has(x)])
@@ -798,8 +931,15 @@ def _root(problem: EquationProblem, context: Context) -> _Run:
             if root not in roots:
                 roots.append(root)
     elif n % 2 == 1:
-        roots = [pow(value, Rational(1, n)) if value.is_negative is not True else -pow(-value, Rational(1, n))]
-    elif value.is_negative is True:
+        real = _with_real_parameters(value)
+        if real.is_nonnegative is True:
+            roots = [pow(value, Rational(1, n))]
+        elif real.is_negative is True:
+            roots = [-pow(-value, Rational(1, n))]
+        else:
+            # the real root whatever the sign: a**(1/3) is not real for a < 0 (x**3 = a gave {a**(1/3)} before)
+            roots = [mul(sign(value), pow(abs_(value), Rational(1, n)))]
+    elif _with_real_parameters(value).is_negative is True:
         roots = []
     else:
         principal = pow(value, Rational(1, n))
@@ -810,24 +950,47 @@ def _root(problem: EquationProblem, context: Context) -> _Run:
     return RootRule(lhs, value, x, base, n, value, tuple(cases))
 
 
-def _checked(problem: EquationProblem, substep: EquationStep) -> tuple[tuple[Expr, ...], tuple[Expr, ...]]:
-    """``(rejected, unverified)`` among the solutions of the substep."""
+def _checked(problem: EquationProblem, substep: EquationStep, enough: Optional[Expr] = None
+             ) -> tuple[tuple[Expr, ...], tuple[Expr, ...]]:
+    """``(rejected, unverified)`` among the solutions of the substep.
+    ``enough`` is an expression whose value is not zero at a solution of
+    the substep only if it is one of the problem (the denominators of a
+    step which cleared them): it decides the candidates which are
+    numbers that the exact test does not decide."""
     if substep.contains_dont_know():
         return (), ()
-    found = substep.solutions()
-    if not isinstance(found, FiniteSet):
+    candidates = _candidates_of(substep.solutions())
+    if candidates is None:
         return (), ()
     rejected: list[Expr] = []
     unverified: list[Expr] = []
-    for candidate in found.args:
-        if not isinstance(candidate, Expr):
-            continue
-        verdict = _satisfies(problem, candidate)
+    for candidate, _, _ in candidates:
+        verdict: Optional[bool]
+        if enough is not None and not candidate.free_symbols \
+                and _nonzero(_normal(enough.subs(problem.variable, candidate))) and _real_sides(problem, candidate):
+            # (the roots IndexedRoot(...) of the cubic of a rational equation were kept unchecked, and the exact
+            # test of the roots of Cardano's formula took minutes)
+            verdict = True
+        else:
+            verdict = _satisfies(problem, candidate)
         if verdict is False:
             rejected.append(candidate)
         elif verdict is None:
             unverified.append(candidate)
     return tuple(rejected), tuple(unverified)
+
+
+def _real_sides(problem: EquationProblem, value: Expr) -> bool:
+    """Whether both sides are finite numbers at ``value``, real over the
+    reals."""
+    x = problem.variable
+    for side in (problem.lhs, problem.rhs):
+        at = side.subs(x, value)
+        if at.is_finite is not True or at.has(nan, zoo):
+            return False
+        if problem.domain is Reals and _with_real_parameters(at).is_real is not True:
+            return False
+    return True
 
 
 def _clear_denominators(problem: EquationProblem, context: Context) -> _Run:
@@ -842,8 +1005,10 @@ def _clear_denominators(problem: EquationProblem, context: Context) -> _Run:
         numerator, denominator = quotient.as_numer_denom()
         common = expand(right*numerator)
     substep = yield EquationProblem(expand(_normal(problem.lhs*common)), expand(_normal(problem.rhs*common)), x, problem.domain)
-    rejected, unverified = _checked(problem, substep)
-    return ClearDenominatorsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, common)
+    # where no denominator vanishes the two equations are the same
+    rejected, unverified = _checked(problem, substep, mul(problem.lhs.as_numer_denom()[1], problem.rhs.as_numer_denom()[1], common))
+    return ClearDenominatorsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, common,
+                                 real=problem.domain is Reals)
 
 
 def _isolate_radical(problem: EquationProblem, context: Context) -> _Run:
@@ -868,8 +1033,9 @@ def _square(problem: EquationProblem, context: Context) -> _Run:
     if not (isinstance(rest, Pow) and rest.exp == Rational(1, 2)) or coefficient == 0:
         return None
     substep = yield EquationProblem(expand(coefficient**2*rest.base), expand(problem.rhs**2), x, problem.domain)
-    rejected, unverified = _checked(problem, substep)
-    return SquareBothSidesRule(problem.lhs, problem.rhs, x, substep, rejected, unverified)
+    # a solution of the squares is one of lhs = rhs or of lhs = -rhs: of the first where lhs + rhs is not zero
+    rejected, unverified = _checked(problem, substep, problem.lhs + problem.rhs)
+    return SquareBothSidesRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
 
 
 def _absolute_values(e: Expr, x: Symbol) -> list[Expr]:
@@ -915,19 +1081,17 @@ def _absolute_value(problem: EquationProblem, context: Context) -> _Run:
     for case in cases:
         if case.contains_dont_know():
             continue
-        found = case.solutions()
-        if not isinstance(found, FiniteSet):
+        candidates = _candidates_of(case.solutions())
+        if candidates is None:
             continue
-        for candidate in found.args:
-            if not isinstance(candidate, Expr):
-                continue
+        for candidate, _, _ in candidates:
             verdict = _satisfies(problem, candidate)
             if verdict is False and candidate not in rejected:
                 rejected.append(candidate)
             elif verdict is None and candidate not in unverified:
                 unverified.append(candidate)
     return AbsoluteValueRule(problem.lhs, problem.rhs, x, inner, tuple(cases), tuple(rejected), tuple(unverified),
-                             problem.domain is Complexes and value != 0)
+                             problem.domain is Complexes and value != 0, problem.domain is Reals)
 
 
 def _exponential_parts(e: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
@@ -1005,6 +1169,9 @@ def _exponentiate(problem: EquationProblem, context: Context) -> _Run:
     if problem.domain is Complexes and value.is_real is not True:
         # log(f) = v has the solution f = exp(v) only for -pi < Im(v) <= pi (the principal logarithm)
         return None
+    if problem.domain is Reals and _with_real_parameters(value).is_real is not True:
+        # over the reals log(f) = log(b) has no solution where b < 0 (f = b was solved for every b before)
+        return None
     substep = yield EquationProblem(argument, exp(value), x, problem.domain)
     return ExponentiateRule(problem.lhs, problem.rhs, x, substep)
 
@@ -1016,7 +1183,7 @@ def _equal_arguments(problem: EquationProblem, context: Context) -> _Run:
         return None
     substep = yield EquationProblem(left, right, x, problem.domain)
     rejected, unverified = _checked(problem, substep)
-    return EqualArgumentsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified)
+    return EqualArgumentsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
 
 
 def _combined(e: Expr, x: Symbol) -> Optional[Expr]:
@@ -1047,7 +1214,7 @@ def _combine_logarithms(problem: EquationProblem, context: Context) -> _Run:
         return None
     substep = yield EquationProblem(problem.lhs if left is None else left, problem.rhs if right is None else right, x, problem.domain)
     rejected, unverified = _checked(problem, substep)
-    return CombineLogarithmsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified)
+    return CombineLogarithmsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
 
 
 def _fresh(name: str, problem: EquationProblem, integer: bool = False) -> Symbol:
@@ -1117,13 +1284,13 @@ def _substitution(problem: EquationProblem, context: Context) -> _Run:
         substep = yield EquationProblem(equation, Integer(0), u, problem.domain)
         if substep.contains_dont_know():
             continue
-        found = substep.solutions()
-        if not isinstance(found, FiniteSet) and found is not EmptySet:
+        values = _candidates_of(substep.solutions())
+        if values is None or any(condition is not true for _, _, condition in values):
             continue
         cases: list[EquationStep] = []
-        for value in (found.args if isinstance(found, FiniteSet) else ()):
-            if isinstance(value, Expr):
-                cases.append((yield EquationProblem(expression, value, x, problem.domain)))
+        for value, _, _ in values:
+            # (a value which is a solution only where it is real: its case has solutions only there)
+            cases.append((yield EquationProblem(expression, value, x, problem.domain)))
         return SubstitutionRule(problem.lhs, problem.rhs, x, u, expression, substep, tuple(cases))
     return None
 
@@ -1306,13 +1473,12 @@ def _power_substitution(problem: EquationProblem, context: Context) -> _Run:
     substep = yield EquationProblem(equation, Integer(0), u, problem.domain)
     if substep.contains_dont_know():
         return None
-    found = substep.solutions()
-    if not isinstance(found, FiniteSet) and found is not EmptySet:
+    values = _candidates_of(substep.solutions())
+    if values is None or any(condition is not true for _, _, condition in values):
         return None
     cases: list[EquationStep] = []
-    for value in (found.args if isinstance(found, FiniteSet) else ()):
-        if isinstance(value, Expr):
-            cases.append((yield EquationProblem(pow(x, Integer(k)), value, x, problem.domain)))
+    for value, _, _ in values:
+        cases.append((yield EquationProblem(pow(x, Integer(k)), value, x, problem.domain)))
     return SubstitutionRule(problem.lhs, problem.rhs, x, u, pow(x, Integer(k)), substep, tuple(cases))
 
 

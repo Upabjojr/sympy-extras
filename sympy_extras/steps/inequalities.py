@@ -410,7 +410,7 @@ def _by_value(first: _Located, second: _Located) -> int:
 
 
 def _sign_chart(problem: InequalityProblem, context: Context) -> _Run:
-    from sympy_extras.polys.polyerrors import PolynomialError
+    from sympy_extras.polys.polyerrors import BasePolynomialError
     from sympy_extras.polys.polytools import factor_list
     x = problem.variable
     if problem.rhs != 0:
@@ -422,7 +422,7 @@ def _sign_chart(problem: InequalityProblem, context: Context) -> _Run:
     try:
         top_constant, top = factor_list(numerator, x)
         bottom_constant, bottom = factor_list(denominator, x)
-    except (PolynomialError, NotImplementedError, ValueError):
+    except (BasePolynomialError, NotImplementedError, ValueError):
         return None
     lead = _sign(top_constant)
     other = _sign(bottom_constant)

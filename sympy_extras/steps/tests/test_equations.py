@@ -11,10 +11,11 @@ import sympy
 
 from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr, ExprLike
+from sympy_extras.core.basic import Basic
 from sympy_extras.functions import abs_, cos, exp, log, sin, sqrt, tan
 from sympy_extras.interop import sympy_expr, to_sympy
 from sympy_extras.sets.fancysets import Complexes, Integers
-from sympy_extras.sets.sets import EmptySet, FiniteSet, Reals, Set, finite_set
+from sympy_extras.sets.sets import EmptySet, FiniteSet, Intersection, Reals, Set, Union, finite_set
 from sympy_extras.steps.core import Step, count_steps, format_steps
 from sympy_extras.steps.equations import (AbsoluteValueRule, CardanoRule, PeriodicRule, RealRootsRule, SubstitutionRule,
                                           TakeLogarithmRule, AddToBothSidesRule, AlternativeRule, ClearDenominatorsRule, CompleteSquareRule,
@@ -484,3 +485,69 @@ def test_real_rules_over_the_complex_numbers() -> None:
         # a partial rule is not offered as another derivation beside the complete ones
         ways = solve_steps_in(lhs, rhs, x, branch=True)
         assert ways.complete() and all(way.complete() for way in ways.substeps()), (lhs, rhs)
+
+
+def test_parameters_over_the_reals() -> None:
+    """Over the reals the parameters are real: a solution which is not real for some of their values is one
+    only where it is real, and a candidate whose check depends on them only where it satisfies the equation."""
+    b = Symbol('b')
+
+    def at(lhs: Expr, rhs: Expr, values: dict[Symbol, int]) -> Set:
+        found = manual_solve(lhs, rhs, x)
+        assert found is not None
+        rule: dict[Basic, Basic] = {s: Integer(v) for s, v in values.items()}
+        result = found.subs(rule)
+        assert isinstance(result, Set)
+        return result
+
+    # x**2 = a gave {-sqrt(a), sqrt(a)}: not real for a < 0
+    assert at(x**2, a, {a: 4}) == finite_set(-2, 2) and at(x**2, a, {a: -1}) is EmptySet
+    # x**3 = a gave {a**(1/3)}: the principal root, not real for a < 0
+    assert at(x**3, a, {a: 8}) == finite_set(2) and at(x**3, a, {a: -8}) == finite_set(-2)
+    # a*x**2 + b*x = 1 gave the two roots of the formula, not real where b**2 + 4*a < 0
+    assert at(a*x**2 + b*x, Integer(1), {a: 1, b: 0}) == finite_set(-1, 1)
+    assert at(a*x**2 + b*x, Integer(1), {a: -1, b: 0}) is EmptySet
+    # sqrt(x + a) = x kept both roots of x**2 - x - a = 0: at a = 2 the root -1 gives sqrt(1) = 1 != -1
+    assert at(sqrt(x + a), x, {a: 2}) == finite_set(2) and at(sqrt(x + a), x, {a: -1}) is EmptySet
+    # sqrt(x) = a gave {a**2}: no solution for a < 0
+    assert at(sqrt(x), a, {a: 2}) == finite_set(4) and at(sqrt(x), a, {a: -2}) is EmptySet
+    # sqrt(x - a) = sqrt(2*x - b) gave {b - a}: the two sides are equal there but not real when b < 2*a
+    assert at(sqrt(x - a), sqrt(2*x - b), {a: 1, b: 5}) == finite_set(4)
+    assert at(sqrt(x - a), sqrt(2*x - b), {a: 5, b: 1}) is EmptySet
+    # sin(x) = a gave x = asin(a) + 2*pi*n, ...: not real for a > 1
+    periodic = manual_solve(sin(x), a, x)
+    assert isinstance(periodic, Union) and all(isinstance(part, Intersection) and Reals in part.sets for part in periodic.sets)
+    # log(x) + log(x - a) = log(b) gave the roots of x*(x - a) = b: log(b) is not real for b < 0, it is not solved now
+    assert manual_solve(log(x) + log(x - a), log(b), x) is None
+    # the real parameters of the user are not restricted again, nor a solution real for every real parameter
+    ar = Symbol('a', real=True)
+    assert manual_solve(a*x + 1, 3, x) == finite_set(2/a) and manual_solve(x**2, ar**2, x) == finite_set(-sqrt(ar**2), sqrt(ar**2))
+    assert manual_solve(abs_(x - a), 1, x) == finite_set(a - 1, a + 1)
+    # over the complex numbers nothing changes
+    assert manual_solve_in(x**2, a, x) == finite_set(-sqrt(a), sqrt(a)) and manual_solve_in(sqrt(x), a, x) is not None
+
+
+def test_coefficients_outside_the_ported_domains() -> None:
+    # the logarithms combined give a quadratic with the coefficient exp(1/2): CoercionFailed (EX not ported) escaped
+    lhs = log(4 - x) + log(-4*x - 2)
+    found = manual_solve(lhs, -Rational(1, 2), x)
+    assert isinstance(found, FiniteSet) and len(found.args) == 1
+    [root] = found.args
+    assert isinstance(root, Expr) and abs(complex(sympy.N(sympy_expr(to_sympy(lhs.subs(x, root))), 30)) + 0.5) < 1e-20
+
+
+def test_numbers_checked_by_their_values() -> None:
+    from sympy_extras._timeout import clock
+    from sympy_extras.core import zoo
+    from sympy_extras.settings import settings
+    # the three roots (Cardano's radicals) of the cubic of 1/(x**2 + 1) + 1/(x - 2) = 3 went through the exact zero
+    # test of the structure theorem: 63 seconds; where the denominators are not zero they are solutions
+    lhs = 1/(x**2 + 1) + 1/(x - 2)
+    started = clock()
+    found = manual_solve_in(lhs, 3, x)
+    assert (clock() - started)/settings.time_scale < 10
+    assert isinstance(found, FiniteSet) and len(found.args) == 3
+    for root in found.args:
+        assert isinstance(root, Expr) and abs(complex(sympy.N(sympy_expr(to_sympy(lhs.subs(x, root))), 30)) - 3) < 1e-20
+    # a candidate at which a side is infinite is no solution, whatever the denominators are
+    assert manual_solve_in(-1/(2*(x**2 - 1)), zoo*(3*x - 1), x) is EmptySet

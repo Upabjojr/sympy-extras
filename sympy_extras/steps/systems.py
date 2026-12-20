@@ -74,15 +74,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable, Generator, Optional, Sequence
 
+from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
+from sympy_extras.core.logic import true
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.sets.fancysets import Complexes
 from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Reals, Set
 
 from .core import AlternativeStep, Context, Step, StepSolver, atomic
-from .equations import EquationStep, solve_steps
+from .equations import EquationStep, _candidates_of, solve_steps
 
 __all__ = ['SystemProblem', 'SystemStep', 'SingleEquationRule', 'SubstitutionRule', 'EliminationRule', 'ConsistentRule',
            'InconsistentRule', 'AlternativeRule', 'DontKnowRule', 'InProgressRule', 'system_steps', 'manual_system']
@@ -160,7 +162,11 @@ class SubstitutionRule(SystemStep):
     (``isolation`` is that derivation): each of the ``expressions`` found
     is substituted in the other equations, and ``cases`` are the smaller
     systems, in the ``remaining`` unknowns. ``rejected`` are the
-    solutions so obtained which do not satisfy the system."""
+    solutions so obtained which do not satisfy the system. The equation
+    is solved for generic values of the other unknowns: where a
+    coefficient of it which depends on them vanishes (``y`` in ``x*y =
+    0``) its solutions may be others, and ``exceptional`` are the
+    systems with that coefficient equal to zero added."""
 
     index: int
     variable: Symbol
@@ -169,9 +175,10 @@ class SubstitutionRule(SystemStep):
     remaining: tuple[Symbol, ...]
     cases: tuple[SystemStep, ...]
     rejected: tuple[_Solution, ...]
+    exceptional: tuple[SystemStep, ...] = ()
 
     def substeps(self) -> tuple[Step, ...]:
-        return (self.isolation,) + self.cases
+        return (self.isolation,) + self.cases + self.exceptional
 
     def solutions(self) -> tuple[_Solution, ...]:
         found: list[_Solution] = []
@@ -179,6 +186,10 @@ class SubstitutionRule(SystemStep):
             for partial in case.solutions():
                 solution = _completed(self.variables, self.remaining, partial, self.variable, expression)
                 if solution not in found and solution not in self.rejected:
+                    found.append(solution)
+        for system in self.exceptional:
+            for solution in system.solutions():
+                if solution not in found:
                     found.append(solution)
         return tuple(found)
 
@@ -266,10 +277,34 @@ def _completed(variables: Sequence[Symbol], remaining: Sequence[Symbol], partial
     return tuple(values[v] for v in variables)
 
 
+def _exceptional(equation: _Equation, variable: Symbol, others: Sequence[Symbol]) -> list[Expr]:
+    """The coefficients of the equation in ``variable`` which depend on
+    the ``others`` unknowns and at whose zeros its generic solution may
+    fail: the leading coefficient of a polynomial, every coefficient of a
+    term with the unknown otherwise (``x*y = 0`` is ``x = 0`` only where
+    ``y`` is not zero)."""
+    difference = expand(equation[0] - equation[1])
+    coefficients: list[Expr]
+    if difference.is_polynomial(variable):
+        from sympy_extras.matrices.eigen import _coefficients
+        coefficients = _coefficients(difference, variable)[:1]
+    else:
+        terms = [a for a in difference.args if isinstance(a, Expr)] if isinstance(difference, Add) else [difference]
+        coefficients = [term.as_independent(variable)[0] for term in terms if term.has(variable)]
+    found: list[Expr] = []
+    for coefficient in coefficients:
+        if any(coefficient.has(other) for other in others) and coefficient not in found:
+            found.append(coefficient)
+    return found
+
+
 def _satisfies(equations: Sequence[_Equation], variables: Sequence[Symbol], solution: _Solution, real: bool
                ) -> Optional[bool]:
     """Whether the values satisfy every equation, when that is decided."""
     undecided = False
+    if real and any(value.is_real is False for value in solution):
+        # a value which is not real: no solution over the reals, whatever the sides are (x = I with x**2 + 1 = 0 too)
+        return False
     for lhs, rhs in equations:
         left, right = lhs, rhs
         for symbol, value in zip(variables, solution):
@@ -350,9 +385,16 @@ def _substitution(index: int, variable: Symbol) -> _Rule:
         if isinstance(found, EmptySetClass):
             # the equation has no solution in this unknown whatever the others are
             return InconsistentRule(problem.equations, problem.variables)
-        if not isinstance(found, FiniteSet):
+        candidates = _candidates_of(found)
+        if candidates is None or any(condition is not true for _, _, condition in candidates):
             return None
-        expressions = tuple(e for e in found.args if isinstance(e, Expr))
+        # (over the reals x = sqrt(5 - y**2) is a solution where it is real: the solutions are checked at the end)
+        expressions = tuple(e for e, _, _ in candidates)
+        vanishing = _exceptional(problem.equations[index], variable, [v for v in problem.variables if v != variable])
+        if any(_normal(left - right) in (coefficient, -coefficient) for coefficient in vanishing
+               for left, right in problem.equations):
+            # the system says that a coefficient vanishes: the generic solution says nothing there
+            return None
         remaining = tuple(v for v in problem.variables if v != variable)
         others = [equation for position, equation in enumerate(problem.equations) if position != index]
         cases: list[SystemStep] = []
@@ -363,6 +405,14 @@ def _substitution(index: int, variable: Symbol) -> _Rule:
         if any(case.contains_dont_know() for case in cases):
             return SubstitutionRule(problem.equations, problem.variables, index, variable, isolation, expressions, remaining,
                                     tuple(cases), ())
+        exceptional: list[SystemStep] = []
+        for coefficient in vanishing:
+            # (x*y = 0, x + y = 4 solved for x in the first equation: x = 0 only, (4, 0) was lost)
+            exceptional.append((yield SystemProblem(problem.equations + ((coefficient, Integer(0)),), problem.variables,
+                                                    problem.domain)))
+        if any(case.contains_dont_know() for case in exceptional):
+            return SubstitutionRule(problem.equations, problem.variables, index, variable, isolation, expressions, remaining,
+                                    tuple(cases), (), tuple(exceptional))
         rejected: list[_Solution] = []
         for expression, case in zip(expressions, cases):
             for partial in case.solutions():
@@ -370,7 +420,7 @@ def _substitution(index: int, variable: Symbol) -> _Rule:
                 if _satisfies(problem.equations, problem.variables, solution, problem.domain is Reals) is False and solution not in rejected:
                     rejected.append(solution)
         return SubstitutionRule(problem.equations, problem.variables, index, variable, isolation, expressions, remaining,
-                                tuple(cases), tuple(rejected))
+                                tuple(cases), tuple(rejected), tuple(exceptional))
     rule.__name__ = 'substitution_%d_%s' % (index, variable)
     return rule
 

@@ -5253,6 +5253,35 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `steps.equations` over the reals with **parameters**: solutions which
+  are not real for some real values of the parameters were given as
+  solutions (`x**2 = a` gave `{-sqrt(a), sqrt(a)}` at `a = -1`, `x**3 =
+  a` the principal `a**(1/3)`, `a*x**2 + b*x = 1` the two roots of the
+  formula where `b**2 + 4*a < 0`, `sin(x) = a` the families of `asin(a)`
+  for `a > 1`), and so were the candidates of a squaring whose check
+  depends on them (`sqrt(x + a) = x` kept both roots of `x**2 - x - a`,
+  `-1` at `a = 2`; `sqrt(x) = a` kept `a**2` for `a < 0`; `sqrt(x - a) =
+  sqrt(2*x - b)` kept `b - a` where the sides are not real). They are
+  now an `Intersection` with `Reals` and a `ConditionSet` on the
+  equation; `x**3 = a` is `{sign(a)*Abs(a)**(1/3)}`; `log(f) = log(b)` is
+  not solved where `log(b)` may not be real. `SolvedRule.real` and the
+  keyword `real` of the checked rules record it.
+- `steps.equations`: a sum of logarithms equal to a number whose
+  quadratic has the coefficient `exp(c)` raised `CoercionFailed` (EX not
+  ported), and the numbers among the candidates of a squaring or of
+  cleared denominators are checked by their values first (a candidate
+  whose difference is far from zero is rejected; one at which the
+  denominators, or `lhs + rhs` for a squaring, are not zero is a
+  solution): the roots of Cardano's formula of `1/(x**2 + 1) + 1/(x - 2)
+  = 3` took 63 seconds in the exact test.
+- `steps.systems`: an equation solved for an unknown whose leading
+  coefficient depends on the other unknowns (`x*y = 0` for `x`) lost the
+  solutions where it vanishes (`(4, 0)` of `x*y = 0, x + y = 4` in the
+  alternatives); `SubstitutionRule.exceptional` holds the systems with
+  that coefficient zero. Over the reals an isolated unknown which is real
+  only for some values of the others is substituted and the solutions
+  which are not real are rejected.
+
 - `solvers.recurr.rsolve_linear`: an equation whose least shift is above
   `y(n)` (`y(n + 1) = 1`, `(n + 3)*y(n + 1) = 0`) holds for `n >= 0` as it
   is written and leaves `y(0), ..., y(m - 1)` free; it was shifted down to
