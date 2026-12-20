@@ -962,6 +962,30 @@ remove public functions. Breaking changes are listed here when they happen.
   evaluate the limits first: with an unevaluated limit (`-1 + 1`, as
   `xreplace` leaves it) the sum stayed unevaluated, and its numerical value
   added the terms past the limit (`Sum(1/k!, (k, 0, -1 + 1))` was `e`).
+- `solvers.solveset.solveset` over the complex numbers: `tan(u) = ±I` and
+  `tanh(u) = ±1` have no solution (they gave the images `n*pi + oo*I`), and
+  `tan(x) = a` holds under `Ne(a, I) & Ne(a, -I)`; a factor free of `x`
+  which is divided by gets its case where it vanishes (`a*exp(x) = 1` gave
+  `log(1/a) + 2*I*pi*n`, `zoo` at `a = 0`; `a*log(x) = 1`, `a*sin(x) = 1`
+  likewise), and so do the slope and the coefficient of Lambert's equation
+  (`x*exp(a*x) = 1` is `{1}` at `a = 0`). A periodic function of an
+  argument which is not linear has all the solutions of its inner equation:
+  `exp(exp(x)) = 1` is `ImageSet(Lambda((_n, _k), 2*_k*I*pi + log(_n*I) +
+  log(2) + log(pi)), Complement(Integers, {0}), Integers)` (it was
+  `log(2*_n*I*pi)` over the integers: no other logarithm, and `log(0)`),
+  `sin(x*exp(x)) = 0` has every branch of Lambert's function, and the
+  integers at which an image has a pole are left out of its base
+  (`sin(1/x) = 0` gives `1/(2*_n*pi)` over `Complement(Integers, {0})`, it
+  had `zoo`). Over the reals such equations are solved only when the images
+  are real at every integer (`sin(exp(x)) = 1/2` listed `log(2*pi*n +
+  pi/6)`, not real for `n < 0`: a `ConditionSet` now). A rational equation
+  whose numerator is free of `x` holds where it vanishes, at every point
+  but the poles (`a/x = 0` was `EmptySet`, also at `a = 0`: now
+  `ConditionSet(x, Eq(a, 0), Complement(Complexes, {0}))`), so that
+  `sin(a/x) = 0` is `Complement(Complexes, {0})` at `a = 0`. Images whose
+  base excludes integers at values of the parameters have a base
+  `ConditionSet(_n, Ne(...), Integers)`.
+
 - `solvers.domainrule.defined_where` writes the conditions of the functions
   with poles or cases of their own, which were taken as defined everywhere:
   `gamma`, `digamma`/`polygamma` (not at an integer `<= 0`, written `(u >

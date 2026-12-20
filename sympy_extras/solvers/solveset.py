@@ -25,7 +25,11 @@ of SymPy's ``_solveset`` which the callers of this package meet:
   numerator which are not roots of the denominator), an equation
   ``g(a*x + b) = c`` for an exponential, a trigonometric or a hyperbolic
   function ``g`` (the inverse images, SymPy's ``_invert_complex``, as
-  images of the integers), an equation ``(a*x + b)*exp(c*x + d) + e = 0``
+  images of the integers; for an argument ``u(x)`` which is not linear,
+  ``u(x) = v + n*p`` solved as an equation of its own, so that
+  ``exp(exp(x)) = 1`` gives the images ``log(2*I*pi*n) + 2*I*pi*k`` of
+  the pairs of integers with ``n != 0``; ``tan`` and ``tanh`` do not
+  take the values ``±I`` and ``±1``), an equation ``(a*x + b)*exp(c*x + d) + e = 0``
   by all the branches of Lambert's function (not SymPy's, which leaves a
   ``ConditionSet``), and an algebraic equation by
   :func:`~sympy_extras.solvers.solvers.solve_equation` with the
@@ -382,7 +386,12 @@ def _with_vanishing_lead(numerator: Expr, x: Symbol, coefficients: dict[int, Exp
         case = eq(substitution[0], substitution[1])
         lower = _expr(lower._xreplace_evaluated({substitution[0]: substitution[1]}))
     else:
-        case = eq(lead.primitive()[1].as_coeff_Mul()[1], _ZERO)
+        vanishing = lead.primitive()[1].as_coeff_Mul()[1]
+        case = eq(vanishing, _ZERO)
+        # (zero in the polynomial of lower degree as well: cos(pi*k/2) in the lower coefficients of
+        # 2*k**2 - 2*cos(pi*k/2)*(k + m)**2, which at a numerator free of m no longer says that it is 2*k**2)
+        if not isinstance(vanishing, Symbol):
+            lower = _expr(lower._xreplace_evaluated({vanishing: _ZERO}))
     if isinstance(case, BooleanFalse):
         return generic
     found = lower_solutions(lower, substitution)
@@ -702,9 +711,24 @@ def _complex_branches(g: Expr, r: Expr) -> Optional[Branches]:
 
 def _peel(f: Expr, x: Symbol) -> tuple[Expr, Expr]:
     """``(g, r)`` with ``f = 0`` equivalent to ``g = r``, the terms and
-    factors free of ``x`` moved to the right."""
+    factors free of ``x`` moved to the right (where the factors divided
+    by are not zero: :func:`_peel_divisors`)."""
+    g, r, _ = _peel_divisors(f, x)
+    return g, r
+
+
+#: the factors free of ``x`` which :func:`_peel_divisors` divides by, each
+#: with the right side ``r`` of ``d*g = r`` at that step
+Divisors = list[tuple[Expr, Expr]]
+
+
+def _peel_divisors(f: Expr, x: Symbol) -> tuple[Expr, Expr, Divisors]:
+    """:func:`_peel`, with the factors divided by: where one of them, ``d``,
+    is zero, ``f = 0`` is ``0 = r`` for the right side ``r`` of that
+    step, free of ``x``."""
     lhs: Expr = f
     r: Expr = _ZERO
+    divisors: Divisors = []
     for _ in range(50):
         if isinstance(lhs, Add):
             independent, dependent = lhs.as_independent(x, as_Add=True)
@@ -716,13 +740,29 @@ def _peel(f: Expr, x: Symbol) -> tuple[Expr, Expr]:
             independent, dependent = lhs.as_independent(x, as_Add=False)
             if independent == _ONE:
                 break
+            divisors.append((independent, r))
             lhs, r = dependent, r/independent
             continue
         break
-    return lhs, r
+    return lhs, r, divisors
 
 
-def _with_vanishing_slope(f: Expr, x: Symbol, slope: Expr, generic: Set, domain: Set) -> Set:
+def _with_vanishing_divisors(f: Expr, x: Symbol, divisors: Divisors, generic: Set, domain: Set) -> Set:
+    """The solutions ``generic`` of ``f = 0``, found by :func:`_peel_divisors`,
+    under the condition that the factors divided by are not zero, and
+    where one is, the whole domain or nothing as the right side of its
+    step vanishes or not (the bug: ``a*exp(x) = 1`` had the images
+    ``log(1/a) + 2*I*pi*n``, ``zoo`` at ``a = 0``, where there is no
+    solution)."""
+    for d, r in reversed(divisors):
+        if _pole_truth(d) is False:
+            continue
+        generic = _with_vanishing_slope(f, x, d, generic, domain, r)
+    return generic
+
+
+def _with_vanishing_slope(f: Expr, x: Symbol, slope: Expr, generic: Set, domain: Set,
+                          constant: Optional[Expr] = None) -> Set:
     """The solutions ``generic`` of ``g(slope*x + b) = c``, found by a
     division by ``slope``, under the condition that it is not zero, and
     where it is, the whole domain or nothing as ``f``, then free of
@@ -738,7 +778,8 @@ def _with_vanishing_slope(f: Expr, x: Symbol, slope: Expr, generic: Set, domain:
     from .solvers import _coefficients
     if not slope.free_symbols or slope.is_zero is False:
         return generic
-    constant = _expr(f._xreplace_evaluated({x: _ZERO}))
+    if constant is None:
+        constant = _expr(f._xreplace_evaluated({x: _ZERO}))
     parameters = sorted((p for p in slope.free_symbols if isinstance(p, Symbol)), key=lambda p: p.name)
     linear = _coefficients(slope, parameters[0]) if len(parameters) == 1 else None
     case: Boolean
@@ -756,10 +797,11 @@ def _periodic(f: Expr, x: Symbol, cases: bool = True) -> Optional[Set]:
     """``g(u(x)) = c`` for an exponential, trigonometric or hyperbolic
     ``g``: the images of the integers, ``u(x) = v + n*period`` solved for
     ``x`` (by a division for a linear ``u``, whose slope may vanish:
-    :func:`_with_vanishing_slope`, unless not ``cases``)."""
+    :func:`_with_vanishing_slope`, unless not ``cases``; otherwise as an
+    equation of its own, :func:`_images_over`). The factors free of ``x``
+    divided by may vanish too (:func:`_with_vanishing_divisors`)."""
     from sympy_extras.polys.polytools import cancel
-    from .solvers import solve_equation
-    g, r = _peel(f, x)
+    g, r, divisors = _peel_divisors(f, x)
     if not isinstance(g, Application) or len(g.args) != 1 or r.has(x):
         return None
     u = _expr(g.args[0])
@@ -769,38 +811,243 @@ def _periodic(f: Expr, x: Symbol, cases: bool = True) -> Optional[Set]:
     n = Dummy('n', integer=True)
     a = diff(u, x)
     linear = not a.has(x) and a != _ZERO
+
+    def finish(found_: Set) -> Set:
+        if not cases:
+            return found_
+        if linear:
+            found_ = _with_vanishing_slope(f, x, a, found_, Complexes)
+        return _with_vanishing_divisors(f, x, divisors, found_, Complexes)
+
     # exp(u) = r has no solution where r = 0: the inverse images are under
     # Ne(r, 0) when r may vanish (exp(x) = a gave log(a) + 2*I*pi*n at a = 0)
     nonzero: Optional[Boolean] = None
     if isinstance(g, Exp) and r.free_symbols:
         verdict = _pole_truth(r)
         if verdict is True:
-            return EmptySet
+            return finish(EmptySet)
         if verdict is None:
             nonzero = Ne(r, _ZERO)
+    # tan and tanh do not take their asymptotic values, ±I and ±1: tan(x) = I
+    # gave the images n*pi + oo*I of atan(I) = oo*I, and tan(x) = a had no case
+    # for a = ±I, where there is no solution
+    from sympy_extras.functions.elementary import hyperbolic as h
+    from sympy_extras.functions.elementary import trigonometric as t
+    if isinstance(g, (t.Tan, h.Tanh)):
+        omitted = [I, -I] if isinstance(g, t.Tan) else [_ONE, Integer(-1)]
+        conditions: list[Boolean] = []
+        for value in omitted:
+            verdict = _pole_truth(_expr(r - value))
+            if verdict is True:
+                return finish(EmptySet)
+            if verdict is None:
+                conditions.append(Ne(r, value))
+        if conditions:
+            nonzero = and_(*conditions)
     b = _expr(u.subs(x, _ZERO)) if linear else _ZERO
     images: list[Set] = []
     seen: list[Expr] = []
     for value, period in branches:
-        expressions: list[Expr]
         if linear:
-            expressions = [cancel((value + n*period - b)/a)]
-        else:
-            target = value + n*period
-            found = attempt(lambda: solve_equation(u - target, x), settings.timeout, native=True)
-            if found is None or any(isinstance(v, Piecewise) for v in found):
-                # (a root of u(x) = v + n*period under a condition on the parameters and n is no image
-                # of the integers, sympy/sympy#31275 V261: unsolved)
-                return None
-            expressions = found
-        for expression in expressions:
+            expression = cancel((value + n*period - b)/a)
             if any(cancel(expression - other) == _ZERO for other in seen):
                 continue
             seen.append(expression)
             images.append(image_set(Tuple(n), expression, Integers))
+            continue
+        # u(x) = v + n*period solved as an equation of its own, with all its solutions: by solve_equation,
+        # exp(exp(x)) = 1 had the images log(2*I*pi*n) only (not those plus 2*I*pi*k, the other
+        # logarithms), log(0) at n = 0 among them, and sin(1/x) = 0 the images 1/(2*pi*n), zoo at n = 0
+        inner = _solve_complex(_expr(u - (value + n*period)), x)
+        if inner is None:
+            return None
+        pieces = _images_over(inner, n, x, [], [])
+        if pieces is None:
+            return None
+        for piece in pieces:
+            if piece not in images:
+                images.append(piece)
     found_ = union(*images) if images else EmptySet
     found_ = found_ if nonzero is None else condition_set(x, nonzero, found_)
-    return _with_vanishing_slope(f, x, a, found_, Complexes) if linear and cases else found_
+    return finish(found_)
+
+
+def _integer_zeros(e: Expr, n: Symbol) -> Optional[list[Expr]]:
+    """The integers ``n`` at which ``e`` vanishes, ``None`` when they are
+    not found."""
+    from .solvers import solve_equation
+    if not e.has(n):
+        return [] if _pole_truth(e) is False else None
+    if e.free_symbols - {n}:
+        # (the solutions for generic values of the parameters only)
+        return None
+    found = attempt(lambda: solve_equation(e, n), settings.timeout, native=True)
+    if found is None:
+        return None
+    zeros: list[Expr] = []
+    for v in found:
+        if isinstance(v, Piecewise) or v.free_symbols:
+            return None
+        if v.is_integer is True:
+            zeros.append(v)
+        elif v.is_integer is not False:
+            return None
+    return zeros
+
+
+def _images_over(s: Set, n: Symbol, x: Symbol, excluded: list[Expr],
+                 conditions: list[Boolean]) -> Optional[list[Set]]:
+    """The solutions ``s`` in ``x`` of an equation with the integer ``n`` in
+    it, as images of the integers ``n`` other than ``excluded`` and
+    satisfying the inequations ``conditions`` (and not those at which a
+    solution has a pole): a finite set gives images over ``n``, an image
+    over ``k`` images over ``(n, k)``, a condition on ``n`` the integers
+    excluded (``Ne``; a base ``ConditionSet`` of ``n`` when they depend on
+    the parameters) or the solutions at the integers where it holds
+    (``Eq``), a condition on the parameters alone a ``ConditionSet`` of
+    ``x``; ``None`` for anything else."""
+    from sympy_extras.sets.conditionset import ConditionSet
+    from sympy_extras.sets.fancysets import ImageSet
+    from sympy_extras.sets.sets import EmptySetClass, FiniteSet
+    from sympy_extras.sets.sets import Union as SetUnion
+    from sympy_extras.sets.sets import complement
+
+    def over(image: Expr, variables: tuple[Symbol, ...], bases: tuple[Set, ...]) -> Optional[Set]:
+        # (the variables of the inner images renamed, which are Dummy('n') as well)
+        renamed = tuple(Dummy('k', integer=True) for _ in variables)
+        image = _expr(image._xreplace_evaluated(dict(zip(variables, renamed))))
+        variables = renamed
+        if not image.has(n):
+            # (a solution for the integers but finitely many, or those of inequations)
+            return image_set(Tuple(*variables), image, *bases) if variables else finite_set(image)
+        denominator = _fraction(image)[1]
+        if any(denominator.has(v) for v in variables):
+            return None
+        omitted: list[Expr] = []
+        where = list(conditions)
+        poles = _integer_zeros(denominator, n) if denominator.has(n) else []
+        if poles is None:
+            from sympy_extras.polys.polytools import cancel
+            # (unless an inequation says so already)
+            if not any(isinstance(c, Relational) and not cancel(_expr(c.lhs - c.rhs)/denominator).has(n)
+                       for c in where):
+                where.append(Ne(denominator, _ZERO))
+            poles = []
+        for v in excluded + poles:
+            if v not in omitted:
+                omitted.append(v)
+        base = complement(Integers, finite_set(*omitted)) if omitted else Integers
+        if where:
+            base = condition_set(n, and_(*where), base)
+        return image_set(Tuple(n, *variables), image, base, *bases)
+
+    if isinstance(s, EmptySetClass):
+        return []
+    if isinstance(s, FiniteSet):
+        result: list[Set] = []
+        for e in s.elements:
+            piece = over(e, (), ())
+            if piece is None:
+                return None
+            result.append(piece)
+        return result
+    if isinstance(s, ImageSet):
+        image = s.image
+        if not isinstance(image, Expr) or n in s.variables:
+            return None
+        piece = over(image, s.variables, s.base_sets)
+        return None if piece is None else [piece]
+    if isinstance(s, SetUnion):
+        result = []
+        for t in s.sets:
+            pieces = _images_over(t, n, x, excluded, conditions)
+            if pieces is None:
+                return None
+            result.extend(pieces)
+        return result
+    if isinstance(s, ConditionSet):
+        condition = s.condition
+        if condition.has(x):
+            # a condition at each of finitely many solutions
+            base_set = s.base_set
+            if not isinstance(base_set, FiniteSet):
+                return None
+            result = []
+            for e in base_set.elements:
+                at = condition._xreplace_evaluated({x: e})
+                if not isinstance(at, Boolean):
+                    return None
+                pieces = _images_over(condition_set(x, at, finite_set(e)), n, x, excluded, conditions)
+                if pieces is None:
+                    return None
+                result.extend(pieces)
+            return result
+        terms: list[Basic] = list(condition.args) if isinstance(condition, And) else [condition]
+        relations = [term for term in terms if isinstance(term, Relational) and term.rel_op in ('==', '!=')]
+        if len(relations) != len(terms):
+            return None
+        more = list(excluded)
+        more_conditions = list(conditions)
+        outer: list[Boolean] = []
+        equations: list[Expr] = []
+        for term in relations:
+            e = _expr(term.lhs - term.rhs)
+            if not e.has(n):
+                # a condition on the parameters alone
+                outer.append(term)
+            elif term.rel_op == '==':
+                equations.append(e)
+            else:
+                zeros = _integer_zeros(e, n)
+                if zeros is None:
+                    more_conditions.append(term)
+                else:
+                    more.extend(zeros)
+        if not equations:
+            result_ = _images_over(s.base_set, n, x, more, more_conditions)
+        else:
+            if len(equations) != 1 or len(more_conditions) != len(conditions):
+                return None
+            values = _integer_zeros(equations[0], n)
+            if values is None:
+                return None
+            result_ = []
+            for v in values:
+                if v in more:
+                    continue
+                verdicts = [_pole_truth(_expr(_expr(c.lhs - c.rhs)._xreplace_evaluated({n: v})))
+                            for c in more_conditions if isinstance(c, Relational)]
+                if any(verdict is None for verdict in verdicts):
+                    return None
+                if any(verdicts):
+                    continue
+                at = s.base_set._xreplace_evaluated({n: v})
+                if not isinstance(at, Set):
+                    return None
+                result_.append(at)
+        if result_ is None or not outer:
+            return result_
+        return [condition_set(x, and_(*outer), piece) for piece in result_]
+    return None
+
+
+def _real_on_base(piece: Set) -> Optional[bool]:
+    """Whether the image ``piece`` of integers (all of them or those but
+    ``0``) is real at each of them, by the assumptions."""
+    from sympy_extras.sets.fancysets import ImageSet, IntegersClass
+    from sympy_extras.sets.sets import Complement, FiniteSet
+    if not isinstance(piece, ImageSet) or not isinstance(piece.image, Expr):
+        return None
+    rule: dict[Basic, Basic] = {}
+    for v, base in zip(piece.variables, piece.base_sets):
+        if isinstance(base, IntegersClass):
+            rule[v] = Dummy('n', integer=True)
+        elif isinstance(base, Complement) and isinstance(base.args_sets[0], IntegersClass) \
+                and isinstance(base.args_sets[1], FiniteSet) and base.args_sets[1].elements == (_ZERO,):
+            rule[v] = Dummy('n', integer=True, nonzero=True)
+        else:
+            return None
+    return _expr(piece.image._xreplace_evaluated(rule)).is_real
 
 
 def _periodic_real(f: Expr, x: Symbol, generic: bool = False) -> Optional[Set]:
@@ -821,15 +1068,18 @@ def _periodic_real(f: Expr, x: Symbol, generic: bool = False) -> Optional[Set]:
     from sympy_extras.sets.fancysets import ImageSet
     from sympy_extras.sets.sets import Union as SetUnion
     pieces = found.sets if isinstance(found, SetUnion) else (found,)
+    slope = diff(_expr(g.args[0]), x)
     for piece in pieces:
         if not isinstance(piece, ImageSet):
             return None
         image = piece.image
-        # real for the integers at which it is defined (1/(2*n) at n = 0 is
-        # not a number, and SymPy keeps such images too)
         if not isinstance(image, Expr) or image.is_real is False:
             return None
-    slope = diff(_expr(g.args[0]), x)
+        # an argument which is not linear: the images must be real at every integer of their base (the
+        # bug: sin(exp(x)) = 1/2 had the images log(2*pi*n + pi/6), not real for n < 0, and
+        # sin(x*exp(x)) = 0 those of LambertW(2*pi*n), not real for n < 0)
+        if slope.has(x) and _real_on_base(piece) is not True:
+            return None
     return _with_vanishing_slope(f, x, slope, found, Reals) if not slope.has(x) and not generic else found
 
 
@@ -874,13 +1124,49 @@ def _lambert(f: Expr, x: Symbol) -> Optional[Set]:
     n = Dummy('n', integer=True)
     z = -(c*e/quotient)*exp(c*b/quotient)
     family = image_set(Tuple(n), lambertw(z, n)/c - b/quotient, Integers)
-    if _pole_truth(e) is False:
-        return family
-    # e = 0 for some values of the parameters: there the solution is the root -b/a of the linear factor
-    # (x*exp(x) = a gave LambertW(0, n), -oo for n != 0, at a = 0)
-    from sympy_extras.core.relational import Eq
-    return union(condition_set(x, Ne(e, _ZERO), family),
-                 condition_set(x, Eq(e, _ZERO), finite_set(cancel(-b/quotient))))
+    if _pole_truth(e) is not False:
+        # e = 0 for some values of the parameters: there the solution is the root -b/a of the linear factor
+        # (x*exp(x) = a gave LambertW(0, n), -oo for n != 0, at a = 0)
+        from sympy_extras.core.relational import Eq
+        family = union(condition_set(x, Ne(e, _ZERO), family),
+                       condition_set(x, Eq(e, _ZERO), finite_set(cancel(-b/quotient))))
+    # the divisions by c and a: x*exp(a*x) = 1 gave LambertW(a, n)/a, not a number at a = 0, where
+    # the equation is x = 1
+    return _with_degenerate_divisor(f, x, c, _with_degenerate_divisor(f, x, quotient, family))
+
+
+def _with_degenerate_divisor(f: Expr, x: Symbol, d: Expr, generic: Set) -> Set:
+    """The solutions ``generic`` of ``f = 0``, found by a division by ``d``,
+    under the condition that ``d`` is not zero, and where it is, the
+    solutions of ``f = 0`` then: solved when ``d`` is linear in one
+    parameter (the case ``Eq(p, v)``, ``p = v`` substituted), unsolved
+    (a ``ConditionSet``) otherwise."""
+    from sympy_extras.core.logic import to_boolean
+    from sympy_extras.core.mul import mul
+    from sympy_extras.core.power import pow
+    from sympy_extras.core.relational import Eq, eq, ne
+    from .solvers import _coefficients
+    if not d.free_symbols or _pole_truth(d) is False:
+        return generic
+    parameters = sorted((p for p in d.free_symbols if isinstance(p, Symbol)), key=lambda p: p.name)
+    linear = _coefficients(d, parameters[0]) if len(parameters) == 1 else None
+    special: Set
+    if linear is not None and max(linear, default=0) == 1 and not linear[1].free_symbols \
+            and not linear.get(0, _ZERO).free_symbols:
+        p = parameters[0]
+        value = mul(Integer(-1), linear.get(0, _ZERO), pow(linear[1], Integer(-1)))
+        at = _expr(f._xreplace_evaluated({p: value}))
+        solved: Optional[Set]
+        if not at.has(x):
+            solved = condition_set(x, to_boolean(eq(at, _ZERO)), Complexes)
+        else:
+            solved = _solve_complex(at, x)
+        if solved is None:
+            solved = condition_set(x, Eq(at, _ZERO), Complexes)
+        special = condition_set(x, eq(p, value), solved)
+    else:
+        special = condition_set(x, and_(eq(d, _ZERO), Eq(f, _ZERO)), Complexes)
+    return union(condition_set(x, ne(d, _ZERO), generic), special)
 
 
 def _exponential_atoms(f: Expr, x: Symbol) -> Optional[list[tuple[Expr, Expr, Expr]]]:
@@ -991,18 +1277,19 @@ def _logarithmic(f: Expr, x: Symbol) -> Optional[Set]:
     not decided."""
     from sympy_extras.functions.elementary.complexes import im
     from sympy_extras.functions.elementary.exponential import Log, exp
-    g, r = _peel(f, x)
+    g, r, divisors = _peel_divisors(f, x)
     if not isinstance(g, Log) or r.has(x):
         return None
     part = im(r)
     bounds = [-pi < part, part <= pi]
     if any(isinstance(b, BooleanFalse) for b in bounds):
-        return EmptySet
+        return _with_vanishing_divisors(f, x, divisors, EmptySet, Complexes)
     solved = _solve_complex(_expr(g.args[0]) - exp(r), x)
     if solved is None:
         return None
     open_ = [b for b in bounds if not isinstance(b, BooleanTrue)]
-    return condition_set(x, and_(*open_), solved) if open_ else solved
+    found = condition_set(x, and_(*open_), solved) if open_ else solved
+    return _with_vanishing_divisors(f, x, divisors, found, Complexes)
 
 
 def _exponentials_only(e: Expr, x: Symbol) -> bool:
@@ -1036,6 +1323,27 @@ def _pole_truth(value: Expr) -> Optional[bool]:
     return None
 
 
+def _defined_set(f: Expr, x: Symbol, denominator: Expr) -> Optional[Set]:
+    """The complex numbers but the poles of the rational function ``f``
+    with the denominator ``denominator`` (the roots of the denominators
+    which bringing ``f`` together cancelled too), ``None`` when they are
+    not found."""
+    from sympy_extras.sets.sets import complement
+    from .solvers import _coefficients, _polynomial_roots
+    poles: list[Expr] = []
+    for d in [denominator] + _cancelled_denominators(f, x, denominator):
+        if not d.has(x):
+            continue
+        coefficients = _coefficients(d, x)
+        if coefficients is None or any(c.has(x) for c in coefficients.values()):
+            return None
+        roots = _polynomial_roots(d, x, max(coefficients))
+        if roots is None:
+            return None
+        poles.extend(r for r in roots if r not in poles)
+    return complement(Complexes, finite_set(*poles)) if poles else Complexes
+
+
 def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[Set]:
     from .solvers import _coefficients, _polynomial_roots, checksol, solve_equation
     numerator, denominator = _fraction(f)
@@ -1044,7 +1352,19 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             and _coefficients(denominator, x) is not None:
         degree = max(coefficients) if coefficients else 0
         if degree == 0:
-            return EmptySet
+            # a numerator free of x: no solution unless it vanishes, and then every point where f is
+            # defined (the bug: a/x = 0 was EmptySet, also at a = 0, where it holds for every x but 0)
+            verdict = _pole_truth(numerator)
+            if verdict is False or generic_only:
+                return EmptySet
+            defined = _defined_set(f, x, denominator)
+            if defined is None:
+                return None
+            if verdict is True:
+                return defined
+            from sympy_extras.core.logic import to_boolean
+            from sympy_extras.core.relational import eq
+            return condition_set(x, to_boolean(eq(numerator, _ZERO)), defined)
         found = _polynomial_roots(numerator, x, degree)
         if found is None:
             found = attempt(lambda: solve_equation(numerator, x), settings.timeout, native=True)
@@ -1071,7 +1391,9 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
                 d = denominator if substitution is None else \
                     _expr(denominator._xreplace_evaluated({substitution[0]: substitution[1]}))
                 if g == 0:
-                    return None
+                    # (every point where f is defined; was the whole plane, poles included)
+                    at = f if substitution is None else _expr(f._xreplace_evaluated({substitution[0]: substitution[1]}))
+                    return _defined_set(at, x, d)
                 from sympy_extras.core.mul import mul
                 from sympy_extras.core.power import pow
                 return _solve_complex(mul(g, pow(d, Integer(-1))), x)

@@ -73,7 +73,9 @@ def test_complex_equations() -> None:
 
 def test_periodic_and_logarithmic_real_equations() -> None:
     found = solveset(Eq(sin(pi/n), 0), n, Reals)
-    assert str(found) == 'Union(ImageSet(Lambda(_n, 1/(2*_n)), Integers), ImageSet(Lambda(_n, 1/(2*_n + 1)), Integers))'
+    # (the image 1/(2*n) was over all the integers: zoo, no solution, at n = 0)
+    assert str(found) == ('Union(ImageSet(Lambda(_n, 1/(2*_n)), Complement(Integers, {0})), '
+                          'ImageSet(Lambda(_n, 1/(2*_n + 1)), Integers))')
     # SymPy's solveset gave {-1, 2}: -1 is not a solution over the reals
     assert solveset(Eq(log(x) + log(x - 1), log(2)), x, Reals) == FiniteSet(2)
     assert isinstance(solveset(Eq(cos(x/2), 0), x, Reals), Union)
@@ -313,3 +315,131 @@ def test_periodic_equations_whose_slope_vanishes() -> None:
     found = solveset(Eq(sin((r - 1)*x + 2), 0), x, Complexes)
     assert _at(found, r, Rational(1)) == EmptySet
 
+
+
+def _image_members(s: Basic, count: int) -> list[Expr]:
+    """The elements of a union of finite sets and images of integers (one
+    or more variables, each over the integers or the integers but some),
+    every variable at -count..count in its base."""
+    from itertools import product
+    from sympy_extras.core.logic import true
+    from sympy_extras.core.numbers import Integer
+    if s == EmptySet:
+        return []
+    if isinstance(s, FiniteSet):
+        return list(s.elements)
+    if isinstance(s, Union):
+        return [e for part in s.sets for e in _image_members(part, count)]
+    assert isinstance(s, ImageSet), s
+    ranges = [[Integer(m) for m in range(-count, count + 1) if base.contains(Integer(m)) is true]
+              for base in s.base_sets]
+    found: list[Expr] = []
+    for values in product(*ranges):
+        found.append(as_expr(s.image._xreplace_evaluated(dict(zip(s.variables, values)))))
+    return found
+
+
+def _residual(f: Expr, r: Expr) -> complex:
+    from sympy_extras._numeric import reliable_complex
+    z = reliable_complex(as_expr(f.subs(x, r)), 30)
+    assert z is not None, (f, r)
+    return z
+
+
+def test_tangent_does_not_take_its_asymptotic_values() -> None:
+    # the bug: tan(x) = I gave ImageSet(Lambda(_n, _n*pi + oo*I), Integers)
+    # (atan(I) = oo*I), tanh(x) = 1 the images n*I*pi + oo: no solution
+    from sympy_extras.functions import tanh
+    assert solveset(Eq(tan(x), I), x, Complexes) == EmptySet
+    assert solveset(Eq(tan(2*x + 1), -I), x, Complexes) == EmptySet
+    assert solveset(Eq(tanh(x), 1), x, Complexes) == EmptySet
+    # and tan(x) = a had no case for a = I, -I
+    found = solveset(Eq(tan(x), a), x, Complexes)
+    assert _at(found, a, I) == EmptySet and _at(found, a, -I) == EmptySet
+    for r in _image_members(_at(found, a, Rational(2)), 2):
+        assert abs(_residual(tan(x) - 2, r)) < 1e-20
+    assert _at(solveset(Eq(tanh(x), a), x, Complexes), a, -Rational(1)) == EmptySet
+
+
+def test_factors_divided_by_may_vanish() -> None:
+    # the bug: a*exp(x) = 1 had the images log(1/a) + 2*I*pi*n, zoo at a = 0,
+    # where there is no solution; a*sin(x) = 1 had asin(1/a) there
+    assert _at(solveset(Eq(a*exp(x), 1), x, Complexes), a, Rational(0)) == EmptySet
+    assert _at(solveset(Eq(a*sin(x), 1), x, Complexes), a, Rational(0)) == EmptySet
+    assert _at(solveset(Eq(a*log(x), 1), x, Complexes), a, Rational(0)) == EmptySet
+    # a*(exp(x) + 1) = 0 holds for every x at a = 0
+    assert _at(solveset(Eq(a*(exp(x) + 1), 0), x, Complexes), a, Rational(0)) == Complexes
+    for r in _image_members(_at(solveset(Eq(a*exp(x), 1), x, Complexes), a, Rational(3)), 2):
+        assert abs(_residual(3*exp(x) - 1, r)) < 1e-20
+
+
+def test_lambert_equation_whose_divisors_vanish() -> None:
+    # the bug: x*exp(a*x) = 1 gave LambertW(a, n)/a, not a number at a = 0,
+    # where the equation is x = 1
+    found = solveset(Eq(x*exp(a*x), 1), x, Complexes)
+    assert _at(found, a, Rational(0)) == FiniteSet(1)
+    for r in _image_members(_at(found, a, Rational(2)), 2):
+        assert abs(_residual(x*exp(2*x) - 1, r)) < 1e-20
+    # at a = 1, (a - 1)*x*exp(x) + a = 0 is 1 = 0
+    assert _at(solveset(Eq((a - 1)*x*exp(x) + a, 0), x, Complexes), a, Rational(1)) == EmptySet
+
+
+def test_inner_equations_of_periodic_functions_have_all_their_solutions() -> None:
+    import cmath
+    from sympy_extras.functions import LambertW
+    # the bug: exp(exp(x)) = 1 had the images log(2*I*pi*n) only, without the
+    # other logarithms log(2*I*pi*n) + 2*I*pi*k, and log(0) at n = 0
+    cases = [(exp(exp(x)) - 1, log(2*pi*I) + 2*pi*I),
+             (sin(exp(x)), log(-pi) - 2*pi*I),
+             (exp(sin(x)) - 1, 2*pi + I*log(2*pi + sqrt(4*pi**2 + 1))),
+             (tan(exp(x)) - 1, log(pi/4) + 4*pi*I),
+             # sin(x*exp(x)) = 0 had the principal branch of Lambert's function only
+             (sin(x*exp(x)), LambertW(pi, -1))]
+    for f, solution in cases:
+        assert abs(_residual(f, solution)) < 1e-20
+        found = solveset(Eq(f, 0), x, Complexes)
+        members = _image_members(found, 2)
+        for r in members:
+            assert abs(_residual(f, r)) < 1e-20, (f, r)
+        z = complex(as_expr(solution).evalf(30))
+        assert any(cmath.isclose(complex(r.evalf(30)), z, abs_tol=1e-12) for r in members), (f, found)
+
+
+def test_images_with_a_pole_at_an_integer_omit_it() -> None:
+    # the bug: sin(1/x) = 0 had the image 1/(2*pi*n), zoo at n = 0; exp(1/x) = 1
+    # and sinh(1/x) = 0 the same
+    for f in (sin(1/x), exp(1/x) - 1, sinh(1/x), sin(x**-2)):
+        for domain in (Complexes, Reals):
+            found = solveset(Eq(f, 0), x, domain)
+            if isinstance(found, ConditionSet):
+                continue
+            for r in _image_members(found, 3):
+                assert r.is_finite is not False and abs(_residual(f, r)) < 1e-20, (f, found, r)
+
+
+def test_real_solutions_of_periodic_functions_of_nonlinear_arguments_are_real() -> None:
+    # the bug: sin(exp(x)) = 1/2 over the reals had the images log(2*pi*n + pi/6),
+    # not real for n < 0, and sin(x*exp(x)) = 0 those of LambertW(2*pi*n)
+    for f in (sin(exp(x)) - Rational(1, 2), sin(x*exp(x)), tan(exp(x)) - 1):
+        found = solveset(Eq(f, 0), x, Reals)
+        if isinstance(found, ConditionSet):
+            continue
+        for r in _image_members(found, 3):
+            assert r.is_real is True, (f, found, r)
+
+
+def test_numerator_free_of_the_unknown_may_vanish() -> None:
+    # the bug: a/x = 0 over the complex numbers was EmptySet, also at a = 0,
+    # where it holds for every x but the pole 0; (a - 1)/(x**2 + 1) = 0 the same
+    # at a = 1
+    from sympy_extras.sets.sets import complement, finite_set
+    assert _at(solveset(Eq(a/x, 0), x, Complexes), a, Rational(0)) == complement(Complexes, FiniteSet(0))
+    assert _at(solveset(Eq(a/x, 0), x, Complexes), a, Rational(2)) == EmptySet
+    assert _at(solveset(Eq((a - 1)/(x**2 + 1), 0), x, Complexes), a, Rational(1)) == \
+        complement(Complexes, finite_set(I, -I))
+    assert solveset(Eq(2/x, 0), x, Complexes) == EmptySet
+    # sin(a/x) = 0 had the images a/(2*pi*n): {0} at a = 0, where every x but 0 is a solution
+    found = solveset(Eq(sin(a/x), 0), x, Complexes)
+    assert _at(found, a, Rational(0)) == complement(Complexes, FiniteSet(0))
+    for r in _image_members(_at(found, a, Rational(3)), 3):
+        assert abs(_residual(sin(3/x), r)) < 1e-20

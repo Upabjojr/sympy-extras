@@ -615,6 +615,20 @@ def _generic(solutions: Basic, d: Symbol) -> Basic:
         parts = condition.args if isinstance(condition, And) else (condition,)
         if all(isinstance(c, Ne) for c in parts):
             return _generic(solutions.base_set, d)
+    from sympy_extras.sets.fancysets import ImageSet, image_set
+    if isinstance(solutions, ImageSet):
+        # an image over the integers at which inequations hold
+        # (ConditionSet(_n, Ne(log(k) + 2*I*pi*_n, 0), Integers) for exp(1/d) = k): over the integers
+        bases: list[Set] = []
+        for base in solutions.base_sets:
+            if isinstance(base, ConditionSet):
+                condition = base.condition
+                parts = condition.args if isinstance(condition, And) else (condition,)
+                if all(isinstance(c, Ne) for c in parts):
+                    base = base.base_set
+            bases.append(base)
+        image = solutions.image
+        return image_set(Tuple(*solutions.variables), image, *bases)
     return solutions
 
 
