@@ -101,3 +101,24 @@ def test_divergent_bracket_series_give_no_transform() -> None:
 
 def test_wrong_types_are_rejected() -> None:
     raises(TypeError, lambda: untyped(mellin_transform_series)([1], x, s))
+
+
+def test_isolated_case_of_the_summation_is_not_the_transform() -> None:
+    # the bug: the bracket series of exp(-x)*sin(x/2) summed to
+    # Piecewise((atan(1/2), Eq(s, 0)), (generic, ...), (Sum, True)), and
+    # its first branch, the value at s = 0, was returned as the transform
+    # at every s (Integral(exp(-x)*sin(x/2), (x, 0, oo)) = 2/5 at s = 1,
+    # not atan(1/2))
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    for f, g in [(exp(-x) * sin(x / 2), lambda y: mpmath.exp(-y) * mpmath.sin(y / 2)),
+                 (x * exp(-2 * x) * sin(x), lambda y: y * mpmath.exp(-2 * y) * mpmath.sin(y))]:
+        found = method_of_brackets(f, x, s)
+        assert found is not None
+        for point in [Integer(0), S.Half, Integer(1), Integer(2)]:
+            if not found.strip[0] < point:
+                continue
+            value = numeric_value(found.transform.subs(s, point), 60)
+            q = mpmath.mpf(int(point.p)) / int(point.q) if isinstance(point, Rational) else mpmath.mpf(0)
+            expected = mpmath.quad(lambda y: y**(q - 1) * g(y), [0, 1, 10, mpmath.inf])
+            assert value is not None and abs(value - expected) < 1e-10, (f, point, value, expected)

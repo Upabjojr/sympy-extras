@@ -1926,11 +1926,35 @@ class MeijerG(Expr):
         return res
 
     def _numeric_node(self, prec: int) -> Optional[mpmath.mpc]:
+        """The value, at a polar argument ``w*exp_polar(2*pi*I*k)`` on the
+        sheet of the Riemann surface of the logarithm it is written on
+        (the G-function is not single-valued): with an argument
+        ``theta`` beyond ``(-pi, pi]``, mpmath's ``meijerg(..., z', r)``
+        evaluates ``G(z'**(1/r))`` with ``z' = |z|**(1/n)*exp(I*theta/n)``
+        and ``r = 1/n`` (SymPy's ``meijerg._eval_evalf`` does the same
+        for ``exp_polar``). The bug: the value of the Laplace transform
+        ``meijerg(..., polar_lift(s)**2/16)`` of ``sqrt(t)*erfc(2*t)`` at
+        ``s = -1/2 + I/2`` was that of the principal sheet, argument
+        ``-pi/2`` instead of ``3*pi/2``."""
         from sympy_extras.core.evalf import numeric_value
+        from sympy_extras.functions.elementary.complexes import polar_sheet
         lists = [_numeric_list(p, prec) for p in (self._an, self._aother, self._bm, self._bother)]
-        z = numeric_value(self._z, prec)
         an, aother, bm, bother = lists
-        if an is None or aother is None or bm is None or bother is None or z is None:
+        if an is None or aother is None or bm is None or bother is None:
+            return None
+        sheet = polar_sheet(self._z, prec)
+        if sheet is not None and sheet[1] != 0:
+            w, k = sheet
+            try:
+                with working_precision(prec):
+                    theta = mpmath.arg(w) + 2 * mpmath.pi * k
+                    n = int(mpmath.ceil(abs(theta) / mpmath.pi)) + 1
+                    root = mpmath.power(abs(w), mpmath.mpf(1) / n) * mpmath.expj(theta / n)
+                    return mpmath.mpc(mpmath.meijerg([an, aother], [bm, bother], root, r=mpmath.mpf(1) / n))
+            except (ValueError, ZeroDivisionError, mpmath.libmp.NoConvergence):
+                return None
+        z = numeric_value(self._z, prec) if sheet is None else sheet[0]
+        if z is None:
             return None
         try:
             with working_precision(prec):

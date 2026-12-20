@@ -73,6 +73,25 @@ def test_meijerg_with_half_integer_parameters_has_a_value() -> None:
     assert value is not None and abs(complex(value) - complex(expected)) < 1e-6 * abs(complex(value))
 
 
+def test_meijerg_is_evaluated_on_the_sheet_of_its_polar_argument() -> None:
+    # the bug: meijerg(..., polar_lift(-1 + I)**2), of argument 3*pi/2,
+    # was evaluated at -2*I on the principal sheet (argument -pi/2), so
+    # that G^{1,0}_{0,1}(z | 1/2) = sqrt(z)*exp(-z) came out with
+    # sqrt(z) = 1 - I instead of -1 + I (SymPy's evalf does the same)
+    from sympy_extras.core import I, pi
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import exp_polar, polar_lift
+    h = Rational(1, 2)
+    for z, root in [(polar_lift(-1 + I)**2, mpmath.mpc(-1, 1)), (polar_lift(-1 - I)**2, mpmath.mpc(-1, -1)),
+                    (2 * exp_polar(3 * I * pi / 2), mpmath.mpc(-1, 1)), (polar_lift(1 + I)**2, mpmath.mpc(1, 1))]:
+        value = numeric_value(meijerg([], [], [h], [], z), 60)
+        expected = root * mpmath.exp(-root**2)
+        assert value is not None and abs(value - expected) < 1e-12, (z, value)
+    # on the principal sheet nothing changes
+    value = numeric_value(meijerg([], [], [h], [], Rational(1, 4)), 60)
+    assert value is not None and abs(value - mpmath.mpf(1) / 2 * mpmath.exp(-mpmath.mpf(1) / 4)) < 1e-12
+
+
 def test_polar_arguments_are_unpolarified_where_single_valued() -> None:
     # the bug: hyper kept exp_polar(I*pi) where SymPy's hyper.eval writes
     # -1 (p <= q, or p = q + 1 and |z| <= 1), so that simplify, through a
