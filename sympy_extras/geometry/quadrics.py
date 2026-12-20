@@ -270,6 +270,19 @@ def _inertias(A: ExprMatrix, M: ExprMatrix) -> tuple[tuple[int, int, int], tuple
     return of_a, _inertia(M)
 
 
+def _check_real(equation: ExprLike, M: ExprMatrix) -> None:
+    """``ValueError`` unless every coefficient of the equation (entry of
+    ``M``) is known to be real: the signatures, and the kinds read from
+    them, are those of the real zero set of a real equation; the
+    shortcuts by the characteristic polynomial and by the Schur
+    complement would otherwise classify complex equations
+    (``x**2 + y**2 + 2*I*x - 2``, whose real points are ``(0, +-sqrt(2))``,
+    as a circle)."""
+    for e in M.entries:
+        if normal(e).is_real is not True:
+            raise ValueError('the coefficient %s of %s is not known to be real' % (e, equation))
+
+
 def _signatures(A: ExprMatrix, M: ExprMatrix) -> tuple[tuple[int, int], tuple[int, int]]:
     """``(rank, |positive - negative|)`` of ``A`` and of ``M``."""
     of_a, of_m = _inertias(A, M)
@@ -350,7 +363,8 @@ def classify_conic(equation: ExprLike, x: Symbol, y: Symbol) -> Conic:
     ``'circle'``, ``'hyperbola'``, ``'parabola'``, ``'two intersecting
     lines'``, ``'two parallel lines'``, ``'double line'``, ``'line'``,
     ``'point'``, ``'empty set'`` and ``'plane'``. ``ValueError`` when the
-    signs needed are not known (parameters without assumptions).
+    signs needed are not known (parameters without assumptions) or a
+    coefficient is not known to be real.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.geometry.quadrics import classify_conic
@@ -365,6 +379,7 @@ def classify_conic(equation: ExprLike, x: Symbol, y: Symbol) -> Conic:
     circle
     """
     A, M = quadric_matrices(equation, [x, y])
+    _check_real(equation, M)
     kind = _conic_kind(A, M)
     center = _center(A, M)
     semi_axes: Optional[tuple[Expr, Expr]] = None
@@ -448,4 +463,5 @@ def classify_quadric(equation: ExprLike, x: Symbol, y: Symbol, z: Symbol) -> Qua
     ['cone', 'elliptic paraboloid', 'hyperbolic cylinder', 'two parallel planes']
     """
     A, M = quadric_matrices(equation, [x, y, z])
+    _check_real(equation, M)
     return Quadric(_quadric_kind(A, M), _center(A, M))

@@ -931,6 +931,15 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `geometry.quadrics` (a random audit of `classify_conic` and
+  `classify_quadric`, 2850 equations against exact and 50-digit
+  oracles): equations with a coefficient not known to be real raise
+  `ValueError`; they were classified by the real-coefficient shortcuts,
+  `x**2 + y**2 + 2*I*x - 2` a circle of centre `(-I, 0)` (its real
+  points are `(0, +-sqrt(2))`), `x**2 + I*x*y + y**2 - 1` an ellipse with
+  complex semi-axes, `(x - t)**2 + y**2 - 1` with `t` without
+  assumptions a circle (declare `t` real).
+
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,
   `calculus.interpolation`, `diffgeom`, `vector` and

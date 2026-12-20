@@ -7,7 +7,7 @@ import random
 
 import pytest
 
-from sympy_extras.core import Integer, Rational, Symbol
+from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import expand
 from sympy_extras.functions import sqrt
@@ -190,3 +190,22 @@ def test_rotated_conics_and_quadrics_with_parameters() -> None:
     k = Symbol('k', real=True)
     with pytest.raises(ValueError):
         classify_conic(x**2 + k*y**2 - 1, x, y)
+
+
+def test_complex_coefficients_are_rejected() -> None:
+    # the bug: equations with non-real coefficients were classified by the shortcuts of the
+    # characteristic polynomial and of the Schur complement det M/det A: x**2 + y**2 + 2*I*x - 2 was a
+    # 'circle' of centre (-I, 0) (its real points are (0, sqrt(2)) and (0, -sqrt(2))), x**2 + I*x*y +
+    # y**2 - 1 an 'ellipse' with complex semi-axes, and (x - t)**2 + y**2 - 1 with t complex a circle
+    t = Symbol('t')
+    for equation in (x**2 + y**2 + 2*I*x - 2, x**2 + I*x*y + y**2 - 1, x**2 + 2*I*y, (x - t)**2 + y**2 - 1):
+        with pytest.raises(ValueError):
+            classify_conic(equation, x, y)
+    for equation in (x**2 + y**2 + z**2 + 2*I*x - 2, x**2 + y**2 - z**2 + 2*I*z, (x - t)**2 + y**2 + z**2 - 1):
+        with pytest.raises(ValueError):
+            classify_quadric(equation, x, y, z)
+    # a real parameter of any sign is still fine where the kind does not depend on it
+    k = Symbol('k', real=True)
+    circle = classify_conic((x - k)**2 + y**2 - 1, x, y)
+    assert circle.kind == 'circle' and circle.center == (k, 0)
+    assert classify_quadric((x - k)**2 + y**2 + z**2 - 1, x, y, z).kind == 'ellipsoid'
