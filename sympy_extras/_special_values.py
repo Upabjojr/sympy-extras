@@ -231,9 +231,100 @@ def _boolean(b: Basic) -> Boolean:
 
 
 def _replaced(e: Expr, point: Point) -> Expr:
-    """``e`` with the point substituted, evaluated (SymPy's ``xreplace``)."""
+    """``e`` with the point substituted, evaluated (SymPy's ``xreplace``);
+    at an algebraic value of degree three or more which is no radical
+    (:func:`algebraic_value`) the polynomials in its parameter reduced
+    first by its minimal polynomial, so that the polynomials which vanish
+    there are 0."""
+    for p, v in point.items():
+        if algebraic_value(v):
+            e = _reduced_at(e, p, v)
     rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
     return _expr(e._xreplace_evaluated(rule))
+
+
+def replaced_at_point(e: Expr, point: Point) -> Expr:
+    """``e`` at the point, the polynomials in a parameter reduced by the
+    minimal polynomial of its value when that is an algebraic number
+    written as a ``CRootOf`` or by cosines: ``a**3 - 3*a + 1`` at ``a =
+    2*cos(2*pi/9)`` is 0 (substituted, it is a sum of cosines which is
+    not known to vanish). The callers of :func:`with_special_values`
+    with ``algebraic_points`` substitute the points with it.
+
+    >>> from sympy_extras.core import Symbol, pi
+    >>> from sympy_extras.functions import cos, exp
+    >>> from sympy_extras._special_values import replaced_at_point
+    >>> a, x = Symbol('a'), Symbol('x')
+    >>> replaced_at_point(exp((a**3 - 3*a + 1)*x), {a: 2*cos(2*pi/9)})
+    1
+    """
+    return _replaced(e, point)
+
+
+def algebraic_value(v: Expr) -> bool:
+    """Whether ``v`` is a number written with a ``CRootOf`` or with
+    trigonometric functions: a point of :func:`_algebraic_real_roots`
+    (or another number), whose polynomials do not vanish by themselves."""
+    from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.polys.complexrootof import ComplexRootOf
+    return not v.free_symbols and v.has(ComplexRootOf, Cos, Sin)
+
+
+#: the minimal polynomials of the algebraic values, by value
+_MINIMAL_POLYNOMIALS: dict[Expr, Optional[dict[int, Expr]]] = {}
+
+
+def _minimal_coefficients(v: Expr, p: Symbol) -> Optional[dict[int, Expr]]:
+    """The coefficients of the minimal polynomial of ``v`` in ``p``, by
+    degree; ``None`` when ``v`` is not found algebraic."""
+    if v not in _MINIMAL_POLYNOMIALS:
+        from sympy_extras.polys.numberfields.minpoly import minimal_polynomial
+        u = Dummy('u')
+        try:
+            found: Optional[dict[int, Expr]] = _coefficients(minimal_polynomial(v, u), u)
+        except (NotImplementedError, ValueError, TypeError, ArithmeticError, BasePolynomialError):
+            found = None
+        _MINIMAL_POLYNOMIALS[v] = found
+    known = _MINIMAL_POLYNOMIALS[v]
+    if known is None:
+        return None
+    return dict(known)
+
+
+def _reduced_at(e: Expr, p: Symbol, v: Expr) -> Expr:
+    """``e`` with its polynomials in ``p`` (the sums, products and powers
+    polynomial in ``p``) written as their remainders by the minimal
+    polynomial of ``v``, collected in ``p``."""
+    m = _minimal_coefficients(v, p)
+    if m is None or not m:
+        return e
+    d = max(m)
+    lead = m[d]
+
+    def remainder(c: dict[int, Expr]) -> Expr:
+        while c and max(c) >= d:
+            k = max(c)
+            top = c.pop(k)
+            for j, mj in m.items():
+                if j == d:
+                    continue
+                c[k - d + j] = expand(c.get(k - d + j, Integer(0)) - top * mj / lead)
+            c = {j: cj for j, cj in c.items() if cj != 0}
+        return add(*[cj * p**j for j, cj in c.items()])
+
+    def reduced(node: Expr) -> Expr:
+        if p not in node.free_symbols:
+            # (a CRootOf of a polynomial in p has p bound)
+            return node
+        args = [reduced(a) if isinstance(a, Expr) else a for a in node.args]
+        rebuilt = node if all(a is b for a, b in zip(args, node.args)) else _expr(node._evaluated(tuple(args)))
+        if isinstance(rebuilt, (Add, Mul, Pow)) and p in rebuilt.free_symbols:
+            coefficients = _coefficients(rebuilt, p)
+            if coefficients is not None and (isinstance(rebuilt, Add) or max(coefficients, default=0) >= d):
+                return remainder(coefficients)
+        return rebuilt
+
+    return reduced(e)
 
 
 def _replaced_boolean(b: Boolean, point: Point) -> Boolean:
@@ -619,15 +710,18 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if seconds is not None and seconds <= 0:
             return []
-        found = attempt(lambda: _real_roots(g, p), seconds, native=True)
-        if not found:
-            return []
+        found = attempt(lambda: _real_roots(g, p), seconds, native=True) or []
         degree = max(coefficients, default=0)
         # (a small real radical of a higher degree too: the bug was that 1/(x**3 + a*x + 1) had no case at
         # the double root of the denominator, a = -3*2**(1/3)/2, where the RootSum of its antiderivative
         # degenerates, its leading coefficient 4*a**3 + 27 zero)
-        return [{p: r} for r in found
-                if degree <= _MAX_RADICAL_DEGREE or r.is_rational or _operations(r) <= _MAX_RADICAL_OPS]
+        listed = [{p: r} for r in found
+                  if degree <= _MAX_RADICAL_DEGREE or r.is_rational or _operations(r) <= _MAX_RADICAL_OPS]
+        if not listed and degree > _MAX_RADICAL_DEGREE:
+            # the real roots which are no small radicals (those of a**3 - 3*a + 1 are complex radicals,
+            # casus irreducibilis: the integral of exp((a**3 - 3*a + 1)*x) over (0, 1) had no case)
+            listed = [{p: r} for r in _algebraic_real_roots(coefficients, p)]
+        return listed
     for p in symbols:
         seconds = deadline.left(_CANDIDATE_SECONDS)
         if seconds is not None and seconds <= 0:
@@ -674,6 +768,39 @@ def _definite_form(g: Expr, symbols: list[Symbol]) -> bool:
         signs.add(rest.is_positive is True)
     # (a pure power of each parameter: a**2*b**2 + b**4 is zero on the line b = 0)
     return len(signs) == 1 and pure == set(symbols)
+
+
+#: the largest degree of an irreducible polynomial whose real roots are
+#: listed as ``CRootOf`` (or cosines)
+_MAX_ALGEBRAIC_DEGREE = 6
+
+
+def _algebraic_real_roots(coefficients: dict[int, Expr], p: Symbol) -> list[Expr]:
+    """The real roots of an irreducible polynomial with rational
+    coefficients of degree three to :data:`_MAX_ALGEBRAIC_DEGREE`: those
+    of a cubic with three real roots by cosines when the angle is a
+    rational multiple of ``pi`` (``2*cos(2*pi/9)`` for ``a**3 - 3*a +
+    1``, DLMF 1.11.iii), the others as ``CRootOf``."""
+    from sympy_extras.core.numbers import Rational, pi
+    from sympy_extras.functions.elementary.trigonometric import Acos, acos, cos
+    from sympy_extras.core.power import sqrt
+    from sympy_extras.polys.complexrootof import real_roots
+    degree = max(coefficients, default=0)
+    if degree > _MAX_ALGEBRAIC_DEGREE or not all(isinstance(c, Rational) for c in coefficients.values()):
+        return []
+    if degree == 3:
+        c3, c2, c1, c0 = (coefficients.get(k, Integer(0)) for k in (3, 2, 1, 0))
+        shift = c2 / (3 * c3)
+        P = (3 * c3 * c1 - c2**2) / (3 * c3**2)
+        Q = (2 * c2**3 - 9 * c3 * c2 * c1 + 27 * c3**2 * c0) / (27 * c3**3)
+        if isinstance(P, Rational) and isinstance(Q, Rational) and 4 * P**3 + 27 * Q**2 < 0:
+            angle = acos(3 * Q / (2 * P) * sqrt(-3 / P))
+            if not angle.has(Acos):
+                scale = 2 * sqrt(-P / 3)
+                found = [_expr(scale * cos(angle / 3 - 2 * pi * k / 3) - shift) for k in range(3)]
+                return sorted(found, key=lambda r: to_float(r))
+    polynomial = add(*[c * p**k for k, c in coefficients.items()])
+    return real_roots(polynomial, p, radicals=True)
 
 
 def _operations(e: Expr) -> int:
@@ -801,6 +928,22 @@ def _real_for_real_parameters(v: Expr) -> bool:
     is, ``sqrt(b)`` is not known to be)."""
     replacement: Point = {s: Dummy(s.name, real=True, nonzero=True) for s in _sorted(_symbols(v))}
     return _replaced(v, replacement).is_extended_real is True
+
+
+def _point_size(point: Point) -> tuple[int, float]:
+    """The operations of the values of a point and their largest
+    magnitude: the simpler points are tried first (``a = 0`` before ``a =
+    -1``, the budget of the cases running out after one or two)."""
+    operations = sum(_operations(v) for v in point.values())
+    magnitude = 0.0
+    for v in point.values():
+        if v.free_symbols:
+            continue
+        try:
+            magnitude = max(magnitude, abs(to_float(v)))
+        except (TypeError, ValueError, OverflowError):
+            continue
+    return (operations, magnitude)
 
 
 # ---------------------------------------------------------------------------
@@ -1061,9 +1204,10 @@ def condition_point(condition: Boolean) -> Optional[Point]:
         if not isinstance(part, Eq):
             return None
         lhs, rhs = part.lhs, part.rhs
-        if isinstance(lhs, Symbol) and not rhs.has(lhs):
+        # (by the free symbols: CRootOf(s**3 - 4*s + 1, 0) has s, bound)
+        if isinstance(lhs, Symbol) and lhs not in rhs.free_symbols:
             symbol, value = lhs, rhs
-        elif isinstance(rhs, Symbol) and not lhs.has(rhs):
+        elif isinstance(rhs, Symbol) and rhs not in lhs.free_symbols:
             symbol, value = rhs, lhs
         else:
             return None
@@ -1118,13 +1262,121 @@ def defined_problem(integrand: Expr, variables: Sequence[Symbol]) -> bool:
 # ---------------------------------------------------------------------------
 # the cases
 
+def _same_point_value(v: Expr, w: Expr) -> bool:
+    """Whether the numbers ``v`` and ``w`` are equal, one written as a
+    ``CRootOf`` and the other as cosines or radicals (``CRootOf(a**3 -
+    3*a + 1, 1)`` and ``2*cos(4*pi/9)``): the same minimal polynomial and
+    the same numerical value."""
+    if v == w:
+        return True
+    if v.free_symbols or w.free_symbols or not (algebraic_value(v) or algebraic_value(w)):
+        return False
+    u = Dummy('u')
+    mv, mw = _minimal_coefficients(v, u), _minimal_coefficients(w, u)
+    if mv is None or mw is None or mv != mw:
+        return False
+    try:
+        return abs(to_float(v) - to_float(w)) < 1e-9
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+
+
+def _covered_values(cases: Sequence[tuple[Expr, Boolean, int]]) -> list[tuple[Symbol, Expr]]:
+    """The points of one parameter of the cases (``Eq(a, v)``, or a
+    disjunction of such)."""
+    covered: list[tuple[Symbol, Expr]] = []
+    for _, condition, _ in cases:
+        for c in _disjuncts(condition):
+            point = condition_point(c)
+            if point is not None and len(point) == 1:
+                ((symbol, v),) = point.items()
+                if not v.free_symbols:
+                    covered.append((symbol, v))
+    return covered
+
+
+def _off_the_points(condition: Boolean, symbol: Symbol, values: Sequence[Expr]) -> bool:
+    """Whether ``condition``, a formula of comparisons of the real
+    ``symbol`` with numbers, holds wherever ``symbol`` is none of the
+    ``values`` (the condition ``a`` is no root of ``a**3 - 3*a + 1``
+    written with inequalities with its CRootOf): it is sampled between
+    and beyond all the numbers it compares with."""
+    from sympy_extras.core.numbers import Rational
+    if symbol.is_extended_real is not True:
+        return False
+    numbers: list[Expr] = list(values)
+    for atom in preorder_traversal(condition):
+        if isinstance(atom, Relational):
+            lhs, rhs = atom.args[0], atom.args[1]
+            if not (isinstance(lhs, Expr) and isinstance(rhs, Expr)):
+                return False
+            if lhs == symbol and not rhs.free_symbols:
+                numbers.append(rhs)
+            elif rhs == symbol and not lhs.free_symbols:
+                numbers.append(lhs)
+            else:
+                return False
+    if condition.free_symbols != {symbol}:
+        return False
+    try:
+        floats = sorted(to_float(v) for v in numbers)
+    except (TypeError, ValueError, ArithmeticError):
+        return False
+    if any(math.isnan(f) or math.isinf(f) for f in floats):
+        return False
+    samples = [floats[0] - 1, floats[-1] + 1] + [(f + g)/2 for f, g in zip(floats, floats[1:]) if g - f > 1e-12]
+    uncovered = [v for v in numbers if not any(_same_point_value(v, w) for w in values)]
+    try:
+        points: list[Expr] = [Rational(*f.as_integer_ratio()) for f in samples]
+    except (OverflowError, ValueError):
+        return False
+    for point in points + uncovered:
+        if condition._xreplace_evaluated({symbol: point}) != true:
+            return False
+    return True
+
+
+def _pruned_branches(branches: Sequence[tuple[Expr, Boolean]],
+                     cases: Sequence[tuple[Expr, Boolean, int]]) -> list[tuple[Expr, Boolean]]:
+    """The branches of the value after the cases, without those which the
+    cases already take: a branch at points of the cases in another form
+    (``Eq(a, CRootOf(a**3 - 3*a + 1, 0))`` after ``Eq(a, -2*cos(pi/9))``)
+    is dropped, and a branch whose condition only excludes the points of
+    the cases holds wherever it is reached, so that its condition is
+    ``True`` and the branches after it are dropped (the bug: the integral
+    of ``exp((a**3 - 3*a + 1)*x)`` over ``(0, 1)`` had a generic branch
+    under four disjunctions of inequalities with the roots, then three
+    unreachable unevaluated integrals at them)."""
+    covered = _covered_values(cases)
+    if not covered:
+        return list(branches)
+    kept: list[tuple[Expr, Boolean]] = []
+    for e, condition in branches:
+        disjuncts = _disjuncts(condition)
+        inners = [condition_point(c) for c in disjuncts]
+        if condition != true and all(inner is not None and len(inner) == 1 for inner in inners):
+            if all(any(symbol in inner and _same_point_value(inner[symbol], v) for symbol, v in covered)
+                   for inner in inners if inner is not None):
+                continue
+        symbols = list(condition.free_symbols)
+        if condition != true and len(symbols) == 1 and isinstance(symbols[0], Symbol):
+            symbol = symbols[0]
+            values = [v for s, v in covered if s == symbol]
+            if values and _off_the_points(condition, symbol, values):
+                kept.append((e, true))
+                return kept
+        kept.append((e, condition))
+    return kept
+
+
 def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
                         compute: Compute, defined: Optional[Callable[[Point], bool]] = None,
                         sympy_style: bool = False, budget: Optional[float] = None,
                         keep_unevaluated: bool = True,
                         degenerate: Optional[Callable[[Expr], list[Expr]]] = None,
                         condition_points: bool = False,
-                        settled: Sequence[Boolean] = (), max_points: int = _MAX_POINTS) -> Expr:
+                        settled: Sequence[Boolean] = (), max_points: int = _MAX_POINTS,
+                        algebraic_points: bool = False) -> Expr:
     """``value`` with a case for each isolated value of the ``parameters``
     at which the branch it takes there is undefined (see the module
     documentation), computed by ``compute(point, assumptions at the
@@ -1161,6 +1413,13 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
     ``settled`` are the conditions of branches whose points the caller
     has found: they are not looked into. At most ``max_points`` points
     get cases.
+
+    With ``algebraic_points`` the real roots of irreducible polynomials of
+    degree three and more which are no small radicals are candidates too,
+    as ``CRootOf`` or cosines (:func:`replaced_at_point`, which the
+    caller's ``compute`` and ``defined`` must substitute them with: a
+    plain substitution leaves the polynomials which vanish there
+    unsimplified).
 
     >>> from sympy_extras.core import symbols, Integer
     >>> from sympy_extras.functions import exp
@@ -1209,17 +1468,31 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
             degenerate_at.append((point, index))
             if point not in points:
                 points.append(point)
-    cases: list[tuple[Expr, Boolean, int]] = []
-    listed = 0
-    for point in points:
-        if listed >= max_points or deadline.up():
+    if not algebraic_points:
+        points = [point for point in points if not any(algebraic_value(v) for v in point.values())]
+    # the points where the branch taken is undefined first, those left to
+    # the fallback after them (the bug: x**(a - 1)*(exp(-x) - 1/(1 + x))
+    # over (0, oo) had no case a = 0, where the formula of -2 < a < 1 is
+    # 0*zoo: its budget went to a = -2, on the boundary of the strip, whose
+    # integral diverges)
+    # (the cases keep the order of the points, whatever the order they are tried in)
+    sorted_points: list[tuple[Point, Optional[list[Boolean]], str, int]] = []
+    for index, point in enumerate(points):
+        if deadline.up():
             break
         at = _point_assumptions(point, assumptions, deadline)
         failing = None if at is None else _taken_undefined(branches, point)
         if failing is None and at is not None and (point, _taken_branch(branches, point)) in degenerate_at:
             failing = 'undefined'
-        if failing is None:
-            continue
+        if failing is not None:
+            sorted_points.append((point, at, failing, index))
+    sorted_points.sort(key=lambda item: (item[2] != 'undefined', _point_size(item[0])))
+    cases: list[tuple[Expr, Boolean, int]] = []
+    places: list[int] = []
+    listed = 0
+    for point, at, failing, index in sorted_points:
+        if listed >= max_points or deadline.up():
+            break
         if defined is not None and not defined(point):
             continue
         remaining = deadline.left()
@@ -1243,11 +1516,13 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         for case in _flattened(special, point):
             if all(case[1] != other[1] for other in cases):
                 cases.append(case)
+                places.append(index)
     if not cases:
         return value
-    cases.sort(key=lambda case: -case[2])
+    placed = sorted(zip(cases, places), key=lambda item: (-item[0][2], item[1]))
+    cases = [case for case, _ in placed]
     single = condition_point(cases[0][1]) if sympy_style and len(cases) == 1 and not isinstance(value, Piecewise) else None
     if single:
         generic = or_(*[ne(p, v) for p, v in sorted(single.items(), key=lambda item: item[0].name)])
         return piecewise((value, generic), (cases[0][0], true))
-    return piecewise(*[(e, condition) for e, condition, _ in cases], *branches)
+    return piecewise(*[(e, condition) for e, condition, _ in cases], *_pruned_branches(branches, cases))

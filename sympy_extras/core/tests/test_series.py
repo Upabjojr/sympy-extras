@@ -180,6 +180,7 @@ def test_generic_leading_terms_match_sympy() -> None:
     assert isinstance(ox, OurSymbol)
     shapes = {1: [[sx], [2*sx + 1], [1/sx]], 2: [[1, sx], [sx, 2], [sx + 1, sx]], 3: [[2, sx, 1]]}
     checked = 0
+    differences: dict[str, tuple[str, str]] = {}
     for native, theirs in _native_to_sympy().items():
         if theirs._eval_as_leading_term is not SympyFunction._eval_as_leading_term:
             continue
@@ -203,9 +204,19 @@ def test_generic_leading_terms_match_sympy() -> None:
                     got = str(to_sympy(expr_from_sympy(e).as_leading_term(ox), evaluate=False))
                 except NotImplementedError:
                     got = 'ERR NotImplementedError'
-                assert got == want, e
+                if got != want:
+                    differences[str(e)] = (want, got)
                 checked += 1
     assert checked > 100
+    # the leading terms from the series where an argument vanishes, where the function is infinite and
+    # where an argument goes to an infinity and the function has an asymptotic series (DLMF): SymPy has
+    # NotImplementedError or the function itself (elliptic_k on the side of m below its cut, as mpmath)
+    assert differences == {
+        'airyai(1/x)': ('airyai(1/x)', 'x**(1/4)*exp(-2/(3*x**(3/2)))/(2*sqrt(pi))'),
+        'airybi(1/x)': ('airybi(1/x)', 'x**(1/4)*exp(2/(3*x**(3/2)))/sqrt(pi)'),
+        'elliptic_k(2*x + 1)': ('elliptic_k(2*x + 1)', '-log(x)/2 + 3*log(2)/2 - I*pi/2'),
+        'li(2*x + 1)': ('li(2*x + 1)', 'log(x) + EulerGamma + log(2)'),
+        'loggamma(1/x)': ('loggamma(1/x)', '(-log(x) - 1)/x')}, sorted(differences.items())
 
 
 def test_special_leading_terms_match_sympy() -> None:
@@ -244,6 +255,9 @@ def test_special_leading_terms_match_sympy() -> None:
             want = str(e.as_leading_term(sx))
         except (NotImplementedError, ValueError, SympyPoleError) as exc:
             want = 'ERR ' + type(exc).__name__
+        if e == sympy.zeta(sx):
+            # SymPy: NotImplementedError; the value at the point, zeta(0) = -1/2
+            want = '-1/2'
         try:
             got = str(to_sympy(expr_from_sympy(e).as_leading_term(ox), evaluate=False))
         except (NotImplementedError, ValueError, PoleError) as exc:
@@ -815,3 +829,124 @@ def test_function_of_an_argument_flat_at_zero() -> None:
     assert elliptic_k(exp(-1/x)).series(x, 0, 2) == pi/2 + order(x**2, x)
     assert elliptic_k(exp(-x)).series(x, oo, 2) == pi/2 + order(x**-2, (x, oo))
     assert (elliptic_e(exp(-x))/x).series(x, oo, 3) == pi/(2*x) + order(x**-3, (x, oo))
+
+
+def _assert_leading(e: Basic, lead: Basic, x: Symbol, points: list[Basic]) -> None:
+    """``e/lead`` tends to 1 at the points, which go to the point of the
+    leading term."""
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.expr import Expr
+    assert isinstance(e, Expr) and isinstance(lead, Expr)
+    deviations = []
+    for point in points:
+        ratio = numeric_value((e/lead).subs(x, point), 300)
+        assert ratio is not None, (e, lead, point)
+        deviations.append(abs(ratio - 1))
+    assert deviations[-1] < 0.05 and deviations[-1] <= deviations[0], (e, lead, deviations)
+
+
+def test_leading_terms_of_special_functions_from_their_series() -> None:
+    # the bug: the leading terms of polylog(2, x), loggamma(x), lowergamma(a, x), expint(2, x),
+    # elliptic_k(x) and airyai(x) at 0 raised NotImplementedError ("has no _eval_as_leading_term
+    # routine"); those of elliptic_k(1 - x), loggamma(1/x), expint(2, 1/x) and airyai(1/x) were the
+    # functions themselves, their singular or decaying terms lost
+    from sympy_extras.core import Integer, Rational, pi
+    from sympy_extras.functions import (airyai, airybi, elliptic_k, exp, expint, log, loggamma, lowergamma, polylog,
+                                        uppergamma)
+    x = Symbol('x')
+    a = Symbol('a')
+    assert polylog(2, x).as_leading_term(x) == x
+    assert loggamma(x).as_leading_term(x) == -log(x)
+    assert elliptic_k(x).as_leading_term(x) == pi/2
+    assert lowergamma(a, x).as_leading_term(x) == x**a/a
+    assert expint(2, x).as_leading_term(x) == 1
+    small: list[Basic] = [Rational(1, 10**k) for k in (4, 8, 12)]
+    for e in (polylog(2, x), polylog(3, x**2 + x), loggamma(x), lowergamma(Rational(1, 3), x),
+              lowergamma(Rational(-1, 2), x**2), uppergamma(Integer(-2), x), uppergamma(Integer(0), x),
+              expint(Rational(1, 3), x), elliptic_k(1 - x), airyai(x), airybi(2*x)):
+        _assert_leading(e, e.as_leading_term(x), x, small)
+    # at infinity, as the leading terms of f(1/x) at 0
+    for e in (loggamma(1/x), expint(Integer(2), 1/x), airyai(1/x), airybi(1/x)):
+        lead = e.as_leading_term(x)
+        assert not isinstance(lead, type(e)), (e, lead)
+        _assert_leading(e, lead, x, [Rational(1, 10), Rational(1, 100), Rational(1, 1000)])
+    assert expint(Integer(2), 1/x).as_leading_term(x) == x*exp(-1/x)
+
+
+def test_series_of_incomplete_gamma_functions_at_zero() -> None:
+    # the bug: lowergamma(a, x) at 0 had the series 0**(a - 1)*x + ... (the generic expansion by
+    # derivatives) and lowergamma(1/3, x), uppergamma(1/3, x) raised PoleError; expint(1/3, x) was
+    # expint(1/3, 0) - x*expint(-2/3, 0) + ..., without the term gamma(2/3)/x**(2/3), and so was
+    # expint(n, x) for a symbolic n
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.functions import expint, gamma, lowergamma, sin, uppergamma
+    from sympy.testing.pytest import raises
+    x = Symbol('x')
+    small: list[Basic] = [Rational(1, 10**k) for k in (4, 6, 8)]
+    for e in (lowergamma(Rational(1, 3), x), lowergamma(Rational(-1, 2), x**2), lowergamma(Rational(5, 2), sin(x)),
+              uppergamma(Rational(1, 3), x), uppergamma(Integer(0), x), uppergamma(Integer(-2), x),
+              uppergamma(Rational(5, 2), 2*x), expint(Rational(1, 3), x), expint(Rational(5, 2), x),
+              expint(Rational(-1, 2), x**2)):
+        for n in (2, 4):
+            _assert_expansion(e, e.series(x, 0, n), x, small)
+    a = Symbol('a')
+    assert lowergamma(a, x).series(x, 0, 2).removeO() != 0
+    # a symbolic order known to be no integer: the term gamma(1 - n)*x**(n - 1) is there
+    nu = Symbol('nu', integer=False)
+    found = expint(nu, x).series(x, 0, 3)
+    assert found.has(gamma(1 - nu))
+    third = found.subs(nu, Rational(1, 3))
+    _assert_expansion(expint(Rational(1, 3), x), third, x, small)
+    # an order which may be an integer: no series (it has a logarithm at x**(n - 1) then)
+    raises(PoleError, lambda: expint(Symbol('k'), x).series(x, 0, 3))
+
+
+def test_asymptotic_series_of_airy_functions() -> None:
+    # the bug: airyai(x) and airybi(x) at oo and -oo raised PoleError ("Asymptotic expansion of AiryAi
+    # around [oo] is not implemented"); DLMF 9.7.5, 9.7.7, 9.7.9, 9.7.11
+    from sympy_extras.core import Integer, oo
+    from sympy_extras.functions import airyai, airybi
+    x = Symbol('x')
+    from sympy_extras.core.evalf import numeric_value
+    for f in (airyai, airybi):
+        for e, n in ((f(x), 3), (f(x), 5), (f(x**2), 4)):
+            # at oo the factor exp(-+2*x**(3/2)/3) of the series: the error relative to the function
+            found = f(x).series(x, oo, n) if e == f(x) else e.series(x, oo, n)
+            orders = [o for o in found.atoms(Order) if isinstance(o, Order)]
+            assert len(orders) == 1, found
+            zeros: dict[Basic, Basic] = {orders[0]: Integer(0)}
+            series = found.xreplace(zeros)
+            for point in (Integer(10), Integer(40), Integer(160)):
+                relative = numeric_value(((e - series)/e).subs(x, point), 300)
+                bound = numeric_value(orders[0].expr.subs(x, point), 300)
+                assert relative is not None and bound is not None
+                assert abs(relative) < 10*abs(bound), (e, point, found)
+        for n in (3, 5):
+            _assert_expansion(f(x), f(x).series(x, -oo, n), x, [Integer(-10), Integer(-40), Integer(-160)])
+
+
+def test_no_leading_term_from_a_series_with_the_function_at_a_pole() -> None:
+    # the generic series of lowergamma(x, 2) at x = 0 starts with lowergamma(0, 2), at the pole of the
+    # function: no leading term (it was taken as one, and the Laplace transform of b/(t + a), whose
+    # Mellin route takes the limit of a product with lowergamma(h*exp_polar(I*pi), a*s), was -oo)
+    from sympy.testing.pytest import raises
+    from sympy_extras.core import I, Integer, Symbol, pi
+    from sympy_extras.functions import exp_polar, lowergamma
+    x = Symbol('x')
+    raises(NotImplementedError, lambda: lowergamma(x, Integer(2)).as_leading_term(x))
+    raises(NotImplementedError, lambda: lowergamma(x*exp_polar(I*pi), Integer(2)).as_leading_term(x))
+
+
+def test_functions_of_an_argument_flat_at_zero() -> None:
+    # the bug: besselj(0, exp(-1/x)).series(x, 0, 3) and its leading term raised PoleError ("Cannot expand
+    # exp(-1/x) around 0"), exp(-1/x) being smaller than every power of x, and the leading term of
+    # gamma(1 + exp(-1/x)) was nan
+    from sympy_extras.functions import besseli, besselj, erf, exp, gamma
+    x = Symbol('x')
+    assert besselj(0, exp(-1/x)).series(x, 0, 3) == 1 + order(x**3, x)
+    assert besseli(0, exp(-1/x)).series(x, 0, 3) == 1 + order(x**3, x)
+    assert besselj(0, exp(-1/x)).as_leading_term(x) == 1
+    assert besselj(1, exp(-1/x)).as_leading_term(x) == exp(-1/x)/2
+    assert erf(exp(-1/x)).series(x, 0, 2) == order(x**2, x)
+    assert gamma(1 + exp(-1/x)).as_leading_term(x) == 1

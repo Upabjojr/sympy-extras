@@ -277,16 +277,27 @@ def test_own_aseries_table_matches_sympy() -> None:
     assert have == set(_SYMPY_OWN_ASERIES), have ^ set(_SYMPY_OWN_ASERIES)
 
 
-def test_airy_series_at_infinity_raises_pole_error() -> None:
+def test_airy_series_at_infinity() -> None:
     # SymPy's airyai has no _eval_aseries: Function._eval_nseries raises
-    # PoleError (natively now)
+    # PoleError; the native one has the asymptotic series of DLMF 9.7.9
+    # (it raised PoleError too)
     from sympy.testing.pytest import raises
     from sympy_extras.core import Integer, Rational, Symbol
-    from sympy_extras.core.coreerrors import PoleError
-    from sympy_extras.functions.special.bessel import AiryAi
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.order import Order
+    from sympy_extras.functions.special.bessel import AiryAi, airyai
     w, a = Symbol('w', positive=True), Symbol('a', positive=True)
     node = AiryAi(-a / w**Rational(2, 3))
-    raises(PoleError, lambda: node._eval_nseries(w, 2, None, Integer(0)))
+    found = node._eval_nseries(w, 2, None, Integer(0))
+    orders = [o for o in found.atoms(Order) if isinstance(o, Order)]
+    assert orders
+    zeros: dict[Basic, Basic] = {o: Integer(0) for o in orders}
+    truncated = found.xreplace(zeros)
+    for small in (Rational(1, 10**4), Rational(1, 10**8)):
+        point = {a: Integer(1), w: small}
+        error = numeric_value((airyai(-a / w**Rational(2, 3)) - truncated).subs(point), 100)
+        assert error is not None and abs(error) < 10*abs(numeric_value(orders[0].expr.subs(point), 100) or 1)
     sw, sa = s.symbols('w a', positive=True)
     raises(s.PoleError, lambda: s.airyai(-sa / sw**s.Rational(2, 3))._eval_nseries(sw, 2, None, 0))
 

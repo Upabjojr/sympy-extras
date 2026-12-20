@@ -121,7 +121,8 @@ from sympy_extras.core._precision import ambient_precision, working_digits
 
 from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
-                                          point_assumptions, point_condition, undefined_at, with_special_values)
+                                          point_assumptions, point_condition, replaced_at_point, undefined_at,
+                                          with_special_values)
 from sympy_extras._timeout import attempt, clock
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
@@ -433,7 +434,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     parameters = _sorted_symbols((f_.free_symbols | a.free_symbols | b.free_symbols) - {x})
 
     def at_point(point: Point, at: Assumptions) -> Optional[Expr]:
-        g, lower, upper = _xr(f_, point), _xr(a, point), _xr(b, point)
+        g, lower, upper = replaced_at_point(f_, point), replaced_at_point(a, point), replaced_at_point(b, point)
         value = definite_integral(g, (x, lower, upper), at, conds, recognize, principal_value, finite_part,
                                   numeric, digits, regularize, summability)
         if not is_unevaluated(value):
@@ -444,11 +445,12 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         return _checked_limit(result, point, g, x, lower, upper, at) or value
 
     def defined(point: Point) -> bool:
-        return defined_problem(_xr(f_, point), [x]) and not any(_xr(e, point).has(nan, zoo) for e in (a, b))
+        return (defined_problem(replaced_at_point(f_, point), [x])
+                and not any(replaced_at_point(e, point).has(nan, zoo) for e in (a, b)))
 
     return _with_open_cases(_exhausted_by_points(with_special_values(result, parameters, assumptions, at_point,
                                                                      defined, condition_points=True,
-                                                                     settled=settled),
+                                                                     settled=settled, algebraic_points=True),
                                                  assumptions), open_cells)
 
 

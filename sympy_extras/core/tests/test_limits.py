@@ -1131,7 +1131,7 @@ def test_expressions_which_are_complex_infinity_on_the_way() -> None:
 def test_wrong_leading_terms_of_special_functions() -> None:
     # the old values, all of them SymPy 1.14's too, are in the comments
     from sympy_extras.core import E, EulerGamma, Integer, Rational, Symbol, oo, pi, sqrt
-    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.limits import limit
     from sympy_extras.functions import (acosh, airybi, cosh, cot, coth, csch, elliptic_e, elliptic_k, erf, erfc, exp,
                                         expint, fibonacci, factorial, gamma, lambertw, sech, sinh, tanh, tan)
     from sympy_extras.core.numbers import I
@@ -1159,8 +1159,9 @@ def test_wrong_leading_terms_of_special_functions() -> None:
     assert limit((erf(1/x) + 1)/x, x, 0, '-') == 0
     assert limit((erfc(x) - 2)*x, x, -oo) == 0
     assert limit(erf(1/x)*x, x, 0, '-') == 0
-    # -oo, airybi(-1/x) being infinite
-    assert isinstance(limit(airybi(-1/x) + 1/x, x, 0, '-'), Limit)
+    # -oo, airybi(-1/x) being infinite: it grows as exp(2/3*(-1/x)**(3/2)), faster than 1/x falls (the
+    # limit was left unevaluated before airybi had its asymptotic series)
+    assert limit(airybi(-1/x) + 1/x, x, 0, '-') == oo
     # oo*sign(0)
     a = -exp(-one)
     assert not limit((acosh(x + a) - acosh(a))/x, x, 0).has(oo)

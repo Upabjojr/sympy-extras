@@ -530,18 +530,28 @@ def _oscillation_order(f: Expr, x: Symbol) -> Optional[Expr]:
     """``p - q`` for ``f = C x**q T(a x**p)`` with ``T`` a sine or a
     cosine, ``a`` a real constant and ``p > 0`` rational: the integral of
     ``x**(s - 1) f`` converges at infinity exactly for ``Re s < p - q``
-    (Dirichlet's test after ``u = x**p``); ``None`` for another ``f``."""
+    (Dirichlet's test after ``u = x**p``); ``None`` for another ``f``.
+    A Bessel function ``besselj(nu, a*x**p)`` or ``bessely(nu, a*x**p)``
+    of a real order is such a cosine times ``x**(-p/2)`` (DLMF 10.17.3;
+    the order of ``besselj(0, x) - 1`` was not found, and its integral
+    against ``x**(a - 1)`` was left unevaluated)."""
     from sympy_extras.core.numbers import Rational
     from sympy_extras.functions.elementary.trigonometric import Cos, Sin
+    from sympy_extras.functions.special.bessel import BesselJ, BesselY
     q: Expr = S.Zero
     oscillating: Optional[Expr] = None
+    bessel = False
     for factor in Mul.make_args(f):
         if not factor.has(x):
             continue
-        if isinstance(factor, (Sin, Cos)):
+        if isinstance(factor, (Sin, Cos, BesselJ, BesselY)):
             if oscillating is not None:
                 return None
-            oscillating = factor.args[0] if isinstance(factor.args[0], Expr) else None
+            bessel = isinstance(factor, (BesselJ, BesselY))
+            if bessel and (factor.args[0].has(x) or factor.args[0].is_extended_real is not True):
+                return None
+            argument_ = factor.args[1] if bessel else factor.args[0]
+            oscillating = argument_ if isinstance(argument_, Expr) else None
             if oscillating is None:
                 return None
             continue
@@ -557,6 +567,8 @@ def _oscillation_order(f: Expr, x: Symbol) -> Optional[Expr]:
     a, p = argument
     if not isinstance(p, Rational) or p <= 0 or a.has(x) or a.is_extended_real is not True or a.is_zero is not False:
         return None
+    if bessel:
+        return p - q + p / 2
     return p - q
 
 
@@ -576,7 +588,18 @@ def _order_at_infinity(f: Expr, x: Symbol) -> Optional[Expr]:
             return oo
         return _oscillation_order(f, x)
     if leading is None or leading == 0:
-        # the leading term is beyond the first order: ask for the leading term itself
+        # the leading term is beyond the first order: the series to a higher order (the leading term of
+        # x/(1 + x) - 1 + exp(-x) at y = 1/x raised PoleError on exp(-1/y), and its order was not found), then
+        # the leading term itself
+        for k in (2, 3, 4):
+            try:
+                higher = attempt(lambda: g.series(y, S.Zero, k).removeO(), settings.timeout, native=True)
+            except (PoleError, ValueError, NotImplementedError):
+                break
+            if higher is not None and higher != 0 and not isinstance(higher, Order):
+                leading = higher
+                break
+    if leading is None or leading == 0:
         try:
             found = attempt(lambda: g.leadterm(y), settings.timeout, native=True)
         except (PoleError, ValueError, NotImplementedError):

@@ -268,7 +268,37 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
             g = (w**(nu - 1) / factorial(nu - 1) * e1
                  + exp(w) / factorial(nu - 1) * add(*[factorial(Integer(k_nu - k - 2)) * w**k for k in range(k_nu - 1)]))
             return _ns(g, x, n, logx)
+        if not isinstance(nu, Integer):
+            return _expint_symbolic_order(nu, z, x, n, logx, cdir)
     return _generic(f, x, n, logx, cdir)
+
+
+# own code: DLMF 8.19.10, expint(nu, z) = gamma(1 - nu)*z**(nu - 1) - sum((-z)**k/(k!*(1 - nu + k)))
+def _expint_symbolic_order(nu: Expr, z: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
+    """``expint(nu, z)`` at ``z`` tending to 0 for an order which is not an
+    integer. SymPy's generic expansion gave ``expint(nu, 0) - z*expint(nu
+    - 1, 0) + ...`` (for ``nu = 1/3`` too), which lacks the term
+    ``gamma(1 - nu)*z**(nu - 1)`` and is infinite for ``re(nu) < 1``. At
+    an integer order the expansion has a logarithm at the power
+    ``nu - 1``: an order not known to be no integer raises PoleError."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.elementary.integers import ceiling
+    from sympy_extras.functions.special.gamma_functions import gamma
+    if nu.is_integer is not False:
+        raise PoleError('Cannot expand expint(%s, %s) around 0: an integer order has a logarithmic term' % (nu, z))
+    try:
+        _, ex = z.leadterm(x)
+    except (ValueError, NotImplementedError):
+        raise PoleError('Cannot expand expint(%s, %s) around 0' % (nu, z))
+    if not (isinstance(ex, Rational) and ex > 0):
+        raise PoleError('Cannot expand expint(%s, %s) around 0' % (nu, z))
+    lead = z.as_leading_term(x, logx=logx, cdir=cdir)
+    count = _int_of(ceiling(Integer(n) / ex)) + 1
+    regular = add(*[-(-z)**k / (factorial(Integer(k)) * (1 - nu + k)) for k in range(count)])
+    singular = gamma(1 - nu) * lead**(nu - 1) * _ns((z / lead)**(nu - 1), x, n, logx, cdir)
+    return singular + _ns(regular, x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Ei._eval_nseries
@@ -488,6 +518,73 @@ def _polylog(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Op
                 terms.append(term / Integer(k)**nu)
             return add(*terms) + o
     return _generic(f, x, n, logx, cdir)
+
+
+# own code: DLMF 8.7.1, lowergamma(a, z) = z**a*sum((-z)**k/(k!*(a + k)))
+def _lowergamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """``lowergamma(a, z)`` at an argument ``z`` tending to 0, ``a`` free
+    of ``x`` and not a pole (SymPy's generic expansion by derivatives
+    gave ``0**(a - 1)*x``, and PoleError for a number ``a``)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.combinatorial.factorials import factorial
+    from sympy_extras.functions.elementary.integers import ceiling
+    a, z = _arg(f), _arg(f, 1)
+    if a.has(x):
+        return None
+    z0 = _e(z.subs(x, ZERO))
+    if isinstance(z0, NaN):
+        z0 = _limit_dir(z, x, cdir)
+    if z0.is_zero is not True:
+        return None
+    if a.is_integer is True and a.is_nonpositive is True:
+        return None
+    try:
+        _, ex = z.leadterm(x)
+    except (ValueError, NotImplementedError):
+        return None
+    if not (isinstance(ex, Rational) and ex > 0):
+        return None
+    # z**a = lead**a*(z/lead)**a, the second factor a power series; the
+    # series of the rest to the order of the whole (for a rational a)
+    lead = z.as_leading_term(x, logx=logx, cdir=cdir)
+    shifted = n
+    if isinstance(a, Rational):
+        shifted = max(_int_of(ceiling(Integer(n) - ex * a)), 1)
+    count = _int_of(ceiling(Integer(shifted) / ex)) + 1
+    terms = add(*[(-z)**k / (factorial(Integer(k)) * (a + k)) for k in range(count)])
+    series = lead**a * _ns((z / lead)**a * terms, x, shifted, logx, cdir)
+    if isinstance(a, Rational):
+        # (the order distributed and cut at x**n: the series of gamma(a) - lowergamma(a, x) lost its terms after
+        # the first with the order inside the product)
+        from sympy_extras.core.function import expand_mul
+        from sympy_extras.core.order import order
+        return expand_mul(series) + order(x**n, x)
+    return series
+
+
+# own code: DLMF 8.2.3 and 8.4.13, uppergamma(a, z) = gamma(a) - lowergamma(a, z),
+# uppergamma(-m, z) = z**(-m)*expint(m + 1, z)
+def _uppergamma(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
+    """``uppergamma(a, z)`` at an argument ``z`` tending to 0, ``a`` free
+    of ``x`` (PoleError before); ``None`` for an ``a`` which may be a
+    pole of ``gamma`` without being known to be one."""
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.special.error_functions import expint
+    from sympy_extras.functions.special.gamma_functions import gamma, lowergamma
+    a, z = _arg(f), _arg(f, 1)
+    if a.has(x):
+        return None
+    z0 = _e(z.subs(x, ZERO))
+    if isinstance(z0, NaN):
+        z0 = _limit_dir(z, x, cdir)
+    if z0.is_zero is not True:
+        return None
+    if isinstance(a, Integer) and a <= 0:
+        return _ns(z**a * expint(1 - a, z), x, n, logx, cdir)
+    if not (a.is_integer is False or a.is_positive is True):
+        return None
+    return _ns(gamma(a) - lowergamma(a, z), x, n, logx, cdir)
 
 
 def _mexpand(e: Expr) -> Expr:
@@ -725,7 +822,7 @@ def rules() -> dict[str, Rule]:
         'EllipticE': lambda f, x, n, logx, cdir: _elliptic(f, x, n, logx, cdir, Rational(-1, 2)),
         'Floor': lambda f, x, n, logx, cdir: _round(f, x, n, logx, cdir, False),
         'Ceiling': lambda f, x, n, logx, cdir: _round(f, x, n, logx, cdir, True),
-        'Frac': _frac, 'PolyLog': _polylog,
+        'Frac': _frac, 'PolyLog': _polylog, 'LowerGamma': _lowergamma, 'UpperGamma': _uppergamma,
         'BesselJ': lambda f, x, n, logx, cdir: _bessel_ji(f, x, n, logx, cdir, False),
         'BesselI': lambda f, x, n, logx, cdir: _bessel_ji(f, x, n, logx, cdir, True),
         'BesselY': _bessel_y, 'BesselK': _bessel_k,
