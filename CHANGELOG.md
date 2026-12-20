@@ -10,6 +10,23 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Added
 
+- `matrices.parametric.parametric_cases(M, operation)`: the **cases of the
+  parameters of a matrix operation** as a list of `(condition, answer)`
+  pairs, as `solve(..., cases=True)` gives them: the isolated values at
+  which the answer changes, `Eq(a, 0)`, first, the generic answer last
+  with the inequations of the others. Operations `'rank'`, `'rref'`,
+  `'nullspace'`, `'linear_solve'` (`B=`), `'lu'`, `'ldl'`, `'qr'`,
+  `'eigenvalues'`, `'eigenvectors'`, `'jordan_form'`,
+  `'minimal_polynomial'` and `'invariant_factors'` (`x=`), typed per
+  operation by overloads on the literal. The rank of `[[2 - a, 0, 0],
+  [-2/3, a - 3/4, 0], [0, 0, a]]` is 2 at `a = 0, 3/4, 2`; `linear_solve`
+  of `[[a**2 - 2, 0, 2 - 2*a], [3*a - 3, 6, -3], [a - 1, 2, -1]]` with `B
+  = [0, a - 1, 1]` is `None` but at `a = 4`; the Jordan form of `[[a,
+  1/4], [-4, 2*a - 3]]` has cases at `a = 1` (the generic `P` singular)
+  and `a = 5`. The functions themselves keep their generic answers.
+  `matrices.linalg.elimination_pivots` gives the pivots (minors) of the
+  fraction-free elimination.
+
 - `solvers.domainrule` and the keyword **`domain_rule`** of
   `assumptions.solve.solve` (and its SymPy face) and of
   `solvers.transcendental.solve_transcendental` (and its SymPy face):
@@ -5152,6 +5169,14 @@ remove public functions. Breaking changes are listed here when they happen.
   at the precisions they ask).
 
 ### Fixed
+
+- `solvers.recurr.rsolve_linear`: an equation whose least shift is above
+  `y(n)` (`y(n + 1) = 1`, `(n + 3)*y(n + 1) = 0`) holds for `n >= 0` as it
+  is written and leaves `y(0), ..., y(m - 1)` free; it was shifted down to
+  `y(n)`, so that `y(n + 1) = 1` with `y(0) = 5` raised "the initial
+  values are inconsistent with the recurrence" (now `Piecewise((5, Eq(n,
+  0)), (1, True))`), without initial values `y(0)` was 1 (now a constant
+  `C0`), and `y(n + 2) = n*y(n + 1)` tied `y(1)` to `y(0)`.
 
 - Leading terms and series of special functions (the core): the leading
   term of a function without a rule of its own is that of its series where

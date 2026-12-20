@@ -695,3 +695,64 @@ def test_similar_hypergeometric_solutions_in_two_classes_are_dependent() -> None
             assert is_recurrence_solution(coefficients, n, h, start=3, count=8)
         rows = [[to_sympy(_value(h, n, i)) for h in found] for i in (4, 5)]
         assert sympy.Matrix(rows).rank() == 2
+
+
+def _iterated_values(coefficients: list[tuple[int, int]], least: int, rhs: tuple[int, int],
+                     initial: dict[int, Fraction], count: int) -> dict[int, Fraction]:
+    """The values y(0), ..., y(count - 1) of ``sum (c0 + c1*n)*y(n + least +
+    i) = r0 + r1*n`` for every n >= 0, by direct iteration in Fractions
+    from the free values ``initial`` (y(0), ..., y(least + order - 1))."""
+    values = dict(initial)
+    d = len(coefficients) - 1
+    for m in range(count):
+        if m + least + d in values:
+            continue
+        rest = sum((Fraction(c0 + c1*m)*values[m + least + i] for i, (c0, c1) in enumerate(coefficients[:d])),
+                   Fraction(0))
+        lead = coefficients[d][0] + coefficients[d][1]*m
+        values[m + least + d] = (Fraction(rhs[0] + rhs[1]*m) - rest)/lead
+    return values
+
+
+def test_first_values_free_when_the_least_shift_is_above_n() -> None:
+    from sympy_extras.solvers.recurr import _is_zero
+    # the bug: y(n + 1) = 1 was shifted down to y(n) = 1, which holds for
+    # n >= 0 and fixes y(0) = 1, so that y(0) = 5 raised "the initial
+    # values are inconsistent with the recurrence"; the equation holds
+    # for n >= 0 and says nothing about y(0)
+    solution = rsolve_linear(y(n + 1) - 1, y(n), {y(0): 5})
+    assert solution is not None
+    assert [_value(solution, n, i) for i in range(4)] == [5, 1, 1, 1]
+    # without initial values y(0) is a free constant (it was 1)
+    solution = rsolve_linear(Eq(y(n + 1), 1), y(n))
+    assert solution is not None
+    assert _value(solution, n, 0) == Symbol('C0') and _value(solution, n, 3) == 1
+    # (n + 3)*y(n + 1) = 0: 1 at n = 0 and 0 after (the bug: inconsistent)
+    solution = rsolve_linear((n + 3)*y(n + 1), y(n), {y(0): 1})
+    assert solution is not None
+    assert [_value(solution, n, i) for i in range(4)] == [1, 0, 0, 0]
+    # y(n + 2) = n*y(n + 1): y(0) and y(1) free, 0 from n = 2 on (the
+    # bug: y(1) = -y(0), from the shifted equation at n = -1)
+    solution = rsolve_linear(y(n + 2) - n*y(n + 1), y(n), {y(0): 2, y(1): 3})
+    assert solution is not None
+    assert [_value(solution, n, i) for i in range(5)] == [2, 3, 0, 0, 0]
+    # random equations whose least shift is 1 or 2, against the iteration
+    rng = random.Random(11)
+    checked = 0
+    for _ in range(12):
+        least, d = rng.choice([1, 2]), rng.choice([0, 1])
+        coefficients = [(rng.randint(-3, 3), rng.choice([0, 1])) for _ in range(d)] \
+            + [(rng.randint(1, 3), rng.choice([0, 1]))]
+        rhs = (rng.randint(-2, 2), rng.choice([0, 1]))
+        equation = sum(((c0 + c1*n)*y(n + least + i) for i, (c0, c1) in enumerate(coefficients)), ZERO) \
+            - (rhs[0] + rhs[1]*n)
+        initial = {k: Fraction(rng.randint(-5, 5)) for k in range(least + d)}
+        solution = rsolve_linear(equation, y(n), {y(Integer(k)): Rational(v.numerator, v.denominator)
+                                                  for k, v in initial.items()})
+        assert solution is not None, equation
+        values = _iterated_values(coefficients, least, rhs, initial, 8)
+        for i in range(8):
+            v = values[i]
+            assert _is_zero(_value(solution, n, i) - Rational(v.numerator, v.denominator)), (equation, i)
+        checked += 1
+    assert checked == 12
