@@ -116,6 +116,7 @@ from .dense import ExprMatrix
 from .domainmatrix import DomainMatrix
 
 __all__ = ['normal', 'det', 'adjugate', 'inverse', 'rank', 'rref', 'nullspace', 'linear_solve', 'LinearSolution', 'charpoly',
+           'elimination_pivots',
            'charpoly_coefficients', 'pseudoinverse', 'conjugate_transpose', 'float_precision', 'exact_matrix', 'approximate',
            'approximate_matrix']
 
@@ -375,6 +376,34 @@ def _rank(lift: _Lift[T], M: ExprMatrix) -> int:
     _, _, pivots, values = scaled.elimination()
     _certify(lift, values)
     return len(pivots)
+
+
+def elimination_pivots(M: ExprMatrix) -> Optional[list[Expr]]:
+    """The pivots of the fraction-free elimination of ``M`` (its rows
+    cleared of denominators), minors of the matrix, as polynomials in
+    its symbols: the rank, the row echelon form, the null space and the
+    solutions of systems at values of the symbols at which none of them
+    vanishes (and the entries are defined) are the generic ones
+    substituted. ``None`` when an entry has kernels other than symbols.
+
+    >>> from sympy_extras.core import Symbol
+    >>> from sympy_extras.matrices import ExprMatrix
+    >>> from sympy_extras.matrices.linalg import elimination_pivots
+    >>> a = Symbol('a')
+    >>> elimination_pivots(ExprMatrix.from_rows([[a, 1], [1, a]]))
+    [a, a**2 - 1]
+    """
+    if float_precision([M]) is not None:
+        return elimination_pivots(exact_matrix(M))
+    kernels = _kernels([M])
+    if not all(isinstance(k, Symbol) for k in kernels):
+        return None
+    if not kernels:
+        return []
+    lift = _PolynomialLift(kernels)
+    scaled, _ = _scaled(lift, M, False)
+    _, _, _, values = scaled.elimination()
+    return [lift.expr(v) for v in values]
 
 
 def _nullspace_vectors(lift: _Lift[T], reduced: DomainMatrix[T], den: T, pivots: Sequence[int], ncols: int) -> list[ExprMatrix]:

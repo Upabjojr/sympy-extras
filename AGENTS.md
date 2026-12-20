@@ -643,6 +643,9 @@ sympy_extras/
       decompositions.py      lu, ldl, cholesky, qr, gram_schmidt, rank_factorization, congruence_diagonalize, inertia, positive definiteness
       equations.py           sylvester_solve, lyapunov_solve, discrete_lyapunov_solve, linear_matrix_equation, commuting_matrices, kronecker_product
       normalforms.py         smith_normal_form, hermite_normal_form and popov_form over K[x], invariant_factors, matrix_minimal_polynomial, frobenius_form, elementary_divisors, is_similar
+      parametric.py          parametric_cases(M, operation): the cases of the parameters of rank, rref, nullspace, linear_solve, lu, ldl, qr,
+                             eigenvalues, eigenvectors, jordan_form, minimal polynomial, invariant factors (candidates from the pivots,
+                             discriminants, minors; each checked against the operation at the point)
       steps.py               step-by-step elimination: rref_steps, echelon_steps, inverse_steps, solve_steps, determinant_steps (RowOperation, Step)
       calculus.py            jacobian, gradient, hessian (bordered), wronskian, classify_critical_point
       riccati.py             riccati_solutions, care_solve, lqr, dare_solve, dlqr (exact, by the polynomial system and a certified Routh-Hurwitz test)

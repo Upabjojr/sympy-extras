@@ -104,9 +104,10 @@ The rank, the echelon form, the null space, the inverse and the solutions
 of systems depend on which quantities vanish.
 
 * With symbols only, the answer is the *generic* one: it holds wherever
-  no pivot vanishes (`a**2 - 1` above). Case distinctions on the
-  parameters are the business of `solve(..., cases=True)` and `resolve`
-  (see `docs/reduce.md`).
+  no pivot vanishes (`a**2 - 1` above). The cases of the parameters are
+  given by `parametric_cases` (see *The cases of the parameters* below);
+  `solve(..., cases=True)` and `resolve` (see `docs/reduce.md`) give
+  those of systems of equations.
 * With the imaginary unit `I` and square roots of rational numbers (and
   symbols) the arithmetic is that of the field $K(i, \sqrt{p_1}, \dots)$
   over the rational functions $K$, for the primes involved
@@ -795,6 +796,55 @@ no eigenvalue computed.
 
 ```
 
+## The cases of the parameters
+
+The functions above keep their generic answers and their return types.
+`sympy_extras.matrices.parametric.parametric_cases(M, operation)` gives
+the answer of an operation for every real value of the parameters, as a
+list of `(condition, answer)` pairs in the manner of
+`solve(..., cases=True)`: the isolated values at which the answer changes
+first, each with its own case, the generic answer last, its condition the
+inequations of the others. The operations are named by a string,
+`'rank'`, `'rref'`, `'nullspace'`, `'linear_solve'` (with `B=`), `'lu'`,
+`'ldl'`, `'qr'`, `'eigenvalues'`, `'eigenvectors'`, `'jordan_form'`,
+`'minimal_polynomial'` and `'invariant_factors'` (with `x=`), and the
+type of the answers is that of the function (mypy knows it from the
+literal).
+
+```python
+>>> from sympy_extras.core import Rational
+>>> from sympy_extras.matrices.parametric import parametric_cases
+>>> T = ExprMatrix.from_rows([[2 - a, 0, 0], [Rational(-2, 3), a - Rational(3, 4), 0], [0, 0, a]])
+>>> parametric_cases(T, 'rank')
+[(Eq(a, 0), 2), (Eq(a, 2), 2), (Eq(a, 3/4), 2), (Ne(a, 0) & Ne(a, 3/4) & Ne(a, 2), 3)]
+>>> S = ExprMatrix.from_rows([[a**2 - 2, 0, 2 - 2*a], [3*a - 3, 6, -3], [a - 1, 2, -1]])
+>>> parametric_cases(S, 'linear_solve', B=ExprMatrix.column([0, a - 1, 1]))
+[(Eq(a, 4), LinearSolution(ExprMatrix([[0], [1/2], [0]]), [ExprMatrix([[3/7], [-1/7], [1]])])), (Ne(a, 4), None)]
+>>> for case in parametric_cases(ExprMatrix.from_rows([[a, Rational(1, 4)], [-4, 2*a - 3]]), 'jordan_form')[:2]:
+...     print(case)
+(Eq(a, 1), (ExprMatrix([[1, 1], [-4, 0]]), ExprMatrix([[0, 1], [0, 0]])))
+(Eq(a, 5), (ExprMatrix([[-1, 1], [-4, 0]]), ExprMatrix([[6, 1], [0, 6]])))
+
+```
+
+The candidates are the real zeros of polynomials found along the
+computation: the pivots of the fraction-free elimination (minors; at a
+value where none vanishes the elimination is the generic one
+substituted), those of `[A | B]` for a system, the leading principal
+minors (of `M^* M` for `qr`), the discriminant of the squarefree part of
+the characteristic polynomial and the pivots of `(M - c)^k` for a
+repeated eigenvalue `c` rational in the parameters, the determinant of
+the transformation of the Jordan form, and the points where an entry of
+the generic answer is undefined. At each candidate the operation is
+applied to the matrix there, with the cases of the parameters left in
+turn, and the point is kept when the generic answer, substituted, is
+undefined or is not an answer there (`[[a, 1], [0, 1]]` has the generic
+minimal polynomial `(x - a)*(x - 1)` and no case at `a = 1`, where it is
+still the minimal polynomial, but its Jordan form has one). A factor
+whose zeros are no finite set of points (`a**2 - b**3`) or are no
+radicals is an inequation `Ne(f, 0)` of the generic case, without a case
+of its own. The entries must be rational functions of the parameters.
+
 ## Not done
 
 * eigenvalues when square roots remain in the coefficients of the
@@ -811,7 +861,12 @@ no eigenvalue computed.
 * the inertia when the core does not decide the sign of a pivot (a
   general real algebraic number), pivoting strategies for `ldl`
   (Bunch–Kaufman);
-* case distinctions on the parameters inside these functions;
+* the cases of the parameters (`parametric_cases`) on the curves of a
+  factor in several parameters which is linear in none (only its
+  inequation is written), at the irrational roots which are no radicals,
+  for repeated eigenvalues which are not rational in the parameters (only
+  the discriminant), and with entries which are not rational functions
+  of the parameters;
 * a sparse representation, and modular or evaluation-interpolation
   methods for large matrices of polynomials.
 

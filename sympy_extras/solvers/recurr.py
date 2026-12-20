@@ -59,6 +59,16 @@ The algorithms
   the isolated values at which the solution is undefined or no longer
   general get ``Piecewise`` cases, the recurrence solved again there.
 
+  The equation holds for every ``n >= 0`` as it is written. When the
+  least shift of ``y`` in it is above ``y(n)`` (``y(n + 1) = 1``,
+  ``(n + 3)\, y(n + 1) = 0``) it says nothing about the first values
+  ``y(0), ..., y(m - 1)``: they are free, a constant each or their initial
+  value, cases ``Eq(n, k)`` of their own; the equation is not shifted down
+  to ``y(n)``, which would make it hold at ``n = -m, ..., -1`` as well.
+  ``y(n + 1) = 1`` with ``y(0) = 5`` is ``Piecewise((5, Eq(n, 0)), (1,
+  True))``. A negative least shift (``y(n - 1)``) moves the index up: the
+  equation holds from its first instance with no negative argument.
+
 The solutions are exact expressions in ``RisingFactorial``, ``factorial``,
 ``Product`` (for the irreducible factors of degree two and more),
 ``Sum`` and powers `z^n`; they satisfy the recurrence for every `n` at
@@ -1827,8 +1837,12 @@ def _checked(coefficients: Sequence[Expr], n: Symbol, solution: Expr, rhs: Expr,
 
 def _parse(equation: Union[Expr, Eq], y: AppliedUndef) -> tuple[list[Expr], Expr, Symbol]:
     """``(coefficients, rhs, n)`` of a linear recurrence written with
-    ``y(n + i)``: ``sum coefficients[i] y(n + i) = rhs``, the index
-    shifted so that the least shift is zero (the same recurrence)."""
+    ``y(n + i)``: ``sum coefficients[i] y(n + i) = rhs``. The equation
+    holds for ``n >= 0`` as it is written when its least shift is not
+    negative: the coefficients of the shifts below the least one are zero
+    (``y(n + 1) = 1`` says nothing about ``y(0)``, which stays free). A
+    negative least shift ``-s`` (``y(n - 1)``) moves the index up by ``s``,
+    so that the equation holds from its first defined instance on."""
     argument = y.args[0] if len(y.args) == 1 else None
     if not isinstance(argument, Symbol):
         raise ValueError("%s is not a function of one symbol" % (y,))
@@ -1848,8 +1862,8 @@ def _parse(equation: Union[Expr, Eq], y: AppliedUndef) -> tuple[list[Expr], Expr
         if not isinstance(offset, Integer):
             raise ValueError("%s is not a shift of %s by an integer" % (t, y))
         shifts.append(offset.p)
-    least = min(shifts)
-    shifted = expr.subs(n, n - least)
+    least = min(min(shifts), 0)
+    shifted = expr.subs(n, n - least) if least else expr
     order = max(shifts) - least
     coefficients, rhs = _linear_parts(together(shifted).as_numer_denom()[0], y, n, order)
     if any(c.is_rational_function(n) is not True for c in coefficients):
@@ -1904,7 +1918,9 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     terms with a d'Alembertian particular solution. With ``init``, the
     values ``{y(0): ..., y(1): ...}`` determine the constants; they must
     not depend on the index (``ValueError``); the constants which they
-    leave free stay.
+    leave free stay. The equation holds for every ``n >= 0``: when the
+    least shift is ``y(n + m)``, ``m > 0``, the values ``y(0), ...,
+    y(m - 1)`` are free (their initial values, or constants).
 
     With parameters, the isolated values at which the solution is
     undefined, or is no longer general (two characteristic roots which
@@ -1941,6 +1957,8 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     2**n*C0 - n - 1
     >>> rsolve_linear(y(n + 2) - (n + 1)*y(n + 1) + y(n), y(n)) is None
     True
+    >>> rsolve_linear(y(n + 1) - 1, y(n), {y(0): 5})
+    Piecewise((5, Eq(n, 0)), (1, True))
 
     A parameter: the characteristic roots ``1`` and ``a`` meet at ``a = 1``:
 
@@ -1981,6 +1999,9 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
                 raise ValueError("the initial value of %s depends on %s: %s" % (point, n, value))
             points[at.p] = to_expr(value)
     problem = equation.lhs - equation.rhs if isinstance(equation, Eq) else equation
+    if coefficients[0] == ZERO:
+        # the least shift is above y(n): the first values are free
+        return _free_head(coefficients, rhs, n, points, problem)
     return _solution(coefficients, rhs, n, points, problem)
 
 
@@ -2104,21 +2125,32 @@ def _solution_at(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optiona
         at.pop()
     if not at:
         return None
-    k = 0
-    while at[k] == ZERO:
-        k += 1
     try:
-        if k == 0 and len(at) > 1:
+        if at[0] != ZERO and len(at) > 1:
             return _solution(at, rhs_at, n, points_at, problem_at)
-        shifted = None if points_at is None else {m - k: v for m, v in points_at.items() if m >= k}
-        inner: Optional[Expr]
-        if len(at) == k + 1:
-            inner = _order_zero(at[k], rhs_at, n, shifted)
-        else:
-            inner = _solution(at[k:], rhs_at, n, shifted if shifted else None, problem_at)
+        return _free_head(at, rhs_at, n, points_at, problem_at)
     except ValueError:
         # the initial values contradict the recurrence at the point
         return None
+
+
+def _free_head(at: list[Expr], rhs_at: Expr, n: Symbol, points_at: Optional[dict[int, Expr]],
+               problem_at: Expr) -> Optional[Expr]:
+    """The solution of ``sum at[i] y(n + i) = rhs_at`` for ``n >= 0`` when
+    the trailing coefficients ``at[0], ..., at[k - 1]`` are zero (or the
+    order is zero): the values ``y(0), ..., y(k - 1)`` appear in no
+    equation and are free (a constant, or their initial value), ``y(n +
+    k)`` satisfies the recurrence of the other coefficients. ``ValueError``
+    when the initial values contradict it."""
+    k = 0
+    while at[k] == ZERO:
+        k += 1
+    shifted = None if points_at is None else {m - k: v for m, v in points_at.items() if m >= k}
+    inner: Optional[Expr]
+    if len(at) == k + 1:
+        inner = _order_zero(at[k], rhs_at, n, shifted)
+    else:
+        inner = _solution(at[k:], rhs_at, n, shifted if shifted else None, problem_at)
     if inner is None:
         return None
     if k == 0:
