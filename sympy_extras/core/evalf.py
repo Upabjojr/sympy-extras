@@ -184,7 +184,7 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
             return whole
         values = [_numeric_value_at(a, prec) for a in e.args]
         known = [v for v in values if v is not None]
-        if len(known) != len(values):
+        if len(known) != len(values) or any(_beyond_reach(v) for v in known):
             return None
         return e.numeric(known)
     own = e._numeric_node(prec)
@@ -199,6 +199,25 @@ def _numeric_value_at(e: Expr, prec: int) -> Optional[mpmath.mpc]:
             return None
         return bridge().numeric(e, int(mpmath.mp.dps) + 5)
     return None
+
+
+#: the most bits of the exponent of an argument of a function which
+#: :func:`numeric_value` evaluates: the reduction of ``sin(x)`` modulo
+#: ``pi`` (of ``exp(x)`` modulo ``log(2)``) needs as many bits of ``pi``
+#: as ``x`` has before its point, 0.03 s for ``x`` near ``2**10**5``,
+#: 1.4 s near ``2**10**6``, 50 s near ``2**10**7``
+_ARGUMENT_EXPONENT_BITS = 2**18
+
+
+def _beyond_reach(z: mpmath.mpc) -> bool:
+    """Whether a part of ``z`` is larger than ``2**2**18``, an argument
+    whose function :func:`numeric_value` gives no value: ``csc(sinh(10**17*pi))``
+    hung in its reduction modulo ``pi`` (an assumption of a product with
+    it evaluates it), ``tanh`` of it raised a ``MemoryError``."""
+    for part in (mpmath.re(z), mpmath.im(z)):
+        if part != 0 and mpmath.isfinite(part) and mpmath.mag(part) > _ARGUMENT_EXPONENT_BITS:
+            return True
+    return False
 
 
 def _from_mpc(z: mpmath.mpc, prec: int) -> Expr:
@@ -219,6 +238,96 @@ def _from_mpc(z: mpmath.mpc, prec: int) -> Expr:
 def _value_to(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     """The value of a numerical expression right to ``prec`` bits,
     ``None`` as :func:`numeric_value`.
+
+    The value of a sum is right by :func:`_value_of_sums`. A function or
+    a power can lose more bits than the guard bits without any sum: of a
+    large argument (``sin(E*10**30)`` had no right digit, the argument is
+    known to 73 bits, absolutely to 2**27), of an argument near a point
+    where the function is flat or steep (``acos(1 - 10**-40)``,
+    ``log(1 + 10**-50)`` were ``0.0``: the argument rounds to 1). Such an
+    expression is evaluated again at the largest precision of the sums,
+    where an argument ``1 + 10**-50`` is no longer 1, then at twice the
+    precision until two evaluations agree on the bits asked, in the real
+    and in the imaginary part, at most :data:`_DOUBLINGS` times (the last
+    value, as SymPy's ``evalf`` returns a value without its digits, when
+    they never agree). An evaluation with no value (the argument rounded
+    onto a pole: ``atanh(1 - 10**-53)``) is passed over."""
+    value = _value_of_sums(e, prec)
+    if not _may_lose_bits(e) or (value is None and not e.is_number):
+        return value
+    working = prec + max(4*prec, 256)
+    for _ in range(_DOUBLINGS):
+        again = _value_of_sums(e, working)
+        if again is not None:
+            if value is not None and _agree(value, again, prec):
+                return again
+            value = again
+        working *= 2
+    return value
+
+
+#: the most times :func:`_value_to` doubles the precision of a function
+#: or a power to confirm the bits asked
+_DOUBLINGS = 5
+
+
+def _may_lose_bits(e: Expr) -> bool:
+    """Whether ``e`` is made of numbers, constants, sums, products, powers
+    and functions, with one power or function at least, whose value can
+    lose more bits than its argument (sums, products and constants keep
+    their relative precision, a cancellation is counted by the sums). A
+    node of another kind (a sum or an integral evaluated numerically, a
+    foreign node) is not evaluated again: its value at a higher
+    precision costs a computation of its own, minutes for
+    ``Sum(1/i**(3/2), (i, 1, oo))``."""
+    found = _bits_lost_by(e)
+    return found is not None and found
+
+
+def _bits_lost_by(e: Expr) -> Optional[bool]:
+    """``True`` when ``e`` has a power or a function, ``False`` when it
+    has neither, ``None`` when it has a node of another kind."""
+    from .add import Add
+    from .function import DefinedFunction
+    from .mul import Mul
+    from .power import Pow
+    if not e.args or isinstance(e, (Number, AlgebraicNumber)):
+        return False
+    if not isinstance(e, (Add, Mul, Pow, DefinedFunction)):
+        return None
+    lost = isinstance(e, (Pow, DefinedFunction))
+    for a in e.args:
+        if not isinstance(a, Expr):
+            return None
+        found = _bits_lost_by(a)
+        if found is None:
+            return None
+        lost = lost or found
+    return lost
+
+
+def _agree(a: mpmath.mpc, b: mpmath.mpc, prec: int) -> bool:
+    """Whether the real parts and the imaginary parts of ``a`` and ``b``
+    agree to ``prec`` bits relative to the part of ``b``; a part below
+    ``2**-prec`` times the modulus of ``b`` needs to agree only to
+    ``2**(-2*prec)`` times the modulus (the rounding error of a part which
+    is exactly zero changes with the precision and never agrees)."""
+    with working_precision(max(prec, 53)):
+        size = mpmath.ldexp(abs(b), -prec)
+        for part_of in (mpmath.re, mpmath.im):
+            x, y = part_of(a), part_of(b)
+            if x == y:
+                continue
+            if not (mpmath.isfinite(x) and mpmath.isfinite(y)):
+                return False
+            if mpmath.fabs(mpmath.fsub(x, y, exact=True)) > mpmath.ldexp(max(mpmath.fabs(y), size), -prec):
+                return False
+    return True
+
+
+def _value_of_sums(e: Expr, prec: int) -> Optional[mpmath.mpc]:
+    """The value of a numerical expression whose sums are right to
+    ``prec`` bits, ``None`` as :func:`numeric_value`.
 
     A sum which cancels has lost its leading bits: the working precision
     is raised by the bits lost until the bits asked are there, as SymPy's

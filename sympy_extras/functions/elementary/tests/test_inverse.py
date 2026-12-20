@@ -43,6 +43,10 @@ def test_values_match_sympy() -> None:
     for a in _arguments():
         sa = to_sympy(a)
         for f, g in INVERSES:
+            if f is asec and str(a).startswith('-csc('):
+                # SymPy's asec(-csc(t)) is pi/2 - acsc(csc(t)), the value of asec(csc(t)) (see
+                # test_asec_of_a_negated_cosecant)
+                continue
             ours, theirs = str(to_sympy(f(a), evaluate=False)), str(g(sa))
             if ours != theirs:
                 different.append((f.__name__, str(a), ours, theirs))
@@ -80,6 +84,21 @@ def test_compositions_and_nodes() -> None:
         node = cls(argument)
         assert node.args == (argument,) and function(argument) != node and node.doit() == function(argument)
     assert cosh(Integer(0)) == 1 and cot(pi/4) == 1 and csc(pi/2) == 1 and sec(Integer(0)) == 1
+
+
+def test_asec_of_a_negated_cosecant() -> None:
+    # audit of 2026-12-20: asec(-csc(t)) was pi/2 - acsc(csc(t)), the value of asec(csc(t)): asec(csc(-36*pi/17))
+    # (-csc(2*pi/17)) was 13*pi/34 for 21*pi/34, asec(-csc(2)) 2 - pi/2 for 3*pi/2 - 2 (SymPy has the same)
+    import mpmath
+    from sympy_extras.core.evalf import numeric_value
+    assert asec(csc(-36*pi/17)) == 21*pi/34
+    assert asec(-csc(Integer(2))) == 3*pi/2 - 2
+    for t in (2*pi/17, Integer(2), Rational(9, 2), -pi/5, Rational(-1, 3)):
+        for y in (csc(t), -csc(t)):
+            found, value = numeric_value(asec(y), 100), numeric_value(y, 100)
+            assert found is not None and value is not None
+            with mpmath.workprec(100):
+                assert abs(found - mpmath.acos(1/value)) < mpmath.mpf(10)**-25, (t, y)
 
 
 def test_asin_at_the_branch_point_of_a_fractional_power() -> None:

@@ -1227,6 +1227,70 @@ def test_evalf_of_a_sum_of_large_terms_which_cancel() -> None:
     assert abs(to_complex(found)/complex(expected) - 1) < 1e-15
 
 
+def test_evalf_of_a_function_which_loses_bits_without_a_sum() -> None:
+    # audit of 2026-12-20: only a sum raised the working precision, a function of a large argument or of an argument
+    # near a flat or steep point kept the 20 guard bits: sin(E*10**30).evalf() was 0.898168150531564 (it is
+    # 0.277836744113222), sin(exp(100)) -0.918311572700476 (0.142198123658239), and acos(1 - 10**-40),
+    # acosh(1 + 10**-40), log(1 + 10**-50) were 0.0 (their arguments rounded to 1)
+    import mpmath
+    from sympy_extras.core.evalf import to_complex, to_float
+    from sympy_extras.functions import acos, acosh, asin, atanh, cos, exp, log, sin, tan
+    tiny = Rational(1, 10**40)
+    cases = [(sin(E*10**30), lambda: mpmath.sin(mpmath.e*mpmath.mpf(10)**30)),
+             (cos(sqrt(2)*10**40), lambda: mpmath.cos(mpmath.sqrt(2)*mpmath.mpf(10)**40)),
+             (tan(E*10**25), lambda: mpmath.tan(mpmath.e*mpmath.mpf(10)**25)),
+             (sin(exp(100)), lambda: mpmath.sin(mpmath.exp(100))),
+             (cos(exp(exp(4))), lambda: mpmath.cos(mpmath.exp(mpmath.exp(4)))),
+             (exp(1000*sin(E*10**20)), lambda: mpmath.exp(1000*mpmath.sin(mpmath.e*mpmath.mpf(10)**20))),
+             (acos(1 - tiny), lambda: mpmath.acos(1 - mpmath.mpf(10)**-40)),
+             (asin(1 - tiny), lambda: mpmath.asin(1 - mpmath.mpf(10)**-40)),
+             (acosh(1 + tiny), lambda: mpmath.acosh(1 + mpmath.mpf(10)**-40)),
+             (log(1 + Rational(1, 10**50)), lambda: mpmath.log1p(mpmath.mpf(10)**-50)),
+             (log(cos(Rational(1, 10**20))), lambda: mpmath.log(mpmath.cos(mpmath.mpf(10)**-20)))]
+    for e, value in cases:
+        for digits in (15, 30):
+            found = e.evalf(digits)
+            with mpmath.workdps(300):
+                expected = mpmath.mpf(value())
+                got = mpmath.mpf(str(found))
+                assert abs(got - expected) <= abs(expected)*mpmath.mpf(10)**(2 - digits), (e, digits, found)
+    assert abs(to_float(sin(E*10**30)) - 0.277836744113222) < 1e-14
+    # an argument rounded onto a pole: atanh(1 - 10**-53) was 25.6464456807180 (it is 61.3650785546222, SymPy: oo)
+    assert abs(to_float(atanh(1 - Rational(1, 10**53))) - 61.3650785546222) < 1e-12
+    # a small imaginary part which two low precisions both round to 0: exp(acosh(1 - 10**-42)) was 1.00000000000000
+    found = exp(acosh(1 - Rational(1, 10**42))).evalf()
+    assert abs(to_complex(found) - complex(1, 1.4142135623731e-21)) < 1e-15
+    assert abs(to_complex(found).imag - 1.4142135623731e-21) < 1e-33
+    # the parts are confirmed one by one: a small real part next to a large imaginary one has its digits too
+    found = exp(I*E*10**30).evalf(20)
+    with mpmath.workdps(300):
+        expected = mpmath.exp(1j*mpmath.e*mpmath.mpf(10)**30)
+        re, im = found.as_real_imag()
+        assert abs(mpmath.mpf(str(re)) - expected.real) <= abs(expected.real)*mpmath.mpf(10)**-18
+        assert abs(mpmath.mpf(str(im)) - expected.imag) <= abs(expected.imag)*mpmath.mpf(10)**-18
+
+
+def test_a_function_of_an_astronomically_large_argument_has_no_value() -> None:
+    # audit of 2026-12-20: 2*csc(sinh(10**17*pi)) hung (the product asks is_finite of the factor, which evaluated
+    # csc numerically: a reduction modulo pi of a number of 4.5*10**17 bits), N(tanh(sinh(10**17*pi))) and
+    # N(exp(exp(10**7))) too. An argument larger than 2**2**18 gives a function no numerical value
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.evalf import numeric_value, to_complex
+    from sympy_extras.functions import csc, exp, sin, sinh, tanh
+    big = sinh(Integer(10)**17*pi)
+
+    def build() -> tuple[Expr, Expr, Expr]:
+        return 2*csc(big), tanh(big).evalf(), exp(exp(Integer(10)**7)).evalf()
+
+    found = attempt(build, 60, native=True)
+    assert found is not None
+    product, value, power = found
+    assert product == Mul(Integer(2), csc(big)) and value == tanh(big) and power == exp(exp(Integer(10)**7))
+    assert numeric_value(csc(big), 53) is None
+    # an argument below the bound still has its value: sin(exp(10**5)) = 0.0395580140918581
+    assert abs(to_complex(sin(exp(Integer(10)**5))) - 0.0395580140918581) < 1e-14
+
+
 def test_subs_is_equal_whatever_its_bound_variable() -> None:
     # sympy/sympy#31275 V238: every differentiation of F(u/x) makes Subs(Derivative(F(xi), xi), xi, u/x)
     # with a new dummy xi, and two of them were different nodes: F(u/x).diff(u) != F(u/x).diff(u), their
