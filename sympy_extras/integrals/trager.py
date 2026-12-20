@@ -166,7 +166,7 @@ from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational, numbe
 from sympy_extras.core.power import Pow, pow, sqrt
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Im, Re, Sign, sign
-from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.functions.elementary.exponential import Log, log
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.polys import densebasic
@@ -1112,6 +1112,113 @@ class _Pair:
         return self.a0 == 0 and self.a1 == 0
 
 
+class _LogarithmTerm:
+    """``coefficient*log((u + v*w)/denominator)``, a logarithm of the
+    logarithmic part: ``(u + v*w)*(u - v*w)`` is a constant times
+    ``denominator**2``."""
+
+    def __init__(self, coefficient: Expr, u: Expr, v: Expr, w: Expr, denominator: Expr) -> None:
+        self.coefficient: Final[Expr] = coefficient
+        self.u: Final[Expr] = u
+        self.v: Final[Expr] = v
+        self.w: Final[Expr] = w
+        self.denominator: Final[Expr] = denominator
+
+    def expr(self) -> Expr:
+        return self.coefficient * log((self.u + self.v * self.w) / self.denominator)
+
+
+def _logarithm_of(term: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(c, a)`` with ``term == c*log(a)`` and ``c`` free of ``x``."""
+    if isinstance(term, Log):
+        return _ONE, as_expr(term.args[0])
+    if not isinstance(term, Mul):
+        return None
+    logs = [factor_ for factor_ in term.args if isinstance(factor_, Log)]
+    if len(logs) != 1:
+        return None
+    coefficient = mul(*[as_expr(factor_) for factor_ in term.args if factor_ is not logs[0]])
+    if coefficient.has(x):
+        return None
+    return coefficient, as_expr(logs[0].args[0])
+
+
+def _polynomial_quotient(p: Expr, q: Expr, x: Symbol) -> Optional[Expr]:
+    """``p/q`` when ``q`` divides the polynomial ``p`` in ``x``."""
+    quotient = cancel(p / q)
+    numerator, denominator = fraction(quotient)
+    if denominator.has(x) or not numerator.is_polynomial(x):
+        return None
+    return quotient
+
+
+def _joined(term: _LogarithmTerm, candidate: Expr, x: Symbol) -> Optional[tuple[_LogarithmTerm, Expr]]:
+    """``term`` and the logarithm ``candidate`` of the rational part joined
+    into logarithms without the denominator of ``term``, or ``None``.
+
+    ``c*log(N/d)`` changes its imaginary part by ``c*I*pi`` where ``d``
+    changes sign and ``N = u + v*w`` does not (``N`` vanishes to an even
+    order there, on the branch which vanishes at all), and ``c*log(d*r)``
+    of the rational part where ``d*r`` does: the two jumps need not cancel
+    although the integrand is continuous there (the bug: the integral of
+    the derivative of ``log(3*x - 1 + (2*x - 3)*sqrt(2*x**2 + x - 2))``
+    was ``log(N/d)/2 + log(8*d)/2``, which jumps by ``I*pi`` at each real
+    root of ``d``). ``c*log(N/d) + c*log(d*r)`` is ``c*log(N) + c*log(r)``
+    and ``c*log(N/d) - c*log(d*r)`` is ``-c*log(N') - c*log(r)`` up to
+    constants, with ``N' = u - v*w`` and ``N*N'/d**2`` constant;
+    ``c*log(N/d) + c*log(p)`` with ``p`` dividing ``d`` is
+    ``c*log(N/(d/p))``."""
+    found = _logarithm_of(candidate, x)
+    if found is None:
+        return None
+    c, argument = found
+    if not argument.has(x) or not argument.is_polynomial(x):
+        return None
+    ratio = cancel(c / term.coefficient)
+    if ratio == _ONE:
+        rest = _polynomial_quotient(argument, term.denominator, x)
+        if rest is not None:
+            return (_LogarithmTerm(c, term.u, term.v, term.w, _ONE),
+                    c * log(rest) if rest.has(x) else _ZERO)
+        remaining = _polynomial_quotient(term.denominator, argument, x)
+        if remaining is not None:
+            return _LogarithmTerm(c, term.u, term.v, term.w, remaining), _ZERO
+        return None
+    if ratio == -_ONE:
+        rest = _polynomial_quotient(argument, term.denominator, x)
+        if rest is None:
+            return None
+        norm = cancel(expand(term.u**2 - term.v**2 * term.w**2) / term.denominator**2)
+        if norm.has(x) or norm == 0:
+            return None
+        return (_LogarithmTerm(c, term.u, -term.v, term.w, _ONE),
+                c * log(rest) if rest.has(x) else _ZERO)
+    return None
+
+
+def _joined_logarithms(rational: Expr, logs: list[_LogarithmTerm], x: Symbol
+                       ) -> tuple[Expr, list[_LogarithmTerm]]:
+    """The integral ``rational`` of the rational part and the logarithms
+    ``logs`` of the algebraic part, a logarithm with a denominator joined
+    with the logarithm of the rational part which compensates it
+    (:func:`_joined`), so that the sum jumps only where the integrand does;
+    the logarithms of the rational part left over are in the expression."""
+    terms = list(Add.make_args(rational))
+    joined: list[_LogarithmTerm] = []
+    changed = False
+    for term in logs:
+        found: Optional[tuple[_LogarithmTerm, Expr]] = None
+        if term.denominator.has(x):
+            for index, candidate in enumerate(terms):
+                found = _joined(term, candidate, x)
+                if found is not None:
+                    terms[index] = found[1]
+                    changed = True
+                    break
+        joined.append(term if found is None else found[0])
+    return (add(*terms) if changed else rational), joined
+
+
 class _Result:
     """The pieces of the integral of ``A + B*y``: the expressions of the
     radicand ``P = d**2*Q``, the rational part, the exact part ``sum(S*w/T)``
@@ -1119,16 +1226,17 @@ class _Result:
     decision and the residues algebraic over the parameters which left
     the logarithmic part undecided."""
 
-    def __init__(self, P: Expr, d: Expr, Q: Expr, rational_part: Expr, rational_logs: Expr,
-                 terms: list[tuple[Expr, Expr]], logs: list[Expr], remainder: _Pair, nonelementary: Optional[bool],
-                 generators: Optional[list[Expr]] = None) -> None:
+    def __init__(self, x: Symbol, P: Expr, d: Expr, Q: Expr, rational_part: Expr, rational_logs: Expr,
+                 terms: list[tuple[Expr, Expr]], logs: list[_LogarithmTerm], remainder: _Pair,
+                 nonelementary: Optional[bool], generators: Optional[list[Expr]] = None) -> None:
+        self.x: Final[Symbol] = x
         self.P: Final[Expr] = P
         self.d: Final[Expr] = d
         self.Q: Final[Expr] = Q
         self.rational_part: Final[Expr] = rational_part
         self.rational_logs: Final[Expr] = rational_logs
         self.terms: Final[list[tuple[Expr, Expr]]] = terms
-        self.logs: Final[list[Expr]] = logs
+        self.logs: Final[list[_LogarithmTerm]] = logs
         self.remainder: Final[_Pair] = remainder
         self.nonelementary: Final[Optional[bool]] = nonelementary
         self.generators: Final[list[Expr]] = list(generators or [])
@@ -1142,7 +1250,10 @@ class _Result:
         return self.rational_part + add(*[S * w / T_ for S, T_ in self.terms])
 
     def elementary(self) -> Expr:
-        return self.exact_part() + self.rational_logs + add(*self.logs)
+        rational, logs = _joined_logarithms(self.rational_part, self.logs, self.x)
+        w = self.w
+        return (rational + add(*[S * w / T_ for S, T_ in self.terms]) + self.rational_logs
+                + add(*[term.expr() for term in logs]))
 
     def remainder_expr(self) -> Expr:
         # a1 w = a1 Q d / sqrt(P): the radical in the denominator
@@ -1192,7 +1303,7 @@ def _integrate_over(F: _Field[T], parsed: _Parsed, x: Symbol, logarithms: bool) 
         extra = ratint(g, x) if logarithms else _ZERO
         orientation = sign(radical.d_expr) if radical.d.degree >= 1 else _ONE
         remainder = _Pair(_ZERO if logarithms else g * orientation, _ZERO, radical.Q_expr, x)
-        return _Result(radical.P_expr, radical.d_expr, radical.Q_expr, rational_part + orientation * extra,
+        return _Result(x, radical.P_expr, radical.d_expr, radical.Q_expr, rational_part + orientation * extra,
                        rational_logs, [], [], remainder, False)
     M, D = radical.algebraic_numerator()
     reduction = _hermite(M, D, Q, x)
@@ -1204,19 +1315,19 @@ def _integrate_over(F: _Field[T], parsed: _Parsed, x: Symbol, logarithms: bool) 
     if reduction.polynomial.degree >= m and m >= 1:
         # a pole of order at least two at infinity which no function of
         # the field removes: not elementary
-        return _Result(radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, [], remainder,
+        return _Result(x, radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, [], remainder,
                        True)
     if not logarithms or r.is_zero:
-        return _Result(radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, [], remainder,
+        return _Result(x, radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, [], remainder,
                        False if r.is_zero else None)
     logs, remainder, nonelementary, generators = _logarithmic_part(F, reduction, Q, x, remainder, radical.w)
-    return _Result(radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, logs, remainder,
+    return _Result(x, radical.P_expr, radical.d_expr, Q_expr, rational_part, rational_logs, terms, logs, remainder,
                    nonelementary, generators)
 
 
 #: the logarithmic terms (expressions), the remainder, the decision and
 #: the residues algebraic over the parameters which left it undecided
-_Logs = tuple[list[Expr], _Pair, Optional[bool], list[Expr]]
+_Logs = tuple[list[_LogarithmTerm], _Pair, Optional[bool], list[Expr]]
 
 
 def _logarithmic_part(F: _Field[T], reduction: _Reduction[T], Q: DensePoly[T], x: Symbol, remainder: _Pair,
@@ -1282,7 +1393,7 @@ def _logarithms_in(L: _Field[U], F: _Field[T], reduction: _Reduction[T], Q0: Den
     if classes is None:
         return [], remainder, None, []
     genus_one = Q.degree in (3, 4)
-    logs: list[Expr] = []
+    logs: list[_LogarithmTerm] = []
     undecided_ = False
     Q_expr = F.poly_expr(Q0)
     for cls in classes:
@@ -1311,7 +1422,7 @@ def _logarithms_in(L: _Field[U], F: _Field[T], reduction: _Reduction[T], Q0: Den
         for q, G, _ in cls.finite:
             denominator = denominator * G**(q.p * n // q.q)
         u_expr, v_expr, d_expr = L.poly_expr(u), L.poly_expr(v), L.poly_expr(denominator)
-        logs.append(rho / n * log((u_expr + v_expr * w) / d_expr))
+        logs.append(_LogarithmTerm(rho / n, u_expr, v_expr, w, d_expr))
         pair = _Pair(u_expr / d_expr, v_expr / d_expr, Q_expr, x)
         remainder = remainder - pair.logarithmic_derivative().scaled(rho / n)
     if remainder.is_zero():
@@ -1501,8 +1612,10 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     linear = _linear_radicand(components, P_, n, x)
     if linear is not None and _verified(linear, f, x, P_):
         return linear, _ZERO
-    F: Expr = ratint(components[0], x) if components[0] != 0 else _ZERO
+    rational: Expr = ratint(components[0], x) if components[0] != 0 else _ZERO
+    F: Expr = _ZERO
     h: Expr = _ZERO
+    square_root_logs: list[_LogarithmTerm] = []
     for k in range(1, n):
         A = components[k]
         if A == 0:
@@ -1514,9 +1627,15 @@ def _index_n(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
             if found is None:
                 h = h + A * pow(P_, Rational(k, n))
             else:
-                F = F + found
+                F = F + found[0]
+                square_root_logs.extend(found[1])
             continue
         F = F + cancel(y) * pow(P_, Rational(k, n))
+    # the logarithms of a square root component joined with those of the
+    # rational component which compensate their jumps (see _joined)
+    rational, joined = _joined_logarithms(rational, square_root_logs, x)
+    others = F.atoms(Log)
+    F = rational + F + add(*[_square_logarithm(term, P_, n, x, others) for term in joined])
     if not _verified(F, f - h, x, P_):
         return None
     return F, h
@@ -1565,12 +1684,115 @@ _INDEX_N_FIELD_DEGREE: Final[int] = 12
 _FIELD_SECONDS: Final[float] = 2.0
 
 
-def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol) -> Optional[Expr]:
+def _rational_square_root(r: Expr) -> Optional[Rational]:
+    """The rational square root of the rational ``r``, or ``None``."""
+    if not isinstance(r, Rational) or r.p < 0:
+        return None
+    p, q = math.isqrt(r.p), math.isqrt(r.q)
+    if p * p != r.p or q * q != r.q:
+        return None
+    return Rational(p, q)
+
+
+def _constant_times_square(A: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(k, s)`` with ``A == k*s**2``, ``k`` a rational and ``s`` a
+    polynomial in ``x`` with rational coefficients, or ``None``."""
+    coefficient, factors = factor_list(A, x)
+    if not isinstance(coefficient, Rational):
+        return None
+    root: Expr = _ONE
+    for factor_, multiplicity in factors:
+        if not isinstance(multiplicity, Integer) or multiplicity.p % 2:
+            return None
+        root = root * pow(factor_, Integer(multiplicity.p // 2))
+    return coefficient, expand(root)
+
+
+def _square_root_of(u: Expr, v: Expr, Q: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
+    """``(s, t)``, polynomials in ``x``, with ``u + v*w == k*(s + t*w)**2``
+    for a rational ``k`` and ``w**2 == Q``, or ``None``: ``u = k*(s**2 +
+    t**2*Q)``, ``v = 2*k*s*t``, so that the norm ``u**2 - v**2*Q`` is the
+    square of ``m = k*(s**2 - t**2*Q)``, ``(u + m)/2 = k*s**2`` and ``(u -
+    m)/2 = k*t**2*Q``."""
+    try:
+        if v == 0 or not all(e.is_polynomial(x) for e in (u, v, Q)):
+            return None
+        norm = _constant_times_square(expand(u**2 - v**2 * Q), x)
+        if norm is None:
+            return None
+        scale = _rational_square_root(norm[0])
+        if scale is None:
+            return None
+        m = scale * norm[1]
+        for sign_ in (_ONE, -_ONE):
+            A = expand((u + sign_ * m) / 2)
+            B = cancel((u - sign_ * m) / (2 * Q))
+            if A == 0 or B == 0 or not B.is_polynomial(x):
+                continue
+            first, second = _constant_times_square(A, x), _constant_times_square(B, x)
+            if first is None or second is None:
+                continue
+            k, s_ = first
+            ratio = _rational_square_root(cancel(second[0] / k))
+            if ratio is None:
+                continue
+            t = ratio * second[1]
+            if expand(k * (s_**2 + t**2 * Q) - u) != 0:
+                continue
+            if expand(2 * k * s_ * t - v) == 0:
+                return s_, t
+            if expand(2 * k * s_ * t + v) == 0:
+                return s_, -t
+    except _FAILURES:
+        return None
+    return None
+
+
+def _square_logarithm(term: _LogarithmTerm, P: Expr, n: int, x: Symbol, others: set[Basic]) -> Expr:
+    """The logarithm ``term`` of the square root component of the root
+    ``y = P**(1/n)`` (``n`` even, ``w = sqrt(P) = y**(n/2)``): when ``u +
+    v*w`` is a constant times the square of ``s + t*w``, twice the
+    logarithm of ``s + t*y**(n/2)`` split into the logarithms of its
+    factors over the curve (:func:`_log_of_factors`), those of the other
+    components.
+
+    The logarithms of the other components are of such factors, which
+    change sign inside the real domain where ``s + t*w`` does (the bug:
+    the derivative of ``log(y + 1)/3`` with ``y = (1 - 3*x - 2*x**2)**(1/4)``
+    integrated to ``-log(y - 1)/6 + log(y + 1)/6 + log(N)/12`` with ``N =
+    -(y**2 - 1)**2/2`` of constant sign: the first jumped by ``I*pi/6`` at
+    ``x = -3/2``, where the integrand is continuous); written with the
+    same factors, ``log(y - 1)/6`` from ``log(N)/12``, the jumps cancel
+    term by term (the sum is ``log(y + 1)/3``). The split is kept only
+    when each of its logarithms is one of ``others``, those of the other
+    components: a factor of its own would bring jumps of its own."""
+    P = expand(P)
+    if n % 2 or not isinstance(term.w, Pow) or expand(term.w.base) != P or term.w.exp != Rational(1, 2) \
+            or term.denominator.has(x):
+        return term.expr()
+    found = _square_root_of(term.u, term.v, P, x)
+    if found is None:
+        return term.expr()
+    s_, t = found
+    X = _fresh('x', real=True)
+    Y = _fresh('y', real=True)
+    P_X = _replaced(P, {x: X})
+    M = expand(_replaced(s_, {x: X}) + _replaced(t, {x: X}) * pow(Y, Integer(n // 2)))
+    logs = _replaced(_log_of_factors(M, X, Y, n, P_X), {X: x, Y: pow(P, Rational(1, n))})
+    if not logs.atoms(Log) <= others:
+        return term.expr()
+    return 2 * term.coefficient * logs
+
+
+def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol
+                               ) -> Optional[tuple[Expr, list[_LogarithmTerm]]]:
     """An antiderivative of the component ``A*y**k`` (``A`` rational in
     ``x``, ``y**n == P`` squarefree, ``1 <= k < n``) with logarithms of
     functions of the curve, verified by differentiation; ``None`` when it
     is not found. A component with ``gcd(k, n) > 1`` is one of the index
-    ``n/gcd(k, n)`` (``A*y**2`` on ``y**4 == P`` is ``A*sqrt(P)``)."""
+    ``n/gcd(k, n)`` (``A*y**2`` on ``y**4 == P`` is ``A*sqrt(P)``), whose
+    logarithms on the curve ``w**2 == P`` are returned apart, to be joined
+    with those of the rational component (:func:`_joined_logarithms`)."""
     g = math.gcd(k, n)
     if g > 1:
         n, k = n // g, k // g
@@ -1578,7 +1800,7 @@ def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol) -
         result = _integrate(A * sqrt(base), x, True)
         if result is None or not result.remainder.is_zero():
             return None
-        return result.elementary()
+        return result.exact_part() + result.rational_logs, list(result.logs)
     if [s for s in _symbols(base) + _symbols(A) if s != x]:
         # the residues of a parametric integrand lie in an algebraic
         # extension of the field of the parameters: not this route
@@ -1602,7 +1824,7 @@ def _component_with_logarithms(A: Expr, base: Expr, n: int, k: int, x: Symbol) -
         found = exact + logs
     if not _verified(found, A * pow(y, Integer(k)), x, base):
         return None
-    return found
+    return found, []
 
 
 def _hermite_index_n(A: Expr, P: DensePoly[Fraction], n: int, k: int, x: Symbol

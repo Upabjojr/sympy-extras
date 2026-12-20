@@ -281,3 +281,28 @@ def test_cubic_denominator_has_the_case_of_its_double_root() -> None:
         expected = numeric_value((1/(x**3 + a*x + 1)).xreplace({a: point, x: sample}), 100)
         assert derivative is not None and expected is not None
         assert abs(derivative - expected) < mpmath.mpf(10)**-20
+
+
+def _increment(F: Expr, left: Expr, right: Expr) -> mpmath.mpc:
+    upper, lower = numeric_value(F.subs(x, right), 100), numeric_value(F.subs(x, left), 100)
+    assert upper is not None and lower is not None, (F, left, right)
+    return upper - lower
+
+
+def test_a_base_vanishing_on_an_interval_at_a_parameter_value_gets_a_case() -> None:
+    # the bug: the antiderivative of the derivative of 3*log(x + 1 + y) - y/(x + 1), y = sqrt(x**2 + a*x + 1),
+    # had the denominator 2*x**2 + (a + 2)*x + a + 2*(x + 1)*y, whose norm (x + 1)**2*(a**2 - 4) vanishes
+    # identically at a = -2 (for x < 1, where the antiderivative was 0/0) and a = 2 (for x < -1); no case
+    y = sqrt(x**2 + a * x + 1)
+    f = (3 * log(x + 1 + y) - y / (x + 1)).diff(x)
+    F = indefinite_integral(f, x)
+    assert isinstance(F, Piecewise)
+    # at a = -2 the integrand is 2/(x + 1)**2 for -1 < x < 1, at a = 2 it is 3/(x + 1) for x > -1
+    assert abs(_increment(F.subs(a, -2), Rational(1, 4), Rational(1, 2)) - mpmath.mpf(4) / 15) < 1e-25
+    assert abs(_increment(F.subs(a, 2), Integer(0), Integer(1)) - 3 * mpmath.log(2)) < 1e-25
+    # the bug: the Euler substitution antiderivative of 2/((x + 1)*sqrt(a*x**2 + 1)) had no case at a = 0, where
+    # its logarithms are those of the constants 0 and -2
+    f = 2 / ((x + 1) * sqrt(a * x**2 + 1))
+    F = indefinite_integral(f, x)
+    assert isinstance(F, Piecewise)
+    assert abs(_increment(F.subs(a, 0), Integer(0), Integer(1)) - 2 * mpmath.log(2)) < 1e-25

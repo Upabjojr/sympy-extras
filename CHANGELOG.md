@@ -931,6 +931,33 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Algebraic integrands (a random audit of the antiderivatives of square
+  roots, roots of higher index, nested radicals, binomial differentials
+  and parametric radicands, checked by numerical differentiation at real
+  and complex points and by quadrature along real segments): Trager's
+  logarithms `c*log((u + v*sqrt(P))/d)` are joined with the logarithm
+  `c*log(d*r)` (or `-c*log(d*r)`) of the rational part which compensates
+  their poles, giving `c*log(u + v*sqrt(P))` (or `-c*log(u - v*sqrt(P))`):
+  the two jumped by `I*pi*c` each at the real roots of `d`, where the
+  integrand is continuous (the derivative of `log(3*x - 1 + (2*x -
+  3)*sqrt(2*x**2 + x - 2))` integrated to `log(N/d)/2 + log(8*d)/2`, off
+  by `I*pi` between `x = -3.3` and `x = -1.5`; now `log(N)/2`); the square
+  root component of a root of index 4 or 6 is joined the same way, and its
+  logarithm `c*log(k*(s + t*sqrt(P))**2)` is written `2*c*log(s +
+  t*y**(n/2))` split into the factors over the curve when these are the
+  logarithms of the other components, so that their jumps cancel: the
+  derivative of `log(y + 1)/3`, `y = (1 - 3*x - 2*x**2)**(1/4)`,
+  integrated to `-log(y - 1)/6 + log(y + 1)/6 + log(N)/12`, which jumps
+  by `I*pi/6` at `x = -3/2`; now `log(y + 1)/3`. The
+  special values of `indefinite_integral` include the zeros of the content
+  in `x` of the norm of a base `u + v*sqrt(R)` (reduced modulo `sqrt(R)**2
+  = R`) and of the leading coefficient of `R` in a logarithm or a
+  denominator: the antiderivative of the derivative of `3*log(x + 1 +
+  sqrt(x**2 + a*x + 1)) - sqrt(x**2 + a*x + 1)/(x + 1)` is `0/0` for `x <
+  1` at `a = -2` and had no case there (now cases at `a = -2` and `a = 2`),
+  that of `2/((x + 1)*sqrt(a*x**2 + 1))` was `log(0)` at `a = 0` (now the
+  case `2*log(x + 1)`).
+
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,
   `calculus.interpolation`, `diffgeom`, `vector` and

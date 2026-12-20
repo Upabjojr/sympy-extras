@@ -8,7 +8,7 @@ from fractions import Fraction
 from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import diff
-from sympy_extras.functions import sqrt
+from sympy_extras.functions import log, sqrt
 from sympy_extras.integrals import trager
 from sympy_extras.integrals.trager import (hermite_reduce_algebraic, is_nonelementary_algebraic,
                                            trager_antiderivative, trager_reduce)
@@ -196,3 +196,45 @@ def test_the_general_curve() -> None:
     assert F is not None and _is_antiderivative(F, sqrt(x) + sqrt(x + 1))
     F = trager_antiderivative(sqrt(x) * sqrt(x + 1), x)
     assert F is not None and F.has(sqrt(x) * sqrt(x + 1))
+
+
+def _imaginary_part_at(F: Expr, point: Expr) -> float:
+    from sympy_extras.core.evalf import numeric_value
+    value = numeric_value(F.subs(x, point), 100)
+    assert value is not None
+    return float(value.imag)
+
+
+def test_logarithms_do_not_jump_where_the_integrand_is_continuous() -> None:
+    # the derivative of log(3*x - 1 + (2*x - 3)*y), y = sqrt(2*x**2 + x - 2),
+    # was integrated to log(N/d)/2 + log(8*d)/2 with d of degree 4: the two
+    # logarithms jump by I*pi/2 each, in the same direction, at the real
+    # roots of d, where the integrand is continuous (F(-1.5) - F(-3.3) was
+    # off by I*pi); now log(N)/2
+    y = sqrt(2 * x**2 + x - 2)
+    f = diff(log(3 * x - 1 + (2 * x - 3) * y), x)
+    F = trager_antiderivative(f, x)
+    assert F is not None and _is_antiderivative(F, f)
+    for left, right in [(Rational(-33, 10), Rational(-3, 2)), (Rational(216, 100), Rational(257, 100))]:
+        assert abs(_imaginary_part_at(F, right) - _imaginary_part_at(F, left)) < 1e-20
+    # the same with opposite coefficients: -log(N/d)/4 + log(18*d)/4 jumped
+    # by I*pi/2 at the root x = 0 of d; now the conjugate logarithm
+    P = -2 * x**4 + 3 * x**3 + 3 * x**2 + 3 * x + 1
+    g = 3 * sqrt(P) + log(-x - 3 * sqrt(P) - 3) / 2
+    f = diff(g, x)
+    F = trager_antiderivative(f, x)
+    assert F is not None and _is_antiderivative(F, f)
+    assert abs(_imaginary_part_at(F, Rational(7, 100)) - _imaginary_part_at(F, Rational(-18, 100))) < 1e-20
+
+
+def test_square_root_component_logarithms_do_not_jump() -> None:
+    # the bug: the derivative of log(y + 1)/3, y = (1 - 3*x - 2*x**2)**(1/4), integrated to -log(y - 1)/6 +
+    # log(y + 1)/6 + log(N)/12 with N = x**2 + 3*x/2 + sqrt(1 - 3*x - 2*x**2) - 1 = -(y**2 - 1)**2/2: the first
+    # term jumps by I*pi/6 at x = -3/2 (y = 1), where the integrand is continuous; now log(y + 1)/3
+    for P, c, left, right in [(1 - 3 * x - 2 * x**2, 1, Rational(-16, 10), Rational(-139, 100)),
+                              (x**2 - 3 * x, 2, Rational(-439, 100), Rational(-108, 100))]:
+        y = P**Rational(1, 4)
+        f = diff(log(y + c) / 3, x)
+        F = trager_antiderivative(f, x)
+        assert F is not None and _is_antiderivative(F, f)
+        assert abs(_imaginary_part_at(F, right) - _imaginary_part_at(F, left)) < 1e-20, F
