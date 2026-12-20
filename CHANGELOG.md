@@ -931,6 +931,30 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Elementary functions and core evaluation (a random audit of the
+  automatic evaluation, the rewrites and expansions, the assumptions,
+  the derivatives and `evalf` against mpmath at 60 to 300 digits):
+  `evalf`, `N`, `to_float` and `to_complex` of an expression with a
+  function or a power confirm the digits asked by evaluating again at a
+  higher precision (the largest precision of the sums, then doubling)
+  until two evaluations agree in the real and in the imaginary part;
+  only a sum raised the precision before, so a function of a large
+  argument or of an argument near a flat or steep point had wrong
+  digits: `sin(E*10**30).evalf()` is `0.277836744113222` (was
+  `0.898168150531564`), `sin(exp(100))` `0.142198123658239` (was
+  `-0.918311572700476`), `acos(1 - 10**-40)` `1.41421356237310e-20` and
+  `log(1 + 10**-50)` `1.00000000000000e-50` (were `0.0`; SymPy gives
+  `0` for both), `atanh(1 - 10**-53)` `61.3650785546222` (was
+  `25.6464456807180`; SymPy gives `oo`). Sums,
+  integrals and other nodes evaluated by an algorithm of their own are
+  evaluated once, as before. A function of an argument larger than
+  `2**2**18` has no numerical value (`numeric_value` is `None`, `evalf`
+  leaves it): `2*csc(sinh(10**17*pi))` hung (its `is_finite` evaluated
+  the cosecant, a reduction modulo `pi` of a number of `4.5*10**17`
+  bits), `tanh(sinh(10**17*pi)).evalf()` raised a `MemoryError`.
+  `asec(-csc(t))` is `pi/2 + acsc(csc(t))`: `asec(csc(-36*pi/17))` is
+  `21*pi/34` (was `13*pi/34`, as in SymPy).
+
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,
   `calculus.interpolation`, `diffgeom`, `vector` and
