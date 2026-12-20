@@ -223,6 +223,7 @@ class Sin(DefinedFunction):
     unbranched = True
 
     function_name = 'sin'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -324,6 +325,7 @@ class Cos(DefinedFunction):
     unbranched = True
 
     function_name = 'cos'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -460,6 +462,7 @@ class Tan(DefinedFunction):
     unbranched = True
 
     function_name = 'tan'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -588,6 +591,7 @@ class Cot(DefinedFunction):
     unbranched = True
 
     function_name = 'cot'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -737,6 +741,7 @@ class Sec(DefinedFunction):
     unbranched = True
 
     function_name = 'sec'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -784,6 +789,7 @@ class Csc(DefinedFunction):
     unbranched = True
 
     function_name = 'csc'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 
@@ -1010,6 +1016,7 @@ class Asin(DefinedFunction):
     """The arcsine (principal branch), unevaluated (``asin`` evaluates)."""
 
     function_name = 'asin'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (Integer(1), Integer(-1), Integer(0), zoo)
 
@@ -1077,6 +1084,7 @@ class Acos(DefinedFunction):
     """The arccosine (principal branch), unevaluated (``acos`` evaluates)."""
 
     function_name = 'acos'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (Integer(1), Integer(-1), Integer(0), zoo)
 
@@ -1154,6 +1162,7 @@ class Atan(DefinedFunction):
     """The arctangent (principal branch), unevaluated (``atan`` evaluates)."""
 
     function_name = 'atan'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (I, -I)
 
@@ -1241,6 +1250,7 @@ class Acot(DefinedFunction):
     """The arccotangent (principal branch), unevaluated (``acot`` evaluates)."""
 
     function_name = 'acot'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (I, -I)
 
@@ -1313,6 +1323,7 @@ class Asec(DefinedFunction):
     """The arcsecant (principal branch), unevaluated (``asec`` evaluates)."""
 
     function_name = 'asec'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (Integer(1), Integer(-1), Integer(0), zoo)
 
@@ -1384,6 +1395,7 @@ class Acsc(DefinedFunction):
     """The arccosecant (principal branch), unevaluated (``acsc`` evaluates)."""
 
     function_name = 'acsc'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (Integer(1), Integer(-1), Integer(0), zoo)
 
@@ -1477,6 +1489,7 @@ class Sinc(DefinedFunction):
     ``0``), unevaluated (``sinc`` evaluates)."""
 
     function_name = 'sinc'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
 

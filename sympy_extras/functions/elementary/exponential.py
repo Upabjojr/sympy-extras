@@ -99,6 +99,7 @@ class Exp(DefinedFunction):
     unbranched = True
 
     function_name = 'exp'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (zoo,)
     nargs = frozenset({1})
@@ -427,6 +428,7 @@ class Log(DefinedFunction):
     """
 
     function_name = 'log'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (Integer(0), zoo)
     nargs = frozenset({1})
@@ -842,6 +844,7 @@ class LambertW(DefinedFunction):
     """
 
     function_name = 'LambertW'
+    elementary_numeric = True
     # PORTED FROM SYMPY: _singularities
     singularities: Union[None, bool, tuple[Expr, ...]] = (-pow(E, Integer(-1)), zoo)
     nargs = frozenset({1, 2})

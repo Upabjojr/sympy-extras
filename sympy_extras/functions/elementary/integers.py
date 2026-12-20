@@ -285,6 +285,7 @@ class Floor(DefinedFunction):
     """The floor, unevaluated (``floor`` evaluates)."""
 
     function_name = 'floor'
+    elementary_numeric = True
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -315,6 +316,7 @@ class Ceiling(DefinedFunction):
     """The ceiling, unevaluated (``ceiling`` evaluates)."""
 
     function_name = 'ceiling'
+    elementary_numeric = True
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:
@@ -346,6 +348,7 @@ class Frac(DefinedFunction):
     evaluates)."""
 
     function_name = 'frac'
+    elementary_numeric = True
 
     @classmethod
     def eval(cls, *args: Expr) -> Optional[Expr]:

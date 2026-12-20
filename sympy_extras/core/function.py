@@ -610,6 +610,12 @@ class DefinedFunction(Application):
     #: the classes whose SymPy counterpart expands by the generic
     #: Function._eval_nseries (ported below); the others use SymPy's
     generic_nseries: bool = False
+    #: the elementary functions, whose numerical value at a few hundred
+    #: bits more costs little: ``evalf`` evaluates an expression of them
+    #: again at a higher precision to confirm its digits (a special
+    #: function is evaluated once, its mpmath routine raises its own
+    #: precision and an evaluation at a higher one can take hours)
+    elementary_numeric: bool = False
     #: the SymPy class takes any number of arguments (nargs Naturals0): the
     #: generic expansion goes by derivatives
     sympy_variadic: bool = False

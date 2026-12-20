@@ -1270,6 +1270,22 @@ def test_evalf_of_a_function_which_loses_bits_without_a_sum() -> None:
         assert abs(mpmath.mpf(str(im)) - expected.imag) <= abs(expected.imag)*mpmath.mpf(10)**-18
 
 
+def test_evalf_confirms_only_elementary_expressions() -> None:
+    # the first version of the confirmation of the digits evaluated every function again at a higher precision:
+    # a Bessel function of the solution of a Riccati equation took more than an hour (mpmath's hypsum at
+    # thousands of bits, test_air_class_and_representatives), the radicals of the roots of a quartic made solving
+    # two quadrics fifty times slower. A special function, a sum, an integral are evaluated once, and a power
+    # with a moderate rational exponent needs no confirmation
+    from sympy_extras.core.evalf import _may_lose_bits
+    from sympy_extras.functions import besselj, exp, sin
+    i = Symbol('i', integer=True)
+    assert _may_lose_bits(sin(E*10**30)) and _may_lose_bits(exp(sqrt(2))) and _may_lose_bits(2**(E*10**5))
+    assert not _may_lose_bits(besselj(Rational(1, 3), Integer(5))*sin(Integer(1)))
+    assert not _may_lose_bits(sqrt(2 + sqrt(3))/(1 + 2**Rational(1, 3)))
+    from sympy_extras.concrete.expr_with_limits import Sum
+    assert not _may_lose_bits(sin(Sum(1/i**2, (i, 1, oo))))
+
+
 def test_a_function_of_an_astronomically_large_argument_has_no_value() -> None:
     # audit of 2026-12-20: 2*csc(sinh(10**17*pi)) hung (the product asks is_finite of the factor, which evaluated
     # csc numerically: a reduction modulo pi of a number of 4.5*10**17 bits), N(tanh(sinh(10**17*pi))) and
@@ -1287,8 +1303,10 @@ def test_a_function_of_an_astronomically_large_argument_has_no_value() -> None:
     product, value, power = found
     assert product == Mul(Integer(2), csc(big)) and value == tanh(big) and power == exp(exp(Integer(10)**7))
     assert numeric_value(csc(big), 53) is None
-    # an argument below the bound still has its value: sin(exp(10**5)) = 0.0395580140918581
-    assert abs(to_complex(sin(exp(Integer(10)**5))) - 0.0395580140918581) < 1e-14
+    # an argument below the bound still has its value, with the bits of its reduction modulo pi:
+    # sin(exp(10**4)) is 0.399979394672106 (mpmath at 30000 bits; it was -0.246359781119856, the
+    # argument known to 73 bits)
+    assert abs(to_complex(sin(exp(Integer(10)**4))) - 0.399979394672106) < 1e-14
 
 
 def test_subs_is_equal_whatever_its_bound_variable() -> None:
