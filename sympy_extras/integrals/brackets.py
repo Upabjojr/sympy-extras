@@ -86,7 +86,7 @@ from sympy_extras.core.add import Add
 from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.limits import limit
-from sympy_extras.core.logic import BooleanTrue, true
+from sympy_extras.core.logic import And, Boolean, BooleanTrue, Or, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, oo
@@ -817,20 +817,23 @@ def method_of_brackets(f: Expr, x: Symbol, s: Symbol, assumptions: Assumptions =
         total = attempt(lambda: summation(term, (n, S.Zero, oo)), settings.timeout, native=True)
         if total is None:
             continue
+        cases: list[tuple[Expr, Boolean]] = []
         if isinstance(total, Piecewise):
             # the closed form where the series converges, continued
-            # analytically to the strip (the bracket rule keeps it)
+            # analytically to the strip (the bracket rule keeps it), and
+            # the cases of the isolated values of s which the summation
+            # gave before it
             closed = _closed_branch(total)
             if closed is None:
                 continue
-            total = closed
+            total, cases = closed
         if total.has(Sum):
             continue
         if total.has(Hyper) and not _converges(total, assumptions):
             continue
-        summed = total
-        expanded = attempt(lambda: hyperexpand(summed), settings.timeout, native=True)
-        value = gammasimp(constant * (expanded if expanded is not None else total))
+        value = _expanded(constant, total)
+        if cases:
+            value = piecewise(*[(_expanded(constant, e), condition) for e, condition in cases], (value, true))
         decay = _order_at_infinity(f, x)
         if decay is not None and not decay.has(x):
             # the true strip of the product: from its order at 0 and its decay
@@ -841,12 +844,39 @@ def method_of_brackets(f: Expr, x: Symbol, s: Symbol, assumptions: Assumptions =
     return None
 
 
-def _closed_branch(total: Piecewise) -> Optional[Expr]:
-    """The first branch of a ``Piecewise`` returned by the summation whose
-    other branch is the unevaluated sum."""
+def _expanded(constant: Expr, total: Expr) -> Expr:
+    """``constant*total`` with its hypergeometric functions expanded."""
+    expanded = attempt(lambda: hyperexpand(total), settings.timeout, native=True)
+    return gammasimp(constant * (expanded if expanded is not None else total))
+
+
+def _isolated(condition: Boolean) -> bool:
+    """Whether ``condition`` holds at isolated points only (``Eq(s, 0)``)."""
+    if isinstance(condition, Equality):
+        return True
+    if isinstance(condition, And):
+        return any(_isolated(c) for c in condition.args if isinstance(c, Boolean))
+    if isinstance(condition, Or):
+        return all(isinstance(c, Boolean) and _isolated(c) for c in condition.args)
+    return False
+
+
+def _closed_branch(total: Piecewise) -> Optional[tuple[Expr, list[tuple[Expr, Boolean]]]]:
+    """The closed form of a ``Piecewise`` returned by the summation: the
+    first branch without the unevaluated sum which holds on more than
+    isolated points, with the cases of the isolated points before it
+    (the bug: the sum for ``exp(-x)*sin(x/2)`` came as
+    ``Piecewise((atan(1/2), Eq(s, 0)), (generic, ...), (Sum, True))``, and
+    its first branch, the value at ``s = 0``, was taken for the transform
+    at every ``s``); ``None`` when there is none."""
+    cases: list[tuple[Expr, Boolean]] = []
     for pair in total.args:
-        if not pair.expr.has(Sum):
-            return pair.expr
+        if pair.expr.has(Sum):
+            continue
+        if _isolated(pair.cond):
+            cases.append((pair.expr, pair.cond))
+            continue
+        return pair.expr, cases
     return None
 
 

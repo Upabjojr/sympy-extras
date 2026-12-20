@@ -5122,6 +5122,22 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- Integral transforms (a random audit of the Laplace, Mellin, Fourier,
+  sine, cosine and Hankel transforms against mpmath quadrature, about
+  1500 cases): `brackets.method_of_brackets` (and `mellin_transform_series`)
+  took the first closed branch of the summed bracket series, which may be
+  the case of an isolated value of `s` that the summation puts first:
+  the transform of `exp(-x)*sin(x/2)` was the constant `atan(1/2)` (its
+  value at `s = 0`) for every `s`; it is now the generic formula, with
+  `Eq(s, 0)` as a case. The numerical value of the core's `meijerg` at a
+  polar argument beyond the principal sheet (`polar_lift(s)**2` with `s`
+  in the left half-plane, `exp_polar(3*I*pi/2)`) was that of the
+  principal sheet: the Laplace transform of `sqrt(t)*erfc(2*t)`,
+  `meijerg(..., polar_lift(s)**2/16)`, evaluated wrongly at `s = -1/2 +
+  I/2` (SymPy's `evalf` of `polar_lift` has the same fault, so the SymPy
+  face's value must be evaluated with the core or written with
+  `exp_polar`).
+
 - Leading terms and series of special functions (the core): the leading
   term of a function without a rule of its own is that of its series where
   an argument vanishes (`polylog(2, x)`, `loggamma(x)`, `lowergamma(a, x)`,

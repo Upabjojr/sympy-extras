@@ -89,3 +89,24 @@ def test_the_face_agrees() -> None:
                        sympy.Symbol('t'), sympy.Symbol('s', positive=True))
     native = laplace_rules(sin(a * t) / t, t, s)
     assert found is not None and native is not None and from_sympy(found.value) == native.value
+
+
+def test_transform_in_the_left_half_plane_on_its_sheet() -> None:
+    # the bug: the transform of sqrt(t)*erfc(2*t), entire in s, is
+    # sqrt(2)*meijerg(..., polar_lift(s)**2/16)/(4*pi) for every s; its
+    # value at s = -1/2 + I/2 was 0.2050 + 0.0293*I, that of the principal
+    # sheet, against 0.2769 - 0.0455*I (the quadrature below)
+    import mpmath
+    from sympy_extras.core import Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import erfc
+    from sympy_extras.integrals.definite import conditional_integral
+    z = Symbol('z')
+    found = conditional_integral(2 * sqrt(t) * erfc(2 * t) * exp(-z * t), t, Integer(0), oo)
+    assert found is not None
+    for point in [Rational(-1, 2) + I / 2, -1 - 2 * I, Rational(1, 2) + I, Integer(-3)]:
+        value = numeric_value(found.value.subs(z, point), 60)
+        w = complex(numeric_value(point, 60) or 0)
+        expected = mpmath.quad(lambda x: 2 * mpmath.sqrt(x) * mpmath.erfc(2 * x) * mpmath.exp(-w * x),
+                               [0, 1, 3, 8, mpmath.inf])
+        assert value is not None and abs(value - expected) < 1e-10, (point, value, expected)
