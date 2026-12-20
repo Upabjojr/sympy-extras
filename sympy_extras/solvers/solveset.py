@@ -1033,7 +1033,8 @@ def _images_over(s: Set, n: Symbol, x: Symbol, excluded: list[Expr],
 
 def _real_on_base(piece: Set) -> Optional[bool]:
     """Whether the image ``piece`` of integers (all of them or those but
-    ``0``) is real at each of them, by the assumptions."""
+    finitely many, its poles) is real at each of them, by the
+    assumptions."""
     from sympy_extras.sets.fancysets import ImageSet, IntegersClass
     from sympy_extras.sets.sets import Complement, FiniteSet
     if not isinstance(piece, ImageSet) or not isinstance(piece.image, Expr):
@@ -1043,11 +1044,24 @@ def _real_on_base(piece: Set) -> Optional[bool]:
         if isinstance(base, IntegersClass):
             rule[v] = Dummy('n', integer=True)
         elif isinstance(base, Complement) and isinstance(base.args_sets[0], IntegersClass) \
-                and isinstance(base.args_sets[1], FiniteSet) and base.args_sets[1].elements == (_ZERO,):
-            rule[v] = Dummy('n', integer=True, nonzero=True)
+                and isinstance(base.args_sets[1], FiniteSet) \
+                and all(e.is_integer is True for e in base.args_sets[1].elements):
+            # (the integers but the poles of the image)
+            rule[v] = Dummy('n', integer=True, nonzero=True) if base.args_sets[1].elements == (_ZERO,) \
+                else Dummy('n', integer=True)
         else:
             return None
-    return _expr(piece.image._xreplace_evaluated(rule)).is_real
+    image = _expr(piece.image._xreplace_evaluated(rule))
+    verdict = image.is_real
+    if verdict is not None:
+        return verdict
+    # a quotient of real expressions: real wherever it is defined, and _images_over left the integers at
+    # which its denominator vanishes out of the base (3/(pi*(2*n + 1)) for sin(3/x) = 0, where the
+    # assumptions do not see that 2*n + 1 is not zero)
+    numerator, denominator = _fraction(image)
+    if denominator.has(*rule.values()) and numerator.is_real is True and denominator.is_real is True:
+        return True
+    return None
 
 
 def _periodic_real(f: Expr, x: Symbol, generic: bool = False) -> Optional[Set]:

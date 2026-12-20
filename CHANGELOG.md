@@ -978,7 +978,8 @@ remove public functions. Breaking changes are listed here when they happen.
   (`sin(1/x) = 0` gives `1/(2*_n*pi)` over `Complement(Integers, {0})`, it
   had `zoo`). Over the reals such equations are solved only when the images
   are real at every integer (`sin(exp(x)) = 1/2` listed `log(2*pi*n +
-  pi/6)`, not real for `n < 0`: a `ConditionSet` now). A rational equation
+  pi/6)`, not real for `n < 0`: a `ConditionSet` now; `sin(3/n) = 0` stays
+  solved, its images real on their bases without the poles). A rational equation
   whose numerator is free of `x` holds where it vanishes, at every point
   but the poles (`a/x = 0` was `EmptySet`, also at `a = 0`: now
   `ConditionSet(x, Eq(a, 0), Complement(Complexes, {0}))`), so that

@@ -443,3 +443,32 @@ def test_numerator_free_of_the_unknown_may_vanish() -> None:
     assert _at(found, a, Rational(0)) == complement(Complexes, FiniteSet(0))
     for r in _image_members(_at(found, a, Rational(3)), 3):
         assert abs(_residual(sin(3/x), r)) < 1e-20
+
+
+def test_real_images_with_their_poles_omitted_stay_solved() -> None:
+    # the bug (of 5cf510e7): sin(3/n) = 0 over the reals became a ConditionSet,
+    # the images 3/(pi*(2*k + 1)) not being seen as real; they are, on every
+    # integer of their base, from which the pole k = 0 of 3/(2*k*pi) is left out
+    from sympy_extras.core.numbers import Integer
+    from sympy_extras.sets.sets import Complement
+    for f in (sin(3/n), cos(1/n) - 1, tan(1/n) - 1):
+        found = solveset(Eq(f, 0), n, Reals)
+        assert not isinstance(found, ConditionSet), (f, found)
+        parts = found.sets if isinstance(found, Union) else (found,)
+        for part in parts:
+            assert isinstance(part, ImageSet)
+            (k,) = part.variables
+            image = part.image
+            assert isinstance(image, Expr)
+            for m in range(-4, 5):
+                inside = part.base_sets[0].contains(Integer(m))
+                value = as_expr(image.subs(k, Integer(m)))
+                if value.is_finite is not True:
+                    # no point at a pole
+                    assert inside is not True and isinstance(part.base_sets[0], Complement), (f, part, m)
+                    continue
+                assert value.is_real is True
+                if inside is True:
+                    assert abs(complex(as_expr(f.subs(n, value)).evalf(30))) < 1e-20, (f, value)
+    # sin(exp(x)) = 1/2 stays unsolved over the reals: log(2*pi*k + pi/6) is not real for k < 0
+    assert isinstance(solveset(Eq(sin(exp(x)), Rational(1, 2)), x, Reals), ConditionSet)
