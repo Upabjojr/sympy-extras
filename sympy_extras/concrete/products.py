@@ -473,6 +473,9 @@ def product_doit(p: Product, deep: bool = True, special_values: bool = True) -> 
     f = p.function
     for index, limit in enumerate(p.limits):
         i, a, b = limit
+        if deep:
+            # (the limits evaluated, as in sum_doit)
+            a, b = a.doit(), b.doit()
         dif = b - a
         if dif.is_integer is True and dif.is_negative is True:
             a, b = b + 1, a - 1

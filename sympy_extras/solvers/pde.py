@@ -30,7 +30,7 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, Function, count_ops, diff, expand
-from sympy_extras.core.numbers import Integer
+from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.polys.polyerrors import BasePolynomialError
@@ -243,10 +243,21 @@ def similarity_reduction(pde: Equation, u: AppliedUndef, symmetry: Symmetry,
         if xi[i] == 0:
             raise NotImplementedError("the characteristic direction has a vanishing infinitesimal")
         # x_j on the characteristic z = const
-        xj_values = _solve(z - zsym, x[j], timeout)
-        if not xj_values:
+        # the root which is x_j again when z is written in the variables (the
+        # bug: the first root, -sqrt(x**2 + 8*z)/2 for z = t**2/2 - x**2/8, is
+        # -sqrt(t**2), so that the invariant solution of u - u_t + 2*u_x = 0
+        # with t*d/dx + x/4*d/dt + u*x/4*d/du held for t < 0 only)
+        xj_found: Optional[Expr] = None
+        for candidate in _solve(z - zsym, x[j], timeout):
+            back = candidate.subs(zsym, z)
+            assert isinstance(back, Expr)
+            difference = attempt(lambda: simplify(back - x[j]), timeout, native=True)
+            if difference is not None and difference == 0:
+                xj_found = candidate
+                break
+        if xj_found is None:
             raise NotImplementedError("cannot solve the invariant %s for %s" % (z, x[j]))
-        xj = xj_values[0]
+        xj = xj_found
         rhs = (eta/xi[i]).subs({usym: U, x[j]: xj})
         sols = _dsolve(Eq(diff(U, x[i]), rhs), U, timeout)
         if sols is None:
@@ -311,6 +322,12 @@ def _eliminate(reduced: Expr, Fk: Sequence[Symbol], x: Sequence[Symbol], order: 
     terms = _polynomial_terms(reduced, Fk)
     if terms is None:
         return None
+    if not terms:
+        # every F(z) solves the equation (the invariant of a symmetry along
+        # the characteristics of a first order equation): the reduced
+        # equation is 0 (the bug: an IndexError, raised out of pdsolve_lie
+        # for u_t + x*u_x = 0)
+        return Integer(0)
     monomials = list(terms)
     for k in order:
         for value in _solve(z - zsym, x[k], timeout):
@@ -325,7 +342,10 @@ def _eliminate(reduced: Expr, Fk: Sequence[Symbol], x: Sequence[Symbol], order: 
             normalized: list[Expr] = []
             for c in coefficients:
                 e = attempt(lambda: simplify(c/leading), timeout, native=True)
-                if e is None or e.free_symbols & set(x):
+                # (an infinite quotient: the leading coefficient is zero on that
+                # root, not written 0; the reduced equation of u - u_t + 2*u_x = 0
+                # by t*d/dx + x/4*d/dt + u*x/4*d/du was F + zoo*F')
+                if e is None or e.free_symbols & set(x) or e.has(ComplexInfinity, NaN, Infinity, NegativeInfinity):
                     normalized = []
                     break
                 normalized.append(e)
@@ -384,7 +404,10 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
     ``degree``) is used to reduce the equation to an ordinary differential
     equation for `F(z)` which SymPy's ``dsolve`` tries to solve; the
     solutions which :func:`check_pde_solution` verifies (when ``check`` is
-    true) are returned as ``Eq(u(x, t), ...)``. Every step is abandoned
+    true) are returned as ``Eq(u(x, t), ...)``. A reduction to ``0 = 0``
+    (every function of the invariant is a solution, as along the
+    characteristics of a first order equation) gives the solution with an
+    arbitrary function ``F`` of the invariant. Every step is abandoned
     after ``timeout`` seconds.
 
     Examples
@@ -397,6 +420,8 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
     >>> u = Function('u')(x, t)
     >>> pdsolve_lie(u.diff(t) - u.diff(x, 2), u, [Symmetry(JetSpace([u]), [0, 1], [0])])
     [Eq(u(x, t), C1 + C2*x)]
+    >>> pdsolve_lie(u.diff(t) + x*u.diff(x), u)
+    [Eq(u(x, t), C1), Eq(u(x, t), F(x*exp(-t)))]
     """
     timeout = _limit(timeout)
     syms = list(symmetries_) if symmetries_ is not None else pde_symmetries(pde, u, degree=degree)
@@ -407,16 +432,23 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
             reduction = similarity_reduction(pde, u, sym, timeout)
         except NotImplementedError:
             continue
-        ode_solutions = _dsolve(reduction.ode, reduction.F, timeout)
-        if ode_solutions is None:
-            continue
-        for s in ode_solutions:
-            if s.lhs != reduction.F:
+        values: list[Expr] = []
+        if reduction.ode == 0:
+            # every F(z) gives a solution: the solution with the arbitrary function F
+            values.append(reduction.solution)
+        else:
+            ode_solutions = _dsolve(reduction.ode, reduction.F, timeout)
+            if ode_solutions is None:
                 continue
-            F_value = s.rhs.subs(reduction.variable, reduction.z)
-            assert isinstance(F_value, Expr)
-            value = reduction.solution.subs(reduction.F.function(reduction.z), F_value)
-            assert isinstance(value, Expr)
+            for s in ode_solutions:
+                if s.lhs != reduction.F:
+                    continue
+                F_value = s.rhs.subs(reduction.variable, reduction.z)
+                assert isinstance(F_value, Expr)
+                value_found = reduction.solution.subs(reduction.F.function(reduction.z), F_value)
+                assert isinstance(value_found, Expr)
+                values.append(value_found)
+        for value in values:
             if value in seen:
                 continue
             seen.add(value)

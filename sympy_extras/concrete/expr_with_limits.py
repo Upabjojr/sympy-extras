@@ -205,7 +205,9 @@ class Sum(ExprWithLimits):
         if len(self._limits) != 1:
             return None
         i, a, b = self._limits[0]
-        return evalf_sum(self._function, i, a, b, prec)
+        # (the limits evaluated: with the unevaluated upper limit -1 + 1, no Integer, the Euler-Maclaurin
+        # summation added its 2*prec terms past it, 1/k! summed to e instead of 1)
+        return evalf_sum(self._function, i, a.doit(), b.doit(), prec)
 
     # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.euler_maclaurin
     def euler_maclaurin(self, m: int = 0, n: int = 0, eps: ExprLike = 0,

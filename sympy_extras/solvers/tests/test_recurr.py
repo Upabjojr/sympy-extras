@@ -631,3 +631,67 @@ def test_parameter_values_where_first_values_are_free() -> None:
     for v in (0, 1, Rational(-1, 2)):
         at = solution.subs(a, number(v))
         assert holds_from_zero(at, [c.subs(a, number(v)) for c in coefficients], ZERO, 1), v
+
+
+def test_poles_of_rising_factorials_at_the_first_values() -> None:
+    a = Symbol('a')
+    # the bug: 2 - 2*RisingFactorial(a + 1, n - 1)/factorial(n - 1), with no
+    # case a = 0: at n = 0 it is 2 - 2*(1/a)*0 for a != 0, its value 0 at
+    # a = 0 (1/0 hidden by 1/factorial(-1) = 0) instead of y(0) = 2
+    coefficients: list[Expr] = [n + a, -(2*n + a + 1), n + 1]
+    equation = sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO)
+    firsts: list[list[Expr]] = [[Integer(2), ZERO], [ZERO, Integer(2)], [ONE, Integer(3)]]
+    for first in firsts:
+        solution = rsolve_linear(equation, y(n), {y(0): first[0], y(1): first[1]})
+        assert solution is not None
+        for v in (0, 1, 2, -1, Rational(1, 2)):
+            assert agrees_with_iteration(solution, coefficients, ZERO, first, {a: number(v)}), (first, v)
+
+
+def test_solutions_with_a_vanishing_parameter_factor() -> None:
+    a = Symbol('a')
+    # the bug: the homogeneous solution a*(a + 1)*(a + 2)/((n - a)*(n - a -
+    # 1)*(n - a - 2)) (normalised to 1 at n = 0) is 0 at a = 0, -1, -2:
+    # the general solution was 1/3 there, without its constant, and the
+    # solution with y(0) = -3/2 was 1/3 (y(1) = 4 at a = 0)
+    coefficients: list[Expr] = [a - n + 2, n - a + 1]
+    equation = sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - 1
+    solution = rsolve_linear(equation, y(n), {y(0): Rational(-3, 2)})
+    assert solution is not None
+    for v in (0, -1, -2, Rational(1, 2), Rational(-5, 2)):
+        assert agrees_with_iteration(solution, coefficients, ONE, [Rational(-3, 2)], {a: number(v)}), v
+    general = rsolve_linear(equation, y(n))
+    assert general is not None
+    for v in (0, -1, -2, Rational(1, 2)):
+        at = general.subs(a, number(v))
+        assert holds_from_zero(at, [c.subs(a, number(v)) for c in coefficients], ONE, 1), v
+
+
+def test_contradicting_initial_values_do_not_use_up_the_cases() -> None:
+    a = Symbol('a')
+    # the bug: y(0) = 1 contradicts the recurrence at a = 2 and a = -2 (its
+    # leading coefficient zero at n = 0), which took seconds to find; the
+    # budget of the cases ran out before a = -1, where the generic solution
+    # is RisingFactorial(-1, n)*Sum(... k/(a + 1) ...), 0*zoo: it was 0 there
+    # from n = 2 on instead of 1/4, 17/60, ...
+    coefficients: list[Expr] = [a*(a + n), (n - a + 2)*(n + a + 2)]
+    equation = sum((c*y(n + i) for i, c in enumerate(coefficients)), ZERO) - 2**n
+    solution = rsolve_linear(equation, y(n), {y(0): 1})
+    assert solution is not None
+    for v in (-1, 0, Rational(1, 2)):
+        assert agrees_with_iteration(solution, coefficients, 2**n, [ONE], {a: number(v)}, count=6), v
+
+
+def test_similar_hypergeometric_solutions_in_two_classes_are_dependent() -> None:
+    # the bug: three hypergeometric (and d'Alembertian) solutions of an
+    # equation of order two, the third 5/4 of (1 - n/3)*(n + 1)! from n = 3
+    # on: the quotient of their ratios is q(n + 1)/q(n) for a q which is no
+    # polynomial, so that they fell into two similarity classes
+    coefficients: list[Expr] = [(n - 2)*(n - 1)*(n + 2)*(n + 3), -(n - 1)*(n + 3)*(2*n + 1), (n - 2)*(n + 4)]
+    for solve in (rsolve_hypergeometric, rsolve_dalembertian):
+        found = solve(coefficients, n)
+        assert len(found) == 2, solve
+        for h in found:
+            assert is_recurrence_solution(coefficients, n, h, start=3, count=8)
+        rows = [[to_sympy(_value(h, n, i)) for h in found] for i in (4, 5)]
+        assert sympy.Matrix(rows).rank() == 2

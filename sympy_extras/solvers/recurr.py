@@ -61,11 +61,15 @@ The algorithms
 
 The solutions are exact expressions in ``RisingFactorial``, ``factorial``,
 ``Product`` (for the irreducible factors of degree two and more),
-``Sum`` and powers `z^n`; they satisfy the recurrence for every `n` at
-which they are defined, which is every `n \ge 0` unless a factor of the
-products vanishes at a nonnegative integer, in which case the products
-and sums start after it. Every solution is checked by substitution at
-several integers before it is returned.
+``Sum`` and powers `z^n`; they satisfy the recurrence for every `n \ge
+0` unless a factor of the products vanishes at a nonnegative integer, in
+which case the products and sums start after it, and the solutions of
+:func:`rsolve_hypergeometric` and :func:`rsolve_dalembertian` satisfy it
+from there on only: a value before that index, even a finite one (``0``
+from a factor ``1/factorial(n - 1)`` at ``n = 0``), is no value of the
+solution (:func:`rsolve_linear` gives the first values by the recurrence).
+Every solution is checked by substitution at several integers before it
+is returned.
 
 The implementation
 ==================
@@ -146,6 +150,7 @@ from sympy_extras.polys.polytools import Poly, cancel
 from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import gammasimp
+from sympy_extras.simplify.radsimp import denom, numer
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 
 __all__ = ['rsolve_polynomial', 'rsolve_hypergeometric', 'rsolve_dalembertian', 'rsolve_linear',
@@ -167,6 +172,9 @@ ONE = Integer(1)
 #: the solution of one recurrence (each characteristic root may meet each
 #: other and the ratios of the right-hand side)
 _MAX_POINTS = 12
+#: the indices past the initial values at which the recurrence is run at a
+#: point of its parameters, to find initial values which contradict it there
+_QUICK_RUN = 8
 #: the variable of the polynomials handed to the native factorisation and roots
 _X = Symbol('_rx')
 #: the largest shift of the variable of a product looked for when the
@@ -678,7 +686,11 @@ class _OperatorOver(_Operator, Generic[T]):
         return [self.F.expression(c, self.n) for c in _polynomial_solutions(self.F, self.polys)]
 
     def hypergeometric_solutions(self, avoid: set[Symbol]) -> list[_Solution]:
-        return [(h.expr, h.start) for h in _hypergeometric_records(self.F, self.polys, self.n, 0, avoid)]
+        # (an independent subset: two similar terms whose quotient is no
+        # polynomial in either direction fall into two classes)
+        return _independent(self.F, [(h.expr, h.start) for h in _hypergeometric_records(self.F, self.polys, self.n,
+                                                                                          0, avoid)],
+                            self.polys, self.n)
 
     def dalembertian_solutions(self, avoid: set[Symbol]) -> list[_Solution]:
         return _dalembertian_records(self.F, self.polys, self.n, 0, avoid)
@@ -1594,7 +1606,11 @@ def _dalembertian_records(F: _Field[T], polys: list[list[T]], n: Symbol, depth: 
     records: list[_Solution] = [(h.expr, h.start) for h in hyper]
     order = len(polys) - 1
     if order <= 1 or len(hyper) >= order:
-        return records
+        # (the bug: three hypergeometric solutions of an equation of order
+        # two, (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar
+        # terms whose quotient q(n + 1)/q(n) of ratios has a q which is no
+        # polynomial, in two similarity classes)
+        return _independent(F, records, polys, n)
     # the hypergeometric solutions come first; the sums h sum z add the
     # directions the hypergeometric ones do not span (by the first solution
     # whose reduced operator is over a field with a factorisation)
@@ -2033,6 +2049,7 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
     def degenerate(branch: Expr) -> list[Expr]:
         e = unmasked(branch)
         parts = _casoratian(e, n, [c for c in constants if e.has(c)], valid)
+        parts.extend(_vanishing_factors(e, n, [c for c in constants if e.has(c)]))
         # the pivots of the equations of the first values: where one
         # vanishes, a value is free or the constants are not determined
         parts.extend(d for d in divisors if set(parameters) & d.free_symbols)
@@ -2040,6 +2057,20 @@ def _solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optional[d
             if len(point) == 1:
                 [(p, v)] = point.items()
                 parts.append(p - v)
+        # the first values: a rising factorial of a parameter whose length
+        # is a negative integer there has poles, RisingFactorial(a + 1, -1)
+        # = 1/a at n = 0, which a factor 1/factorial(-1) = 0 next to it
+        # hides from the value at generic points (the bug: the solution of
+        # (n + 1)*y(n + 2) - (2*n + a + 1)*y(n + 1) + (n + a)*y(n) = 0 with
+        # y(0) = 2, y(1) = 0, 2 - 2*RisingFactorial(a + 1, n - 1)/(n - 1)!,
+        # had no case a = 0, where it is 0 at n = 0)
+        first = set(range(valid + len(coefficients) - 1)) | set((given or {}).keys())
+        for m in sorted(first):
+            for r in e.xreplace({n: Integer(m)}).atoms(RisingFactorial):
+                if isinstance(r, RisingFactorial) and set(parameters) & r.free_symbols:
+                    pole = denom(r.doit())
+                    if set(parameters) & pole.free_symbols:
+                        parts.append(pole)
         powers = branch.atoms(Pow).union(*[h.atoms(Pow) for h, _ in heads])
         for node in sorted(powers, key=str):
             if isinstance(node, Pow) and node.exp.is_negative and set(parameters) & node.base.free_symbols:
@@ -2107,6 +2138,17 @@ def _solution_at(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Optiona
     k = 0
     while at[k] == ZERO:
         k += 1
+    if points_at and k == 0 and len(at) > 1:
+        # the initial values which contradict the recurrence at its first
+        # indices, found by running it before solving (the bug: at a = 2
+        # and a = -2, where y(0) = 1 contradicts -2**n + a*(a + n)*y(n) +
+        # (n - a + 2)*(n + a + 2)*y(n + 1) = 0, the solution took seconds to
+        # fail, the budget of the cases ran out, and a = -1, where the
+        # generic solution is 0*Sum(... k/(a + 1) ...), got no case)
+        try:
+            _iterated(at, rhs_at, n, points_at, max(points_at) + 2*len(at) + _QUICK_RUN)
+        except ValueError:
+            return None
     try:
         if k == 0 and len(at) > 1:
             return _solution(at, rhs_at, n, points_at, problem_at)
@@ -2252,7 +2294,8 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         head = _head_solved(coefficients, rhs, n, general, constants, head_end)
         return None if head is None else (head[0], head_end, head[2], head[3])
     if not points or head_end == 0:
-        return _fitted(general, n, constants, points), valid, [], []
+        return (_fitted(general, n, constants, points), valid, [],
+                _vanishing_factors(general, n, constants) + _poles_at(general, n, constants, points))
     # the closed form satisfies the recurrence from ``valid`` on only: the
     # sequence of the initial values is run up to there, the constants
     # fitted on its values from ``valid`` on, and the points before it at
@@ -2269,17 +2312,58 @@ def _generic_solution(coefficients: list[Expr], rhs: Expr, n: Symbol, points: Op
         headed = _head_solved(coefficients, rhs, n, general, constants, head_end)
         if headed is None:
             return None
-        return _fitted(headed[0], n, headed[1], points), head_end, [], headed[3]
-    closed = _fitted(general, n, constants, {m: v for m, v in sequence.items() if m >= valid})
+        return (_fitted(headed[0], n, headed[1], points), head_end, [],
+                headed[3] + _vanishing_factors(general, n, constants) + _poles_at(headed[0], n, headed[1], points))
+    later = {m: v for m, v in sequence.items() if m >= valid}
+    closed = _fitted(general, n, constants, later)
     cases: list[PairLike] = []
     for m in range(min(points), valid):
         at_m = _value(closed, n, m)
         if at_m.is_finite is False or not _is_zero(at_m - sequence[m]):
             cases.append((sequence[m], Eq(n, Integer(m))))
+    poles = _vanishing_factors(general, n, constants) + _poles_at(general, n, constants, later)
     if not cases:
-        return closed, valid, [], []
+        return closed, valid, [], poles
     cases.append((closed, true))
-    return Piecewise(*cases), valid, [], []
+    return Piecewise(*cases), valid, [], poles
+
+
+def _vanishing_factors(general: Expr, n: Symbol, constants: list[Symbol]) -> list[Expr]:
+    """The factors free of ``n`` of the solutions multiplying the
+    ``constants`` in the general solution (linear in them): where the
+    parameters make one vanish, that solution is zero wherever it is
+    defined, and the general solution is no longer general. (The bug:
+    ``1/3 - C0*a*(a + 1)*(a + 2)/((n - a)*(n - a - 1)*(n - a - 2))``,
+    the general solution of ``(n - a + 1)*y(n + 1) + (a - n + 2)*y(n) =
+    1`` normalised to ``1/3 - C0`` at ``n = 0`` so that its Casoratian
+    there is ``1``, had no case at ``a = 0, -1, -2``, where it is ``1/3``
+    and ``y(0)`` (``y(0), y(1), y(2)`` at ``a = 0``) are free.)"""
+    parts: list[Expr] = []
+    for c in constants:
+        coefficient = diff(general, c)
+        free, _ = coefficient.as_independent(n, as_Add=False)
+        top = numer(free)
+        if top.free_symbols - set(constants) and top not in parts:
+            parts.append(top)
+    return parts
+
+
+def _poles_at(general: Expr, n: Symbol, constants: list[Symbol], points: dict[int, Expr]) -> list[Expr]:
+    """The denominators of the values of the general solution at the
+    initial ``points`` which depend on more than its constants: where the
+    parameters make one vanish, the constants fitted to the values are not
+    those of the problem. (The bug: the solution of ``(n - a + 1)*y(n + 1)
+    + (a - n + 2)*y(n) = 1`` with ``y(0) = -3/2``, ``1/3 + 11*a*(a + 1)*(a
+    + 2)/(6*(n - a)*(n - a - 1)*(n - a - 2))``, the constant over the
+    value ``1/(a*(a + 1)*(a + 2))`` of the homogeneous solution at ``n =
+    0``, was ``1/3`` at ``a = 0, -1, -2``, where the homogeneous solutions
+    are others.)"""
+    parts: list[Expr] = []
+    for m in sorted(points):
+        d = denom(_normal(_value(general, n, m)))
+        if d.free_symbols - set(constants) - {n} and d not in parts:
+            parts.append(d)
+    return parts
 
 
 def _impulse(term: Expr, n: Symbol) -> Optional[int]:

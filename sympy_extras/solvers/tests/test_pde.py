@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sympy
 from sympy import Function, symbols, exp, sqrt, erf, simplify
 from sympy.solvers.pde import checkpdesol
 from sympy.testing.pytest import raises
@@ -64,3 +65,43 @@ def test_pdsolve_lie_burgers_and_traveling_waves() -> None:
     r = similarity_reduction(burgers, u, wave)
     assert r.z == x - c*t
     assert r.ode.has(r.F.diff(r.variable, 2))
+
+
+def test_first_order_equations_give_an_arbitrary_function() -> None:
+    # the bug: the invariant of a symmetry along the characteristics
+    # reduces a first order linear equation to the equation 0 = 0, and
+    # pdsolve_lie raised an IndexError; every F(z) is a solution there
+    c = symbols('c')
+    for pde in (u.diff(t) + x*u.diff(x), u + 2*u.diff(t) - 2*u.diff(x), 3*t*u.diff(t) + x*u.diff(x),
+                u.diff(t) - t*u.diff(x), t*u.diff(t) + x*u.diff(x) + u):
+        sols = pdsolve_lie(pde, u)
+        general = [s for s in sols if any(f.func.__name__ == 'F' for f in s.rhs.atoms(sympy.Function))]
+        assert general, pde
+        for s in sols:
+            assert checkpdesol(pde, s, u)[0], (pde, s)
+            # a concrete function in place of F
+            concrete = s.rhs.replace(lambda e: isinstance(e, sympy.Function) and e.func.__name__ == 'F',
+                                     lambda e: sympy.sin(e.args[0]) + c*e.args[0]**2)
+            assert simplify(pde.subs(u, concrete).doit()) == 0, (pde, s)
+
+
+def test_invariant_solutions_hold_on_both_sides() -> None:
+    # the bug: the first root of z = t**2/2 - x**2/8 for t, -sqrt(x**2 +
+    # 8*z)/2, is -sqrt(t**2) and not t: the invariant solution held for
+    # t < 0 only, and the reduced equation, its leading coefficient zero on
+    # that root, was F + zoo*F' (with check=False the wrong solution was
+    # returned)
+    pde = u - u.diff(t) + 2*u.diff(x)
+    jets = JetSpace([u])
+    usym = jets.u[0]
+    symmetry = Symmetry(jets, [t, x/4], [usym*x/4])
+    try:
+        r = similarity_reduction(pde, u, symmetry)
+        assert not r.ode.has(sympy.zoo, sympy.nan)
+    except NotImplementedError:
+        pass
+    for s in pdsolve_lie(pde, u, [symmetry], check=False):
+        residual = pde.subs(u, s.rhs).doit()
+        for point in ({x: sympy.Rational(3, 2), t: sympy.Rational(7, 5)}, {x: 1, t: -2}):
+            values = {c: 1 for c in s.rhs.free_symbols - {x, t}}
+            assert abs(sympy.N(residual.subs(point).subs(values), 30)) < 1e-20, s

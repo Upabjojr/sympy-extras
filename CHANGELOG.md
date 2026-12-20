@@ -914,6 +914,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.recurr.rsolve_linear`: three kinds of isolated parameter values
+  which had no case of their own and gave wrong values there. A solution of
+  the homogeneous equation with a factor free of `n` which vanishes there
+  (`a*(a + 1)*(a + 2)/((n - a)*(n - a - 1)*(n - a - 2))` for `(n - a +
+  1)*y(n + 1) + (a - n + 2)*y(n) = 1`: the solution with `y(0) = -3/2` was
+  `1/3` at `a = 0, -1, -2`, the general solution lost its constant there);
+  a rising factorial with a negative length at the first indices,
+  `RisingFactorial(a + 1, -1) = 1/a` hidden by `1/factorial(-1) = 0` (`(n +
+  1)*y(n + 2) - (2*n + a + 1)*y(n + 1) + (n + a)*y(n) = 0` with `y(0) = 2,
+  y(1) = 0` was `0` at `n = 0` for `a = 0`); and initial values which
+  contradict the recurrence at a point, now found by running it before
+  solving, so that the budget of the cases is no longer spent there (`a =
+  -1` of `-2**n + a*(a + n)*y(n) + (n - a + 2)*(n + a + 2)*y(n + 1) = 0`
+  with `y(0) = 1` got its case). `rsolve_hypergeometric` and
+  `rsolve_dalembertian` return an independent set: two similar terms whose
+  quotient of ratios is `q(n + 1)/q(n)` with a `q` which is no polynomial
+  fell into two classes, so that an equation of order two had three
+  solutions, one `5/4` of another from `n = 3` on.
+- `solvers.pde.pdsolve_lie` and `similarity_reduction`: a reduction to
+  `0 = 0` (the invariant of a symmetry along the characteristics of a
+  first order equation) gives the solution with an arbitrary function `F`
+  of the invariant (`u_t + x*u_x = 0` has `u = F(x*exp(-t))`); it raised an
+  `IndexError`. The characteristic variable is solved with the root which
+  is that variable again (the first root, `-sqrt(t**2)` instead of `t`,
+  gave a solution of `u - u_t + 2*u_x = 0` for `t < 0` only, with
+  `check=False`), and a reduced equation with an infinite coefficient
+  (`F + zoo*F'`) is refused.
+- `concrete`: `Sum.doit`, `Product.doit` and the numerical value of a `Sum`
+  evaluate the limits first: with an unevaluated limit (`-1 + 1`, as
+  `xreplace` leaves it) the sum stayed unevaluated, and its numerical value
+  added the terms past the limit (`Sum(1/k!, (k, 0, -1 + 1))` was `e`).
 - `solvers.domainrule.defined_where` writes the conditions of the functions
   with poles or cases of their own, which were taken as defined everywhere:
   `gamma`, `digamma`/`polygamma` (not at an integer `<= 0`, written `(u >

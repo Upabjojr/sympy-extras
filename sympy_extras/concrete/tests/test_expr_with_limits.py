@@ -106,3 +106,23 @@ def test_expand_splits_sums_as_sympy() -> None:
     for e in [sympy.Sum(3, (i, n + 1, m)) + 2*sympy.Sum(i*(x + 1), (i, n + 1, m)), sympy.Sum(i*(x + 1), (i, 0, n)),
               sympy.Sum(x**i + 1, (i, 0, sympy.oo))]:
         assert _s(expand(expr_from_sympy(e))) == str(sympy.expand(e)), e
+
+
+def test_unevaluated_limits_are_evaluated() -> None:
+    # a sum whose upper limit is the unevaluated -1 + 1 (as xreplace builds
+    # it from Sum(..., (k, 0, n - 1)) at n = 1): doit left it unevaluated,
+    # and its numerical value summed 1/k! far past the limit, e = 2.718...
+    # instead of 1; the same for a product
+    from sympy_extras.core import Add, Integer
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import RisingFactorial, factorial
+    kk = Symbol('k')
+    zero = Add(Integer(-1), Integer(1))
+    s = Sum(RisingFactorial(kk + 1, -kk), (kk, Integer(0), zero))
+    assert s.doit() == 1
+    value = numeric_value(Sum(1/factorial(kk), (kk, Integer(0), zero)), 60)
+    assert value is not None and abs(value - 1) < 1e-15
+    three = Add(Integer(2), Integer(1))
+    value = numeric_value(Sum(1/factorial(kk), (kk, Integer(0), three)), 60)
+    assert value is not None and abs(value - sympy.Rational(8, 3)) < 1e-15
+    assert Product(RisingFactorial(kk + 1, -kk), (kk, Integer(0), zero)).doit() == 1

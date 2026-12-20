@@ -1293,6 +1293,10 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
         return _e(sum_doit(replaced, deep, special_values).xreplace(undo))
     for n, limit in enumerate(s.limits):
         i, a, b = limit
+        if deep:
+            # (the limits evaluated: an unevaluated -1 + 1, from an xreplace of n - 1 at n = 1, was no integer, and
+            # the sum stayed unevaluated)
+            a, b = a.doit(), b.doit()
         dif = b - a
         if dif == -1:
             return ZERO
