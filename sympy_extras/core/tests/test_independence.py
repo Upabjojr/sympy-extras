@@ -3035,7 +3035,7 @@ assert 'sympy' not in sys.modules
 x, y, n = symbols('x y n')
 assert str(solveset(Eq(sinh(x), I), x, Complexes)) == 'ImageSet(Lambda(_n, 2*_n*I*pi + I*pi/2), Integers)'
 assert str(solveset(Eq(sin(3/n), 0), n, Reals)) == \
-    'Union(ImageSet(Lambda(_n, 3/(2*_n*pi)), Integers), ImageSet(Lambda(_n, 3/(pi*(2*_n + 1))), Integers))'
+    'Union(ImageSet(Lambda(_n, 3/(2*_n*pi)), Complement(Integers, {0})), ImageSet(Lambda(_n, 3/(2*_n*pi + pi)), Integers))'
 assert str(solveset(x**2 - 2 > sqrt(2), x, Reals)) == \
     'Union(Interval.open(-oo, -sqrt(sqrt(2) + 2)), Interval.open(sqrt(sqrt(2) + 2), oo))'
 assert len(solve(y**4 - y**3 - 10*y**2 + 5*y + 24, y, domain=Complexes).args) == 4
