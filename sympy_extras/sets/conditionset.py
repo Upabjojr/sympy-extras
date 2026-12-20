@@ -212,6 +212,27 @@ def _asked_of_numbers(condition: Boolean) -> Boolean:
     return to_boolean(condition._xreplace_evaluated(rule)) if rule else condition
 
 
+def _equations_of_numbers(condition: Boolean) -> Boolean:
+    """The condition with its equations and inequations between numbers
+    decided by ``Expr.equals`` (exact: a value far from zero, or a
+    minimal polynomial), which ``Eq`` never does by itself: the
+    condition of a solution set at values of its parameters
+    (``Eq(sqrt(x + 3), x)`` at ``x = 1/2 + sqrt(13)/2``)."""
+    from sympy_extras.core.numbers import nan, zoo
+    from sympy_extras.core.relational import Eq, Ne
+    rule: dict[Basic, Basic] = {}
+    for atom in condition.atoms(Eq, Ne):
+        if not isinstance(atom, (Eq, Ne)) or atom.free_symbols or atom.has(nan, zoo):
+            continue
+        try:
+            equal = atom.lhs.equals(atom.rhs)
+        except (TypeError, ValueError, NotImplementedError, ZeroDivisionError):
+            equal = None
+        if equal is not None:
+            rule[atom] = to_boolean(equal if isinstance(atom, Eq) else not equal)
+    return to_boolean(condition._xreplace_evaluated(rule)) if rule else condition
+
+
 # PORTED FROM SYMPY: sympy/sets/conditionset.py:ConditionSet.__new__
 def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalSet) -> Set:
     """The elements of ``base_set`` at which ``condition`` holds, evaluated
@@ -235,7 +256,10 @@ def condition_set(sym: Basic, condition: BooleanLike, base_set: Set = UniversalS
         undecided: list[Expr] = []
         for e in base.elements:
             try:
-                value = _fuzzy(cond.subs(sym, e))
+                at = to_boolean(cond.subs(sym, e))
+                value = _fuzzy(at)
+                if value is None and not at.free_symbols:
+                    value = _fuzzy(_equations_of_numbers(at))
             except NonRealComparison:
                 # (a relation between numbers which are not both real does not hold, as for the points below:
                 # ConditionSet(x, asin(x) <= 1/2, {3*pi/4}) raised)

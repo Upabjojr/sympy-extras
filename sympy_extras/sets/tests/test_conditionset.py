@@ -33,6 +33,18 @@ def test_condition_set_evaluates_as_sympy() -> None:
         assert to_sympy(ours) == theirs
 
 
+def test_equations_between_numbers_decided() -> None:
+    # ConditionSet(x, Eq(sqrt(x + 3), x), {1/2 + sqrt(13)/2}) stayed (SymPy keeps it): the equation at the
+    # element is decided exactly (a minimal polynomial), as an inequation is, and a false one by its value
+    from sympy_extras.core.relational import Eq, Ne
+    root = Integer(1)/2 + sqrt(13)/2
+    assert condition_set(x, Eq(sqrt(x + 3), x), finite_set(root)) == finite_set(root)
+    assert condition_set(x, Eq(sqrt(x + 3), x), finite_set(root, Integer(1)/2 - sqrt(13)/2)) == finite_set(root)
+    assert condition_set(x, Ne(sqrt(x + 3), x), finite_set(root)) is EmptySet
+    assert condition_set(x, Eq(sqrt(x + 3), x), finite_set(root, a)) == condition_set(x, Eq(sqrt(x + 3), x), finite_set(a)) \
+        .union(finite_set(root))
+
+
 def test_condition_set_membership() -> None:
     c = ConditionSet(x, x > 0, interval(-1, 1))
     half = Integer(1)/2

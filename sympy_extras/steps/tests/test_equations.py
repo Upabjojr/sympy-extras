@@ -12,8 +12,10 @@ import sympy
 from sympy_extras.core import I, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr, ExprLike
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.relational import Ne
 from sympy_extras.functions import abs_, cos, exp, log, sin, sqrt, tan
 from sympy_extras.interop import sympy_expr, to_sympy
+from sympy_extras.sets.conditionset import condition_set
 from sympy_extras.sets.fancysets import Complexes, Integers
 from sympy_extras.sets.sets import EmptySet, FiniteSet, Intersection, Reals, Set, Union, finite_set
 from sympy_extras.steps.core import Step, count_steps, format_steps
@@ -158,7 +160,7 @@ def test_alternatives() -> None:
 
 
 def test_parameters_and_unsolved() -> None:
-    assert solve_steps(a*x + 1, 3, x).solutions() == finite_set(2/a)
+    assert solve_steps(a*x + 1, 3, x).solutions() == condition_set(x, Ne(a, 0), finite_set(2/a))
     assert solve_steps(x**2, a**2, x, branch=False).solutions() == finite_set(-sqrt(a**2), sqrt(a**2))
     for lhs, rhs in ((x*exp(x), Integer(1)), (sin(x), x), (x + log(x), Integer(0))):
         steps = solve_steps(lhs, rhs, x)
@@ -521,10 +523,62 @@ def test_parameters_over_the_reals() -> None:
     assert manual_solve(log(x) + log(x - a), log(b), x) is None
     # the real parameters of the user are not restricted again, nor a solution real for every real parameter
     ar = Symbol('a', real=True)
-    assert manual_solve(a*x + 1, 3, x) == finite_set(2/a) and manual_solve(x**2, ar**2, x) == finite_set(-sqrt(ar**2), sqrt(ar**2))
+    assert manual_solve(a*x + 1, 3, x) == condition_set(x, Ne(a, 0), finite_set(2/a))
+    assert manual_solve(x**2, ar**2, x) == finite_set(-sqrt(ar**2), sqrt(ar**2))
     assert manual_solve(abs_(x - a), 1, x) == finite_set(a - 1, a + 1)
     # over the complex numbers nothing changes
     assert manual_solve_in(x**2, a, x) == finite_set(-sqrt(a), sqrt(a)) and manual_solve_in(sqrt(x), a, x) is not None
+
+
+def test_vanishing_coefficients_are_cases() -> None:
+    """A rule which divides by a coefficient depending on the parameters, or takes the leading coefficient of a
+    polynomial, leaves the values of the parameters at which it vanishes as cases of their own."""
+    b = Symbol('b')
+
+    def at(lhs: Expr, rhs: Expr, values: dict[Symbol, int], domain: Set) -> Set:
+        found = manual_solve_in(lhs, rhs, x, domain)
+        assert found is not None
+        rule: dict[Basic, Basic] = {s: Integer(v) for s, v in values.items()}
+        result = found.subs(rule)
+        assert isinstance(result, Set)
+        return result
+
+    for domain in (Reals, Complexes):
+        # a*x**2 + b*x = 1 at a = 0, b = 2 gave {zoo, nan}
+        assert at(a*x**2 + b*x, Integer(1), {a: 0, b: 2}, domain) == finite_set(Rational(1, 2))
+        assert at(a*x**2 + b*x, Integer(1), {a: 0, b: 0}, domain) is EmptySet
+        assert at(a*x**2 + b*x, Integer(1), {a: 1, b: 0}, domain) == finite_set(-1, 1)
+        # a*x = 0 gave {0}: every number at a = 0; a*x = 1 gave {1/a}: no solution at a = 0
+        assert at(a*x, Integer(0), {a: 0}, domain) is domain and at(a*x, Integer(0), {a: 3}, domain) == finite_set(0)
+        assert at(a*x, Integer(1), {a: 0}, domain) is EmptySet and at(a*x, Integer(1), {a: 3}, domain) == finite_set(Rational(1, 3))
+        # a factor of the coefficient after another, and a coefficient which is not linear in the parameter
+        assert at(a*b*x, Integer(1), {a: 2, b: 0}, domain) is EmptySet
+        assert at((a**2 - 1)*x, a + 1, {a: -1}, domain) is domain and at((a**2 - 1)*x, a + 1, {a: 1}, domain) is EmptySet
+        assert at((a - 2)*x**2, Integer(0), {a: 2}, domain) is domain
+        # c*f(x) = v divided by c: 0 = v where c = 0
+        assert at(a*sin(x), b, {a: 0, b: 0}, domain) is domain and at(a*sin(x), b, {a: 0, b: 1}, domain) is EmptySet
+        assert at(a*sqrt(x), Integer(1), {a: 0}, domain) is EmptySet
+    assert at(a*exp(x), b, {a: 0, b: 0}, Complexes) is Complexes and at(a*exp(x), b, {a: 0, b: 1}, Complexes) is EmptySet
+    # a*exp(x) = b gave the family log(b/a) + 2*pi*I*n: log(0) at b = 0, where there is no solution
+    assert at(a*exp(x), b, {a: 2, b: 0}, Complexes) is EmptySet
+    # a*sin(x) = cos(x) at a = 0 is cos(x) = 0
+    found = manual_solve_in(a*sin(x), cos(x), x, Reals)
+    assert found is not None and found.subs(a, 0) == manual_solve_in(cos(x), 0, x, Reals)
+    # a parameter which cannot vanish has no case
+    p = Symbol('p', positive=True)
+    assert manual_solve(p*x, 1, x) == finite_set(1/p) and manual_solve(x*(a**2 + 1), 1, x) == finite_set(1/(a**2 + 1))
+    # the systems keep their own cases of the coefficients
+    assert solve_steps_in(a*x, 1, x, Reals, cases=False).solutions() == finite_set(1/a)
+
+
+def test_numbers_decide_the_candidates() -> None:
+    # sqrt(x + a) = x at a = 3 stayed ConditionSet(x, Eq(sqrt(x + 3), x), {1/2 + sqrt(13)/2})
+    found = manual_solve_in(sqrt(x + a), x, x, Complexes)
+    assert found is not None
+    assert found.subs(a, 3) == finite_set(Rational(1, 2) + sqrt(13)/2) and found.subs(a, 0) == finite_set(0, 1)
+    assert found.subs(a, -1) == finite_set(Rational(1, 2) - sqrt(3)*I/2, Rational(1, 2) + sqrt(3)*I/2)
+    real = manual_solve(sqrt(x + a), x, x)
+    assert real is not None and real.subs(a, 3) == finite_set(Rational(1, 2) + sqrt(13)/2) and real.subs(a, -1) is EmptySet
 
 
 def test_coefficients_outside_the_ported_domains() -> None:

@@ -128,7 +128,7 @@ References
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Callable, ClassVar, Generator, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
@@ -137,10 +137,10 @@ from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.logic import Boolean, and_, true
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Rational, nan, pi, zoo
 from sympy_extras.core.power import Pow, pow, sqrt
-from sympy_extras.core.relational import Eq
+from sympy_extras.core.relational import Eq, Ne
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import acos, asin, atan, cos, exp, log, sin
 from sympy_extras.functions.elementary.complexes import Abs, abs_, sign
@@ -157,7 +157,7 @@ __all__ = ['EquationProblem', 'EquationStep', 'SolvedRule', 'IdentityRule', 'Con
            'DivideBothSidesRule', 'RewriteRule', 'ZeroProductRule', 'QuadraticFormulaRule', 'CompleteSquareRule', 'RootRule',
            'ClearDenominatorsRule', 'SquareBothSidesRule', 'SwapSidesRule', 'AbsoluteValueRule', 'TakeLogarithmRule',
            'EqualExponentsRule', 'ExponentiateRule', 'EqualArgumentsRule', 'CombineLogarithmsRule', 'SubstitutionRule',
-           'PeriodicRule', 'TangentRule', 'CardanoRule', 'RealRootsRule', 'AlternativeRule', 'DontKnowRule', 'InProgressRule',
+           'PeriodicRule', 'TangentRule', 'CardanoRule', 'RealRootsRule', 'ParameterCasesRule', 'AlternativeRule', 'DontKnowRule', 'InProgressRule',
            'solve_steps', 'manual_solve']
 
 
@@ -169,6 +169,10 @@ class EquationProblem:
     rhs: Expr
     variable: Symbol
     domain: Set = Complexes
+    #: expressions of the parameters taken to be nonzero (the generic branch of a ``ParameterCasesRule``)
+    nonzero: tuple[Expr, ...] = ()
+    #: whether a coefficient which vanishes for some values of the parameters gets its cases
+    cases: bool = True
 
 
 @dataclass(frozen=True)
@@ -257,6 +261,27 @@ class RewriteRule(_OneStep):
     """The sides are expanded and collected (a minor step)."""
 
     minor: ClassVar[bool] = True
+
+
+@dataclass(frozen=True)
+class ParameterCasesRule(EquationStep):
+    """A coefficient by which a rule divides, or the leading coefficient
+    of a polynomial, depends on the parameters: ``vanishing`` solves the
+    equation where ``coefficient`` is zero, ``generic`` where it is not;
+    the solutions are those of each where its condition holds."""
+
+    kind: ClassVar[str] = 'cases'
+
+    coefficient: Expr
+    vanishing: EquationStep
+    generic: EquationStep
+
+    def substeps(self) -> tuple[Step, ...]:
+        return (self.vanishing, self.generic)
+
+    def solutions(self) -> Set:
+        return union(condition_set(self.variable, Eq(self.coefficient, Integer(0)), self.vanishing.solutions()),
+                     condition_set(self.variable, Ne(self.coefficient, Integer(0)), self.generic.solutions()))
 
 
 @dataclass(frozen=True)
@@ -402,11 +427,26 @@ _Candidate = tuple[Expr, bool, Boolean]
 
 
 def _with_real_parameters(e: Expr) -> Expr:
-    """``e`` with its symbols real and nonzero: over the reals the
-    parameters are real, and the solution is the generic one."""
-    rule: dict[Basic, Basic] = {s: Symbol(s.name, real=True, nonzero=True) for s in e.free_symbols
+    """``e`` with its symbols real: over the reals the parameters are
+    real (the values at which a coefficient vanishes are cases of their
+    own, see :class:`ParameterCasesRule`)."""
+    rule: dict[Basic, Basic] = {s: Symbol(s.name, real=True) for s in e.free_symbols
                                 if isinstance(s, Symbol) and s.is_real is not True}
     return e.xreplace(rule) if rule else e
+
+
+def _real_value(e: Expr) -> Optional[bool]:
+    """Whether the value ``e`` is real for the real values of the
+    parameters at which it is defined: ``2/a`` and ``exp(1/a)`` are,
+    ``a = 0`` being no value of them (where a parameter is zero the
+    assumptions decide nothing more: only the vanishing of the
+    coefficients makes cases, :func:`_vanishing_factor`)."""
+    verdict = _with_real_parameters(e).is_real
+    if verdict is not None:
+        return verdict
+    rule: dict[Basic, Basic] = {s: Symbol(s.name, real=True, nonzero=True) for s in e.free_symbols
+                                if isinstance(s, Symbol) and s.is_zero is not False}
+    return e.xreplace(rule).is_real if rule else None
 
 
 def _in_domain(values: Sequence[Expr], domain: Set, x: Symbol) -> Set:
@@ -414,8 +454,8 @@ def _in_domain(values: Sequence[Expr], domain: Set, x: Symbol) -> Set:
     real for some real values of the parameters is one only where it is
     real (an intersection with the reals), and one which is real for none
     is dropped."""
-    return _assembled([(v, domain is Reals and _with_real_parameters(v).is_real is not True, true) for v in values
-                       if domain is not Reals or _with_real_parameters(v).is_real is not False], x)
+    return _assembled([(v, domain is Reals and _real_value(v) is not True, true) for v in values
+                       if domain is not Reals or _real_value(v) is not False], x)
 
 
 def _assembled(candidates: Sequence[_Candidate], x: Symbol) -> Set:
@@ -750,7 +790,7 @@ def _satisfies(problem: EquationProblem, value: Expr) -> Optional[bool]:
         return False
     sides_real: Optional[bool] = True
     if problem.domain is Reals:
-        left_real, right_real = _with_real_parameters(left).is_real, _with_real_parameters(right).is_real
+        left_real, right_real = _real_value(left), _real_value(right)
         if left_real is False or right_real is False:
             # a side is not a real number there (the logarithm of a negative number): not a solution over the reals,
             # even when the two complex values are equal
@@ -785,6 +825,83 @@ def _satisfies(problem: EquationProblem, value: Expr) -> Optional[bool]:
 # ---------------------------------------------------------------------
 # the rules
 
+def _vanishing_factor(c: Expr, problem: EquationProblem) -> Optional[Expr]:
+    """A factor of the coefficient ``c`` which depends on the parameters
+    and may vanish (and is not taken to be nonzero already), or
+    ``None``."""
+    if not problem.cases:
+        return None
+    x = problem.variable
+    factors = [a for a in c.args if isinstance(a, Expr)] if isinstance(c, Mul) else [c]
+    for factor in factors:
+        base = factor
+        if isinstance(factor, Pow) and isinstance(factor.exp, Integer):
+            if factor.exp.p < 0:
+                continue                         # 1/a is never zero
+            base = factor.base
+        if base.has(x) or not any(isinstance(s, Symbol) for s in base.free_symbols):
+            continue
+        if base.is_zero is False or (problem.domain is Reals and _with_real_parameters(base).is_zero is False):
+            continue
+        if base in problem.nonzero or -base in problem.nonzero:
+            continue
+        return base
+    return None
+
+
+def _vanishing_problem(problem: EquationProblem, factor: Expr, lhs: Expr, rhs: Expr) -> EquationProblem:
+    """The equation where ``factor`` is zero: a parameter substituted
+    when the factor is linear in it with a numerical coefficient, else
+    ``lhs = rhs`` (the equation with the vanishing terms dropped)."""
+    from sympy_extras.matrices.eigen import _coefficients
+    expanded = expand(factor)
+    for s in sorted((s for s in factor.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name):
+        if not expanded.is_polynomial(s):
+            continue
+        coefficients = _coefficients(expanded, s)
+        if len(coefficients) == 2 and not coefficients[0].free_symbols and coefficients[0] != 0:
+            value = _normal(-coefficients[1]/coefficients[0])
+            return EquationProblem(expand(problem.lhs.subs(s, value)), expand(problem.rhs.subs(s, value)), problem.variable,
+                                   problem.domain, tuple(e.subs(s, value) for e in problem.nonzero), problem.cases)
+    return EquationProblem(lhs, rhs, problem.variable, problem.domain, problem.nonzero, problem.cases)
+
+
+def _parameter_cases(problem: EquationProblem, factor: Expr, lhs: Expr, rhs: Expr) -> _Run:
+    """The cases ``factor = 0`` (the equation ``lhs = rhs``, or the
+    parameter substituted) and ``factor != 0`` (the same equation, the
+    factor taken to be nonzero)."""
+    vanishing = yield _vanishing_problem(problem, factor, lhs, rhs)
+    generic = yield replace(problem, nonzero=problem.nonzero + (factor,))
+    return ParameterCasesRule(problem.lhs, problem.rhs, problem.variable, factor, vanishing, generic)
+
+
+def _leading_cases(problem: EquationProblem, context: Context) -> _Run:
+    """The leading coefficient of the polynomial ``lhs - rhs`` depends on
+    the parameters: ``a*x**2 + b*x = 1`` is linear where ``a = 0``."""
+    x = problem.variable
+    difference = expand(problem.lhs - problem.rhs)
+    coefficients = _polynomial(difference, x)
+    if coefficients is None:
+        return None
+    factor = _vanishing_factor(coefficients[0], problem)
+    if factor is None:
+        return None
+    degree = len(coefficients) - 1
+    return (yield from _parameter_cases(problem, factor, expand(difference - coefficients[0]*pow(x, Integer(degree))),
+                                        Integer(0)))
+
+
+def _trivial_cases(problem: EquationProblem, context: Context) -> _Run:
+    """No unknown: an identity where the difference of the sides is
+    zero, a contradiction elsewhere (``0 = b``: every number where
+    ``b = 0``)."""
+    difference = _normal(problem.lhs - problem.rhs)
+    factor = _vanishing_factor(difference, problem) if difference != 0 else None
+    if factor is None:
+        return _trivial(problem)
+    return (yield from _parameter_cases(problem, factor, Integer(0), Integer(0)))
+
+
 def _trivial(problem: EquationProblem) -> Optional[EquationStep]:
     difference = _normal(problem.lhs - problem.rhs)
     if difference == 0:
@@ -796,7 +913,7 @@ def _trivial(problem: EquationProblem) -> Optional[EquationStep]:
 
 def _solved(problem: EquationProblem) -> Optional[EquationStep]:
     if problem.domain is Reals:
-        real = _with_real_parameters(problem.rhs).is_real
+        real = _real_value(problem.rhs)
         if real is False:
             # x = I: not a real number
             return ContradictionRule(problem.lhs, problem.rhs, problem.variable)
@@ -810,17 +927,17 @@ def _rewrite(problem: EquationProblem, context: Context) -> _Run:
     lhs, rhs = expand(problem.lhs), expand(problem.rhs)
     if (lhs, rhs) == (problem.lhs, problem.rhs):
         return None
-    substep = yield EquationProblem(lhs, rhs, problem.variable, problem.domain)
+    substep = yield EquationProblem(lhs, rhs, problem.variable, problem.domain, problem.nonzero, problem.cases)
     return RewriteRule(problem.lhs, problem.rhs, problem.variable, substep)
 
 
 def _swap(problem: EquationProblem, context: Context) -> _Run:
-    substep = yield EquationProblem(problem.rhs, problem.lhs, problem.variable, problem.domain)
+    substep = yield EquationProblem(problem.rhs, problem.lhs, problem.variable, problem.domain, problem.nonzero, problem.cases)
     return SwapSidesRule(problem.lhs, problem.rhs, problem.variable, substep)
 
 
 def _added(problem: EquationProblem, term: Expr) -> EquationProblem:
-    return EquationProblem(expand(problem.lhs + term), expand(problem.rhs + term), problem.variable, problem.domain)
+    return EquationProblem(expand(problem.lhs + term), expand(problem.rhs + term), problem.variable, problem.domain, problem.nonzero, problem.cases)
 
 
 def _move_unknowns(problem: EquationProblem, context: Context) -> _Run:
@@ -849,7 +966,7 @@ def _divide(problem: EquationProblem, context: Context) -> _Run:
     coefficient, rest = problem.lhs.as_independent(x)
     if rest != x or coefficient == 1 or coefficient == 0 or problem.rhs.has(x):
         return None
-    substep = yield EquationProblem(x, _normal(problem.rhs/coefficient), x, problem.domain)
+    substep = yield EquationProblem(x, _normal(problem.rhs/coefficient), x, problem.domain, problem.nonzero, problem.cases)
     return DivideBothSidesRule(problem.lhs, problem.rhs, x, substep, coefficient)
 
 
@@ -860,9 +977,9 @@ def _standard_form(problem: EquationProblem, context: Context) -> _Run:
     if problem.rhs == 0:
         if lhs == problem.lhs:
             return None
-        substep = yield EquationProblem(lhs, Integer(0), x, problem.domain)
+        substep = yield EquationProblem(lhs, Integer(0), x, problem.domain, problem.nonzero, problem.cases)
         return RewriteRule(problem.lhs, problem.rhs, x, substep)
-    substep = yield EquationProblem(lhs, Integer(0), x, problem.domain)
+    substep = yield EquationProblem(lhs, Integer(0), x, problem.domain, problem.nonzero, problem.cases)
     return AddToBothSidesRule(problem.lhs, problem.rhs, x, substep, -problem.rhs)
 
 
@@ -884,7 +1001,7 @@ def _zero_product(problem: EquationProblem, context: Context) -> _Run:
         return None
     cases: list[EquationStep] = []
     for factor in factors:
-        cases.append((yield EquationProblem(factor, Integer(0), x, problem.domain)))
+        cases.append((yield EquationProblem(factor, Integer(0), x, problem.domain, problem.nonzero, problem.cases)))
     return ZeroProductRule(problem.lhs, problem.rhs, x, outside, tuple(factors), tuple(cases))
 
 
@@ -905,7 +1022,7 @@ def _complete_square(problem: EquationProblem, context: Context) -> _Run:
     a, b, c = coefficients
     shift = _normal(b/(2*a))
     value = _normal(shift**2 - c/a)
-    substep = yield EquationProblem(pow(x + shift, Integer(2)), value, x, problem.domain)
+    substep = yield EquationProblem(pow(x + shift, Integer(2)), value, x, problem.domain, problem.nonzero, problem.cases)
     return CompleteSquareRule(problem.lhs, problem.rhs, x, substep, shift, value)
 
 
@@ -946,7 +1063,7 @@ def _root(problem: EquationProblem, context: Context) -> _Run:
         roots = [principal, -principal]
     cases: list[EquationStep] = []
     for root in roots:
-        cases.append((yield EquationProblem(base, root, x, problem.domain)))
+        cases.append((yield EquationProblem(base, root, x, problem.domain, problem.nonzero, problem.cases)))
     return RootRule(lhs, value, x, base, n, value, tuple(cases))
 
 
@@ -988,7 +1105,7 @@ def _real_sides(problem: EquationProblem, value: Expr) -> bool:
         at = side.subs(x, value)
         if at.is_finite is not True or at.has(nan, zoo):
             return False
-        if problem.domain is Reals and _with_real_parameters(at).is_real is not True:
+        if problem.domain is Reals and _real_value(at) is not True:
             return False
     return True
 
@@ -1004,7 +1121,7 @@ def _clear_denominators(problem: EquationProblem, context: Context) -> _Run:
         quotient = _normal(left/right)
         numerator, denominator = quotient.as_numer_denom()
         common = expand(right*numerator)
-    substep = yield EquationProblem(expand(_normal(problem.lhs*common)), expand(_normal(problem.rhs*common)), x, problem.domain)
+    substep = yield EquationProblem(expand(_normal(problem.lhs*common)), expand(_normal(problem.rhs*common)), x, problem.domain, problem.nonzero, problem.cases)
     # where no denominator vanishes the two equations are the same
     rejected, unverified = _checked(problem, substep, mul(problem.lhs.as_numer_denom()[1], problem.rhs.as_numer_denom()[1], common))
     return ClearDenominatorsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, common,
@@ -1020,7 +1137,7 @@ def _isolate_radical(problem: EquationProblem, context: Context) -> _Run:
     if not radical_terms or len(terms) == 1:
         return None
     moving = add(*[t for t in terms if t is not radical_terms[0]])
-    substep = yield EquationProblem(radical_terms[0], expand(problem.rhs - moving), x, problem.domain)
+    substep = yield EquationProblem(radical_terms[0], expand(problem.rhs - moving), x, problem.domain, problem.nonzero, problem.cases)
     return AddToBothSidesRule(problem.lhs, problem.rhs, x, substep, -moving)
 
 
@@ -1032,7 +1149,11 @@ def _square(problem: EquationProblem, context: Context) -> _Run:
     coefficient, rest = problem.lhs.as_independent(x)
     if not (isinstance(rest, Pow) and rest.exp == Rational(1, 2)) or coefficient == 0:
         return None
-    substep = yield EquationProblem(expand(coefficient**2*rest.base), expand(problem.rhs**2), x, problem.domain)
+    factor = _vanishing_factor(coefficient, problem)
+    if factor is not None:
+        # c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return (yield from _parameter_cases(problem, factor, Integer(0), problem.rhs))
+    substep = yield EquationProblem(expand(coefficient**2*rest.base), expand(problem.rhs**2), x, problem.domain, problem.nonzero, problem.cases)
     # a solution of the squares is one of lhs = rhs or of lhs = -rhs: of the first where lhs + rhs is not zero
     rejected, unverified = _checked(problem, substep, problem.lhs + problem.rhs)
     return SquareBothSidesRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
@@ -1052,7 +1173,7 @@ def _isolate(kind: Callable[[Expr, Symbol], list[Expr]]) -> _Rule:
         if not chosen or len(terms) == 1:
             return None
         moving = add(*[t for t in terms if t is not chosen[0]])
-        substep = yield EquationProblem(chosen[0], expand(problem.rhs - moving), x, problem.domain)
+        substep = yield EquationProblem(chosen[0], expand(problem.rhs - moving), x, problem.domain, problem.nonzero, problem.cases)
         return AddToBothSidesRule(problem.lhs, problem.rhs, x, substep, -moving)
     return rule
 
@@ -1066,6 +1187,10 @@ def _absolute_value(problem: EquationProblem, context: Context) -> _Run:
     coefficient, rest = problem.lhs.as_independent(x)
     if not isinstance(rest, Abs) or coefficient == 0:
         return None
+    factor = _vanishing_factor(coefficient, problem)
+    if factor is not None:
+        # c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return (yield from _parameter_cases(problem, factor, Integer(0), problem.rhs))
     inner = rest.args[0]
     if not isinstance(inner, Expr):
         return None
@@ -1075,7 +1200,7 @@ def _absolute_value(problem: EquationProblem, context: Context) -> _Run:
     targets = [value] if value == 0 else [value, -value]
     cases: list[EquationStep] = []
     for target in targets:
-        cases.append((yield EquationProblem(inner, expand(target), x, problem.domain)))
+        cases.append((yield EquationProblem(inner, expand(target), x, problem.domain, problem.nonzero, problem.cases)))
     rejected: list[Expr] = []
     unverified: list[Expr] = []
     for case in cases:
@@ -1115,22 +1240,30 @@ def _take_logarithm(problem: EquationProblem, context: Context) -> _Run:
     parts = _exponential_parts(rest, x)
     if parts is None or coefficient == 0:
         return None
+    factor = _vanishing_factor(coefficient, problem)
+    if factor is not None:
+        # c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return (yield from _parameter_cases(problem, factor, Integer(0), problem.rhs))
     base, exponent = parts
     value = _normal(problem.rhs/coefficient)
     scale: Expr = Integer(1) if isinstance(rest, Exp) else log(base)
     if problem.domain is Complexes:
         if value == 0:
             return ContradictionRule(problem.lhs, problem.rhs, x)
+        zero = _vanishing_factor(problem.rhs, problem)
+        if zero is not None:
+            # a*exp(x) = b gave x = log(b/a) + 2*pi*I*n, log(0) at b = 0 where there is no solution
+            return (yield from _parameter_cases(problem, zero, problem.lhs, Integer(0)))
         # the exponential has the period 2*pi*I: one solution for every integer n
         n = _fresh('n', problem, integer=True)
-        substep = yield EquationProblem(exponent, _normal(log(value)/scale) + 2*pi*I*n/scale, x, problem.domain)
+        substep = yield EquationProblem(exponent, _normal(log(value)/scale) + 2*pi*I*n/scale, x, problem.domain, problem.nonzero, problem.cases)
         return TakeLogarithmRule(problem.lhs, problem.rhs, x, substep, base, n)
     if value.is_positive is not True:
         if value.is_negative is True or value == 0:
             return ContradictionRule(problem.lhs, problem.rhs, x)
         return None
     # log(8)/log(2) is 3: the logarithms of rational numbers are split over the primes
-    substep = yield EquationProblem(exponent, _normal(log(value)/scale), x, problem.domain)
+    substep = yield EquationProblem(exponent, _normal(log(value)/scale), x, problem.domain, problem.nonzero, problem.cases)
     return TakeLogarithmRule(problem.lhs, problem.rhs, x, substep, base, None)
 
 
@@ -1142,9 +1275,9 @@ def _equal_exponents(problem: EquationProblem, context: Context) -> _Run:
     if problem.domain is Complexes:
         n = _fresh('n', problem, integer=True)
         scale: Expr = Integer(1) if left[0] == exp(Integer(1)) else log(left[0])
-        substep = yield EquationProblem(left[1], right[1] + 2*pi*I*n/scale, x, problem.domain)
+        substep = yield EquationProblem(left[1], right[1] + 2*pi*I*n/scale, x, problem.domain, problem.nonzero, problem.cases)
         return EqualExponentsRule(problem.lhs, problem.rhs, x, substep, left[0], n)
-    substep = yield EquationProblem(left[1], right[1], x, problem.domain)
+    substep = yield EquationProblem(left[1], right[1], x, problem.domain, problem.nonzero, problem.cases)
     return EqualExponentsRule(problem.lhs, problem.rhs, x, substep, left[0], None)
 
 
@@ -1165,14 +1298,18 @@ def _exponentiate(problem: EquationProblem, context: Context) -> _Run:
     argument = _logarithm_argument(rest, x)
     if argument is None or coefficient == 0:
         return None
+    factor = _vanishing_factor(coefficient, problem)
+    if factor is not None:
+        # c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return (yield from _parameter_cases(problem, factor, Integer(0), problem.rhs))
     value = _normal(problem.rhs/coefficient)
     if problem.domain is Complexes and value.is_real is not True:
         # log(f) = v has the solution f = exp(v) only for -pi < Im(v) <= pi (the principal logarithm)
         return None
-    if problem.domain is Reals and _with_real_parameters(value).is_real is not True:
+    if problem.domain is Reals and _real_value(value) is not True:
         # over the reals log(f) = log(b) has no solution where b < 0 (f = b was solved for every b before)
         return None
-    substep = yield EquationProblem(argument, exp(value), x, problem.domain)
+    substep = yield EquationProblem(argument, exp(value), x, problem.domain, problem.nonzero, problem.cases)
     return ExponentiateRule(problem.lhs, problem.rhs, x, substep)
 
 
@@ -1181,7 +1318,7 @@ def _equal_arguments(problem: EquationProblem, context: Context) -> _Run:
     left, right = _logarithm_argument(problem.lhs, x), _logarithm_argument(problem.rhs, x)
     if left is None or right is None:
         return None
-    substep = yield EquationProblem(left, right, x, problem.domain)
+    substep = yield EquationProblem(left, right, x, problem.domain, problem.nonzero, problem.cases)
     rejected, unverified = _checked(problem, substep)
     return EqualArgumentsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
 
@@ -1212,7 +1349,7 @@ def _combine_logarithms(problem: EquationProblem, context: Context) -> _Run:
     left, right = _combined(problem.lhs, x), _combined(problem.rhs, x)
     if left is None and right is None:
         return None
-    substep = yield EquationProblem(problem.lhs if left is None else left, problem.rhs if right is None else right, x, problem.domain)
+    substep = yield EquationProblem(problem.lhs if left is None else left, problem.rhs if right is None else right, x, problem.domain, problem.nonzero, problem.cases)
     rejected, unverified = _checked(problem, substep)
     return CombineLogarithmsRule(problem.lhs, problem.rhs, x, substep, rejected, unverified, real=problem.domain is Reals)
 
@@ -1281,7 +1418,7 @@ def _substitution(problem: EquationProblem, context: Context) -> _Run:
         coefficients = None if equation.has(x) else _polynomial(equation, u)
         if coefficients is None or len(coefficients) < 3:
             continue
-        substep = yield EquationProblem(equation, Integer(0), u, problem.domain)
+        substep = yield EquationProblem(equation, Integer(0), u, problem.domain, problem.nonzero, problem.cases)
         if substep.contains_dont_know():
             continue
         values = _candidates_of(substep.solutions())
@@ -1290,7 +1427,7 @@ def _substitution(problem: EquationProblem, context: Context) -> _Run:
         cases: list[EquationStep] = []
         for value, _, _ in values:
             # (a value which is a solution only where it is real: its case has solutions only there)
-            cases.append((yield EquationProblem(expression, value, x, problem.domain)))
+            cases.append((yield EquationProblem(expression, value, x, problem.domain, problem.nonzero, problem.cases)))
         return SubstitutionRule(problem.lhs, problem.rhs, x, u, expression, substep, tuple(cases))
     return None
 
@@ -1303,6 +1440,10 @@ def _periodic(problem: EquationProblem, context: Context) -> _Run:
     coefficient, rest = problem.lhs.as_independent(x)
     if not isinstance(rest, (Sin, Cos, Tan)) or coefficient == 0:
         return None
+    factor = _vanishing_factor(coefficient, problem)
+    if factor is not None:
+        # c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return (yield from _parameter_cases(problem, factor, Integer(0), problem.rhs))
     argument = rest.args[0]
     if not isinstance(argument, Expr):
         return None
@@ -1325,7 +1466,7 @@ def _periodic(problem: EquationProblem, context: Context) -> _Run:
             angles = [principal + 2*pi*n] if value in (Integer(1), Integer(-1)) else [principal + 2*pi*n, -principal + 2*pi*n]
     cases: list[EquationStep] = []
     for angle in angles:
-        cases.append((yield EquationProblem(argument, expand(angle), x, problem.domain)))
+        cases.append((yield EquationProblem(argument, expand(angle), x, problem.domain, problem.nonzero, problem.cases)))
     return PeriodicRule(problem.lhs, problem.rhs, x, name, value, n, tuple(cases))
 
 
@@ -1336,15 +1477,21 @@ def _tangent(problem: EquationProblem, context: Context) -> _Run:
         return None
     a, left = problem.lhs.as_independent(x)
     b, right = problem.rhs.as_independent(x)
-    if isinstance(left, Cos) and isinstance(right, Sin):
+    swapped = isinstance(left, Cos) and isinstance(right, Sin)
+    if swapped:
         a, left, b, right = b, right, a, left
     if not (isinstance(left, Sin) and isinstance(right, Cos)) or left.args != right.args or a == 0:
         return None
+    factor = _vanishing_factor(a, problem)
+    if factor is not None:
+        # where a = 0 the equation is b*cos(f) = 0
+        vanishing = (problem.lhs, Integer(0)) if swapped else (Integer(0), problem.rhs)
+        return (yield from _parameter_cases(problem, factor, vanishing[0], vanishing[1]))
     argument = left.args[0]
     if not isinstance(argument, Expr):
         return None
     from sympy_extras.functions import tan
-    substep = yield EquationProblem(tan(argument), _normal(b/a), x, problem.domain)
+    substep = yield EquationProblem(tan(argument), _normal(b/a), x, problem.domain, problem.nonzero, problem.cases)
     return TangentRule(problem.lhs, problem.rhs, x, substep)
 
 
@@ -1397,7 +1544,7 @@ def _kernel_terms(e: Expr, x: Symbol) -> list[Expr]:
 def _candidates(problem: EquationProblem) -> Sequence[_Rule]:
     lhs, rhs, x = problem.lhs, problem.rhs, problem.variable
     if not lhs.has(x) and not rhs.has(x):
-        return [atomic(_trivial)]
+        return [_trivial_cases]
     if lhs == x and not rhs.has(x):
         return [atomic(_solved)]
     if _denominator(lhs, x) != 1 or _denominator(rhs, x) != 1:
@@ -1415,6 +1562,9 @@ def _candidates(problem: EquationProblem) -> Sequence[_Rule]:
             return [_swap]
         return [_take_logarithm, _exponentiate, _periodic, _equal_exponents, _equal_arguments, _tangent,
                 _combine_logarithms, _substitution, _isolate(_kernel_terms), _rewrite]
+    leading = _polynomial(lhs - rhs, x)
+    if leading is not None and len(leading) >= 2 and _vanishing_factor(leading[0], problem) is not None:
+        return [_leading_cases]
     if isinstance(lhs, Pow) and isinstance(lhs.exp, Integer) and lhs.exp.p >= 2 and not rhs.has(x):
         coefficients = _polynomial(lhs.base, x)
         if coefficients is not None and len(coefficients) == 2:
@@ -1424,7 +1574,7 @@ def _candidates(problem: EquationProblem) -> Sequence[_Rule]:
         return []
     degree = len(coefficients) - 1
     if degree <= 0:
-        return [atomic(_trivial)]
+        return [_trivial_cases]
     if degree == 1:
         return [_rewrite, _move_unknowns, _move_constants, _divide]
     if rhs != 0 or expand(lhs) != lhs:
@@ -1450,7 +1600,7 @@ def _binomial(problem: EquationProblem, context: Context) -> _Run:
         return None
     n = len(coefficients) - 1
     value = _normal(-coefficients[-1]/coefficients[0])
-    substep = yield EquationProblem(pow(x, Integer(n)), value, x, problem.domain)
+    substep = yield EquationProblem(pow(x, Integer(n)), value, x, problem.domain, problem.nonzero, problem.cases)
     return DivideBothSidesRule(problem.lhs, problem.rhs, x, substep, coefficients[0])
 
 
@@ -1470,7 +1620,7 @@ def _power_substitution(problem: EquationProblem, context: Context) -> _Run:
         return None
     u = _fresh('u', problem)
     equation = add(*[c*pow(u, Integer((degree - position)//k)) for position, c in enumerate(coefficients) if c != 0])
-    substep = yield EquationProblem(equation, Integer(0), u, problem.domain)
+    substep = yield EquationProblem(equation, Integer(0), u, problem.domain, problem.nonzero, problem.cases)
     if substep.contains_dont_know():
         return None
     values = _candidates_of(substep.solutions())
@@ -1478,7 +1628,7 @@ def _power_substitution(problem: EquationProblem, context: Context) -> _Run:
         return None
     cases: list[EquationStep] = []
     for value, _, _ in values:
-        cases.append((yield EquationProblem(pow(x, Integer(k)), value, x, problem.domain)))
+        cases.append((yield EquationProblem(pow(x, Integer(k)), value, x, problem.domain, problem.nonzero, problem.cases)))
     return SubstitutionRule(problem.lhs, problem.rhs, x, u, pow(x, Integer(k)), substep, tuple(cases))
 
 
@@ -1495,13 +1645,16 @@ def _alternative(problem: EquationProblem, alternatives: Sequence[EquationStep])
 
 
 def solve_steps(lhs: ExprLike, rhs: ExprLike, x: Symbol, domain: Set = Complexes, branch: bool = False,
-                max_depth: Optional[int] = 30) -> EquationStep:
+                max_depth: Optional[int] = 30, cases: bool = True) -> EquationStep:
     """The derivation of the solutions of ``lhs = rhs`` in ``x`` over
     the ``domain`` (``Complexes``, the default, or ``Reals``), as a tree
     of rules (see the module); the tree ``contains_dont_know()`` when
     the rules do not solve the equation.
     With ``branch`` every workable way is kept at each level, in
     :class:`AlternativeRule` nodes; ``max_depth`` limits the nesting.
+    A coefficient which depends on the parameters and by which a rule
+    divides gets the case where it vanishes (a
+    :class:`ParameterCasesRule`) unless ``cases`` is false.
 
     >>> from sympy_extras.core import Symbol
     >>> from sympy_extras.steps.core import format_steps
@@ -1518,7 +1671,7 @@ def solve_steps(lhs: ExprLike, rhs: ExprLike, x: Symbol, domain: Set = Complexes
     solver: StepSolver[EquationProblem, EquationStep] = StepSolver(_candidates, _dont_know, _in_progress, _alternative, branch, max_depth)
     if domain is not Reals and domain is not Complexes:
         raise ValueError('the domain is Reals or Complexes, not %s' % (domain,))
-    return solver.solve(EquationProblem(to_expr(lhs), to_expr(rhs), x, domain))
+    return solver.solve(EquationProblem(to_expr(lhs), to_expr(rhs), x, domain, (), cases))
 
 
 def manual_solve(lhs: ExprLike, rhs: ExprLike, x: Symbol, domain: Set = Complexes) -> Optional[Set]:

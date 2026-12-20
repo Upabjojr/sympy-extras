@@ -363,7 +363,7 @@ def _trivial(problem: SystemProblem) -> Optional[SystemStep]:
 
 def _single(problem: SystemProblem) -> Optional[SystemStep]:
     (lhs, rhs), = problem.equations
-    step = solve_steps(lhs, rhs, problem.variables[0], problem.domain)
+    step = solve_steps(lhs, rhs, problem.variables[0], problem.domain, cases=False)
     if step.contains_dont_know():
         return None
     found = step.solutions()
@@ -378,7 +378,8 @@ def _substitution(index: int, variable: Symbol) -> _Rule:
         if not expand(lhs - rhs).has(variable):
             # the unknown is absent, or cancels (y + |x| = y + 2): the equation says nothing about it
             return None
-        isolation = solve_steps(lhs, rhs, variable, problem.domain)
+        # (the coefficients which vanish make the cases of the system below, not of the equation: cases=False)
+        isolation = solve_steps(lhs, rhs, variable, problem.domain, cases=False)
         if isolation.contains_dont_know():
             return None
         found = isolation.solutions()

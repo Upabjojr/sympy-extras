@@ -5253,6 +5253,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `steps.equations`: a rule which divides by a coefficient depending on
+  the **parameters**, or takes the leading coefficient of a polynomial,
+  left out the values at which it vanishes: `a*x**2 + b*x = 1` gave the
+  two roots of the formula (`{zoo, nan}` at `a = 0, b = 2`, right
+  `{1/2}`), `a*x = 0` gave `{0}` (every number at `a = 0`), `a*x = 1`
+  gave `{1/a}` (no solution at `a = 0`), `a*exp(x) = b` gave
+  `log(b/a) + 2*pi*I*n` (no solution at `b = 0`). The new
+  `ParameterCasesRule` solves the equation where the coefficient is zero
+  (the parameter substituted when it is linear in one) and where it is
+  not, recursively; the solutions are
+  `Union(ConditionSet(x, Eq(c, 0), ...), ConditionSet(x, Ne(c, 0), ...))`.
+  `solve_steps(..., cases=False)` keeps the generic solution (the
+  systems, which make the cases of their unknowns themselves). Over the
+  reals the parameters are now only real, not real and nonzero.
+- `sets.conditionset.condition_set`: an equation or inequation between
+  numbers at an element of a finite base set is decided by `equals`
+  (a value far from zero, or a minimal polynomial):
+  `ConditionSet(x, Eq(sqrt(x + 3), x), {1/2 + sqrt(13)/2})`, the
+  solutions of `sqrt(x + a) = x` at `a = 3`, stayed unevaluated (SymPy
+  keeps it too) and is now `{1/2 + sqrt(13)/2}`.
 - `steps.equations` over the reals with **parameters**: solutions which
   are not real for some real values of the parameters were given as
   solutions (`x**2 = a` gave `{-sqrt(a), sqrt(a)}` at `a = -1`, `x**3 =
