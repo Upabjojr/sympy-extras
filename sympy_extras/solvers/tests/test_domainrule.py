@@ -17,16 +17,18 @@ from sympy_extras.core import Eq, Ne, Rational, Symbol, pi, sqrt
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Equivalent, Implies, Not, Or, Xor)
+from sympy_extras.core.logic import (And, Boolean, BooleanFalse, BooleanTrue, Equivalent, Implies, Not, Or, Xor, false,
+    true)
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, Number, oo
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Relational
+from sympy_extras.core.relational import Relational, ne
 from sympy_extras.functions import acos, asin, exp, log, sin, tan
 from sympy_extras.functions.elementary.exponential import Exp, Log
 from sympy_extras.functions.elementary.trigonometric import Acos, Asin, Atan, Cos, Sin, Tan
+from sympy_extras.sets import Integers
 from sympy_extras.sets.conditionset import ConditionSet
-from sympy_extras.sets.sets import (Complement, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval,
+from sympy_extras.sets.sets import (Complement, Contains, EmptySet, EmptySetClass, FiniteSet, Intersection, Interval,
     Reals, RealsClass, Set, Union as SetUnion, finite_set, interval, union)
 from sympy_extras.solvers.domainrule import defined_where, pieces_by_domain_rule
 from sympy_extras.solvers.transcendental import solve_transcendental
@@ -391,3 +393,76 @@ def test_random_audit() -> None:
                 got = _member(found, v)
                 if expected is not None and got is not None:
                     assert got == expected, (rule, f, found, v)
+
+
+def _contains(found: Set, v: Expr) -> bool:
+    membership = found.contains(v)
+    assert isinstance(membership, (BooleanTrue, BooleanFalse)), (found, v, membership)
+    return isinstance(membership, BooleanTrue)
+
+
+def test_functions_with_poles_of_their_own() -> None:
+    from sympy_extras.functions import atan2, beta, digamma, gamma, loggamma, polygamma, zeta
+    assert defined_where(gamma(x), {x}) == [(x > 0) | ~Contains(x, Integers)]
+    assert defined_where(digamma(x) + polygamma(2, x), {x}) == [(x > 0) | ~Contains(x, Integers)]
+    assert defined_where(loggamma(x), {x}) == [x > 0]
+    assert defined_where(zeta(x), {x}) == [Ne(x, 1)]
+    assert defined_where(atan2(x, x - 1), {x}) == [Ne(x, 0) | Ne(x - 1, 0)]
+    # (1/gamma(x) is entire, 0 at the poles of gamma, as the core evaluates it)
+    assert defined_where(1/gamma(x), {x}) == []
+    # (beta(-1, 1) = -1 and beta(-2, 2) = 1/2 are finite, beta(-1, 2) and beta(0, 1) are not)
+    b = defined_where(beta(x, Integer(1)), {x})
+    assert all(c.subs(x, Integer(-1)) is true and c.subs(x, Integer(-2)) is true for c in b)
+    assert any(c.subs(x, Integer(0)) is false for c in b)
+    assert any(c.subs(x, Integer(-1)) is false for c in defined_where(beta(x, Integer(2)), {x}))
+    # the bug: (gamma(x) > 0) | (x < -5) had x = -6, a pole of gamma, under the rule 'formula'
+    found = solve((gamma(x) > 0) | (x < -5), x, domain=Reals)
+    assert [_contains(found, v) for v in (Integer(-6), Rational(-11, 2), Rational(-3, 2), Rational(-1, 2), Integer(1))] \
+        == [False, True, True, False, True]
+    found = solve((gamma(x) > 0) | (x < -5), x, domain=Reals, domain_rule='branch')
+    assert [_contains(found, v) for v in (Integer(-6), Rational(-11, 2), Rational(-1, 2))] == [True, True, False]
+    # the bug: (zeta(x) > 2) | (x < 2) had x = 1, the pole of zeta
+    found = solve((zeta(x) > 2) | (x < 2), x, domain=Reals)
+    assert [_contains(found, v) for v in (Integer(1), Integer(0), Rational(3, 2))] == [False, True, True]
+    assert _contains(solve((zeta(x) > 2) | (x < 2), x, domain=Reals, domain_rule='branch'), Integer(1))
+    # the bug: loggamma(0) is oo in the core, and 0 was a solution of (loggamma(x) >= 0) | (sqrt(x) <= 1)
+    found = solve((loggamma(x) >= 0) | (sqrt(x) <= 1), x, domain=Reals)
+    assert [_contains(found, v) for v in (Integer(0), Rational(1, 2), Integer(-1))] == [False, True, False]
+
+
+def test_piecewise_and_sums_have_conditions() -> None:
+    from sympy_extras.concrete.expr_with_limits import sum_
+    from sympy_extras.functions import Piecewise
+    k = Symbol('k')
+    p = Piecewise((sqrt(x), x > -1), (log(x + 3), x < -2))
+    conditions = defined_where(p, {x})
+    # (the root where its pair is the value, the logarithm where its own is, no pair for -2 <= x <= -1)
+    for v, expected in ((Integer(4), True), (Rational(-1, 2), False), (Rational(-5, 2), True), (Integer(-4), False),
+                        (Rational(-3, 2), False)):
+        assert all(c.subs(x, v) is true for c in conditions) == expected, v
+    assert set(defined_where(sum_(1/(x - k), (k, 1, 3)), {x})) == {ne(x - 1, 0), ne(x - 2, 0), ne(x - 3, 0)}
+    assert defined_where(sum_(k/x, (k, 1, oo)), {x}) == [ne(x, 0)]
+
+
+def test_complementary_relations_are_not_taken_for_true() -> None:
+    from sympy_extras.functions import Piecewise
+    # the bug: (log(x) <= 0) ^ (log(x) > 0) became True, and its solutions were all the reals
+    for rule in ('formula', 'branch'):
+        assert solve(Xor(log(x) <= 0, log(x) > 0), x, domain=Reals, domain_rule=rule) == interval(0, oo, True, True)
+        # (Or, not |, which takes the pair for True when the formula is built)
+        found = solve(Or(log(x) <= 0, log(x) > 0, x < -3), x, domain=Reals, domain_rule=rule)
+        assert _contains(found, Integer(-4)) == (rule == 'branch')
+        assert not _contains(found, Integer(-1)) and _contains(found, Integer(2))
+    # the bug: a root inside a pair of a Piecewise was taken as a root of the whole formula, x = _y**2: the
+    # solutions x <= -1 of Piecewise((sqrt(x), x > -1), (x, True)) < 1 were lost
+    found = solve(Piecewise((sqrt(x), x > -1), (x, True)) < 1, x, domain=Reals)
+    assert found == union(interval(-oo, -1), interval(0, 1, False, True))
+
+
+def test_sums_in_relations_are_normalised() -> None:
+    from sympy_extras.concrete.expr_with_limits import sum_
+    k = Symbol('k')
+    s = sum_(1/(x - k), (k, 1, 3))
+    # the bug: the denominator x - k of the summand was cleared beside the relation without end (RecursionError)
+    found = solve(Equivalent(Eq(x, -3), s > 0), x, domain=Reals)
+    assert not _contains(found, Integer(-3)) and not _contains(found, Integer(1))

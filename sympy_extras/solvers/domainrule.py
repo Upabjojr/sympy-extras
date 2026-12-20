@@ -72,7 +72,15 @@ from sympy_extras.functions.elementary.exponential import LambertW, Log
 from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Acsch, Asech, Atanh, Coth, Csch
 from sympy_extras.functions.elementary.trigonometric import (Acos, Acsc, Asec, Asin, Cot, Csc, Sec, Tan, cos,
     sin)
-from sympy_extras.sets.sets import Contains
+from sympy_extras.concrete.expr_with_limits import ExprWithLimits
+from sympy_extras.functions.elementary.complexes import Atan2
+from sympy_extras.functions.elementary.piecewise import Piecewise
+from sympy_extras.functions.special.beta_functions import Beta
+from sympy_extras.functions.special.gamma_functions import Gamma, LogGamma, PolyGamma
+from sympy_extras.functions.special.zeta_functions import Zeta
+from sympy_extras.integrals.integral import Integral
+from sympy_extras.sets.fancysets import Integers
+from sympy_extras.sets.sets import Contains, contains
 
 __all__ = ['DomainRule', 'DOMAIN_RULES', 'check_domain_rule', 'defined_where', 'pieces_by_domain_rule']
 
@@ -87,6 +95,14 @@ DOMAIN_RULES: tuple[str, ...] = ('formula', 'branch')
 _MAX_PIECES = 64
 
 _ONE = Integer(1)
+
+#: the functions with poles (or cases, or bound variables) of their own, whose conditions are written
+#: beside the relations with them
+_POLES: tuple[type[Basic], ...] = (Gamma, LogGamma, PolyGamma, Zeta, Beta, Atan2, Piecewise, ExprWithLimits,
+                                   Integral)
+
+#: the longest finite sum or product whose terms get their conditions one by one
+_MAX_TERMS = 32
 
 
 def check_domain_rule(rule: Optional[str]) -> None:
@@ -132,6 +148,30 @@ def _own_conditions(e: Expr) -> list[Boolean]:
         return [gt(u, 0), le(u, _ONE)]
     if isinstance(e, (Acsch, Coth, Csch)):
         return [ne(u, 0)]
+    if isinstance(e, Gamma):
+        return [_not_a_pole(u)]
+    if isinstance(e, LogGamma):
+        # (log(gamma(u)) on the principal branch is real for u > 0 only: loggamma(-1/2) is 1.27 - pi*I)
+        return [gt(u, 0)]
+    if isinstance(e, PolyGamma):
+        order, v = e.args[0], e.args[1] if len(e.args) > 1 else None
+        if isinstance(order, Integer) and order.is_nonnegative is True and isinstance(v, Expr):
+            return [_not_a_pole(v)]
+        return []
+    if isinstance(e, Zeta):
+        s = u
+        if len(e.args) < 2 or not isinstance(e.args[1], Expr):
+            return [ne(s, _ONE)]
+        a = e.args[1]
+        # (Hurwitz's zeta: a polynomial in a at an integer s <= 0; real at a < 0 for an integer s only)
+        return [ne(s, _ONE), or_(gt(a, 0), and_(contains(s, Integers), or_(le(s, 0), not_(contains(a, Integers)))))]
+    if isinstance(e, Beta):
+        b = e.args[1] if len(e.args) > 1 and isinstance(e.args[1], Expr) else u
+        # (gamma(a)*gamma(b)/gamma(a + b): at a pole a = -m, finite for an integer b > 0 with a + b <= 0 only,
+        # beta(-1, 1) = -1, beta(-1, 2) = zoo)
+        return [or_(_not_a_pole(p), and_(contains(q, Integers), gt(q, 0), le(p + q, 0))) for p, q in ((u, b), (b, u))]
+    if isinstance(e, Atan2) and len(e.args) > 1 and isinstance(e.args[1], Expr):
+        return [or_(ne(u, 0), ne(e.args[1], 0))]
     if isinstance(e, LambertW):
         branch = e.args[1] if len(e.args) > 1 else Integer(0)
         if branch == 0:
@@ -141,21 +181,104 @@ def _own_conditions(e: Expr) -> list[Boolean]:
     return []
 
 
+def _not_a_pole(u: Expr) -> Boolean:
+    """``u`` is no pole of the gamma function: not an integer ``<= 0``
+    (written so that the solvers over the reals take it apart:
+    ``u > 0 | ~Contains(u, Integers)``)."""
+    return or_(gt(u, 0), not_(contains(u, Integers)))
+
+
+def _add(found: list[Boolean], conditions: Sequence[Boolean]) -> None:
+    for c in conditions:
+        if c is not true and c not in found:
+            found.append(c)
+
+
+def _piecewise_conditions(e: Piecewise, real: set[Symbol]) -> list[Boolean]:
+    """The conditions under which a piecewise expression is defined:
+    the conditions of the first pair defined, those of each later one
+    where the earlier ones are false, the expression of each pair
+    defined where it is the value, and a condition which holds (a
+    piecewise expression with no pair for a point is undefined there,
+    ``nan``)."""
+    found: list[Boolean] = []
+    earlier: list[Boolean] = []
+    for pair in e.args:
+        reached = and_(*earlier)
+        literals = _literals(_nnf(pair.cond))
+        own: list[Boolean] = []
+        for literal in literals:
+            _add(own, _atom_conditions(literal, real))
+        if own:
+            _add(found, [or_(not_(reached), and_(*own))])
+        chosen = and_(reached, pair.cond)
+        value = defined_where(pair.expr, real)
+        if value and chosen is not false:
+            _add(found, [or_(not_(chosen), and_(*value))])
+        earlier.append(not_(pair.cond))
+    _add(found, [not_(and_(*earlier))])
+    return found
+
+
+def _bound_conditions(e: Expr, real: set[Symbol]) -> list[Boolean]:
+    """The conditions under which a sum, a product or an integral is
+    defined, as far as they are written: its bounds defined, the parts of
+    its function free of the bound variables defined (``1/x`` in
+    ``Integral(t/x, (t, 0, 1))``), and the terms of a finite sum or product
+    with numeric bounds of at most 32 terms defined. Convergence is not
+    examined: an infinite sum, a product or an improper integral is taken
+    as convergent."""
+    found: list[Boolean] = []
+    bound: set[Symbol] = set()
+    bounds: list[Expr] = []
+    terms: list[Expr] = []
+    if isinstance(e, Integral):
+        bound.add(e.variable)
+        if e.bounds is not None:
+            bounds.extend(e.bounds)
+    elif isinstance(e, ExprWithLimits):
+        limits = e.limits
+        for v, lo, hi in limits:
+            bound.add(v)
+            bounds.extend((lo, hi))
+        if len(limits) == 1:
+            v, lo, hi = limits[0]
+            if isinstance(lo, Integer) and isinstance(hi, Integer) and int(hi) - int(lo) < _MAX_TERMS:
+                replaced = [e.function._xreplace_evaluated({v: Integer(k)}) for k in range(int(lo), int(hi) + 1)]
+                terms = [t for t in replaced if isinstance(t, Expr)]
+    else:
+        return found
+    for b in bounds:
+        _add(found, defined_where(b, real))
+    inner: list[Boolean] = []
+    _collect(e.function, real - bound, inner)
+    _add(found, [c for c in inner if not c.free_symbols & bound])
+    for t in terms:
+        _add(found, defined_where(t, real))
+    return found
+
+
 def _collect(e: Basic, real: set[Symbol], found: list[Boolean]) -> None:
     if not isinstance(e, Expr):
+        return
+    if isinstance(e, (Piecewise, Integral, ExprWithLimits)):
+        if e.free_symbols <= real:
+            _add(found, _piecewise_conditions(e, real) if isinstance(e, Piecewise) else _bound_conditions(e, real))
+        return
+    if isinstance(e, Pow) and isinstance(e.base, Gamma) and e.exp.is_integer is True and e.exp.is_negative is True:
+        # (1/gamma(u) is an entire function, 0 at the poles of gamma(u), as the core evaluates it)
+        for a in e.base.args:
+            _collect(a, real, found)
         return
     if isinstance(e, (Add, Mul, Pow)) or isinstance(e, Application):
         for a in e.args:
             _collect(a, real, found)
     else:
-        # (sums, integrals, piecewise functions, ...: taken as defined)
         return
     if not e.free_symbols <= real:
         # (a parameter which may be complex: no real condition is written for it)
         return
-    for c in _own_conditions(e):
-        if c not in found:
-            found.append(c)
+    _add(found, _own_conditions(e))
 
 
 def defined_where(e: Expr, real: set[Symbol]) -> list[Boolean]:
@@ -167,10 +290,17 @@ def defined_where(e: Expr, real: set[Symbol]) -> list[Boolean]:
     integer power nonzero, no pole of a tangent, secant, cotangent or
     cosecant, the arguments of the inverse trigonometric and hyperbolic
     functions in their real domains, the argument of Lambert's function
-    at least ``-1/e`` (and negative on the branch ``-1``). The other
-    functions (``exp``, ``sin``, ``Abs``, ...) are defined on the real
-    line; those with poles of their own (``gamma``) are taken as defined.
-    A subexpression with a symbol outside ``real`` gets no condition.
+    at least ``-1/e`` (and negative on the branch ``-1``), no pole of
+    ``gamma``, ``digamma`` and ``polygamma`` (an integer ``<= 0``), the
+    argument of ``loggamma`` positive, ``zeta(s)`` at ``s != 1`` (and
+    Hurwitz's ``zeta(s, a)`` real), ``beta`` finite, ``atan2`` not at
+    ``(0, 0)``, a piecewise expression with a pair for the point and that
+    pair defined, the bounds of a sum, a product or an integral and the
+    parts of its function free of the bound variables defined (the terms
+    of a short finite sum with numeric bounds each; convergence is not
+    examined). The other functions (``exp``, ``sin``, ``Abs``, ...) are
+    taken as defined on the real line. A subexpression with a symbol
+    outside ``real`` gets no condition.
 
     Examples
     ========
@@ -183,10 +313,13 @@ def defined_where(e: Expr, real: set[Symbol]) -> list[Boolean]:
     [Ne(x, 0), x >= 0, sqrt(x) - 1 > 0]
     >>> defined_where(asin(2*x), {x})
     [2*x >= -1, 2*x <= 1]
+    >>> from sympy_extras.functions import gamma, zeta
+    >>> defined_where(gamma(x) + zeta(x), {x})
+    [(x > 0) | ~Contains(x, Integers), Ne(x, 1)]
     """
     found: list[Boolean] = []
     _collect(e, real, found)
-    return [c for c in found if c is not true]
+    return found
 
 
 def _atom_conditions(atom: Boolean, real: set[Symbol]) -> list[Boolean]:
@@ -266,40 +399,84 @@ def _literals(formula: Boolean) -> list[Boolean]:
     return [] if isinstance(formula, BooleanAtom) else [formula]
 
 
-def _has_or(formula: Boolean) -> bool:
-    if isinstance(formula, Or):
-        return True
-    return isinstance(formula, And) and any(_has_or(_argument(a)) for a in formula.args)
+def _expanded(formula: Boolean) -> Boolean:
+    """``Implies``, ``Xor``, ``Equivalent`` and ``ITE`` written with
+    ``And``, ``Or`` and ``Not``, none of them evaluated: no pair of
+    complementary relations is taken for ``True`` (``(log(x) <= 0) ^
+    (log(x) > 0)`` was read as ``True``, true at ``x = -1``, where neither
+    relation is defined)."""
+    if isinstance(formula, (And, Or)):
+        parts = [_expanded(_argument(a)) for a in formula.args]
+        return And(*parts) if isinstance(formula, And) else Or(*parts)
+    if isinstance(formula, Not):
+        return Not(_expanded(_argument(formula.args[0])))
+    if isinstance(formula, Implies):
+        first, second = [_expanded(_argument(a)) for a in formula.args]
+        return Or(Not(first), second)
+    if isinstance(formula, Xor):
+        arguments = [_expanded(_argument(a)) for a in formula.args]
+        result = arguments[0]
+        for a in arguments[1:]:
+            result = Or(And(result, Not(a)), And(Not(result), a))
+        return result
+    if isinstance(formula, Equivalent):
+        arguments = [_expanded(_argument(a)) for a in formula.args]
+        return Or(And(*arguments), And(*[Not(a) for a in arguments]))
+    if isinstance(formula, ITE):
+        c, a, b = [_expanded(_argument(a)) for a in formula.args]
+        return Or(And(c, a), And(Not(c), b))
+    return formula
 
 
-def _dnf(formula: Boolean) -> Optional[list[list[Boolean]]]:
-    """The conjunctions of literals of the disjunctive normal form of a
-    formula in negation normal form; ``None`` past :data:`_MAX_PIECES`."""
-    if isinstance(formula, Or):
-        terms: list[list[Boolean]] = []
+def _polar_dnf(formula: Boolean, positive: bool) -> Optional[list[list[Boolean]]]:
+    """The conjunctions of literals of the disjunctive normal form of an
+    expanded formula (:func:`_expanded`), negated when ``positive`` is
+    false, with no simplification across literals; ``None`` past
+    :data:`_MAX_PIECES`."""
+    if isinstance(formula, Not):
+        return _polar_dnf(_argument(formula.args[0]), not positive)
+    if isinstance(formula, (And, Or)):
+        inner: list[list[list[Boolean]]] = []
         for a in formula.args:
-            inner = _dnf(_argument(a))
-            if inner is None:
+            part = _polar_dnf(_argument(a), positive)
+            if part is None:
                 return None
-            terms.extend(inner)
-            if len(terms) > _MAX_PIECES:
-                return None
-        return terms
-    if isinstance(formula, And):
+            inner.append(part)
+        if isinstance(formula, Or) == positive:
+            terms = [term for part in inner for term in part]
+            return terms if len(terms) <= _MAX_PIECES else None
         product: list[list[Boolean]] = [[]]
-        for a in formula.args:
-            inner = _dnf(_argument(a))
-            if inner is None:
-                return None
-            product = [left + [c for c in right if c not in left] for left in product for right in inner]
+        for part in inner:
+            product = [left + [c for c in right if c not in left] for left in product for right in part]
             if len(product) > _MAX_PIECES:
                 return None
         return product
-    if formula is true:
-        return [[]]
-    if formula is false:
-        return []
-    return [[formula]]
+    if isinstance(formula, BooleanAtom):
+        return [[]] if (formula is true) == positive else []
+    return [[formula if positive else not_(formula)]]
+
+
+def _polar_literals(formula: Boolean, positive: bool, found: list[Boolean]) -> None:
+    """The literals of the negation normal form of an expanded formula,
+    with no simplification across them."""
+    if isinstance(formula, Not):
+        _polar_literals(_argument(formula.args[0]), not positive, found)
+    elif isinstance(formula, (And, Or)):
+        for a in formula.args:
+            _polar_literals(_argument(a), positive, found)
+    elif not isinstance(formula, BooleanAtom):
+        literal = formula if positive else not_(formula)
+        if literal not in found:
+            found.append(literal)
+
+
+def _polar_has_or(formula: Boolean, positive: bool) -> bool:
+    if isinstance(formula, Not):
+        return _polar_has_or(_argument(formula.args[0]), not positive)
+    if isinstance(formula, (And, Or)):
+        return isinstance(formula, Or) == positive and len(formula.args) > 1 \
+            or any(_polar_has_or(_argument(a), positive) for a in formula.args)
+    return False
 
 
 def pieces_by_domain_rule(formula: Boolean, rule: Optional[DomainRule], real: set[Symbol]) -> Optional[list[Boolean]]:
@@ -357,19 +534,27 @@ def pieces_by_domain_rule(formula: Boolean, rule: Optional[DomainRule], real: se
     # (a negation over a conjunction or a disjunction is moved to the relations: ~(Ne(x, 1) | (1/(x - 1) < -1))
     # was {1}, its negated relation with the denominator cleared, (x - 1)*x >= 0 & Ne(x, 1), true at the pole)
     as_it_is = None if normal == formula else [normal]
-    literals = _literals(normal)
+    expanded = _expanded(formula)
+    literals: list[Boolean] = []
+    _polar_literals(expanded, True, literals)
     conditions = {literal: _atom_conditions(literal, real) for literal in literals}
-    first = set(conditions[literals[0]]) if literals else set()
-    if not _has_or(normal) or all(set(conditions[literal]) == first for literal in literals):
-        inequations = _inequation_conditions(literals, conditions)
-        # (the relations are defined on the same set, which the conditions of an inequation are)
-        return [and_(normal, *inequations)] if inequations else as_it_is
-    terms = _dnf(normal)
     every: list[Boolean] = []
     for literal in literals:
-        for c in conditions[literal]:
-            if c not in every:
-                every.append(c)
+        _add(every, conditions[literal])
+    kept = _literals(normal)
+    # (relations whose conditions the negation normal form lost, a pair of complementary ones taken for
+    # True or False)
+    lost = any(conditions[literal] and literal not in kept for literal in literals)
+    first = set(conditions[literals[0]]) if literals else set()
+    if not _polar_has_or(expanded, True) or all(set(conditions[literal]) == first for literal in literals):
+        inequations = _inequation_conditions(literals, conditions)
+        if lost:
+            # (the relations are defined on the same set, or the formula is a conjunction: it is undefined
+            # where one of them is, by either rule)
+            return [and_(normal, *every, *inequations)]
+        # (the relations are defined on the same set, which the conditions of an inequation are)
+        return [and_(normal, *inequations)] if inequations else as_it_is
+    terms = _polar_dnf(expanded, True)
     if terms is None:
         return [and_(normal, *every)] if rule == 'formula' else None
     pieces: list[Boolean] = []
@@ -389,10 +574,13 @@ def _inequation_conditions(literals: Sequence[Boolean], conditions: dict[Boolean
     literals, written beside them: the solving paths take an inequation
     for true where its sides are not real numbers (``Ne(asin(x), 0)`` at
     ``x = 4``, where ``asin(4)`` is not real: ``Ne(asin(x), 0) &
-    Eq(sqrt(x), 2)`` was ``{4}``)."""
+    Eq(sqrt(x), 2)`` was ``{4}``), and those of the relations with a
+    function with poles or cases of its own (:data:`_POLES`), which the
+    core evaluates at a pole (``loggamma(0)`` is ``oo``, ``gamma(-1)`` is
+    ``zoo``): ``(loggamma(x) >= 0) | (sqrt(x) <= 1)`` had ``0``."""
     found: list[Boolean] = []
     for literal in literals:
-        if isinstance(literal, Ne):
+        if isinstance(literal, Ne) or literal.has(*_POLES):
             for c in conditions[literal]:
                 if c not in found:
                     found.append(c)

@@ -914,6 +914,42 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `solvers.domainrule.defined_where` writes the conditions of the functions
+  with poles or cases of their own, which were taken as defined everywhere:
+  `gamma`, `digamma`/`polygamma` (not at an integer `<= 0`, written `(u >
+  0) | ~Contains(u, Integers)`), `loggamma` (positive argument), `zeta`
+  (`Ne(s, 1)`; Hurwitz's `zeta(s, a)` where it is real), `beta`, `atan2`
+  (not at `(0, 0)`), `Piecewise` (a pair for the point, and the pair taken
+  defined there), sums, products and integrals (bounds, the parts of the
+  function free of the bound variables, the terms of a short finite sum;
+  convergence is not examined); `1/gamma(u)` is entire. Under the default
+  rule `solve((gamma(x) > 0) | (x < -5), x, domain=Reals)` no longer has
+  the poles `-6, -7, ...`, and `(zeta(x) > 2) | (x < 2)` no longer has `1`.
+  The relations with such functions carry their conditions in every piece
+  (the core evaluates `loggamma(0)` to `oo`). The domain rules no longer
+  take a pair of complementary relations for `True` (`Xor(log(x) <= 0,
+  log(x) > 0)` had all the reals); a root inside a `Piecewise` is no longer
+  substituted for the whole formula by the transcendental solver
+  (`Piecewise((sqrt(x), x > -1), (x, True)) < 1` lost `x <= -1`); a relation
+  with a sum of `1/(x - k)` no longer recurses without end in
+  `assumptions.facts.normalize`.
+- Infinite sums and products of rational terms with one or two parameters
+  which converge only on a curve or at isolated points of the parameters
+  get those cases (`concrete._common_zeros`): `Sum((a*k + b)/(k*(k + 1)),
+  (k, 1, oo))` is `b` at `a = 0`, `Sum(((a - b)*k + 1)/(k**2 + 1), (k, 1,
+  oo))` has the case `Eq(a, b)`, `Product((k + a)*(k + b)/(k*(k + 1)), (k,
+  1, oo))` the case `Eq(a, 1 - b)` (a linear factor with a symbolic
+  coefficient gives `Eq(a*b - 1, 0)`), and the cases inside the case are
+  kept (`Eq(a, 0) & Eq(b, 0)` for `(k**2 + a*k + b)/(k**2 + 1)`); a
+  divergent sum whose infinity has a factor in the parameters gets the
+  case where it vanishes (`Sum((a + b + 3)/k, (k, 1, oo))` is
+  `Piecewise((0, Eq(a, -b - 3)), (oo*(a + b + 3), True))`, `nan` there
+  before; `Sum(a/k, (k, 1, oo))` is `0` at `a = 0`). The
+  special values (`_special_values`) include the zero of a definite form in
+  two parameters (`a**2 + b**2`): the sum of `1/(k*(k + a**2 + b**2))` has
+  the case `pi**2/6` at `a = b = 0`. `Product(...).doit()` no longer nests
+  the `Piecewise` of its cases 200 deep.
+
 - Eigenvalues over algebraic coefficients: `matrices.eigen` (`eigenvalues`,
   `eigenvectors`, `diagonalize`, `jordan_form`, `eigenspaces`,
   `jordan_chains`) raised `NotImplementedError` for every matrix whose
