@@ -931,6 +931,13 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Printers (a random audit of `sstr`, `srepr`, `latex` and `pretty` on
+  unevaluated trees read back by independent readers of each output):
+  the pretty printer leaves a space between a minus sign and a fraction
+  bar, as SymPy does: `Mul(-1, x/y)` and `Mul(-1, conjugate(1/x))`
+  printed their sign glued to the bar in ASCII (`--`, read as the bar
+  of `x/y`), now `- -`.
+
 - Calculus, differential geometry, vector calculus and dimensional
   analysis (a random audit of `calculus.optimization`, `calculus.util`,
   `calculus.interpolation`, `diffgeom`, `vector` and

@@ -309,3 +309,16 @@ def test_a_node_without_a_rule_is_printed_in_its_string_form() -> None:
         and printer.opaque('f((x), y)').binding is Binding.APPLICATION
     rows = pretty(Pow(TranscendentalRoot(cos(x) - x, x, 0, 1), Integer(2))).split('\n')
     assert rows[0].strip() == '2' and rows[1] == 'TranscendentalRoot(-x + cos(x), x, 0, 1) '
+
+
+def test_the_sign_of_a_negated_fraction_is_not_glued_to_its_bar() -> None:
+    from sympy_extras.core import Mul
+    from sympy_extras.functions.elementary.complexes import Conjugate
+    # -(x/y) and -conjugate(1/x) (unevaluated) printed their minus sign
+    # against the fraction bar, '--': a longer bar of x/y, the sign lost
+    for e in (Mul(Integer(-1), Mul(x, Pow(y, Integer(-1)))), Mul(Integer(-1), Conjugate(Pow(x, Integer(-1))))):
+        picture = pretty_picture(e, PrettySettings(use_unicode=False))
+        assert picture.rows[picture.baseline] == '- -'
+    # as SymPy: the Unicode bar differs from the minus sign
+    picture = pretty_picture(Mul(Integer(-1), Mul(x, Pow(y, Integer(-1)))), PrettySettings(use_unicode=True))
+    assert picture.rows == (' x', '-─', ' y')
