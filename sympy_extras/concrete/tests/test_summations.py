@@ -292,9 +292,11 @@ def test_exponential_partial_sum_where_it_is_empty() -> None:
             assert abs(complex(difference.evalf(30))) < 1e-20, (term, top)
     assert Sum(x**i/factorial(i), (i, 0, -1)).doit() == 0 and Sum(x**i/factorial(i + 1), (i, 0, -2)).doit() == -1/x
     assert Sum(x**i/factorial(i), (i, 0, n)).doit().subs(n, -1) == 0
-    # (the first terms of the cases at x = 0, whose sum from 0 to -2 is not defined)
+    # (the sum from 0 to -2 is -1/x, undefined at x = 0; it is a case, where the closed form has 0 times the pole
+    # lowergamma(0, x), or the last one after the cases at x = 0)
     at_end = Sum(x**i/factorial(i + 1), (i, 0, n)).doit().subs(n, -2)
-    assert isinstance(at_end, Piecewise) and at_end.args[-1].expr == -1/x and at_end.subs(x, 3) == -Rational(1, 3)
+    assert (at_end.args[-1].expr if isinstance(at_end, Piecewise) else at_end) == -1/x
+    assert at_end.subs(x, 3) == -Rational(1, 3)
     # no case where the upper bound cannot be below the lower one, nor where the closed form is right
     m = Symbol('m', integer=True, nonnegative=True)
     assert not Sum(x**i/factorial(i), (i, 0, m)).doit().has(Eq(m, -1))

@@ -149,6 +149,7 @@ from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq,
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs
 from sympy_extras.functions.elementary.exponential import Log
+from sympy_extras.functions.elementary.hyperbolic import Acoth, Atanh
 from sympy_extras.functions.elementary.miscellaneous import Max, Min
 from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
@@ -569,6 +570,11 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             # 1/RisingFactorial(a, k) from 0 to n, had no case at a = 1)
             for shift in range(3):
                 add(_expr(node.args[0]) + shift)
+        elif isinstance(node, (Atanh, Acoth)):
+            # (the logarithmic singularities at 1 and -1: 4*x*(3/(2*x) + (3*x - 3)*atanh(sqrt(x))/(2*x**(3/2)))/3, the
+            # sum of x**k/(k**2 - 1/4) from 1 for |x| <= 1, had no case at x = 1, where it is nan)
+            add(_expr(node.args[0]) - 1)
+            add(_expr(node.args[0]) + 1)
         elif isinstance(node, LiNode):
             add(_expr(node.args[0]) - 1)
         elif isinstance(node, Mul) and any(f in (oo, NegativeInfinity(), zoo) for f in node.args):
@@ -1131,7 +1137,23 @@ def undefined_at(e: Expr, point: Point) -> bool:
     # (-1/2 + sqrt(21)/2)**2 + sqrt(21)/2 - 11/2, zero but not until expanded, had no case)
     if any(_symbols(v) or not isinstance(v, Rational) for v in point.values()) and _vanishing_denominator(e, point):
         return True
-    return _infinite(at) and not _infinite(e)
+    return (_infinite(at) and not _infinite(e)) or lower_gamma_pole(e, point)
+
+
+def lower_gamma_pole(e: Expr, point: Point) -> bool:
+    """Whether the point is a pole ``lowergamma(-m, x)``, ``m`` a
+    nonnegative integer and ``x`` not zero, of an incomplete gamma function
+    of ``e``: it stays unevaluated for a symbolic ``x``, which may be 0
+    (where it is 0), and a factor which vanishes there hides it (the bug:
+    ``-x**(-n - 2)*x**(n + 1)*(n + 2)*exp(x)*lowergamma(n + 2, x)/(n + 2)! +
+    exp(x)/x``, the sum of ``x**k/(k + 1)!`` from -2 to ``n``, was
+    ``exp(x)/x`` at ``n = -2``, where the sum is 0)."""
+    for node in preorder_traversal(e):
+        if isinstance(node, LowerGamma) and _symbols(node.args[0]) & set(point):
+            order = _replaced(_expr(node.args[0]), point)
+            if isinstance(order, Integer) and order.p <= 0 and _replaced(_expr(node.args[1]), point).is_zero is not True:
+                return True
+    return False
 
 
 def _vanishing_denominator(e: Expr, point: Point) -> bool:

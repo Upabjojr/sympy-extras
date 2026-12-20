@@ -101,20 +101,38 @@ def _shift_candidates(e: Expr, m: Symbol) -> list[Expr]:
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:telescopic_direct
-def telescopic_direct(L: Expr, R: Expr, n: int, limits: Limits) -> Expr:
-    """The sum of ``L + R`` when ``R`` is ``-L`` shifted by ``n``."""
+def telescopic_direct(L: Expr, R: Expr, n: int, limits: Limits) -> Optional[Expr]:
+    """The sum of ``L + R`` when ``R`` is ``-L`` shifted by ``n``; ``None``
+    for an infinite range on which the limit of the term at the infinite
+    end is not shown to be finite."""
     i, a, b = limits
-    if isinstance(b, Infinity) and _e(R.subs(i, b)).has(Infinity):
-        # not SymPy's, which writes the term 1/(c + oo) when nothing is known of c
-        from sympy_extras.core.coreerrors import PoleError
-        from sympy_extras.core.limits import limit
-        try:
-            end = limit(R, i, oo)
-        except (NotImplementedError, ValueError, PoleError):
-            end = _e(R.subs(i, b))
-        if end.is_finite is True:
-            return add(*[_e(L.subs(i, a + m)) for m in range(n)]) + n*end
+    if isinstance(b, Infinity) or isinstance(a, NegativeInfinity):
+        # not SymPy's, which writes the term 1/(c + oo) when nothing is known of c, and takes the term at oo by
+        # substitution: -x**(oo + 1)/(oo + 1) is 0, so that the sum of x**k/k - x**(k + 1)/(k + 1) from 2 was
+        # x**2/2 for every x, also where |x| > 1 and the sum diverges
+        end = _finite_limit(R, i, oo) if isinstance(b, Infinity) else None
+        start = _finite_limit(L, i, -oo) if isinstance(a, NegativeInfinity) else None
+        if (isinstance(b, Infinity) and end is None) or (isinstance(a, NegativeInfinity) and start is None):
+            return None
+        first = n*start if start is not None else add(*[_e(L.subs(i, a + m)) for m in range(n)])
+        last = n*end if end is not None else add(*[_e(R.subs(i, b - m)) for m in range(n)])
+        return first + last
     return add(*[_e(L.subs(i, a + m)) + _e(R.subs(i, b - m)) for m in range(n)])
+
+
+def _finite_limit(e: Expr, i: Symbol, point: Expr) -> Optional[Expr]:
+    """The limit of ``e`` at ``point`` (an infinity) when it is shown to be
+    a finite number or expression, ``None`` otherwise."""
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import Limit, limit
+    try:
+        found = limit(e, i, point)
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    if found.is_finite is not True or found.has(Limit, AccumBounds, NaN) or i in found.free_symbols:
+        return None
+    return found
 
 
 # PORTED FROM SYMPY: sympy/concrete/summations.py:telescopic
@@ -163,6 +181,7 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
         return f * (b - a + 1)
     if a == b:
         return _e(f.subs(i, a))
+    f = _binomials_as_polynomials(f, i)
     if a.is_comparable and b.is_comparable and _is_true(a > b):
         # Karr's convention: the sum over (i, a, b) with a > b is minus the
         # sum over (i, b + 1, a - 1). SymPy forgets the sign here, where the
@@ -213,6 +232,30 @@ def eval_sum(f: Expr, limits: Limits, special_values: bool = True) -> Optional[E
     if definite:
         return eval_sum_direct(f, (i, a, b))
     return None
+
+
+#: the largest lower index of a binomial coefficient written as a polynomial of its upper one
+_POLYNOMIAL_BINOMIALS = 8
+
+
+def _binomials_as_polynomials(f: Expr, i: Symbol) -> Expr:
+    """``f`` with each ``binomial(u, j)``, ``u`` with the index ``i`` and
+    ``j`` an integer from 1 to :data:`_POLYNOMIAL_BINOMIALS`, written as
+    the polynomial ``u*(u - 1)*...*(u - j + 1)/j!``, which it is for every
+    ``u``. Gosper's algorithm divided by the zeros of the binomial: the
+    sum of ``binomial(k, 3)*x**k`` from 0 to ``n`` had the factor
+    ``binomial(n, 3)/(n*(n - 1)*(n - 2))``, which was ``nan`` at ``n =
+    2``, where the sum is 0 (and took a minute)."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.functions.combinatorial.factorials import Binomial, ff, factorial
+    rules: dict[Basic, Basic] = {}
+    for node in preorder_traversal(f):
+        if not isinstance(node, Binomial) or node in rules:
+            continue
+        u, j = (_e(arg) for arg in node.args)
+        if isinstance(j, Integer) and 1 <= j.p <= _POLYNOMIAL_BINOMIALS and i in u.free_symbols:
+            rules[node] = (ff(u, j).expand(func=True) / factorial(j)).expand()
+    return _e(f.xreplace(rules)) if rules else f
 
 
 def _summed_whole(f: Expr, limits: Limits) -> Optional[Expr]:
@@ -633,7 +676,11 @@ def _eval_sum_hyper(f: Expr, i: Symbol, a: Expr) -> Optional[tuple[Expr, Conditi
     from sympy_extras.simplify.simplify import nsimplify, simplify
     from .gosper import hypersimp, _UPoly
     if a != 0:
-        return _eval_sum_hyper(_e(f.subs(i, i + a)), i, ZERO)
+        # (a new index which is only nonnegative: the index of the sum from a = 1 is positive, and its assumptions
+        # simplified the ratio of the terms from 0: binomial(2, k + 2)/binomial(2, k + 1) is 0 for k >= 1, and the sum
+        # of x**k*binomial(2, k) from 1 was 2*x instead of 2*x + x**2)
+        j = Dummy(i.name, integer=True, nonnegative=True)
+        return _eval_sum_hyper(_e(f.subs(i, j + a)), j, ZERO)
     if _e(f.subs(i, ZERO)) == 0:
         # not SymPy's, which shifts by one and simplifies the term at each
         # step: the first term which is not 0 is looked for at the integers
@@ -678,8 +725,14 @@ def _eval_sum_hyper(f: Expr, i: Symbol, a: Expr) -> Optional[tuple[Expr, Conditi
     x = ab[0] / ab[1]
     h = hyper(ap, bq, x)
     statement: Condition = h.convergence_statement if isinstance(h, Hyper) else True
-    f = combsimp(f, generic=True)
-    return _e(f.subs(i, ZERO)) * hyperexpand(h), statement
+    head = _e(combsimp(f, generic=True).subs(i, ZERO))
+    if head == 0 and _e(f.subs(i, ZERO)).is_number:
+        # (not the first term of the summand simplified for a generic index where it is 0 and the term is a number
+        # which is not: binomial(k - 1, k) is 0 for k >= 1, and its sum from 0 was 0 instead of its first term
+        # binomial(-1, 0) = 1; a first term with a parameter, binomial(n, n + 1) in a tail, stays generic, see
+        # _under_the_condition)
+        head = _e(f.subs(i, ZERO))
+    return head * hyperexpand(h), statement
 
 
 def _coeff_mul(e: Expr, x: Symbol) -> tuple[Expr, list[Expr]]:

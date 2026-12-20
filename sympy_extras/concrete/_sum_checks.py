@@ -1510,6 +1510,7 @@ def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) ->
     >>> with_cases_at_the_ends((n**3 + n**2)/(2*n), k, k, 1, n)
     Piecewise((0, Eq(n, 0)), ((n**3 + n**2)/(2*n), True))
     """
+    from sympy_extras._special_values import lower_gamma_pole
     from sympy_extras.core.relational import eq
     from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
     low, high = to_expr(a), to_expr(b)
@@ -1522,7 +1523,9 @@ def with_cases_at_the_ends(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr) ->
             continue
         rule: dict[Basic, Basic] = {end[0]: end[1]}
         at = as_expr(value._xreplace_evaluated(rule))
-        if not at.has(NaN, ComplexInfinity):
+        if not at.has(NaN, ComplexInfinity) and not lower_gamma_pole(value, {end[0]: end[1]}):
+            # (also at a pole of an incomplete gamma function times a factor which vanishes there: see
+            # lower_gamma_pole)
             continue
         direct = _sum_at(f, i, low, high, rule)
         if direct is not None:
@@ -1580,7 +1583,13 @@ def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefine
     end = _last_of_the_empty_sum(low, high) if undefined else None
     empty: list[tuple[Expr, Boolean]] = []
     for position, (closed, _) in enumerate(branches):
-        powers = [node for node in closed.atoms(Pow) if isinstance(node, Pow) and node.exp.is_negative]
+        # (also the powers of a parameter, or of its square, whose exponent has another one: the sum of
+        # x**k/factorial(k + a) from 1 is x*x**(-a - 1)*(1 - uppergamma(a + 1, x)/gamma(a + 1))*exp(x), which was
+        # nan at x = 0, where the sum is 0; not (1 - x)**(-a), the sum of rf(a, k)*x**k/k!, which is 0 at x = 1 for
+        # re(a) < 0, as the sum)
+        powers = [node for node in closed.atoms(Pow) if isinstance(node, Pow) and (node.exp.is_negative is True or (
+            _power_of_a_parameter(node.base, parameters) and node.exp.is_nonnegative is not True
+            and not node.exp.is_number and not node.exp.free_symbols & excluded))]
         if not powers or closed.has(Sum):
             continue
         for point in special_points(closed, parameters, None, _POINT_SECONDS):
@@ -1608,6 +1617,14 @@ def with_point_cases(value: Expr, f: Expr, i: Symbol, a: Expr, b: Expr, undefine
         at_end = eq(end[0], end[1])
         cases.insert(0, (Integer(0), and_(empty[0][1], at_end) if len(empty) == 1 else at_end))
     return piecewise(*cases, *branches) if cases else value
+
+
+def _power_of_a_parameter(base: Expr, parameters: list[Symbol]) -> bool:
+    """Whether ``base`` is one of the ``parameters`` or an integer power of
+    one (``x``, ``x**2``)."""
+    if isinstance(base, Pow) and isinstance(base.exp, Integer):
+        base = as_expr(base.base)
+    return isinstance(base, Symbol) and base in parameters
 
 
 def _infinite_at(term: Expr, i: Symbol, low: Expr) -> bool:

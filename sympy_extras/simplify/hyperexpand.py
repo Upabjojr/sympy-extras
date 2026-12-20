@@ -2115,6 +2115,42 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     return func0(z0)
 
 
+def _branched(z: Expr, expanded: Expr) -> bool:
+    """Whether ``expanded``, the expansion of a hypergeometric function of
+    ``z`` (neither a symbol nor polar), has a power of a symbol of ``z``
+    with an exponent which is not known to be an integer: the symbols of
+    ``z`` were taken for polar, and that power may be on the sheet of the
+    arguments of the symbols, not on that of ``z``."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.power import Pow
+    from sympy_extras.functions.elementary.complexes import PolarLift
+    from sympy_extras.functions.elementary.exponential import ExpPolar
+    if isinstance(z, Symbol) or not z.free_symbols or z.has(PolarLift, ExpPolar):
+        return False
+    symbols = z.free_symbols
+    return any(isinstance(node, Pow) and node.base.free_symbols & symbols and node.exp.is_integer is not True
+               for node in preorder_traversal(expanded))
+
+
+def _same_values(u: Expr, v: Expr) -> bool:
+    """Whether ``u`` and ``v`` have the same reliable numerical values at
+    two sample points of their symbols, one with negative real parts."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.sorting import default_sort_key
+    symbols = sorted(u.free_symbols | v.free_symbols, key=default_sort_key)
+    for start in (-7, 3):
+        values: dict[Symbol, Expr] = {}
+        for index, s in enumerate(symbols):
+            if not isinstance(s, Symbol):
+                return False
+            values[s] = Rational(start - 2*index, 5) + I*Rational(1 + index, 7) if s.is_real is not True \
+                else Rational(start - 2*index, 5)
+        first, second = reliable_complex(u, 20, values), reliable_complex(v, 20, values)
+        if first is None or second is None or abs(first - second) > 1e-12*max(1.0, abs(first), abs(second)):
+            return False
+    return True
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
@@ -2147,7 +2183,19 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
 
     def do_replace(*args: Basic) -> Basic:
         ap, bq, z = args
-        return _hyperexpand(HyperFunction(tup(ap), tup(bq)), _expr(z), rewrite=rewrite)
+        func = HyperFunction(tup(ap), tup(bq))
+        expanded = _hyperexpand(func, _expr(z), rewrite=rewrite)
+        if _branched(_expr(z), expanded):
+            # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
+            # 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became
+            # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
+            # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
+            # whole, on the principal sheet, unless the two expansions agree at sample points)
+            w = Dummy('z')
+            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, _expr(z)))
+            if not _same_values(expanded, whole):
+                return whole
+        return expanded
 
     def do_meijer(*args: Basic) -> Basic:
         ap, bq, z = args

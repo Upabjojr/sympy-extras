@@ -273,3 +273,22 @@ def test_values_at_one_with_infinite_logarithms() -> None:
             assert value is not None, found
             want = mpmath.hyper([mpmath.mpf(str(a.n(30))) for a in ap], [mpmath.mpf(str(b.n(30))) for b in bq], 1)
             assert abs(mpmath.mpc(value) - want) < 1e-20, found
+
+
+def test_argument_which_is_not_a_symbol_is_expanded_on_its_principal_sheet() -> None:
+    # hyper((1,), (a,), x**2) was x**(2 - 2*a)*(a - 1)*exp(x**2)*lowergamma(a - 1, x**2) (SymPy's too): the symbols of
+    # the argument were polar, the power on the sheet 2*arg(x); -5.06... at x = -1, a = 1/2, where the series is 5.06...
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.hyper import hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    x, a = Symbol('x'), Symbol('a')
+    expanded = hyperexpand(hyper([Integer(1)], [a], x**2))
+    for xv, av in ((Integer(-1), Rational(1, 2)), (Rational(-3, 4), Rational(-2, 3)), (Integer(2), Rational(5, 2))):
+        value = numeric_value(expanded.subs({x: xv, a: av}), 100)
+        assert value is not None
+        expected = mpmath.hyp1f1(1, mpmath.mpf(av.p)/av.q, (mpmath.mpf(xv.p)/xv.q)**2)
+        assert abs(value - expected) < 1e-12, (xv, av)
+    # the expansions which agree with the whole one keep their form
+    assert str(hyperexpand(hyper([Rational(1, 2), Integer(1)], [Rational(3, 2)], -x**2))) == 'atan(x)/x'

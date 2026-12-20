@@ -931,6 +931,40 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `concrete.summations` (a random audit of `summation`, `Sum.doit` and
+  `Product.doit`: about 2200 finite sums and products with symbolic
+  limits against exact sums term by term, by Karr's convention below the
+  empty range, and 500 series and infinite products against 50-digit
+  `mpmath` sums and partial-sum growth): a telescoping series takes the
+  limit of its shifted term at the infinite end and is left to the other
+  methods where that limit is not shown finite (the sum of `x**k/k -
+  x**(k + 1)/(k + 1)` from 2 was `x**2/2` for every `x`, also where
+  `|x| > 1` and it diverges); `binomial(u, j)` with an integer `1 <= j <=
+  8` and the index in `u` is summed as its polynomial (the sum of
+  `binomial(k, 2)` from 0 to `n` was `(n + 1)*gamma(n + 1)/(6*gamma(n -
+  1))`, undefined at every `n <= -4`; that of `binomial(k, 3)*x**k` was
+  `nan` at `n = 2` and took a minute); the first term of a hypergeometric
+  series is the summand's where its simplification for a generic index is
+  0 (the sum of `binomial(k - 1, k)` from 0 was 0, not 1, so that of
+  `x**k*binomial(k + a, k)` was wrong at `x = 1`, `a = -1`); a series
+  from a positive lower limit is shifted to 0 with a new nonnegative
+  index (the positive one simplified the ratio of the terms: the sum of
+  `x**k*binomial(2, k)` from 1 was `2*x`, not `2*x + x**2`); the cases at
+  the isolated values cover the powers of a parameter with an exponent in
+  another one (`x*x**(-a - 1)*...`, the sum of `x**k/factorial(k + a)` from
+  1, was `nan` at `x = 0`) and the singular points of `atanh` and `acoth`
+  (the sum of `x**k/(k**2 - 1/4)` for `|x| <= 1` was `nan` at `x = 1`).
+  `lerchphi(z, s, 0)` (`re(s) > 0`) is `zoo` for every `z` (the sum of
+  `x**k*rf(0, k)/k!` from -2 to `n` was 1 at `n = -1`, where its terms
+  are all 0), and a pole `lowergamma(-m, x)` (unevaluated for a symbolic
+  `x`) is a point where a closed form is undefined, also at the end of
+  the range (that of `x**k/factorial(k + 1)` was `exp(x)/x` at `n = -2`,
+  0 times the pole). `simplify.hyperexpand`
+  expands a function of an argument which is not a symbol, `x**2`, on the
+  principal sheet of the argument when the expansion with the polar
+  symbols has a power on another sheet: `hyper((1,), (a,), x**2)` was
+  `x**(2 - 2*a)*(a - 1)*exp(x**2)*lowergamma(a - 1, x**2)` (SymPy's too),
+  of the wrong sign at `x = -1`, so the sum of `x**(2*k)/rf(a, k)`.
 - `geometry.quadrics` (a random audit of `classify_conic` and
   `classify_quadric`, 2850 equations against exact and 50-digit
   oracles): equations with a coefficient not known to be real raise

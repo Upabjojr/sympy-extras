@@ -798,7 +798,10 @@ class LerchPhi(DefinedFunction):
     def eval(cls, *args: Expr) -> Optional[Expr]:
         # (not SymPy's: no value)
         z, s, a = args
-        return zoo if z.is_zero is False and _infinite_term(s, a) else None
+        # (at a = 0 the infinite term is the first one, z**0/0**s, whatever z: lerchphi(x, 1, 0) stayed, and
+        # (n + 1)*lerchphi(x, 1, n + 1) was 0 at n = -1, so that the sum of x**k*rf(0, k)/factorial(k) from -2 to
+        # n was 1 at n = -1, where its two terms are 0)
+        return zoo if (z.is_zero is False or a.is_zero is True) and _infinite_term(s, a) else None
 
     def _regular_form(self, x: Symbol) -> Optional[Expr]:
         z, s, a = self.args

@@ -17,7 +17,7 @@ from sympy_extras.concrete.expr_with_limits import Sum
 from sympy_extras.concrete.karr import summation as karr_summation
 from sympy_extras.concrete.summations import summation
 from sympy_extras.core.power import Pow
-from sympy_extras.functions import binomial, factorial, gamma, log
+from sympy_extras.functions import binomial, factorial, gamma, log, rf
 from sympy_extras.functions.elementary.complexes import abs_
 from sympy_extras.functions.elementary.piecewise import Piecewise
 
@@ -399,3 +399,123 @@ def test_numerical_value_of_a_closed_form_which_is_zero() -> None:
     total = summation(binomial(n, k)/(k + z), (k, 0, n)).subs(n, 3).subs(z, Rational(-3, 2))
     assert abs(_value(as_expr(total))) < 1e-30
 
+
+
+def _karr_sum(f: Expr, low: int, high: int) -> Expr:
+    """The sum of ``f`` from ``low`` to ``high`` term by term, by Karr's
+    convention for ``high < low - 1``."""
+    if high >= low - 1:
+        return add(*[as_expr(f.subs(k, j)) for j in range(low, high + 1)])
+    return -add(*[as_expr(f.subs(k, j)) for j in range(high + 1, low)])
+
+
+def test_telescoping_series_with_a_parameter_converges_where_the_shifted_term_vanishes() -> None:
+    # x**2/2 for every x: the term -x**(k + 1)/(k + 1) at k = oo was taken by substitution, which is 0, and the
+    # sum diverges where |x| > 1
+    x = Symbol('x')
+    total = summation(x**k/k - x**(k + 1)/(k + 1), (k, 2, oo))
+    for value in (Integer(2), Integer(-3), 2 + I):
+        assert as_expr(total.subs(x, value)).has(Sum, NaN, ComplexInfinity), value
+    for value in (half, -third, I/2, Integer(1)):
+        assert abs(_value(as_expr(total.subs(x, value))) - _value(value**2/2)) < 1e-30, value
+    # the limit at the end is still taken where it is known
+    assert summation(1/(k + 3) - 1/(k + 4), (k, 0, oo)) == third
+
+
+def test_binomial_coefficients_of_the_index_are_summed_as_polynomials() -> None:
+    # (n + 1)*gamma(n + 1)/(6*gamma(n - 1)) was undefined at every n <= -4; the closed form of the sum of
+    # binomial(k, 3)*x**k had the factor binomial(n, 3)/(n*(n - 1)*(n - 2)), nan at n = 2, where the sum is 0
+    x = Symbol('x')
+    m = Symbol('n', integer=True)
+    for f, low, values in ((binomial(k, 2), 0, [Integer(1)]), (binomial(k, 2), 1, [Integer(1)]),
+                           (binomial(k, 3)*x**k, 0, [third, Integer(2), Integer(-1)]),
+                           (binomial(k, 3)*x**k, -1, [third, Integer(2)])):
+        total = summation(f, (k, low, m))
+        for value in values:
+            for top in range(-6, 6):
+                at = as_expr(total.subs({x: value, m: Integer(top)}))
+                expected = _karr_sum(as_expr(f.subs(x, value)), low, top)
+                assert abs(_value(at) - _value(expected)) < 1e-30, (f, low, value, top, at)
+
+
+def test_series_of_powers_over_factorials_of_a_shifted_index_at_a_zero_base() -> None:
+    # x*x**(-a - 1)*(1 - uppergamma(a + 1, x)/gamma(a + 1))*exp(x) was nan at x = 0, where the series from 1 is 0
+    x, a = Symbol('x'), Symbol('a')
+    for low in (1, 2):
+        total = summation(x**k/factorial(k + a), (k, low, oo))
+        for value in (half, Integer(1), Integer(2)):
+            assert as_expr(total.subs({x: Integer(0), a: value})) == 0
+        assert abs(_value(as_expr(total.subs({x: third, a: half})))
+                   - mpmath.nsum(lambda j: mpmath.mpf(1)/3**j/mpmath.gamma(j + mpmath.mpf(3)/2), [low, mpmath.inf])) < 1e-25
+
+
+def test_lerch_phi_at_a_zero_shift_is_infinite() -> None:
+    # (n + 1)*lerchphi(x, 1, n + 1) was 0 at n = -1: the sum of x**k*rf(0, k)/k! from -2 to n was 1 at n = -1, where
+    # its two terms are 0
+    from sympy_extras.functions import lerchphi
+
+    x = Symbol('x')
+    m = Symbol('n', integer=True)
+    assert isinstance(lerchphi(x, 1, 0), ComplexInfinity)
+    assert isinstance(lerchphi(x, 2, 0), ComplexInfinity)
+    total = summation(x**k*rf(0, k)/factorial(k), (k, -2, m))
+    assert as_expr(total.subs({x: third, m: Integer(-1)})) == 0
+    assert as_expr(total.subs({x: third, m: Integer(0)})) == 1
+
+
+def test_series_with_an_incomplete_gamma_function_at_its_pole() -> None:
+    # 0*lowergamma(0, x) was 0: the sum of x**k/factorial(k + 1) from -2 to n was exp(x)/x at n = -2, where its only
+    # term x**(-2)/factorial(-1) is 0; lowergamma(0, x) stays unevaluated (it is 0 at x = 0), the point is a case
+    x = Symbol('x')
+    m = Symbol('n', integer=True)
+    for f in (x**k/factorial(k + 1), (k**2 + 2)*x**k/factorial(k + 1)):
+        total = summation(f, (k, -2, m))
+        assert as_expr(total.subs(m, -2)) == 0, f
+        for top in (-1, 0, 2):
+            at = as_expr(total.subs({m: top, x: third}))
+            if not at.has(Sum):
+                assert abs(_value(at) - _value(_karr_sum(as_expr(f.subs(x, third)), -2, top))) < 1e-30, (f, top)
+
+
+def test_series_in_the_square_of_a_symbol_is_even() -> None:
+    # x**(2 - 2*a)*(a - 1)*exp(x**2)*lowergamma(a - 1, x**2) (SymPy's hyperexpand too): the power was on the sheet
+    # of polar_lift(x)**2, the incomplete gamma function on the principal one; of the wrong sign at x = -1, a = 1/2
+    x, a = Symbol('x'), Symbol('a')
+    for low in (0, 2):
+        total = summation(x**(2*k)/rf(a, k), (k, low, oo))
+        for xv, av in ((Integer(-1), half), (Rational(-3, 4), Rational(-2, 3)), (Integer(-2), Rational(5, 2)),
+                       (Integer(1), half)):
+            expected = mpmath.nsum(lambda j: _value(xv)**(2*j)/mpmath.rf(_value(av), j), [low, mpmath.inf])
+            assert abs(_value(as_expr(total.subs({x: xv, a: av}))) - expected) < 1e-20, (low, xv, av)
+        # and its case at x = 0, where the power (x**2)**(-a - 1) is undefined
+        assert as_expr(total.subs({x: Integer(0), a: Integer(2)})) == (1 if low == 0 else 0)
+
+
+def test_terminating_series_from_a_positive_lower_limit() -> None:
+    # 2*x: the series was shifted to start at 0 with the index still positive, and binomial(2, k + 2)/binomial(2, k + 1)
+    # was simplified to 0 for k >= 1, so only the first term was kept; the sum from 1 is 2*x + x**2
+    from math import comb
+    x = Symbol('x')
+    assert (summation(x**k*binomial(2, k), (k, 1, oo)) - 2*x - x**2).expand() == 0
+    for m in range(1, 5):
+        for low in range(1, 4):
+            total = summation(x**k*binomial(m, k), (k, low, oo))
+            assert as_expr(total.subs(x, 2)) == sum(2**j*comb(m, j) for j in range(low, m + 1)), (m, low)
+
+
+def test_hypergeometric_series_whose_generic_first_term_is_zero() -> None:
+    # 0: the first term was taken from the summand simplified for a generic k, and binomial(k - 1, k) is 0 for k >= 1
+    # but binomial(-1, 0) = 1; so the sum of x**k*binomial(k + a, k) was 0 at x = 1, a = -1
+    x, a = Symbol('x'), Symbol('a')
+    assert summation(binomial(k - 1, k), (k, 0, oo)) == 1
+    assert as_expr(summation(x**k*binomial(k + a, k), (k, 0, oo)).subs({x: 1, a: -1}).doit()) == 1
+
+
+def test_series_with_an_inverse_hyperbolic_tangent_at_its_singular_point() -> None:
+    # 4*x*(3/(2*x) + (3*x - 3)*atanh(sqrt(x))/(2*x**(3/2)))/3 for |x| <= 1 was nan at x = 1, where the series converges
+    x = Symbol('x')
+    for low, expected in ((1, Integer(2)), (2, Rational(2, 3))):
+        total = summation(x**k/(k**2 - quarter), (k, low, oo))
+        assert as_expr(total.subs(x, 1)) == expected
+        assert abs(_value(as_expr(total.subs(x, -1)))
+                   - mpmath.nsum(lambda j: (-1)**j/(j**2 - mpmath.mpf(1)/4), [low, mpmath.inf])) < 1e-25
