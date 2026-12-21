@@ -89,7 +89,7 @@ from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, and_, to
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Float, I, Integer, Rational, pi
 from sympy_extras.core.power import Pow, pow as pow_
-from sympy_extras.core.relational import Relational, lt
+from sympy_extras.core.relational import Relational, lt, ne
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Im, PolarLift, PrincipalBranch, Re, re, unpolarify
@@ -437,7 +437,11 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     a + log(a)
     """
     tidied = tidy(value, assumptions, condition, shared)
-    if tidied == value or not settings.numerical_checks:
+    if tidied == value:
+        return tidied
+    if _new_poles(value, tidied, assumptions, condition):
+        return value
+    if not settings.numerical_checks:
         return tidied
     # under a time limit, as the simplifications are: the sampling asks
     # the solver for an instance of the assumptions and the condition
@@ -448,6 +452,43 @@ def checked_tidy(value: Expr, assumptions: Assumptions = None, condition: Boolea
     if verdict is False:
         return value
     return tidied
+
+
+#: the values of one parameter at which a tidied form is compared with the
+#: value: the half-integers from -2 to 6, where the reflection formulas of
+#: the gamma functions put their poles
+_LATTICE: Final = tuple(Rational(k, 2) for k in range(-4, 13))
+
+
+def _new_poles(value: Expr, tidied: Expr, assumptions: Assumptions, condition: Boolean) -> bool:
+    """Whether ``tidied`` is undefined (``nan`` or ``zoo``) at a value of
+    one parameter on the lattice :data:`_LATTICE` at which ``value`` is
+    defined, the value not excluded by the assumptions nor by the
+    condition. The simplifications write ``1/gamma(-a/2)`` with ``sin(pi*a/2)``
+    by the reflection formula, an entire function as a quotient with
+    poles: the bug, the integral of ``x**(a - 1)*exp(-x)*cos(b*x)`` over
+    ``(0, oo)`` came out with ``sin(pi*a/2)*cos(pi*a/2)*gamma(1 - a)`` in
+    the denominator, ``nan`` at every integer ``a``, where the value of the
+    Mellin method is defined."""
+    def undefined(e: Expr) -> bool:
+        return e.has(S.NaN, S.ComplexInfinity)
+
+    for p in sorted(tidied.free_symbols & value.free_symbols, key=lambda s: s.name):
+        if not isinstance(p, Symbol):
+            continue
+        for v in _LATTICE:
+            rule: dict[Basic, Basic] = {p: v}
+            try:
+                if not undefined(_expr(tidied._xreplace_evaluated(rule))) \
+                        or undefined(_expr(value._xreplace_evaluated(rule))):
+                    continue
+                held = condition._xreplace_evaluated(rule)
+            except (TypeError, ValueError, ZeroDivisionError, ArithmeticError):
+                continue
+            if isinstance(held, BooleanFalse) or ask(ne(p, v), assumptions) is True:
+                continue
+            return True
+    return False
 
 
 def principal_polylogarithms(value: Expr) -> Expr:

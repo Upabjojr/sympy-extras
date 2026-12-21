@@ -94,3 +94,31 @@ def test_one_over_x_sqrt_q_is_analytic_for_a_negative_constant_term() -> None:
             value = numeric_value(derivative.subs(x, point), 100)
             expected = numeric_value(f.subs(x, point), 100)
             assert value is not None and expected is not None and abs(value - expected) < 1e-20, (f, point)
+
+
+def test_no_jump_where_the_radicand_is_negative() -> None:
+    # the bug: the substitution sqrt(x**2 - 1) = t - x gave
+    # log((x + sqrt(x**2 - 1))**2 + 7 - 4*sqrt(3)), whose argument crosses
+    # the negative axis at x = 0: the antiderivative of
+    # 1/((x**2 + 3)*sqrt(x**2 - 1)) jumped by sqrt(3)*pi*I/6 inside (-1, 1),
+    # where the integrand is imaginary and continuous
+    from sympy_extras.core.evalf import numeric_value
+    f = 1 / ((x**2 + 3) * sqrt(x**2 - 1))
+    F = euler_substitution_antiderivative(f, x)
+    assert _checks(F, f, [x > 1])
+    assert F is not None
+    left, right = (numeric_value(F.xreplace({x: Rational(k, 1000)}), 53) for k in (-1, 1))
+    assert left is not None and right is not None and abs(complex(left) - complex(right)) < 1e-2
+
+
+def test_a_definite_integral_across_the_imaginary_gap() -> None:
+    # the definite integral through the gap with the continuous antiderivative
+    # (the SymPy face had left it unevaluated): 2*sqrt(3)*log(7)/12 over (1, 2) twice, and -I*pi/(2*sqrt(3)) over (-1, 1) (mpmath's quad:
+    # 0.5617358741879549661 - 0.9068996821171089253*I)
+    from sympy_extras.core import oo
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.integrals.definite import definite_integral
+    value = definite_integral(1 / ((x**2 + 3) * sqrt(x**2 - 1)), (x, Integer(-2), Integer(2)))
+    found = numeric_value(value, 80)
+    assert found is not None and not value.has(oo)
+    assert abs(complex(found) - complex(0.5617358741879549661, -0.9068996821171089253)) < 1e-12

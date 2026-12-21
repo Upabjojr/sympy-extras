@@ -66,7 +66,7 @@ from sympy_extras.functions.elementary.hyperbolic import cosh, coth, sinh, tanh
 from sympy_extras.functions.elementary.miscellaneous import min_
 from sympy_extras.functions.elementary.trigonometric import atan, cos, cot, sin, tan
 from sympy_extras.functions.special.bessel import besseli, besselj, besselk
-from sympy_extras.functions.special.error_functions import erf, erfc
+from sympy_extras.functions.special.error_functions import Ei, erf, erfc
 from sympy_extras.functions.special.gamma_functions import gamma, loggamma
 from sympy_extras.functions.special.zeta_functions import zeta
 from sympy_extras.sets.fancysets import Naturals0
@@ -206,6 +206,13 @@ TABLE: list[TableEntry] = [
                ({A: Integer(3), B: Integer(1)},), oscillatory=True),
     TableEntry(sin(A * X) * cos(B * X) / X, 0, oo, S.Zero, (B > A) & (A > 0), 'GR 3.741.1',
                ({A: Integer(1), B: Integer(3)},), oscillatory=True),
+    # (the case a = 1 of x**(a - 1)*sin(b*x)/(1 + x**2), at which the
+    # Mellin method's formula has a double pole and the Meijer G-function
+    # theorems spent 17 s on an unexpanded G-function)
+    TableEntry(sin(A * X) / (B + X**2), 0, oo,
+               (exp(-A * sqrt(B)) * Ei(A * sqrt(B)) - exp(A * sqrt(B)) * Ei(-A * sqrt(B))) / (2 * sqrt(B)),
+               _positive(A, B), 'GR 3.723.1', ({A: Integer(1), B: Integer(1)}, {A: Integer(2), B: Rational(1, 4)}),
+               oscillatory=True),
     TableEntry(sin(A * X) / (exp(X) - 1), 0, oo, pi * coth(pi * A) / 2 - 1 / (2 * A), A > 0, 'GR 3.911.1',
                ({A: Integer(1)}, {A: Rational(1, 2)})),
     TableEntry(sin(A * X) / (exp(X) + 1), 0, oo, 1 / (2 * A) - pi / (2 * sinh(pi * A)), A > 0, 'GR 3.911.3',

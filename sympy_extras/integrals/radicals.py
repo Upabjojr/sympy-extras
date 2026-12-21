@@ -88,11 +88,14 @@ from __future__ import annotations
 from fractions import Fraction
 from typing import Final, Optional
 
+import mpmath
+
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.core.add import Add
 from sympy_extras.core.basic import Basic
+from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean
 from sympy_extras.core.mul import Mul
@@ -385,7 +388,7 @@ def _terms(term: Expr, x: Symbol) -> Optional[list[RadicalTerm]]:
 
 
 def quadratic_radical_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None,
-                                     euler: bool = True) -> Optional[Expr]:
+                                     euler: bool = True, jump_free: bool = True) -> Optional[Expr]:
     """A real antiderivative of a sum of terms ``c * x**n * Q**(m/2)``, each
     ``Q`` quadratic or linear (the terms need not share it), ``m`` odd and
     ``n`` an integer of either sign; the terms without a radical are
@@ -396,7 +399,7 @@ def quadratic_radical_antiderivative(f: Expr, x: Symbol, assumptions: Assumption
     sign undecided, a perfect square) or when the result does not check
     by differentiation. A rational function of ``x`` and ``sqrt(Q)`` of
     another form goes through :func:`euler_substitution_antiderivative`
-    (not with ``euler=False``: the table alone).
+    (not with ``euler=False``: the table alone; ``jump_free`` is passed on).
 
     >>> from sympy_extras.core import symbols, sqrt
     >>> from sympy_extras.integrals.radicals import quadratic_radical_antiderivative
@@ -413,7 +416,7 @@ def quadratic_radical_antiderivative(f: Expr, x: Symbol, assumptions: Assumption
     found = _table_antiderivative(f, x, assumptions)
     if found is not None or not euler:
         return found
-    return euler_substitution_antiderivative(f, x, assumptions)
+    return euler_substitution_antiderivative(f, x, assumptions, jump_free)
 
 
 def _with_assumptions(facts: list[Boolean], assumptions: Assumptions) -> list[Boolean]:
@@ -524,7 +527,8 @@ def _radicand(f: Expr, x: Symbol) -> Optional[tuple[Expr, Expr]]:
     return Q, g.subs(R, Symbol('R'))
 
 
-def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None) -> Optional[Expr]:
+def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None,
+                                      jump_free: bool = True) -> Optional[Expr]:
     """An antiderivative of a rational function of ``x`` and ``sqrt(Q)``
     for one polynomial ``Q`` of degree one or two, by the substitution
     ``t = sqrt(Q)`` for a linear ``Q`` and by an Euler substitution for
@@ -534,7 +538,11 @@ def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptio
     sqrt(c)`` for a positive constant term ``c`` (the signs those of the
     numbers or decided under the ``assumptions``). ``None`` when ``f`` is
     not of that form, when no substitution applies, or when the result
-    does not check by differentiation. The rational function of ``t`` is
+    does not check by differentiation. With ``jump_free``, between two real
+    roots of the radicand (where the integrand is imaginary) a substitution
+    whose antiderivative does not jump there is preferred; the definite
+    integrals, which place the jumps of their antiderivatives themselves,
+    turn it off. The rational function of ``t`` is
     integrated by the native ``ratint`` of
     :mod:`sympy_extras.integrals.risch.rationaltools`.
 
@@ -584,6 +592,15 @@ def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptio
             x_t = (2 * t * sqrt(c) - b) / (a - t**2)
             candidates.append((x_t, x_t * t + sqrt(c), (sqrt(Q) - sqrt(c)) / x))
     facts = _with_assumptions([Q > 0], assumptions)
+    # between two real roots the radicand is negative and the integrand not
+    # real: an antiderivative whose logarithms cross their cut there is
+    # kept only when no other substitution gives a continuous one (the bug:
+    # the substitution sqrt(Q) = t - x for 1/((x**2 + 3)*sqrt(x**2 - 1))
+    # gave log((x + sqrt(x**2 - 1))**2 + 7 - 4*sqrt(3)), whose argument
+    # crosses the negative axis at x = 0, and the antiderivative jumped by
+    # sqrt(3)*pi*I/6 there; that of sqrt(Q) = t*(x + 1) is continuous)
+    gap = _complex_gap(Q, x, a, assumptions) if jump_free else None
+    jumping: Optional[Expr] = None
     for x_t, root_t, back in candidates:
         rule: dict[Basic, Basic] = {x: x_t, R: root_t}
         h = cancel(g.subs(rule) * x_t.diff(t))
@@ -599,8 +616,67 @@ def euler_substitution_antiderivative(f: Expr, x: Symbol, assumptions: Assumptio
             continue
         result = primitive.subs(t, back)
         if numerically_equal(result.diff(x), f, facts):
+            if gap is not None and _jumps(result, f, x, gap):
+                jumping = jumping or result
+                continue
             return result
-    return None
+    return jumping
+
+
+#: the points of the grid on which an antiderivative is checked for jumps
+_GRID: Final = 64
+
+
+def _complex_gap(Q: Expr, x: Symbol, a: Expr, assumptions: Assumptions) -> Optional[tuple[float, float]]:
+    """The interval between the two real roots of a radicand ``Q`` with
+    numerical coefficients and a positive leading coefficient ``a``, where
+    ``sqrt(Q)`` is imaginary; ``None`` otherwise, and when the assumptions
+    put ``x`` outside it (the antiderivative is not asked for there)."""
+    if Q.free_symbols - {x} or a.is_positive is not True:
+        return None
+    ends: list[tuple[float, Expr]] = []
+    for r in _roots(Q, x):
+        if r.is_extended_real is not True:
+            return None
+        value = numeric_value(r, 53)
+        if value is None:
+            return None
+        ends.append((float(mpmath.re(value)), r))
+    if len(ends) != 2 or ends[0][0] == ends[1][0]:
+        return None
+    (low, r1), (high, r2) = sorted(ends, key=lambda end: end[0])
+    if assumptions is not None and (ask(x >= r2, assumptions) is True or ask(x <= r1, assumptions) is True):
+        return None
+    return low, high
+
+
+def _jumps(F: Expr, f: Expr, x: Symbol, gap: tuple[float, float]) -> bool:
+    """Whether ``F`` jumps between neighbours of a grid of the open
+    interval ``gap``: by more than ten times the step times the larger
+    modulus of the integrand ``f`` at the two points (a logarithm crossing
+    its cut jumps by a multiple of ``2*pi*I`` times its coefficient).
+    Points which cannot be evaluated count as no jump."""
+    low, high = gap
+    step = (high - low) / (_GRID + 1)
+
+    def value(e: Expr, point: float) -> Optional[complex]:
+        # (the nodes rebuilt as they are: the evaluation of the radicals of
+        # the rational point took a tenth of a second at each)
+        replaced = e.xreplace({x: number_from_fraction(Fraction(point))})
+        found = numeric_value(replaced, 53) if isinstance(replaced, Expr) else None
+        return None if found is None else complex(found)
+
+    previous: Optional[tuple[complex, complex]] = None
+    for k in range(1, _GRID + 1):
+        point = low + k * step
+        F_k, f_k = value(F, point), value(f, point)
+        if F_k is None or f_k is None:
+            previous = None
+            continue
+        if previous is not None and abs(F_k - previous[0]) > 10 * step * max(abs(f_k), abs(previous[1])):
+            return True
+        previous = (F_k, f_k)
+    return False
 
 
 def _roots(Q: Expr, x: Symbol) -> list[Expr]:

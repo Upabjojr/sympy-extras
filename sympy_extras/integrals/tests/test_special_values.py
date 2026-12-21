@@ -4,9 +4,12 @@ each is checked against the integral computed at the point, by the
 quadrature or by hand, and the generic branch against the quadrature."""
 from __future__ import annotations
 
-from sympy import (Abs, DiracDelta, Eq, Integral, Piecewise, Rational, S, cos, diff, exp, limit, log, oo, pi, sin,
-                   simplify, symbols)
+import mpmath
+from sympy import (Abs, DiracDelta, Eq, Integral, Piecewise, Rational, S, atan, cos, diff, exp, limit, log, meijerg,
+                   oo, pi, sin, simplify, symbols)
 from sympy.core.expr import Expr
+
+from sympy_extras.assumptions.facts_sympy import element
 
 from sympy_extras._typing_sympy import as_expr
 from sympy_extras.integrals.definite_sympy import definite_integral, verify_numerically
@@ -145,3 +148,71 @@ def test_the_cases_of_an_antiderivative_are_computed() -> None:
     assert F.subs(e, 1) == -1 / (2 * x**2)
     assert simplify(diff(F.subs(e, 2), x) - 2**(1 / x) / x**3) == 0
 
+
+
+def _close(value: Expr, expected: mpmath.mpf) -> bool:
+    found = mpmath.mpc(complex(value.evalf(30)))
+    return bool(abs(found - expected) < mpmath.mpf(10)**-12 * max(1, abs(expected)))
+
+
+def test_isolated_values_of_a_scaled_arctangent() -> None:
+    # the bug: pi*b*atanh(a/b)/(2*Abs(b)) + pi*log(1 - a**2/b**2)/4 with no
+    # case, nan at a = b and a = -b (the integral at the point took the
+    # whole budget of the cases) and at b = 0, where the integral diverges
+    # to oo (it spent 15 s of methods unevaluated there)
+    f = atan(a * x) / (x * (1 + b**2 * x**2))
+    value = definite_integral(f, (x, 0, oo), (a > 0) & element(b, S.Reals))
+    mpmath.mp.dps = 30
+    for point in ({a: 2, b: 2}, {a: 2, b: -2}):
+        assert _close(value.subs(point), mpmath.quad(lambda t: mpmath.atan(2 * t) / (t * (1 + 4 * t**2)),
+                                                     [0, 1, mpmath.inf]))
+    assert value.subs({a: 2, b: 0}) is oo
+    assert _close(value.subs({a: 3, b: 2}), mpmath.pi * mpmath.log(1 + mpmath.mpf(3) / 2) / 2)
+
+
+def test_isolated_values_of_a_logarithm_over_a_quadratic() -> None:
+    # the bug: the case a*b = 1 was left to the unevaluated integral (the
+    # integral of log(1 + x**2/b**2)/(b**2 + x**2) was not found in 16 s)
+    f = log(1 + a**2 * x**2) / (b**2 + x**2)
+    value = definite_integral(f, (x, 0, oo), (a > 0) & (b > 0))
+    assert not value.subs({a: S.Half, b: 2}).has(Integral)
+    assert _close(value.subs({a: S.Half, b: 2}), mpmath.pi * mpmath.log(2) / 2)
+
+
+def test_the_case_a_1_of_a_power_times_a_sine_over_a_quadratic() -> None:
+    # the bug: the integral of x**(a - 1)*sin(b*x)/(1 + x**2) at a = 1, where
+    # the Mellin formula is 0*zoo, took 17 s and stayed an unexpanded
+    # Meijer G-function, beyond the budget of the cases: GR 3.723.1
+    value = definite_integral(sin(b * x) / (1 + x**2), (x, 0, oo), b > 0)
+    assert not value.has(Integral, meijerg)
+    mpmath.mp.dps = 30
+    assert _close(value.subs(b, 2), mpmath.quadosc(lambda t: mpmath.sin(2 * t) / (1 + t**2), [0, mpmath.inf],
+                                                   omega=2))
+
+
+def test_no_poles_of_the_reflection_formula_at_the_integers() -> None:
+    # the bug: the value of the Mellin method, defined for every a > 0, was
+    # tidied into a quotient with sin(pi*a/2)*cos(pi*a/2)*gamma(1 - a) in the
+    # denominator, nan at every integer a: cases a = 1, 2, 3 and nan at 4, 5, ...
+    f = x**(a - 1) * exp(-x) * cos(b * x)
+    value = definite_integral(f, (x, 0, oo), (a > 0) & element(b, S.Reals))
+    for k in (4, 5):
+        expected = mpmath.gamma(k) * mpmath.cos(k * mpmath.atan(1.5)) / (1 + mpmath.mpf(1.5)**2)**(k / 2)
+        assert _close(value.subs({a: k, b: Rational(3, 2)}), expected)
+    assert not value.has(Eq(a, 1))
+
+
+def test_a_conjunction_of_assumptions_is_read_as_a_list() -> None:
+    # the bug: under element(a, Reals) & element(b, Reals) (a conjunction,
+    # not a list) 1/((x + a)*(x + b)) over (0, oo) stayed an unexpanded
+    # G-function of a/b, with no case a = b
+    value = definite_integral(1 / ((x + a) * (x + b)), (x, 0, oo), element(a, S.Reals) & element(b, S.Reals))
+    assert not value.has(meijerg)
+    assert value.subs({a: 2, b: 2}) == S.Half
+    assert _close(value.subs({a: 1, b: 3}), mpmath.log(3) / 2)
+
+
+def test_a_logarithmic_divergence_at_infinity() -> None:
+    # the bug: atan(a*x)/x over (0, oo) spent 15 s of methods and came back
+    # unevaluated: it diverges like pi*log(x)/2
+    assert definite_integral(atan(a * x) / x, (x, 0, oo), a > 0) is oo

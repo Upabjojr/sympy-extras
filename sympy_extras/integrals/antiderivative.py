@@ -181,7 +181,11 @@ def antiderivative(f: Expr, x: Symbol, assumptions: Assumptions = None, late: bo
     asin(x - 1)
     """
     from .radicals import quadratic_radical_antiderivative
-    found = quadratic_radical_antiderivative(f, x)
+    # (the jumps of the antiderivative are placed by the caller: the
+    # substitution which avoids them between the roots of the radicand gave
+    # sqrt(x**2 + x)/(x**2 + 1)**2 a form whose values at the ends of (0, 1)
+    # were not found in time)
+    found = quadratic_radical_antiderivative(f, x, jump_free=False)
     if found is not None:
         # a real form (SymPy writes the arcsine of sqrt(1 - x**2) as a
         # complex logarithm, whose limits at algebraic bounds fail)
