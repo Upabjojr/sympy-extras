@@ -1564,3 +1564,26 @@ def test_refine_power_of_a_power_of_a_negative_base() -> None:
     assert refine((x**2)**Rational(1, 2), Q.real(x)) == expr('Abs(x)')
     assert refine((x**4)**Rational(3, 2), Q.real(x)) == x**6
     assert refine((x**3)**Rational(1, 3), Q.positive(x)) == x
+
+
+def test_evalf_with_float_values_treats_them_as_exact() -> None:
+    # the substitution of evalf's subs evaluated, and x**20 at Float('1.001', 30) was rounded to its
+    # 103 bits before any value was computed: expand((x - 1)**20) was -7.75481824268463e-26, though
+    # the float is an exact binary number at which the value is 1.0e-60 (SymPy's evalf: 1.0e-60)
+    from fractions import Fraction
+    x = Symbol('x')
+    p = expand((x - 1)**20)
+    for point in (Float('1.001', 30), Float('1.001'), Float(1.001)):
+        exact = (Fraction(point.as_fraction()) - 1)**20
+        for digits in (15, 30):
+            found = p.evalf(digits, subs={x: point})
+            assert isinstance(found, Float), found
+            assert abs(found.as_fraction() - exact) <= exact*Fraction(1, 10**(digits - 2)), (point, digits)
+    # a Python float is a float too
+    found = p.evalf(15, subs={x: 1.001})
+    assert isinstance(found, Float) and abs(found.as_fraction()*10**60 - 1) < Fraction(1, 10**10)
+    # values without cancellation are unchanged, an exact zero stays exact, a symbol left stays
+    assert (x**2 + 1).evalf(subs={x: Float(2.0)}) == Float(5.0)
+    assert (x - x).evalf(subs={x: Float(2.0)}) == 0
+    y = Symbol('y')
+    assert (x + y).evalf(15, subs={x: Float(0.5)}).free_symbols == {y}

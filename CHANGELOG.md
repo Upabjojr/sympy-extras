@@ -5538,6 +5538,19 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `_numeric.reliable_value` (and `reliable_complex`, and the SymPy
+  face) and the core's **`evalf(subs=...)`** lost digits, unnoticed, when
+  a value substituted was or contained a **float**: the substitution
+  evaluates, so the arithmetic of the floats was done at their own
+  precision before the precision was raised, and its cancellation was
+  invisible. `expand((x - 1)**20)` at `Float('1.001', 30)` was
+  `-7.75e-26` (it is `1.0e-60`, SymPy's `evalf` too), `log` of it plus
+  `sin(x)` was `None`. A float now denotes its exact binary number: the
+  values are substituted again with their floats at each working
+  precision (`core.evalf.floats_at`), doubled until two values agree.
+  Values at exact numbers are unchanged; at floats the digits returned
+  are now those of the exact binary number.
+
 - `steps.equations`: a rule which divides by a coefficient depending on
   the **parameters**, or takes the leading coefficient of a polynomial,
   left out the values at which it vanishes: `a*x**2 + b*x = 1` gave the
