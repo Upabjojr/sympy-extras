@@ -474,9 +474,41 @@ def _trivial(f: IntegerPoly, index: int, x: Symbol, radicals: bool) -> Optional[
     if len(f) == 3 or (sum(1 for c in f if c) == 2 and f[-1] != 0):
         from sympy_extras.polys.roots import _trivial_roots
         found = _trivial_roots(Poly(_factor_expr(f, x), x))
-        if found is not None and 0 <= index < len(found):
+        if found is None or not 0 <= index < len(found):
+            return None
+        if len(found) <= 2:
+            # a quadratic: SymPy's formula lists its roots in the order of the indices
             return found[index]
+        # a binomial: the formula lists its roots by their arguments, which is
+        # not the order of the indices (the rectangles of the bisection);
+        # SymPy's _roots_trivial takes found[index], another root
+        # (CRootOf(x**8 + 1, 4, radicals=True) is 0.38 - 0.92*I, the root of
+        # index 4 is 0.92 - 0.38*I)
+        return _matching_radical(found, _irreducible_roots(f)[1][index])
     return None
+
+
+def _matching_radical(candidates: Sequence[Expr], z: Algebraic) -> Optional[Expr]:
+    """The candidate (exact, distinct roots of the polynomial of ``z``)
+    whose value is ``z``: the one nearest to ``z``, nearer than a third of
+    the smallest distance between two candidates (``None`` when no
+    candidate is so near, or one cannot be evaluated)."""
+    from sympy_extras.core.evalf import numeric_value
+    prec = 64
+    target = _complex_value(z, prec)
+    values: list[mpmath.mpc] = []
+    for c in candidates:
+        v = numeric_value(c, prec)
+        if v is None:
+            return None
+        values.append(v)
+    with working_precision(prec):
+        gap = min(abs(u - v) for i, u in enumerate(values) for v in values[i + 1:])
+        distances = [abs(v - target) for v in values]
+        best = min(range(len(values)), key=lambda i: distances[i])
+        if not distances[best] < gap/3:
+            return None
+    return candidates[best]
 
 
 def _root(address: _Address, x: Symbol, radicals: bool) -> Expr:

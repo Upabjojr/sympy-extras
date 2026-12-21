@@ -142,7 +142,15 @@ def radical_form(root: Expr) -> Optional[Expr]:
     # SymPy's CRootOf(poly, index, radicals=True)
     direct = _trivial_roots(poly)
     if direct is not None:
-        return direct[index] if 0 <= index < len(direct) else None
+        if not 0 <= index < len(direct):
+            return None
+        if len(direct) <= 2:
+            return direct[index]
+        # a binomial: its formula does not list the roots in the order of
+        # the indices (SymPy's _roots_trivial takes direct[index], another
+        # root: CRootOf(x**8 + 1, 4, radicals=True) is 0.38 - 0.92*I, the
+        # root of index 4 is 0.92 - 0.38*I)
+        return _identify(root, direct)
     if poly.degree() <= 4 or not _small_components(poly):
         return None
     try:

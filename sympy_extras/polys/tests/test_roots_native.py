@@ -46,6 +46,18 @@ def test_radical_forms() -> None:
         assert abs(_value(form) - expected) < 1e-12, (p, index, form)
 
 
+def test_binomial_radical_forms_are_the_indexed_roots() -> None:
+    # the bug: the radical form of SymPy's CRootOf(t**8 + 1, 4) (0.92 - 0.38*I)
+    # was the radical of index 4 of the formula, 0.38 - 0.92*I (SymPy's
+    # CRootOf(t**8 + 1, 4, radicals=True) is that wrong root too)
+    for p, n in [(t**8 + 1, 8), (2*t**6 + 5, 6)]:
+        for index in range(n):
+            root = _root(p, index)
+            form = radical_form(root)
+            assert form is not None
+            assert abs(_value(form) - _value(root)) < 1e-20, (p, index, form)
+
+
 def test_in_radicals() -> None:
     s = in_radicals(finite_set(_root(t**2 - 2, 0), _root(t**5 - t - 1, 0)))
     assert s == finite_set(-sqrt(2), _root(t**5 - t - 1, 0))

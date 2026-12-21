@@ -132,3 +132,40 @@ def test_decomposition_with_irrational_roots_of_the_outer_part() -> None:
     z = Symbol('z')
     _assert_all_roots([1, 0, 2, 2, 1, 2, -1], roots(z**6 + 2*z**4 + 2*z**3 + z**2 + 2*z - 1, z), 6)
     _assert_all_roots([1, 0, 4, 2, 4, 4, 2], roots(z**6 + 4*z**4 + 2*z**3 + 4*z**2 + 4*z + 2, z), 6)
+
+
+def test_filters_keep_the_roots_of_the_casus_irreducibilis() -> None:
+    # the bug (SymPy's too): roots(x**3 - 3*x + 1, filter='R') was {}, the
+    # three real roots being radicals of complex numbers whose realness the
+    # assumptions do not decide; likewise filter='I' lost the imaginary
+    # roots, square roots of the negative root of a cubic in x**2; checked
+    # numerically against the roots of the polynomial
+    import mpmath
+    from sympy_extras.core import Integer, Symbol, expand
+    from sympy_extras.core.evalf import numeric_value
+    x = Symbol('x')
+    cases = [(x**3 - 3*x + 1, 'R', 3), (2*x**3 - 6*x + 2, 'R', 3), (expand((x**3 - 3*x + 1)*(x**2 + 1)*x), 'R', 4),
+             (x**6 - 3*x**4 + 3, 'I', 2),
+             (expand((x**3 - 3*x + 1)*(x**2 + 1)*x), 'I', 2)]
+    for f, flt, count in cases:
+        found = roots(f, x, filter=flt)
+        assert isinstance(found, dict)
+        assert sum(found.values()) == count, (f, flt, found)
+        for r in found:
+            value = numeric_value(r, 128)
+            assert value is not None
+            assert abs(value.imag if flt == 'R' else value.real) < mpmath.mpf(10)**-30
+            assert abs(numeric_value(f.xreplace({x: r}), 128) or 0) < mpmath.mpf(10)**-25
+    # a complex root is not kept
+    assert roots(x**3 - 2, x, filter='R') == {Integer(2)**(Integer(1)/3): 1}
+
+
+def test_filters_and_predicates_apply_to_the_root_zero() -> None:
+    # the bug (SymPy's too): the root 0 was added after the filter and the
+    # predicate: roots(x**3 + x, filter='I') was {-I: 1, I: 1, 0: 1}, and 0
+    # is not imaginary; roots(x**3 - x, predicate=positive) had 0
+    from sympy_extras.core import I, Integer, Symbol
+    x = Symbol('x')
+    assert roots(x**3 + x, x, filter='I') == {I: 1, -I: 1}
+    assert roots(x**3 - x, x, predicate=lambda r: r.is_positive is True) == {Integer(1): 1}
+    assert roots(x**3 - x, x, filter='Z') == {Integer(1): 1, Integer(-1): 1, Integer(0): 1}
