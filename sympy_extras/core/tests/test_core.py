@@ -381,6 +381,17 @@ def test_mod() -> None:
     assert str(2*Mod(x, 3)) == '2*(Mod(x, 3))' and str(-Mod(x, 3)) == '-Mod(x, 3)' and str(Mod(x, 3)**2) == '(Mod(x, 3))**2'
 
 
+def test_mod_of_negative_coefficient_by_negative_modulus() -> None:
+    # mod(-n, -3) and mod(8 - 11*n, -4) recursed without end: the negative
+    # coefficient was reduced by Python's % with the negative modulus,
+    # which keeps it negative (-1 % -3 == -1)
+    from sympy_extras.core import mod
+    for e, m in [(-n, -3), (8 - 11*n, -4), (-3*n + 2, -5), (-7*n, -2)]:
+        value = mod(e, m)
+        for k in range(-6, 7):
+            assert value.subs({n: Integer(k)}).doit() == mod(e.subs({n: Integer(k)}), m)
+
+
 def test_mod_of_numbers_by_ratio() -> None:
     # the bug (issue #75): mod(3/10, pi) stayed unevaluated, but it is 3/10
     # since 0 <= 3/10 < pi: the floor of a numerical ratio was not taken
@@ -607,6 +618,19 @@ def test_contexts_cache_and_helpers() -> None:
     assert x.kind == NumberKind and Symbol('A', commutative=False).kind == UndefinedKind
     assert Eq(x, 1).kind == BooleanKind and Tuple(x, Eq(x, 1)).kind == TupleKind(NumberKind, BooleanKind)
     assert Function('f')(x).kind == UndefinedKind and (x + 1).kind == NumberKind
+
+
+def test_mod_inverse_negative_modulus() -> None:
+    from math import gcd
+    from sympy_extras.core import mod_inverse
+    # mod_inverse(1, -5) was -1 and mod_inverse(3, -11) was -4: -(x % -m)
+    # negated the residue, and neither is an inverse (1*(-1) = -1 mod 5)
+    assert mod_inverse(1, -5) == -4 and mod_inverse(3, -11) == -7 and mod_inverse(999575, -8) == -1
+    for a in range(-30, 31):
+        for m in range(-25, -1):
+            if gcd(a, m) == 1:
+                inverse = mod_inverse(a, m)
+                assert (a*inverse - 1) % m == 0 and m < inverse <= -1
 
 
 def test_every_sympy_object_converts() -> None:

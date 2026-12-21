@@ -83,6 +83,26 @@ def test_systems() -> None:
         assert 3*u + 5*v == 22
 
 
+def test_integer_linear_equation_with_two_parameters() -> None:
+    # solve(Eq(x + y + z, 3), [x, y, z], domain=Integers) raised ValueError('Incompatible signature'):
+    # the image set of two parameters was given one product set in place of one base set per parameter
+    z = Symbol('z')
+    for found in (solve(Eq(x + y + z, 3), [x, y, z], domain=Integers),
+                  solve(Eq(-3*x + z, 3), [x, y, z], x >= -3, domain=Integers)):
+        image = found.base_set if isinstance(found, ConditionSet) else found
+        assert isinstance(image, ImageSet) and len(image.variables) == 2 and image.base_sets == (Integers, Integers)
+    image = solve(Eq(x + y + z, 3), [x, y, z], domain=Integers)
+    assert isinstance(image, ImageSet) and isinstance(image.image, Tuple)
+    s, t = image.variables
+    reached = set()
+    for i in range(-4, 5):
+        for j in range(-4, 5):
+            u, v, w = [as_expr(c.subs({s: Integer(i), t: Integer(j)})) for c in image.image.args]
+            assert u + v + w == 3
+            reached.add((u, v))
+    assert len(reached) == 81
+
+
 def test_cases_of_the_parameters() -> None:
     assert str(solve(a*x - 1, x, cases=True)) == 'ConditionSet(x, Ne(a, 0), {1/a})'
     found = solve(a*x - b, x, cases=True)

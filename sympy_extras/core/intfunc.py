@@ -76,21 +76,20 @@ def igcdex(a: int, b: int) -> tuple[int, int, int]:
 
 def mod_inverse(a: int, m: int) -> int:
     """The inverse of ``a`` modulo ``m``, in ``[1, m)`` for a positive
-    ``m``; ``ValueError`` when ``a`` and ``m`` are not coprime.
+    ``m`` and in ``(m, -1]`` for a negative one (SymPy's convention);
+    ``ValueError`` when ``a`` and ``m`` are not coprime.
 
     Examples
     ========
 
     >>> from sympy_extras.core import mod_inverse
-    >>> mod_inverse(3, 11), mod_inverse(-3, 11)
-    (4, 7)
+    >>> mod_inverse(3, 11), mod_inverse(-3, 11), mod_inverse(3, -11)
+    (4, 7, -7)
     """
     x, _, g = igcdex(a, m)
     if g != 1:
         raise ValueError("inverse of %d (mod %d) does not exist" % (a, m))
-    if m > 1:
-        return x % m
-    return -(x % -m) if m < -1 else x
+    return x % m
 
 
 def integer_nthroot(y: int, n: int) -> tuple[int, bool]:

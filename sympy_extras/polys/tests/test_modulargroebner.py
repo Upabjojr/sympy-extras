@@ -82,6 +82,11 @@ def test_chinese_remainder() -> None:
             for b in (0, 1, p//3, p - 1):
                 c = chinese_remainder(a, m, b, p)
                 assert 0 <= c < m*p and c % m == a and c % p == b
+    # residues outside range(m): chinese_remainder(14, 3, 0, 5) was 20 and (-475, 3, 330, 184) was -406,
+    # congruent but outside the documented range(m*p)
+    for a, m, b, p in ((14, 3, 0, 5), (-475, 3, 330, 184), (318, 131, 446, 195), (-38, 52, 398, 1)):
+        c = chinese_remainder(a, m, b, p)
+        assert 0 <= c < m*p and (c - a) % m == 0 and (c - b) % p == 0
     # a fraction through several primes and back
     primes = [10007, 10009, 10037]
     residue, modulus = 0, 1

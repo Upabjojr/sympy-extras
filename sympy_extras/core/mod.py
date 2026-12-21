@@ -358,5 +358,5 @@ def _reduce_terms(a: Expr, b: Expr) -> Optional[Expr]:
     if b.q == 1 and a.is_integer is True:
         c, rest = a.as_coeff_Mul()
         if isinstance(c, Rational) and c.q == 1 and c.p < 0:
-            return mod(mul(number_from_fraction(c.as_fraction() % vb), rest), b)
+            return mod(mul(number_from_fraction(c.as_fraction() % abs(vb)), rest), b)
     return None

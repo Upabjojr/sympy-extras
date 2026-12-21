@@ -82,6 +82,19 @@ def test_mobius_of_products_with_symbols() -> None:
     assert [mobius(Integer(k)) for k in (1, 2, 4, 6, 30, 12)] == [1, -1, 0, 1, -1, 0]
 
 
+def test_jacobi_symbol_of_a_multiple_of_a_modulus_which_may_be_one() -> None:
+    # jacobi_symbol(2*q + 1, 2*q + 1) and jacobi_symbol(0, 2*q + 1) were 0 (SymPy's rule
+    # m = 0 mod n), wrong at q = 0: the Jacobi symbol modulo 1 is 1
+    q = Symbol('q', integer=True, nonnegative=True)
+    odd = Symbol('odd', integer=True, positive=True, odd=True)
+    for m, modulus in [(2*q + 1, 2*q + 1), (Integer(0), 2*q + 1), (3*(2*q + 1), 2*q + 1), (odd, odd), (Integer(0), odd)]:
+        value = jacobi_symbol(m, modulus)
+        for k in range(4):
+            point = {q: Integer(k), odd: Integer(2*k + 1)}
+            assert value.subs(point).doit() == jacobi_symbol(m.subs(point), modulus.subs(point)), (m, modulus, k)
+    assert jacobi_symbol(2*q + 3, 2*q + 3) == 0 and jacobi_symbol(Integer(0), 2*q + 3) == 0
+
+
 def test_sigma_and_symbols_match_sympy() -> None:
     different: list[tuple[str, ...]] = []
     firsts: list[Expr] = [Integer(1), Integer(12), Integer(36), Integer(7), p, n]
