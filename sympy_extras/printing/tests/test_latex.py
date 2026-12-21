@@ -149,6 +149,30 @@ def test_powers() -> None:
     assert latex(x**Rational(1, 3), root_notation=False) == r'x^{\frac{1}{3}}'
 
 
+def test_a_negative_exponent_is_not_written_after_a_function_name() -> None:
+    # sin(x)**(-1.0) printed as \sin^{-1.0}{\left(x \right)}, which reads as the arc sine; likewise any exponent
+    # printed with a leading minus sign (-y, unevaluated -2 + 1) or negative (unevaluated (-1)*1)
+    y = Symbol('y')
+    assert latex(Pow(sin(x), Float(-1.0))) == r'\left(\sin{\left(x \right)}\right)^{-1.0}'
+    assert latex(Pow(sin(x), -y)) == r'\left(\sin{\left(x \right)}\right)^{- y}'
+    assert latex(Pow(asin(x), Add(Integer(-2), Integer(1)))) == \
+        r'\left(\operatorname{asin}{\left(x \right)}\right)^{-2 + 1}'
+    assert latex(Pow(sin(x), Mul(Integer(-1), Integer(1)))).startswith(r'\left(\sin{\left(x \right)}\right)^{')
+    # (a positive exponent still goes after the name, as in SymPy)
+    assert latex(Pow(sin(x), 2)) == r'\sin^{2}{\left(x \right)}' and latex(Pow(sin(x), y)) == r'\sin^{y}{\left(x \right)}'
+    assert latex(Pow(sin(x), Add(Integer(1), -y))) == r'\sin^{1 - y}{\left(x \right)}'
+
+
+def test_the_empty_sum_and_connectives_print_their_identity() -> None:
+    from sympy_extras.core.logic import Or, Xor
+    # Add(), And(), Or(), Xor() and Equivalent() printed as an empty string, x + Add() as x + \left(\right);
+    # Equivalent(a), which is true, printed as a
+    assert latex(Add()) == '0' and latex(Add(x, Add())) == 'x + 0' and latex(Mul(2, Mul())) == r'2 \cdot 1'
+    assert latex(And()) == r'\text{True}' and latex(Equivalent()) == r'\text{True}'
+    assert latex(Or()) == r'\text{False}' and latex(Xor()) == r'\text{False}'
+    assert latex(Equivalent(x < 1)) == r'\operatorname{Equivalent}{\left(x < 1 \right)}'
+
+
 def test_sequences_and_series() -> None:
     assert latex(SeqFormula(n**2, (n, 0, oo))) == r'\left[0, 1, 4, 9, \ldots\right]'
     assert latex(SeqFormula(n**2, (n, 0, 3))) == r'\left[0, 1, 4, 9\right]'

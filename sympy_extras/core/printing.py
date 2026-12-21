@@ -71,7 +71,8 @@ PREC_AND_ARGS = 38
 def precedence(e: Basic) -> int:
     """The precedence of the printed form of ``e``."""
     if isinstance(e, Add):
-        return PREC_ADD
+        # (the empty sum is printed as 0)
+        return PREC_ADD if e.args else PREC_ATOM
     if isinstance(e, Mul):
         return PREC_ADD if e.could_extract_minus_sign() else PREC_MUL
     if isinstance(e, Pow):
@@ -161,6 +162,8 @@ class StrPrinter:
     def print_add(self, terms: Sequence[Expr]) -> str:
         # an evaluated sum (a number first, then the terms in the compare
         # order) is printed in the printing order; an unevaluated one as given
+        if not terms:
+            return '0'  # the empty sum (unevaluated Add(); it printed as an empty string)
         parts: list[str] = []
         for i, term in enumerate(printed_terms(terms, self.order)):
             s = self.parenthesize(term, PREC_ADD)
@@ -274,7 +277,10 @@ def srepr(e: Basic) -> str:
     if isinstance(e, WildFunction):
         return "WildFunction(%r)" % e.name
     if isinstance(e, Dummy):
-        return "Dummy(%r)" % e.name
+        # (with its index and its assumptions, as SymPy prints it: Dummy('x') was another dummy, and the
+        # assumptions were dropped)
+        assumptions = ''.join(', %s=%r' % kv for kv in e.given_assumptions.items())
+        return "Dummy(%r, dummy_index=%d%s)" % (e.name, e.dummy_index, assumptions)
     if isinstance(e, AlgebraicNumber):
         # (the alias takes part in the equality: without it the printed tree was another number)
         alias = '' if e.alias is None else ', alias=%s' % srepr(e.alias)

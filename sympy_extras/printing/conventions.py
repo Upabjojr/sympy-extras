@@ -27,8 +27,9 @@ import re
 from typing import Callable, Optional, Sequence
 
 from sympy_extras.core.alphabets import greeks
+from sympy_extras.core.expr import Expr
 
-__all__ = ['GREEK_NAMES', 'GREEK_LETTERS', 'split_super_sub', 'translate_name']
+__all__ = ['GREEK_NAMES', 'GREEK_LETTERS', 'split_super_sub', 'translate_name', 'exponent_after_name']
 
 #: the names of the Greek letters, in lower case and in the order of the
 #: alphabet (SymPy's spelling ``lamda`` is an alias which each printer
@@ -115,3 +116,23 @@ def translate_name(name: str, letter: Callable[[str], Optional[str]],
         if lowered.endswith(key) and len(name) > len(key):
             return modifier(translate_name(name[:-len(key)], letter, modifiers))
     return name
+
+
+def exponent_after_name(exponent: Expr, printed: str) -> bool:
+    """Whether a power of a function may be written with the exponent
+    after the name of the function (``sin^2(x)``): not when the exponent
+    is negative or printed with a leading minus sign, since ``sin^{-1}(x)``
+    is read as the inverse function ``asin(x)`` (``(sin(x))**(-1.0)`` was
+    printed so); the power is then printed with the application in
+    brackets.
+
+    Examples
+    ========
+
+    >>> from sympy_extras.core import Float, Integer, Symbol
+    >>> from sympy_extras.printing.conventions import exponent_after_name
+    >>> y = Symbol('y')
+    >>> exponent_after_name(Integer(2), '2'), exponent_after_name(Float(-1.0), '-1.0'), exponent_after_name(-y, '- y')
+    (True, False, False)
+    """
+    return exponent.is_extended_negative is not True and not printed.lstrip().startswith('-')

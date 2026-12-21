@@ -164,8 +164,9 @@ class Dummy(Symbol):
 
     is_Dummy = True
 
-    def __init__(self, name: str = 'Dummy', **assumptions: bool) -> None:
-        self.dummy_index: Final[int] = next(_dummy_counter)
+    def __init__(self, name: str = 'Dummy', dummy_index: Optional[int] = None, **assumptions: bool) -> None:
+        # (an explicit index rebuilds a dummy, as srepr prints it: Dummy('x', dummy_index=3))
+        self.dummy_index: Final[int] = next(_dummy_counter) if dummy_index is None else dummy_index
         Symbol.__init__(self, name, **assumptions)
 
     def _compare_content(self) -> tuple[CompareItem, ...]:

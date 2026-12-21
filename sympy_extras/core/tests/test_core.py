@@ -1195,6 +1195,44 @@ def test_srepr_keeps_the_alias_of_an_algebraic_number() -> None:
     assert eval(srepr(plain), namespace) == plain
 
 
+def test_srepr_of_a_node_whose_function_raises() -> None:
+    # srepr(Max(I, x)) raised ValueError ("The argument 'I' is not comparable"): srepr asked the evaluating function
+    # whether it returns the node, and max_ raises for these arguments; the node prints with its class
+    from sympy_extras.functions.elementary.miscellaneous import Max, Min
+    x = Symbol('x')
+    namespace = {'Max': Max, 'Min': Min, 'I': I, 'Symbol': Symbol, 'Integer': Integer}
+    for e in (Max(I, x), Min(Integer(2), I)):
+        printed = srepr(e)
+        assert printed.startswith(type(e).__name__ + '(')
+        assert eval(printed, namespace) == e
+
+
+def test_the_empty_sum_product_and_connectives_print_their_identity() -> None:
+    # the unevaluated Add() printed as '' (and x + Add() as 'x + ', 2*Add() as '2*()'), And(), Or() and Xor() as '';
+    # Mul(2, Mul()) raised IndexError (as_coeff_Mul of the empty product)
+    from sympy_extras.core import And, Or, Xor, sstr
+    x = Symbol('x')
+    assert sstr(Add()) == '0' and sstr(Add(x, Add())) == 'x + 0' and sstr(Mul(Integer(2), Add())) == '2*0'
+    assert sstr(Pow(Add(), Integer(2))) == '0**2'
+    assert sstr(Mul()) == '1' and sstr(Mul(Integer(2), Mul())) == '2*1' and Mul().as_coeff_Mul() == (Integer(1), Mul())
+    assert sstr(And()) == 'True' and sstr(Or()) == 'False' and sstr(Xor()) == 'False'
+    # (what is printed means the node: read back, it has its value)
+    for e in (Add(x, Add()), Mul(Integer(2), Add()), Mul(Integer(2), Mul())):
+        assert sympify(sstr(e)) == e.doit()
+
+
+def test_srepr_of_a_dummy_is_the_dummy() -> None:
+    # srepr(Dummy('d', positive=True)) was "Dummy('d')": evaluated, another dummy (unequal to the first) without
+    # its assumption; SymPy prints the index and the assumptions
+    d = Dummy('d', positive=True)
+    printed = srepr(d)
+    assert printed == "Dummy('d', dummy_index=%d, positive=True)" % d.dummy_index
+    rebuilt = eval(printed, {'Dummy': Dummy})
+    assert isinstance(rebuilt, Dummy) and rebuilt == d and rebuilt.is_positive is True
+    e = Add(d, Dummy('d'))
+    assert eval(srepr(e), {'Dummy': Dummy, 'Add': Add}) == e
+
+
 def test_subs_does_not_capture_a_bound_variable_of_subs() -> None:
     # sympy/sympy#31275, V59: Subs(x, y, 2) does not depend on y, it is x;
     # SymPy's Subs(x, y, 2).subs(x, y) is Subs(y, y, 2), which is 2

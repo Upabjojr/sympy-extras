@@ -62,7 +62,7 @@ from sympy_extras.core.containers import Dict, Tuple
 from sympy_extras.core.expr import Expr, UnevaluatedExpr
 from sympy_extras.core.function import Application, AppliedUndef, Derivative, Lambda, Subs, WildFunction
 from sympy_extras.core.limits import Limit
-from sympy_extras.core.logic import ITE, And, BooleanAtom, Equivalent, Implies, Not, Or, Xor
+from sympy_extras.core.logic import ITE, And, BooleanAtom, Equivalent, Implies, Not, Or, Xor, false, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.mul import Mul, neg
 from sympy_extras.core.numbers import (AlgebraicNumber, CatalanType, ComplexInfinity, EulerGammaType, Exp1, Float,
@@ -79,6 +79,7 @@ from sympy_extras.matrices.dense import ExprMatrix
 from sympy_extras.polys.polytools import Poly
 
 from ._latex_names import escape_name, escape_text, name_latex, operator_name, split_super_sub, text, translate
+from .conventions import exponent_after_name
 from .framework import Binding, Context, Dispatcher, Position, Result, TreePrinter, binding_named, needs_brackets
 
 __all__ = ['latex', 'LatexSettings', 'LatexPrinter', 'LatexInput', 'RULES']
@@ -535,6 +536,8 @@ def _boolean_atom(p: LatexPrinter, e: BooleanAtom, ctx: Ctx) -> Res:
 @RULES.of(Add)
 def _add(p: LatexPrinter, e: Add, ctx: Ctx) -> Res:
     terms = p.ordered(e)
+    if not terms:
+        return Result('0', Binding.ATOM)  # the empty sum (unevaluated Add(); it printed as an empty string)
     if len(terms) == 1:
         return p.rule(terms[0], ctx.same())
     tex = ''
@@ -677,7 +680,8 @@ def _pow(p: LatexPrinter, e: Pow, ctx: Ctx) -> Res:
             inverse = p.rule(base if _is_one(positive) else Pow(base, positive), ctx.denominator(False))
             return _reciprocal(p, inverse, ctx)
     exponent = p.print(exp, ctx.exponent()).output
-    printed = p.print(base, ctx.base(exponent))
+    # a negative exponent is not offered to a function: \sin^{-1.0}{\left(x \right)} read as the arc sine
+    printed = p.print(base, ctx.base(exponent if exponent_after_name(exp, exponent) else None))
     if printed.absorbed:
         # the base rendered the exponent: what it printed is this power, not the parent of this power
         return replace(printed, absorbed=False)
@@ -728,16 +732,22 @@ def _connective(p: LatexPrinter, operands: Sequence[Basic], sign: str, binding: 
 
 @RULES.of(And)
 def _and(p: LatexPrinter, e: And, ctx: Ctx) -> Res:
+    if not e.args:
+        return p.rule(true, ctx)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, sorted(e.args, key=default_sort_key), r'\wedge', Binding.AND, ctx)
 
 
 @RULES.of(Or)
 def _or(p: LatexPrinter, e: Or, ctx: Ctx) -> Res:
+    if not e.args:
+        return p.rule(false, ctx)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, sorted(e.args, key=default_sort_key), r'\vee', Binding.OR, ctx)
 
 
 @RULES.of(Xor)
 def _xor(p: LatexPrinter, e: Xor, ctx: Ctx) -> Res:
+    if not e.args:
+        return p.rule(false, ctx)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, sorted(e.args, key=default_sort_key), r'\veebar', Binding.IMPLICATION, ctx)
 
 
@@ -750,6 +760,12 @@ def _implies(p: LatexPrinter, e: Implies, ctx: Ctx) -> Res:
 
 @RULES.of(Equivalent)
 def _equivalent(p: LatexPrinter, e: Equivalent, ctx: Ctx) -> Res:
+    if not e.args:
+        return p.rule(true, ctx)  # the empty connective: its identity (it printed as an empty string)
+    if len(e.args) == 1:
+        # Equivalent(a) is true, not a (it printed as its operand)
+        return Result(r'\operatorname{Equivalent}{\left(%s \right)}' % p.join(e.args, ctx), Binding.APPLICATION,
+                      applies=True)
     operands = sorted(e.args, key=default_sort_key)
     if ctx.negation_offered:
         return _connective(p, operands, r'\not\Leftrightarrow', Binding.IMPLICATION, ctx, absorbed=True)

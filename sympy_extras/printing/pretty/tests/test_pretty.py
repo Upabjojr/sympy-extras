@@ -322,3 +322,26 @@ def test_the_sign_of_a_negated_fraction_is_not_glued_to_its_bar() -> None:
     # as SymPy: the Unicode bar differs from the minus sign
     picture = pretty_picture(Mul(Integer(-1), Mul(x, Pow(y, Integer(-1)))), PrettySettings(use_unicode=True))
     assert picture.rows == (' x', '-─', ' y')
+
+
+def test_a_negative_exponent_is_not_written_after_a_function_name() -> None:
+    from sympy_extras.core import Float
+    # sin(x)**(-1.0) was printed with the exponent between the name and the argument, sin^(-1.0)(x), which
+    # reads as the arc sine; the application is bracketed instead
+    assert pretty(Pow(sin(x), Float(-1.0)), use_unicode=False) == _u('        -1.0', '(sin(x))    ')
+    assert pretty(Pow(sin(x), -y), use_unicode=False) == _u('        -y', '(sin(x))  ')
+    # (a positive exponent still goes after the name)
+    assert pretty(Pow(sin(x), 2), use_unicode=False) == _u('   2   ', 'sin (x)')
+
+
+def test_the_empty_sum_product_and_connectives_print_their_identity() -> None:
+    from sympy_extras.core import Mul
+    from sympy_extras.core.logic import Equivalent, Or, Xor
+    # Add() printed as an empty picture, Mul() raised IndexError, And(), Or(), Xor() and Equivalent() printed as
+    # nothing in Unicode; Equivalent(a), which is true, printed as a
+    for unicode in (True, False):
+        assert pretty(Add(), use_unicode=unicode) == '0' and pretty(Mul(), use_unicode=unicode) == '1'
+        assert pretty(Add(x, Add()), use_unicode=unicode) == 'x + 0'
+        assert pretty(And(), use_unicode=unicode) == 'True' and pretty(Equivalent(), use_unicode=unicode) == 'True'
+        assert pretty(Or(), use_unicode=unicode) == 'False' and pretty(Xor(), use_unicode=unicode) == 'False'
+        assert pretty(Equivalent(x < 1), use_unicode=unicode) == 'Equivalent(x < 1)'

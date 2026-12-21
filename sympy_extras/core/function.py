@@ -730,7 +730,15 @@ class DefinedFunction(Application):
         (``srepr`` prints the first as ``sin(...)``, the others with the
         class, so that the printed tree is the node)."""
         expressions = [a for a in self.args if isinstance(a, Expr)]
-        if len(expressions) != len(self.args) or type(self).eval(*expressions) is not None:
+        if len(expressions) != len(self.args):
+            return False
+        try:
+            value = type(self).eval(*expressions)
+        except (ValueError, TypeError, ArithmeticError, NotImplementedError):
+            # the function raises for these arguments (max_(I, x)): the node is not what it returns, and printing
+            # it must not raise (srepr(Max(I, x)) raised ValueError)
+            return False
+        if value is not None:
             return False
         return not expressions or min(_float_precision(a) for a in expressions) <= 0
 
