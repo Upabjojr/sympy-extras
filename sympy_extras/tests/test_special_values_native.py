@@ -417,3 +417,16 @@ def test_a_point_inside_the_region_of_a_condition_on_another_parameter() -> None
     # of the same value for a > -1 has no case
     boundary = piecewise((exp(b) / (a + 1), (b > 0) & (a > -1)), (Integral(x, x, a, b), true))
     assert with_special_values(boundary, [a, b], None, at_point) == boundary
+
+
+def test_a_condition_on_an_integer_parameter_keeps_the_joint_points() -> None:
+    # the sum of (-1)**k*binomial(m, k)/binomial(a + k, k) from 2 to m + 1 is
+    # m*(m - 1)/((a + 1)*(a + m)) for m >= 0, undefined at a = -1; the point
+    # a = -1 is no case of its own inside m >= 0 (the sum there is 0 at m = 0
+    # alone): it stays to the joint points (a case a = -1 with the
+    # unevaluated sum took the place of the value 0 at a = -1, m = 0)
+    from sympy_extras._special_values import _inside_region
+    m = Symbol('m', integer=True)
+    condition = m >= 0
+    assert not _inside_region(condition, condition, {a: Integer(-1)})
+    assert _inside_region(b > 0, b > 0, {a: Integer(-1)})
