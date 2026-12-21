@@ -154,9 +154,11 @@ class Metric:
         if self._inverse is None:
             n = self.dimension
             if all(self.g[i, j] == 0 for i in range(n) for j in range(n) if i != j):
-                if any(self.g[i, i] == 0 for i in range(n)):
+                # a diagonal entry may vanish only after simplification (sin**2 + cos**2 - 1)
+                diagonal = [self.simplifier(self.g[i, i]) for i in range(n)]
+                if any(d == 0 for d in diagonal):
                     raise ValueError('the metric is degenerate')
-                self._inverse = ExprMatrix(n, n, [self.simplifier(1/self.g[i, i]) if i == j else _ZERO
+                self._inverse = ExprMatrix(n, n, [self.simplifier(1/diagonal[i]) if i == j else _ZERO
                                                   for i in range(n) for j in range(n)])
             else:
                 from sympy_extras.matrices.linalg import inverse
@@ -412,7 +414,7 @@ class Metric:
                 for k in range(j, n):
                     if gamma[i][j][k] != 0:
                         weight = 1 if j == k else 2
-                        terms.append(weight*gamma[i][j][k].xreplace(rule)*velocity[j]*velocity[k])
+                        terms.append(weight*gamma[i][j][k].subs(rule)*velocity[j]*velocity[k])
             equations.append(add(*terms))
         return equations
 

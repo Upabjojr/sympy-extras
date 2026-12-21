@@ -683,6 +683,11 @@ def test_derivative_of_symbolic_order() -> None:
     assert diff(y, (x, n)) == Derivative(y, (x, n)) and diff(y, (x, n)).subs(n, 0).doit() == y
     # the variable renamed or replaced, as for an integer order
     assert d.subs(x, y) == Derivative(f(y), (y, n)) and str(d.subs(x, 0)) == 'Subs(Derivative(f(x), (x, n)), x, 0)'
+    # the variable replaced by a function application (SymPy's Derivative(f(g(y)), g(y))) is a Subs too;
+    # it was a TypeError (Metric.geodesic_equations of a metric with an undefined function)
+    gf = Function('g')
+    assert str(f(x).diff(x).subs(x, gf(y))) == 'Subs(Derivative(f(x), x), x, g(y))'
+    assert str(d.subs(x, gf(y))) == 'Subs(Derivative(f(x), (x, n)), x, g(y))'
     # further differentiations: orders of one variable in a row add up, the others follow
     assert diff(d, x) == Derivative(f(x), (x, n + 1)) and d.diff(x, 2) == Derivative(f(x), (x, n + 2))
     assert diff(d, y) == 0 and diff(x**3, x, (x, n), x) == Derivative(3*x**2, (x, n + 1))

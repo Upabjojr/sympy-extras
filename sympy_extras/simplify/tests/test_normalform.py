@@ -59,6 +59,19 @@ def test_exponential_under_a_root_is_restored() -> None:
     assert normal_form(result**2 - (1 + exp(2*x))*exp(2*x)) == 0
 
 
+def test_exponentials_of_sums_with_a_content_or_a_sign() -> None:
+    # exp(x + 1), exp(-x - 1) and exp(2*x + 2) were three unrelated kernels: their product or the
+    # difference exp(2*x + 2) - exp(x + 1)**2 was not reduced (the Christoffel symbols of a metric
+    # with exp(-x*z - 2/3) kept exp(-x*z - 2/3)*exp(x*z + 2/3), the covariant derivative of the metric
+    # was not zero)
+    assert normal_form(exp(x + 1)*exp(-x - 1)) == 1
+    assert normal_form(exp(-x*y - Rational(2, 3))*exp(x*y + Rational(2, 3))) == 1
+    assert normal_form(exp(2*x + 2) - exp(x + 1)**2) == 0
+    assert normal_form(exp(x/2 + y/3)*exp(-3*x - 2*y)) == exp(-5*x/2 - 5*y/3)
+    assert normal_form(exp(2*x + 2)) == exp(2*x + 2) and normal_form(exp(-x - 1)) == exp(-x - 1)
+    assert normal_form(exp(x + 1)*exp(-x)) != 1 and normal_form(exp(x + 1) - exp(x + 2)) != 0
+
+
 def test_non_identities_are_not_zero() -> None:
     for expression in [sin(x)**2 - cos(x)**2, sin(x) - cos(x), sqrt(x) - x, sin(x)**2 + cos(y)**2 - 1, cosh(x)**2 + sinh(x)**2 - 1,
                        sqrt(x) + sqrt(y), exp(x) - 1, tan(x) - sin(x), exp(2*x) - exp(x), exp(x) - exp(y)]:

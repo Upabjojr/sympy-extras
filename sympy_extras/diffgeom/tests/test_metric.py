@@ -9,7 +9,7 @@ import pytest
 import sympy
 from sympy.diffgeom import CoordSystem, Manifold, Patch, TensorProduct, metric_to_Ricci_components, metric_to_Riemann_components
 
-from sympy_extras.core import Function, Integer, Symbol
+from sympy_extras.core import Function, Integer, Subs, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.functions import cos, exp, sin, sinh, sqrt
 from sympy_extras.interop import sympy_expr, to_sympy
@@ -210,6 +210,28 @@ def test_geodesics_and_derivatives() -> None:
     assert spherical.covariant_derivative([1, 0, 0]) == ExprMatrix.from_rows([[0, 0, 0], [0, 1/r, 0], [0, 0, 1/r]])
     assert spherical.lower([0, 1, 0]) == [0, r**2, 0] and spherical.raise_index([0, r**2, 0]) == [0, 1, 0]
     assert spherical.christoffel_first_kind(0, 1, 1) == -r
+
+
+def test_geodesics_with_an_undefined_function() -> None:
+    # the scale factor a(t) of a Robertson-Walker type metric: the derivative a'(t) along the path is
+    # a'(t(s)); the equations were a TypeError (the variable t of Derivative(a(t), t) replaced by t(s))
+    A = Function('a')
+    metric = Metric([[-1, 0], [0, A(t)**2]], [t, x])
+    T, X = Function('t')(s), Function('x')(s)
+    rate = Subs(A(t).diff(t), t, T)
+    equations = metric.geodesic_equations(s)
+    assert normal_form(equations[0] - (T.diff(s, 2) + A(T)*rate*X.diff(s)**2)) == 0
+    assert normal_form(equations[1] - (X.diff(s, 2) + 2*rate*T.diff(s)*X.diff(s)/A(T))) == 0
+
+
+def test_degenerate_metrics() -> None:
+    # a diagonal entry which is zero only after simplification: ValueError, not a ZeroDivisionError
+    with pytest.raises(ValueError, match='degenerate'):
+        Metric([[1, 0], [0, sin(x)**2 + cos(x)**2 - 1]], [x, y]).inverse
+    with pytest.raises(ValueError, match='degenerate'):
+        Metric([[1, 0], [0, 0]], [x, y]).inverse
+    with pytest.raises(ValueError, match='degenerate'):
+        Metric([[1, 1], [1, 1]], [x, y]).inverse
 
 
 def test_line_element_and_rejections() -> None:

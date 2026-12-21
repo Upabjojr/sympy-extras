@@ -20,7 +20,9 @@ the kernels are first brought to a set with known relations:
   the same base and denominator become powers of one kernel;
 * the exponentials $e^{r w}$ with rational $r$ are integer powers of one
   kernel $e^{g w}$ for each $w$ ($g$ the greatest common divisor of the
-  $r$), so that $e^{x} e^{-x} = 1$ and $e^{2x} = (e^x)^2$ hold; the
+  $r$; a sum $w$ is taken with its rational content out and its sign
+  normalised), so that $e^{x} e^{-x} = 1$, $e^{x+1} e^{-x-1} = 1$ and
+  $e^{2x} = (e^x)^2$ hold; the
   hyperbolic functions of a multiple of $w$ are written with these
   exponentials when both occur;
 * the logarithm of a product of powers of positive rational numbers
@@ -287,8 +289,18 @@ def _exponentials(expressions: Sequence[Expr], back: dict[Symbol, Expr]) -> list
             if not isinstance(argument, Expr):
                 continue
             coefficient, rest = argument.as_coeff_Mul()
-            if isinstance(coefficient, Rational):
-                groups.setdefault(rest, []).append((node, Fraction(coefficient.p, coefficient.q)))
+            if not isinstance(coefficient, Rational):
+                continue
+            r = Fraction(coefficient.p, coefficient.q)
+            if isinstance(rest, Add):
+                # exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
+                # taken with its rational content out and its sign normalised
+                content, primitive = rest.primitive()
+                if isinstance(content, Rational):
+                    r, rest = r*Fraction(content.p, content.q), primitive
+                if rest.could_extract_minus_sign():
+                    r, rest = -r, -rest
+            groups.setdefault(rest, []).append((node, r))
     rule: dict[Basic, Basic] = {}
     for rest, nodes in groups.items():
         numerator, denominator = 0, 1

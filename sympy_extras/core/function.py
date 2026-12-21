@@ -1132,7 +1132,10 @@ class Derivative(Expr):
         wrt = [v for v, _ in self._orders]
         if not isinstance(new, Expr):
             return None
-        if isinstance(old, Symbol) and old in wrt and not _diff_wrt(new):
+        # SymPy keeps a derivative with respect to an undefined function
+        # (``Derivative(a(f(s)), f(s))``); the variables here are symbols,
+        # so that substitution stays a ``Subs`` too
+        if isinstance(old, Symbol) and old in wrt and not isinstance(new, Symbol):
             return Subs(self, old, new)
         new_expr = self._expr._subs(old, new)
         if new_expr != self._expr and isinstance(old, Symbol):
@@ -2493,11 +2496,6 @@ def _uniquely_named_symbol(name: str, e: Basic) -> Symbol:
     while '%s%d' % (name, k) in names:
         k += 1
     return Symbol('%s%d' % (name, k))
-
-
-def _diff_wrt(e: Basic) -> bool:
-    """SymPy's ``_diff_wrt``: a symbol or an undefined function application."""
-    return isinstance(e, (Symbol, AppliedUndef))
 
 
 def _flat_arguments_nseries(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr,

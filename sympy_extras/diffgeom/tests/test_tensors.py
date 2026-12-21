@@ -5,11 +5,11 @@ from __future__ import annotations
 
 import pytest
 
-from sympy_extras.core import Function, Integer, Symbol
+from sympy_extras.core import Function, Integer, Rational, Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.diffgeom import Metric
 from sympy_extras.diffgeom.tensors import Tensor, einstein_tensor, metric_tensor, ricci_tensor, riemann_tensor
-from sympy_extras.functions import sin
+from sympy_extras.functions import exp, sin
 from sympy_extras.simplify.normalform import normal_form
 
 t, r, theta, phi, m, x, y, z = (Symbol(n) for n in ['t', 'r', 'theta', 'phi', 'm', 'x', 'y', 'z'])
@@ -131,3 +131,12 @@ def test_rejections() -> None:
     with pytest.raises(ValueError):
         Tensor(metric, [1, 2], 'u').trace()
     assert T[1, 0] == 3 and T.scale(2).components == (2, 4, 6, 8) and (-T)[0, 0] == -1
+
+
+def test_vanishing_tensors_with_exponentials_of_sums() -> None:
+    # the metric with exp(-x*z - 2/3): its covariant derivative and the divergence of its Einstein
+    # tensor had components exp(-x*z - 2/3)*exp(x*z + 2/3) - 1 left unreduced, and is_zero was False
+    metric = Metric([[exp(-x*z - Rational(2, 3)), 0, 0], [0, Rational(1, 2), 0], [0, 0, exp(Rational(2, 3))]], [x, y, z])
+    assert metric_tensor(metric).covariant_derivative().is_zero
+    assert einstein_tensor(metric).divergence(0).is_zero
+    assert metric.christoffel(0, 0, 0) == -z/2 and metric.christoffel(0, 0, 2) == -x/2

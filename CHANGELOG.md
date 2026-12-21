@@ -5538,6 +5538,26 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Fixed
 
+- `diffgeom.Metric.geodesic_equations` of a metric with an undefined
+  function of the coordinates (`[[-1, 0], [0, a(t)**2]]`) raised a
+  `TypeError`: the derivative `a'(t)` was rebuilt as a derivative with
+  respect to `t(s)`, which the core does not represent. The core now
+  makes `Derivative(f(x), x).subs(x, g(y))` the `Subs(Derivative(f(x),
+  x), x, g(y))` (SymPy keeps a derivative with respect to `g(y)`), and
+  the geodesic equations substitute the paths with `subs`: `a(t(s))*
+  Subs(Derivative(a(t), t), t, t(s))*Derivative(x(s), s)**2 + ...`.
+- `simplify.normalform.normal_form`: the exponentials of sums which
+  differ by a rational factor, `exp(x + 1)`, `exp(-x - 1)`, `exp(2*x +
+  2)`, were unrelated kernels, so `exp(x + 1)*exp(-x - 1)` stayed and
+  `exp(2*x + 2) - exp(x + 1)**2` was not zero. The sum is now taken
+  with its content out and its sign normalised. In `diffgeom` this left
+  the Christoffel symbols of `diag(exp(-x*z - 2/3), 1/2, exp(2/3))` as
+  `-z*exp(-x*z - 2/3)*exp(x*z + 2/3)/2` and made
+  `metric_tensor(M).covariant_derivative().is_zero` and the vanishing of
+  the divergence of the Einstein tensor `False`.
+- `diffgeom.Metric.inverse` of a diagonal metric with an entry which is
+  zero only after simplification (`sin(x)**2 + cos(x)**2 - 1`) raised a
+  `ZeroDivisionError` instead of the `ValueError` of a degenerate metric.
 - `steps.equations`: a rule which divides by a coefficient depending on
   the **parameters**, or takes the leading coefficient of a polynomial,
   left out the values at which it vanishes: `a*x**2 + b*x = 1` gave the
