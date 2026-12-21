@@ -133,3 +133,11 @@ def test_the_larger_exponent_wins() -> None:
     for a0, b0 in ((2, 1), (1, 2), (3, 3), (-1, 2), (2, -1)):
         at = value.subs({a: a0, b: b0})
         assert at == max(a0, b0) or isinstance(at, Limit), (a0, b0, at)
+
+
+def test_limit_cases_of_the_face() -> None:
+    # the face passes cases=True: x/(x - b) at 1 has the case b = 1 (oo), the default stays generic
+    from sympy import Eq as Eq_, Piecewise as Piecewise_, Symbol as Symbol_, oo as oo_
+    b_, x_ = Symbol_('b'), Symbol_('x')
+    assert limit(x_/(x_ - b_), x_, 1) == 1/(1 - b_)
+    assert limit(x_/(x_ - b_), x_, 1, cases=True) == Piecewise_((oo_, Eq_(b_, 1)), (1/(1 - b_), True))

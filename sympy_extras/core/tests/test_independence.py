@@ -269,7 +269,7 @@ from sympy_extras.core import symbols
 from sympy_extras.assumptions.sat import satisfiable, tautology, find_instance
 assert 'sympy' not in sys.modules
 x, y = symbols('x y')
-assert satisfiable(True) == {} and satisfiable(False) is False and satisfiable((x > 1) & (x <= 1)) is False
+assert satisfiable(True) is True and satisfiable(False) is False and satisfiable((x > 1) & (x <= 1)) is False
 assert tautology(True) is True and tautology((x > 0) | (x <= 0)) is True
 assert str(find_instance(True, [x, y])) == '[{x: 0, y: 0}]'
 print('SYMPY' if 'sympy' in sys.modules else 'FREE')

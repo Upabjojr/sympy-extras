@@ -504,17 +504,23 @@ def satisfiable(formula: BooleanLike, assumptions: Assumptions = None, domain: O
 
     A model, a dict mapping the Boolean variables to ``True``/``False`` and
     the real variables of the polynomial relations to a witness point, if
-    the formula is satisfiable; ``False`` if it is not; ``None`` if it
-    could not be decided (for instance if a relation is not polynomial).
-    With ``all_models=True`` a list of models is returned (empty if the
-    formula is unsatisfiable, ``None`` if undecided).
+    the formula is satisfiable; ``True`` if it is satisfiable with nothing
+    to assign (``satisfiable(True)``, a formula whose variables simplify
+    away or which has only theory atoms without a witness point: an empty
+    model would be falsy); ``False`` if it is not; ``None`` if it could
+    not be decided (for instance if a relation is not polynomial). With
+    ``all_models=True`` a list of models is returned (empty if the
+    formula is unsatisfiable, ``None`` if undecided; ``[{}]`` for a
+    formula with nothing to assign).
 
     Examples
     ========
 
-    >>> from sympy_extras.core import symbols, Eq
+    >>> from sympy_extras.core import symbols, Eq, true
     >>> from sympy_extras.sets import Integers, Reals
     >>> from sympy_extras.assumptions.sat import satisfiable
+    >>> satisfiable(true), satisfiable(Eq(1, 1))
+    (True, True)
     >>> p, q, x, y = symbols('p q x y')
     >>> satisfiable(p & ~q)
     {p: True, q: False}
@@ -551,7 +557,8 @@ def _satisfiable(formula_: Boolean, assumptions: Assumptions, domain: Optional[S
     if isinstance(abstract, BooleanFalse):
         return [] if all_models else False
     if isinstance(abstract, BooleanTrue):
-        return [{}] if all_models else {}
+        # (True, not an empty model, which is falsy: ``if satisfiable(f):`` took the wrong branch)
+        return [{}] if all_models else True
     from sympy_extras.logic.cnf import to_clauses
     from sympy_extras.logic.dpll2 import propositional_models
     results: list[Model] = []
@@ -569,7 +576,7 @@ def _satisfiable(formula_: Boolean, assumptions: Assumptions, domain: Optional[S
             for key, val in result.items():
                 full[key] = val
         if not all_models:
-            return full
+            return full if full else True
         results.append(full)
     if all_models:
         return None if (unknown and not results) else results

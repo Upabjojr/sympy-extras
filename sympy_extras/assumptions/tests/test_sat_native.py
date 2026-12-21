@@ -4,7 +4,7 @@ test_sat.py)."""
 from __future__ import annotations
 
 from sympy_extras.core import Eq, Expr, Integer, Ne, Q, Rational, Symbol, oo
-from sympy_extras.core.logic import BooleanTrue, Implies, and_, or_
+from sympy_extras.core.logic import BooleanLike, BooleanTrue, Implies, and_, or_
 from sympy_extras.functions import sin
 from sympy_extras.sets import FiniteSet, Integers, Interval, Naturals, Reals, Union
 from sympy_extras.assumptions.facts import element
@@ -17,7 +17,7 @@ x, y, z, p, q = Symbol('x'), Symbol('y'), Symbol('z'), Symbol('p'), Symbol('q')
 
 def test_native_satisfiable() -> None:
     assert satisfiable(p & ~q) == {p: True, q: False}
-    assert satisfiable(and_(p, ~p)) is False and satisfiable(True) == {} and satisfiable(False) is False
+    assert satisfiable(and_(p, ~p)) is False and satisfiable(True) is True and satisfiable(False) is False
     f = and_(x**2 + y**2 < 1, x + y > 1)
     m = satisfiable(f)
     assert isinstance(m, dict) and set(m) == {x, y}
@@ -45,7 +45,7 @@ def test_native_satisfiable_integers() -> None:
 
 
 def test_native_quantified_and_tautology() -> None:
-    assert satisfiable(ForAll(x, x**2 >= 0)) == {} and satisfiable(ForAll(x, x**2 > 0)) is False
+    assert satisfiable(ForAll(x, x**2 >= 0)) is True and satisfiable(ForAll(x, x**2 > 0)) is False
     assert satisfiable(and_(Exists(y, Eq(y**2, x)), x < 0)) is False
     assert tautology(p | ~p) is True and tautology(p | q) is False
     assert tautology(x**2 >= 0) is True and tautology(Ne(x**2, -1)) is None
@@ -130,7 +130,7 @@ def test_a_model_satisfies_the_predicates_and_the_assumptions() -> None:
         vy, vz = _values(m, y, z)
         assert isinstance(sqrt(vz) - exp(vy) >= 5, BooleanTrue)
     # a predicate of a variable the witness does not fix is left to the consistency of the predicates
-    assert satisfiable(Q.even(x)) == {}
+    assert satisfiable(Q.even(x)) is True
 
 
 def test_relations_without_variables_are_decided() -> None:
@@ -139,8 +139,8 @@ def test_relations_without_variables_are_decided() -> None:
     from sympy_extras.core import Lt, sqrt
     from sympy_extras.functions import sin as sin_
     one, two = Integer(1), Integer(2)
-    assert satisfiable(Eq(one, one)) == {} and tautology(Eq(one, one)) is True
-    assert satisfiable(Lt(one, two)) == {} and tautology(Lt(one, two)) is True
+    assert satisfiable(Eq(one, one)) is True and tautology(Eq(one, one)) is True
+    assert satisfiable(Lt(one, two)) is True and tautology(Lt(one, two)) is True
     assert satisfiable(Eq(one, two)) is False and tautology(Eq(one, two)) is False
     assert satisfiable(Eq(sqrt(two), 0)) is False and tautology(Eq(sqrt(two), 0)) is False
     assert satisfiable(and_(Lt(one, two), x > 0)) == {x: Integer(1)}
@@ -172,3 +172,21 @@ def test_flags_of_the_symbols_are_assumptions() -> None:
         assert satisfiable(a < 2) is False
         m = satisfiable(a < 5)
         assert isinstance(m, dict) and 3 < _values(m, a)[0] < 5
+
+
+def test_satisfiable_with_nothing_to_assign_is_true() -> None:
+    # satisfiable(True) was {}, which is falsy: ``if satisfiable(f):`` took the branch of an unsatisfiable formula
+    # (user decision 2026-12-21: a satisfiable formula counts as true; the native face returns True)
+    formulas: list[BooleanLike] = [True, Eq(Integer(1), Integer(1)), or_(Q.even(x), ~Q.even(x)),
+                                   and_(Q.prime(x), Q.even(x))]
+    for formula in formulas:
+        result = satisfiable(formula)
+        assert result is True
+        models = satisfiable(formula, all_models=True)
+        assert models and all(model == {} for model in models)
+    # formulas with variables keep their models; False and None are unchanged
+    assert satisfiable(p & ~q) == {p: True, q: False}
+    assert satisfiable(and_(p, ~p)) is False and satisfiable(False) is False
+    assert satisfiable(Eq(x**2, -1)) is None
+    # the callers test ``is False``: a tautology is still one
+    assert tautology(Eq(Integer(1), Integer(1))) is True and tautology(p | ~p) is True

@@ -655,3 +655,17 @@ def test_gamma_quotient_minus_two_powers() -> None:
     value = limit(e, x, oo)
     assert value.subs({a: 3, b: 1}) == oo
     _check_by_values(value, exact, [a, b], points)
+
+
+def test_limit_cases_under_assumptions() -> None:
+    # limit(x/(x - b), x, 1) is 1/(1 - b) for b != 1 only: at b = 1 the expression is x/(x - 1), whose limit from
+    # the right is oo; cases=True gives that case, the default stays generic (user decision 2026-12-21)
+    e = x/(x - b)
+    assert limit(e, x, 1, assumptions=b < 2) == 1/(1 - b)
+    result = limit(e, x, 1, assumptions=b < 2, cases=True)
+    assert isinstance(result, Piecewise)
+    assert result._xreplace_evaluated({b: Integer(1)}) == limit(x/(x - 1), x, 1) == oo
+    for value in [Integer(0), Rational(3, 2), Integer(-5)]:
+        assert result._xreplace_evaluated({b: value}) == limit(e.subs(b, value), x, 1) == 1/(1 - value)
+    # a point the assumptions exclude gets no case
+    assert limit(e, x, 1, assumptions=b > 2, cases=True) == 1/(1 - b)

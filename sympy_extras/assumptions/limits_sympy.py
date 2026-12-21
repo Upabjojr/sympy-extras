@@ -38,10 +38,11 @@ __all__ = ['limit', 'limit_seq', 'series']
 # the face
 
 def limit(expr: Union[Expr, int], x: Symbol, x0: Union[Expr, int], direction: str = '+',
-          assumptions: Assumptions = None, domain: Optional[Set] = None) -> Expr:
+          assumptions: Assumptions = None, domain: Optional[Set] = None, cases: bool = False) -> Expr:
     """The limit of ``expr`` as ``x`` tends to ``x0`` under assumptions on
     the parameters (:func:`sympy_extras.assumptions.limits.limit` on SymPy
-    objects).
+    objects); with ``cases=True`` the cases of the isolated values of the
+    parameters at which the limit differs from the generic one.
 
     Examples
     ========
@@ -59,9 +60,12 @@ def limit(expr: Union[Expr, int], x: Symbol, x0: Union[Expr, int], direction: st
     exp(a)
     >>> limit(x**a*log(x), x, 0, assumptions=a > 0)
     0
+    >>> from sympy.abc import b
+    >>> limit(x/(x - b), x, 1, assumptions=b < 2, cases=True)
+    Piecewise((oo, Eq(b, 1)), (1/(1 - b), True))
     """
     return sympy_expr(native.limit(core_expr(sympify(expr)), _core_symbol(x), core_expr(sympify(x0)), direction,
-                                   core_assumptions(assumptions), core_domain(domain)))
+                                   core_assumptions(assumptions), core_domain(domain), cases))
 
 
 def limit_seq(expr: Union[Expr, int], n: Symbol, assumptions: Assumptions = None,

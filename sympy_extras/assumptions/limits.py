@@ -35,7 +35,7 @@ from sympy_extras.core.coreerrors import PoleError
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.limits import Limit, limit as _limit
-from sympy_extras.core.logic import And, Boolean, BooleanLike, BooleanTrue, and_, not_, or_, true
+from sympy_extras.core.logic import And, Boolean, BooleanLike, BooleanTrue, and_, not_, or_, to_boolean, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, Infinity, Rational, nan, oo, zoo
@@ -605,9 +605,17 @@ def _with(case: Boolean, assumptions: Assumptions) -> list[BooleanLike]:
 
 
 def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumptions: Assumptions = None,
-          domain: Optional[Set] = None) -> Expr:
+          domain: Optional[Set] = None, cases: bool = False) -> Expr:
     """The limit of ``expr`` as ``x`` tends to ``x0`` under assumptions on
     the parameters (the core's ``limit(expr, x, x0, dir)`` otherwise).
+
+    A limit which depends on the sign of a parameter is split by the
+    signs, and a parameter whose value 0 is not covered by the generic
+    value gets a case there (sympy-extras#30). With ``cases=True`` every
+    isolated value of the parameters at which the limit differs from
+    the generic one gets its case, before it
+    (:mod:`sympy_extras.series.limitcases`): ``x/(x - b)`` at ``1`` has
+    the case ``b = 1``.
 
     Examples
     ========
@@ -626,11 +634,33 @@ def limit(expr: ExprLike, x: Symbol, x0: ExprLike, direction: str = '+', assumpt
     exp(a)
     >>> limit(x**a*log(x), x, 0, assumptions=a > 0)
     0
+    >>> b = symbols('b')
+    >>> limit(x/(x - b), x, 1, assumptions=b < 2), limit(x/(x - b), x, 1, assumptions=b < 2, cases=True)
+    (1/(1 - b), Piecewise((oo, Eq(b, 1)), (1/(1 - b), True)))
     """
     expr_ = to_expr(expr)
     x0_ = to_expr(x0)
+    # (the statements listed once: the cases substitute their points in them)
+    items = [to_boolean(a) for a in _with(true, assumptions)][1:] if cases else []
+    if cases:
+        assumptions = items
     facts = _facts(assumptions, Reals if domain is None else domain, expr_.free_symbols | {x})
-    return _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
+    result = _limit_under(expr_, x, x0_, direction, facts, assumptions, depth=0)
+    if not cases:
+        return result
+    from sympy_extras._special_values import point_assumptions
+    from sympy_extras.series.limitcases import limit_cases
+
+    def at(point: dict[Symbol, Expr]) -> Optional[Expr]:
+        under = point_assumptions(point, items)
+        if under is None:
+            return None
+        rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
+        try:
+            return limit(_replaced(expr_, rule), x, _replaced(x0_, rule), direction, under, domain, cases=True)
+        except (NotImplementedError, ValueError, TypeError, PoleError, ZeroDivisionError):
+            return None
+    return limit_cases(result, expr_, x, x0_, at, items)
 
 
 def _continuous(x0: Expr, direction: str) -> Engine:
