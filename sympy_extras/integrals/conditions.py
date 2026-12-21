@@ -545,6 +545,19 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
     """
     if not symbols:
         return {}
+    statements, linked = _related_statements(symbols, assumptions)
+    if linked:
+        # symbols which the statements relate to the wanted ones are
+        # sampled with them, and the statements of other symbols are left
+        # out: a statement with a symbol of no value cannot be evaluated at
+        # the moved point, which was never moved off the boundary of the
+        # region then (the bug: with element(b, Reals) among the
+        # assumptions, the case a >= 1 of Abs(x - a) over (0, 1) was
+        # checked at a = 1 alone, where the value of 0 < a < 1 agrees, and
+        # took it)
+        sampled = sample_values(list(symbols) + linked, statements, rng)
+        return None if sampled is None else {s: sampled[s] for s in symbols}
+    assumptions = statements
     plain = plain_symbols(symbols)
     variables = [plain.get(s, s) for s in symbols]
     facts = Facts(with_symbol_facts(assumptions, symbols, plain), symbols=variables)
@@ -575,6 +588,29 @@ def sample_values(symbols: Sequence[Symbol], assumptions: Assumptions,
             if isinstance(instance, Boolean) and ask(instance) is True:
                 return moved
     return values
+
+
+def _related_statements(symbols: Sequence[Symbol],
+                        assumptions: Assumptions) -> tuple[list[Boolean], list[Symbol]]:
+    """The conjuncts of the assumptions which concern the ``symbols``, or
+    symbols which other conjuncts relate to them, and those other symbols
+    (sorted by name); the conjuncts of unrelated symbols are left out."""
+    conjuncts = [part for statement in _items(assumptions) for part in _conjuncts(statement)]
+    related: set[Symbol] = set(symbols)
+    kept: list[Boolean] = []
+    left = list(conjuncts)
+    changed = True
+    while changed:
+        changed = False
+        for part in list(left):
+            free = part.free_symbols
+            if not free or free & related:
+                kept.append(part)
+                left.remove(part)
+                related |= free
+                changed = True
+    kept.sort(key=conjuncts.index)
+    return kept, sorted(related - set(symbols), key=lambda s: s.name)
 
 
 def _instances(symbols: Sequence[Symbol], assumptions: Assumptions, plain: dict[Symbol, Symbol],

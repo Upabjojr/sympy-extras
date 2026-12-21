@@ -141,3 +141,16 @@ def test_the_generic_branch_of_cases_at_isolated_values() -> None:
     found = _Integrator(None)._quick_antiderivative(sin(b * x)**2, x, S.Zero, pi, 0)
     assert found is not None and found.condition == True
     assert numerically_equal(found.value, pi / 2 - sin(2 * pi * b) / (4 * b))
+
+
+def test_logarithms_with_a_coefficient_in_the_variable_keep_their_sign() -> None:
+    # x*log(x) - x written x*log(Abs(x)) - x is no antiderivative of log(x)
+    # for x < 0: the integral of log(x) over (0, b) was b*log(Abs(b)) - b,
+    # which lacks I*pi*b for b < 0 (and is no value for a complex b)
+    b = Symbol('b')
+    assert real_logarithms(x * log(x) - x, x) == x * log(x) - x
+    assert real_logarithms(log(x - 1) / 2 + x, x) == log(Abs(x - 1)) / 2 + x
+    found = antiderivative_integral(log(x), x, S.Zero, b)
+    assert found is not None and found.value.subs({b: Integer(-2)}) == -2 * log(Integer(-2)) + 2, found
+    found = antiderivative_integral(log(x), x, Integer(-2), S.Zero)
+    assert found is not None and found.value == 2 * log(Integer(2)) - 2 + 2 * I * pi, found

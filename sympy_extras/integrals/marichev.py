@@ -820,9 +820,15 @@ def integrate_product(product: Product, assumptions: Assumptions = None,
         beta = Dummy('beta', positive=True)
         matches: list[Match] = []
         parameter: Optional[Expr] = None
+        # the condition of the kernel with its own parameter: the positive
+        # symbol of the derivative drops it (the bug: (1 - t)**(b - 1)*
+        # log(1 - t) over (0, 1) was -1/b**2 for every b, also for b <= 0,
+        # where the integral diverges)
+        kernel_condition: Boolean = true
         for m in product.matches:
             if m.kernel.name == BETA_LOWER and parameter is None:
                 parameter = m.kernel.parameters[0]
+                kernel_condition = m.quotient(assumptions).condition
                 matches.append(Match(_beta_kernel(beta), m.beta, m.gamma, m.constant, m.cutoff))
             else:
                 matches.append(m)
@@ -835,7 +841,8 @@ def integrate_product(product: Product, assumptions: Assumptions = None,
         value = found.value
         for _ in range(product.one_minus_power):
             value = value.diff(beta)
-        return ConditionalValue(value.subs(beta, parameter), to_boolean(found.condition.subs(beta, parameter)))
+        return ConditionalValue(value.subs(beta, parameter),
+                                and_(to_boolean(found.condition.subs(beta, parameter)), kernel_condition))
     if product.log_power > 0:
         alpha = Dummy('alpha', real=True)
         shifted = Product(product.constant, alpha, 0, product.matches, product.one_minus_power)

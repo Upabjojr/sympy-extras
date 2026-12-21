@@ -192,3 +192,18 @@ def test_the_cases_share_the_time_of_their_last_step() -> None:
     plenty.next_case()
     assert checked_tidy(f, None, S.true, plenty) == 2 * a
     assert settings.timeout is not None
+
+
+def test_the_derivative_in_the_beta_parameter_keeps_its_condition() -> None:
+    # log(1 - t)**m is the m-th derivative of (1 - t)**(c - 1) in c, taken
+    # with a positive symbol for c: the condition c > 0 of the kernel was
+    # dropped, and (1 - t)**(c - 1)*log(1 - t) over (0, 1) was -1/c**2 for
+    # every c, a finite value where the integral diverges (c <= 0)
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.core.logic import false, true
+    from sympy_extras.sets import Reals
+    c, t = Symbol('c'), Symbol('t', positive=True)
+    found = mellin_integrate((1 - t)**(c - 1) * log(1 - t), t, element(c, Reals), 'lower')
+    assert found is not None and found.value == -1 / c**2 and found.condition != true, found
+    assert found.condition.subs({c: Rational(-1, 2)}) == false and found.condition.subs({c: Rational(1, 2)}) == true
+    assert mellin_integrate((1 - t)**(c - 1) * log(1 - t), t, c < 0, 'lower') is None

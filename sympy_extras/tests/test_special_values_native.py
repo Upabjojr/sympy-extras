@@ -397,3 +397,23 @@ def test_undefined_at_an_irrational_point() -> None:
     # had no case
     assert undefined_at(x**2/(n**2 + n - 5), {n: -Rational(1, 2) + sqrt(21)/2})
     assert not undefined_at(x**2/(n**2 + n - 4), {n: -Rational(1, 2) + sqrt(21)/2})
+
+
+def test_a_point_inside_the_region_of_a_condition_on_another_parameter() -> None:
+    # (exp(a*b) - 1)/a for b > 0 and a > -1 is undefined at a = 0 whatever b:
+    # the condition left there, b > 0, is that of the neighbours of the
+    # point, which is no boundary of the region, and gets its case (it was
+    # left to the fallback, and the problem at the point, unevaluated for
+    # some b, was dropped)
+    def at_point(point: Point, assumptions: Assumptions) -> Optional[Expr]:
+        return piecewise((Integer(1), b > 0), (Integral(x, x, Integer(0), b), true))
+
+    from sympy_extras.integrals.integral import Integral
+    generic = (exp(a * b) - 1) / a
+    value = piecewise((generic, (b > 0) & (a > -1)), (Integral(x, x, a, b), true))
+    found = with_special_values(value, [a, b], None, at_point)
+    assert _value_at(found, {a: Integer(0), b: Integer(2)}) == 1, found
+    # a point on the boundary of the region is left to the fallback: a = -1
+    # of the same value for a > -1 has no case
+    boundary = piecewise((exp(b) / (a + 1), (b > 0) & (a > -1)), (Integral(x, x, a, b), true))
+    assert with_special_values(boundary, [a, b], None, at_point) == boundary
