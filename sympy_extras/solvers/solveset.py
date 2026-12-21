@@ -349,7 +349,7 @@ def _complement_of_points(points: list[Expr], removed: list[Expr]) -> Set:
 
 def _with_vanishing_lead(numerator: Expr, x: Symbol, coefficients: dict[int, Expr], generic: Set,
                          lower_solutions: Callable[[Expr, Optional[tuple[Symbol, Expr]]], Optional[Set]],
-                         domain: Set) -> Set:
+                         domain: Set, denominator: Expr = _ONE) -> Set:
     """The solutions ``generic`` of a polynomial equation whose roots were
     found for its degree, under the condition that its leading
     coefficient is not zero, and those of the equation of lower degree
@@ -370,7 +370,7 @@ def _with_vanishing_lead(numerator: Expr, x: Symbol, coefficients: dict[int, Exp
     from .solvers import _coefficients
     degree = max(coefficients)
     lead = coefficients[degree]
-    generic = _with_degenerate_cubic(numerator, x, coefficients, generic, lower_solutions, domain)
+    generic = _with_degenerate_formulas(numerator, x, coefficients, generic, domain, denominator)
     if not lead.free_symbols or lead.is_zero is False:
         return generic
     lower = expand(add(numerator, mul(Integer(-1), lead, pow(x, Integer(degree)))))
@@ -402,67 +402,55 @@ def _with_vanishing_lead(numerator: Expr, x: Symbol, coefficients: dict[int, Exp
     return union(condition_set(x, ne(nonzero, _ZERO), generic), condition_set(x, case, found))
 
 
-def _elements(s: Basic) -> list[Expr]:
-    """The elements of the finite sets inside a set built from them."""
-    from sympy_extras.sets.sets import FiniteSet
-    if isinstance(s, FiniteSet):
-        return [_expr(e) for e in s.args]
-    found: list[Expr] = []
-    for a in s.args:
-        if isinstance(a, Set):
-            found.extend(_elements(a))
-    return found
-
-
-def _with_degenerate_cubic(numerator: Expr, x: Symbol, coefficients: dict[int, Expr], generic: Set,
-                           point_solutions: Callable[[Expr, Optional[tuple[Symbol, Expr]]], Optional[Set]],
-                           domain: Set) -> Set:
-    """The roots of a cubic in one real parameter ``p`` with Cardano's
-    formula, with a case of its own for each value of ``p`` at which the
-    formula is ``0/0``: Cardano's cube root vanishes where the depressed
-    cubic has no term of degree one and the branch of the square root
-    cancels the constant term, so the candidates are the real zeros of
-    ``3*c3*c1 - c2**2`` (the bug: the roots of ``(1 - a)*x**3 + 3*x**2 +
-    3*x - a - 1`` were ``nan`` at ``a = 0``, where the real root is
-    ``2**(1/3) - 1``). The equation at such a point is solved with ``p``
-    substituted (``point_solutions``)."""
-    from sympy_extras.core.add import add
-    from sympy_extras.core.function import expand
-    from sympy_extras.core.mul import mul
-    from sympy_extras.core.numbers import NaN, ComplexInfinity
-    from sympy_extras.core.power import pow
-    from sympy_extras.core.relational import eq, ne
-    from sympy_extras.polys.polyroots import roots
-    if max(coefficients) != 3:
-        return generic
-    parameters = [s for s in numerator.free_symbols if isinstance(s, Symbol) and s != x]
-    if len(parameters) != 1 or parameters[0].is_real is not True and domain is Reals:
-        return generic
-    p = parameters[0]
-    c3, c2, c1 = coefficients[3], coefficients.get(2, _ZERO), coefficients.get(1, _ZERO)
-    depressed = expand(add(mul(Integer(3), c3, c1), mul(Integer(-1), pow(c2, Integer(2)))))
-    if not depressed.has(p):
+def _with_degenerate_formulas(numerator: Expr, x: Symbol, coefficients: dict[int, Expr], generic: Set,
+                              domain: Set, denominator: Expr) -> Set:
+    """The roots of a cubic or a quartic factor with parameters by the
+    formulas of Cardano and Ferrari, with a case of its own for each set
+    of values of the parameters on which the formula may be ``0/0``
+    (:func:`~sympy_extras.polys.polyroots.roots_cases`): the zeros of
+    the coefficient of degree one of the depressed cubic, where
+    Cardano's cube root vanishes for one branch of its square root, and
+    of the depressed quartic, where Ferrari's square root does (the
+    bugs: the roots of ``(1 - a)*x**3 + 3*x**2 + 3*x - a - 1`` were
+    ``nan`` at ``a = 0``, where the real root is ``2**(1/3) - 1``, those
+    of ``x**3 + (2 - a - b)*x + 5 - 3*a + 2*b`` at ``a = 4, b = -2``,
+    those of ``x**4 + 2*a*x - 3`` at ``a = 0``). The solutions of a case
+    are the roots of the formula on its zeros (with the values of a case
+    ``p = v`` substituted), the real ones over the reals, under the
+    condition that they are no pole of ``denominator``."""
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polyroots import roots_cases
+    if max(coefficients) < 3 or not (numerator.free_symbols - {x}):
         return generic
     try:
-        found = attempt(lambda: roots(depressed, p, filter='R'), settings.timeout, native=True)
-    except (ValueError, NotImplementedError, TypeError):
+        cases = attempt(lambda: roots_cases(numerator, x), settings.timeout, native=True)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
         return generic
-    if not isinstance(found, dict):
+    if cases is None or len(cases) == 1:
         return generic
-    cases: list[Set] = []
-    excluded: list[Boolean] = []
-    for v in sorted((r for r in found if isinstance(r, Expr) and not r.free_symbols), key=str):
-        rule: dict[Basic, Basic] = {p: v}
-        if not any(_expr(e._xreplace_evaluated(rule)).has(NaN, ComplexInfinity) for e in _elements(generic)):
-            continue
-        solved = point_solutions(_expr(numerator._xreplace_evaluated({p: v})), (p, v))
-        if solved is None:
-            solved = condition_set(x, eq(_expr(numerator._xreplace_evaluated({p: v})), _ZERO), domain)
-        cases.append(condition_set(x, eq(p, v), solved))
-        excluded.append(ne(p, v))
-    if not cases:
-        return generic
-    return union(*cases, condition_set(x, and_(*excluded), generic))
+    sets: list[Set] = []
+    for case in cases[:-1]:
+        # (the roots of the formulas on the zeros, the point substituted: the equation solved again at a
+        # point which leaves parameters was nan again, the coefficient of its depressed cubic zero but not
+        # written 0, (-3*a - 1)**2 - 9*a**2 - 6*a - 1 for x**3 - (3*a + 1)*x**2 - (3*b + 3)*x - 1 at
+        # b = -a**2 - 2*a/3 - 10/9)
+        values = [r for r in case.roots]
+        solved: Set
+        if domain is Reals:
+            kept = [r for r in values if r.is_real is True]
+            undecided = [r for r in values if r.is_real is None]
+            solved = finite_set(*kept) if kept else EmptySet
+            if undecided:
+                solved = union(solved, intersection(finite_set(*undecided), Reals))
+        else:
+            solved = finite_set(*values)
+        if denominator.has(x):
+            at = denominator if case.point is None else \
+                _expr(denominator._xreplace_evaluated({p: v for p, v in case.point.items()}))
+            solved = condition_set(x, Ne(at, _ZERO), solved)
+        sets.append(condition_set(x, case.condition, solved))
+    sets.append(condition_set(x, cases[-1].condition, generic))
+    return union(*sets)
 
 
 # ---------------------------------------------------------------------------
@@ -501,7 +489,9 @@ def _parametric_real(f: Expr, x: Symbol, op: str, generic: bool = False) -> Opti
             return _solve_real(relation, x) if isinstance(relation, Relational) else None
 
         if generic:
-            return result
+            # (the generic solutions keep the cases of the formulas, which fail where the equation is of the
+            # same degree, not those of a vanishing leading coefficient)
+            return _with_degenerate_formulas(numerator, x, coefficients, result, Reals, denominator)
         return _with_vanishing_lead(numerator, x, coefficients, result, lower_solutions, Reals)
     if any(c.is_real is not True for c in coefficients.values()):
         return None
@@ -1413,8 +1403,11 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
                 return _solve_complex(mul(g, pow(d, Integer(-1))), x)
 
             if generic_only:
-                return generic
-            return _with_vanishing_lead(numerator, x, coefficients, generic, lower_solutions, Complexes)
+                # (the generic solutions keep the cases of the formulas, which fail where the equation is of
+                # the same degree, not those of a vanishing leading coefficient)
+                return _with_degenerate_formulas(numerator, x, coefficients, generic, Complexes, denominator)
+            return _with_vanishing_lead(numerator, x, coefficients, generic, lower_solutions, Complexes,
+                                        denominator)
         return None
     periodic = _periodic(f, x, not generic_only)
     if periodic is not None:
@@ -1473,10 +1466,12 @@ def solveset(relation: Boolean, x: Symbol, domain: Set, *, generic: bool = False
 
     The values of the parameters at which a formula fails get cases of
     their own: a vanishing leading coefficient, a slope ``c`` of
-    ``g(c*x + d) = r`` which vanishes, a degenerate value of Cardano's
-    formula. With ``generic=True`` (keyword) the solutions are the
-    generic ones, as SymPy's are (for callers which make these cases
-    themselves).
+    ``g(c*x + d) = r`` which vanishes, the degenerate values of Cardano's
+    and Ferrari's formulas. With ``generic=True`` (keyword) the solutions
+    are the generic ones, as SymPy's are (for callers which make these
+    cases themselves), but for the cases of the formulas of Cardano and
+    Ferrari, which fail where the equation keeps its degree
+    (:func:`~sympy_extras.polys.polyroots.roots_cases`).
 
     >>> solveset(Eq(a*x**2 + x - 1, 0), x, Complexes)
     Union(ConditionSet(x, Eq(a, 0), {1}), ConditionSet(x, Ne(a, 0), {-sqrt(4*a + 1)/(2*a) - 1/(2*a), sqrt(4*a + 1)/(2*a) - 1/(2*a)}))

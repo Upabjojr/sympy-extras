@@ -571,3 +571,23 @@ def test_radical_inequality_keeps_the_ends_of_its_domain() -> None:
     assert found == union(interval(-oo, low), interval(high, Rational(6, 7)))
     for end in (low, high):
         assert found.contains(end) is true
+
+
+def test_generic_roots_of_cubics_and_quartics_have_the_cases_of_their_formulas() -> None:
+    # the bug: solve(x**3 + (2 - a - b)*x + 5 - 3*a + 2*b, x) was Cardano's roots alone, nan at a = 4,
+    # b = -2 where the equation is x**3 = 11; solve(x**4 + 2*a*x - 3, x) Ferrari's, nan at a = 0
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core import Integer
+    cubic = solve(x**3 + (2 - a - b)*x + 5 - 3*a + 2*b, x)
+    rule: dict[Basic, Basic] = {a: Integer(4), b: Integer(-2)}
+    at_point = cubic._xreplace_evaluated(rule)
+    assert isinstance(at_point, FiniteSet) and len(at_point.args) == 3, at_point
+    for r in at_point.args:
+        z = reliable_complex(as_expr(r), 20)
+        assert z is not None and abs(z**3 - 11) < 1e-9
+    quartic = solve(x**4 + 2*a*x - 3, x)
+    at_zero = quartic._xreplace_evaluated({a: Integer(0)})
+    assert isinstance(at_zero, FiniteSet) and len(at_zero.args) == 4, at_zero
+    for r in at_zero.args:
+        z = reliable_complex(as_expr(r), 20)
+        assert z is not None and abs(z**4 - 3) < 1e-9

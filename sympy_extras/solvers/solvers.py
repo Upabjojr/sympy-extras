@@ -261,9 +261,11 @@ def _polynomial_roots(e: Expr, x: Symbol, degree: int) -> Optional[list[Expr]]:
     """All the roots of a polynomial in ``x`` (without multiplicities), or
     ``None`` when they are not all found."""
     from sympy_extras.polys.polyerrors import BasePolynomialError
-    from sympy_extras.polys.polyroots import ex_roots, roots
+    from sympy_extras.polys.polyroots import ex_roots, generic_roots
     try:
-        found = roots(e, x)
+        # (SymPy's roots, but for a cubic whose depressed coefficient is zero without being written 0, which
+        # Cardano's formula made nan everywhere: (x - a - 1)**3 = 2)
+        found = generic_roots(e, x)
     except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
         found = None
     if isinstance(found, dict):

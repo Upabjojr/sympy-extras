@@ -270,6 +270,15 @@ def _spectral_parts(M: ExprMatrix) -> list[Expr]:
                 power = power*shifted
     if degree(squarefree, x) > 1:
         parts.append(discriminant(squarefree, x))
+    # the zeros of the coefficient of degree one of a depressed cubic or quartic factor, where the formulas of
+    # Cardano and Ferrari may be 0/0 (the bug: the eigenvalues of the companion matrix of x**4 + 2*a*x - 3 were
+    # nan at a = 0, with no case)
+    from sympy_extras.polys.polyerrors import BasePolynomialError
+    from sympy_extras.polys.polyroots import formula_degeneracies
+    try:
+        parts.extend(formula_degeneracies(p, x))
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError):
+        pass
     return parts
 
 

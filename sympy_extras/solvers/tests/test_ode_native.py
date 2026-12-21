@@ -255,3 +255,29 @@ def test_implicit_solutions_are_checked() -> None:
     # the points sampled have y > 0, where the relation is right: unknown
     # without solving
     assert check_ode_solution(y.diff(x) - 1/(2*sqrt(x)), Eq(y**2, x), y, solve_for_func=False) is None
+
+
+def test_characteristic_roots_where_the_formulas_of_cardano_and_ferrari_fail() -> None:
+    # the bug: the general solutions of y'''' + 2*a*y' - 3*y = 0 and y''' + (2 - a - b)*y' + (5 - 3*a + 2*b)*y
+    # = 0, written with Ferrari's and Cardano's roots of their characteristic polynomials, were nan at a = 0
+    # and at a = 4, b = -2 (where those are x**4 - 3 and x**3 - 11), with no case: the zeros of the
+    # coefficients of degree one of the depressed polynomials are cases now, the equation solved there
+    # (and the characteristic polynomial (m - a - 1)**3 - 2, whose Cardano roots were nan for every real a,
+    # the coefficient of its depressed cubic zero but not written 0: SymPy's roots too)
+    from sympy_extras.core.logic import BooleanTrue
+    a, b = Symbol('a'), Symbol('b')
+    shifted = y.diff(x, 3) - (3*a + 3)*y.diff(x, 2) + (3*a**2 + 6*a + 3)*y.diff(x) - (a**3 + 3*a**2 + 3*a + 3)*y
+    for equation, values in [(y.diff(x, 4) + 2*a*y.diff(x) - 3*y, {a: Integer(0)}),
+                             (y.diff(x, 3) + (2 - a - b)*y.diff(x) + (5 - 3*a + 2*b)*y, {a: Integer(4), b: Integer(-2)}),
+                             (shifted, {a: Integer(2)})]:
+        [solution] = solve_ode(equation, y)
+        assert isinstance(solution.rhs, Expr)
+        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+        branch = solution.rhs if not isinstance(solution.rhs, Piecewise) else \
+            next(pair.expr for pair in solution.rhs.args if isinstance(pair.cond._xreplace_evaluated(rule), BooleanTrue))
+        at_point = branch._xreplace_evaluated(rule)
+        assert isinstance(at_point, Expr) and not at_point.has(nan, zoo), at_point
+        specialised = equation._xreplace_evaluated(rule)
+        assert isinstance(specialised, Expr)
+        assert _residual(specialised, y, at_point) == 0
+        assert {str(s) for s in at_point.free_symbols} >= {'C1', 'C2', 'C3'}

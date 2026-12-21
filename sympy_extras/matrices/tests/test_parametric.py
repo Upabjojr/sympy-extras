@@ -171,3 +171,35 @@ def test_other_operations() -> None:
 def test_elimination_pivots() -> None:
     assert elimination_pivots(ExprMatrix.from_rows([[a, 1], [1, a]])) == [a, a**2 - 1]
     assert elimination_pivots(ExprMatrix.from_rows([[1, 2], [3, 4]])) == []
+
+
+def test_eigenvalues_where_the_formulas_of_cardano_and_ferrari_fail() -> None:
+    # the bug: the eigenvalues of the companion matrices of x**4 + 2*a*x - 3 and x**3 + (2 - a - b)*x + 5 - 3*a
+    # + 2*b are Ferrari's and Cardano's roots, nan at a = 0 and at a = 4, b = -2 (where the polynomials are
+    # x**4 - 3 and x**3 - 11): no case was made there; checked against mpmath's roots at the points
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    companions = [(ExprMatrix.from_rows([[0, 0, 0, 3], [1, 0, 0, -2*a], [0, 1, 0, 0], [0, 0, 1, 0]]),
+                   [Integer(3), -2*a, Integer(0), Integer(0)], [{a: Fraction(0)}, {a: Fraction(1)}]),
+                  (ExprMatrix.from_rows([[0, 0, -5 + 3*a - 2*b], [1, 0, a + b - 2], [0, 1, 0]]),
+                   [-5 + 3*a - 2*b, a + b - 2, Integer(0)], [{a: Fraction(4), b: Fraction(-2)}, {a: Fraction(1), b: Fraction(1)}]),
+                  # (x - a - 1)**3 - 2: Cardano's roots were nan for every real a (the coefficient of the
+                  # depressed cubic zero but not written 0), SymPy's roots too
+                  (ExprMatrix.from_rows([[0, 0, a**3 + 3*a**2 + 3*a + 3], [1, 0, -3*a**2 - 6*a - 3], [0, 1, 3*a + 3]]),
+                   [a**3 + 3*a**2 + 3*a + 3, -3*a**2 - 6*a - 3, 3*a + 3], [{a: Fraction(2)}, {a: Fraction(-1, 3)}])]
+    for M, column, points in companions:
+        cases = parametric_cases(M, 'eigenvalues')
+        for values in points:
+            answer = next(found for condition, found in cases if holds(condition, values))
+            coefficients = [1.0] + [-float(fraction(replaced_at_point(c, point(values)))) for c in reversed(column)]
+            mpmath.mp.dps = 30
+            wanted = [complex(z) for z in mpmath.polyroots(coefficients, maxsteps=200, extraprec=200)]
+            got: list[complex] = []
+            for value, m in answer.items():
+                z = reliable_complex(value, 20, point(values))
+                assert z is not None, (M, values, value)
+                got.extend([z] * m)
+            assert len(got) == len(wanted)
+            for z in got:
+                index = min(range(len(wanted)), key=lambda i: abs(wanted[i] - z))
+                assert abs(wanted.pop(index) - z) < 1e-9, (M, values, z)

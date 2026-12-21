@@ -430,3 +430,14 @@ def test_a_condition_on_an_integer_parameter_keeps_the_joint_points() -> None:
     condition = m >= 0
     assert not _inside_region(condition, condition, {a: Integer(-1)})
     assert _inside_region(b > 0, b > 0, {a: Integer(-1)})
+
+
+def test_real_roots_of_a_reducible_polynomial_with_a_casus_irreducibilis_factor() -> None:
+    # the bug: the zeros of (a - 2)*(a**3 - 3*a + 1), not factored, were the point a = 2 alone: the
+    # fallback to the cosines of the casus irreducibilis ran only when no root was a small radical
+    from sympy_extras._special_values import _Deadline, _factor_zeros
+    from sympy_extras.core.function import expand
+    from sympy_extras.functions import cos
+    found = _factor_zeros(expand((a - 2)*(a**3 - 3*a + 1)), [a], _Deadline(None))
+    assert sorted(str(point[a]) for point in found) == sorted(
+        str(v) for v in [Integer(2), -2*cos(pi/9), 2*cos(2*pi/9), 2*cos(4*pi/9)])

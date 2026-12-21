@@ -32,6 +32,17 @@ are still missing, ``CoercionFailed`` as before:
 >>> roots(x**2 - 2*I*x - 1, x), roots(x**3 - I, x)
 ({I: 2}, {-I: 1, -sqrt(3)/2 + I/2: 1, sqrt(3)/2 + I/2: 1})
 
+With parameters, Cardano's and Ferrari's formulas are ``0/0`` on the
+zeros of the coefficient of degree one of the depressed cubic or quartic
+(for one branch of their square roots), where the polynomial itself is
+like any other: ``roots`` keeps SymPy's generic formulas, and
+:func:`roots_cases` gives the roots by cases, with the form of the
+formulas on those zeros (:func:`formula_degeneracies` gives the
+polynomials of the cases):
+
+>>> [str(case.condition) for case in roots_cases(x**4 + 2*a*x - 3, x)]
+['Eq(a, 0)', 'Ne(a, 0)']
+
 Not ported yet: quintics, numerical coefficients (``nroots``), the
 cubic and quartic factors over ``EX`` with coefficients which are not
 algebraic numbers (SymPy's ``simplify`` and ``to_rational_coeffs``), the
@@ -52,8 +63,10 @@ algebraic numbers (SymPy's ``simplify`` and ``to_rational_coeffs``), the
 from __future__ import annotations
 
 import math
+import threading
+from dataclasses import dataclass
 from fractions import Fraction
-from typing import Callable, Optional, Sequence, Union
+from typing import Callable, Final, Optional, Sequence, Union
 
 import mpmath
 
@@ -63,6 +76,7 @@ from sympy_extras.core.exprtools import factor_terms
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand
 from sympy_extras.core.intfunc import integer_nthroot
+from sympy_extras.core.logic import Boolean
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, Integer, Number, Rational, pi
 from sympy_extras.core.power import Pow, pow
@@ -79,7 +93,8 @@ from .polyerrors import CoercionFailed, GeneratorsNeeded, PolynomialError
 from .numberfieldpolys import NumberField
 from .polytools import Poly, cancel, factor
 
-__all__ = ['roots', 'roots_linear', 'roots_quadratic', 'roots_binomial', 'roots_cyclotomic', 'preprocess_roots']
+__all__ = ['roots', 'roots_cases', 'RootsCase', 'generic_roots', 'formula_degeneracies', 'formula_degeneracies_in',
+           'roots_linear', 'roots_quadratic', 'roots_binomial', 'roots_cyclotomic', 'preprocess_roots']
 
 RootFilter = Callable[[Expr], bool]
 
@@ -539,6 +554,71 @@ def _q(n: int, d: int) -> Expr:
     return Rational(n, d) if d != 1 else Integer(n)
 
 
+class _FormulaRecord:
+    """What the formulas of Cardano and Ferrari met during one computation
+    of :func:`roots_cases`: the expressions in the parameters whose zeros
+    make the generic formula fail (``met``, with ``'cubic'`` or
+    ``'quartic'``), and those on whose zeros the formulas are asked for
+    their degenerate form (``forced``)."""
+
+    def __init__(self, forced: frozenset[Expr]) -> None:
+        self.forced: Final[frozenset[Expr]] = forced
+        self.met: list[tuple[Expr, str]] = []
+        # (the generic roots given by the cubic formula for each expression met)
+        self.generic: dict[Expr, list[Expr]] = {}
+        # (inside the resolvent of Euler's method, whose roots are not roots of the polynomial)
+        self.paused = 0
+
+
+class _FormulaRecords(threading.local):
+    """The records of the computations of :func:`roots_cases` under way in
+    a thread, the innermost last."""
+
+    def __init__(self) -> None:
+        self.stack: list[_FormulaRecord] = []
+
+
+_formula_records = _FormulaRecords()
+
+#: the nodes of the generic formulas which vanish on their degenerate
+#: values (Cardano's cube root ``C``, Ferrari's square root
+#: ``sqrt(e + 2*y)``) in the roots computed so far, with the coefficient
+#: whose zeros those values are and the kind of the formula; the oldest
+#: are forgotten past :data:`_MAX_DEGENERATE_NODES`
+_degenerate_nodes: dict[Expr, tuple[Expr, str]] = {}
+_MAX_DEGENERATE_NODES = 4096
+
+
+def _register_degenerate(node: Expr, delta: Expr, kind: str) -> None:
+    if not delta.free_symbols or node in _degenerate_nodes:
+        return
+    if len(_degenerate_nodes) >= _MAX_DEGENERATE_NODES:
+        del _degenerate_nodes[next(iter(_degenerate_nodes))]
+    _degenerate_nodes[node] = (delta, kind)
+
+
+def _degenerate(delta: Expr, kind: str) -> bool:
+    """Whether a formula is asked for its form on the zeros of ``delta``
+    (a coefficient in the parameters at whose zeros its generic form may
+    be ``0/0``); ``delta`` is recorded otherwise. Outside
+    :func:`roots_cases` the generic form is always taken."""
+    if not _formula_records.stack:
+        return False
+    record = _formula_records.stack[-1]
+    if record.paused or not delta.free_symbols:
+        return False
+    if delta in record.forced:
+        return True
+    if cancel(delta) == 0:
+        # zero, but not written 0 (SymPy's formula is nan wherever the square root cancels D1: the roots
+        # of (x - a - 1)**3 - 2 were nan for every real a, the coefficient of x**2 being -3*a - 3 and that of
+        # x 3*a**2 + 6*a + 3, whose p = 3*a**2 + 6*a + 3 - (-3*a - 3)**2/3 is not expanded)
+        return True
+    if all(d != delta for d, _ in record.met):
+        record.met.append((delta, kind))
+    return False
+
+
 # PORTED FROM SYMPY: sympy/polys/polyroots.py:roots_cubic (trig=False)
 def roots_cubic(f: Poly) -> list[Expr]:
     from sympy_extras.functions import root, sqrt
@@ -564,13 +644,24 @@ def roots_cubic(f: Poly) -> list[Expr]:
     coeff = mul(I, sqrt(Integer(3)), _q(1, 2))
     if u1 is None:
         units = [Integer(1), add(_q(-1, 2), coeff), add(_q(-1, 2), mul(Integer(-1), coeff))]
+        if _degenerate(p, 'cubic'):
+            # p = 0: the depressed cubic is t**3 + q, whose roots are the three cube roots of -q (Cardano's
+            # form is 0/0 where its cube root C vanishes, at p = 0 for one branch of its square root: the
+            # roots of x**3 + (2 - a - b)*x + 5 - 3*a + 2*b were nan at a = 4, b = -2, where they are those
+            # of x**3 - 11)
+            t = root(mul(Integer(-1), q), Integer(3))
+            return [add(mul(uk, t), mul(Integer(-1), aon3)) for uk in units]
         bb, cc, dd = a, b, c
         D0 = add(pow(bb, Integer(2)), mul(Integer(-3), cc))
         D1 = add(mul(Integer(2), pow(bb, Integer(3))), mul(Integer(-9), bb, cc), mul(Integer(27), dd))
         C = root(mul(add(D1, sqrt(add(pow(D1, Integer(2)), mul(Integer(-4), pow(D0, Integer(3)))))), _q(1, 2)),
                  Integer(3))
-        return [mul(Integer(-1), add(bb, mul(uk, C), mul(D0, pow(C, Integer(-1)), pow(uk, Integer(-1)))), _q(1, 3))
-                for uk in units]
+        _register_degenerate(C, p, 'cubic')
+        generic = [mul(Integer(-1), add(bb, mul(uk, C), mul(D0, pow(C, Integer(-1)), pow(uk, Integer(-1)))), _q(1, 3))
+                   for uk in units]
+        if _formula_records.stack and p.free_symbols:
+            _formula_records.stack[-1].generic.setdefault(p, []).extend(generic)
+        return generic
     u2 = mul(u1, add(_q(-1, 2), coeff))
     u3 = mul(u1, add(_q(-1, 2), mul(Integer(-1), coeff)))
     minus_aon3 = mul(Integer(-1), aon3)
@@ -631,15 +722,28 @@ def roots_quartic(f: Poly) -> list[Expr]:
     if g.is_zero is True:
         ys = [Integer(0)] + _roots_of_coefficients([Integer(1), Integer(0), e, ff])
         return [add(t, minus_aon4) for t in ys]
-    solutions = _roots_quartic_euler(e, ff, g, aon4)
+    if _formula_records.stack:
+        _formula_records.stack[-1].paused += 1
+    try:
+        solutions = _roots_quartic_euler(e, ff, g, aon4)
+    finally:
+        if _formula_records.stack:
+            _formula_records.stack[-1].paused -= 1
     if solutions:
         return solutions
+    if _degenerate(ff, 'quartic'):
+        # ff = 0: the depressed quartic is biquadratic (Ferrari's form divides 0 by the square root
+        # sqrt(e + 2*y), which vanishes there for one root y of the resolvent: the roots of x**4 + 2*a*x - 3
+        # were nan at a = 0)
+        y1, y2 = [sqrt(t) for t in _roots_of_coefficients([Integer(1), e, g])]
+        return [add(t, minus_aon4) for t in [mul(Integer(-1), y1), mul(Integer(-1), y2), y1, y2]]
     p = add(mul(Integer(-1), pow(e, Integer(2)), _q(1, 12)), mul(Integer(-1), g))
     q = add(mul(Integer(-1), pow(e, Integer(3)), _q(1, 108)), mul(e, g, _q(1, 3)), mul(Integer(-1), pow(ff, Integer(2)), _q(1, 8)))
     TH = _q(1, 3)
 
     def answers(y: Expr) -> list[Expr]:
         w = sqrt(add(e, mul(Integer(2), y)))
+        _register_degenerate(w, ff, 'quartic')
         arg1 = add(mul(Integer(3), e), mul(Integer(2), y))
         arg2 = mul(Integer(2), ff, pow(w, Integer(-1)))
         result: list[Expr] = []
@@ -680,6 +784,273 @@ def roots(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True, quarti
         if isinstance(zero, Expr):
             listed.extend([zero] * result[zero])
     return listed
+
+
+#: the values of some parameters, ``{a: 0}``
+RootsPoint = dict[Symbol, Expr]
+
+
+@dataclass(frozen=True)
+class RootsCase:
+    """A case of :func:`roots_cases`: the roots, with their
+    multiplicities, for the values of the parameters where ``condition``
+    holds, and the values it fixes (``{a: 0}`` for ``Eq(a, 0)``; ``None``
+    for a condition which fixes none, ``Eq(a**2 - 3*b, 0)``, and for the
+    generic case)."""
+    condition: Boolean
+    roots: RootsResult
+    point: Optional[RootsPoint]
+
+
+def _recorded(f: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, quartics: bool,
+              forced: frozenset[Expr]) -> tuple[RootsResult, list[tuple[Expr, str]]]:
+    """The roots of ``f``, the formulas taking their degenerate form on
+    the zeros of ``forced``, and the expressions which they met."""
+    record = _FormulaRecord(forced)
+    _formula_records.stack.append(record)
+    try:
+        result = _roots(f, gens, cubics, quartics, None, None)
+    finally:
+        _formula_records.stack.pop()
+    return result, record.met
+
+
+def _degeneracy_factors(delta: Expr) -> list[Expr]:
+    """The irreducible factors in the parameters of the numerator of
+    ``delta``."""
+    numerator = cancel(delta).as_numer_denom()[0]
+    found: list[Expr] = []
+    for g in Mul.make_args(factor(numerator)):
+        while isinstance(g, Pow) and isinstance(g.exp, Integer) and g.exp.p > 0:
+            g = _as_expr(g.base)
+        if g.could_extract_minus_sign():
+            g = mul(Integer(-1), g)
+        if g.free_symbols and g not in found:
+            found.append(g)
+    return found
+
+
+def generic_roots(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True,
+                  quartics: bool = True) -> RootsResult:
+    """The roots of ``f`` as :func:`roots` gives them, but for a cubic or
+    a quartic factor whose coefficient of degree one, once depressed, is
+    zero without being written ``0``, which takes the form of the
+    formulas for a zero coefficient: SymPy's ``roots`` takes the generic
+    form there, ``0/0`` for every value of the parameters (the roots of
+    ``(x - a - 1)**3 - 2``). The generic case of :func:`roots_cases`.
+
+    >>> from sympy_extras.core import Integer, expand, symbols
+    >>> from sympy_extras.polys.polyroots import generic_roots, roots
+    >>> x, a = symbols('x a')
+    >>> f = expand((x - a - 1)**3 - 2)
+    >>> [r.subs(a, Integer(2)) for r in roots(f, x)][0]
+    nan
+    >>> sorted(str(r.subs(a, Integer(2))) for r in generic_roots(f, x))[0]
+    2**(1/3) + 3
+    """
+    found, _ = _recorded(f, gens, cubics, quartics, frozenset())
+    return found
+
+
+def formula_degeneracies(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True,
+                         quartics: bool = True) -> list[Expr]:
+    """The polynomials in the parameters on whose zeros the formulas of
+    Cardano and Ferrari which :func:`roots` uses for ``f`` take the form
+    ``0/0`` (for one branch of their square roots), where ``f`` itself is
+    a polynomial like any other: the coefficient ``p`` of the depressed
+    cubic ``t**3 + p*t + q``, the coefficient of degree one of the
+    depressed quartic. Their irreducible factors, ``[]`` when the roots
+    need no such formula.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polyroots import formula_degeneracies
+    >>> x, a, b = symbols('x a b')
+    >>> formula_degeneracies(x**3 + (2 - a - b)*x + 5 - 3*a + 2*b, x), formula_degeneracies(x**4 + 2*a*x - 3, x)
+    ([a + b - 2], [a])
+    """
+    _, met = _recorded(f, gens, cubics, quartics, frozenset())
+    found: list[Expr] = []
+    for delta, _kind in met:
+        for g in _degeneracy_factors(delta):
+            if g not in found:
+                found.append(g)
+    return found
+
+
+def formula_degeneracies_in(e: Basic) -> list[tuple[Expr, str]]:
+    """The polynomials in the parameters on whose zeros the roots by the
+    formulas of Cardano and Ferrari which occur in ``e`` (computed by
+    :func:`roots` in this session: their cube or square root which may
+    vanish is recognised) may be ``0/0``, as :func:`formula_degeneracies`
+    gives them, each with ``'cubic'`` or ``'quartic'``: on the zeros of a
+    cubic's the formula is ``nan`` wherever it fails at a value of all the
+    parameters, on those of a quartic's it may give finite wrong values
+    (its ``0/0`` hidden in radicals which are not simplified). The
+    callers which give the isolated values of the parameters their cases
+    (:mod:`sympy_extras._special_values`) take them as candidates.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polyroots import formula_degeneracies_in, roots
+    >>> x, a = symbols('x a')
+    >>> formula_degeneracies_in(list(roots(x**4 + 2*a*x - 3, x))[0])
+    [(a, 'quartic')]
+    """
+    from sympy_extras.core.basic import preorder_traversal
+    found: list[tuple[Expr, str]] = []
+    if not _degenerate_nodes:
+        return found
+    for node in preorder_traversal(e):
+        if not isinstance(node, Pow):
+            continue
+        entry = _degenerate_nodes.get(node)
+        if entry is None:
+            continue
+        delta, kind = entry
+        for g in _degeneracy_factors(delta):
+            if (g, kind) not in found:
+                found.append((g, kind))
+    return found
+
+
+class _Locus:
+    """One irreducible factor of a degenerate coefficient ``delta``: the
+    condition that it vanishes, its negation, and the values of the
+    parameters which the condition fixes."""
+
+    def __init__(self, delta: Expr, kind: str, condition: Boolean, excluded: Boolean,
+                 point: Optional[RootsPoint]) -> None:
+        self.delta: Final = delta
+        self.kind: Final = kind
+        self.condition: Final = condition
+        self.excluded: Final = excluded
+        self.point: Final = point
+
+
+def _loci(delta: Expr, kind: str) -> list[_Locus]:
+    """The zeros of ``delta`` factor by factor: ``p = v`` for a factor
+    linear in a parameter ``p`` with a numerical coefficient, the roots of
+    a factor of degree two in its only parameter, ``Eq(g, 0)`` for another
+    factor ``g``."""
+    from sympy_extras.core.logic import BooleanFalse
+    from sympy_extras.core.relational import eq, ne
+    found: list[_Locus] = []
+    for g in _degeneracy_factors(delta):
+        parameters = sorted((s for s in g.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name)
+        points: list[RootsPoint] = []
+        for p in parameters:
+            try:
+                P = Poly(g, p)
+            except (PolynomialError, CoercionFailed):
+                continue
+            coefficients = P.all_coeffs()
+            if P.degree() == 1 and not coefficients[0].free_symbols:
+                points = [{p: cancel(mul(Integer(-1), coefficients[1], pow(coefficients[0], Integer(-1))))}]
+                break
+            if P.degree() == 2 and len(parameters) == 1:
+                listed = _roots(P, (), True, True, None, None)
+                if sum(listed.values()) == 2:
+                    points = [{p: r} for r in listed]
+        if not points:
+            found.append(_Locus(delta, kind, eq(g, Integer(0)), ne(g, Integer(0)), None))
+            continue
+        for point in points:
+            ((p, v),) = point.items()
+            condition = eq(p, v)
+            if not isinstance(condition, BooleanFalse):
+                found.append(_Locus(delta, kind, condition, ne(p, v), point))
+    return found
+
+
+def _at_point(result: RootsResult, point: RootsPoint) -> RootsResult:
+    at: RootsResult = {}
+    for r, m in result.items():
+        v = _as_expr(r._xreplace_evaluated(dict(point.items())))
+        at[v] = at.get(v, 0) + m
+    return at
+
+
+def _fails_at(result: Sequence[Expr], point: RootsPoint) -> bool:
+    """Whether the generic roots ``result`` of a cubic are ``nan`` or
+    infinite at a rational point which fixes all their parameters;
+    ``True`` when this is not sure (a point which leaves parameters, an
+    irrational value: the nan of Cardano's ``0/0`` shows only where its
+    square root is evaluated)."""
+    from sympy_extras.core.numbers import ComplexInfinity, NaN
+    if not result or not all(isinstance(v, Rational) for v in point.values()):
+        return True
+    at = [_as_expr(r._xreplace_evaluated(dict(point.items()))) for r in result]
+    if any(r.free_symbols for r in at):
+        return True
+    return any(r.has(NaN, ComplexInfinity) for r in at)
+
+
+#: the most combinations of degenerate loci of several factors which get a case
+_MAX_COMBINED = 15
+
+
+def roots_cases(f: Union[Poly, ExprLike], *gens: ExprLike, cubics: bool = True,
+                quartics: bool = True) -> list[RootsCase]:
+    """The roots of ``f`` (as :func:`roots`) by cases of the parameters,
+    where the formulas of Cardano and Ferrari fail at values of the
+    parameters at which ``f`` is a polynomial like any other
+    (:func:`formula_degeneracies`): on the zeros of the coefficient ``p``
+    of the depressed cubic ``t**3 + p*t + q`` Cardano's cube root may
+    vanish (``0/0``), and the roots are the cube roots of ``-q``; on those
+    of the coefficient of degree one of the depressed quartic, Ferrari's
+    square root may vanish, and the quartic is biquadratic. Each case
+    (:class:`RootsCase`) holds on the whole of its condition, ``Eq(a,
+    v)`` for a factor linear in a parameter, ``Eq(g, 0)`` for another
+    factor ``g``; the cases with more equations come first, and the
+    generic one, which is :func:`roots` under the inequations of all the
+    others, last. A value of all the parameters at which the generic form
+    is not ``0/0`` (a cubic whose cube root is not zero there) gets no
+    case. One case, the generic one with the condition ``True``, when no
+    formula can fail.
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.polys.polyroots import roots_cases
+    >>> x, a = symbols('x a')
+    >>> for case in roots_cases(x**4 + 2*a*x - 3, x)[:1]:
+    ...     print(case.condition, case.roots)
+    Eq(a, 0) {-3**(1/4): 1, -3**(1/4)*I: 1, 3**(1/4): 1, 3**(1/4)*I: 1}
+    >>> case = roots_cases(x**3 - 3*a*x + 1, x)[0]
+    >>> case.condition, len(case.roots)
+    (True, 3)
+    """
+    from sympy_extras.core.logic import and_, true
+    record = _FormulaRecord(frozenset())
+    _formula_records.stack.append(record)
+    try:
+        generic = _roots(f, gens, cubics, quartics, None, None)
+    finally:
+        _formula_records.stack.pop()
+    if not record.met:
+        return [RootsCase(true, generic, None)]
+    groups: list[list[_Locus]] = []
+    for delta, kind in record.met:
+        formula = record.generic.get(delta, [])
+        kept = [locus for locus in _loci(delta, kind)
+                if not (kind == 'cubic' and locus.point is not None and not _fails_at(formula, locus.point))]
+        if kept:
+            groups.append(kept)
+    combinations: list[list[_Locus]] = [[]]
+    for group in groups:
+        combinations = combinations + [c + [locus] for c in combinations for locus in group]
+    chosen = [c for c in combinations if c]
+    if len(chosen) > _MAX_COMBINED:
+        chosen = [[locus] for group in groups for locus in group]
+    chosen.sort(key=lambda c: -len(c))
+    cases: list[RootsCase] = []
+    for combination in chosen:
+        forced = frozenset(locus.delta for locus in combination)
+        found, _ = _recorded(f, gens, cubics, quartics, forced)
+        point = combination[0].point if len(combination) == 1 else None
+        if point is not None:
+            found = _at_point(found, point)
+        cases.append(RootsCase(and_(*[locus.condition for locus in combination]), found, point))
+    excluded = and_(*[locus.excluded for group in groups for locus in group])
+    cases.append(RootsCase(excluded, generic, None))
+    return cases
 
 
 def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, quartics: bool,

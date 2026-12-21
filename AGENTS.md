@@ -724,7 +724,8 @@ sympy_extras/
                              case by the trace, doit, diff, numerical values; native), PORTED FROM SYMPY
         complexrootof.py     ComplexRootOf (node, SymPy's CRootOf), rootof, all_roots, real_roots, algebraic_number: complex
                              algebraic numbers in SymPy's order of the roots (native), PORTED FROM SYMPY
-        polyroots.py         roots: linear, quadratic, binomial, cyclotomic, cubic, quartic, decomposition, factoring (ported from SymPy; no EX/simplify)
+        polyroots.py         roots: linear, quadratic, binomial, cyclotomic, cubic, quartic, decomposition, factoring (ported from SymPy; no EX/simplify);
+                             roots_cases, generic_roots, formula_degeneracies: the cases where Cardano's and Ferrari's formulas are 0/0 (original)
         roots.py             radical_form, in_radicals: SymPy's CRootOf (wrapped foreign nodes) in radicals (native; the components over EX by polyroots.ex_roots)
         roots_sympy.py       the SymPy face of roots
         subresultants.py     dup_psc (over a Domain[T], towers for several variables), psc (on rings.PolyRing): principal

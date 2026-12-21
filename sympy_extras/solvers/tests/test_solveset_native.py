@@ -289,6 +289,42 @@ def test_cardano_formula_at_its_degenerate_values() -> None:
         assert any(abs(z - (2**(1/3) - 1)) < 1e-12 for z in members)
 
 
+def test_cardano_and_ferrari_formulas_at_their_degenerate_values() -> None:
+    # the bug: the roots of x**3 + (2 - a - b)*x + 5 - 3*a + 2*b were nan at a = 4, b = -2 (two parameters:
+    # only one was looked into), where the equation is x**3 - 11 = 0, those of x**4 + 2*a*x - 3 by Ferrari's
+    # formula at a = 0 and those of x**4 + (2*a + 5*b - 1)*x - 1 where 2*a + 5*b = 1; the generic solutions
+    # (generic=True, those of solve without cases) too
+    import mpmath
+    from sympy_extras.core import Integer
+    u, v = Symbol('u', real=True), Symbol('v', real=True)
+    # (and at a point of a case which leaves a parameter, where the equation solved again had the
+    # coefficient of its depressed cubic zero but not written 0, nan again: x**3 - (3*a + 1)*x**2 - (3*b +
+    # 3)*x - 1 at a = -7, b = -409/9; and (x - a - 1)**3 = 2 was nan for every real a, SymPy's too)
+    from sympy_extras.core import expand
+    examples: list[tuple[Expr, dict[Basic, Basic]]] = [
+        (x**3 + (2 - u - v)*x + 5 - 3*u + 2*v, {u: Integer(4), v: Integer(-2)}),
+        (x**4 + 2*u*x - 3, {u: Integer(0)}),
+        (x**4 + (2*u + 5*v - 1)*x - 1, {u: Integer(3), v: Integer(-1)}),
+        (x**3 - (3*u + 1)*x**2 - (3*v + 3)*x - 1, {u: Integer(-7), v: Rational(-409, 9)}),
+        (expand((x - u - 1)**3 - 2), {u: Integer(2)})]
+    for f, point in examples:
+        at_point = as_expr(f._xreplace_evaluated(point))
+        coefficients = [float(at_point.coeff(x, k)) for k in range(4, -1, -1)]
+        while coefficients and coefficients[0] == 0:
+            coefficients.pop(0)
+        wanted = [complex(z) for z in mpmath.polyroots(coefficients, maxsteps=200, extraprec=200)]
+        for domain in (Complexes, Reals):
+            expected = sorted((z for z in wanted if domain == Complexes or abs(z.imag) < 1e-12),
+                              key=lambda z: (round(z.real, 9), round(z.imag, 9)))
+            for generic in (False, True):
+                found = solveset(Eq(f, 0), x, domain, generic=generic)
+                replaced = found._xreplace_evaluated(point)
+                assert isinstance(replaced, Basic)
+                members = sorted(_numeric_members(replaced), key=lambda z: (round(z.real, 9), round(z.imag, 9)))
+                assert len(members) == len(expected), (f, domain, generic, replaced)
+                assert all(abs(p - q) < 1e-9 for p, q in zip(members, expected)), (f, domain, members, expected)
+
+
 def test_radical_equation_which_holds_on_an_interval_at_a_parameter_value() -> None:
     # the bug: sqrt(x**2 + a) - x = 0 had no solution (the elimination of the
     # root left a, free of x, which was taken for a nonzero constant), and at

@@ -931,6 +931,39 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- **Cardano's and Ferrari's roots with parameters get the cases where
+  they fail**: on the zeros of the coefficient of degree one of the
+  depressed cubic Cardano's cube root may vanish (`0/0`), on those of the
+  depressed quartic Ferrari's square root may, although the polynomial is
+  like any other there. The roots of `x**3 + (2 - a - b)*x + 5 - 3*a +
+  2*b` were `nan` at `a = 4, b = -2` (where it is `x**3 - 11`), those of
+  `x**4 + 2*a*x - 3` at `a = 0`, those of `x**4 + (2*a + 5*b - 1)*x - 1`
+  where `2*a + 5*b = 1` (and finite but wrong at some points of such a
+  locus). `polys.polyroots.roots_cases` gives the roots by cases
+  (`RootsCase(condition, roots, point)`: `Eq(a, 0)` with the roots of
+  `x**4 - 3`, the generic case last, each case holding on the whole of
+  its condition), `formula_degeneracies` the polynomials of those loci
+  and `formula_degeneracies_in` those of the formula roots in an
+  expression; `roots` itself is unchanged (SymPy's).
+  They are used by the native `solveset` (in place of the case of one real
+  parameter of the cubic only, also with `generic=True`), and so by
+  `solve` without `cases`, whose generic solutions are now a union of
+  `ConditionSet`s (`ConditionSet(x, Eq(a, 2 - b), {(1 - 5*b)**(1/3),
+  ...})` before `ConditionSet(x, Ne(a, 2 - b), {Cardano's roots})`); by
+  `matrices.parametric.parametric_cases` for `'eigenvalues'` and
+  `'eigenvectors'` (the companion matrix of `x**4 + 2*a*x - 3` has the
+  case `a = 0`); and by the cases of the isolated values of the
+  parameters (`_special_values.with_special_values`), so that
+  `solve_ode` of `y(x).diff(x, 4) + 2*a*y(x).diff(x) - 3*y(x)` has the
+  case `a = 0`. `polys.polyroots.generic_roots` is `roots` but for a
+  cubic whose depressed coefficient is zero without being written `0`:
+  SymPy's formula is `nan` for every value of the parameters there (the
+  roots of `(x - a - 1)**3 - 2`, and the equation solved again at a point
+  of a case which leaves a parameter); the native `solveset`, the
+  eigenvalues of `matrices.eigen` and the characteristic roots of
+  `solvers.dsolve` use it. The real roots of a reducible polynomial in
+  one parameter with a casus irreducibilis factor were not all candidates
+  of those cases (`(a - 2)*(a**3 - 3*a + 1)` gave `a = 2` only).
 - Simplification and rewrites no longer change the value of an
   expression (a random audit of the simplification routines and the
   rewrites between function families against mpmath): `sqrtdenest`

@@ -122,7 +122,7 @@ from sympy_extras.polys.domains.domain import Domain
 from sympy_extras.polys.domains.quotientfield import QuotientField
 from sympy_extras.polys.domains.sparsefractionfield import SparseFracElement, SparseFractionField
 from sympy_extras.polys.complexrootof import all_roots
-from sympy_extras.polys.polyroots import roots
+from sympy_extras.polys.polyroots import generic_roots
 from sympy_extras.polys.domains.gaussiandomains import QQ_I
 from sympy_extras.polys.gaussianfactor import gaussian_ext_factor
 from sympy_extras._timeout import attempt
@@ -182,7 +182,9 @@ def _roots_in_radicals(factor: Expr, x: Symbol) -> Optional[list[Expr]]:
         root = sqrt(expand(b*b - 4*a*c))
         return sorted([(-b - root)/(2*a), (-b + root)/(2*a)], key=default_sort_key)
     try:
-        found = roots(factor, x)
+        # (roots, but for a cubic whose depressed coefficient is zero without being written 0, which
+        # Cardano's formula made nan for every value of the parameters)
+        found = generic_roots(factor, x)
     except (PolynomialError, CoercionFailed):
         return None
     if not isinstance(found, dict) or sum(found.values()) != len(coefficients) - 1:

@@ -250,11 +250,13 @@ def _cleared_polynomial(e: Expr, m: Symbol) -> Expr:
 def _characteristic_roots(p: list[Expr]) -> Optional[list[tuple[Expr, int]]]:
     """The roots of ``sum p_i m**i`` with their multiplicities, ``None``
     when they are not all found in radicals."""
-    from sympy_extras.polys.polyroots import roots
+    from sympy_extras.polys.polyroots import generic_roots
     m = Dummy('m')
     polynomial = _sum([mul(c, m**i) for i, c in enumerate(p)])
     try:
-        found = roots(polynomial, m)
+        # (roots, but for a cubic whose depressed coefficient is zero without being written 0, which
+        # Cardano's formula made nan for every value of the parameters)
+        found = generic_roots(polynomial, m)
     except _FAILURES:
         return None
     if not isinstance(found, dict):
@@ -351,9 +353,9 @@ def linear_basis(coefficients: Sequence[Expr], x: Symbol, general: bool = True) 
             for j in range(i):
                 falling = falling*(m - j)
             indicial = indicial + c*falling
-        from sympy_extras.polys.polyroots import roots
+        from sympy_extras.polys.polyroots import generic_roots
         try:
-            found = roots(_cleared_polynomial(indicial, m), m)
+            found = generic_roots(_cleared_polynomial(indicial, m), m)
         except _FAILURES:
             found = {}
         if isinstance(found, dict):

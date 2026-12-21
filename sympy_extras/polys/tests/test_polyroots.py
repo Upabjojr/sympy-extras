@@ -5,11 +5,14 @@ included)."""
 from __future__ import annotations
 
 import random
-from typing import Callable
+from typing import Callable, Mapping
 
 import pytest
 import sympy
 
+from sympy_extras.core.basic import Basic
+from sympy_extras.core.expr import Expr
+from sympy_extras.core.symbol import Symbol
 from sympy_extras.interop import to_sympy
 from sympy_extras.interop import expr_from_sympy
 from sympy_extras.polys.polyroots import roots
@@ -169,3 +172,94 @@ def test_filters_and_predicates_apply_to_the_root_zero() -> None:
     assert roots(x**3 + x, x, filter='I') == {I: 1, -I: 1}
     assert roots(x**3 - x, x, predicate=lambda r: r.is_positive is True) == {Integer(1): 1}
     assert roots(x**3 - x, x, filter='Z') == {Integer(1): 1, Integer(-1): 1, Integer(0): 1}
+
+
+def _cases_hold_at(f: Expr, point: Mapping[Symbol, Expr]) -> None:
+    """The case of ``roots_cases(f)`` which holds first at ``point`` gives
+    the roots of ``f`` there, with their multiplicities, checked against
+    mpmath's roots of the polynomial at the point."""
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.logic import BooleanFalse, BooleanTrue
+    from sympy_extras.polys.polyroots import roots_cases
+    from sympy_extras.polys.polytools import Poly
+    x = Symbol('x')
+    rule: dict[Basic, Basic] = {s: v for s, v in point.items()}
+    specialised = f._xreplace_evaluated(rule)
+    assert isinstance(specialised, Expr)
+    coefficients = [reliable_complex(c, 30) for c in Poly(specialised, x).all_coeffs()]
+    mpmath.mp.dps = 30
+    wanted = [complex(z) for z in mpmath.polyroots([c for c in coefficients if c is not None], maxsteps=200,
+                                                     extraprec=200)]
+    for case in roots_cases(f, x):
+        condition = case.condition._xreplace_evaluated(rule)
+        if isinstance(condition, BooleanFalse):
+            continue
+        assert isinstance(condition, BooleanTrue), (case.condition, point)
+        got: list[complex] = []
+        for r, m in case.roots.items():
+            z = reliable_complex(r, 20, point)
+            assert z is not None, (f, point, case.condition, r)
+            got.extend([z] * m)
+        assert len(got) == len(wanted), (f, point, got, wanted)
+        for z in got:
+            index = min(range(len(wanted)), key=lambda i: abs(wanted[i] - z))
+            assert abs(wanted.pop(index) - z) < 1e-8, (f, point, case.condition, z)
+        return
+    raise AssertionError('no case holds at %s' % (point,))
+
+
+def test_roots_cases_at_the_degenerate_values_of_the_formulas() -> None:
+    # the bug: the roots of x**3 + (2 - a - b)*x + 5 - 3*a + 2*b by Cardano's formula are nan at a = 4,
+    # b = -2, where the polynomial is x**3 - 11 (the coefficient p of the depressed cubic and Cardano's cube
+    # root vanish), those of x**4 + 2*a*x - 3 by Ferrari's at a = 0 and those of x**4 + (2*a + 5*b - 1)*x - 1
+    # where 2*a + 5*b = 1 (the square root of the resolvent's root vanishes, and the coefficient of degree
+    # one with it): roots_cases gives them cases of their own; roots itself is SymPy's, unchanged
+    from sympy_extras.core import Integer, Rational, expand
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.polys.polyroots import formula_degeneracies, roots_cases
+    x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+    cubic = x**3 + (2 - a - b)*x + 5 - 3*a + 2*b
+    quartic = x**4 + 2*a*x - 3
+    second = x**4 + (2*a + 5*b - 1)*x - 1
+    generic = roots(cubic, x)
+    assert isinstance(generic, dict)
+    assert any(r._xreplace_evaluated({a: Integer(4), b: Integer(-2)}).has(nan) for r in generic)
+    [degenerate] = formula_degeneracies(cubic, x)
+    assert expand(degenerate**2 - (a + b - 2)**2) == 0
+    assert formula_degeneracies(quartic, x) == [a]
+    points: list[dict[Symbol, Expr]] = [{a: Integer(4), b: Integer(-2)}, {a: Integer(0), b: Rational(1, 5)},
+                                         {a: Integer(1), b: Integer(3)}, {a: Rational(9, 5), b: Rational(1, 5)}]
+    for point in points:
+        _cases_hold_at(cubic, point)
+    for value in [Integer(0), Integer(1), Rational(-3, 2)]:
+        _cases_hold_at(quartic, {a: value})
+    for values in [{a: Integer(3), b: Integer(-1)}, {a: Integer(-2), b: Integer(1)}, {a: Integer(1), b: Integer(1)}]:
+        _cases_hold_at(second, values)
+    # the generic case comes last, under the inequations of the others
+    cases = roots_cases(quartic, x)
+    assert [str(case.condition) for case in cases] == ['Eq(a, 0)', 'Ne(a, 0)'] and cases[0].point == {a: 0}
+    # a cubic whose cube root does not vanish at the zero of p gets no case there
+    assert len(roots_cases(x**3 - 3*a*x + 1, x)) == 1
+    # two cubic factors: both degenerate together too (x**3 - 1 and x**3 - 2 at a = b = 0)
+    both = (x**3 + a*x + a - 1)*(x**3 + b*x + b - 2)
+    assert [str(case.condition) for case in roots_cases(both.expand(), x)][0] == 'Eq(a, 0) & Eq(b, 0)'
+    for together in [{a: Integer(0), b: Integer(0)}, {a: Integer(0), b: Integer(1)}, {a: Integer(2), b: Integer(0)},
+                     {a: Integer(1), b: Integer(1)}]:
+        _cases_hold_at(both.expand(), together)
+
+
+def test_generic_roots_of_a_cubic_whose_depressed_coefficient_is_zero_unwritten() -> None:
+    # the bug (SymPy's too): roots((x - a - 1)**3 - 2) by Cardano's formula are nan for every real a: the
+    # coefficient p = 3*a**2 + 6*a + 3 - (-3*a - 3)**2/3 of the depressed cubic is zero but not written 0, and
+    # the square root cancels D1 = -54; generic_roots (the generic case of roots_cases) takes the form of
+    # p = 0, roots is SymPy's (unchanged)
+    from sympy_extras.core import Integer, Rational, expand
+    from sympy_extras.polys.polyroots import generic_roots, roots_cases
+    x, a = Symbol('x'), Symbol('a')
+    f = expand((x - a - 1)**3 - 2)
+    for value in [Integer(2), Rational(-1, 3)]:
+        _cases_hold_at(f, {a: value})
+        found = generic_roots(f, x)
+        assert sum(found.values()) == 3
+    assert len(roots_cases(f, x)) == 1

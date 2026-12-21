@@ -158,7 +158,7 @@ from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma
 from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
-from sympy_extras.polys.polyroots import roots
+from sympy_extras.polys.polyroots import formula_degeneracies_in, roots
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.sets.fancysets import ImageSet, Integers
 from sympy_extras.sets.sets import FiniteSet, Reals, Set, Union
@@ -751,6 +751,11 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             # the real roots which are no small radicals (those of a**3 - 3*a + 1 are complex radicals,
             # casus irreducibilis: the integral of exp((a**3 - 3*a + 1)*x) over (0, 1) had no case)
             listed = [{p: r} for r in _algebraic_real_roots(coefficients, p)]
+        elif len(listed) < len(found) and degree > _MAX_RADICAL_DEGREE:
+            # some roots small, the others not: a reducible polynomial (its factorisation not reached in
+            # time, or not asked for), each irreducible factor by itself (the bug: those of (a - 2)*(a**3 -
+            # 3*a + 1) were the point a = 2 alone, its casus irreducibilis factor gave none)
+            listed = _real_roots_by_factors(g, p, deadline)
         return listed
     for p in symbols:
         seconds = deadline.left(_CANDIDATE_SECONDS)
@@ -766,6 +771,34 @@ def _factor_zeros(g: Expr, symbols: list[Symbol], deadline: _Deadline,
             if inside:
                 return [{p: v} for v in inside]
     return []
+
+
+def _real_roots_by_factors(g: Expr, p: Symbol, deadline: _Deadline) -> list[Point]:
+    """The real roots of a polynomial ``g`` in one parameter ``p``, as
+    points, factor by factor: the small radicals of :func:`_real_roots`
+    when all those of the factor are, otherwise those of
+    :func:`_algebraic_real_roots`."""
+    from sympy_extras.polys.polytools import factor_list
+    seconds = deadline.left(_CANDIDATE_SECONDS)
+    if seconds is not None and seconds <= 0:
+        return []
+    factored = attempt(lambda: factor_list(g), seconds, native=True)
+    if factored is None:
+        return []
+    listed: list[Point] = []
+    for h, _ in factored[1]:
+        coefficients = _coefficients(h, p)
+        if coefficients is None:
+            continue
+        degree = max(coefficients, default=0)
+        found = _real_roots(h, p)
+        small = [r for r in found
+                 if degree <= _MAX_RADICAL_DEGREE or r.is_rational or _operations(r) <= _MAX_RADICAL_OPS]
+        values = small if len(small) == len(found) else _algebraic_real_roots(coefficients, p)
+        for v in values:
+            if {p: v} not in listed:
+                listed.append({p: v})
+    return listed
 
 
 def _split_quadratic(polynomials: Sequence[tuple[Symbol, dict[int, Expr]]], deadline: _Deadline) -> list[Point]:
@@ -1542,6 +1575,13 @@ def _pruned_branches(branches: Sequence[tuple[Expr, Boolean]],
     return kept
 
 
+def _fixes_all(e: Expr, point: Point, parameters: Sequence[Symbol]) -> bool:
+    """Whether ``point`` gives rational values to all the parameters of
+    ``e``."""
+    return all(isinstance(v, Rational) for v in point.values()) and \
+        not (_symbols(e) & set(parameters)) - set(point)
+
+
 def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
                         compute: Compute, defined: Optional[Callable[[Point], bool]] = None,
                         sympy_style: bool = False, budget: Optional[float] = None,
@@ -1629,6 +1669,17 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
                 points.append(point)
         if condition_points:
             for point in _points_of(_condition_parts(holds, set(parameters)), parameters, assumptions, deadline):
+                if point not in points:
+                    points.append(point)
+        # the zeros of the coefficients on which the roots by the formulas of Cardano and Ferrari in the branch
+        # may be 0/0 (the bug: the general solution of y(4) + 2*a*y(1) - 3*y = 0 by the Ferrari roots of its
+        # characteristic polynomial was nan at a = 0, with no case); kept as degenerate points (the problem
+        # is solved there) unless the nan of the branch shows at the point: a rational point of a cubic which
+        # fixes all the parameters
+        for g, kind in formula_degeneracies_in(e):
+            for point in _points_of([g], parameters, assumptions, deadline):
+                if kind == 'quartic' or not _fixes_all(e, point, parameters):
+                    degenerate_at.append((point, index))
                 if point not in points:
                     points.append(point)
         seconds = deadline.left(_CANDIDATE_SECONDS)
