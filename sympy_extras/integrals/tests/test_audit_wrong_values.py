@@ -142,3 +142,171 @@ def test_antiderivative_where_a_radical_base_vanishes_on_an_interval() -> None:
             slope = _slope(F, at)
             value = float(expected(float(at)))
             assert abs(slope - value) < 1e-12, (f, F, at, slope)
+
+
+def test_assumption_on_a_symbol_outside_the_integral() -> None:
+    # with element(b, Reals) among the assumptions, b in neither the
+    # integrand nor the ends, the samples of the case a >= 1 of
+    # Abs(x - a) over (0, 1) never left the boundary a = 1, where the value
+    # a**2 - a + 1/2 of 0 < a < 1 agrees with the integral, and the case
+    # took it: 5/2 at a = 2, where the integral is 3/2 (and 2*sqrt(2) + 2*I
+    # for 1/sqrt(Abs(x - a)))
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import Abs
+    from sympy_extras.sets import Reals
+    p, q = Symbol('p'), Symbol('q')
+    statements = element(p, Reals) & element(q, Reals)
+    cases: list[tuple[Expr, Callable[[mpmath.mpf, mpmath.mpf], mpmath.mpf]]] = [
+        (Abs(x - p), lambda t, s: abs(t - s)),
+        (1 / sqrt(Abs(x - p)), lambda t, s: 1 / mpmath.sqrt(abs(t - s)))]
+    for f, g in cases:
+        value = definite_integral(f, (x, 0, 1), statements)
+        for at in (Rational(-3, 2), Rational(1, 3), Integer(2), Rational(7, 2)):
+            found = value.subs({p: at})
+            assert not found.has(Integral, nan, zoo, oo), (f, value, at)
+            number = numeric_value(found, 80)
+            assert number is not None, (f, value, at)
+            with mpmath.workdps(30):
+                s = mpmath.mpf(at.p) / at.q
+                expected = mpmath.quad(lambda t: g(t, s), [0, s, 1] if 0 < s < 1 else [0, 1])
+            assert abs(complex(number) - complex(expected)) < 1e-12, (f, value, at, number, expected)
+
+
+def test_isolated_value_inside_the_region_of_a_condition_on_another_parameter() -> None:
+    # the value of sin(x)*x**(a - 1)*exp(-b*x) over (0, oo) for b > 0 and
+    # a > -1 has gamma(a), and was nan at a = 0: the point, whose
+    # condition b > 0 is left on the other parameter, was taken for a point
+    # of the boundary of the region, and its integral, atan(1/b) for b > 0,
+    # was not looked for (and when it was, the limit of the generic value
+    # there took the budget of the case); likewise b = 0 of
+    # x**(a - 1)*exp(-x)*cos(b*x), gamma(a) for a > 0
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import atan, gamma
+    from sympy_extras.sets import Reals
+    from sympy_extras.settings import configure
+    p, q = Symbol('p'), Symbol('q')
+    statements = element(p, Reals) & element(q, Reals)
+    # (the case at a = 0 takes most of the budget of the cases at the
+    # default time limit)
+    with configure(timeout=120):
+        value = definite_integral(sin(x) * x**(p - 1) * exp(-q * x), (x, 0, oo), statements)
+    for at, expected in ((Rational(1, 2), atan(2)), (Integer(3), atan(Rational(1, 3)))):
+        found = value.subs({p: Integer(0), q: at})
+        assert found == expected, (value, at, found)
+    with configure(timeout=120):
+        value = definite_integral(x**(p - 1) * exp(-x) * cos(q * x), (x, 0, oo), statements)
+    for at in (Rational(1, 2), Rational(5, 2)):
+        found = value.subs({p: at, q: Integer(0)})
+        assert found == gamma(at), (value, at, found)
+
+
+def test_ends_with_parameters_are_checked_in_both_orders() -> None:
+    # the antiderivative of 1/sqrt((x - a)*(b - x)) between the ends,
+    # I*(log(I*sqrt(a - b)) - log(-I*sqrt(a - b))), is -pi for every real a
+    # and b: right for a > b, wrong for a < b, where the integral is pi.
+    # Its check sampled a = b and a > b, and the last method returned it
+    # for every a and b when the others ran out of time
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import log
+    from sympy_extras.integrals.definite import _Integrator, verify_numerically
+    from sympy_extras.sets import Reals
+    # (the samples are seeded by the integral: these names gave a = b and a > b)
+    p, q = Symbol('a'), Symbol('b')
+    statements = element(p, Reals) & element(q, Reals)
+    f = 1 / sqrt((x - p) * (q - x))
+    wrong = I * (log(I * sqrt(p - q)) - log(-I * sqrt(p - q)))
+    assert verify_numerically(wrong, f, x, p, q, statements) is False
+    assert verify_numerically(wrong, f, x, p, q, statements & (p > q)) is True
+    found = _Integrator(statements)._last(f, x, p, q)
+    if found is not None:
+        for at in ({p: Integer(0), q: Integer(1)}, {p: Integer(1), q: Integer(0)}):
+            number = numeric_value(found.value.subs(at), 60)
+            assert number is not None, found
+            expected = mpmath.pi if at[q] == 1 else -mpmath.pi
+            assert abs(complex(number) - complex(expected)) < 1e-12, (found, at)
+
+
+def test_the_value_of_another_case_keeps_its_condition() -> None:
+    # x**a/(x + b) over (0, 1): the value lerchphi(-1/b, 1, a + 1)/b of the
+    # case b > 0, found for a > -1, was taken for the case b < -1 with no
+    # condition on a (its samples a <= -1, where the integral diverges,
+    # checked nothing): a finite value, 0.3767..., at a = -3/2, b = -2
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.sets import Reals
+    p, q = Symbol('p'), Symbol('q')
+    value = definite_integral(x**p / (x + q), (x, 0, 1), element(p, Reals) & element(q, Reals))
+    for at in ({p: Rational(-3, 2), q: Integer(-2)}, {p: Integer(-2), q: Integer(3)}):
+        found = value.subs(at)
+        assert found.has(Integral) or found in (oo, -oo), (value, at, found)
+    for pa, qa in ((Rational(-1, 2), Integer(-2)), (Rational(1, 3), Integer(3))):
+        found = value.subs({p: pa, q: qa})
+        if found.has(Integral):
+            continue
+        number = numeric_value(found, 80)
+        assert number is not None, (value, pa, qa)
+        with mpmath.workdps(30):
+            s, t = mpmath.mpf(pa.p) / pa.q, mpmath.mpf(qa.p) / qa.q
+            expected = mpmath.quad(lambda u: u**s / (u + t), [0, 1])
+        assert abs(complex(number) - complex(expected)) < 1e-12, (value, pa, qa, number, expected)
+
+
+def test_logarithm_of_the_beta_kernel_where_the_integral_diverges() -> None:
+    # (1 - x)**(b - 1)*log(1 - x) over (0, 1) was -1/b**2 for every real b,
+    # and x**(a - 1)*(1 - x)**(b - 1)*log(1 - x) had the condition a > 0
+    # alone: finite values where the integrals diverge (b <= 0), -4 at
+    # b = -1/2 and -10.366... at a = 1/2, b = -1/3
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import log
+    from sympy_extras.sets import Reals
+    p, q = Symbol('p'), Symbol('q')
+    value = definite_integral((1 - x)**(q - 1) * log(1 - x), (x, 0, 1), element(q, Reals))
+    found = value.subs({q: Rational(-1, 2)})
+    assert found.has(Integral) or found == -oo, (value, found)
+    assert value.subs({q: Integer(2)}) == Rational(-1, 4), value
+    value = definite_integral(x**(p - 1) * (1 - x)**(q - 1) * log(1 - x), (x, 0, 1),
+                              element(p, Reals) & element(q, Reals))
+    for at in ({p: Rational(1, 2), q: Rational(-1, 3)}, {p: Integer(2), q: Integer(-1)}):
+        found = value.subs(at)
+        assert found.has(Integral) or found == -oo, (value, at, found)
+    found = value.subs({p: Integer(1), q: Integer(1)})
+    assert found == -1, (value, found)
+
+
+def test_hypergeometric_function_at_one_only_where_it_converges() -> None:
+    # the Meijer G-function of x**(a - 1)*log(1 + x)/(1 + x)**b at 1 was
+    # expanded with hyper((1, 1, a + 1), (2, a - b + 2), 1), whose series
+    # diverges for b >= 1: the value was -oo at a = 1/3, b = 5/2, where the
+    # integral is 0.3885...
+    from sympy_extras._numeric import reliable_value
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import log
+    from sympy_extras.sets import Reals
+    p, q = Symbol('p'), Symbol('q')
+    value = definite_integral(x**(p - 1) * log(1 + x) / (1 + x)**q, (x, 0, oo), element(p, Reals) & element(q, Reals))
+    for at in ({p: Rational(1, 3), q: Rational(5, 2)}, {p: Integer(0), q: Rational(5, 2)}):
+        found = value.subs(at)
+        if not found.has(Integral):
+            expected = mpmath.quad(lambda t: mpmath.exp(t * at[p]) * mpmath.log(1 + mpmath.exp(t))
+                                   / (1 + mpmath.exp(t))**at[q], [-mpmath.inf, -10, 0, 10, 50, mpmath.inf])
+            number = reliable_value(found, 30)
+            assert number is not None and abs(complex(number) - complex(expected)) < 1e-10, (value, at, found)
+    at = {p: Rational(1, 3), q: Rational(1, 2)}
+    number = reliable_value(value.subs(at), 30)
+    assert number is not None and abs(complex(number) - 36.75358352736874597) < 1e-10, value
+
+
+def test_no_unevaluated_limit_of_a_mellin_transform() -> None:
+    # sin(a*x)*sin(b*x)/x over (0, oo) was the Limit at 1 of a Piecewise in
+    # the variable of a Mellin transform, a value with -I*pi/2 besides
+    # log((a + b)/(a - b))/2 for |a| > |b|
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.core.limits import Limit
+    from sympy_extras.functions import log
+    from sympy_extras.sets import Reals
+    p, q = Symbol('p'), Symbol('q')
+    value = definite_integral(sin(p * x) * sin(q * x) / x, (x, 0, oo), element(p, Reals) & element(q, Reals))
+    assert not value.has(Limit), value
+    for at, expected in (({p: Integer(2), q: Integer(1)}, log(Integer(3)) / 2),
+                         ({p: Integer(-1), q: Rational(1, 2)}, -log(Integer(3)) / 2)):
+        found = value.subs(at)
+        assert found.has(Integral) or found == expected, (value, at, found)

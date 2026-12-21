@@ -931,6 +931,44 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `integrals.definite.definite_integral` (a random audit of about 770
+  definite integrals, 7000 samples of their parameters, against 30-digit
+  `mpmath` quadrature: oscillatory integrands on infinite ranges, exponentials,
+  powers and logarithms, interior singularities, `Abs`/`floor`/
+  `Piecewise` integrands, special functions and two-parameter families
+  checked region by region and on the boundaries): an assumption on a
+  symbol which the integral does not contain no longer stops the cases
+  of the parameters (with `element(b, Reals)` in the assumptions,
+  `Abs(x - a)` over `(0, 1)` was `a**2 - a + 1/2` also for `a >= 1`, `5/2`
+  at `a = 2` instead of `3/2`, and `1/sqrt(Abs(x - a))` a complex value
+  there: the sample of a region kept to its boundary while the condition
+  had the other symbol); an isolated value of a parameter inside the
+  region of a condition on another parameter is a case (`sin(x)*x**(a -
+  1)*exp(-b*x)` over `(0, oo)` was `nan` at `a = 0`, now `atan(1/b)`;
+  `x**(a - 1)*exp(-x)*cos(b*x)` at `b = 0` is `gamma(a)`); a value whose
+  ends have parameters is checked in both orders of the ends (the
+  integral of `1/sqrt((x - a)*(b - x))` over `(a, b)` could be `-pi` for
+  `a < b`, by the timing of the methods); the value of another case keeps
+  its condition when it is tried for a new one (`x**a/(x + b)` over `(0,
+  1)` had the `lerchphi` value for `b < -1` without `a > -1`, finite where
+  the integral diverges); the derivative of the Beta kernel in its
+  parameter keeps the kernel's condition (`(1 - x)**(b - 1)*log(1 - x)`
+  over `(0, 1)` was `-1/b**2` for every `b`, also where it diverges, and
+  `x**(a - 1)*(1 - x)**(b - 1)*log(1 - x)` lacked `b > 0`); the
+  expansion of a Meijer G-function at 1 with a `pFq` at 1 holds where its
+  series converges (`x**(a - 1)*log(1 + x)/(1 + x)**b` over `(0, oo)` had
+  `hyper((1, 1, a + 1), (2, a - b + 2), 1)`, divergent for `b >= 1`: `-oo`
+  at `a = 1/3`, `b = 5/2`, where the integral is `0.3885...`; now `b < 1`
+  is in the condition); an unevaluated limit of a Mellin transform at 1
+  is no value (`sin(a*x)*sin(b*x)/x` over `(0, oo)` with real `a`, `b`
+  was a `Limit` at 1 in an internal variable, whose value for `|a| > |b|`
+  had a spurious `-I*pi/2`; it is now unevaluated); a logarithm
+  with a coefficient depending on the variable is not made `log(Abs(u))`
+  in an antiderivative (`x*log(Abs(x)) - x` is no antiderivative of
+  `log(x)` for `x < 0`: `antiderivative_integral(log(x), x, 0, b)` was
+  `b*log(Abs(b)) - b`). `conditions.sample_values` keeps the statements
+  linked to the symbols it samples.
+
 - `concrete.summations` (a random audit of `summation`, `Sum.doit` and
   `Product.doit`: about 2200 finite sums and products with symbolic
   limits against exact sums term by term, by Karr's convention below the

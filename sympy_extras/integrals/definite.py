@@ -178,8 +178,8 @@ from sympy_extras.simplify.simplify import nsimplify, simplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
 from .antiderivative import at_fixed_parameters, real_candidates, singularities
-from .conditions import (ConditionalValue, _items, decide, plain_symbols, sample_values, satisfiable_region,
-                         with_symbol_facts, without_reciprocals)
+from .conditions import (ConditionalValue, _conjuncts, _items, decide, plain_symbols, sample_values,
+                         satisfiable_region, with_symbol_facts, without_reciprocals)
 from .integral import Integral, is_unevaluated
 from .marichev import SharedTime, checked_tidy, mellin_integrate, takes_time, tidy
 from .mellin import mellin_transform, monomial
@@ -438,6 +438,14 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
         value = definite_integral(g, (x, lower, upper), at, conds, recognize, principal_value, finite_part,
                                   numeric, digits, regularize, summability)
         if not is_unevaluated(value):
+            return value
+        if isinstance(value, Piecewise) and any(_gives_a_value(e) for e, _ in _pairs(value)):
+            # a value with cases at the point, the integral left
+            # unevaluated in the others: the value, without the limit of
+            # the generic one (the bug: the limit of the value of
+            # sin(x)*x**(a - 1)*exp(-b*x) over (0, oo) at a = 0, whose
+            # integral there is atan(1/b) for b > 0, took the budget of the
+            # case, which was left out)
             return value
         # the limit of the generic value, when the integral at the point
         # is not found: accepted when the quadrature confirms it (the
@@ -2903,7 +2911,13 @@ def _parameter_cases(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Assumpti
     plain = plain_symbols([p])
     q = plain.get(p, p)
     real = element(q, Reals)
-    statements = [statement for statement in with_symbol_facts(assumptions, [p], plain) if statement != real]
+    # (the statements of other symbols say nothing of the line: with
+    # element(b, Reals) among the assumptions, no cell was admissible, and
+    # the cases of Abs(x - a) over (0, 1) were left to the methods on the
+    # whole line)
+    statements = [part for statement in with_symbol_facts(assumptions, [p], plain)
+                  for part in _conjuncts(statement)
+                  if part != real and (q in part.free_symbols or not part.free_symbols)]
     try:
         line = parameter_line(_xr(f, {p: q}), x, a, b, q, statements)
     except (BasePolynomialError, ValueError, TypeError, ZeroDivisionError, NotImplementedError):
@@ -5442,6 +5456,24 @@ def verify_numerically(value: Expr, f: Expr, x: Symbol, a: Expr, b: Expr,
                                           [_xr(p, point) for p in inside])
         if agrees_there is False:
             return False
+    # ends with parameters: a sample in each order of the ends (the bug:
+    # the antiderivative of 1/sqrt((x - a)*(b - x)) between the ends,
+    # I*(log(I*sqrt(a - b)) - log(-I*sqrt(a - b))), is -pi for every a and
+    # b, right for a > b alone; the two samples of real a and b were
+    # a = b and a > b, and it was the value for a < b too, where the
+    # integral is pi)
+    if verdict is not False and (a.free_symbols or b.free_symbols) and a not in (oo, -oo) \
+            and b not in (oo, -oo) and _real_bounds(a, b) and not isinstance(value, Piecewise):
+        for order in (lt(a, b), gt(a, b)):
+            if not isinstance(order, Relational):
+                continue
+            values = _sample_values(parameters, _with(assumptions, [order]), rng)
+            if values is None:
+                continue
+            expected = _quadrature(_xr(f, values), x, _xr(a, values), _xr(b, values),
+                                   [_xr(p, values) for p in inside])
+            if expected is not None and _agrees(value, expected, values) is False:
+                return False
     return verdict
 
 
@@ -6477,8 +6509,12 @@ class _Integrator:
         known = None if f in self.without_antiderivative else antiderivative(f, x, self.assumptions)
         budget = None if settings.timeout is None else settings.timeout / 4
         results: list[tuple[Boolean, Expr]] = []
+        # the condition of the method with each value found (a candidate
+        # of another case holds under it alone)
+        conditions_of: dict[Expr, Boolean] = {}
         for condition, inside, reversed_ in cases:
-            candidates = [value for _, value in sorted(results, key=lambda item: _ops(item[1]))]
+            candidates = [(value, conditions_of.get(value, true))
+                          for _, value in sorted(results, key=lambda item: _ops(item[1]))]
             found = attempt(lambda: self._case_value(f, x, a, b, inside, reversed_,
                                                      _with(self.assumptions, [condition]), depth, known, candidates),
                             budget, native=True)
@@ -6498,6 +6534,7 @@ class _Integrator:
                     found.value, f, x, a, b, _with(self.assumptions, [case]), inside=inside) is False:
                 continue
             results.append((case, found.value))
+            conditions_of.setdefault(found.value, found.condition)
         joined = [(_merged_disjunction(condition), value) for condition, value in self._joined(results, f, x, a, b)]
         if not joined:
             return None
@@ -6574,15 +6611,17 @@ class _Integrator:
 
     def _case_value(self, f: Expr, x: Symbol, a: Expr, b: Expr, inside: Sequence[Expr], reversed_: bool,
                     assumptions: Assumptions, depth: int, known: Optional[Expr],
-                    candidates: Sequence[Expr]) -> Optional[ConditionalValue]:
+                    candidates: Sequence[tuple[Expr, Boolean]]) -> Optional[ConditionalValue]:
         """The integral in one case, under its assumptions. A point
         ``inside`` the range (the endpoints in their order of the case)
         at which the ``known`` antiderivative has an infinite one-sided
         limit makes the integral divergent: ``None`` at once. Otherwise
         the values of the earlier cases (``candidates``, the simplest
-        first) are tried, each accepted when it agrees with the quadrature
-        at samples of the parameters within the case (``-log(a) + log(b)``
-        for ``1/x`` holds for negative ``a`` and ``b`` too); then SymPy's
+        first, each with the condition under which it was found) are
+        tried, each accepted under its condition when it agrees with the
+        quadrature at samples of the parameters within the case and the
+        condition (``-log(a) + log(b)`` for ``1/x`` holds for negative
+        ``a`` and ``b`` too); then SymPy's
         ``integrate``, checked the same way; then the antiderivative with
         limits on each piece between the points inside; then every method
         on the whole range."""
@@ -6606,10 +6645,16 @@ class _Integrator:
                 for side in ('-', '+'):
                     if one_sided_limit(real, x, s, side, assumptions) in (oo, -oo):
                         return None
-        for candidate in candidates:
+        for candidate, holds in candidates:
+            # (under the condition of the method which found it: the value
+            # of x**a/(x + b) over (0, 1) for a > -1 and b > 0 was taken
+            # for b < -1 with no condition on a, the samples a <= -1, where
+            # the integral diverges, checking nothing, and it was a finite
+            # value of the divergent integral at a = -3/2, b = -2)
+            under = assumptions if holds is true else _with(assumptions, [holds])
             if settings.numerical_checks \
-                    and verify_numerically(candidate, f, x, a, b, assumptions, samples=3, inside=inside) is True:
-                return ConditionalValue(candidate)
+                    and verify_numerically(candidate, f, x, a, b, under, samples=3, inside=inside) is True:
+                return ConditionalValue(candidate, holds)
         if not inside and f.atoms(*_KINKS):
             # no kink inside the range in this case: the integrand on its
             # branch there (log(Abs(x - c)) is log(x - c) over (0, 1) for
@@ -6774,7 +6819,11 @@ class _Integrator:
         value = _subs(transform, s, S.One)
         if value.has(nan, zoo, oo, -oo):
             limited = attempt(lambda: limit(transform, s, S.One), settings.timeout, native=True)
-            if limited is None or limited.has(nan, zoo, oo, -oo):
+            # (an unevaluated limit is no value: the integral of
+            # sin(a*x)*sin(b*x)/x over (0, oo) was the Limit of a Piecewise
+            # in the transform's variable at 1, whose evaluation for
+            # |a| > |b| had -I*pi/2 besides log((a + b)/(a - b))/2)
+            if limited is None or limited.has(nan, zoo, oo, -oo, Limit) or limited.has(s):
                 return None
             value = limited
         lower, upper = found.strip

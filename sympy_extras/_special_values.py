@@ -1215,13 +1215,42 @@ def _taken_undefined(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> 
         if isinstance(at, BooleanFalse):
             continue
         failing = 'fallback' if _unevaluated(e) else 'undefined' if undefined_at(e, point) else None
-        if failing == 'undefined' and not isinstance(at, BooleanTrue):
+        if failing == 'undefined' and not isinstance(at, BooleanTrue) and not _inside_region(condition, at, point):
             # a branch which may not be taken there: the point may lie on
             # the boundary of its region (1/(x**2 - 1) over (p, q) at p = 1)
             failing = 'fallback'
         if failing is not None or isinstance(at, BooleanTrue):
             return failing
     return None
+
+
+#: the distance of the neighbours of a point at which :func:`_inside_region` evaluates a condition
+_NEIGHBOUR_DISTANCE = Rational(1, 1000)
+
+
+def _inside_region(condition: Boolean, at: Boolean, point: Point) -> bool:
+    """Whether a point of one parameter at a rational value lies inside
+    the region of ``condition`` in that parameter, for every value of the
+    other parameters: the condition there (``at``) no longer has the
+    parameter, and is the same at both neighbours of the point. The
+    point is then no boundary of the region, and a branch undefined there
+    under a condition on the other parameters is undefined at the point
+    (the bug: the case a = 0 of the integral of sin(x)*x**(a - 1)*exp(-b*x)
+    over (0, oo), whose value for b > 0 and a > -1 has gamma(a), was left
+    to the fallback as a point of the boundary of b > 0, and was nan)."""
+    if len(point) != 1:
+        return False
+    ((p, v),) = point.items()
+    if not isinstance(v, Rational) or p in at.free_symbols or not at.free_symbols:
+        return False
+    for shift in (-_NEIGHBOUR_DISTANCE, _NEIGHBOUR_DISTANCE):
+        try:
+            near = _replaced_boolean(condition, {p: add(v, shift)})
+        except TypeError:
+            return False
+        if near != at:
+            return False
+    return True
 
 
 def _taken_branch(branches: Sequence[tuple[Expr, Boolean]], point: Point) -> Optional[int]:

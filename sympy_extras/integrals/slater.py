@@ -79,6 +79,7 @@ from typing import Final, Optional, Sequence
 from sympy_extras._numeric import reliable_value
 from sympy_extras._timeout import attempt
 from sympy_extras.assumptions.ask import Assumptions, ask
+from sympy_extras.assumptions.facts import element
 from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.evalf import evalf
@@ -97,6 +98,7 @@ from sympy_extras.functions.elementary.exponential import ExpPolar, exp
 from sympy_extras.functions.elementary.piecewise import piecewise
 from sympy_extras.functions.special.gamma_functions import gamma, lowergamma
 from sympy_extras.functions.special.hyper import Hyper, MeijerG as MeijerGFunction, hyper, meijerg
+from sympy_extras.sets import Reals
 from sympy_extras.settings import settings
 from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.simplify.simplify import simplify
@@ -531,8 +533,34 @@ def _expand_meijerg(g: MeijerG, assumptions: Assumptions) -> Optional[Conditiona
             return None
         if expanded.has(MeijerGFunction):
             return None
-        return ConditionalValue(g.prefactor * expanded)
+        # a pFq at 1 in the expansion is a value only where its series
+        # converges (the bug: the Mellin integral of x**(a - 1)*log(1 +
+        # x)/(1 + x)**b was a sum with hyper((1, 1, a + 1), (2, a - b + 2),
+        # 1), divergent for b >= 1, -oo at a = 1/3, b = 5/2, where the
+        # integral is 0.3885...)
+        converges = _unit_argument_condition(expanded, assumptions)
+        if converges is None:
+            return None
+        return ConditionalValue(g.prefactor * expanded, converges)
     return ConditionalValue(g.prefactor * _hyperexpand(series))
+
+
+def _unit_argument_condition(e: Expr, assumptions: Assumptions) -> Optional[Boolean]:
+    """The condition under which every hypergeometric function of ``e``
+    converges at its argument: ``Re(sum(b) - sum(a)) > 0`` for a
+    ``pFq`` with ``p = q + 1`` at 1 (Gauss's condition, DLMF 16.2.2), true
+    for the others :func:`_converges_on_the_circle` accepts; ``None`` for
+    one diverging everywhere (``p > q + 1``)."""
+    conditions: list[Boolean] = []
+    for h in e.atoms(Hyper):
+        if _converges_on_the_circle(h, assumptions):
+            continue
+        if not isinstance(h, Hyper) or len(h.ap) != len(h.bq) + 1 or h.argument != 1:
+            return None
+        excess = add(*h.bq) - add(*h.ap)
+        real = ask(element(excess, Reals), assumptions)
+        conditions.append((excess if real is True else re(excess)) > 0)
+    return and_(*conditions)
 
 
 def _converges_on_the_circle(h: Basic, assumptions: Assumptions) -> bool:

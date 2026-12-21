@@ -87,6 +87,15 @@ def test_sample_values() -> None:
     # was checked at y = 0 only)
     point = sample_values([y], [y <= 0], random.Random(4))
     assert point is not None and point[y] < 0
+    # a statement of another symbol does not keep the witness on the
+    # boundary (the bug: with element(b, Reals) among the assumptions the
+    # sample of a >= 1 was a = 1 at every seed), and a symbol which a
+    # statement relates to the wanted ones is sampled with them
+    for seed in range(3):
+        point = sample_values([a], element(a, Reals) & element(b, Reals) & (a >= 1), random.Random(seed))
+        assert point is not None and set(point) == {a} and point[a] > 1
+        point = sample_values([a], [a >= 1, b < a, b > 0, y > 3], random.Random(seed))
+        assert point is not None and set(point) == {a} and point[a] > 1
 
 
 def test_rational_relation() -> None:

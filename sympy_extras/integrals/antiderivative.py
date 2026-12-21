@@ -1218,10 +1218,14 @@ def _not_real_number(total: Expr) -> bool:
 
 def real_logarithms(F: Expr, x: Symbol) -> Expr:
     """``log(u)`` written ``log(Abs(u))`` for the real arguments ``u``
-    depending on ``x``: the same antiderivative where ``u`` keeps its
-    sign, real where ``u`` is negative (``log(sin(x)/tan(1) - cos(x))``
-    on ``(0, 1)`` is ``log(-u) + I*pi``, whose infinite limit at 1 the
-    complex values make ``zoo``).
+    depending on ``x`` whose coefficient in ``F`` does not depend on
+    ``x``: the same antiderivative where ``u`` keeps its sign, real where
+    ``u`` is negative (``log(sin(x)/tan(1) - cos(x))`` on ``(0, 1)`` is
+    ``log(-u) + I*pi``, whose infinite limit at 1 the complex values make
+    ``zoo``). A logarithm with a coefficient depending on ``x`` stays:
+    ``x*log(Abs(x)) - x`` is no antiderivative of ``log(x)`` where ``x``
+    is negative (the bug: the integral of ``log(x)`` over ``(0, b)`` was
+    ``b*log(Abs(b)) - b``, which lacks ``I*pi*b`` for ``b < 0``).
 
     >>> from sympy_extras.core import Symbol, I
     >>> from sympy_extras.functions import log
@@ -1229,13 +1233,26 @@ def real_logarithms(F: Expr, x: Symbol) -> Expr:
     >>> x = Symbol('x')
     >>> real_logarithms(log(x - 1) + log(x + I), x)
     log(x + I) + log(Abs(x - 1))
+    >>> real_logarithms(x*log(x) - x, x)
+    x*log(x) - x
     """
     real = _fresh(x.name, real=True)
+
+    def constant_coefficient(node: Basic) -> bool:
+        t = Dummy('t')
+        replaced = F.xreplace({node: t})
+        if not isinstance(replaced, Expr):
+            return False
+        try:
+            coefficient = replaced.diff(t)
+        except (TypeError, ValueError):
+            return False
+        return not coefficient.has(x) and not coefficient.has(t)
 
     def query(node: Basic) -> bool:
         if not isinstance(node, Log) or not node.has(x) or isinstance(node.args[0], Abs):
             return False
-        return as_expr(node.args[0]).subs(x, real).is_extended_real is True
+        return as_expr(node.args[0]).subs(x, real).is_extended_real is True and constant_coefficient(node)
 
     def value(node: Basic) -> Basic:
         return log(abs_(as_expr(node.args[0])))
