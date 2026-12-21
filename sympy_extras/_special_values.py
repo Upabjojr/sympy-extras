@@ -1243,6 +1243,13 @@ def _inside_region(condition: Boolean, at: Boolean, point: Point) -> bool:
     ((p, v),) = point.items()
     if not isinstance(v, Rational) or p in at.free_symbols or not at.free_symbols:
         return False
+    if any(s.is_integer is True for s in at.free_symbols):
+        # a condition on an integer parameter (m >= 0 of a sum to m + 1):
+        # its isolated values are joint points of their own (the sum of
+        # (-1)**k*binomial(m, k)/binomial(a + k, k) from 2 to m + 1 at
+        # a = -1 is 0 at m = 0 alone, which the case a = -1 with the
+        # unevaluated sum lost)
+        return False
     for shift in (-_NEIGHBOUR_DISTANCE, _NEIGHBOUR_DISTANCE):
         try:
             near = _replaced_boolean(condition, {p: add(v, shift)})
