@@ -33,7 +33,7 @@ from ...core.assume import AppliedPredicate, Predicate
 from ...core.basic import Basic
 from ...core.containers import Dict, Tuple
 from ...core.expr import Expr, UnevaluatedExpr
-from ...core.logic import And, BooleanAtom, BooleanFunction, Equivalent, Implies, Not, Or, Xor
+from ...core.logic import And, BooleanAtom, BooleanFunction, Equivalent, Implies, Not, Or, Xor, false, true
 from ...core.mod import Mod
 from ...core.mul import Mul
 from ...core.numbers import (AlgebraicNumber, CatalanType, ComplexInfinity, EulerGammaType, Exp1, Float,
@@ -44,6 +44,7 @@ from ...core.relational import Relational
 from ...core.sorting import default_sort_key
 from ...core.symbol import Symbol, Wild
 from .engine import PrettyPrinter, RuleEntry, rule_for
+from ..conventions import exponent_after_name
 from ..framework import Binding, Position
 from .layout import Picture, PrettyContext, PrettyResult
 
@@ -176,6 +177,8 @@ def _algebraic_number(p: PrettyPrinter, e: AlgebraicNumber, context: PrettyConte
 
 # PORTED FROM SYMPY: sympy/printing/pretty/pretty.py:PrettyPrinter._print_Add
 def _add(p: PrettyPrinter, e: Add, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.atom('0')  # the empty sum (unevaluated Add(); it printed as an empty string)
     return sum_of(p, printed_terms(e.args, p.settings.order), context)
 
 
@@ -250,6 +253,8 @@ def _absolute(e: Expr) -> Expr:
 
 # PORTED FROM SYMPY: sympy/printing/pretty/pretty.py:PrettyPrinter._print_Mul
 def _mul(p: PrettyPrinter, e: Mul, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.atom('1')  # the empty product (unevaluated Mul(); it raised IndexError)
     args = printed_factors(e.args, p.settings.order)
     first = args[0]
     signed = _is_negative_number(first)
@@ -303,13 +308,14 @@ def reciprocal(p: PrettyPrinter, denominator: Expr, context: PrettyContext) -> P
     return PrettyResult(p.fraction(Picture.text('1'), bottom), Binding.FRACTION, stacked=True)
 
 
-def raised(p: PrettyPrinter, base: Basic, exponent: Picture, context: PrettyContext) -> PrettyResult:
+def raised(p: PrettyPrinter, base: Basic, exponent: Picture, context: PrettyContext,
+           offered: bool = True) -> PrettyResult:
     """``base`` with the picture ``exponent`` raised. An exponent of one
-    row is offered to the base: a function application puts it between
-    the function and its arguments (``sin²(x)``) and then binds as a
-    power: nothing is attached to it (sympy/sympy#30844:
-    ``(sin(x)**2)**3`` printed a stray ``3``)."""
-    one_row = exponent.height() == 1
+    row is offered to the base, unless ``offered`` is false: a function
+    application puts it between the function and its arguments
+    (``sin²(x)``) and then binds as a power: nothing is attached to it
+    (sympy/sympy#30844: ``(sin(x)**2)**3`` printed a stray ``3``)."""
+    one_row = exponent.height() == 1 and offered
     # (SymPy brackets a function application under a tall exponent)
     c = context.at(Position.BASE, Binding.POWER if one_row else Binding.APPLICATION, strict=True,
                    exponent_offered=exponent if one_row else None)
@@ -354,7 +360,10 @@ def _pow(p: PrettyPrinter, e: Pow, context: PrettyContext) -> PrettyResult:
                     return rooted
         if isinstance(exp, Rational) and exp.p < 0:
             return reciprocal(p, Pow(base, Rational(-exp.p, exp.q)), context)
-    return raised(p, base, exponent_picture(p, exp, context), context)
+    exponent = exponent_picture(p, exp, context)
+    # a negative exponent is not offered to a function: sin^(-1.0)(x) read as the arc sine
+    offered = exponent.height() == 1 and exponent_after_name(exp, exponent.rows[exponent.baseline])
+    return raised(p, base, exponent, context, offered)
 
 
 # ----------------------------------------------------------------------
@@ -400,14 +409,20 @@ def _negatable(p: PrettyPrinter, args: Sequence[Basic], context: PrettyContext, 
 
 
 def _and(p: PrettyPrinter, e: And, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.rule(true, context)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, _sorted(e.args), context, 'And', 'And', Binding.AND)
 
 
 def _or(p: PrettyPrinter, e: Or, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.rule(false, context)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, _sorted(e.args), context, 'Or', 'Or', Binding.OR)
 
 
 def _xor(p: PrettyPrinter, e: Xor, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.rule(false, context)  # the empty connective: its identity (it printed as an empty string)
     return _connective(p, _sorted(e.args), context, 'Xor', 'Xor', Binding.XOR)
 
 
@@ -416,6 +431,10 @@ def _implies(p: PrettyPrinter, e: Implies, context: PrettyContext) -> PrettyResu
 
 
 def _equivalent(p: PrettyPrinter, e: Equivalent, context: PrettyContext) -> PrettyResult:
+    if not e.args:
+        return p.rule(true, context)  # the empty connective: its identity (it printed as an empty string)
+    if len(e.args) == 1:
+        return p.function('Equivalent', e.args, context)  # Equivalent(a) is true, not a (it printed as its operand)
     return _negatable(p, _sorted(e.args), context, 'Equivalent', 'Equiv', 'NotEquiv')
 
 

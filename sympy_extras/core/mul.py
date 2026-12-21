@@ -208,6 +208,8 @@ class Mul(AssocOp):
     def as_coeff_Mul(self, rational: bool = False) -> tuple[Number, Expr]:
         # the first argument when it is a number (SymPy's zoo is not a
         # Number: 2*zoo*a is (2, zoo*a), zoo*a is (1, zoo*a))
+        if not self._args:
+            return (Integer(1), self)  # (the empty product: it raised IndexError, and the printers with it)
         coeff, rest = self._args[0], list(self._args[1:])
         if isinstance(coeff, Number) and not isinstance(coeff, ComplexInfinity):
             if not rational or isinstance(coeff, Rational):

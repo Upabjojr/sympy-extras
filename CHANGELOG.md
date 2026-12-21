@@ -931,6 +931,32 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Printers: what is printed means the node. A **negative exponent is no
+  longer written after the name of a function**: `sin(x)**(-1.0)` was
+  `\sin^{-1.0}{\left(x \right)}` in LaTeX and `sin^(-1.0)(x)` in the
+  pretty printer, read as the arc sine; it is
+  `\left(\sin{\left(x \right)}\right)^{-1.0}` now (likewise `-y`,
+  unevaluated `-2 + 1` and `(-1)*1`; positive exponents still give
+  `\sin^{2}{\left(x \right)}`, as in SymPy). The **empty sum, product
+  and connectives** (unevaluated `Add()`, `Mul()`, `And()`, `Or()`,
+  `Xor()`, `Equivalent()`) print their identity `0`, `1`, `True`,
+  `False`: they printed as an empty string (`x + Add()` as `x + `),
+  and `Mul(2, Mul())` raised `IndexError` in every printer (from
+  `Mul().as_coeff_Mul()`, which is `(1, Mul())` now). `Equivalent(a)`,
+  which is true, printed as `a` in LaTeX and Unicode; it is
+  `\operatorname{Equivalent}{\left(a \right)}`. `srepr` of a dummy keeps
+  its index and assumptions, `Dummy('d', dummy_index=3, positive=True)`
+  (`Dummy` takes `dummy_index`): `Dummy('d')` was another dummy; and
+  `srepr(Max(I, x))` no longer raises (`DefinedFunction.is_evaluated` is
+  false when the evaluating function raises). Found by a random audit of
+  the printers with readers of their output: the string form read back by
+  the parser and by SymPy, `srepr` evaluated, the LaTeX read by a small
+  reader and the one-line pretty pictures (ASCII and Unicode) read back,
+  all evaluated with mpmath at random points (about 2900 random trees for
+  `str`/`srepr`, 1800 for LaTeX under five settings, 2000 for pretty,
+  300 Boolean formulas, and 9000 small degenerate products, sums and
+  powers in every printer).
+
 - `matrices.functions.matrix_power(M, n)` (and `M.power(n)`) with a
   symbolic exponent: when the eigenvalue zero has a Jordan block of size
   2 or more the closed form has `n*0**(n - 1)` (and `0**(n - j)` times a

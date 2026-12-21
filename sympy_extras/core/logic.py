@@ -263,6 +263,8 @@ class And(LatticeOp, BooleanFunction):
 
     def _sympystr(self, printer: NodePrinter) -> str:
         from .printing import PREC_AND_ARGS
+        if not self.args:
+            return 'True'  # the empty conjunction (it printed as an empty string)
         return ' & '.join(printer.parenthesize(a, PREC_AND_ARGS) for a in self.args)
 
 
@@ -295,6 +297,8 @@ class Or(LatticeOp, BooleanFunction):
 
     def _sympystr(self, printer: NodePrinter) -> str:
         from .printing import PREC_OR_ARGS
+        if not self.args:
+            return 'False'  # the empty disjunction (it printed as an empty string)
         return ' | '.join(printer.parenthesize(a, PREC_OR_ARGS) for a in self.args)
 
 
@@ -352,6 +356,8 @@ class Xor(_Connective):
 
     def _sympystr(self, printer: NodePrinter) -> str:
         from .printing import PREC_XOR_ARGS
+        if not self._args:
+            return 'False'  # the empty exclusive disjunction (it printed as an empty string)
         return ' ^ '.join(printer.parenthesize(a, PREC_XOR_ARGS) for a in self._args)
 
 
