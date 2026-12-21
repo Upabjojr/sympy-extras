@@ -122,3 +122,17 @@ def test_univariate_in_ideal() -> None:
     H = f4([x*x, y*y*y - y*y], R)
     assert univariate_in_ideal(H, R, 0) == [1, 0, 0] and univariate_in_ideal(H, R, 1) == [1, -1, 0, 0]
     assert univariate_in_ideal([R.one], R, 0) == [1]
+
+
+def test_many_unknowns_are_fast() -> None:
+    # the bug: with seven unknowns the 7**6 changes of coordinates were all
+    # listed, each looked up in the list, before the first was tried: 100 s
+    # for a system already in shape position
+    from sympy_extras._timeout import clock
+    R = PolyRing(QQ, ['x%d' % i for i in range(7)], lex)
+    gens = R.gens
+    system = [gens[i] - R.from_int(i) for i in range(6)] + [gens[6]*gens[6] - R.from_int(2)]
+    started = clock()
+    found = solve_zero_dimensional(system, R)
+    assert clock() - started < 10
+    assert len(found) == 2 and all(_exact_value(f, point) == 0 for f in system for point in found)

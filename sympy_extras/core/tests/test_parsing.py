@@ -12,6 +12,7 @@ from sympy_extras.core import (Add, And, Basic, Derivative, Eq, Equivalent, Expr
     Integer, Le, Lt, Mod, Mul, Ne, Not, Order, sympify,
     Or, Pow, Rational, Relational, Symbol, Xor, as_expr, pow, srepr, sstr)
 from sympy_extras.core.numbers import ImaginaryUnit
+from sympy_extras.core.logic import Boolean
 from sympy_extras.core.parsing import ParseUnsupported, parse
 from sympy_extras.interop import to_sympy
 
@@ -325,3 +326,47 @@ def test_sympify_reads_xor_without_the_bridge() -> None:
             "assert 'sympy' not in sys.modules\n")
     done = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True)
     assert done.returncode == 0, done.stderr
+
+
+def test_piecewise_and_ite_are_read_natively() -> None:
+    # the bug: ParseUnsupported for the printed forms of Piecewise ("expected ')'":
+    # the conditions of its pairs are formulas, which the parser of the expressions
+    # did not read) and of ITE ("ITE(...)"), so that sympify(sstr(e)) needed SymPy
+    import random as _random
+    from sympy_extras.core.logic import ITE, false, true
+    from sympy_extras.core.parsing import parse_boolean
+    from sympy_extras.functions import Piecewise
+    x, y, z = Symbol('x'), Symbol('y'), Symbol('z')
+    a, b, c = Symbol('a'), Symbol('b'), Symbol('c')
+    pieces: list[Expr] = [Piecewise((x, Gt(x, 0)), (Integer(0), True)),
+                          Piecewise((x**2, And(Lt(x, 1), Gt(x, -1))), (Integer(1), Eq(x, 2)), (x, True)),
+                          Piecewise((Integer(1), Not(Gt(x, 0))), (Integer(2), true)) + y,
+                          x*Piecewise((y, Xor(Gt(x, 0), a)), (z, ITE(b, Lt(y, 1), c)))]
+    for e in pieces:
+        assert sstr(parse(sstr(e), evaluate=False)) == sstr(e), sstr(e)
+        assert parse(sstr(e)) == parse(sstr(e), evaluate=False).doit(), sstr(e)
+    assert parse('Piecewise((x, x > 0), (0, True))') == Piecewise((x, Gt(x, 0)), (Integer(0), True)).doit()
+    assert parse_boolean('ITE(a, b, c)') == ITE(a, b, c) and parse_boolean('ITE(true, b, c)') == b
+    # random formulas with every connective, printed and read back
+    rng = _random.Random(7)
+    atoms: list[Basic] = [a, b, c, Gt(x, 0), Lt(y, 1), Eq(x, y), Ne(x, 1), Le(x + y, 2), true, false]
+
+    def formula(depth: int) -> Boolean:
+        if depth == 0:
+            atom = rng.choice(atoms)
+            assert isinstance(atom, Boolean)
+            return atom
+        kind = rng.randrange(7)
+        result: Basic
+        if kind == 0:
+            result = Not(formula(depth - 1))
+        elif kind == 6:
+            result = ITE(formula(depth - 1), formula(depth - 1), formula(depth - 1))
+        else:
+            connective = [And, Or, Xor, Implies, Equivalent][kind - 1]
+            result = connective(formula(depth - 1), formula(depth - 1))
+        assert isinstance(result, Boolean)
+        return result
+    for _ in range(200):
+        g = formula(rng.randrange(1, 4))
+        assert sstr(parse_boolean(sstr(g), evaluate=False)) == sstr(g), sstr(g)

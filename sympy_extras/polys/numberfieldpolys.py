@@ -364,8 +364,8 @@ class NumberField:
                 base = self._element(e.base)
                 n = exponent.p
                 return K.pow(base, n) if n >= 0 else K.pow(K.invert(base), -n)
-            if _is_atom(e) and isinstance(exponent, Rational):
-                found = self.forms.get(_atom_of(e))
+            if isinstance(exponent, Rational) and (_is_atom(e) or not isinstance(e.base, Rational)):
+                found = self.forms.get(e if exponent.p == 1 else Pow(e.base, Rational(1, exponent.q)))
                 if found is not None:
                     n = exponent.p
                     return K.pow(found, n) if n >= 0 else K.pow(K.invert(found), -n)
@@ -419,7 +419,7 @@ def ext_polys(exprs: Sequence[Expr], gens: Sequence[Expr], extension: Sequence[E
         for c in t.values():
             if c.free_symbols:
                 raise CoercionFailed('the coefficient %s is not a number' % (c,))
-            new = [atom for atom in algebraic_atoms(c) if atom not in atoms]
+            new = [atom for atom in algebraic_atoms(c) + _nested_radicals(c) if atom not in atoms]
             if new and given is not None and _holds(given, c):
                 continue
             atoms.extend(new)
@@ -440,6 +440,25 @@ def ext_polys(exprs: Sequence[Expr], gens: Sequence[Expr], extension: Sequence[E
     except (ValueError, ArithmeticError) as error:
         raise CoercionFailed(str(error)) from None
     return F, generators, polys
+
+
+def _nested_radicals(c: Expr) -> list[Expr]:
+    """The radicals ``b**(1/q)`` of the numbers ``b`` which are not
+    rational in ``c`` (``sqrt(2 + sqrt(2))``): generators of the field
+    themselves, as for the extension; their bases are in the field which
+    they generate."""
+    found: list[Expr] = []
+    stack: list[Basic] = [c]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, Pow) and isinstance(node.exp, Rational) and not isinstance(node.exp, Integer) \
+                and not isinstance(node.base, Rational) and not node.base.free_symbols:
+            atom = node if node.exp.p == 1 else Pow(node.base, Rational(1, node.exp.q))
+            if atom not in found:
+                found.append(atom)
+            continue
+        stack.extend(node.args)
+    return found
 
 
 def _holds(F: NumberField, c: Expr) -> bool:

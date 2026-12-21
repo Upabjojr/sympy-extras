@@ -178,3 +178,23 @@ def test_discrete_systems() -> None:
         dare_solve(ExprMatrix.eye(2), one, one, one)
     # a stable system without cost on the state: X = 0, K = 0
     assert dlqr(ExprMatrix.from_rows([[Rational(1, 2)]]), one, ExprMatrix.zeros(1, 1), one) == (ExprMatrix.zeros(1, 1), ExprMatrix.zeros(1, 1))
+
+
+def test_discrete_systems_with_two_inputs_are_fast() -> None:
+    # the bug: more than a minute for these 2x2 systems with two inputs: the
+    # seven unknowns (X and K) made solve_zero_dimensional list all the 7**6
+    # changes of coordinates, each looked up in a list, before using the first
+    from sympy_extras._timeout import clock
+    from sympy_extras.settings import settings
+    two = ExprMatrix.eye(2)
+    cases = [(ExprMatrix.from_rows([[0, 5], [4, 0]]), ExprMatrix.from_rows([[4, 0], [0, 0]]),
+              ExprMatrix.from_rows([[0, 0], [0, 25]])),
+             (ExprMatrix.from_rows([[0, 0], [-2, 0]]), ExprMatrix.from_rows([[0, -2], [1, -5]]), ExprMatrix.zeros(2, 2))]
+    for A, B, Q in cases:
+        started = clock()
+        X = dare_solve(A, B, Q, two)
+        assert clock() - started < 5*settings.time_scale
+        assert X is not None and X == X.transpose() and _discrete_residual_is_zero(A, B, Q, two, X)
+        K, same = dlqr(A, B, Q, two)
+        assert same == X
+        assert all(abs(value) < 1 for value in _eigenvalues(_sympy_matrix(A) - _sympy_matrix(B)*_sympy_matrix(K)))

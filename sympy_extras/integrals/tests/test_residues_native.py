@@ -407,10 +407,33 @@ def test_complex_rational_functions_over_finite_ranges_are_fast() -> None:
         found = definite_integral(f, (x, 0, 1))
         assert abs(_number(found) - value) < 1e-14, f
         assert clock() - started < 15, f
-    for f in [1 / (x**13 + x + I), 1 / ((x - Rational(1, 2)) * (x - I))]:
+    for f in [1 / ((x - Rational(1, 2)) * (x - I))]:
         started = clock()
         assert is_unevaluated(definite_integral(f, (x, 0, 1)))
         assert clock() - started < 10, f
+    # 1/(x**13 + x + I) was unevaluated too: the norm of degree 26 was refused
+    # (at most 24); its roots are found within the budget now
+    started = clock()
+    found = definite_integral(1 / (x**13 + x + I), (x, 0, 1))
+    assert clock() - started < 10, found
+    assert abs(_number(found) - _quadrature(lambda t: 1 / (t**13 + t + 1j), mpmath.mpf(0), mpmath.mpf(1))) < 1e-12
+
+
+def test_complex_rational_functions_with_poles_of_large_degree() -> None:
+    # the bug: None (the integral unevaluated) whenever a pole was a CRootOf of
+    # degree more than 8: those of the norms of degree 12 of x**6 + x + I and of
+    # degree 20 of x**5 + sqrt(3)*x + I; radsimp, which took 10 s on their
+    # coefficients, is not tried on them now
+    from sympy_extras.integrals.residues import finite_rational_integral
+    from sympy_extras.settings import settings
+    cases: list[tuple[Expr, Callable[[mpmath.mpf], mpmath.mpc]]] = [
+        (1 / (x**6 + x + I), lambda t: 1 / (t**6 + t + 1j)),
+        (1 / (x**5 + sqrt(3) * x + I), lambda t: 1 / (t**5 + mpmath.sqrt(3) * t + 1j))]
+    for f, numeric in cases:
+        started = clock()
+        found = _value(finite_rational_integral(f, x, Integer(0), Integer(1)))
+        assert clock() - started < 5 * settings.time_scale, f
+        assert abs(_number(found) - _quadrature(numeric, mpmath.mpf(0), mpmath.mpf(1))) < 1e-12, f
 
 
 def _at(value: Expr, symbol: Symbol, v: Expr) -> Expr:

@@ -2,9 +2,11 @@
 ``test_thue.py``, go through the SymPy face)."""
 from __future__ import annotations
 
+import time
 from fractions import Fraction
 from typing import Callable
 
+from sympy_extras.settings import settings
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Float, Rational
@@ -52,6 +54,29 @@ def test_thue_native_against_search() -> None:
         found = thue(F, m, x, y)
         assert found == _brute_force(F, m, 40), (F, m)
         assert all(_evaluate(F, u, v) == m for u, v in found)
+
+
+def test_forms_with_large_unit_regulators_are_fast() -> None:
+    # the cubic's units were searched on a lattice rounded to a
+    # degenerate one (the fixed scale of the enumeration against factors
+    # e**-32), whose enumeration did not end; the quartic's saturation
+    # tried every product of the units for every prime up to 3800, its
+    # enumeration of the elements of norm -192 checked a million
+    # candidates with mpmath, and the inverse of a unit with conjugates of
+    # 1e-28 and 1e25 from the conjugates failed (neither finished in 150 s)
+    F = 3*x**3 - 2*x**2*y - 4*x*y**2 - 3*y**3
+    start = time.perf_counter()
+    assert thue(F, 5, x, y) == [(2, 1)]
+    assert time.perf_counter() - start < 5*settings.time_scale
+    G = -4*x**4 - x**3*y + x**2*y**2 + 3*y**4
+    start = time.perf_counter()
+    assert thue(G, 3, x, y) == [(0, -1), (0, 1)]
+    assert time.perf_counter() - start < 90*settings.time_scale
+    # the integer values directly: no other solution with |x|, |y| <= 400
+    assert [(u, v) for u in range(-400, 401) for v in range(-400, 401)
+            if 3*u**3 - 2*u**2*v - 4*u*v**2 - 3*v**3 == 5] == [(2, 1)]
+    assert [(u, v) for u in range(-400, 401) for v in range(-400, 401)
+            if -4*u**4 - u**3*v + u**2*v**2 + 3*v**4 == 3] == [(0, -1), (0, 1)]
 
 
 def test_thue_native_errors() -> None:
