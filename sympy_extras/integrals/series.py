@@ -739,7 +739,7 @@ def _linear_partial_fractions(term: Expr, j: Dummy) -> Optional[list[tuple[Expr,
     a polynomial part or a root has no closed form. The coefficient of
     ``1/(j - r)**i`` for a root of multiplicity ``m`` is the Taylor
     coefficient of order ``m - i`` at ``r`` of ``term*(j - r)**m``
-    (SymPy's ``apart(full=True)`` is not ported)."""
+    (the roots in closed form, where ``apart(full=True)`` sums over them)."""
     numerator, denominator = cancel(term).as_numer_denom()
     try:
         p_num = Poly(numerator, j)
