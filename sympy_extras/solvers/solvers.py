@@ -859,7 +859,7 @@ def _solve(f: Expr, x: Symbol, depth: int, keep: bool = False) -> Optional[list[
     return result
 
 
-def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr]]:
+def solve_equation(f: Expr, x: Symbol, cases: bool = True, lead_cases: bool = True) -> Optional[list[Expr]]:
     """The solutions of ``f = 0`` for ``x`` (SymPy's ``solve(f, x)``), in
     the order of :func:`~sympy_extras.core.sorting.default_sort_key`;
     ``None`` when no method applies (see the module).
@@ -899,6 +899,15 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr
     [Piecewise((exp(a), (im(a) <= pi) & (-pi < im(a))), (nan, True))]
     >>> solve_equation(log(x) - a, x, cases=False)
     [exp(a)]
+
+    The roots of a polynomial whose leading coefficient vanishes for some
+    values of the parameters come with the cases of those values, where
+    the degree drops and the roots are those of the polynomial of lower
+    degree (``lead_cases=False``, for the callers which take the generic
+    roots only, leaves them out):
+
+    >>> solve_equation(a*x**2 + x + 1, x)[1]
+    Piecewise((-1, Eq(a, 0)), ((-sqrt(1 - 4*a) - 1)/(2*a), Ne(a, 0)), (nan, True))
     """
     from sympy_extras.core.assumptions import check_assumptions
     solved = _solve(f, x, 0)
@@ -925,7 +934,94 @@ def solve_equation(f: Expr, x: Symbol, cases: bool = True) -> Optional[list[Expr
                     recovered = _under_its_condition(f, x, v, True)
                     if recovered is not None and recovered not in found:
                         found.append(recovered)
+        if lead_cases:
+            found = _with_degree_cases(f, x, found)
     return sorted(found, key=default_sort_key)
+
+
+def _case_pairs(v: Expr, condition: Boolean) -> list[tuple[Expr, Boolean]]:
+    """The pairs of a root under ``condition``: those of a root by cases
+    (without its ``nan``), each with ``condition`` added."""
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
+    if not isinstance(v, Piecewise):
+        return [(v, condition)]
+    pairs: list[tuple[Expr, Boolean]] = []
+    for pair in v.args:
+        if not isinstance(pair, ExprCondPair) or isinstance(pair.expr, NaN):
+            continue
+        both = and_(condition, pair.cond)
+        if not isinstance(both, BooleanFalse):
+            pairs.append((pair.expr, both))
+    return pairs
+
+
+def _with_degree_cases(f: Expr, x: Symbol, found: list[Expr], inner: bool = False) -> list[Expr]:
+    """The roots ``found`` of ``f = 0`` with the cases of the values of
+    the parameters at which the leading coefficient of its numerator, a
+    polynomial in ``x``, vanishes: the degree drops there and the roots
+    are those of the polynomial of lower degree, solved with the value of
+    a parameter substituted where the coefficient is linear in it with a
+    numerical root (``Eq(a, 0)``), under ``Eq(lead, 0)`` otherwise. The
+    ``k``-th root is ``Piecewise((k-th generic root, Ne(lead, 0)),
+    (k-th root of lower degree, Eq(lead, 0)), (nan, True))``. (The bug:
+    the roots of ``a*x**2 + b*x + c`` were ``(-b +- sqrt(b**2 -
+    4*a*c))/(2*a)``, ``nan`` at ``a = 0``, where ``-c/b`` is one; those of
+    ``a*x**3 + x + 1``, Cardano's, ``nan`` or infinite at ``a = 0``, where
+    ``-1`` is one.) The solveset port does the same
+    (:func:`~sympy_extras.solvers.solveset._with_vanishing_lead`). The
+    roots are left alone where the polynomial of lower degree has none
+    (they are no numbers there either), but for the roots of a
+    polynomial of lower degree (``inner``), which take the cases of
+    their own leading coefficient."""
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.functions.elementary.piecewise import Piecewise
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    numerator, denominator = fraction(together(f))
+    coefficients = _coefficients(numerator, x)
+    if coefficients is None or not coefficients or any(c.has(x) for c in coefficients.values()):
+        return found
+    degree = max(coefficients)
+    lead = coefficients[degree]
+    if degree < 1 or not lead.free_symbols or lead.is_zero is False:
+        return found
+    lower = expand(add(numerator, mul(Integer(-1), lead, pow(x, Integer(degree)))))
+    parameters = sorted((s for s in lead.free_symbols if isinstance(s, Symbol) and s != x), key=lambda s: s.name)
+    linear = _coefficients(lead, parameters[0]) if len(parameters) == 1 else None
+    case: Boolean
+    if linear is not None and max(linear, default=0) == 1 \
+            and not mul(Integer(-1), linear.get(0, _ZERO), pow(linear[1], Integer(-1))).free_symbols:
+        p, value = parameters[0], mul(Integer(-1), linear.get(0, _ZERO), pow(linear[1], Integer(-1)))
+        case = eq(p, value)
+        lower = _expr(lower._xreplace_evaluated({p: value}))
+        denominator = _expr(denominator._xreplace_evaluated({p: value}))
+    else:
+        case = eq(lead.primitive()[1].as_coeff_Mul()[1], _ZERO)
+    if isinstance(case, BooleanFalse):
+        return found
+    if denominator == _ZERO:
+        return found
+    reduced = mul(lower, pow(denominator, Integer(-1)))
+    lower_roots: Optional[list[Expr]] = solve_equation(reduced, x, lead_cases=False) if reduced.has(x) else []
+    if lower_roots is None:
+        return found
+    lower_roots = _with_degree_cases(reduced, x, lower_roots, True)
+    if not lower_roots and not inner:
+        # (no root of lower degree: the generic roots, a division by the leading coefficient, are no
+        # numbers there either, as SymPy's solve has them: -v*y**3/(v*y + 1) for -p/(p*y + y**3) - v)
+        return found
+    nonzero = to_boolean(Ne(lead.primitive()[1].as_coeff_Mul()[1], _ZERO))
+    result: list[Expr] = []
+    for k in range(max(len(found), len(lower_roots))):
+        pairs: list[tuple[Expr, Boolean]] = []
+        if k < len(lower_roots):
+            pairs.extend(_case_pairs(lower_roots[k], case))
+        if k < len(found):
+            pairs.extend(_case_pairs(found[k], nonzero))
+        if pairs:
+            result.append(Piecewise(*pairs, (nan, true)))
+    return result
 
 
 def _inverse_pairs() -> list[tuple[type[Expr], type[Expr], str]]:
@@ -2092,7 +2188,7 @@ def _branches(equations: list[Expr], unknowns: list[Symbol], depth: int, out: li
     degree = max(coefficients)
     lead = coefficients[degree]
     remaining = [v for v in unknowns if v != u]
-    values = solve_equation(e, u) if degree > 2 or lead.has(Application) else _solve_low(coefficients, u)
+    values = solve_equation(e, u, lead_cases=False) if degree > 2 or lead.has(Application) else _solve_low(coefficients, u)
     if values is None:
         return False
     complete = True
@@ -2137,7 +2233,7 @@ def _solve_low(coefficients: dict[int, Expr], u: Symbol) -> Optional[list[Expr]]
             return _distinct([-r, r])
         d = sqrt(cancel(b**2 - 4*a*c0))
         return _distinct([cancel(-b/(2*a)) - d/(2*a), cancel(-b/(2*a)) + d/(2*a)])
-    return solve_equation(add(*[ci*pow(u, Integer(k)) for k, ci in coefficients.items()]), u)
+    return solve_equation(add(*[ci*pow(u, Integer(k)) for k, ci in coefficients.items()]), u, lead_cases=False)
 
 
 def _verified(solution: Solution, equations: Sequence[Expr]) -> bool:
@@ -2239,7 +2335,7 @@ def _shape_solutions(basis: list[Expr], unknowns: list[Symbol]) -> Optional[list
         return None
     solutions: list[Solution] = []
     for f, _ in factors:
-        found = solve_equation(f.as_expr(), last)
+        found = solve_equation(f.as_expr(), last, lead_cases=False)
         if found is None or len(found) != f.degree():
             return None
         remainders = {u: tail.rem(f).all_coeffs() for u, tail in tails.items()}

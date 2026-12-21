@@ -200,8 +200,8 @@ sympy_extras/
                              steps of the core's ask (native, PORTED FROM SYMPY assumptions/handlers; no lra_satask;
                              SymPy's zero-base Pow rule of Q.real not ported, a bug)
         solve.py             solve(): Solve under assumptions (native, with the native CAD, regular chains, parametric cases,
-                             transcendental equations, solvers.solveset and solvers.solvers.solve_system; no SymPy at
-                             run time)
+                             transcendental equations, solvers.solveset and solvers.solvers.solve_system; roots of
+                             polynomials over the reals as variables projected away by the CAD; no SymPy at run time)
         solve_sympy.py       the SymPy face of solve (the periods by the native calculus.util.periodicity)
         limits.py            limit(), limit_seq(), series() under assumptions, with case distinctions (native; the core's
                              Gruntz and series, the native reliable values, series.limitseq)
@@ -504,7 +504,8 @@ sympy_extras/
                              (roots, one generator, radicals of one base, _tsolve) and of polynomial systems (Groebner
                              basis, substitution); a root which holds under a condition on the parameters (the
                              unknown under log, an inverse function, a radical, a symbolic power, Abs) is a Piecewise
-                             case with its condition, cases=False gives the candidates (native, PORTED FROM SYMPY
+                             case with its condition, so are the roots where the leading coefficient vanishes
+                             (lead_cases=False: generic only), cases=False gives the candidates (native, PORTED FROM SYMPY
                              solvers/solvers; the conditions are original)
         bivariate.py         solve_lambert: the Lambert W forms of SymPy's _solve_lambert (native, PORTED FROM SYMPY
                              solvers/bivariate)

@@ -931,6 +931,41 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- **Square roots, degree drops and real roots of quartics in the
+  solvers**:
+  - `solvers.solvers.solve_equation` gives the roots of a polynomial
+    whose leading coefficient vanishes for some values of the parameters
+    with the cases of those values, where the degree drops: the roots of
+    `a*x**2 + b*x + c` were `(-b +- sqrt(b**2 - 4*a*c))/(2*a)` alone,
+    `nan` at `a = 0` (now `-c/b` under `Eq(a, 0) & Ne(b, 0)`), those of
+    `a*x**3 + x + 1` Cardano's alone (now `-1` under `Eq(a, 0)`). The
+    `k`-th root is `Piecewise((lower root, Eq(...)), (generic root,
+    Ne(...)), (nan, True))`; `lead_cases=False` gives the generic roots
+    (used inside the solvers which handle the leading coefficient
+    themselves).
+  - `solve` over the reals: a polynomial equation with parameters whose
+    cylindrical decomposition takes too long has the cases of the number
+    of its real roots (`real_root_classification`, signs of polynomials
+    in the parameters) with indexed roots. The real roots of `b + x**4 +
+    x**3*(3*b - 2) + x**2*(a - 2) + 4*x - 4` were Ferrari's under
+    `Eq(im(r), 0)` on huge nested radicals, and substituting `a = 0, b =
+    -5` ran for minutes (or crashed) in SymPy's `im`; it is now immediate.
+  - `solve` over the reals: formulas with roots of polynomials of several
+    bases (and roots of roots, roots in denominators) in one or more
+    unknowns without parameters are solved by isolating and squaring the
+    roots under their signs: each root becomes a variable `u` with
+    `Eq(u**2, p) & (u >= 0)`, stated in the relations which use it, and
+    the variables are projected away by the cylindrical decomposition.
+    `sqrt(2*x - 2) - sqrt(3*x + 4) - 2 <= 0` was a `ConditionSet`, it is
+    `Interval(1, oo)`; `sqrt(x*y - 1) - 3*x - 1 < 0` and other roots of
+    nonlinear polynomials in two unknowns raised `NotImplementedError`.
+    `polys.cad.cylindrical.cylindrical_set` takes `quantifiers`.
+  - `solve` over the reals: the base set of an unsolved `ConditionSet` in
+    one unknown is met with the set where its condition is defined (by
+    either domain rule a relation is false where it is undefined):
+    `ConditionSet(x, x*cos(x)**3 - sqrt(x + 2) + exp(x) < 0,
+    Interval.open(-oo, -3))` stood where `sqrt(x + 2)` is not real.
+
 - **Cardano's and Ferrari's roots with parameters get the cases where
   they fail**: on the zeros of the coefficient of degree one of the
   depressed cubic Cardano's cube root may vanish (`0/0`), on those of the

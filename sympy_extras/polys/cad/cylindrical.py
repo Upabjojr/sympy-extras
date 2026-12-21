@@ -458,13 +458,14 @@ def _space(n: int) -> Set:
 
 
 def cylindrical_set(formula: BooleanLike, gens: Sequence[Symbol], method: Optional[str] = None,
-                    partial: bool = True) -> Set:
+                    partial: bool = True, quantifiers: QuantifierSpec = ()) -> Set:
     """The set of the real points ``gens`` at which the formula holds:
     its isolated points with algebraic coordinates as a finite set, and
     the rest as a condition set with the cylindrical description of
     :func:`cylindrical_formula`. The first symbols of ``gens`` may be
     parameters of a problem in the others: the description bounds them
-    first.
+    first. The other variables of the formula are bound by
+    ``quantifiers``, as in :func:`cylindrical_formula`.
 
     Examples
     ========
@@ -479,7 +480,7 @@ def cylindrical_set(formula: BooleanLike, gens: Sequence[Symbol], method: Option
     >>> cylindrical_set(x**2 + y**2 < 0, [x, y])
     EmptySet
     """
-    free, description = _description(formula, gens, (), method, partial)
+    free, description = _description(formula, gens, quantifiers, method, partial)
     space = _space(len(free))
     if description is True:
         return space
