@@ -123,7 +123,7 @@ from sympy_extras._numeric import reliable_value
 from sympy_extras._special_values import (Point, condition_point, defined_problem, equality_points,
                                           point_assumptions, point_condition, replaced_at_point, undefined_at,
                                           with_special_values)
-from sympy_extras._timeout import attempt, clock
+from sympy_extras._timeout import attempt, clock, remaining_time
 from sympy_extras.assumptions.ask import Assumptions, ask
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.sat import satisfiable
@@ -381,6 +381,7 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
     """
     x, a, b = limits[0], to_expr(limits[1]), to_expr(limits[2])
     f_ = to_expr(f)
+    assumptions = _listed_assumptions(assumptions)
     started = clock()
     open_cells: list[Boolean] = []
     settled: list[Boolean] = []
@@ -435,8 +436,20 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
 
     def at_point(point: Point, at: Assumptions) -> Optional[Expr]:
         g, lower, upper = replaced_at_point(f_, point), replaced_at_point(a, point), replaced_at_point(b, point)
-        value = definite_integral(g, (x, lower, upper), at, conds, recognize, principal_value, finite_part,
-                                  numeric, digits, regularize, summability)
+        # half of what is left of the budget of the cases for the integral
+        # at the point, the limit of the value checked by quadrature when it
+        # takes longer, and the other points their share (the bug: the
+        # integral of atan(a*x)/(x*(1 + b**2*x**2)) at a = b took the whole
+        # budget, unevaluated in the end, and b = 0, where it is oo, was not
+        # reached)
+        left = remaining_time()
+        share = None if left is None else left / 2
+        computed = attempt(lambda: definite_integral(g, (x, lower, upper), at, conds, recognize, principal_value,
+                                                     finite_part, numeric, digits, regularize, summability),
+                           share, native=True)
+        if computed is None:
+            return _checked_limit(result, point, g, x, lower, upper, at)
+        value = computed
         if not is_unevaluated(value):
             return value
         if isinstance(value, Piecewise) and any(_gives_a_value(e) for e, _ in _pairs(value)):
@@ -460,6 +473,16 @@ def definite_integral(f: ExprLike, limits: Limits, assumptions: Assumptions = No
                                                                      defined, condition_points=True,
                                                                      settled=settled, algebraic_points=True),
                                                  assumptions), open_cells)
+
+
+def _listed_assumptions(assumptions: Assumptions) -> Assumptions:
+    """A conjunction of assumptions as the list of its terms, the form
+    the methods read (the bug: ``1/((x + a)*(x + b))`` over ``(0, 1)``
+    under ``element(a, Reals) & element(b, Reals)`` had no case ``a = b``
+    and other values than under the list of the two statements)."""
+    if isinstance(assumptions, And):
+        return [to_boolean(term) for term in assumptions.args]
+    return assumptions
 
 
 def _with_open_cases(value: Expr, open_cells: Sequence[Boolean]) -> Expr:
@@ -673,6 +696,7 @@ def conditional_integral(f: Expr, x: Symbol, a: Expr, b: Expr,
     >>> conditional_integral(exp(-a*x), x, 0, oo)
     ConditionalValue(1/a, Abs(arg(a)) < pi/2)
     """
+    assumptions = _listed_assumptions(assumptions)
     f, a, b = _with_equalities(to_expr(f), to_expr(a), to_expr(b), x, assumptions)
     if not (principal_value or finite_part or regularize):
         rooted = _by_the_real_root(f, x, a, b, assumptions, open_cells, settled)
@@ -5301,9 +5325,11 @@ def _quadrature_converges(f: Expr, x: Symbol, a: Expr, b: Expr, assumptions: Ass
         if values is None:
             return False
         g, lower, upper = _xr(f, values), _xr(a, values), _xr(b, values)
-        if _grows_like_a_pole(g, x, lower, '+') or _grows_like_a_pole(g, x, upper, '-'):
+        if _grows_like_a_pole(g, x, lower, '+') or _grows_like_a_pole(g, x, upper, '-') \
+                or _decays_too_slowly(g, x, lower) or _decays_too_slowly(g, x, upper):
             # a logarithmic divergence is slow: the quadrature of
-            # -sin(x)**2*cot(x - 1) over (0, 1) gives a moderate number
+            # -sin(x)**2*cot(x - 1) over (0, 1) gives a moderate number,
+            # and so does that of atan(x)/x over (0, oo)
             continue
         found = _quadrature(g, x, lower, upper)
         if found is not None and abs(found) < 1e8:
@@ -5333,6 +5359,31 @@ def _grows_like_a_pole(g: Expr, x: Symbol, point: Expr, side: str, complex_value
             return False
         try:
             sizes.append(abs(complex(value)) * float(Fraction(1, 10**k)))
+        except (TypeError, ValueError, OverflowError):
+            return False
+    return sizes[0] > 0 and sizes[1] >= 0.9 * sizes[0] and sizes[2] >= 0.9 * sizes[1]
+
+
+def _decays_too_slowly(g: Expr, x: Symbol, end: Expr) -> bool:
+    """Whether ``|g(X)| * |X|`` does not shrink as ``X`` tends to the
+    infinite ``end`` (``g`` free of parameters), as it does for an
+    integrable tail ``X**(-p)`` with ``p > 1``: the integrand is then not
+    integrable there, whatever a quadrature says (``atan(x)/x``). Complex
+    values decide nothing."""
+    if end not in (oo, -oo):
+        return False
+    step = 1 if end == oo else -1
+    sizes: list[float] = []
+    for k in (3, 5, 7):
+        try:
+            with working_digits(20):
+                value = numeric_value(_subs(g, x, Integer(step * 10**k)), mpmath.mp.prec)
+        except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+            return False
+        if value is None or mpmath.im(value) != 0 or not mpmath.isfinite(value):
+            return False
+        try:
+            sizes.append(abs(float(mpmath.re(value))) * 10.0**k)
         except (TypeError, ValueError, OverflowError):
             return False
     return sizes[0] > 0 and sizes[1] >= 0.9 * sizes[0] and sizes[2] >= 0.9 * sizes[1]
@@ -5723,6 +5774,16 @@ class _Integrator:
         if constant != 1:
             found = self.integrate(rest, x, a, b, depth, fallback, mapped)
             return None if found is None else found.scaled(constant)
+        scaled = self._scaled(f, x, a, b)
+        if scaled is not None:
+            # a positive parameter which only scales the variable taken out:
+            # the integral without it is faster for every method (the bug:
+            # atan(b*x)/(x*(1 + b**2*x**2)) over (0, oo), the case a = b of
+            # atan(a*x)/(x*(1 + b**2*x**2)), took 7 s, beyond the budget of
+            # the isolated values, where atan(x)/(x*(1 + x**2)) is in the
+            # table)
+            found = self.integrate(scaled[1], x, a, b, depth, fallback, mapped)
+            return None if found is None else found.scaled(scaled[0])
         if _parametric_complex_rational(f, x, a, b):
             # complex coefficients with parameters, first: the partial
             # fractions with the cases of the parameters at which a pole
@@ -5900,6 +5961,27 @@ class _Integrator:
                 return found
         if fallback and not complex_rational:
             return self._last(f, x, a, b, depth)
+        return None
+
+    def _scaled(self, f: Expr, x: Symbol, a: Expr, b: Expr) -> Optional[tuple[Expr, Expr]]:
+        """``(c, g)`` with ``f(x) = c*g(q*x)*q`` for a parameter ``p`` of
+        known sign and ``q = |p|`` or ``1/|p|``, ``g`` free of ``p``, over ``(0, oo)`` and
+        the real line, which the map ``x -> x/q`` keeps: the integral is
+        ``c`` times that of ``g``; ``None`` when no parameter scales ``f``
+        that way."""
+        if not ((a == 0 and b == oo) or (a == -oo and b == oo)):
+            return None
+        for p in _sorted_symbols(f.free_symbols - {x}):
+            if self.ask(p > 0) is True:
+                scales = [p, 1 / p]
+            elif self.ask(p < 0) is True:
+                scales = [-p, -1 / p]
+            else:
+                continue
+            for q in scales:
+                constant, rest = factor_terms(_subs(f, x, x / q) / q).as_independent(x, as_Add=False)
+                if rest.has(x) and p not in rest.free_symbols and rest != f:
+                    return constant, rest
         return None
 
     # -- splitting ----------------------------------------------------------
@@ -7405,7 +7487,15 @@ class _Integrator:
             return None
         verdicts: list[Expr] = []
         for end, side in ((a, '+'), (b, '-')):
-            if end in (-oo, oo) or not end.is_number or _finite_at(f, x, end):
+            if end in (-oo, oo):
+                # the tail by its leading term in 1/x (the bug: atan(a*x)/x
+                # over (0, oo), the integral of atan(a*x)/(x*(1 + b**2*x**2))
+                # at b = 0, spent 15 s of methods and came back unevaluated)
+                verdict = self._divergence_at_infinity(f, x, end)
+                if verdict is not None:
+                    verdicts.append(verdict)
+                continue
+            if not end.is_number or _finite_at(f, x, end):
                 continue
             verdict = self._divergence_at(f, x, end, side)
             if verdict is None:
@@ -7505,12 +7595,37 @@ class _Integrator:
         return f.has(Exp) and any(self.exponential_growth(f, x, point, side) is not None
                                   for point, side in self._approaches(f, x, a, b))
 
+    def _divergence_at_infinity(self, f: Expr, x: Symbol, end: Expr) -> Optional[Expr]:
+        """The signed infinity the integral of ``f`` diverges to at the
+        infinite ``end``: that of ``f(1/h)/h**2`` (``f(-1/h)/h**2`` at
+        ``-oo``) at ``h = 0`` from above, read off its leading term; ``None``
+        for an integrable tail or an undecided one (an oscillating one has
+        no leading term)."""
+        h = _fresh('h', positive=True)
+        g = _subs(f, x, (S.One if end == oo else S.NegativeOne) / h) / h**2
+        if not g.has(h):
+            return None
+        # the parameters of known sign as symbols with that sign, which the
+        # series uses (atan(a/h)/h for a > 0 leads with pi/(2*h); under the
+        # statement a > 0 the coefficient is I*log(-I*a)/2 - I*log(I*a)/2)
+        signed: dict[Symbol, Expr] = {}
+        for p in _sorted_symbols(g.free_symbols - {h}):
+            if self.ask(p > 0) is True:
+                signed[p] = _fresh(p.name, positive=True)
+            elif self.ask(p < 0) is True:
+                signed[p] = _fresh(p.name, negative=True)
+        return self._leading_divergence(_xr(g, signed), h)
+
     def _divergence_at(self, f: Expr, x: Symbol, end: Expr, side: str) -> Optional[Expr]:
         """The signed infinity the integral of ``f`` diverges to at ``end``
         by its leading term there, ``None`` for an integrable end or an
         undecided one."""
         h = _fresh('h', positive=True)
-        g = _subs(f, x, end + h if side == '+' else end - h)
+        return self._leading_divergence(_subs(f, x, end + h if side == '+' else end - h), h)
+
+    def _leading_divergence(self, g: Expr, h: Symbol) -> Optional[Expr]:
+        """The signed infinity of the integral of ``g`` at ``h = 0`` from
+        above by the leading term ``c*h**p`` of ``g``, ``p <= -1``."""
         budget = None if settings.timeout is None else settings.timeout / 8
         try:
             found = attempt(lambda: g.leadterm(h), budget, native=True)

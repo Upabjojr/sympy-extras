@@ -931,6 +931,31 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Definite integrals: **isolated values of the parameters get their
+  cases where the integral at the point was slow or unevaluated**. A
+  positive (or negative) parameter which only scales the variable over
+  `(0, oo)` or the real line is taken out first (`atan(b*x)/(x*(1 +
+  b**2*x**2))` is `atan(x)/(x*(1 + x**2))`, from the table); the integral
+  at a point gets half of what is left of the budget of the cases, and the
+  limit of the generic value checked by quadrature when it takes longer.
+  So `atan(a*x)/(x*(1 + b**2*x**2))` over `(0, oo)` has its cases `a = b`,
+  `a = -b` (`pi*log(2)/2`) and `b = 0` (`oo`), where it was `nan`, and
+  `log(1 + a**2*x**2)/(b**2 + x**2)` its cases `a*b = 1` and `a*b = -1`. A
+  divergence at an infinite end is read off the leading term in `1/x`
+  (`atan(a*x)/x` over `(0, oo)` is `oo`; it was unevaluated after 15 s).
+  The table has GR 3.723.1, `sin(a*x)/(b + x**2)` in exponential
+  integrals, the case `a = 1` of `x**(a - 1)*sin(b*x)/(1 + x**2)`. A
+  conjunction of assumptions (`element(a, Reals) & element(b, Reals)`) is
+  read as the list of its terms (`1/((x + a)*(x + b))` over `(0, oo)` was
+  an unexpanded G-function of `a/b`, with no case `a = b`). `checked_tidy`
+  keeps the value when the simplified form is undefined at a half-integer
+  value of a parameter where the value is not (the reflection formula
+  made the Mellin value of `x**(a - 1)*exp(-x)*cos(b*x)` `nan` at every
+  integer `a`). The Euler substitution prefers an antiderivative which
+  does not jump between the real roots of the radicand, where the
+  integrand is imaginary (that of `1/((x**2 + 3)*sqrt(x**2 - 1))` jumped
+  at `x = 0`); `jump_free=False` (used by the definite route, which places
+  the jumps itself) keeps the first substitution which checks.
 - Simplification and rewrites no longer change the value of an
   expression (a random audit of the simplification routines and the
   rewrites between function families against mpmath): `sqrtdenest`
