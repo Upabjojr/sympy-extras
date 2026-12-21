@@ -352,7 +352,10 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         if not (tolerance or full):
             with working_digits(15):
                 rat = mpmath.pslq([xv, 1])
-            if rat is not None:
+            # (a relation 0*x + 1 = 0 at 15 digits, for a number beyond
+            # 10**15, is no fraction: Rational(-1, 0) raised ZeroDivisionError
+            # on nsimplify(exp(300)), where SymPy keeps the number)
+            if rat is not None and int(rat[0]) != 0:
                 return Rational(-int(rat[1]), int(rat[0])) if int(rat[0]) != 1 and int(rat[0]) != -1 \
                     else Integer(-int(rat[1]) * int(rat[0]))
         with working_digits(prec):

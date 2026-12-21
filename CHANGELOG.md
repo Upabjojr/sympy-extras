@@ -931,6 +931,22 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- Simplification and rewrites no longer change the value of an
+  expression (a random audit of the simplification routines and the
+  rewrites between function families against mpmath): `sqrtdenest`
+  denests `sqrt(a + b*sqrt(r))` numerically for real `a`, `b`, `r` only
+  (`sqrt(sqrt(I)*(-1 - I))` was `2**(3/4)*(1 + I*sign(-1 - I))/2`, and
+  `sqrt(1 + sqrt(5) + 2*I)` raised `TypeError`; `sqrt(3 + 4*I)` is still
+  `2 + I`); `hyperexpand(hyper([], [8], x**2))` of a real `x` was
+  `5040*besseli(7, 2*Abs(x))/x**7`, of the wrong sign for `x < 0`;
+  `Max(3, 3).rewrite(Heaviside)` was 6, and `Max`/`Min` of three or more
+  arguments as `Heaviside` were off where the extreme ones tie (they use
+  `Heaviside(.., 0)` and `Heaviside(.., 1)` now); `uppergamma(0,
+  3/2).rewrite(lowergamma)` was `nan`; a rule whose form is undefined at
+  the numbers of an unevaluated node is not applied (`Atan(0)` as `asin`
+  was `nan`, `Si(0)` as `expint` `pi/2`); `nsimplify(exp(300))` raised
+  `ZeroDivisionError`.
+
 - Printers: what is printed means the node. A **negative exponent is no
   longer written after the name of a function**: `sin(x)**(-1.0)` was
   `\sin^{-1.0}{\left(x \right)}` in LaTeX and `sin^(-1.0)(x)` in the

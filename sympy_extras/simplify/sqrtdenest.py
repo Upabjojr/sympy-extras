@@ -219,7 +219,10 @@ def _sqrtdenest0(e: Expr) -> Expr:
         if _is_one(d):
             if isinstance(n, Pow) and isinstance(n.base, Add):
                 args = sorted((_expr(a) for a in n.base.args), key=lambda t: t.sort_key())
-                if len(args) > 2 and all(isinstance(pow(x, Integer(2)), Integer) for x in args):
+                squares = [pow(x, Integer(2)) for x in args]
+                # Landau's recursion compares the terms: real surds only (a term
+                # 2*I, square -4, raised TypeError on sqrt(1 + sqrt(5) + 2*I))
+                if len(args) > 2 and all(isinstance(q, Integer) and q.p > 0 for q in squares):
                     try:
                         return _sqrtdenest_rec(n)
                     except SqrtdenestStopIteration:
@@ -293,6 +296,11 @@ def _sqrtdenest1(e: Expr, denester: bool = True) -> Expr:
         return e
     a, b, r = val
     d2 = _mexpand(add(pow(a, Integer(2)), _neg(mul(pow(b, Integer(2)), r))))
+    if isinstance(d2, Rational) and not all(t.is_extended_real is True for t in (a, b, r)):
+        # the numerical denestings take sqrt(a + b*sqrt(r)) for real a, b and r
+        # (sqrt(r) is I*sqrt(-r) for a negative r): sqrt(sqrt(I)*(-1 - I)), a = 0,
+        # b = -1 - I, r = I, was 2**(3/4)*(1 + I*sign(-1 - I))/2, another number
+        return e
     if isinstance(d2, Rational):
         if d2.is_positive is True:
             z = _sqrt_numeric_denest(a, b, r, d2)

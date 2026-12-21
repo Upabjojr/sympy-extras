@@ -494,11 +494,17 @@ def _integral_function_rules() -> dict[RuleKey, Rule]:
         return -I * pi / 2 - (E1(z) + E1(exp_polar(I * pi) * z)) / 2
 
     def trig_expint(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
+        # (at z = 0 the two infinite exponential integrals of Si and Shi
+        # cancelled as equal nodes: Si(0) as expint was pi/2)
+        if args[0].is_zero is True:
+            return None
         return expint_form(e, args[0])
 
     def trig_via_expint(target: type) -> Rule:
         def rule(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
             z = args[0]
+            if z.is_zero is True:
+                return None
             if target is er.EiNode and _any_sign(z):
                 # (Ei has its real value on the negative axis: the form in
                 # Ei(z*exp_polar(I*pi)) is off by I*pi/2 there)
@@ -635,13 +641,20 @@ def _gamma_zeta_rules() -> dict[RuleKey, Rule]:
         s = args[0]
         return s * (s - 1) * gamma(s / 2) * zeta(s) / (2 * pi**(s / 2))
 
+    def upper_lower(args: tuple[Expr, ...]) -> Optional[Expr]:
+        # (not SymPy's: at a nonpositive integer s both gamma(s) and
+        # lowergamma(s, x) have a pole, and uppergamma(0, 3/2) became nan)
+        if args[0].is_integer is True and args[0].is_nonpositive is True:
+            return None
+        return gamma(args[0]) - lowergamma(args[0], args[1])
+
     def harmonic_trigamma(args: tuple[Expr, ...]) -> Optional[Expr]:
         return -harmonic(args[0] - 1, two) + pi**2 / 6
 
     return {
         (g.LowerGamma, g.UpperGamma): _rule(lambda a: gamma(a[0]) - uppergamma(a[0], a[1])),
         (g.LowerGamma, Expint): lower_expint,
-        (g.UpperGamma, g.LowerGamma): _rule(lambda a: gamma(a[0]) - lowergamma(a[0], a[1])),
+        (g.UpperGamma, g.LowerGamma): _rule(upper_lower),
         (g.UpperGamma, Expint): _rule(lambda a: expint(one - a[0], a[1]) * a[1]**a[0]),
         (g.PolyGamma, zf.Zeta): _rule(polygamma_zeta), (g.PolyGamma, Harmonic): _rule(polygamma_harmonic),
         (g.DiGamma, Harmonic): _rule(lambda a: harmonic(a[0] - 1) - EulerGamma),

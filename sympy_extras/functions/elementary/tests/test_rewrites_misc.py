@@ -91,6 +91,24 @@ def test_max_min_agree_numerically() -> None:
                 _agree(node, node.rewrite(target), [r, t], REAL)
 
 
+def test_max_min_as_heaviside_at_ties() -> None:
+    # Max(3, 3).rewrite(Heaviside) was 6 (each copy of the argument counted), and Max(r, t, u) was 3*r/4 at r = t = u
+    # (three factors Heaviside(0) = 1/2): the first extreme argument is the one chosen
+    from sympy_extras.functions.special.delta_functions import Heaviside as H
+    u = Symbol('u', real=True)
+    assert Max(Integer(3), Integer(3)).rewrite(H) == 3
+    assert Min(r, r).rewrite(H) == r
+    values = [Integer(0), Integer(1), Integer(-2)]
+    for cls in (Max, Min):
+        node = cls(r, t, u)
+        rewritten = node.rewrite(H)
+        assert isinstance(rewritten, Expr)
+        for point in cartesian(values, values, values):
+            rule: dict[Basic, Basic] = {r: point[0], t: point[1], u: point[2]}
+            want = max(point, key=lambda v: v.p) if cls is Max else min(point, key=lambda v: v.p)
+            assert rewritten.subs(rule) == want, (cls, point, rewritten)
+
+
 def test_delta_and_singularity_functions_agree_numerically() -> None:
     a = Symbol('a', real=True)
     for h0 in (Integer(0), Integer(1), Rational(1, 2)):

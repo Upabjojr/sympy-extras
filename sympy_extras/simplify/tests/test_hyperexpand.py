@@ -292,3 +292,22 @@ def test_argument_which_is_not_a_symbol_is_expanded_on_its_principal_sheet() -> 
         assert abs(value - expected) < 1e-12, (xv, av)
     # the expansions which agree with the whole one keep their form
     assert str(hyperexpand(hyper([Rational(1, 2), Integer(1)], [Rational(3, 2)], -x**2))) == 'atan(x)/x'
+
+
+def test_absolute_value_of_a_real_argument_is_on_the_principal_sheet() -> None:
+    # hyper((), (8,), x**2) of a real x was 5040*besseli(7, 2*Abs(x))/x**7: sqrt(x**2) became Abs(x), the power
+    # (x**2)**(-7/2) x**(-7), on the sheet of x; -1.627... at x = -2, where the series is 1.627...
+    import mpmath
+    from sympy_extras.core import Integer, Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions.special.hyper import hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    x, n = Symbol('x', real=True), Symbol('n', negative=True)
+    for s in (x, n):
+        for b in (Integer(8), Integer(5), Rational(7, 2)):
+            expanded = hyperexpand(hyper([], [b], s**2))
+            for sv in (Integer(-2), Rational(-19, 7)):
+                value = numeric_value(expanded.subs(s, sv), 100)
+                assert value is not None
+                expected = mpmath.hyp0f1(mpmath.mpf(b.p)/b.q, (mpmath.mpf(sv.p)/sv.q)**2)
+                assert abs(value - expected) < 1e-12*abs(expected), (s, b, sv)
