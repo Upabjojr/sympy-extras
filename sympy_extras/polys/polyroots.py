@@ -82,6 +82,7 @@ from sympy_extras.core.numbers import I, Integer, Number, Rational, pi
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.sorting import compare_key, ordered
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.trigonometric import Cos
 from sympy_extras.ntheory.factor_ import factorint
 from sympy_extras.ntheory.generate import nextprime
 from sympy_extras.ntheory.primetest import isprime
@@ -1110,7 +1111,14 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
                     update(r, 1)
             else:
                 for g, m in factors:
-                    for r in _try_heuristics(Poly(g.as_expr(), x), cubics, quartics):
+                    # a factor of degree five or more is decomposed, as a single
+                    # one is (the bug: roots(expand((x**6 + 6*x**4 + 9*x**2 + 1)*(x**2
+                    # - 2))) had only the roots of x**2 - 2)
+                    gx = Poly(g.as_expr(), x)
+                    decomposed = gx.degree() > 4 and gx.length() > 2 and not _is_cyclotomic(gx)
+                    factor_roots = (_try_decompose(gx, cubics, quartics) if decomposed
+                                    else _try_heuristics(gx, cubics, quartics))
+                    for r in factor_roots:
                         update(r, m)
     proved = _counted_on_axis(result, f, filter == 'I') if filter in ('R', 'I') else set()
     if not (isinstance(coeff, Integer) and coeff.p == 1):
@@ -1535,9 +1543,37 @@ def _as_expr(b: Basic) -> Expr:
     return b
 
 
+def _trigonometric_cubic(f: Poly) -> Optional[list[Expr]]:
+    """The roots of a cubic with rational coefficients and three
+    distinct real roots (the casus irreducibilis) as cosines,
+    ``2*sqrt(-P/3)*cos(acos(3*Q/(2*P)*sqrt(-3/P))/3 - 2*pi*k/3) - b/(3*a)``
+    for the depressed cubic ``t**3 + P*t + Q``: real expressions, whose
+    radicals keep reliable values (Cardano's complex cube roots, real
+    only up to a rounding error, put the square root of a negative root
+    on its cut); ``None`` for another cubic."""
+    from sympy_extras.functions import acos, cos, sqrt
+    if f.degree() != 3 or f._domain.params:
+        return None
+    coefficients = f.all_coeffs()
+    if not all(isinstance(c, Rational) for c in coefficients):
+        return None
+    a, b, c, d = [_rational(k) for k in coefficients]
+    P = (3*a*c - b*b)/(3*a*a)
+    Q = (2*b**3 - 9*a*b*c + 27*a*a*d)/(27*a**3)
+    if 4*P**3 + 27*Q*Q >= 0:
+        return None
+    rho = mul(Integer(2), sqrt(_q(-P.numerator, 3*P.denominator)))
+    angle = acos(mul(_q(3*Q.numerator*P.denominator, 2*P.numerator*Q.denominator),
+                     sqrt(_q(-3*P.denominator, P.numerator))))
+    shift = _q(-b.numerator*a.denominator, 3*a.numerator*b.denominator)
+    return [add(mul(rho, cos(add(mul(Rational(1, 3), angle), mul(Rational(-2*k, 3), pi)))), shift)
+            for k in range(3)]
+
+
 def _try_decompose(f: Poly, cubics: bool, quartics: bool) -> list[Expr]:
     parts = _decompose(f)
-    found = _try_heuristics(parts[0], cubics, quartics)
+    trigonometric = _trigonometric_cubic(parts[0]) if len(parts) > 1 and cubics else None
+    found = trigonometric if trigonometric is not None else _try_heuristics(parts[0], cubics, quartics)
     for g in parts[1:]:
         previous, found = found, []
         for r in previous:
@@ -1545,6 +1581,14 @@ def _try_decompose(f: Poly, cubics: bool, quartics: bool) -> list[Expr]:
             try:
                 h = Poly(shifted, f.gen)
             except CoercionFailed:
+                # a root of a cubic with I (Cardano's complex roots) or a cosine
+                # (the casus irreducibilis) under a binomial: its n-th roots
+                # directly (the roots of a quadratic keep the path below, which
+                # denests sqrt(1/2 + sqrt(3)*I/2) for x**4 - x**2 + 1)
+                direct = _binomial_shifted(g, r) if parts[0].degree() >= 3 and r.has(I, Cos) else None
+                if direct is not None:
+                    found.extend(direct)
+                    continue
                 # an irrational or complex root r of the outer part: the
                 # roots of h - r over the number field of r (the bug: a
                 # NotImplementedError for a cubic h, x**6 + 2*x**4 + 2*x**3 +
@@ -1559,6 +1603,39 @@ def _try_decompose(f: Poly, cubics: bool, quartics: bool) -> list[Expr]:
                 continue
             found.extend(_try_heuristics(h, cubics, quartics))
     return found
+
+
+def _binomial_shifted(g: Poly, r: Expr) -> Optional[list[Expr]]:
+    """The roots of ``g - r`` for a binomial ``g = a x**n + c`` and a root
+    ``r`` of the outer part of a decomposition which is not rational: the
+    principal ``n``-th root of ``(r - c)/a`` times the ``n``-th roots of
+    unity, without the expansion of that root in real and imaginary parts
+    of :func:`_binomial` (``roots(x**6 + 6*x**4 + 9*x**2 + 1)`` took 25 s
+    for the real and imaginary parts of the square roots of the roots of
+    its cubic in ``x**2``); ``None`` for another ``g`` or a rational
+    ``r``."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.functions import exp, root
+    n = g.degree()
+    if isinstance(r, Rational) or n < 2 or any(m[0] not in (0, n) for m in g.monoms()):
+        return None
+    radicand = mul(add(r, mul(Integer(-1), g.nth(0))), pow(g.nth(n), Integer(-1)))
+    # a negative real radicand (the trigonometric roots of a cubic) is not
+    # put on the cut of the root: |radicand|**(1/n) times the n-th roots of -1
+    value = reliable_complex(radicand, 30) if radicand.is_extended_real is True else None
+    negative = value is not None and value.real < 0
+    alpha = root(mul(Integer(-1), radicand) if negative else radicand, Integer(n))
+    result: list[Expr] = []
+    for k in range(n):
+        if negative:
+            zeta = expand(exp(mul(Integer(2 * k + 1), I, pi, Rational(1, n))), complex=True)
+        else:
+            zeta = expand(exp(mul(Integer(2 * k), I, pi, Rational(1, n))), complex=True)
+        # the radicand is not expanded: an expanded copy of a real radicand
+        # written with complex cube roots evaluated with an imaginary part
+        # of the other sign, and its square root on the other branch
+        result.append(mul(alpha, zeta))
+    return result
 
 
 def _ex_heuristics(e: Expr, x: Expr) -> list[Expr]:

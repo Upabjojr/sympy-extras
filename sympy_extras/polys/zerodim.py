@@ -208,6 +208,23 @@ def _remainder(f: list[Fraction], h: list[Fraction]) -> list[Fraction]:
     return r
 
 
+def _directions(k: int) -> list[tuple[int, ...]]:
+    """The first ``_DIRECTIONS`` changes of coordinates: zero, then the
+    vectors of ``k`` integers of absolute value at most 1, 2, 3 (generated
+    only as far as needed: with seven unknowns the whole list of the
+    ``7**6`` vectors, each looked up in a list, took 100 s)."""
+    found: list[tuple[int, ...]] = [tuple(0 for _ in range(k))]
+    seen = set(found)
+    for bound in (1, 2, 3):
+        for direction in product(range(-bound, bound + 1), repeat=k):
+            if len(found) >= _DIRECTIONS:
+                return found
+            if direction not in seen:
+                seen.add(direction)
+                found.append(direction)
+    return found
+
+
 def solve_zero_dimensional(polys: Sequence[PolyElement[Fraction]], ring: PolyRing[Fraction]) -> list[list[Algebraic]]:
     """All the complex solutions of the system ``polys = 0`` over the
     rationals, when there are finitely many: a list of points, each a
@@ -245,12 +262,7 @@ def solve_zero_dimensional(polys: Sequence[PolyElement[Fraction]], ring: PolyRin
     for i in range(n):
         univariate = univariate_in_ideal(basis, graded, i)
         system.append(_univariate_element(dup_sqf_part(univariate, QQ), graded, i))
-    directions: list[tuple[int, ...]] = [tuple(0 for _ in range(n - 1))]
-    for bound in (1, 2, 3):
-        for direction in product(range(-bound, bound + 1), repeat=n - 1):
-            if direction not in directions:
-                directions.append(direction)
-    for direction in directions[:_DIRECTIONS]:
+    for direction in _directions(n - 1):
         sheared = [_shear(f, direction) for f in system]
         shape = _shape(fglm(f4(sheared, graded), graded, lex), n)
         if shape is None:

@@ -25,7 +25,8 @@ when the text is no expression: the connectives ``~``, ``&``, ``^``,
 reads it; ``sympy.sympify`` reads the power there), one comparison
 ``<``, ``<=``, ``>``, ``>=``, the constants ``true`` and ``false`` and the
 calls ``And``, ``Or``, ``Not``, ``Xor``, ``Implies``, ``Equivalent``,
-``Eq``, ``Ne``, ``Lt``, ``Le``, ``Gt``, ``Ge``.
+``Eq``, ``Ne``, ``Lt``, ``Le``, ``Gt``, ``Ge``, ``ITE``; the conditions of
+``Piecewise((e1, c1), (e2, c2), ...)`` too.
 Anything else is :class:`ParseUnsupported`: ``sympify`` then asks the
 registered bridge, if any.
 
@@ -177,6 +178,8 @@ class _Parser:
             return e
         if kind != 'name':
             raise ParseUnsupported('unexpected %r in %r' % (value, self.text))
+        if self.peek() == ('op', '(') and value == 'Piecewise':
+            return self.piecewise_node()
         if self.peek() == ('op', '(') and value in _NODE_NAMES:
             self.take()
             arguments: list[_Argument] = []
@@ -205,6 +208,41 @@ class _Parser:
             self.expect(')')
             return self.function(value, args)
         return self.name(value)
+
+    # -- Piecewise: pairs of an expression and a Boolean formula
+
+    def condition(self) -> Boolean:
+        """A Boolean formula at the current position (that of a pair of a
+        ``Piecewise``), read by the parser of the formulas."""
+        from .logic import to_boolean
+        sub = _BooleanParser(self.text, self.evaluate)
+        sub.position = self.position
+        found = sub.comparison()
+        self.position = sub.position
+        try:
+            return to_boolean(found)
+        except TypeError:
+            raise ParseUnsupported('the condition %s in %r' % (found, self.text)) from None
+
+    def piecewise_node(self) -> Expr:
+        """``Piecewise((e1, c1), (e2, c2), ...)`` as ``str`` prints it."""
+        from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+        self.expect('(')
+        pairs: list[tuple[Expr, Boolean]] = []
+        while True:
+            self.expect('(')
+            e = self.sum()
+            self.expect(',')
+            pairs.append((e, self.condition()))
+            self.expect(')')
+            if self.peek() != ('op', ','):
+                break
+            self.take()
+        self.expect(')')
+        try:
+            return piecewise(*pairs) if self.evaluate else Piecewise(*pairs)
+        except (TypeError, ValueError) as error:
+            raise ParseUnsupported('%s in %r' % (error, self.text)) from None
 
     # -- the arguments of Integral, Sum, Product, Limit and Derivative
 
@@ -486,7 +524,8 @@ def parse(text: str, evaluate: bool = True) -> Expr:
 
 #: the constants and the calls of the Boolean formulas
 _TRUTH_NAMES = frozenset({'true', 'True', 'false', 'False'})
-_BOOLEAN_CALLS = frozenset({'And', 'Or', 'Not', 'Xor', 'Implies', 'Equivalent', 'Eq', 'Ne', 'Lt', 'Le', 'Gt', 'Ge'})
+_BOOLEAN_CALLS = frozenset({'And', 'Or', 'Not', 'Xor', 'Implies', 'Equivalent', 'ITE', 'Eq', 'Ne', 'Lt', 'Le', 'Gt',
+                            'Ge'})
 _ARITHMETIC = frozenset({'+', '-', '*', '/', '**'})
 _COMPARISONS: dict[str, str] = {'<': 'Lt', '<=': 'Le', '>': 'Gt', '>=': 'Ge'}
 
@@ -611,7 +650,7 @@ class _BooleanParser(_Parser):
         return self.sum()
 
     def called(self, name: str, arguments: list[Basic]) -> Boolean:
-        from .logic import Equivalent, Implies, equivalent, implies, to_boolean
+        from .logic import ITE, Equivalent, Implies, equivalent, implies, ite, to_boolean
         if name in ('And', 'Or', 'Xor') or (name == 'Not' and len(arguments) == 1):
             return self.connective(name, arguments)
         if name in ('Eq', 'Ne', 'Lt', 'Le', 'Gt', 'Ge') and len(arguments) == 2:
@@ -622,6 +661,8 @@ class _BooleanParser(_Parser):
             operands = [to_boolean(item) for item in arguments]
             if name == 'Implies' and len(operands) == 2:
                 return implies(operands[0], operands[1]) if self.evaluate else Implies(operands[0], operands[1])
+            if name == 'ITE' and len(operands) == 3:
+                return ite(*operands) if self.evaluate else ITE(*operands)
             if name == 'Equivalent' and operands:
                 return equivalent(*operands) if self.evaluate else Equivalent(*operands)
         except (TypeError, ValueError) as error:

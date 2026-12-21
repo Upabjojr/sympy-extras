@@ -931,6 +931,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- **Known gaps closed (roots, residues, solving, Riccati, Thue, parser,
+  normal form).** `roots` accepts coefficients mixing nested radicals
+  (`x**3 - sqrt(2 + sqrt(2))*x + sqrt(2)`: the radicals `sqrt(2 +
+  sqrt(2))` are atoms of the number field, the domain was EX, "not ported
+  yet"); the factors of degree five or more of a product are decomposed
+  as a single polynomial is (`roots(expand((x**6 + 6*x**4 + 9*x**2 +
+  1)*(x**2 - 2)))` had only `±sqrt(2)`); the decomposable sextic `x**6 +
+  6*x**4 + 9*x**2 + 1` takes 0.02 s instead of 16-27 s, its roots
+  `±I*sqrt(2 - 2*cos(pi/9))`, ... (the inner cubic in the casus
+  irreducibilis by the trigonometric form, the binomials `x**2 - r`
+  without expanding `r`). Finite integrals of complex rational functions
+  whose poles need a norm of degree up to 32 (`1/(x**6 + x + I)`,
+  `1/(x**5 + sqrt(3)*x + I)`, `1/(x**13 + x + I)`) are evaluated with
+  `CRootOf` of any degree (they were refused above degree 8 or 24).
+  `solve_zero_dimensional` tries at most 60 shear directions, built
+  lazily (all `7**(n - 1)` were listed, `dare_solve` on `A = [[0, 5],
+  [4, 0]], B = [[4, 0], [0, 0]], Q = diag(0, 25)` took over 60 s, now
+  0.05 s). `thue`: the unit search scales its lattice to the smallest
+  factor, and the saturation tries only the products of the units which
+  characters modulo primes do not rule out; elements of a given norm are
+  filtered in floating point from the reduced Minkowski vectors; inverses
+  of units are exact (`thue(3*x**3 - 2*x**2*y - 4*x*y**2 - 3*y**3, 5)`
+  0.24 s, `thue(-4*x**4 - x**3*y + x**2*y**2 + 3*y**4, 3)` 37 s, neither
+  finished in 150 s; the Thue tests 71 s -> 11 s). The native parser
+  reads `Piecewise((x, x > 0), (0, True))` and `ITE(a, b, c)` (the `str`
+  forms raised `ParseUnsupported`). `normal_form` splits the constant of
+  an exponent when the exponentials of the same `w` have different ones:
+  `exp(x + 1) - E*exp(x)` and `sinh(x + 1)` against `exp(x)` are related
+  (`exp(x + 1)` alone stays one kernel).
+
 - **Square roots, degree drops and real roots of quartics in the
   solvers**:
   - `solvers.solvers.solve_equation` gives the roots of a polynomial

@@ -72,6 +72,26 @@ def test_exponentials_of_sums_with_a_content_or_a_sign() -> None:
     assert normal_form(exp(x + 1)*exp(-x)) != 1 and normal_form(exp(x + 1) - exp(x + 2)) != 0
 
 
+def test_exponentials_with_different_constant_terms() -> None:
+    # the bug: exp(x + 1) and exp(x) were unrelated kernels, exp(x + 1) - E*exp(x)
+    # was not reduced to zero; the constant terms of the exponents are split off
+    # (exp(x + 1) = E*exp(x), an identity) where the exponents of one exp(w)
+    # have different ones
+    from sympy_extras.core import E
+    assert normal_form(exp(x + 1) - E*exp(x)) == 0
+    assert normal_form(exp(x + 1)/exp(x)) == E
+    assert normal_form(exp(x + y + 2) - exp(2)*exp(x + y)) == 0
+    assert normal_form(exp(x + sqrt(2)) - exp(sqrt(2))*exp(x)) == 0
+    assert normal_form(exp(x/2 + 1)**2 - E**2*exp(x)) == 0
+    assert normal_form(sinh(x + 1) - E*(exp(x) - exp(-x - 2))/2) == 0
+    # the values are unchanged, and exp(x + 1) alone stays one kernel
+    for e in [exp(2*x + 1)/exp(x) + exp(x + 3), exp(x) + exp(x + 1), (exp(x + 1) + 1)/(exp(x) - 2)]:
+        found = normal_form(e)
+        for v in [Rational(1, 3), Integer(-2)]:
+            assert abs(complex((found - e).subs(x, v).evalf(30))) < 1e-25, (e, found)
+    assert normal_form(exp(x + 1)) == exp(x + 1) and normal_form(exp(x + 1)*exp(-x - 1)) == 1
+
+
 def test_non_identities_are_not_zero() -> None:
     for expression in [sin(x)**2 - cos(x)**2, sin(x) - cos(x), sqrt(x) - x, sin(x)**2 + cos(y)**2 - 1, cosh(x)**2 + sinh(x)**2 - 1,
                        sqrt(x) + sqrt(y), exp(x) - 1, tan(x) - sin(x), exp(2*x) - exp(x), exp(x) - exp(y)]:

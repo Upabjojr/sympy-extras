@@ -665,7 +665,7 @@ def _vanishes_at(q: _Polynomial, r: Expr) -> Optional[bool]:
 
 #: the degree of the norm of a polynomial with algebraic coefficients
 #: beyond which its roots are not looked for
-_MAX_NORM_DEGREE: Final = 24
+_MAX_NORM_DEGREE: Final = 32
 
 
 def _complex_roots(g: Poly, x: Symbol) -> Optional[list[Expr]]:
@@ -2756,7 +2756,7 @@ def _simpler_number(root: Expr) -> Expr:
 # 6.: rational functions with complex coefficients over a finite range
 
 #: the degree of the polynomials of the CRootOf poles beyond which
-#: :func:`finite_rational_integral` gives up
+#: :func:`finite_rational_integral` does not tidy the coefficients
 _MAX_ROOT_DEGREE: Final = 8
 
 
@@ -2891,19 +2891,21 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         # Cardano's roots of complex numbers (those of x**3 + x + I) made
         # values of thousands of operations: the CRootOf of the norm
         found = _algebraic_poles(fraction.denominator) or found
-    if found is None or any(isinstance(node, ComplexRootOf) and len(node.coefficients) > _MAX_ROOT_DEGREE + 1
-                            for pole in found for node in pole.point.atoms(ComplexRootOf)):
-        # SymPy's evalf, which its printing calls, spent minutes on the
-        # CRootOf of the norms of degree 12 of x**6 + x + I and of degree
-        # 20 of x**5 + sqrt(3)*x + I
+    if found is None:
         return None
+    # the CRootOf of the norms of degree 12 of x**6 + x + I and of degree 20 of
+    # x**5 + sqrt(3)*x + I were refused (SymPy's evalf spent minutes on them);
+    # the native ones are fast, but radsimp of their coefficients spent ten
+    # seconds rationalising nothing: those are left as they are
+    large = any(isinstance(node, ComplexRootOf) and len(node.coefficients) > _MAX_ROOT_DEGREE + 1
+                for pole in found for node in pole.point.atoms(ComplexRootOf))
     span = _span(lower, upper)
     if span is None:
         return None
     low, high = span
     if not _poles_off_the_path(found, low, high):
         return None
-    value = _partial_fractions_value(fraction, found, lower, upper)
+    value = _partial_fractions_value(fraction, found, lower, upper, not large)
     return None if value is None else ConditionalValue(value)
 
 
