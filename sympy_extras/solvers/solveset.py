@@ -555,7 +555,7 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     the parameters (a case of ``solve_equation``: the equation is left
     unsolved rather than given a root which is none for some values)."""
     from .solvers import checksol, solve_equation
-    found = attempt(lambda: solve_equation(f, x), settings.timeout, native=True)
+    found = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
     if found is None or any(isinstance(v, Piecewise) for v in found):
         return None
     kept: list[Expr] = []
@@ -1371,7 +1371,7 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
             return condition_set(x, to_boolean(eq(numerator, _ZERO)), defined)
         found = _polynomial_roots(numerator, x, degree)
         if found is None:
-            found = attempt(lambda: solve_equation(numerator, x), settings.timeout, native=True)
+            found = attempt(lambda: solve_equation(numerator, x, lead_cases=False), settings.timeout, native=True)
         if found is not None:
             found = _expanded_numbers(found)
             kept: list[Expr] = []
@@ -1425,7 +1425,7 @@ def _solve_complex(f: Expr, x: Symbol, generic_only: bool = False) -> Optional[S
     if family is not None:
         return family
     if _algebraic(f, x):
-        candidates = attempt(lambda: solve_equation(f, x), settings.timeout, native=True)
+        candidates = attempt(lambda: solve_equation(f, x, lead_cases=False), settings.timeout, native=True)
         if candidates is None or any(isinstance(v, Piecewise) for v in candidates):
             # (a root under a condition on the parameters: unsolved)
             return None

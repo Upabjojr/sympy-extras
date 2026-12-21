@@ -356,3 +356,43 @@ def test_systems_in_shape_position_are_solved_by_the_shape_lemma() -> None:
     _system_solutions([x - y**2, (y**3 - 2)*(y - 1)], [x, y], 4)
     # a denominator: the solution where it vanishes is still dropped
     _system_solutions([(x - y**2)/(x - 1), (y**3 - 2)*(y - 1)], [x, y], 3)
+
+
+def test_roots_where_the_leading_coefficient_vanishes_have_their_cases() -> None:
+    # the bug: the roots of a*x**2 + b*x + c were (-b +- sqrt(b**2 - 4*a*c))/(2*a) alone, nan at a = 0
+    # where -c/b is a root; those of a*x**3 + x + 1 were Cardano's alone, nan or zoo at a = 0 where -1 is one
+    from sympy_extras._numeric import reliable_complex
+    x, a, b, c = Symbol('x'), Symbol('a'), Symbol('b'), Symbol('c')
+
+    def roots_at(f: Expr, values: dict[Basic, Basic]) -> list[complex]:
+        found = solve_equation(f, x)
+        assert found is not None
+        listed: list[complex] = []
+        for r in found:
+            v = as_expr(r.xreplace(values)).doit()
+            if v.has(nan):
+                continue
+            z = reliable_complex(v, 20)
+            assert z is not None, v
+            listed.append(z)
+        return listed
+
+    quadratic = a*x**2 + b*x + c
+    cases: list[tuple[dict[Basic, Basic], list[float]]] = [
+        ({a: Integer(0), b: Integer(2), c: Integer(3)}, [-1.5]),
+        ({a: Integer(1), b: Integer(-3), c: Integer(2)}, [1.0, 2.0]),
+        ({a: Integer(0), b: Integer(0), c: Integer(3)}, [])]
+    for values, expected in cases:
+        got = roots_at(quadratic, values)
+        assert sorted(z.real for z in got) == expected and all(abs(z.imag) < 1e-12 for z in got), (values, got)
+    for value, count in [(Integer(0), 1), (Integer(2), 3), (Rational(-1, 5), 3)]:
+        got = roots_at(a*x**3 + x + 1, {a: value})
+        assert len(got) == count, (value, got)
+        for z in got:
+            assert abs(complex(value.evalf(20))*z**3 + z + 1) < 1e-9
+    # the polynomial of lower degree is solved with the value of the parameter: -1/2 at a = 1
+    got = roots_at((a - 1)*x**2 + 2*x + a, {a: Integer(1)})
+    assert got == [-0.5]
+    # (the generic roots alone when asked)
+    generic = solve_equation(quadratic, x, lead_cases=False)
+    assert generic is not None and not any(isinstance(r, Piecewise) for r in generic)

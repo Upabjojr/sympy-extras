@@ -1462,6 +1462,8 @@ def _by_decomposition(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts) 
     if cases is None:
         cases = _with_statements_at_the_roots(formula, on_x, x, facts, limit)
     if cases is None:
+        cases = _by_root_classification(formula, on_x, x, facts, limit)
+    if cases is None:
         return None
     silent = _silent_on(facts, set(parameters), x)
     pieces: list[Set] = []
@@ -1509,6 +1511,240 @@ def _with_statements_at_the_roots(formula: Boolean, on_x: Boolean, x: Symbol, fa
             cases.extend((both, finite_set(e)) for both in (and_(part, at_root) for part in _alternatives(condition))
                          if both is not false)
     return cases
+
+
+def _by_root_classification(formula: Boolean, on_x: Boolean, x: Symbol, facts: Facts,
+                            limit: Optional[float]) -> Optional[list[tuple[Boolean, Set]]]:
+    """The cases of a polynomial equation in ``x`` with parameters and no
+    statements on the unknown by the number of its distinct real roots
+    (:func:`~sympy_extras.solvers.rootclassification.real_root_classification`,
+    conditions which are signs of polynomials in the parameters), the
+    roots as indexed real roots, where the cylindrical decomposition takes
+    too long. (The real roots of Ferrari's formula came under the
+    conditions ``Eq(im(r), 0)``, true for some of them only, on huge
+    nested radicals which SymPy took minutes to evaluate, or crashed on,
+    once numbers were substituted for the parameters: ``b + x**4 +
+    x**3*(3*b - 2) + x**2*(a - 2) + 4*x - 4`` at ``a = 0, b = -5``.)
+    ``None`` for another formula, or where this takes more than
+    ``limit``."""
+    from sympy_extras.polys.cad.indexedroot import indexed_root
+    from sympy_extras.solvers.rootclassification import real_root_classification
+    if not isinstance(formula, Eq) or on_x is not true:
+        return None
+    alone = to_polynomial(formula, facts.real | {x})
+    if not isinstance(alone, Eq):
+        return None
+    f = as_expr(alone.lhs - alone.rhs)
+    if x not in f.free_symbols or not f.free_symbols - {x}:
+        return None
+    found = attempt(lambda: real_root_classification(f, x), limit, native=True)
+    if found is None:
+        return None
+    cases: list[tuple[Boolean, Set]] = []
+    for condition, count in found:
+        if count is None:
+            cases.append((condition, Reals))
+        elif count > 0:
+            cases.append((condition, finite_set(*[indexed_root(f, x, k) for k in range(count)])))
+    return cases
+
+
+#: the most roots of a formula which are eliminated as new variables (:func:`_roots_eliminated`)
+_MAX_ROOT_VARIABLES = 4
+
+
+class _RootVariables:
+    """The variables which stand for the real roots of a formula, each
+    with the statement which defines it: ``Eq(u**q, base) & (u >= 0)`` for
+    the principal root ``base**(1/q)`` (real where ``base >= 0`` only),
+    and the variables met in its base."""
+
+    def __init__(self) -> None:
+        self.variables: list[Symbol] = []
+        self.definitions: dict[Symbol, Boolean] = {}
+        self.depends: dict[Symbol, set[Symbol]] = {}
+        self.of_root: dict[tuple[Expr, int], Symbol] = {}
+
+    def closure(self, symbols: set[Symbol]) -> list[Symbol]:
+        """The variables among ``symbols`` with those their bases use, in
+        the order of their creation."""
+        found = {s for s in symbols if s in self.definitions}
+        pending = list(found)
+        while pending:
+            for d in self.depends[pending.pop()]:
+                if d not in found:
+                    found.add(d)
+                    pending.append(d)
+        return [u for u in self.variables if u in found]
+
+
+def _innermost_root(e: Basic, unknowns: set[Symbol]) -> Optional[Pow]:
+    """A power of ``e`` with an exponent which is a fraction (not an
+    integer) and with no such power in its base, whose base is a
+    polynomial in the ``unknowns`` or a positive rational number
+    (``sqrt(2)`` in ``sqrt(2)*sqrt(-x)``)."""
+    from sympy_extras.core.basic import preorder_traversal
+
+    def is_root(n: Basic) -> bool:
+        return isinstance(n, Pow) and isinstance(n.exp, Rational) and not isinstance(n.exp, Integer) \
+            and isinstance(n.base, Expr) and (bool(n.base.free_symbols & unknowns)
+                                              or isinstance(n.base, Rational) and n.base.is_positive is True)
+
+    for node in preorder_traversal(e):
+        if isinstance(node, Pow) and is_root(node) and isinstance(node.base, Expr) \
+                and not any(is_root(n) for n in node.base.atoms(Pow)):
+            return node
+    return None
+
+
+def _cleared_relation(relation: Relational, real: set[Symbol]) -> Optional[Boolean]:
+    """A relation between rational functions written with polynomials
+    with rational coefficients in the variables ``real``: ``N*D op 0``
+    with ``Ne(D, 0)`` for ``N/D op 0`` (false at a pole), ``None`` when
+    the relation is not of this kind."""
+    from sympy_extras.polys.rationaltools import together
+    from sympy_extras.simplify.radsimp import fraction
+    from .facts import _is_polynomial
+    numerator, denominator = fraction(together(as_expr(relation.lhs - relation.rhs)))
+    if not _is_polynomial(numerator, real) or not _is_polynomial(denominator, real):
+        return None
+    from sympy_extras.core.function import expand
+    from sympy_extras.core.relational import ge, gt, le, lt
+    made = {'==': eq, '!=': ne, '<': lt, '<=': le, '>': gt, '>=': ge}[relation.rel_op]
+    zero = Integer(0)
+    if not denominator.free_symbols:
+        if denominator == zero:
+            return None
+        return to_boolean(made(expand(numerator*denominator), zero))
+    pole = ne(denominator, zero)
+    if relation.rel_op in ('==', '!='):
+        return and_(to_boolean(made(numerator, zero)), pole)
+    return and_(to_boolean(made(expand(numerator*denominator), zero)), pole)
+
+
+def _roots_eliminated(formula: Boolean, unknowns: Sequence[Symbol]) -> Optional[tuple[Boolean, list[Symbol]]]:
+    """A formula with real roots of polynomials in the real ``unknowns``
+    (``sqrt(2*x - 2) - sqrt(3*x + 4) - 2 <= 0``, roots of roots, roots in
+    denominators) written as a polynomial formula with rational
+    coefficients in the unknowns and new variables, one for each root
+    (``u = (2*x - 2)**(1/2)`` stated as ``Eq(u**2, 2*x - 2) & (u >= 0)``),
+    which holds for some values of the new variables exactly where the
+    formula does: each relation in the negation normal form with the
+    statements of the roots it uses, so that it is false where they are
+    not real numbers (a relation at a point where it is undefined is
+    false, its negation too: the domain rule ``'branch'``, which the
+    pieces of the rule ``'formula'`` read the same way). The new
+    variables are to be eliminated by an existential quantifier: each is
+    determined by the unknowns, so that a conjunction of relations
+    which state the same root is that root stated once. ``None`` when
+    the formula has another function, a parameter, no root, or more
+    than :data:`_MAX_ROOT_VARIABLES` roots."""
+    from sympy_extras.core.power import pow as power
+    known = set(unknowns)
+    if not formula.free_symbols or not formula.free_symbols <= known:
+        return None
+    roots = _RootVariables()
+    replaced = formula
+    while True:
+        node = _innermost_root(replaced, known)
+        if node is None:
+            break
+        if len(roots.variables) >= _MAX_ROOT_VARIABLES or not isinstance(node.exp, Rational):
+            return None
+        q, p = int(node.exp.q), int(node.exp.p)
+        base = as_expr(node.base)
+        u = roots.of_root.get((base, q))
+        if u is None:
+            u = Dummy('u%d' % len(roots.variables), real=True)
+            roots.of_root[(base, q)] = u
+            roots.variables.append(u)
+            roots.definitions[u] = and_(eq(add(power(u, Integer(q)), -base), 0), u >= 0)
+            roots.depends[u] = {s for s in base.free_symbols if isinstance(s, Symbol) and s in roots.definitions}
+        replaced = to_boolean(replaced._xreplace_evaluated({node: power(u, Integer(p))}))
+    if not roots.variables:
+        return None
+    real = known | set(roots.variables)
+
+    def convert(b: Boolean, positive: bool) -> Optional[Boolean]:
+        if isinstance(b, (BooleanTrue, BooleanFalse)):
+            return b if positive else to_boolean(Not(b))
+        if isinstance(b, Not):
+            inner = b.args[0]
+            return convert(inner, not positive) if isinstance(inner, Boolean) else None
+        if isinstance(b, (And, Or)):
+            parts: list[Boolean] = []
+            for arg in b.args:
+                if not isinstance(arg, Boolean):
+                    return None
+                part = convert(arg, positive)
+                if part is None:
+                    return None
+                parts.append(part)
+            return and_(*parts) if isinstance(b, And) == positive else or_(*parts)
+        if not isinstance(b, Relational):
+            return None
+        relation = b if positive else b.negated
+        cleared = _cleared_relation(relation, real)
+        if cleared is None:
+            return None
+        used = roots.closure({s for s in relation.free_symbols if isinstance(s, Symbol)})
+        return and_(*[roots.definitions[u] for u in used], cleared)
+
+    polynomial = convert(replaced, True)
+    if polynomial is None:
+        return None
+    return polynomial, list(roots.variables)
+
+
+def _by_eliminated_roots(formula: Boolean, on_x: Boolean, x: Symbol) -> Optional[Set]:
+    """The real solutions of a formula with real roots of polynomials in
+    ``x`` and no parameter (:func:`_roots_eliminated`), from a
+    decomposition of the unknown and the roots, which are then projected
+    away (:func:`~sympy_extras.polys.cad.qe.solution_set`): the radicals
+    isolated and squared under the conditions of their signs, as by hand.
+    ``sqrt(2*x - 2) - sqrt(3*x + 4) - 2 <= 0`` was left as a
+    ``ConditionSet``; it is ``Interval(1, oo)``. ``None`` for another
+    formula, or where this takes more than a part of the time limit."""
+    from sympy_extras.polys.cad.qe import solution_set
+    from sympy_extras.solvers.transcendental import DECOMPOSITION_SHARE
+    if on_x.free_symbols - {x}:
+        return None
+    eliminated = _roots_eliminated(and_(formula, on_x), [x])
+    if eliminated is None:
+        return None
+    polynomial, variables = eliminated
+    limit = None if settings.timeout is None else settings.timeout/DECOMPOSITION_SHARE
+    found = attempt(lambda: solution_set(polynomial, x, [('exists', variables)]), limit, native=True)
+    return None if found is None else _radicals(found)
+
+
+def _multivariate_eliminated_roots(statements: Sequence[Boolean], conditions: Sequence[Boolean],
+                                   symbols: Sequence[Symbol], facts: Facts) -> Optional[Set]:
+    """The real solutions of a system with real roots of polynomials in
+    several real unknowns and no parameter (:func:`_roots_eliminated`),
+    described cylindrically after the roots are projected away
+    (:func:`~sympy_extras.polys.cad.cylindrical.cylindrical_set` with an
+    existential quantifier over them). ``sqrt(x*y - 1) - 3*x - 1 < 0``
+    raised ``NotImplementedError``. ``None`` for another system, or where
+    the decomposition takes more than the time limit. The unknowns which
+    are integers, positive, ... by their flags or by a statement are so in
+    the solutions (:class:`_Numbers`)."""
+    from sympy_extras.polys.cad.cylindrical import cylindrical_set
+    formula = and_(*statements, *conditions)
+    if not any(isinstance(p, Pow) and isinstance(p.exp, Rational) and not isinstance(p.exp, Integer)
+               and p.free_symbols & set(symbols) for p in formula.atoms(Pow)):
+        return None
+    numbers = _Numbers(symbols, conjuncts(formula), facts)
+    if not numbers.known:
+        return None
+    system, names = numbers.relations, numbers.names
+    eliminated = _roots_eliminated(system, names)
+    if eliminated is None:
+        return None
+    polynomial, variables = eliminated
+    found = attempt(lambda: cylindrical_set(polynomial, names, quantifiers=[('exists', variables)]),
+                    settings.timeout, native=True)
+    return None if found is None else numbers.met_with(found)
 
 
 def _alternatives(condition: Boolean) -> list[Boolean]:
@@ -1598,6 +1834,11 @@ def _univariate(formula: Boolean, x: Symbol, facts: Facts, domain: Optional[Set]
             unrestricted = transcendental
             transcendental = attempt(lambda: restricted_to(unrestricted, regions, x, solver, decide), settings.timeout,
                                      native=True)
+        if (transcendental is None or transcendental.has(ConditionSet)) and not parameters and not bounds:
+            # (roots of several bases: the roots isolated and squared under their signs)
+            eliminated = _by_eliminated_roots(formula, on_x, x)
+            if eliminated is not None:
+                return eliminated
         if transcendental is not None:
             transcendental = _as_set(transcendental._xreplace_evaluated(plain_symbols))
             if transcendental.has(ConditionSet) and not parameters and not bounds \
@@ -2397,6 +2638,10 @@ def _multivariate(statements: Sequence[Boolean], symbols: Sequence[Symbol], fact
     facts = _without_mixed_statements(facts, symbols)
     dom = _domain_set(facts, symbols, domain)
     real = dom.is_subset(Reals) is True
+    if isinstance(dom, RealsClass):
+        by_roots = _multivariate_eliminated_roots(statements, conditions, symbols, facts)
+        if by_roots is not None:
+            return by_roots
     if not equations:
         region = _cylindrical(equations, conditions, symbols, facts) \
             if isinstance(dom, (RealsClass,) + _SETS_OF_NUMBERS) else None
@@ -3204,8 +3449,52 @@ def solve(equations: Union[Statement, Sequence[Statement]],
             return union(*[solve(d, x, assumptions, domain, domain_rule=None)
                            for d in formula.args if isinstance(d, Boolean)])
         generic = _univariate(formula, x, facts, domain)
+        if isinstance(_domain_set(facts, [x], domain), RealsClass):
+            generic = _narrowed_to_domain(generic, x)
         return _respecting_flags(_with_pinned_cases(formula, x, facts, domain, generic), unknowns, facts)
     return _respecting_flags(_multivariate(statements, unknowns, facts, domain), unknowns, facts)
+
+
+def _defined_set(condition: Boolean, x: Symbol) -> Set:
+    """A set of real numbers outside which ``condition`` is undefined, so
+    false (:func:`~sympy_extras.solvers.domainrule.defined_where`): the
+    intersection of the sets of the members of a conjunction, the union of
+    those of a disjunction, for a relation the real numbers at which the
+    conditions in ``x`` alone and polynomial hold (the others are not
+    used: the set may be larger than the domain)."""
+    from sympy_extras.solvers.domainrule import defined_where
+    if isinstance(condition, Not):
+        inner = condition.args[0]
+        return _defined_set(inner, x) if isinstance(inner, Boolean) else Reals
+    if isinstance(condition, (And, Or)):
+        parts = [_defined_set(arg, x) for arg in condition.args if isinstance(arg, Boolean)]
+        return intersection(*parts) if isinstance(condition, And) else union(*parts)
+    if not isinstance(condition, Relational):
+        return Reals
+    found: Set = Reals
+    for side in (condition.lhs, condition.rhs):
+        for c in defined_where(as_expr(side), {x}):
+            polynomial = to_polynomial(c, {x}) if c.free_symbols == {x} else None
+            if polynomial is not None:
+                found = intersection(found, _solution_set(polynomial, x))
+    return found
+
+
+def _narrowed_to_domain(result: Set, x: Symbol) -> Set:
+    """The condition sets of a set of real solutions with their base sets
+    met with the real numbers at which their conditions are defined
+    (:func:`_defined_set`): a relation is false where it is undefined, by
+    either domain rule. ``ConditionSet(x, -sqrt(x + 2) + ... < 0,
+    Interval.open(-oo, -3))`` stood where ``sqrt(x + 2)`` is not real."""
+    if isinstance(result, SetUnion):
+        return union(*[_narrowed_to_domain(_as_set(part), x) for part in result.args])
+    if not isinstance(result, ConditionSet) or result.sym != x:
+        return result
+    condition, base = result.condition, result.base_set
+    defined = attempt(lambda: _defined_set(condition, x), settings.timeout, native=True)
+    if defined is None or isinstance(defined, RealsClass):
+        return result
+    return condition_set(x, condition, intersection(base, defined))
 
 
 def _pieces_by_domain_rule(statements: Sequence[Boolean], unknowns: Sequence[Symbol], facts: Facts,

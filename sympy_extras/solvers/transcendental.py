@@ -1656,7 +1656,7 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if not (e.has(Exp) or e.has(Log)):
         return None
     from .solvers import solve_equation
-    found = attempt(lambda: solve_equation(e, x), settings.timeout, native=True)
+    found = attempt(lambda: solve_equation(e, x, lead_cases=False), settings.timeout, native=True)
     if not found:
         return None
     candidates: list[Expr] = []

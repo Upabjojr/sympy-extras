@@ -300,3 +300,24 @@ def test_each_point_of_a_family_has_its_own_memberships() -> None:
     assert found.contains((1, 1)) != S.false
     # outside of the domain
     assert found.condition.xreplace({x: 3, y: 27}) == S.false
+
+
+def test_real_roots_of_a_quartic_substitute_quickly() -> None:
+    # the bug: when the decomposition took too long the real roots were Ferrari's under conditions
+    # Eq(im(r), 0) on huge nested radicals, and .subs({a: 0, b: -5}) ran for minutes in SymPy's im (or
+    # crashed); the cases are now the counts of real roots by signs of polynomials, the roots indexed
+    import time
+    import mpmath
+    from sympy import Poly, Symbol as SymPySymbol
+    b = SymPySymbol('b')
+    p = b + x**4 + x**3*(3*b - 2) + x**2*(a - 2) + 4*x - 4
+    found = solve(p, x, domain=S.Reals)
+    for values in ({a: 0, b: -5}, {a: 1, b: 2}, {a: -3, b: 1}):
+        start = time.time()
+        at = found.subs(values)
+        assert time.time() - start < 10
+        assert isinstance(at, FiniteSet), at
+        got = sorted(float(as_expr(r).evalf(20)) for r in at.args)
+        coefficients = [float(c) for c in Poly(p.subs(values), x).all_coeffs()]
+        expected = sorted(float(mpmath.re(r)) for r in mpmath.polyroots(coefficients) if abs(mpmath.im(r)) < 1e-12)
+        assert len(got) == len(expected) and all(abs(u - v) < 1e-9 for u, v in zip(got, expected)), values

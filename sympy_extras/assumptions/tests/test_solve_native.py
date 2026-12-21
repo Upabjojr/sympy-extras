@@ -3,10 +3,12 @@ against hand computations (the SymPy face is tested in test_solve.py and
 the solvers' tests)."""
 from __future__ import annotations
 
+from fractions import Fraction
+
 from sympy_extras.core import Basic, Eq, Expr, I, Integer, Rational, Symbol, Tuple, as_expr, sqrt
 from sympy_extras.core import And, Ge, Gt, Le, Lt, Or, nan, oo, pi, zoo
 from sympy_extras.core.relational import Relational
-from sympy_extras.core.logic import Boolean, BooleanTrue, to_boolean, true
+from sympy_extras.core.logic import Boolean, BooleanFalse, BooleanTrue, to_boolean, true
 from sympy_extras.core.mod import Mod
 from sympy_extras.functions import atan, cos, cot, csc, exp, log, sec, sin, tan
 from sympy_extras.sets import (ConditionSet, Complexes, EmptySet, FiniteSet, ImageSet, Integers, PointSet,
@@ -591,3 +593,85 @@ def test_generic_roots_of_cubics_and_quartics_have_the_cases_of_their_formulas()
     for r in at_zero.args:
         z = reliable_complex(as_expr(r), 20)
         assert z is not None and abs(z**4 - 3) < 1e-9
+
+
+def _exceeds(p: Fraction, q: Fraction, r: Fraction) -> bool:
+    """Whether sqrt(p) - sqrt(q) - 2*sqrt(r) > -1 for rational p, q, r >= 0, from enclosures of the roots
+    by bisection in rational numbers (which must decide it)."""
+    def enclosure(v: Fraction) -> tuple[Fraction, Fraction]:
+        low, high = Fraction(0), max(Fraction(1), v)
+        for _ in range(100):
+            middle = (low + high)/2
+            if middle*middle <= v:
+                low = middle
+            else:
+                high = middle
+        return low, high
+
+    (p0, p1), (q0, q1), (r0, r1) = enclosure(p), enclosure(q), enclosure(r)
+    assert p0 - q1 - 2*r1 + 1 > 0 or p1 - q0 - 2*r0 + 1 < 0
+    return p0 - q1 - 2*r1 + 1 > 0
+
+
+def test_sums_of_square_roots_in_inequalities() -> None:
+    # the bug: an inequality with two roots of different bases stayed a ConditionSet: sqrt(2*x - 2) -
+    # sqrt(3*x + 4) - 2 <= 0 holds wherever it is defined, x >= 1; the roots are now isolated and
+    # squared under the conditions of their signs (the roots as variables projected away)
+    assert solve(sqrt(2*x - 2) - sqrt(3*x + 4) - 2 <= 0, x, domain=Reals) == interval(1, oo)
+    assert solve(sqrt(x + 5) - sqrt(x) > 1, x, domain=Reals) == interval(0, 4, False, True)
+    f = sqrt(x**2 + 1) - sqrt(x) - 2*sqrt(3 - x) > -1
+    found = solve(f, x, domain=Reals)
+    assert not found.has(ConditionSet), found
+    for k in range(-20, 41):
+        v = Fraction(k, 10)
+        defined = v >= 0 and v <= 3
+        holds = defined and _exceeds(v**2 + 1, v, 3 - v)
+        assert (found.contains(Rational(v.numerator, v.denominator)) is true) == bool(holds), v
+
+
+def test_unsolved_condition_sets_are_met_with_the_domain_of_their_condition() -> None:
+    # the bug: under the rule 'formula' the alternative with the root was left as
+    # ConditionSet(x, x*cos(x)**3 - sqrt(x + 2) + exp(x) < 0, Interval.open(-oo, -3)) beside the one on
+    # (-3, oo), where sqrt(x + 2) is not even real
+    f = (sqrt(x + 2) - x*cos(x)**3 - exp(x) > 0) | (1/(x + 3) > 1)
+    found = solve(f, x, domain=Reals)
+    assert isinstance(found, ConditionSet) and found.base_set == interval(-2, oo), found
+    branch = solve(f, x, domain=Reals, domain_rule='branch')
+    assert branch.contains(Rational(-5, 2)) is true and branch.contains(-4) is not true, branch
+    from sympy_extras.core.logic import false
+    assert not any(isinstance(part, ConditionSet) and part.base_set.contains(-4) is not false
+                   for part in (branch.args if isinstance(branch, Union) else (branch,))), branch
+
+
+def test_square_roots_in_two_unknowns() -> None:
+    # the bug: roots of polynomials which are not linear in two unknowns raised NotImplementedError;
+    # the roots are now variables projected away by the cylindrical decomposition
+    from typing import Callable
+
+    # (exact: sqrt(2)*sqrt(-x) > 2*y - 3 and sqrt(x*y - 1) < 3*x + 1 squared under their signs)
+    def holds_f(u: Fraction, v: Fraction) -> bool:
+        return u <= 0 and -3*u*v + 3*v**2 + 2 >= 0 and (2*v - 3 < 0 or -2*u > (2*v - 3)**2)
+
+    def holds_g(u: Fraction, v: Fraction) -> bool:
+        return u*v - 1 >= 0 and 3*u + 1 > 0 and u*v - 1 < (3*u + 1)**2 and (v - 1 >= 0 or 3*u - v - 2 <= 0)
+
+    f = (-3*x*y + 3*y**2 + 2 >= 0) & (-2*y + sqrt(2)*sqrt(-x) + 3 > 0)
+    g = (-3*x + sqrt(x*y - 1) - 1 < 0) & ((y - 1 >= 0) | (3*x - y - 2 <= 0))
+    def member(s: Basic, point: tuple[Rational, Rational]) -> bool:
+        if isinstance(s, Union):
+            return any(member(part, point) for part in s.args)
+        if isinstance(s, PointSet):
+            return any(p.args == point for p in s.args if isinstance(p, Tuple))
+        assert isinstance(s, ConditionSet), s
+        truth = s.condition._xreplace_evaluated({x: point[0], y: point[1]})
+        assert isinstance(truth, (BooleanTrue, BooleanFalse)), truth
+        return truth is true
+
+    cases: list[tuple[Boolean, Callable[[Fraction, Fraction], bool]]] = [(f, holds_f), (g, holds_g)]
+    for formula, holds in cases:
+        found = solve(formula, [x, y], domain=Reals)
+        for i in range(-6, 7):
+            for j in range(-6, 7):
+                u, v = Fraction(i, 2), Fraction(j, 2)
+                point = (Rational(u.numerator, u.denominator), Rational(v.numerator, v.denominator))
+                assert member(found, point) == holds(u, v), (formula, u, v)
