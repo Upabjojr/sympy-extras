@@ -65,3 +65,20 @@ def test_roots_of_two_negative_numbers_are_not_multiplied() -> None:
         for e in (sqrt(s) + sqrt(s - Rational(1, 2)), sqrt(s) + sqrt(2*s), 2*sqrt(s - 1) - sqrt(3*s - 2)):
             left, right = (to_complex(v.subs(s, -3)) for v in (e, sqrtdenest(e)))
             assert abs(left - right) < 1e-12, e
+
+
+def test_complex_radicands_keep_their_value() -> None:
+    # sqrt(sqrt(I)*(-1 - I)) (a = 0, b = -1 - I, r = I in sqrt(a + b*sqrt(r))) was
+    # 2**(3/4)*(1 + I*sign(-1 - I))/2: the numerical denesting is for real a, b, r;
+    # sqrt(1 + sqrt(5) + 2*I) raised TypeError comparing a complex sum with 0
+    from sympy_extras.core import I, Integer, sqrt
+    from sympy_extras.core.evalf import to_complex
+    cases = [sqrt(sqrt(I)*(-1 - I)), sqrt(1 + sqrt(5) + 2*I), sqrt(-4 + sqrt(5) - 2*I), sqrt(1 + 2*sqrt(I)),
+             sqrt(3 + 4*I), sqrt(-3 + 4*I), sqrt(5 - 12*I), sqrt(1 + 2*sqrt(-3)), sqrt(-7 + 2*sqrt(-6))]
+    for e in cases:
+        d = sqrtdenest(e)
+        assert abs(to_complex(d) - to_complex(e)) < 1e-12, (e, d)
+    # the Gaussian denestings stay
+    assert sqrtdenest(sqrt(3 + 4*I)) == 2 + I
+    assert sqrtdenest(sqrt(-3 + 4*I)) == 1 + 2*I
+    assert sqrtdenest(sqrt(Integer(5) - 12*I)) == 3 - 2*I

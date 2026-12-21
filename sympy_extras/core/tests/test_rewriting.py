@@ -429,3 +429,23 @@ def test_series_fallbacks_match_sympy() -> None:
             assert their_owner is SympyFunction, (native, their_owner)
         if owner is Expr:
             assert their_owner is s.Expr, (native, their_owner)
+
+
+def test_rules_undefined_at_the_numbers_of_a_node_are_not_applied() -> None:
+    # atan(0) as asin was nan, Si(0) as expint pi/2, acot(0) as log nan, besselj(1/2, 0) as bessely nan,
+    # airyai(0) as besseli nan: SymPy's identities hold for generic arguments, and a node of numbers there (which
+    # SymPy evaluates before any rewrite) is kept, evaluated
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.core.numbers import Integer, Rational, nan, pi, zoo
+    from sympy_extras.functions.elementary.trigonometric import Acot, Atan
+    from sympy_extras.functions.special.bessel import AiryAi, BesselJ
+    from sympy_extras.functions.special.error_functions import ShiNode, SiNode
+    cases = [(Atan(Integer(0)), 'asin', Integer(0)), (Atan(Integer(0)), 'acos', Integer(0)),
+             (SiNode(Integer(0)), 'expint', Integer(0)), (SiNode(Integer(0)), 'Ei', Integer(0)),
+             (ShiNode(Integer(0)), 'uppergamma', Integer(0)), (Acot(Integer(0)), 'log', pi/2),
+             (BesselJ(Rational(1, 2), Integer(0)), 'bessely', Integer(0))]
+    for node, target, value in cases:
+        assert node.rewrite(target) == value, (node, target)
+    rewritten = AiryAi(Integer(0)).rewrite('besseli')
+    assert isinstance(rewritten, Expr) and not rewritten.has(nan) and not rewritten.has(zoo)
+    assert abs(complex(rewritten.evalf(20)) - 0.3550280538878172) < 1e-12

@@ -139,6 +139,20 @@ def test_gamma_and_zeta_families() -> None:
     _agrees(zf.RiemannXi(R(1, 2)), zf.Zeta)
 
 
+def test_upper_gamma_at_a_pole_of_gamma_is_not_rewritten_as_lower_gamma() -> None:
+    # uppergamma(0, 3/2).rewrite(lowergamma) was gamma(0) - lowergamma(0, 3/2), nan: both have a pole there,
+    # where uppergamma(0, 3/2) = E1(3/2) = 0.1000...
+    for s in (Integer(0), Integer(-2)):
+        for x in (R(3, 2), -1 + I):
+            node = g.UpperGamma(s, x)
+            rewritten = rewrite(node, (), g.LowerGamma)
+            assert isinstance(rewritten, Expr)
+            value = reliable_complex(rewritten, 15)
+            assert value is not None, rewritten
+            expected = complex(mpmath.gammainc(int(s.p), complex(reliable_complex(x, 15) or 0), mpmath.inf))
+            assert abs(value - expected) < 1e-12 * abs(expected), (node, rewritten)
+
+
 def test_integral_and_hypergeometric_forms() -> None:
     from sympy_extras.concrete.expr_with_limits import Sum
     from sympy_extras.core.add import add

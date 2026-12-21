@@ -2120,15 +2120,19 @@ def _branched(z: Expr, expanded: Expr) -> bool:
     ``z`` (neither a symbol nor polar), has a power of a symbol of ``z``
     with an exponent which is not known to be an integer: the symbols of
     ``z`` were taken for polar, and that power may be on the sheet of the
-    arguments of the symbols, not on that of ``z``."""
+    arguments of the symbols, not on that of ``z``; or an absolute value,
+    a sign or an argument of them: ``sqrt(x**2)`` of a real ``x`` is
+    ``Abs(x)``, on the principal sheet, while the powers next to it were
+    taken on that of ``x``."""
     from sympy_extras.core.basic import preorder_traversal
     from sympy_extras.core.power import Pow
-    from sympy_extras.functions.elementary.complexes import PolarLift
+    from sympy_extras.functions.elementary.complexes import Abs, Arg, PolarLift, Sign
     from sympy_extras.functions.elementary.exponential import ExpPolar
     if isinstance(z, Symbol) or not z.free_symbols or z.has(PolarLift, ExpPolar):
         return False
     symbols = z.free_symbols
-    return any(isinstance(node, Pow) and node.base.free_symbols & symbols and node.exp.is_integer is not True
+    return any((isinstance(node, Pow) and node.base.free_symbols & symbols and node.exp.is_integer is not True)
+               or (isinstance(node, (Abs, Sign, Arg)) and node.free_symbols & symbols)
                for node in preorder_traversal(expanded))
 
 

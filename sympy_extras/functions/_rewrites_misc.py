@@ -259,8 +259,24 @@ def _minmax_heaviside(node: Expr, args: tuple[Expr, ...], hints: RewriteHints) -
     from sympy_extras.functions.elementary.miscellaneous import Max
     from sympy_extras.functions.special.delta_functions import heaviside
     is_max = isinstance(node, Max)
-    return add(*[mul(j, mul(*[heaviside(_sub(j, i) if is_max else _sub(i, j)) for i in args if i != j]))
-                 for j in args])
+    # (not SymPy's, whose arguments are a set: a node with a repeated
+    # argument, Max(3, 3), was 6, each copy counted; and with Heaviside(0) =
+    # 1/2, three or more arguments equal to the extreme one were off,
+    # 3*x/4 for Max(x, y, z) at x = y = z: from three arguments on, the
+    # first extreme argument is chosen, Heaviside(0, 1) against the later
+    # ones and Heaviside(0, 0) against the earlier ones)
+    distinct: list[Expr] = []
+    for a in args:
+        if a not in distinct:
+            distinct.append(a)
+
+    def step(j: Expr, i: Expr, h0: Optional[Expr]) -> Expr:
+        difference = _sub(j, i) if is_max else _sub(i, j)
+        return heaviside(difference) if h0 is None else heaviside(difference, h0)
+    if len(distinct) < 3:
+        return add(*[mul(j, mul(*[step(j, i, None) for i in distinct if i != j])) for j in distinct])
+    return add(*[mul(j, mul(*[step(j, i, ZERO if b < a else ONE) for b, i in enumerate(distinct) if b != a]))
+                 for a, j in enumerate(distinct)])
 
 
 # PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:_minmax_as_Piecewise (Max and Min

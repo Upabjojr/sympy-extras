@@ -196,6 +196,18 @@ def rewrite(e: Basic, patterns: tuple[Pattern, ...], target: RewriteTarget, hint
     return _rewrite(e, patterns, target, hints if hints is not None else RewriteHints())
 
 
+def _undefined_form(e: Expr, rewritten: Expr) -> bool:
+    """Whether the rule's form of ``e``, a node of numbers, is undefined
+    (``nan`` or ``zoo`` in it, not in ``e``): the identity of the rule
+    fails at the arguments of ``e``, ``atan(0)`` as ``asin`` is ``nan``
+    (not SymPy's, whose nodes evaluate first); the node is kept, evaluated.
+    (A form in symbols may have ``nan`` in a case of a ``Piecewise``.)"""
+    from .numbers import nan, zoo
+    if e.free_symbols:
+        return False
+    return (rewritten.has(nan) and not e.has(nan)) or (rewritten.has(zoo) and not e.has(zoo))
+
+
 # PORTED FROM SYMPY: sympy/core/basic.py:Basic._rewrite
 def _rewrite(e: Basic, patterns: tuple[Pattern, ...], target: RewriteTarget, hints: RewriteHints) -> Basic:
     from .bridge import bridge
@@ -207,7 +219,7 @@ def _rewrite(e: Basic, patterns: tuple[Pattern, ...], target: RewriteTarget, hin
                 expr_args = tuple(a for a in args if isinstance(a, Expr))
                 if len(expr_args) == len(args):
                     rewritten = rule(e, expr_args, hints)
-                    if rewritten is not None:
+                    if rewritten is not None and not _undefined_form(e, rewritten):
                         return rewritten
         else:
             node_rule = _node_rule_for(type(e), target)

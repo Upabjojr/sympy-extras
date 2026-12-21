@@ -157,3 +157,14 @@ def test_simplify_keeps_a_sign_over_a_pole() -> None:
         assert abs(complex((simplified - f).subs(r, value).evalf())) < 1e-12
     # without a pole the sign goes as before
     assert simplify(sign(r)*Abs(r)) == r
+
+
+def test_nsimplify_of_a_large_number_keeps_it() -> None:
+    # nsimplify(exp(300)) raised ZeroDivisionError: mpmath.pslq found the relation 0*x + 1 = 0 at 15 digits,
+    # made Rational(-1, 0); the number is kept (as SymPy keeps it), its value unchanged
+    from sympy_extras.core import Integer, Rational, pi
+    from sympy_extras.functions import exp, gamma
+    from sympy_extras.simplify.simplify import nsimplify
+    assert nsimplify(exp(Integer(300))) == exp(Integer(300))
+    assert nsimplify(gamma(9*pi**2)) == gamma(9*pi**2)
+    assert nsimplify(Integer(10)**17 + Rational(1, 3)) == Rational(3*10**17 + 1, 3)
