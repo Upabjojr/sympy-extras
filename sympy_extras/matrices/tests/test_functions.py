@@ -190,9 +190,30 @@ def test_functions_of_float_matrices() -> None:
 
 
 def test_power_of_a_nilpotent_block_in_closed_form() -> None:
-    # sympy/sympy#30900 (review of matrix powers): [[0, 1], [0, 0]]**n had nan and zoo entries
+    # sympy/sympy#30900 (review of matrix powers): [[0, 1], [0, 0]]**n had nan and zoo entries; the closed form
+    # n*0**(n - 1) has the case n = 0, where it is 0**(-1)*0 (round 37)
+    from sympy_extras.core import Eq
+    from sympy_extras.functions import Piecewise
     assert matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), n) == ExprMatrix.from_rows(
-        [[Integer(0)**n, Integer(0)**(n - 1)*n], [0, Integer(0)**n]])
+        [[Integer(0)**n, Piecewise((0, Eq(n, 0)), (Integer(0)**(n - 1)*n, True))], [0, Integer(0)**n]])
+
+
+def test_powers_below_the_index_of_the_eigenvalue_zero() -> None:
+    # matrix_power(M, n) was nan at n = 0 (and n = 1 for a block of size 3) when the eigenvalue zero has a Jordan
+    # block of size 2 or more: the term n*0**(n - 1) is 0**(-1)*0 there, while M**0 is the identity. These
+    # exponents are cases now, M**n computed at each (random audit of round 37: [[14, -49], [4, -14]], ...)
+    for rows in ([[0, 1], [0, 0]], [[0, 1, 0], [0, 0, 1], [0, 0, 0]], [[2, -4, -4], [1, -2, -2], [0, 0, 0]],
+                 [[14, -49], [4, -14]], [[0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 2, 1], [0, 0, 0, 2]],
+                 [[0, 1, 0], [0, 0, 0], [0, 0, 2]], [[1, 2], [2, 4]], [[0, 0], [0, 0]]):
+        M = ExprMatrix.from_rows(rows)
+        P = matrix_power(M, n)
+        for k in range(6):
+            assert P.subs(n, k) == matrix_power(M, k)
+    # with a parameter as well: the case of a = 0 has the cases of n in turn
+    P = matrix_power(ExprMatrix.from_rows([[a, 1], [0, 0]]), n)
+    for k in range(4):
+        assert P.subs(n, k).subs(a, 0) == matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), k)
+        assert P.subs(n, k).subs(a, 3) == matrix_power(ExprMatrix.from_rows([[3, 1], [0, 0]]), k)
 
 
 def test_cases_where_two_eigenvalues_meet() -> None:

@@ -931,6 +931,28 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ### Changed
 
+- `matrices.functions.matrix_power(M, n)` (and `M.power(n)`) with a
+  symbolic exponent: when the eigenvalue zero has a Jordan block of size
+  2 or more the closed form has `n*0**(n - 1)` (and `0**(n - j)` times a
+  falling factorial), `nan` at the integers `n` below the index of zero,
+  where `M**n` is defined (`M**0` is the identity). Those exponents are
+  `Piecewise` cases now, the power computed there:
+  `[[0, 1], [0, 0]]**n` is `[[0**n, Piecewise((0, Eq(n, 0)), (0**(n -
+  1)*n, True))], [0, 0**n]]` (`[[14, -49], [4, -14]]**0` was `[[nan,
+  nan], [nan, nan]]`). Found by a random audit of the exact linear
+  algebra of `sympy_extras.matrices` over numbers against independent
+  oracles (exact `Fraction` elimination, determinantal divisors, matrices
+  built with a known Jordan structure, 50-digit `mpmath`): about 2500
+  rational, 1200 algebraic (`sqrt(2)`, `I`, `sqrt(6)`, cube roots) and
+  200 floating point matrices up to 6x6 through the determinant, inverse,
+  adjugate, rank, echelon form, null space, solutions of systems,
+  pseudoinverse, LU, LDL, Cholesky, QR, eigenvalues and eigenvectors,
+  Jordan and Frobenius forms, minimal polynomial and invariant factors,
+  Smith and Hermite forms over `ZZ` and `QQ[x]`, Popov form, exponential,
+  logarithm, square root and powers, singular values and SVD, Sylvester
+  and Lyapunov equations, Riccati equations, Markov chains and minimal
+  realisations; no other wrong result was found.
+
 - `concrete.summations` (a random audit of `summation`, `Sum.doit` and
   `Product.doit`: about 2200 finite sums and products with symbolic
   limits against exact sums term by term, by Karr's convention below the

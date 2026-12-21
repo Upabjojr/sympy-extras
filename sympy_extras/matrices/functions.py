@@ -72,8 +72,10 @@ from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import expand_all
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity, Rational, number_from_fraction
 from sympy_extras.core.power import pow, sqrt
+from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions import cos, exp, sin
+from sympy_extras.functions.elementary.piecewise import PairLike, piecewise
 from sympy_extras.polys import densearith, euclidtools
 from sympy_extras.polys.domains.quotientfield import QuotientField
 
@@ -319,7 +321,9 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
     for the integers ``n >= 0`` when ``M`` is invertible; with the
     eigenvalue zero the powers ``0**n`` and ``0**(n - j)`` are left as
     they are, which is right for the integers ``n`` not smaller than the
-    index of that eigenvalue). For another number (``1/2``) the value of
+    index of that eigenvalue, and the integers ``n`` below it at which an
+    entry is undefined are ``Piecewise`` cases, the power computed
+    there). For another number (``1/2``) the value of
     the function ``x**n`` on the matrix, ``ValueError`` when it is not
     defined at an eigenvalue.
 
@@ -332,7 +336,7 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
     >>> matrix_power(ExprMatrix.from_rows([[1, 2], [3, 4]]), -2)
     ExprMatrix([[11/2, -5/2], [-15/4, 7/4]])
     >>> matrix_power(ExprMatrix.from_rows([[0, 1], [0, 0]]), n)
-    ExprMatrix([[0**n, 0**(n - 1)*n], [0, 0**n]])
+    ExprMatrix([[0**n, Piecewise((0, Eq(n, 0)), (0**(n - 1)*n, True))], [0, 0**n]])
     """
     digits = float_precision([M])
     if digits is not None:
@@ -364,5 +368,32 @@ def matrix_power(M: ExprMatrix, n: ExprLike) -> ExprMatrix:
             falling = falling * (exponent - i)
         return falling * pow(value, exponent - j)
 
-    return _with_parameter_cases(M, _spectral_sum(M, symbol, derivative), [exponent],
-                                 lambda N: matrix_power(N, exponent))
+    generic = _with_parameter_cases(M, _spectral_sum(M, symbol, derivative), [exponent],
+                                    lambda N: matrix_power(N, exponent))
+    return _small_exponent_cases(M, generic, exponent)
+
+
+def _small_exponent_cases(M: ExprMatrix, generic: ExprMatrix, exponent: Expr) -> ExprMatrix:
+    """``generic``, the closed form of ``M**n`` for a symbol ``n``, with a
+    case ``Eq(n, k)`` for each exponent ``0 <= k < size`` at which one of
+    its entries is undefined. The eigenvalue zero with a Jordan block of
+    size ``s`` contributes ``n (n - 1) ... (n - j + 1) 0**(n - j)`` for
+    ``j < s``: ``0**(-1)*0`` at ``n = 0`` where ``M**0`` is the identity.
+    Below the index of the eigenvalue zero (at most the size) the power is
+    computed as a product."""
+    if not isinstance(exponent, Symbol):
+        return generic
+    points: list[tuple[int, ExprMatrix, list[bool]]] = []
+    for k in range(M.rows):
+        at = generic.subs(exponent, Integer(k))
+        undefined = [e.has(NaN, ComplexInfinity, Infinity, NegativeInfinity) for e in at.entries]
+        if any(undefined):
+            points.append((k, matrix_power(M, Integer(k)), undefined))
+    if not points:
+        return generic
+    entries: list[Expr] = []
+    for index, e in enumerate(generic.entries):
+        pairs: list[PairLike] = [(value.entries[index], Eq(exponent, Integer(k)))
+                                 for k, value, undefined in points if undefined[index]]
+        entries.append(piecewise(*pairs, (e, True)) if pairs else e)
+    return ExprMatrix(M.rows, M.cols, entries)
