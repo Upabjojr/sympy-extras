@@ -80,10 +80,29 @@ def eval_product(term: Expr, limits: Limits) -> Optional[Expr]:
     if k not in term.free_symbols:
         if (term - 1).is_zero is True:
             return ONE
+        if isinstance(n, Infinity) and not isinstance(a, NegativeInfinity):
+            # (the product of a constant to infinity converges where it is 1: (2**(a - b))**oo had no case a = b)
+            from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+            conditions = _unit_conditions(term)
+            cases = _isolated_points(term, k, a, conditions) if conditions is not None else None
+            if isinstance(cases, Piecewise):
+                return piecewise(*[(pair.expr, pair.cond) for pair in cases.args[:-1]], (term**(n - a + 1), true))
         return term**(n - a + 1)
     if isinstance(n, Infinity) and not isinstance(a, NegativeInfinity):
         if _is_rational_in(term, k):
             return infinite_rational_product(term, k, a)
+        exponent = _exponent_of(term, k)
+        if exponent is not None:
+            # exp(h(k)) or c**h(k): the product converges with the sum of h, at isolated values of the
+            # parameters for a sum which diverges for the others (exp((a - b)/k) at a = b)
+            from ._common_zeros import sum_convergence_conditions
+            parameters = sorted((s for s in exponent.free_symbols - {k} - a.free_symbols if isinstance(s, Symbol)),
+                                key=lambda s: s.name)
+            conditions = sum_convergence_conditions(exponent, k, parameters) if parameters else None
+            if conditions is not None:
+                isolated = _isolated_points(term, k, a, conditions)
+                if isolated is not None:
+                    return isolated
     if isinstance(a, NegativeInfinity) and not isinstance(n, Infinity):
         if _is_rational_in(term, k):
             return infinite_rational_product(_e(term._xreplace_evaluated({k: -k})), k, -n)
@@ -313,6 +332,40 @@ def infinite_rational_product(term: Expr, k: Symbol, m: Expr) -> Optional[Expr]:
     if P.degree() != Q.degree() or any(c != 0 for c in conditions):
         return _isolated_points(term, k, m, conditions)
     return _gamma_quotient(P, Q, k, m)
+
+
+def _unit_conditions(term: Expr) -> Optional[list[Expr]]:
+    """Expressions whose common zeros are the values of the parameters at
+    which ``term`` (free of the index) is 1: the exponent of a power of a
+    positive number other than 1 or of an exponential, ``term - 1`` for a
+    rational function of the parameters; ``None`` otherwise."""
+    from sympy_extras.functions.elementary.exponential import Exp
+    if isinstance(term, Exp):
+        return [term.args[0]]
+    if isinstance(term, Pow) and term.base.is_number and term.base.is_positive is True \
+            and (term.base - 1).is_zero is False:
+        return [term.exp]
+    symbols = [s for s in term.free_symbols if isinstance(s, Symbol)]
+    if symbols and term.is_rational_function(*symbols):
+        return [term - 1]
+    return None
+
+
+def _exponent_of(term: Expr, k: Symbol) -> Optional[Expr]:
+    """``h`` when ``term`` is ``exp(h)`` or ``c**h`` for a positive number
+    ``c`` other than 1, ``h`` a rational function of ``k`` (times the
+    logarithm of ``c``, which does not change where the sum of ``h``
+    converges)."""
+    from sympy_extras.functions.elementary.exponential import Exp
+    h: Optional[Expr] = None
+    if isinstance(term, Exp):
+        h = term.args[0]
+    elif isinstance(term, Pow) and term.base.is_number and term.base.is_positive is True \
+            and (term.base - 1).is_zero is False:
+        h = term.exp
+    if h is None or not h.has(k) or not h.is_rational_function(k):
+        return None
+    return h
 
 
 def _integer_roots(polynomial: Expr, k: Symbol) -> list[Integer]:

@@ -22,7 +22,9 @@ the values of the symbols at which no pivot vanishes; see
 the imaginary unit and square roots of rational numbers as well the
 arithmetic is that of the field $K(i, \sqrt{p_1}, \dots)$ over the
 rational functions $K$, for the primes $p_j$ involved
-(:mod:`sympy_extras.polys.domains.multiquadratic`), and is exact too. With
+(:mod:`sympy_extras.polys.domains.multiquadratic`), and is exact too; so
+it is with the real roots $r^q$ of positive rationals of any index
+(``2**(1/3)`` and ``2**(2/3)``, in $K(2^{1/3})$). With
 other kernels each pivot of the elimination is submitted to the zero test
 of :mod:`sympy_extras.simplify.structure`, and ``NotImplementedError`` is
 raised unless all are proved nonzero.
@@ -161,6 +163,11 @@ class _Lift(Generic[T]):
     def expr(self, a: T) -> Expr:
         raise NotImplementedError
 
+    def expr_unevaluated(self, a: T) -> Expr:
+        """:meth:`expr` with sums and products which are not evaluated
+        (for the error messages)."""
+        return self.expr(a)
+
     def cancel(self, n: T, d: T) -> tuple[T, T]:
         raise NotImplementedError
 
@@ -266,6 +273,16 @@ class _PolynomialLift(_Lift[PolyElement[int]]):
         self._expressions[a] = result
         return result
 
+    def expr_unevaluated(self, a: PolyElement[int]) -> Expr:
+        parts: list[Expr] = []
+        for monomial, coefficient in a.terms.items():
+            factors: list[Expr] = [] if coefficient == 1 else [Integer(coefficient)]
+            for kernel, exponent in zip(self.kernels, monomial):
+                if exponent:
+                    factors.append(kernel if exponent == 1 else Pow(kernel, Integer(exponent)))
+            parts.append(factors[0] if len(factors) == 1 else Mul(*factors) if factors else Integer(1))
+        return parts[0] if len(parts) == 1 else Add(*parts) if parts else Integer(0)
+
     def cancel(self, n: PolyElement[int], d: PolyElement[int]) -> tuple[PolyElement[int], PolyElement[int]]:
         return self.ring.cancel(n, d)
 
@@ -300,6 +317,17 @@ def _scaled(lift: _Lift[T], M: ExprMatrix, common: bool) -> tuple[DomainMatrix[T
     return DomainMatrix(rows, K, M.cols), dens
 
 
+def _pivot_message(pivot: Expr, value: Expr) -> str:
+    """The error for a pivot which is not proved nonzero: its form in the
+    kernels as well when it evaluates to 0 (a relation between the
+    kernels which the elimination did not know; the message said "the
+    pivot 0")."""
+    if value == 0:
+        return ('the pivot %s of the elimination is zero by a relation between the kernels of the entries: '
+                'simplify the entries of the matrix first' % (pivot,))
+    return 'the pivot %s is not proved nonzero: simplify the entries of the matrix first' % (value,)
+
+
 def _certify(lift: _Lift[T], pivots: Sequence[T]) -> None:
     """The pivots of an elimination are nonzero quantities, or
     ``NotImplementedError``."""
@@ -311,7 +339,7 @@ def _certify(lift: _Lift[T], pivots: Sequence[T]) -> None:
         if isinstance(e, Rational) and e.p != 0:
             continue
         if is_zero(e) is not False:
-            raise NotImplementedError('the pivot %s is not proved nonzero: simplify the entries of the matrix first' % (e,))
+            raise NotImplementedError(_pivot_message(lift.expr_unevaluated(value), e))
 
 
 def _square(M: ExprMatrix) -> int:
@@ -481,6 +509,29 @@ def _is_radical(e: Expr) -> bool:
     return isinstance(e, ImaginaryUnit) or _radicand(e) is not None
 
 
+def _root(e: Expr) -> Optional[tuple[Fraction, Fraction]]:
+    """``(r, q)`` when ``e`` is ``r**q`` for a positive rational ``r`` and
+    a rational ``q`` which is not an integer (the real positive root)."""
+    if isinstance(e, Pow) and isinstance(e.base, Rational) and e.base.p > 0 and isinstance(e.exp, Rational) \
+            and e.exp.q != 1:
+        return e.base.as_fraction(), e.exp.as_fraction()
+    return None
+
+
+def _is_root(e: Expr) -> bool:
+    return isinstance(e, ImaginaryUnit) or _root(e) is not None
+
+
+def _prime_exponents(r: Fraction, q: Fraction) -> list[tuple[int, Fraction]]:
+    """``r**q`` as the product of the ``p**e`` for the primes ``p``."""
+    exponents: dict[int, Fraction] = {}
+    for prime, k in factorint(r.numerator).items():
+        exponents[prime] = exponents.get(prime, Fraction(0)) + k*q
+    for prime, k in factorint(r.denominator).items():
+        exponents[prime] = exponents.get(prime, Fraction(0)) - k*q
+    return sorted(exponents.items())
+
+
 def _squarefree(r: Fraction) -> tuple[Fraction, list[int]]:
     """``(c, primes)`` with ``sqrt(r) = c * sqrt(product of the
     primes)``."""
@@ -496,28 +547,53 @@ def _squarefree(r: Fraction) -> tuple[Fraction, list[int]]:
 
 class _ComplexLift:
     """The entries as elements of ``K(i, sqrt(p1), ..., sqrt(pk))`` with
-    ``K`` the field of rational functions in the symbols: exact
-    arithmetic, where a nonzero element is a nonzero quantity."""
+    ``K`` the field of rational functions in the symbols, or more
+    generally of ``K(i, p1**(1/n1), ...)`` with real positive roots of
+    primes: exact arithmetic, where a nonzero element is a nonzero
+    quantity."""
 
     def __init__(self, parameters: Sequence[Expr], radicals: Sequence[Expr]) -> None:
         # a fraction field needs a variable: a spare one for matrices of numbers
         self.lift: Final[_PolynomialLift] = _PolynomialLift(list(parameters) if parameters else [Symbol('_spare')])
         self.ground: Final[SparseFractionField[int]] = SparseFractionField(self.lift.ring)
-        radicands: set[int] = set()
+        # the index of the root of each prime: the lcm of the denominators of its exponents (2 for I)
+        indices: dict[int, int] = {}
         for kernel in radicals:
-            r = _radicand(kernel)
-            if r is None:
-                radicands.add(-1)
-            else:
-                radicands.update(_squarefree(r)[1])
-        ordered = sorted(radicands)
-        self.field: Final[MultiquadraticField[_Fraction]] = MultiquadraticField(self.ground, ordered)
+            root = _root(kernel)
+            if root is None:
+                indices[-1] = 2
+                continue
+            for prime, exponent in _prime_exponents(*root):
+                if exponent.denominator > 1:
+                    known = indices.get(prime, 1)
+                    indices[prime] = known*exponent.denominator//gcd(known, exponent.denominator)
+        ordered = sorted(indices)
+        #: the index of the root of each radicand
+        self.indices: Final[dict[int, int]] = indices
+        self.field: Final[MultiquadraticField[_Fraction]] = MultiquadraticField(self.ground, ordered,
+                                                                                 [indices[d] for d in ordered])
         self.position: Final[dict[int, int]] = {d: i for i, d in enumerate(ordered)}
+
+    def _rational(self, c: Fraction) -> _Radical:
+        return self.field.from_ground(self.ground.new(self.lift.ring.from_int(c.numerator),
+                                                      self.lift.ring.from_int(c.denominator)))
 
     def element(self, e: Expr) -> _Radical:
         F = self.field
         if isinstance(e, ImaginaryUnit):
             return F.generator(self.position[-1])
+        root = _root(e)
+        if root is not None and (not F.quadratic or _radicand(e) is None):
+            # p**(m/n) = p**k * (p**(1/n))**j with m = k*n + j
+            outside = Fraction(1)
+            value = F.one
+            for prime, exponent in _prime_exponents(*root):
+                index = self.indices.get(prime, 1)
+                k, j = divmod(exponent.numerator*(index//exponent.denominator), index)
+                outside *= Fraction(prime)**k
+                if j:
+                    value = F.mul(value, F.pow(F.generator(self.position[prime]), j))
+            return F.mul(self._rational(outside), value)
         r = _radicand(e)
         if r is not None:
             outside, primes = _squarefree(r)
@@ -545,10 +621,21 @@ class _ComplexLift:
             return product
         if isinstance(e, Pow) and isinstance(e.exp, Integer):
             return F.pow(self.element(e.base), e.exp.p)
-        raise ValueError('%s is not a rational function of symbols, I and square roots of rationals' % (e,))
+        raise ValueError('%s is not a rational function of symbols, I and roots of positive rationals' % (e,))
 
     def expr(self, a: _Radical) -> Expr:
         terms: list[Expr] = []
+        F = self.field
+        if not F.quadratic:
+            for key in sorted(a):
+                parts = [self.lift.ratio(a[key].numer, a[key].denom)]
+                for d, e, n in zip(F.radicands, F.digits(key), F.indices):
+                    if e and d == -1:
+                        parts.append(I)
+                    elif e:
+                        parts.append(pow(Integer(d), Rational(e, n)))
+                terms.append(mul(*parts))
+            return add(*terms) if terms else Integer(0)
         for mask in sorted(a):
             coefficient = self.lift.ratio(a[mask].numer, a[mask].denom)
             factors: list[Expr] = [coefficient]
@@ -588,10 +675,10 @@ class _ComplexLift:
 def _complex_lift(kernels: Sequence[Expr]) -> Optional[_ComplexLift]:
     """The exact arithmetic with radicals when the kernels are symbols,
     ``I`` and square roots of positive rationals."""
-    radicals = [k for k in kernels if _is_radical(k)]
+    radicals = [k for k in kernels if _is_root(k)]
     if not radicals:
         return None
-    parameters = [k for k in kernels if not _is_radical(k)]
+    parameters = [k for k in kernels if not _is_root(k)]
     if not all(isinstance(k, Symbol) for k in parameters):
         return None
     return _ComplexLift(parameters, radicals)

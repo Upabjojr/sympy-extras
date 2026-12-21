@@ -317,3 +317,17 @@ def test_euler_resonance_at_irrational_values() -> None:
     # irrational values): only the double roots had cases
     points = [{n: -Rational(1, 2) + sqrt(21)/2}, {n: -Rational(1, 2) - sqrt(21)/2}]
     _check_points_among(equation, solve_ode(equation, y), points)
+
+
+def test_each_branch_gets_its_own_branch_at_the_point() -> None:
+    equation = as_expr(y.diff(x) - y**3/x - 2*k*x*y)
+    # the bug: Bernoulli's solution was y = 1/sqrt(v) alone (without -1/sqrt(v)); with both branches, both got
+    # the case 1/sqrt(-2*C1 - 2*log(x)) at k = 0 (the two branches there at the same distance from them), and
+    # the branch -1/sqrt(...) was missing at k = 0
+    solutions = solve_ode(equation, y)
+    assert len(solutions) == 2
+    at = as_expr(equation.xreplace({k: Integer(0)}))
+    cases = [_value_at(as_expr(s.rhs), {k: Integer(0)}) for s in solutions]
+    assert simplify(cases[0] + cases[1]) == 0 and cases[0] != 0
+    for case in cases:
+        assert _solves(at, case) and _general(case, [C1])

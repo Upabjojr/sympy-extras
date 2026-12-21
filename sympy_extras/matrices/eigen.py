@@ -111,7 +111,7 @@ from typing import Final, Generic, Optional, Sequence, TypeVar
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.mul import mul
+from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.function import expand
 from sympy_extras.core.numbers import Float, ImaginaryUnit, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow, sqrt
@@ -512,6 +512,11 @@ class _Field(Generic[T]):
     def expr(self, a: T) -> Expr:
         raise NotImplementedError
 
+    def expr_unevaluated(self, a: T) -> Expr:
+        """:meth:`expr` with sums and products which are not evaluated
+        (for the error messages)."""
+        return self.expr(a)
+
     def conjugate(self, a: T) -> T:
         """The complex conjugate, the symbols being real."""
         return a
@@ -543,6 +548,12 @@ class _FunctionField(_Field[SparseFracElement[int]]):
 
     def expr(self, a: SparseFracElement[int]) -> Expr:
         return self.lift.ratio(a.numer, a.denom)
+
+    def expr_unevaluated(self, a: SparseFracElement[int]) -> Expr:
+        numerator = self.lift.expr_unevaluated(a.numer)
+        if self.lift.ring.is_one(a.denom):
+            return numerator
+        return Mul(numerator, Pow(self.lift.expr_unevaluated(a.denom), Integer(-1)))
 
 
 class _GaussianField(_Field[_Radical]):

@@ -84,7 +84,7 @@ from sympy_extras.core.power import sqrt
 
 from .dense import ExprMatrix
 from .eigen import _Field, _FunctionField, _GaussianField, _RationalField
-from .linalg import (_PolynomialLift, _complex_lift, _kernels, _square, approximate_matrix, det, exact_matrix,
+from .linalg import (_PolynomialLift, _complex_lift, _kernels, _pivot_message, _square, approximate_matrix, det, exact_matrix,
                      float_precision, rref)
 
 __all__ = ['LUDecomposition', 'lu', 'ldl', 'cholesky', 'gram_schmidt', 'qr', 'rank_factorization', 'is_hermitian',
@@ -168,8 +168,7 @@ class _Worker(_Algorithms, Generic[T]):
             from sympy_extras.simplify.structure import is_zero
             e = self.field.expr(a)
             if not (isinstance(e, Rational) and e.p != 0) and is_zero(e) is not False:
-                raise NotImplementedError('the pivot %s is not proved nonzero: simplify the entries of the matrix first'
-                                          % (e,))
+                raise NotImplementedError(_pivot_message(self.field.expr_unevaluated(a), e))
         return a
 
     def _inner(self, u: Sequence[T], v: Sequence[T]) -> T:

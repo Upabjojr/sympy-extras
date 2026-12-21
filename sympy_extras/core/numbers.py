@@ -143,6 +143,19 @@ class Rational(Number):
 
     is_Rational = True
 
+    def __new__(cls, p: int, q: int = 1) -> 'Rational':
+        # a rational with the denominator 1 is an ``Integer``, as in SymPy
+        # (the bug: ``Rational(-3, 1)`` was a ``Rational`` which was not an
+        # ``Integer`` instance, and hyperexpand failed an assertion on it);
+        # the class only: ``__init__`` still checks and stores the values
+        if cls is Rational and q != 0 and p % q == 0:
+            return object.__new__(Integer)
+        return object.__new__(cls)
+
+    def __getnewargs__(self) -> tuple[int, int]:
+        # unpickling calls ``__new__`` with the stored values
+        return (self.p, self.q)
+
     def __init__(self, p: int, q: int = 1) -> None:
         if q == 0:
             raise ZeroDivisionError("Rational(%s, 0)" % (p,))
@@ -252,8 +265,13 @@ class Integer(Rational):
 
     __slots__ = ()
 
-    def __init__(self, p: int) -> None:
-        Rational.__init__(self, p, 1)
+    def __init__(self, p: int, q: int = 1) -> None:
+        # ``q`` only for ``Rational(p, q)`` whose value is an integer
+        # (``Rational.__new__`` makes an ``Integer`` and Python then calls
+        # this method with both arguments)
+        if q == 0 or p % q != 0:
+            raise ValueError("Integer(%s, %s) is not an integer" % (p, q))
+        Rational.__init__(self, p, q)
 
     @property
     def is_Integer(self) -> bool:

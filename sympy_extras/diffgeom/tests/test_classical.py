@@ -128,3 +128,18 @@ def test_graphs_and_fundamental_forms() -> None:
         Surface([u, u, u], u, u)
     with pytest.raises(ValueError):
         Surface([u + v, u + v, u + v], u, v).gaussian_curvature()
+
+
+def test_constant_curve_is_degenerate() -> None:
+    # the tangent and the curvature of a constant curve were nan, with no error
+    t = Symbol('t')
+    for curve in [Curve([Integer(1), Integer(2)], t), Curve([Integer(1), Integer(2), Integer(3)], t)]:
+        with pytest.raises(ValueError, match='degenerate'):
+            curve.tangent()
+        with pytest.raises(ValueError, match='degenerate'):
+            curve.curvature()
+        assert curve.speed() == 0
+    with pytest.raises(ValueError, match='degenerate'):
+        Curve([Integer(1), Integer(2)], t).signed_curvature()
+    # a straight line is not degenerate: its curvature is 0
+    assert Curve([t, 2*t], t).curvature() == 0

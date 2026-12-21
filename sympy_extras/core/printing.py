@@ -268,7 +268,7 @@ def srepr(e: Basic) -> str:
     """
     from .function import AppliedUndef, DefinedFunction, WildFunction
     from .numbers import Float
-    from .symbol import Dummy, Symbol, Wild
+    from .symbol import BoundedDummy, Dummy, Symbol, Wild
     if isinstance(e, Wild):
         # (the exclusions are part of the wild; the predicates cannot be printed)
         if e.exclude:
@@ -276,6 +276,9 @@ def srepr(e: Basic) -> str:
         return "Wild(%r)" % e.name
     if isinstance(e, WildFunction):
         return "WildFunction(%r)" % e.name
+    if isinstance(e, BoundedDummy):
+        # (with its interval: it was printed as a plain Dummy, which lost the bounds)
+        return "BoundedDummy(%r, %r, %r, dummy_index=%d)" % (e.name, e.low, e.high, e.dummy_index)
     if isinstance(e, Dummy):
         # (with its index and its assumptions, as SymPy prints it: Dummy('x') was another dummy, and the
         # assumptions were dropped)

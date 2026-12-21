@@ -170,3 +170,17 @@ def test_derivative_of_asech_on_the_negative_axis() -> None:
             difference = (h.asech(at + step) - h.asech(at - step)) / (2*step)
             left, right = (reliable_complex(e, 15) for e in (difference, h.asech(symbol).diff(symbol).subs(symbol, at)))
             assert left is not None and right is not None and abs(left - right) < 1e-8, at
+
+
+def test_acot_rewrite_is_right_where_the_argument_vanishes() -> None:
+    # Acot(-x**2).rewrite(acos) with x real was -acos(...), -pi/2 at x = 0
+    # where acot(0) is pi/2: x*sqrt(1/x**2) had simplified to -1
+    xr = Symbol('x', real=True)
+    node = t.Acot(-xr**2)
+    for target in [t.Asin, t.Acos, t.Asec, t.Acsc]:
+        rewritten = node.rewrite(target)
+        assert rewritten.subs(xr, 0) == pi/2, (target, rewritten)
+        for v in [Rational(1, 2), Integer(-3)]:
+            a = reliable_complex(t.acot(-v**2), 15)
+            b = reliable_complex(rewritten.subs(xr, v), 15)
+            assert a is not None and b is not None and abs(a - b) < 1e-12, (target, v)

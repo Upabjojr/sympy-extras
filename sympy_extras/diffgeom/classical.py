@@ -204,10 +204,19 @@ class Curve:
         velocity = self.derivative(1)
         return _sqrt(_dot(velocity, velocity))
 
+    def _regular_speed2(self) -> Expr:
+        r"""$|\mathbf{r}'|^2$, ``ValueError`` when it vanishes identically
+        (a constant curve, whose tangent and curvature are not defined)."""
+        velocity = self.derivative(1)
+        speed2 = normal_form(_dot(velocity, velocity))
+        if speed2 == 0:
+            raise ValueError('the curve is degenerate (constant): its tangent and curvature are not defined')
+        return speed2
+
     def tangent(self) -> list[Expr]:
         """The unit tangent vector."""
         velocity = self.derivative(1)
-        speed2 = _dot(velocity, velocity)
+        speed2 = self._regular_speed2()
         return [_over_sqrt(c, speed2) for c in velocity]
 
     def curvature(self) -> Expr:
@@ -219,6 +228,7 @@ class Curve:
         >>> Curve([t, t**2], t).curvature()                     # the parabola
         2/(4*t**2 + 1)**(3/2)
         """
+        self._regular_speed2()
         first, second = self._space(1), self._space(2)
         product = _cross(first, second)
         return _sqrt(_dot(product, product)/_dot(first, first)**3)
@@ -228,6 +238,7 @@ class Curve:
         curve turns to the left."""
         if self.dimension != 2:
             raise ValueError('the signed curvature is that of a plane curve')
+        self._regular_speed2()
         (x1, y1), (x2, y2) = self.derivative(1), self.derivative(2)
         return _over_sqrt(x1*y2 - y1*x2, x1**2 + y1**2, 3)
 

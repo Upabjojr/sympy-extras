@@ -739,7 +739,8 @@ def _nearest_branch(general: Expr, point: Point, branches: Sequence[Expr], x: Sy
 
 
 def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve_at: SolveAt,
-                           branches_at: Optional[Callable[[Expr], list[Expr]]] = None) -> Expr:
+                           branches_at: Optional[Callable[[Expr], list[Expr]]] = None,
+                           taken: Optional[dict[Expr, dict[Expr, Expr]]] = None) -> Expr:
     """``general``, the general solution of ``equation = 0`` for ``f`` (its
     constants are the symbols not in the equation), with a case for each
     isolated value of the parameters of the equation at which it is
@@ -748,7 +749,10 @@ def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve
     substituted, checked, and must carry the same constants. When
     ``solve_at`` finds no single solution, ``branches_at`` (if given) gives
     the explicit branches there, and the one nearest to ``general`` next to
-    the point is taken.
+    the point is taken; ``taken`` (shared by the branches of one solution)
+    records, for the equation at each point, the branch given to each
+    general solution, so that another general solution takes another
+    branch when there is one left.
 
     Examples
     ========
@@ -778,7 +782,16 @@ def general_solution_cases(general: Expr, equation: Expr, f: AppliedUndef, solve
         at = _replaced(equation, {s: v for s, v in point.items()})
         value = solve_at(at)
         if value is None and branches_at is not None:
-            value = _nearest_branch(general, point, branches_at(at), x)
+            candidates = branches_at(at)
+            given = taken.setdefault(at, {}) if taken is not None else {}
+            # (the branches -1/sqrt(v) and 1/sqrt(v) of y' = y**3/x + 2*k*x*y both had the case 1/sqrt(...) at
+            # k = 0, at the same distance from them: the branch -1/sqrt(...) was missing there)
+            left = [b for b in candidates if b not in [v for g, v in given.items() if g != general]]
+            value = given.get(general)
+            if value is None:
+                value = _nearest_branch(general, point, left or candidates, x)
+            if value is not None:
+                given[general] = value
         if value is None:
             return None
         generic = _generic(value)
@@ -1123,8 +1136,9 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
 
     results: list[Eq] = []
     changed = False
+    taken: dict[Expr, dict[Expr, Expr]] = {}
     for general in generals:
-        value = general_solution_cases(general, as_zero(equation), f, solve_at, branches_at)
+        value = general_solution_cases(general, as_zero(equation), f, solve_at, branches_at, taken)
         changed = changed or value != general
         results.append(Eq(f, value))
     return results if changed else None

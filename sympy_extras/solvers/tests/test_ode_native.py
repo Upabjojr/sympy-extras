@@ -171,15 +171,23 @@ def test_case_from_one_of_the_branches_at_the_point() -> None:
     # 1/sqrt((C1 - Ei(-2*k*x**2))*exp(2*k*x**2)) (Ei(0) there) was lost when
     # the solution at the point was not a single one; the branch nearest
     # to the generic solution is the case
+    # (both branches y = +-1/sqrt(...) since Bernoulli's solution has them: it
+    # had the branch 1/sqrt(...) alone, and each takes its own branch at k = 0)
     equation = y.diff(x) + 2*k*x*y - y**3/x
-    [solution] = solve_ode(equation, y)
-    assert solution.lhs == y and isinstance(solution.rhs, Expr)
-    for value in (Integer(0), Integer(1)):
-        at = solution.rhs._xreplace_evaluated({k: value})
-        point = equation._xreplace_evaluated({k: value})
-        assert isinstance(at, Expr) and not at.has(nan, zoo) and isinstance(point, Expr)
-        assert _residual(point, y, at) == 0
-        assert at.has(Symbol('C1'))
+    solutions = solve_ode(equation, y)
+    assert len(solutions) == 2
+    cases: list[Expr] = []
+    for solution in solutions:
+        assert solution.lhs == y and isinstance(solution.rhs, Expr)
+        for value in (Integer(0), Integer(1)):
+            at = solution.rhs._xreplace_evaluated({k: value})
+            point = equation._xreplace_evaluated({k: value})
+            assert isinstance(at, Expr) and not at.has(nan, zoo) and isinstance(point, Expr)
+            assert _residual(point, y, at) == 0
+            assert at.has(Symbol('C1'))
+            if value == 0:
+                cases.append(at)
+    assert cases[0] != cases[1] and (cases[0] + cases[1]).expand() == 0
 
 
 def test_unproved_correct_solutions_are_not_rejected() -> None:
