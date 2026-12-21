@@ -5,7 +5,7 @@ from __future__ import annotations
 from sympy_extras._timeout import clock
 
 from sympy_extras._numeric import reliable_complex, reliable_form, reliable_value
-from sympy_extras.core import Integer, Rational, I, Symbol, pi, sqrt
+from sympy_extras.core import Float, Integer, Rational, I, Symbol, expand, pi, sqrt
 from sympy_extras.core.evalf import numeric_value
 from sympy_extras.core.numbers import dps_to_prec
 from sympy_extras.core.expr import Expr
@@ -170,3 +170,27 @@ def test_cases_and_repeated_sums_are_looked_at_once() -> None:
     # and the hidden zeros are still written 0, at every occurrence
     hidden = log(sqrt(Z) + 2)*sqrt(Z) + sin(sqrt(Z) + 1)
     assert reliable_form(hidden) == sin(Integer(1))
+
+
+def test_float_values_are_exact_binary_numbers() -> None:
+    # the floats of the values were multiplied out at their own precision during the substitution,
+    # before the doublings of the precision, which never saw the cancellation: expand((x - 1)**20)
+    # at Float('1.001', 30) was -7.75e-26, at Float('1.001') 2.6e-10; a float is an exact binary
+    # number, at which the value is that at its exact rational (1.0e-60, 9.99999999997797e-61)
+    p = expand((x - 1)**20)
+    for point in (Float('1.001', 30), Float('1.001'), Float('1.001', 5)):
+        exact = Rational(point.as_fraction().numerator, point.as_fraction().denominator)
+        for e in (p, log(p) + sin(x), sqrt(p)*I + x):
+            for digits in (15, 30):
+                found = reliable_complex(e, digits, {x: point})
+                expected = reliable_complex(e, digits, {x: exact})
+                assert found is not None and expected is not None, (e, point)
+                assert abs(found - expected) <= 1e-13*abs(expected), (e, point, digits, found, expected)
+    # a float inside a value too
+    found = reliable_complex(p, 15, {x: 1 + Float('0.001', 30)*I})
+    expected = reliable_complex(p, 15, {x: 1 + Rational(Float('0.001', 30).as_fraction().numerator,
+                                                         Float('0.001', 30).as_fraction().denominator)*I})
+    assert found is not None and expected is not None and abs(found - expected) <= 1e-13*abs(expected)
+    # values which were right are unchanged
+    assert reliable_value(sin(x) + x**2, 15, {x: Float(0.5)}) == reliable_value(sin(x) + x**2, 15, {x: Rational(1, 2)})
+    assert reliable_value(log(x - 1), 15, {x: Float(1.0)}) is None

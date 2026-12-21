@@ -86,3 +86,12 @@ def test_the_checks_of_the_package_go_through_them() -> None:
     # (unevaluated: SymPy's own im(L) > 0 is decided by the rounding, or
     # raises RecursionError)
     assert _numerically(as_boolean(Gt(im(L, evaluate=False), 0, evaluate=False))) is True
+
+
+def test_float_values_are_exact_binary_numbers() -> None:
+    # the floats of the values were multiplied out at their own precision before the doublings of
+    # the precision: expand((x - 1)**20) at Float('1.001', 30) was -7.75e-26 for 1.0e-60
+    from sympy import Float, expand
+    x = symbols('x')
+    found = reliable_value(expand((x - 1)**20), 15, {x: Float('1.001', 30)})
+    assert found is not None and abs(found*Integer(10)**60 - 1) < 1e-10

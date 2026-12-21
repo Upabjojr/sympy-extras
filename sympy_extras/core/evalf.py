@@ -25,7 +25,8 @@ from .numbers import mpf_to_fraction as _exact_fraction
 from .numbers import (AlgebraicNumber, CatalanType, EulerGammaType, Exp1, Float, GoldenRatioType,
     ImaginaryUnit, Number, Pi, TribonacciConstantType, dps_to_prec, fraction_to_mpf, number_from_fraction)
 
-__all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_fraction', 'PrecisionExhausted']
+__all__ = ['evalf', 'N', 'to_float', 'to_complex', 'numeric_value', 'mpf_to_fraction', 'PrecisionExhausted',
+           'floats_at', 'has_float_value']
 
 _GUARD_BITS = 20
 #: the most bits which the size of the terms of a cancelling sum adds to
@@ -425,6 +426,78 @@ def _value_of_sums(e: Expr, prec: int) -> Optional[mpmath.mpc]:
     return value
 
 
+def floats_at(e: Basic, prec: int) -> Basic:
+    """``e`` with each float of fewer than ``prec`` bits given ``prec``
+    bits: the same exact binary number, whose arithmetic (in a
+    substitution, which evaluates) is then rounded to ``prec`` bits and
+    not to the precision the float was written with.
+
+    >>> from sympy_extras.core import Float, symbols
+    >>> from sympy_extras.core.evalf import floats_at
+    >>> x = symbols('x')
+    >>> [f.precision for f in floats_at(x + Float(0.5), 200).atoms(Float)]
+    [200]
+    """
+    rule: dict[Basic, Basic] = {}
+    for f in e.atoms(Float):
+        if isinstance(f, Float) and f.precision < prec:
+            rule[f] = Float(f, precision=prec)
+    return e.xreplace(rule) if rule else e
+
+
+def has_float_value(values: SubsMapping) -> bool:
+    """Whether a value of a substitution contains a float."""
+    return any(isinstance(v, Basic) and v.has(Float) for v in values.values())
+
+
+#: the doublings of the precision of the floats substituted by
+#: :func:`evalf` until two values agree
+_FLOAT_DOUBLINGS = 3
+
+
+def _value_at_floats(e: Expr, rules: dict[Basic, Basic], prec: int) -> Optional[Expr]:
+    """The value to ``prec`` bits of ``e`` at the values ``rules`` which
+    contain floats, ``None`` when a symbol is left or the value is beyond
+    the floats of the core.
+
+    A float denotes an exact binary number, as in SymPy's ``evalf`` with
+    ``subs``; but the substitution evaluates, and the arithmetic of the
+    floats (``x**20`` at ``x = 1.001``) was done at their own precision
+    before any value was computed, where no cancellation is counted:
+    ``expand((x - 1)**20)`` at ``Float('1.001', 30)`` was ``-7.75e-26``
+    for ``1.0e-60``. The floats are substituted at doubling precisions
+    until two values agree (the last value when they never do; a
+    substitution without a value, the rounding of the floats onto a pole,
+    is passed over; two zeros, which the arithmetic of floats gives
+    when it cancels, do not agree)."""
+    work = prec + _GUARD_BITS
+    previous: Optional[mpmath.mpc] = None
+    last: Optional[Expr] = None
+    for _ in range(_FLOAT_DOUBLINGS + 1):
+        raised = {k: floats_at(v, work) for k, v in rules.items()}
+        substituted = as_expr(e.xreplace(raised).doit())
+        work *= 2
+        if substituted.free_symbols:
+            return None
+        last = substituted
+        value = _value_to(substituted, prec)
+        if value is None:
+            previous = None
+            continue
+        if previous is not None and previous != 0 and value != 0 and _agree(previous, value, prec):
+            previous = value
+            break
+        previous = value
+    if last is not None and last.is_Number and last == 0:
+        return last  # zero at every precision: SymPy keeps an exact zero
+    if previous is None:
+        return None
+    try:
+        return _from_mpc(previous, prec)
+    except OverflowError:
+        return None
+
+
 def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
     """``e`` evaluated numerically to ``n`` digits.
 
@@ -446,6 +519,10 @@ def evalf(e: Expr, n: int = 15, subs: Optional[SubsMapping] = None) -> Expr:
         from .sympify import sympify
         for k, v in subs.items():
             rules[k] = sympify(v)
+        if has_float_value(rules):
+            found = _value_at_floats(e, rules, dps_to_prec(n))
+            if found is not None:
+                return found
         e = e.xreplace(rules).doit()
     if e.is_Number and e == 0:
         return e  # SymPy keeps an exact zero

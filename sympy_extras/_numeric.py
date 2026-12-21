@@ -60,7 +60,7 @@ from sympy_extras.core._precision import ambient_precision, working_precision
 from sympy_extras._timeout import attempt
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
-from sympy_extras.core.evalf import mpf_to_fraction, numeric_value
+from sympy_extras.core.evalf import floats_at, has_float_value, mpf_to_fraction, numeric_value
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import Application
 from sympy_extras.core.mul import mul
@@ -84,6 +84,10 @@ _MORE_DIGITS = (15, 30, 60)
 _GUARD_BITS = 20
 #: the doublings of the precision allowed for the final value
 _DOUBLINGS = 2
+#: the doublings of the precision of the floats of the values
+#: (:func:`_value_at_floats`): their arithmetic in the substitution may
+#: cancel, 216 bits for ``expand((x - 1)**20)`` at ``x = 1.001``
+_FLOAT_DOUBLINGS = 3
 
 _ANGULAR = (Log, Arg)
 _INVERSE = (Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth)
@@ -504,13 +508,20 @@ def reliable_value(e: Expr, digits: int, values: Optional[Mapping[Symbol, Expr]]
     True
     """
     form = reliable_form(e, digits)
-    if form is not None and values:
-        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+    if form is not None and values and has_float_value(values):
+        # a float denotes an exact binary number, but the substitution
+        # evaluates, at the precision of the floats: the cancellation of
+        # their arithmetic was invisible to the doublings of the precision
+        # (expand((x - 1)**20) at Float('1.001', 30) was -7.75e-26 for 1.0e-60)
         try:
-            substituted = _substituted(form, rule, {})
+            z = _value_at_floats(form, values, digits)
         except (RecursionError, TypeError, ValueError, ArithmeticError):
             return None
-        if not isinstance(substituted, Expr):
+        return None if z is None else _as_expr(z, dps_to_prec(digits))
+    if form is not None and values:
+        rule: dict[Basic, Basic] = {s: v for s, v in values.items()}
+        substituted = _substituted_or_none(form, rule)
+        if substituted is None:
             return None
         form = reliable_form(substituted, digits)
     if form is None or form.free_symbols:
@@ -522,6 +533,53 @@ def reliable_value(e: Expr, digits: int, values: Optional[Mapping[Symbol, Expr]]
     if z is None:
         return None
     return _as_expr(z, dps_to_prec(digits))
+
+
+def _value_at_floats(symbolic: Expr, values: Mapping[Symbol, Expr], digits: int) -> Optional[mpmath.mpc]:
+    """The value to ``digits`` digits of ``symbolic`` at the ``values``,
+    which contain floats: substituted with their floats at the working
+    precision, doubled until two values agree (as :func:`_accurate`, with
+    :data:`_FLOAT_DOUBLINGS` doublings). A float denotes an exact binary
+    number, but the substitution evaluates, and its arithmetic at a
+    precision too low (``x**20`` at ``x = 1.001``, whose sum cancels)
+    gives values of no significant digit, zero or on a pole: a pass
+    without a value is passed over, two zeros do not agree. ``None`` when
+    the last substitution has a constant on a cut (:func:`reliable_form`)
+    or no value."""
+    target = dps_to_prec(digits)
+    prec = target + _GUARD_BITS
+    value: Optional[mpmath.mpc] = None
+    last: Optional[Expr] = None
+    for _ in range(_FLOAT_DOUBLINGS + 1):
+        substituted = _substituted_or_none(symbolic, {s: floats_at(v, prec) for s, v in values.items()})
+        if substituted is None or substituted.free_symbols:
+            return None
+        last = substituted
+        again = _number(substituted, prec)
+        prec *= 2
+        if again is None:
+            value = None
+            continue
+        if value is not None and value != 0 and again != 0:
+            with ambient_precision():
+                agree = abs(again - value) <= mpmath.ldexp(abs(again), 4 - target)
+            if agree:
+                value = again
+                break
+        value = again
+    if last is None or reliable_form(last, digits) is None:
+        return None
+    return value
+
+
+def _substituted_or_none(e: Expr, rule: dict[Basic, Basic]) -> Optional[Expr]:
+    """:func:`_substituted` as an expression, ``None`` when it fails or is
+    not an expression."""
+    try:
+        substituted = _substituted(e, rule, {})
+    except (RecursionError, TypeError, ValueError, ArithmeticError):
+        return None
+    return substituted if isinstance(substituted, Expr) else None
 
 
 def reliable_complex(e: Expr, digits: int, values: Optional[Mapping[Symbol, Expr]] = None) -> Optional[complex]:
