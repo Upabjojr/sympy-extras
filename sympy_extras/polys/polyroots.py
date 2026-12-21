@@ -55,6 +55,8 @@ import math
 from fractions import Fraction
 from typing import Callable, Optional, Sequence, Union
 
+import mpmath
+
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.exprtools import factor_terms
@@ -739,21 +741,102 @@ def _roots(f0: Union[Poly, ExprLike], gens: Sequence[ExprLike], cubics: bool, qu
                 for g, m in factors:
                     for r in _try_heuristics(Poly(g.as_expr(), x), cubics, quartics):
                         update(r, m)
+    proved = _counted_on_axis(result, f, filter == 'I') if filter in ('R', 'I') else set()
     if not (isinstance(coeff, Integer) and coeff.p == 1):
+        proved = {mul(coeff, r) for r in proved}
         result = {mul(coeff, r): m for r, m in result.items()}
-    result = _filtered(result, filter, predicate)
-    result.update(zeros)
+    result = _filtered(result, filter, predicate, proved)
+    # the zero roots are filtered too (SymPy adds them after the filter:
+    # roots(x**3 + x, filter='I') had the root 0, which is not imaginary)
+    result.update(_filtered(zeros, filter, predicate))
     return result
 
 
-def _filtered(result: RootsResult, filter: Optional[str], predicate: Optional[RootFilter]) -> RootsResult:
-    """The roots kept by ``filter`` and ``predicate``."""
+def _is_real(r: Expr) -> bool:
+    return all(a.is_real is True for a in r.as_numer_denom())
+
+
+def _is_imaginary(r: Expr) -> bool:
+    return r.is_imaginary is True
+
+
+def _on_axis_count(dense: list[Fraction], imaginary: bool) -> int:
+    """The number of roots, with multiplicities, of the polynomial with
+    the rational coefficients ``dense`` (highest degree first, no root 0)
+    on the real axis, or with ``imaginary`` on the imaginary axis: the
+    real roots of ``gcd(A, B)`` for ``f(i y) = A(y) + i B(y)``."""
+    from .euclidtools import dup_qq_gcd
+    from .rootisolation import dup_isolate_real_roots
+    g = dense
+    if imaginary:
+        n = len(dense) - 1
+        real_part: list[Fraction] = []
+        imaginary_part: list[Fraction] = []
+        for i, c in enumerate(dense):
+            k = n - i
+            # the coefficient times i**k: 1, i, -1, -i
+            unit = c if k % 4 in (0, 1) else -c
+            real_part.append(unit if k % 2 == 0 else Fraction(0))
+            imaginary_part.append(unit if k % 2 == 1 else Fraction(0))
+        g = dup_qq_gcd(densebasic.dup_strip(real_part, QQ), densebasic.dup_strip(imaginary_part, QQ))
+    if len(g) < 2:
+        return 0
+    return sum(k for _, k in dup_isolate_real_roots(g))
+
+
+def _counted_on_axis(result: RootsResult, f: Poly, imaginary: bool) -> set[Expr]:
+    """The roots of ``result`` which the assumptions do not know to be
+    real (with ``imaginary``: imaginary), as the cubic formula in the
+    casus irreducibilis gives them (radicals of complex numbers), proved
+    so by counting: when ``result`` holds all the roots of ``f``, which
+    has rational coefficients, and the roots known to be on the axis with
+    those numerically on it are as many as the roots of ``f`` on the axis
+    (Sturm), the latter are on it, the others being clearly away from it.
+    Empty when this is not so (SymPy keeps only the roots known to be on
+    the axis: roots(x**3 - 3*x + 1, filter='R') was empty)."""
+    from sympy_extras.core.evalf import numeric_value
+    known_on_axis = _is_imaginary if imaginary else _is_real
+    open_roots = [r for r in result if not known_on_axis(r)]
+    if not open_roots or sum(result.values()) != f.degree():
+        return set()
+    dense: list[Fraction] = []
+    for c in f.all_coeffs():
+        if not isinstance(c, Rational):
+            return set()
+        dense.append(c.as_fraction())
+    if not dense[-1]:
+        return set()
+    on_axis = _on_axis_count(dense, imaginary)
+    known = sum(m for r, m in result.items() if known_on_axis(r))
+    small, large = mpmath.mpf(2)**-100, mpmath.mpf(2)**-40
+    found: set[Expr] = set()
+    count = 0
+    for r in open_roots:
+        value = numeric_value(r, 128)
+        if value is None:
+            return set()
+        distance = abs(value.real if imaginary else value.imag)
+        scale = max(abs(value), 1)
+        if distance <= small*scale:
+            found.add(r)
+            count += result[r]
+        elif distance < large*scale:
+            return set()
+    return found if known + count == on_axis else set()
+
+
+def _filtered(result: RootsResult, filter: Optional[str], predicate: Optional[RootFilter],
+              proved: Optional[set[Expr]] = None) -> RootsResult:
+    """The roots kept by ``filter`` and ``predicate`` (``proved``: roots
+    proved real, or imaginary, otherwise, kept by the filter ``'R'``, or
+    ``'I'``)."""
     if filter not in (None, 'C'):
+        on_axis = proved if proved is not None else set()
         handlers: dict[str, RootFilter] = {
             'Z': lambda r: isinstance(r, Integer),
             'Q': lambda r: isinstance(r, Rational),
-            'R': lambda r: all(a.is_real is True for a in r.as_numer_denom()),
-            'I': lambda r: r.is_imaginary is True,
+            'R': lambda r: r in on_axis or _is_real(r),
+            'I': lambda r: r in on_axis or _is_imaginary(r),
         }
         if filter not in handlers:
             raise ValueError('Invalid filter: %s' % filter)

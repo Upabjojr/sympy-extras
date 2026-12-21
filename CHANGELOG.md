@@ -946,6 +946,18 @@ remove public functions. Breaking changes are listed here when they happen.
   the numbers of an unevaluated node is not applied (`Atan(0)` as `asin`
   was `nan`, `Si(0)` as `expint` `pi/2`); `nsimplify(exp(300))` raised
   `ZeroDivisionError`.
+- Roots of polynomials (random audit against mpmath): the **radicals of a
+  binomial are the roots of their indices** in `rootof(f, k)`,
+  `all_roots`, `real_roots` and `polys.roots.radical_form`/`in_radicals`:
+  they were taken in the order of the formula, not of the indices
+  (SymPy's `CRootOf(x**8 + 1, 4, radicals=True)` is `0.38 - 0.92*I`, the
+  root of index 4 is `0.92 - 0.38*I`; `rootof(2*x**6 + 5, 2)` was
+  `-I*1.16..` for `1.01 - 0.58*I`). `roots(f, filter='R')` keeps the real
+  roots of the **casus irreducibilis** (radicals of complex numbers,
+  proved real by counting the real roots of `f` when its coefficients are
+  rational: `roots(x**3 - 3*x + 1, filter='R')` was empty), and `filter='I'`
+  likewise the imaginary ones; the **root 0 goes through the filter and
+  the predicate** (`roots(x**3 + x, filter='I')` had `0`).
 
 - Printers: what is printed means the node. A **negative exponent is no
   longer written after the name of a function**: `sin(x)**(-1.0)` was

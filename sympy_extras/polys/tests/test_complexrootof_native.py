@@ -149,6 +149,27 @@ def test_minimal_polynomial_and_radicals() -> None:
     assert minimal_polynomial(IndexedRoot(x**3 - x - 1, x, 0), y) == y**3 - y - 1
 
 
+def test_binomial_radicals_are_the_indexed_roots() -> None:
+    # the bug: the radicals of a binomial were taken in the order of the
+    # formula (by argument), not in the order of the indices (SymPy's
+    # _roots_trivial does the same): rootof(x**8 + 1, 4) was
+    # sqrt(1/2 - sqrt(2)/4) - I*sqrt(sqrt(2)/4 + 1/2) = 0.38 - 0.92*I, the
+    # root of index 4 is 0.92 - 0.38*I; rootof(2*x**6 + 5, 2) was -I*1.16..,
+    # the root of index 2 is 1.01 - 0.58*I
+    for f, n in [(x**8 + 1, 8), (2*x**6 + 5, 6), (x**6 - 7, 6), (3*x**9 + 2, 9), (x**5 + Rational(1, 3), 5)]:
+        exact = all_roots(f, radicals=False)
+        assert len(exact) == n
+        in_radicals = all_roots(f)
+        for k in range(n):
+            expected = _value(exact[k])
+            assert abs(_value(rootof(f, k)) - expected) < 1e-25, (f, k)
+            assert abs(_value(in_radicals[k]) - expected) < 1e-25, (f, k)
+            assert _residual(f, rootof(f, k)) < 1e-25
+            node = ComplexRootOf(f, k)
+            form = radical_form(node)
+            assert form is None or abs(_value(form) - _value(node)) < 1e-25, (f, k)
+
+
 def test_algebraic_number() -> None:
     r = ComplexRootOf(x**3 - 2, 1)
     a = algebraic_number(r)
