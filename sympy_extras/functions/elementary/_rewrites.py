@@ -827,6 +827,23 @@ def _inverse_trig_rules() -> dict[RuleKey, Rule]:
     def xs1x2(x: Expr) -> Expr:
         return x * sqrt(1 / x**2)
 
+    def acot_rule(f: Callable[[Expr], Expr]) -> Rule:
+        # x*sqrt(1/x**2) is undefined at x = 0, where acot is pi/2; when it
+        # simplifies to a number (-1 for x = -y**2 with y real), the rewrite
+        # had a wrong value there (acot(-y**2).rewrite(acos) at y = 0 was
+        # -pi/2): the zero of the argument is then a case of its own
+        def rule(e: Expr, args: tuple[Expr, ...], hints: RewriteHints) -> Optional[Expr]:
+            from sympy_extras.core.relational import eq
+            from sympy_extras.functions.elementary.piecewise import piecewise
+            x = args[0]
+            result = f(x)
+            if x.is_zero is False or not xs1x2(x).is_Number:
+                return result
+            if x.is_zero:
+                return p2
+            return piecewise((p2, eq(x, 0)), (result, True))
+        return rule
+
     return {
         (t.Asin, t.Acos): _of(lambda x: p2 - acos(x)),
         (t.Asin, t.Atan): _of(lambda x: 2 * atan(x / (1 + sqrt(1 - x**2)))),
@@ -843,11 +860,11 @@ def _inverse_trig_rules() -> dict[RuleKey, Rule]:
         (t.Atan, t.Acot): _of(lambda x: acot(1 / x)),
         (t.Atan, t.Asec): _of(lambda x: sx2x(x) * asec(sqrt(1 + x**2))),
         (t.Atan, t.Acsc): _of(lambda x: sx2x(x) * (p2 - acsc(sqrt(1 + x**2)))),
-        (t.Acot, t.Asin): _of(lambda x: xs1x2(x) * (p2 - asin(sqrt(-x**2) / sqrt(-x**2 - 1)))),
-        (t.Acot, t.Acos): _of(lambda x: xs1x2(x) * acos(sqrt(-x**2) / sqrt(-x**2 - 1))),
+        (t.Acot, t.Asin): acot_rule(lambda x: xs1x2(x) * (p2 - asin(sqrt(-x**2) / sqrt(-x**2 - 1)))),
+        (t.Acot, t.Acos): acot_rule(lambda x: xs1x2(x) * acos(sqrt(-x**2) / sqrt(-x**2 - 1))),
         (t.Acot, t.Atan): _of(lambda x: atan(1 / x)),
-        (t.Acot, t.Asec): _of(lambda x: xs1x2(x) * asec(sqrt((1 + x**2) / x**2))),
-        (t.Acot, t.Acsc): _of(lambda x: xs1x2(x) * (p2 - acsc(sqrt((1 + x**2) / x**2)))),
+        (t.Acot, t.Asec): acot_rule(lambda x: xs1x2(x) * asec(sqrt((1 + x**2) / x**2))),
+        (t.Acot, t.Acsc): acot_rule(lambda x: xs1x2(x) * (p2 - acsc(sqrt((1 + x**2) / x**2)))),
         (t.Asec, t.Asin): _of(lambda x: p2 - asin(1 / x)),
         (t.Asec, t.Acos): _of(lambda x: acos(1 / x)),
         (t.Asec, t.Atan): _of(lambda x: p2 * (1 - sx2x(x)) + sx2x(x) * atan(sqrt(x**2 - 1))),

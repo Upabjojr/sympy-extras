@@ -311,3 +311,17 @@ def test_absolute_value_of_a_real_argument_is_on_the_principal_sheet() -> None:
                 assert value is not None
                 expected = mpmath.hyp0f1(mpmath.mpf(b.p)/b.q, (mpmath.mpf(sv.p)/sv.q)**2)
                 assert abs(value - expected) < 1e-12*abs(expected), (s, b, sv)
+
+
+def test_parameter_made_by_rational_with_denominator_one() -> None:
+    # hyper([Rational(-3, 1), 1], [Rational(2, 1)], z) failed the assertion
+    # of _int: Rational(-3, 1) was not an Integer instance
+    from sympy_extras.core import Rational, Symbol, Integer
+    from sympy_extras.functions.special.hyper import hyper
+    from sympy_extras.simplify.hyperexpand import hyperexpand
+    z = Symbol('z')
+    result = hyperexpand(hyper([Rational(-3, 1), Integer(1)], [Rational(2, 1)], z))
+    # the terminating series 1 - 3*z/2 + z**2 - z**3/4
+    for value in [Rational(1, 3), Integer(-2)]:
+        got = result.subs(z, value)
+        assert got == 1 - Rational(3, 2)*value + value**2 - value**3/4

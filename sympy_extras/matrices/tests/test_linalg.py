@@ -407,3 +407,42 @@ def test_pseudoinverse_at_the_values_where_the_rank_drops() -> None:
     # the generic value is unchanged, and a matrix whose rank never drops gets no case
     assert pseudoinverse(ExprMatrix.from_rows([[1, 0], [0, a]])).subs(a, 2) == ExprMatrix.from_rows([[1, 0], [0, Rational(1, 2)]])
     assert pseudoinverse(ExprMatrix.from_rows([[1, a]])) == ExprMatrix.from_rows([[1/(a**2 + 1)], [a/(a**2 + 1)]])
+
+
+def test_singular_matrix_with_cube_roots() -> None:
+    # 2**(1/3) and 2**(2/3) were independent kernels: the elimination of a singular matrix chose the
+    # pivot 2 - 2**(1/3)*2**(2/3), and every operation raised "the pivot 0 is not proved nonzero"
+    import mpmath
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras.core.power import pow
+    from sympy_extras.matrices.decompositions import lu
+    c, c2 = pow(Integer(2), Rational(1, 3)), pow(Integer(2), Rational(2, 3))
+    M = ExprMatrix.from_rows([[1, c], [c2, 2]])
+    assert det(M) == 0 and rank(M) == 1
+    echelon, pivots = rref(M)
+    assert pivots == (0,) and list(echelon.row(1)) == [0, 0]
+    (v,) = nullspace(M)
+    assert all(e == 0 for e in (M*v).entries) and v.entries != [0, 0]
+    decomposition = lu(M)
+    assert decomposition.rank == 1 and all(e == 0 for e in (decomposition.L*decomposition.U - decomposition.P*M).entries)
+    # an invertible one: the inverse against mpmath
+    A = ExprMatrix.from_rows([[1, c], [c, 2]])
+    B = inverse(A)
+    m = mpmath.matrix([[1, mpmath.cbrt(2)], [mpmath.cbrt(2), 2]])**-1
+    for i in range(2):
+        for j in range(2):
+            value = reliable_complex(B[i, j], 15)
+            assert value is not None and abs(value - complex(m[i, j])) < 1e-12
+    # with a symbol, the fourth root of 3 and I: rank 2 (the second row is 2**(2/3) times the first)
+    x = Symbol('x')
+    q = pow(Integer(3), Rational(1, 4))
+    N = ExprMatrix.from_rows([[x, c, q], [c2*x, 2, c2*q], [1, I, 3]])
+    assert rank(N) == 2 and det(N) == 0
+
+
+def test_pivot_zero_by_a_relation_is_named() -> None:
+    # the message printed the pivot as 0 ("the pivot 0 is not proved nonzero"): it names the pivot in the kernels
+    from sympy_extras.core.power import pow
+    r, r2 = pow(Integer(-2), Rational(1, 3)), pow(Integer(-2), Rational(2, 3))
+    with pytest.raises(NotImplementedError, match='zero by a relation between the kernels'):
+        rank(ExprMatrix.from_rows([[1, r], [r2, -2]]))

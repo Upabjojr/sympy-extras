@@ -111,3 +111,43 @@ def test_divergent_sums_with_a_vanishing_factor() -> None:
     # (a parameter which cannot take the value: no case)
     c = Symbol('c', positive=True)
     assert sum_(c/k, (k, 1, oo)).doit() == oo
+
+
+def test_sums_with_geometric_parts_converging_on_a_set() -> None:
+    from sympy_extras.core import I
+    from sympy_extras.functions.elementary.exponential import exp
+    mpmath.mp.dps = 20
+    # the bug: oo*(a - b) with no case: at a = b every term is 0, and so is the sum
+    for term in [(a - b)*2**k, (a - b)*exp(k)]:
+        found = sum_(term, (k, 0, oo)).doit()
+        assert _at(found, Rational(2, 3), Rational(2, 3)) == 0
+    # the bug: no case on the line a = b, where the divergent part vanishes and the sum is pi**2/6
+    found = sum_((a - b)*2**k + 1/k**2, (k, 1, oo)).doit()
+    assert _close(_at(found, Integer(-3), Integer(-3)), complex(mpmath.pi**2/6))
+    # the bug: unevaluated, with no case on the curve a*b = 1, where the sum is -log(2)
+    found = sum_((a*b - 1)*3**k + (-1)**k/k, (k, 1, oo)).doit()
+    assert _close(_at(found, Integer(2), Rational(1, 2)), complex(-mpmath.log(2)))
+    assert found.subs({a: Integer(1), b: Integer(2)}).has(Sum)
+    # (an oscillating part: it must tend to 0) the bug: unevaluated, no case at a = b
+    found = sum_((a - b)*k*(-1)**k + 2**(-k), (k, 1, oo)).doit()
+    assert _close(_at(found, Integer(1), Integer(1)), 1)
+    found = sum_((a - b)**2*k**2*2**k + (a - 1)*3**k + 1/k**2, (k, 1, oo)).doit()
+    assert _close(_at(found, Integer(1), Integer(1)), complex(mpmath.pi**2/6))
+    # (no case where the sum converges for every value: |I| = 1 and the term tends to 0)
+    assert sum_convergence_conditions((a - b)*I**k/k + 2**(-k), k, [a, b]) is None
+
+
+def test_products_of_powers_converging_on_a_set() -> None:
+    from sympy_extras.functions.elementary.exponential import exp
+    mpmath.mp.dps = 20
+    # the bug: (2**(a - b))**oo, with no case at a = b where every factor is 1
+    found = product_(2**(a - b), (k, 1, oo)).doit()
+    assert _at(found, Rational(1, 5), Rational(1, 5)) == 1
+    found = product_(a*b, (k, 1, oo)).doit()
+    assert _at(found, Integer(4), Rational(1, 4)) == 1
+    # the bug: unevaluated, no case at a = b (the sum of (a - b)/k diverges otherwise)
+    found = product_(exp((a - b)/k), (k, 1, oo)).doit()
+    assert _at(found, Integer(-2), Integer(-2)) == 1
+    assert found.subs({a: Integer(1), b: Integer(0)}).has(Product)
+    found = product_(3**((a - b)*k), (k, 1, oo)).doit()
+    assert _at(found, Integer(5), Integer(5)) == 1

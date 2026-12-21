@@ -256,9 +256,21 @@ def sum_convergence_conditions(term: Expr, k: Symbol, parameters: Sequence[Symbo
     >>> a, b, k = Symbol('a'), Symbol('b'), Symbol('k')
     >>> sum_convergence_conditions(((a - b)*k + 1)/(k**2 + 1), k, [a, b])
     [a - b]
+
+    A sum of such functions times powers ``r**k`` of numbers (``exp(k)``
+    too) converges where the coefficients of each part with ``|r| > 1``
+    vanish, those of the numerator in the degrees from that of the
+    denominator on for ``|r| = 1``, ``r != 1``, and the conditions above
+    for ``r = 1`` (the sum of ``(a - b)*2**k`` diverged for every value,
+    0 at ``a = b`` was missing):
+
+    >>> sum_convergence_conditions((a - b)*2**k + (a - 1)/k**2, k, [a, b])
+    [a - b]
     """
     from sympy_extras._timeout import attempt
     from sympy_extras.polys.polytools import cancel
+    if term.has(k) and not term.is_rational_function(k):
+        return _exponential_conditions(term, k, parameters)
     reduced = attempt(lambda: cancel(term), _SECONDS, native=True)
     if reduced is None:
         return None
@@ -277,3 +289,93 @@ def sum_convergence_conditions(term: Expr, k: Symbol, parameters: Sequence[Symbo
     if any(not set(parameters) & c.free_symbols for c in conditions):
         return None
     return conditions
+
+
+def _geometric_parts(term: Expr, k: Symbol) -> Optional[dict[Expr, Expr]]:
+    """``term`` as the sum of ``r**k*R_r(k)`` for numbers ``r`` (bases of
+    powers and exponentials whose exponents are linear in ``k``, with
+    numerical slopes) and rational functions ``R_r``, by ``r``; ``None``
+    when it is not so written."""
+    from sympy_extras.core.mul import Mul, mul
+    from sympy_extras.core.numbers import E
+    from sympy_extras.core.power import Pow, pow
+    from sympy_extras.functions.elementary.exponential import Exp
+    parts: dict[Expr, list[Expr]] = {}
+    for t in Add.make_args(expand(term)):
+        ratio: Expr = Integer(1)
+        rest: list[Expr] = []
+        for factor in Mul.make_args(t):
+            base: Optional[Expr] = None
+            exponent: Expr = Integer(0)
+            if isinstance(factor, Exp) and factor.args[0].has(k):
+                base, exponent = E, factor.args[0]
+            elif isinstance(factor, Pow) and factor.exp.has(k):
+                base, exponent = factor.base, factor.exp
+            if base is None:
+                if not factor.is_rational_function(k):
+                    return None
+                rest.append(factor)
+                continue
+            slope = _degree_in(exponent, k)
+            if not base.is_number or slope is None or set(slope) - {0, 1} or not slope[1].is_number:
+                return None
+            ratio = ratio*pow(base, slope[1])
+            rest.append(pow(base, slope.get(0, Integer(0))))
+        parts.setdefault(ratio, []).append(mul(*rest))
+    return {r: add(*ts) for r, ts in parts.items()}
+
+
+def _exponential_conditions(term: Expr, k: Symbol, parameters: Sequence[Symbol]) -> Optional[list[Expr]]:
+    """:func:`sum_convergence_conditions` for a sum of rational functions
+    of ``k`` times powers of numbers."""
+    from sympy_extras._numeric import reliable_complex
+    from sympy_extras._timeout import attempt
+    from sympy_extras.functions.elementary.complexes import abs_
+    from sympy_extras.polys.polytools import cancel
+    parts = _geometric_parts(term, k)
+    if parts is None:
+        return None
+    conditions: list[Expr] = []
+    for r, rational in parts.items():
+        if r == 1:
+            shift: Optional[int] = 1
+        else:
+            value = reliable_complex(r, 30)
+            if value is None:
+                return None
+            modulus = abs(value)
+            if abs(modulus - 1) < 1e-12:
+                if abs_(r) != 1:
+                    return None
+                shift = 0
+            elif modulus > 1:
+                shift = None
+            else:
+                continue
+        reduced = attempt(lambda: cancel(rational), _SECONDS, native=True)
+        if reduced is None:
+            return None
+        found = _rational_conditions(reduced, k, shift)
+        if found is None:
+            return None
+        conditions.extend(found)
+    if not conditions or any(c.is_number for c in conditions):
+        return None
+    if any(not set(parameters) & c.free_symbols for c in conditions):
+        return None
+    return conditions
+
+
+def _rational_conditions(rational: Expr, k: Symbol, shift: Optional[int]) -> Optional[list[Expr]]:
+    """The coefficients of the numerator of ``rational`` (in lowest terms)
+    in the degrees from that of the denominator less ``shift`` on, all of
+    them for ``shift`` ``None``."""
+    numerator, denominator = rational.as_numer_denom()
+    top = _degree_in(numerator, k)
+    bottom = _degree_in(denominator, k)
+    if top is None or bottom is None or not bottom:
+        return None
+    degree = max(bottom)
+    if not bottom[degree].is_number or bottom[degree] == 0:
+        return None
+    return [c for d, c in sorted(top.items(), reverse=True) if shift is None or d >= degree - shift]

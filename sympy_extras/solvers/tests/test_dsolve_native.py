@@ -197,3 +197,15 @@ def test_undetermined_coefficients_with_parameters() -> None:
     particular = [t for t in Add.make_args(expand(solution.rhs)) if _constants(t) == 0]
     assert particular
     assert all(not simplify(t/(x**k*log(x))).has(x) for t in particular)
+
+
+def test_bernoulli_gives_both_branches_of_an_even_power() -> None:
+    # the bug: y' = y**3/x + 2*x*y gave y = 1/sqrt(v) alone, without the branch y = -1/sqrt(v)
+    from sympy_extras.solvers.ode import check_ode_solution
+    x = Symbol('x')
+    y = Function('y')(x)
+    equation = y.diff(x) - y**3/x - 2*x*y
+    found = dsolve(equation, y)
+    assert len(found) == 2 and (found[0].rhs + found[1].rhs).expand() == 0
+    for solution in found:
+        assert check_ode_solution(equation, solution, y) is not False

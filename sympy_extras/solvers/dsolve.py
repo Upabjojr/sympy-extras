@@ -876,7 +876,10 @@ def _bernoulli(R: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> Opt
     if quadrature is None:
         return None
     v = (quadrature + C)/mu
-    return [Eq(f, v**(1/k))]
+    # every real branch of y**k = v (y' = y**3/x + 2*k*x*y gave y = 1/sqrt(v)
+    # alone, without y = -1/sqrt(v) and its cases)
+    branches = _invert(u**k, u, v) if isinstance(k, Integer) else []
+    return [Eq(f, w) for w in branches] if branches else [Eq(f, v**(1/k))]
 
 
 def _exact(M: Expr, N: Expr, x: Symbol, u: Symbol, f: AppliedUndef, C: Symbol) -> Optional[list[Eq]]:

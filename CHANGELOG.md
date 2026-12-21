@@ -964,6 +964,25 @@ remove public functions. Breaking changes are listed here when they happen.
   `solvers.dsolve` use it. The real roots of a reducible polynomial in
   one parameter with a casus irreducibilis factor were not all candidates
   of those cases (`(a - 2)*(a**3 - 3*a + 1)` gave `a = 2` only).
+- Known open bugs fixed: **infinite sums and products converging only on
+  a set of the parameters** get cases there when the summand has
+  geometric parts (`sum((a - b)*2**k)` was `oo*(a - b)` with no case `a =
+  b`, `sum((a*b - 1)*3**k + (-1)**k/k)` gets `-log(2)` on `a*b = 1`) and
+  for products of a constant (`(2**(a - b))**oo`) or of `exp(h(k))`,
+  `c**h(k)`; **ODE branches**: Bernoulli solutions have every real branch
+  (`y' = y**3/x + 2*x*y` gave `1/sqrt(v)` alone) and the branches `y =
+  +-...` of one solution take distinct branches at a point (both had
+  `1/sqrt(...)` at `k = 0`); `Rational(-3, 1)` is an `Integer`, as in
+  SymPy (hyperexpand failed an assertion); `Acot(-x**2).rewrite(acos)`
+  (and as `asin`, `asec`, `acsc`) has the case `pi/2` where the argument
+  vanishes (it was `-pi/2` at `x = 0`); `Curve` of a constant curve raises
+  `ValueError` for its tangent and curvature (they were `nan`); `srepr`
+  of a `BoundedDummy` keeps its interval; matrices with **roots of
+  rationals of any index** (`2**(1/3)`, `2**(2/3)`) are computed exactly
+  in `K(i, p**(1/n), ...)` (`MultiquadraticField` takes `indices`): a
+  singular one refused every operation, and a pivot which is zero by a
+  relation between the kernels is now named in the error instead of
+  printed as `0`.
 - Simplification and rewrites no longer change the value of an
   expression (a random audit of the simplification routines and the
   rewrites between function families against mpmath): `sqrtdenest`

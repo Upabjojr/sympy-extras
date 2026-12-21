@@ -226,7 +226,8 @@ class BoundedDummy(Dummy):
 
     __slots__ = ('low', 'high')
 
-    def __init__(self, name: str, low: Fraction, high: Fraction) -> None:
+    def __init__(self, name: str, low: Fraction, high: Fraction, dummy_index: Optional[int] = None) -> None:
+        # (an explicit index rebuilds the dummy, as srepr prints it)
         if not low < high:
             raise ValueError('an empty interval: (%s, %s)' % (low, high))
         self.low: Final[Fraction] = low
@@ -238,7 +239,7 @@ class BoundedDummy(Dummy):
             assumptions['negative'] = True
         if low.__floor__() + 1 >= high:
             assumptions['integer'] = False
-        Dummy.__init__(self, name, **assumptions)
+        Dummy.__init__(self, name, dummy_index, **assumptions)
 
     def _open_interval(self) -> Optional[tuple[Fraction, Fraction]]:
         return (self.low, self.high)

@@ -1592,3 +1592,26 @@ def test_evalf_with_float_values_treats_them_as_exact() -> None:
     assert (x - x).evalf(subs={x: Float(2.0)}) == 0
     y = Symbol('y')
     assert (x + y).evalf(15, subs={x: Float(0.5)}).free_symbols == {y}
+
+
+def test_rational_with_denominator_one_is_an_integer() -> None:
+    # Rational(-3, 1) was a Rational which was not an Integer instance (SymPy
+    # returns Integer(-3)), and hyperexpand failed an assertion on it
+    import pickle
+    for p, q in [(-3, 1), (6, -2), (0, 5), (4, 2)]:
+        r = Rational(p, q)
+        assert isinstance(r, Integer) and r == Fraction(p, q)
+    assert not isinstance(Rational(1, 2), Integer)
+    assert type(pickle.loads(pickle.dumps(Rational(1, 2)))) is Rational
+    assert type(pickle.loads(pickle.dumps(Rational(-3, 1)))) is Integer
+    raises(ZeroDivisionError, lambda: Rational(1, 0))
+
+
+def test_srepr_of_bounded_dummy_keeps_the_bounds() -> None:
+    # srepr(BoundedDummy('d', 0, 1/2)) printed a plain Dummy: the interval was lost on evaluation
+    from sympy_extras.core.symbol import BoundedDummy
+    d = BoundedDummy('d', Fraction(0), Fraction(1, 2))
+    atom = eval(srepr(d), {'BoundedDummy': BoundedDummy, 'Fraction': Fraction})
+    assert atom == d
+    assert isinstance(atom, BoundedDummy) and (atom.low, atom.high) == (0, Fraction(1, 2))
+    assert atom.dummy_index == d.dummy_index and atom.is_positive and (2*atom - 1).is_negative
