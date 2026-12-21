@@ -38,9 +38,9 @@ def _instances(result: object) -> list[Witness]:
 def test_satisfiable_propositional() -> None:
     assert satisfiable(p & ~q) == {p: True, q: False}
     assert satisfiable(p & ~p) is False
-    assert satisfiable(True) == {}
+    assert satisfiable(True) == {True: True}
     assert satisfiable(False) is False
-    assert satisfiable(S.true) == {}
+    assert satisfiable(S.true) == {True: True}
     m = _model(satisfiable((p | q) & (~p | r) & (~q | r)))
     assert m[r] is True
     models = satisfiable(p | q, all_models=True)
@@ -96,8 +96,8 @@ def test_satisfiable_predicates() -> None:
     assert satisfiable(Q.positive(x) & Q.negative(x)) is False
     assert satisfiable(Q.positive(x) & (x < 0)) is False
     assert satisfiable(element(x, S.Integers) & ~element(x, S.Rationals)) is False
-    assert satisfiable(element(x, S.Naturals) & element(x, S.Rationals)) == {}
-    assert satisfiable(Q.prime(x) & Q.even(x)) == {}
+    assert satisfiable(element(x, S.Naturals) & element(x, S.Rationals)) == {True: True}
+    assert satisfiable(Q.prime(x) & Q.even(x)) == {True: True}
     assert satisfiable(Q.prime(x) & (x > 2)) == {x: 3}
     assert satisfiable(~element(x, S.Reals) & (x > 0)) is False
     assert satisfiable(p & element(x, S.Reals)) == {p: True}
@@ -137,7 +137,7 @@ def test_satisfiable_undecidable() -> None:
 
 
 def test_satisfiable_quantified() -> None:
-    assert satisfiable(ForAll(x, x**2 >= 0)) == {}
+    assert satisfiable(ForAll(x, x**2 >= 0)) == {True: True}
     assert satisfiable(ForAll(x, x**2 > 0)) is False
     assert satisfiable(Exists(y, Eq(y**2, x)) & (x < 0)) is False
     m = _model(satisfiable(Exists(y, Eq(y**2, x)) & (x > 1)))
@@ -219,3 +219,21 @@ def test_flags_of_the_symbols_are_assumptions() -> None:
     assert find_instance((a - 1)*(a + 2) < -2, [a]) == []
     m = _model(satisfiable((a - 1)*(a + 2) < 0))
     assert set(m) == {a} and _holds((a - 1)*(a + 2) < 0, m) and _holds(a > 0, m)
+
+
+def test_satisfiable_with_nothing_to_assign_is_sympys_model() -> None:
+    # satisfiable(True) was {}, which is falsy (``if satisfiable(f):`` took the wrong branch); SymPy 1.14's
+    # satisfiable(True) is {True: True}, and [{True: True}] with all_models=True (user decision 2026-12-21)
+    from sympy.logic.inference import satisfiable as sympy_satisfiable
+    for formula in [True, S.true]:
+        result = satisfiable(formula)
+        assert result == sympy_satisfiable(formula) == {True: True}
+        assert bool(result)
+        assert satisfiable(formula, all_models=True) == list(sympy_satisfiable(formula, all_models=True))
+    # a formula whose atoms have nothing to assign is satisfiable too, and says so
+    assert satisfiable(Eq(1, 1, evaluate=False)) == {True: True}
+    assert satisfiable(Q.prime(x) & Q.even(x)) == {True: True}
+    # models, False and None are unchanged
+    assert satisfiable(p & ~q) == {p: True, q: False}
+    assert satisfiable(p & ~p) is False and satisfiable(False) is False
+    assert satisfiable(Eq(x**2, -1)) is None

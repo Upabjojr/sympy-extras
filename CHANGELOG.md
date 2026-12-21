@@ -1043,6 +1043,27 @@ remove public functions. Breaking changes are listed here when they happen.
   integrand is imaginary (that of `1/((x**2 + 3)*sqrt(x**2 - 1))` jumped
   at `x = 0`); `jump_free=False` (used by the definite route, which places
   the jumps itself) keeps the first substitution which checks.
+- **`limit(..., cases=True)`** (the core's `limit`, `Limit.doit`,
+  `Expr.limit`, and `assumptions.limits.limit` with its SymPy face): the
+  isolated values of the parameters at which the limit differs from the
+  generic one get `Piecewise` cases before it, each the limit of the
+  expression written there (`series.limitcases`, the candidates by
+  `_special_values.special_points` on the lowest coefficients at the
+  point, the exponents and the generic value; cascading):
+  `limit(x/(x + b), x, 0, cases=True)` is `Piecewise((1, Eq(b, 0)), (0,
+  True))`, `x/(x**2 + b*x + c)` gets `c = 0` and `b = c = 0`, and an
+  expression undefined at every `x` there (`sin(a*x)/(b*x)` at `b = 0`)
+  the case `nan`. A limit depending on the sign of a real parameter
+  (`x**r` at `0`, which raises `UnknownSignError`) is split by the signs,
+  with the unevaluated `Limit` last for a parameter which may be complex.
+  The default stays generic (user decision 2026-12-21), as SymPy's
+  `limit` and Mathematica's `Limit`.
+- **`satisfiable` of a formula satisfiable with nothing to assign**
+  (`satisfiable(True)`, `Eq(1, 1)`, predicates without a witness point)
+  returned `{}`, which is falsy, so `if satisfiable(f):` took the wrong
+  branch: the SymPy face now returns `{True: True}` (`[{True: True}]`
+  with `all_models=True`) as SymPy's `satisfiable` does, the native one
+  `True`. Models, `False` and `None` are unchanged.
 - Simplification and rewrites no longer change the value of an
   expression (a random audit of the simplification routines and the
   rewrites between function families against mpmath): `sqrtdenest`

@@ -42,6 +42,13 @@ def _sympy_model(model: native.Model) -> Model:
     return {to_sympy(k): (v if isinstance(v, bool) else sympy_expr(v)) for k, v in model.items()}
 
 
+def _nothing_to_assign() -> Model:
+    """SymPy's model of a formula which is satisfiable with nothing to
+    assign, ``satisfiable(True)``: ``{True: True}`` (the key ``S.true``,
+    equal to Python's ``True`` with the same hash)."""
+    return {S.true: True}
+
+
 def _sympy_witness(witness: native.Witness) -> Witness:
     return {_sympy_symbol(k): sympy_expr(v) for k, v in witness.items()}
 
@@ -92,10 +99,13 @@ def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
 
     A model, a dict mapping the Boolean variables to ``True``/``False`` and
     the real variables of the polynomial relations to a witness point, if
-    the formula is satisfiable; ``False`` if it is not; ``None`` if it
+    the formula is satisfiable; ``{True: True}``, as SymPy's
+    ``satisfiable(True)``, if it is satisfiable with nothing to assign (an
+    empty model would be falsy); ``False`` if it is not; ``None`` if it
     could not be decided (for instance if a relation is not polynomial).
     With ``all_models=True`` a list of models is returned (empty if the
-    formula is unsatisfiable, ``None`` if undecided).
+    formula is unsatisfiable, ``None`` if undecided; ``[{True: True}]``
+    for a formula with nothing to assign, as in SymPy).
 
     Examples
     ========
@@ -123,16 +133,20 @@ def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
     False
     >>> satisfiable(Eq(x**2, -1)) is None
     True
+    >>> satisfiable(True), satisfiable(True, all_models=True)
+    ({True: True}, [{True: True}])
     """
     formula_ = core_boolean(formula)
     assumptions_ = core_assumptions(assumptions)
     domain_ = core_domain(domain)
     if all_models:
         models = native.satisfiable(formula_, assumptions_, domain_, all_models=True)
-        return None if models is None else [_sympy_model(m) for m in models]
+        return None if models is None else [_sympy_model(m) if m else _nothing_to_assign() for m in models]
     result = native.satisfiable(formula_, assumptions_, domain_)
     if isinstance(result, dict):
         return _sympy_model(result)
+    if result is True:
+        return _nothing_to_assign()
     return result
 
 

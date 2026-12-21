@@ -1463,8 +1463,9 @@ class Expr(Basic):
         from sympy_extras.series.fourier import fourier_series
         return fourier_series(self, bounds)
 
-    def limit(self, x: Symbol, xlim: ExprLike, dir: str = '+') -> Expr:
-        """The limit as ``x`` goes to ``xlim`` (:func:`~sympy_extras.core.limits.limit`).
+    def limit(self, x: Symbol, xlim: ExprLike, dir: str = '+', cases: bool = False) -> Expr:
+        """The limit as ``x`` goes to ``xlim`` (:func:`~sympy_extras.core.limits.limit`; with
+        ``cases=True`` the cases of the isolated values of the parameters at which it is another one).
 
         Examples
         ========
@@ -1476,7 +1477,7 @@ class Expr(Basic):
         (1, -oo, 0)
         """
         from .limits import limit
-        return limit(self, x, xlim, dir)
+        return limit(self, x, xlim, dir, cases)
 
     def as_leading_term(self, *symbols: Symbol, logx: Optional[Expr] = None, cdir: ExprLike = 0) -> Expr:
         """The leading (nonzero) term of the series at zero in the given

@@ -65,10 +65,23 @@ def _positive_number(e: Expr) -> bool:
 
 
 # PORTED FROM SYMPY: sympy/series/limits.py:limit
-def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+") -> Expr:
+def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+", cases: bool = False) -> Expr:
     """The limit of ``e`` as ``z`` goes to ``z0`` (from the right with
     ``dir='+'``, from the left with ``'-'``, both with ``'+-'``); the
     unevaluated ``Limit`` when it is not found.
+
+    The limit is the generic one, for the values of the parameters in
+    general position, as in SymPy and Mathematica: ``limit(x/(x + b), x,
+    0)`` is ``0``, which is wrong at ``b = 0``. With ``cases=True`` the
+    isolated values of the parameters at which the limit is another one
+    get cases of their own, before the generic value
+    (:mod:`sympy_extras.series.limitcases`), each the limit of the
+    expression written there; a limit which depends on the sign of a
+    real parameter (``x**a`` at ``0``, which raises ``UnknownSignError``
+    without it) is split by the signs
+    (:func:`sympy_extras.assumptions.limits.limit`), with the
+    unevaluated ``Limit`` as the last case when a parameter may be
+    complex. With nothing special found, the generic value alone.
 
     Examples
     ========
@@ -82,8 +95,16 @@ def limit(e: ExprLike, z: Symbol, z0: ExprLike, dir: str = "+") -> Expr:
     (1, -oo, E)
     >>> limit((1 - cos(x))/x**2, x, 0), limit(x*exp(-x), x, oo), limit(1/x, x, 0, '+-')
     (1/2, 0, zoo)
+    >>> a, b = Symbol('a'), Symbol('b')
+    >>> limit(x/(x + b), x, 0), limit(x/(x + b), x, 0, cases=True)
+    (0, Piecewise((1, Eq(b, 0)), (0, True)))
+    >>> limit(x**a, x, 0, cases=True)
+    Piecewise((0, a > 0), (1, Eq(a, 0)), (oo, a < 0), (Limit(x**a, x, 0, dir='+'), True))
+    >>> r = Symbol('r', real=True)
+    >>> limit(x**r, x, 0, cases=True)
+    Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
     """
-    return Limit(e, z, z0, dir).doit(deep=False)
+    return Limit(e, z, z0, dir).doit(deep=False, cases=cases)
 
 
 #: the sums which :func:`heuristics` is taking the limit of as products of their factors
@@ -307,8 +328,12 @@ class Limit(Expr):
         return None
 
     # PORTED FROM SYMPY: sympy/series/limits.py:Limit.doit
-    def doit(self, deep: bool = True) -> Expr:
-        """The limit (the node itself when it is not found)."""
+    def doit(self, deep: bool = True, cases: bool = False) -> Expr:
+        """The limit (the node itself when it is not found); with
+        ``cases=True`` the cases of the isolated values of the parameters
+        at which it is another one (:func:`limit`)."""
+        if cases:
+            return self._doit_with_cases(deep)
         if _NESTING.depth == 0 and _RULES.depth == 0:
             _RULES.depth = 1
             try:
@@ -364,6 +389,36 @@ class Limit(Expr):
             return found
         finally:
             _NESTING.depth = outside
+
+    def _doit_with_cases(self, deep: bool) -> Expr:
+        """The limit with the cases of :func:`limit` with ``cases=True``."""
+        from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+        from sympy_extras.series.limitcases import limit_cases
+        from .logic import true
+        e, z, z0, dir = self._expr, self._z, self._z0, self._dir
+        generic: Expr
+        try:
+            generic = self.doit(deep)
+        except NotImplementedError:
+            # the limit depends on the sign of a parameter (UnknownSignError, "Result depends on the sign of
+            # sign(a)"): split by the signs (the conditions are those of real parameters, so the unevaluated limit
+            # stays for the others); the error stays when they do not decide it either
+            from sympy_extras.assumptions.limits import limit as limit_under
+            generic = limit_under(e, z, z0, dir)
+            if isinstance(generic, Limit):
+                raise
+            parameters = (e.free_symbols | z0.free_symbols) - {z}
+            if isinstance(generic, Piecewise) and not all(s.is_extended_real for s in parameters):
+                generic = piecewise(*[(pair.expr, pair.cond) for pair in generic.args], (Limit(e, z, z0, dir), true))
+
+        def at(point: dict[Symbol, Expr]) -> Optional[Expr]:
+            rule: dict[Basic, Basic] = {p: v for p, v in point.items()}
+            try:
+                return limit(as_expr(e._xreplace_evaluated(rule)), z, as_expr(z0._xreplace_evaluated(rule)), dir,
+                             cases=True)
+            except (NotImplementedError, ValueError, TypeError, PoleError, ZeroDivisionError):
+                return None
+        return limit_cases(generic, e, z, z0, at)
 
     def _doit_with_rules(self, deep: bool) -> Expr:
         """The limit with the cases of the poles of the gamma functions in

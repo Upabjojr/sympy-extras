@@ -356,12 +356,36 @@ Piecewise((oo, a > 0), (1, Eq(a, 0)), (0, a < 0))
 
 ```
 
+The value is the generic one, as in SymPy and Mathematica's `Limit`:
+`x/(x - b)` tends to `1/(1 - b)` as `x -> 1`, which says nothing at
+`b = 1`. With `cases=True` (here, in the core's `limit`, `Limit.doit`
+and `Expr.limit`) the isolated values of the parameters at which the
+limit is another one get cases of their own, each the limit of the
+expression written there (`sympy_extras.series.limitcases`); a limit
+which depends on the sign of a real parameter is split by the signs.
+
+```python
+>>> limit(x/(x - b), x, 1), limit(x/(x - b), x, 1, cases=True)
+(1/(1 - b), Piecewise((oo, Eq(b, 1)), (1/(1 - b), True)))
+>>> import sympy_extras.interop
+>>> from sympy_extras.core import Symbol
+>>> from sympy_extras.core.limits import limit as core_limit
+>>> B, X, R = Symbol('b'), Symbol('x'), Symbol('r', real=True)
+>>> core_limit(X/(X + B), X, 0), core_limit(X/(X + B), X, 0, cases=True)
+(0, Piecewise((1, Eq(b, 0)), (0, True)))
+>>> core_limit(X**R, X, 0, '+', cases=True)
+Piecewise((0, r > 0), (1, Eq(r, 0)), (oo, r < 0))
+
+```
+
 ### Satisfiability and instances
 
 `satisfiable` combines SymPy's SAT solver, for the Boolean structure, with
 the decomposition, for the polynomial relations, in the lazy way of SMT
 solvers: each propositional model is checked against the theory, and a
-witness is returned.
+witness is returned. A formula satisfiable with nothing to assign gives
+`{True: True}`, as in SymPy (the native `satisfiable` returns `True`):
+never the empty model, which is falsy.
 
 ```python
 >>> from sympy import symbols
@@ -377,6 +401,8 @@ False
 {x: 2}
 >>> tautology((x > 0) | (x <= 0))
 True
+>>> satisfiable(S.true)
+{True: True}
 >>> from sympy import CRootOf, Rational
 >>> find_instance((x**2 + y**2 < 1) & (x > y), [x, y], count=3) == [
 ...     {x: 0, y: -Rational(1, 2)}, {x: CRootOf(2*x**2 - 1, 1), y: 0}, {x: Rational(3, 4), y: 0}]
