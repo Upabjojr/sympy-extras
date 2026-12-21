@@ -978,7 +978,10 @@ class JacobiSymbol(_NumberTheoretic):
             raise ValueError("n should be an odd positive integer")
         if m == Integer(1) or n == Integer(1):
             return Integer(1)
-        if mod(m, n).is_zero is True:
+        # SymPy's rule m = 0 (mod n) -> 0 forgets (m/1) = 1: jacobi_symbol(m, m)
+        # is 0 there, wrong at m = 1; only a modulus proved above 1 gives 0
+        above_one = n.is_prime is True or n.is_composite is True or sub(n, Integer(1)).is_positive is True
+        if mod(m, n).is_zero is True and above_one:
             return Integer(0)
         mm, nn = _integer(m), _integer(n)
         if mm is not None and nn is not None:

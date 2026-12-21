@@ -989,6 +989,26 @@ remove public functions. Breaking changes are listed here when they happen.
   `log(x)` for `x < 0`: `antiderivative_integral(log(x), x, 0, b)` was
   `b*log(Abs(b)) - b`). `conditions.sample_values` keeps the statements
   linked to the symbols it samples.
+- Number theory and combinatorics (a random audit against brute force
+  with plain integers and recurrences: primality of every integer up to
+  200000 and of 6000 random ones up to 10**12, `factorint` of 9700
+  integers with and without `limit`, the next and previous primes, the
+  Jacobi, Legendre and Kronecker symbols, the totients, divisor functions,
+  `mobius` and `primepi`, the combinatorial numbers, 464 symbolic
+  arguments against their values, linear Diophantine systems, Hilbert
+  bases, Cooper's algorithm, Pillai's equation, Thue equations and
+  `solve(..., domain=Integers)`): `mod_inverse(a, m)` with a negative
+  modulus is in `(m, -1]` (`mod_inverse(1, -5)` was `-1`, which is no
+  inverse; now `-4`, as SymPy); `mod(-n, -3)` and any integer expression
+  with a negative coefficient modulo a negative integer recursed without
+  end (now `Mod(2*n, -3)`); `jacobi_symbol(m, n)` with `m = 0 (mod n)`
+  is `0` only when `n > 1` is known (`jacobi_symbol(2*q + 1, 2*q + 1)`
+  was `0`, wrong at `q = 0`; SymPy has the same rule);
+  `solve(Eq(x + y + z, 3), [x, y, z], domain=Integers)` and every linear
+  integer system with two or more free parameters raised `ValueError:
+  Incompatible signature` (now an `ImageSet` over `Integers, Integers`);
+  `polys.modulargroebner.chinese_remainder` returns a value in
+  `range(m*p)` also for a residue `a` outside `range(m)`.
 
 - `concrete.summations` (a random audit of `summation`, `Sum.doit` and
   `Product.doit`: about 2200 finite sums and products with symbolic

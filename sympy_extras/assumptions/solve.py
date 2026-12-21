@@ -2948,8 +2948,8 @@ def _integer_linear_system(equations: Sequence[Expr], conditions: Sequence[Boole
             points = [Tuple(*[Integer(c) for c in p]) for p in particular]
             kept = [p for p in points if _holds_at(condition, {s: v for s, v in zip(names, p.args)}, facts) is not False]
             return point_set(*kept) if kept else EmptySet
-    solutions = image_set(Tuple(*parameters), Tuple(*values),
-                          product_set(*[Integers] * len(parameters)) if len(parameters) > 1 else Integers)
+    # one base set per parameter (a product set for two parameters raised 'Incompatible signature')
+    solutions = image_set(Tuple(*parameters), Tuple(*values), *[Integers] * len(parameters))
     if condition is true:
         return solutions
     return condition_set(Tuple(*names), condition, solutions)

@@ -300,7 +300,7 @@ def chinese_remainder(a: int, m: int, b: int, p: int) -> int:
     .. [1] J. von zur Gathen, J. Gerhard, Modern Computer Algebra, 3rd
            ed., Cambridge University Press, 2013, section 5.4.
     """
-    return _lift(a, m, b, p, pow(m, -1, p))
+    return _lift(a % m, m, b, p, pow(m, -1, p))
 
 
 def _lift(a: int, m: int, b: int, p: int, m_inverse: int) -> int:
