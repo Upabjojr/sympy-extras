@@ -68,3 +68,33 @@ def test_full_partial_fractions() -> None:
     # linear factors are written with their roots, as by SymPy's RootSum
     assert apart(1/((x - 1)*(x + 2)), x, full=True) == apart(1/((x - 1)*(x + 2)), x)
     assert not apart(1/(x**2 - 1)**2, x, full=True).has(RootSum)
+
+
+def test_full_partial_fractions_with_parameters_and_algebraic_coefficients() -> None:
+    # apart(f, x, full=True) raised NotImplementedError for coefficients with parameters (QQ(a, b)) or
+    # algebraic numbers (QQ(I), QQ(sqrt(2))); the decomposition, generic in the parameters as SymPy's, is
+    # checked with its doit at sample values of the parameters and of x against the rational function
+    # (40-digit values)
+    import mpmath
+    from sympy_extras.core import I, Rational, Symbol, sqrt
+    from sympy_extras.core.basic import Basic
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.polys.rootoftools import RootSum
+    x, a, b = Symbol('x'), Symbol('a'), Symbol('b')
+    cases: list[Expr] = [1/(x**2 + a), 1/((x - a)**2*(x**3 + x + a)), (x**4 + a)/(x**3 + b*x + 1),
+                         1/((x**2 + a)**2*(x - 1)), 1/(a*x**3 + x + 1), 1/(x**3 + I*x + 1),
+                         1/(x**3 + sqrt(2)*x + 1), x**5/((x - I)**2*(x**2 + 2)), 1/(x**4 + 3*a*x + b)**2]
+    for f in cases:
+        decomposed = apart(f, x, full=True)
+        assert decomposed.has(RootSum), f
+        for values in ({a: Rational(3, 2), b: Rational(-7, 3)}, {a: Rational(-5, 7), b: Rational(2)}):
+            at: dict[Basic, Basic] = {s: v for s, v in values.items()}
+            g = f._xreplace_evaluated(at)
+            replaced = decomposed._xreplace_evaluated(at)
+            assert isinstance(g, Expr) and isinstance(replaced, Expr)
+            for form in (replaced, replaced.doit()):
+                for v in (Rational(1, 3), Rational(7, 2) + I/5):
+                    want, got = numeric_value(g.subs(x, v), 150), numeric_value(form.subs(x, v), 150)
+                    assert want is not None and got is not None, (f, form)
+                    assert abs(want - got) < mpmath.mpf(10)**-35 * max(1, abs(want)), (f, values, v)

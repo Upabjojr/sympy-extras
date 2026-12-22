@@ -436,6 +436,32 @@ def test_complex_rational_functions_with_poles_of_large_degree() -> None:
         assert abs(_number(found) - _quadrature(numeric, mpmath.mpf(0), mpmath.mpf(1))) < 1e-12, f
 
 
+def test_complex_rational_functions_of_large_degree_as_root_sums() -> None:
+    # the bug: 1/(x**16 + x + I) over (0, 1) took 10 s and 1/(x**20 + x + I) 29 s, isolating the complex
+    # roots of the norms of degree 32 and 40 of the denominators; now the sum over the roots r of the
+    # denominator, irreducible over QQ(I), of log((1 - r)/(0 - r))/Q'(r), a RootSum (Bronstein's full
+    # partial fractions for repeated factors), against mpmath's quadrature
+    from sympy_extras.integrals.residues import finite_rational_integral
+    from sympy_extras.polys.rootoftools import RootSum
+    from sympy_extras.settings import settings
+    one = Integer(1)
+    cases: list[tuple[Expr, Expr, Expr, tuple[float, ...]]] = [
+        (1 / (x**16 + x + I), S.Zero, one, ()), (1 / (x**20 + x + I), S.Zero, one, ()),
+        ((x**7 + 2 * I) / ((x**5 + x + I)**2 * (x - 3)), -one, Integer(2), (0.0, 1.0)),
+        ((x**12 - I * x) / (x**9 + 3 * x + I), Rational(1, 2), Integer(-2), (-1.0, 0.0)),
+        (1 / (x**3 + x + I), S.Zero, one, ())]
+    for f, lo, hi, cuts in cases:
+        started = clock()
+        found = finite_rational_integral(f, x, lo, hi)
+        assert clock() - started < 3 * settings.time_scale, f
+        assert found is not None and found.value.has(RootSum), f
+        expected = _mpmath_value(f, lo, hi, cuts) if _number(lo).real < _number(hi).real \
+            else -_mpmath_value(f, hi, lo, cuts)
+        assert abs(_number(found.value) - expected) < 1e-15 * max(1.0, abs(expected)), f
+    # a real pole on the range, x = -1 (a root of the real and the imaginary parts of the denominator)
+    assert finite_rational_integral(1 / ((x**3 + x + 2) * (x - I)), x, Integer(-2), one) is None
+
+
 def _at(value: Expr, symbol: Symbol, v: Expr) -> Expr:
     """``value`` (a ``Piecewise`` of cases too) at ``symbol = v``."""
     replaced = value._xreplace_evaluated({symbol: v})

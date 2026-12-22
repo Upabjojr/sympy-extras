@@ -4,7 +4,11 @@ is checked by substitution into the equation (the residual simplified by
 the native ``simplify``), not against the printed form."""
 from __future__ import annotations
 
-from sympy_extras.core import Eq, Function, Integer, Ne, Rational, Symbol
+import mpmath
+
+from sympy_extras.core import Eq, Function, I, Integer, Ne, Rational, Symbol
+from sympy_extras._special_values import condition_point
+from sympy_extras.polys.complexrootof import CRootOf
 from sympy_extras.core.numbers import nan, zoo
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
@@ -289,3 +293,75 @@ def test_characteristic_roots_where_the_formulas_of_cardano_and_ferrari_fail() -
         assert isinstance(specialised, Expr)
         assert _residual(specialised, y, at_point) == 0
         assert {str(s) for s in at_point.free_symbols} >= {'C1', 'C2', 'C3'}
+
+
+def _real_number(e: Expr) -> mpmath.mpf:
+    """``e``, a real number, with 60 digits in mpmath."""
+    value = e.evalf(60)
+    assert not value.free_symbols and not value.has(I), e
+    return mpmath.mpf(str(value))
+
+
+def _check_constant_coefficient_case(coefficients: list[list[int]], case: Expr, point: Expr,
+                                     discriminant: list[int]) -> None:
+    """The case at ``a = point`` of the general solution of ``sum
+    c_i(a)*y^(i) = 0`` (``c_i`` the polynomial ``coefficients[i]`` in
+    ``a``, highest degree first): ``point`` is a real root of the
+    ``discriminant`` of the characteristic polynomial (likewise), and
+    each function multiplying a constant solves the equation there, by
+    mpmath at 60 digits, their Wronskian not zero."""
+    with mpmath.workdps(60):
+        value = _real_number(point)
+        roots = mpmath.polyroots(discriminant, maxsteps=200, extraprec=200)
+        assert min(abs(r - value) for r in roots) < mpmath.mpf(10)**-40
+        weights = [mpmath.polyval(c, value) for c in coefficients]
+        constants = sorted([s for s in case.free_symbols if isinstance(s, Symbol) and s.name.startswith('C')],
+                           key=lambda s: s.name)
+        assert len(constants) == len(coefficients) - 1
+        rows = []
+        for constant in constants:
+            g = case.diff(constant)
+            derivatives = [_real_number(g.diff(x, i).xreplace({x: Rational(7, 5)}) if i else
+                                        g.xreplace({x: Rational(7, 5)})) for i in range(len(coefficients))]
+            rows.append(derivatives[:-1])
+            residual = mpmath.fsum(w*d for w, d in zip(weights, derivatives))
+            scale = max(abs(w*d) for w, d in zip(weights, derivatives))
+            assert abs(residual) < scale*mpmath.mpf(10)**-45, (g, residual)
+        assert abs(mpmath.det(mpmath.matrix(rows))) > mpmath.mpf(10)**-10
+
+
+def _equation(coefficients: list[list[int]], a: Symbol) -> Expr:
+    total: Expr = Integer(0)
+    for i, c in enumerate(coefficients):
+        weight: Expr = Integer(0)
+        for k, n in enumerate(reversed(c)):
+            weight = weight + Integer(n)*a**k
+        total = total + weight*(y.diff(x, i) if i else y)
+    return total
+
+
+def test_double_characteristic_root_at_an_irrational_point() -> None:
+    a = Symbol('a')
+    # y''' + (a - 1)*y' + y = 0: the bug was that the double root at a = 1 - 3*2**(1/3)/2 (the discriminant
+    # -4*a**3 + 12*a**2 - 12*a - 23 zero) had no case: the Jacobian of the Cardano roots, which finds the
+    # point, took longer than the budget of the candidates, and the generic solution lost a constant there
+    coefficients = [[1], [1, -1], [0], [1]]
+    solutions = solve_ode(_equation(coefficients, a), y)
+    assert len(solutions) == 1 and isinstance(solutions[0].rhs, Piecewise)
+    pair = solutions[0].rhs.args[0]
+    point = condition_point(pair.cond)
+    assert point is not None and list(point) == [a]
+    _check_constant_coefficient_case(coefficients, pair.expr, point[a], [-4, 12, -12, -23])
+    # y''' + a*y'' + y' + y = 0: the double root at the real root of 4*a**3 - a**2 - 18*a + 31, no small
+    # radical, a CRootOf; the points of CRootOf were left out of the cases of ODEs, which then had none
+    coefficients = [[1], [1], [1, 0], [1]]
+    solutions = solve_ode(_equation(coefficients, a), y)
+    assert len(solutions) == 1 and isinstance(solutions[0].rhs, Piecewise)
+    found = 0
+    for pair in solutions[0].rhs.args[:-1]:
+        point = condition_point(pair.cond)
+        assert point is not None and list(point) == [a]
+        if point[a].has(CRootOf):
+            found += 1
+            _check_constant_coefficient_case(coefficients, pair.expr, point[a], [-4, 1, 18, -31])
+    assert found == 1

@@ -34,17 +34,21 @@ sums over the roots of ``d`` (:class:`~sympy_extras.polys.rootoftools.RootSum`,
 the sums over linear factors written with their roots; ``doit`` writes the
 others with the roots when ``roots`` finds them all). The coefficient of
 ``1/(x - a)**(n - j)`` is the ``j``-th Taylor coefficient of
-``(x - a)**n*f`` at the root ``a``, computed in ``QQ[x]/(d)`` (SymPy
-substitutes the derivatives of an undefined function); coefficients in
-``QQ`` only:
+``(x - a)**n*f`` at the root ``a``, computed in ``K[x]/(d)`` (SymPy
+substitutes the derivatives of an undefined function), ``K`` the field of
+the coefficients: ``QQ``, the rational functions ``QQ(a, b, ...)`` of the
+parameters (the decomposition is generic in them, as SymPy's), or the
+number field of the algebraic coefficients:
 
 >>> apart(1/(x**3 + x + 1), x, full=True)
 RootSum(_a**3 + _a + 1, Lambda(_a, (6*_a**2/31 - 9*_a/31 + 4/31)/(-_a + x)))
 >>> apart(1/((x - 1)*(x + 2)), x, full=True)
 -1/(3*(x + 2)) + 1/(3*(x - 1))
+>>> apart(1/(x**2 + a), x, full=True)
+-RootSum(_a**2 + a, Lambda(_a, _a/(-_a + x)))/(2*a)
 
-Not ported yet: ``full=True`` with parameters or algebraic coefficients,
-algebraic coefficients together with parameters (``1/(x - I*a)``),
+Not ported yet: ``full=True`` with algebraic coefficients together with
+parameters, algebraic coefficients together with parameters (``1/(x - I*a)``),
 divisors whose leading coefficient depends on the parameters (SymPy's
 fraction field ``ZZ(a)``), noncommutative factors.
 
@@ -63,25 +67,26 @@ References
 # Changes: typed; the linear system solved by Gauss-Jordan elimination
 # with cancel instead of solve; algebraic coefficients through
 # numberfieldpolys.ext_apart; the full decomposition by Taylor coefficients
-# in QQ[x]/(d); the cases listed above not ported.
+# in K[x]/(d) over QQ, QQ(a, ...) or a number field; the cases listed above not ported.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
 from fractions import Fraction
 from math import factorial
-from typing import Optional
+from typing import Callable, Optional, TypeVar
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.function import Lambda
 from sympy_extras.core.mul import mul
-from sympy_extras.core.numbers import Integer, Number, Rational, number_from_fraction
+from sympy_extras.core.numbers import Integer, Number, Rational
 from sympy_extras.core.power import pow
-from sympy_extras.core.symbol import Dummy
+from sympy_extras.core.symbol import Dummy, Symbol
 
-from .densearith import dup_add, dup_mul, dup_quo, dup_rem, dup_sub
+from .densearith import dup_add, dup_div, dup_mul, dup_pow, dup_quo, dup_rem, dup_sub
 from .densebasic import dup_degree, dup_strip
 from .densetools import dup_diff, dup_monic
+from .domains.domain import Domain
 from .domains.rationalfield import QQ
 from .euclidtools import dup_gcd, dup_invert
 from .sqfreetools import dup_sqf_list
@@ -90,6 +95,9 @@ from .polyerrors import CoercionFailed, PolynomialError
 from .polytools import Extension, Poly, _common_gens, _extension_option, cancel, factor
 
 __all__ = ['apart']
+
+T = TypeVar('T')
+U = TypeVar('U')
 
 
 def _solve_linear(matrix: list[list[Expr]], rhs: list[Expr]) -> list[Expr]:
@@ -154,82 +162,134 @@ def _dense_qq(p: Poly) -> Optional[list[Fraction]]:
     return dup_strip(found, QQ)
 
 
-def _expr_of(f: list[Fraction], x: Expr) -> Expr:
+def _expr_of(f: list[T], x: Expr, K: Domain[T], to_expr: Callable[[T], Expr]) -> Expr:
     n = len(f) - 1
-    return add(*[mul(number_from_fraction(c), pow(x, Integer(n - i))) for i, c in enumerate(f) if c])
+    return add(*[mul(to_expr(c), pow(x, Integer(n - i))) for i, c in enumerate(f) if not K.is_zero(c)])
 
 
-def _taylor(f: list[Fraction], k: int, d: list[Fraction]) -> list[Fraction]:
+def _taylor(f: list[T], k: int, d: list[T], K: Domain[T]) -> list[T]:
     """The ``k``-th Taylor coefficient ``f**(k)(x)/k!`` modulo ``d``."""
-    derivative = dup_diff(f, k, QQ) if k else f
-    scale = Fraction(1, factorial(k))
-    return dup_rem([c*scale for c in derivative], d, QQ)
+    derivative = dup_diff(f, k, K) if k else f
+    scale = K.from_int(factorial(k))
+    return dup_rem([K.quo(c, scale) for c in derivative], d, K)
 
 
 # PORTED FROM SYMPY: sympy/polys/partfrac.py:apart_list_full_decomposition, assemble_partfrac_list
-def _full_decomposition(P: list[Fraction], Q: list[Fraction], x: Expr) -> Expr:
+def full_decomposition(P: list[T], Q: list[T], x: Expr, K: Domain[T], to_expr: Callable[[T], Expr],
+                       summand: Optional[Callable[[Expr, Expr, int], Expr]] = None) -> Expr:
     """Bronstein's full partial fraction decomposition of ``P/Q`` (``deg P
-    < deg Q``, over ``QQ``): for each square-free factor ``d**n`` of ``Q``
+    < deg Q``, over the field ``K``, whose elements ``to_expr`` writes as
+    expressions); with ``summand``, the sum over the roots ``a`` of
+    ``summand(c, a, k)`` for each term ``c/(x - a)**k`` instead of the
+    terms (the integrals of the terms, for a definite integral): for each square-free factor ``d**n`` of ``Q``
     and ``j = 0, ..., n - 1`` the sum over the roots ``a`` of ``d`` of
     ``c_j(a)/(x - a)**(n - j)``, ``c_j`` the ``j``-th Taylor coefficient of
     ``P/(R*u**n)`` at ``a`` (``Q = R*d**n``, ``u = d/(x - a)``, whose
     Taylor coefficients are those of ``d`` shifted by one), computed in
-    ``QQ[x]/(d)``: ``d`` is square-free and coprime to ``R``, so that
+    ``K[x]/(d)``: ``d`` is square-free and coprime to ``R``, so that
     ``R*u**n`` is invertible at every root. The terms whose coefficient
     vanishes at a root drop out (``d`` divided by its gcd with ``c_j``,
     as in SymPy)."""
     from sympy_extras.polys.rootoftools import root_sum
-    _, factors = dup_sqf_list(dup_monic(Q, QQ), QQ)
+    _, factors = dup_sqf_list(dup_monic(Q, K), K)
     result: Expr = Integer(0)
     for d, n in factors:
         if dup_degree(d) < 1:
             continue
-        R = dup_quo(Q, _power(d, n), QQ)
+        R = dup_quo(Q, dup_pow(d, n, K), K)
         # the series of u = d/(x - a) and of the denominator R*u**n at a, to order n, modulo d
-        u = [_taylor(d, k + 1, d) for k in range(n)]
-        power: list[list[Fraction]] = [[Fraction(1)]] + [[] for _ in range(n - 1)]
+        u = [_taylor(d, k + 1, d, K) for k in range(n)]
+        power: list[list[T]] = [[K.one]] + [[] for _ in range(n - 1)]
         for _ in range(n):
-            power = _series_product(power, u, d)
-        S = _series_product([_taylor(R, k, d) for k in range(n)], power, d)
-        inverse = dup_invert(S[0], d, QQ)
-        coefficients: list[list[Fraction]] = []
+            power = _series_product(power, u, d, K)
+        S = _series_product([_taylor(R, k, d, K) for k in range(n)], power, d, K)
+        inverse = dup_invert(S[0], d, K)
+        coefficients: list[list[T]] = []
         for j in range(n):
-            c = _taylor(P, j, d)
+            c = _taylor(P, j, d, K)
             for i in range(1, j + 1):
-                c = dup_sub(c, dup_mul(S[i], coefficients[j - i], QQ), QQ)
-            coefficients.append(dup_rem(dup_mul(c, inverse, QQ), d, QQ))
+                c = dup_sub(c, dup_mul(S[i], coefficients[j - i], K), K)
+            coefficients.append(dup_rem(dup_mul(c, inverse, K), d, K))
         for j, c in enumerate(coefficients):
             if not c:
                 continue
-            D = dup_quo(d, dup_gcd(c, d, QQ), QQ)
+            D = dup_monic(dup_quo(d, dup_gcd(c, d, K), K), K)
             if dup_degree(D) < 1:
                 continue
-            b = dup_rem(c, D, QQ)
+            b = dup_rem(c, D, K)
             a = Dummy('a')
-            fun = Lambda(a, mul(_expr_of(b, a), pow(add(x, mul(Integer(-1), a)), Integer(-(n - j)))))
-            result = add(result, root_sum(_expr_of(D, a), fun, a, auto=False))
+            coefficient = _expr_of(b, a, K, to_expr)
+            fun = Lambda(a, summand(coefficient, a, n - j) if summand is not None else
+                         mul(coefficient, pow(add(x, mul(Integer(-1), a)), Integer(-(n - j)))))
+            result = add(result, root_sum(_expr_of(D, a, K, to_expr), fun, a, auto=False))
     return result
 
 
-def _power(f: list[Fraction], n: int) -> list[Fraction]:
-    result = [Fraction(1)]
-    for _ in range(n):
-        result = dup_mul(result, f, QQ)
-    return result
-
-
-def _series_product(f: list[list[Fraction]], g: list[list[Fraction]], d: list[Fraction]) -> list[list[Fraction]]:
+def _series_product(f: list[list[T]], g: list[list[T]], d: list[T], K: Domain[T]) -> list[list[T]]:
     """The product of two truncated series with coefficients in
-    ``QQ[x]/(d)``, to the length of ``f``."""
+    ``K[x]/(d)``, to the length of ``f``."""
     n = len(f)
-    found: list[list[Fraction]] = []
+    found: list[list[T]] = []
     for k in range(n):
-        total: list[Fraction] = []
+        total: list[T] = []
         for i in range(k + 1):
             if i < len(f) and k - i < len(g):
-                total = dup_add(total, dup_mul(f[i], g[k - i], QQ), QQ)
-        found.append(dup_rem(total, d, QQ))
+                total = dup_add(total, dup_mul(f[i], g[k - i], K), K)
+        found.append(dup_rem(total, d, K))
     return found
+
+
+def _full_over(K: Domain[U], P: list[U], Q: list[U], x: Symbol, to_expr: Callable[[U], Expr]) -> Expr:
+    """The full decomposition of ``P/Q`` over the field ``K``
+    (``QQ(a, b, ...)`` or a number field), its elements written back by ``to_expr`` (generic in the
+    parameters, as SymPy): the fraction reduced, its polynomial part split
+    off."""
+    if not Q:
+        raise ZeroDivisionError('division by zero')
+    h = dup_gcd(P, Q, K)
+    P, Q = dup_quo(P, h, K), dup_quo(Q, h, K)
+    polynomial, P = dup_div(P, Q, K)
+    lead = Q[0]
+    P = [K.quo(c, lead) for c in P]
+    Q = dup_monic(Q, K)
+    whole = _expr_of(polynomial, x, K, to_expr)
+    if not P:
+        return whole
+    if dup_degree(Q) <= 1:
+        return add(whole, mul(_expr_of(P, x, K, to_expr), pow(_expr_of(Q, x, K, to_expr), Integer(-1))))
+    return add(whole, full_decomposition(P, Q, x, K, to_expr))
+
+
+def _full_apart(numer: Expr, denom: Expr, x: Symbol) -> Expr:
+    """The full decomposition of ``numer/denom`` whose coefficients have parameters or algebraic numbers: over
+    ``QQ(a, b, ...)`` or the number field of the algebraic numbers.
+    ``NotImplementedError`` when a coefficient is in neither (``pi``,
+    ``exp(a)``, ``I*a``)."""
+    from sympy_extras.integrals.trager import _algebraic, _algebraic_atoms, _NumberField, _parametric, _powers_of
+    coefficients: list[Expr] = []
+    for e in (numer, denom):
+        try:
+            coefficients.extend(_powers_of(e, x).values())
+        except ValueError:
+            raise NotImplementedError('%s is not a polynomial in %s' % (e, x)) from None
+    parameters = sorted({s for c in coefficients for s in c.free_symbols if isinstance(s, Symbol)}, key=str)
+    if not all(c.is_rational_function(*parameters) for c in coefficients if not _algebraic_atoms([c])):
+        raise NotImplementedError('the coefficients of %s are not rational functions of the parameters' % (denom,))
+    numbers = _algebraic_atoms(coefficients)
+    try:
+        if not numbers:
+            L = _parametric(parameters)
+            return _full_over(L.domain, L.from_expr(numer, x).rep, L.from_expr(denom, x).rep, x, L.expr)
+        if parameters:
+            # (over QQ(I)(a) the fractions are not reduced well: the decomposition of (x + I*a)/((x**2 +
+            # a)*(x**3 + x + I)) had coefficients of hundreds of digits, and its gcds ran for minutes)
+            raise NotImplementedError('the full partial fraction decomposition with algebraic coefficients '
+                                      'and parameters together is not ported yet')
+        A = _algebraic(_NumberField(numbers))
+        return _full_over(A.domain, A.from_expr(numer, x).rep, A.from_expr(denom, x).rep, x, A.expr)
+    except (ArithmeticError, ValueError, CoercionFailed, PolynomialError) as error:
+        raise NotImplementedError('the full partial fraction decomposition over the coefficients of %s: %s'
+                                  % (denom, error)) from None
 
 
 def _ext_apart(e: Expr, x: Optional[ExprLike], atoms: list[Expr]) -> Optional[Expr]:
@@ -270,9 +330,26 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
             return found
     numer, denom = e.as_numer_denom()
     gens = (to_expr(x),) if x is not None else _common_gens(numer, denom)
-    if full and (len(gens) != 1 or gens[0].is_number):
-        raise NotImplementedError('the full partial fraction decomposition with parameters or algebraic '
-                                  'coefficients is not ported yet')
+    if full:
+        variable = to_expr(x) if x is not None else None
+        if variable is None:
+            symbols = [s for s in e.free_symbols if isinstance(s, Symbol)]
+            if len(symbols) != 1:
+                raise NotImplementedError('the full partial fraction decomposition in several variables')
+            variable = symbols[0]
+        if not isinstance(variable, Symbol):
+            raise NotImplementedError('the full partial fraction decomposition in %s' % (variable,))
+        try:
+            common, P, Q = Poly(numer, variable).cancel(Poly(denom, variable))
+        except (CoercionFailed, PolynomialError):
+            return _full_apart(numer, denom, variable)
+        polynomial, P = P.div(Q)
+        dense_P, dense_Q = _dense_qq(P), _dense_qq(Q)
+        if dense_P is None or dense_Q is None:
+            return _full_apart(numer, denom, variable)
+        if dup_degree(dense_Q) <= 1:
+            return mul(common, add(polynomial.as_expr(), mul(P.as_expr(), pow(Q.as_expr(), Integer(-1)))))
+        return mul(common, add(polynomial.as_expr(), full_decomposition(dense_P, dense_Q, variable, QQ, QQ.to_expr)))
     if x is None and any(g.is_number for g in gens):
         found = _ext_apart(e, x, [])
         if found is None:
@@ -293,12 +370,6 @@ def apart(f: ExprLike, x: Optional[ExprLike] = None, full: bool = False, extensi
     polynomial, P = P.div(Q)
     if Q.degree() <= 1:
         partial = mul(P.as_expr(), pow(Q.as_expr(), Integer(-1)))
-    elif full:
-        dense_P, dense_Q = _dense_qq(P), _dense_qq(Q)
-        if dense_P is None or dense_Q is None:
-            raise NotImplementedError('the full partial fraction decomposition with parameters or algebraic '
-                                      'coefficients is not ported yet')
-        return mul(common, add(polynomial.as_expr(), _full_decomposition(dense_P, dense_Q, Q.gen)))
     else:
         partial = _undetermined_coefficients(P, Q)
     terms = add(*[factor(t) for t in (partial.args if isinstance(partial, Add) else (partial,))])
