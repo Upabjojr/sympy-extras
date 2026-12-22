@@ -539,6 +539,14 @@ pub enum PolynomialKind {
     Algebraic,
 }
 
+/// Whether the node is an expression (`isinstance(e, Expr)`): no boolean,
+/// set or container.
+pub fn is_expr(e: &Basic) -> bool {
+    !(crate::core::logic::is_boolean(e)
+        || crate::sets::sets::is_set(e)
+        || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
+}
+
 /// SymPy's three-valued answer of `is_polynomial(*syms)` and its kin
 /// (`_is_polynomial_like`): `None` for a function of the symbols, `all` of
 /// the arguments of a sum or a product (`None` counting as `False`), and

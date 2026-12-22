@@ -260,6 +260,59 @@ fn c_pow(base: &Complex, s: &Complex) -> Complex {
     (s * &base.ln()).exp()
 }
 
+/// `-z`, with no negative zero as its imaginary part: the logarithm of a
+/// negative number is that of the principal branch.
+fn negated(z: &Complex, wp: usize) -> Complex {
+    let (re, im) = parts(z);
+    let im: Real = if im == Real::ZERO {
+        real_int(&Int::ZERO, wp)
+    } else {
+        -im
+    };
+    complex(-re, im)
+}
+
+/// `zeta(s)` for `re(s) < 0` by the functional equation `2*(2*pi)**(s -
+/// 1)*sin(pi*s/2)*gamma(1 - s)*zeta(1 - s)`: the terms of the
+/// Euler-Maclaurin sum cancel there (`zeta(-30.7)` had no correct digit).
+fn zeta_reflected(s: &Complex, prec: usize) -> Option<Complex> {
+    let wp: usize = prec + 40 + modulus(s).log2().max(0.0) as usize;
+    let s: Complex = raise_to(s, wp);
+    let (sr, si) = parts(&s);
+    let real: bool = si == Real::ZERO;
+    let two: Complex = c_int(2, wp);
+    let half: Complex = &s / &two;
+    if real && parts(&half).0 == parts(&half).0.floor() {
+        return Some(complex(real_int(&Int::ZERO, prec), real_int(&Int::ZERO, prec)));
+    }
+    let size: f64 = -to_f64(&sr);
+    if real && size < 400.0 && sr.clone() == sr.floor() {
+        // zeta(-n) = -B_(n + 1)/(n + 1)
+        let next: usize = size as usize + 1;
+        let value: Rat = -bernoulli(next) / Rat::from(Int::from(next));
+        return Some(finish(&complex_real(real_rat(&value, wp), wp), prec, true));
+    }
+    let pi: Complex = complex_real(Real::pi(wp), wp);
+    let one: Complex = c_int(1, wp);
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    // (the angle from the nearest even integer: the sine of a small one keeps its digits)
+    let turns: Real = (&sr / real_int(&Int::from(2), wp) + real_rat(&rat(1, 2), wp)).floor();
+    let odd: bool = {
+        let halved: Real = &turns / real_int(&Int::from(2), wp);
+        halved.clone() != halved.floor()
+    };
+    let angle: Complex = &(&half - &complex_real(turns, wp)) * &pi;
+    let forward: Complex = (&i * &angle).exp();
+    let mut sine: Complex = &(&forward - &(&one / &forward)) / &(&i * &two);
+    if odd {
+        sine = -sine;
+    }
+    let mirrored: Complex = &one - &s;
+    let scale: Complex = &two * &(&(&s - &one) * &(&two * &pi).ln()).exp();
+    let value: Complex = &(&scale * &sine) * &(&gamma(&mirrored, wp)? * &hurwitz_zeta(&mirrored, &one, wp)?);
+    Some(finish(&value, prec, real))
+}
+
 /// The Hurwitz zeta `zeta(s, a)` to `prec` bits (the Riemann zeta for
 /// `a = 1`) by Euler-Maclaurin summation; `None` at `s = 1` and at a
 /// nonpositive integer `a`.
@@ -272,14 +325,35 @@ pub fn hurwitz_zeta(s: &Complex, a: &Complex, prec: usize) -> Option<Complex> {
         return hurwitz_at_nonpositive_integer(s, a, prec);
     }
     let (ar, ai) = parts(a);
+    if ai == Real::ZERO && ar == real_int(&Int::ONE, prec) && to_f64(&sr) < -2.0 {
+        return zeta_reflected(s, prec);
+    }
     let real: bool = si == Real::ZERO && ai == Real::ZERO && ar > Real::ZERO;
     let s_size: f64 = (to_f64(&sr).powi(2) + to_f64(&si).powi(2)).sqrt();
-    let wp: usize = prec + 40 + (s_size.log2().max(0.0) as usize) * 4;
-    let s: Complex = complex(sr.with_precision(wp).value(), si.with_precision(wp).value());
-    let a: Complex = complex(ar.clone().with_precision(wp).value(), ai.with_precision(wp).value());
+    let mut wp: usize = prec + 40 + (s_size.log2().max(0.0) as usize) * 4;
+    if to_f64(&sr) < 0.0 {
+        // (the terms (a + n)**(-s) are far larger than the value)
+        let last: f64 = wp as f64 + s_size + modulus(a) + 10.0;
+        wp += (-to_f64(&sr) * last.log2()) as usize;
+    }
+    let s: Complex = complex(sr.clone().with_precision(wp).value(), si.with_precision(wp).value());
+    let a: Complex = complex(
+        ar.clone().with_precision(wp).value(),
+        ai.clone().with_precision(wp).value(),
+    );
     let n: i64 = (wp as f64 * 0.25 + s_size + 10.0 - to_f64(&ar).min(0.0)).ceil() as i64;
     let minus_s: Complex = -&s;
     let mut total: Complex = c_int(0, wp);
+    if ai == Real::ZERO && ar >= real_int(&Int::ONE, wp) && to_f64(&sr) > 10.0 {
+        // (a large s: the sum itself, whose terms are soon nothing beside the first one)
+        let enough: f64 = to_f64(&ar) * ((wp as f64 + 4.0) / (to_f64(&sr) - 1.0)).exp2() + 2.0;
+        if enough < n as f64 {
+            for k in 0..enough.ceil() as i64 {
+                total = &total + &c_pow(&(&a + &c_int(k, wp)), &minus_s);
+            }
+            return Some(finish(&total, prec, real));
+        }
+    }
     for k in 0..n {
         total = &total + &c_pow(&(&a + &c_int(k, wp)), &minus_s);
     }
@@ -315,8 +389,89 @@ pub fn hurwitz_zeta(s: &Complex, a: &Complex, prec: usize) -> Option<Complex> {
     Some(finish(&total, prec, real))
 }
 
-/// `polylog(s, z)` by its series `sum z**k/k**s` for `|z| < 3/4`; `None`
-/// elsewhere (mpmath's other formulas are not ported).
+/// `polylog(n, z)` of an integer `n` for `|z| >= 4/3` by the inversion formula
+/// `-(-1)**n*polylog(n, 1/z) - (2*pi*I)**n/n!*B_n(1/2 + log(-z)/(2*pi*I))`.
+fn polylog_inverted(n: i64, z: &Complex, wp: usize) -> Option<Complex> {
+    let one: Complex = c_int(1, wp);
+    let mirrored: Complex = polylog_series(&c_int(n, wp), &(&one / z), wp)?;
+    let mirrored: Complex = if n % 2 == 0 { -mirrored } else { mirrored };
+    if n < 0 {
+        return Some(mirrored);
+    }
+    if n > 200 {
+        return None;
+    }
+    let turn: Complex = complex(real_int(&Int::ZERO, wp), Real::pi(wp) * real_int(&Int::from(2), wp));
+    let x: Complex = &complex_real(real_rat(&rat(1, 2), wp), wp) + &(&negated(z, wp).ln() / &turn);
+    // B_n(x) = sum C(n, k)*B_k*x**(n - k), by Horner's rule
+    let mut polynomial: Complex = c_int(0, wp);
+    let mut binomial: Int = Int::ONE;
+    let mut factor: Complex = one;
+    for k in 0..=n {
+        let c: Rat = bernoulli(k as usize) * Rat::from(binomial.clone());
+        polynomial = &(&polynomial * &x) + &complex_real(real_rat(&c, wp), wp);
+        binomial = binomial * Int::from(n - k) / Int::from(k + 1);
+        if k > 0 {
+            factor = &(&factor * &turn) / &c_int(k, wp);
+        }
+    }
+    Some(&mirrored - &(&factor * &polynomial))
+}
+
+/// `polylog(s, z)` by the expansion in `L = log(z)`, `|L| < 2*pi`:
+/// `gamma(1 - s)*(-L)**(s - 1) + sum zeta(s - k)*L**k/k!`, where for an
+/// integer `s = m >= 1` the terms with a pole give
+/// `L**(m - 1)/(m - 1)!*(harmonic(m - 1) - log(-L))`.
+fn polylog_near_one(s: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
+    let one: Complex = c_int(1, wp);
+    let l: Complex = z.ln();
+    let ratio: f64 = modulus(&l) / 6.3;
+    let (sr, si) = parts(s);
+    if modulus(&l) == 0.0 {
+        return if sr > real_int(&Int::ONE, wp) {
+            hurwitz_zeta(s, &one, wp)
+        } else {
+            None
+        };
+    }
+    if ratio > 0.8 || modulus(s) > 100.0 {
+        return None;
+    }
+    let nearest: i64 = to_f64(&sr).round() as i64;
+    let whole: bool = si == Real::ZERO && sr == real_int(&Int::from(nearest), wp);
+    if !whole && modulus(&(s - &c_int(nearest, wp))) < 1e-3 {
+        return None; // (two large terms cancel there)
+    }
+    let pole: Option<i64> = (whole && nearest >= 1).then_some(nearest - 1);
+    let minus_l: Complex = negated(&l, wp);
+    let mut total: Complex = match pole {
+        Some(_) => c_int(0, wp),
+        None => &gamma(&(&one - s), wp)? * &(&(s - &one) * &minus_l.ln()).exp(),
+    };
+    let mut power: Complex = one.clone();
+    let mut harmonic: Rat = Rat::ZERO;
+    for k in 0..(20 * wp as i64) {
+        if k > 0 {
+            power = &(&power * &l) / &c_int(k, wp);
+        }
+        let factor: Complex = if pole == Some(k) {
+            &complex_real(real_rat(&harmonic, wp), wp) - &minus_l.ln()
+        } else {
+            hurwitz_zeta(&(s - &c_int(k, wp)), &one, wp)?
+        };
+        total = &total + &(&power * &factor);
+        harmonic += rat(1, k + 1);
+        let after: f64 = k as f64 - to_f64(&sr);
+        if after > 4.0 && k as f64 * ratio.log2() + to_f64(&sr).abs() * (k as f64 + 2.0).log2() < -(wp as f64) {
+            break;
+        }
+    }
+    Some(total)
+}
+
+/// `polylog(s, z)` by its series `sum z**k/k**s` for `|z| < 3/4`, by the
+/// expansions next to 1 and at infinity elsewhere; `None` for a large `z`
+/// and an `s` which is no integer.
 pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> {
     let size: f64 = modulus(z);
     let (sr, si) = parts(s);
@@ -333,7 +488,18 @@ pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> 
         return Some(finish(&(-&w.ln()), prec, real && wr > Real::ZERO));
     }
     if size >= 0.75 {
-        return None;
+        let wp: usize = prec + 60;
+        let (s, z) = (raise_to(s, wp), raise_to(z, wp));
+        let real: bool =
+            parts(&s).1 == Real::ZERO && parts(&z).1 == Real::ZERO && parts(&z).0 <= real_int(&Int::ONE, wp);
+        let n: i64 = to_f64(&sr).round() as i64;
+        let whole: bool = si == Real::ZERO && sr == real_int(&Int::from(n), wp);
+        let value: Complex = if whole && size >= 4.0 / 3.0 {
+            polylog_inverted(n, &z, wp)?
+        } else {
+            polylog_near_one(&s, &z, wp)?
+        };
+        return Some(finish(&value, prec, real));
     }
     let (sr, si) = parts(s);
     let (zr, zi) = parts(z);

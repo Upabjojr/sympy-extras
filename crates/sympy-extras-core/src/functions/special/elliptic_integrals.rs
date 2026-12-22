@@ -357,7 +357,8 @@ pub fn elliptic_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     let args: &[Basic] = e.args();
     let allowed: bool = match (f, args.len()) {
         (Function::EllipticPi, 3) => off_cut(&args[0])? && off_cut(&args[2])?,
-        (Function::EllipticPi, _) => true,
+        // (not SymPy's, which had the value itself for the conjugate of elliptic_pi(5/2, 1/2))
+        (Function::EllipticPi, _) => off_cut(&args[0])? && off_cut(&args[1])?,
         _ => off_cut(args.last().expect("an argument"))?,
     };
     if !allowed {

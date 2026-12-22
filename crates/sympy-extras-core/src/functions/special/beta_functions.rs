@@ -126,13 +126,26 @@ pub fn beta_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic> 
     }
 }
 
-/// The conjugate (`_eval_conjugate`).
-pub fn beta_conjugate(f: Function, e: &Basic) -> PolyResult<Basic> {
+/// The conjugate (`_eval_conjugate`); `None` for no rule.
+pub fn beta_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
+    if f != Function::Beta {
+        for x in &e.args()[2..] {
+            // (not SymPy's on the cuts of t**(a - 1)*(1 - t)**(b - 1): betainc(1, 1/3, 0, 3/2) is not real)
+            let inside: bool = is(x, Predicate::extended_nonnegative) == Some(true)
+                && is(
+                    &crate::core::add::sub(&Basic::one(), x)?,
+                    Predicate::extended_nonnegative,
+                ) == Some(true);
+            if is(x, Predicate::extended_real) != Some(false) && !inside {
+                return Ok(None);
+            }
+        }
+    }
     let mut args: Vec<Basic> = Vec::new();
     for a in e.args() {
         args.push(crate::functions::elementary::complexes::conjugate(a)?);
     }
-    beta_function(f, &args)
+    Ok(Some(beta_function(f, &args)?))
 }
 
 /// The facts (`_eval_facts`).

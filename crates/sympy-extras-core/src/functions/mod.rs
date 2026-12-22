@@ -263,6 +263,106 @@ pub fn eval_derivative(f: Function, e: &Basic, s: &Basic) -> PolyResult<Option<B
     }))
 }
 
+/// The subpackage of `sympy_extras.functions` which holds the class of a
+/// function head (Python asks the name of its module).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Package {
+    Elementary,
+    Combinatorial,
+    Special,
+    /// a class of another package (`Mod`, the coefficients of formal power series)
+    Other,
+}
+
+/// The [`Package`] of the head `f`.
+pub fn package_of(f: Function) -> Package {
+    if combinatorial::factorials::is_combinatorial(f)
+        || combinatorial::numbers::is_combinatorial_number(f)
+        || combinatorial::numbertheory::is_number_theoretic(f)
+    {
+        return Package::Combinatorial;
+    }
+    match f {
+        Function::Coeff | Function::QPochhammer | Function::Mod => Package::Other,
+        Function::Exp
+        | Function::Log
+        | Function::LambertW
+        | Function::ExpPolar
+        | Function::PolarLift
+        | Function::PeriodicArgument
+        | Function::PrincipalBranch
+        | Function::Atan2
+        | Function::Arg
+        | Function::Re
+        | Function::Im
+        | Function::Conjugate
+        | Function::Sign
+        | Function::Abs
+        | Function::Max
+        | Function::Min
+        | Function::Floor
+        | Function::Ceiling
+        | Function::Frac
+        | Function::Sin
+        | Function::Cos
+        | Function::Tan
+        | Function::Cot
+        | Function::Sec
+        | Function::Csc
+        | Function::Sinc
+        | Function::Sinh
+        | Function::Cosh
+        | Function::Tanh
+        | Function::Coth
+        | Function::Sech
+        | Function::Csch
+        | Function::Asin
+        | Function::Acos
+        | Function::Atan
+        | Function::Acot
+        | Function::Asec
+        | Function::Acsc
+        | Function::Asinh
+        | Function::Acosh
+        | Function::Atanh
+        | Function::Acoth
+        | Function::Asech
+        | Function::Acsch => Package::Elementary,
+        _ => Package::Special,
+    }
+}
+
+/// Whether the node is a function of the special or of the combinatorial
+/// subpackage.
+pub fn is_special_or_combinatorial(e: &Basic) -> bool {
+    match e.head() {
+        crate::core::basic::Head::Function(f) => {
+            matches!(package_of(*f), Package::Special | Package::Combinatorial)
+        }
+        _ => false,
+    }
+}
+
+/// The function by others whose expansions are known, where it is infinite
+/// at `x = 0` and has no expansion of its own; `None` elsewhere
+/// (`DefinedFunction._regular_form`).
+pub fn regular_form(e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let crate::core::basic::Head::Function(f) = e.head() else {
+        return Ok(None);
+    };
+    match f {
+        Function::DirichletEta | Function::LerchPhi => special::zeta_functions::zeta_regular_form(*f, e, x),
+        Function::OffsetLogIntegral => special::error_functions::integral_regular_form(*f, e, x),
+        Function::Hankel1
+        | Function::Hankel2
+        | Function::SphericalJ
+        | Function::SphericalY
+        | Function::SphericalHankel1
+        | Function::SphericalHankel2 => special::bessel::bessel_regular_form(*f, e, x),
+        _ => Ok(None),
+    }
+}
+
 /// The evaluating function of a function head (`cls.apply`).
 /// `args` are the arguments of the node (two for `atan2`, one otherwise).
 pub fn apply_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {

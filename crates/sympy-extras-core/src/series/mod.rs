@@ -1,10 +1,13 @@
 //! Series, ported from `sympy_extras.series`.
 
 pub mod approximants;
+pub mod branchcuts;
 pub mod formal;
 pub mod fourier;
 pub mod fouriercoefficients;
 pub mod limitseq;
+pub mod oscillation;
+pub mod reflection;
 pub mod residues;
 pub mod sequences;
 pub mod series_class;

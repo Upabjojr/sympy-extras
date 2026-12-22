@@ -170,3 +170,15 @@ def test_ei_basis_on_the_real_line() -> None:
         got = outcome(lambda: rc.logic_call('hyperexpand', [e, false, Symbol('default'), Symbol('NONE')]))
         assert got != 'SKIP'
         assert got == outcome(lambda: hyperexpand(e)), a
+
+
+def test_values_at_one_with_infinite_logarithms() -> None:
+    """The Python work of d1ef31fe: log(1 - z) and log(1 - sqrt(z)) were
+    cancelled at z = 1, the other values were nan."""
+    from sympy_extras.core import Integer, Rational
+    half, one = Rational(1, 2), Integer(1)
+    for ap, bq in (([half, half, 3*one, one], [3*half, 3*half, 4*one]), ([half, 3*one, one], [3*half, 4*one]),
+                   ([one, 2*one, half/2], [4*one, 5*half/2]), ([one, 3*half, half/2], [7*half, 5*half/2])):
+        e = hyper(ap, bq, 1)
+        got = outcome(lambda: rc.logic_call('hyperexpand', [e, false, Symbol('default'), Symbol('NONE')]))
+        assert got == outcome(lambda: hyperexpand(e)), e

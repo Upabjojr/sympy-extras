@@ -150,7 +150,7 @@ def test_bounds_absorb_the_arctangent_of_bounds(rust: Any) -> None:
     assert outcome(lambda: rc.mul(Integer(-1), t)) == outcome(lambda: minus)
     assert outcome(lambda: rc.add(b, rc.mul(Integer(-1), rc.atan(b)))) == outcome(lambda: add(b, minus))
     assert outcome(lambda: rc.sub(b, rc.atan(b))) == outcome(lambda: b - t)
-    assert str((b - t).evalf(30)) == 'AccumBounds(-atan(AccumBounds(0, oo)), oo)'
+    assert str((b - t).evalf(30)) == 'AccumBounds(-1.57079632679489661923132169164, oo)'
 
 
 def test_the_arctangent_of_a_real_number_is_real(rust: Any) -> None:

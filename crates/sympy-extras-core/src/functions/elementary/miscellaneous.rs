@@ -325,6 +325,9 @@ fn eval(f: Function, args: &[Basic]) -> PolyResult<Basic> {
 
 fn apply(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if evaluate() {
+        if let Some(over) = super::bounds::over_bounds(f, args)? {
+            return Ok(over);
+        }
         return eval(f, args);
     }
     Ok(Basic::new(Head::Function(f), args.to_vec()))

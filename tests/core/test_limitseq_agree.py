@@ -489,3 +489,23 @@ def test_interior_poles_agree(i: int) -> None:
 
 def test_interior_pole_cases_count() -> None:
     assert len(_interior_pole_cases()) == 9
+
+
+@pytest.mark.parametrize('i', range(6))
+def test_interior_poles_with_a_rational_factor(i: int) -> None:
+    # the bug (0ab71ae1): limit_seq of these sums was None
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Expr, Rational
+    from sympy_extras.functions import cos, exp
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    third, quarter = Rational(1, 3), Rational(1, 4)
+    sums: list[Expr] = [
+        Sum(n*cos(k/n)/((k + n)*(k - n + third)), (k, 1, 2*n)),
+        Sum(n*exp(-k/n)/((k - n + third)*(k - 2*n + quarter)), (k, 1, 3*n)),
+        Sum(cos(k/n)/(k - n + third)**2, (k, 1, 2*n)), Sum(n*cos(k/n)/((k + n)*(k - n/2 + third)), (k, 1, n)),
+        Sum(cos(k/n)/(k + n), (k, 1, n)), Sum(exp(-k/n)/(k - n + third), (k, 1, 2*n))]
+    e = sums[i]
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert py != 'None' and rs == py, e

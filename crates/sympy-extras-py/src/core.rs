@@ -3608,6 +3608,33 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         sympy_extras_core::core::logic::false_()
                     }
                 }
+                // (hidden_zero, c); (contradicted, e, found, z, z0, dir) -> true | false
+                "hidden_zero" => {
+                    let found: bool = sympy_extras_core::core::limits::hidden_zero(&a[1]).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                "contradicted" => {
+                    use sympy_extras_core::series::branchcuts::contradicted;
+                    let found: bool = contradicted(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                // (reflected, e, z, z0, dir); (oscillation_limit, e, z, z0, dir, true | false);
+                // (partial_fraction_sum, f, i, low, high) -> the expression or Tuple()
+                "reflected" => sympy_extras_core::series::reflection::reflected(&a[1], &a[2], &a[3], &a[4].to_string())
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "oscillation_limit" => {
+                    use sympy_extras_core::series::oscillation::oscillation_limit;
+                    let exact: bool = a[5] == sympy_extras_core::core::logic::true_();
+                    oscillation_limit(&a[1], &a[2], &a[3], &a[4].to_string(), exact)
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                "partial_fraction_sum" => {
+                    sympy_extras_core::concrete::sum_checks::partial_fraction_sum(&a[1], &a[2], &a[3], &a[4])
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
                 // (lerch_expansion_at_one, s, a, w, terms) -> the expansion or Tuple()
                 "lerch_expansion_at_one" => {
                     sympy_extras_core::functions::special::zeta_functions::lerch_expansion_at_one(
