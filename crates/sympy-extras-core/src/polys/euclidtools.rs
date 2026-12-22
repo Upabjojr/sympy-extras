@@ -45,6 +45,8 @@ pub fn dup_euclid<K: Domain>(f: &[K::Elem], g: &[K::Elem], k: &K) -> PolyResult<
     let mut a: Vec<K::Elem> = dup_monic(f, k)?;
     let mut b: Vec<K::Elem> = dup_monic(g, k)?;
     while !b.is_empty() {
+        // (a gcd over a number field of a high degree runs for minutes)
+        crate::timeout::check_infallible();
         let r: Vec<K::Elem> = dup_div(&a, &b, k)?.1;
         a = std::mem::replace(&mut b, dup_monic(&r, k)?);
     }
@@ -198,6 +200,7 @@ pub fn dup_gcdex<K: Domain>(
     let (mut s0, mut s1): (Vec<K::Elem>, Vec<K::Elem>) = (vec![k.one()], Vec::new());
     let (mut t0, mut t1): (Vec<K::Elem>, Vec<K::Elem>) = (Vec::new(), vec![k.one()]);
     while !r1.is_empty() {
+        crate::timeout::check_infallible();
         let (q, r) = dup_div(&r0, &r1, k)?;
         r0 = std::mem::replace(&mut r1, r);
         let s2: Vec<K::Elem> = dup_sub(&s0, &dup_mul(&q, &s1, k), k);
@@ -355,6 +358,17 @@ mod tests {
     #[allow(unused_imports)]
     use crate::numbers::*;
     use crate::polys::domains::GF;
+
+    #[test]
+    fn the_time_limit_ends_the_euclidean_algorithms() {
+        // (a gcd over a number field of a high degree went on for minutes after the limit)
+        let (f, g) = (qq(&[1, 0, 0, -1]), qq(&[1, 0, -1]));
+        let ended = crate::timeout::attempt_within(Some(0.0), || dup_euclid(&f, &g, &QQ)).unwrap();
+        assert!(ended.is_none());
+        let ended = crate::timeout::attempt_within(Some(0.0), || dup_gcdex(&f, &g, &QQ)).unwrap();
+        assert!(ended.is_none());
+        assert_eq!(dup_euclid(&f, &g, &QQ).unwrap(), qq(&[1, -1]));
+    }
 
     #[test]
     fn doctests() {

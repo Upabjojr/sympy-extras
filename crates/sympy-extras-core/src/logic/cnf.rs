@@ -50,10 +50,31 @@ fn conj(parts: Vec<Vec<Clause>>) -> Vec<Clause> {
     dedup(parts.into_iter().flatten().collect())
 }
 
+/// A distribution passed the limit of [`clauses_within`] (`_TooManyClauses`).
+#[derive(Debug)]
+struct TooManyClauses;
+
 /// The clauses of a disjunction, by distribution (SymPy's `CNF._or`).
-fn disj(parts: Vec<Vec<Clause>>) -> Vec<Clause> {
+fn disj(parts: Vec<Vec<Clause>>, limit: Option<usize>) -> Result<Vec<Clause>, TooManyClauses> {
     let mut result: Vec<Clause> = vec![Clause::new()];
     for p in parts {
+        if let Some(limit) = limit {
+            let mut seen: HashSet<Clause> = HashSet::new();
+            let mut next: Vec<Clause> = Vec::new();
+            for a in &result {
+                for b in &p {
+                    let both: Clause = a.union(b).copied().collect();
+                    if seen.insert(both.clone()) {
+                        next.push(both);
+                    }
+                }
+                if next.len() > limit {
+                    return Err(TooManyClauses);
+                }
+            }
+            result = next;
+            continue;
+        }
         let mut next: Vec<Clause> = Vec::new();
         for a in &result {
             for b in &p {
@@ -62,7 +83,7 @@ fn disj(parts: Vec<Vec<Clause>>) -> Vec<Clause> {
         }
         result = dedup(next);
     }
-    result
+    Ok(result)
 }
 
 /// The `k`-element subsets of `0..n`, in `itertools.combinations` order.
@@ -88,6 +109,7 @@ struct Encoder<'a> {
     atoms: Vec<Basic>,
     index: HashMap<Basic, i64>,
     expand: Option<Expansion<'a>>,
+    limit: Option<usize>,
 }
 
 impl Encoder<'_> {
@@ -103,29 +125,36 @@ impl Encoder<'_> {
 
     // PORTED FROM SYMPY: sympy/assumptions/cnf.py:to_NNF, distribute_AND_over_OR
     /// The clauses of `f` (`positive`) or of `~f`.
-    fn clauses(&mut self, f: &Basic, positive: bool) -> Vec<Clause> {
+    fn clauses(&mut self, f: &Basic, positive: bool) -> Result<Vec<Clause>, TooManyClauses> {
         let args: Vec<Basic> = f.args().to_vec();
         match f.head() {
             Head::BooleanTrue => {
-                return if positive { Vec::new() } else { vec![Clause::new()] };
+                return Ok(if positive { Vec::new() } else { vec![Clause::new()] });
             }
             Head::BooleanFalse => {
-                return if positive { vec![Clause::new()] } else { Vec::new() };
+                return Ok(if positive { vec![Clause::new()] } else { Vec::new() });
             }
             Head::Not => return self.clauses(&args[0], !positive),
             Head::And | Head::Or => {
-                let parts: Vec<Vec<Clause>> = args.iter().map(|a| self.clauses(a, positive)).collect();
+                let parts: Vec<Vec<Clause>> = args
+                    .iter()
+                    .map(|a| self.clauses(a, positive))
+                    .collect::<Result<_, _>>()?;
                 let conjunctive: bool = matches!(f.head(), Head::And) == positive;
-                return if conjunctive { conj(parts) } else { disj(parts) };
+                return if conjunctive {
+                    Ok(conj(parts))
+                } else {
+                    disj(parts, self.limit)
+                };
             }
             Head::Implies => {
                 let (a, b) = (&args[0], &args[1]);
                 if positive {
-                    let parts = vec![self.clauses(a, false), self.clauses(b, true)];
-                    return disj(parts);
+                    let parts = vec![self.clauses(a, false)?, self.clauses(b, true)?];
+                    return disj(parts, self.limit);
                 }
-                let parts = vec![self.clauses(a, true), self.clauses(b, false)];
-                return conj(parts);
+                let parts = vec![self.clauses(a, true)?, self.clauses(b, false)?];
+                return Ok(conj(parts));
             }
             Head::Equivalent => {
                 // a chain of implications closed by the first argument
@@ -134,14 +163,18 @@ impl Encoder<'_> {
                 for i in 0..n {
                     let (a, b) = (&args[i], &args[(i + 1) % n]);
                     if positive {
-                        let parts = vec![self.clauses(a, false), self.clauses(b, true)];
-                        outer.push(disj(parts));
+                        let parts = vec![self.clauses(a, false)?, self.clauses(b, true)?];
+                        outer.push(disj(parts, self.limit)?);
                     } else {
-                        let parts = vec![self.clauses(a, true), self.clauses(b, false)];
+                        let parts = vec![self.clauses(a, true)?, self.clauses(b, false)?];
                         outer.push(conj(parts));
                     }
                 }
-                return if positive { conj(outer) } else { disj(outer) };
+                return if positive {
+                    Ok(conj(outer))
+                } else {
+                    disj(outer, self.limit)
+                };
             }
             Head::Xor => {
                 // one clause excluding each assignment with an even number
@@ -158,26 +191,34 @@ impl Encoder<'_> {
                     let mut parts: Vec<Vec<Clause>> = Vec::new();
                     for (j, s) in args.iter().enumerate() {
                         let polarity: bool = if positive { !neg.contains(&j) } else { neg.contains(&j) };
-                        parts.push(self.clauses(s, polarity));
+                        parts.push(self.clauses(s, polarity)?);
                     }
-                    outer.push(if positive { disj(parts) } else { conj(parts) });
+                    outer.push(if positive {
+                        disj(parts, self.limit)?
+                    } else {
+                        conj(parts)
+                    });
                 }
-                return if positive { conj(outer) } else { disj(outer) };
+                return if positive {
+                    Ok(conj(outer))
+                } else {
+                    disj(outer, self.limit)
+                };
             }
             Head::Ite => {
                 let (c, t, e) = (&args[0], &args[1], &args[2]);
                 if positive {
-                    let first = vec![self.clauses(c, false), self.clauses(t, true)];
-                    let first = disj(first);
-                    let second = vec![self.clauses(c, true), self.clauses(e, true)];
-                    let second = disj(second);
-                    return conj(vec![first, second]);
+                    let first = vec![self.clauses(c, false)?, self.clauses(t, true)?];
+                    let first = disj(first, self.limit)?;
+                    let second = vec![self.clauses(c, true)?, self.clauses(e, true)?];
+                    let second = disj(second, self.limit)?;
+                    return Ok(conj(vec![first, second]));
                 }
-                let first = vec![self.clauses(c, true), self.clauses(t, false)];
+                let first = vec![self.clauses(c, true)?, self.clauses(t, false)?];
                 let first = conj(first);
-                let second = vec![self.clauses(c, false), self.clauses(e, false)];
+                let second = vec![self.clauses(c, false)?, self.clauses(e, false)?];
                 let second = conj(second);
-                return disj(vec![first, second]);
+                return disj(vec![first, second], self.limit);
             }
             _ => {}
         }
@@ -187,7 +228,7 @@ impl Encoder<'_> {
             }
         }
         let v: i64 = self.variable(f);
-        vec![Clause::from([if positive { v } else { -v }])]
+        Ok(vec![Clause::from([if positive { v } else { -v }])])
     }
 }
 
@@ -246,9 +287,24 @@ pub fn to_clauses(formula: &Basic, expand: Option<Expansion>) -> Clauses {
         atoms: Vec::new(),
         index: HashMap::new(),
         expand,
+        limit: None,
     };
-    let clauses: Vec<Clause> = encoder.clauses(formula, true);
+    let clauses: Vec<Clause> = encoder.clauses(formula, true).expect("no limit on the clauses");
     compact(&encoder.atoms, &clauses)
+}
+
+/// [`to_clauses`], or `None` when a disjunction of the formula has more
+/// than `limit` clauses on the way: the distribution of a disjunction of
+/// `n` conjunctions of `k` atoms has up to `k**n` (`clauses_within`).
+pub fn clauses_within(formula: &Basic, limit: usize, expand: Option<Expansion>) -> Option<Clauses> {
+    let mut encoder: Encoder = Encoder {
+        atoms: Vec::new(),
+        index: HashMap::new(),
+        expand,
+        limit: Some(limit),
+    };
+    let clauses: Vec<Clause> = encoder.clauses(formula, true).ok()?;
+    Some(compact(&encoder.atoms, &clauses))
 }
 
 /// The conjunction of conjunctive normal forms, on one numbering of their
@@ -287,4 +343,29 @@ pub fn conjunction(parts: &[Clauses]) -> Clauses {
         }
     }
     compact(&atoms, &dedup(clauses))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::logic::{and_, or_};
+    use crate::core::symbol::Symbol;
+
+    /// `n` conjunctions of two symbols: `2**n` clauses.
+    fn cases(n: usize) -> Basic {
+        let symbol = |name: &str, i: usize| Symbol::new(&format!("{name}{i}"), &[]).0;
+        or_(&(0..n)
+            .map(|i| and_(&[symbol("a", i), symbol("b", i)]))
+            .collect::<Vec<Basic>>())
+    }
+
+    #[test]
+    fn the_clauses_within_a_limit() {
+        assert!(clauses_within(&cases(12), 1000, None).is_none());
+        assert!(clauses_within(&cases(2), 3, None).is_none());
+        assert_eq!(clauses_within(&cases(2), 4, None).unwrap().clauses.len(), 4);
+        let found: Clauses = clauses_within(&cases(5), 1000, None).unwrap();
+        assert_eq!(found.clauses, to_clauses(&cases(5), None).clauses);
+        assert_eq!(found.clauses.len(), 32);
+    }
 }

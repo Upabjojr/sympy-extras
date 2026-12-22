@@ -12,9 +12,9 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
 use crate::core::kind::{kind_of, Kind};
-use crate::core::logic::{and_, equivalent, implies, not_, or_};
+use crate::core::logic::{and_, equivalent, implies, not_, or_, true_};
 use crate::error::PolyResult;
-use crate::logic::cnf::{conjunction, to_clauses, Clauses};
+use crate::logic::cnf::{clauses_within, conjunction, to_clauses, Clauses};
 
 /// The composite predicates as disjunctions of primitive ones.
 fn composite_parts(name: &str) -> Option<&'static [&'static str]> {
@@ -153,8 +153,84 @@ fn expand(atom: &Basic) -> Option<Basic> {
     None
 }
 
-fn clauses_of(formula: &Basic) -> Clauses {
-    to_clauses(formula, Some(&expand))
+/// The clauses a formula may have before it is written with less of them
+/// (`MOST_CLAUSES`).
+pub const MOST_CLAUSES: usize = 4096;
+
+/// The relations as binary predicates, the composite predicates as they
+/// are (`_relation_as_predicate`).
+fn relation_as_predicate(atom: &Basic) -> Option<Basic> {
+    if matches!(atom.head(), Head::Relational(_)) {
+        expand(atom)
+    } else {
+        None
+    }
+}
+
+/// The clauses of `atom` and the disjunction of primitive predicates it
+/// stands for being equivalent (`_definition`).
+fn definition(atom: &Basic) -> Clauses {
+    let statement: Basic = match expand(atom) {
+        None => true_(),
+        Some(expansion) => equivalent(&[atom.clone(), expansion]),
+    };
+    to_clauses(
+        &statement,
+        Some(&|other: &Basic| if other == atom { None } else { expand(other) }),
+    )
+}
+
+/// Clauses which are satisfiable together with others exactly when the
+/// formula is, or `None` when they are more than [`MOST_CLAUSES`]. Where
+/// the composite predicates written out give too many (the fact that a sum
+/// of 14 real terms is real has `3**14` clauses, the terms being negative,
+/// zero or positive) they stay atoms, with their definitions as clauses
+/// beside (`_few_clauses`).
+fn few_clauses(formula: &Basic) -> Option<Clauses> {
+    if let Some(written_out) = clauses_within(formula, MOST_CLAUSES, Some(&expand)) {
+        return Some(written_out);
+    }
+    let short: Clauses = clauses_within(formula, MOST_CLAUSES, Some(&relation_as_predicate))?;
+    let mut parts: Vec<Clauses> = vec![short.clone()];
+    for atom in &short.atoms {
+        if matches!(atom.head(), Head::AppliedPredicate) && expand(atom).is_some() {
+            parts.push(definition(atom));
+        }
+    }
+    Some(conjunction(&parts))
+}
+
+/// The members of a conjunction, the formula itself otherwise
+/// (`_conjuncts`).
+fn members(p: &Basic) -> Vec<Basic> {
+    if matches!(p.head(), Head::And) {
+        p.args().to_vec()
+    } else {
+        vec![p.clone()]
+    }
+}
+
+/// The predicates `p`, or where they have too many clauses
+/// ([`few_clauses`]) a weaker statement: what all the alternatives of the
+/// disjunction say. An assumption less leaves a question undecided, and
+/// makes no answer wrong. The cases of a parameter are a disjunction of
+/// conjunctions, whose clauses are their product: `solve((x - a**2)*(x -
+/// 1)*(x - a**2 + 1) > 0, x)` used up the memory of the machine (more than
+/// 10 GB in 7 minutes) (`of_bounded_size`).
+pub fn of_bounded_size(p: &Basic) -> Basic {
+    if !matches!(p.head(), Head::And | Head::Or) || few_clauses(p).is_some() {
+        return p.clone();
+    }
+    if matches!(p.head(), Head::And) {
+        return and_(&p.args().iter().map(of_bounded_size).collect::<Vec<Basic>>());
+    }
+    let alternatives: Vec<Vec<Basic>> = p.args().iter().map(members).collect();
+    let common: Vec<Basic> = alternatives[0]
+        .iter()
+        .filter(|c| alternatives[1..].iter().all(|others| others.contains(c)))
+        .cloned()
+        .collect();
+    and_(&common)
 }
 
 fn all_args(fact: &dyn Fn(&Basic) -> Basic, args: &[Basic]) -> Basic {
@@ -386,7 +462,7 @@ fn kept<V: Clone>(
 /// consistency checks (`_class_fact_clauses`).
 fn class_fact_clauses(expr: &Basic) -> Vec<Clauses> {
     kept(&CLASS_FACT_CLAUSES, expr, || {
-        class_facts(expr).iter().map(clauses_of).collect()
+        class_facts(expr).iter().filter_map(few_clauses).collect()
     })
 }
 
@@ -426,7 +502,10 @@ pub fn predicates_consistent(predicates: &Basic) -> PolyResult<bool> {
 /// refinement come back (the bug: `refine` of a value with `(-a)**(1/3)`
 /// under `a < 0` asked 302 times, 136 of them different) (`_consistent`).
 fn consistent(predicates: &Basic) -> bool {
-    let cnf: Clauses = clauses_of(predicates);
+    // (a formula which is still too large is left out: it is consistent as far as is known)
+    let Some(cnf) = few_clauses(&of_bounded_size(predicates)) else {
+        return true;
+    };
     if cnf.is_false() {
         return false;
     }
@@ -463,4 +542,56 @@ fn consistent(predicates: &Basic) -> bool {
         }
     }
     crate::logic::dpll2::is_satisfiable(&conjunction(&parts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::assume::{applied, q};
+    use crate::core::symbol::Symbol;
+
+    fn symbols(name: &str, n: usize) -> Vec<Basic> {
+        (0..n).map(|i| Symbol::new(&format!("{name}{i}"), &[]).0).collect()
+    }
+
+    fn all(name: &str, terms: &[Basic]) -> Basic {
+        and_(
+            &terms
+                .iter()
+                .map(|t| applied(&q(name, 1), std::slice::from_ref(t)))
+                .collect::<Vec<Basic>>(),
+        )
+    }
+
+    #[test]
+    fn a_sum_of_many_real_terms() {
+        // 3**14 clauses when each term is negative, zero or positive
+        let terms: Vec<Basic> = symbols("t", 14);
+        let total: Vec<Basic> = vec![crate::core::add::add(&terms).unwrap()];
+        let real: Basic = all("real", &terms);
+        let not_real: Basic = crate::core::logic::not_(&all("real", &total));
+        assert!(!predicates_consistent(&and_(&[real.clone(), not_real])).unwrap());
+        assert!(predicates_consistent(&and_(&[real, all("positive", &total)])).unwrap());
+        assert!(!predicates_consistent(&and_(&[all("positive", &terms), all("zero", &total)])).unwrap());
+    }
+
+    #[test]
+    fn a_disjunction_with_too_many_clauses_is_weakened() {
+        let x: Vec<Basic> = symbols("x", 1);
+        let (a, b) = (symbols("a", 20), symbols("b", 20));
+        let cases = |n: usize| {
+            or_(&(0..n)
+                .map(|i| {
+                    and_(&[
+                        all("positive", &a[i..=i]),
+                        all("negative", &b[i..=i]),
+                        all("positive", &x),
+                    ])
+                })
+                .collect::<Vec<Basic>>())
+        };
+        // what every alternative says stays known
+        assert_eq!(of_bounded_size(&cases(20)), all("positive", &x));
+        assert_eq!(of_bounded_size(&cases(3)), cases(3));
+    }
 }

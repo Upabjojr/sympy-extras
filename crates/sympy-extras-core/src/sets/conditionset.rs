@@ -14,7 +14,7 @@ use crate::core::logic::{and_, false_, truth};
 use crate::core::subs::subs;
 use crate::error::{is_non_real_comparison, value_error, PolyError, PolyResult};
 
-use super::sets::{contains, contains_node, empty_set, finite_set, intersection, union};
+use super::sets::{contains, contains_node, empty_set, finite_set, intersection, point_set, union};
 
 /// The symbols of the unknown: a symbol or a tuple of symbols
 /// (`_unknowns`).
@@ -53,6 +53,21 @@ pub fn condition_set_free_symbols(e: &Basic) -> BTreeSet<Basic> {
     out
 }
 
+/// The set `e` with values put in: empty where the base set has no element
+/// with the flags of the unknown any more (`Interval.open(b, -4)` for a
+/// positive one, at `a = -4` of `Interval.open(b, a)`), of which
+/// [`condition_set`] makes a `TypeError` (`_at_values`).
+pub fn at_values(e: &Basic, sym: Basic, condition: Basic, base_set: Basic) -> PolyResult<Basic> {
+    if sym.is_symbol()
+        && super::sets::is_set(&base_set)
+        && truth(&condition) != Some(true)
+        && truth(&contains(&base_set, &sym)?) == Some(false)
+    {
+        return Ok(empty_set());
+    }
+    crate::core::function::rebuild_evaluated(e, vec![sym, condition, base_set])
+}
+
 /// `_contains`.
 pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Basic> {
     let (sym, condition, base) = (&s.args()[0], &s.args()[1], &s.args()[2]);
@@ -70,7 +85,7 @@ pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Basic> {
     }
     // (an inequality holds between real numbers: ConditionSet(x, x > 1, Complexes) does not contain I)
     match subs(condition, sym, other) {
-        Ok(holds) => Ok(and_(&[base_cond, holds])),
+        Ok(holds) => Ok(and_(&[base_cond, asked_of_numbers(&holds)?])),
         Err(raised) if is_non_real_comparison(&raised) => Ok(false_()),
         Err(raised) => Err(raised),
     }
@@ -154,6 +169,31 @@ pub fn condition_set(sym: &Basic, condition: &Basic, base_set: &Basic) -> PolyRe
         }
         know = Some(finite_set(&kept));
         base = finite_set(&undecided);
+    } else if matches!(base.head(), Head::PointSet)
+        && matches!(sym.head(), Head::Tuple)
+        && base.args().iter().all(|point| point.args().len() == unknown.len())
+    {
+        // (the points of a system as well: ConditionSet((x, y), 2 >= x**2, {(0, 1)}) stayed)
+        let mut sure: Vec<Basic> = Vec::new();
+        let mut open: Vec<Basic> = Vec::new();
+        for point in base.args() {
+            let at_point: HashMap<Basic, Basic> = unknown.iter().cloned().zip(point.args().iter().cloned()).collect();
+            let holds: Option<bool> = match xreplace_evaluated(&cond, &at_point) {
+                Ok(holds) => truth(&holds),
+                Err(raised) if is_non_real_comparison(&raised) => Some(false),
+                Err(raised) => return Err(raised),
+            };
+            match holds {
+                Some(true) => sure.push(point.clone()),
+                None => open.push(point.clone()),
+                Some(false) => {}
+            }
+        }
+        if open.is_empty() {
+            return point_set(&sure);
+        }
+        know = Some(point_set(&sure)?);
+        base = point_set(&open)?;
     }
     if matches!(base.head(), Head::ConditionSet) {
         let (s, c, b) = (base.args()[0].clone(), base.args()[1].clone(), base.args()[2].clone());

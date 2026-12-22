@@ -231,12 +231,21 @@ pub fn indexed_root_facts(e: &Basic) -> FactList {
     }
     let Ok(Some(a)) = algebraic_of(e) else { return facts };
     let Ok(s) = a.sign() else { return facts };
+    let rational_value: Option<Rat> = if a.is_rational() { a.rational_value().ok() } else { None };
     for (p, v) in [
         (Predicate::real, true),
         (Predicate::finite, true),
         (Predicate::zero, s == 0),
         (Predicate::positive, s > 0),
         (Predicate::negative, s < 0),
+        // (whether it is an integer is asked of the solutions in the integers: the real root of x**3 - x - 1
+        // stayed under Contains(root, Integers))
+        (Predicate::algebraic, true),
+        (Predicate::rational, rational_value.is_some()),
+        (
+            Predicate::integer,
+            rational_value.is_some_and(|v| denom(&v) == Int::ONE),
+        ),
     ] {
         facts.set(p, v);
     }

@@ -507,7 +507,7 @@ impl Facts {
         let mut predicates: Vec<Basic> = Vec::new();
         for c in &conjuncts_ {
             if let Some(p) = to_predicates(c)? {
-                predicates.push(p);
+                predicates.push(crate::assumptions::satask::of_bounded_size(&p));
             }
             if !is_compound(c) {
                 predicates.extend(consequences(c)?);

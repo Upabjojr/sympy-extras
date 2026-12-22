@@ -248,12 +248,12 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
         if condition == crate::core::logic::false_() {
             return Ok(crate::sets::sets::empty_set());
         }
-        let args: Vec<Basic> = vec![
+        return crate::sets::conditionset::at_values(
+            e,
             xreplace_evaluated(&e.args()[0], rule)?,
             condition,
             xreplace_evaluated(&e.args()[2], rule)?,
-        ];
-        return rebuild_evaluated(e, args);
+        );
     }
     if super::operations::is_lattice(e) {
         return super::operations::decided_first(e, &|a: &Basic| xreplace_evaluated(a, rule));

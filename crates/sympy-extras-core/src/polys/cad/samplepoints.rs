@@ -18,10 +18,10 @@ use crate::numbers::*;
 
 use super::super::densearith::{dup_div, dup_neg};
 use super::super::densebasic::{dup_degree, dup_strip};
-use super::super::densetools::{dup_diff, dup_eval};
+use super::super::densetools::{dup_diff, dup_eval, dup_monic, dup_shift};
 use super::super::domains::{AlgebraicElement, AlgebraicField, Domain, QQ, ZZ};
 use super::super::euclidtools::dup_gcd;
-use super::super::factortools::{dup_ext_norm, dup_zz_factor};
+use super::super::factortools::dup_zz_factor;
 use super::super::numberfields::qqbar::{sum_resultant, Algebraic};
 use super::super::polytools::Poly;
 use super::super::rings::Monomial;
@@ -389,6 +389,42 @@ fn field_of(theta: &Algebraic) -> PolyResult<AlgebraicField> {
     )
 }
 
+/// The real roots of the irreducible factors of `f`, factor by factor.
+fn real_roots_of_factors(f: &[Int]) -> PolyResult<Vec<Real>> {
+    Ok(irreducible_factors(f)?
+        .iter()
+        .flat_map(|(g, _)| real_roots_of_irreducible(g))
+        .collect())
+}
+
+/// The candidate which is `theta + k beta`, by refining the isolating
+/// intervals until one is left (`_sum_among`).
+fn sum_among(candidates: &[Real], theta: &Real, beta: &Real, k: i64) -> PolyResult<Real> {
+    let kk: Rat = rat_from_int(&Int::from(k));
+    loop {
+        let (tlo, thi) = bounds(theta)?;
+        let (blo, bhi) = bounds(beta)?;
+        let (lo, hi) = (&tlo + &kk * &blo, &thi + &kk * &bhi);
+        let mut alive: Vec<Real> = Vec::new();
+        for r in candidates {
+            let (rlo, rhi) = bounds(r)?;
+            if !(rhi < lo || hi < rlo) {
+                alive.push(r.clone());
+            }
+        }
+        if alive.len() == 1 {
+            return Ok(alive[0].clone());
+        }
+        // the candidates come from different factors, so their isolating
+        // intervals may overlap: refine them as well
+        theta.refine_real()?;
+        beta.refine_real()?;
+        for r in &alive {
+            r.refine_real()?;
+        }
+    }
+}
+
 /// The primitive element `gamma = theta + k*beta` of `QQ(theta, beta)`,
 /// its field, and `theta`, `beta` in it (`_join`).
 fn join(theta: &Real, beta: &Real) -> PolyResult<(Real, AlgebraicField, AlgebraicElement, AlgebraicElement)> {
@@ -402,32 +438,7 @@ fn join(theta: &Real, beta: &Real) -> PolyResult<(Real, AlgebraicField, Algebrai
         }
         k += 1;
     };
-    let mut candidates: Vec<Real> = Vec::new();
-    for (g, _) in irreducible_factors(&big_n)? {
-        candidates.extend(real_roots_of_irreducible(&g));
-    }
-    let kk: Rat = rat_from_int(&Int::from(k));
-    let alive: Vec<Real> = loop {
-        let (tlo, thi) = bounds(theta)?;
-        let (blo, bhi) = bounds(beta)?;
-        let (lo, hi) = (&tlo + &kk * &blo, &thi + &kk * &bhi);
-        let mut alive: Vec<Real> = Vec::new();
-        for r in &candidates {
-            let (rlo, rhi) = bounds(r)?;
-            if !(rhi < lo || hi < rlo) {
-                alive.push(r.clone());
-            }
-        }
-        if alive.len() == 1 {
-            break alive;
-        }
-        theta.refine_real()?;
-        beta.refine_real()?;
-        for r in &alive {
-            r.refine_real()?;
-        }
-    };
-    let gamma: Real = alive[0].clone();
+    let gamma: Real = sum_among(&real_roots_of_factors(&big_n)?, theta, beta, k)?;
     if gamma.is_rational() {
         return Err(polynomial_error("unexpected rational primitive element".to_string()));
     }
@@ -462,6 +473,164 @@ fn join(theta: &Real, beta: &Real) -> PolyResult<(Real, AlgebraicField, Algebrai
     let beta_k: AlgebraicElement = field.neg(&field.quo(&g[1], &g[0])?);
     let theta_k: AlgebraicElement = field.sub(&field.alpha(), &field.mul(&from_int(&Int::from(k)), &beta_k));
     Ok((gamma, field, theta_k, beta_k))
+}
+
+/// For a monic `f` of positive degree over `K = QQ(theta)`, with the
+/// conjugates `theta_i` of `theta` and the roots `b_ij` of the conjugates of
+/// `f`: the sums `p_k` of `b_ij**k` and `w_k` of `theta_i b_ij**k` for `0 <=
+/// k <= count`, rational numbers, by Newton's identities over `K` and the
+/// trace of `K` (`_relative_power_sums`).
+fn relative_power_sums(f: &[AlgebraicElement], field: &AlgebraicField, count: usize) -> (Vec<Rat>, Vec<Rat>) {
+    let degree: usize = f.len() - 1;
+    let traces: Vec<Rat> = power_sums(&field.minpoly, field.degree - 1);
+    let trace = |e: &AlgebraicElement| -> Rat {
+        let mut total: Rat = Rat::ZERO;
+        for (i, c) in e.iter().enumerate() {
+            total += c * &traces[e.len() - 1 - i];
+        }
+        total
+    };
+    let mut sums: Vec<AlgebraicElement> = vec![field.from_int(degree as i64)];
+    for k in 1..=count {
+        let mut total: AlgebraicElement = if k <= degree {
+            field.mul(&field.from_int(k as i64), &f[k])
+        } else {
+            field.zero()
+        };
+        for j in 1..=(k - 1).min(degree) {
+            if !f[j].is_empty() {
+                total = field.add(&total, &field.mul(&f[j], &sums[k - j]));
+            }
+        }
+        sums.push(field.neg(&total));
+    }
+    let alpha: AlgebraicElement = field.alpha();
+    (
+        sums.iter().map(&trace).collect(),
+        sums.iter().map(|s| trace(&field.mul(&alpha, s))).collect(),
+    )
+}
+
+/// The sums of the `k`-th powers of the roots of the monic `f` for `0 <= k
+/// <= count` (Newton's identities) (`_power_sums`).
+fn power_sums(f: &[Rat], count: usize) -> Vec<Rat> {
+    let degree: usize = f.len() - 1;
+    let natural = |n: usize| rat_from_int(&Int::from(n));
+    let mut sums: Vec<Rat> = vec![natural(degree)];
+    for k in 1..=count {
+        let mut total: Rat = if k <= degree { natural(k) * &f[k] } else { Rat::ZERO };
+        for j in 1..=(k - 1).min(degree) {
+            total += &f[j] * &sums[k - j];
+        }
+        sums.push(-total);
+    }
+    sums
+}
+
+/// The monic polynomial with the given sums of the powers of its roots, as
+/// many as its degree beside `sums[0]` (`_from_power_sums`).
+fn from_power_sums(sums: &[Rat]) -> Vec<Rat> {
+    let mut f: Vec<Rat> = vec![Rat::ONE];
+    for k in 1..sums.len() {
+        let mut total: Rat = Rat::ZERO;
+        for j in 1..=k {
+            total += &f[k - j] * &sums[j];
+        }
+        f.push(-total / rat_from_int(&Int::from(k)));
+    }
+    f
+}
+
+/// The norm of a monic polynomial of positive degree over the field, the
+/// product of its conjugates, from the sums of the powers of its roots (the
+/// resultant with the minimal polynomial, whose remainder sequence has much
+/// larger coefficients, took more than 30 s for a linear polynomial over a
+/// field of degree 20) (`_norm_of_monic`).
+fn norm_of_monic(f: &[AlgebraicElement], field: &AlgebraicField) -> Vec<Rat> {
+    from_power_sums(&relative_power_sums(f, field, field.degree * (f.len() - 1)).0)
+}
+
+/// [`join`] for a root `beta` of the squarefree polynomial `f` over `K0 =
+/// QQ(theta)`: the primitive element is `beta` itself where the norm `N` of
+/// `f` is squarefree (it is of the degree `[K0 : QQ] deg(f)` then, and the
+/// resultant of the minimal polynomials of `theta` and `beta` has the degree
+/// `[K0 : QQ]**2 deg(f)`: 100 instead of 20 for a root of a quartic over a
+/// field of degree 5, which took minutes), and `theta + k beta` for the
+/// first `k = 1, 2, ...` with a squarefree norm otherwise.
+///
+/// The norm comes from the sums of the powers of its roots, and `theta` is
+/// `G(gamma)/N'(gamma)` with `G` the sum over the roots of the conjugate of
+/// `theta` times the product of the other linear factors (the rational
+/// univariate representation) (`_join_over`).
+fn join_over(
+    theta: &Real,
+    k0: &AlgebraicField,
+    beta: &Real,
+    f: &[AlgebraicElement],
+) -> PolyResult<(Real, AlgebraicField, AlgebraicElement, AlgebraicElement)> {
+    let monic: Vec<AlgebraicElement> = dup_monic(f, k0)?;
+    let degree: usize = k0.degree * (monic.len() - 1);
+    let mut k: i64 = 0;
+    let (big_n, weighted): (Vec<Rat>, Vec<Rat>) = loop {
+        let g: Vec<AlgebraicElement> = if k == 0 {
+            monic.clone()
+        } else {
+            // the polynomial of theta + k beta: k**n f((y - theta)/k)
+            let scaled: Vec<AlgebraicElement> = monic
+                .iter()
+                .enumerate()
+                .map(|(i, c)| k0.mul(&k0.from_rational(&rat_from_int(&Int::from(k).pow(i))), c))
+                .collect();
+            dup_shift(&scaled, &k0.neg(&k0.alpha()), k0)
+        };
+        let (powers, weighted) = relative_power_sums(&g, k0, degree);
+        let n: Vec<Rat> = from_power_sums(&powers);
+        if dup_sqf_p(&integral(&n), &ZZ) {
+            break (n, weighted);
+        }
+        k += 1;
+    };
+    let gamma: Real = if k == 0 {
+        beta.clone()
+    } else {
+        sum_among(&real_roots_of_factors(&integral(&big_n))?, theta, beta, k)?
+    };
+    if gamma.is_rational() {
+        return Err(polynomial_error("unexpected rational primitive element".to_string()));
+    }
+    let field: AlgebraicField = field_of(&gamma)?;
+    if !dup_div(&big_n, &field.minpoly, &QQ)?.1.is_empty() {
+        return Err(polynomial_error("failed to compute a primitive element".to_string()));
+    }
+    let numerator: Vec<Rat> = (0..degree)
+        .map(|i| {
+            let mut total: Rat = Rat::ZERO;
+            for j in 0..=i {
+                total += &big_n[j] * &weighted[i - j];
+            }
+            total
+        })
+        .collect();
+    let numerator: Vec<Rat> = dup_strip(&numerator, &QQ);
+    let derivative: Vec<Rat> = dup_diff(&big_n, 1, &QQ);
+    let theta_k: AlgebraicElement = field.mul(
+        &dup_div(&numerator, &field.minpoly, &QQ)?.1,
+        &field.invert(&dup_div(&derivative, &field.minpoly, &QQ)?.1)?,
+    );
+    let beta_k: AlgebraicElement = if k == 0 {
+        field.alpha()
+    } else {
+        field.mul(
+            &field.from_rational(&rat_from_parts(Int::ONE, Int::from(k))),
+            &field.sub(&field.alpha(), &theta_k),
+        )
+    };
+    Ok((gamma, field, theta_k, beta_k))
+}
+
+/// The primitive integer polynomial proportional to `f` (`_integral`).
+fn integral(f: &[Rat]) -> Vec<Int> {
+    normalised(&integer_dense(f))
 }
 
 /// Refine the pairwise distinct `candidates` until their intervals are
@@ -523,7 +692,7 @@ fn real_roots_over(theta: &Real, field: &AlgebraicField, f: &[AlgebraicElement])
         if dup_degree(&g) < 1 {
             continue;
         }
-        let candidates: Vec<Real> = dense_real_roots(&dup_ext_norm(&g, field))?
+        let candidates: Vec<Real> = dense_real_roots(&norm_of_monic(&dup_monic(&g, field)?, field))?
             .into_iter()
             .map(|(r, _)| r)
             .collect();
@@ -653,6 +822,10 @@ fn evaluate<K: Domain>(
     dup_strip(&dense, k)
 }
 
+/// The real roots, with their multiplicities, of a polynomial over the field
+/// of a point, and the polynomial.
+type Relative = (Vec<(Real, usize)>, Vec<AlgebraicElement>);
+
 /// A point with real algebraic coordinates (`SamplePoint`).
 #[derive(Debug, Clone)]
 pub struct SamplePoint {
@@ -661,6 +834,9 @@ pub struct SamplePoint {
     pub coords: Vec<AlgebraicElement>,
     pub values: Vec<Real>,
     specializations: Arc<std::sync::Mutex<Vec<(Poly, Specialization)>>>,
+    /// The polynomials over the field with their roots, which are extended
+    /// by ([`SamplePoint::extend`]).
+    relatives: Arc<std::sync::Mutex<Vec<Relative>>>,
 }
 
 impl Default for SamplePoint {
@@ -687,6 +863,7 @@ impl SamplePoint {
             coords,
             values,
             specializations: Arc::new(std::sync::Mutex::new(Vec::new())),
+            relatives: Arc::new(std::sync::Mutex::new(Vec::new())),
         }
     }
 
@@ -726,7 +903,10 @@ impl SamplePoint {
                         values,
                     ));
                 }
-                let (gamma, k, theta_k, beta_k) = join(theta, &r)?;
+                let (gamma, k, theta_k, beta_k) = match self.relative_polynomial(&r) {
+                    None => join(theta, &r)?,
+                    Some(relative) => join_over(theta, field, &r, &relative)?,
+                };
                 let mut coords: Vec<AlgebraicElement> = Vec::new();
                 for coord in &self.coords {
                     if coord.is_empty() {
@@ -753,6 +933,31 @@ impl SamplePoint {
             coords,
             values,
         ))
+    }
+
+    /// A squarefree polynomial over the field of the point which vanishes at
+    /// `r`, for a root which [`SamplePoint::specialization`] gave: of the
+    /// least degree. `None` for another number, and where its minimal
+    /// polynomial over the rationals is of no higher degree
+    /// (`_relative_polynomial`).
+    fn relative_polynomial(&self, r: &Real) -> Option<Vec<AlgebraicElement>> {
+        let field: &AlgebraicField = self.field.as_deref()?;
+        let mut best: Option<Vec<AlgebraicElement>> = None;
+        // (a copy: the time limit unwinds from the squarefree factorisation, which must not hold the lock)
+        let relatives: Vec<Relative> = self.relatives.lock().expect("an unpoisoned cache").clone();
+        for (roots, dense) in &relatives {
+            for (s, multiplicity) in roots {
+                if !Arc::ptr_eq(s, r) {
+                    continue;
+                }
+                for (g, m) in dup_sqf_list(dense, field).1 {
+                    if m == *multiplicity && best.as_ref().map_or(true, |b| g.len() < b.len()) {
+                        best = Some(g);
+                    }
+                }
+            }
+        }
+        best.filter(|b| b.len() - 1 < r.degree())
     }
 
     /// The generator `theta` as an element of the field.
@@ -843,6 +1048,12 @@ impl SamplePoint {
                     } else {
                         Vec::new()
                     };
+                    if !pairs.is_empty() {
+                        self.relatives
+                            .lock()
+                            .expect("an unpoisoned cache")
+                            .push((pairs.clone(), dense.clone()));
+                    }
                     Specialization {
                         degree: dense.len() as i64 - 1,
                         leading_sign: sign_in_field(theta, &dense[0])?,
@@ -897,5 +1108,70 @@ fn rat_sign(v: &Rat) -> Sign {
         -1
     } else {
         1
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::add::add;
+    use crate::core::mul::mul;
+    use crate::core::power::pow;
+    use crate::polys::factortools::dup_ext_norm;
+
+    fn theta() -> Real {
+        // the real root of x**5 - x - 1
+        let f: Vec<Rat> = [1, 0, 0, 0, -1, -1].iter().map(|c| Rat::from(Int::from(*c))).collect();
+        real_roots_of(&f).unwrap()[0].clone()
+    }
+
+    #[test]
+    fn a_root_over_the_field_of_the_point() {
+        // the resultant of the minimal polynomials has the degree of the field squared: the sample point took minutes
+        let gens: Vec<Basic> = vec![Symbol::new("x", &[]).0, Symbol::new("y", &[]).0];
+        let (x, y) = (&gens[0], &gens[1]);
+        let int = |n: i64| Basic::int(n);
+        let power = |b: &Basic, n: i64| pow(b, &int(n)).unwrap();
+        let minus = |b: &Basic| mul(&[int(-1), b.clone()]).unwrap();
+        let sum = |parts: &[Basic]| add(parts).unwrap();
+        let of_theta: Basic = sum(&[power(x, 5), minus(x), int(-1)]);
+        let point: SamplePoint = SamplePoint::origin().extend(&theta()).unwrap();
+        let cases: Vec<(Basic, usize)> = vec![
+            (
+                sum(&[power(y, 4), minus(&mul(&[x.clone(), y.clone()]).unwrap()), int(-1)]),
+                20,
+            ),
+            (sum(&[power(y, 2), minus(x), int(-1)]), 10),
+            (
+                mul(&[sum(&[power(y, 2), int(-2)]), sum(&[y.clone(), minus(x)])]).unwrap(),
+                10,
+            ),
+        ];
+        for (f, degree) in cases {
+            let roots: Vec<Real> = point.real_roots(&f, &gens).unwrap().unwrap();
+            assert!(!roots.is_empty());
+            for r in &roots {
+                let extended: SamplePoint = point.extend(r).unwrap();
+                assert_eq!(extended.sign(&f, &gens).unwrap(), 0);
+                assert_eq!(extended.sign(&of_theta, &gens).unwrap(), 0);
+                // (theta itself is in the field)
+                assert_eq!(extended.degree(), if r.degree() == 5 { 5 } else { degree });
+            }
+        }
+    }
+
+    #[test]
+    fn the_norm_of_a_monic_polynomial() {
+        // against the resultant
+        let k: AlgebraicField = field_of(&theta()).unwrap();
+        let alpha: AlgebraicElement = vec![Rat::ONE, Rat::ZERO];
+        let polynomials: Vec<Vec<AlgebraicElement>> = vec![
+            vec![k.one(), alpha.clone(), k.from_int(-3)],
+            vec![k.one(), k.mul(&alpha, &alpha)],
+            vec![k.one(), k.zero(), alpha.clone(), k.one()],
+        ];
+        for g in &polynomials {
+            assert_eq!(norm_of_monic(g, &k), dup_ext_norm(g, &k));
+        }
     }
 }

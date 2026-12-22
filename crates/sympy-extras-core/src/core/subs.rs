@@ -120,8 +120,12 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         if condition == crate::core::logic::false_() {
             return Ok(crate::sets::sets::empty_set());
         }
-        let args: Vec<Basic> = vec![subs_node_rec(sym, old, new)?, condition, subs_node_rec(base, old, new)?];
-        return rebuild_evaluated(e, args);
+        return crate::sets::conditionset::at_values(
+            e,
+            subs_node_rec(sym, old, new)?,
+            condition,
+            subs_node_rec(base, old, new)?,
+        );
     }
     if is_lattice(e) {
         return decided_first(e, &|a: &Basic| subs_node_rec(a, old, new));

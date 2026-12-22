@@ -743,7 +743,17 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
         }
         if interval_like {
             let (a, b, lo, ro) = interval_parts(values);
-            return Ok(Some(vec![(interval(&exp(&a)?, &exp(&b)?, lo, ro)?, true_())]));
+            // (an end sqrt(a) is a real number for some values of the parameter only)
+            let real: Vec<Basic> = [&a, &b]
+                .into_iter()
+                .filter(|end| !yes(end, Predicate::infinite))
+                .map(|end| real_value(end, ctx))
+                .collect::<PolyResult<_>>()?;
+            let real: Basic = crate::core::logic::and_(&real);
+            if is_false(&real) {
+                return Ok(Some(vec![]));
+            }
+            return Ok(Some(vec![(interval(&exp(&a)?, &exp(&b)?, lo, ro)?, real)]));
         }
         return Ok(None);
     }
@@ -785,43 +795,120 @@ fn kernel_preimage(reduction: &Reduction, values: &Basic, ctx: &Context) -> Poly
         return Ok(Some(conditioned));
     }
     if interval_like {
-        let (mut start, end, mut left_open, right_open) = interval_parts(values);
-        let below: Option<bool> = ctx.truth(&rl::gt(&start, &lower)?)?;
-        if below.is_none() && start != lower {
-            return Ok(None);
-        }
-        if below != Some(true) {
-            let open_at_bound: bool = start == lower && left_open;
-            start = lower.clone();
-            left_open = strict || open_at_bound;
-        }
-        if ctx.truth(&rl::gt(&end, &lower)?)? == Some(false)
-            || (strict && ctx.truth(&rl::ge(&end, &lower)?)? == Some(false))
-        {
-            return Ok(Some(vec![]));
-        }
-        let oo: Basic = Basic::oo();
-        if end != oo && ctx.truth(&rl::gt(&end, &lower)?)?.is_none() {
-            return Ok(None);
-        }
-        if end == lower && (strict || right_open) {
-            return Ok(Some(vec![]));
-        }
-        let image_end: Basic = if end == oo { oo.clone() } else { inverse(&end)? };
-        if family == Family::Exp {
-            let zero: bool = start == Basic::zero();
-            let image_start: Basic = if zero { Basic::negative_oo() } else { inverse(&start)? };
-            return Ok(Some(vec![(
-                interval(&image_start, &image_end, zero || left_open, right_open)?,
-                true_(),
-            )]));
-        }
-        return Ok(Some(vec![(
-            interval(&inverse(&start)?, &image_end, left_open, right_open)?,
-            true_(),
-        )]));
+        return Ok(Some(cut_preimage(values, &inverse, strict, ctx)?));
     }
     Ok(None)
+}
+
+/// The lower end of the values of the argument under a condition on the
+/// parameters.
+struct LowerEnd {
+    condition: Basic,
+    end: Basic,
+    open: bool,
+}
+
+/// The inverse image of an interval under an increasing function onto the
+/// positive numbers (`strict`: the exponential) or onto the nonnegative
+/// ones (a root): the interval is cut at 0, by cases on the parameters where
+/// the signs of its ends are not decided. `exp(x) > a` is `x > log(a)` for
+/// `a > 0` and holds everywhere for `a <= 0`, `sqrt(x) > a` is `x > a**2`
+/// for `a >= 0` and `x >= 0` for `a < 0` (these were left unsolved)
+/// (`_cut_preimage`).
+fn cut_preimage(
+    values: &Basic,
+    inverse: &dyn Fn(&Basic) -> R,
+    strict: bool,
+    ctx: &Context,
+) -> PolyResult<Vec<Conditioned>> {
+    use crate::core::relational as rl;
+    let (start, end, values_left_open, right_open) = interval_parts(values);
+    let zero: Basic = Basic::zero();
+    // the lower end: the one of the values where it is in the range, the end of the range otherwise
+    let mut lowers: Vec<LowerEnd> = Vec::new();
+    let bottom: Basic = if strict { Basic::negative_oo() } else { zero.clone() };
+    let at_bottom = |condition: Basic, open: bool| LowerEnd {
+        condition,
+        end: bottom.clone(),
+        open,
+    };
+    if start == zero {
+        lowers.push(at_bottom(true_(), strict || values_left_open));
+    } else if yes(&start, Predicate::infinite) {
+        lowers.push(at_bottom(true_(), strict));
+    } else {
+        let inside: Option<bool> = if yes(&start, Predicate::real) {
+            ctx.truth(&rl::gt(&start, &zero)?)?
+        } else {
+            None
+        };
+        match inside {
+            None => {
+                let within: Basic = sign_condition(&start, strict, ctx)?;
+                let decided: Option<bool> = ctx.truth(&within)?;
+                if decided != Some(false) {
+                    lowers.push(LowerEnd {
+                        condition: if decided == Some(true) { true_() } else { within },
+                        end: inverse(&start)?,
+                        open: values_left_open,
+                    });
+                }
+                if decided != Some(true) {
+                    lowers.push(at_bottom(complementary_sign(&start, strict, ctx)?, strict));
+                }
+            }
+            Some(true) => lowers.push(LowerEnd {
+                condition: true_(),
+                end: inverse(&start)?,
+                open: values_left_open,
+            }),
+            Some(false) => lowers.push(at_bottom(true_(), strict)),
+        }
+    }
+    // the upper end: nothing where it is below the range
+    let mut reached: Basic = true_();
+    let unbounded: bool = yes(&end, Predicate::infinite);
+    if !unbounded {
+        let strictly: bool = strict || right_open;
+        reached = if yes(&end, Predicate::real) {
+            if strictly {
+                rl::gt(&end, &zero)?
+            } else {
+                rl::ge(&end, &zero)?
+            }
+        } else {
+            sign_condition(&end, strictly, ctx)?
+        };
+        match ctx.truth(&reached)? {
+            Some(false) => return Ok(Vec::new()),
+            Some(true) => reached = true_(),
+            None => {}
+        }
+    }
+    let top: Basic = if unbounded { end } else { inverse(&end)? };
+    let mut found: Vec<Conditioned> = Vec::new();
+    for low in lowers {
+        let both: Basic = crate::core::logic::and_(&[low.condition, reached.clone()]);
+        if !is_false(&both) {
+            found.push((interval(&low.end, &top, low.open, right_open)?, both));
+        }
+    }
+    Ok(found)
+}
+
+/// `v <= 0` (`v < 0` when not `strict`), where [`sign_condition`] is `v >
+/// 0` (`v >= 0`): the values at which the number `v` is real and that fails
+/// (`_complementary_sign`).
+fn complementary_sign(v: &Basic, strict: bool, ctx: &Context) -> R {
+    let opposite: Basic = sign_condition(&neg(v)?, !strict, ctx)?;
+    map_atoms(&opposite, &mut |a| {
+        let (op, l, r) = rel_parts(a);
+        if is_inequality(op) && r == Basic::zero() && crate::core::printing::could_extract_minus_sign(&l) {
+            relation(flipped(op), &neg(&l)?, &r)
+        } else {
+            Ok(a.clone())
+        }
+    })
 }
 
 /// The condition under which a value of a kernel is a real number:
@@ -1139,6 +1226,9 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
         if !matches!(end.head(), Head::Infinity) {
             conditions.push(if ro { rl::lt(u, &end)? } else { rl::le(u, &end)? });
         }
+        if conditions.is_empty() {
+            return where_real(u, x, ctx);
+        }
         return solve_real(&crate::core::logic::and_(&conditions), x, ctx);
     }
     if matches!(values.head(), Head::ImageSet) {
@@ -1157,6 +1247,30 @@ fn argument_preimage(u: &Basic, x: &Basic, values: &Basic, ctx: &Context) -> Pol
         return parametric_union(&inner, &k);
     }
     Ok(None)
+}
+
+/// The real `x` at which the argument of a kernel is a real number (`[0,
+/// oo)` for `sqrt(x)`: `exp(sqrt(x)) > -1` was the whole real line)
+/// (`_where_real`).
+fn where_real(u: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational as rl;
+    let mut real: HashMap<Basic, Basic> = HashMap::new();
+    if !yes(x, Predicate::real) {
+        real.insert(x.clone(), dummy(&symbol_name(x), &[(Predicate::real, true)]));
+    }
+    if yes(&xreplace(u, &real)?, Predicate::real) {
+        return Ok(Some(crate::sets::sets::reals()));
+    }
+    let zero: Basic = Basic::zero();
+    let relations: [Basic; 2] = [rl::ge(u, &zero)?, rl::lt(u, &zero)?];
+    let mut parts: Vec<Option<Basic>> = Vec::new();
+    for relation in &relations {
+        parts.push(solve_real(relation, x, ctx)?);
+    }
+    let Some(found) = parts.into_iter().collect::<Option<Vec<Basic>>>() else {
+        return Ok(None);
+    };
+    Ok(Some(union(&found)?))
 }
 
 /// A condition on `k` for `e` to be real (`_real_condition`).
@@ -2066,15 +2180,12 @@ fn parametric_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResul
 /// satisfies `q'(x) < 0`, or none `q'(x) > 0`, which the cylindrical
 /// decomposition decides) and `c` a real expression in the parameters: the
 /// half-line from the one real root of `q(x) + c`, on the side which the
-/// direction of `q` tells. The root of a binomial `k*x**n + c` is the real
-/// `n`-th root of `t = -c/k`, written by cases on its sign as the roots of
-/// the equation are (`t**(1/n)` under `t >= 0`, `-(-t)**(1/n)` under `t <
-/// 0`: the principal root of a negative number is not real); that of
-/// another polynomial is an [`Head::IndexedRoot`], its only real root, for
-/// every value of the parameters. `None` for another formula. (These were
-/// left unsolved: `ConditionSet(x, r - x**3 < 0, Reals)` for `x**3 - r >
-/// 0`.) (`_monotone_inequality`)
-fn monotone_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+/// direction of `q` tells. The root is an [`Head::IndexedRoot`], its only
+/// real root, for every value of the parameters (a binomial is solved in
+/// radicals before, by [`binomial_inequality`]). `None` for another
+/// formula. (These were left unsolved: `ConditionSet(x, r - x**3 - x < 0,
+/// Reals)` for `x**3 + x - r > 0`.) (`_monotone_inequality`)
+fn monotone_inequality(formula: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
     use crate::core::relational::{gt, lt};
     let Some(rel) = rel_op(formula).filter(|op| is_inequality(*op)) else {
         return Ok(None);
@@ -2112,33 +2223,210 @@ fn monotone_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<
     } else {
         return Ok(None);
     };
-    if let [(_, k)] = powers.as_slice() {
-        let t: Basic = cancel(&div(&neg(&constant)?, k)?)?;
-        let exponent: Basic = Basic::rational(Int::ONE, Int::from(degree))?;
-        let mut cases: Vec<(Basic, Basic)> = Vec::new();
-        for where_ in sign_parts(RelOp::Ge, &t)? {
-            cases.push((where_, pow(&t, &exponent)?));
+    let root: Basic = crate::polys::cad::indexedroot::indexed_root(&polynomial_expr(&cs, x)?, x, 0)?;
+    Ok(Some(half_line(op, &root)?))
+}
+
+/// The real solutions of an inequality `k*x**n + c op 0` with `n >= 3` and
+/// real expressions `k` and `c` in the parameters, by cases on the sign of
+/// `k` and of `t = -c/k`, with which `x**n` is compared. For an odd `n` they
+/// are the half-line from the real `n`-th root of `t`, written as the roots
+/// of the equation are (`t**(1/n)` under `t >= 0`, `-(-t)**(1/n)` under `t <
+/// 0`: the principal root of a negative number is not real); for an even `n`
+/// the interval between `-t**(1/n)` and `t**(1/n)`, or the two half-lines
+/// outside it, where `t > 0`, the point 0 or the line without it at `t = 0`,
+/// and nothing or the real line where `t < 0`. Where `k = 0` they are the
+/// real line under `c op 0`. `None` for another formula. (`x**4 - r > 0` and
+/// `r*x**3 - 1 > 0` were left unsolved: `ConditionSet(x, r*x**3 - 1 > 0,
+/// Reals)`.) (`_binomial_inequality`)
+fn binomial_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let Some(rel) = rel_op(formula).filter(|op| is_inequality(*op)) else {
+        return Ok(None);
+    };
+    let (_, l, r) = rel_parts(formula);
+    let Some(cs) = coefficients(&sub(&l, &r)?, x)? else {
+        return Ok(None);
+    };
+    let degree: i64 = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    if degree < 3 || cs.iter().any(|(d, _)| *d != 0 && *d != degree) {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let k: Basic = coefficient_at(&cs, degree).unwrap_or(&zero).clone();
+    let c: Basic = coefficient_at(&cs, 0).unwrap_or(&zero).clone();
+    let leading_is_number: bool = k.free_symbols().is_empty();
+    if (leading_is_number && c.free_symbols().is_empty()) || !yes(&k, Predicate::real) || !yes(&c, Predicate::real) {
+        return Ok(None);
+    }
+    let t: Basic = cancel(&div(&neg(&c)?, &k)?)?;
+    let exponent: Basic = Basic::rational(Int::ONE, Int::from(degree))?;
+    let (below, above) = (Basic::negative_oo(), Basic::oo());
+    let by_signs = || -> PolyResult<Vec<Piece>> {
+        let mut pieces: Vec<Piece> = Vec::new();
+        for positive in [true, false] {
+            // (k*x**n + c op 0 is x**n op t, with the inequality turned for k < 0)
+            let op: RelOp = if positive { rel } else { flipped(rel) };
+            // the sign of t under that of k
+            let sign: Basic = if leading_is_number {
+                t.clone()
+            } else {
+                expand(&if positive { neg(&c)? } else { c.clone() })?
+            };
+            for lead in sign_parts(if positive { RelOp::Gt } else { RelOp::Lt }, &k)? {
+                let mut found: Vec<(RelOp, Basic)> = Vec::new();
+                if degree % 2 == 1 {
+                    found.push((RelOp::Ge, half_line(op, &pow(&t, &exponent)?)?));
+                    found.push((RelOp::Lt, half_line(op, &neg(&pow(&neg(&t)?, &exponent)?)?)?));
+                } else {
+                    let root: Basic = pow(&t, &exponent)?;
+                    let other: Basic = neg(&root)?;
+                    if matches!(op, RelOp::Lt | RelOp::Le) {
+                        let open: bool = op == RelOp::Lt;
+                        found.push((RelOp::Gt, interval(&other, &root, open, open)?));
+                        if op == RelOp::Le {
+                            found.push((RelOp::Eq, finite_set(std::slice::from_ref(&zero))));
+                        }
+                    } else {
+                        let open: bool = op == RelOp::Gt;
+                        let outside: Basic = union(&[
+                            interval(&below, &other, true, open)?,
+                            interval(&root, &above, open, true)?,
+                        ])?;
+                        found.push((RelOp::Gt, outside));
+                        if open {
+                            let but_zero: Basic = union(&[
+                                interval(&below, &zero, true, true)?,
+                                interval(&zero, &above, true, true)?,
+                            ])?;
+                            found.push((RelOp::Eq, but_zero));
+                        }
+                        found.push((if open { RelOp::Lt } else { RelOp::Le }, crate::sets::sets::reals()));
+                    }
+                }
+                for (side, members) in found {
+                    for where_ in sign_parts(side, &sign)? {
+                        for condition in both(&lead, &where_)? {
+                            pieces.push((condition, members.clone()));
+                        }
+                    }
+                }
+            }
         }
-        for where_ in sign_parts(RelOp::Lt, &t)? {
-            cases.push((where_, neg(&pow(&neg(&t)?, &exponent)?)?));
+        Ok(pieces)
+    };
+    let mut pieces: Vec<Piece> = match by_signs() {
+        Ok(pieces) => pieces,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let at_zero: Vec<ZeroCase> = if leading_is_number {
+        Vec::new()
+    } else {
+        match at_zeros(&k, std::slice::from_ref(&c))? {
+            Some(cases) => cases,
+            None => return Ok(None),
         }
-        let mut found: Vec<Basic> = Vec::new();
-        for (condition, root) in cases {
+    };
+    for case in at_zero {
+        for holds in sign_parts(rel, &case.there[0])? {
+            for condition in both(&case.condition, &holds)? {
+                pieces.push((condition, crate::sets::sets::reals()));
+            }
+        }
+    }
+    Ok(Some(decided_pieces(merged_pieces(pieces)?, x, ctx)?))
+}
+
+/// The union of sets under conditions on the parameters, without those
+/// whose condition fails and with those whose condition holds for every
+/// value of the parameters under no condition (`_decided_pieces`).
+fn decided_pieces(pieces: Vec<Piece>, x: &Basic, ctx: &Context) -> R {
+    let mut found: Vec<Basic> = Vec::new();
+    for (whole, members) in pieces {
+        for condition in alternatives(&whole) {
             let truth: Option<bool> = ctx.truth(&condition)?;
-            if truth == Some(false) {
+            if truth == Some(false) || matches!(members.head(), Head::EmptySet) {
                 continue;
             }
-            let members: Basic = half_line(op, &root)?;
             found.push(if truth == Some(true) {
-                members
+                members.clone()
             } else {
                 crate::sets::conditionset::condition_set(x, &condition, &members)?
             });
         }
-        return Ok(Some(if found.is_empty() { empty_set() } else { union(&found)? }));
     }
-    let root: Basic = crate::polys::cad::indexedroot::indexed_root(&polynomial_expr(&cs, x)?, x, 0)?;
-    Ok(Some(half_line(op, &root)?))
+    if found.is_empty() {
+        return Ok(empty_set());
+    }
+    union(&found)
+}
+
+/// The part of the time limit which the cylindrical decomposition of an
+/// inequality with parameters may take (`DECOMPOSITION_SHARE`).
+pub const DECOMPOSITION_SHARE: f64 = 3.0;
+
+/// The real solutions of an inequality of degree at least 3 in `x` whose
+/// coefficients are polynomials with rational coefficients in real
+/// parameters, by the cases of the cylindrical decomposition with the
+/// parameters first ([`crate::polys::cad::cylindrical::cylindrical_cases`],
+/// as `cases=True` writes them): the roots are indexed real roots, whose
+/// number is constant in each case (one or three for `x**3 - x - r`, by the
+/// side of `2*sqrt(3)/9` on which `Abs(r)` is), and the values of the
+/// parameter at which two roots meet are cases of their own. `None` for
+/// another formula, or where the decomposition takes more than a part of the
+/// time limit. (`x**3 - x - r > 0` was left unsolved: `ConditionSet(x, r -
+/// x**3 + x < 0, Reals)`.) (`_decomposed_inequality`)
+fn decomposed_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    let Some(rel) = rel_op(formula).filter(|op| is_inequality(*op)) else {
+        return Ok(None);
+    };
+    let (_, l, r) = rel_parts(formula);
+    let difference: Basic = sub(&l, &r)?;
+    let Some(cs) = coefficients(&difference, x)? else {
+        return Ok(None);
+    };
+    if cs.iter().map(|(d, _)| *d).max().unwrap_or(0) < 3 {
+        return Ok(None);
+    }
+    let mut free = difference.free_symbols();
+    free.remove(x);
+    let parameters: Vec<Basic> = sorted_by_name(&free);
+    if parameters.is_empty() || parameters.iter().any(|p| !yes(p, Predicate::real)) {
+        return Ok(None);
+    }
+    for (_, c) in &cs {
+        let numbers: Vec<Basic> = if !c.free_symbols().is_empty() && is_polynomial_in_all(c, &parameters) {
+            crate::polys::polytools::Poly::new(c, &parameters)?.coeffs()?
+        } else {
+            vec![c.clone()]
+        };
+        if numbers.iter().any(|number| !number.is_rational_class()) {
+            return Ok(None);
+        }
+    }
+    let inequality: Basic = relation(rel, &polynomial_expr(&cs, x)?, &Basic::zero())?;
+    let limit: Option<f64> = crate::settings::settings().timeout.map(|t| t / DECOMPOSITION_SHARE);
+    let cases = crate::timeout::attempt_within(limit, || {
+        crate::polys::cad::cylindrical::cylindrical_cases(&inequality, &parameters, std::slice::from_ref(x), None, true)
+    })?;
+    match cases {
+        None => Ok(None),
+        Some(cases) => Ok(Some(decided_pieces(cases, x, ctx)?)),
+    }
+}
+
+/// The real solutions of a polynomial inequality of degree at least 3 with
+/// parameters: a binomial in radicals, a monotone polynomial by its one real
+/// root, another one by the cases of the cylindrical decomposition
+/// (`_higher_inequality`).
+fn higher_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    if let Some(found) = binomial_inequality(formula, x, ctx)? {
+        return Ok(Some(found));
+    }
+    if let Some(found) = monotone_inequality(formula, x)? {
+        return Ok(Some(found));
+    }
+    decomposed_inequality(formula, x, ctx)
 }
 
 fn cad_solution(formula: &Basic, x: &Basic) -> R {
@@ -2177,8 +2465,8 @@ fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Ba
         if let Some(parametric) = parametric_inequality(formula, x, ctx)? {
             return Ok(Some(parametric));
         }
-        if let Some(monotone) = monotone_inequality(formula, x, ctx)? {
-            return Ok(Some(monotone));
+        if let Some(higher) = higher_inequality(formula, x, ctx)? {
+            return Ok(Some(higher));
         }
         if let Some(solver) = ctx.solver {
             return solver(formula, x);
@@ -2360,16 +2648,114 @@ pub fn solve_transcendental(
     decide: Option<Decider>,
     lambert: bool,
 ) -> PolyResult<Option<Basic>> {
-    solve_transcendental_inner(
-        formula,
-        x,
-        &Context {
-            solver,
-            decide,
-            depth: 0,
-            lambert,
-        },
-    )
+    let ctx = Context {
+        solver,
+        decide,
+        depth: 0,
+        lambert,
+    };
+    if let Some(found) = with_real_sides(formula, x, &ctx)? {
+        return Ok(Some(found));
+    }
+    solve_transcendental_inner(formula, x, &ctx)
+}
+
+/// The real solutions of inequalities between an expression in `x` and one
+/// in real parameters which is a real number for some of their values only
+/// (`sqrt(x) > log(a)`, `log(x) < log(a)`): no `x` solves them where it is
+/// not real, and where it is it stands for any real number, for which the
+/// inequality is solved by cases. The cases are written on the parameters
+/// (`log(a) >= 0` is `a >= 1`). `None` for another formula: a conjunction of
+/// relations has to hold altogether, a disjunction holds beside a side which
+/// is not real. An inequality with the unknown and such an expression on one
+/// side (`log(x) - log(a) < 0`, which holds at `x = -1`, `a = -2`) is
+/// another one (`_with_real_sides`).
+fn with_real_sides(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    // the sides and the real numbers which stand for them
+    let mut stand_ins: Vec<(Basic, Basic)> = Vec::new();
+    let mut replaced: Vec<Basic> = Vec::new();
+    for part in conjuncts_of(formula) {
+        if rel_op(&part).is_none() {
+            return Ok(None);
+        }
+        let (op, l, r) = rel_parts(&part);
+        let mut sides: [Basic; 2] = [l, r];
+        if is_inequality(op) && sides[0].has(x) != sides[1].has(x) {
+            let index: usize = usize::from(sides[0].has(x));
+            let side: Basic = sides[index].clone();
+            let symbols = side.free_symbols();
+            if !symbols.is_empty()
+                && is(&side, Predicate::real).is_none()
+                && !yes(&side, Predicate::infinite)
+                && symbols.iter().all(|s| yes(s, Predicate::real))
+            {
+                sides[index] = match stand_ins.iter().find(|(e, _)| *e == side) {
+                    Some((_, symbol)) => symbol.clone(),
+                    None => {
+                        let symbol: Basic = dummy("side", &[(Predicate::real, true)]);
+                        stand_ins.push((side, symbol.clone()));
+                        symbol
+                    }
+                };
+            }
+        }
+        replaced.push(relation(op, &sides[0], &sides[1])?);
+    }
+    if stand_ins.is_empty() {
+        return Ok(None);
+    }
+    let Some(solved) = solve_transcendental_inner(&crate::core::logic::and_(&replaced), x, ctx)? else {
+        return Ok(None);
+    };
+    let back: HashMap<Basic, Basic> = stand_ins
+        .iter()
+        .map(|(side, symbol)| (symbol.clone(), side.clone()))
+        .collect();
+    let real: Vec<Basic> = stand_ins
+        .iter()
+        .map(|(side, _)| super::solvers::sign_statement(side, super::solvers::SignOp::Real))
+        .collect::<PolyResult<_>>()?;
+    let real: Basic = crate::core::logic::and_(&real);
+    let written_back = || -> PolyResult<Option<Vec<Piece>>> {
+        let mut pieces: Vec<Piece> = Vec::new();
+        for member in union_members(&solved) {
+            let mut members: Basic = member;
+            let mut condition: Basic = real.clone();
+            if is_condition_set(members.head()) && members.args()[0] == *x {
+                let on_parameters: Basic = members.args()[1].clone();
+                if on_parameters.free_symbols().contains(x) {
+                    return Ok(None);
+                }
+                condition = crate::core::logic::and_(&[real.clone(), xreplace(&on_parameters, &back)?]);
+                members = members.args()[2].clone();
+            }
+            if has_head(&members, is_condition_set) {
+                return Ok(None);
+            }
+            members = xreplace(&members, &back)?;
+            for c in alternatives(&parameter_condition(&condition)?) {
+                if !is_false(&c) {
+                    pieces.push((c, members.clone()));
+                }
+            }
+        }
+        Ok(Some(pieces))
+    };
+    match written_back() {
+        Ok(Some(pieces)) => Ok(Some(assembled(merged_pieces(pieces)?, x, ctx)?)),
+        // (an inequality of a number which is not real)
+        Ok(None) | Err(PolyError::Type(_)) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The members of a union, the set itself otherwise.
+fn union_members(s: &Basic) -> Vec<Basic> {
+    if matches!(s.head(), Head::Union) {
+        s.args().to_vec()
+    } else {
+        vec![s.clone()]
+    }
 }
 
 /// A formula rational in `x` with rational coefficients as a polynomial
@@ -2403,7 +2789,7 @@ fn solve_transcendental_inner(formula: &Basic, x: &Basic, ctx: &Context) -> Poly
         found = parametric_inequality(formula, x, ctx)?;
     }
     if found.is_none() {
-        found = monotone_inequality(formula, x, ctx)?;
+        found = higher_inequality(formula, x, ctx)?;
     }
     if found.is_none() {
         found = solve_reduced(formula, x, ctx)?;
@@ -2456,7 +2842,88 @@ fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option
     let Some(conditioned) = kernel_preimage(&reduction, &values, ctx)? else {
         return Ok(None);
     };
+    if conditioned.iter().any(|(_, condition)| !is_true(condition))
+        && atoms(&reduction.formula).iter().any(|a| rel_op(a) != Some(RelOp::Eq))
+    {
+        return pulled_back_by_cases(&reduction.argument, x, conditioned, ctx);
+    }
     pulled_back(&reduction.argument, x, conditioned, ctx)
+}
+
+/// [`pulled_back`] for the solutions of an inequality by cases on the
+/// parameters: the conditions are written on the parameters (`a <= 0` for
+/// `a*exp(-1) <= 0`), the cases with one set are joined, and an end which is
+/// a real number under its condition (`log(a)` under `a > 0`) is one while
+/// the argument is inverted: `-2*x > log(a)` was left unsolved
+/// (`_pulled_back_by_cases`).
+fn pulled_back_by_cases(
+    u: &Basic,
+    x: &Basic,
+    conditioned: Vec<Conditioned>,
+    ctx: &Context,
+) -> PolyResult<Option<Basic>> {
+    // the ends and the real numbers which stand for them
+    let mut stand_ins: Vec<(Basic, Basic)> = Vec::new();
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    let mut pieces: Vec<Piece> = Vec::new();
+    for (members, condition) in conditioned {
+        let mut members: Basic = members;
+        if matches!(members.head(), Head::Interval | Head::Reals) {
+            let (start, end, left_open, right_open) = interval_parts(&members);
+            let mut ends: [Basic; 2] = [start, end];
+            for end in ends.iter_mut() {
+                if yes(end, Predicate::infinite) || yes(end, Predicate::real) || !real_under(end, &condition)? {
+                    continue;
+                }
+                let symbol: Basic = match stand_ins.iter().find(|(e, _)| e == end) {
+                    Some((_, symbol)) => symbol.clone(),
+                    None => {
+                        let symbol: Basic = dummy("end", &[(Predicate::real, true)]);
+                        back.insert(symbol.clone(), end.clone());
+                        stand_ins.push((end.clone(), symbol.clone()));
+                        symbol
+                    }
+                };
+                *end = symbol;
+            }
+            members = interval(&ends[0], &ends[1], left_open, right_open)?;
+        }
+        let mut pulled: Option<Basic> = pulled_back(u, x, vec![(members.clone(), true_())], ctx)?;
+        if pulled.is_none() && back.is_empty() {
+            pulled = pulled_back(u, x, vec![(members, condition.clone())], ctx)?;
+        }
+        let Some(pulled) = pulled else { return Ok(None) };
+        for part in union_members(&pulled) {
+            let mut member: Basic = part;
+            let mut where_: Basic = condition.clone();
+            if is_condition_set(member.head()) && member.args()[0] == *x {
+                let on_parameters: Basic = member.args()[1].clone();
+                if on_parameters.free_symbols().contains(x) {
+                    return Ok(None);
+                }
+                where_ = crate::core::logic::and_(&[condition.clone(), xreplace(&on_parameters, &back)?]);
+                member = member.args()[2].clone();
+            }
+            member = xreplace(&member, &back)?;
+            if matches!(member.head(), Head::Interval) {
+                let (start, end, _, _) = interval_parts(&member);
+                if yes(&start, Predicate::infinite) && yes(&end, Predicate::infinite) {
+                    member = crate::sets::sets::reals();
+                }
+            }
+            let tidied: Basic = match parameter_condition(&where_) {
+                Ok(tidied) => tidied,
+                Err(PolyError::Type(_)) => where_,
+                Err(error) => return Err(error),
+            };
+            for c in alternatives(&tidied) {
+                if !is_false(&c) {
+                    pieces.push((c, member.clone()));
+                }
+            }
+        }
+    }
+    Ok(Some(assembled(merged_pieces(pieces)?, x, ctx)?))
 }
 
 /// Whether a node of the given kind occurs in `b` (`b.has(Class)`).
@@ -3427,6 +3894,25 @@ fn leaves(formula: &Basic, x: &Basic) -> PolyResult<Option<Vec<Leaf>>> {
     Ok(Some(found))
 }
 
+/// A product without its factors which are positive numbers and not
+/// rational (`a` for `a*exp(-1)`): it has the same sign
+/// (`_without_positive_factors`).
+fn without_positive_factors(e: &Basic) -> R {
+    if !e.is_mul() {
+        return Ok(e.clone());
+    }
+    let kept: Vec<Basic> = e
+        .args()
+        .iter()
+        .filter(|f| f.is_rational_class() || !(crate::core::assumptions::is_number(f) && yes(f, Predicate::positive)))
+        .cloned()
+        .collect();
+    if kept.len() == e.args().len() {
+        return Ok(e.clone());
+    }
+    crate::core::mul::mul(&kept)
+}
+
 /// A formula free of the unknown as a condition on the parameters which no
 /// value of them makes an error of the core: the inequalities by
 /// [`super::solvers::sign_statement`] (`_parameter_statement`).
@@ -3435,7 +3921,15 @@ pub(crate) fn parameter_statement(formula: &Basic) -> R {
     map_atoms(formula, &mut |a| {
         let (op, l, r) = rel_parts(a);
         if let Some(sign_op) = SignOp::of(op) {
-            return sign_statement(&sub(&l, &r)?, sign_op);
+            return sign_statement(&without_positive_factors(&sub(&l, &r)?)?, sign_op);
+        }
+        if op == RelOp::Eq
+            && l.is_function(Function::Log)
+            && crate::core::assumptions::is_number(&r)
+            && yes(&r, Predicate::real)
+        {
+            // (Eq(a, 1) for Eq(log(a), 0))
+            return crate::core::relational::eq(&l.args()[0], &exp(&r)?);
         }
         if matches!(op, RelOp::Eq | RelOp::Ne) {
             // (a principal root equal to a number, as the value of the parameter)
@@ -4017,16 +4511,50 @@ fn winning_end(
     };
     Ok(vec![
         EndCase {
-            condition: parameter_statement(&wins)?,
+            condition: order_statement(&wins)?,
             end: first.clone(),
             open: first_open,
         },
         EndCase {
-            condition: parameter_statement(&loses)?,
+            condition: order_statement(&loses)?,
             end: second.clone(),
             open: second_open,
         },
     ])
+}
+
+/// The order of two ends of intervals as a condition on the parameters
+/// ([`parameter_statement`]). The sign of a difference of two roots of real
+/// parameters, `(-b)**(1/3) - sqrt(2 - a)`, is written there on its real and
+/// imaginary parts, with `atan2(0, -b)`, which is no number at `b = 0`: the
+/// end `0` was lost there (`solve(x**3 + b <= 0, x, x**2 < 2 - a,
+/// domain=Reals)` was empty at `a = 1`, `b = 0`). The ends are real numbers
+/// where their sets are kept: such an order is the relation itself, beside
+/// the statements that the two ends are real numbers (`_order_statement`).
+fn order_statement(order: &Basic) -> R {
+    use super::solvers::{sign_statement, SignOp};
+    let written: Basic = parameter_statement(order)?;
+    if rel_op(order).is_none() || !on_parts(&written) {
+        return Ok(written);
+    }
+    let real: Basic = crate::core::logic::and_(&[
+        sign_statement(&order.args()[0], SignOp::Real)?,
+        sign_statement(&order.args()[1], SignOp::Real)?,
+    ]);
+    Ok(if on_parts(&real) {
+        written
+    } else {
+        crate::core::logic::and_(&[real, order.clone()])
+    })
+}
+
+/// Whether a condition is written on the real and imaginary parts of an
+/// expression (`_on_parts`).
+fn on_parts(condition: &Basic) -> bool {
+    condition
+        .preorder()
+        .iter()
+        .any(|n| is_function(n, &[Function::Re, Function::Im, Function::Arg, Function::Atan2]))
 }
 
 /// A set as sets under conditions on the parameters, with every
