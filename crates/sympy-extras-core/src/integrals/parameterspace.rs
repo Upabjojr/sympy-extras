@@ -28,12 +28,12 @@ use crate::error::{PolyError, PolyResult};
 use crate::numbers::{numer, Int, Rat};
 use crate::polys::polytools::{Poly, PolyOrExpr};
 
-use super::parameterline::singular_polynomials;
+use super::parameterline::{pole_pair_polynomials, singular_polynomials};
 
 type R = PolyResult<Basic>;
 
 /// The factors beyond which the space is not decomposed (`_MAX_FACTORS`).
-const MAX_FACTORS: usize = 8;
+const MAX_FACTORS: usize = 9;
 
 /// The cells of full dimension beyond which a case analysis is of no use
 /// (`_MAX_CELLS`).
@@ -41,6 +41,10 @@ const MAX_CELLS: usize = 120;
 
 /// The samples wanted in a region (`_SAMPLES`).
 const SAMPLES: usize = 5;
+
+/// The samples of a region on the curves inside it where the radicand at a
+/// complex pole is real (`_HIDDEN_SAMPLES`).
+const HIDDEN_SAMPLES: usize = 2;
 
 /// A state of a factor in a term of a condition: its sign, `0` for "not
 /// zero" and `None` for no relation (`_State`).
@@ -70,8 +74,10 @@ fn is_rational_number(e: &Basic) -> bool {
 
 /// A region of the space of the parameters: the cells of full dimension
 /// on which the factors have the `signs`, with the rational sample of each
-/// cell first among the `samples` (`cells` of them) and other points of
-/// the region after them (`Region`).
+/// cell first among the `samples` (`cells` of them, with those of the curves
+/// inside it at which a form of the value can fail,
+/// [`pole_pair_polynomials`]) and other points of the region after them
+/// (`Region`).
 #[derive(Clone, Debug)]
 pub struct Region {
     pub signs: Vec<i32>,
@@ -334,6 +340,25 @@ fn factors_of(u: &Basic, gens: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
     Ok(Some(out))
 }
 
+/// Whether `e` is a polynomial in `x` alone with no zero in the closed
+/// range, whose ends are numbers or infinite (`_outside`).
+fn outside(e: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<bool> {
+    let free: BTreeSet<Basic> = e.free_symbols();
+    if free.len() != 1 || !free.contains(x) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+        return Ok(false);
+    }
+    let Some(roots) = soft(crate::polys::complexrootof::real_roots(e, Some(x), true))? else {
+        return Ok(false);
+    };
+    for root in &roots {
+        let below: bool = *a != Basic::negative_oo() && rl::lt(root, a)? == true_();
+        if !below && !(*b != Basic::oo() && rl::gt(root, b)? == true_()) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// The expressions in the parameters whose zero sets are the walls, and
 /// the irreducible polynomials in `x` and the parameters whose zeros can be
 /// singularities of `f`; with `refine` the derivatives in `x` of the
@@ -369,7 +394,18 @@ fn cut_polynomials(
             }
         }
     }
-    let others: Vec<Basic> = others.into_iter().filter(|e| !critical.contains(e)).collect();
+    // (the zeros of a numerator outside the range cut nothing: the integrand
+    // is regular there, and a pole which meets them does not enter the range;
+    // the bug: t*sqrt((a + t)*(t + 1))/(b + t) over (1, 2) had the factors a
+    // and b of the meetings at t = 0, and the space was refused for their
+    // number)
+    let mut cutting: Vec<Basic> = Vec::new();
+    for e in others {
+        if !critical.contains(&e) && !outside(&e, x, a, b)? {
+            cutting.push(e);
+        }
+    }
+    let others: Vec<Basic> = cutting;
     let mut cuts: Vec<Basic> = Vec::new();
     for e in &exponents {
         // (an exponential of a polynomial: where its leading coefficient vanishes the convergence and the form of
@@ -724,8 +760,46 @@ pub fn parameter_space(
     if factors.is_empty() || factors.len() > MAX_FACTORS {
         return Ok(None);
     }
+    // the real part of the radicand at a pair of poles keeps its sign in a
+    // region, which has parts of different forms otherwise (the bug:
+    // 1/((t**2 + a)*sqrt(t + b)) over (1, oo) had no value for b**2 > -a > 0,
+    // where b > 0 or b < 0); and where the imaginary part vanishes too, on no
+    // wall, the real form of the one sign is not that of the other (the bug:
+    // 1/((t**2 - a*t + 1)*sqrt(t**2 + b)) over (0, 1) was 0 at a = 0, b =
+    // 1/4); and the cells on which the imaginary part vanishes have a sample,
+    // at which a value of the region must hold (`hidden`)
+    let mut hidden: Vec<Basic> = Vec::new();
+    for (imaginary, real) in pole_pair_polynomials(f, x, &gens)? {
+        for (e, is_real) in [(real, true), (imaginary, false)] {
+            for part in factors_of(&e, &gens)?.unwrap_or_default() {
+                let known: bool = factors.contains(&part) || (!is_real && hidden.contains(&part));
+                if !part.free_symbols().is_empty() && !known && !never_zero(&part)? {
+                    if is_real {
+                        factors.push(part);
+                    } else {
+                        hidden.push(part);
+                    }
+                }
+            }
+        }
+    }
+    hidden.retain(|part| !factors.contains(part));
+    let mut curved: bool = false;
+    for part in &hidden {
+        let mut linear: bool = false;
+        for p in gens.iter().filter(|p| part.has(p)) {
+            linear = linear || Poly::new(part, std::slice::from_ref(p))?.degree(0)? == 1;
+        }
+        curved = curved || !linear;
+    }
+    if curved {
+        // (a curve which may have no rational point: a wall)
+        factors.append(&mut hidden);
+    }
+    let mut cutting: Vec<Basic> = factors.clone();
+    cutting.extend(hidden.iter().cloned());
     let Some(cad) = soft(crate::polys::cad::lifting::cylindrical_algebraic_decomposition(
-        &factors, &gens, None,
+        &cutting, &gens, None,
     ))?
     else {
         return Ok(None);
@@ -734,9 +808,24 @@ pub fn parameter_space(
     let mut points: Vec<(Vec<i32>, Option<Sample>)> = Vec::new();
     let mut regions: Vec<Region> = Vec::new();
     let mut full: usize = 0;
+    let mut on_hidden: Vec<(Vec<i32>, Sample)> = Vec::new();
     let signed: Option<Vec<Signed>> = signed_relations(statements, &gens, &factors)?;
     for cell in cad.cells() {
-        let signs: Vec<i32> = cell.signs.lock().expect("unpoisoned signs").clone();
+        let mut signs: Vec<i32> = cell.signs.lock().expect("unpoisoned signs").clone();
+        signs.truncate(factors.len());
+        if !hidden.is_empty() && cell.dimension() < gens.len() && signs.iter().all(|sign| *sign != 0) {
+            // (a cell of a hidden polynomial, inside a region)
+            if cell.point.iter().all(|coordinate| coordinate.is_rational()) {
+                let mut at: Sample = Vec::new();
+                for (p, coordinate) in gens.iter().zip(cell.point.iter()) {
+                    at.push((p.clone(), Basic::from_rational(coordinate.rational_value()?)));
+                }
+                if holds(statements, &at)? == Some(true) {
+                    on_hidden.push((signs, at));
+                }
+            }
+            continue;
+        }
         if cell.dimension() < gens.len() {
             // a cell of a wall: within the assumptions unless the signs of
             // the factors refute a statement
@@ -793,7 +882,11 @@ pub fn parameter_space(
     }
     let mut counted: Vec<Region> = regions
         .into_iter()
-        .map(|region| {
+        .map(|mut region| {
+            let inside = on_hidden.iter().filter(|(signs, _)| *signs == region.signs);
+            region
+                .samples
+                .extend(inside.take(HIDDEN_SAMPLES).map(|(_, at)| at.clone()));
             let cells: usize = region.samples.len();
             Region {
                 signs: region.signs,

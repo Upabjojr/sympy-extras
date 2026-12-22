@@ -38,9 +38,12 @@ type OptCV = PolyResult<Option<ConditionalValue>>;
 /// (`_CELL_AGREEMENTS`).
 const CELL_AGREEMENTS: usize = 3;
 
-/// The walls of the space of the parameters on which the integral is
-/// computed (`_MAX_WALLS`).
-const MAX_WALLS: usize = 4;
+/// The walls between two regions with a value on which the integral is
+/// computed (as many as the factors of the space may be) (`_MAX_WALLS`).
+const MAX_WALLS: usize = 9;
+
+/// The walls beyond which the others are not computed (`_MAX_OUTER_WALLS`).
+const MAX_OUTER_WALLS: usize = 4;
 
 /// The isolated points of the space of the parameters which are computed
 /// (`_MAX_POINTS`).
@@ -60,7 +63,7 @@ fn time_scale() -> f64 {
 /// The errors after which the Python gives up (`BasePolynomialError`,
 /// `ValueError`, `TypeError`, `ZeroDivisionError`, `NotImplementedError`):
 /// a time limit and a gap of the port go on.
-fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+pub(super) fn soft<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
     match r {
         Ok(v) => Ok(Some(v)),
         Err(PolyError::TimeLimit(m)) => Err(PolyError::TimeLimit(m)),
@@ -150,7 +153,7 @@ fn real_value(e: &Basic) -> Option<(Real, Real)> {
     Some(parts(&value))
 }
 
-fn to_rat(x: &Real) -> Rat {
+pub(super) fn to_rat(x: &Real) -> Rat {
     crate::assumptions::ivarith::real_to_rat(x)
 }
 
@@ -170,7 +173,7 @@ fn size(q: &Rat) -> Rat {
 /// `expected` of the quadrature ([`super::agrees`]), `None` when that is not
 /// known; the time limit in force which expired inside the evaluation (whose
 /// errors are no value there) is an error here, not a verdict to keep.
-fn agrees(value: &Basic, expected: (f64, f64), values: &Values) -> PolyResult<Option<bool>> {
+pub(super) fn agrees(value: &Basic, expected: (f64, f64), values: &Values) -> PolyResult<Option<bool>> {
     #[cfg(test)]
     tests::interrupted(value, values)?;
     let verdict: Option<bool> = super::agrees(value, expected, values);
@@ -182,7 +185,7 @@ fn agrees(value: &Basic, expected: (f64, f64), values: &Values) -> PolyResult<Op
 
 /// [`quadrature_with`] whose value is known not to exist, the time not
 /// being up, when it is `None`.
-fn quadrature(
+pub(super) fn quadrature(
     g: &Basic,
     x: &Basic,
     a: &Basic,
@@ -534,6 +537,37 @@ impl ParameterCases {
                     if !points.contains(&r) {
                         points.push(r);
                     }
+                }
+            }
+        } else if v
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::Exp1 | Head::Function(Function::Exp)))
+        {
+            // a cut at an exponential of a number, where a zero is at an end:
+            // the zeros by the formulas, the end itself where they are equal
+            for polynomial in &self.line.polynomials {
+                let u: Basic = xr(polynomial, &[(self.q.clone(), v.clone())])?;
+                let Some(zeros) = formula_zeros(&[u], &self.x)? else {
+                    return Ok(None);
+                };
+                for zero in zeros {
+                    let imaginary: Basic = crate::functions::elementary::complexes::im(&zero)?;
+                    let real: bool =
+                        numeric_value(&imaginary, 60).is_some_and(|v| v == crate::core::evalf::Complex::ZERO);
+                    if !real {
+                        continue;
+                    }
+                    let mut point: Basic = zero.clone();
+                    for end in [&self.b, &self.a] {
+                        if !infinite(end) {
+                            let distance: Basic = crate::core::add::sub(&zero, end)?;
+                            if crate::polys::polytools::cancel(&distance, &[])? == Basic::zero() {
+                                point = end.clone();
+                            }
+                        }
+                    }
+                    points.push(point);
                 }
             }
         } else {
@@ -924,6 +958,55 @@ impl ParameterCases {
         crate::integrals::logarithmic::logarithm_times_rational(&self.f, &self.x, Some(&here))
     }
 
+    /// The integral of the integrand `g` with logarithms over simple poles in
+    /// the cell of the `sample`
+    /// ([`crate::integrals::dilogarithms::logarithm_over_poles`]); `None` for
+    /// a linear logarithm over linear factors, whose antiderivative in
+    /// polylogarithms gives one value for several cells (`_over_poles`).
+    fn over_poles(&self, g: &Basic, sample: &Values) -> OptR {
+        if !super::has_function(g, &[Function::Log])
+            || crate::integrals::logarithmic::logarithm_power_times_rational(g, &self.x)?.is_some()
+        {
+            return Ok(None);
+        }
+        crate::integrals::dilogarithms::logarithm_over_poles(g, &self.x, &self.a, &self.b, Some(sample))
+    }
+
+    /// The candidates of [`Self::over_poles`] and, with half powers and
+    /// `radical`, of the square root of a quadratic between the ends
+    /// ([`crate::integrals::quadraticradicals::quadratic_radical_integral`])
+    /// in the forms of the `sample`, offered to the cell.
+    fn offer_between_the_ends(
+        &mut self,
+        i: usize,
+        g: &Basic,
+        sample: &Values,
+        logarithm: bool,
+        radical: bool,
+    ) -> PolyResult<bool> {
+        if logarithm {
+            let found: Option<Basic> = self.timed.attempt(8.0, || self.over_poles(g, sample))?.flatten();
+            if let Some(found) = found {
+                if self.offer(i, &found)? {
+                    return Ok(true);
+                }
+            }
+        }
+        if radical && self.has_half_powers() {
+            use crate::integrals::quadraticradicals::quadratic_radical_integral;
+            let found: Option<Basic> = self
+                .timed
+                .attempt(8.0, || {
+                    quadratic_radical_integral(g, &self.x, &self.a, &self.b, Some(sample))
+                })?
+                .flatten();
+            if let Some(found) = found {
+                return self.offer(i, &found);
+            }
+        }
+        Ok(false)
+    }
+
     /// The candidates of the antiderivative `F` under the assumptions of a
     /// cell: its one-sided limits at the ends and at the singular points
     /// `inside` the range, with real logarithms and as it is
@@ -957,6 +1040,15 @@ impl ParameterCases {
             else {
                 continue;
             };
+            let moduli: Option<Basic> = match sample {
+                None => None,
+                Some(sample) => with_moduli(&total, sample)?,
+            };
+            if let Some(moduli) = moduli {
+                if self.offer(i, &moduli)? {
+                    return Ok(true);
+                }
+            }
             let candidate: Basic = match back {
                 Some((s, backward)) => xr(&total, &[(s.clone(), backward.clone())])?,
                 None => total,
@@ -1146,6 +1238,7 @@ impl ParameterCases {
             };
             let zeros: Option<Vec<Basic>> = match &sampled {
                 None => None,
+                Some(_) if expected == 0 => None,
                 Some(_) => {
                     let mut polynomials: Vec<Basic> = Vec::new();
                     for polynomial in &self.line.polynomials {
@@ -1155,12 +1248,29 @@ impl ParameterCases {
                 }
             };
             let quick: Option<Vec<(Basic, i32)>> = match &zeros {
+                // (no zero to place: those of t**4 + a, which have no formula
+                // here, are not asked for)
+                None if sampled.is_some() && expected == 0 => Some(Vec::new()),
                 None => None,
                 Some(zeros) => placed_inside(zeros, &here, &self.a, &self.b, expected)?,
             };
             if quick.is_some() && self.offer_limit_values(i, sampled, &within, quick.as_deref(), Some(&here), None)? {
                 return Ok(());
             }
+            // a logarithm of a rational function over simple poles, in real
+            // dilogarithms between the ends (the bug: log(t**2 + a)/(t + 2)
+            // over (0, 1) had no value for any a, after a minute)
+            let f: Basic = self.f.clone();
+            if self.offer_between_the_ends(i, &f, &here, true, false)? {
+                return Ok(());
+            }
+        }
+        // the square root of a quadratic between the ends, in the forms of the
+        // cell
+        let f: Basic = self.f.clone();
+        let at_sample: Values = vec![(self.p.clone(), sample.clone())];
+        if self.offer_between_the_ends(i, &f, &at_sample, false, true)? {
+            return Ok(());
         }
         if expected.is_some() && self.has_half_powers() && part == 0 && self.legendre_candidates(i, false)? {
             return Ok(());
@@ -1382,6 +1492,9 @@ impl ParameterCases {
     /// not checked: it is 0) (`_cut_candidates`); each offered to the cell.
     fn cut_candidates(&mut self, i: usize, cut: &Basic) -> PolyResult<()> {
         let g: Basic = self.at(&self.f, cut)?;
+        if !has_nan_or_zoo(&g) && self.offer_between_the_ends(i, &g, &Vec::new(), true, true)? {
+            return Ok(());
+        }
         let inside: Option<Vec<Basic>> = self.states[i].inside.get(cut).cloned();
         if let Some(inside) = inside {
             if !has_nan_or_zoo(&g) {
@@ -1805,6 +1918,7 @@ impl ParameterCases {
             self.unify_lengths(&intervals)?;
         }
         self.unify_signs(&intervals)?;
+        self.unify_moduli(&intervals)?;
         let mut groups: Vec<(Basic, Vec<usize>)> = Vec::new();
         for state in &self.states {
             let Some(value) = &state.value else {
@@ -1899,11 +2013,36 @@ impl ParameterCases {
                 if 5 * count > length {
                     break;
                 }
+                let here: Values = vec![(self.p.clone(), self.states[i].cell.samples[0].clone())];
+                if real_form(&current, &here)? && !real_form(&value, &here)? {
+                    // (real logarithms are not given up for an arctangent at
+                    // imaginary numbers)
+                    continue;
+                }
                 if self.agrees(i, &value)? {
                     self.states[i].value = Some(value);
                     break;
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// One value with `log(Abs(u))` for the cells whose real values differ by
+    /// the signs of the arguments of their logarithms: one case for `log(2 -
+    /// sqrt(a))` and `log(sqrt(a) - 2)` (`_unify_moduli`).
+    fn unify_moduli(&mut self, intervals: &[usize]) -> PolyResult<()> {
+        let mut cells: Vec<(usize, Basic)> = Vec::new();
+        for &i in intervals {
+            let Some(value) = self.states[i].value.clone() else {
+                continue;
+            };
+            if real_form(&value, &vec![(self.p.clone(), self.states[i].cell.samples[0].clone())])? {
+                cells.push((i, value));
+            }
+        }
+        for (i, value) in common_moduli(&cells)? {
+            self.states[i].value = Some(value);
         }
         Ok(())
     }
@@ -2299,7 +2438,7 @@ fn points_in_range(points: &[Basic], a: &Basic, b: &Basic) -> PolyResult<Option<
 }
 
 /// Whether `p` is known to be real, from its flags or the assumptions.
-fn known_real(p: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+pub(super) fn known_real(p: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
     if is(p, Predicate::extended_real) == Some(true) {
         return Ok(true);
     }
@@ -2801,12 +2940,83 @@ impl ParameterRegions {
         placed_inside(&found, values, &lower, &upper, expected)
     }
 
-    /// The candidates for the value in a region: the antiderivative in the
+    /// The candidates which are evaluated between the ends, in the forms of
+    /// the region: the logarithms over simple poles and the square root of a
+    /// quadratic (the bug: `t*sqrt((a + t)*(t + 1))/(b + t)` over `(1, 2)`
+    /// had no value in any region) (the first part of `_candidates`).
+    fn candidates_between_the_ends(&mut self, s: usize, values: &Values) -> PolyResult<bool> {
+        use crate::integrals::dilogarithms::logarithm_over_poles;
+        use crate::integrals::quadraticradicals::quadratic_radical_integral;
+        let Some((_, _, orientation)) = self.ends(values)? else {
+            return Ok(false);
+        };
+        // (the ends in their order in the region)
+        let (lower, upper) = if orientation > 0 {
+            (self.a.clone(), self.b.clone())
+        } else {
+            (self.b.clone(), self.a.clone())
+        };
+        if super::has_function(&self.f, &[Function::Log])
+            && crate::integrals::logarithmic::logarithm_power_times_rational(&self.f, &self.x)?.is_none()
+        {
+            let found: Option<Basic> = self
+                .timed
+                .attempt(4.0, || {
+                    logarithm_over_poles(&self.f, &self.x, &lower, &upper, Some(values))
+                })?
+                .flatten();
+            if let Some(found) = found {
+                if self.offer(s, &oriented(found, orientation)?)? {
+                    return Ok(true);
+                }
+            }
+        }
+        let half_powers: Vec<Basic> = self.f.atoms(Some(&|node| {
+            node.is_pow()
+                && node.has(&self.x)
+                && node.args()[1]
+                    .as_rational()
+                    .is_some_and(|q| crate::numbers::denom(q) == crate::numbers::Int::from(2))
+        }));
+        if half_powers.is_empty() || self.algebraic_antiderivative(&half_powers)? {
+            return Ok(false);
+        }
+        let found: Option<Basic> = self
+            .timed
+            .attempt(4.0, || {
+                quadratic_radical_integral(&self.f, &self.x, &lower, &upper, Some(values))
+            })?
+            .flatten();
+        match found {
+            Some(found) => self.offer(s, &oriented(found, orientation)?),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the integrand is a polynomial times one half-integer power of
+    /// a linear polynomial: its antiderivative is another, one formula for
+    /// every region (`2*(sqrt(b - a) - sqrt(-a))` for `1/sqrt(t - a)` over
+    /// `(0, b)`), where the forms of the single regions would be as many
+    /// cases (`_algebraic_antiderivative`).
+    fn algebraic_antiderivative(&self, half_powers: &[Basic]) -> PolyResult<bool> {
+        let [node] = half_powers else {
+            return Ok(false);
+        };
+        let slope: Basic = crate::core::function::diff(&node.args()[0], &[(self.x.clone(), 1)])?;
+        let rest: Basic = crate::core::mul::div(&self.f, node)?;
+        Ok(!slope.has(&self.x) && polynomial_in(&rest, std::slice::from_ref(&self.x)))
+    }
+
+    /// The candidates for the value in a region: those between the ends
+    /// ([`Self::candidates_between_the_ends`]); the antiderivative in the
     /// forms of the region between the ends and the singular points inside
     /// the range, with real logarithms and as it is; then the values of the
     /// other regions (`_candidates`), offered in turn.
     fn candidates(&mut self, s: usize) -> PolyResult<()> {
         let values: Values = self.values(&self.states[s].region.samples[0].clone());
+        if self.candidates_between_the_ends(s, &values)? {
+            return Ok(());
+        }
         let found: Option<Basic> = match self.timed.begin(4.0) {
             None => None,
             Some(budget) => crate::timeout::attempt_within(budget, || self.antiderivative(&values))?.flatten(),
@@ -2839,13 +3049,10 @@ impl ParameterRegions {
                         .attempt(8.0, || between(&form, &x, &bounds, &under, Some(&values)))?
                         .flatten();
                     if let Some(total) = total {
-                        let oriented: Basic = if orientation > 0 {
-                            total
-                        } else {
-                            crate::core::mul::neg(&total)?
-                        };
-                        if self.offer(s, &oriented)? {
-                            return Ok(());
+                        for candidate in with_moduli(&total, &values)?.into_iter().chain([total]) {
+                            if self.offer(s, &oriented(candidate, orientation)?)? {
+                                return Ok(());
+                            }
                         }
                     }
                 }
@@ -3200,6 +3407,19 @@ impl ParameterRegions {
     /// One value for the regions in which the value of another region holds
     /// as well, the value of the most regions first (`_unify`).
     fn unify(&mut self, states: &[usize]) -> PolyResult<()> {
+        let mut regions: Vec<(usize, Basic)> = Vec::new();
+        for &s in states {
+            let Some(value) = self.states[s].value.clone() else {
+                continue;
+            };
+            if real_form(&value, &self.values(&self.states[s].region.samples[0]))? {
+                regions.push((s, value));
+            }
+        }
+        // (real values which differ by the signs in their logarithms)
+        for (s, value) in common_moduli(&regions)? {
+            self.states[s].value = Some(value);
+        }
         let mut values: Vec<Basic> = Vec::new();
         for &s in states {
             if let Some(value) = &self.states[s].value {
@@ -3282,6 +3502,14 @@ impl ParameterRegions {
     /// condition `Ne(a*b**2, 1)` of `1/((t**2 + b**2)*(a*t**2 + 1))` over
     /// `(0, oo)` left out `a = 1/b**2`, where the integral is `pi/(4*b)` for
     /// `b > 0`, and no case said so).
+    ///
+    /// All the walls between two regions with a value are computed,
+    /// [`MAX_WALLS`] at most (the bug: with four walls in all, `t*sqrt((a +
+    /// t)*(t + 1))/(b + t)` over `(1, 2)` had no value on its fifth wall `a =
+    /// b`): those beyond the first [`MAX_OUTER_WALLS`] while the walls have
+    /// taken less than half of the time limit, and those which are left are
+    /// named. The other walls only among the first [`MAX_OUTER_WALLS`]: on a
+    /// wall of a region in which the integral diverges it mostly diverges too.
     fn walls(&mut self, valued: &BTreeSet<Vec<i32>>, covered: &[(Basic, Basic)]) -> PolyResult<Vec<(Basic, Basic)>> {
         let mut found: Vec<(Basic, Basic)> = Vec::new();
         let limit: Option<f64> = timeout();
@@ -3326,16 +3554,20 @@ impl ParameterRegions {
             }
         }
         walls.sort_by_key(|(_, key)| *key);
-        for (wall, key) in walls.iter().skip(MAX_WALLS) {
-            // (the walls between two regions with a value which are not
-            // computed, named: the conditions of the cases leave them out)
-            if *key == 0 {
-                let open: Basic = self.wall_equation(wall)?;
-                self.timed.open_cells.push(open);
-            }
-        }
         let false_b: Basic = crate::core::logic::false_();
-        for ((q, g), key) in walls.into_iter().take(MAX_WALLS) {
+        let started: f64 = clock();
+        for (i, ((q, g), key)) in walls.into_iter().enumerate() {
+            let spent: bool = limit.is_some_and(|t| clock() - started > t / 2.0 * time_scale());
+            let allowed: usize = if key == 0 { MAX_WALLS } else { MAX_OUTER_WALLS };
+            if i >= allowed || (i >= MAX_OUTER_WALLS && spent) {
+                // (the walls between two regions with a value which are not
+                // computed, named: the conditions of the cases leave them out)
+                if key == 0 {
+                    let open: Basic = self.wall_equation(&(q, g))?;
+                    self.timed.open_cells.push(open);
+                }
+                continue;
+            }
             let (p, at) = self.equation_of(&(q, g))?;
             let rule: Values = vec![(p.clone(), at.clone())];
             let substituted = (|| -> PolyResult<(Basic, Basic, Basic, Vec<Basic>, Basic)> {
@@ -3446,6 +3678,7 @@ impl ParameterRegions {
         &mut self,
         pairs_found: &[(Basic, Basic)],
         verified: &[Vec<i32>],
+        on_walls: &[(Basic, Basic)],
     ) -> PolyResult<Vec<(Basic, Basic)>> {
         let regions: Vec<Vec<i32>> = self
             .states
@@ -3454,10 +3687,13 @@ impl ParameterRegions {
             .map(|state| state.region.signs.clone())
             .collect();
         // (a point of a wall which is computed on its own is one of its
-        // special values)
+        // special values; not one of a wall on which the value of the regions
+        // holds, which is not computed: `on_walls`)
         let mut positions: Vec<usize> = Vec::new();
         for wall in self.space.linear_walls()? {
-            positions.extend(self.space.wall_position(&wall)?);
+            if !on_walls.contains(&wall) {
+                positions.extend(self.space.wall_position(&wall)?);
+            }
         }
         let conditions: Vec<Basic> = pairs_found.iter().map(|(_, c)| c.clone()).collect();
         let known: ConditionalValue =
@@ -3661,7 +3897,7 @@ impl ParameterRegions {
             let condition: Basic = self.on_parameters(&self.space.condition(indices, &between_cells)?)?;
             pairs_found.push((value.clone(), condition));
         }
-        let mut meeting: Vec<(Basic, Basic)> = self.meeting_points(&pairs_found, &verified)?;
+        let mut meeting: Vec<(Basic, Basic)> = self.meeting_points(&pairs_found, &verified, &covered)?;
         meeting.append(&mut pairs_found);
         pairs_found = meeting;
         if pairs_found.len() == 1 {
@@ -3717,6 +3953,81 @@ fn real_form(value: &Basic, values: &Values) -> PolyResult<bool> {
         }
     }
     Ok(true)
+}
+
+/// A value over the range from the lower end in the value over the given
+/// one, whose ends have this `orientation`.
+fn oriented(value: Basic, orientation: i32) -> R {
+    if orientation > 0 {
+        Ok(value)
+    } else {
+        crate::core::mul::neg(&value)
+    }
+}
+
+/// `value` with `log(Abs(u))` for every `log(u)` of the parameters
+/// (`_in_moduli`).
+fn in_moduli(value: &Basic) -> R {
+    use crate::functions::elementary::{complexes::abs_, exponential::log};
+    super::replace_where(
+        value,
+        &|node: &Basic| node.is_function(Function::Log) && !node.free_symbols().is_empty(),
+        &|node: &Basic| log(&abs_(&node.args()[0])?),
+    )
+}
+
+/// The common form with moduli ([`in_moduli`]) of the cells whose `values`
+/// differ by the signs of the arguments of their logarithms, for each of
+/// these cells.
+fn common_moduli(values: &[(usize, Basic)]) -> PolyResult<Vec<(usize, Basic)>> {
+    let mut groups: Vec<(Basic, Vec<&(usize, Basic)>)> = Vec::new();
+    for cell in values {
+        let common: Basic = in_moduli(&cell.1)?;
+        match groups.iter_mut().find(|(value, _)| *value == common) {
+            Some((_, members)) => members.push(cell),
+            None => groups.push((common, vec![cell])),
+        }
+    }
+    let mut changed: Vec<(usize, Basic)> = Vec::new();
+    for (common, members) in groups {
+        if members.iter().any(|member| member.1 != members[0].1) {
+            changed.extend(members.iter().map(|member| (member.0, common.clone())));
+        }
+    }
+    Ok(changed)
+}
+
+/// `value` with `log(Abs(u))` for the logarithms of real numbers `u` whose
+/// sign the assumptions do not tell, when one of them is negative at the
+/// sample `values` of the parameters; `None` when none is. The terms `I*pi`
+/// of an antiderivative in logarithms cancel between the ends where the
+/// integral is real, and one form holds in several cells (the bug:
+/// `1/(t**2 + a*t + b)` over `(0, 1)` had `atan(a/sqrt(4*b - a**2))` at
+/// imaginary numbers where the denominator has real zeros). The caller
+/// checks the value (`_with_moduli`).
+pub(super) fn with_moduli(value: &Basic, values: &Values) -> OptR {
+    use crate::functions::elementary::{complexes::abs_, exponential::log};
+    let mut rule: Values = Vec::new();
+    let mut negative: bool = false;
+    for node in value.atoms(Some(&|n| n.is_function(Function::Log))) {
+        let u: &Basic = &node.args()[0];
+        if u.free_symbols().is_empty() || u.is_function(Function::Abs) || is(u, Predicate::positive) == Some(true) {
+            continue;
+        }
+        let Some((re, im)) = real_value(&xr(u, values)?) else {
+            continue;
+        };
+        let (re, im) = (to_rat(&re), to_rat(&im));
+        if size(&im) > tolerance() * (Rat::ONE + size(&re).max(size(&im))) {
+            continue;
+        }
+        negative = negative || re < Rat::ZERO;
+        rule.push((node.clone(), log(&abs_(u)?)?));
+    }
+    if !negative {
+        return Ok(None);
+    }
+    Ok(Some(xr(value, &rule)?))
 }
 
 /// The integral on a wall of the space of the parameters, under a quarter
@@ -4481,7 +4792,7 @@ fn off_isolated_points(value: &Basic) -> bool {
 }
 
 /// The unevaluated `Piecewise` of the pairs (the class `Piecewise`).
-fn unevaluated_piecewise(pairs: &[(Basic, Basic)]) -> Basic {
+pub(super) fn unevaluated_piecewise(pairs: &[(Basic, Basic)]) -> Basic {
     crate::functions::elementary::piecewise::piecewise_node(
         pairs
             .iter()
@@ -4530,7 +4841,7 @@ pub(super) fn cases_before(first: Option<ConditionalValue>, second: Option<Condi
 }
 
 /// The cases of a value, each with its condition (`_claimed_cases`).
-fn claimed_cases(found: Option<&ConditionalValue>) -> Vec<(Basic, Basic)> {
+pub(super) fn claimed_cases(found: Option<&ConditionalValue>) -> Vec<(Basic, Basic)> {
     let Some(found) = found else {
         return Vec::new();
     };

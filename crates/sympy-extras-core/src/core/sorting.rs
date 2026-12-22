@@ -6,6 +6,8 @@
 //! the keys of the arguments, the name and the assumptions of a symbol, the
 //! numerator and the denominator of a rational, ...
 
+use std::sync::Arc;
+
 use crate::numbers::Int;
 
 /// An element of the content of a node in the `compare` order.
@@ -23,13 +25,17 @@ pub enum CompareItem {
     Rat(crate::numbers::Rat),
 }
 
-/// The key of the `compare` order.
+/// The key of the `compare` order. The name and the content are shared by
+/// the copies of a key: the key of a node holds those of its arguments, and
+/// a deep copy for every node took the size of the expression times its
+/// depth (10 GB for the coefficients of a `RootSum` with two parameters,
+/// where Python, whose tuples are shared, takes 300 MB).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CompareKey {
     pub rank: usize,
-    pub name: String,
+    pub name: Arc<str>,
     pub length: usize,
-    pub content: Vec<CompareItem>,
+    pub content: Arc<[CompareItem]>,
 }
 
 /// The classes which SymPy's `compare` orders first, in this order; every
@@ -78,9 +84,9 @@ pub fn compare_key(name: &str, content: Vec<CompareItem>) -> CompareKey {
     let (rank, name) = class_rank(name);
     CompareKey {
         rank,
-        name,
+        name: name.into(),
         length: content.len(),
-        content,
+        content: content.into(),
     }
 }
 
@@ -94,6 +100,19 @@ mod tests {
         assert!(class_rank("Pow") < class_rank("Add"));
         assert!(class_rank("Add") < class_rank("Dummy"));
         assert!(class_rank("Dummy") < class_rank("sin"));
+    }
+
+    #[test]
+    fn the_keys_of_the_arguments_are_shared() {
+        // the bug: a deep copy of the key of each argument in every node
+        let x = crate::core::Symbol::new("x", &[]).0;
+        let inner = crate::core::add::add(&[x.clone(), crate::core::basic::Basic::int(1)]).unwrap();
+        let outer = crate::core::power::pow(&inner, &x).unwrap();
+        let CompareItem::Key(key) = &outer.compare_key().content[0] else {
+            panic!("the key of the base");
+        };
+        assert!(Arc::ptr_eq(&key.content, &inner.compare_key().content));
+        assert_eq!(key, inner.compare_key());
     }
 }
 

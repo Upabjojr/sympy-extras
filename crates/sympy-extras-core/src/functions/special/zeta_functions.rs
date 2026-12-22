@@ -4,9 +4,8 @@
 //! the Lerch transcendent [`Function::LerchPhi`] (a node with its
 //! derivatives), Riemann's xi [`Function::RiemannXi`] and the Stieltjes
 //! constants [`Function::Stieltjes`]: evaluation, derivatives, facts and
-//! values (zeta and eta by Euler-Maclaurin, xi through them, polylog by its
-//! series inside `|z| < 3/4`; mpmath's other polylog formulas, lerchphi and
-//! stieltjes have no value here); the expansions of polylog and lerchphi
+//! values (zeta and eta by Euler-Maclaurin, xi through them, polylog and
+//! lerchphi in [`super::lerch_numeric`]; stieltjes has no value here); the expansions of polylog and lerchphi
 //! where the argument tends to 1 and of zeta at its pole, with their
 //! leading terms. Not ported, as in Python: the polar arguments of
 //! polylog.
@@ -23,7 +22,8 @@ use crate::error::{not_ported, PolyResult};
 use crate::functions::elementary::exponential::log;
 use crate::numbers::{denom, numer, Int, Rat};
 
-use super::gamma_numeric::{bernoulli, gamma as gamma_value, hurwitz_zeta, polylog_series};
+use super::gamma_numeric::{bernoulli, gamma as gamma_value, hurwitz_zeta};
+use super::lerch_numeric::{lerchphi_value, polylog_value};
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -628,7 +628,8 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                 }
             }
         }
-        Function::PolyLog => polylog_series(&values[0], &values[1], prec),
+        Function::PolyLog => polylog_value(&values[0], &values[1], prec),
+        Function::LerchPhi => lerchphi_value(&values[0], &values[1], &values[2], prec),
         Function::RiemannXi => {
             let s: &Complex = &values[0];
             if is_value(s, 0) || is_value(s, 1) {

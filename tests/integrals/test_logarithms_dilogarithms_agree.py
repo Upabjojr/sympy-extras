@@ -179,18 +179,7 @@ DEFINITE: list[tuple[Expr, Expr, Expr]] = [
 ]
 
 
-#: the cases whose values the Rust checks cannot confirm: its polylogarithms
-#: have no numerical value off the unit disc (``polylog(2, -3)``; mpmath's
-#: ``polylog`` has, by the inversion formulas), so that the quadrature
-#: checks of the values, and the comparison of Slater's two series on both
-#: sides of the circle, find nothing (a gap of the port of the special
-#: functions; expected to fail until it is filled)
-NO_POLYLOG_NUMBERS: frozenset[int] = frozenset({7, 8, 11, 12, 14, 16, 19, 20})
-
-
-@pytest.mark.parametrize('case', [
-    pytest.param(case, marks=pytest.mark.xfail(strict=True, reason='no Rust polylog off the unit disc'))
-    if case in NO_POLYLOG_NUMBERS else case for case in range(len(DEFINITE))])
+@pytest.mark.parametrize('case', range(len(DEFINITE)))
 def test_definite_integral(case: int) -> None:
     f, lower, upper = DEFINITE[case]
     found = _rust('definite', [Symbol('integral'), f, t, lower, upper, Tuple(), Tuple()])
@@ -209,15 +198,7 @@ POLYLOGARITHM_LIMITS: list[tuple[Expr, Expr, Expr]] = [
 ]
 
 
-#: the same gap: the value of log(t)/((t - 1)*(t + 2)) over (0, oo) in polylog(2, -2) is not confirmed (the Rust
-#: finds the equal (log(2)**2 + pi**2)/6 by another method), and the cells 0 < a < 1 and a > 1 of log(a*t + 1)/(t + 1)
-#: over (0, 1), whose dilogarithms are off the unit disc, have no value (those of a < 0 agree with the quadrature)
-NO_POLYLOG_NUMBERS_AT_LIMITS: frozenset[int] = frozenset({3, 6})
-
-
-@pytest.mark.parametrize('case', [
-    pytest.param(case, marks=pytest.mark.xfail(strict=True, reason='no Rust polylog off the unit disc'))
-    if case in NO_POLYLOG_NUMBERS_AT_LIMITS else case for case in range(len(POLYLOGARITHM_LIMITS))])
+@pytest.mark.parametrize('case', range(len(POLYLOGARITHM_LIMITS)))
 def test_definite_integral_by_the_limits_of_polylogarithms(case: int) -> None:
     f, lower, upper = POLYLOGARITHM_LIMITS[case]
     found = _rust('definite', [Symbol('integral'), f, t, lower, upper, Tuple(), Tuple()])

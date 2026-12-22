@@ -316,7 +316,7 @@ pub fn hurwitz_zeta(s: &Complex, a: &Complex, prec: usize) -> Option<Complex> {
 }
 
 /// `polylog(s, z)` by its series `sum z**k/k**s` for `|z| < 3/4`; `None`
-/// elsewhere (mpmath's other formulas are not ported).
+/// elsewhere (the other formulas are in [`super::lerch_numeric`]).
 pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> {
     let size: f64 = modulus(z);
     let (sr, si) = parts(s);
