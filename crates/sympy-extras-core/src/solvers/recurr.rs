@@ -13,7 +13,7 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::core::assumptions::Predicate;
@@ -40,6 +40,15 @@ pub type Solution = (Basic, i64);
 
 /// The names of the summation indices, by depth of the nested sums.
 const INDEX_NAMES: [&str; 5] = ["k", "j", "i", "l", "m"];
+
+/// The most isolated values of the parameters given cases of their own in the
+/// solution of one recurrence (each characteristic root may meet each other
+/// and the ratios of the right-hand side).
+const MAX_POINTS: usize = 12;
+
+/// The largest shift of the variable of a product looked for when the
+/// quotients of products in the terms of a sum are cancelled.
+const MAX_SHIFT: i64 = 4;
 
 fn int(n: i64) -> Basic {
     Basic::int(n)
@@ -1116,7 +1125,13 @@ impl Operator {
                     break;
                 }
                 let candidate: Basic = div(&u, &kappa)?;
-                if checked(&coefficients, n, &candidate, f, start, 6)? {
+                // the check under the time limit (the bug: the residuals of
+                // the particular solution of a recurrence of order two with a
+                // parameter, expanded, ran for more than 300 s)
+                let limit: Option<f64> = crate::settings::settings().timeout;
+                let verified: Option<bool> =
+                    crate::timeout::attempt_within(limit, || checked(&coefficients, n, &candidate, f, start, 6))?;
+                if verified == Some(true) {
                     return Ok(Some((candidate, start)));
                 }
                 break;
@@ -1454,10 +1469,7 @@ fn product_expression(field: &Field, p: &[Elem], n: &Basic, start: i64, k: &Basi
             ])?
         } else {
             let body: Basic = subs(&mul(&[lead.clone(), field.expression(&f, n)?])?, n, k)?;
-            crate::concrete::expr_with_limits::product_(
-                &body,
-                &[Basic::new(Head::Tuple, vec![k.clone(), int(start), sub(n, &int(1))?])],
-            )?
+            limits_node(Head::Product, &body, k, &int(start), &sub(n, &int(1))?)?
         };
         pieces.push(pow(&piece, &int(multiplicity as i64))?);
     }
@@ -1512,14 +1524,15 @@ fn closed_form_failure(e: &PolyError) -> bool {
 }
 
 /// The sums evaluated by the summation when that gives an expression
-/// without sums, products or special functions (`_closed_form`).
+/// without sums, products or special functions, the other factors inside the
+/// sums otherwise ([`merged_sums`]) (`_closed_form`).
 fn closed_form(expr: &Basic) -> R {
     if !has_sum(expr) {
         return Ok(expr.clone());
     }
     let sums: Vec<Basic> = expr.atoms(Some(&|e: &Basic| matches!(e.head(), Head::Sum)));
     if sums.iter().any(|s| has_sum(&s.args()[0])) {
-        return Ok(expr.clone()); // the symbolic summation of nested sums took minutes
+        return merged_sums(expr); // the symbolic summation of nested sums took minutes
     }
     let from_one: Basic =
         crate::core::function::replace_where(expr, &|e: &Basic| matches!(e.head(), Head::Sum), &from_one)?;
@@ -1527,17 +1540,30 @@ fn closed_form(expr: &Basic) -> R {
     if is_expr(&from_one) {
         forms.push(from_one);
     }
-    let special: [Function; 7] = [
+    // the summation has no time limit of its own (the bug: the closed form of
+    // the particular solution of y(n + 1) = (n + a + 1)*y(n) + (-1)**n ran for
+    // 699 s)
+    let limit: Option<f64> = crate::settings::settings().timeout;
+    match crate::timeout::attempt_within(limit, || first_closed_form(&forms))?.flatten() {
+        Some(found) => Ok(found),
+        None => merged_sums(expr),
+    }
+}
+
+/// The first of the `forms` whose sums the summation evaluates to an
+/// expression without sums, products or special functions
+/// (`_first_closed_form`).
+fn first_closed_form(forms: &[Basic]) -> PolyResult<Option<Basic>> {
+    let special: [Function; 6] = [
         Function::Gamma,
         Function::UpperGamma,
         Function::LowerGamma,
         Function::PolyLog,
         Function::LerchPhi,
         Function::Zeta,
-        Function::RisingFactorial,
     ];
     for form in forms {
-        let candidate: Basic = match doit(&form) {
+        let candidate: Basic = match doit(form) {
             Ok(c) => c,
             Err(e) if closed_form_failure(&e) => continue,
             Err(e) => return Err(e),
@@ -1546,12 +1572,393 @@ fn closed_form(expr: &Basic) -> R {
             .preorder()
             .iter()
             .any(|e| matches!(e.head(), Head::Sum | Head::Product | Head::Hyper | Head::Piecewise))
-            || has_function(&candidate, &special[..6]);
+            || has_function(&candidate, &special);
         if !unwanted {
-            return Ok(candidate);
+            return Ok(Some(candidate));
         }
     }
-    Ok(expr.clone())
+    Ok(None)
+}
+
+/// `expr` with each term `c*Sum(f(k), (k, lo, hi))` whose summand has a
+/// denominator depending on a parameter written `Sum(c*f(k), (k, lo, hi))`,
+/// the quotients of rising factorials and of products in the summand
+/// cancelled ([`cancelled_quotients`]) (`_merged_sums`).
+///
+/// Outside, the factor `c` multiplied the sum as a whole: where it vanished
+/// (`RisingFactorial(a, n)` at `a = -1, -2, ...` and `n` large) the product
+/// was `0`, whatever the sum, which is infinite there, so that the solution
+/// of `(n + 1)*y(n + 1) = (n + a)*y(n) + 2**n` was `0` at every negative
+/// integer `a` from some `n` on, a wrong value. Inside, `RisingFactorial(a,
+/// n)/RisingFactorial(a + 1, k)` is `a*RisingFactorial(a + k + 1, n - k -
+/// 1)`, a polynomial in `a`: the sum is right at every `a`; a quotient which
+/// does not cancel makes its term undefined, not zero.
+fn merged_sums(expr: &Basic) -> R {
+    if !has_sum(expr) {
+        return Ok(expr.clone());
+    }
+    let terms: Vec<Basic> = terms_of(expr).iter().map(merged_term).collect::<PolyResult<_>>()?;
+    add(&terms)
+}
+
+/// The variable and the bounds of a sum or a product over one index.
+fn single_limit(e: &Basic) -> Option<(Basic, Basic, Basic)> {
+    let mut lims = crate::concrete::expr_with_limits::limits(e);
+    if lims.len() == 1 {
+        lims.pop()
+    } else {
+        None
+    }
+}
+
+fn is_sum(e: &Basic) -> bool {
+    matches!(e.head(), Head::Sum)
+}
+
+fn with_symbol(symbols: &BTreeSet<Basic>, k: &Basic) -> BTreeSet<Basic> {
+    let mut result: BTreeSet<Basic> = symbols.clone();
+    result.insert(k.clone());
+    result
+}
+
+/// The sum or the product over one index as Python's class builds it: a sum
+/// in the summand stays nested (`sum_` merges the limits, which hid the poles
+/// of the inner terms from [`hidden_zeros`]).
+fn limits_node(head: Head, function: &Basic, k: &Basic, lo: &Basic, hi: &Basic) -> R {
+    crate::concrete::expr_with_limits::node(head, function, &[(k.clone(), lo.clone(), hi.clone())])
+}
+
+fn merged_term(term: &Basic) -> R {
+    let factors: Vec<Basic> = factors_of(term);
+    if factors.iter().filter(|f| is_sum(f)).count() != 1 {
+        return Ok(term.clone());
+    }
+    let s: &Basic = factors.iter().find(|f| is_sum(f)).expect("one sum");
+    let Some((k, lo, hi)) = single_limit(s) else {
+        return Ok(term.clone());
+    };
+    let function: &Basic = &s.args()[0];
+    if !vanishing_denominator(function, &BTreeSet::from([k.clone()])) {
+        return Ok(term.clone());
+    }
+    let (mut inside, outside): (Vec<Basic>, Vec<Basic>) = factors
+        .iter()
+        .filter(|f| *f != s)
+        .cloned()
+        .partition(|f| !f.free_symbols().is_empty());
+    if inside.iter().any(|f| f.has(&k)) {
+        // a product outside with the index of the sum as its variable:
+        // renamed, so that it stays bound inside the sum
+        let taken: BTreeSet<String> = factors
+            .iter()
+            .flat_map(|f| f.atoms(Some(&|e: &Basic| e.is_symbol())))
+            .map(|v| symbol_name(&v))
+            .collect();
+        let fresh: String = (1..)
+            .map(|i| format!("{}{}", symbol_name(&k), i))
+            .find(|name| !taken.contains(name))
+            .expect("a free name");
+        let fresh: Basic = crate::core::symbol::Symbol::new(&fresh, &[(Predicate::integer, true)]).0;
+        inside = inside
+            .iter()
+            .map(|f| renamed_bound(f, &k, &fresh))
+            .collect::<PolyResult<_>>()?;
+    }
+    inside.push(function.clone());
+    let summand: Basic = cancelled_quotients(&mul(&inside)?, &k, &lo, &hi)?;
+    let mut result: Vec<Basic> = outside;
+    result.push(limits_node(Head::Sum, &merged_sums(&summand)?, &k, &lo, &hi)?);
+    mul(&result)
+}
+
+/// Whether a term of `expr` (or of the summand of a sum in it) has a
+/// denominator vanishing for a family of values of the parameters (one
+/// depending on a summation index, `a + k`, `RisingFactorial(a + 1, k)`:
+/// undefined at `a = -k`) next to a factor which may vanish for such a
+/// family (`RisingFactorial(a, n)`, `a + n`): substituting `n` first makes
+/// the term `0` before `k` makes it undefined, a value which is not that of
+/// the solution there (the limit). Such a solution is not returned
+/// (`_hidden_zeros`).
+fn hidden_zeros(expr: &Basic) -> bool {
+    struct Symbols {
+        variables: BTreeSet<Basic>,
+        parameters: BTreeSet<Basic>,
+    }
+    fn meet(a: &BTreeSet<Basic>, b: &BTreeSet<Basic>) -> bool {
+        a.intersection(b).next().is_some()
+    }
+    fn power(factor: &Basic, positive: bool) -> Option<&Basic> {
+        let exponent: i64 = integer_value(factor.args().get(1).filter(|_| factor.is_pow())?)?;
+        let wanted: bool = if positive { exponent > 0 } else { exponent < 0 };
+        wanted.then(|| &factor.args()[0])
+    }
+    fn denominator(factor: &Basic, indices: &BTreeSet<Basic>, known: &Symbols) -> bool {
+        if let Some(base) = power(factor, false) {
+            let symbols: BTreeSet<Basic> = base.free_symbols();
+            return meet(&symbols, indices) && meet(&symbols, &known.parameters);
+        }
+        if is_sum(factor) {
+            if let Some((k, _, _)) = single_limit(factor) {
+                let indices: BTreeSet<Basic> = with_symbol(indices, &k);
+                return terms_of(&factor.args()[0])
+                    .iter()
+                    .any(|term| factors_of(term).iter().any(|f| denominator(f, &indices, known)));
+            }
+        }
+        false
+    }
+    fn vanishing(factor: &Basic, known: &Symbols) -> bool {
+        let base: &Basic = power(factor, true).unwrap_or(factor);
+        if !(base.is_function(Function::RisingFactorial) || matches!(base.head(), Head::Product) || base.is_add()) {
+            return false;
+        }
+        let symbols: BTreeSet<Basic> = base.free_symbols();
+        meet(&symbols, &known.variables) && meet(&symbols, &known.parameters)
+    }
+    fn check(e: &Basic, indices: &BTreeSet<Basic>, known: &Symbols) -> bool {
+        terms_of(e).iter().any(|term| {
+            let factors: Vec<Basic> = factors_of(term);
+            let inner: bool = factors.iter().filter(|f| is_sum(f)).any(|f| {
+                single_limit(f).is_some_and(|(k, _, _)| check(&f.args()[0], &with_symbol(indices, &k), known))
+            });
+            inner
+                || (factors.iter().any(|f| denominator(f, indices, known))
+                    && factors.iter().any(|f| vanishing(f, known)))
+        })
+    }
+    let mut variables: BTreeSet<Basic> = BTreeSet::new();
+    for s in expr.atoms(Some(&is_sum)) {
+        for (index, lo, hi) in crate::concrete::expr_with_limits::limits(&s) {
+            variables.insert(index);
+            variables.extend(lo.free_symbols());
+            variables.extend(hi.free_symbols());
+        }
+    }
+    let parameters: BTreeSet<Basic> = expr.free_symbols().difference(&variables).cloned().collect();
+    check(expr, &BTreeSet::new(), &Symbols { variables, parameters })
+}
+
+/// `e` with the sums and products whose variable is `old` written with the
+/// variable `new` (`_renamed_bound`).
+fn renamed_bound(e: &Basic, old: &Basic, new: &Basic) -> R {
+    crate::core::function::replace_where(
+        e,
+        &|node: &Basic| matches!(node.head(), Head::Sum | Head::Product),
+        &|node: &Basic| match single_limit(node) {
+            Some((index, lo, hi)) if index == *old => {
+                let function: Basic = subs(&node.args()[0], old, new)?;
+                limits_node(node.head().clone(), &function, new, &lo, &hi)
+            }
+            _ => Ok(node.clone()),
+        },
+    )
+}
+
+/// Whether `f` (or the summand of a sum in it) has a denominator depending on
+/// a summation index and on another symbol, which vanishes for some values of
+/// that symbol (`RisingFactorial(a + 1, k)` at the negative integers `a`)
+/// (`_vanishing_denominator`).
+fn vanishing_denominator(f: &Basic, indices: &BTreeSet<Basic>) -> bool {
+    f.preorder().iter().any(|node| {
+        if is_sum(node) {
+            return single_limit(node)
+                .is_some_and(|(k, _, _)| vanishing_denominator(&node.args()[0], &with_symbol(indices, &k)));
+        }
+        if node.is_pow() && crate::core::expr::is(&node.args()[1], Predicate::negative) == Some(true) {
+            let symbols: BTreeSet<Basic> = node.args()[0].free_symbols();
+            return symbols.iter().any(|s| indices.contains(s)) && symbols.iter().any(|s| !indices.contains(s));
+        }
+        false
+    })
+}
+
+fn diff(e: &Basic, s: &Basic) -> R {
+    crate::core::function::diff(e, &[(s.clone(), 1)])
+}
+
+/// Whether `e` grows by one with `k`.
+fn unit_slope(e: &Basic, k: &Basic) -> PolyResult<bool> {
+    Ok(normal(&diff(e, k)?)? == Basic::one())
+}
+
+/// The summand of `Sum(summand, (k, lo, hi))` with the quotients of rising
+/// factorials and of products cancelled (`_cancelled_quotients`).
+///
+/// The quotient `RisingFactorial(x, A)/RisingFactorial(x + s, B)` has `A`
+/// free of `k` and the factors of the denominator among those of the
+/// numerator for `lo <= k <= hi`: `s` an integer, `B = k + c`,
+/// `0 <= s + B <= A`, or `s = k + c`, `B` a constant, `0 <= s`,
+/// `s + B <= A`. It is written
+/// `RisingFactorial(x, s)*RisingFactorial(x + s + B, A - s - B)`, where
+/// `RisingFactorial(x, s) = 1/RisingFactorial(x + s, -s)` for a negative
+/// `s`; a linear denominator `x + k + c` is `RisingFactorial(x + k + c, 1)`.
+/// The quotient of products of the same factor
+/// `Product(g(i), (i, L, U))/Product(g(i + c), (i, M, V))` is written
+/// `Product(g(i), (i, V + c + 1, U))`, times the factors between `L` and
+/// `M + c`.
+///
+/// The pairs are a maximum matching of the factors of the numerator and of
+/// the denominator (one at a time, each power counted):
+/// `RisingFactorial(a, n)*RisingFactorial(a - 1, n)` over
+/// `RisingFactorial(a + 1, k)*RisingFactorial(a, k)` cancels in full only
+/// with `RisingFactorial(a, n)` over `RisingFactorial(a + 1, k)`.
+fn cancelled_quotients(summand: &Basic, k: &Basic, lo: &Basic, hi: &Basic) -> R {
+    /// Kuhn's augmenting paths: the numerator matched to each denominator.
+    fn augment(j: usize, pieces: &[Vec<Option<Basic>>], seen: &mut [bool], matched: &mut [Option<usize>]) -> bool {
+        for i in 0..matched.len() {
+            if pieces[j][i].is_none() || seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            let free: bool = match matched[i] {
+                None => true,
+                Some(other) => augment(other, pieces, seen, matched),
+            };
+            if free {
+                matched[i] = Some(j);
+                return true;
+            }
+        }
+        false
+    }
+    let mut numerators: Vec<Basic> = Vec::new();
+    let mut denominators: Vec<(Basic, Basic)> = Vec::new();
+    let mut rest: Vec<Basic> = Vec::new();
+    for factor in factors_of(summand) {
+        let (base, exponent) = if factor.is_pow() {
+            (factor.args()[0].clone(), integer_value(&factor.args()[1]))
+        } else {
+            (factor.clone(), Some(1))
+        };
+        let quotient: bool = base.is_function(Function::RisingFactorial) || matches!(base.head(), Head::Product);
+        let count: usize = exponent.map_or(0, |e| e.unsigned_abs() as usize);
+        match exponent {
+            Some(e) if e > 0 && quotient => numerators.extend(vec![base; count]),
+            Some(e) if e < 0 && quotient => denominators.extend(vec![(base.clone(), base); count]),
+            Some(e) if e < 0 && base.free_symbols().iter().any(|s| s != k) && unit_slope(&base, k)? => {
+                let written: Basic = Basic::new(
+                    Head::Function(Function::RisingFactorial),
+                    vec![base.clone(), Basic::one()],
+                );
+                denominators.extend(vec![(written, base); count]);
+            }
+            _ => rest.push(factor),
+        }
+    }
+    let mut pieces: Vec<Vec<Option<Basic>>> = Vec::new();
+    for num in &numerators {
+        pieces.push(
+            denominators
+                .iter()
+                .map(|(den, _)| cancelled_pair(num, den, k, lo, hi))
+                .collect::<PolyResult<_>>()?,
+        );
+    }
+    let mut matched: Vec<Option<usize>> = vec![None; denominators.len()];
+    for j in 0..numerators.len() {
+        augment(j, &pieces, &mut vec![false; denominators.len()], &mut matched);
+    }
+    for (i, (_, original)) in denominators.iter().enumerate() {
+        match matched[i] {
+            Some(j) => rest.push(pieces[j][i].clone().expect("a matched pair")),
+            None => rest.push(pow(original, &int(-1))?),
+        }
+    }
+    for (j, num) in numerators.into_iter().enumerate() {
+        if !matched.contains(&Some(j)) {
+            rest.push(num);
+        }
+    }
+    mul(&rest)
+}
+
+/// `num/den` written without a denominator vanishing for a family of values
+/// of the parameters (see [`cancelled_quotients`]), `None` when the pair is
+/// not of that form (`_cancelled_pair`).
+fn cancelled_pair(num: &Basic, den: &Basic, k: &Basic, lo: &Basic, hi: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::functions::combinatorial::factorials::rf;
+    let nonnegative_at = |e: &Basic, at: &Basic| -> PolyResult<bool> {
+        Ok(integer_value(&normal(&subs(e, k, at)?)?).is_some_and(|v| v >= 0))
+    };
+    let rising = |e: &Basic| e.is_function(Function::RisingFactorial);
+    if rising(num) && rising(den) {
+        let (x, a) = (&num.args()[0], &num.args()[1]);
+        let (y, b) = (&den.args()[0], &den.args()[1]);
+        let s: Basic = normal(&sub(y, x)?)?;
+        if a.has(k) {
+            return Ok(None);
+        }
+        let end: Basic = add(&[s.clone(), b.clone()])?;
+        let length: Basic = normal(&sub(a, &end)?)?;
+        if is_integer_node(&s) {
+            // the denominator from x + s on, of length k + c
+            if !(unit_slope(b, k)?
+                && nonnegative_at(&length, hi)?
+                && nonnegative_at(&end, lo)?
+                && nonnegative_at(b, lo)?)
+            {
+                return Ok(None);
+            }
+        } else if unit_slope(&s, k)? && is_integer_node(&normal(&sub(&s, k)?)?) {
+            // the denominator from x + k + c on, of a constant length
+            if !(integer_value(b).is_some_and(|v| v >= 0) && nonnegative_at(&s, lo)? && nonnegative_at(&length, hi)?) {
+                return Ok(None);
+            }
+        } else {
+            return Ok(None);
+        }
+        return Ok(Some(mul(&[rf(x, &s)?, rf(&add(&[x.clone(), end])?, &length)?])?));
+    }
+    if !(matches!(num.head(), Head::Product) && matches!(den.head(), Head::Product)) {
+        return Ok(None);
+    }
+    let (Some((i, low, up)), Some((j, m, v))) = (single_limit(num), single_limit(den)) else {
+        return Ok(None);
+    };
+    let (g, h) = (&num.args()[0], &den.args()[0]);
+    if g.has(k) || up.has(k) || low.has(k) || h.has(k) || !unit_slope(&v, k)? {
+        return Ok(None);
+    }
+    // the factor of the denominator a shift of that of the numerator:
+    // Product(g(j + c), (j, M, V)) = Product(g(i), (i, M + c, V + c))
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[]).0;
+    let at_t: Basic = subs(h, &j, &t)?;
+    let mut shift: Option<i64> = None;
+    for c in -MAX_SHIFT..=MAX_SHIFT {
+        let moved: Basic = subs(g, &i, &add(&[t.clone(), int(c)])?)?;
+        if normal(&sub(&moved, &at_t)?)? == Basic::zero() {
+            shift = Some(c);
+            break;
+        }
+    }
+    let Some(shift) = shift else {
+        return Ok(None);
+    };
+    let first: Basic = normal(&add(&[m, int(shift)])?)?;
+    let last: Basic = normal(&add(&[v, int(shift)])?)?;
+    let after: Basic = add(&[last.clone(), int(1)])?;
+    let Some(below) = integer_value(&normal(&sub(&first, &low)?)?) else {
+        return Ok(None);
+    };
+    if !(nonnegative_at(&sub(&up, &last)?, hi)?
+        && nonnegative_at(&sub(&after, &first)?, lo)?
+        && nonnegative_at(&sub(&after, &low)?, lo)?)
+    {
+        return Ok(None);
+    }
+    let remaining: Basic = limits_node(Head::Product, g, &i, &after, &up)?;
+    // the factors of one of the products below those of the other
+    let from: &Basic = if below >= 0 { &low } else { &first };
+    let mut factors: Vec<Basic> = Vec::new();
+    for l in 0..below.abs() {
+        factors.push(subs(g, &i, &add(&[from.clone(), int(l)])?)?);
+    }
+    let factors: Basic = mul(&factors)?;
+    Ok(Some(if below >= 0 {
+        mul(&[remaining, factors])?
+    } else {
+        div(&remaining, &factors)?
+    }))
 }
 
 /// `Sum(f(k), (k, 0, m))` as `Sum(f(k - 1), (k, 1, m + 1))`, the form in
@@ -1562,13 +1969,7 @@ fn from_one(s: &Basic) -> R {
         if lims.len() == 1 && lims[0].1 == Basic::zero() {
             let (k, _, hi) = &lims[0];
             let body: Basic = subs(&s.args()[0], k, &sub(k, &int(1))?)?;
-            return crate::concrete::expr_with_limits::sum_(
-                &body,
-                &[Basic::new(
-                    Head::Tuple,
-                    vec![k.clone(), int(1), add(&[hi.clone(), int(1)])?],
-                )],
-            );
+            return limits_node(Head::Sum, &body, k, &int(1), &add(&[hi.clone(), int(1)])?);
         }
     }
     Ok(s.clone())
@@ -1997,10 +2398,7 @@ fn dalembertian_records(
         };
         for (z, z_start) in reduced {
             let lower: i64 = h.start.max(z_start);
-            let sum: Basic = crate::concrete::expr_with_limits::sum_(
-                &subs(&z, n, &k)?,
-                &[Basic::new(Head::Tuple, vec![k.clone(), int(lower), sub(n, &int(1))?])],
-            )?;
+            let sum: Basic = limits_node(Head::Sum, &subs(&z, n, &k)?, &k, &int(lower), &sub(n, &int(1))?)?;
             records.push((mul(&[h.expr.clone(), sum])?, lower));
         }
         break;
@@ -2061,7 +2459,10 @@ pub fn rsolve_dalembertian(coefficients: &[Basic], n: &Basic) -> PolyResult<Vec<
     let mut result: Vec<Basic> = Vec::new();
     for (expr, start) in operator.dalembertian_solutions(&avoid)? {
         if operator.checked(&expr, &Basic::zero(), start, 6)? {
-            result.push(context.restored(&closed_form(&expr)?)?);
+            let closed: Basic = closed_form(&expr)?;
+            if !hidden_zeros(&closed) {
+                result.push(context.restored(&closed)?);
+            }
         }
     }
     Ok(result)
@@ -2419,39 +2820,381 @@ fn hypergeometric_ratio(f: &Basic, n: &Basic) -> PolyResult<Option<Basic>> {
     Ok(None)
 }
 
+/// The initial values, by the index.
+type Points = BTreeMap<i64, Basic>;
+
 /// The general solution of a linear recurrence with polynomial (or
 /// rational) coefficients, written with `y(n + i)`, as a d'Alembertian
 /// expression with the constants `C0, C1, ...`; `None` when the
 /// d'Alembertian solutions do not span the solutions, or when the
 /// right-hand side is not a sum of hypergeometric terms with a
 /// d'Alembertian particular solution. With `init`, the values
-/// `[(y(0), ...), (y(1), ...)]` determine the constants (`rsolve_linear`).
+/// `[(y(0), ...), (y(1), ...)]` determine the constants; those which they
+/// leave free stay.
+///
+/// With parameters, the isolated values at which the solution is undefined,
+/// or is no longer general (two characteristic roots which meet, the
+/// Casoratian of its solutions zero there), get cases of their own, solved
+/// again at the point: at most `MAX_POINTS` of them within the time given to
+/// the cases (see `special_values`). The values which are not isolated (the
+/// poles of `1/RisingFactorial(a + 1, k)` in a sum, at every negative
+/// integer) are not listed: there the factors multiplying such a sum are
+/// inside it, the quotients of rising factorials and of products cancelled,
+/// so that the solution is right at them or undefined, never another value
+/// (`rsolve_linear`).
 pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]>) -> PolyResult<Option<Basic>> {
     let (coefficients, rhs, n) = parse(equation, y)?;
-    let terms: Vec<Basic> = if rhs == Basic::zero() {
-        Vec::new()
+    let mut points: Option<Points> = None;
+    if let Some(init) = init {
+        let mut found: Points = Points::new();
+        for (point, given) in init {
+            let at: Option<i64> = if point.args().len() == 1 {
+                integer_value(&point.args()[0])
+            } else {
+                None
+            };
+            let Some(at) = at else {
+                return Err(PolyError::Value(format!(
+                    "the initial values must be given at integers: {}",
+                    point
+                )));
+            };
+            if given.has(&n) {
+                // a value depending on the index is not a constant of the
+                // solution: substituting it gives a sequence which does not
+                // satisfy the recurrence
+                return Err(PolyError::Value(format!(
+                    "the initial value of {} depends on {}: {}",
+                    point, n, given
+                )));
+            }
+            found.insert(at, given.clone());
+        }
+        points = Some(found);
+    }
+    let problem: Basic = if matches!(equation.head(), Head::Relational(crate::core::basic::RelOp::Eq)) {
+        sub(&equation.args()[0], &equation.args()[1])?
     } else {
-        terms_of(&expand(&rhs)?)
+        equation.clone()
     };
+    solution(&coefficients, &rhs, &n, points.as_ref(), &problem)
+}
+
+/// The value of an integer node.
+fn integer_value(e: &Basic) -> Option<i64> {
+    if is_integer_node(e) {
+        integer_of(e)
+    } else {
+        None
+    }
+}
+
+fn symbol_name(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
+    }
+}
+
+fn piecewise(cases: &[(Basic, Basic)]) -> R {
+    crate::functions::elementary::piecewise::piecewise(cases)
+}
+
+fn at_index(n: &Basic, m: i64) -> R {
+    crate::core::relational::eq(n, &int(m))
+}
+
+/// The solution of [`rsolve_linear`] with a case for each isolated value of
+/// the parameters at which the generic one is undefined or no longer general
+/// (the Casoratian of its fundamental system zero there: two characteristic
+/// roots which coincide, `C0 + C1*a**n` at `a = 1`), solved again at the
+/// point ([`solution_at`]) (`_solution`).
+fn solution(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+    problem: &Basic,
+) -> PolyResult<Option<Basic>> {
+    use crate::special_values::{points_of_inner_sums, undefined_at, with_special_values_up_to, Point};
+    let Some((value, valid, constants)) = generic_solution(coefficients, rhs, n, points)? else {
+        return Ok(None);
+    };
+    let mut free: BTreeSet<Basic> = rhs.free_symbols();
+    for e in coefficients.iter().chain(points.into_iter().flat_map(|p| p.values())) {
+        free.extend(e.free_symbols());
+    }
+    let mut parameters: Vec<Basic> = free
+        .into_iter()
+        .filter(|s| matches!(s.head(), Head::Symbol(_)) && s != n)
+        .collect();
+    parameters.sort_by_cached_key(symbol_name);
+    if parameters.is_empty() {
+        return Ok(Some(value));
+    }
+    // the sums and products are closed forms here, not unevaluated
+    // fallbacks: they are masked, so that the poles outside them are found,
+    // and the points at which their terms are undefined are candidates
+    let mut inner: Vec<Basic> = value.atoms(Some(&|e: &Basic| matches!(e.head(), Head::Sum | Head::Product)));
+    inner.sort_by_cached_key(|s| s.to_string());
+    let mut masks: HashMap<Basic, Basic> = HashMap::new();
+    let mut unmasks: HashMap<Basic, Basic> = HashMap::new();
+    for (i, s) in inner.iter().enumerate() {
+        let d: Basic = crate::core::symbol::Dummy::new(&format!("s{}", i), &[]).0;
+        masks.insert(s.clone(), d.clone());
+        unmasks.insert(d, s.clone());
+    }
+    let unmasked = |e: &Basic| -> Basic {
+        if unmasks.is_empty() {
+            e.clone()
+        } else {
+            e.xreplace(&unmasks)
+        }
+    };
+    let compute = |point: &Point, _: &[Basic]| -> PolyResult<Option<Basic>> {
+        solution_at(coefficients, rhs, n, points, problem, point)
+    };
+    let defined = |point: &Point| -> bool {
+        // the equation itself, and the initial values, defined at the point
+        let fails = |e: &Basic| undefined_at(e, point).unwrap_or(true);
+        !fails(problem) && !points.into_iter().flat_map(|p| p.values()).any(fails)
+    };
+    let on_parameters = |e: &Basic| {
+        let free: BTreeSet<Basic> = e.free_symbols();
+        parameters.iter().any(|p| free.contains(p))
+    };
+    let degenerate = |branch: &Basic| -> PolyResult<Vec<Basic>> {
+        let e: Basic = unmasked(branch);
+        let present: Vec<Basic> = constants.iter().filter(|c| e.has(c)).cloned().collect();
+        let mut parts: Vec<Basic> = casoratian(&e, n, &present, valid)?;
+        for point in points_of_inner_sums(&e, &parameters, None)? {
+            if let [(p, v)] = point.as_slice() {
+                parts.push(sub(p, v)?);
+            }
+        }
+        for node in branch.atoms(Some(&|e: &Basic| e.is_pow())) {
+            let base: &Basic = &node.args()[0];
+            if crate::core::expr::is(&node.args()[1], Predicate::negative) == Some(true) && on_parameters(base) {
+                // a denominator: its zeros are candidates whether or not the
+                // substitution shows the 0 (at a = b + 1, the denominator
+                // a**2 - a*b - 2*a + b + 1 is not expanded to 0)
+                parts.push(base.clone());
+                // a rising factorial (x)_n in it vanishes at x = 0 (and at
+                // the negative integers, which are not isolated: not listed)
+                for r in base.atoms(Some(&|e: &Basic| e.is_function(Function::RisingFactorial))) {
+                    if on_parameters(&r.args()[0]) {
+                        parts.push(r.args()[0].clone());
+                    }
+                }
+            }
+        }
+        Ok(parts)
+    };
+    let masked: Basic = if masks.is_empty() {
+        value
+    } else {
+        value.xreplace(&masks)
+    };
+    let cases: Basic = with_special_values_up_to(
+        &masked,
+        &parameters,
+        &[],
+        &compute,
+        Some(&defined),
+        false,
+        None,
+        true,
+        Some(&degenerate),
+        false,
+        &[],
+        MAX_POINTS,
+    )?;
+    Ok(Some(unmasked(&cases)))
+}
+
+/// The Casoratian of the solutions multiplying the `constants` in
+/// `general`, at `n = start`, whose zeros are the values of the parameters
+/// at which they are no longer independent (an empty list without constants)
+/// (`_casoratian`).
+fn casoratian(general: &Basic, n: &Basic, constants: &[Basic], start: i64) -> PolyResult<Vec<Basic>> {
+    if constants.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut rows: Vec<Vec<Basic>> = Vec::new();
+    for i in 0..constants.len() {
+        let at: Basic = value(general, n, start + i as i64)?;
+        rows.push(
+            constants
+                .iter()
+                .map(|c| normal(&diff(&at, c)?))
+                .collect::<PolyResult<_>>()?,
+        );
+    }
+    Ok(vec![normal(&crate::solvers::ode_cases::determinant(&rows)?)?])
+}
+
+/// The solution of the recurrence at a point of its parameters, `None` when
+/// there is none in closed form or the initial values contradict it there.
+/// The coefficients which vanish there are dropped: the leading ones lower
+/// the order, and when the trailing ones `p_0, ..., p_{k - 1}` vanish the
+/// values `y(0), ..., y(k - 1)` are free (or given) and `y(n + k)` satisfies
+/// a recurrence of a lower order (`_solution_at`).
+fn solution_at(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+    problem: &Basic,
+    point: &[(Basic, Basic)],
+) -> PolyResult<Option<Basic>> {
+    let here = |e: &Basic| crate::core::subs::subs_mapping(e, point);
+    let mut at: Vec<Basic> = coefficients
+        .iter()
+        .map(|c| normal(&here(c)?))
+        .collect::<PolyResult<_>>()?;
+    let rhs_at: Basic = expand(&here(rhs)?)?;
+    let points_at: Option<Points> = match points {
+        None => None,
+        Some(points) => Some(
+            points
+                .iter()
+                .map(|(m, v)| Ok((*m, normal(&here(v)?)?)))
+                .collect::<PolyResult<_>>()?,
+        ),
+    };
+    let problem_at: Basic = here(problem)?;
+    while at.last().is_some_and(|c| *c == Basic::zero()) {
+        at.pop();
+    }
+    let Some(k) = at.iter().position(|c| *c != Basic::zero()) else {
+        return Ok(None);
+    };
+    let found: PolyResult<Option<Basic>> = if k == 0 && at.len() > 1 {
+        solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
+    } else {
+        let shifted: Option<Points> = points_at.as_ref().map(|points| {
+            points
+                .iter()
+                .filter(|(m, _)| **m >= k as i64)
+                .map(|(m, v)| (m - k as i64, v.clone()))
+                .collect()
+        });
+        if at.len() == k + 1 {
+            order_zero(&at[k], &rhs_at, n, shifted.as_ref())
+        } else {
+            let given: Option<&Points> = shifted.as_ref().filter(|p| !p.is_empty());
+            solution(&at[k..], &rhs_at, n, given, &problem_at)
+        }
+    };
+    let inner: Basic = match found {
+        Ok(Some(inner)) => inner,
+        Ok(None) => return Ok(None),
+        // the initial values contradict the recurrence at the point
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if k == 0 {
+        return Ok(Some(inner));
+    }
+    // the free values y(0), ..., y(k - 1) get the constants after those of
+    // the solution from y(k) on
+    let used: BTreeSet<String> = inner.free_symbols().iter().map(symbol_name).collect();
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    let mut index: usize = at.len() - 1 - k;
+    for m in 0..k as i64 {
+        if let Some(v) = points_at.as_ref().and_then(|p| p.get(&m)) {
+            cases.push((v.clone(), at_index(n, m)?));
+            continue;
+        }
+        while used.contains(&format!("C{}", index)) {
+            index += 1;
+        }
+        cases.push((symbol(&format!("C{}", index)), at_index(n, m)?));
+        index += 1;
+    }
+    cases.push((subs(&inner, n, &sub(n, &int(k as i64))?)?, crate::core::logic::true_()));
+    Ok(Some(piecewise(&cases)?))
+}
+
+fn inconsistent() -> PolyError {
+    PolyError::Value("the initial values are inconsistent with the recurrence".to_string())
+}
+
+/// The solution `rhs/p` of `p(n) y(n) = rhs(n)`, `None` when `p` vanishes at
+/// a nonnegative integer; `Value` when an initial value differs from it
+/// (`_order_zero`).
+fn order_zero(p: &Basic, rhs: &Basic, n: &Basic, points: Option<&Points>) -> PolyResult<Option<Basic>> {
+    use crate::polys::polyroots::roots;
+    let quotient: Basic = normal(&div(rhs, p)?)?;
+    if p.has(n) {
+        let zeros = match roots(p, std::slice::from_ref(n), true, true, None) {
+            Ok(zeros) => zeros,
+            Err(e) if soft_failure(&e) => return Ok(None),
+            Err(e) => return Err(e),
+        };
+        if zeros.iter().any(|(r, _)| integer_value(r).is_some_and(|v| v >= 0)) {
+            return Ok(None);
+        }
+    }
+    for (m, v) in points.into_iter().flatten() {
+        if !is_zero(&sub(&value(&quotient, n, *m)?, v)?)? {
+            return Err(inconsistent());
+        }
+    }
+    Ok(Some(quotient))
+}
+
+/// The solution of [`rsolve_linear`] for generic values of the parameters,
+/// the index from which it satisfies the recurrence, and the constants of
+/// the general solution (`_generic_solution`).
+fn generic_solution(
+    coefficients: &[Basic],
+    rhs: &Basic,
+    n: &Basic,
+    points: Option<&Points>,
+) -> PolyResult<Option<(Basic, i64, Vec<Basic>)>> {
+    let mut terms: Vec<Basic> = Vec::new();
+    // the terms with a power 0**(n - m) (a parameter base taken at zero:
+    // a**n at a = 0) are nonzero at n = m only: the closed form is that of
+    // the other terms, from m + 1 on
+    let mut impulses: Vec<i64> = Vec::new();
+    if *rhs != Basic::zero() {
+        for term in terms_of(&expand(rhs)?) {
+            match impulse(&term, n)? {
+                Impulse::Smooth => terms.push(term),
+                Impulse::Undefined => return Ok(None),
+                Impulse::Vanishing => {}
+                Impulse::At(m) => impulses.push(m),
+            }
+        }
+    }
     let ratios: Vec<Option<Basic>> = terms
         .iter()
-        .map(|t| hypergeometric_ratio(t, &n))
+        .map(|t| hypergeometric_ratio(t, n))
         .collect::<PolyResult<_>>()?;
-    let mut exprs: Vec<Basic> = coefficients.clone();
+    let mut exprs: Vec<Basic> = coefficients.to_vec();
     exprs.extend(ratios.iter().flatten().cloned());
-    let context: Context = context(&exprs, &n)?;
-    let operator: Operator = context.operator(&coefficients, &n, true)?;
+    let context: Context = context(&exprs, n)?;
+    let operator: Operator = context.operator(coefficients, n, true)?;
     if operator.order() < 0 {
         return Err(PolyError::Value("the recurrence is trivial".to_string()));
     }
     let order: usize = operator.order() as usize;
-    let mut with_rhs: Vec<Basic> = coefficients.clone();
+    let mut with_rhs: Vec<Basic> = coefficients.to_vec();
     with_rhs.push(rhs.clone());
-    let avoid: BTreeSet<Basic> = avoided(&with_rhs, &n);
+    let avoid: BTreeSet<Basic> = avoided(&with_rhs, n);
     let mut homogeneous: Vec<Basic> = Vec::new();
+    // the index from which every solution satisfies the recurrence
+    let mut valid: i64 = impulses.iter().map(|m| m + 1).max().unwrap_or(0);
     for (expr, start) in operator.dalembertian_solutions(&avoid)? {
         if operator.checked(&expr, &Basic::zero(), start, 6)? {
-            homogeneous.push(closed_form(&expr)?);
+            let closed: Basic = closed_form(&expr)?;
+            if hidden_zeros(&closed) {
+                // wrong values at a family of values of the parameters
+                continue;
+            }
+            homogeneous.push(closed);
+            valid = valid.max(start);
         }
     }
     if homogeneous.len() < order {
@@ -2465,7 +3208,12 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
         let Some(found) = operator.particular(&context.rename(term)?, &context.rename(ratio)?, &avoid)? else {
             return Ok(None);
         };
-        particular = add(&[particular, closed_form(&found.0)?])?;
+        let closed: Basic = closed_form(&found.0)?;
+        if hidden_zeros(&closed) {
+            return Ok(None);
+        }
+        particular = add(&[particular, closed])?;
+        valid = valid.max(found.1);
     }
     let constants: Vec<Basic> = (0..order).map(|i| symbol(&format!("C{}", i))).collect();
     let mut parts: Vec<Basic> = vec![particular];
@@ -2473,50 +3221,214 @@ pub fn rsolve_linear(equation: &Basic, y: &Basic, init: Option<&[(Basic, Basic)]
         parts.push(mul(&[c.clone(), h.clone()])?);
     }
     let general: Basic = context.restored(&add(&parts)?)?;
-    let Some(init) = init else {
-        return Ok(Some(general));
+    let Some(points) = points else {
+        let Some(last) = impulses.iter().max() else {
+            return Ok(Some((general, valid, constants)));
+        };
+        return Ok(backwards(coefficients, rhs, n, &general, last + 1)?.map(|e| (e, valid, constants)));
     };
-    let mut rows: Vec<Vec<Basic>> = Vec::new();
-    let mut values: Vec<Basic> = Vec::new();
-    let zeros: Vec<(Basic, Basic)> = constants.iter().map(|c| (c.clone(), Basic::zero())).collect();
-    for (point, given) in init {
-        let at: Option<i64> = if point.args().len() == 1 && is_integer_node(&point.args()[0]) {
-            integer_of(&point.args()[0])
-        } else {
-            None
-        };
-        let Some(at) = at else {
-            return Err(PolyError::Value(format!(
-                "the initial values must be given at integers: {}",
-                point
-            )));
-        };
-        if given.has(&n) {
-            // a value depending on the index is not a constant of the
-            // solution: substituting it gives a sequence which does not
-            // satisfy the recurrence
-            return Err(PolyError::Value(format!(
-                "the initial value of {} depends on {}: {}",
-                point, n, given
-            )));
+    let first: i64 = match points.keys().next() {
+        Some(first) if *first < valid => *first,
+        _ => return Ok(Some((fitted(&general, n, &constants, points)?, valid, Vec::new()))),
+    };
+    // the closed form satisfies the recurrence from `valid` on only: the
+    // sequence of the initial values is run up to there, the constants
+    // fitted on its values from `valid` on, and the points before it at
+    // which the closed form differs get cases of their own
+    let Some(mut sequence) = iterated(coefficients, rhs, n, points, valid + order as i64 - 1)? else {
+        return Ok(None);
+    };
+    let later: Points = sequence.split_off(&valid);
+    let closed: Basic = fitted(&general, n, &constants, &later)?;
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for m in first..valid {
+        let at_m: Basic = value(&closed, n, m)?;
+        if not_finite(&at_m) || !is_zero(&sub(&at_m, &sequence[&m])?)? {
+            cases.push((sequence[&m].clone(), at_index(n, m)?));
         }
-        let evaluated_general: Basic = value(&general, &n, at)?;
-        rows.push(
-            constants
-                .iter()
-                .map(|c| crate::core::function::diff(&evaluated_general, &[(c.clone(), 1)]))
-                .collect::<PolyResult<_>>()?,
-        );
-        values.push(sub(
+    }
+    if cases.is_empty() {
+        return Ok(Some((closed, valid, Vec::new())));
+    }
+    cases.push((closed, crate::core::logic::true_()));
+    Ok(Some((piecewise(&cases)?, valid, Vec::new())))
+}
+
+/// What a term of the right-hand side with a factor `0**e`, whose exponent
+/// depends on `n`, is.
+enum Impulse {
+    /// There is no such factor.
+    Smooth,
+    /// It is undefined at some `n >= 0` (`0**(n - 1)` at `n = 0`), or its
+    /// exponent is not of the form `s*n + t` with rational `s > 0` and `t`.
+    Undefined,
+    /// It is zero for every `n >= 0` (`0**(n + 1)`, `n*0**n`).
+    Vanishing,
+    /// It is nonzero at this index only (`0**n` at `n = 0`).
+    At(i64),
+}
+
+/// The kind of a term (`_impulse`).
+fn impulse(term: &Basic, n: &Basic) -> PolyResult<Impulse> {
+    let zeros: Vec<Basic> = factors_of(term)
+        .into_iter()
+        .filter(|f| f.is_pow() && f.args()[0] == Basic::zero() && f.args()[1].has(n))
+        .collect();
+    if zeros.is_empty() {
+        return Ok(Impulse::Smooth);
+    }
+    let mut vanishing: bool = false;
+    for f in &zeros {
+        let exponent: Basic = expand(&f.args()[1])?;
+        let slope: Basic = normal(&diff(&exponent, n)?)?;
+        let offset: Basic = normal(&subs(&exponent, n, &Basic::zero())?)?;
+        let polynomial: bool = crate::core::expr::polynomial_like(
+            &exponent,
+            std::slice::from_ref(n),
+            crate::core::expr::PolynomialKind::Polynomial,
+        ) == Some(true);
+        let rational = |e: &Basic| {
+            if is_rational_node(e) {
+                e.as_rational().cloned()
+            } else {
+                None
+            }
+        };
+        let (Some(slope), Some(offset)) = (rational(&slope), rational(&offset)) else {
+            return Ok(Impulse::Undefined);
+        };
+        // (a negative exponent at n = 0 is a pole)
+        if !polynomial || slope <= Rat::ZERO || offset < Rat::ZERO {
+            return Ok(Impulse::Undefined);
+        }
+        vanishing |= offset > Rat::ZERO;
+    }
+    if vanishing || is_zero(&value(term, n, 0)?)? {
+        return Ok(Impulse::Vanishing);
+    }
+    Ok(Impulse::At(0))
+}
+
+/// The general solution which is `general` from `start` on, the values
+/// before it computed backwards by the recurrence (`None` when its trailing
+/// coefficient vanishes at one of them) (`_backwards`).
+fn backwards(coefficients: &[Basic], rhs: &Basic, n: &Basic, general: &Basic, start: i64) -> PolyResult<Option<Basic>> {
+    let order: i64 = coefficients.len() as i64 - 1;
+    let mut values: Points = Points::new();
+    for m in start..start + order {
+        values.insert(m, value(general, n, m)?);
+    }
+    let mut cases: Vec<(Basic, Basic)> = Vec::new();
+    for m in (0..start).rev() {
+        let trailing: Basic = normal(&value(&coefficients[0], n, m)?)?;
+        if is_zero(&trailing)? {
+            return Ok(None);
+        }
+        let mut rest: Vec<Basic> = Vec::new();
+        for (i, c) in coefficients.iter().enumerate().skip(1) {
+            rest.push(mul(&[value(c, n, m)?, values[&(m + i as i64)].clone()])?);
+        }
+        let here: Basic = normal(&div(&sub(&value(rhs, n, m)?, &add(&rest)?)?, &trailing)?)?;
+        let at_m: Basic = value(general, n, m)?;
+        if not_finite(&at_m) || !is_zero(&sub(&at_m, &here)?)? {
+            cases.push((here.clone(), at_index(n, m)?));
+        }
+        values.insert(m, here);
+    }
+    if cases.is_empty() {
+        return Ok(Some(general.clone()));
+    }
+    cases.reverse();
+    cases.push((general.clone(), crate::core::logic::true_()));
+    Ok(Some(piecewise(&cases)?))
+}
+
+/// The general solution with the constants which give it the values `points`
+/// (`Value` when no constants do); the constants which the values leave free
+/// stay (the bug: they were set to zero, so that `n*y(n + 1) = (n + 1)*y(n)`
+/// with `y(0) = 0` gave `0` and lost the solutions `C0*n`) (`_fitted`).
+fn fitted(general: &Basic, n: &Basic, constants: &[Basic], points: &Points) -> R {
+    let zeros: Vec<(Basic, Basic)> = constants.iter().map(|c| (c.clone(), Basic::zero())).collect();
+    let columns: usize = constants.len();
+    let mut rows: Vec<Vec<Basic>> = Vec::new();
+    for (at, given) in points {
+        let evaluated_general: Basic = value(general, n, *at)?;
+        let mut row: Vec<Basic> = constants
+            .iter()
+            .map(|c| diff(&evaluated_general, c))
+            .collect::<PolyResult<_>>()?;
+        row.push(sub(
             given,
             &crate::core::subs::subs_mapping(&evaluated_general, &zeros)?,
         )?);
+        rows.push(row);
     }
-    let Some(solution) = solve_linear(&rows, &values, constants.len())? else {
-        return Err(PolyError::Value(
-            "the initial values are inconsistent with the recurrence".to_string(),
-        ));
-    };
-    let assignment: Vec<(Basic, Basic)> = constants.into_iter().zip(solution).collect();
-    Ok(Some(crate::core::subs::subs_mapping(&general, &assignment)?))
+    if rows.is_empty() || constants.is_empty() {
+        for row in &rows {
+            if !is_zero(&row[columns])? {
+                return Err(inconsistent());
+            }
+        }
+        return Ok(general.clone());
+    }
+    let (reduced, pivots) = row_reduce(&rows)?;
+    if pivots.contains(&columns) {
+        return Err(inconsistent());
+    }
+    let mut assignment: Vec<(Basic, Basic)> = Vec::new();
+    for (row, column) in pivots.iter().enumerate() {
+        let mut free: Vec<Basic> = Vec::new();
+        for f in (0..columns).filter(|f| !pivots.contains(f)) {
+            free.push(mul(&[reduced[row][f].clone(), constants[f].clone()])?);
+        }
+        assignment.push((constants[*column].clone(), sub(&reduced[row][columns], &add(&free)?)?));
+    }
+    crate::core::subs::subs_mapping(general, &assignment)
+}
+
+/// The values of the sequence from the least initial point to `last` (at
+/// least), computed by the recurrence `sum coefficients[i] y(n + i) = rhs`
+/// from the initial values; `None` when they do not determine it (a missing
+/// value which the recurrence does not give, its leading coefficient zero
+/// there). `Value` when an initial value contradicts the recurrence
+/// (`_iterated`).
+fn iterated(coefficients: &[Basic], rhs: &Basic, n: &Basic, points: &Points, last: i64) -> PolyResult<Option<Points>> {
+    let order: i64 = coefficients.len() as i64 - 1;
+    let lo: i64 = *points.keys().next().expect("an initial value");
+    let hi: i64 = last.max(*points.keys().next_back().expect("an initial value"));
+    let mut sequence: Points = Points::new();
+    for m in lo..lo + order {
+        let Some(v) = points.get(&m) else {
+            return Ok(None);
+        };
+        sequence.insert(m, v.clone());
+    }
+    for m in lo..hi - order + 1 {
+        let leading: Basic = normal(&value(&coefficients[order as usize], n, m)?)?;
+        let mut known: Vec<Basic> = Vec::new();
+        for (i, c) in coefficients[..order as usize].iter().enumerate() {
+            known.push(mul(&[value(c, n, m)?, sequence[&(m + i as i64)].clone()])?);
+        }
+        let rest: Basic = sub(&value(rhs, n, m)?, &add(&known)?)?;
+        let given: Option<&Basic> = points.get(&(m + order));
+        let next: Basic = if is_zero(&leading)? {
+            if !is_zero(&rest)? {
+                return Err(inconsistent());
+            }
+            match given {
+                Some(v) => v.clone(),
+                None => return Ok(None),
+            }
+        } else {
+            let computed: Basic = normal(&div(&rest, &leading)?)?;
+            if let Some(v) = given {
+                if !is_zero(&sub(v, &computed)?)? {
+                    return Err(inconsistent());
+                }
+            }
+            computed
+        };
+        sequence.insert(m + order, next);
+    }
+    Ok(Some(sequence))
 }

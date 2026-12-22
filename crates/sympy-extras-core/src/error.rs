@@ -53,6 +53,8 @@ pub enum PolysErrorKind {
     NotAlgebraic,
     /// `polys.cad.lifting.NotWellOriented`, a `PolynomialError`.
     NotWellOriented,
+    /// `OptionError` (an extension which cannot be adjoined).
+    OptionError,
 }
 
 impl PolysErrorKind {
@@ -68,6 +70,7 @@ impl PolysErrorKind {
             PolysErrorKind::NotInvertible => "NotInvertible",
             PolysErrorKind::NotAlgebraic => "NotAlgebraic",
             PolysErrorKind::NotWellOriented => "NotWellOriented",
+            PolysErrorKind::OptionError => "OptionError",
         }
     }
 }

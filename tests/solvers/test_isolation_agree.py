@@ -68,3 +68,13 @@ def test_root_objects() -> None:
     assert outcome(call('between', r, oo)) == outcome(lambda: point_between(r, oo))
     v = rc.logic_call('reliable', [Symbol('value'), r, Integer(20), Tuple()])
     assert abs(complex(float(v.args[0]), float(v.args[1])) - 0.7390851332151607) < 1e-15
+
+
+def test_exact_rational_roots_come_back_exactly() -> None:
+    # the root 0 of 4*x**2 + exp(x) - 1 was TranscendentalRoot(..., x, -3/32, 1/32)
+    from sympy_extras.core import Rational
+    q = x - Rational(2, 3)
+    for f, exact in [(4*x**2 + exp(x) - 1, Integer(0)), (exp(q) - 1 + q**3, Rational(2, 3))]:
+        found = call('isolate', f, x, Reals, Integer(4))()
+        assert isinstance(found, list) and found[-1] == exact
+        assert str(found) == str(isolate_real_roots(f, x, Reals))

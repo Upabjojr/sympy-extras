@@ -105,7 +105,5 @@ def test_edge_cases(rust: Any) -> None:
     for e, gens in cases:
         check(rc, e, gens)
         check(rc, e, gens, multiple=True)
-    # the Python raises IndexError on the zero polynomial (_integer_basis of
-    # no terms); the port a ValueError
-    with pytest.raises(ValueError):
-        rc.roots(Integer(0), [x])
+    # no list of roots of the zero polynomial (an IndexError in the Python before 8c6491d5)
+    assert check(rc, Integer(0), [x]) and rc.roots(Integer(0), [x]) == {}

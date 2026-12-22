@@ -93,3 +93,26 @@ def test_recurr(case: int) -> None:
     found = _outcome(lambda: rc.logic_call('recurr', args))
     expected = _outcome(lambda: _python(name, first, second, third, rhs, start, count))
     assert found == expected
+
+
+_KNOWN = ['test_initial_values_before_the_solutions_start', 'test_isolated_parameter_values_get_cases',
+          'test_resonant_right_hand_sides_get_cases', 'test_vanishing_coefficients_at_parameter_values',
+          'test_initial_values_which_leave_constants_free', 'test_isolated_values_of_two_parameters',
+          'test_vanishing_rising_factorials_of_a_parameter_in_sums', 'test_closed_forms_of_sums_are_bounded',
+          'test_the_check_of_a_particular_solution_is_bounded',
+          'test_sums_whose_poles_do_not_cancel_are_not_returned', 'test_rsolve_linear_with_parameters']
+
+
+@pytest.mark.parametrize('name', _KNOWN)
+def test_known(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Python tests of the cases of the parameters and of the initial
+    values, which run the recurrence, with ``rsolve_linear`` of the port."""
+    from sympy_extras.solvers.tests import test_recurr as known
+
+    def solution(equation: Any, unknown: Any, init: Any = None) -> Any:
+        given = Symbol('NONE') if init is None else Tuple(*[Tuple(k, v) for k, v in init.items()])
+        found = rc.logic_call('recurr', [Symbol('rsolve_linear'), equation, unknown, given, Integer(0), Integer(0),
+                                         Integer(6)])
+        return None if str(found) == 'NONE' else found
+    monkeypatch.setattr(known, 'rsolve_linear', solution)
+    getattr(known, name)()

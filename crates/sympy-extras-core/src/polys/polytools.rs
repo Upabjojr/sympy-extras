@@ -161,6 +161,8 @@ use crate::polys::domains::domain::Domain;
 use crate::polys::domains::sparsepolynomialring::IteratedPolynomialRing;
 use std::collections::BTreeMap;
 
+pub use super::numberfieldpolys::Extension;
+
 fn polynomial_error(message: String) -> PolyError {
     polys_error(PolysErrorKind::PolynomialError, message)
 }
@@ -294,7 +296,7 @@ pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decom
 /// generator, the generators of all of them together
 /// (`_decompose_without_gens_many`, SymPy's
 /// `_parallel_dict_from_expr_no_gens`).
-fn decompose_without_gens_many(exprs: &[Basic], expand: bool) -> PolyResult<(Vec<Decomposed>, Vec<Basic>)> {
+pub(crate) fn decompose_without_gens_many(exprs: &[Basic], expand: bool) -> PolyResult<(Vec<Decomposed>, Vec<Basic>)> {
     let mut found: Vec<Basic> = Vec::new();
     let mut raws: Vec<Vec<(Vec<Basic>, Vec<(Basic, i64)>)>> = Vec::new();
     for e in exprs {
@@ -2510,6 +2512,106 @@ fn integer_lcm(a: &Int, b: &Int) -> Int {
     abs(&(a * b)) / gcd(a, b)
 }
 
+/// The algebraic atoms of the options `extension` and `gaussian` (`None`
+/// when neither asks for an extension: the domain is then constructed from
+/// the coefficients); `OptionError` for an extension which is not built from
+/// `I` and radicals of rational numbers (`_extension_option`).
+pub(crate) fn extension_option(extension: &Extension, gaussian: bool) -> PolyResult<Option<Vec<Basic>>> {
+    if *extension == Extension::None {
+        return Ok(gaussian.then(|| vec![Basic::imaginary_unit()]));
+    }
+    let mut atoms: Vec<Basic> = match super::numberfieldpolys::extension_atoms(extension) {
+        Ok(atoms) => atoms,
+        Err(PolyError::Value(m) | PolyError::Type(m)) => return Err(polys_error(PolysErrorKind::OptionError, m)),
+        Err(e) => return Err(e),
+    };
+    if gaussian && !atoms.contains(&Basic::imaginary_unit()) {
+        atoms.push(Basic::imaginary_unit());
+    }
+    Ok(Some(atoms))
+}
+
+/// The generators given followed by the other symbols of the expressions
+/// (the parameters of the coefficients, which a number field cannot hold);
+/// none when none are given (`_ext_gens`).
+fn ext_gens(exprs: &[Basic], gens: &[Basic]) -> Vec<Basic> {
+    if gens.is_empty() {
+        return Vec::new();
+    }
+    let mut others: Vec<Basic> = Vec::new();
+    for e in exprs {
+        for s in e.free_symbols() {
+            if !others.contains(&s) && !gens.iter().any(|g| g.free_symbols().contains(&s)) {
+                others.push(s);
+            }
+        }
+    }
+    let mut generators: Vec<Basic> = gens.to_vec();
+    generators.extend(sort_gens(&others));
+    generators
+}
+
+/// `None` for the errors which say that the number field does not hold the
+/// coefficients.
+fn within_number_field<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Ok(found) => Ok(Some(found)),
+        Err(e) if super::numberfieldpolys::outside_number_field(&e) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The gcd (the lcm) over the number field of `atoms` and of the algebraic
+/// numbers of the coefficients; `None` when there is none or a coefficient
+/// is not in it (`_ext_gcd_or_lcm`).
+fn ext_gcd_or_lcm(lcm: bool, f: &Basic, g: &Basic, gens: &[Basic], atoms: &[Basic]) -> PolyResult<Option<Basic>> {
+    let generators: Vec<Basic> = ext_gens(&[f.clone(), g.clone()], gens);
+    within_number_field(if lcm {
+        super::numberfieldpolys::ext_lcm_expr(f, g, &generators, atoms, true)
+    } else {
+        super::numberfieldpolys::ext_gcd_expr(f, g, &generators, atoms, true)
+    })
+}
+
+/// The gcd or the lcm over the number field after a domain which is not
+/// ported (`ZZ_I`, `EX`), the error as it was when there is no field either.
+fn or_over_number_field(
+    lcm: bool,
+    found: PolyResult<Basic>,
+    f: &Basic,
+    g: &Basic,
+    gens: &[Basic],
+) -> PolyResult<Basic> {
+    match found {
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
+            ext_gcd_or_lcm(lcm, f, g, gens, &[])?.ok_or_else(|| polys_error(PolysErrorKind::CoercionFailed, m))
+        }
+        other => other,
+    }
+}
+
+/// The gcd of two polynomial expressions over the number field of the
+/// options `extension` and `gaussian` (`gcd(..., extension=, gaussian=)`).
+pub fn gcd_expr_ext(f: &Basic, g: &Basic, gens: &[Basic], extension: &Extension, gaussian: bool) -> PolyResult<Basic> {
+    if let Some(atoms) = extension_option(extension, gaussian)? {
+        if let Some(found) = ext_gcd_or_lcm(false, f, g, gens, &atoms)? {
+            return Ok(found);
+        }
+    }
+    gcd_expr(f, g, gens)
+}
+
+/// The lcm of two polynomial expressions over the number field of the
+/// options `extension` and `gaussian` (`lcm(..., extension=, gaussian=)`).
+pub fn lcm_expr_ext(f: &Basic, g: &Basic, gens: &[Basic], extension: &Extension, gaussian: bool) -> PolyResult<Basic> {
+    if let Some(atoms) = extension_option(extension, gaussian)? {
+        if let Some(found) = ext_gcd_or_lcm(true, f, g, gens, &atoms)? {
+            return Ok(found);
+        }
+    }
+    lcm_expr(f, g, gens)
+}
+
 fn first_poly(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Poly> {
     if !gens.is_empty() {
         return Poly::new(f, gens);
@@ -2519,6 +2621,8 @@ fn first_poly(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Poly> {
 
 /// The gcd of two polynomial expressions (`gcd`): of two rationals the gcd
 /// of the numerators over the lcm of the denominators, of other numbers 1.
+/// Coefficients with `I` are taken in `ZZ_I` (or `QQ_I`), other algebraic
+/// numbers with the generators given in their number field.
 pub fn gcd_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     if numbers_only(f, g, gens)? {
         if let (Some(a), Some(b)) = (f.as_rational(), g.as_rational()) {
@@ -2529,9 +2633,12 @@ pub fn gcd_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
         }
         return Ok(Basic::one());
     }
-    let pf: Poly = first_poly(f, g, gens)?;
-    let pg: Poly = Poly::new(g, &pf.gens)?;
-    pf.gcd(&pg)?.as_expr()
+    let over_rationals = || -> PolyResult<Basic> {
+        let pf: Poly = first_poly(f, g, gens)?;
+        let pg: Poly = Poly::new(g, &pf.gens)?;
+        pf.gcd(&pg)?.as_expr()
+    };
+    or_over_number_field(false, over_rationals(), f, g, gens)
 }
 
 /// The lcm of two polynomial expressions (`lcm`): of two rationals the lcm
@@ -2547,9 +2654,12 @@ pub fn lcm_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
         }
         return core_mul(&[f.clone(), g.clone()]);
     }
-    let pf: Poly = first_poly(f, g, gens)?;
-    let pg: Poly = Poly::new(g, &pf.gens)?;
-    pf.lcm(&pg)?.as_expr()
+    let over_rationals = || -> PolyResult<Basic> {
+        let pf: Poly = first_poly(f, g, gens)?;
+        let pg: Poly = Poly::new(g, &pf.gens)?;
+        pf.lcm(&pg)?.as_expr()
+    };
+    or_over_number_field(true, over_rationals(), f, g, gens)
 }
 
 /// The gcd of a list (`0` of an empty list), folding [`gcd_expr`].
@@ -2583,11 +2693,27 @@ fn either_expr(r: PolyOrExpr) -> PolyResult<Basic> {
     }
 }
 
-/// The resultant in the first generator, as an expression.
+/// The resultant in the first generator, as an expression; algebraic
+/// coefficients (`I`, `sqrt(2)` with the generators given) over their number
+/// field.
 pub fn resultant_expr(f: &Basic, g: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
-    let pf: Poly = Poly::new(f, gens)?;
-    let pg: Poly = Poly::new(g, if gens.is_empty() { &pf.gens } else { gens })?;
-    either_expr(pf.resultant(&pg)?)
+    let over_rationals = || -> PolyResult<Basic> {
+        let pf: Poly = Poly::new(f, gens)?;
+        let pg: Poly = Poly::new(g, if gens.is_empty() { &pf.gens } else { gens })?;
+        either_expr(pf.resultant(&pg)?)
+    };
+    match over_rationals() {
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {}
+        other => return other,
+    }
+    let generators: Vec<Basic> = if gens.is_empty() {
+        common_gens(f, g)?
+    } else {
+        gens.to_vec()
+    };
+    let generators: Vec<Basic> = ext_gens(&[f.clone(), g.clone()], &generators);
+    within_number_field(super::numberfieldpolys::ext_resultant(f, g, &generators, &[]))?
+        .ok_or_else(|| coercion_failed(format!("the coefficients of {} and {} are not ported yet", f, g)))
 }
 
 /// The discriminant in the first generator, as an expression.
@@ -3074,6 +3200,32 @@ pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     ])
 }
 
+/// A rational function in lowest terms over the number field generated by
+/// the options `extension` and `gaussian` and the algebraic numbers of the
+/// coefficients, the denominator monic (`cancel(..., extension=,
+/// gaussian=)`).
+pub fn cancel_ext(f: &Basic, gens: &[Basic], extension: &Extension, gaussian: bool) -> PolyResult<Basic> {
+    let e: Basic = crate::simplify::signsimp::signsimp(f, true)?;
+    if e.is_number_class() || crate::core::expr::is_false(&e, crate::core::assumptions::Predicate::commutative) {
+        return Ok(e);
+    }
+    if let Some(atoms) = extension_option(extension, gaussian)? {
+        let (numerator, denominator) =
+            crate::core::expr::as_numer_denom(&super::rationaltools::together(&e, false, true)?)?;
+        let generators: Vec<Basic> = ext_gens(&[numerator.clone(), denominator.clone()], gens);
+        let found: PolyResult<Basic> = super::numberfieldpolys::ext_cancel(
+            &expand_default(&numerator)?,
+            &expand_default(&denominator)?,
+            &generators,
+            &atoms,
+        );
+        if let Some(found) = within_number_field(found)? {
+            return Ok(found);
+        }
+    }
+    cancel(&e, gens)
+}
+
 fn cancel_with_gens(p: &Basic, q: &Basic, factored: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     let (joint, reps) = match joint_rings(&[p.clone(), q.clone()], true) {
         Ok(r) => r,
@@ -3457,7 +3609,7 @@ fn factor_lists(f: &Basic, gens: &[Basic], method: FactorMethod) -> PolyResult<(
     ))
 }
 
-type ExprFactors = Vec<(Basic, Basic)>;
+pub type ExprFactors = Vec<(Basic, Basic)>;
 
 fn as_exprs(fs: PolyFactors) -> PolyResult<ExprFactors> {
     let mut out: ExprFactors = Vec::new();
@@ -3479,6 +3631,25 @@ fn polynomial_list(f: &Basic, gens: &[Basic], method: FactorMethod) -> PolyResul
 /// a polynomial expression, sorted as SymPy sorts them (`factor_list`).
 pub fn factor_list(f: &Basic, gens: &[Basic]) -> PolyResult<(Basic, ExprFactors)> {
     polynomial_list(f, gens, FactorMethod::Factor)
+}
+
+/// The constant and the monic irreducible factors over the number field
+/// which the options `extension` and `gaussian` and the algebraic numbers of
+/// the coefficients generate (`factor_list(..., extension=, gaussian=)`).
+pub fn factor_list_ext(
+    f: &Basic,
+    gens: &[Basic],
+    extension: &Extension,
+    gaussian: bool,
+) -> PolyResult<(Basic, ExprFactors)> {
+    if let Some(atoms) = extension_option(extension, gaussian)? {
+        match super::numberfieldpolys::ext_factor_list_expr(&expand_default(f)?, gens, &atoms) {
+            Ok((c, factors)) => return Ok((c, factors.into_iter().map(|(g, k)| (g, Basic::int(k as i64))).collect())),
+            Err(PolyError::Polys(PolysErrorKind::CoercionFailed, _)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    factor_list(f, gens)
 }
 
 /// The constant and the square-free factors (`sqf_list`).
@@ -3533,6 +3704,29 @@ pub fn factor(e: &Basic, gens: &[Basic], deep: bool, fraction: bool) -> PolyResu
         return Err(crate::error::not_ported("factor_nc"));
     }
     symbolic_factor(e, gens, fraction, FactorMethod::Factor)
+}
+
+/// The expression as a product of irreducible factors over the number field
+/// generated by the options `extension` and `gaussian` and the algebraic
+/// numbers of the coefficients (`factor(..., extension=, gaussian=)`).
+pub fn factor_ext(
+    e: &Basic,
+    gens: &[Basic],
+    deep: bool,
+    fraction: bool,
+    extension: &Extension,
+    gaussian: bool,
+) -> PolyResult<Basic> {
+    let atoms: Option<Vec<Basic>> = extension_option(extension, gaussian)?;
+    if let Some(atoms) =
+        atoms.filter(|_| !deep && !crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative))
+    {
+        let together: Basic = super::rationaltools::together(e, false, true)?;
+        if let Some(found) = within_number_field(super::numberfieldpolys::ext_factor_expr(&together, gens, &atoms))? {
+            return Ok(found);
+        }
+    }
+    factor(e, gens, deep, fraction)
 }
 
 /// The factorisation over `RR` (`_real_factor_list`): the floats made

@@ -5,8 +5,13 @@
 //! the polynomial is factored and each factor solved by the formulas:
 //! linear, quadratic, binomial, cyclotomic, Cardano's and Ferrari's (with
 //! Euler's resolvent), or after a functional decomposition. The quartic
-//! whose resolvent sign is undecided (a `Piecewise` in the Python) and
-//! the algebraic domain `EX` beyond binomials are `NotImplemented`.
+//! whose resolvent sign is undecided (a `Piecewise` in the Python) is
+//! `NotImplemented`. Gaussian coefficients (SymPy's `ZZ_I`) are factored
+//! over `QQ(I)` and the factors of degree one or two and the binomials
+//! solved; other coefficients (SymPy's `EX`: `sqrt(2)`, `pi`, with the
+//! generator given) by the formulas of [`ex_roots`], the factorisation over
+//! the number field of algebraic coefficients when they fail; when some
+//! roots are still missing, `CoercionFailed`.
 
 // PORTED FROM SYMPY: sympy/polys/polyroots.py (roots, roots_linear, roots_quadratic,
 // roots_binomial, roots_cubic, roots_quartic, _roots_quartic_euler, roots_cyclotomic,
@@ -37,6 +42,7 @@ use super::densebasic::dup_strip;
 use super::densetools::dup_mirror;
 use super::domains::{IntegerRing, RationalField, SparsePolynomialRing, QQ, ZZ};
 use super::factortools::{dup_zz_cyclotomic_poly, dup_zz_factor};
+use super::numberfieldpolys::{algebraic_atoms, outside_number_field};
 use super::polytools::{cancel, decompose_with_gens, factor, Poly, PolyOrExpr};
 use super::sqfreetools::dup_sqf_part;
 
@@ -1042,6 +1048,12 @@ pub fn roots(f: &Basic, gens: &[Basic], cubics: bool, quartics: bool, filter: Ro
     let p: Poly = match Poly::new(f, gens) {
         Ok(p) => p,
         Err(PolyError::Polys(PolysErrorKind::GeneratorsNeeded, _)) => return Ok(RootsResult::new()),
+        Err(PolyError::Polys(PolysErrorKind::CoercionFailed, m)) => {
+            return match algebraic_roots(f, gens)? {
+                Some(found) => filtered(found, filter),
+                None => Err(polys_error(PolysErrorKind::CoercionFailed, m)),
+            }
+        }
         Err(e) => return Err(e),
     };
     if !p.gens[0].is_symbol() {
@@ -1084,11 +1096,12 @@ fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_l
     let mut renamed: HashMap<Basic, Basic> = HashMap::new();
     renamed.insert(f.gens[0].clone(), x.clone());
     let mut f: Poly = Poly::new(&xreplace_evaluated(&f.as_expr()?, &renamed)?, gens)?;
-    let k: u32 = if f.is_zero() {
-        0
-    } else {
-        f.monoms()?.iter().map(|m| m[0]).min().unwrap_or(0)
-    };
+    if f.is_zero() {
+        // as SymPy (for 0 and for coefficients which cancel when they are
+        // evaluated)
+        return Ok(RootsResult::new());
+    }
+    let k: u32 = f.monoms()?.iter().map(|m| m[0]).min().unwrap_or(0);
     if k > 0 {
         f = Poly::new(
             &cancel(&mul(&[f.as_expr()?, pow(&x, &int(-i64::from(k)))?])?, &[])?,
@@ -1147,35 +1160,146 @@ fn roots_impl(f: &Poly, cubics: bool, quartics: bool, filter: RootFilter, from_l
         }
         result = scaled;
     }
-    if let Some(name) = filter.filter(|name| *name != "C") {
-        let mut kept: RootsResult = RootsResult::new();
-        for (r, m) in result.iter() {
-            let keep: bool = match name {
-                "Z" => matches!(
-                    r.head(),
-                    Head::Rational {
-                        integer_class: true,
-                        ..
-                    }
-                ),
-                "Q" => r.as_rational().is_some(),
-                "R" => {
-                    let (nn, dd) = crate::core::expr::as_numer_denom(r)?;
-                    is_true(&nn, Predicate::real) && is_true(&dd, Predicate::real)
-                }
-                "I" => is_true(r, Predicate::imaginary),
-                _ => return Err(value_error(format!("Invalid filter: {}", name))),
-            };
-            if keep {
-                kept.insert(r.clone(), *m);
-            }
-        }
-        result = kept;
-    }
+    result = filtered(result, filter)?;
     for (r, m) in zeros.iter() {
         result.insert(r.clone(), *m);
     }
     Ok(result)
+}
+
+/// The roots kept by `filter` (`_filtered`).
+fn filtered(result: RootsResult, filter: RootFilter) -> PolyResult<RootsResult> {
+    let Some(name) = filter.filter(|name| *name != "C") else {
+        return Ok(result);
+    };
+    let mut kept: RootsResult = RootsResult::new();
+    for (r, m) in result.iter() {
+        let keep: bool = match name {
+            "Z" => matches!(
+                r.head(),
+                Head::Rational {
+                    integer_class: true,
+                    ..
+                }
+            ),
+            "Q" => r.as_rational().is_some(),
+            "R" => {
+                let (nn, dd) = crate::core::expr::as_numer_denom(r)?;
+                is_true(&nn, Predicate::real) && is_true(&dd, Predicate::real)
+            }
+            "I" => is_true(r, Predicate::imaginary),
+            _ => return Err(value_error(format!("Invalid filter: {}", name))),
+        };
+        if keep {
+            kept.insert(r.clone(), *m);
+        }
+    }
+    Ok(kept)
+}
+
+/// The roots of a polynomial in one symbol whose coefficients are not in
+/// `ZZ`, `QQ` or a polynomial ring over them, when all of them are found:
+/// with Gaussian coefficients (SymPy's `ZZ_I`) from the factorisation over
+/// `QQ(I)` ([`number_field_roots`]), with other coefficients (SymPy's `EX`)
+/// by the formulas of [`ex_roots`], each followed by the other when it
+/// fails. `None` when there is no single symbol or some roots are missing
+/// (the caller keeps its `CoercionFailed`) (`_algebraic_roots`).
+fn algebraic_roots(e: &Basic, gens: &[Basic]) -> PolyResult<Option<RootsResult>> {
+    if gens.len() > 1 {
+        return Ok(None);
+    }
+    let x: Basic = match gens.first() {
+        Some(x) => x.clone(),
+        None => {
+            let symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
+            if symbols.len() != 1 {
+                return Ok(None);
+            }
+            symbols[0].clone()
+        }
+    };
+    if !x.is_symbol() {
+        return Ok(None);
+    }
+    let terms = match decompose_with_gens(e, std::slice::from_ref(&x)) {
+        Ok(terms) => terms,
+        Err(PolyError::Polys(PolysErrorKind::PolynomialError, _)) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut n: Option<u32> = None;
+    for (m, cs) in &terms {
+        if !is_zero_number(&add(cs)?) {
+            n = n.max(Some(m[0]));
+        }
+    }
+    let Some(n) = n else { return Ok(None) };
+    type Method = fn(&Basic, &Basic) -> PolyResult<Option<RootsResult>>;
+    let mut methods: [Method; 2] = [number_field_roots, ex_roots_counted];
+    if algebraic_atoms(e) != [Basic::imaginary_unit()] {
+        methods.reverse();
+    }
+    for method in methods {
+        if let Some(found) = method(e, &x)? {
+            if found.values().sum::<usize>() == n as usize {
+                return Ok(Some(found));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// [`ex_roots`] with multiplicities; `None` without a formula
+/// (`_ex_roots_counted`).
+fn ex_roots_counted(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
+    let listed: Vec<Basic> = match ex_roots(e, x) {
+        Ok(listed) => listed,
+        Err(PolyError::NotImplemented(_) | PolyError::Value(_)) => return Ok(None),
+        Err(error) if outside_number_field(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut result: RootsResult = RootsResult::new();
+    for r in listed {
+        let total: usize = result.get(&r).copied().unwrap_or(0) + 1;
+        result.insert(r, total);
+    }
+    Ok(Some(result))
+}
+
+/// The roots from the factorisation over the number field of the algebraic
+/// coefficients: the factors of degree one or two by the formulas, the
+/// binomials by [`binomial`], none from the other factors; `None` when a
+/// coefficient is not an algebraic number (`_number_field_roots`).
+fn number_field_roots(e: &Basic, x: &Basic) -> PolyResult<Option<RootsResult>> {
+    use super::domains::domain::Domain;
+    let (field, factors) = match super::numberfieldpolys::ext_univariate_factors(e, x, &[]) {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(None),
+        Err(error) if outside_number_field(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let k = &field.field;
+    let mut result: RootsResult = RootsResult::new();
+    for (g, multiplicity) in &factors {
+        let n: usize = g.len() - 1;
+        let found: Vec<Basic> = if n == 1 {
+            vec![field.expr(&k.neg(&g[1]))?]
+        } else if g[1..n].iter().all(|c| c.is_empty()) {
+            binomial(n as i64, &int(1), &field.expr(&g[n])?)?
+        } else if n == 2 {
+            let (b, c) = (&g[1], &g[2]);
+            let d = k.sub(&k.mul(b, b), &k.mul(&k.from_int(4), c));
+            let minus_half_b: Basic = mul(&[q(-1, 2), field.expr(b)?])?;
+            let root: Basic = mul(&[Basic::half(), sqrt_taken(&field.expr(&d)?)?])?;
+            vec![add(&[minus_half_b.clone(), neg(&root)?])?, add(&[minus_half_b, root])?]
+        } else {
+            Vec::new()
+        };
+        for r in found {
+            let total: usize = result.get(&r).copied().unwrap_or(0) + multiplicity;
+            result.insert(r, total);
+        }
+    }
+    Ok(Some(result))
 }
 
 /// SymPy's check for `c*gen**m - foo**n`: the integer powers of sums in

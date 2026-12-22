@@ -65,3 +65,13 @@ def test_cylindrical(rust: Any, seed: int) -> None:
         # what the Rust core does not take yet: skipped
         if got != 'SKIP':
             assert got == outcome(expected_call), (formula, gens, partial)
+
+
+def test_a_quartic_with_two_parameters(monkeypatch: pytest.MonkeyPatch) -> None:
+    # the root isolation over number fields of degree 24 by fractions took 44 s in the Python (9e4d25fd): the Python
+    # test, which checks the solutions on a grid of the parameters, with the decomposition of the port
+    from sympy_extras.solvers.tests import test_two_parameters as known
+    core = load("sympy_extras_rs.core")
+    monkeypatch.setattr(known, 'cylindrical_cases', lambda formula, parameters, unknowns: core.cylindrical_call(
+        "cylindrical_cases", formula, parameters, [], unknowns))
+    known.test_a_quartic_with_two_parameters()

@@ -5,6 +5,14 @@
 //! product; inverses come from the extended Euclidean algorithm against the
 //! minimal polynomial.
 //!
+//! A product and an inverse are computed over the integers, the elements
+//! taken over a common denominator and the minimal polynomial with integer
+//! coefficients: the product by pseudo-division, the inverse by the
+//! subresultant remainder sequence (Cohen, Section 3.3) with the cofactor
+//! of the element. Only the coefficients of the result are reduced to
+//! lowest terms: `n` greatest common divisors for a field of degree `n`,
+//! not the `n**2` of a product of polynomials with fractions.
+//!
 //! `alpha_expr` is the root as a node of the typed core; the conversions
 //! `to_expr`/`from_expr` (and so the conversion between fields with
 //! different minimal polynomials) wait for its evaluating functions.
@@ -22,16 +30,101 @@ use crate::numbers::*;
 use super::super::densearith::{dup_add, dup_mul, dup_neg, dup_rem, dup_sub};
 use super::super::densebasic::{dup_degree, dup_strip};
 use super::super::densetools::dup_monic;
-use super::super::euclidtools::{dup_invert, dup_resultant};
+use super::super::euclidtools::dup_resultant;
 use super::super::sqfreetools::dup_sqf_part;
 use super::domain::{ConvertFrom, Domain};
-use super::integerring::IntegerRing;
+use super::integerring::{IntegerRing, ZZ};
 use super::polynomialring::PolynomialRing;
 use super::rationalfield::{RationalField, QQ};
 
 /// An element of `QQ(alpha)`: a polynomial in `alpha` of degree below that
 /// of the minimal polynomial.
 pub type AlgebraicElement = Vec<Rat>;
+
+/// `a` as integers over a common denominator.
+fn cleared(a: &[Rat]) -> (Vec<Int>, Int) {
+    let mut denominator: Int = Int::ONE;
+    for c in a {
+        denominator = lcm(&denominator, &denom(c));
+    }
+    let values: Vec<Int> = a.iter().map(|c| numer(c) * (&denominator / denom(c))).collect();
+    (values, denominator)
+}
+
+fn stripped(mut f: Vec<Int>) -> Vec<Int> {
+    let zeros: usize = f.iter().take_while(|c| c.is_zero()).count();
+    f.drain(..zeros);
+    f
+}
+
+/// `q`, `r` and `e` with `lc(m)**e f = q m + r`, `deg r < deg m` and `e =
+/// max(deg f - deg m + 1, 0)`.
+fn divided(f: &[Int], m: &[Int]) -> (Vec<Int>, Vec<Int>, usize) {
+    if f.len() < m.len() {
+        return (Vec::new(), f.to_vec(), 0);
+    }
+    let steps: usize = f.len() - m.len() + 1;
+    let lead: &Int = &m[0];
+    let monic: bool = lead.is_one();
+    let mut quotient: Vec<Int> = Vec::with_capacity(steps);
+    let mut rest: Vec<Int> = f.to_vec();
+    for i in 0..steps {
+        let c: Int = rest[i].clone();
+        if !monic {
+            for v in quotient.iter_mut() {
+                *v *= lead;
+            }
+            for v in rest.iter_mut().skip(i + 1) {
+                *v *= lead;
+            }
+        }
+        if !c.is_zero() {
+            for (j, v) in m.iter().enumerate().skip(1) {
+                rest[i + j] -= &c * v;
+            }
+        }
+        quotient.push(c);
+    }
+    (stripped(quotient), stripped(rest.split_off(steps)), steps)
+}
+
+/// `s` and the integer `c` with `s a = c` modulo `m`, for `0 <= deg a < deg
+/// m`: the subresultant remainder sequence of `m` and `a` with the
+/// cofactors of `a`, whose divisions are exact too. `Value` when `a` and
+/// `m` are not coprime.
+fn inverse_modulo(a: &[Int], m: &[Int]) -> PolyResult<(Vec<Int>, Int)> {
+    let (mut f, mut g): (Vec<Int>, Vec<Int>) = (m.to_vec(), a.to_vec());
+    let (mut u, mut v): (Vec<Int>, Vec<Int>) = (Vec::new(), vec![Int::ONE]);
+    let (mut leading, mut height): (Int, Int) = (Int::ONE, Int::ONE);
+    while g.len() > 1 {
+        let drop: usize = f.len() - g.len();
+        let (quotient, rest, _) = divided(&f, &g);
+        let scale: Int = g[0].pow(drop + 1);
+        let product: Vec<Int> = ZZ.dense_mul(&quotient, &v);
+        // scale*u - quotient*v
+        let size: usize = u.len().max(product.len());
+        let mut w: Vec<Int> = vec![Int::ZERO; size - u.len()];
+        w.extend(u.iter().map(|c| &scale * c));
+        for (i, c) in product.iter().enumerate() {
+            w[size - product.len() + i] -= c;
+        }
+        let divisor: Int = &leading * height.pow(drop);
+        if rest.is_empty() {
+            return Err(value_error("the element and the modulus are not coprime".to_string()));
+        }
+        // (the divisions are exact)
+        f = std::mem::replace(&mut g, rest.iter().map(|c| c / &divisor).collect());
+        u = std::mem::replace(&mut v, stripped(w.iter().map(|c| c / &divisor).collect()));
+        leading = f[0].clone();
+        height = match drop {
+            0 => height,
+            1 => leading.clone(),
+            _ => leading.pow(drop) / height.pow(drop - 1),
+        };
+    }
+    let c: Int = g[0].clone();
+    Ok((v, c))
+}
 
 /// The field `QQ(alpha)` with `alpha` a root of the monic irreducible
 /// `minpoly` (highest degree first).
@@ -43,6 +136,8 @@ pub struct AlgebraicField {
     /// Every element counts as nonnegative (`is_negative` is `false`), for
     /// the sparse rings over the field (`trager._UnorderedField`).
     pub unordered: bool,
+    /// The minimal polynomial with integer coefficients.
+    integral: Vec<Int>,
 }
 
 impl AlgebraicField {
@@ -54,11 +149,13 @@ impl AlgebraicField {
             ));
         }
         let degree: usize = dup_degree(&minpoly) as usize;
+        let integral: Vec<Int> = cleared(&minpoly).0;
         Ok(AlgebraicField {
             minpoly,
             degree,
             alpha_expr,
             unordered: false,
+            integral,
         })
     }
 
@@ -294,7 +391,19 @@ impl Domain for AlgebraicField {
     }
 
     fn mul(&self, a: &AlgebraicElement, b: &AlgebraicElement) -> AlgebraicElement {
-        self.reduce(dup_mul(a, b, &QQ))
+        if a.is_empty() || b.is_empty() {
+            return Vec::new();
+        }
+        if a.len() == 1 || b.len() == 1 {
+            return self.reduce(dup_mul(a, b, &QQ));
+        }
+        let (f, denominator) = cleared(a);
+        let (g, other) = cleared(b);
+        let (_, rest, steps) = divided(&ZZ.dense_mul(&f, &g), &self.integral);
+        let denominator: Int = denominator * other * self.integral[0].pow(steps);
+        rest.into_iter()
+            .map(|c| rat_from_parts(c, denominator.clone()))
+            .collect()
     }
 
     fn exquo(&self, a: &AlgebraicElement, b: &AlgebraicElement) -> PolyResult<AlgebraicElement> {
@@ -316,7 +425,31 @@ impl Domain for AlgebraicField {
         if a.is_empty() {
             return Err(zero_division("0 has no inverse"));
         }
-        dup_invert(a, &self.minpoly, &QQ)
+        if a.len() == 1 {
+            return Ok(vec![recip(&a[0])]);
+        }
+        let (f, denominator) = if a.len() > self.degree {
+            cleared(&dup_rem(a, &self.minpoly, &QQ)?)
+        } else {
+            cleared(a)
+        };
+        let mut content: Int = Int::ZERO;
+        for c in &f {
+            content = gcd(&content, c);
+        }
+        if content.is_zero() {
+            return Err(zero_division("0 has no inverse"));
+        }
+        let primitive: Vec<Int> = f.iter().map(|c| c / &content).collect();
+        let (s, c) = inverse_modulo(&primitive, &self.integral)?;
+        let c: Int = c * content;
+        Ok(s.into_iter()
+            .map(|v| rat_from_parts(v * &denominator, c.clone()))
+            .collect())
+    }
+
+    fn divides_by_inverse(&self) -> bool {
+        true
     }
 
     fn gcd(&self, a: &AlgebraicElement, b: &AlgebraicElement) -> AlgebraicElement {
@@ -411,6 +544,46 @@ mod tests {
         AlgebraicField::new(vec![rat(1, 1), rat(0, 1), rat(-2, 1)], alpha).unwrap()
     }
 
+    /// Computed over the integers: against the arithmetic of the
+    /// polynomials over `QQ` modulo the minimal polynomial.
+    #[test]
+    fn products_and_inverses_over_a_common_denominator() {
+        use crate::polys::euclidtools::dup_invert;
+        // irreducible by Eisenstein's criterion at 2, the leading coefficient odd
+        for m in [
+            vec![rat(1, 1), rat(6, 7)],
+            vec![rat(1, 1), rat(4, 9), rat(-2, 3)],
+            vec![rat(1, 1), rat(-8, 5), rat(0, 1), rat(6, 5)],
+            vec![rat(1, 1), rat(2, 3), rat(0, 1), rat(0, 1), rat(4, 3), rat(10, 3)],
+        ] {
+            let k = AlgebraicField::new(m.clone(), Basic::one()).unwrap();
+            let samples: Vec<Vec<Rat>> = (0..12i64)
+                .map(|s| {
+                    let n: i64 = 1 + s % (k.degree as i64);
+                    dup_strip(
+                        &(0..n)
+                            .map(|i| rat((7 * s + 5 * i * i + 3) % 11 - 5, 1 + (s + 2 * i) % 6))
+                            .collect::<Vec<Rat>>(),
+                        &QQ,
+                    )
+                })
+                .collect();
+            for a in &samples {
+                for b in &samples {
+                    assert_eq!(k.mul(a, b), dup_rem(&dup_mul(a, b, &QQ), &m, &QQ).unwrap());
+                }
+                if !a.is_empty() {
+                    let inverse = k.invert(a).unwrap();
+                    assert_eq!(inverse, dup_invert(a, &m, &QQ).unwrap());
+                    assert_eq!(
+                        dup_monic(&[a.clone(), k.alpha()], &k).unwrap(),
+                        vec![k.one(), k.mul(&k.alpha(), &inverse)]
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn doctests() {
         let k = sqrt2();
@@ -422,6 +595,9 @@ mod tests {
         assert_eq!(k.mul(&k.alpha(), &k.alpha()), vec![rat(2, 1)]);
         assert!(k.invert(&Vec::new()).is_err());
         assert!(AlgebraicField::new(vec![rat(2, 1), rat(0, 1)], Basic::one()).is_err());
+        // a polynomial which is not irreducible: a zero divisor has no inverse
+        let ring = AlgebraicField::new(vec![rat(1, 1), rat(0, 1), rat(0, 1), rat(-1, 1)], Basic::one()).unwrap();
+        assert!(ring.invert(&vec![rat(1, 1), rat(-1, 1)]).is_err());
         // degree one: alpha is the rational root
         let q = AlgebraicField::new(vec![rat(1, 1), rat(-3, 1)], Basic::int(3)).unwrap();
         assert_eq!(q.alpha(), vec![rat(3, 1)]);

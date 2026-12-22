@@ -28,9 +28,9 @@
 use crate::numbers::*;
 
 use super::densearith::{dup_div, dup_mul_ground, dup_neg};
-use super::densebasic::{dup_degree, dup_reverse, dup_strip};
-use super::densetools::{dup_diff, dup_mirror, dup_monic_field, dup_scale, dup_shift, dup_sign_variations};
-use super::domains::{Domain, QQ};
+use super::densebasic::{dup_degree, dup_strip};
+use super::densetools::{dup_diff, dup_mirror, dup_monic_field, dup_scale, dup_sign_variations};
+use super::domains::{Domain, QQ, ZZ};
 use super::sqfreetools::{dup_sqf_list, dup_sqf_part};
 
 /// An isolating interval: `(a, b)` with the root in the open interval when
@@ -195,10 +195,30 @@ pub fn dup_count_real_roots(f: &[Rat], inf: Option<&Rat>, sup: Option<&Rat>) -> 
     variations_at(&sequence, low) - variations_at(&sequence, high)
 }
 
+/// `f` times the least common denominator of its coefficients.
+fn cleared(f: &[Rat]) -> Vec<Int> {
+    let mut denominator: Int = Int::ONE;
+    for c in f {
+        denominator = lcm(&denominator, &denom(c));
+    }
+    f.iter().map(|c| numer(c) * (&denominator / denom(c))).collect()
+}
+
+/// `p(x + 1)` (the Taylor shift by the partial sums).
+fn shifted_by_one(mut p: Vec<Int>) -> Vec<Int> {
+    for last in (2..=p.len()).rev() {
+        for i in 1..last {
+            let (done, rest) = p.split_at_mut(i);
+            rest[0] += &done[i - 1];
+        }
+    }
+    p
+}
+
 /// The sign variations of `(x + 1)**n p(1/(x + 1))`: a bound on the roots
 /// of `p` in `(0, 1)` with the same parity.
-fn descartes_bound(p: &[Rat]) -> usize {
-    dup_sign_variations(&dup_shift(&dup_reverse(p, &QQ), &Rat::ONE, &QQ), &QQ)
+fn descartes_bound(p: &[Int]) -> usize {
+    dup_sign_variations(&shifted_by_one(p.iter().rev().cloned().collect()), &ZZ)
 }
 
 /// A node `(c, k, exact)` of the bisection tree: the interval `(c/2**k, (c +
@@ -206,7 +226,7 @@ fn descartes_bound(p: &[Rat]) -> usize {
 type Node = (Int, usize, bool);
 
 /// The roots of `p` in `(0, 1)` as the nodes of the bisection tree.
-fn isolate_in_unit_interval(p: &[Rat], c: &Int, k: usize, found: &mut Vec<Node>) {
+fn isolate_in_unit_interval(p: &[Int], c: &Int, k: usize, found: &mut Vec<Node>) {
     let v: usize = descartes_bound(p);
     if v == 0 {
         return;
@@ -215,17 +235,16 @@ fn isolate_in_unit_interval(p: &[Rat], c: &Int, k: usize, found: &mut Vec<Node>)
         found.push((c.clone(), k, false));
         return;
     }
-    // the left half: the roots of p(x/2) in (0, 1)
-    let left: Vec<Rat> = dup_scale(p, &rat(1, 2), &QQ);
+    // the left half: the roots of 2**n p(x/2) in (0, 1)
+    let left: Vec<Int> = p.iter().enumerate().map(|(i, a)| a << i).collect();
     let twice: Int = Int::from(2u8) * c;
     isolate_in_unit_interval(&left, &twice, k + 1, found);
-    let mut right: Vec<Rat> = dup_shift(&left, &Rat::ONE, &QQ);
+    let mut right: Vec<Int> = shifted_by_one(left);
     let next: Int = &twice + Int::ONE;
     if right.last().is_some_and(|t| t.is_zero()) {
         // the midpoint is a root: strip it and go on with the right half
         found.push((next.clone(), k + 1, true));
         right.pop();
-        right = dup_strip(&right, &QQ);
     }
     isolate_in_unit_interval(&right, &next, k + 1, found);
 }
@@ -257,7 +276,7 @@ pub fn dup_isolate_real_roots_sqf(f: &[Rat], eps: Option<&Rat>) -> Vec<Interval>
             intervals.push((signed_bound.clone(), signed_bound.clone()));
         }
         // the positive roots of g into (0, 1): g(bound x)
-        let scaled: Vec<Rat> = dup_scale(&g, &bound, &QQ);
+        let scaled: Vec<Int> = cleared(&dup_scale(&g, &bound, &QQ));
         let mut found: Vec<Node> = Vec::new();
         isolate_in_unit_interval(&scaled, &Int::ZERO, 0, &mut found);
         for (c, k, exact) in found {

@@ -345,13 +345,28 @@ impl Refiner {
         Ok((abstracted, back_sub, back_symbols))
     }
 
+    /// An operation applied to the abstracted expression, the dummies
+    /// substituted back (`through`). The expression is returned as it is
+    /// when it does not evaluate with the dummies (`Max(z**(1/3), 1)` with
+    /// `z` a negative dummy: `Value`, the maximum of a number which is not
+    /// real).
     fn through(&self, expr: &Basic, operation: &dyn Fn(&Basic) -> R) -> R {
-        let (abstracted, back_sub, back_symbols) = self.abstract_(expr)?;
-        let mut result: Basic = operation(&abstracted)?;
-        if !back_sub.is_empty() {
-            result = xreplace_evaluated(&result, &back_sub)?;
+        let (abstracted, back_sub, back_symbols) = match self.abstract_(expr) {
+            Ok(found) => found,
+            Err(PolyError::Value(_)) => return Ok(expr.clone()),
+            Err(e) => return Err(e),
+        };
+        let result: Basic = operation(&abstracted)?;
+        let restored = || -> R {
+            if back_sub.is_empty() {
+                return xreplace_evaluated(&result, &back_symbols);
+            }
+            xreplace_evaluated(&xreplace_evaluated(&result, &back_sub)?, &back_symbols)
+        };
+        match restored() {
+            Err(PolyError::Value(_)) => Ok(expr.clone()),
+            other => other,
         }
-        xreplace_evaluated(&result, &back_symbols)
     }
 
     fn core_refine(&self, expr: &Basic) -> R {
@@ -363,7 +378,7 @@ impl Refiner {
                 .filter(|(s, _)| s.is_symbol())
                 .cloned()
                 .collect();
-            let predicates: Basic = xreplace_evaluated(&self.facts.predicates, &rule)?;
+            let predicates: Basic = substituted(&self.facts.predicates, &rule)?;
             refine_around_booleans(e, &predicates)
         })
     }
@@ -778,6 +793,29 @@ fn boolean_node(e: &Basic) -> bool {
 /// `1/sqrt(a - cos(t))` over `(0, pi)` came out in another form).
 fn has_boolean(e: &Basic) -> bool {
     e.preorder().iter().any(boolean_node)
+}
+
+/// The predicates with the dummies of `rule` in place of the symbols; a
+/// conjunct whose evaluation fails after the substitution (`Max(z**(1/3),
+/// 1)` with `z` a negative dummy) is dropped, which only weakens the
+/// assumptions (`_substituted`).
+fn substituted(predicates: &Basic, rule: &HashMap<Basic, Basic>) -> R {
+    match xreplace_evaluated(predicates, rule) {
+        Err(PolyError::Value(_)) => {}
+        other => return other,
+    }
+    if !matches!(predicates.head(), Head::And) {
+        return Ok(crate::core::logic::true_());
+    }
+    let mut kept: Vec<Basic> = Vec::new();
+    for conjunct in predicates.args() {
+        match xreplace_evaluated(conjunct, rule) {
+            Ok(c) => kept.push(c),
+            Err(PolyError::Value(_)) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(crate::core::logic::and_(&kept))
 }
 
 fn refine_around_booleans(expr: &Basic, predicates: &Basic) -> R {

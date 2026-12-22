@@ -10,6 +10,7 @@ use std::sync::Arc;
 use crate::core::basic::{Basic, Head, RelOp, UndefinedFunction};
 use crate::error::{PolyError, PolyResult};
 use crate::solvers::lie::{Jet, JetSpace, Symmetry};
+use crate::solvers::undefinedpartials::UndefinedPartials;
 
 type R = PolyResult<Basic>;
 type Timeout = Option<f64>;
@@ -417,7 +418,10 @@ pub fn check_pde_solution(pde: &Basic, u: &Basic, value: &Basic, timeout: Timeou
     if substituted == Basic::zero() {
         return Ok(true);
     }
-    Ok(attempt(timeout, || simplify(&substituted))? == Some(Basic::zero()))
+    // the partial derivatives of an undefined function at compound arguments
+    // in one form
+    let partials = UndefinedPartials::new();
+    Ok(attempt(timeout, || simplify(&partials.forward(&substituted)?))? == Some(Basic::zero()))
 }
 
 /// Group invariant solutions of a partial differential equation

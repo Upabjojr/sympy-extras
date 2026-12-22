@@ -71,3 +71,17 @@ def test_resolve(i: int) -> None:
     got = rust('assume_resolve', f, assumptions, domain)
     if got != 'SKIP':
         assert got == outcome(lambda: resolve(f, domain, assumptions)), (f, assumptions, domain)
+
+
+def test_refine_with_the_maximum_of_a_power_which_is_not_real() -> None:
+    # z < -3/4 makes z**(1/3) a non-real number: the maximum with the negative dummy of z raised ValueError
+    from sympy_extras.core import Rational
+    z = Symbol('z')
+    third = Rational(1, 3)
+    condition = (2*z + Rational(1, 2) < -1) & (max_(z**third, 1) > z)
+    e = max_(z**third, 1) + z
+    cases: list[tuple[Basic, Basic, Optional[Basic]]] = [
+        (z**2, condition, Integers), (z**2, (z < -1) & (max_(z**third, 1) > z), None), (e, z < -1, None)]
+    for expr, assumption, domain in cases:
+        found = outcome(lambda: refine(expr, assumption, domain))
+        assert rust('assume_refine', expr, [assumption], domain) == found == str(expr)

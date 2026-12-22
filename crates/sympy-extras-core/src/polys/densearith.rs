@@ -136,6 +136,13 @@ pub fn dup_exquo_ground<K: Domain>(f: &[K::Elem], c: &K::Elem, k: &K) -> PolyRes
     if k.is_zero(c) {
         return Err(zero_division("division by zero"));
     }
+    if f.is_empty() {
+        return Ok(Vec::new());
+    }
+    if k.divides_by_inverse() {
+        let inverse: K::Elem = k.invert(c)?;
+        return Ok(dup_strip_vec(f.iter().map(|a| k.mul(a, &inverse)).collect(), k));
+    }
     let mut result: Vec<K::Elem> = Vec::with_capacity(f.len());
     for a in f {
         result.push(k.exquo(a, c)?);
