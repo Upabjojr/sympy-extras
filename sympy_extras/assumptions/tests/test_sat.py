@@ -45,8 +45,9 @@ def test_satisfiable_propositional() -> None:
     assert m[r] is True
     models = satisfiable(p | q, all_models=True)
     assert models is not None
-    assert len(models) == 3 and all(m[p] or m[q] for m in models)
-    assert satisfiable(p & ~p, all_models=True) == []
+    assert len(models) == 3 and all(isinstance(m, dict) and (m[p] or m[q]) for m in models)
+    # was []; SymPy's satisfiable(p & ~p, all_models=True) yields [False]
+    assert satisfiable(p & ~p, all_models=True) == [False]
     assert satisfiable(Implies(p, q) & p & ~q) is False
 
 
@@ -230,6 +231,9 @@ def test_satisfiable_with_nothing_to_assign_is_sympys_model() -> None:
         assert result == sympy_satisfiable(formula) == {True: True}
         assert bool(result)
         assert satisfiable(formula, all_models=True) == list(sympy_satisfiable(formula, all_models=True))
+    # satisfiable(False, all_models=True) was [], SymPy's is [False]
+    for unsat in [False, S.false, p & ~p]:
+        assert satisfiable(unsat, all_models=True) == list(sympy_satisfiable(unsat, all_models=True)) == [False]
     # a formula whose atoms have nothing to assign is satisfiable too, and says so
     assert satisfiable(Eq(1, 1, evaluate=False)) == {True: True}
     assert satisfiable(Q.prime(x) & Q.even(x)) == {True: True}

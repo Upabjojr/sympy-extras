@@ -68,12 +68,12 @@ def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
 @overload
 def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
                 domain: Optional[Set] = None, *, all_models: Literal[True]
-                ) -> Optional[list[Model]]: ...
+                ) -> Optional[list[Union[Model, Literal[False]]]]: ...
 
 
 def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
                 domain: Optional[Set] = None, all_models: bool = False
-                ) -> Union[Model, bool, None, list[Model]]:
+                ) -> Union[Model, bool, None, list[Union[Model, Literal[False]]]]:
     """Whether a formula can be true
     (:func:`sympy_extras.assumptions.sat.satisfiable` on SymPy objects),
     the counterpart of Mathematica's ``SatisfiableQ`` (together with
@@ -103,9 +103,9 @@ def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
     ``satisfiable(True)``, if it is satisfiable with nothing to assign (an
     empty model would be falsy); ``False`` if it is not; ``None`` if it
     could not be decided (for instance if a relation is not polynomial).
-    With ``all_models=True`` a list of models is returned (empty if the
-    formula is unsatisfiable, ``None`` if undecided; ``[{True: True}]``
-    for a formula with nothing to assign, as in SymPy).
+    With ``all_models=True`` a list of models is returned (``[False]`` if
+    the formula is unsatisfiable, as in SymPy, ``None`` if undecided;
+    ``[{True: True}]`` for a formula with nothing to assign, as in SymPy).
 
     Examples
     ========
@@ -135,13 +135,20 @@ def satisfiable(formula: Union[Boolean, bool], assumptions: Assumptions = None,
     True
     >>> satisfiable(True), satisfiable(True, all_models=True)
     ({True: True}, [{True: True}])
+    >>> satisfiable(False, all_models=True)
+    [False]
     """
     formula_ = core_boolean(formula)
     assumptions_ = core_assumptions(assumptions)
     domain_ = core_domain(domain)
     if all_models:
         models = native.satisfiable(formula_, assumptions_, domain_, all_models=True)
-        return None if models is None else [_sympy_model(m) if m else _nothing_to_assign() for m in models]
+        if models is None:
+            return None
+        if not models:
+            # SymPy's satisfiable(..., all_models=True) yields False alone for an unsatisfiable formula
+            return [False]
+        return [_sympy_model(m) if m else _nothing_to_assign() for m in models]
     result = native.satisfiable(formula_, assumptions_, domain_)
     if isinstance(result, dict):
         return _sympy_model(result)

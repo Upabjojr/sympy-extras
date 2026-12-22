@@ -720,7 +720,7 @@ sympy_extras/
         rationaltools.py     together (ported from SymPy)
         multifactor.py       zz_factor, zz_wang: multivariate factorisation over ZZ by Wang's EEZ on sparse PolyElement (ported from SymPy)
         multisqf.py          sqf_list over ZZ, QQ, ZZ[a], QQ[a] in several variables (SqfDomain; ported from SymPy)
-        partfrac.py          apart by undetermined coefficients (ported from SymPy; no full=True, no ZZ(a))
+        partfrac.py          apart by undetermined coefficients, full=True by Bronstein's RootSum over QQ (ported from SymPy; no ZZ(a))
         rootoftools.py       RootSum (node), root_sum: sums of a function over the roots of a polynomial (the rational
                              case by the trace, doit, diff, numerical values; native), PORTED FROM SYMPY
         complexrootof.py     ComplexRootOf (node, SymPy's CRootOf), rootof, all_roots, real_roots, algebraic_number: complex

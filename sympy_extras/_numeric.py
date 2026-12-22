@@ -46,6 +46,12 @@ SymPy's ``evalf`` raises the precision. Hence:
   is *proved* zero: by the core's ``is_zero``, or, for an algebraic
   number, by its minimal polynomial being ``x`` (the step by which SymPy's
   ``is_zero`` decides such numbers); otherwise the value is undecided;
+* an algebraic number whose imaginary part alone is a rounding error is
+  real when its minimal polynomial has one root only in a small square
+  about its value, symmetric about the real axis (the roots of a real
+  cubic with three real roots by Cardano's formula, whose imaginary
+  parts are hidden zeros: a root which is not real would have its
+  conjugate in the square too); it is then written as its real part;
 * the value returned by :func:`reliable_value` is evaluated at doubling
   precisions until two evaluations agree to the digits asked for.
 """
@@ -67,7 +73,7 @@ from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Float, ImaginaryUnit, Integer, Rational, dps_to_prec, number_from_fraction
 from sympy_extras.core.power import Pow
 from sympy_extras.core.symbol import Symbol
-from sympy_extras.functions.elementary.complexes import Arg
+from sympy_extras.functions.elementary.complexes import Arg, Re
 from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.hyperbolic import Acosh, Acoth, Asinh, Atanh
 from sympy_extras.functions.elementary.piecewise import Piecewise
@@ -214,6 +220,41 @@ def _proved_zero(part: Expr) -> bool:
         return _has_foreign(part) and _foreign_minimal_polynomial_is_x(part)
 
 
+def _proved_real(node: Expr, real_part: mpmath.mpf, digits: int) -> Optional[Expr]:
+    """The algebraic number ``node``, whose value has the real part
+    ``real_part`` and an imaginary part which is a rounding error, as a
+    real number when it is one: the rational number of a minimal
+    polynomial of degree one, otherwise its real part ``Re(node)`` when
+    its minimal polynomial (irreducible, so square-free, with
+    rational coefficients, so its roots closed under conjugation) has
+    exactly one root in the open square of half side ``10**(-digits/2)``
+    times the size of the value about ``real_part``, counted exactly
+    (:func:`~sympy_extras.polys.complexroots.dup_count_complex_roots`);
+    ``node``, a root within the error of its value, is that root, which is
+    its own conjugate. ``None`` when it cannot be told (functions in it,
+    no minimal polynomial, a root on the boundary)."""
+    if node.free_symbols or node.has(Application, Piecewise):
+        return None
+    from fractions import Fraction
+    from sympy_extras.polys.complexroots import Rectangle, dup_count_complex_roots
+    from sympy_extras.polys.numberfields.minpoly import minimal_polynomial_coeffs
+    from sympy_extras.polys.polyerrors import NotAlgebraic
+    try:
+        coefficients = minimal_polynomial_coeffs(node)
+    except (NotAlgebraic, NotImplementedError):
+        return None
+    if len(coefficients) == 2:
+        return number_from_fraction(Fraction(-coefficients[1], coefficients[0]))
+    centre = mpf_to_fraction(real_part)
+    half = Fraction(1, 10**max(digits // 2, 5)) * max(Fraction(1), abs(centre))
+    try:
+        found = dup_count_complex_roots([Fraction(c) for c in coefficients],
+                                        Rectangle(centre - half, centre + half, -half, half))
+    except ValueError:
+        return None
+    return Re(node) if found == 1 else None
+
+
 def proved_zero(e: Expr) -> bool:
     """Whether the number ``e`` is proved zero (the core's ``is_zero``, or
     the minimal polynomial ``x`` of an algebraic number); ``False`` when
@@ -259,6 +300,12 @@ def _resolved_sum(node: Add, digits: int) -> Expr:
     if parts[1] == 0 and node.is_extended_real:
         exact: tuple[Expr, Expr] = (node, Integer(0))
     else:
+        if noise == (False, True):
+            # (a real algebraic number written with complex radicals, Cardano's root of a cubic with three
+            # real roots: its real part, whose value has no imaginary noise, or its rational value)
+            real = attempt(lambda: _proved_real(node, parts[0], digits), _PROOF_SECONDS, native=True)
+            if real is not None:
+                return real
         split = attempt(lambda: node.as_real_imag(), _PROOF_SECONDS, native=True)
         if split is None:
             raise _Undecided

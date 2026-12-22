@@ -115,3 +115,19 @@ def test_infinite_product_with_a_parameter_is_defined_at_integer_roots() -> None
 def test_infinite_rational_product_directly() -> None:
     assert infinite_rational_product(1 + 1/k, k, Integer(1)) is None
     assert infinite_rational_product((k - 3)/(k + 1), k, Integer(1)) == 0
+
+
+def test_infinite_product_with_cardano_roots_of_a_parameter_evaluates() -> None:
+    # the bug: the product of (a*k + k**3 + 4*k**2 - k - 4)/(k**3 + 4*k**2 - 2*k - 2) over k >= 0 is a gamma
+    # quotient of the roots of the numerator, Cardano's in a, with complex cube roots where the cubic has
+    # three real roots: no value at a = 1, -6, 1/3 was reliable (imaginary parts which are hidden zeros), and
+    # at a = 0, where the root 1 makes the product 0 (1/gamma(-1)), none either. Checked against mpmath's nprod
+    value = product((a*k + k**3 + 4*k**2 - k - 4)/(k**3 + 4*k**2 - 2*k - 2), (k, Integer(0), oo))
+    for point in (Integer(0), Integer(1), Integer(-6), Rational(1, 3)):
+        got = reliable_complex(value.subs(a, point), 20)
+        assert got is not None, point
+        v = mpmath.mpf(point.p) / point.q
+        with mpmath.workdps(30):
+            want = complex(mpmath.nprod(lambda j: (v*j + j**3 + 4*j**2 - j - 4)/(j**3 + 4*j**2 - 2*j - 2),
+                                        [0, mpmath.inf]))
+        assert abs(got - want) < 1e-12 * max(1.0, abs(want)), (point, got, want)

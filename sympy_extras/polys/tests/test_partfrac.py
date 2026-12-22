@@ -41,3 +41,30 @@ def test_apart_matches_sympy() -> None:
         if ours != str(sympy.apart(e, sx)):
             different.append((str(e), ours, str(sympy.apart(e, sx))))
     assert not different, different[:2]
+
+
+def test_full_partial_fractions() -> None:
+    # apart(f, full=True) raised NotImplementedError (RootSum not ported); the decomposition is checked at
+    # sample points, with its doit, against the rational function (exact arithmetic and 40-digit values)
+    import mpmath
+    from sympy_extras.core import Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.polys.rootoftools import RootSum
+    x = Symbol('x')
+    cases: list[Expr] = [1/(x**3 + x + 1), (x**2 + 3)/((x**3 + x + 1)**2*(x - 2)), 1/(x**5 + x + 1),
+                         (x**4 + 1)/(x**2*(x**3 - 2)**3), x**7/(x**3 + x + 1)**2, 3/(2*x**2 + 1)]
+    for f in cases:
+        decomposed = apart(f, x, full=True)
+        assert decomposed.has(RootSum)
+        for form in (decomposed, decomposed.doit()):
+            for v in (Rational(1, 3), Rational(7, 2), Rational(-5)):
+                want, got = numeric_value(f.subs(x, v), 150), numeric_value(form.subs(x, v), 150)
+                assert want is not None and got is not None
+                assert abs(want - got) < mpmath.mpf(10)**-35 * max(1, abs(want)), (f, v)
+    # the coefficients of SymPy's: RootSum(_w**3 + _w + 1, Lambda(_a, (6*_a**2/31 - 9*_a/31 + 4/31)/(-_a + x)))
+    single = apart(1/(x**3 + x + 1), x, full=True)
+    assert isinstance(single, RootSum) and single.degree == 3
+    # linear factors are written with their roots, as by SymPy's RootSum
+    assert apart(1/((x - 1)*(x + 2)), x, full=True) == apart(1/((x - 1)*(x + 2)), x)
+    assert not apart(1/(x**2 - 1)**2, x, full=True).has(RootSum)

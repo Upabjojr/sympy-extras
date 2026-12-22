@@ -523,3 +523,34 @@ def test_complex_rational_functions_sampled_off_their_moving_real_pole() -> None
             assert not at.has(Integral), (f, v, value)
             expected = _mpmath_value(_at(f, p, v), lower, upper, (0.5,))
             assert abs(_number(at) - expected) < 1e-12 * max(1.0, abs(expected)), (f, v)
+
+
+def test_real_rational_functions_with_factors_of_degree_three_or_more() -> None:
+    # the bug: 1/(x**5 + x + 1) and x/(x**9 + x + 1) over (0, 1) stayed unevaluated after 22 s (the
+    # antiderivatives in Cardano's radicals with complex logarithms, or a RootSum whose check took 100 s);
+    # now the sum over the roots of c(r)*log((1 - r)/(0 - r)) with the real forms of the factors of degree
+    # two, checked against mpmath's quadrature at 30 digits
+    from sympy_extras.integrals.definite import definite_integral
+    from sympy_extras.integrals.integral import Integral
+    from sympy_extras.integrals.residues import finite_rational_integral
+    from sympy_extras.polys.rootoftools import RootSum
+    one = Integer(1)
+    cases = [(1 / (x**9 + x + 1), S.Zero, one), (1 / (x**5 + x + 1), S.Zero, one), (x / (x**9 + x + 1), S.Zero, one),
+             (1 / (x**3 + x + 1), S.Zero, one), (x**6 / (x**5 + x + 1), S.Zero, Integer(2)),
+             ((x**4 + 3) / ((x**3 - 2)**2 * (x**2 + 1) * (x - 3)), -one, one),
+             (1 / (x**3 - 2), Integer(-3), Rational(1, 2)), (1 / ((x**2 - 2) * (x**3 + 3 * x + 7)), -one, one),
+             (1 / (x**3 - 2), Rational(1, 2), Integer(-3))]
+    for f, lo, hi in cases:
+        found = finite_rational_integral(f, x, lo, hi)
+        assert found is not None and found.value.has(RootSum), f
+        expected = _mpmath_value(f, lo, hi) if lo < hi else -_mpmath_value(f, hi, lo)
+        assert abs(_number(found.value) - expected) < 1e-20 * max(1.0, abs(expected)), f
+    # a real pole on the range (2**(1/3)), or no factor of degree three: not this method
+    assert finite_rational_integral(1 / (x**3 - 2), x, S.Zero, Integer(2)) is None
+    assert finite_rational_integral(1 / ((x**2 + 1) * (x - 3)), x, S.Zero, one) is None
+    start = clock()
+    for f in (1 / (x**9 + x + 1), 1 / (x**5 + x + 1)):
+        value = definite_integral(f, (x, S.Zero, one))
+        assert not value.has(Integral)
+        assert abs(_number(value) - _mpmath_value(f, S.Zero, one)) < 1e-20
+    assert clock() - start < 30

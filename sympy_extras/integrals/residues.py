@@ -2846,7 +2846,9 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
     a real pole lies on the closed range (the integral diverges there or
     is a principal value), when the poles cannot all be found, or when
     the integrand is not of this form; the coefficients real, the other
-    methods have the real forms.
+    methods have the real forms, but for rational coefficients and ends
+    with a factor of degree three or more in the denominator, whose sum
+    over its roots is a ``RootSum`` (:func:`_root_sum_rational_integral`).
 
     Real parameters may be among the coefficients (``I`` among them too):
     the formula holds at every value of the parameters at which no pole
@@ -2884,6 +2886,8 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         if not any(c.has(I) for c in coefficients):
             return None
         return _parametric_rational_integral(e, fraction, x, lower, upper, parameters, assumptions)
+    if all(isinstance(c, Rational) for c in coefficients):
+        return _root_sum_rational_integral(e, x, lower, upper, assumptions)
     if any(not c.is_number for c in coefficients) or all(c.is_extended_real is True for c in coefficients):
         return None
     found = poles(fraction.denominator)
@@ -2907,6 +2911,98 @@ def finite_rational_integral(f: ExprLike, x: Symbol, a: ExprLike, b: ExprLike,
         return None
     value = _partial_fractions_value(fraction, found, lower, upper, not large)
     return None if value is None else ConditionalValue(value)
+
+
+def _root_sum_rational_integral(e: Expr, x: Symbol, lower: Expr, upper: Expr,
+                                assumptions: Assumptions) -> Optional[ConditionalValue]:
+    """:func:`finite_rational_integral` for rational coefficients and
+    rational ends when the denominator has an irreducible factor of
+    degree three or more (the other methods have the real forms of the
+    others, and for these Cardano's radicals with complex logarithms or
+    nothing: 1/(x**5 + x + 1) over (0, 1) stayed unevaluated): Hermite's
+    reduction (:func:`~.risch.rationaltools.ratint_ratpart`) for the
+    rational part, and the logarithmic part ``A/D`` split over the
+    irreducible factors ``d`` of ``D``: those of degree two by their real
+    antiderivative (:func:`~.risch.rationaltools.ratint`), the others as
+    the sum over the roots ``r`` of ``d`` of ``c(r)*log((b - r)/(a -
+    r))`` with ``c = A_d/d'`` reduced modulo ``d`` (a
+    :class:`~sympy_extras.polys.rootoftools.RootSum` for degree three or
+    more), the principal logarithm being continuous along the range as
+    in :func:`finite_rational_integral`. ``None`` when a pole lies on the
+    closed range, when no factor has degree three or more, or when the
+    value is not confirmed by a quadrature."""
+    from fractions import Fraction
+    from sympy_extras.core.function import Lambda
+    from sympy_extras.polys.densearith import dup_mul, dup_quo, dup_rem
+    from sympy_extras.polys.densetools import dup_diff, dup_eval
+    from sympy_extras.polys.domains.rationalfield import QQ
+    from sympy_extras.polys.euclidtools import dup_invert
+    from sympy_extras.polys.rootisolation import dup_count_real_roots
+    from sympy_extras.polys.rootoftools import root_sum
+    from .risch.rationaltools import ratint, ratint_ratpart
+    if not (isinstance(lower, Rational) and isinstance(upper, Rational)) or lower == upper:
+        return None
+    low, high = (lower, upper) if lower < upper else (upper, lower)
+
+    def dense(p: Expr) -> Optional[list[Fraction]]:
+        found: list[Fraction] = []
+        for c in Poly(p, x).all_coeffs():
+            if not isinstance(c, Rational):
+                return None
+            found.append(c.as_fraction())
+        return found
+
+    def expr_of(f: list[Fraction], v: Expr) -> Expr:
+        n = len(f) - 1
+        return add(*[mul(Rational(c.numerator, c.denominator), pow(v, Integer(n - i))) for i, c in enumerate(f) if c])
+
+    try:
+        numerator, denominator = cancel(e).as_numer_denom()
+        P, Q = dense(numerator), dense(denominator)
+        if P is None or Q is None or len(Q) < 4:
+            return None
+        lo, hi = low.as_fraction(), high.as_fraction()
+        if dup_eval(Q, lo, QQ) == 0 or dup_count_real_roots(Q, lo, hi) > 0:
+            return None
+        _, factors = Poly(denominator, x).factor_list()
+        if all(f.degree() < 3 for f, _ in factors):
+            return None
+        polynomial = dup_quo(P, Q, QQ)
+        remainder = dup_rem(P, Q, QQ)
+        rational, logarithmic = ratint_ratpart(expr_of(remainder, x), expr_of(Q, x), x)
+        A_expr, D_expr = cancel(logarithmic).as_numer_denom()
+        A, D = dense(A_expr), dense(D_expr)
+        if A is None or D is None:
+            return None
+        terms: list[Expr] = []
+        primitive = ratint(expr_of(polynomial, x), x) if polynomial else S.Zero
+        for F in (primitive, rational):
+            terms.append(add(_replace(F, {x: upper}), mul(Integer(-1), _replace(F, {x: lower}))))
+        if A:
+            t = _fresh('t')
+            ends = (upper, lower)
+            for d_poly, _ in Poly(D_expr, x).factor_list()[1]:
+                d = dense(d_poly.as_expr())
+                if d is None:
+                    return None
+                cofactor = dup_quo(D, d, QQ)
+                # the numerator of A/D at the factor d, A/(D/d) modulo d, over d' (the residue at a root)
+                c = dup_rem(dup_mul(A, dup_invert(dup_mul(cofactor, dup_diff(d, 1, QQ), QQ), d, QQ), QQ), d, QQ)
+                if not c:
+                    continue
+                if len(d) == 3:
+                    G = ratint(mul(expr_of(dup_rem(dup_mul(c, dup_diff(d, 1, QQ), QQ), d, QQ), x),
+                                   pow(expr_of(d, x), Integer(-1))), x)
+                    terms.append(add(_replace(G, {x: ends[0]}), mul(Integer(-1), _replace(G, {x: ends[1]}))))
+                    continue
+                quotient = mul(add(ends[0], mul(Integer(-1), t)), pow(add(ends[1], mul(Integer(-1), t)), Integer(-1)))
+                terms.append(root_sum(expr_of(d, t), Lambda(t, mul(expr_of(c, t), log(quotient))), t))
+        value = add(*terms)
+    except (BasePolynomialError, NotImplementedError, ValueError, TypeError, ZeroDivisionError):
+        return None
+    if _is_bad(value) or not _confirmed(value, e, x, lower, upper, assumptions):
+        return None
+    return ConditionalValue(value)
 
 
 def _real_and_imaginary_parts(q: _Polynomial, parameters: Sequence[Symbol]) -> Optional[tuple[Expr, Expr]]:
