@@ -81,13 +81,13 @@ from __future__ import annotations
 
 from fractions import Fraction
 from math import gcd
-from typing import Final, Sequence
+from typing import Final, Optional, Sequence
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational, number_from_fraction
+from sympy_extras.core.numbers import E, I, ImaginaryUnit, Integer, Rational, number_from_fraction
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh
@@ -240,16 +240,17 @@ def _logarithms_split(expression: Expr) -> Expr:
 
 
 def _hyperbolic_as_exponentials(expression: Expr) -> Expr:
-    """The hyperbolic functions of ``c*w`` written with exponentials
-    when the expression has an exponential ``exp(r*w)`` with the same
-    ``w`` (``c`` and ``r`` rational): the two families are then related."""
+    """The hyperbolic functions of ``c*w + d`` written with exponentials
+    when the expression has an exponential ``exp(r*w + e)`` with the same
+    ``w`` (``c`` and ``r`` rational, ``d`` and ``e`` numbers): the two
+    families are then related."""
     bases: set[Expr] = set()
     for node in expression.atoms(Exp):
         argument = node.args[0]
         if isinstance(argument, Expr):
-            coefficient, rest = argument.as_coeff_Mul()
-            if isinstance(coefficient, Rational):
-                bases.add(rest)
+            parts = _exponent_parts(argument)
+            if parts is not None:
+                bases.add(parts[1])
     if not bases:
         return expression
     rule: dict[Basic, Basic] = {}
@@ -257,8 +258,8 @@ def _hyperbolic_as_exponentials(expression: Expr) -> Expr:
         argument = node.args[0]
         if not isinstance(argument, Expr):
             continue
-        coefficient, rest = argument.as_coeff_Mul()
-        if not isinstance(coefficient, Rational) or rest not in bases:
+        parts = _exponent_parts(argument)
+        if parts is None or parts[1] not in bases:
             continue
         up, down = exp(argument), exp(-argument)
         if isinstance(node, Sinh):
@@ -276,31 +277,91 @@ def _hyperbolic_as_exponentials(expression: Expr) -> Expr:
     return expression.xreplace(rule) if rule else expression
 
 
+def _exponent_parts(argument: Expr) -> Optional[tuple[Fraction, Expr, Expr]]:
+    """``(r, w, c)`` with ``argument = r*w + c``: ``c`` the sum of the terms
+    which are numbers (none when the whole argument is a number), ``r``
+    rational and ``w`` with its rational content out and its sign
+    normalised (``1`` when the argument is a rational number); ``None``
+    for a coefficient which is not rational."""
+    terms = [a for a in argument.args if isinstance(a, Expr)] if isinstance(argument, Add) else [argument]
+    constant = add(*[t for t in terms if not t.free_symbols])
+    variable = add(*[t for t in terms if t.free_symbols])
+    if variable == 0:
+        if isinstance(constant, Rational):
+            return Fraction(constant.p, constant.q), Integer(1), Integer(0)
+        # exp(sqrt(2)) and exp(-sqrt(2)): powers of one kernel
+        variable, constant = constant, Integer(0)
+    coefficient, rest = variable.as_coeff_Mul()
+    if not isinstance(coefficient, Rational):
+        return None
+    r = Fraction(coefficient.p, coefficient.q)
+    if isinstance(rest, Add):
+        # exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
+        # taken with its rational content out and its sign normalised
+        content, primitive = rest.primitive()
+        if isinstance(content, Rational):
+            r, rest = r*Fraction(content.p, content.q), primitive
+    if rest.could_extract_minus_sign():
+        r, rest = -r, -rest
+    return r, rest, constant
+
+
+def _constants_split(expression: Expr) -> Expr:
+    """``exp(r*w + c)`` written as ``exp(r*w)*exp(c)`` (an identity) when
+    the exponentials of ``w`` do not all have the constant ``c = r*k`` of
+    one ``k``: ``exp(x + 1)`` and ``exp(x)`` are then ``E*exp(x)`` and
+    ``exp(x)``, which the kernels relate; ``exp(x + 1)`` alone, or with
+    ``exp(-x - 1)``, stays one kernel."""
+    groups: dict[Expr, list[tuple[Exp, Fraction, Expr]]] = {}
+    for node in expression.atoms(Exp):
+        argument = node.args[0]
+        if not isinstance(node, Exp) or not isinstance(argument, Expr):
+            continue
+        parts = _exponent_parts(argument)
+        if parts is None or parts[1] == 1:
+            continue
+        r, w, c = parts
+        groups.setdefault(w, []).append((node, r, c))
+    rule: dict[Basic, Basic] = {}
+    for w, nodes in groups.items():
+        shifts = {mul(c, number_from_fraction(1/r)) for _, r, c in nodes}
+        if len(shifts) < 2:
+            continue
+        for node, r, c in nodes:
+            if c != 0:
+                rule[node] = mul(exp(mul(number_from_fraction(r), w)), exp(c))
+    return expression.xreplace(rule) if rule else expression
+
+
 def _exponentials(expressions: Sequence[Expr], back: dict[Symbol, Expr]) -> list[Expr]:
     """The expressions with ``exp(r*w)``, ``r`` rational, written as
     integer powers of one indeterminate standing for ``exp(g*w)`` (``g``
     the greatest common divisor of the ``r`` met for that ``w``), which is
     recorded in ``back``. The core turns ``exp(t)**2`` into ``exp(2*t)``:
-    without this the two would be unrelated kernels."""
+    without this the two would be unrelated kernels. The constant ``E``
+    and the exponentials of rational numbers are powers of one kernel
+    too, and the constant terms of the exponents are split off where they
+    differ (:func:`_constants_split`)."""
+    expressions = [_constants_split(e) for e in expressions]
     groups: dict[Expr, list[tuple[Basic, Fraction]]] = {}
     for expression in expressions:
         for node in expression.atoms(Exp):
             argument = node.args[0]
             if not isinstance(argument, Expr):
                 continue
-            coefficient, rest = argument.as_coeff_Mul()
-            if not isinstance(coefficient, Rational):
+            parts = _exponent_parts(argument)
+            if parts is None:
                 continue
-            r = Fraction(coefficient.p, coefficient.q)
-            if isinstance(rest, Add):
-                # exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
-                # taken with its rational content out and its sign normalised
-                content, primitive = rest.primitive()
-                if isinstance(content, Rational):
-                    r, rest = r*Fraction(content.p, content.q), primitive
-                if rest.could_extract_minus_sign():
-                    r, rest = -r, -rest
+            r, rest, c = parts
+            if c != 0:
+                # exp(x + 1) is the kernel exp(x + 1), a power of exp(g*(x + 1))
+                rest = add(rest, mul(c, number_from_fraction(1/r)))
             groups.setdefault(rest, []).append((node, r))
+    if Integer(1) in groups:
+        for expression in expressions:
+            if expression.has(E):
+                groups[Integer(1)].append((E, Fraction(1)))
+                break
     rule: dict[Basic, Basic] = {}
     for rest, nodes in groups.items():
         numerator, denominator = 0, 1

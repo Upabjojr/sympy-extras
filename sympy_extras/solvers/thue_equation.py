@@ -90,10 +90,12 @@ from sympy_extras.core._precision import working_digits
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.numbers import Rational
 from sympy_extras.ntheory.generate import primerange
+from sympy_extras.ntheory.primetest import isprime
 from sympy_extras.polys.densebasic import dup_strip
-from sympy_extras.polys.domains import ZZ
+from sympy_extras.polys.domains import GF, ZZ
 from sympy_extras.polys.euclidtools import dup_resultant
 from sympy_extras.polys.factortools import dup_zz_factor
+from sympy_extras.polys.galoistools import gf_factor_sqf
 from sympy_extras.polys.lattice import lll as _integral_lll
 from sympy_extras.polys.polyerrors import CoercionFailed
 from sympy_extras.polys.polytools import Poly
@@ -270,11 +272,33 @@ class _Order:
         return candidate
 
     def inverse_unit(self, u: OrderElement) -> OrderElement:
-        """The inverse of a unit (its conjugates inverted)."""
-        inverse = self.from_conjugates([1/c for c in self.conjugates(u)])
-        if inverse is None:
+        """The inverse of a unit, exactly: the solution of ``u x = 1`` in
+        the coordinates (from the conjugates, a unit with conjugates of
+        ``1e-28`` and ``1e25`` lost its digits at sixty)."""
+        n = self.n
+        columns: list[OrderElement] = []
+        power: OrderElement = tuple([1] + [0]*(n - 1))
+        alpha: OrderElement = tuple([0, 1] + [0]*(n - 2)) if n > 1 else (0,)
+        for _ in range(n):
+            columns.append(self.multiply(u, power))
+            power = self.multiply(power, alpha)
+        # the augmented system [M | e_1], M[i][j] = coordinate i of u*alpha**j
+        rows = [[Fraction(columns[j][i]) for j in range(n)] + [Fraction(1 if i == 0 else 0)] for i in range(n)]
+        for column in range(n):
+            pivot = next((i for i in range(column, n) if rows[i][column]), None)
+            if pivot is None:
+                raise ValueError("%s is not a unit" % (u,))
+            rows[column], rows[pivot] = rows[pivot], rows[column]
+            lead = rows[column][column]
+            rows[column] = [v/lead for v in rows[column]]
+            for i in range(n):
+                if i != column and rows[i][column]:
+                    factor = rows[i][column]
+                    rows[i] = [v - factor*w for v, w in zip(rows[i], rows[column])]
+        solution = [rows[i][n] for i in range(n)]
+        if any(v.denominator != 1 for v in solution):
             raise ValueError("%s is not a unit" % (u,))
-        return inverse
+        return tuple(int(v) for v in solution)
 
     def divides(self, a: OrderElement, b: OrderElement) -> Optional[OrderElement]:
         """``b/a`` when it lies in the order."""
@@ -354,17 +378,24 @@ def short_vectors(rows: Sequence[Sequence[int]], radius: float, budget: int = 0)
     [[-1, 0], [0, -1], [0, 0], [0, 1], [1, 0]]
     """
     m = len(rows)
-    b = [[float(v) for v in row] for row in rows]
-    star: list[list[float]] = []
-    mu = [[0.0]*m for _ in range(m)]
-    norms: list[float] = []
+    # the Gram-Schmidt orthogonalisation in exact arithmetic: in floating
+    # point the cancellations of an ill-conditioned basis (entries of 1e28
+    # for a radius of 1e25) left norms which were rounding errors, and the
+    # enumeration ran over billions of coefficients
+    b = [[Fraction(int(v)) for v in row] for row in rows]
+    star: list[list[Fraction]] = []
+    exact_mu = [[Fraction(0)]*m for _ in range(m)]
+    exact_norms: list[Fraction] = []
     for i in range(m):
         v = list(b[i])
         for j in range(i):
-            mu[i][j] = sum(a*c for a, c in zip(b[i], star[j]))/norms[j] if norms[j] else 0.0
-            v = [a - mu[i][j]*c for a, c in zip(v, star[j])]
+            exact_mu[i][j] = sum((a*c for a, c in zip(b[i], star[j])), Fraction(0))/exact_norms[j] \
+                if exact_norms[j] else Fraction(0)
+            v = [a - exact_mu[i][j]*c for a, c in zip(v, star[j])]
         star.append(v)
-        norms.append(sum(a*a for a in v))
+        exact_norms.append(sum((a*a for a in v), Fraction(0)))
+    mu = [[float(v) for v in row] for row in exact_mu]
+    norms = [float(v) for v in exact_norms]
     results: list[list[int]] = []
     coefficients = [0]*m
     bound = radius*radius*(1 + 1e-9)
@@ -410,8 +441,10 @@ def _minkowski_rows(order: _Order) -> list[list[mpmath.mpf]]:
 
 
 #: the largest number of lattice points examined when looking for the
-#: elements of a given norm (about a minute of work)
-_ENUMERATION_BUDGET = 400000
+#: elements of a given norm (about a minute of work: the points are
+#: filtered in floating point, the norm of -192 of a quartic order examines
+#: 1.3 million in about 15 s)
+_ENUMERATION_BUDGET = 2000000
 
 
 def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> list[OrderElement]:
@@ -430,7 +463,6 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
         return []
     size = mpmath.mpf(abs(norm))**(mpmath.mpf(1)/order.n)
     found: set[OrderElement] = set()
-    scale = 10**12
     budget, examined = _ENUMERATION_BUDGET, 0
     ranges = [range(-int(ceil(limit)), int(ceil(limit)) + 1) for limit in limits[:free]]
     for grid in cartesian(*ranges):
@@ -444,13 +476,25 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
             factors.append(mpmath.exp(-mpmath.mpf(logs[i]))/size)
         for k in range(order.r2):
             factors.extend([mpmath.exp(-mpmath.mpf(logs[order.r1 + k]))/size]*2)
+        # the scale keeps twelve digits of the smallest factor: with a fixed
+        # one the factors e**-32 of the search for units rounded the
+        # lattice to a degenerate one, whose enumeration did not end
+        # (thue(3*x**3 - 2*x**2*y - 4*x*y**2 - 3*y**3, 5))
+        scale = 10**12*max(1, int(mpmath.ceil(1/min(factors))))
         rows = [[int(mpmath.nint(v*f*scale)) for v, f in zip(row, factors)] for row in embedding]
-        augmented = [row + [scale if i == j else 0 for j in range(order.n)] for i, row in enumerate(rows)]
+        # the identity of weight one tracks the coordinates without taking
+        # part in the reduction: the basis is reduced for the norm which
+        # the enumeration uses (with the weight of the scale, the
+        # Minkowski parts of the basis were far from orthogonal, and the
+        # enumeration examined millions of partial combinations)
+        augmented = [row + [1 if i == j else 0 for j in range(order.n)] for i, row in enumerate(rows)]
         reduced_rows = lll(augmented)
-        coordinates_of = [[v//scale for v in row[-order.n:]] for row in reduced_rows]
+        coordinates_of = [row[-order.n:] for row in reduced_rows]
+        minkowski = [row[:-order.n] for row in reduced_rows]
+        denominators = [float(f*scale) for f in factors]
         # vectors with every scaled coordinate at most e**1.5 (radius sqrt(n) e**1.5)
         radius = sqrt(order.n)*exp(1.5)*scale
-        vectors = short_vectors([row[:-order.n] for row in reduced_rows], radius, budget - examined)
+        vectors = short_vectors(minkowski, radius, budget - examined)
         examined += len(vectors)
         for combination in vectors:
             coordinates = [0]*order.n
@@ -463,10 +507,23 @@ def _elements_by_lattice(order: _Order, norm: int, limits: Sequence[float]) -> l
             element = tuple(coordinates)
             if element in found:
                 continue
-            conjugates = order.conjugates(element)
-            product = mpmath.mpf(1)
-            for c in conjugates:
-                product *= abs(c)
+            # the norm from the scaled Minkowski vector of the candidate,
+            # an integer combination of the reduced rows (its conjugates
+            # without cancellation: from the coordinates, those of the
+            # million candidates of a quartic order lost their digits in
+            # floating point, and mpmath took minutes), exactly for the
+            # candidates which pass
+            vector = [0]*len(factors)
+            for c, row in zip(combination, minkowski):
+                if c:
+                    for i, v in enumerate(row):
+                        vector[i] += c*v
+            product = 1.0
+            for i in range(order.r1):
+                product *= abs(vector[i])/denominators[i]
+            for k in range(order.r2):
+                i = order.r1 + 2*k
+                product *= (float(vector[i])**2 + float(vector[i + 1])**2)/denominators[i]**2
             if abs(product - abs(norm)) > 1e-6*abs(norm):
                 continue
             if order.norm(element) == norm or (abs(norm) == 1 and abs(order.norm(element)) == 1):
@@ -519,6 +576,54 @@ def _independent_system(order: _Order, units: Sequence[OrderElement]) -> Optiona
             if len(chosen) == order.rank:
                 return chosen
     return None
+
+
+def _generated_basis(order: _Order, system: Sequence[OrderElement], units: Sequence[OrderElement]
+                     ) -> list[OrderElement]:
+    """A basis (modulo the roots of unity) of the group generated by the
+    independent ``system`` and all the ``units``, adding one unit at a
+    time: an LLL reduction of the ``rank + 1`` logarithmic vectors with
+    the identity appended has one row with a vanishing logarithmic part,
+    the relation ``a_1 e_1 + ... + a_r e_r + a u = 0``, and when ``|a| >
+    1`` the other rows are the exponents of a basis of the larger group.
+    Its index in the unit group is much smaller than that of ``rank``
+    units of small height (the saturation, which searches the p-th roots
+    for every prime up to the index bound, took minutes on the quartic
+    order of ``thue(-4*x**4 - x**3*y + x**2*y**2 + 3*y**4, 3)``). Several
+    units at once do not work: with many generators the reduction prefers
+    approximate relations with large exponents."""
+    indices = _independent_indices(order)
+    size = len(indices)
+    rank = order.rank
+    basis = list(system)
+    scale = 10**20
+    threshold = scale // 10**8
+    one: OrderElement = tuple([1] + [0]*(order.n - 1))
+    for u in units:
+        logarithms = order.log_vector(u, indices)
+        if all(abs(v) < 1e-12 for v in logarithms):
+            continue
+        current = basis + [u]
+        rows = [[int(mpmath.nint(v*scale)) for v in order.log_vector(w, indices)]
+                + [1 if i == j else 0 for j in range(rank + 1)] for i, w in enumerate(current)]
+        reduced = lll(rows)
+        relations = [row for row in reduced if all(abs(v) <= threshold for v in row[:size])]
+        others = [row[size:] for row in reduced if any(abs(v) > threshold for v in row[:size])]
+        if len(relations) != 1 or len(others) != rank or abs(relations[0][-1]) <= 1:
+            continue
+        try:
+            enlarged: list[OrderElement] = []
+            for exponents in others:
+                element = one
+                for w, e in zip(current, exponents):
+                    if e:
+                        element = order.multiply(element, order.power(w, e))
+                enlarged.append(element)
+        except ValueError:
+            continue
+        if all(abs(order.norm(w)) == 1 for w in enlarged):
+            basis = _reduce_system(order, enlarged)
+    return basis
 
 
 def _reduce_system(order: _Order, units: list[OrderElement]) -> list[OrderElement]:
@@ -576,30 +681,127 @@ def _pth_root(order: _Order, u: OrderElement, p: int) -> Optional[OrderElement]:
     return None
 
 
+def _roots_mod(g: Sequence[int], q: int) -> list[int]:
+    """The simple roots of the monic ``g`` modulo the prime ``q``."""
+    K = GF(q)
+    f = dup_strip([c % q for c in g], K)
+    derivative = [(len(f) - 1 - i)*c % q for i, c in enumerate(f[:-1])]
+    _, factors = gf_factor_sqf(f, K)
+    roots: list[int] = []
+    for h in factors:
+        if len(h) == 2:
+            a = (-h[1]) % q
+            if _evaluate_mod(derivative, a, q) and _evaluate_mod(f, a, q) == 0:
+                roots.append(a)
+    return roots
+
+
+def _evaluate_mod(f: Sequence[int], a: int, q: int) -> int:
+    value = 0
+    for c in f:
+        value = (value*a + c) % q
+    return value
+
+
+def _kernel_mod(rows: list[list[int]], columns: int, p: int) -> list[list[int]]:
+    """A basis of the vectors ``v`` modulo ``p`` with ``row . v = 0`` for
+    every row."""
+    matrix = [list(row) for row in rows]
+    pivots: list[int] = []
+    rank = 0
+    for column in range(columns):
+        found = next((i for i in range(rank, len(matrix)) if matrix[i][column] % p), None)
+        if found is None:
+            continue
+        matrix[rank], matrix[found] = matrix[found], matrix[rank]
+        inverse = pow(matrix[rank][column], -1, p)
+        matrix[rank] = [v*inverse % p for v in matrix[rank]]
+        for i in range(len(matrix)):
+            if i != rank and matrix[i][column] % p:
+                factor = matrix[i][column]
+                matrix[i] = [(v - factor*w) % p for v, w in zip(matrix[i], matrix[rank])]
+        pivots.append(column)
+        rank += 1
+    basis: list[list[int]] = []
+    for free in range(columns):
+        if free in pivots:
+            continue
+        vector = [0]*columns
+        vector[free] = 1
+        for i, column in enumerate(pivots):
+            vector[column] = (-matrix[i][free]) % p
+        basis.append(vector)
+    return basis
+
+
+def _power_candidates(order: _Order, generators: Sequence[OrderElement], p: int) -> list[list[int]]:
+    """The exponent vectors modulo ``p`` of the products of the
+    ``generators`` which may be ``p``-th powers: the kernel of characters
+    ``Z[alpha] -> F_q^* -> F_q^*/(F_q^*)**p`` (``alpha`` sent to a simple root
+    of ``g`` modulo a prime ``q = 1 (mod p)``), each of which takes the
+    value 0 on a ``p``-th power. Characters are added until the kernel has
+    not shrunk for eight of them in a row (a vector outside the group of
+    the p-th powers stays in the kernel of a random character with
+    probability ``1/p``)."""
+    k = len(generators)
+    rows: list[list[int]] = []
+    kernel = _kernel_mod(rows, k, p)
+    unchanged = 0
+    q = 1
+    while kernel and unchanged < 8 and q < 10**7:
+        q += p
+        if not isprime(q):
+            continue
+        roots = _roots_mod(order.g, q)
+        if not roots:
+            continue
+        exponent = (q - 1)//p
+        generator = next(h for h in (pow(z, exponent, q) for z in range(2, q)) if h != 1)
+        logarithm: dict[int, int] = {}
+        power = 1
+        for i in range(p):
+            logarithm[power] = i
+            power = power*generator % q
+        for a in roots:
+            row: list[int] = []
+            for w in generators:
+                value = _evaluate_mod(list(reversed(w)), a, q)
+                row.append(logarithm.get(pow(value, exponent, q), 0) if value else 0)
+            rows.append(row)
+            smaller = _kernel_mod(rows, k, p)
+            unchanged = unchanged + 1 if len(smaller) == len(kernel) else 0
+            kernel = smaller
+    return kernel
+
+
 def _saturate(order: _Order, units: list[OrderElement], torsion: Sequence[OrderElement]) -> list[OrderElement]:
     """Enlarge the system until its index in the unit group is 1: for
     every prime up to ``R'/0.2052`` (Friedman's bound) the p-th roots of
-    the products of the units (and roots of unity) are searched."""
+    the products of the units (and roots of unity) are searched, among the
+    products which characters modulo primes do not rule out
+    (:func:`_power_candidates`; all the ``p**rank`` products were tried
+    before, minutes for an index bound in the thousands)."""
+    one: OrderElement = tuple([1] + [0]*(order.n - 1))
     while True:
         regulator = _regulator(order, units)
         index_bound = int(floor(regulator/mpmath.mpf('0.2052')))
         enlarged = False
+        r = len(units)
         for p in primerange(2, index_bound + 1):
-            if p**len(units) > 2000000:
-                raise NotImplementedError("the saturation of the unit group needs the prime %d" % p)
-            for exponents in cartesian(range(p), repeat=len(units)):
-                if all(e == 0 for e in exponents):
+            generators = list(units) + [zeta for zeta in torsion if zeta != one]
+            for vector in _power_candidates(order, generators, p):
+                if all(e == 0 for e in vector[:r]):
                     continue
-                if exponents[[i for i, e in enumerate(exponents) if e][0]] != 1:
-                    continue  # one representative per line through the origin
-                base: OrderElement = tuple([1] + [0]*(order.n - 1))
-                for u, e in zip(units, exponents):
+                k = next(i for i, e in enumerate(vector[:r]) if e)
+                inverse = pow(vector[k], -1, p)
+                exponents = [e*inverse % p for e in vector]
+                base = one
+                for w, e in zip(generators, exponents):
                     if e:
-                        base = order.multiply(base, order.power(u, e))
+                        base = order.multiply(base, order.power(w, e))
                 for zeta in torsion:
                     root = _pth_root(order, order.multiply(base, zeta), p)
                     if root is not None:
-                        k = [i for i, e in enumerate(exponents) if e][0]
                         units[k] = root
                         enlarged = True
                         break
@@ -641,6 +843,7 @@ def units_of_order(g: Sequence[int], bound: int = 64) -> tuple[list[OrderElement
         if system is None:
             raise NotImplementedError("no system of %d independent units with logarithms up to %d"
                                       % (order.rank, bound))
+        system = _generated_basis(order, _reduce_system(order, system), candidates)
         return [_normalized(u) for u in _saturate(order, _reduce_system(order, system), torsion)], torsion
 
 

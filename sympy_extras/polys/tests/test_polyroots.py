@@ -263,3 +263,44 @@ def test_generic_roots_of_a_cubic_whose_depressed_coefficient_is_zero_unwritten(
         found = generic_roots(f, x)
         assert sum(found.values()) == 3
     assert len(roots_cases(f, x)) == 1
+
+
+def test_coefficients_with_nested_radicals() -> None:
+    # the bug: CoercionFailed "the domain of sqrt(2) (EX, RR or an extension) is
+    # not ported yet": sqrt(2 + sqrt(2)) beside sqrt(2) in the coefficients, the
+    # nested radical was no atom of the number field (only radicals of
+    # rationals were); it is a generator of the field now
+    import math
+    from sympy_extras.core import Integer, Symbol, sqrt
+    z = Symbol('z')
+    a, b = sqrt(2 + sqrt(Integer(2))), sqrt(Integer(2))
+    va, vb = math.sqrt(2 + math.sqrt(2)), math.sqrt(2)
+    _assert_all_roots([1, 0, -va, vb], roots(z**3 - a*z + b, z), 3)
+    _assert_all_roots([1, va + vb, 0, -1], roots(z**3 + (a + b)*z**2 - 1, z), 3)
+    _assert_all_roots([1, 0, 0, -va, -vb], roots(z**4 - a*z - b, z), 4)
+
+
+def test_decomposable_factors_of_a_product() -> None:
+    # the bug: roots(expand((z**6 + 6*z**4 + 9*z**2 + 1)*(z**2 - 2))) was
+    # {-sqrt(2): 1, sqrt(2): 1}: the factors of a product went to the formulas
+    # only, and the sextic (a cubic in z**2) had none; it is decomposed now
+    from sympy_extras.core import Symbol, expand
+    z = Symbol('z')
+    _assert_all_roots([1, 0, 4, 0, -3, 0, -17, 0, -2],
+                      roots(expand((z**6 + 6*z**4 + 9*z**2 + 1)*(z**2 - 2)), z), 8)
+    _assert_all_roots([1, 0, -2, 0, 3, 0, -6, 0, 1, 0, -2], roots(expand((z**8 + 3*z**4 + 1)*(z**2 - 2)), z), 10)
+
+
+def test_decomposable_sextic_is_fast() -> None:
+    # the bug: roots(z**6 + 6*z**4 + 9*z**2 + 1) took 15-25 s: the square roots
+    # of the roots of the cubic in z**2 (Cardano's, with complex cube roots)
+    # were expanded into real and imaginary parts, cosines of pi/9 in 70000
+    # characters; they are principal square roots of the roots now
+    from time import perf_counter as clock
+    from sympy_extras.core import Symbol
+    from sympy_extras.settings import settings
+    z = Symbol('z')
+    started = clock()
+    found = roots(z**6 + 6*z**4 + 9*z**2 + 1, z)
+    assert clock() - started < 3*settings.time_scale
+    _assert_all_roots([1, 0, 6, 0, 9, 0, 1], found, 6)
