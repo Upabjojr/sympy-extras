@@ -15,7 +15,8 @@
 
 #![allow(clippy::mutable_key_type)]
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head};
@@ -212,7 +213,13 @@ fn is_inverse(node: &Basic) -> bool {
 /// branch (`_on_a_cut`).
 fn on_a_cut(e: &Basic, digits: usize) -> bool {
     let mut stack: Vec<Basic> = vec![e.clone()];
+    // (each different subexpression once: the value of an elliptic integral with a parameter has six occurrences of
+    // each)
+    let mut seen: HashSet<Basic> = HashSet::new();
     while let Some(node) = stack.pop() {
+        if !seen.insert(node.clone()) {
+            continue;
+        }
         stack.extend(node.args().iter().cloned());
         let (argument, angular): (Basic, bool) = if node.is_pow() {
             if is_true(&node.args()[1], Predicate::integer) {
@@ -258,9 +265,25 @@ fn on_a_cut(e: &Basic, digits: usize) -> bool {
     false
 }
 
-fn walk(node: &Basic, exposed: bool, digits: usize) -> Result<Basic, WalkError> {
+/// The subexpressions [`walk`] has looked at, by the node and whether it is
+/// exposed; `None` for one which is left as it is.
+type Walked = HashMap<(Basic, bool), Option<Basic>>;
+
+/// `node` with the constant sums under a function or a fractional power
+/// resolved ([`resolved_sum`]), rebuilt with the evaluating functions where
+/// an argument changed; each different subexpression once (`done`: the sums
+/// of a value of four thousand nodes, six hundred of them different, were
+/// resolved at every occurrence, each with the numbers of all its terms). A
+/// subexpression which is left as it is is recorded as `None`, and the node
+/// asked about is returned: an equal node which is another object would read
+/// as a change to the nodes above it (`_walk`).
+fn walk(node: &Basic, exposed: bool, digits: usize, done: &mut Walked) -> Result<Basic, WalkError> {
     if node.args().is_empty() {
         return Ok(node.clone());
+    }
+    let key: (Basic, bool) = (node.clone(), exposed);
+    if let Some(known) = done.get(&key) {
+        return Ok(known.clone().unwrap_or_else(|| node.clone()));
     }
     let inside: bool = exposed || is_function(node) || (node.is_pow() && !is_true(&node.args()[1], Predicate::integer));
     let mut changed: bool = false;
@@ -269,19 +292,27 @@ fn walk(node: &Basic, exposed: bool, digits: usize) -> Result<Basic, WalkError> 
         let new: Basic = if !is_expr(argument) {
             argument.clone()
         } else {
-            walk(argument, inside, digits)?
+            walk(argument, inside, digits, done)?
         };
         changed = changed || !new.ptr_eq(argument);
         args.push(new);
     }
-    let rebuilt: Basic = if changed {
+    let mut rebuilt: Basic = if changed {
         crate::core::function::rebuild_evaluated(node, args).map_err(WalkError::Error)?
     } else {
         node.clone()
     };
     if exposed && rebuilt.is_add() && is_constant(&rebuilt) {
-        return resolved_sum(&rebuilt, digits).map_err(|_| WalkError::Undecided);
+        rebuilt = resolved_sum(&rebuilt, digits).map_err(|_| WalkError::Undecided)?;
     }
+    done.insert(
+        key,
+        if rebuilt.ptr_eq(node) {
+            None
+        } else {
+            Some(rebuilt.clone())
+        },
+    );
     Ok(rebuilt)
 }
 
@@ -294,7 +325,7 @@ enum WalkError {
 /// `0`, or `None` when the value of a constant in it depends on a rounding
 /// error (`reliable_form`, 20 digits by default in the Python).
 pub fn reliable_form(e: &Basic, digits: usize) -> Option<Basic> {
-    let resolved: Basic = match walk(e, false, digits) {
+    let resolved: Basic = match walk(e, false, digits, &mut Walked::new()) {
         Ok(r) => r,
         Err(WalkError::Undecided) => return None,
         Err(WalkError::Error(PolyError::Index(_))) => return None,
@@ -347,8 +378,12 @@ fn rounded(z: &Complex, prec: usize) -> Complex {
 /// once (`done`): the value of an elliptic integral with a parameter is a
 /// tree of four thousand nodes, six hundred of them different, and its
 /// check against a quadrature substitutes each sample of the parameter in
-/// it. The classes with a substitution of their own (`Piecewise`, the
-/// roots, `ConditionSet`) keep it (`_substituted`).
+/// it. The classes with a substitution of their own (the roots,
+/// `ConditionSet`) keep it; a `Piecewise` has the cases which its conditions
+/// leave, the conditions first, by the shared subexpressions too (the bug: a
+/// value which holds off an isolated point of its cell, the one case of a
+/// `Piecewise`, was substituted occurrence by occurrence, half a second a
+/// sample) (`_substituted`).
 #[allow(clippy::mutable_key_type)]
 pub fn substituted(e: &Basic, rule: &HashMap<Basic, Basic>, done: &mut HashMap<Basic, Basic>) -> PolyResult<Basic> {
     if let Some(v) = rule.get(e) {
@@ -357,10 +392,21 @@ pub fn substituted(e: &Basic, rule: &HashMap<Basic, Basic>, done: &mut HashMap<B
     if e.args().is_empty() {
         return Ok(e.clone());
     }
-    if matches!(
-        e.head(),
-        Head::ComplexRootOf(_) | Head::RootSum | Head::ConditionSet | Head::Piecewise
-    ) {
+    if matches!(e.head(), Head::Piecewise) {
+        let reached: Option<Basic> = {
+            let shared: RefCell<&mut HashMap<Basic, Basic>> = RefCell::new(&mut *done);
+            crate::functions::elementary::piecewise::reachable(
+                e,
+                &|part: &Basic| substituted(part, rule, &mut shared.borrow_mut()),
+                true,
+            )?
+        };
+        return match reached {
+            Some(value) => Ok(value),
+            None => crate::core::function::xreplace_evaluated(e, rule),
+        };
+    }
+    if matches!(e.head(), Head::ComplexRootOf(_) | Head::RootSum | Head::ConditionSet) {
         return crate::core::function::xreplace_evaluated(e, rule);
     }
     if let Some(found) = done.get(e) {

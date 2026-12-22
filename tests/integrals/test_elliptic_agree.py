@@ -13,7 +13,7 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.parsing import parse
 from sympy_extras.integrals.elliptic import (Reduction, cosine_substitution, elliptic_integral, legendre_reduction,
-                                             radicand, real_roots)
+                                             quadratic_cube_root, radicand, real_roots)
 
 from ..conftest import load
 
@@ -266,6 +266,14 @@ NATIVE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     (_below, Integer(0), _r, [_r > S.Half, _r < 1]),
     (_below, Integer(0), _r, [_r > 1, _r < 4]),
     (_below, Integer(0), _r, [_r > 4]),
+    # a binomial cubic whose real root is u + v*sqrt(d), in the variable
+    # x/|root| (the bug: the integral at the two values of the parameter
+    # where its reduction sends the pole -2 to infinity had no value)
+    *[(f, lower, oo, []) for constant in (10 - 6 * sqrt(3), 10 + 6 * sqrt(3), -7 - 5 * sqrt(2))
+      for f, lower in ((sqrt(_x**3 - constant) / (_x + 2)**3, Integer(1)), (1 / sqrt(_x**3 - constant), Integer(6)),
+                       (_x / ((_x + 1) * sqrt(_x**3 - constant)), Integer(6)))],
+    # (a rational constant is left to the reduction of the numeric factors)
+    (1 / sqrt(_x**3 - 2), Integer(2), oo, []),
 ]
 
 
@@ -304,3 +312,13 @@ def test_third_kind_beyond_its_pole(i: int) -> None:
     assert got != 'SKIP', 'not ported'
     assert got == outcome(python), (n, m, lower)
     assert 'elliptic_pi(%s, %s)' % (n, m) not in got
+
+
+def test_quadratic_cube_root() -> None:
+    k = Symbol('k')
+    numbers: list[Expr] = [10 - 6 * sqrt(3), 10 + 6 * sqrt(3), -7 - 5 * sqrt(2), Rational(5, 4) - 3 * sqrt(3) / 4,
+                           1 + sqrt(2), Integer(8), sqrt(2) + sqrt(3), 1 + k * sqrt(2)]
+    for number in numbers:
+        got = outcome(lambda: rc.logic_call('elliptic', [Symbol('cube_root'), number]))
+        assert got == outcome(lambda: quadratic_cube_root(number)), number
+    assert str(quadratic_cube_root(numbers[0])) == '1 - sqrt(3)'

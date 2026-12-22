@@ -5754,6 +5754,29 @@ impl Default for Options {
     }
 }
 
+/// Whether `Integral(f, (x, a, b))` diverges in every cell of the line of
+/// its one real parameter (for the tests:
+/// `_parameter_cases(...).diverges_everywhere()`); `None` without a line.
+pub fn line_diverges(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
+    match parameter_cases::parameter_cases(f, x, a, b, &[])? {
+        None => Ok(None),
+        Some(mut line) => line.diverges_everywhere().map(Some),
+    }
+}
+
+/// The cells of the walls of the space of the real parameters of
+/// `Integral(f, (x, a, b))` on which a parameter is a polynomial in the
+/// others, by their signs, with whether the integral diverges on them (for
+/// the tests: `_parameter_regions(...)._diverges_on(...)`); `None` without a
+/// space.
+#[allow(clippy::type_complexity)]
+pub fn walls_diverge(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Vec<(Vec<i32>, bool)>>> {
+    match parameter_cases::parameter_regions(f, x, a, b, &[], false)? {
+        None => Ok(None),
+        Some(regions) => regions.divergence_on_walls().map(Some),
+    }
+}
+
 /// How the cases of the line of the one real parameter of an integral
 /// begin (for the tests: `_parameter_cases(...)._legendre_first()`,
 /// `len(..._binomial_cubics())`, `..._has_half_powers()`).
@@ -5857,9 +5880,10 @@ fn has_nan(e: &Basic) -> bool {
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
     let started: f64 = crate::timeout::clock();
+    let mut open_cells: Vec<Basic> = Vec::new();
     let mut found: Option<ConditionalValue> = match &options.summability {
         Some(method) => crate::integrals::summability::summable_integral(f, x, a, b, method, assumptions)?,
-        None => conditional_integral(
+        None => conditional_integral_with_cells(
             f,
             x,
             a,
@@ -5868,6 +5892,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             options.principal_value,
             options.finite_part,
             options.regularize,
+            &mut open_cells,
         )?,
     };
     let missing = |found: &Option<ConditionalValue>| found.as_ref().is_none_or_nan();
@@ -5922,7 +5947,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         found_value.value.clone()
     };
     if !options.special_values {
-        return Ok(result);
+        return Ok(with_open_cases(&result, &open_cells));
     }
     let parameters: Vec<Basic> = parameters_of(f, x, a, b);
     let failure: RefCell<Option<crate::error::PolyError>> = RefCell::new(None);
@@ -5976,7 +6001,50 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
-    exhausted_by_points(&value?, assumptions)
+    Ok(with_open_cases(
+        &exhausted_by_points(&value?, assumptions)?,
+        &open_cells,
+    ))
+}
+
+/// The cases of `value` with those of the cells in which the integral
+/// converges and no value was found (`open_cells`, as conditions on the
+/// parameters), each with the unevaluated integral of the last case, before
+/// that case: `Piecewise((v, a < 0), (Integral(...), a > 1), (Integral(...),
+/// True))` says that the case `a > 1` is one of the integral and has no
+/// value yet, which the last case alone does not (it holds where the
+/// integral diverges too). A value whose last case is not the unevaluated
+/// integral without a condition is left as it is, as is a cell whose
+/// condition has a case already. (The unevaluated node, not the function
+/// `piecewise`, which gives the cases of one value one case.)
+///
+/// The bug: a cell whose computation ran out of its time was left out
+/// without a trace, so that the same integral had more or fewer cases as the
+/// machine was loaded, and nothing in the value told a cell which was not
+/// finished from one where the integral diverges (`_with_open_cases`).
+fn with_open_cases(value: &Basic, open_cells: &[Basic]) -> Basic {
+    use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+    if open_cells.is_empty() || !matches!(value.head(), Head::Piecewise) {
+        return value.clone();
+    }
+    let mut cases: Vec<(Basic, Basic)> = pairs(value);
+    let Some((otherwise, last)) = cases.pop() else {
+        return value.clone();
+    };
+    if !is_true_b(&last) || !matches!(otherwise.head(), Head::Integral) {
+        return value.clone();
+    }
+    let given: usize = cases.len();
+    for condition in open_cells {
+        if *condition != last && !cases.iter().any(|(_, named)| named == condition) {
+            cases.push((otherwise.clone(), condition.clone()));
+        }
+    }
+    if cases.len() == given {
+        return value.clone();
+    }
+    cases.push((otherwise, last));
+    piecewise_node(cases.iter().map(|(v, c)| expr_cond_pair(v, c)).collect())
 }
 
 /// The cases after the isolated values which may exhaust the others
@@ -6157,15 +6225,53 @@ pub fn conditional_integral(
     finite_part: bool,
     regularize: bool,
 ) -> OptCV {
+    conditional_integral_with_cells(
+        f,
+        x,
+        a,
+        b,
+        assumptions,
+        principal_value,
+        finite_part,
+        regularize,
+        &mut Vec::new(),
+    )
+}
+
+/// [`conditional_integral`] which adds to `open_cells` the cells of the case
+/// analysis on the real parameters in which the integral converges and no
+/// value was found, as conditions on the parameters ([`definite_integral`]
+/// names them in its cases) (`conditional_integral(..., open_cells=...)`).
+#[allow(clippy::too_many_arguments)]
+fn conditional_integral_with_cells(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    assumptions: &[Basic],
+    principal_value: bool,
+    finite_part: bool,
+    regularize: bool,
+    open_cells: &mut Vec<Basic>,
+) -> OptCV {
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
     if !special {
-        if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions)? {
+        if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions, open_cells)? {
             return Ok(Some(rooted));
         }
     }
-    let mut found: Option<ConditionalValue> =
-        conditional_integral_on_range(&f, x, &a, &b, assumptions, principal_value, finite_part, regularize)?;
+    let mut found: Option<ConditionalValue> = conditional_integral_on_range(
+        &f,
+        x,
+        &a,
+        &b,
+        assumptions,
+        principal_value,
+        finite_part,
+        regularize,
+        open_cells,
+    )?;
     let symbolic_ends: bool = !a.free_symbols().is_empty() || !b.free_symbols().is_empty();
     let checked: bool = symbolic_ends
         && !special
@@ -6233,6 +6339,7 @@ fn conditional_integral_on_range(
     principal_value: bool,
     finite_part: bool,
     regularize: bool,
+    open_cells: &mut Vec<Basic>,
 ) -> OptCV {
     let (f, a, b) = (f.clone(), a.clone(), b.clone());
     let integrator: Integrator = Integrator::new(assumptions, true, principal_value, finite_part, regularize, true);
@@ -6276,7 +6383,16 @@ fn conditional_integral_on_range(
     if let Some(cases) = line.as_mut() {
         if cases.admissible.len() > 1 {
             if let Some(completed) = cases.complete(&mut generic)? {
+                open_cells.extend(cases.open_cells().iter().cloned());
                 return Ok(Some(completed));
+            }
+            if cases.diverges_everywhere()? {
+                // the integral diverges in every cell of the line and at every cut: the methods on the whole line
+                // have no value, and what they found was left out by the guard of the cells (the bug: log(t**2 +
+                // a)/t**2 over (0, oo), the wall b = 0 of log(t**2 + a)/(t**2 + b), spent an eighth of the time
+                // limit in them and a second in the last method before its one value, at the isolated a = 1 where
+                // the singularity is removable, which the caller finds)
+                return Ok(None);
             }
         }
     }
@@ -6291,7 +6407,11 @@ fn conditional_integral_on_range(
     if let Some(mut regions) = regions {
         if crate::settings::settings().numerical_checks {
             integrator.share_searched_in_vain(&regions.searched_in_vain);
-            return regions.complete(&mut generic);
+            let in_regions: Option<ConditionalValue> = regions.complete(&mut generic)?;
+            if in_regions.is_some() {
+                open_cells.extend(regions.open_cells().iter().cloned());
+            }
+            return Ok(in_regions);
         }
     }
     let mut found: Option<ConditionalValue> = generic()?;

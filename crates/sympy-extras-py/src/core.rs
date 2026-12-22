@@ -7942,6 +7942,25 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 }
                             }
                         }
+                        "line_diverges" => match df::line_diverges(&b[0], &b[1], &b[2], &b[3]).map_err(e)? {
+                            // (f, x, a, b) -> _parameter_cases(...).diverges_everywhere()
+                            None => none(),
+                            Some(v) => truth(v),
+                        },
+                        "walls_diverge" => match df::walls_diverge(&b[0], &b[1], &b[2], &b[3]).map_err(e)? {
+                            // (f, x, a, b) -> Tuple of Tuple(Tuple(*signs), _diverges_on(...))
+                            None => none(),
+                            Some(cells) => tuple(
+                                cells
+                                    .into_iter()
+                                    .map(|(signs, v)| {
+                                        let signs: Vec<Basic> =
+                                            signs.iter().map(|sign| Basic::int(i64::from(*sign))).collect();
+                                        tuple(vec![tuple(signs), truth(v)])
+                                    })
+                                    .collect(),
+                            ),
+                        },
                         "line_methods" => match df::line_methods(&b[0], &b[1], &b[2], &b[3], b[4].args()).map_err(e)? {
                             // (legendre_first, number of binomial cubics, half powers)
                             None => none(),
@@ -8243,6 +8262,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     None => none(),
                 },
                 // ("cosine", f, x, a, b, facts) -> Tuple(h, u, lower, upper) | NONE
+                "cube_root" => match el::quadratic_cube_root(&a[1]).map_err(e)? {
+                    None => none(),
+                    Some(root) => root,
+                },
                 "cosine" => match el::cosine_substitution(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
                     Some((h, u, lower, upper)) => tuple(vec![h, u, lower, upper]),
                     None => none(),

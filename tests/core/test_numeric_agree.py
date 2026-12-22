@@ -94,3 +94,30 @@ def test_substitution_of_a_sample_shares_the_subexpressions(rust: Any) -> None:
             python_value = None if value is None else complex(numeric_value(value, 200))
             rust_value = None if not got.args else complex(float(got.args[0]), float(got.args[1]))
             assert _close(rust_value, python_value, 15), (e, point, rust_value, python_value)
+
+
+def test_cases_and_repeated_sums_are_looked_at_once(rust: Any) -> None:
+    # (test_numeric_native.py: the cases which the conditions of a Piecewise leave substituted with the shared
+    # subexpressions, the case which does not apply left alone, a form with nothing to resolve as it is, the hidden
+    # zeros written 0 at every occurrence)
+    from sympy_extras._numeric import _substituted, reliable_form
+    from sympy_extras.core import Integer, Rational, Symbol, Tuple, sqrt
+    from sympy_extras.core.relational import ne
+    from sympy_extras.functions import Piecewise, elliptic_f, log, sin
+    rc = load("sympy_extras_rs.core")
+    u = Symbol('u', real=True)
+    r = (-u)**Rational(1, 3)
+    part = elliptic_f(sqrt(r + 1)/(r + 2), Rational(1, 2)) + log(r**2 + 3)/sqrt(r + 1)
+    guarded = Piecewise((part*(r + part)**2 + part/(1 + part), ne(u, -27)))
+    singular = Piecewise((1/(u + 8), u > 0), (sqrt(-u), True))
+    for e, point in ((guarded, Integer(-8)), (guarded, Rational(-3, 2)), (singular, Integer(-8))):
+        got = rc.logic_call('reliable', [Symbol('substituted'), e, Integer(15), Tuple(Tuple(u, point))])
+        assert got == _substituted(e, {u: point}, {}), (e, point)
+    first = sqrt(sqrt(Integer(2)) + sqrt(Integer(3)) + 1)
+    second = sqrt(sqrt(Integer(2)) + sqrt(Integer(3)) + 1)
+    Z = -6 + (-2 + sqrt(Integer(2)))**2 + 4*sqrt(Integer(2))
+    hidden = log(sqrt(Z) + 2)*sqrt(Z) + sin(sqrt(Z) + 1)
+    for constant, expected in ((log(first + 2)*first + sin(second)/second, log(first + 2)*first + sin(second)/second),
+                               (hidden, sin(Integer(1)))):
+        assert reliable_form(constant) == expected
+        assert rc.logic_call('reliable', [Symbol('form'), constant, Integer(20), Tuple()]) == expected

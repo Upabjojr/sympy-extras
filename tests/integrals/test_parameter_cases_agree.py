@@ -11,20 +11,23 @@ from __future__ import annotations
 import re
 from typing import Optional
 
+import mpmath
 import pytest
 
 from sympy_extras.core import EulerGamma, Integer, Rational, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.logic import Boolean, false, true
+from sympy_extras.core.evalf import numeric_value
+from sympy_extras.core.logic import Boolean, and_, false, true
 from sympy_extras.core.limits import limit
-from sympy_extras.core.relational import ne
+from sympy_extras.core.relational import Ne, eq, ne
 from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, elliptic_k, exp, log, sin
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
 from sympy_extras.simplify.hyperexpand import hyperexpand
 from sympy_extras.integrals.definite import _parameter_cases, conditional_integral, definite_integral
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
+from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
                                                 rational_antiderivative)
 from ..conftest import load
@@ -36,6 +39,7 @@ x = Symbol('x')
 a = Symbol('a', real=True)
 b = Symbol('b', real=True)
 s = Symbol('s', positive=True)
+p, q = Symbol('p'), Symbol('q')
 N = Symbol('N', integer=True, positive=True)
 NONE = Symbol('NONE')
 
@@ -108,6 +112,14 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     # hides (-4*sin(pi*n)/(n*(n**2 - 4)) is 0), and the plain positive one
     (sin(x)**2 * cos(N * x), -pi, pi, []),
     (sin(x)**2 * cos(s * x), -pi, pi, []),
+    # divergent in every cell of the line, but for a removable singularity at an isolated value
+    (log(t**2 + a) / t**2, Integer(0), oo, []),
+    (sqrt(t**2 + a) / t**2, Integer(0), Integer(1), []),
+    (1 / (t * (t + a)), Integer(0), Integer(1), []),
+    # a cell in which the integral converges and which has no value is a case with the unevaluated integral (a < 0)
+    (sqrt(t**3 + t + a) / (t + 3)**3, Integer(0), oo, []),
+    # a wall which the assumptions leave out has no case
+    (1 / (x**2 - 1), p, q, [p < q]),
 ]
 
 
@@ -143,6 +155,38 @@ def test_line_methods(case: int) -> None:
                                                Integer(len(line._binomial_cubics())),
                                                true if line._has_half_powers() else false)
     assert found == _python(expected)
+
+
+def test_an_integral_which_diverges_in_every_cell() -> None:
+    # (test_parameter_cases.py: the methods on the whole line are not run for it)
+    for f, upper, expected in ((log(t**2 + a) / t**2, oo, True), (1 / (t**2 - a), Integer(1), False)):
+        line = _parameter_cases(f, t, Integer(0), upper, None)
+        assert line is not None and line.diverges_everywhere() is expected
+        found = _rust('definite', [Symbol('helper'), Symbol('line_diverges'), f, t, Integer(0), upper])
+        assert found == _python(true if expected else false)
+
+
+def test_a_wall_on_which_the_integral_diverges() -> None:
+    # (test_parameter_regions.py: the wall a = b of log(t**2 + a)/(t**2 + b), divergent for a = b < 0 alone)
+    from sympy_extras.integrals.definite import _parameter_regions
+    f = log(t**2 + a) / (t**2 + b)
+    regions = _parameter_regions(f, t, Integer(0), oo, None)
+    assert regions is not None
+    by_signs = {state.region.signs: state for state in regions.states}
+    expected: dict[str, bool] = {}
+    for wall in regions.space.linear_walls():
+        position = regions.space.wall_position(wall)
+        if position is None or not wall[1].free_symbols:
+            continue
+        for signs in regions.space.realised:
+            if signs[position] != 0 or any(sign == 0 for i, sign in enumerate(signs) if i != position):
+                continue
+            sides = [by_signs.get(signs[:position] + (side,) + signs[position + 1:]) for side in (1, -1)]
+            beside = [sample for side in sides if side is not None for sample in side.region.samples]
+            expected[str(Tuple(*[Integer(sign) for sign in signs]))] = regions._diverges_on(wall, signs, beside)
+    assert sorted(expected.values()) == [False, True]
+    found = rc.logic_call('definite', [Symbol('helper'), Symbol('walls_diverge'), f, t, Integer(0), oo])
+    assert {str(cell.args[0]): cell.args[1] == true for cell in found.args} == expected
 
 
 def test_a_vain_search_for_an_antiderivative_is_made_once() -> None:
@@ -345,4 +389,31 @@ def test_ei_of_a_real_argument() -> None:
 
 
 def test_counts() -> None:
-    assert len(DEFINITE) == 36 and len(BY_PARTS) == 15 and len(KERNELS) == 10 and len(LINE_METHODS) == 8
+    assert len(DEFINITE) == 41 and len(BY_PARTS) == 15 and len(KERNELS) == 10 and len(LINE_METHODS) == 8
+
+
+def test_the_exceptional_points_of_a_value_are_cases() -> None:
+    # (test_removable_and_isolated.py; the bug: the values of the cells -8 < a < 0 and a > 1 held off
+    # a = 10 - 6*sqrt(3) and a = 10 + 6*sqrt(3), the reduction sending the pole -2 to infinity there, and the
+    # integral had no value at the two points: they are cases of their own, each before its cell)
+    f = sqrt(t**3 - a) / (t + 2)**3
+    value = rc.logic_call('definite', [Symbol('integral'), f, t, Integer(1), oo, Tuple(), Tuple()])
+    assert isinstance(value, Piecewise)
+    low, high = 10 - 6 * sqrt(3), 10 + 6 * sqrt(3)
+    conditions = [pair.args[1] for pair in value.args]
+    assert conditions[:-1] == [a < -8, eq(a, -8), eq(a, low), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1),
+                               eq(a, 1), eq(a, high), a > 1], conditions
+    assert not value.atoms(Ne)
+    assert not any(isinstance(pair.args[0], (Integral, Piecewise)) for pair in value.args[:-1])
+    for number in (low, high, Integer(-27), Integer(-8), Integer(-4), Integer(0), Rational(1, 2), Integer(1),
+                   Integer(8), Integer(40)):
+        with mpmath.workdps(40):
+            exact = numeric_value(number, 200)
+            assert exact is not None
+            c = mpmath.mpf(exact.real)
+            # (in w = 1/sqrt(u), where the integrand is analytic at the infinite end w = 0; a node at the root
+            # of the cubic when it is in the range)
+            nodes = [mpmath.mpf(0)] + ([1 / mpmath.sqrt(mpmath.cbrt(c))] if c > 1 else []) + [mpmath.mpf(1)]
+            expected = mpmath.quad(lambda w: 2 * mpmath.sqrt(mpmath.mpc(w**-6 - c)) / (w**-2 + 2)**3 / w**3, nodes)
+            found = numeric_value(value.subs(a, number), 200)
+            assert found is not None and abs(found - expected) < mpmath.mpf(10)**(-30), (number, found, expected)

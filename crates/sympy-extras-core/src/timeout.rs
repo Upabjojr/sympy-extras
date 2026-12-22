@@ -153,6 +153,19 @@ pub fn attempt<T>(f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
 /// `time_scale`), or `None` when the time is up or it gives up
 /// (`attempt(f, seconds)`); `seconds` `None` is no limit.
 pub fn attempt_within<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
+    attempt_or_expire(seconds, f, || {})
+}
+
+/// [`attempt_within`] which calls `on_expiry` when the time of `f` itself
+/// was up, before `None` is returned: for the caller which must tell a
+/// computation it did not finish from one which gave up (the cases of an
+/// integral: a cell whose step was cut is taken up again, one whose method
+/// has nothing is not) (`attempt(f, seconds, on_expiry=...)`).
+pub fn attempt_or_expire<T>(
+    seconds: Option<f64>,
+    f: impl FnOnce() -> PolyResult<T>,
+    on_expiry: impl FnOnce(),
+) -> PolyResult<Option<T>> {
     let Some(s) = seconds else { return attempt(f) };
     let scaled: f64 = (s * crate::settings::settings().time_scale).max(0.0);
     let deadline: f64 = clock() + scaled;
@@ -180,6 +193,7 @@ pub fn attempt_within<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>
         Ok(v) => Ok(Some(v)),
         Err(PolyError::TimeLimit(m)) => {
             if !enclosing_expired && clock() >= deadline {
+                on_expiry();
                 Ok(None)
             } else {
                 Err(PolyError::TimeLimit(m))
@@ -239,5 +253,25 @@ mod tests {
         // the outer limit expires: the inner attempt does not swallow it
         let inner_long = attempt_within(Some(0.05), || attempt_within(Some(5.0), slow)).unwrap();
         assert_eq!(inner_long, None);
+    }
+
+    #[test]
+    fn expiry_told_from_giving_up() {
+        let slow = || -> PolyResult<i32> {
+            loop {
+                check()?;
+            }
+        };
+        let failed = || -> PolyResult<i32> { Err(PolyError::ZeroDivision("1/0".to_string())) };
+        let cuts: Cell<usize> = Cell::new(0);
+        let cut = || cuts.set(cuts.get() + 1);
+        assert_eq!(attempt_or_expire(Some(5.0), failed, cut).unwrap(), None);
+        assert_eq!(attempt_or_expire(Some(5.0), || Ok(3), cut).unwrap(), Some(3));
+        assert_eq!(cuts.get(), 0);
+        assert_eq!(attempt_or_expire(Some(0.05), slow, cut).unwrap(), None);
+        assert_eq!(cuts.get(), 1);
+        // the time of the enclosing limit is not that of the inner computation
+        let inner = attempt_within(Some(0.05), || attempt_or_expire(Some(5.0), slow, cut)).unwrap();
+        assert_eq!((inner, cuts.get()), (None, 1));
     }
 }

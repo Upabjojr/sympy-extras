@@ -1627,6 +1627,11 @@ pub fn elliptic_integral(
     {
         return trigonometric(f, x, a, b, assumptions);
     }
+    let scaled: Option<ScaledBinomial> = scaled_binomial(f, x, a, b)?;
+    let (f, x, a, b): (&Basic, &Basic, &Basic, &Basic) = match &scaled {
+        Some(s) => (&s.integrand, &s.variable, &s.lower, &s.upper),
+        None => (f, x, a, b),
+    };
     let collector: Exceptional = Exceptional::open();
     let mut found: Option<ConditionalValue> = reduce(f, x, a, b, assumptions, 0)?;
     if found.is_none() {
@@ -1648,6 +1653,178 @@ pub fn elliptic_integral(
         }
     }
     Ok(found)
+}
+
+/// A rational number as it is written (`isinstance(e, Rational)`).
+fn rational_number(e: &Basic) -> Option<Rat> {
+    e.as_rational().filter(|_| e.is_number_node()).cloned()
+}
+
+/// The real cube root `u + v*sqrt(d)` of `value = p + q*sqrt(d)` with
+/// rational `p`, `q` (not zero), `u`, `v` and a positive integer `d`; `None`
+/// when `value` is not of this form or has no such root. The norm gives
+/// `u**2 - d*v**2 = n` with `n**3 = p**2 - d*q**2`, the rational part of the
+/// cube `4*u**3 - 3*n*u = p`, a cubic whose rational roots are tried, and
+/// its irrational part `v = q/(4*u**2 - n)`; the root found is checked by
+/// its cube (`quadratic_cube_root`): `1 - sqrt(3)` for `10 - 6*sqrt(3)`.
+pub fn quadratic_cube_root(value: &Basic) -> OptR {
+    let mut rational: Rat = Rat::ZERO;
+    let mut irrational: Option<(Rat, Int)> = None;
+    for term in crate::core::expr::terms_of(&expand(value)?) {
+        if let Some(number) = rational_number(&term) {
+            rational = number;
+            continue;
+        }
+        let (coefficient, radical) = crate::core::expr::as_coeff_mul(&term);
+        let Some(coefficient) = rational_number(&coefficient) else {
+            return Ok(None);
+        };
+        if irrational.is_some() || !radical.is_pow() || radical.args()[1] != half() {
+            return Ok(None);
+        }
+        match rational_number(&radical.args()[0]) {
+            Some(base) if base.is_int() && base > Rat::ZERO => irrational = Some((coefficient, numer(&base))),
+            _ => return Ok(None),
+        }
+    }
+    let Some((q, d)) = irrational.filter(|(q, _)| *q != Rat::ZERO) else {
+        return Ok(None);
+    };
+    let d_rat: Rat = Rat::from(d.clone());
+    let Some(n) = rational_cube_root(&(&rational * &rational - &d_rat * &(&q * &q)))? else {
+        return Ok(None);
+    };
+    let (three, four): (Rat, Rat) = (Rat::from(Int::from(3)), Rat::from(Int::from(4)));
+    let cubic: Vec<Rat> = vec![four.clone(), Rat::ZERO, -(&three * &n), -rational.clone()];
+    for u in rational_roots(&cubic)? {
+        let denominator: Rat = &four * &(&u * &u) - &n;
+        if denominator == Rat::ZERO {
+            continue;
+        }
+        let v: Basic = Basic::from_rational(&q / &denominator);
+        let found: Basic = a2(
+            &Basic::from_rational(u),
+            &m2(&v, &sqrt(&Basic::from_rational(d_rat.clone()))?)?,
+        )?;
+        if expand(&s2(&pwi(&found, 3)?, value)?)? == int(0) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// The rational roots of a polynomial with rational coefficients, the
+/// leading one first (`roots(..., filter='Q')`).
+fn rational_roots(dense: &[Rat]) -> PolyResult<Vec<Rat>> {
+    let unknown: Basic = fresh("u", &[]);
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, c) in dense.iter().rev().enumerate() {
+        terms.push(m2(&Basic::from_rational(c.clone()), &pwi(&unknown, k as i64)?)?);
+    }
+    let polynomial: Basic = add_all(&terms)?;
+    let found: Vec<Basic> =
+        match crate::polys::polyroots::roots_list(&polynomial, std::slice::from_ref(&unknown), true, true, None) {
+            Ok(found) => found,
+            Err(err) if gives_up(&err) => return Ok(Vec::new()),
+            Err(err) => return Err(err),
+        };
+    Ok(found.iter().filter_map(rational_number).collect())
+}
+
+/// The rational cube root of a rational number, when it has one
+/// (`_rational_cube_root`).
+fn rational_cube_root(q: &Rat) -> PolyResult<Option<Rat>> {
+    let negative: bool = *q < Rat::ZERO;
+    let size: Rat = if negative { -q.clone() } else { q.clone() };
+    let three: Int = Int::from(3);
+    let (numerator, exact) = crate::core::intfunc::integer_nthroot(&numer(&size), &three)?;
+    let (denominator, exact_) = crate::core::intfunc::integer_nthroot(&denom(&size), &three)?;
+    if !exact || !exact_ {
+        return Ok(None);
+    }
+    let root: Rat = Rat::from(numerator) / Rat::from(denominator);
+    Ok(Some(if negative { -root } else { root }))
+}
+
+/// An integral in another variable (the result of `_scaled_binomial`).
+struct ScaledBinomial {
+    integrand: Basic,
+    variable: Basic,
+    lower: Basic,
+    upper: Basic,
+}
+
+/// `Integral(f, (x, a, b))` without parameters, for an `f` with the half
+/// powers of one binomial cubic `alpha*x**3 + beta` whose real root `rho` is
+/// `u + v*sqrt(d)` ([`quadratic_cube_root`] of `-beta/alpha`, which is not
+/// rational), in the variable `y = x/|rho|`: the cubic is `|rho|**3 *
+/// alpha*(y**3 - sign(rho))`, with rational roots and factors, and `sqrt(d)`
+/// is a constant of the rational part alone; `None` for any other integral.
+/// (The bug: the values of `sqrt(t**3 - a)/(t + 2)**3` over `(1, oo)` at `a =
+/// 10 - 6*sqrt(3)` and `a = 10 + 6*sqrt(3)`, where the reduction in the
+/// parameter sends the pole to infinity, were not found: the cubic has no
+/// factor over the rational numbers, and its coefficients are not
+/// rational.) (`_scaled_binomial`).
+fn scaled_binomial(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<ScaledBinomial>> {
+    if f.free_symbols().iter().any(|s| s != x) || !a.free_symbols().is_empty() || !b.free_symbols().is_empty() {
+        return Ok(None);
+    }
+    let mut nodes: Vec<(Basic, Rat)> = Vec::new();
+    for node in f.atoms(Some(&|n: &Basic| n.is_pow())) {
+        let exponent: Option<Rat> = rational_number(&node.args()[1]).filter(|e| denom(e) == Int::from(2));
+        if let (Some(exponent), true) = (exponent, node.args()[0].has(x)) {
+            nodes.push((node, exponent));
+        }
+    }
+    let Some(base) = nodes.first().map(|(node, _)| node.args()[0].clone()) else {
+        return Ok(None);
+    };
+    if nodes.iter().any(|(node, _)| node.args()[0] != base) {
+        return Ok(None);
+    }
+    let Some(by_degree) = coefficients(&expand(&base)?, x)? else {
+        return Ok(None);
+    };
+    if by_degree.keys().copied().collect::<Vec<i64>>() != [0, 3] {
+        return Ok(None);
+    }
+    let (alpha, beta) = (get(&by_degree, 3), get(&by_degree, 0));
+    let radsimp = |e: &Basic| -> R { crate::simplify::radsimp::radsimp(e, true, 4) };
+    let cube: Basic = radsimp(&d2(&neg(&beta)?, &alpha)?)?;
+    if rational_number(&cube).is_some() {
+        return Ok(None);
+    }
+    let Some(rho) = quadratic_cube_root(&cube)? else {
+        return Ok(None);
+    };
+    let Some(sign) = sign_of(&rho, &[])? else {
+        return Ok(None);
+    };
+    let size: Basic = if sign > 0 { rho } else { neg(&rho)? };
+    let y: Basic = fresh("y", &[]);
+    let monic: Basic = m2(&alpha, &s2(&pwi(&y, 3)?, &int(sign))?)?;
+    let three: Rat = Rat::from(Int::from(3));
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (node, exponent) in &nodes {
+        let scale: Basic = pw(&size, &Basic::from_rational(&three * exponent))?;
+        rule.push((node.clone(), m2(&scale, &pw(&monic, &node.args()[1])?)?));
+    }
+    rule.push((x.clone(), m2(&size, &y)?));
+    let integrand: Basic = m2(&replaced_plain(f, &rule), &size)?;
+    let end = |e: &Basic| -> R {
+        if is_oo(e) || is_neg_oo(e) {
+            Ok(e.clone())
+        } else {
+            radsimp(&d2(e, &size)?)
+        }
+    };
+    let (lower, upper) = (end(a)?, end(b)?);
+    Ok(Some(ScaledBinomial {
+        integrand,
+        variable: y,
+        lower,
+        upper,
+    }))
 }
 
 /// The sign of a real number which is not zero: of a number by its value
