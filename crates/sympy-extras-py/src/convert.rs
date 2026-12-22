@@ -30,7 +30,21 @@ pub fn err(e: PolyError) -> PyErr {
             sympy_extras_core::error::without_marker(&message).to_string(),
         ),
         PolyError::Polys(kind, message) => crate::polyerrors::polys_error(kind, message),
-        PolyError::Type(message) => pyo3::exceptions::PyTypeError::new_err(message),
+        PolyError::Type(message) => match message.strip_prefix(sympy_extras_core::error::NON_REAL_MARKER) {
+            Some(message) => Python::with_gil(|py| {
+                match py
+                    .import("sympy_extras.core.basic")
+                    .and_then(|m| m.getattr("NonRealComparison"))
+                {
+                    Ok(class) => PyErr::from_type(
+                        class.downcast_into::<pyo3::types::PyType>().expect("a class"),
+                        message.to_string(),
+                    ),
+                    Err(e) => e,
+                }
+            }),
+            None => pyo3::exceptions::PyTypeError::new_err(message),
+        },
         PolyError::Recursion(message) => pyo3::exceptions::PyRecursionError::new_err(message),
         PolyError::Index(message) => pyo3::exceptions::PyIndexError::new_err(message),
         PolyError::TimeLimit(message) => Python::with_gil(|py| {

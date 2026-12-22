@@ -12,7 +12,7 @@ use crate::core::basic::{Basic, Head};
 use crate::core::function::xreplace_evaluated;
 use crate::core::logic::{and_, false_, truth};
 use crate::core::subs::subs;
-use crate::error::{value_error, PolyError, PolyResult};
+use crate::error::{is_non_real_comparison, value_error, PolyError, PolyResult};
 
 use super::sets::{contains, contains_node, empty_set, finite_set, intersection, union};
 
@@ -68,7 +68,12 @@ pub fn condition_set_contains(s: &Basic, other: &Basic) -> PolyResult<Basic> {
     if truth(&base_cond) == Some(false) {
         return Ok(false_());
     }
-    Ok(and_(&[base_cond, subs(condition, sym, other)?]))
+    // (an inequality holds between real numbers: ConditionSet(x, x > 1, Complexes) does not contain I)
+    match subs(condition, sym, other) {
+        Ok(holds) => Ok(and_(&[base_cond, holds])),
+        Err(raised) if is_non_real_comparison(&raised) => Ok(false_()),
+        Err(raised) => Err(raised),
+    }
 }
 
 /// `as_relational`.

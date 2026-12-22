@@ -2060,6 +2060,87 @@ fn parametric_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResul
     Ok(Some(if found.is_empty() { empty_set() } else { union(&found)? }))
 }
 
+/// The real solutions of an inequality `q(x) + c op 0` with `q` a
+/// polynomial of odd degree at least 3 with rational coefficients which is
+/// monotone on the real line (its derivative has one sign: no real number
+/// satisfies `q'(x) < 0`, or none `q'(x) > 0`, which the cylindrical
+/// decomposition decides) and `c` a real expression in the parameters: the
+/// half-line from the one real root of `q(x) + c`, on the side which the
+/// direction of `q` tells. The root of a binomial `k*x**n + c` is the real
+/// `n`-th root of `t = -c/k`, written by cases on its sign as the roots of
+/// the equation are (`t**(1/n)` under `t >= 0`, `-(-t)**(1/n)` under `t <
+/// 0`: the principal root of a negative number is not real); that of
+/// another polynomial is an [`Head::IndexedRoot`], its only real root, for
+/// every value of the parameters. `None` for another formula. (These were
+/// left unsolved: `ConditionSet(x, r - x**3 < 0, Reals)` for `x**3 - r >
+/// 0`.) (`_monotone_inequality`)
+fn monotone_inequality(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    use crate::core::relational::{gt, lt};
+    let Some(rel) = rel_op(formula).filter(|op| is_inequality(*op)) else {
+        return Ok(None);
+    };
+    let (_, l, r) = rel_parts(formula);
+    let Some(cs) = coefficients(&sub(&l, &r)?, x)? else {
+        return Ok(None);
+    };
+    let degree: i64 = cs.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    if degree < 3 || degree % 2 == 0 {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let constant: Basic = coefficient_at(&cs, 0).unwrap_or(&zero).clone();
+    let powers: Vec<(i64, Basic)> = cs.iter().filter(|(d, _)| *d != 0).cloned().collect();
+    if constant.free_symbols().is_empty()
+        || !yes(&constant, Predicate::real)
+        || powers.iter().any(|(_, c)| c.as_rational().is_none())
+    {
+        return Ok(None);
+    }
+    let terms: Vec<Basic> = powers
+        .iter()
+        .map(|(k, c)| crate::core::mul::mul(&[int(*k), c.clone(), pow(x, &int(*k - 1))?]))
+        .collect::<PolyResult<_>>()?;
+    let derivative: Basic = add(&terms)?;
+    let nowhere = |condition: &Basic| -> PolyResult<bool> {
+        let found: Basic = crate::polys::cad::qe::solution_set(condition, x, &[], None, true)?;
+        Ok(matches!(found.head(), Head::EmptySet))
+    };
+    let op: RelOp = if nowhere(&lt(&derivative, &zero)?)? {
+        rel
+    } else if nowhere(&gt(&derivative, &zero)?)? {
+        flipped(rel)
+    } else {
+        return Ok(None);
+    };
+    if let [(_, k)] = powers.as_slice() {
+        let t: Basic = cancel(&div(&neg(&constant)?, k)?)?;
+        let exponent: Basic = Basic::rational(Int::ONE, Int::from(degree))?;
+        let mut cases: Vec<(Basic, Basic)> = Vec::new();
+        for where_ in sign_parts(RelOp::Ge, &t)? {
+            cases.push((where_, pow(&t, &exponent)?));
+        }
+        for where_ in sign_parts(RelOp::Lt, &t)? {
+            cases.push((where_, neg(&pow(&neg(&t)?, &exponent)?)?));
+        }
+        let mut found: Vec<Basic> = Vec::new();
+        for (condition, root) in cases {
+            let truth: Option<bool> = ctx.truth(&condition)?;
+            if truth == Some(false) {
+                continue;
+            }
+            let members: Basic = half_line(op, &root)?;
+            found.push(if truth == Some(true) {
+                members
+            } else {
+                crate::sets::conditionset::condition_set(x, &condition, &members)?
+            });
+        }
+        return Ok(Some(if found.is_empty() { empty_set() } else { union(&found)? }));
+    }
+    let root: Basic = crate::polys::cad::indexedroot::indexed_root(&polynomial_expr(&cs, x)?, x, 0)?;
+    Ok(Some(half_line(op, &root)?))
+}
+
 fn cad_solution(formula: &Basic, x: &Basic) -> R {
     crate::polys::roots::in_radicals(&crate::polys::cad::qe::solution_set(formula, x, &[], None, true)?)
 }
@@ -2095,6 +2176,9 @@ fn solve_real(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Ba
         }
         if let Some(parametric) = parametric_inequality(formula, x, ctx)? {
             return Ok(Some(parametric));
+        }
+        if let Some(monotone) = monotone_inequality(formula, x, ctx)? {
+            return Ok(Some(monotone));
         }
         if let Some(solver) = ctx.solver {
             return solver(formula, x);
@@ -2317,6 +2401,9 @@ fn solve_transcendental_inner(formula: &Basic, x: &Basic, ctx: &Context) -> Poly
     let mut found: Option<Basic> = quadratic_inequality(formula, x, ctx)?;
     if found.is_none() {
         found = parametric_inequality(formula, x, ctx)?;
+    }
+    if found.is_none() {
+        found = monotone_inequality(formula, x, ctx)?;
     }
     if found.is_none() {
         found = solve_reduced(formula, x, ctx)?;

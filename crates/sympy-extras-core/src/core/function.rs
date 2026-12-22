@@ -238,8 +238,13 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
     }
     if matches!(e.head(), Head::ConditionSet) {
         // the condition first: false gives the empty set, whatever the
-        // base set becomes (ConditionSet._xreplace_evaluated)
-        let condition: Basic = xreplace_evaluated(&e.args()[1], rule)?;
+        // base set becomes (ConditionSet._xreplace_evaluated), and so does an
+        // inequality between numbers which are not real
+        let condition: Basic = match xreplace_evaluated(&e.args()[1], rule) {
+            Ok(condition) => condition,
+            Err(raised) if crate::error::is_non_real_comparison(&raised) => return Ok(crate::sets::sets::empty_set()),
+            Err(raised) => return Err(raised),
+        };
         if condition == crate::core::logic::false_() {
             return Ok(crate::sets::sets::empty_set());
         }
@@ -249,6 +254,9 @@ pub fn xreplace_evaluated(e: &Basic, rule: &std::collections::HashMap<Basic, Bas
             xreplace_evaluated(&e.args()[2], rule)?,
         ];
         return rebuild_evaluated(e, args);
+    }
+    if super::operations::is_lattice(e) {
+        return super::operations::decided_first(e, &|a: &Basic| xreplace_evaluated(a, rule));
     }
     if matches!(e.head(), Head::Piecewise) && super::parameters::evaluate() {
         // the conditions first (Piecewise._xreplace_evaluated)

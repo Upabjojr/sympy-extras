@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 
-use crate::error::PolyResult;
+use crate::error::{is_non_real_comparison, PolyResult};
 use crate::functions::elementary::exponential::{exp, log, log_base};
 
 use super::add::add;
@@ -16,6 +16,7 @@ use super::basic::{Basic, Function, Head};
 use super::expr::{as_base_exp, as_coeff_mul_tuple, is_integer_class, is_rational_value, is_true};
 use super::function::{rebuild_evaluated, subs_node};
 use super::mul::mul;
+use super::operations::{decided_first, is_lattice};
 use super::power::pow;
 use super::sorting::sort_key;
 
@@ -109,12 +110,21 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         if bound.contains(old) && !matches!(new.head(), Head::Symbol(_) | Head::Dummy(_, _)) {
             return Ok(e.clone());
         }
-        let condition: Basic = subs_node_rec(condition, old, new)?;
+        // (a condition which is an inequality between numbers which are not real there, b < -sqrt(a) of a
+        // cylindrical case at a = -1, holds at no value of the unknown)
+        let condition: Basic = match subs_node_rec(condition, old, new) {
+            Ok(condition) => condition,
+            Err(raised) if is_non_real_comparison(&raised) => return Ok(crate::sets::sets::empty_set()),
+            Err(raised) => return Err(raised),
+        };
         if condition == crate::core::logic::false_() {
             return Ok(crate::sets::sets::empty_set());
         }
         let args: Vec<Basic> = vec![subs_node_rec(sym, old, new)?, condition, subs_node_rec(base, old, new)?];
         return rebuild_evaluated(e, args);
+    }
+    if is_lattice(e) {
+        return decided_first(e, &|a: &Basic| subs_node_rec(a, old, new));
     }
     if let Some(replaced) = subs_partial(e, old, new)? {
         return Ok(replaced);

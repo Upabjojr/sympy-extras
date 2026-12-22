@@ -49,6 +49,7 @@ pub mod meromorphic;
 pub mod modulo;
 pub mod mul;
 pub mod numbers;
+pub mod operations;
 pub mod order;
 pub mod parameters;
 pub mod parsing;

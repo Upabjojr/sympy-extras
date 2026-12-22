@@ -88,7 +88,7 @@ impl fmt::Display for PolyError {
             PolyError::HeuristicGCDFailed(message) => write!(f, "{}", message),
             PolyError::Arithmetic(message) => write!(f, "{}", without_marker(message)),
             PolyError::Polys(_, message) => write!(f, "{}", message),
-            PolyError::Type(message) => write!(f, "{}", message),
+            PolyError::Type(message) => write!(f, "{}", without_marker(message)),
             PolyError::Recursion(message) => write!(f, "{}", message),
             PolyError::Index(message) => write!(f, "{}", message),
             PolyError::Pole(message) => write!(f, "{}", message),
@@ -140,6 +140,7 @@ pub fn without_marker(message: &str) -> &str {
     message
         .strip_prefix(UNKNOWN_SIGN_MARKER)
         .or_else(|| message.strip_prefix(OVERFLOW_MARKER))
+        .or_else(|| message.strip_prefix(NON_REAL_MARKER))
         .unwrap_or(message)
 }
 
@@ -156,6 +157,24 @@ pub fn overflow(message: String) -> PolyError {
 /// Whether `e` is an `OverflowError` ([`overflow`]).
 pub fn is_overflow(e: &PolyError) -> bool {
     matches!(e, PolyError::Arithmetic(m) if m.starts_with(OVERFLOW_MARKER))
+}
+
+/// The marker of a `NonRealComparison` (`core.basic`, a `TypeError`: every
+/// match on [`PolyError::Type`] catches it), left out of the printed
+/// message.
+pub const NON_REAL_MARKER: &str = "\u{1}non-real comparison\u{1}";
+
+/// A `NonRealComparison`: the `TypeError` of an inequality between numbers
+/// which are not real (`I > 1`), told apart for the connectives and the
+/// sets, which read such a relation as one which does not hold where
+/// another argument decides them.
+pub fn non_real_comparison(message: String) -> PolyError {
+    PolyError::Type(format!("{}{}", NON_REAL_MARKER, message))
+}
+
+/// Whether `e` is a `NonRealComparison` ([`non_real_comparison`]).
+pub fn is_non_real_comparison(e: &PolyError) -> bool {
+    matches!(e, PolyError::Type(m) if m.starts_with(NON_REAL_MARKER))
 }
 
 /// The size, in bits, of the largest exact number made from a floating

@@ -163,7 +163,7 @@ fn ordering(op: RelOp, a: &Basic, b: &Basic, accepted: &[i32]) -> PolyResult<Bas
     }
     for side in [a, b] {
         if super::expr::is_false(side, Predicate::real) && !is_true(side, Predicate::extended_real) {
-            return Err(crate::error::PolyError::Type(format!(
+            return Err(crate::error::non_real_comparison(format!(
                 "invalid comparison of non-real {}",
                 side
             )));
