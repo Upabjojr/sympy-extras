@@ -495,3 +495,59 @@ def test_zeta_at_a_trivial_zero_given_by_its_properties() -> None:
         rs = outcome(lambda: rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]))
         assert py != 'SKIP' and rs == py, e
     assert outcome(lambda: Zeta(-4*j, x + 1).as_leading_term(x)) == str(4*j*x*zeta(1 - 4*j))
+
+
+def _on_the_way_cases() -> list[tuple[Expr, Expr, str]]:
+    """The Python work of 79ab6520 and 791a8426: an expression written with
+    zoo which is zoo at every point of the approach."""
+    from sympy_extras.core.numbers import zoo
+    from sympy_extras.functions import gamma, polylog
+    j = Symbol('j', integer=True)
+    zero, one = Integer(0), Integer(1)
+    return [
+        (zoo*x, zero, '+'), (zoo + x, one, '+'), (zoo*log(x), one, '-'), (zoo*log(x)**2 + polylog(3, x), one, '-'),
+        (zoo*(x - 1) + 1/x, zero, '+'), (1 + zoo*exp(-x), oo, '+'), (zoo*sqrt(x)*exp(x), zero, '+'),
+        (zoo*x, -oo, '+'), (zoo*sin(1/x), zero, '+'), (zoo*x + zoo, zero, '+'), (zoo*x*Symbol('a'), zero, '+'),
+        (zoo + gamma(1 - j)/x, oo, '+'),
+    ]
+
+
+@pytest.mark.parametrize('i', range(12))
+def test_complex_infinity_on_the_way(i: int) -> None:
+    # the bug: limit(zoo*x, x, 0) and limit(zoo*log(x) + polylog(2, x), x, 1, '-') stayed unevaluated
+    e, p, d = _on_the_way_cases()[i]
+    py = outcome(lambda: limit(e, x, p, d))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, p, Symbol(d)]))
+    assert py != 'SKIP' and rs == py, (e, p, d)
+    assert (py == 'zoo') == (i < 8), e
+
+
+def test_on_the_way_cases_count() -> None:
+    assert len(_on_the_way_cases()) == 12
+
+
+def test_a_sum_which_factors_and_expands_again() -> None:
+    # the hang: the heuristics factor the sum, find no limit of the product, expand it again with ratsimp and
+    # take the limit of the sum, without end
+    from sympy_extras.functions import Abs
+    p = Symbol('x', positive=True)
+    e = log(p)*(Abs(sin(1/p)) - Abs(sin(1 + 1/p)))
+    rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, p, Integer(0), Symbol('+')]))
+    # (later Python commits find the bounds of this limit)
+    assert rs.startswith('Limit(') or rs == outcome(lambda: limit(e, p, 0))
+
+
+def test_constants_of_4f3_functions_at_one() -> None:
+    # the bug (791a8426): these limits stayed unevaluated, the constant of a 4F3 of an integer excess was not known
+    from sympy_extras.core import pi
+    from sympy_extras.functions import gamma, hyper, zeta
+    four = Rational(4, 3)
+    cases: list[Expr] = [
+        hyper((1, 1, 1, 1), (four, four, four), x) + gamma(four)**3*log(1 - x),
+        (hyper((1, 1, 1, 1), (2, 2, 2), x) - hyper((1, 1, 1, 1), (2, 2, 2), 1)
+         - (1 - x)*(zeta(3) - pi**2/6) + (1 - x)**2*log(1 - x)/2)/(1 - x)**2,
+    ]
+    for e in cases:
+        py = outcome(lambda: limit(e, x, 1, '-'))
+        rs = outcome(lambda: rc.logic_call('series', [Symbol('limit'), e, x, Integer(1), Symbol('-')]))
+        assert 'Limit' not in py and rs == py, e

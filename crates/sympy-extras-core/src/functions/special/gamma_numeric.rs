@@ -116,7 +116,14 @@ fn gamma_shifted(z: &Complex, wp: usize) -> Option<Complex> {
         }
         power = &power * &w2;
     }
-    Some(&total.exp() / &product)
+    let value: Complex = total.exp();
+    let (vr, vi) = parts(&value);
+    if vr.repr().is_infinite() || vi.repr().is_infinite() {
+        // beyond the exponents of the floats (a node of a quadrature far out): dashu panics on arithmetic with
+        // an infinity
+        return None;
+    }
+    Some(&value / &product)
 }
 
 fn shift_for(z: &Complex, wp: usize) -> i64 {

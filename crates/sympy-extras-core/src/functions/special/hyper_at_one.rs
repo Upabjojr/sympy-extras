@@ -37,19 +37,20 @@
 //! recurrences of the equation give every coefficient from these, and `F`
 //! is `prod((theta + b + i)/(b + i), i = 0..N-1)` of it (the contiguous
 //! relation `(theta + b)*hyper(ap, (..., b + 1), z) = b*hyper(ap, (..., b),
-//! z)`), term by term. For `p = 3` and an integer excess `kappa` follows
-//! from the constant of the function `B` of the excess 0 in the same family
-//! (an upper parameter raised for a positive `s`, by `(theta +
-//! a)*hyper((a, ...), bq, z) = a*hyper((a + 1, ...), bq, z)`), which is
-//! Bühring's ([Buehring], (4.6)). For `p > 3` and an integer excess the
-//! terms which do not depend on `kappa` are given: those of the exponents
-//! below `max(s, 0)`, with every logarithmic one.
+//! z)`), term by term. For an integer excess `kappa` follows from the
+//! constant of the function `B` of the excess 0 in the same family (an
+//! upper parameter raised for a positive `s`, by `(theta + a)*hyper((a,
+//! ...), bq, z) = a*hyper((a + 1, ...), bq, z)`): for `p = 3` Bühring's
+//! ([Buehring], (4.6)), for `p > 3` the series below. (Should that constant
+//! fail, the terms which do not depend on `kappa` are given: those of the
+//! exponents below `max(s, 0)`, with every logarithmic one.)
 //!
-//! Why `kappa` is not given for `p > 3`: Bühring's method writes the
-//! function as a series of Gauss functions (Gauss's sum turns
-//! `gamma(a + n)/(gamma(b + n)*gamma(c + n))` into
-//! `sum((b - a)_k*(c - a)_k/(k!*gamma(b + c - a + n + k)))`, once for each upper parameter beyond the second),
-//! and the constant of the function of the excess 0 is
+//! Bühring's method does not give the constant for `p > 3` as a value of a
+//! hypergeometric function at 1: it writes the function as a series of
+//! Gauss functions (Gauss's sum turns `gamma(a + n)/(gamma(b + n)*gamma(c +
+//! n))` into `sum((b - a)_k*(c - a)_k/(k!*gamma(b + c - a + n + k)))`, once
+//! for each upper parameter beyond the second), and the constant of the
+//! function of the excess 0 is
 //!
 //! `2*psi(1) - psi(a1) - psi(a2) + sum(A(k)*(k - 1)!/((a1)_k*(a2)_k), (k, 1, oo))`
 //!
@@ -58,28 +59,25 @@
 //!
 //! `A(k) = sum((b3 - a4)_j*(b2 - a4)_j*(b2 + b3 - a4 - a3 + j)_(k - j)*(b1 - a3)_(k - j)/(j!*(k - j)!), (j, 0, k))`,
 //!
-//! a sum of `k + 1` terms (`p - 3` nested sums in general): the constant is
-//! a double hypergeometric series at `(1, 1)`, which no node of the package
-//! stands for (it is no value of a `hyper` at 1), and whose terms decrease
-//! like `k**(-1 - a)` only, `a` the smallest of the parameters left out: no
-//! reliable number comes from it for the numerical tests of the limits
-//! (for `hyper((1/2, 1/3, 3/4, 5/4), (7/6, 1, 2/3), 1 - w)` the partial
-//! sums to 200, 400, 800 terms are 3.94006, 3.93924, 3.93874 for the
-//! constant 3.937987 found from the function itself).
+//! a sum of `k + 1` terms (`p - 3` nested sums in general): a double
+//! hypergeometric series at `(1, 1)`, whose terms decrease like `k**(-1 -
+//! a)` only.
 //!
-//! A single series which defines the constant exactly: with `t(n)` the
+//! The constant for every `p` is a single series: with `t(n)` the
 //! coefficients of the series at 0 of a function of the excess 0, `t(n) -
 //! C/n` is of the order `n**(-2)` and, by Abel's theorem,
 //!
-//! `hyper(ap, bq, 1 - w) + C*log(w) -> 1 + sum(t(n) - C/n, (n, 1, oo))`.
+//! `hyper(ap, bq, 1 - w) + C*log(w) -> 1 + sum(t(n) - C/n, (n, 1, oo))`,
 //!
-//! For the function above the sums to `2*10**6` and `4*10**6` terms,
-//! extrapolated once, give 0.93800430819 = 3.937987*C, the limit of the
-//! function (0.93800430818 at `w = 1e-12`). It is not used either:
-//! `mpmath.nsum` returns 0.9380057 for it at 40 digits (0.9380888 with
-//! Richardson's method alone), so that a `Sum` node of it would have a
-//! wrong numerical value; it needs a summation of its own (Euler and
-//! Maclaurin with the expansion of `t(n)` in `1/n`).
+//! written `1 + C*Sum(g(n) - 1/n, (n, 1, oo))` with the gamma quotients
+//! `g(n) = prod(gamma(n + a))/(prod(gamma(n + b))*gamma(n + 1))`
+//! ([`excess_zero_value`]). Its numerical value is not that of
+//! `mpmath.nsum` (0.9380057 at 40 digits for `hyper((1/2, 1/3, 3/4, 5/4),
+//! (7/6, 1, 2/3), 1 - w)`, whose constant is 0.938004308181564178...: the
+//! function is 0.93800430818 at `w = 1e-12`) but that of
+//! [`crate::concrete::evalf::gamma_quotient_sum`], which the value of a
+//! `Sum` calls: the first terms and the expansion of `g` in powers of `1/n`
+//! (Stirling's series) summed with Hurwitz zeta functions.
 //!
 //! References: F. Beukers, G. Heckman, Monodromy for the hypergeometric
 //! function nFn-1, Invent. Math. 95 (1989); N. E. Nørlund, Hypergeometric
@@ -89,7 +87,7 @@
 use std::collections::BTreeMap;
 
 use crate::core::add::add;
-use crate::core::basic::Basic;
+use crate::core::basic::{Basic, Head};
 use crate::core::mul::{div, mul};
 use crate::error::PolyResult;
 use crate::numbers::{denom, div_floor, numer, rat, Int, Rat};
@@ -338,28 +336,89 @@ fn first_largest(items: &[Rat]) -> usize {
 }
 
 /// The constant `c` of `hyper(ap, bq, 1 - w) = -C*log(w) + C*c + o(1)` for
-/// a 3F2 of the excess 0 ([Buehring], (4.6)), with `a3` the largest upper
-/// parameter, which must be positive for the series to converge
-/// (`_excess_zero_constant`):
+/// a function of the excess 0 (`_excess_zero_constant`).
+///
+/// For a 3F2 ([Buehring], (4.6)), with `a3` the largest upper parameter,
+/// which must be positive for the series to converge:
 ///
 /// `c = 2*psi(1) - psi(a1) - psi(a2) + sum((b1 - a3)_k*(b2 - a3)_k/(k*(a1)_k*(a2)_k), (k, 1, oo))`.
-fn excess_zero_constant(ap: &[Basic], bq: &[Basic]) -> PolyResult<Option<Basic>> {
+///
+/// For `p > 3` (and a 3F2 without a positive upper parameter) the series of
+/// the module docstring: with `g(n) = prod(gamma(n + a))/(prod(gamma(n +
+/// b))*gamma(n + 1))`, the coefficients of the function over `C`,
+///
+/// `c = 1/C + sum(g(n) - 1/n, (n, 1, oo))`,
+///
+/// a `Sum` whose numerical value is that of
+/// [`crate::concrete::evalf::gamma_quotient_sum`] (the expansion of `g` in
+/// powers of `1/n`; for `p = 2` it is `2*psi(1) - psi(a) - psi(b)`, and it
+/// agrees with Bühring's constant for `p = 3` to 40 digits).
+pub fn excess_zero_constant(ap: &[Basic], bq: &[Basic]) -> PolyResult<Option<Basic>> {
+    use crate::functions::special::gamma_functions::gamma;
+    if ap.len() == 3 && bq.len() == 2 {
+        let fractions: Vec<Rat> = ap.iter().map(fraction).collect();
+        let last: Basic = ap[first_largest(&fractions)].clone();
+        if fraction(&last) > Rat::ZERO {
+            return Ok(Some(buehring_constant(ap, bq, &last)?));
+        }
+    }
+    if ap.len() < 3 || bq.len() != ap.len() - 1 {
+        return Ok(None);
+    }
+    use crate::core::assumptions::Predicate;
+    let one: Basic = int(1);
+    let index: Basic =
+        crate::core::symbol::Symbol::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+    let inverted = |b: &Basic| -> PolyResult<Basic> { div(&int(1), &gamma(b)?) };
+    let mut factors: Vec<Basic> = Vec::new();
+    let mut constants: Vec<Basic> = Vec::new();
+    for a in ap {
+        factors.push(gamma(&add(&[index.clone(), a.clone()])?)?);
+        constants.push(gamma(a)?);
+    }
+    for b in bq {
+        factors.push(inverted(&add(&[index.clone(), b.clone()])?)?);
+        constants.push(inverted(b)?);
+    }
+    factors.push(inverted(&add(&[index.clone(), one.clone()])?)?);
+    let quotient: Basic = mul(&factors)?;
+    let inverse: Basic = mul(&constants)?;
+    let harmonic: Basic = crate::core::mul::neg(&div(&one, &index)?)?;
+    let series: Basic =
+        crate::concrete::expr_with_limits::node(Head::Sum, &add(&[quotient, harmonic])?, &[(index, one, Basic::oo())])?;
+    Ok(Some(add(&[inverse, series])?))
+}
+
+/// `C*c` with the constant `c` of [`excess_zero_constant`] and `C =
+/// quotient`, the limit of `hyper(ap, bq, 1 - w) + C*log(w)` at `w = 0`;
+/// with the series of the gamma quotients it is written `1 + C*Sum(...)`
+/// (`_excess_zero_value`).
+fn excess_zero_value(ap: &[Basic], bq: &[Basic], quotient: &Basic) -> PolyResult<Option<Basic>> {
+    let Some(constant) = excess_zero_constant(ap, bq)? else {
+        return Ok(None);
+    };
+    let sums: Vec<&Basic> = constant
+        .args()
+        .iter()
+        .filter(|term| matches!(term.head(), Head::Sum))
+        .collect();
+    if sums.len() == 1 && constant.args().len() == 2 {
+        return Ok(Some(add(&[int(1), mul(&[quotient.clone(), sums[0].clone()])?])?));
+    }
+    Ok(Some(mul(&[quotient.clone(), constant])?))
+}
+
+/// Bühring's constant of a 3F2 of the excess 0 whose largest upper parameter
+/// `last` is positive (the first formula of [`excess_zero_constant`]).
+fn buehring_constant(ap: &[Basic], bq: &[Basic], last: &Basic) -> PolyResult<Basic> {
     use crate::functions::special::gamma_functions::digamma;
     use crate::functions::special::hyper::unit_value;
-    if ap.len() != 3 || bq.len() != 2 {
-        return Ok(None);
-    }
-    let fractions: Vec<Rat> = ap.iter().map(fraction).collect();
-    let last: Basic = ap[first_largest(&fractions)].clone();
-    if fraction(&last) <= Rat::ZERO {
-        return Ok(None);
-    }
     let mut others: Vec<Basic> = ap.to_vec();
-    let position: usize = others.iter().position(|a| *a == last).expect("an element");
+    let position: usize = others.iter().position(|a| a == last).expect("an element");
     others.remove(position);
     let one: Basic = int(1);
-    let u: Basic = crate::core::add::sub(&bq[0], &last)?;
-    let v: Basic = crate::core::add::sub(&bq[1], &last)?;
+    let u: Basic = crate::core::add::sub(&bq[0], last)?;
+    let v: Basic = crate::core::add::sub(&bq[1], last)?;
     let mut series: Basic = int(0);
     if u != int(0) && v != int(0) {
         let value: Basic = unit_value(
@@ -377,12 +436,12 @@ fn excess_zero_constant(ap: &[Basic], bq: &[Basic]) -> PolyResult<Option<Basic>>
         )?;
         series = mul(&[u, v, value, div(&one, &mul(&[others[0].clone(), others[1].clone()])?)?])?;
     }
-    Ok(Some(add(&[
+    add(&[
         mul(&[int(2), digamma(&one)?])?,
         crate::core::mul::neg(&digamma(&others[0])?)?,
         crate::core::mul::neg(&digamma(&others[1])?)?,
         series,
-    ])?))
+    ])
 }
 
 /// The coefficient of `w**k` of `hyper(ap, bq, 1 - w)` for `k` below the
@@ -414,10 +473,10 @@ fn taylor_coefficient(ap: &[Basic], bq: &[Basic], k: i64) -> PolyResult<Basic> {
 
 /// The terms of the exponents below `n` of `hyper(ap, bq, 1 - w)` at `w =
 /// 0` for `p = q + 1 > 2` and rational parameters, none of them a
-/// nonpositive integer; `None` when they are not all known (an integer
-/// excess and `p > 3`, from the exponent `max(s, 0)` on: at `n = max(s,
-/// 0)` the logarithmic term of that exponent is given too, and the rest is
-/// of the order `w**n`) (`frobenius_at_one`).
+/// nonpositive integer; `None` when they are not all known (too many
+/// terms). For an integer excess the constant which the equation leaves is
+/// that of the function of the excess 0 ([`excess_zero_value`])
+/// (`frobenius_at_one`).
 pub fn frobenius_at_one(ap: &[Basic], bq: &[Basic], w: &Basic, n: &Rat) -> PolyResult<Option<Expansion>> {
     use crate::functions::elementary::exponential::log;
     use crate::functions::special::gamma_functions::gamma;
@@ -563,7 +622,8 @@ pub fn frobenius_at_one(ap: &[Basic], bq: &[Basic], w: &Basic, n: &Rat) -> PolyR
         series = contiguous(&series, &(b.clone() + whole(i)), shift, &known);
     }
     let mut logarithmic: bool = is_integer;
-    if is_integer && p == 3 {
+    let mut resolved: bool = false;
+    if is_integer {
         if integer(&s) == 0 {
             zero_excess = Some(series.clone());
         } else if integer(&s) > 0 {
@@ -579,33 +639,38 @@ pub fn frobenius_at_one(ap: &[Basic], bq: &[Basic], w: &Basic, n: &Rat) -> PolyR
             zero_excess = Some(lifted_series);
             zero_upper[lifted] = rational(&(a + whole(integer(&s))));
         }
-        let Some(zero_excess) = zero_excess else {
-            return Ok(None);
+        let constant: Option<Basic> = if zero_excess.is_some() {
+            excess_zero_value(&zero_upper, &zero_lower, &zero_quotient)?
+        } else {
+            None
         };
-        let constant: Option<Basic> = excess_zero_constant(&zero_upper, &zero_lower)?;
-        let at_zero: Form = zero_excess.get(&key(0, Family::Power)).cloned().unwrap_or_default();
+        let at_zero: Form = zero_excess
+            .and_then(|zero_excess| zero_excess.get(&key(0, Family::Power)).cloned())
+            .unwrap_or_default();
         let weight: Rat = at_zero.get(&kappa).cloned().unwrap_or(Rat::ZERO);
-        let Some(constant) = constant else {
-            return Ok(None);
-        };
-        if weight == Rat::ZERO {
-            return Ok(None);
-        }
-        // kappa from the constant of the function of the excess 0
-        let mut solved: Form = Form::new();
-        solved.insert(values.len(), whole(1) / &weight);
-        for (position, share_at_zero) in &at_zero {
-            if *position != kappa {
-                solved.insert(*position, -(share_at_zero / &weight));
+        match constant {
+            Some(constant) if weight != Rat::ZERO => {
+                // kappa from the constant of the function of the excess 0
+                let mut solved: Form = Form::new();
+                solved.insert(values.len(), whole(1) / &weight);
+                for (position, share_at_zero) in &at_zero {
+                    if *position != kappa {
+                        solved.insert(*position, -(share_at_zero / &weight));
+                    }
+                }
+                values.push(constant);
+                for form in series.values_mut() {
+                    if let Some(share) = form.remove(&kappa) {
+                        accumulate(form, &solved, &share);
+                    }
+                }
+                resolved = true;
             }
+            _ if p == 3 => return Ok(None),
+            _ => {}
         }
-        values.push(mul(&[zero_quotient, constant])?);
-        for form in series.values_mut() {
-            if let Some(share) = form.remove(&kappa) {
-                accumulate(form, &solved, &share);
-            }
-        }
-    } else if is_integer {
+    }
+    if is_integer && !resolved {
         let dependent: Vec<i64> = series
             .iter()
             .filter(|(k, form)| k.family == Family::Power && form.contains_key(&kappa))

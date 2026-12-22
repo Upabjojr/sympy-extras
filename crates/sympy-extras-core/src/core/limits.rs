@@ -532,7 +532,14 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
     if matches!(z0.head(), Head::NaN) {
         return Ok(Basic::nan());
     }
-    if has_infinities(&e) {
+    if e.has(&Basic::zoo()) && !e.has(&Basic::nan()) {
+        // not SymPy's, which keeps Limit(zoo*x, x, 0): an expression written with zoo which is zoo at
+        // every point of the approach
+        if let Some(undefined) = complex_infinity_on_the_way(&e, &z, &z0, &dir)? {
+            return Ok(undefined);
+        }
+    }
+    if has_infinities(&e) && has_infinite_value(&e) {
         return Ok(node.clone());
     }
     if NESTING.with(|n| n.get()) == 1 && has_hypergeometric(&e) && vanishes_on_the_way(&e, &z, &z0, &dir)? {
@@ -688,7 +695,7 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
             if crate::core::accumbounds::is_bounds(&coeff) && is_number(&ex, 0) {
                 return Ok(coeff);
             }
-            if has_infinities(&coeff) {
+            if has_infinities(&coeff) && has_infinite_value(&coeff) {
                 return Ok(node.clone());
             }
             if !coeff.has(&newz) {
@@ -882,6 +889,144 @@ fn variable_in_parameters(e: &Basic, z: &Basic) -> bool {
         Head::Piecewise => node.args().iter().any(|pair| pair.has(z)),
         _ => false,
     })
+}
+
+/// Whether the node is an `Expr` of the Python (not a Boolean, a set, a
+/// tuple or a pair of a piecewise).
+fn is_expr(e: &Basic) -> bool {
+    !(crate::core::logic::is_boolean(e)
+        || crate::sets::sets::is_set(e)
+        || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
+}
+
+/// Whether every part of `e` without the variable is known to be finite
+/// (`gamma(1 - j)/x` with an integer `j` is not: where the gamma function
+/// has a pole it is `zoo` whatever `x`, and its limit at infinity says
+/// nothing of its values) (`_finite_constants`).
+fn finite_constants(e: &Basic, z: &Basic) -> bool {
+    if !e.free_symbols().contains(z) {
+        return !is_expr(e) || yes(e, Predicate::finite);
+    }
+    e.args().iter().all(|a| finite_constants(a, z))
+}
+
+/// Whether `oo`, `-oo`, `zoo` or `nan` is written in `e` elsewhere than in
+/// the limits of a sum or product (the constant `Sum(f(n), (n, 1, oo))` of
+/// an expansion is a number: with it as the coefficient of a leading term
+/// the limit stayed unevaluated) (`_has_infinite_value`).
+fn has_infinite_value(e: &Basic) -> bool {
+    if matches!(
+        e.head(),
+        Head::NaN | Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+    ) {
+        return true;
+    }
+    if crate::concrete::expr_with_limits::is_expr_with_limits(e) {
+        return has_infinite_value(&e.args()[0]);
+    }
+    e.args().iter().any(has_infinite_value)
+}
+
+/// `zoo` when `e`, in which `zoo` is written (the value of a function at a
+/// pole in a parameter: `gamma(1 - a)*f(x)` at `a = 2`), is `zoo` at every
+/// point of the approach of `z` to `z0`, so that this is its limit: `zoo`
+/// itself, `zoo` times factors which are finite and not 0 there
+/// (`zoo*log(x)` at 1, where the logarithm has the limit 0 without taking
+/// the value), one such term plus terms which are finite there. `None` when
+/// this is not established (two infinite terms, a factor which may vanish
+/// on the way) (`_complex_infinity_on_the_way`).
+fn complex_infinity_on_the_way(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
+    let is_zoo = |a: &Basic| matches!(a.head(), Head::ComplexInfinity);
+    let zoo: Basic = Basic::zoo();
+    if is_zoo(e) {
+        return Ok(Some(zoo));
+    }
+    if e.is_mul() {
+        let (infinite, others): (Vec<Basic>, Vec<Basic>) = e.args().iter().cloned().partition(is_zoo);
+        if infinite.len() != 1 || !e.args().iter().all(is_expr) {
+            return Ok(None);
+        }
+        let finite: bool = finite_on_the_way(&crate::core::mul::mul(&others)?, z, z0, dir, true)?;
+        return Ok(finite.then_some(zoo));
+    }
+    if e.is_add() {
+        let (with_infinity, others): (Vec<Basic>, Vec<Basic>) = e.args().iter().cloned().partition(|a| a.has(&zoo));
+        if with_infinity.len() != 1 || !e.args().iter().all(is_expr) {
+            return Ok(None);
+        }
+        if complex_infinity_on_the_way(&with_infinity[0], z, z0, dir)?.is_none() {
+            return Ok(None);
+        }
+        let finite: bool = finite_on_the_way(&crate::core::add::add(&others)?, z, z0, dir, false)?;
+        return Ok(finite.then_some(zoo));
+    }
+    Ok(None)
+}
+
+/// Whether `e` is known to be finite (and, with `nonzero`, not 0) at the
+/// points next to `z0` on the approach: an expression without the variable
+/// by its assumptions; one with it when it has a limit there (its
+/// singularities are then away from the point), and for `nonzero` a limit
+/// which is not 0, or a leading term, or factors and bases of powers of
+/// which this holds (`_finite_on_the_way`).
+fn finite_on_the_way(e: &Basic, z: &Basic, z0: &Basic, dir: &str, nonzero: bool) -> PolyResult<bool> {
+    if has_infinities(e) {
+        return Ok(false);
+    }
+    if !e.has(z) {
+        return Ok(yes(e, Predicate::finite) && (!nonzero || is(e, Predicate::zero) == Some(false)));
+    }
+    if !finite_constants(e, z) {
+        return Ok(false);
+    }
+    if nonzero && e.is_mul() {
+        for a in e.args() {
+            if !is_expr(a) || !finite_on_the_way(a, z, z0, dir, true)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if nonzero && e.is_pow() && !e.args()[1].has(z) && yes(&e.args()[1], Predicate::finite) {
+        return finite_on_the_way(&e.args()[0], z, z0, dir, true);
+    }
+    if nonzero && e.is_function(Function::Exp) {
+        // (no value of the exponential is 0)
+        return finite_on_the_way(&e.args()[0], z, z0, dir, false);
+    }
+    let value: Basic = match limit(e, z, z0, dir) {
+        Ok(value) => value,
+        Err(err) if caught(&err, true, false, true) => return Ok(false),
+        Err(err) => return Err(err),
+    };
+    if is_limit(&value) || value.has(z) || value.has(&Basic::nan()) {
+        return Ok(false);
+    }
+    let zero: Option<bool> = is(&value, Predicate::zero);
+    if !nonzero || zero == Some(false) {
+        return Ok(true);
+    }
+    if zero != Some(true) {
+        return Ok(false);
+    }
+    // the limit 0: a leading term says that the value 0 is not taken next to the point
+    let (newz, shifted): (Basic, Basic) = if matches!(z0.head(), Head::Infinity | Head::NegativeInfinity) {
+        let newz: Basic = Dummy::new("z", &[(Predicate::positive, true)]).0;
+        let sign: Basic = Basic::int(if matches!(z0.head(), Head::Infinity) { 1 } else { -1 });
+        let shifted: Basic = subs(e, z, &div(&sign, &newz)?)?;
+        (newz, shifted)
+    } else {
+        let newz: Basic = shifted_variable(z, z0, dir);
+        let shifted: Basic = subs(e, z, &add2(&newz, z0)?)?;
+        (newz, shifted)
+    };
+    let cdir: Basic = Basic::int(if dir == "-" && newz == *z { -1 } else { 1 });
+    match leadterm(&shifted, &newz, None, &cdir) {
+        Ok((coeff, _)) => Ok(is(&coeff, Predicate::zero) == Some(false)
+            && !has_any(&coeff, &|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))),
+        Err(err) if caught(&err, true, true, true) => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 /// Whether `e` has a hypergeometric function whose argument is not known
@@ -1632,6 +1777,33 @@ fn set_signs(expr: &Basic, z: &Basic, z0: &Basic, dir: &str) -> R {
     Ok(expr)
 }
 
+/// A sum in the variable, the point and the direction of its limit.
+type Factoring = (Basic, Basic, Basic, String);
+
+thread_local! {
+    /// The sums which [`heuristics`] is taking the limit of as products of their factors (`_FACTORING`).
+    static FACTORING: std::cell::RefCell<std::collections::HashSet<Factoring>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+/// An entry of [`FACTORING`], taken out when the limit is left, by an error
+/// or an unwinding time limit too (Python's `finally`).
+struct FactoringEntry(Factoring);
+
+impl FactoringEntry {
+    /// The entry put in, `None` when it is there already.
+    fn enter(key: Factoring) -> Option<FactoringEntry> {
+        let new: bool = FACTORING.with(|f| f.borrow_mut().insert(key.clone()));
+        new.then_some(FactoringEntry(key))
+    }
+}
+
+impl Drop for FactoringEntry {
+    fn drop(&mut self) {
+        FACTORING.with(|f| f.borrow_mut().remove(&self.0));
+    }
+}
+
 /// The limit from the limits of the arguments (`heuristics`; `None` when
 /// they do not decide it).
 pub fn heuristics(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Option<Basic>> {
@@ -1656,6 +1828,14 @@ pub fn heuristics(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> PolyResult<Opt
                         m = crate::polys::polytools::factor(e, &[], false, true)?;
                     }
                     if m.is_mul() {
+                        // not SymPy's, which goes round without end: the product m has no limit by its
+                        // factors, ratsimp below expands it into this sum again, whose limit factors it
+                        // again (log(n)*(Abs(sin(1/n)) - Abs(sin(1 + 1/n))) at 0; limit_seq of
+                        // Abs(sin(n))*log(n)/n did not return)
+                        let key: Factoring = (e.clone(), z.clone(), z0.clone(), dir.to_string());
+                        let Some(_entry) = FactoringEntry::enter(key) else {
+                            return Ok(None);
+                        };
                         return heuristics(&m, z, z0, dir);
                     }
                     return Ok(None);

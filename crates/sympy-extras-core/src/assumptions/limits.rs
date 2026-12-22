@@ -94,12 +94,55 @@ fn case_facts(extra: &[Basic], facts: &Facts) -> PolyResult<Facts> {
     Facts::new(extra, Some(&reals()), &facts.real)
 }
 
+/// Whether the node is an `Application` of the Python: a function applied
+/// to arguments (`Hyper`, `Meijerg` and `Piecewise` are no `Application`).
+fn is_application(e: &Basic) -> bool {
+    matches!(e.head(), Head::Function(_) | Head::Undefined(_))
+}
+
 fn abstract_(expr: &Basic, facts: &Facts, x: &Basic) -> PolyResult<(Basic, HashMap<Basic, Basic>)> {
     let refiner = crate::assumptions::refine::Refiner::new(facts.clone());
     let mut forward: HashMap<Basic, Basic> = HashMap::new();
     let mut back: HashMap<Basic, Basic> = HashMap::new();
     let exp = crate::functions::elementary::exponential::exp;
     let log = crate::functions::elementary::exponential::log;
+    // the values of functions of the parameters whose sign the facts state (zeta(a) > 0, a case of a split
+    // on the sign of zeta(a)): a dummy of that sign, which no dummy for the parameter gives
+    // (limit(exp(x*zeta(a)), x, oo) under a < 0 kept the unevaluated limit in the two sign cases)
+    let mut signed: HashMap<Basic, Basic> = HashMap::new();
+    for conjunct in &facts.conjuncts {
+        let greater: bool = match conjunct.head() {
+            Head::Relational(RelOp::Gt) => true,
+            Head::Relational(RelOp::Lt) => false,
+            _ => continue,
+        };
+        let (lhs, rhs) = (&conjunct.args()[0], &conjunct.args()[1]);
+        for (side, other, positive) in [(lhs, rhs, greater), (rhs, lhs, !greater)] {
+            let free = side.free_symbols();
+            if *other == zero()
+                && is_application(side)
+                && !free.is_empty()
+                && !free.contains(x)
+                && !signed.contains_key(side)
+                && expr.has(side)
+            {
+                let sign: Predicate = if positive {
+                    Predicate::positive
+                } else {
+                    Predicate::negative
+                };
+                let of_sign: Basic = crate::core::symbol::Dummy::new("v", &[(sign, true)]).0;
+                signed.insert(side.clone(), of_sign.clone());
+                back.insert(of_sign, side.clone());
+            }
+        }
+    }
+    let written: Basic = if signed.is_empty() {
+        expr.clone()
+    } else {
+        expr.xreplace(&signed)
+    };
+    let expr: &Basic = &written;
     for parameter in parameters(expr, x) {
         if holds(&eq(&parameter, &zero())?, facts)? {
             forward.insert(parameter, zero());
@@ -574,8 +617,26 @@ fn cases(e: &Basic, facts: &Facts, assumptions: &[Basic]) -> PolyResult<Vec<Basi
     }
     let one: Basic = Basic::one();
     let mut candidates: Vec<Basic> = vec![gt(e, &zero())?, eq(e, &zero())?, lt(e, &zero())?];
+    if is_application(e) && !e.free_symbols().is_empty() {
+        // the value of a function whose sign the bounds of the parameter decide (zeta(a) < 0 for -2 < a <
+        // 0): the one case, as a statement, which gives the value a dummy of its sign
+        let bounded: Option<Basic> = bounded_sign(e, facts)?;
+        if bounded == Some(one.clone()) {
+            return Ok(vec![normalize(&gt(e, &zero())?)?]);
+        }
+        if bounded == Some(int(-1)) {
+            return Ok(vec![normalize(&lt(e, &zero())?)?]);
+        }
+    }
     if let Some(of_zeta) = zeta_cases(e, facts)? {
         candidates = of_zeta;
+    }
+    if is_gamma(e) {
+        // gamma has no zero: between its two signs are its poles
+        candidates = vec![gt(e, &zero())?];
+        let any: Basic = crate::core::symbol::Dummy::new("x", &[]).0;
+        candidates.extend(pole_classes(e, &any, facts)?.into_iter().map(|pole| pole.condition));
+        candidates.push(lt(e, &zero())?);
     }
     if matches!(e.head(), Head::Function(Function::Log)) {
         let u: &Basic = &e.args()[0];
@@ -764,6 +825,15 @@ fn limit_under(
         }
     }
     let engine_: &dyn Fn(&Basic, &Basic) -> R = &|e: &Basic, v: &Basic| run(engine, e, v, x0, direction);
+    for pole in pole_classes(expr, x, facts)? {
+        // the facts put the parameter at poles of a gamma function of the expression (an integer a > 1 in
+        // gamma(1 - a)): the limit of the expression written there
+        if holds(&pole.condition, facts)? {
+            if let Some(at_poles) = pole_value(&pole, expr, x, x0, direction, facts, engine_)? {
+                return Ok(at_poles);
+            }
+        }
+    }
     let (abstracted, mut back) = abstract_(expr, facts, x)?;
     let value: Basic = match engine_(&abstracted, x) {
         Ok(v) => v,
@@ -837,7 +907,264 @@ fn limit_under(
             return split(expr, x, x0, direction, facts, assumptions, &degenerate, depth, engine);
         }
     }
-    undirected(&result, expr, x, x0, direction)
+    let final_: Basic = undirected(&result, expr, x, x0, direction)?;
+    if depth <= MAX_DEPTH {
+        return with_pole_cases(&final_, expr, x, x0, direction, facts, engine_);
+    }
+    Ok(final_)
+}
+
+/// Values of a parameter at which a gamma function of the expression has a
+/// pole: `condition` on the parameter, which is `written` there (a number,
+/// or an expression in the integer `dummy`, whose value in the parameter is
+/// `index`) (`_PoleClass`).
+struct PoleClass {
+    parameter: Basic,
+    condition: Basic,
+    written: Basic,
+    dummy: Option<Basic>,
+    index: Basic,
+}
+
+fn is_gamma(e: &Basic) -> bool {
+    e.is_function(Function::Gamma)
+}
+
+/// The gamma functions of `e` sorted by their text (`sorted(e.atoms(Gamma),
+/// key=str)`).
+fn gamma_atoms(e: &Basic) -> Vec<Basic> {
+    let mut nodes: Vec<Basic> = e.atoms(Some(&is_gamma));
+    nodes.sort_by_cached_key(|node| node.to_string());
+    nodes
+}
+
+/// The poles of the gamma functions `gamma(k*p + m)` of `expr` (`p` a real
+/// parameter, rational `k` and `m`, no variable) within the bounds the
+/// facts give `p`: each one when they are at most `MAX_ZEROS` in a range
+/// bounded below, otherwise the class of the integers `k*p + m <= 0`. The
+/// poles of the first such function which has some (`_pole_classes`).
+fn pole_classes(expr: &Basic, x: &Basic, facts: &Facts) -> PolyResult<Vec<PoleClass>> {
+    use crate::core::add::{add, sub};
+    use crate::core::mul::div;
+    use crate::numbers::{rat_ceil, rat_floor, Int};
+    let atoms: Vec<Basic> = gamma_atoms(expr);
+    for node in &atoms {
+        if node.free_symbols().contains(x) {
+            continue;
+        }
+        let u: &Basic = &node.args()[0];
+        let symbols: Vec<Basic> = sorted_symbols(u);
+        if symbols.len() != 1 || !facts.real.contains(&symbols[0]) {
+            continue;
+        }
+        let parameter: &Basic = &symbols[0];
+        let Some((slope, shift)) = linear(u, parameter)? else {
+            continue;
+        };
+        if known_value(parameter, facts)?.is_some() {
+            continue;
+        }
+        let StrictBounds { mut low, mut high } = strict_bounds(parameter, facts)?;
+        if slope < Rat::ZERO {
+            std::mem::swap(&mut low, &mut high);
+        }
+        let mut below: Option<Rat> = low.map(|l| &slope * &l + &shift);
+        let above: Option<Rat> = high.map(|h| &slope * &h + &shift);
+        for other in &atoms {
+            // a gamma function of the same parameter whose sign the facts state (a case of a split on it)
+            // is at no pole: gamma(a) > 0 keeps a + 1 off the integers below 2
+            if holds(&gt(other, &zero())?, facts)? || holds(&lt(other, &zero())?, facts)? {
+                let difference: Basic = crate::core::function::expand_method(&sub(&other.args()[0], u)?)?;
+                if let Some(d) = difference.as_rational().filter(|d| d.is_int()) {
+                    let bound: Rat = -d.clone();
+                    if below.as_ref().map_or(true, |b| *b < bound) {
+                        below = Some(bound);
+                    }
+                }
+            }
+        }
+        // the largest pole below the upper bound
+        let mut top: Int = Int::ZERO;
+        if let Some(above) = above.as_ref().filter(|a| **a <= Rat::ZERO) {
+            top = rat_ceil(above) - Int::ONE;
+        }
+        // the parameter at u = z
+        let parameter_at = |z: &Basic| -> R { div(&sub(z, &number(&shift))?, &number(&slope)) };
+        if let Some(below) = &below {
+            let bottom: Int = rat_floor(below) + Int::ONE;
+            if bottom > top {
+                continue;
+            }
+            if &top - &bottom < Int::from(MAX_ZEROS) {
+                let mut classes: Vec<PoleClass> = Vec::new();
+                let mut z: Int = top;
+                while z >= bottom {
+                    let value: Basic = parameter_at(&Basic::integer(z.clone()))?;
+                    classes.push(PoleClass {
+                        parameter: parameter.clone(),
+                        condition: eq(parameter, &value)?,
+                        written: value,
+                        dummy: None,
+                        index: zero(),
+                    });
+                    z -= Int::ONE;
+                }
+                return Ok(classes);
+            }
+        }
+        let j: Basic =
+            crate::core::symbol::Dummy::new("j", &[(Predicate::integer, true), (Predicate::nonnegative, true)]).0;
+        let unit: bool = (slope == Rat::ONE || slope == -Rat::ONE) && shift.is_int();
+        let integer: Basic = crate::assumptions::facts::element(
+            if unit { parameter } else { u },
+            &Basic::new(Head::Integers, Vec::new()),
+        )?;
+        let condition: Basic = if above.as_ref().is_some_and(|a| *a <= Rat::ONE) {
+            integer
+        } else {
+            and_(&[integer, crate::core::relational::le(u, &zero())?])
+        };
+        let top_: Basic = Basic::integer(top);
+        return Ok(vec![PoleClass {
+            parameter: parameter.clone(),
+            condition,
+            written: parameter_at(&add(&[top_.clone(), crate::core::mul::neg(&j)?])?)?,
+            dummy: Some(j),
+            index: sub(&top_, u)?,
+        }]);
+    }
+    Ok(Vec::new())
+}
+
+/// `e` with the gamma functions of an integer which is not positive written
+/// `zoo` (the node of a symbolic one stays) (`_at_the_poles`).
+fn at_the_poles(e: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in gamma_atoms(e) {
+        let argument: &Basic = &node.args()[0];
+        if is(argument, Predicate::integer) == Some(true) && is(argument, Predicate::nonpositive) == Some(true) {
+            rule.insert(node, Basic::zoo());
+        }
+    }
+    if rule.is_empty() {
+        Ok(e.clone())
+    } else {
+        replaced(e, &rule)
+    }
+}
+
+/// The value, `None` where it raises `ValueError`, `TypeError` or
+/// `PoleError`.
+fn defined(value: R) -> PolyResult<Option<Basic>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(PolyError::Value(_) | PolyError::Type(_) | PolyError::Pole(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// `e` with one node replaced.
+fn replaced_one(e: &Basic, old: &Basic, new: &Basic) -> R {
+    replaced(e, &[(old.clone(), new.clone())].into_iter().collect())
+}
+
+/// The limit of the expression written at the values of a class of poles;
+/// `None` when the expression is defined there (`1/gamma(a)`: the generic
+/// result is trusted) (`_pole_value`).
+fn pole_value(
+    pole: &PoleClass,
+    expr: &Basic,
+    x: &Basic,
+    x0: &Basic,
+    direction: &str,
+    facts: &Facts,
+    engine: Engine,
+) -> PolyResult<Option<Basic>> {
+    let written: R = replaced_one(expr, &pole.parameter, &pole.written).and_then(|e| at_the_poles(&e));
+    let Some(instance) = defined(written)? else {
+        return Ok(None);
+    };
+    if !has_head(&instance, &|n| matches!(n.head(), Head::ComplexInfinity | Head::NaN)) {
+        return Ok(None);
+    }
+    let mut value: Basic = if !instance.has(x) {
+        instance
+    } else {
+        let (abstracted, back) = abstract_(&instance, facts, x)?;
+        match engine(&abstracted, x).and_then(|value| replaced(&value, &back)) {
+            Ok(value) => value,
+            Err(err) if not_ported(&err) => return Err(err),
+            Err(PolyError::NotImplemented(_) | PolyError::Value(_) | PolyError::Type(_) | PolyError::Pole(_)) => {
+                crate::core::limits::limit_node(&instance, x, x0, direction)?
+            }
+            Err(err) => return Err(err),
+        }
+    };
+    if let Some(dummy) = &pole.dummy {
+        value = replaced_one(&value, dummy, &pole.index)?;
+    }
+    Ok(Some(value))
+}
+
+/// The result with cases for the values of a parameter at which the
+/// expression itself is not defined because a gamma function of it has a
+/// pole (isolated values, which the generic answer does not see:
+/// `polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)` has the limit `zeta(a)`
+/// at 1 for `a > 1`, and is `zoo` for every `x` at the integers `a >= 2`).
+/// The limit is that of the expression written at these values; no case
+/// when it is what the result gives there (`_with_pole_cases`).
+fn with_pole_cases(
+    result: &Basic,
+    expr: &Basic,
+    x: &Basic,
+    x0: &Basic,
+    direction: &str,
+    facts: &Facts,
+    engine: Engine,
+) -> R {
+    let mut pieces: Vec<(Basic, Basic)> = Vec::new();
+    for pole in pole_classes(expr, x, facts)? {
+        let Some(value) = pole_value(&pole, expr, x, x0, direction, facts, engine)? else {
+            continue;
+        };
+        let written: R = replaced_one(result, &pole.parameter, &pole.written).and_then(|e| at_the_poles(&e));
+        let Some(mut generic) = defined(written)? else {
+            continue;
+        };
+        if let Some(dummy) = &pole.dummy {
+            generic = replaced_one(&generic, dummy, &pole.index)?;
+        }
+        if value == generic {
+            continue;
+        }
+        pieces.push((value, pole.condition));
+    }
+    if pieces.is_empty() || is_limit(result) {
+        // (the cases of a limit which is not found say nothing more)
+        return Ok(result.clone());
+    }
+    let mut merged: Vec<(Basic, Vec<Basic>)> = Vec::new();
+    for (value, condition) in pieces {
+        match merged.iter_mut().find(|(existing, _)| *existing == value) {
+            Some(entry) => entry.1.push(condition),
+            None => merged.push((value, vec![condition])),
+        }
+    }
+    let mut cases: Vec<(Basic, Basic)> = merged
+        .into_iter()
+        .map(|(value, conditions)| (value, crate::core::logic::or_(&conditions)))
+        .collect();
+    if matches!(result.head(), Head::Piecewise) {
+        cases.extend(
+            result
+                .args()
+                .iter()
+                .map(|pair| (pair.args()[0].clone(), pair.args()[1].clone())),
+        );
+    } else {
+        cases.push((result.clone(), true_()));
+    }
+    crate::functions::elementary::piecewise::piecewise(&cases)
 }
 
 fn engine_value(engine: Engine, instance: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {

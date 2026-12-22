@@ -4,13 +4,25 @@
 //! to infinity in fixed point (geometric or faster convergence) or by
 //! mpmath's Richardson extrapolation (`nsum`, polynomial convergence); a
 //! short finite range term by term; the rest by Euler–Maclaurin summation
-//! with the quadrature of the remaining integral.
+//! with the quadrature of the remaining integral, within the time limit of
+//! the settings.
+//!
+//! Not in SymPy: the series of quotients of gamma functions less their
+//! equivalents (the coefficients of a hypergeometric series at 1 less
+//! `C/n`), by their expansions in powers of `1/n`
+//! ([`gamma_quotient_sum`]).
+//!
+//! References: F. Johansson, mpmath: a Python library for
+//! arbitrary-precision floating-point arithmetic, http://mpmath.org
+//! (`nsum`); [DLMF] NIST Digital Library of Mathematical Functions, 5.11.8
+//! (Stirling's series of `log(gamma(z + h))` with Bernoulli's polynomials),
+//! 25.11 (the Hurwitz zeta function).
 
 #![allow(clippy::mutable_key_type)]
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head};
-use crate::core::evalf::{complex, numeric_value, parts, real_int, Complex, Real};
+use crate::core::basic::{Basic, Function, Head};
+use crate::core::evalf::{complex, numeric_value, parts, real_int, real_rat, Complex, Real};
 use crate::core::expr::is;
 use crate::error::PolyResult;
 use crate::integrals::quadrature::log10_abs;
@@ -398,6 +410,328 @@ pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> 
     }
 }
 
+/// `B_0, ..., B_count` (`B_1 = -1/2`), by their recurrence
+/// (`_bernoulli_numbers`).
+fn bernoulli_numbers(count: usize) -> Vec<Rat> {
+    let mut numbers: Vec<Rat> = vec![Rat::ONE];
+    for m in 1..=count {
+        let mut total: Rat = Rat::ZERO;
+        let mut binomial: Int = Int::ONE; // comb(m + 1, j)
+        for (j, number) in numbers.iter().enumerate() {
+            total += number * Rat::from(binomial.clone());
+            binomial = binomial * Int::from(m + 1 - j) / Int::from(j + 1);
+        }
+        numbers.push(-total / Rat::from(Int::from(m + 1)));
+    }
+    numbers
+}
+
+/// Bernoulli's polynomial `B_k(x)` (`_bernoulli_polynomial`).
+fn bernoulli_polynomial(k: usize, x: &Rat, numbers: &[Rat]) -> Rat {
+    let mut total: Rat = Rat::ZERO;
+    let mut power: Rat = Rat::ONE;
+    let mut binomial: Int = Int::ONE; // comb(k, j)
+    for j in (0..=k).rev() {
+        total += &numbers[j] * Rat::from(binomial.clone()) * &power;
+        power *= x;
+        binomial = binomial * Int::from(j) / Int::from(k - j + 1);
+    }
+    total
+}
+
+/// The product of two series cut at the shorter one (`_series_product`).
+fn series_product(a: &[Rat], b: &[Rat]) -> Vec<Rat> {
+    let size: usize = a.len().min(b.len());
+    (0..size)
+        .map(|k| (0..=k).fold(Rat::ZERO, |total, j| total + &a[j] * &b[k - j]))
+        .collect()
+}
+
+/// A term of a summand in its asymptotic form `coefficient*n**exponent*
+/// sum(series[k]/n**k)` at infinity, with `reach` the largest shift of a
+/// gamma function or root of the denominator in it (the expansion is used
+/// beyond it) (`_PowerTail`).
+struct PowerTail {
+    coefficient: Basic,
+    exponent: Rat,
+    series: Vec<Rat>,
+    reach: i64,
+}
+
+/// The coefficients of the polynomial `e` in `n`, highest degree first, when
+/// they are rational numbers (`_rational_coefficients`).
+fn rational_coefficients(e: &Basic, n: &Basic) -> Option<Vec<Rat>> {
+    let p = crate::polys::polytools::Poly::new(e, std::slice::from_ref(n)).ok()?;
+    p.all_coeffs().ok()?.iter().map(|c| c.as_rational().cloned()).collect()
+}
+
+/// The shift `a` of `argument = n + a` when it is a rational number.
+fn rational_shift(argument: &Basic, n: &Basic) -> Option<Rat> {
+    let difference: Basic = crate::core::add::sub(argument, n).ok()?;
+    crate::core::function::expand_method(&difference)
+        .ok()?
+        .as_rational()
+        .cloned()
+}
+
+fn is_gamma_function(e: &Basic) -> bool {
+    matches!(
+        e.head(),
+        Head::Function(Function::Gamma | Function::Factorial | Function::RisingFactorial)
+    )
+}
+
+/// The integer part (towards 0) of the modulus.
+fn whole_modulus(x: &Rat) -> Option<i64> {
+    let size: Rat = if *x < Rat::ZERO { -x.clone() } else { x.clone() };
+    i64::try_from(&crate::numbers::rat_floor(&size)).ok()
+}
+
+/// The asymptotic form of a term `c*R(n)*prod(gamma(n + a))/prod(gamma(n +
+/// b))` with as many gamma functions above as below, rational shifts and a
+/// rational function `R` with rational coefficients, to `order` terms, from
+/// Stirling's series ([DLMF] 5.11.8)
+///
+/// `log(gamma(n + a)) ~ (n + a - 1/2)*log(n) - n + log(2*pi)/2 + sum((-1)**(k + 1)*B_(k+1)(a)/(k*(k + 1)*n**k))`
+///
+/// with Bernoulli's polynomials; `None` for another term. Factorials and
+/// rising factorials `rf(a, n)` are gamma functions (`_power_tail`).
+fn power_tail(term: &Basic, n: &Basic, order: usize, numbers: &[Rat]) -> Option<PowerTail> {
+    use crate::core::mul::{div, mul};
+    let (mut coefficient, dependent) = crate::core::expr::as_independent(term, n, false).ok()?;
+    let mut shifts: Vec<(Rat, i64)> = Vec::new();
+    let mut rational: Vec<Basic> = Vec::new();
+    for factor in crate::core::expr::factors_of(&dependent) {
+        let (mut base, mut exponent): (Basic, i64) = (factor.clone(), 1);
+        if factor.is_pow() && factor.args()[1].is_integer_value() {
+            exponent = as_int(&factor.args()[1])?;
+            base = factor.args()[0].clone();
+        }
+        let shift: Option<Rat> = match base.head() {
+            Head::Function(Function::Gamma) => rational_shift(&base.args()[0], n),
+            Head::Function(Function::Factorial) => rational_shift(&base.args()[0], n).map(|shift| shift + Rat::ONE),
+            Head::Function(Function::RisingFactorial) if base.args()[1] == *n => {
+                let shift: Option<Rat> = base.args()[0].as_rational().cloned();
+                if let Some(shift) = &shift {
+                    if shift.is_int() && *shift <= Rat::ZERO {
+                        return None;
+                    }
+                    let first: Basic = crate::functions::special::gamma_functions::gamma(&base.args()[0]).ok()?;
+                    let first: Basic = crate::core::power::pow(&first, &Basic::int(exponent)).ok()?;
+                    coefficient = div(&coefficient, &first).ok()?;
+                }
+                shift
+            }
+            _ => None,
+        };
+        match shift {
+            None => {
+                if base.preorder().iter().any(is_gamma_function) {
+                    return None;
+                }
+                rational.push(factor);
+            }
+            Some(shift) => shifts.push((shift, exponent)),
+        }
+    }
+    if shifts.iter().map(|(_, exponent)| *exponent).sum::<i64>() != 0 {
+        return None;
+    }
+    let rest: Basic = mul(&rational).ok()?;
+    if crate::core::expr::polynomial_like(
+        &rest,
+        std::slice::from_ref(n),
+        crate::core::expr::PolynomialKind::Rational,
+    ) != Some(true)
+    {
+        return None;
+    }
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&rest).ok()?;
+    let above: Vec<Rat> = rational_coefficients(&numerator, n)?;
+    let below: Vec<Rat> = rational_coefficients(&denominator, n)?;
+    if above.is_empty() || below.is_empty() || above[0] == Rat::ZERO || below[0] == Rat::ZERO {
+        return None;
+    }
+    // the rational function: n**(deg above - deg below) times a series in 1/n
+    let mut quotient: Vec<Rat> = Vec::new();
+    let mut remainder: Vec<Rat> = above.clone();
+    remainder.resize(above.len() + order, Rat::ZERO);
+    for k in 0..order {
+        let q: Rat = &remainder[k] / &below[0];
+        for (j, c) in below.iter().enumerate() {
+            if k + j < remainder.len() {
+                remainder[k + j] -= &q * c;
+            }
+        }
+        quotient.push(q);
+    }
+    let whole = |k: i64| Rat::from(Int::from(k));
+    let power: Rat = shifts.iter().fold(
+        whole(above.len() as i64 - below.len() as i64),
+        |total, (shift, exponent)| total + shift * whole(*exponent),
+    );
+    // the gamma functions: n**(sum of the shifts) times the exponential of a series in 1/n
+    let mut logarithm: Vec<Rat> = vec![Rat::ZERO; order];
+    for (k, entry) in logarithm.iter_mut().enumerate().skip(1) {
+        let total: Rat = shifts.iter().fold(Rat::ZERO, |total, (shift, exponent)| {
+            total + whole(*exponent) * bernoulli_polynomial(k + 1, shift, numbers)
+        });
+        let sign: i64 = if k % 2 == 1 { 1 } else { -1 };
+        *entry = total * whole(sign) / whole((k * (k + 1)) as i64);
+    }
+    let mut exponential: Vec<Rat> = vec![Rat::ONE];
+    for k in 1..order {
+        let total: Rat = (1..=k).fold(Rat::ZERO, |total, m| {
+            total + whole(m as i64) * &logarithm[m] * &exponential[k - m]
+        });
+        exponential.push(total / whole(k as i64));
+    }
+    let mut reach: i64 = 0;
+    for (shift, _) in &shifts {
+        reach = reach.max(whole_modulus(shift)? + 1);
+    }
+    // (the roots of the denominator are below the sum of the moduli of its coefficients over the leading one)
+    let modulus_of = |c: &Rat| if *c < Rat::ZERO { -c.clone() } else { c.clone() };
+    let total: Rat = below.iter().fold(Rat::ZERO, |total, c| total + modulus_of(c));
+    reach = reach.max(whole_modulus(&(total / modulus_of(&below[0])))? + 1);
+    // (the rational number of the coefficient goes to the series: the terms of one group cancel exactly)
+    let (number, symbolic) = crate::core::expr::as_coeff_mul(&coefficient);
+    let series: Vec<Rat> = series_product(&quotient, &exponential);
+    let Some(scale) = number.as_rational() else {
+        if is(&number, Predicate::negative) == Some(true) {
+            // (a float: its sign, so that C*g(n) and -C/n are terms of one group)
+            return Some(PowerTail {
+                coefficient: crate::core::mul::neg(&coefficient).ok()?,
+                exponent: power,
+                series: series.into_iter().map(|c| -c).collect(),
+                reach,
+            });
+        }
+        return Some(PowerTail {
+            coefficient,
+            exponent: power,
+            series,
+            reach,
+        });
+    };
+    Some(PowerTail {
+        coefficient: symbolic,
+        exponent: power,
+        series: series.iter().map(|c| scale * c).collect(),
+        reach,
+    })
+}
+
+/// The sum over `n >= start` of a combination of terms
+/// `c*R(n)*prod(gamma(n + a))/prod(gamma(n + b))` (as many gamma functions
+/// above as below, rational shifts, `R` a rational function with rational coefficients, `c`
+/// without `n`) which is of the order `n**-s` with `s > 1` once the leading
+/// terms have cancelled, as the coefficients of a hypergeometric series at 1
+/// less their equivalent `C/n` are; `None` for another summand, or when the
+/// cancellation is not exact.
+///
+/// The first terms are added one by one, the rest is the sum of the
+/// asymptotic expansion in powers of `1/n`, exact in the rational numbers
+/// ([`power_tail`]), term by term: `sum(n**-s, n >= N) = zeta(s, N)`
+/// (Hurwitz), `N` growing with the precision so that the terms of the
+/// expansion, which is asymptotic, fall below `2**-prec` before they grow.
+/// Richardson's extrapolation (`mpmath.nsum`) is wrong in the sixth digit
+/// on such a series (`gamma_quotient_sum`).
+pub fn gamma_quotient_sum(function: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Complex> {
+    if prec > 20000 {
+        return None;
+    }
+    let order: usize = prec / 3 + 24;
+    let numbers: Vec<Rat> = bernoulli_numbers(order + 1);
+    // the coefficients of the powers n**-s of the terms with one coefficient
+    let mut groups: Vec<(Basic, std::collections::BTreeMap<Rat, Rat>)> = Vec::new();
+    let mut reach: i64 = 0;
+    let summed: Basic = if function.is_add() {
+        function.clone()
+    } else {
+        crate::core::function::expand_method(function).ok()?
+    };
+    for term in crate::core::expr::terms_of(&summed) {
+        crate::timeout::check().ok()?;
+        let tail: PowerTail = power_tail(&term, n, order, &numbers)?;
+        reach = reach.max(tail.reach);
+        let position: usize = match groups.iter().position(|(c, _)| *c == tail.coefficient) {
+            Some(position) => position,
+            None => {
+                groups.push((tail.coefficient.clone(), std::collections::BTreeMap::new()));
+                groups.len() - 1
+            }
+        };
+        for (k, c) in tail.series.iter().enumerate() {
+            let s: Rat = Rat::from(Int::from(k)) - &tail.exponent;
+            *groups[position].1.entry(s).or_insert(Rat::ZERO) += c;
+        }
+    }
+    if groups
+        .iter()
+        .any(|(_, powers)| powers.iter().any(|(s, c)| *c != Rat::ZERO && *s <= Rat::ONE))
+    {
+        // divergent, or convergent by a cancellation between coefficients which is not seen
+        return None;
+    }
+    let wp: usize = prec + 30;
+    let eps: Real = two_pow_neg(prec + 8, wp);
+    let negligible: Real = two_pow_neg(prec + 28, wp);
+    let mut first: i64 = start.max(1) + reach + (prec / 3) as i64 + 8;
+    for _ in 0..3 {
+        let mut total: Complex = complex(real(0, wp), real(0, wp));
+        let mut settled: bool = true;
+        let from: Complex = complex(real(first, wp), real(0, wp));
+        for (coefficient, powers) in &groups {
+            let weight: Complex = numeric_value(coefficient, wp).filter(finite)?;
+            let mut smallest: Option<Real> = None;
+            let mut part: Real = real(0, wp);
+            // an expansion which ends (the gamma functions cancel next to a polynomial in 1/n): its last
+            // coefficients are 0, and the sum of its terms is the tail itself
+            let trailing: usize = powers.values().rev().take_while(|c| **c == Rat::ZERO).count();
+            let ends: bool = trailing >= (powers.len() / 4).max(8);
+            for (s, c) in powers {
+                if *c == Rat::ZERO {
+                    continue;
+                }
+                crate::timeout::check().ok()?;
+                let exponent: Complex = complex(at(&real_rat(s, wp), wp), real(0, wp));
+                let zeta: Complex = crate::functions::special::gamma_numeric::hurwitz_zeta(&exponent, &from, wp)?;
+                let piece: Real = at(&(real_rat(c, wp) * parts(&zeta).0), wp);
+                let size: Real = abs_real(&piece);
+                if let Some(smallest) = &smallest {
+                    if size > real(4, wp) * smallest && *smallest <= eps {
+                        break;
+                    }
+                }
+                part = at(&(&part + &piece), wp);
+                let done: bool = size <= negligible;
+                smallest = Some(match smallest {
+                    Some(smallest) if smallest <= size => smallest,
+                    _ => size,
+                });
+                if done {
+                    break;
+                }
+            }
+            if smallest.is_some_and(|smallest| smallest > eps) && !ends {
+                settled = false;
+            }
+            total = &total + &(&weight * &complex(part, real(0, wp)));
+        }
+        if settled {
+            for k in start..first {
+                crate::timeout::check().ok()?;
+                let value: Basic = subs(function, n, &Basic::int(k)).ok()?;
+                total = &total + &numeric_value(&value, wp).filter(finite)?;
+            }
+            return Some(total);
+        }
+        first *= 2;
+    }
+    None
+}
+
 fn fastlog(x: &Real) -> i64 {
     use dashu_base::{BitTest, UnsignedAbs};
     let r = x.repr();
@@ -425,6 +759,10 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
             }
             return Some(complex(at(&v, prec), real(0, prec)));
         }
+        // not SymPy's: the gamma quotients less their equivalents, by their expansions at infinity
+        if let Some(quotients) = gamma_quotient_sum(function, i, start, prec) {
+            return Some(quotients);
+        }
     } else if let (Some(lo), Some(hi)) = (ai, bi) {
         if hi - lo == -1 {
             return Some(zero(prec));
@@ -440,7 +778,14 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
             return Some(total);
         }
     }
-    euler_maclaurin_value(function, i, a, b, prec)
+    // not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
+    // grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)
+    crate::timeout::within_time_limit(crate::settings::settings().timeout, || {
+        Ok(euler_maclaurin_value(function, i, a, b, prec))
+    })
+    .ok()
+    .flatten()
+    .flatten()
 }
 
 fn finite(z: &Complex) -> bool {

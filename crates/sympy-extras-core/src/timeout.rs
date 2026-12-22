@@ -57,8 +57,11 @@ fn open_schedstat() -> Option<(std::fs::File, f64)> {
 /// spent runnable on a run queue, which a thread asleep is not); the last
 /// value read where the system does not say (`_waited`).
 fn waited() -> f64 {
-    let read: Option<f64> =
-        SCHEDSTAT.with(|s| s.borrow().as_ref().and_then(|(file, start)| read_run_delay(file).map(|v| v - start)));
+    let read: Option<f64> = SCHEDSTAT.with(|s| {
+        s.borrow()
+            .as_ref()
+            .and_then(|(file, start)| read_run_delay(file).map(|v| v - start))
+    });
     match read {
         Some(v) => {
             LAST_WAITED.with(|l| l.set(v));
@@ -201,6 +204,22 @@ pub fn attempt_or_expire<T>(
         }
         Err(e) if gives_up(&e) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+/// The value of `f()` within `seconds` (no limit for `None` or a value which
+/// is not positive): `None` when that time is up, the errors of `f` as they
+/// are, the expiry of an enclosing limit too (the `with time_limit(...) as
+/// deadline` of the Python, `TimeLimitExceeded.expired(deadline)`).
+pub fn within_time_limit<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
+    let limit: Option<f64> = seconds.filter(|s| *s > 0.0);
+    let found: Option<PolyResult<T>> = attempt_within(limit, || match f() {
+        Err(PolyError::TimeLimit(message)) => Err(PolyError::TimeLimit(message)),
+        other => Ok(other),
+    })?;
+    match found {
+        None => Ok(None),
+        Some(result) => result.map(Some),
     }
 }
 

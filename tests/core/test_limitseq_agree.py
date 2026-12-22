@@ -414,3 +414,78 @@ def test_polygamma_sums_agree(i: int) -> None:
 
 def test_polygamma_sum_cases_count() -> None:
     assert len(_polygamma_sum_cases()) == 20
+
+
+def _periodic_wave_cases() -> list[Expr]:
+    """The Python work of f6551a58 and 24c3b0d8: trigonometric functions of
+    pi*n*p/q + c by the classes of the index; within the time limit."""
+    from sympy_extras.core import Rational, pi
+    from sympy_extras.functions import Abs, cos, cot, log, sec, sin, tan
+    n = Symbol('n', integer=True)
+    c = Symbol('c', real=True)
+    return [
+        cot(pi*n - pi/3), sin(pi*n/2)**2 + cos(pi*n/2)**2, n*cot(pi*n + c)/(2*n + 1), sin(pi*n/2),
+        cos(2*pi*n/3) + sin(n)/n, n*sin(pi*n/3)/(n + 1), tan(pi*n/4 + pi/8), sin(pi*n/2) + cos(n), n*sin(pi*n/2),
+        tan(pi*n/2), cos(pi*n/2 + c), cot(pi*n - pi/3) + 1/n, sec(pi*n/7), sin(pi*n/2)*log(n)/n + cos(pi*n/2),
+        Abs(sin(pi*n/2))*log(n)/n, sin(pi*n/50), cos(Rational(4, 3)*pi*n)/n,
+    ]
+
+
+@pytest.mark.parametrize('i', range(17))
+def test_periodic_waves_agree(i: int) -> None:
+    # the bug: limit_seq(cot(pi*n - pi/3), n) was AccumBounds(-oo, oo); it is the constant -sqrt(3)/3
+    e = _periodic_wave_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+
+
+def test_periodic_wave_cases_count() -> None:
+    assert len(_periodic_wave_cases()) == 17
+
+
+def test_time_limit_of_a_sequence() -> None:
+    # the hang: the differences of Abs(sin(n))*log(n)/n grow at every trial; None when the time is up
+    import time
+    from sympy_extras.functions import Abs, log, sin
+    n = Symbol('n', integer=True)
+    started = time.monotonic()
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), Abs(sin(n))*log(n)/n, n, Integer(5)]))
+    assert rs in ('None', '0')
+    assert time.monotonic() - started < 120
+
+
+def _interior_pole_cases() -> list[Expr]:
+    """The Python work of 7eb7ebad: sums with a pole inside the range with a
+    polynomial part or a numerator which is no rational function."""
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import cos, exp
+    k = Symbol('k', integer=True)
+    n = Symbol('n', integer=True)
+    third, half, quarter = Rational(1, 3), Rational(1, 2), Rational(1, 4)
+    return [
+        Sum(k/(n*(k - n + third)), (k, 1, 2*n)), Sum(k**2/(n**2*(k - n + third)), (k, 1, 2*n)),
+        Sum((k + n)/(n*(k - 2*n + quarter)), (k, 1, 3*n)), Sum(k/(n*(k - n/2 + third)), (k, 1, n)),
+        Sum(k/(k - n + third), (k, 1, 2*n)), Sum(cos(k/n)/(k - n + third), (k, 1, 2*n)),
+        Sum(cos(k/n)/(k - n/2 + third), (k, 1, n)), Sum(exp(k/n)/(3*k - 2*n + half), (k, 1, n)),
+        Sum(cos(k/n)/(k - n/2), (k, 1, n)),
+    ]
+
+
+@pytest.mark.parametrize('i', range(9))
+def test_interior_poles_agree(i: int) -> None:
+    # the bug: limit_seq of these sums was None
+    e = _interior_pole_cases()[i]
+    n = Symbol('n', integer=True)
+    py = outcome(lambda: limit_seq(e, n, 5))
+    rs = outcome(lambda: rc.logic_call('limit_seq', [Symbol('limit'), e, n, Integer(5)]))
+    assert rs != 'SKIP', e
+    assert py == rs, e
+    assert (py == 'None') == (i == 8), e
+
+
+def test_interior_pole_cases_count() -> None:
+    assert len(_interior_pole_cases()) == 9

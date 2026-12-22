@@ -83,3 +83,54 @@ def test_agrees(f: str, i: str, a: str, b: str, prec: int) -> None:
     with mpmath.workprec(prec + 20):
         value = mpmath.mpc(mpmath.mpf(re.numerator) / re.denominator, mpmath.mpf(im.numerator) / im.denominator)
         assert abs(value - py) <= mpmath.mpf(2) ** (8 - prec) * max(1, abs(py))
+
+
+def _gamma_quotients() -> list[tuple[Expr, int]]:
+    """The Python work of 791a8426: gamma quotients less their equivalents,
+    by the expansion of the terms in powers of 1/i."""
+    from sympy_extras.core import Rational, pi
+    from sympy_extras.functions import factorial, gamma, rf, sin, sqrt
+    i = Symbol('i', integer=True, positive=True)
+    half, third = Rational(1, 2), Rational(1, 3)
+    return [
+        (gamma(i + half)**2/gamma(i + 1)**2 - 1/i, 53), (gamma(i + half)**2/gamma(i + 1)**2 - 1/i, 140),
+        (gamma(i + third)*gamma(i + Rational(5, 4))/(gamma(i + Rational(19, 12))*gamma(i + 1)) - 1/i, 140),
+        (pi*(factorial(i)*rf(half, i)/(gamma(i + half)*gamma(i + 1)*gamma(half)) - 1)/i**2, 140),
+        (sqrt(2)*(i + 1)*gamma(i + half)**2/((i + 2)*gamma(i + 1)**2) - sqrt(2)/i + 1/(i**2 + 1), 140),
+        (gamma(i + half)*gamma(i + third)*gamma(i + Rational(3, 4))*gamma(i + Rational(5, 4))
+         / (gamma(i + Rational(7, 6))*gamma(i + 1)**2*gamma(i + Rational(2, 3))) - 1/i, 140),
+        # not this kind of series: divergent, more gamma functions above, another function
+        (gamma(i + half)**2/gamma(i + 1)**2, 53), (gamma(i + half)/gamma(i + 1)**2, 53), (sin(i)/i**2, 53),
+    ]
+
+
+@pytest.mark.parametrize('j', range(9))
+def test_gamma_quotients_agree(j: int) -> None:
+    # the bug: these sums had no value (or the evaluation did not return)
+    from sympy_extras.concrete._evalf import gamma_quotient_sum
+    from sympy_extras.core import Integer
+    i = Symbol('i', integer=True, positive=True)
+    f, prec = _gamma_quotients()[j]
+    py = gamma_quotient_sum(f, i, 1, prec)
+    rs = rc.logic_call('limit_seq', [Symbol('gamma_quotient_sum'), f, i, Integer(1), Integer(prec)])
+    if j >= 6:
+        assert py is None and str(rs) == 'NONE'
+        return
+    assert py is not None and str(rs) != 'NONE'
+    with mpmath.workprec(prec + 20):
+        assert abs(mpmath.mpf(rs.p)/rs.q - py.real) <= mpmath.mpf(2)**(4 - prec)
+    # the value of the node goes the same way
+    value = rc.numeric_value(Sum(f, (i, 1, parse('oo'))), prec)
+    assert value is not None and abs(float(value[0]) - float(py.real)) < 1e-14
+
+
+def test_euler_maclaurin_within_the_time_limit() -> None:
+    # the hang: the derivatives of the gamma functions grow at every order
+    import time
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import gamma, log
+    i = Symbol('i', integer=True, positive=True)
+    f = log(i)*gamma(i + Rational(1, 2))**2/(i*gamma(i + 1)**2)
+    started = time.monotonic()
+    assert rc.numeric_value(Sum(f, (i, 1, parse('oo'))), 53) is None
+    assert time.monotonic() - started < 120

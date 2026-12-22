@@ -2076,22 +2076,6 @@ fn imaginary_unit() -> Basic {
 /// A decomposition with the condition under which it holds.
 type Conditional = (Basic, Triple);
 
-/// The value of `f()` within `seconds` (no limit for `None` or a value which
-/// is not positive): `None` when that time is up, the errors of `f` as they
-/// are, the expiry of an enclosing limit too (the `with time_limit(...) as
-/// deadline` of the Python, `TimeLimitExceeded.expired(deadline)`).
-fn within_time_limit<T>(seconds: Option<f64>, f: impl FnOnce() -> PolyResult<T>) -> PolyResult<Option<T>> {
-    let limit: Option<f64> = seconds.filter(|s| *s > 0.0);
-    let found: Option<PolyResult<T>> = crate::timeout::attempt_within(limit, || match f() {
-        Err(PolyError::TimeLimit(message)) => Err(PolyError::TimeLimit(message)),
-        other => Ok(other),
-    })?;
-    match found {
-        None => Ok(None),
-        Some(result) => result.map(Some),
-    }
-}
-
 /// The decompositions of the matrix where one of the polynomials
 /// `exceptional` vanishes (on the zeros of `relation`, when it is given),
 /// with their conditions: the most special ones are inside (each
@@ -2147,7 +2131,9 @@ fn cases(
         // the decompositions on curves and at their special points, within the time limit of the settings (the
         // minimal primes of the singular points of a discriminant of a high degree may take very long)
         let timeout: Option<f64> = crate::settings::settings().timeout;
-        if let Some(found) = within_time_limit(timeout, || cases_within(m, size, &cases, &blocking, &symbols, cache))? {
+        if let Some(found) =
+            crate::timeout::within_time_limit(timeout, || cases_within(m, size, &cases, &blocking, &symbols, cache))?
+        {
             return Ok(found);
         }
         let shown: Vec<String> = blocking.iter().map(|f| f.to_string()).collect();

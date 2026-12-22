@@ -293,7 +293,7 @@ fn trigonometric_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> OptR
     use crate::functions::elementary::trigonometric::{cos, sin};
     let count: Basic = a2(&s2(upper, lower)?, &Basic::one())?;
     let mut total: Vec<Basic> = Vec::new();
-    let written: Basic = crate::core::function::expand_default(&crate::simplify::fu::tr8(f, true)?)?;
+    let written: Basic = crate::core::function::expand_method(&crate::simplify::fu::tr8(f, true)?)?;
     for term in crate::core::expr::terms_of(&written) {
         let (coefficient, wave) = crate::core::expr::as_independent(&term, k, false)?;
         if wave == Basic::one() {
@@ -310,7 +310,7 @@ fn trigonometric_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic) -> OptR
         if !alpha.free_symbols().is_empty() || is(&alpha, Predicate::real) != Some(true) || beta.has(k) {
             return Ok(None);
         }
-        if crate::core::function::expand_default(&s2(&s2(&argument, &m2(&alpha, k)?)?, &beta)?)? != Basic::zero() {
+        if crate::core::function::expand_method(&s2(&s2(&argument, &m2(&alpha, k)?)?, &beta)?)? != Basic::zero() {
             return Ok(None);
         }
         let half: Basic = sin(&d2(&alpha, &Basic::int(2))?)?;
@@ -376,7 +376,7 @@ fn positive_sum(node: &Basic, n: &Basic) -> PolyResult<Option<bool>> {
     if k == *n || lower.has(n) || f.has(n) || has_sum(f) || is(&lower, Predicate::integer) != Some(true) {
         return Ok(None);
     }
-    let step: Basic = crate::core::function::expand_default(&s2(&subs(&upper, n, &a2(n, &Basic::one())?)?, &upper)?)?;
+    let step: Basic = crate::core::function::expand_method(&s2(&subs(&upper, n, &a2(n, &Basic::one())?)?, &upper)?)?;
     if !step.is_integer_value() || is(&step, Predicate::positive) != Some(true) {
         return Ok(None);
     }
@@ -536,7 +536,7 @@ fn has_limit(e: &Basic) -> bool {
 }
 
 fn expanded(e: &Basic) -> R {
-    crate::core::function::expand_default(e)
+    crate::core::function::expand_method(e)
 }
 
 fn budget() -> Option<f64> {
@@ -730,13 +730,14 @@ fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> 
     if let Some(found) = squeezed_sum(f, k, lower, upper, n)? {
         return Ok(Some(vec![found]));
     }
-    Ok(polygamma_sum(f, k, lower, upper, n)?.map(|closed| {
-        vec![MovingSum {
+    if let Some(closed) = polygamma_sum(f, k, lower, upper, n)? {
+        return Ok(Some(vec![MovingSum {
             factor: Basic::one(),
             value: closed,
             exact: true,
-        }]
-    }))
+        }]));
+    }
+    interior_pole_sum(f, k, lower, upper, n)
 }
 
 /// A term `coefficient/(k - root)**order` of the partial fractions in `k`
@@ -758,7 +759,7 @@ fn real_linear(e: &Basic, n: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
         return Ok(None);
     }
     let rest: Basic = s2(&s2(e, &m2(&slope, n)?)?, &shift)?;
-    if crate::core::function::expand_default(&rest)? != Basic::zero() {
+    if crate::core::function::expand_method(&rest)? != Basic::zero() {
         return Ok(None);
     }
     Ok(Some((slope, shift)))
@@ -798,19 +799,33 @@ fn linear_root(term: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<LinearRo
     }))
 }
 
-/// The summand as a sum of terms `coefficient/(k - root)**order` whose
-/// roots are `slope*n + shift` with real numbers; `None` when it is not
-/// one (no rational function of `k`, a polynomial part, a factor of the
-/// denominator of a higher degree) (`_linear_roots`).
-fn linear_roots(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<Vec<LinearRoot>>> {
-    if !f.has(k)
-        || crate::core::expr::polynomial_like(f, std::slice::from_ref(k), crate::core::expr::PolynomialKind::Rational)
-            != Some(true)
-    {
+/// A rational summand as `polynomial` (in `k`) plus the terms `roots`
+/// (`_PartialFractions`).
+struct PartialFractions {
+    roots: Vec<LinearRoot>,
+    polynomial: Basic,
+}
+
+/// Whether `e` is a rational function of `k` (`e.is_rational_function(k)`),
+/// or a polynomial in `k` (`e.is_polynomial(k)`).
+fn is_of_kind(e: &Basic, k: &Basic, kind: crate::core::expr::PolynomialKind) -> bool {
+    crate::core::expr::polynomial_like(e, std::slice::from_ref(k), kind) == Some(true)
+}
+
+/// The summand as a polynomial in `k` plus terms `coefficient/(k -
+/// root)**order` whose roots are `slope*n + shift` with real numbers;
+/// `None` when it is not one (no rational function of `k`, a factor of the
+/// denominator of a higher degree) (`_partial_fractions`).
+fn partial_fractions(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<PartialFractions>> {
+    use crate::core::expr::PolynomialKind;
+    if !f.has(k) || !is_of_kind(f, k, PolynomialKind::Rational) {
         return Ok(None);
     }
     if let Some(single) = linear_root(f, k, n)? {
-        return Ok(Some(vec![single]));
+        return Ok(Some(PartialFractions {
+            roots: vec![single],
+            polynomial: Basic::zero(),
+        }));
     }
     let parts: Option<Basic> =
         match crate::timeout::attempt_within(budget(), || crate::polys::partfrac::apart(f, Some(k), false)) {
@@ -830,19 +845,30 @@ fn linear_roots(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<Vec<Linear
     let Some(parts) = parts else {
         return Ok(None);
     };
-    let terms: Vec<Basic> = if parts.is_add() {
-        parts.args().to_vec()
-    } else {
-        vec![parts]
-    };
     let mut found: Vec<LinearRoot> = Vec::new();
-    for term in &terms {
-        let Some(root) = linear_root(term, k, n)? else {
+    let mut polynomial: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(&parts) {
+        if is_of_kind(&term, k, PolynomialKind::Polynomial) {
+            // (k/(n*(k - n + 1/3)) is 1/n + (n - 1/3)/(n*(k - n + 1/3)): the sum was not found)
+            polynomial.push(term);
+            continue;
+        }
+        let Some(root) = linear_root(&term, k, n)? else {
             return Ok(None);
         };
         found.push(root);
     }
-    Ok(Some(found))
+    Ok(Some(PartialFractions {
+        roots: found,
+        polynomial: crate::core::add::add(&polynomial)?,
+    }))
+}
+
+/// The roots of [`partial_fractions`], at least one (`_linear_roots`).
+fn linear_roots(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<Vec<LinearRoot>>> {
+    Ok(partial_fractions(f, k, n)?
+        .map(|parts| parts.roots)
+        .filter(|roots| !roots.is_empty()))
 }
 
 /// `polygamma(order, argument)` for `argument = slope*n + shift` in a form
@@ -942,19 +968,28 @@ fn polygamma_number(order: i64, z: &Basic) -> R {
 /// term of the sum is not defined (an integer root in the range), or the
 /// form is not this one (`_polygamma_sum`).
 fn polygamma_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> OptR {
-    let roots: Option<Vec<LinearRoot>> = linear_roots(f, k, n)?;
+    let parts: Option<PartialFractions> = partial_fractions(f, k, n)?;
     let width: Option<(Basic, Basic)> = real_linear(&s2(upper, lower)?, n)?;
-    let (Some(roots), Some(width)) = (roots, width) else {
+    let (Some(parts), Some(width)) = (parts, width) else {
         return Ok(None);
     };
-    if is(&width.0, Predicate::positive) != Some(true) {
+    if parts.roots.is_empty() || is(&width.0, Predicate::positive) != Some(true) {
         return Ok(None);
     }
     if real_linear(lower, n)?.is_none() {
         return Ok(None);
     }
     let mut terms: Vec<Basic> = Vec::new();
-    for root in &roots {
+    if parts.polynomial != Basic::zero() {
+        // the polynomial part by the sums of the powers
+        let limits: Basic = Basic::new(Head::Tuple, vec![k.clone(), lower.clone(), upper.clone()]);
+        let powers: Basic = summed(&crate::concrete::expr_with_limits::sum_(&parts.polynomial, &[limits])?)?;
+        if has_sum(&powers) {
+            return Ok(None);
+        }
+        terms.push(powers);
+    }
+    for root in &parts.roots {
         let position: Basic = a2(&m2(&root.slope, n)?, &root.shift)?;
         let above: Option<Basic> = polygamma_at(root.order - 1, &s2(&a2(upper, &Basic::one())?, &position)?, n)?;
         let below: Option<Basic> = polygamma_at(root.order - 1, &s2(lower, &position)?, n)?;
@@ -973,6 +1008,181 @@ fn polygamma_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) 
         terms.push(term);
     }
     Ok(Some(crate::core::add::add(&terms)?))
+}
+
+/// A summand `numerator/(k - root)` whose numerator is no rational function
+/// of `k`: `root = slope*n + shift` (`_SimplePole`).
+struct SimplePole {
+    numerator: Basic,
+    slope: Basic,
+    shift: Basic,
+}
+
+/// The summand as `N(k, n)/(k - root)` when its denominator has one factor
+/// with `k`, linear, with a root `slope*n + shift`, and it is no rational
+/// function of `k` (those have their partial fractions) (`_simple_pole`).
+fn simple_pole(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<SimplePole>> {
+    if !f.has(k) || is_of_kind(f, k, crate::core::expr::PolynomialKind::Rational) {
+        return Ok(None);
+    }
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(f)?;
+    let (free, dependent) = crate::core::expr::as_independent(&denominator, k, false)?;
+    if !dependent.has(k) {
+        return Ok(None);
+    }
+    let Some(root) = linear_root(&d2(&Basic::one(), &dependent)?, k, n)?.filter(|root| root.order == 1) else {
+        return Ok(None);
+    };
+    Ok(Some(SimplePole {
+        numerator: d2(&m2(&numerator, &root.coefficient)?, &free)?,
+        slope: root.slope,
+        shift: root.shift,
+    }))
+}
+
+/// `Sum(N(k, n)/(k - r), (k, lower, upper))` with `r = slope*n + shift`
+/// strictly inside the range and `N(n*x, n) = c(n)*g(x)` with `g`
+/// continuously differentiable on the interval `[a, b]` of the points
+/// `k/n`: the summand is
+///
+/// `(N(k) - N(r))/(k - r) + N(r)/(k - r)`.
+///
+/// The first part is `c(n)/n` times the divided difference `(g(x) -
+/// g(y))/(x - y)` at `x = k/n`, `y = r/n`, a continuous function of both,
+/// so that its sums tend to the integral of `(g(x) - g(slope))/(x - slope)`
+/// over `[a, b]` (taken on each side of `slope`, where the integrand has
+/// its removable singularity); the second is `N(r)` times the sum of
+/// [`polygamma_sum`], the principal value and the term of the position of
+/// the points with respect to the pole. `Sum(cos(k/n)/(k - n + 1/3), (k, 1,
+/// 2*n))` tends to `cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)`
+/// (`_interior_pole_sum`).
+fn interior_pole_sum(
+    f: &Basic,
+    k: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    n: &Basic,
+) -> PolyResult<Option<Vec<MovingSum>>> {
+    let Some(pole) = simple_pole(f, k, n)? else {
+        return Ok(None);
+    };
+    let Some(shape) = riemann_shape(&d2(&pole.numerator, n)?, k, lower, upper, n)? else {
+        return Ok(None);
+    };
+    let RiemannData { factor, g, x, a, b, .. } = shape;
+    if g.free_symbols() != std::iter::once(x.clone()).collect() {
+        return Ok(None);
+    }
+    let slope: &Basic = &pole.slope;
+    if is(&s2(slope, &a)?, Predicate::positive) != Some(true) || is(&s2(&b, slope)?, Predicate::positive) != Some(true)
+    {
+        return Ok(None);
+    }
+    // the points k/n lie in [a, b], or in a neighbourhood of it
+    let mut inside: bool = true;
+    for margin in [s2(lower, &m2(&a, n)?)?, s2(&m2(&b, n)?, upper)?] {
+        let distance: Basic = expanded(&margin)?;
+        if distance.has(n) || is(&distance, Predicate::nonnegative) != Some(true) {
+            inside = false;
+        }
+    }
+    let margin: Basic = if inside {
+        Basic::zero()
+    } else {
+        Basic::from_rational(crate::numbers::rat(1, 1000))
+    };
+    let domain: Basic = crate::sets::sets::interval(&s2(&a, &margin)?, &a2(&b, &margin)?, false, false)?;
+    for function in [g.clone(), crate::core::function::derivative(&g, &x)?] {
+        let continuous: Option<bool> = crate::timeout::attempt_within(budget(), || {
+            crate::assumptions::analysis::continuous_on(&function, &x, &domain)
+        })?;
+        if continuous != Some(true) {
+            return Ok(None);
+        }
+    }
+    let root: Basic = a2(&m2(slope, n)?, &pole.shift)?;
+    let (low, high) = (real_linear(lower, n)?, real_linear(upper, n)?);
+    let (Some(ratio), Some(low), Some(high)) = (slope.as_rational(), low, high) else {
+        return Ok(None);
+    };
+    let classes: i64 = match i64::try_from(&crate::numbers::denom(ratio)) {
+        Ok(q) if q <= MAX_CLASSES => q,
+        _ => return Ok(None),
+    };
+    if !low.0.is_integer_value() || !high.0.is_integer_value() {
+        return Ok(None);
+    }
+    let at_the_pole: Basic = subs(&pole.numerator, k, &root)?;
+    let simple: Basic = d2(&Basic::one(), &s2(k, &root)?)?;
+    let of_the_pole: MovingSum = if classes == 1 {
+        let Some(principal) = polygamma_sum(&simple, k, lower, upper, n)? else {
+            return Ok(None);
+        };
+        MovingSum {
+            factor: at_the_pole,
+            value: principal,
+            exact: true,
+        }
+    } else {
+        // a fractional slope: the position of the points with respect to the pole, and the limit of the
+        // sum of 1/(k - root), depend on the class of n modulo its denominator
+        let index: Basic =
+            crate::core::symbol::Dummy::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
+        let mut limits: Vec<Basic> = Vec::new();
+        for j in 0..classes {
+            let written: Basic = a2(&m2(&Basic::int(classes), &index)?, &Basic::int(j))?;
+            let principal: Option<Basic> = polygamma_sum(
+                &xreplace(&simple, n, &written)?,
+                k,
+                &xreplace(lower, n, &written)?,
+                &xreplace(upper, n, &written)?,
+                &index,
+            )?;
+            let of_class: Option<Basic> = match principal {
+                Some(principal) => limit_inf(&principal, &index)?,
+                None => None,
+            };
+            match of_class {
+                Some(value) if is_real_number(&value) && is(&value, Predicate::finite) == Some(true) => {
+                    limits.push(value)
+                }
+                _ => return Ok(None),
+            }
+        }
+        let Some(bounds) = bounds_of_the_classes(&limits)? else {
+            return Ok(None);
+        };
+        MovingSum {
+            factor: at_the_pole,
+            value: bounds,
+            exact: false,
+        }
+    };
+    let difference: Basic = d2(&s2(&subs(&g, &x, &a2(&x, slope)?)?, &subs(&g, &x, slope)?)?, &x)?;
+    let difference: Basic = collected_by_constants(&angle_sums_expanded(&difference, &x)?, &x)?;
+    let side = |from: Basic, to: Basic| {
+        riemann_value(&RiemannData {
+            factor: Basic::one(),
+            g: difference.clone(),
+            x: x.clone(),
+            a: from,
+            b: to,
+            proper: true,
+        })
+    };
+    let below: Option<Basic> = side(s2(&a, slope)?, Basic::zero())?;
+    let above: Option<Basic> = side(Basic::zero(), s2(&b, slope)?)?;
+    let (Some(below), Some(above)) = (below, above) else {
+        return Ok(None);
+    };
+    Ok(Some(vec![
+        MovingSum {
+            factor,
+            value: expanded(&a2(&below, &above)?)?,
+            exact: false,
+        },
+        of_the_pole,
+    ]))
 }
 
 /// The least `q` such that the roots in `k` of the summands of the sums of
@@ -1011,6 +1221,86 @@ fn classes_of_the_roots(e: &Basic, n: &Basic) -> PolyResult<i64> {
         Ok(q) if q <= 12 => q,
         _ => 1,
     })
+}
+
+/// The functions whose nodes [`periodic_waves`] reads.
+fn is_wave(node: &Basic) -> bool {
+    matches!(
+        node.head(),
+        Head::Function(Function::Sin | Function::Cos | Function::Tan | Function::Cot | Function::Sec | Function::Csc)
+    )
+}
+
+/// A node `f(slope*n + shift)` of a trigonometric function with `slope` a
+/// rational multiple of `pi` and `shift` free of `n`: over the integers it
+/// has the period `period` in `n` (`_PeriodicWave`).
+struct PeriodicWave {
+    node: Basic,
+    slope: Basic,
+    shift: Basic,
+    period: i64,
+}
+
+impl PeriodicWave {
+    /// The value of the node at every `n` of the class `residue` modulo a
+    /// multiple of the period (`at`).
+    fn at(&self, residue: i64) -> R {
+        use crate::functions::elementary::trigonometric::{cos, cot, csc, sec, sin, tan};
+        let argument: Basic = a2(
+            &m2(&self.slope, &Basic::int(residue.rem_euclid(self.period)))?,
+            &self.shift,
+        )?;
+        match self.node.head() {
+            Head::Function(Function::Sin) => sin(&argument),
+            Head::Function(Function::Cos) => cos(&argument),
+            Head::Function(Function::Tan) => tan(&argument),
+            Head::Function(Function::Cot) => cot(&argument),
+            Head::Function(Function::Sec) => sec(&argument),
+            _ => csc(&argument),
+        }
+    }
+}
+
+/// The trigonometric nodes of `e` which are periodic sequences of the
+/// integer `n` (outside the sums over an index: their summands are not
+/// sequences of `n` alone) (`_periodic_waves`). A node whose period does
+/// not fit in an `i64` has more classes than are taken: `i64::MAX`.
+fn periodic_waves(e: &Basic, n: &Basic) -> PolyResult<Vec<PeriodicWave>> {
+    let mut inside: std::collections::HashSet<Basic> = std::collections::HashSet::new();
+    for node in sum_atoms(e) {
+        inside.extend(node.atoms(Some(&is_wave)));
+    }
+    let mut nodes: Vec<Basic> = e.atoms(Some(&is_wave));
+    nodes.retain(|node| !inside.contains(node));
+    nodes.sort_by_cached_key(|node| node.to_string());
+    let mut found: Vec<PeriodicWave> = Vec::new();
+    for node in nodes {
+        if node.args().len() != 1 || !node.has(n) {
+            continue;
+        }
+        let argument: Basic = node.args()[0].clone();
+        let slope: Basic = crate::core::function::derivative(&argument, n)?;
+        let ratio: Basic = d2(&slope, &Basic::pi())?;
+        let Some(ratio) = ratio.as_rational().filter(|r| **r != Rat::ZERO) else {
+            continue;
+        };
+        let shift: Basic = expanded(&s2(&argument, &m2(&slope, n)?)?)?;
+        if shift.has(n) {
+            continue;
+        }
+        // the least N with slope*N a multiple of the period of the function (pi or 2*pi)
+        let half: bool = matches!(node.head(), Head::Function(Function::Tan | Function::Cot));
+        let q: crate::numbers::Int = crate::numbers::denom(ratio);
+        let whole: crate::numbers::Int = if half { q } else { q * crate::numbers::int(2) };
+        let period: crate::numbers::Int = &whole / crate::numbers::gcd(&whole, &crate::numbers::numer(ratio));
+        found.push(PeriodicWave {
+            period: i64::try_from(&period).unwrap_or(i64::MAX),
+            node,
+            slope,
+            shift,
+        });
+    }
+    Ok(found)
 }
 
 /// Whether `node` is a sine or cosine of `alpha*k + beta` with a real
@@ -1669,7 +1959,7 @@ pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
         }
         let argument: &Basic = &node.args()[0];
         let (constant, moving) =
-            crate::core::expr::as_independent(&crate::core::function::expand_default(argument)?, x, true)?;
+            crate::core::expr::as_independent(&crate::core::function::expand_method(argument)?, x, true)?;
         if constant == Basic::zero() || moving == Basic::zero() {
             continue;
         }
@@ -1701,10 +1991,10 @@ pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
 pub fn collected_by_constants(e: &Basic, x: &Basic) -> R {
     let (numerator, denominator) =
         crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)?;
-    let denominator: Basic = crate::core::function::expand_default(&denominator)?;
+    let denominator: Basic = crate::core::function::expand_method(&denominator)?;
     // (the groups in the order of their first term, as Python's dict)
     let mut groups: Vec<(Basic, Basic)> = Vec::new();
-    for term in crate::core::expr::terms_of(&crate::core::function::expand_default(&numerator)?) {
+    for term in crate::core::expr::terms_of(&crate::core::function::expand_method(&numerator)?) {
         let (constant, moving) = crate::core::expr::as_independent(&term, x, false)?;
         let (number, rest) = crate::core::expr::as_coeff_mul(&constant);
         let part: Basic = m2(&number, &moving)?;
@@ -2408,8 +2698,8 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
             differenced = true;
         }
         let one: Basic = Basic::one();
-        let num: Basic = difference_delta(&crate::core::function::expand_default(&num)?, n, &one)?;
-        let den: Basic = difference_delta(&crate::core::function::expand_default(&den)?, n, &one)?;
+        let num: Basic = difference_delta(&crate::core::function::expand_method(&num)?, n, &one)?;
+        let den: Basic = difference_delta(&crate::core::function::expand_method(&den)?, n, &one)?;
         expr = crate::simplify::gammasimp::gammasimp_generic(&d2(&num, &den)?)?;
         if !has_sum(&expr) {
             if let Some(result) = limit_inf(&expr, n)? {
@@ -2430,6 +2720,37 @@ fn limit_seq_trials(expr: &Basic, n: &Basic, trials: usize, depth: usize) -> Opt
         expr = crate::simplify::gammasimp::gammasimp_generic(&d2(&dominant_num, &dominant_den)?)?;
     }
     Ok(None)
+}
+
+/// A sequence is not split into more classes of its index than this
+/// (`_MAX_CLASSES`).
+const MAX_CLASSES: i64 = 24;
+
+/// The limit of a sequence whose classes of the index have the limits
+/// `values`: the common one, else the bounds of all of them (bounds of a
+/// class included); `None` when they are not compared
+/// (`_bounds_of_the_classes`).
+fn bounds_of_the_classes(values: &[Basic]) -> OptR {
+    if values.iter().all(|value| *value == values[0]) {
+        return Ok(Some(values[0].clone()));
+    }
+    let mut lows: Vec<Basic> = Vec::new();
+    let mut highs: Vec<Basic> = Vec::new();
+    for value in values {
+        let (low, high): (Basic, Basic) = if crate::core::accumbounds::is_bounds(value) {
+            (value.args()[0].clone(), value.args()[1].clone())
+        } else {
+            (value.clone(), value.clone())
+        };
+        if !crate::core::expr::is_comparable(&low) || !crate::core::expr::is_comparable(&high) {
+            return Ok(None);
+        }
+        lows.push(low);
+        highs.push(high);
+    }
+    let lo: Basic = crate::functions::elementary::miscellaneous::min_(&lows)?;
+    let hi: Basic = crate::functions::elementary::miscellaneous::max_(&highs)?;
+    Ok(Some(crate::core::accumbounds::accum_bounds(&lo, &hi)?))
 }
 
 fn fibonacci_as_golden_ratio(e: &Basic) -> R {
@@ -2453,9 +2774,62 @@ fn fibonacci_as_golden_ratio(e: &Basic) -> R {
 /// The limit of the sequence `expr` at `n -> oo`, `None` when it is not
 /// found (`limit_seq`).
 pub fn limit_seq(expr: &Basic, n: Option<&Basic>, trials: usize) -> OptR {
-    let found: Option<Basic> = limit_seq_of(expr, n, trials, 0)?;
+    // not SymPy's: within the time limit of the settings (the differences of Abs(sin(n))*log(n)/n grow
+    // at every trial and the limits of their quotients did not return)
+    let mut found: Option<Basic> =
+        crate::timeout::within_time_limit(budget(), || limit_seq_of(expr, n, trials, 0))?.flatten();
+    if let Some(f) = &found {
+        if !crate::core::accumbounds::is_bounds(f) && has_accum_bounds(f) {
+            found = Some(combined_bounds(f)?);
+        }
+    }
     // (oo times the sign of a constant which is a zero that is not seen: no limit was found)
     Ok(found.filter(|f| !matches!(f.head(), Head::NaN)))
+}
+
+/// A sum of numbers and of numbers times bounds as bounds: `cos(1/2)*
+/// AccumBounds(-sqrt(3)*pi, sqrt(3)*pi/3) - 2*sin(1/2)*Si(1/2)` stays a sum
+/// when the sign of the factor is not known to the core; it is read from
+/// its numerical value. `e` itself for another expression
+/// (`_combined_bounds`).
+fn combined_bounds(e: &Basic) -> R {
+    use crate::core::accumbounds::is_bounds;
+    use crate::core::evalf::Real;
+    let mut low: Vec<Basic> = Vec::new();
+    let mut high: Vec<Basic> = Vec::new();
+    for term in crate::core::expr::terms_of(e) {
+        if !has_accum_bounds(&term) {
+            if !is_real_number(&term) {
+                return Ok(e.clone());
+            }
+            low.push(term.clone());
+            high.push(term);
+            continue;
+        }
+        let (bounds, others): (Vec<Basic>, Vec<Basic>) =
+            crate::core::expr::factors_of(&term).into_iter().partition(is_bounds);
+        let coefficient: Basic = crate::core::mul::mul(&others)?;
+        if bounds.len() != 1 || has_accum_bounds(&coefficient) || !is_real_number(&coefficient) {
+            return Ok(e.clone());
+        }
+        let Some(value) = crate::numeric::reliable_value(&coefficient, 30, &[]) else {
+            return Ok(e.clone());
+        };
+        let (re, im) = crate::core::evalf::parts(&value);
+        if im != Real::ZERO || re == Real::ZERO {
+            return Ok(e.clone());
+        }
+        let first: Basic = m2(&coefficient, &bounds[0].args()[0])?;
+        let second: Basic = m2(&coefficient, &bounds[0].args()[1])?;
+        let (from, to): (Basic, Basic) = if re < Real::ZERO {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        low.push(from);
+        high.push(to);
+    }
+    crate::core::accumbounds::accum_bounds(&crate::core::add::add(&low)?, &crate::core::add::add(&high)?)
 }
 
 /// [`limit_seq`] at a depth of the mutual recursion with [`dominant`]
@@ -2499,30 +2873,59 @@ fn limit_seq_of(expr: &Basic, n: Option<&Basic>, trials: usize, depth: usize) ->
         "gamma",
         &crate::core::rewriting::RewriteHints::default(),
     )?;
-    let classes: i64 = if has_sum(&e) { classes_of_the_roots(&e, &n)? } else { 1 };
-    if classes > 1 {
+    let of_roots: i64 = if has_sum(&e) { classes_of_the_roots(&e, &n)? } else { 1 };
+    // not SymPy's: sin, cos, tan, ... of pi*n*p/q + c take finitely many values over the integers, one for
+    // each class of n modulo the period (cot(pi*n - pi/3) is the constant -sqrt(3)/3, and the limit of the
+    // function of a real variable, AccumBounds(-oo, oo), was returned; the even and the odd terms alone do
+    // not separate the values of sin(pi*n/2))
+    let mut waves: Vec<PeriodicWave> = periodic_waves(&e, &n)?;
+    let mut common: crate::numbers::Int = crate::numbers::int(of_roots);
+    for wave in &waves {
+        common = crate::numbers::lcm(&common, &crate::numbers::int(wave.period));
+    }
+    let classes: i64 = match i64::try_from(&common) {
+        Ok(classes) if classes <= MAX_CLASSES => classes,
+        _ => {
+            waves.clear();
+            of_roots
+        }
+    };
+    if classes > 1 || !waves.is_empty() {
         // a pole of the summand at k = n/2 - 1/3: the position of the points with respect to it depends on
         // the class of n modulo 2, and each class has its limit
         let index: Basic =
             crate::core::symbol::Dummy::new("n", &[(Predicate::integer, true), (Predicate::positive, true)]).0;
         let mut values: Vec<Basic> = Vec::new();
         for j in 0..classes {
+            let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+            for wave in &waves {
+                rules.insert(wave.node.clone(), wave.at(j)?);
+            }
+            let of_class: Basic = if rules.is_empty() {
+                e.clone()
+            } else {
+                crate::core::function::xreplace_evaluated(&e, &rules)?
+            };
+            if rules
+                .values()
+                .any(|value| matches!(value.head(), Head::NaN | Head::ComplexInfinity))
+            {
+                // a pole of a wave at every term of the class: the sequence is not defined
+                return Ok(None);
+            }
             let written: Basic = a2(&m2(&Basic::int(classes), &index)?, &Basic::int(j))?;
-            let value: Option<Basic> = limit_seq_of(&xreplace(&e, &n, &written)?, Some(&index), trials, depth + 1)?;
+            let value: Option<Basic> = limit_seq_of(
+                &xreplace(&of_class, &n, &written)?,
+                Some(&index),
+                trials,
+                depth + usize::from(of_roots > 1),
+            )?;
             match value {
                 Some(v) if !matches!(v.head(), Head::Limit) => values.push(v),
                 _ => return Ok(None),
             }
         }
-        if values.iter().all(|value| *value == values[0]) {
-            return Ok(Some(values[0].clone()));
-        }
-        if values.iter().all(crate::core::expr::is_comparable) {
-            let lo: Basic = crate::functions::elementary::miscellaneous::min_(&values)?;
-            let hi: Basic = crate::functions::elementary::miscellaneous::max_(&values)?;
-            return Ok(Some(crate::core::accumbounds::accum_bounds(&lo, &hi)?));
-        }
-        return Ok(None);
+        return bounds_of_the_classes(&values);
     }
     let dummy = |p: Predicate| crate::core::symbol::Dummy::new("n", &[(p, true), (Predicate::positive, true)]).0;
     let n_: Basic = dummy(Predicate::integer);

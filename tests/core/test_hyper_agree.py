@@ -379,3 +379,31 @@ def test_waves_at_minus_infinity_agree() -> None:
 
 def test_expansion_cases_count() -> None:
     assert len(_expansion_cases()) == 36
+
+
+def test_constants_of_integer_excess_agree() -> None:
+    # the bug (791a8426): None for p > 3 and an integer excess from the exponent max(s, 0) on
+    from sympy_extras.core import Integer, Rational as R, Symbol
+    from sympy_extras.core.containers import Tuple
+    from sympy_extras.functions.special._hyper_at_one import _excess_zero_constant
+    from sympy_extras.functions.special.hyper import Hyper
+    rc = load("sympy_extras_rs.core")
+    w = Symbol('w')
+    one, two = Integer(1), Integer(2)
+    cases: list[tuple[tuple[Any, ...], tuple[Any, ...], Any]] = [
+        ((R(1, 2), R(1, 3), R(3, 4), R(5, 4)), (R(7, 6), one, R(2, 3)), one),
+        ((R(1, 2), R(1, 3), R(3, 4), R(5, 4)), (R(7, 6), two, R(2, 3)), two),
+        ((R(1, 2), R(4, 3), R(3, 4), R(5, 4)), (R(7, 6), one, R(2, 3)), two),
+        ((R(1, 2), R(1, 3), R(3, 4), R(5, 4), R(1, 5)), (R(7, 6), one, R(2, 3), R(11, 5)), two),
+        ((one, one, one, one), (R(4, 3), R(4, 3), R(4, 3)), two), ((one, one, one, one), (two, two, two), Integer(4)),
+        ((R(-1, 2), R(-1, 3), R(-1, 4)), (R(-3, 4), R(-1, 3)), one),
+    ]
+    for ap, bq, order in cases:
+        node = Hyper(ap, bq, 1 - w)
+        py = str(node.expansion_at_one(w, order)).replace('None', 'NONE')
+        assert py != 'NONE' and str(rc.logic_call('hyper_expansion_at_one', [node, w, order])) == py, (ap, bq, order)
+        if sum(ap) != sum(bq):
+            # (the constant is that of a function of the excess 0; the series diverges for another one)
+            continue
+        py = str(_excess_zero_constant(ap, bq)).replace('None', 'NONE')
+        assert str(rc.logic_call('hyper_excess_zero_constant', [Tuple(*ap), Tuple(*bq)])) == py, (ap, bq)

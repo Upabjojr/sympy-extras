@@ -2928,6 +2928,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         | "hyper_value_at_one"
         | "hyper_expansion_at_one"
         | "hyper_frobenius_at_one"
+        | "hyper_excess_zero_constant"
         | "hyper_wave_at_minus_infinity"
         | "hyper_oscillation_at_minus_infinity"
         | "hyper_behaviour_at_minus_infinity" => {
@@ -2972,6 +2973,15 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
                     let n = a[2].as_rational().cloned().ok_or_else(wrong)?;
                     hy::expansion_at_one(&a[0], &a[1], &n).map_err(e)?.unwrap_or_else(none)
+                }
+                ("hyper_excess_zero_constant", 2) => {
+                    let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
+                    sympy_extras_core::functions::special::hyper_at_one::excess_zero_constant(
+                        &tuple_of(&a[0])?,
+                        &tuple_of(&a[1])?,
+                    )
+                    .map_err(e)?
+                    .unwrap_or_else(none)
                 }
                 ("hyper_frobenius_at_one", 4) => {
                     // the terms, then whether the rest is logarithmic
@@ -6970,6 +6980,14 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "dominant" => ls::dominant(&a[1], &a[2]).map_err(e)?.unwrap_or_else(none),
                 "collected_by_constants" => ls::collected_by_constants(&a[1], &a[2]).map_err(e)?,
                 "angle_sums_expanded" => ls::angle_sums_expanded(&a[1], &a[2]).map_err(e)?,
+                // (gamma_quotient_sum, f, n, start, prec) -> the real part as a rational number, or NONE
+                "gamma_quotient_sum" => {
+                    let start: i64 = a[3].to_string().parse().unwrap_or(1);
+                    let prec: usize = a[4].to_string().parse().unwrap_or(53);
+                    sympy_extras_core::concrete::evalf::gamma_quotient_sum(&a[1], &a[2], start, prec)
+                        .map(|z| Basic::from_rational(sympy_extras_core::integrals::evalf::exact(&parts(&z).0)))
+                        .unwrap_or_else(none)
+                }
                 _ => {
                     let n: Option<&Basic> = if a[2].to_string() == "NONE" { None } else { Some(&a[2]) };
                     let trials: usize = a[3].to_string().parse().unwrap_or(5);

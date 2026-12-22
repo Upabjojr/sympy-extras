@@ -3589,8 +3589,11 @@ pub fn value_at_one(e: &Basic) -> PolyResult<Option<Basic>> {
 /// when the excess is no integer); `None` when they are not all known
 /// (`Hyper.expansion_at_one`; see the Python docstring for the formulas:
 /// DLMF 15.8.4 and 15.8.10 for a 2F1, the derivatives at 1 and Bühring's
-/// constant for `p > 2`, the differential equation for rational
-/// parameters in `hyper_at_one`). With a negative `w` (the argument on the
+/// constant for `p > 2`, and for rational parameters every term from the
+/// differential equation in `hyper_at_one`, with the constant `1 +
+/// C*Sum(g(n) - 1/n, (n, 1, oo))` of the function of the excess 0 for `p >
+/// 3` and an integer excess, `g` the quotient of gamma functions of its
+/// coefficients). With a negative `w` (the argument on the
 /// cut beyond 1) the powers and logarithms of `w` have their principal
 /// values: the function there is the limit from below the cut.
 pub fn expansion_at_one(e: &Basic, w: &Basic, n: &crate::numbers::Rat) -> PolyResult<Option<Basic>> {

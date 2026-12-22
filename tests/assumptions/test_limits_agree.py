@@ -264,3 +264,51 @@ def test_zeta_zero_cases_agree(case: list[Any]) -> None:
 
 def test_zeta_zero_cases_count() -> None:
     assert len(ZETA_ZERO_CASES) == 16
+
+
+#: the Python work of 79ab6520 and 485dcb24: the poles of a gamma function in a
+#: parameter are cases, the sign cases of the value of a function reach the engine
+POLE_CASES: list[list[Any]] = [
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', ['a > 1']],
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', []],
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', ['Eq(a, 2)']],
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', ['(a > 1) & (a < 4)']],
+    ['limit', 'polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)', 'x', '1', '-', ['(a > 5/2) & (a < 3)']],
+    ['limit', '1 + exp(-x)*gamma(2*a)', 'x', 'oo', '+', []],
+    ['limit', '1 + exp(-x)*gamma(a)', 'x', 'oo', '+', ['(a > -3) & (a < 1)']],
+    ['limit', '1 + exp(-x)*gamma(a)', 'x', 'oo', '+', ['a < -1/2']],
+    ['limit', 'x*gamma(a)', 'x', '1', '+', []],
+    ['limit', 'x/gamma(a)', 'x', '1', '+', []],
+    ['limit', 'x**a*zeta(a, x)', 'x', '0', '+', ['Eq(a, 1)']],
+    ['limit', 'exp(x*zeta(a))', 'x', 'oo', '+', ['a < 0']],
+    ['limit', 'exp(x*zeta(a))', 'x', 'oo', '+', ['(a < 0) & (a > -2)']],
+    ['limit', 'exp(x*zeta(a))', 'x', 'oo', '+', ['(a < -2) & (a > -4)']],
+    ['limit', 'exp(x*gamma(a))', 'x', 'oo', '+', []],
+    ['limit', 'exp(x*gamma(a))', 'x', 'oo', '+', ['(a > -1) & (a < 0)']],
+    ['limit', 'x*gamma(a)*gamma(a + 1)', 'x', 'oo', '+', []],
+]
+
+
+@pytest.mark.parametrize('case', POLE_CASES)
+def test_pole_cases_agree(case: list[Any]) -> None:
+    e, x, x0, d = expr(case[1]), symbol(case[2]), expr(case[3]), str(case[4])
+    facts = booleans(case[-1])
+    py = outcome(lambda: limit(e, x, x0, d, facts or None))
+    rs = outcome(lambda: rc.logic_call('assumption_limits', [Symbol('limit'), e, x, x0, Symbol(d), Tuple(*facts)]))
+    assert rs != 'SKIP', case
+    assert py == rs
+
+
+def test_an_integer_parameter_at_the_poles_agrees() -> None:
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.sets import Integers
+    e, x, a = expr('polylog(a, x) - gamma(1 - a)*(-log(x))**(a - 1)'), symbol('x'), symbol('a')
+    facts: list[Boolean] = [a > 1, element(a, Integers)]
+    py = outcome(lambda: limit(e, x, Integer(1), '-', facts))
+    rs = outcome(lambda: rc.logic_call('assumption_limits',
+                                       [Symbol('limit'), e, x, Integer(1), Symbol('-'), Tuple(*facts)]))
+    assert py == rs == 'zoo'
+
+
+def test_pole_cases_count() -> None:
+    assert len(POLE_CASES) == 17
