@@ -85,7 +85,7 @@ pub fn replaced(e: &Basic, point: &Point) -> R {
 fn symbols(e: &Basic) -> BTreeSet<Basic> {
     e.free_symbols()
         .into_iter()
-        .filter(|s| matches!(s.head(), Head::Symbol(_)))
+        .filter(|s| matches!(s.head(), Head::Symbol(_) | Head::Dummy(..)))
         .collect()
 }
 
@@ -233,7 +233,9 @@ fn points_of(
     Ok(found)
 }
 
-fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
+/// The expressions at whose zeros a subexpression of `e` is undefined
+/// (`_undefined_parts`).
+pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyResult<Vec<Basic>> {
     fn walk(node: &Basic, parameters: &BTreeSet<Basic>, parts: &mut Vec<Basic>) -> PolyResult<()> {
         if not_looked_into(node) {
             return Ok(());
@@ -722,6 +724,7 @@ pub fn with_special_values(
     keep_unevaluated: bool,
     degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
     condition_points: bool,
+    settled: &[Basic],
 ) -> R {
     if parameters.is_empty() {
         return Ok(value.clone());
@@ -739,7 +742,7 @@ pub fn with_special_values(
     let mut points: Vec<Point> = Vec::new();
     let mut degenerate_at: Vec<(Point, usize)> = Vec::new();
     for (index, (e, holds)) in bs.iter().enumerate() {
-        if unevaluated(e) {
+        if unevaluated(e) || settled.contains(holds) {
             continue;
         }
         for point in special_points_within(e, parameters, assumptions, &deadline)? {

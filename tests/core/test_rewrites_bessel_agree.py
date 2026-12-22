@@ -67,3 +67,21 @@ NOT_PORTED: set[tuple[str, str]] = set()
 def _not_ported(e: Any, target: str) -> bool:
     from sympy_extras.core.basic import preorder_traversal
     return any((type(node).__name__, target) in NOT_PORTED for node in preorder_traversal(e))
+
+
+@pytest.mark.parametrize("order", [1, 2])
+@pytest.mark.parametrize("point", ['negative', 'complex'])
+def test_the_sign_of_the_spherical_functions(rust: Any, order: int, point: str) -> None:
+    # (test_values_at_singular_points.py: sqrt(pi/(2*z)) has the other sign for z < 0, the factor is sqrt(pi/2)/sqrt(z))
+    from sympy_extras.core import I, Integer, Rational, Symbol
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import jn, yn
+    rc = load("sympy_extras_rs.core")
+    z = Rational(-7, 5) if point == 'negative' else -1 + I/2
+    for node in (jn(Integer(order), z), yn(Integer(order), z)):
+        value = numeric_value(node, 60)
+        for target in ('besselj', 'bessely'):
+            rewritten = rc.logic_call('rewrite', [node, Symbol(target), Integer(1)])
+            by_bessel = numeric_value(rewritten, 60)
+            assert rewritten != node and value is not None and by_bessel is not None
+            assert abs(value - by_bessel) < 1e-12, (node, target)

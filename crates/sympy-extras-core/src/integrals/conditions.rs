@@ -22,6 +22,7 @@ use crate::numbers::{Int, Rat};
 use crate::random::PyRandom;
 
 type R = PolyResult<Basic>;
+type OptR = PolyResult<Option<Basic>>;
 /// Values of symbols.
 pub type Values = Vec<(Basic, Basic)>;
 
@@ -49,11 +50,19 @@ fn sub(a: &Basic, b: &Basic) -> R {
 pub struct ConditionalValue {
     pub value: Basic,
     pub condition: Basic,
+    /// A value of `elliptic_integral` whose condition leaves out every
+    /// isolated value of the parameter at which it is not defined: they need
+    /// not be looked for again (`SettledValue`, a subclass in Python).
+    pub settled: bool,
 }
 
 impl ConditionalValue {
     pub fn new(value: Basic, condition: Basic) -> ConditionalValue {
-        ConditionalValue { value, condition }
+        ConditionalValue {
+            value,
+            condition,
+            settled: false,
+        }
     }
 
     /// The value multiplied by `factor` (`scaled`).
@@ -148,6 +157,11 @@ pub fn decide(condition: &Basic, assumptions: &[Basic]) -> PolyResult<Option<Bas
             None => remaining.push(part_),
             Some(true) => {}
         }
+    }
+    if remaining.len() > 1 && ask(&and_(&remaining), assumptions, None)? == Some(false) {
+        // (each can hold, all of them together cannot: the bug: exp(-a*t)*log(t) over (-oo, oo) had a value for
+        // (a > 0) & (a < 0))
+        return Ok(None);
     }
     Ok(Some(and_(&remaining)))
 }
@@ -274,6 +288,62 @@ fn real_part(e: &Basic, assumptions: &[Basic]) -> R {
     }
     let substituted: Basic = xreplace_evaluated(e, &replacement)?;
     xreplace_evaluated(&re(&substituted)?, &back)
+}
+
+/// The cases of a `Piecewise` with the conditions on the argument of an odd
+/// negative power of a real parameter, `Abs(arg(1/a)) < pi`, as the relation
+/// `a > 0`: `1/a` has the sign of `a` and is not known real (`a` can be
+/// zero), so that [`real_form`] leaves it. For the result of an integral
+/// alone: the methods work on the forms which the condition gives them (the
+/// bug: with the relation in its place `log(t**2 + a)/(t**2 + b)` over `(0,
+/// oo)` lost the value which holds for a negative `a` as well)
+/// (`without_reciprocals`).
+pub fn without_reciprocals(value: &Basic, assumptions: &[Basic]) -> R {
+    if !matches!(value.head(), Head::Piecewise) {
+        return Ok(value.clone());
+    }
+    let on_reciprocal = |node: &Basic| -> OptR {
+        let op: RelOp = match inequality(node) {
+            Some(op) if matches!(op, RelOp::Lt | RelOp::Le) => op,
+            _ => return Ok(None),
+        };
+        let lhs: &Basic = &node.args()[0];
+        if !(lhs.is_function(Function::Abs) && lhs.args()[0].is_function(Function::Arg)) {
+            return Ok(None);
+        }
+        let e: &Basic = &lhs.args()[0].args()[0];
+        if !e.is_pow() || !e.args()[1].is_integer_value() {
+            return Ok(None);
+        }
+        let exponent: Int = match e.args()[1].as_rational() {
+            Some(value) => crate::numbers::numer(value),
+            None => return Ok(None),
+        };
+        if exponent >= Int::ZERO || (&exponent % Int::from(2)).is_zero() || !is_real(&e.args()[0], assumptions)? {
+            return Ok(None);
+        }
+        let direct: Basic =
+            crate::functions::elementary::complexes::abs_(&crate::functions::elementary::argument::arg(&e.args()[0])?)?;
+        let written: Basic = real_form(&relation(op, &direct, &node.args()[1])?, assumptions)?;
+        if written.preorder().iter().any(|n| n.is_function(Function::Arg)) {
+            return Ok(None);
+        }
+        Ok(Some(written))
+    };
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in value.preorder() {
+        if matches!(node.head(), Head::Relational(_)) && !rule.contains_key(&node) {
+            if let Some(written) = on_reciprocal(&node)? {
+                rule.insert(node, written);
+            }
+        }
+    }
+    // (Python's xreplace: the rebuilt nodes are not evaluated)
+    Ok(if rule.is_empty() {
+        value.clone()
+    } else {
+        value.xreplace(&rule)
+    })
 }
 
 /// A condition `Abs(arg(e)) < c` rewritten for a real `e` (`real_form`).

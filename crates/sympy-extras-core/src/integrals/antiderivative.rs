@@ -211,6 +211,11 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -
             return Ok(Some(found));
         }
     }
+    if has_fn(f, &[Function::Exp]) {
+        if let Some(found) = crate::integrals::exponential::half_power_exponential(f, x)? {
+            return Ok(Some(found));
+        }
+    }
     if let Some(found) = logarithm_by_parts(f, x)? {
         return Ok(Some(found));
     }
@@ -239,7 +244,60 @@ pub fn antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], late: bool) -
         crate::integrals::indefinite::verified_antiderivative(f, x, assumptions, Some(&methods))
     })?
     .flatten();
-    Ok(verified.map(|v| v.0))
+    if let Some(found) = verified {
+        return Ok(Some(found.0));
+    }
+    let terms: Vec<Basic> = if late { Vec::new() } else { numerator_terms(f, x)? };
+    if terms.is_empty() {
+        return Ok(None);
+    }
+    let mut total: Basic = zero();
+    for term in &terms {
+        let part = attempt(budget(8.0), || {
+            crate::integrals::indefinite::verified_antiderivative(term, x, assumptions, Some(&methods))
+        })?
+        .flatten();
+        let Some(part) = part else {
+            return Ok(None);
+        };
+        total = a2(&total, &part.0)?;
+    }
+    Ok(Some(total))
+}
+
+/// The terms `c*x**k*g` of `f = (c0 + c1*x)*g` with a square root of a
+/// quadratic polynomial with parameters in `g` (the bug: `(x + 1)/(sqrt(a -
+/// x**2)*(x**2 + 1))` had no antiderivative, where `x/(sqrt(a - x**2)*(x**2 +
+/// 1))` and `1/(sqrt(a - x**2)*(x**2 + 1))` have theirs, the field of the two
+/// together being too large); none for another integrand
+/// (`_numerator_terms`).
+fn numerator_terms(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
+    if f.free_symbols().iter().all(|s| s == x) || has_any(f, &is_application) {
+        return Ok(Vec::new());
+    }
+    let roots: Vec<Basic> = atoms_where(f, &|n| n.is_pow() && n.has(x) && !n.args()[1].is_integer_value());
+    if roots.is_empty()
+        || roots
+            .iter()
+            .any(|n| n.args()[1].has(x) || !is_polynomial_in(&n.args()[0], std::slice::from_ref(x)))
+    {
+        return Ok(Vec::new());
+    }
+    let factors: Vec<Basic> = mul_args(f);
+    for (i, factor) in factors.iter().enumerate() {
+        if factor.is_add() && factor.has(x) && is_polynomial_in(factor, std::slice::from_ref(x)) {
+            let mut others: Vec<Basic> = factors[..i].to_vec();
+            others.extend_from_slice(&factors[i + 1..]);
+            let rest: Basic = crate::core::mul::mul(&others)?;
+            let constant: Basic = subs(factor, x, &zero())?;
+            let slope: Basic = expand(&s2(factor, &constant)?)?;
+            if constant == zero() || !linear(&slope, x)? {
+                return Ok(Vec::new());
+            }
+            return Ok(vec![m2(&slope, &rest)?, m2(&constant, &rest)?]);
+        }
+    }
+    Ok(Vec::new())
 }
 
 /// The methods tried on the terms of a polynomial in elementary functions

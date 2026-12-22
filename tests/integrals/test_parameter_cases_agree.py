@@ -14,18 +14,20 @@ from typing import Optional
 import mpmath
 import pytest
 
-from sympy_extras.core import EulerGamma, Integer, Rational, Symbol, Tuple, oo, pi, sqrt
+from sympy_extras.core import EulerGamma, I, Integer, Rational, Symbol, Tuple, oo, pi, sqrt
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.evalf import numeric_value
-from sympy_extras.core.logic import Boolean, and_, false, true
+from sympy_extras.core.logic import Boolean, and_, false, to_boolean, true
 from sympy_extras.core.limits import limit
 from sympy_extras.core.relational import Ne, eq, ne
-from sympy_extras.functions import Ei, Piecewise, Si, atan, cos, elliptic_e, elliptic_k, exp, log, sin
+from sympy_extras.functions import Abs, Ei, Piecewise, Si, arg, atan, cos, elliptic_e, elliptic_k, exp, log, sin
 from sympy_extras.functions.special.hyper import hyper
 from sympy_extras.integrals.antiderivative import antiderivative, continuous_at, generic_antiderivative
 from sympy_extras.simplify.hyperexpand import hyperexpand
-from sympy_extras.integrals.definite import _parameter_cases, conditional_integral, definite_integral
+from sympy_extras.integrals.conditions import decide, without_reciprocals
+from sympy_extras.integrals.definite import (_covers_the_line, _exhausted_by_points, _parameter_cases,
+                                             conditional_integral, definite_integral)
 from sympy_extras.integrals.elliptickernels import beta_weight_integral, kernel_antiderivative, kernel_integral
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.integrals.logarithmic import (limit_at_infinity, limit_at_point, logarithm_times_rational,
@@ -120,6 +122,34 @@ DEFINITE: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
     (sqrt(t**3 + t + a) / (t + 3)**3, Integer(0), oo, []),
     # a wall which the assumptions leave out has no case
     (1 / (x**2 - 1), p, q, [p < q]),
+    # rational functions by their partial fractions, no complex logarithms at a linear factor
+    ((t + 1) / ((t**2 + 1) * (t + a + 1)), Integer(0), Integer(3), []),
+    (1 / ((b + x) * (a * x - 1)), Integer(0), Integer(1), []),
+    # exponentials on the line and in the space of the parameters
+    (exp(-a * t) / sqrt(t), Integer(0), Integer(3), []),
+    (exp(-a**2 * t) / sqrt(t), Integer(1), Integer(2), []),
+    (exp(a * t) / sqrt(t + a), Integer(0), oo, []),
+    (sqrt(t + a) * exp(-a**2 * t), Integer(0), oo, []),
+    (exp(-b**2 * t) / sqrt(a + t), Integer(0), Integer(2), []),
+    (exp(-a * t) / (t + b)**2, Integer(0), oo, []),
+    # convergent at a cut alone; divergent everywhere, under a contradiction
+    (a / (t**2 + a * t)**2, Integer(-1), Integer(1), []),
+    (exp(-a * t) * log(t), -oo, oo, []),
+    # square roots: conjugate roots, algebraic antiderivatives at infinity, cases which cover the line, the short
+    # value of a neighbouring cell, singular points on the whole line, a case at an irrational root
+    (sqrt((t - 1) * (t**2 + a * t + 1)) / (t + 2)**2, Integer(0), Integer(1), []),
+    (1 / (sqrt((a + t) * (t + 1)) * (t + 1)**3), Integer(1), oo, []),
+    (1 / (sqrt((t + 1) * (a + t)) * (t + 2)), Integer(0), oo, []),
+    ((t + 1) / (sqrt(a - t**2) * (t**2 + 1)), Integer(0), Integer(3), []),
+    (1 / sqrt(t * (t**2 + a)), -oo, oo, []),
+    (t / sqrt(t**3 + t + a), Integer(0), Integer(2), []),
+    # the isolated real point of a wall, the whole line, a wall with a double pole, a curved wall
+    (1 / ((a + t**2) * (t**2 - b * t + 1)), Integer(-1), Integer(1), []),
+    (1 / ((t**2 - a * t + 1) * (t**2 - b * t + 1)), -oo, oo, []),
+    (1 / ((t**2 - a * t + 1) * (t**2 + b * t + b)), Integer(0), oo, []),
+    (1 / ((t**2 + b**2) * (a * t**2 + 1)), Integer(0), oo, []),
+    # a power of a quadratic denominator
+    ((t**2 - b * t + 1)**(-2), -oo, oo, []),
 ]
 
 
@@ -263,6 +293,11 @@ RATIONAL: list[tuple[Expr, bool, Optional[dict[Symbol, Expr]]]] = [
     (1 / (t**2 + a), True, {a: Integer(2)}), (1 / (t**3 - a), True, {a: Integer(-2)}),
     (1 / (t + a), False, None), (1 / (t**3 + t + a), True, None), (sqrt(t), True, None),
     (1 / (t**2 + a), True, None), (1 / (t + a)**2 + t, False, None),
+    # powers of a quadratic denominator (test_powers_of_a_quadratic_denominator)
+    ((t**2 - b * t + 1)**(-2), True, {b: Rational(-5, 4)}),
+    ((3 * t + a) / (a * t**2 + t + b)**3, True, {a: Rational(3, 7), b: Rational(-5, 4)}),
+    (t / (t**2 + a)**2, True, {a: Rational(3, 7)}), (t / (t**2 + a)**2, False, None),
+    (1 / ((t + 1) * (t**2 + a * t + 1)**2), True, {a: Rational(3, 7)}), (1 / (t**2 + a)**2, False, None),
 ]
 
 
@@ -283,6 +318,19 @@ def test_limits() -> None:
     for G, sample in at_infinity:
         found = _rust('logarithmic', [Symbol('infinity'), G, t, _sample(sample)])
         assert found == _python(limit_at_infinity(G, t, sample))
+    # square roots, and the side of the cut of a logarithm (test_limits_at_infinity_with_square_roots,
+    # test_side_of_the_cut_at_infinity)
+    root = sqrt(t**2 + a * t)
+    algebraic: list[tuple[Expr, Optional[dict[Symbol, Expr]]]] = [
+        (t - root, None), ((t + root)**2 / (t + 1)**2, None), (log(t + root) - log(t), None),
+        ((t - root) * (t + root) / t, None), (atan(root / t), None), (root / (t**2 + 1), None),
+        (sqrt(4 * t**2 + a) - 2 * t + log(t + 1) / root, None), (1 / (t - root) - 1 / (t - sqrt(t**2 + a * t + 1)), None),
+        (t - sqrt(4 * t**2 + a), None), (sqrt(t + a) - sqrt(t), None), (log(-t - I) - log(t), None),
+        (log(-t + I) - log(t), None), (log(sqrt(a) - t) - log(t), None), (log(sqrt(a) - t) - log(t), {a: Integer(-2)}),
+        (log(-sqrt(a) - t) - log(t), {a: Integer(-2)})]
+    for G, sample in algebraic:
+        found = _rust('logarithmic', [Symbol('infinity'), G, t, _sample(sample)])
+        assert found == _python(limit_at_infinity(G, t, sample)), (G, sample)
     G = t * log(t**2 - a) - sqrt(a) * log(t - sqrt(a))
     for direction in ('+', '-'):
         found = _rust('logarithmic', [Symbol('point'), G, t, sqrt(a), Symbol(direction),
@@ -389,7 +437,7 @@ def test_ei_of_a_real_argument() -> None:
 
 
 def test_counts() -> None:
-    assert len(DEFINITE) == 41 and len(BY_PARTS) == 15 and len(KERNELS) == 10 and len(LINE_METHODS) == 8
+    assert len(DEFINITE) == 62 and len(BY_PARTS) == 15 and len(KERNELS) == 10 and len(LINE_METHODS) == 8
 
 
 def test_the_exceptional_points_of_a_value_are_cases() -> None:
@@ -401,11 +449,14 @@ def test_the_exceptional_points_of_a_value_are_cases() -> None:
     assert isinstance(value, Piecewise)
     low, high = 10 - 6 * sqrt(3), 10 + 6 * sqrt(3)
     conditions = [pair.args[1] for pair in value.args]
-    assert conditions[:-1] == [a < -8, eq(a, -8), eq(a, low), and_(a > -8, a < 0), eq(a, 0), and_(a > 0, a < 1),
-                               eq(a, 1), eq(a, high), a > 1], conditions
+    # (the values of the cells -8 < a < 0 and 0 < a < 1 divide by zero at two other points, where the image of the
+    # end 1 under the cosine map is 0; the last case, a > 1, is written true: the cases cover the line)
+    left, right = Rational(-5, 4) - 3 * sqrt(3) / 4, Rational(-5, 4) + 3 * sqrt(3) / 4
+    assert conditions == [a < -8, eq(a, -8), eq(a, low), eq(a, left), and_(a > -8, a < 0), eq(a, 0), eq(a, right),
+                          and_(a > 0, a < 1), eq(a, 1), eq(a, high), true], conditions
     assert not value.atoms(Ne)
-    assert not any(isinstance(pair.args[0], (Integral, Piecewise)) for pair in value.args[:-1])
-    for number in (low, high, Integer(-27), Integer(-8), Integer(-4), Integer(0), Rational(1, 2), Integer(1),
+    assert not any(isinstance(pair.args[0], (Integral, Piecewise)) for pair in value.args)
+    for number in (low, high, left, right, Integer(-27), Integer(-8), Integer(-4), Integer(0), Rational(1, 2), Integer(1),
                    Integer(8), Integer(40)):
         with mpmath.workdps(40):
             exact = numeric_value(number, 200)
@@ -417,3 +468,42 @@ def test_the_exceptional_points_of_a_value_are_cases() -> None:
             expected = mpmath.quad(lambda w: 2 * mpmath.sqrt(mpmath.mpc(w**-6 - c)) / (w**-2 + 2)**3 / w**3, nodes)
             found = numeric_value(value.subs(a, number), 200)
             assert found is not None and abs(found - expected) < mpmath.mpf(10)**(-30), (number, found, expected)
+
+
+def test_cover_of_the_line() -> None:
+    # (test_parameter_cases.py)
+    irrational = 10 - 6 * sqrt(3)
+    cases: list[tuple[list[Boolean], list[Boolean], Optional[bool]]] = [
+        ([a <= 0, a < 2, eq(a, 2), a > 2], [], True),
+        ([a <= 0, a < 2, a > 2], [], False),
+        ([and_(a < 0, to_boolean(Ne(a, irrational))), a >= 0], [], False),
+        ([and_(a < 0, to_boolean(Ne(a, irrational))), a >= 0, eq(a, irrational)], [], True),
+        ([and_(a > 0, a < 1), a > 1], [a > 0], False),
+        ([and_(a > 0, a <= 1), a > 1], [a > 0], True),
+        ([x <= 0, x > 0], [], None),
+        ([a**2 >= 0], [], None),
+        ([Abs(arg(a)) < pi], [], None),
+    ]
+    for conditions, assumptions, expected in cases:
+        assert _covers_the_line(conditions, assumptions or None) is expected
+        found = _rust('definite', [Symbol('helper'), Symbol('covers_the_line'), Tuple(*conditions),
+                                   Tuple(*assumptions)])
+        assert found == _python(None if expected is None else true if expected else false), conditions
+    rest = Integral(exp(-a * t**3), t, Integer(0), oo)
+    for value in (Piecewise((1, a < 2), (0, eq(a, 2)), (a, a > 2), (rest, true)),
+                  Piecewise((1, Ne(a, 2)), (0, eq(a, 2)), (rest, true)),
+                  Piecewise((0, eq(a, 0)), (a, a**(-2) > 0), (rest, true)),
+                  Piecewise((0, eq(a, 0)), (rest, a < 0), (a, a > 0), (rest, true))):
+        found = _rust('definite', [Symbol('helper'), Symbol('exhausted_by_points'), value, Tuple()])
+        assert found == _python(_exhausted_by_points(value, None)), value
+
+
+def test_conditions_of_the_cases() -> None:
+    # (test_no_case_under_a_contradiction)
+    for condition in (and_(a > 0, a < 0), and_(a > 0, b > a, b < 0), and_(a > 0, b > a)):
+        found = _rust('conditions', [Symbol('decide'), condition, Tuple()])
+        assert found == _python(decide(condition, None)), condition
+    value = Piecewise((a, Abs(arg(1 / a)) < pi), (0, true))
+    assert _rust('conditions', [Symbol('without_reciprocals'), value, Tuple()]) \
+        == _python(without_reciprocals(value, None))
+    assert without_reciprocals(value, None) == Piecewise((a, a > 0), (0, true))

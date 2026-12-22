@@ -89,6 +89,7 @@ use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
 use crate::polys::euclidtools::dup_gcd;
 use crate::polys::factortools::{dup_ext_factor, dup_qq_factor};
 use crate::polys::numberfields::qqbar::{primitive_element, Algebraic};
+use crate::polys::rings::Terms;
 use crate::polys::rootisolation::{dup_count_real_roots, dup_isolate_real_roots_sqf, dup_refine_real_root};
 
 type R = PolyResult<Basic>;
@@ -576,7 +577,22 @@ pub trait Constants {
         None
     }
 
-    fn expression(&self, a: &<Self::D as Domain>::Elem) -> R;
+    /// The element as an expression, whose element is kept: the values
+    /// written here are read again by the next step of the reduction (half
+    /// of the time of a reduction with a parameter went into the two
+    /// translations).
+    fn expression(&self, a: &<Self::D as Domain>::Elem) -> R {
+        let e: Basic = self.expression_(a)?;
+        self.memo()
+            .memo
+            .borrow_mut()
+            .entry(e.clone())
+            .or_insert_with(|| a.clone());
+        Ok(e)
+    }
+
+    /// Python's `_expression`, which the fields override.
+    fn expression_(&self, a: &<Self::D as Domain>::Elem) -> R;
 
     /// Whether the linear factors `s - p` are written with integer
     /// coefficients, `alpha*s + beta` (as the factorisation of an
@@ -791,7 +807,7 @@ impl Constants for RationalConstants {
         q.clone()
     }
 
-    fn expression(&self, a: &Rat) -> R {
+    fn expression_(&self, a: &Rat) -> R {
         Ok(rational(a))
     }
 
@@ -856,7 +872,7 @@ impl Constants for AlgebraicConstants {
             .map(|(_, element)| element.clone())
     }
 
-    fn expression(&self, a: &AlgebraicElement) -> R {
+    fn expression_(&self, a: &AlgebraicElement) -> R {
         self.number_field.expression(a)
     }
 
@@ -919,7 +935,7 @@ impl Constants for RootConstants {
         }
     }
 
-    fn expression(&self, a: &AlgebraicElement) -> R {
+    fn expression_(&self, a: &AlgebraicElement) -> R {
         self.field.to_expr(a)
     }
 
@@ -942,7 +958,7 @@ impl Constants for RootConstants {
 pub struct SymbolConstants {
     field: SparseFractionField<RationalField>,
     generators: Vec<(Basic, SparseFracElement<RationalField>)>,
-    back: HashMap<Basic, Basic>,
+    written: RefCell<HashMap<(Terms<Rat>, Terms<Rat>), Basic>>,
     memo: Memo<SparseFracElement<RationalField>>,
 }
 
@@ -950,19 +966,28 @@ impl SymbolConstants {
     pub fn new(generators: &[Basic]) -> SymbolConstants {
         let names: Vec<String> = (0..generators.len()).map(|i| format!("y{}", i)).collect();
         let field: SparseFractionField<RationalField> =
-            SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names.clone()));
+            SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names));
         let gens: Vec<SparseFracElement<RationalField>> = field.gens();
-        let back: HashMap<Basic, Basic> = names
-            .iter()
-            .zip(generators.iter())
-            .map(|(name, generator)| (crate::core::symbol::Symbol::new(name, &[]).0, generator.clone()))
-            .collect();
         SymbolConstants {
             field,
             generators: generators.iter().cloned().zip(gens).collect(),
-            back,
+            written: RefCell::new(HashMap::new()),
             memo: Memo::new(),
         }
+    }
+
+    fn written_polynomial(&self, terms: &Terms<Rat>) -> R {
+        let mut parts_: Vec<Basic> = Vec::new();
+        for (monomial, c) in terms {
+            let mut factors: Vec<Basic> = vec![rational(c)];
+            for ((generator, _), k) in self.generators.iter().zip(monomial) {
+                if *k > 0 {
+                    factors.push(pwi(generator, i64::from(*k))?);
+                }
+            }
+            parts_.push(mul_all(&factors)?);
+        }
+        add_all(&parts_)
     }
 }
 
@@ -991,8 +1016,18 @@ impl Constants for SymbolConstants {
             .map(|(_, element)| element.clone())
     }
 
-    fn expression(&self, a: &SparseFracElement<RationalField>) -> R {
-        replaced(&self.field.to_expr(a)?, &self.back)
+    fn expression_(&self, a: &SparseFracElement<RationalField>) -> R {
+        let key: (Terms<Rat>, Terms<Rat>) = (a.numer.terms.clone(), a.denom.terms.clone());
+        let known: Option<Basic> = self.written.borrow().get(&key).cloned();
+        if let Some(found) = known {
+            return Ok(found);
+        }
+        let mut found: Basic = self.written_polynomial(&a.numer.terms)?;
+        if !self.field.ring.is_one(&a.denom) {
+            found = m2(&found, &pwi(&self.written_polynomial(&a.denom.terms)?, -1)?)?;
+        }
+        self.written.borrow_mut().insert(key, found.clone());
+        Ok(found)
     }
 
     fn compact(&self) -> bool {
@@ -1094,7 +1129,7 @@ impl<C: Constants> Constants for FunctionConstants<C> {
         Ok(self.fraction(a).map(|found| vec![found.numer, found.denom]))
     }
 
-    fn expression(&self, a: &FracElement<El<C>>) -> R {
+    fn expression_(&self, a: &FracElement<El<C>>) -> R {
         let numerator: Basic = self.base.polynomial(&a.numer, &self.variable)?;
         if a.denom.len() == 1 && self.base.domain().is_one(&a.denom[0]) {
             return Ok(numerator);
@@ -1199,7 +1234,7 @@ impl<C: Constants> Constants for RadicalConstants<C> {
         true
     }
 
-    fn expression(&self, a: &Vec<El<C>>) -> R {
+    fn expression_(&self, a: &Vec<El<C>>) -> R {
         self.base.polynomial(a, &self.symbol)
     }
 }
@@ -1358,6 +1393,15 @@ pub trait Fractions {
     /// `(N(p), (N - N(p))/D**k)` for `D = alpha s + beta`, its root `p` and
     /// `N = W' D - 2 (k - 1) alpha W` with the polynomial `W(s)`.
     fn pole_reduction(&self, w: &Basic, alpha: &Basic, beta: &Basic, k: i64) -> PolyResult<Option<PoleReduction>>;
+
+    /// `(N(p), (N - N(p))/D**k)` for `D = alpha s + beta` with the root `p`,
+    /// a simple root of the polynomial `W(s)`, and `N = W' - 2 k alpha W/D`;
+    /// `None` when `p` is no root of `W`.
+    fn root_reduction(&self, w: &Basic, alpha: &Basic, beta: &Basic, k: i64) -> PolyResult<Option<PoleReduction>>;
+
+    /// All the poles of the rational function `R(x)`, when they are in the
+    /// field; `None` when they are not known to be.
+    fn every_pole_of(&self, r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>>;
 
     /// The poles in the field of the rational function `R(x)` which the
     /// field finds (`None` when `R` is not a rational function over it).
@@ -1835,6 +1879,58 @@ impl<C: Constants> TypedFractions<C> {
         }))
     }
 
+    fn root_reduction_(&self, w: &Basic, alpha: &Basic, beta: &Basic, order: i64) -> PolyResult<Option<PoleReduction>> {
+        let constants: &C = &self.constants;
+        let k: &C::D = self.k();
+        let w_: Ratio<El<C>> = self.ratio(w, &self.s)?;
+        if !(w_.denom.len() == 1 && k.is_one(&w_.denom[0])) {
+            return Ok(None);
+        }
+        let (a, b) = (constants.convert(alpha)?, constants.convert(beta)?);
+        let big_d: Vec<El<C>> = dup_strip(&[a.clone(), b.clone()], k);
+        let pole: El<C> = k.neg(&k.exquo(&b, &a)?);
+        if !k.is_zero(&dup_eval(&w_.numer, &pole, k)) {
+            return Ok(None);
+        }
+        let big_n: Vec<El<C>> = dup_sub(
+            &dup_diff(&w_.numer, 1, k),
+            &dup_mul_ground(&dup_div(&w_.numer, &big_d, k)?.0, &k.mul(&k.from_int(2 * order), &a), k),
+            k,
+        );
+        let leading: El<C> = dup_eval(&big_n, &pole, k);
+        let quotient: Vec<El<C>> = dup_div(
+            &dup_sub(&big_n, &dup_strip(std::slice::from_ref(&leading), k), k),
+            &big_d,
+            k,
+        )?
+        .0;
+        let inverse: El<C> = k.invert(&k.pow(&a, (order - 1) as u64))?;
+        let rest: Ratio<El<C>> = Ratio {
+            numer: dup_mul_ground(&quotient, &inverse, k),
+            denom: dup_pow(&[k.one(), k.neg(&pole)], (order - 1) as usize, k),
+        };
+        Ok(Some(PoleReduction {
+            leading: constants.expression(&leading)?,
+            rest: self.remember(rest)?,
+        }))
+    }
+
+    fn every_pole_of_(&self, r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+        let k: &C::D = self.k();
+        let mut rest: Vec<El<C>> = self.ratio(r, x)?.denom;
+        let mut found: Vec<Basic> = Vec::new();
+        if dup_degree(&rest) >= 1 {
+            for p in self.constants.linear_roots(&rest)? {
+                let (order, left) = multiplicity(&rest, &p, k)?;
+                rest = left;
+                if order > 0 {
+                    found.push(self.constants.expression(&p)?);
+                }
+            }
+        }
+        Ok(if dup_degree(&rest) >= 1 { None } else { Some(found) })
+    }
+
     fn cosine_parts_(&self, g: &Basic, t: &Basic, points: &[Basic]) -> PolyResult<Option<CosineParts>> {
         let constants: &C = &self.constants;
         let k: &C::D = self.k();
@@ -2011,6 +2107,23 @@ impl<C: Constants> Fractions for TypedFractions<C> {
         };
         self.reductions.borrow_mut().insert(key, found.clone());
         Ok(found)
+    }
+
+    fn root_reduction(&self, w: &Basic, alpha: &Basic, beta: &Basic, k: i64) -> PolyResult<Option<PoleReduction>> {
+        match self.root_reduction_(w, alpha, beta, k) {
+            Err(err) if failure(&err) => {
+                self.failed.set(true);
+                Ok(None)
+            }
+            found => found,
+        }
+    }
+
+    fn every_pole_of(&self, r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+        match self.every_pole_of_(r, x) {
+            Err(err) if failure(&err) => Ok(None),
+            found => found,
+        }
     }
 
     fn poles_of(&self, r: &Basic, x: &Basic) -> PolyResult<Option<Vec<Basic>>> {
@@ -2415,10 +2528,23 @@ fn sign_on_interval_(
         return Ok(Some(VARIES));
     }
     // at the roots inside: defined and not zero
+    exceptional.extend(undefined_at(e, parameter, squares, &inside)?);
+    Ok(signs.into_iter().next())
+}
+
+/// The points among the isolated roots `inside` at which `e` vanishes or
+/// is not defined (`_undefined_at`).
+fn undefined_at(
+    e: &Basic,
+    parameter: &Basic,
+    squares: &[(Basic, Basic)],
+    inside: &[InsideRoot],
+) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = Vec::new();
     // (the reduced form u + v A may have poles of u and v there which
     // cancel: the value next to the root is that of a difference of
     // large numbers, trusted when two working precisions agree on it)
-    for root in &inside {
+    for root in inside {
         let middle: Rat = (root.a.clone() + root.b.clone()) / Rat::from(Int::from(2));
         let value: Option<f64> = value_at(e, parameter, &middle, squares, 4 * SIGN_PRECISION)?;
         let again: Option<f64> = value_at(e, parameter, &middle, squares, 8 * SIGN_PRECISION)?;
@@ -2429,10 +2555,40 @@ fn sign_on_interval_(
             _ => false,
         };
         if !trusted {
-            exceptional.push(root_expression(&root.factor, &root.a, &root.b)?);
+            found.push(root_expression(&root.factor, &root.a, &root.b)?);
         }
     }
-    Ok(signs.into_iter().next())
+    Ok(found)
+}
+
+/// The points of the open interval `(lower, upper)` at which `e` (as in
+/// [`sign_on_interval`], with the same parameters) vanishes or is not
+/// defined; `None` when they are not found, or `e` is zero everywhere
+/// (`zeros_on_interval`).
+pub fn zeros_on_interval(
+    e: &Basic,
+    parameter: &Basic,
+    lower: Option<&Rat>,
+    upper: Option<&Rat>,
+    squares: &[(Basic, Basic)],
+) -> PolyResult<Option<Vec<Basic>>> {
+    if let (Some(l), Some(u)) = (lower, upper) {
+        if l >= u {
+            return Ok(None);
+        }
+    }
+    let found = match critical_of(FunctionConstants::new(RationalConstants::new(), parameter), squares, e) {
+        Ok(found) => found,
+        Err(err) if failure(&err) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let Some(found) = found.filter(|found| !found.zero) else {
+        return Ok(None);
+    };
+    let Some(inside) = roots_inside(&found.polynomials, lower, upper)? else {
+        return Ok(None);
+    };
+    Ok(Some(undefined_at(e, parameter, squares, &inside)?))
 }
 
 // ---------------------------------------------------------------------------

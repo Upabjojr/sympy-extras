@@ -788,6 +788,7 @@ pub fn general_solution_cases(general: &Basic, equation: &Basic, f: &Basic, solv
         true,
         Some(&degenerate),
         false,
+        &[],
     )
 }
 

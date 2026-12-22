@@ -459,8 +459,10 @@ fn erf_series(z: &Complex, wp: usize) -> Option<Complex> {
         power = &(-&(&power * &z2)) / &c_int(n, wp);
         let term: Complex = &power / &c_int(2 * n + 1, wp);
         total = &total + &term;
-        let t: f64 = modulus(&term);
-        if t == 0.0 || (n > 2 && t.log2() < -((wp + 10) as f64)) || n > 200_000 {
+        // (not as a float: the terms below 2**(-1074) were taken for zeros, and erf(11*sqrt(11)) at 4000 bits had
+        // 163 digits)
+        let size: f64 = crate::integrals::quadrature::log2_size(&parts(&term));
+        if size == f64::NEG_INFINITY || (n > 2 && size < -((wp + 10) as f64)) || n > 200_000 {
             break;
         }
         n += 1;
@@ -538,11 +540,15 @@ pub fn error_value(f: Function, values: &[Complex], prec: usize) -> Option<Compl
     let wp: usize = prec + 20;
     let z: &Complex = &values[0];
     let real: bool = parts(z).1 == Real::ZERO;
-    let one: Complex = c_int(1, wp);
     let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
     let value: Complex = match f {
         Function::Erf => erf_series(z, wp)?,
-        Function::Erfc => &one - &erf_series(z, wp)?,
+        Function::Erfc => {
+            // (erf(z) is 1 but for exp(-z**2) on the right: the bits which the difference cancels beside the others)
+            let re: f64 = parts(z).0.to_f64().value().clamp(0.0, 60.0);
+            let wide: usize = wp + (re * re * 1.443) as usize + 20;
+            &c_int(1, wide) - &erf_series(z, wide)?
+        }
         Function::Erfi => &(-&i) * &erf_series(&(&i * z), wp)?,
         Function::Erfinv | Function::Erfcinv => {
             let (re, im) = parts(z);

@@ -21,7 +21,7 @@ use crate::core::evalf::{complex, numeric_value, parts, Complex, Real};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
 use crate::integrals::conditions::Values;
-use crate::integrals::quadrature::{quad_rule, Point, Rule, Value};
+use crate::integrals::quadrature::{modulus, quad_rule, quad_to_degree, Point, Rule, Value};
 use crate::numbers::{Int, Rat};
 use crate::random::PyRandom;
 
@@ -169,6 +169,50 @@ fn value_at(f: &Basic, x: &Basic, u: &Real, prec: usize) -> Option<Value> {
 
 // -- the quadrature
 
+/// The Gauss-Legendre rule between the `points` (finite but for the first
+/// and the last) in variables `v` of `(0, 1)` in which an integrand with
+/// half-integer powers at the points and at infinity is analytic: `x = p +
+/// (q - p) v**2 (3 - 2 v)` on a finite piece, `x = c + 1/(1 - v**2)**2 - 1`
+/// on `(c, oo)`. (The rule in `x`, and in mpmath's own variable at infinity,
+/// was off by a hundredth for `sqrt(x**3 - a)/(x + 2)**3` over `(101, oo)`,
+/// after four hundred values of the integrand.) (`_gauss_legendre`)
+fn gauss_legendre(f: &mut dyn FnMut(&Real) -> Option<Value>, points: &[Point]) -> Option<Value> {
+    let unit: [Point; 2] = [Point::Finite(rreal(0)), Point::Finite(rreal(1))];
+    let mut total: Value = (rreal(0), rreal(0));
+    for window in points.windows(2) {
+        let found: (Value, Real) = match (&window[0], &window[1]) {
+            (Point::Finite(p), Point::Finite(q)) => {
+                let width: Real = q - p;
+                let mut piece = |v: &Real| -> Option<Value> {
+                    let x: Real = p + &width * v * v * (rreal(3) - rreal(2) * v);
+                    let weight: Real = rreal(6) * v * (rreal(1) - v) * &width;
+                    let (re, im) = f(&x)?;
+                    Some((&weight * &re, &weight * &im))
+                };
+                quad_to_degree(&mut piece, &unit, PREC, Rule::GaussLegendre, Some(5))?
+            }
+            (p, q) => {
+                // (x from c to oo, or from -oo to c)
+                let (start, sign): (&Real, Real) = match (p, q) {
+                    (Point::Finite(p), _) => (p, rreal(1)),
+                    (_, Point::Finite(q)) => (q, rreal(-1)),
+                    _ => return None,
+                };
+                let mut piece = |v: &Real| -> Option<Value> {
+                    let w: Real = rreal(1) - v * v;
+                    let x: Real = start + &sign * (rreal(1) / (&w * &w) - rreal(1));
+                    let weight: Real = rreal(4) * v / (&w * &w * &w);
+                    let (re, im) = f(&x)?;
+                    Some((&weight * &re, &weight * &im))
+                };
+                quad_to_degree(&mut piece, &unit, PREC, Rule::GaussLegendre, Some(5))?
+            }
+        };
+        total = (&total.0 + &found.0 .0, &total.1 + &found.0 .1);
+    }
+    Some(total)
+}
+
 /// `Integral(f, (x, a, b))` by mpmath's quadrature, trusted only when the
 /// rules agree; a complex bound means the straight segment from `a` to
 /// `b`; the numeric points `inside` subdivide a finite real range; `None`
@@ -239,8 +283,12 @@ pub fn quadrature_with(
     };
     let points: Vec<Point> = match (&lo, &hi) {
         (Point::NegInf, Point::PosInf) => {
+            // (the bug: the points were left out on the whole line alone, and 1/sqrt(t*(t**2 + a)) at a = -2 was
+            // not resolved at -sqrt(2) and sqrt(2): its value for a < 0 was right and was not confirmed)
+            let mut fixed: Vec<Real> = [-10, -1, 0, 1, 10].iter().map(|k| rreal(*k)).collect();
+            fixed.extend(nodes.iter().cloned());
             let mut v: Vec<Point> = vec![lo.clone()];
-            v.extend([-10, -1, 0, 1, 10].iter().map(|k| Point::Finite(rreal(*k))));
+            v.extend(sorted_set(fixed).into_iter().map(Point::Finite));
             v.push(hi.clone());
             v
         }
@@ -297,11 +345,26 @@ pub fn quadrature_with(
         crate::timeout::check()?;
         return Ok(None);
     };
-    let Some((second, _)) = quad_rule(&mut finite, &finer, PREC, Rule::TanhSinh) else {
+    let Some(third) = gauss_legendre(&mut finite, &points) else {
+        crate::timeout::check()?;
         return Ok(None);
     };
-    let Some((third, _)) = quad_rule(&mut finite, &points, PREC, Rule::GaussLegendre) else {
-        return Ok(None);
+    // two rules of different kinds which agree to ten digits, the first
+    // with such an error too, need no other one: a smooth integrand, most of
+    // the work being in the second
+    let least: f64 = 1e-10 * (1.0 + cabs64(c64(&first)));
+    let apart: f64 = to_f64(&modulus(&(&first.0 - &third.0, &first.1 - &third.1)));
+    let settled: bool = apart <= least && to_f64(&e1) <= least;
+    // the same rule on a finer subdivision: an endpoint singularity (a
+    // logarithm, a fractional power) which the Gauss-Legendre rule cannot
+    // resolve is confirmed this way
+    let second: Value = if settled {
+        first.clone()
+    } else {
+        let Some((second, _)) = quad_rule(&mut finite, &finer, PREC, Rule::TanhSinh) else {
+            return Ok(None);
+        };
+        second
     };
     crate::timeout::check()?;
     let ends: Vec<f64> = finer.iter().filter_map(point_value).map(to_f64).collect();
@@ -660,10 +723,48 @@ fn agrees(value: &Basic, expected: (f64, f64), values: &Values) -> Option<bool> 
     let number: Complex = crate::numeric::reliable_value(value, 20, values)?;
     let (re, im) = parts(&number);
     let ours: (f64, f64) = (to_f64(&re), to_f64(&im));
-    if !finite64(ours) {
+    // (a number beyond the floats is an infinite one here: not the expected one)
+    if cabs64(csub64(ours, expected)) <= 1e-6 * (1.0 + cabs64(expected)) {
+        return Some(true);
+    }
+    refuted_for_good(&xr(value, values).ok()?, &number, expected)
+}
+
+/// The verdict on a constant `value` whose number `computed` is not the
+/// `expected` one: `Some(false)` when the number has its digits, and the one
+/// of a much higher precision where the terms cancel beyond the precision of
+/// the first (the bug: `exp(a**3)*(1 - erf(a**(3/2)))` at `a = 11`, where
+/// the error function is 1 but for the 579th digit, was an exact 0, and the
+/// value of `sqrt(t + a)*exp(-a**2*t)` over `(0, oo)` was refuted); `None`
+/// when that one has no digits either (`_refuted_for_good`).
+fn refuted_for_good(value: &Basic, computed: &Complex, expected: (f64, f64)) -> Option<bool> {
+    if *value == Basic::zero() {
+        return Some(false);
+    }
+    let same = |u: &Complex, v: &Complex| -> bool {
+        let (u, v) = (parts(u), parts(v));
+        let (size, apart) = (modulus(&u), modulus(&(&u.0 - &v.0, &u.1 - &v.1)));
+        let scale: Real = rreal(1 << 30);
+        size != Real::ZERO && apart * scale <= size
+    };
+    let Some(again) = numeric_value(value, 150) else {
+        return second_opinion(value, expected, &same);
+    };
+    if same(&again, computed) {
+        return Some(false);
+    }
+    second_opinion(value, expected, &same)
+}
+
+/// The verdict of the numbers of `value` at 4000 and 6000 bits.
+fn second_opinion(value: &Basic, expected: (f64, f64), same: &dyn Fn(&Complex, &Complex) -> bool) -> Option<bool> {
+    let (first, second) = (numeric_value(value, 4000)?, numeric_value(value, 6000)?);
+    if !same(&first, &second) {
         return None;
     }
-    Some(cabs64(csub64(ours, expected)) <= 1e-6 * (1.0 + cabs64(expected)))
+    let (re, im) = parts(&second);
+    let ours: (f64, f64) = (to_f64(&re), to_f64(&im));
+    Some(finite64(ours) && cabs64(csub64(ours, expected)) <= 1e-6 * (1.0 + cabs64(expected)))
 }
 
 /// The `(value, condition)` pairs of a `Piecewise` (`_pairs`).
@@ -5881,6 +5982,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
     let started: f64 = crate::timeout::clock();
     let mut open_cells: Vec<Basic> = Vec::new();
+    let mut settled: Vec<Basic> = Vec::new();
     let mut found: Option<ConditionalValue> = match &options.summability {
         Some(method) => crate::integrals::summability::summable_integral(f, x, a, b, method, assumptions)?,
         None => conditional_integral_with_cells(
@@ -5893,6 +5995,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             options.finite_part,
             options.regularize,
             &mut open_cells,
+            &mut settled,
         )?,
     };
     let missing = |found: &Option<ConditionalValue>| found.as_ref().is_none_or_nan();
@@ -5942,7 +6045,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     };
     let found_value: ConditionalValue = mapped(&found_value, &mut tidied)?;
     let result: Basic = if options.piecewise {
-        found_value.as_piecewise(&unevaluated()?)?
+        crate::integrals::conditions::without_reciprocals(&found_value.as_piecewise(&unevaluated()?)?, assumptions)?
     } else {
         found_value.value.clone()
     };
@@ -5997,6 +6100,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         true,
         None,
         true,
+        &settled,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
@@ -6047,46 +6151,182 @@ fn with_open_cases(value: &Basic, open_cells: &[Basic]) -> Basic {
     piecewise_node(cases.iter().map(|(v, c)| expr_cond_pair(v, c)).collect())
 }
 
-/// The cases after the isolated values which may exhaust the others
+/// The cases beside the isolated values which may exhaust the others
 /// together (`_EXHAUSTING_CASES`).
 const EXHAUSTING_CASES: usize = 4;
 
+/// Whether one of the `conditions`, built from relations of one real
+/// parameter with real numbers, holds at every value of the parameter which
+/// the assumptions (relations of this kind too) admit: each is constant
+/// between two neighbouring bounds, so that the bounds and a rational number
+/// between each two of them decide. `None` for other conditions. (The
+/// general `ask` took two seconds for each of the cases of `sqrt(t**3 -
+/// a)/(t + 2)**3` over `(1, oo)`.) (`_covers_the_line`)
+pub fn covers_the_line(conditions: &[Basic], assumptions: &[Basic]) -> PolyResult<Option<bool>> {
+    let symbols: BTreeSet<Basic> = conditions
+        .iter()
+        .chain(assumptions)
+        .flat_map(|e| e.free_symbols())
+        .collect();
+    if symbols.len() != 1 {
+        return Ok(None);
+    }
+    let p: Basic = symbols.into_iter().next().expect("one symbol");
+    if !matches!(p.head(), Head::Symbol(_) | Head::Dummy(..)) {
+        return Ok(None);
+    }
+    let real: Basic = crate::assumptions::facts::element(&p, &crate::sets::sets::reals())?;
+    let within: Vec<Basic> = assumptions
+        .iter()
+        .filter(|statement| **statement != real)
+        .cloned()
+        .collect();
+    if is(&p, Predicate::extended_real) != Some(true) && within.len() == assumptions.len() {
+        return Ok(None);
+    }
+    let mut bounds: Vec<(Rat, Basic)> = Vec::new();
+    for condition in conditions.iter().chain(&within) {
+        let relational = |n: &Basic| matches!(n.head(), Head::Relational(_));
+        let atoms: Vec<Basic> = condition.atoms(Some(&relational));
+        let rest: Basic = replace_where(condition, &relational, &|_: &Basic| Ok(true_b()))?;
+        if !rest.free_symbols().is_empty() || atoms.is_empty() {
+            return Ok(None);
+        }
+        for atom in &atoms {
+            let (lhs, rhs) = (&atom.args()[0], &atom.args()[1]);
+            let bound: &Basic = if *lhs == p { rhs } else { lhs };
+            if (*lhs != p && *rhs != p) || !bound.free_symbols().is_empty() {
+                return Ok(None);
+            }
+            if infinite(bound) {
+                continue;
+            }
+            let number: Option<Complex> = numeric_value(bound, crate::numeric::dps_to_prec(40));
+            let (Some(number), Some(true)) = (number, is(bound, Predicate::real)) else {
+                return Ok(None);
+            };
+            if bounds.iter().all(|(_, other)| other != bound) {
+                bounds.push((
+                    crate::assumptions::ivarith::real_to_rat(&parts(&number).0),
+                    bound.clone(),
+                ));
+            }
+        }
+    }
+    bounds.sort_by(|u, v| u.0.cmp(&v.0));
+    // (bounds which are not told apart decide nothing)
+    let ten: Int = Int::from(10u8);
+    let close: Rat = Rat::ONE / Rat::from(ten.pow(20));
+    for w in bounds.windows(2) {
+        let above: &Rat = &w[1].0;
+        let size: Rat = if *above < Rat::ZERO {
+            -above.clone()
+        } else {
+            above.clone()
+        };
+        if above - &w[0].0 < &close * (Rat::ONE + size) {
+            return Ok(None);
+        }
+    }
+    let mut points: Vec<Basic> = bounds.iter().map(|(_, bound)| bound.clone()).collect();
+    match (bounds.first(), bounds.last()) {
+        (Some((lowest, _)), Some((highest, _))) => {
+            points.push(Basic::from_rational(Rat::from(lowest.floor() - Int::ONE)));
+            points.push(Basic::from_rational(Rat::from(highest.ceil() + Int::ONE)));
+            let two: Rat = Rat::from(Int::from(2));
+            for w in bounds.windows(2) {
+                points.push(Basic::from_rational((&w[0].0 + &w[1].0) / &two));
+            }
+        }
+        _ => points.push(Basic::zero()),
+    }
+    for point in points {
+        let rule: [(Basic, Basic); 1] = [(p.clone(), point)];
+        let mut admitted: Vec<Basic> = Vec::new();
+        for statement in &within {
+            admitted.push(xr(statement, &rule)?);
+        }
+        if admitted.iter().any(is_false_b) {
+            continue;
+        }
+        let mut truths: Vec<Basic> = Vec::new();
+        for condition in conditions {
+            truths.push(xr(condition, &rule)?);
+        }
+        if truths.iter().any(is_true_b) {
+            continue;
+        }
+        if !truths.iter().all(is_false_b) || !admitted.iter().all(is_true_b) {
+            return Ok(None);
+        }
+        return Ok(Some(false));
+    }
+    Ok(Some(true))
+}
+
 /// A value whose cases are isolated values of the parameters (`Eq(p, v)`)
-/// followed by a case whose condition holds everywhere else under the
-/// assumptions (or a few cases whose conditions do together), with that
-/// case as the last one, without a condition, and the cases after it (the
-/// unevaluated integral) left out: `Piecewise((0, Eq(a, 0)), (v, a**(-2) >
+/// and a case whose condition holds everywhere else under the assumptions
+/// (or a few cases whose conditions do together), with the case which
+/// completes them as the last one, without a condition, and the cases after
+/// it (the unevaluated integral) left out: `Piecewise((0, Eq(a, 0)), (v, a**(-2) >
 /// 0), (Integral(...), True))` for a real `a` is `Piecewise((0, Eq(a, 0)),
-/// (v, True))` (`_exhausted_by_points`).
-fn exhausted_by_points(value: &Basic, assumptions: &[Basic]) -> R {
+/// (v, True))`. The isolated values come first or among the others (the bug:
+/// the cases `a <= 0`, `a < 2`, `Eq(a, 2)` and `a > 2` of `1/(sqrt((t + 1)*(t
+/// + a))*(t + 2))` over `(0, oo)` for a real `a` were followed by the
+/// unevaluated integral) (`_exhausted_by_points`).
+pub fn exhausted_by_points(value: &Basic, assumptions: &[Basic]) -> R {
     if !matches!(value.head(), Head::Piecewise) {
         return Ok(value.clone());
     }
     let pairs_found: Vec<(Basic, Basic)> = pairs(value);
+    let is_point = |condition: &Basic| -> PolyResult<bool> {
+        Ok(crate::special_values::condition_point(condition)?.is_some_and(|p| !p.is_empty()))
+    };
+    // the first `i` cases, then the last one without a condition
+    let finished = |i: usize, isolated: Option<&(Basic, Basic)>, last: &Basic| -> Basic {
+        use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+        let mut kept: Vec<Basic> = pairs_found[..i]
+            .iter()
+            .chain(isolated)
+            .map(|(v, c)| expr_cond_pair(v, c))
+            .collect();
+        kept.push(expr_cond_pair(last, &true_b()));
+        piecewise_node(kept)
+    };
     let mut points: Vec<Basic> = Vec::new();
-    let mut start: Option<usize> = None;
+    let mut others: Vec<Basic> = Vec::new();
     for (i, (e, condition)) in pairs_found.iter().enumerate() {
-        if is_true_b(condition) {
+        if is_true_b(condition) || (!gives_a_value(e) && (!others.is_empty() || !is_point(condition)?)) {
             return Ok(value.clone());
         }
-        if start.is_none() && crate::special_values::condition_point(condition)?.is_some_and(|p| !p.is_empty()) {
+        let pointed: bool = is_point(condition)?;
+        if pointed {
             points.push(condition.clone());
+        } else {
+            others.push(condition.clone());
+        }
+        if others.is_empty() {
             continue;
         }
-        if points.is_empty() || !gives_a_value(e) {
-            return Ok(value.clone());
+        let mut all: Vec<Basic> = points.clone();
+        all.extend(others.iter().cloned());
+        let on_the_line: Option<bool> = covers_the_line(&all, assumptions)?;
+        if on_the_line == Some(true) {
+            if pointed && !is_point(&pairs_found[i - 1].1)? {
+                // (the isolated value, at which no case before it holds,
+                // first: (0, Eq(a, 0)), (v, True))
+                return Ok(finished(i - 1, Some(&pairs_found[i]), &pairs_found[i - 1].0));
+            }
+            return Ok(finished(i, None, e));
         }
-        let first: usize = *start.get_or_insert(i);
-        if i - first >= EXHAUSTING_CASES {
+        if on_the_line == Some(false) || points.is_empty() {
+            continue;
+        }
+        if others.len() > EXHAUSTING_CASES {
             return Ok(value.clone());
         }
         // (the cases together: b < 0 and b > 0 after Eq(b, 0))
-        let together: Basic = crate::core::logic::or_(
-            &pairs_found[first..=i]
-                .iter()
-                .map(|(_, c)| c.clone())
-                .collect::<Vec<Basic>>(),
-        );
+        let together: Basic = crate::core::logic::or_(&others);
         let negated: Vec<Basic> = points.iter().map(crate::core::logic::not_).collect();
         let under: Vec<Basic> = with(assumptions, &negated);
         let verdict: Option<bool> =
@@ -6096,12 +6336,7 @@ fn exhausted_by_points(value: &Basic, assumptions: &[Basic]) -> R {
                 Err(e) => return Err(e),
             };
         if verdict == Some(true) {
-            let mut kept: Vec<Basic> = pairs_found[..i]
-                .iter()
-                .map(|(v, c)| crate::functions::elementary::piecewise::expr_cond_pair(v, c))
-                .collect();
-            kept.push(crate::functions::elementary::piecewise::expr_cond_pair(e, &true_b()));
-            return Ok(crate::functions::elementary::piecewise::piecewise_node(kept));
+            return Ok(finished(i, None, e));
         }
     }
     Ok(value.clone())
@@ -6235,13 +6470,17 @@ pub fn conditional_integral(
         finite_part,
         regularize,
         &mut Vec::new(),
+        &mut Vec::new(),
     )
 }
 
 /// [`conditional_integral`] which adds to `open_cells` the cells of the case
 /// analysis on the real parameters in which the integral converges and no
 /// value was found, as conditions on the parameters ([`definite_integral`]
-/// names them in its cases) (`conditional_integral(..., open_cells=...)`).
+/// names them in its cases), and to `settled` the conditions of the cases
+/// which leave out every isolated value of the parameter at which their
+/// value is not defined (`conditional_integral(..., open_cells=...,
+/// settled=...)`).
 #[allow(clippy::too_many_arguments)]
 fn conditional_integral_with_cells(
     f: &Basic,
@@ -6253,11 +6492,12 @@ fn conditional_integral_with_cells(
     finite_part: bool,
     regularize: bool,
     open_cells: &mut Vec<Basic>,
+    settled: &mut Vec<Basic>,
 ) -> OptCV {
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
     if !special {
-        if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions, open_cells)? {
+        if let Some(rooted) = parameter_cases::by_the_real_root(&f, x, &a, &b, assumptions, open_cells, settled)? {
             return Ok(Some(rooted));
         }
     }
@@ -6271,6 +6511,7 @@ fn conditional_integral_with_cells(
         finite_part,
         regularize,
         open_cells,
+        settled,
     )?;
     let symbolic_ends: bool = !a.free_symbols().is_empty() || !b.free_symbols().is_empty();
     let checked: bool = symbolic_ends
@@ -6315,12 +6556,12 @@ fn conditional_integral_with_cells(
             // a condition on an argument which the last method leaves as it is, in its real form under the
             // assumptions (Abs(arg(a**(-2))) <= 0 for a real a is a**(-2) > 0)
             let condition: Basic = value.condition.clone();
-            let settled: Option<Basic> = crate::timeout::attempt_within(Some(2.0), || {
+            let real_condition: Option<Basic> = crate::timeout::attempt_within(Some(2.0), || {
                 crate::integrals::conditions::decide(&condition, assumptions)
             })?
             .flatten();
-            if let Some(settled) = settled {
-                found = Some(ConditionalValue::new(value.value.clone(), settled));
+            if let Some(real_condition) = real_condition {
+                found = Some(ConditionalValue::new(value.value.clone(), real_condition));
             }
         }
     }
@@ -6340,6 +6581,7 @@ fn conditional_integral_on_range(
     finite_part: bool,
     regularize: bool,
     open_cells: &mut Vec<Basic>,
+    settled: &mut Vec<Basic>,
 ) -> OptCV {
     let (f, a, b) = (f.clone(), a.clone(), b.clone());
     let integrator: Integrator = Integrator::new(assumptions, true, principal_value, finite_part, regularize, true);
@@ -6384,6 +6626,7 @@ fn conditional_integral_on_range(
         if cases.admissible.len() > 1 {
             if let Some(completed) = cases.complete(&mut generic)? {
                 open_cells.extend(cases.open_cells().iter().cloned());
+                settled.extend(cases.settled.iter().cloned());
                 return Ok(Some(completed));
             }
             if cases.diverges_everywhere()? {

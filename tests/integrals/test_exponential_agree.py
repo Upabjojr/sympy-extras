@@ -51,6 +51,21 @@ CASES: list[tuple[str, Basic, list[Basic]]] = [
     ('reciprocal_square_exponential', exp(-x**2 - 1/x**2), []), ('reciprocal_square_exponential', exp(-x**2), []),
 ]
 
+#: exponentials times a half-integer power of a linear function (test_half_power_of_a_linear_function_times_an_exponential)
+HALF_POWERS: list[Basic] = [
+    exp(-b**2*x)/sqrt(x + a), exp(b*x + 1)*sqrt(2*x + a), 3*exp(a*x)*(x + a)**Rational(5, 2),
+    exp(b*x)*(a - 3*x)**Rational(-5, 2), exp(-a*x)/(a*x + b)**Rational(3, 2), exp(x)/sqrt(x), exp(x**2)/sqrt(x + 1),
+    exp(x)/(x + 1), exp(x)*sqrt(x + 1)*log(x), sqrt(x + 1),
+]
+
+
+@pytest.mark.parametrize('i', range(len(HALF_POWERS)))
+def test_half_power(i: int) -> None:
+    f = HALF_POWERS[i]
+    got = outcome(lambda: rc.logic_call('exponential', [Symbol('half_power_exponential'), f, x, Tuple()]))
+    assert got == outcome(lambda: EX.half_power_exponential(f, x)), f
+    assert (got != 'None') == (i < 5), f
+
 
 @pytest.mark.parametrize('i', range(len(CASES)))
 def test_route(i: int) -> None:

@@ -1017,6 +1017,12 @@ fn modulus(w: &Complex) -> f64 {
     wr.to_f64().value().hypot(wi.to_f64().value())
 }
 
+/// The binary logarithm of the size of a term: not of [`modulus`], a float,
+/// which is zero below `2**(-1074)`.
+fn log2_size(w: &Complex) -> f64 {
+    crate::integrals::quadrature::log2_size(&parts(w))
+}
+
 fn raise_to(z: &Complex, wp: usize) -> Complex {
     let (re, im) = parts(z);
     complex(re.with_precision(wp).value(), im.with_precision(wp).value())
@@ -1076,7 +1082,7 @@ fn series(
             largest = largest.max(t.log2());
         }
         if terms.is_none() {
-            let small: bool = t == 0.0 || t.log2() < modulus(&total).log2() - (wp + 10) as f64;
+            let small: bool = log2_size(&term) <= log2_size(&total) - (wp + 10) as f64;
             if small && (k as f64) > 2.0 * scale + 2.0 && (k as f64) > 2.0 * size {
                 break;
             }
@@ -1539,16 +1545,16 @@ fn hyp2f0_asymptotic(a1: &Complex, a2: &Complex, x: &Complex, wp: usize, toleran
     for k in 0..100_000i64 {
         let kk: Complex = c_int(k, wp);
         term = &(&(&(&term * &(a1 + &kk)) * &(a2 + &kk)) * x) / &c_int(k + 1, wp);
-        let t: f64 = modulus(&term);
-        if t == 0.0 {
+        let t: f64 = log2_size(&term);
+        if t == f64::NEG_INFINITY {
             return Some(total);
         }
-        let s: f64 = modulus(&total);
+        let s: f64 = log2_size(&total);
         if !terminating && t > previous && (k as f64) > modulus(a1) + modulus(a2) + 2.0 {
             return None;
         }
         total = &total + &term;
-        if s > 0.0 && t.log2() < s.log2() - tolerance as f64 {
+        if t < s - tolerance as f64 {
             return Some(total);
         }
         previous = t;
@@ -1795,7 +1801,7 @@ fn forced_series(ap: &[Complex], bq: &[Complex], z: &Complex, wp: usize, maxterm
         if !t.is_finite() {
             return None;
         }
-        if t == 0.0 || t.log2() < modulus(&total).log2() - wp as f64 {
+        if log2_size(&term) <= log2_size(&total) - wp as f64 {
             return Some(total);
         }
     }

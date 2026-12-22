@@ -5143,6 +5143,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     "rational_exponential" => ex::rational_exponential,
                     "composite_gaussian" => ex::composite_gaussian,
                     "reciprocal_square_exponential" => ex::reciprocal_square_exponential,
+                    "half_power_exponential" => |f, x, _| ex::half_power_exponential(f, x),
                     other => {
                         return Err(pyo3::exceptions::PyValueError::new_err(format!(
                             "unknown route {}",
@@ -5252,6 +5253,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     cd::numerically_equal(&a[1], &a[2], a[3].args(), small(&a[4])?).map_err(e)?,
                 )),
                 "decide" => cd::decide(&a[1], a[2].args()).map_err(e)?.unwrap_or_else(none),
+                // without_reciprocals(value, Tuple(assumptions))
+                "without_reciprocals" => cd::without_reciprocals(&a[1], a[2].args()).map_err(e)?,
                 "canonical" => cd::canonical(&a[1]).map_err(e)?,
                 "real_form" => cd::real_form(&a[1], a[2].args()).map_err(e)?,
                 "positive" => truth(Some(cd::positive(&a[1], a[2].args()).map_err(e)?)),
@@ -6966,6 +6969,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         flag(&a[6]),
                         None,
                         a.get(7).is_some_and(flag),
+                        a.get(8).map_or(&[], |settled| settled.args()),
                     )
                     .map_err(e)?
                 }
@@ -7960,6 +7964,12 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                                 }
                             }
                         }
+                        // (Tuple(conditions), Tuple(assumptions)); (value, Tuple(assumptions))
+                        "covers_the_line" => match df::covers_the_line(b[0].args(), b[1].args()).map_err(e)? {
+                            None => none(),
+                            Some(v) => truth(v),
+                        },
+                        "exhausted_by_points" => df::exhausted_by_points(&b[0], b[1].args()).map_err(e)?,
                         "line_diverges" => match df::line_diverges(&b[0], &b[1], &b[2], &b[3]).map_err(e)? {
                             // (f, x, a, b) -> _parameter_cases(...).diverges_everywhere()
                             None => none(),
@@ -8269,6 +8279,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "integral" => match el::elliptic_integral(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
                     Some(found) => tuple(vec![found.value, found.condition]),
+                    None => none(),
+                },
+                // ("settled", f, x, a, b, facts) -> whether the value is a SettledValue | NONE
+                "settled" => match el::elliptic_integral(&a[1], &a[2], &a[3], &a[4], a[5].args()).map_err(e)? {
+                    Some(found) => sympy_extras_core::core::logic::boolean(found.settled),
                     None => none(),
                 },
                 "real_roots" => match el::real_roots(&a[1], &a[2], a[3].args()).map_err(e)? {

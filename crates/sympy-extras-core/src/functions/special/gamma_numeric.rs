@@ -343,13 +343,32 @@ pub fn polylog_series(s: &Complex, z: &Complex, prec: usize) -> Option<Complex> 
         return Some(complex(real_int(&Int::ZERO, prec), real_int(&Int::ZERO, prec)));
     }
     let re_s: f64 = to_f64(&sr);
+    // the order when it is a small integer
+    let order: Option<i64> = if si == Real::ZERO && re_s.fract() == 0.0 && re_s.abs() <= 64.0 {
+        Some(re_s as i64).filter(|order| sr == real_int(&Int::from(*order), wp))
+    } else {
+        None
+    };
     let s: Complex = complex(sr.with_precision(wp).value(), si.with_precision(wp).value());
     let z: Complex = complex(zr.with_precision(wp).value(), zi.with_precision(wp).value());
     let minus_s: Complex = -&s;
     let mut total: Complex = c_int(0, wp);
     let mut power: Complex = z.clone();
     for k in 1..(100 * wp as i64) {
-        let term: Complex = &power * &c_pow(&c_int(k, wp), &minus_s);
+        let term: Complex = match order {
+            // (k**s exactly, as mpmath: the complex power by a logarithm and an exponential for each term took
+            // seconds for the limits of log(2)*log(t) - log(3)*log(t + 1) - polylog(2, t/2) + polylog(2, (t + 1)/3))
+            Some(order) => {
+                let weight: Real = real_int(&Int::from(k).pow(order.unsigned_abs() as usize), wp);
+                let (re, im) = parts(&power);
+                if order >= 0 {
+                    complex(re / &weight, im / &weight)
+                } else {
+                    complex(re * &weight, im * &weight)
+                }
+            }
+            None => &power * &c_pow(&c_int(k, wp), &minus_s),
+        };
         total = &total + &term;
         let estimate: f64 = k as f64 * size.log2() - re_s * (k as f64).log2();
         if estimate < -((wp + 10) as f64) && k > 2 {

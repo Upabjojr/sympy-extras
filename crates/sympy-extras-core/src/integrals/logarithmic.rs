@@ -36,6 +36,13 @@ type OptR = PolyResult<Option<Basic>>;
 /// written (`_MAX_BINOMIAL`).
 const MAX_BINOMIAL: i64 = 6;
 
+/// The terms of an expansion at infinity of an algebraic function
+/// (`_SERIES`).
+const SERIES: usize = 6;
+
+/// The largest power of a sum in an expansion (`_MAX_SERIES_POWER`).
+const MAX_SERIES_POWER: i64 = 6;
+
 /// Values of the parameters at which the signs the forms depend on are
 /// read (`Sample`).
 pub type Sample<'a> = Option<&'a [(Basic, Basic)]>;
@@ -317,6 +324,49 @@ fn quadratic(big_b: &Basic, big_c: &Basic, a: &Basic, b: &Basic, c: &Basic, x: &
     a2(&total, &m2(&d2(&m2(&int(2), &rest)?, &r)?, &atan(&argument)?)?)
 }
 
+/// `Integral((B*x + C)/D**k, x)` for a quadratic `D` and `k >= 2` by the
+/// reduction of Gradshteyn–Ryzhik 2.171: with `D = a*x**2 + b*x + c` and
+/// `delta = 4*a*c - b**2`
+///
+/// `∫ dx/D**k = (2*a*x + b)/((k - 1)*delta*D**(k - 1)) + 2*a*(2*k - 3)/((k -
+/// 1)*delta) ∫ dx/D**(k - 1)`.
+///
+/// `None` when the antiderivative is not rational and `logarithms` is
+/// false. (The bug: the wall `a = b` of `1/((x**2 - a*x + 1)*(x**2 - b*x +
+/// 1))` over the line had its value or not with the time which was left.)
+/// (`_quadratic_power`)
+fn quadratic_power(numerator: &Basic, big_d: &Basic, k: i64, x: &Basic, logarithms: bool, sample: Sample) -> OptR {
+    let (Some(d), Some(p)) = (poly(big_d, x)?, poly(numerator, x)?) else {
+        return Ok(None);
+    };
+    if p.degree(0)? > 1 {
+        return Ok(None);
+    }
+    let (a, b, c) = (d.nth(&[2])?, d.nth(&[1])?, d.nth(&[0])?);
+    let (big_b, big_c) = (p.nth(&[1])?, p.nth(&[0])?);
+    let two_a: Basic = m2(&int(2), &a)?;
+    let mut total: Basic = m2(&d2(&ng(&big_b)?, &m2(&two_a, &int(k - 1))?)?, &pw(big_d, &int(1 - k))?)?;
+    let mut factor: Basic = cancel(&s2(&big_c, &d2(&m2(&big_b, &b)?, &two_a)?)?)?;
+    if is_zero(&factor) {
+        return Ok(Some(total));
+    }
+    let delta: Basic = cancel(&s2(&m2(&m2(&int(4), &a)?, &c)?, &pw(&b, &int(2))?)?)?;
+    if !logarithms || is_zero(&delta) {
+        return Ok(None);
+    }
+    let slope: Basic = a2(&m2(&two_a, x)?, &b)?;
+    for j in (2..=k).rev() {
+        let below: Basic = m2(&int(j - 1), &delta)?;
+        let piece: Basic = d2(&m2(&factor, &slope)?, &m2(&below, &pw(big_d, &int(j - 1))?)?)?;
+        total = a2(&total, &piece)?;
+        factor = d2(&m2(&m2(&m2(&factor, &int(2))?, &a)?, &int(2 * j - 3))?, &below)?;
+    }
+    Ok(Some(a2(
+        &total,
+        &quadratic(&Basic::zero(), &factor, &a, &b, &c, x, sample)?,
+    )?))
+}
+
 /// The roots of `a*x**n + c`: `(-c/a)**(1/n)` times the roots of unity,
 /// the positive root first when `-c/a` is positive, and on the rays of
 /// the odd multiples of `pi/n` when it is negative (`_binomial_roots`).
@@ -381,7 +431,7 @@ fn logarithmic(numerator: &Basic, big_d: &Basic, x: &Basic, sample: Sample) -> O
 
 /// An antiderivative of the rational function `f` of `x` whose denominator
 /// has, over the field of its coefficients, factors which are linear,
-/// quadratic or binomials `A*x**n + C`, the parameters in the coefficients
+/// quadratic (with any multiplicity) or binomials `A*x**n + C`, the parameters in the coefficients
 /// kept; `None` for another denominator, or when `logarithms` is false and
 /// the antiderivative is not rational. The forms follow the signs known
 /// from the assumptions of the symbols, or read at the `sample`
@@ -405,6 +455,7 @@ pub fn rational_antiderivative(f: &Basic, x: &Basic, logarithms: bool, sample: S
             }
         } else {
             match poly(&big_d, x)? {
+                Some(d) if d.degree(0)? == 2 => quadratic_power(&numerator, &big_d, k, x, logarithms, sample)?,
                 Some(d) if d.degree(0)? == 1 && !numerator.has(x) => {
                     let lead: Basic = d.nth(&[1])?;
                     let denominator: Basic = m2(&int(1 - k), &lead)?;
@@ -798,6 +849,232 @@ fn growth(r: &Basic, x: &Basic) -> PolyResult<Option<(Basic, i64)>> {
     Ok(Some((d2(&p.0, &q.0)?, p.1 - q.1)))
 }
 
+/// The coefficients (not zero) of the polynomial `P` in `x`, of an even
+/// degree, for `e = P**(n/2)` with an odd `n`, beside that `n`
+/// (`_half_power`).
+struct HalfPower {
+    under: Vec<(i64, Basic)>,
+    degree: i64,
+    odd: i64,
+}
+
+impl HalfPower {
+    fn coefficient(&self, n: i64) -> Basic {
+        self.under
+            .iter()
+            .find(|(k, _)| *k == n)
+            .map_or_else(Basic::zero, |(_, c)| c.clone())
+    }
+}
+
+/// `e` as a [`HalfPower`] (`_half_power`).
+fn half_power(e: &Basic, x: &Basic) -> PolyResult<Option<HalfPower>> {
+    if !e.is_pow() {
+        return Ok(None);
+    }
+    let exponent: &Basic = &e.args()[1];
+    let odd: Option<i64> = exponent
+        .as_rational()
+        .filter(|r| exponent.is_rational_class() && crate::numbers::denom(r) == Int::from(2))
+        .and_then(|r| i64::try_from(crate::numbers::numer(r)).ok());
+    let Some(odd) = odd else {
+        return Ok(None);
+    };
+    let Some(found) = coefficients(&e.args()[0], x)? else {
+        return Ok(None);
+    };
+    let under: Vec<(i64, Basic)> = found.into_iter().filter(|(_, c)| !is_zero(c)).collect();
+    let Some(degree) = under.iter().map(|(n, _)| *n).max() else {
+        return Ok(None);
+    };
+    if degree % 2 != 0 {
+        return Ok(None);
+    }
+    Ok(Some(HalfPower { under, degree, odd }))
+}
+
+/// Whether `e` is built from `x` by sums, products, integer powers and
+/// half-integer powers of polynomials of even degrees (`_is_algebraic`).
+fn is_algebraic(e: &Basic, x: &Basic) -> PolyResult<bool> {
+    if !e.has(x) || e == x {
+        return Ok(true);
+    }
+    if e.is_add() || e.is_mul() {
+        for arg in e.args() {
+            if !is_algebraic(arg, x)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if e.is_pow() {
+        if e.args()[1].is_integer_value() {
+            return is_algebraic(&e.args()[0], x);
+        }
+        return Ok(half_power(e, x)?.is_some());
+    }
+    Ok(false)
+}
+
+/// `(n, [c0, c1, ...])` for `e = c0*x**n + c1*x**(n - 1) + ...` at `oo`, to
+/// `SERIES` terms (`c0` may be zero): polynomials, their positive
+/// half-integer powers, and sums, products and positive integer powers of
+/// these; `None` for another expression (`_series_at_infinity`).
+fn series_at_infinity(e: &Basic, x: &Basic) -> PolyResult<Option<(i64, Vec<Basic>)>> {
+    if let Some(polynomial) = coefficients(e, x)? {
+        let n: i64 = polynomial.iter().map(|(k, _)| *k).max().unwrap_or(0);
+        let terms: Vec<Basic> = (0..SERIES as i64)
+            .map(|k| {
+                polynomial
+                    .iter()
+                    .find(|(m, _)| *m == n - k)
+                    .map_or_else(Basic::zero, |(_, c)| c.clone())
+            })
+            .collect();
+        return Ok(Some((n, terms)));
+    }
+    if e.is_add() {
+        let mut known: Vec<(i64, Vec<Basic>)> = Vec::new();
+        for arg in e.args() {
+            let Some(part) = series_at_infinity(arg, x)? else {
+                return Ok(None);
+            };
+            known.push(part);
+        }
+        let n: i64 = known.iter().map(|(m, _)| *m).max().unwrap_or(0);
+        let mut total: Vec<Basic> = vec![Basic::zero(); SERIES];
+        for (m, terms) in &known {
+            let shift: usize = usize::try_from(n - m).unwrap_or(SERIES);
+            for k in shift..SERIES {
+                total[k] = a2(&total[k], &terms[k - shift])?;
+            }
+        }
+        return Ok(Some((n, total.iter().map(expand).collect::<PolyResult<_>>()?)));
+    }
+    if let Some(power) = half_power(e, x)?.filter(|power| power.odd > 0) {
+        // P = c*x**d*(1 + u): the powers of 1 + u by the recurrence of the binomial series
+        let d: i64 = power.degree;
+        let c: Basic = power.coefficient(d);
+        let exponent: &Basic = &e.args()[1];
+        let u: Vec<Basic> = (0..SERIES as i64)
+            .map(|k| d2(&power.coefficient(d - k), &c))
+            .collect::<PolyResult<_>>()?;
+        let mut powers: Vec<Basic> = vec![Basic::one()];
+        for k in 1..SERIES {
+            let mut term: Basic = Basic::zero();
+            for j in 1..=k {
+                let weight: Basic = s2(&m2(exponent, &int(j as i64))?, &int((k - j) as i64))?;
+                term = a2(&term, &m2(&m2(&weight, &u[j])?, &powers[k - j])?)?;
+            }
+            powers.push(expand(&d2(&term, &int(k as i64))?)?);
+        }
+        let lead: Basic = pw(&c, exponent)?;
+        let terms: Vec<Basic> = powers.iter().map(|p| m2(&lead, p)).collect::<PolyResult<_>>()?;
+        return Ok(Some((d / 2 * power.odd, terms)));
+    }
+    let mut factors: Vec<Basic> = Vec::new();
+    if e.is_mul() {
+        factors = e.args().to_vec();
+    } else if e.is_pow() {
+        if let Some(n) = small_int(&e.args()[1]).filter(|n| 0 < *n && *n <= MAX_SERIES_POWER) {
+            factors = vec![e.args()[0].clone(); n as usize];
+        }
+    }
+    if factors.is_empty() {
+        return Ok(None);
+    }
+    let mut degree: i64 = 0;
+    let mut product: Vec<Basic> = vec![Basic::zero(); SERIES];
+    product[0] = Basic::one();
+    for factor in &factors {
+        let Some((n, terms)) = series_at_infinity(factor, x)? else {
+            return Ok(None);
+        };
+        degree += n;
+        let mut next: Vec<Basic> = Vec::new();
+        for k in 0..SERIES {
+            let parts: Vec<Basic> = (0..=k)
+                .map(|j| m2(&product[j], &terms[k - j]))
+                .collect::<PolyResult<_>>()?;
+            next.push(expand(&add(&parts)?)?);
+        }
+        product = next;
+    }
+    Ok(Some((degree, product)))
+}
+
+/// `(c, n)` for an expression `e ~ c*x**n` at `oo` with square roots of
+/// polynomials of even degrees ([`is_algebraic`]), the root of `c*x**(2*m) +
+/// ...` being `sqrt(c)*x**m*(1 + ...)`: the products and the powers of the
+/// leading terms, and the expansions of the terms of a sum whose leading
+/// terms cancel (`x - sqrt(x**2 + a*x)`) (`_algebraic_growth`).
+fn algebraic_growth(e: &Basic, x: &Basic, sample: Sample) -> PolyResult<Option<(Basic, i64)>> {
+    if !e.has(x) {
+        return Ok(if is_zero(e) { None } else { Some((e.clone(), 0)) });
+    }
+    if e == x {
+        return Ok(Some((Basic::one(), 1)));
+    }
+    if e.is_mul() {
+        let mut c: Basic = Basic::one();
+        let mut n: i64 = 0;
+        for arg in e.args() {
+            let Some(part) = algebraic_growth(arg, x, sample)? else {
+                return Ok(None);
+            };
+            c = m2(&c, &part.0)?;
+            n += part.1;
+        }
+        return Ok(Some((c, n)));
+    }
+    if e.is_pow() {
+        if e.args()[1].is_integer_value() {
+            let Some(exponent) = small_int(&e.args()[1]) else {
+                return Ok(None);
+            };
+            return Ok(match algebraic_growth(&e.args()[0], x, sample)? {
+                None => None,
+                Some(base) => Some((pw(&base.0, &e.args()[1])?, base.1 * exponent)),
+            });
+        }
+        return Ok(match half_power(e, x)? {
+            None => None,
+            Some(power) => Some((
+                pw(&power.coefficient(power.degree), &e.args()[1])?,
+                power.degree / 2 * power.odd,
+            )),
+        });
+    }
+    if !e.is_add() {
+        return Ok(None);
+    }
+    let mut known: Vec<(Basic, i64)> = Vec::new();
+    for arg in e.args() {
+        if let Some(part) = algebraic_growth(arg, x, sample)? {
+            known.push(part);
+        }
+    }
+    if known.len() == e.args().len() {
+        let n: i64 = known.iter().map(|(_, m)| *m).max().unwrap_or(0);
+        let top: Vec<Basic> = known.iter().filter(|(_, m)| *m == n).map(|(b, _)| b.clone()).collect();
+        let c: Basic = add(&top)?;
+        if vanishes(&c, sample)? == Some(false) {
+            return Ok(Some((c, n)));
+        }
+    }
+    let Some((degree, terms)) = series_at_infinity(e, x)? else {
+        return Ok(None);
+    };
+    for (k, c) in terms.into_iter().enumerate() {
+        match vanishes(&c, sample)? {
+            None => return Ok(None),
+            Some(false) => return Ok(Some((c, degree - k as i64))),
+            Some(true) => {}
+        }
+    }
+    Ok(None)
+}
+
 /// The sign of `z` when it is known, or is once its square roots are taken
 /// positive (their generic values); `None` otherwise (`_generic_sign`).
 fn generic_sign(z: &Basic, sample: Sample) -> PolyResult<Option<i32>> {
@@ -855,6 +1132,40 @@ fn log_power(p: &LogPolynomial, n: i64) -> PolyResult<LogPolynomial> {
     Ok(power)
 }
 
+/// What `log(leading)` lacks to be the constant of `log(u)` at `oo`:
+/// `-2*I*pi` when the leading coefficient of the polynomial `u` is negative
+/// and `u` comes to the cut from below, by the sign of the imaginary part of
+/// its next coefficient which is not real (`log(-x - I)`), and zero
+/// otherwise; `None` when that is not decided. (The bug: the antiderivative
+/// of `1/(x**2 - b*x + 1)**2` with the logarithms at its complex roots had
+/// the same limits at `-oo` and `oo`, and the integral over the line no
+/// value.) (`_turn_at_the_cut`)
+fn turn_at_the_cut(u: &Basic, lead: &Basic, x: &Basic, sample: Sample) -> OptR {
+    if sign(lead, sample)? != Some(-1) {
+        return Ok(Some(Basic::zero()));
+    }
+    let Some(mut found) = coefficients(u, x)? else {
+        return Ok(None);
+    };
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    for (_, c) in &found {
+        if c == lead || is(c, Predicate::real) == Some(true) {
+            continue;
+        }
+        let Some((re, im)) = sampled_number(c, sample.unwrap_or(&[]))? else {
+            return Ok(None);
+        };
+        if size(&im) > tiny() * (Rat::ONE + size(&re).max(size(&im))) {
+            return Ok(Some(if im > Rat::ZERO {
+                Basic::zero()
+            } else {
+                m2(&m2(&int(-2), &Basic::imaginary_unit())?, &Basic::pi())?
+            }));
+        }
+    }
+    Ok(Some(Basic::zero()))
+}
+
 /// The expansion at `oo` of a logarithm of a polynomial (or of its absolute
 /// value), of a dilogarithm or a trilogarithm of a polynomial, of an
 /// arctangent of a polynomial of degree one, or of a positive integer power
@@ -873,12 +1184,24 @@ fn expansion_at_infinity(factor: &Basic, x: &Basic, sample: Sample) -> PolyResul
         let argument: &Basic = &factor.args()[0];
         let absolute: bool = is_fn(argument, Function::Abs);
         let inner: &Basic = if absolute { &argument.args()[0] } else { argument };
-        let top = match leading(inner, x)? {
-            Some(top) if top.1 >= 1 => top,
-            _ => return Ok(None),
+        let mut top: Option<(Basic, i64)> = leading(inner, x)?;
+        if top.is_none() && is_algebraic(inner, x)? {
+            top = algebraic_growth(inner, x, sample)?;
+            if let Some(top) = top.as_ref().filter(|top| top.1 < 1) {
+                let inside: Basic = if absolute { abs_(&top.0)? } else { top.0.clone() };
+                return Ok(Some(BTreeMap::from([(1, int(top.1)), (0, log(&inside)?)])));
+            }
+        }
+        let Some(top) = top.filter(|top| top.1 >= 1) else {
+            return Ok(None);
         };
-        let inside: Basic = if absolute { abs_(&top.0)? } else { top.0.clone() };
-        return Ok(Some(BTreeMap::from([(1, int(top.1)), (0, log(&inside)?)])));
+        if absolute {
+            return Ok(Some(BTreeMap::from([(1, int(top.1)), (0, log(&abs_(&top.0)?)?)])));
+        }
+        let Some(turn) = turn_at_the_cut(inner, &top.0, x, sample)? else {
+            return Ok(None);
+        };
+        return Ok(Some(BTreeMap::from([(1, int(top.1)), (0, a2(&log(&top.0)?, &turn)?)])));
     }
     if is_fn(factor, Function::PolyLog) {
         let (order, argument) = (&factor.args()[0], &factor.args()[1]);
@@ -914,9 +1237,17 @@ fn expansion_at_infinity(factor: &Basic, x: &Basic, sample: Sample) -> PolyResul
         return Ok(Some(inverted));
     }
     if is_fn(factor, Function::Atan) {
-        let top = match leading(&factor.args()[0], x)? {
-            Some(top) if top.1 == 1 => top,
-            _ => return Ok(None),
+        let argument: &Basic = &factor.args()[0];
+        let mut top: Option<(Basic, i64)> = leading(argument, x)?;
+        if top.is_none() && is_algebraic(argument, x)? {
+            top = algebraic_growth(argument, x, sample)?;
+            if let Some(top) = top.as_ref().filter(|top| top.1 < 1) {
+                let constant: Basic = if top.1 == 0 { atan(&top.0)? } else { Basic::zero() };
+                return Ok(Some(BTreeMap::from([(0, constant)])));
+            }
+        }
+        let Some(top) = top.filter(|top| top.1 == 1) else {
+            return Ok(None);
         };
         let z: &Basic = &top.0;
         let direction: Basic = match generic_sign(z, sample)? {
@@ -932,7 +1263,9 @@ fn expansion_at_infinity(factor: &Basic, x: &Basic, sample: Sample) -> PolyResul
 /// The limit at `oo` of a sum of rational functions of `x` times logarithms
 /// of polynomials (or of their absolute values), dilogarithms and
 /// trilogarithms of polynomials and arctangents of polynomials of degree
-/// one, with parameters in the coefficients: `log(D) = n*log(x) + log(A) +
+/// one, the rational functions and the arguments of the logarithms and
+/// arctangents also with square roots of polynomials of even degrees, with
+/// parameters in the coefficients: `log(D) = n*log(x) + log(A) +
 /// o(1)` for `D` of degree `n` and leading coefficient `A`, the
 /// polylogarithms by their inversion formulas (`polylog(2, u) = -pi**2/6 -
 /// log(-u)**2/2 - polylog(2, 1/u)`), the coefficients of the powers of
@@ -940,7 +1273,41 @@ fn expansion_at_infinity(factor: &Basic, x: &Basic, sample: Sample) -> PolyResul
 /// is not finite or `F` is of another shape (`limit_at_infinity`).
 pub fn limit_at_infinity(big_f: &Basic, x: &Basic, sample: Sample) -> OptR {
     let mut total: LogPolynomial = BTreeMap::new();
+    let mut algebraic: Basic = Basic::zero();
+    let mut others: Vec<Basic> = Vec::new();
     for outer in add_args(big_f) {
+        if outer.has(x) && !is_rational_function(&outer, x) && is_algebraic(&outer, x)? {
+            algebraic = a2(&algebraic, &outer)?;
+        } else {
+            others.push(outer);
+        }
+    }
+    if !is_zero(&algebraic) {
+        // (one sum with the rational terms: t - sqrt(t**2 + a))
+        let (rational_terms, left): (Vec<Basic>, Vec<Basic>) =
+            others.into_iter().partition(|term| is_rational_function(term, x));
+        algebraic = a2(&algebraic, &add(&rational_terms)?)?;
+        others = left;
+        if let Some((c, n)) = algebraic_growth(&algebraic, x, sample)? {
+            if n > 0 {
+                return Ok(None);
+            }
+            if n == 0 {
+                total.insert(0, c);
+            }
+        } else {
+            // (bounded terms whose constants cancel)
+            for term in add_args(&algebraic) {
+                let Some((c, n)) = algebraic_growth(&term, x, sample)?.filter(|part| part.1 <= 0) else {
+                    return Ok(None);
+                };
+                if n == 0 {
+                    log_add(&mut total, 0, &c)?;
+                }
+            }
+        }
+    }
+    for outer in others {
         for term in distributed(&outer, x)? {
             if !term.has(x) {
                 log_add(&mut total, 0, &term)?;
@@ -949,7 +1316,7 @@ pub fn limit_at_infinity(big_f: &Basic, x: &Basic, sample: Sample) -> OptR {
             let mut r: Basic = Basic::one();
             let mut expansion: LogPolynomial = BTreeMap::from([(0, Basic::one())]);
             for factor in mul_args(&term) {
-                if !factor.has(x) || is_rational_function(&factor, x) {
+                if !factor.has(x) || is_rational_function(&factor, x) || is_algebraic(&factor, x)? {
                     r = m2(&r, &factor)?;
                     continue;
                 }
@@ -958,7 +1325,12 @@ pub fn limit_at_infinity(big_f: &Basic, x: &Basic, sample: Sample) -> OptR {
                 };
                 expansion = log_product(&expansion, &expanded)?;
             }
-            let Some((c, n)) = growth(&r, x)? else {
+            let grown: Option<(Basic, i64)> = if is_rational_function(&r, x) {
+                growth(&r, x)?
+            } else {
+                algebraic_growth(&r, x, sample)?
+            };
+            let Some((c, n)) = grown else {
                 return Ok(None);
             };
             if n > 0 {

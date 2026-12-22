@@ -2,7 +2,7 @@
 //! parameter cut where an integral changes its nature.
 //!
 //! `Integral(f, (x, a, b))` with one real parameter `p` in an integrand
-//! built from polynomials by rational powers and logarithms, over a range
+//! built from polynomials by rational powers, logarithms and exponentials, over a range
 //! with numeric ends, is one analytic function of `p` on each interval in
 //! which the singularities of `f` keep their position against the range.
 //! The singularities are zeros in `x` of polynomials `P(x, p)`, and their
@@ -123,9 +123,23 @@ pub struct ParameterLine {
 /// rational powers and logarithms: those whose zeros can be singularities
 /// of `f` (the bases of the powers which are not positive integers, the
 /// arguments of the logarithms) and the others; `None` when `f` is built
-/// otherwise (`singular_polynomials`).
-pub fn singular_polynomials(f: &Basic, x: &Basic) -> Option<(Vec<Basic>, Vec<Basic>)> {
-    fn walk(e: &Basic, x: &Basic, critical: bool, singular: &mut Vec<Basic>, regular: &mut Vec<Basic>) -> bool {
+/// otherwise. With a list `exponents` the exponentials of polynomials
+/// outside the denominators, the roots and the logarithms are taken too,
+/// they have no singularity, and their arguments are added to the list
+/// (`singular_polynomials`).
+pub fn singular_polynomials(
+    f: &Basic,
+    x: &Basic,
+    mut exponents: Option<&mut Vec<Basic>>,
+) -> Option<(Vec<Basic>, Vec<Basic>)> {
+    fn walk(
+        e: &Basic,
+        x: &Basic,
+        critical: bool,
+        singular: &mut Vec<Basic>,
+        regular: &mut Vec<Basic>,
+        exponents: &mut Option<&mut Vec<Basic>>,
+    ) -> bool {
         if !e.has(x) {
             return true;
         }
@@ -142,22 +156,47 @@ pub fn singular_polynomials(f: &Basic, x: &Basic) -> Option<(Vec<Basic>, Vec<Bas
             return true;
         }
         match e.head() {
-            Head::Add | Head::Mul => e.args().iter().all(|part| walk(part, x, critical, singular, regular)),
+            Head::Add | Head::Mul => e
+                .args()
+                .iter()
+                .all(|part| walk(part, x, critical, singular, regular, exponents)),
             Head::Pow => {
                 let exponent: &Basic = &e.args()[1];
                 let Some(value) = exponent.as_rational().filter(|_| exponent.is_number_node()) else {
                     return false;
                 };
                 let positive_integer: bool = denom(value) == Int::ONE && numer(value) > Int::ZERO;
-                walk(&e.args()[0], x, critical || !positive_integer, singular, regular)
+                walk(
+                    &e.args()[0],
+                    x,
+                    critical || !positive_integer,
+                    singular,
+                    regular,
+                    exponents,
+                )
             }
-            _ if e.is_function(Function::Log) => walk(&e.args()[0], x, true, singular, regular),
+            _ if e.is_function(Function::Log) => walk(&e.args()[0], x, true, singular, regular, exponents),
+            _ if e.is_function(Function::Exp) && !critical => {
+                let Some(list) = exponents.as_deref_mut() else {
+                    return false;
+                };
+                let argument: &Basic = &e.args()[0];
+                let polynomial: bool = crate::core::expr::polynomial_like(
+                    argument,
+                    std::slice::from_ref(x),
+                    crate::core::expr::PolynomialKind::Polynomial,
+                ) == Some(true);
+                if polynomial && !list.contains(argument) {
+                    list.push(argument.clone());
+                }
+                polynomial
+            }
             _ => false,
         }
     }
     let mut singular: Vec<Basic> = Vec::new();
     let mut regular: Vec<Basic> = Vec::new();
-    if !walk(f, x, false, &mut singular, &mut regular) {
+    if !walk(f, x, false, &mut singular, &mut regular, &mut exponents) {
         return None;
     }
     let others: Vec<Basic> = regular.into_iter().filter(|u| !singular.contains(u)).collect();
@@ -196,7 +235,7 @@ pub fn removable_polynomials(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
     let parts: Option<(Vec<Basic>, Vec<Basic>)> = if arguments.is_empty() {
         None
     } else {
-        singular_polynomials(f, x)
+        singular_polynomials(f, x, None)
     };
     let Some(parts) = parts else {
         return Ok(Vec::new());
@@ -323,7 +362,8 @@ fn cut_polynomials(
     b: &Basic,
     p: &Basic,
 ) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
-    let Some((singular, regular)) = singular_polynomials(f, x) else {
+    let mut exponents: Vec<Basic> = Vec::new();
+    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents)) else {
         return Ok(None);
     };
     let unbounded: bool = infinite(a) || infinite(b);
@@ -344,6 +384,15 @@ fn cut_polynomials(
     }
     let others: Vec<Basic> = others.into_iter().filter(|f| !critical.contains(f)).collect();
     let mut cuts: Vec<Basic> = Vec::new();
+    for exponent in &exponents {
+        // where the leading coefficient of the exponent changes its sign an exponential decays on one side and
+        // grows on the other, and on a finite range an error function is a real one on one side and an imaginary
+        // one on the other
+        let Some(lead) = soft(Poly::new(exponent, std::slice::from_ref(x)).and_then(|poly| poly.LC()))? else {
+            return Ok(None);
+        };
+        cuts.push(lead);
+    }
     let mut in_x: Vec<(Basic, Poly)> = Vec::new();
     for e in critical.iter().chain(others.iter()) {
         let is_critical: bool = critical.contains(e);

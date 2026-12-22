@@ -208,8 +208,10 @@ fn besseli_jn(e: &Basic, _args: &[Basic], h: &RewriteHints) -> O {
 
 // -- the spherical Bessel functions
 
+/// `jn(n, z)/besselj(n + 1/2, z)` (`_spherical_factor` of `bessel.py`): not
+/// SymPy's `sqrt(pi/(2*z))`, which has the other sign on the negative axis.
 fn half_pi_over(z: &Basic) -> R {
-    sqrt(&div(&pi(), &mul(&[int(2), z.clone()])?)?)
+    div(&sqrt(&div(&pi(), &int(2))?)?, &sqrt(z)?)
 }
 
 fn jn_besselj(_e: &Basic, args: &[Basic], _h: &RewriteHints) -> O {

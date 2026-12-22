@@ -178,16 +178,31 @@ impl ParameterSpace {
     }
 
     /// The index of the factor which vanishes on the wall `p = g` of
-    /// [`Self::linear_walls`] (`wall_position`).
+    /// [`Self::linear_walls`] or [`Self::rational_wall`] (`wall_position`).
     pub fn wall_position(&self, wall: &(Basic, Basic)) -> PolyResult<Option<usize>> {
         let (p, g) = wall;
         for (position, factor) in self.factors.iter().enumerate() {
             if !factor.has(p) {
                 continue;
             }
-            if let Some(value) = linear_solution(factor, p)? {
+            if let Some(value) = rational_solution(factor, p)? {
                 if value == *g {
                     return Ok(Some(position));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// The wall of the factor at `position` as `(p, g)` with a parameter `p`
+    /// in which the factor is of degree one, `g` a rational function of the
+    /// others; `None` when there is none (`rational_wall`).
+    pub fn rational_wall(&self, position: usize) -> PolyResult<Option<(Basic, Basic)>> {
+        let factor: &Basic = &self.factors[position];
+        for p in &self.parameters {
+            if factor.has(p) {
+                if let Some(value) = rational_solution(factor, p)? {
+                    return Ok(Some((p.clone(), value)));
                 }
             }
         }
@@ -223,6 +238,16 @@ fn linear_solution(factor: &Basic, p: &Basic) -> PolyResult<Option<Basic>> {
     if !is_rational_number(&lead) {
         return Ok(None);
     }
+    rational_solution(factor, p)
+}
+
+/// `-c0/c1` when the factor is `c1*p + c0`.
+fn rational_solution(factor: &Basic, p: &Basic) -> PolyResult<Option<Basic>> {
+    let poly: Poly = Poly::new(factor, std::slice::from_ref(p))?;
+    if poly.degree(0)? != 1 {
+        return Ok(None);
+    }
+    let lead: Basic = poly.nth(&[1])?;
     let constant: Basic = poly.nth(&[0])?;
     Ok(Some(crate::core::mul::mul(&[
         crate::core::mul::neg(&constant)?,
@@ -322,7 +347,8 @@ fn cut_polynomials(
     parameters: &[Basic],
     refine: bool,
 ) -> PolyResult<Option<(Vec<Basic>, Vec<Basic>)>> {
-    let Some((singular, regular)) = singular_polynomials(f, x) else {
+    let mut exponents: Vec<Basic> = Vec::new();
+    let Some((singular, regular)) = singular_polynomials(f, x, Some(&mut exponents)) else {
         return Ok(None);
     };
     let mut gens: Vec<Basic> = vec![x.clone()];
@@ -345,6 +371,14 @@ fn cut_polynomials(
     }
     let others: Vec<Basic> = others.into_iter().filter(|e| !critical.contains(e)).collect();
     let mut cuts: Vec<Basic> = Vec::new();
+    for e in &exponents {
+        // (an exponential of a polynomial: where its leading coefficient vanishes the convergence and the form of
+        // the value change)
+        let Some(lead) = soft(Poly::new(e, std::slice::from_ref(x)).and_then(|poly| poly.LC()))? else {
+            return Ok(None);
+        };
+        cuts.push(lead);
+    }
     let mut in_x: Vec<Poly> = Vec::new();
     for e in critical.iter().chain(others.iter()) {
         let is_critical: bool = critical.contains(e);

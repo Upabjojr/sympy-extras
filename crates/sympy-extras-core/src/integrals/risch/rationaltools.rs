@@ -4,15 +4,19 @@
 //! (Horowitz–Ostrogradsky) and the logarithmic part of Lazard, Rioboo and
 //! Trager, with Rioboo's conversion of the complex logarithms to real
 //! arctangents. The coefficients are rational (`QQ`) or expressions of the
-//! core (`EX`, or `EXR` when they have square roots of numbers); the
-//! algorithms are generic over the domain.
+//! core (`EX`, or `EXR` when they have square roots of numbers); rational
+//! functions of parameters have the arithmetic of the field `QQ(a, ...)`
+//! and the forms of `EX` ([`ParameterField`]). The algorithms are generic
+//! over the domain.
 //!
 //! References: M. Bronstein, Symbolic Integration I, 2nd ed., Springer
 //! 2005, pp. 35-70.
 
 #![allow(clippy::type_complexity, clippy::needless_range_loop, clippy::mutable_key_type)]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head};
@@ -23,9 +27,12 @@ use crate::numbers::*;
 use crate::polys::densearith::{dup_add, dup_div, dup_exquo, dup_mul, dup_neg, dup_rem, dup_sub};
 use crate::polys::densebasic::{dup_LC, dup_degree, dup_strip};
 use crate::polys::densetools::{dup_clear_denoms, dup_diff, dup_integrate, dup_monic};
-use crate::polys::domains::expressiondomain::{ExpressionDomain, EX, EXR};
-use crate::polys::domains::{Domain, PolynomialRing, QQ, ZZ};
+use crate::polys::domains::expressiondomain::{ex_normal, ExpressionDomain, EX, EXR};
+use crate::polys::domains::sparsefractionfield::{SparseFracElement, SparseFractionField};
+use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
+use crate::polys::domains::{Domain, PolynomialRing, RationalField, QQ, ZZ};
 use crate::polys::euclidtools::{dup_gcd, dup_gcdex, dup_inner_subresultants, dup_invert};
+use crate::polys::rings::Terms;
 use crate::polys::rootoftools::{expr_of_coefficients, has_radical_number, polynomial_coefficients, root_sum};
 use crate::polys::sqfreetools::dup_sqf_list;
 
@@ -55,6 +62,222 @@ fn qq(cs: &[Basic]) -> PolyResult<Vec<Rat>> {
 
 fn ex(cs: &[Basic], k: &ExpressionDomain) -> Vec<Basic> {
     dup_strip(cs, k)
+}
+
+/// An element of [`ParameterField`].
+type Fraction = SparseFracElement<RationalField>;
+
+/// The numerators and the denominators of the elements which were written,
+/// with their expressions.
+type Written = HashMap<(Terms<Rat>, Terms<Rat>), Basic>;
+
+/// `QQ(a, ...)` with the expressions of `EX`: the arithmetic on the sparse
+/// polynomials (each operation of `EX` cancels expressions, a hundred times
+/// slower), the elements written in the normal form which `EX` gives them
+/// (`_ParameterField`).
+#[derive(Clone, Debug, PartialEq)]
+struct ParameterField {
+    field: SparseFractionField<RationalField>,
+    parameters: Vec<Basic>,
+    written: Rc<RefCell<Written>>,
+}
+
+impl ParameterField {
+    fn new(parameters: Vec<Basic>) -> ParameterField {
+        let names: Vec<String> = (0..parameters.len()).map(|i| format!("y{}", i)).collect();
+        ParameterField {
+            field: SparseFractionField::new(SparsePolynomialRing::sympy(QQ, names)),
+            parameters,
+            written: Rc::new(RefCell::new(HashMap::new())),
+        }
+    }
+
+    fn polynomial_expr(&self, terms: &Terms<Rat>) -> R {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (m, c) in terms {
+            let mut factors: Vec<Basic> = vec![Basic::from_rational(c.clone())];
+            for (y, k) in self.parameters.iter().zip(m) {
+                if *k > 0 {
+                    factors.push(crate::core::power::pow(y, &Basic::int(i64::from(*k)))?);
+                }
+            }
+            parts.push(mul(&factors)?);
+        }
+        add(&parts)
+    }
+
+    fn polynomial(&self, coefficients: &[Basic]) -> PolyResult<Vec<Fraction>> {
+        let found: Vec<Fraction> = coefficients
+            .iter()
+            .map(|c| self.from_expr(c))
+            .collect::<PolyResult<_>>()?;
+        Ok(dup_strip(&found, self))
+    }
+}
+
+impl Domain for ParameterField {
+    type Elem = Fraction;
+
+    fn to_expr(&self, a: &Fraction) -> R {
+        let key: (Terms<Rat>, Terms<Rat>) = (a.numer.terms.clone(), a.denom.terms.clone());
+        let known: Option<Basic> = self.written.borrow().get(&key).cloned();
+        if let Some(found) = known {
+            return Ok(found);
+        }
+        let mut found: Basic = self.polynomial_expr(&a.numer.terms)?;
+        if !self.field.ring.is_one(&a.denom) {
+            found = ex_normal(&mul(&[found, inv(&self.polynomial_expr(&a.denom.terms)?)?])?)?;
+        }
+        self.written.borrow_mut().insert(key, found.clone());
+        Ok(found)
+    }
+
+    fn from_expr(&self, e: &Basic) -> PolyResult<Fraction> {
+        if let Some(q) = e.as_rational().filter(|_| e.is_rational_class()) {
+            return Ok(if q.is_zero() {
+                self.field.zero()
+            } else {
+                self.field.from_ring(&self.field.ring.ring.ground(q.clone()))
+            });
+        }
+        if let Some(i) = self.parameters.iter().position(|p| p == e) {
+            return Ok(self.field.gens()[i].clone());
+        }
+        if e.is_pow() && e.args()[1].is_integer_value() {
+            let exponent: Option<i64> = e.args()[1].as_rational().and_then(|v| i64::try_from(&numer(v)).ok());
+            let Some(n) = exponent else {
+                return Err(value_error(format!("the exponent of {} is too large", e)));
+            };
+            return self.field.pow_signed(&self.from_expr(&e.args()[0])?, n);
+        }
+        if !e.is_add() && !e.is_mul() {
+            return Err(value_error(format!("{} is not a rational function", e)));
+        }
+        let mut result: Fraction = if e.is_add() { self.zero() } else { self.one() };
+        for part in e.args() {
+            let value: Fraction = self.from_expr(part)?;
+            result = if e.is_add() {
+                self.add(&result, &value)
+            } else {
+                self.mul(&result, &value)
+            };
+        }
+        Ok(result)
+    }
+
+    fn is_negative(&self, a: &Fraction) -> bool {
+        self.to_expr(a)
+            .is_ok_and(|e| crate::core::printing::could_extract_minus_sign(&e))
+    }
+
+    // -- the arithmetic of the field of fractions
+
+    fn name(&self) -> String {
+        self.field.name()
+    }
+    fn is_field(&self) -> bool {
+        true
+    }
+    fn is_ordered(&self) -> bool {
+        self.field.is_ordered()
+    }
+    fn characteristic(&self) -> Int {
+        self.field.characteristic()
+    }
+    fn zero(&self) -> Fraction {
+        self.field.zero()
+    }
+    fn one(&self) -> Fraction {
+        self.field.one()
+    }
+    fn is_zero(&self, a: &Fraction) -> bool {
+        self.field.is_zero(a)
+    }
+    fn is_one(&self, a: &Fraction) -> bool {
+        self.field.is_one(a)
+    }
+    fn is_unit(&self, a: &Fraction) -> bool {
+        self.field.is_unit(a)
+    }
+    fn add(&self, a: &Fraction, b: &Fraction) -> Fraction {
+        self.field.add(a, b)
+    }
+    fn sub(&self, a: &Fraction, b: &Fraction) -> Fraction {
+        self.field.sub(a, b)
+    }
+    fn neg(&self, a: &Fraction) -> Fraction {
+        self.field.neg(a)
+    }
+    fn mul(&self, a: &Fraction, b: &Fraction) -> Fraction {
+        self.field.mul(a, b)
+    }
+    fn pow(&self, a: &Fraction, n: u64) -> Fraction {
+        self.field.pow(a, n)
+    }
+    fn pow_signed(&self, a: &Fraction, n: i64) -> PolyResult<Fraction> {
+        self.field.pow_signed(a, n)
+    }
+    fn exquo(&self, a: &Fraction, b: &Fraction) -> PolyResult<Fraction> {
+        self.field.exquo(a, b)
+    }
+    fn quo(&self, a: &Fraction, b: &Fraction) -> PolyResult<Fraction> {
+        self.field.quo(a, b)
+    }
+    fn rem(&self, a: &Fraction, b: &Fraction) -> PolyResult<Fraction> {
+        self.field.rem(a, b)
+    }
+    fn invert(&self, a: &Fraction) -> PolyResult<Fraction> {
+        self.field.invert(a)
+    }
+    fn gcd(&self, a: &Fraction, b: &Fraction) -> Fraction {
+        self.field.gcd(a, b)
+    }
+    fn lcm(&self, a: &Fraction, b: &Fraction) -> Fraction {
+        self.field.lcm(a, b)
+    }
+    fn gcdex(&self, a: &Fraction, b: &Fraction) -> PolyResult<(Fraction, Fraction, Fraction)> {
+        self.field.gcdex(a, b)
+    }
+    fn canonical_unit(&self, a: &Fraction) -> Fraction {
+        self.field.canonical_unit(a)
+    }
+    fn size(&self, a: &Fraction) -> u64 {
+        self.field.size(a)
+    }
+    fn from_int(&self, n: i64) -> Fraction {
+        self.field.from_int(n)
+    }
+    fn from_integer(&self, n: &Int) -> Fraction {
+        self.field.from_integer(n)
+    }
+    fn to_str(&self, a: &Fraction) -> String {
+        self.field.to_str(a)
+    }
+}
+
+/// The field of the coefficients when they are rational functions of
+/// symbols with rational coefficients, `None` otherwise
+/// (`_parameter_field`).
+fn parameter_field(coefficients: &[Basic]) -> Option<ParameterField> {
+    let mut symbols: Vec<Basic> = Vec::new();
+    let mut stack: Vec<Basic> = coefficients.to_vec();
+    while let Some(e) = stack.pop() {
+        if e.is_symbol() {
+            if !symbols.contains(&e) {
+                symbols.push(e);
+            }
+        } else if e.is_pow() && e.args()[1].is_integer_value() {
+            stack.push(e.args()[0].clone());
+        } else if e.is_add() || e.is_mul() {
+            stack.extend(e.args().iter().cloned());
+        } else if !e.is_rational_class() {
+            return None;
+        }
+    }
+    if symbols.is_empty() {
+        return None;
+    }
+    Some(ParameterField::new(crate::core::sorting::ordered(symbols)))
 }
 
 fn has_square_root(c: &Basic) -> bool {
@@ -543,6 +766,9 @@ pub fn ratint(f: &Integrand, x: &Basic, symbol: &Basic, real: Option<bool>) -> R
     if is_rational(&all) {
         return ratint_in(&qq(&nc)?, &qq(&dc)?, &QQ, f, x, symbol, real);
     }
+    if let Some(k) = parameter_field(&all) {
+        return ratint_in(&k.polynomial(&nc)?, &k.polynomial(&dc)?, &k, f, x, symbol, real);
+    }
     let e: ExpressionDomain = expression_domain(&all);
     ratint_in(&ex(&nc, &e), &ex(&dc, &e), &e, f, x, symbol, real)
 }
@@ -572,6 +798,8 @@ fn ratint_in<K: Domain>(
     let all: Vec<Basic> = pc.iter().chain(&qc).cloned().collect();
     let (quotient, eps) = if k.name() == "QQ" && is_rational(&all) {
         logarithmic_terms(&qq(&pc)?, &qq(&qc)?, &QQ, f, x, symbol, real)?
+    } else if let Some(k) = parameter_field(&all) {
+        logarithmic_terms(&k.polynomial(&pc)?, &k.polynomial(&qc)?, &k, f, x, symbol, real)?
     } else {
         let e: ExpressionDomain = expression_domain(&all);
         logarithmic_terms(&ex(&pc, &e), &ex(&qc, &e), &e, f, x, symbol, real)?
@@ -644,6 +872,9 @@ pub fn ratint_ratpart(f: &Basic, g: &Basic, x: &Basic) -> PolyResult<(Basic, Bas
     if is_rational(&all) {
         return ratpart_exprs(&qq(&fc)?, &qq(&gc)?, &QQ, x);
     }
+    if let Some(k) = parameter_field(&all) {
+        return ratpart_exprs(&k.polynomial(&fc)?, &k.polynomial(&gc)?, &k, x);
+    }
     let e: ExpressionDomain = expression_domain(&all);
     ratpart_exprs(&ex(&fc, &e), &ex(&gc, &e), &e, x)
 }
@@ -686,6 +917,9 @@ pub fn ratint_logpart(f: &Basic, g: &Basic, x: &Basic, t: Option<&Basic>) -> Pol
     if is_rational(&all) {
         return pairs(&qq(&fc)?, &qq(&gc)?, &QQ, x, &variable);
     }
+    if let Some(k) = parameter_field(&all) {
+        return pairs(&k.polynomial(&fc)?, &k.polynomial(&gc)?, &k, x, &variable);
+    }
     let e: ExpressionDomain = expression_domain(&all);
     pairs(&ex(&fc, &e), &ex(&gc, &e), &e, x, &variable)
 }
@@ -700,6 +934,9 @@ pub fn log_to_atan(f: &Basic, g: &Basic, x: &Basic) -> R {
     let all: Vec<Basic> = fc.iter().chain(&gc).cloned().collect();
     if is_rational(&all) {
         return log_to_atan_in(&qq(&fc)?, &qq(&gc)?, &QQ, x);
+    }
+    if let Some(k) = parameter_field(&all) {
+        return log_to_atan_in(&k.polynomial(&fc)?, &k.polynomial(&gc)?, &k, x);
     }
     log_to_atan_in(&ex(&fc, &EX), &ex(&gc, &EX), &EX, x)
 }
@@ -860,6 +1097,8 @@ pub fn log_to_real(h: &Basic, q: &Basic, x: &Basic, t: &Basic, complex_only: boo
         let all: Vec<Basic> = ac.iter().chain(&bc).cloned().collect();
         let term: Basic = if is_rational(&all) {
             complex_pair(&qq(&ac)?, &qq(&bc)?, &QQ, x, r_u, r_v)?
+        } else if let Some(k) = parameter_field(&all) {
+            complex_pair(&k.polynomial(&ac)?, &k.polynomial(&bc)?, &k, x, r_u, r_v)?
         } else {
             complex_pair(&ex(&ac, &EX), &ex(&bc, &EX), &EX, x, r_u, r_v)?
         };

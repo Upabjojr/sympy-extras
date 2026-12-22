@@ -334,6 +334,39 @@ fn power_exponential_raw(v: &Basic, a: &Basic, n: &Basic, x: &Basic, assumptions
     }
     let negative: Option<bool> = ask(&crate::core::relational::lt(a, &int(0))?, assumptions, None)?;
     let positive: Option<bool> = ask(&crate::core::relational::gt(a, &int(0))?, assumptions, None)?;
+    if *n == int(1) && (negative == Some(true) || positive == Some(true)) {
+        // a half-integer power: in sqrt(x) the Gaussian of the case n = 2
+        if let Some(value) = v.as_rational().filter(|_| v.is_rational_class()) {
+            if crate::numbers::denom(value) == Int::from(2) {
+                if *v == Basic::half() {
+                    // sqrt(pi) * erf(sqrt(-a) * sqrt(x)) / sqrt(-a), with erfi for a positive a
+                    let pi: Basic = Basic::pi();
+                    if negative == Some(true) {
+                        let root: Basic = sqrt(&neg(a)?)?;
+                        return Ok(Some(d2(&m2(&sqrt(&pi)?, &erf(&m2(&root, &sqrt(x)?)?)?)?, &root)?));
+                    }
+                    let root: Basic = sqrt(a)?;
+                    return Ok(Some(d2(&m2(&sqrt(&pi)?, &erfi(&m2(&root, &sqrt(x)?)?)?)?, &root)?));
+                }
+                let step: i64 = if *value > Rat::ZERO { 1 } else { -1 };
+                let Some(next) = power_exponential_raw(&s2(v, &int(step))?, a, n, x, assumptions)? else {
+                    return Ok(None);
+                };
+                let ax: Basic = m2(a, x)?;
+                if step == 1 {
+                    // x**(v - 1) * exp(a * x) / a - (v - 1) * next / a
+                    let v1: Basic = s2(v, &int(1))?;
+                    let first: Basic = d2(&m2(&pw(x, &v1)?, &exp(&ax)?)?, a)?;
+                    let second: Basic = d2(&m2(&v1, &next)?, a)?;
+                    return Ok(Some(s2(&first, &second)?));
+                }
+                // x**v * exp(a * x) / v - a * next / v
+                let first: Basic = d2(&m2(&pw(x, v)?, &exp(&ax)?)?, v)?;
+                let second: Basic = d2(&m2(a, &next)?, v)?;
+                return Ok(Some(s2(&first, &second)?));
+            }
+        }
+    }
     let real_everywhere: bool = integer_of(n).is_some_and(|k| k.rem_euclid(2) == 0)
         || ask(&crate::core::relational::gt(x, &int(0))?, assumptions, None)? == Some(true);
     if *n == int(2) && *v == int(1) {
@@ -711,6 +744,86 @@ pub fn exponential_antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic]) -
         }
     }
     Ok(None)
+}
+
+/// The largest odd power of the square root in [`half_power_exponential`]
+/// (`_MAX_HALF_POWER`).
+const MAX_HALF_POWER: i64 = 9;
+
+/// `Integral(c*exp(k*x + d)*(l*x + e)**(p/2), x)` with an odd `p` and `e !=
+/// 0`, by the error function: with `w = sqrt(l*x + e)` and `q = k/l`
+///
+/// `∫ e**(k*x)/w dx = sqrt(pi)/(l*sqrt(-q)) * e**(-q*e) * erf(sqrt(-q)*w)`
+///
+/// for every complex `q != 0`, whichever the square root of `-q` (the error
+/// function is odd; with `erfi` for a positive `q`), and the other powers by
+/// parts. `None` for another integrand. An identity in the parameters,
+/// which needs no check (the bug: the check of the hypergeometric form of
+/// `exp(-b**2*x)/sqrt(x + a)` took as long as the time it was given, and the
+/// integral over `(0, 2)` had its value or not from a run to the next)
+/// (`half_power_exponential`).
+pub fn half_power_exponential(f: &Basic, x: &Basic) -> OptR {
+    let (constant, rest) = as_independent(f, x, false)?;
+    let mut exponent: Option<Basic> = None;
+    let mut root: Option<(Basic, i64)> = None;
+    for factor in factors_of(&rest) {
+        if is_exp(&factor) && exponent.is_none() {
+            exponent = Some(factor.args()[0].clone());
+            continue;
+        }
+        if !factor.is_pow() || root.is_some() {
+            return Ok(None);
+        }
+        let power: &Basic = &factor.args()[1];
+        let odd: Option<i64> = power
+            .as_rational()
+            .filter(|value| power.is_rational_class() && crate::numbers::denom(value) == Int::from(2))
+            .and_then(|value| i64::try_from(&crate::numbers::numer(value)).ok())
+            .filter(|p| p.abs() <= MAX_HALF_POWER);
+        let Some(p) = odd else { return Ok(None) };
+        root = Some((factor.args()[0].clone(), p));
+    }
+    let (Some(exponent), Some((base, p))) = (exponent, root) else {
+        return Ok(None);
+    };
+    let (Some(above), Some(below)) = (coefficients(&exponent, x)?, coefficients(&base, x)?) else {
+        return Ok(None);
+    };
+    if degree(&above) != 1 || degree(&below) != 1 {
+        return Ok(None);
+    }
+    let (k, d, l, e) = (get(&above, 1), get(&above, 0), get(&below, 1), get(&below, 0));
+    if e == int(0) || is(&k, Predicate::zero) == Some(true) || is(&l, Predicate::zero) == Some(true) {
+        return Ok(None);
+    }
+    let q: Basic = d2(&k, &l)?;
+    let w: Basic = sqrt(&base)?;
+    let growing: bool = is(&q, Predicate::positive) == Some(true);
+    let rate: Basic = sqrt(&if growing { q.clone() } else { neg(&q)? })?;
+    let argument: Basic = m2(&rate, &w)?;
+    let function: Basic = if growing { erfi(&argument)? } else { erf(&argument)? };
+    let mut integral: Basic = m2(
+        &m2(
+            &d2(&sqrt(&Basic::pi())?, &m2(&l, &rate)?)?,
+            &exp(&s2(&d, &m2(&q, &e)?)?)?,
+        )?,
+        &function,
+    )?;
+    let mut power: i64 = -1;
+    while power < p {
+        // (w**n)' = n*l*w**(n - 2)/2
+        power += 2;
+        let first: Basic = d2(&m2(&pw(&w, &int(power))?, &exp(&exponent)?)?, &k)?;
+        let factor: Basic = d2(&m2(&int(power), &l)?, &m2(&int(2), &k)?)?;
+        integral = s2(&first, &m2(&factor, &integral)?)?;
+    }
+    while power > p {
+        let factor: Basic = d2(&int(2), &m2(&int(power), &l)?)?;
+        let first: Basic = m2(&pw(&w, &int(power))?, &exp(&exponent)?)?;
+        integral = m2(&factor, &s2(&first, &m2(&k, &integral)?)?)?;
+        power -= 2;
+    }
+    Ok(Some(m2(&constant, &integral)?))
 }
 
 fn nested_power(e: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {

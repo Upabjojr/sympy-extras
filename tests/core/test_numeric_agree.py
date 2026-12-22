@@ -121,3 +121,27 @@ def test_cases_and_repeated_sums_are_looked_at_once(rust: Any) -> None:
                                (hidden, sin(Integer(1)))):
         assert reliable_form(constant) == expected
         assert rc.logic_call('reliable', [Symbol('form'), constant, Integer(20), Tuple()]) == expected
+
+
+def test_series_beyond_the_floats() -> None:
+    # the bug: a term of the series below 2**(-1074), a float zero, ended it, and erf(11*sqrt(11)) had 163 digits at any
+    # precision: the value of Integral(sqrt(t + a)*exp(-a**2*t), (t, 0, oo)) for a > 0, 1 - erf(a**(3/2)) times
+    # exp(a**3), was refuted at the sample a = 11
+    import mpmath
+    from sympy_extras.core import Integer, Rational, sqrt
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import erf, erfc, hyper, polylog
+    rc = load("sympy_extras_rs.core")
+    cases = [erf(11 * sqrt(11)), erfc(11 * sqrt(11)), erf(Rational(1, 3)), hyper((1,), (Rational(3, 2),), Integer(5)),
+             polylog(2, Rational(2, 3)), polylog(3, Rational(-1, 4)), polylog(-3, Rational(1, 5)),
+             polylog(Rational(5, 2), Rational(1, 7))]
+    for e in cases:
+        for precision in (60, 4000):
+            if precision == 4000 and e.has(polylog):
+                continue
+            got = rc.numeric_value(e, precision)
+            expected = numeric_value(e, precision)
+            assert got is not None and expected is not None, e
+            with mpmath.workprec(precision + 20):
+                number = mpmath.mpf(got[0].numerator) / got[0].denominator
+                assert abs(number - expected.real) <= mpmath.ldexp(abs(expected.real), 20 - precision), (e, precision)

@@ -99,6 +99,13 @@ pub fn log10_abs(x: &Real) -> f64 {
     (top.log2() + shift as f64 + r.exponent() as f64) * std::f64::consts::LOG10_2
 }
 
+/// The binary logarithm of the larger of `|re|` and `|im|`, `-inf` at zero:
+/// the size of a term of a series, which a float does not hold below
+/// `2**(-1074)`.
+pub fn log2_size(v: &Value) -> f64 {
+    log10_abs(&v.0).max(log10_abs(&v.1)) * std::f64::consts::LOG2_10
+}
+
 /// `|re + i im|`.
 pub fn modulus(v: &Value) -> Real {
     if v.1.repr().significand().is_zero() {
@@ -373,9 +380,21 @@ pub fn quad_rule(
     prec: usize,
     rule: Rule,
 ) -> Option<(Value, Real)> {
+    quad_to_degree(f, points, prec, rule, None)
+}
+
+/// [`quad_rule`] with the largest degree of the rule given
+/// (`quad(..., maxdegree=...)`).
+pub fn quad_to_degree(
+    f: &mut dyn FnMut(&Real) -> Option<Value>,
+    points: &[Point],
+    prec: usize,
+    rule: Rule,
+    max_degree: Option<usize>,
+) -> Option<(Value, Real)> {
     let p: usize = prec + 20;
     let epsilon: Real = two_pow(-(prec as isize) - 2, p);
-    let max_degree: usize = guess_degree(prec);
+    let max_degree: usize = max_degree.unwrap_or_else(|| guess_degree(prec));
     let mut total: Value = (int(0, p), int(0, p));
     let mut total_err: Real = int(0, p);
     for window in points.windows(2) {

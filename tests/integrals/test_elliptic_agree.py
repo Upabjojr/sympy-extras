@@ -12,7 +12,7 @@ from sympy_extras.core import Ge, Gt, Integer, Le, Lt, Rational, S, Symbol, Tupl
 from sympy_extras.core.expr import Expr
 from sympy_extras.core.logic import Boolean, to_boolean
 from sympy_extras.core.parsing import parse
-from sympy_extras.integrals.elliptic import (Reduction, cosine_substitution, elliptic_integral, legendre_reduction,
+from sympy_extras.integrals.elliptic import (Reduction, SettledValue, cosine_substitution, elliptic_integral, legendre_reduction,
                                              quadratic_cube_root, radicand, real_roots)
 
 from ..conftest import load
@@ -322,3 +322,44 @@ def test_quadratic_cube_root() -> None:
         got = outcome(lambda: rc.logic_call('elliptic', [Symbol('cube_root'), number]))
         assert got == outcome(lambda: quadratic_cube_root(number)), number
     assert str(quadratic_cube_root(numbers[0])) == '1 - sqrt(3)'
+
+
+_r = Symbol('r', positive=True)
+_c = Symbol('c', real=True)
+_CUBIC = (_x - _r) * (_x**2 + _r * _x + _r**2 + 1)
+
+
+def _at(number: Expr, n: int) -> Expr:
+    return sqrt((_x - number) * (_x**2 + number * _x + number**2 + 1)) / (_x + 3)**n
+
+
+#: the mirror image of a pole on either side of an end, or at it, the points at which a value is not defined, conjugate
+#: roots with a square root of the parameter (test_elliptic_native.py)
+PLACES: list[tuple[Expr, Expr, Expr, list[Boolean]]] = [
+    (sqrt(_CUBIC) / (_x + 3), Integer(0), _r, []), (sqrt(_CUBIC) / (_x + 3)**3, Integer(0), _r, []),
+    (sqrt(_CUBIC) / (_x + 3)**3, Integer(0), oo, []),
+    (_at(S.Half, 2), Integer(0), S.Half, []), (_at(Integer(1), 3), Integer(0), oo, []),
+    (_at(Integer(4), 4), Integer(0), Integer(4), []), (_at(Integer(4), 5), Integer(0), oo, []),
+    (_at(Integer(1), 1), Integer(0), Integer(1), []),
+    (sqrt(_x**3 + _r**3) / (_x + 2)**3, Integer(1), oo, [_r < 2]),
+    (sqrt(_x**3 + _r**3) / (_x + 2)**3, Integer(1), oo, [_r > 2]),
+    (sqrt(_x**3 - _r**3) / (_x + 1), _r, Integer(1), [_r < 1]),
+    (sqrt(_x**3 - _r**3) * _x / (_x + 2), _r, Integer(1), [_r < 1]),
+    (sqrt(_x**3 - _r**3) / (_x - 2), _r, Integer(1), [_r < 1]),
+    (sqrt(_x * (_x**2 - _c)), Integer(1), Integer(2), [_c > 0, _c < 1]),
+    (sqrt(_x * (_x**2 - _c)), Integer(1), Integer(2), [_c > 1, _c < 4]),
+    (sqrt(_x * (_x**2 - _c)), Integer(1), Integer(2), [_c > 4]),
+    (_x / (sqrt((_x - 1) * (_x**2 + _c * _x + 1)) * (_x + 2)), Integer(0), Integer(2), [_c < Rational(-5, 2)]),
+    (_x / (sqrt((_x - 1) * (_x**2 + _c * _x + 1)) * (_x + 2)), Integer(0), Integer(2), [_c > Rational(5, 2)]),
+]
+
+
+@pytest.mark.parametrize('i', range(len(PLACES)))
+def test_places_of_the_poles(i: int) -> None:
+    f, lower, upper, within = PLACES[i]
+    found = elliptic_integral(f, _x, lower, upper, within or None)
+    assert found is not None
+    got = outcome(lambda: rc.logic_call('elliptic', [Symbol('integral'), f, _x, lower, upper, Tuple(*within)]))
+    assert got == outcome(lambda: Tuple(found.value, found.condition)), f
+    settled = rc.logic_call('elliptic', [Symbol('settled'), f, _x, lower, upper, Tuple(*within)])
+    assert str(settled) == str(isinstance(found, SettledValue)), f

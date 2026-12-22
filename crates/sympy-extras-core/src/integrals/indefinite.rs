@@ -573,8 +573,22 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             }
             let symbol: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
             attempt(budget(), || {
-                let integrand = crate::integrals::risch::rationaltools::Integrand::of(f)?;
-                crate::integrals::risch::rationaltools::ratint(&integrand, x, &symbol, None)
+                // with parameters, the partial fractions one by one: the logarithmic part of the whole has the roots
+                // of the resultant, rational functions of the parameters with poles at values at which the integral
+                // is an ordinary one
+                let terms: Vec<Basic> = if f.free_symbols().iter().any(|s| s != x) {
+                    crate::core::expr::terms_of(&crate::polys::partfrac::apart(f, Some(x), false)?)
+                } else {
+                    vec![f.clone()]
+                };
+                let mut parts: Vec<Basic> = Vec::new();
+                for term in &terms {
+                    let integrand = crate::integrals::risch::rationaltools::Integrand::of(term)?;
+                    parts.push(crate::integrals::risch::rationaltools::ratint(
+                        &integrand, x, &symbol, None,
+                    )?);
+                }
+                crate::core::add::add(&parts)
             })
         }
         "radicals" => Ok(attempt(budget(), || {
@@ -844,6 +858,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         false,
         None,
         false,
+        &[],
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);

@@ -42,6 +42,10 @@ const CELL_AGREEMENTS: usize = 3;
 /// computed (`_MAX_WALLS`).
 const MAX_WALLS: usize = 4;
 
+/// The isolated points of the space of the parameters which are computed
+/// (`_MAX_POINTS`).
+const MAX_POINTS: usize = 4;
+
 /// The most real parameters whose space is decomposed (`_MAX_PARAMETERS`).
 const MAX_PARAMETERS: usize = 3;
 
@@ -86,6 +90,58 @@ fn has_piecewise(e: &Basic) -> bool {
 
 fn has_integral(e: &Basic) -> bool {
     has_head(e, &|h| matches!(h, Head::Integral))
+}
+
+/// Whether `e` is a power of the given kind of exponent: a rational one
+/// with the denominator 2 or, without `half`, any but 1.
+fn root_node(e: &Basic, half: bool) -> bool {
+    e.is_pow()
+        && e.args()[1].is_number_node()
+        && e.args()[1].as_rational().is_some_and(|r| {
+            let q: crate::numbers::Int = crate::numbers::denom(r);
+            if half {
+                q == crate::numbers::Int::from(2)
+            } else {
+                q != crate::numbers::Int::ONE
+            }
+        })
+}
+
+fn is_positive_exponent(e: &Basic) -> bool {
+    e.args()[1].as_rational().is_some_and(|r| *r > Rat::ZERO)
+}
+
+fn polynomial_in(e: &Basic, gens: &[Basic]) -> bool {
+    crate::core::expr::polynomial_like(e, gens, crate::core::expr::PolynomialKind::Polynomial) == Some(true)
+}
+
+/// `log(r*x - 1)` in place of `log(x - 1/r)` in an antiderivative: the two
+/// differ by a constant on each side of the singular point. (The bug:
+/// `1/(r*x - 1)` over `(0, 1)` had the value `(log((r - 1)/r) -
+/// log(-1/r))/r`, which goes through complex logarithms for `0 < r < 1`, in
+/// place of `log(1 - r)/r`.) (`_with_cleared_logarithms`)
+pub(super) fn with_cleared_logarithms(big_f: &Basic, x: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in big_f.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Function(Function::Log)))) {
+        let argument: &Basic = &node.args()[0];
+        if !polynomial_in(argument, std::slice::from_ref(x)) {
+            continue;
+        }
+        let (numerator, denominator) =
+            crate::core::expr::as_numer_denom(&crate::polys::rationaltools::together(argument, false, true)?)?;
+        let symbols: Vec<Basic> = denominator.free_symbols().into_iter().collect();
+        if !symbols.is_empty() && !denominator.has(x) && polynomial_in(&denominator, &symbols) {
+            rule.insert(
+                node.clone(),
+                crate::functions::elementary::exponential::log(&numerator)?,
+            );
+        }
+    }
+    Ok(if rule.is_empty() {
+        big_f.clone()
+    } else {
+        big_f.xreplace(&rule)
+    })
 }
 
 /// The real part of a number at 20 digits.
@@ -399,6 +455,11 @@ pub(super) struct ParameterCases {
     slow: bool,
     /// the candidates of Legendre's reduction which were given for a cell
     legendre: Vec<Basic>,
+    /// the values of the reduction whose condition leaves out every point at
+    /// which they are not defined, and the conditions of the cases which have
+    /// them ([`Self::complete`])
+    settled_values: Vec<Basic>,
+    pub(super) settled: Vec<Basic>,
     /// the positive symbols of the real cube roots, by the cube they are the
     /// root of (one for the cells of the same sign: their reductions are the
     /// same computation under other relations)
@@ -543,6 +604,16 @@ impl ParameterCases {
         Ok(self.states.iter().all(|state| state.divergent == Some(true)))
     }
 
+    /// Whether the integral diverges in every interval of the line and
+    /// converges at a cut: `a/(t**2 + a*t)**2` over `(-1, 1)` at `a = 0`
+    /// alone (`_only_on_cuts`).
+    fn only_on_cuts(&self) -> bool {
+        self.states
+            .iter()
+            .all(|state| state.cell.point.is_some() || state.divergent == Some(true))
+            && self.states.iter().any(|state| state.divergent == Some(false))
+    }
+
     /// The cells in which the integral does not diverge, as a condition on
     /// the parameter; `None` when a cell is not classified (`guard`).
     pub(super) fn guard(&mut self) -> OptR {
@@ -611,8 +682,68 @@ impl ParameterCases {
         Ok(verdict == Some(true))
     }
 
+    /// The values of the parameter at which a value is compared with the
+    /// quadrature in a cell: its samples, moved next to them to values at
+    /// which the real root of the binomial cubic under the root is a rational
+    /// number, when there is one (a value in that root is then a small number
+    /// of a quadratic field: the numbers of `sqrt(t**3 - a)/(t + 2)**3` over
+    /// `(1, oo)` in the radicals of `7**(1/3)` took more than its
+    /// quadratures) (`_check_points`).
+    fn check_points(&self, i: usize) -> PolyResult<Vec<Basic>> {
+        let state: &CellState = &self.states[i];
+        if state.cell.point.is_some() {
+            return Ok(state.points());
+        }
+        let cubics: Vec<BinomialCubic> = self.binomial_cubics()?;
+        let [cubic] = cubics.as_slice() else {
+            return Ok(state.points());
+        };
+        let number = |bound: &Option<Basic>| -> Option<Rat> {
+            match mpf(bound.as_ref()?)? {
+                Point::Finite(value) => Some(to_rat(&value)),
+                _ => None,
+            }
+        };
+        let (lower, upper) = (number(&state.cell.lower), number(&state.cell.upper));
+        let mut found: Vec<Basic> = Vec::new();
+        for sample in &state.cell.samples {
+            let mut moved: Basic = sample.clone();
+            if let Some(at_sample) = sample.as_rational().filter(|_| sample.is_number_node()) {
+                let cube: Rat = -(&cubic.alpha * at_sample + &cubic.beta) / &cubic.lead;
+                let root_size: f64 = size(&cube).to_f64().value().powf(1.0 / 3.0);
+                for denominator in [1i64, 2, 3, 4, 6, 8, 12, 16, 24] {
+                    let scaled: f64 = root_size * denominator as f64;
+                    let mut numerator: i64 = scaled.round() as i64;
+                    if (scaled - scaled.floor()) == 0.5 && numerator % 2 != 0 {
+                        // (Python rounds a half to the even number)
+                        numerator -= 1;
+                    }
+                    if numerator == 0 {
+                        continue;
+                    }
+                    let root: Rat =
+                        crate::numbers::rat(if cube > Rat::ZERO { numerator } else { -numerator }, denominator);
+                    let at: Rat = (-(&cubic.lead * &root * &root * &root) - &cubic.beta) / &cubic.alpha;
+                    let candidate: Basic = Basic::from_rational(at.clone());
+                    let four: Rat = crate::numbers::rat(4, 1);
+                    if !found.contains(&candidate)
+                        && !state.cell.samples.contains(&candidate)
+                        && size(&(&at - at_sample)) <= (Rat::ONE + size(&at)) / four
+                        && lower.as_ref().map_or(true, |bound| at > *bound)
+                        && upper.as_ref().map_or(true, |bound| at < *bound)
+                    {
+                        moved = candidate;
+                        break;
+                    }
+                }
+            }
+            found.push(moved);
+        }
+        Ok(found)
+    }
+
     fn confirmed(&mut self, i: usize, value: &Basic) -> PolyResult<bool> {
-        let points: Vec<Basic> = self.states[i].points();
+        let points: Vec<Basic> = self.check_points(i)?;
         let mut confirmed: usize = 0;
         for v in &points {
             let known: Option<Option<bool>> = self.states[i].verdicts.checked(value).get(v).copied();
@@ -688,7 +819,7 @@ impl ParameterCases {
             return Ok(Some(Vec::new()));
         }
         let x: Basic = self.x.clone();
-        let Some(found) = self
+        let Some(mut found) = self
             .timed
             .attempt(8.0, || {
                 crate::integrals::antiderivative::singularities(g, &x, under, None)
@@ -697,6 +828,21 @@ impl ParameterCases {
         else {
             return Ok(None);
         };
+        // the zeros of the radicands above the line, where the line is cut
+        // too (singularities() lists the poles: the bug: sqrt(t +
+        // a)*exp(-a**2*t) over (0, oo) had no candidate for a < 0)
+        let mut radicands: Vec<Basic> = Vec::new();
+        for node in g.atoms(Some(&|n: &Basic| root_node(n, false))) {
+            let base: &Basic = &node.args()[0];
+            if is_positive_exponent(&node) && base.has(&x) && polynomial_in(base, std::slice::from_ref(&x)) {
+                radicands.push(base.clone());
+            }
+        }
+        for point in formula_zeros(&radicands, &x)?.unwrap_or_default() {
+            if !found.contains(&point) {
+                found.push(point);
+            }
+        }
         placed_inside(&found, &[(symbol.clone(), sample.clone())], &self.a, &self.b, expected)
     }
 
@@ -758,10 +904,23 @@ impl ParameterCases {
         })
     }
 
-    /// The antiderivative of `log(P)*R` by parts in the forms of the cell of
-    /// the `sample` (`_sampled_antiderivative`).
+    /// The antiderivative of `log(P)*R` by parts, or of a rational function
+    /// ([`crate::integrals::logarithmic::rational_antiderivative`]), in the
+    /// forms of the cell of the `sample`: the signs of the discriminants,
+    /// which are constant in a cell, are read there
+    /// (`_sampled_antiderivative`).
     fn sampled_antiderivative(&self, sample: &Basic) -> OptR {
         let here: Values = vec![(self.p.clone(), sample.clone())];
+        if super::rational_function(&self.f, std::slice::from_ref(&self.x)) {
+            // (at once and in a real form, where the general methods need a
+            // second, or have none in their time: the bug: 1/((t + 1)**2*(t**2
+            // + b*t + b)) over (0, oo), a wall of 1/((t**2 - a*t + 1)*(t**2 +
+            // b*t + b)), had no value there)
+            return match crate::integrals::logarithmic::rational_antiderivative(&self.f, &self.x, true, Some(&here))? {
+                None => Ok(None),
+                Some(big_f) => with_cleared_logarithms(&big_f, &self.x).map(Some),
+            };
+        }
         crate::integrals::logarithmic::logarithm_times_rational(&self.f, &self.x, Some(&here))
     }
 
@@ -899,6 +1058,16 @@ impl ParameterCases {
         }
     }
 
+    /// Notes `value` when the points at which it is not defined are those of
+    /// the condition of the reduction (`settled`) (`_as_settled`).
+    fn as_settled(&mut self, value: Option<&Basic>, settled: bool) {
+        if let Some(value) = value.filter(|_| settled) {
+            if !self.settled_values.contains(value) {
+                self.settled_values.push(value.clone());
+            }
+        }
+    }
+
     /// The candidates of Legendre's reduction in a cell, offered in turn:
     /// of the integrand under the relations of the cell, and (`cube_roots`)
     /// of a binomial cubic at its real cube root (`_legendre_candidates`);
@@ -913,10 +1082,12 @@ impl ParameterCases {
             self.legendre_step();
         }
         let (f, x, a, b) = (self.f.clone(), self.x.clone(), self.a.clone(), self.b.clone());
+        let settled: std::cell::Cell<bool> = std::cell::Cell::new(false);
         let value: Option<Basic> = self.reduction((self.states[i].index, 0), || {
             let Some(reduced) = crate::integrals::elliptic::elliptic_integral(&f, &x, &a, &b, &within)? else {
                 return Ok(None);
             };
+            settled.set(reduced.settled);
             if is_true_b(&reduced.condition) {
                 return Ok(Some(reduced.value));
             }
@@ -927,6 +1098,7 @@ impl ParameterCases {
             }
             Ok(None)
         })?;
+        self.as_settled(value.as_ref(), settled.get());
         if let Some(value) = value {
             self.note_reduction(&value);
             if cube_roots {
@@ -1162,10 +1334,12 @@ impl ParameterCases {
                 &Basic::from_rational(crate::numbers::rat(1, 3)),
             )?;
             let back: [(Basic, Basic); 1] = [(r.clone(), root)];
+            let settled: std::cell::Cell<bool> = std::cell::Cell::new(false);
             let candidate: Option<Basic> = self.reduction((self.states[i].index, number + 1), || {
                 let Some(reduced) = crate::integrals::elliptic::elliptic_integral(&g, &x, &a, &b, &bounds)? else {
                     return Ok(None);
                 };
+                settled.set(reduced.settled);
                 if is_true_b(&reduced.condition) {
                     return Ok(Some(xr(&reduced.value, &back)?));
                 }
@@ -1181,6 +1355,7 @@ impl ParameterCases {
                 let off: Basic = crate::core::logic::and_(&off);
                 Ok(Some(unevaluated_piecewise(&[(xr(&reduced.value, &back)?, off)])))
             })?;
+            self.as_settled(candidate.as_ref(), settled.get());
             if let Some(candidate) = candidate {
                 if granted {
                     // (a candidate of Legendre's reduction, its check under a step of its own)
@@ -1286,7 +1461,7 @@ impl ParameterCases {
         if has_nan_or_zoo(&g) {
             return Ok(None);
         }
-        let Some(parts_found) = crate::integrals::parameterline::singular_polynomials(&g, &self.x) else {
+        let Some(parts_found) = crate::integrals::parameterline::singular_polynomials(&g, &self.x, None) else {
             return Ok(None);
         };
         let mut zeros: Vec<Point> = Vec::new();
@@ -1507,7 +1682,7 @@ impl ParameterCases {
         let points: Vec<usize> = (0..self.states.len())
             .filter(|i| self.states[*i].cell.point.is_some() && self.states[*i].divergent == Some(false))
             .collect();
-        if intervals.is_empty() {
+        if intervals.is_empty() && (points.is_empty() || !self.only_on_cuts()) {
             return Ok(None);
         }
         let first: bool = self.legendre_first();
@@ -1592,6 +1767,16 @@ impl ParameterCases {
                 continue;
             }
             let g: Basic = self.at(&self.f, &cut)?;
+            if first
+                && self.settling(i, |this| {
+                    if let Some(value) = this.reduction_at_number(&g)? {
+                        this.offer(i, &value)?;
+                    }
+                    Ok(())
+                })?
+            {
+                continue;
+            }
             let (x, a, b) = (self.x.clone(), self.a.clone(), self.b.clone());
             let direct = self
                 .timed
@@ -1616,6 +1801,10 @@ impl ParameterCases {
                 self.states[i].value = self.signed_divergence(&cut)?;
             }
         }
+        if !first {
+            self.unify_lengths(&intervals)?;
+        }
+        self.unify_signs(&intervals)?;
         let mut groups: Vec<(Basic, Vec<usize>)> = Vec::new();
         for state in &self.states {
             let Some(value) = &state.value else {
@@ -1626,7 +1815,7 @@ impl ParameterCases {
                 None => groups.push((value.clone(), vec![state.index])),
             }
         }
-        if groups.is_empty() || intervals.iter().all(|i| self.states[*i].value.is_none()) {
+        if groups.is_empty() || (!intervals.is_empty() && intervals.iter().all(|i| self.states[*i].value.is_none())) {
             // (nothing, or the cuts alone: the methods on the whole line have the value under their own
             // condition, or nothing has)
             return Ok(None);
@@ -1648,6 +1837,7 @@ impl ParameterCases {
             let mut value: Basic = value.clone();
             let mut condition: Basic = self.condition(indices)?;
             let exceptional: Vec<Basic> = self.exceptional_points(&value);
+            let known: bool = self.settled_values.contains(&value);
             if !exceptional.is_empty() {
                 // a value which holds off isolated points of its cells: the points leave the condition of the case
                 // and are cases of their own, before it, with the integral at the point (the unevaluated one when
@@ -1666,6 +1856,12 @@ impl ParameterCases {
                     }
                 }
             }
+            if known {
+                // (as it is, and as piecewise() writes it behind the cases of
+                // the points)
+                let plain: Basic = self.condition(indices)?;
+                self.settled.extend([condition.clone(), plain]);
+            }
             pairs_found.push((value, condition));
         }
         if pairs_found.len() == 1 {
@@ -1677,6 +1873,115 @@ impl ParameterCases {
             unevaluated_piecewise(&pairs_found),
             crate::core::logic::or_(&conditions),
         )))
+    }
+
+    /// The value of another cell in place of one which is at least five times
+    /// as long (not of one which is a little longer: the real logarithms of
+    /// `1/(t**2 - a)` for `a > 1` stay beside the shorter
+    /// `atan(1/sqrt(-a))/sqrt(-a)` of `a < 0`), when it agrees with the
+    /// quadrature in the cell too (the quadratures are kept): which of its
+    /// candidates a cell takes depends on the time it has (the bug: `(t +
+    /// 1)/(sqrt(a - t**2)*(t**2 + 1))` over `(0, 3)` had one value for `a >
+    /// 0` with a time limit of 30 seconds, and with 90 a second one for `a >
+    /// 9` in fourth roots, ten times as long) (`_unify_lengths`).
+    fn unify_lengths(&mut self, intervals: &[usize]) -> PolyResult<()> {
+        for &i in intervals {
+            let Some(current) = self.states[i].value.clone() else {
+                continue;
+            };
+            let length: i64 = super::ops(&current)?;
+            let mut others: Vec<(i64, Basic)> = Vec::new();
+            for value in self.known_values(i) {
+                others.push((super::ops(&value)?, value));
+            }
+            others.sort_by_key(|(count, _)| *count);
+            for (count, value) in others {
+                if 5 * count > length {
+                    break;
+                }
+                if self.agrees(i, &value)? {
+                    self.states[i].value = Some(value);
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// One value for the cells of an integrand with an exponential whose
+    /// values differ by the sign in a logarithm of the parameter, with
+    /// `log(Abs(a))`, when it agrees with the quadrature in each of them:
+    /// `Ei(a) - log(Abs(a)) - EulerGamma` for `(exp(a*t) - 1)/t` over `(0,
+    /// 1)` is the value for `a < 0` and for `a > 0` (the bug: it came in two
+    /// cases, with `log(-a)` and `log(a)`) (`_unify_signs`).
+    fn unify_signs(&mut self, intervals: &[usize]) -> PolyResult<()> {
+        if !super::has_function(&self.f, &[Function::Exp]) {
+            return Ok(());
+        }
+        let valued: Vec<usize> = intervals
+            .iter()
+            .copied()
+            .filter(|i| self.states[*i].value.is_some())
+            .collect();
+        if valued
+            .iter()
+            .all(|i| self.states[*i].value == self.states[valued[0]].value)
+        {
+            return Ok(());
+        }
+        let negative: Basic = crate::core::mul::neg(&self.p)?;
+        let p: Basic = self.p.clone();
+        let of_the_parameter = |node: &Basic| {
+            matches!(node.head(), Head::Function(Function::Log)) && (node.args()[0] == p || node.args()[0] == negative)
+        };
+        let absolute = |node: &Basic| -> R {
+            crate::functions::elementary::exponential::log(&crate::functions::elementary::complexes::abs_(
+                &node.args()[0],
+            )?)
+        };
+        for &i in &valued {
+            let Some(current) = self.states[i].value.clone() else {
+                continue;
+            };
+            if !super::has_function(&current, &[Function::Log]) {
+                continue;
+            }
+            let value: Basic = super::replace_where(&current, &of_the_parameter, &absolute)?;
+            if value == current {
+                continue;
+            }
+            let mut holds: bool = true;
+            for &other in &valued {
+                if !self.agrees(other, &value)? {
+                    holds = false;
+                    break;
+                }
+            }
+            if holds {
+                for &other in &valued {
+                    self.states[other].value = Some(value.clone());
+                }
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    /// Legendre's reduction of the integrand `g` at a number of the
+    /// parameter: where it is the method of the cells, the others are not
+    /// tried before it (they spent most of the time of `sqrt(t**3 - a)/(t +
+    /// 2)**3` over `(1, oo)` at the cuts `-8` and `1` and the two exceptional
+    /// points, and found nothing) (`_reduction_at_number`).
+    fn reduction_at_number(&self, g: &Basic) -> OptR {
+        let found: Option<ConditionalValue> = self
+            .timed
+            .attempt(8.0, || {
+                crate::integrals::elliptic::elliptic_integral(g, &self.x, &self.a, &self.b, &[])
+            })?
+            .flatten();
+        Ok(found
+            .filter(|found| is_true_b(&found.condition))
+            .map(|found| found.value))
     }
 
     /// The numbers `c` of a value which is the one branch of a `Piecewise`
@@ -1750,12 +2055,22 @@ impl ParameterCases {
                 if size(&im) > &tiny * &(Rat::ONE + size(&re) + size(&im)) {
                     continue;
                 }
-                for end in [&lo, &hi] {
-                    if let Point::Finite(end) = end {
-                        if size(&(&re - &to_rat(end))) < &close * &(Rat::ONE + size(&re)) {
-                            return Ok(None);
-                        }
+                let near: Option<&Basic> = [(&self.a, &lo), (&self.b, &hi)]
+                    .into_iter()
+                    .find(|(_, number)| match number {
+                        Point::Finite(number) => size(&(&re - &to_rat(number))) < &close * &(Rat::ONE + size(&re)),
+                        _ => false,
+                    })
+                    .map(|(end, _)| end);
+                if let Some(end) = near {
+                    // (a zero at the end for every value of the parameter: the
+                    // bug: sqrt((t - 1)*(t**2 + a*t + 1))/(t + 2)**2 over (0,
+                    // 1) had no value at the exceptional points 1 and -1)
+                    if super::expand(&crate::core::subs::subs(&u, &self.x, end)?)? != Basic::zero() {
+                        return Ok(None);
                     }
+                    points.push(end.clone());
+                    continue;
                 }
                 points.push(Basic::from_rational(re));
             }
@@ -1775,35 +2090,41 @@ impl ParameterCases {
         if has_nan_or_zoo(&g) {
             return Ok(None);
         }
-        self.timed.grant(8.0);
-        let direct: Option<ConditionalValue> = self
-            .timed
-            .attempt(8.0, || {
-                conditional_integral(&g, &self.x, &self.a, &self.b, &[], false, false, false)
-            })?
-            .flatten();
-        let Some(direct) = direct else {
-            return Ok(None);
-        };
-        if !is_true_b(&direct.condition) || super::is_unevaluated(&direct.value) {
-            return Ok(None);
-        }
-        self.timed.grant(16.0);
         let Some((closed, inside)) = self.singular_numbers(point)? else {
             return Ok(None);
         };
-        let confirmed: Option<bool> = self.timed.attempt(8.0, || {
-            let expected = quadrature(&g, &self.x, &self.a, &self.b, &inside, !closed.is_empty())?;
-            Ok(match expected {
-                None => false,
-                Some(expected) => agrees(&direct.value, expected, &Vec::new())? == Some(true),
-            })
-        })?;
-        Ok(if confirmed == Some(true) {
-            Some(direct.value)
-        } else {
-            None
-        })
+        for by_reduction in [true, false] {
+            if by_reduction && !self.legendre_first() {
+                continue;
+            }
+            self.timed.grant(8.0);
+            let candidate: Option<Basic> = if by_reduction {
+                self.reduction_at_number(&g)?
+            } else {
+                self.timed
+                    .attempt(8.0, || {
+                        conditional_integral(&g, &self.x, &self.a, &self.b, &[], false, false, false)
+                    })?
+                    .flatten()
+                    .filter(|direct| is_true_b(&direct.condition) && !super::is_unevaluated(&direct.value))
+                    .map(|direct| direct.value)
+            };
+            let Some(value) = candidate else {
+                continue;
+            };
+            self.timed.grant(16.0);
+            let confirmed: Option<bool> = self.timed.attempt(8.0, || {
+                let expected = quadrature(&g, &self.x, &self.a, &self.b, &inside, !closed.is_empty())?;
+                Ok(match expected {
+                    None => false,
+                    Some(expected) => agrees(&value, expected, &Vec::new())? == Some(true),
+                })
+            })?;
+            if confirmed == Some(true) {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -2067,6 +2388,8 @@ pub(super) fn parameter_cases(
         searched_in_vain: super::SearchedInVain::default(),
         slow: false,
         legendre: Vec::new(),
+        settled_values: Vec::new(),
+        settled: Vec::new(),
         cube_roots: HashMap::new(),
         reductions: HashMap::new(),
     }))
@@ -2420,7 +2743,10 @@ impl ParameterRegions {
             crate::core::expr::PolynomialKind::Rational,
         ) == Some(true);
         let mut found: Option<Basic> = if rational {
-            crate::integrals::logarithmic::rational_antiderivative(&self.f, &self.x, true, Some(values))?
+            match crate::integrals::logarithmic::rational_antiderivative(&self.f, &self.x, true, Some(values))? {
+                None => None,
+                Some(big_f) => Some(with_cleared_logarithms(&big_f, &self.x)?),
+            }
         } else {
             crate::integrals::logarithmic::logarithm_times_rational(&self.f, &self.x, Some(values))?
         };
@@ -2931,58 +3257,114 @@ impl ParameterRegions {
         Ok((lookup(&self.back, &wall.0), xr(&wall.1, &renamed)?))
     }
 
+    /// The equation of a wall on the parameters (`_wall_equation`).
+    fn wall_equation(&self, wall: &(Basic, Basic)) -> R {
+        let (p, at) = self.equation_of(wall)?;
+        crate::core::relational::eq(&p, &at)
+    }
+
     /// Whether the assumptions leave out a wall, which has then no case (the
     /// bug: `1/(x**2 - 1)` over `(p, q)` under `p < q` had the case `(0,
     /// Eq(p, q))` once its wall `p = q` was among those which are computed:
     /// the assumption on the wall, `q < q`, is not written false for symbols
     /// which are not declared real) (`excluded` in `_walls`).
     fn excluded(&self, wall: &(Basic, Basic)) -> PolyResult<bool> {
-        let (p, at) = self.equation_of(wall)?;
-        let on_wall: Basic = crate::core::relational::eq(&p, &at)?;
+        let on_wall: Basic = self.wall_equation(wall)?;
         Ok(crate::assumptions::ask::ask(&on_wall, &self.assumptions, None)? == Some(false))
     }
 
     /// The integral on the walls on which a parameter is a polynomial in the
     /// others, each with its condition (`_walls`).
-    fn walls(&self, valued: &BTreeSet<Vec<i32>>, covered: &[(Basic, Basic)]) -> PolyResult<Vec<(Basic, Basic)>> {
+    ///
+    /// The curved walls between two regions with a value are computed with a
+    /// parameter which is a rational function of the others on them, and
+    /// named (among the open cells) when there is none (the bug: the
+    /// condition `Ne(a*b**2, 1)` of `1/((t**2 + b**2)*(a*t**2 + 1))` over
+    /// `(0, oo)` left out `a = 1/b**2`, where the integral is `pi/(4*b)` for
+    /// `b > 0`, and no case said so).
+    fn walls(&mut self, valued: &BTreeSet<Vec<i32>>, covered: &[(Basic, Basic)]) -> PolyResult<Vec<(Basic, Basic)>> {
         let mut found: Vec<(Basic, Basic)> = Vec::new();
         let limit: Option<f64> = timeout();
         let mut walls: Vec<((Basic, Basic), i32)> = Vec::new();
+        let between_values = |position: usize| -> bool {
+            valued.iter().any(|signs| {
+                let mut other: Vec<i32> = signs.clone();
+                other[position] = -signs[position];
+                valued.contains(&other)
+            })
+        };
         for wall in self.space.linear_walls()? {
             if covered.contains(&wall) || self.excluded(&wall)? {
                 continue;
             }
-            let mut key: i32 = 1;
-            if let Some(position) = self.space.wall_position(&wall)? {
-                for signs in valued {
-                    let mut other: Vec<i32> = signs.clone();
-                    other[position] = -signs[position];
-                    if valued.contains(&other) {
-                        key = 0;
-                        break;
+            let position: Option<usize> = self.space.wall_position(&wall)?;
+            walls.push((wall, i32::from(!position.is_some_and(between_values))));
+        }
+        let mut straight: Vec<usize> = Vec::new();
+        for wall in self.space.linear_walls()? {
+            straight.extend(self.space.wall_position(&wall)?);
+        }
+        for position in 0..self.space.factors.len() {
+            if straight.contains(&position) || !between_values(position) {
+                continue;
+            }
+            match self.space.rational_wall(position)? {
+                None => {
+                    let zero: Basic = crate::core::relational::eq(&self.space.factors[position], &Basic::zero())?;
+                    let open: Basic = self.on_parameters(&zero)?;
+                    self.timed.open_cells.push(open);
+                }
+                Some(curved) => {
+                    if !self.excluded(&curved)? {
+                        let key: i32 = match self.space.wall_position(&curved)? {
+                            Some(found) if between_values(found) => 0,
+                            _ => 1,
+                        };
+                        walls.push((curved, key));
                     }
                 }
             }
-            walls.push((wall, key));
         }
         walls.sort_by_key(|(_, key)| *key);
+        for (wall, key) in walls.iter().skip(MAX_WALLS) {
+            // (the walls between two regions with a value which are not
+            // computed, named: the conditions of the cases leave them out)
+            if *key == 0 {
+                let open: Basic = self.wall_equation(wall)?;
+                self.timed.open_cells.push(open);
+            }
+        }
         let false_b: Basic = crate::core::logic::false_();
-        for ((q, g), _) in walls.into_iter().take(MAX_WALLS) {
+        for ((q, g), key) in walls.into_iter().take(MAX_WALLS) {
             let (p, at) = self.equation_of(&(q, g))?;
             let rule: Values = vec![(p.clone(), at.clone())];
-            let substituted = (|| -> PolyResult<(Basic, Basic, Basic, Vec<Basic>)> {
-                let h: Basic = xr(&self.f, &rule)?;
+            let substituted = (|| -> PolyResult<(Basic, Basic, Basic, Vec<Basic>, Basic)> {
+                let mut h: Basic = xr(&self.f, &rule)?;
                 let (lower, upper) = (xr(&self.a, &rule)?, xr(&self.b, &rule)?);
                 let mut under: Vec<Basic> = Vec::new();
                 for statement in &self.assumptions {
                     under.push(xr(statement, &rule)?);
                 }
-                Ok((h, lower, upper, under))
+                // (off the poles of the equation of a curved wall)
+                let poles: Basic = crate::core::expr::as_numer_denom(&at)?.1;
+                let mut off_poles: Basic = true_b();
+                if !poles.free_symbols().is_empty() {
+                    off_poles = crate::core::relational::ne(&poles, &Basic::zero())?;
+                    under.push(off_poles.clone());
+                    let mut gens: Vec<Basic> = vec![self.x.clone()];
+                    gens.extend(h.free_symbols().into_iter().filter(|symbol| *symbol != self.x));
+                    if super::rational_function(&h, &gens) {
+                        h = crate::polys::polytools::cancel(&h, &[])?;
+                    }
+                }
+                Ok((h, lower, upper, under, off_poles))
             })();
-            let (h, lower, upper, under) = match substituted {
+            let (h, lower, upper, under, off_poles) = match substituted {
                 Ok(found) => found,
                 Err(PolyError::TimeLimit(m)) => return Err(PolyError::TimeLimit(m)),
-                Err(PolyError::ZeroDivision(_)) | Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => continue,
+                Err(PolyError::ZeroDivision(_) | PolyError::Value(_) | PolyError::Type(_) | PolyError::Polys(..)) => {
+                    continue
+                }
                 Err(e) => return Err(e),
             };
             if has_infinity(&h) || under.contains(&false_b) || has_nan_or_zoo(&lower) || has_nan_or_zoo(&upper) {
@@ -2993,7 +3375,11 @@ impl ParameterRegions {
                 on_the_wall(&h, &self.x, &lower, &upper, &kept)
             })?
             .flatten();
+            let on_wall: Basic = crate::core::relational::eq(&p, &at)?;
             let Some(value) = value else {
+                if key == 0 {
+                    self.timed.open_cells.push(on_wall);
+                }
                 continue;
             };
             if value.condition == false_b {
@@ -3001,13 +3387,15 @@ impl ParameterRegions {
             }
             // the cases of the wall are cases of the space, in their order (a branch which gives no value keeps
             // the points of its condition from the branches after it)
-            let on_wall: Basic = crate::core::relational::eq(&p, &at)?;
             let negative_oo = |e: &Basic| has_head(e, &|h| matches!(h, Head::NegativeInfinity));
             if !matches!(value.value.head(), Head::Piecewise) {
                 if gives_a_value(&value.value) && !negative_oo(&value.value) {
                     found.push((
                         value.value.clone(),
-                        crate::core::logic::and_(&[on_wall, value.condition.clone()]),
+                        with_equation(
+                            &on_wall,
+                            &crate::core::logic::and_(&[value.condition.clone(), off_poles]),
+                        ),
                     ));
                 }
                 continue;
@@ -3024,13 +3412,110 @@ impl ParameterRegions {
                     blocked.push(condition);
                     continue;
                 }
-                let mut parts_found: Vec<Basic> = vec![on_wall.clone(), condition.clone()];
-                if !disjuncts.contains(&condition) {
-                    // (the condition of the whole value, unless the branch is one of its cases)
+                let mut parts_found: Vec<Basic> = vec![condition.clone()];
+                if !disjuncts.contains(&condition)
+                    && crate::timeout::attempt_within(Some(1.0), || {
+                        crate::assumptions::ask::ask(&whole, std::slice::from_ref(&condition), None)
+                    })?
+                    .flatten()
+                        != Some(true)
+                {
+                    // (the condition of the whole value, unless the branch is one of its cases, or lies in them)
                     parts_found.push(whole.clone());
                 }
                 parts_found.extend(blocked.iter().map(crate::core::logic::not_));
-                found.push((branch, crate::core::logic::and_(&parts_found)));
+                parts_found.push(off_poles.clone());
+                let rest: Basic = crate::core::logic::and_(&parts_found);
+                if rest != false_b {
+                    found.push((branch, with_equation(&on_wall, &rest)));
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// The integral at the rational isolated points of the space at which no
+    /// case of `pairs_found` gives a value and the integral converges, each
+    /// under its equations: the isolated real points of one wall and the
+    /// points where curved walls meet (the bug: `1/((t**2 + a)*(t**2 - b*t +
+    /// 1))` over `(-1, 1)` had no case at `a = 1, b = 0`, the one real point
+    /// of `a**2 + a*b**2 - 2*a + 1 = 0` in its region, where the two
+    /// quadratics are equal), `MAX_POINTS` of them, named without a value
+    /// when none is found (`_meeting_points`).
+    fn meeting_points(
+        &mut self,
+        pairs_found: &[(Basic, Basic)],
+        verified: &[Vec<i32>],
+    ) -> PolyResult<Vec<(Basic, Basic)>> {
+        let regions: Vec<Vec<i32>> = self
+            .states
+            .iter()
+            .filter(|state| state.value.is_some())
+            .map(|state| state.region.signs.clone())
+            .collect();
+        // (a point of a wall which is computed on its own is one of its
+        // special values)
+        let mut positions: Vec<usize> = Vec::new();
+        for wall in self.space.linear_walls()? {
+            positions.extend(self.space.wall_position(&wall)?);
+        }
+        let conditions: Vec<Basic> = pairs_found.iter().map(|(_, c)| c.clone()).collect();
+        let known: ConditionalValue =
+            ConditionalValue::new(unevaluated_piecewise(pairs_found), crate::core::logic::or_(&conditions));
+        let limit: Option<f64> = timeout();
+        let mut found: Vec<(Basic, Basic)> = Vec::new();
+        let mut computed: usize = 0;
+        for (signs, sample) in self.space.points.clone() {
+            let Some(sample) = sample else {
+                continue;
+            };
+            if verified.contains(&signs)
+                || positions.iter().any(|i| signs[*i] == 0)
+                || !regions
+                    .iter()
+                    .any(|other| signs.iter().zip(other).all(|(u, v)| u == v || *u == 0))
+            {
+                continue;
+            }
+            let values: Values = self.values(&sample);
+            if covered(Some(&known), &values)? || self.diverges_where(&sample)? != Some(false) {
+                continue;
+            }
+            let Some((lower, upper, orientation)) = self.ends(&values)? else {
+                continue;
+            };
+            let mut equations: Vec<Basic> = Vec::new();
+            for (p, v) in &values {
+                equations.push(crate::core::relational::eq(p, v)?);
+            }
+            let at: Basic = crate::core::logic::and_(&equations);
+            let mut value: Option<Basic> = None;
+            computed += 1;
+            if computed <= MAX_POINTS {
+                let g: Basic = xr(&self.f, &values)?;
+                let reduced: Option<ConditionalValue> = crate::timeout::attempt_within(limit.map(|t| t / 8.0), || {
+                    conditional_integral(&g, &self.x, &lower, &upper, &[], false, false, false)
+                })?
+                .flatten();
+                if let Some(reduced) = reduced {
+                    if is_true_b(&reduced.condition) && !super::is_unevaluated(&reduced.value) {
+                        let oriented: Basic = if orientation > 0 {
+                            reduced.value
+                        } else {
+                            crate::core::mul::neg(&reduced.value)?
+                        };
+                        let holds: Option<bool> = crate::timeout::attempt_within(limit.map(|t| t / 16.0), || {
+                            self.holds_at(&oriented, &sample)
+                        })?;
+                        if holds == Some(true) {
+                            value = Some(oriented);
+                        }
+                    }
+                }
+            }
+            match value {
+                None => self.timed.open_cells.push(at),
+                Some(value) => found.push((value, at)),
             }
         }
         Ok(found)
@@ -3176,6 +3661,9 @@ impl ParameterRegions {
             let condition: Basic = self.on_parameters(&self.space.condition(indices, &between_cells)?)?;
             pairs_found.push((value.clone(), condition));
         }
+        let mut meeting: Vec<(Basic, Basic)> = self.meeting_points(&pairs_found, &verified)?;
+        meeting.append(&mut pairs_found);
+        pairs_found = meeting;
         if pairs_found.len() == 1 {
             let (value, condition) = pairs_found.remove(0);
             return Ok(Some(ConditionalValue::new(value, condition)));
@@ -3186,6 +3674,19 @@ impl ParameterRegions {
             crate::core::logic::or_(&conditions),
         )))
     }
+}
+
+/// `equation & condition` without the conjuncts of the condition which are
+/// disjunctions with the equation itself (`Eq(a, b) & (Eq(a, b) | (b > 0))`,
+/// which the canonical form of a union makes) (`_with_equation`).
+fn with_equation(equation: &Basic, condition: &Basic) -> Basic {
+    let mut parts_found: Vec<Basic> = vec![equation.clone()];
+    parts_found.extend(
+        conjuncts(condition)
+            .into_iter()
+            .filter(|part| !(matches!(part.head(), Head::Or) && part.args().contains(equation))),
+    );
+    crate::core::logic::and_(&parts_found)
 }
 
 /// Whether every root and every logarithm of the value is taken at a
@@ -3397,11 +3898,29 @@ fn limit_at(
             }
         }
     }
-    if *point == Basic::oo() {
+    if !point.free_symbols().is_empty() && radicand_vanishes(big_f, x, point)? {
+        // a zero of a radicand inside the range, where the square root is
+        // continuous: the value there, a candidate as the one above (the bug:
+        // the limit at a of the antiderivative of 1/(sqrt(t*(t - a))*(t +
+        // 1)**3) was not found in the time of a step, three times over, and
+        // the integral over (0, oo) came back unevaluated)
+        if let Some(at) = soft(crate::core::subs::subs(big_f, x, point))? {
+            if !has_infinity(&at) {
+                return Ok(Some(at));
+            }
+        }
+    }
+    if infinite(point) {
         // a sum of logarithms and arctangents with rational coefficients: the coefficients of log(x) cancel and
         // the constants are left; the signs it depends on are read at the sample of the cell
+        // (at -oo in -x: the bug: 1/((t**2 - a*t + 1)*(t**2 - b*t + 1)) over the whole line had no value)
+        let towards: Basic = if *point == Basic::oo() {
+            big_f.clone()
+        } else {
+            crate::core::subs::subs(big_f, x, &crate::core::mul::neg(x)?)?
+        };
         let structural: Option<Basic> =
-            crate::integrals::logarithmic::limit_at_infinity(big_f, x, sample.map(Vec::as_slice))?;
+            crate::integrals::logarithmic::limit_at_infinity(&towards, x, sample.map(Vec::as_slice))?;
         if let Some(structural) = structural {
             if !has_infinity(&structural) {
                 return Ok(Some(structural));
@@ -3461,11 +3980,27 @@ fn limit_at(
     Ok(Some(found))
 }
 
-/// Whether `|g(x)| * |x|` does not shrink as `x` grows in the `direction`:
-/// `g` decays no faster than `1/x`, and is not integrable there
+/// Whether a polynomial in `x` under a positive half-integer power in `F` is
+/// zero at `point` (`_radicand_vanishes`).
+fn radicand_vanishes(big_f: &Basic, x: &Basic, point: &Basic) -> PolyResult<bool> {
+    for node in big_f.atoms(Some(&|n: &Basic| root_node(n, true))) {
+        let base: &Basic = &node.args()[0];
+        if is_positive_exponent(&node)
+            && base.has(x)
+            && polynomial_in(base, std::slice::from_ref(x))
+            && super::expand(&crate::core::subs::subs(base, x, point)?)? == Basic::zero()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `|g(x)| * |x|` does not shrink as `x` grows in the `direction`
+/// (`g` algebraic, logarithmic or exponential at infinity): `g` decays no faster than `1/x`, and is not integrable there
 /// (`_decays_slowly`).
 fn decays_slowly(g: &Basic, x: &Basic, direction: i64) -> PolyResult<bool> {
-    let mut sizes: Vec<f64> = Vec::new();
+    let mut sizes: Vec<Real> = Vec::new();
     for k in [3u32, 5, 7] {
         let point: Basic = Basic::from_rational(Rat::from(
             crate::numbers::Int::from(direction) * crate::numbers::Int::from(10u8).pow(k as usize),
@@ -3477,13 +4012,14 @@ fn decays_slowly(g: &Basic, x: &Basic, direction: i64) -> PolyResult<bool> {
             return Ok(false);
         };
         let (re, im) = parts(&value);
-        let (re, im) = (super::to_f64(&re), super::to_f64(&im));
-        if !re.is_finite() || !im.is_finite() {
+        if re.repr().is_infinite() || im.repr().is_infinite() {
             return Ok(false);
         }
-        sizes.push(re.hypot(im) * 10f64.powi(k as i32));
+        // (not a float: an exponential is beyond them)
+        sizes.push(crate::integrals::quadrature::modulus(&(re, im)) * super::rreal(10i64.pow(k)));
     }
-    Ok(sizes[0] > 0.0 && sizes[1] >= 0.9 * sizes[0] && sizes[2] >= 0.9 * sizes[1])
+    let not_smaller = |u: &Real, v: &Real| -> bool { u * super::rreal(10) >= v * super::rreal(9) };
+    Ok(sizes[0] > Real::ZERO && not_smaller(&sizes[1], &sizes[0]) && not_smaller(&sizes[2], &sizes[1]))
 }
 
 /// The values of the branches of a value with cases (the value itself
@@ -3579,7 +4115,8 @@ fn monotone_cubic(big_p: &Basic, x: &Basic, p: &Basic) -> PolyResult<Option<(Pol
 /// parameter has other assumptions than being real, or there is no value
 /// (`_by_the_real_root`). `open_cells` receives the cells of the line of the
 /// root in which the integral converges and no value was found, as conditions
-/// on `p`.
+/// on `p`, and `settled` the conditions of the cases which leave out every
+/// point at which their value is not defined.
 pub(super) fn by_the_real_root(
     f: &Basic,
     x: &Basic,
@@ -3587,6 +4124,7 @@ pub(super) fn by_the_real_root(
     b: &Basic,
     assumptions: &[Basic],
     open_cells: &mut Vec<Basic>,
+    settled: &mut Vec<Basic>,
 ) -> OptCV {
     use crate::core::relational as rl;
     let mut parameters: BTreeSet<Basic> = f.free_symbols();
@@ -3661,8 +4199,19 @@ pub(super) fn by_the_real_root(
         g = crate::core::subs::subs(&g, &p, &forward)?;
     }
     let mut inner_open: Vec<Basic> = Vec::new();
-    let inner: Option<ConditionalValue> =
-        conditional_integral_with_cells(&g, x, &ends[0], &ends[1], &[], false, false, false, &mut inner_open)?;
+    let mut inner_settled: Vec<Basic> = Vec::new();
+    let inner: Option<ConditionalValue> = conditional_integral_with_cells(
+        &g,
+        x,
+        &ends[0],
+        &ends[1],
+        &[],
+        false,
+        false,
+        false,
+        &mut inner_open,
+        &mut inner_settled,
+    )?;
     let Some(inner) = inner else {
         return Ok(None);
     };
@@ -3675,6 +4224,7 @@ pub(super) fn by_the_real_root(
     let mut back: HashMap<Basic, Basic> = HashMap::new();
     back.insert(r.clone(), root.clone());
     let rational = |e: &Basic| -> Option<Rat> { e.as_rational().filter(|_| e.is_number_node()).cloned() };
+    let is_number = |e: &Basic| crate::core::assumptions::is_number(e);
     let on_parameter = |condition: &Basic| -> R {
         use crate::core::basic::RelOp;
         let mut relations: HashMap<Basic, Basic> = HashMap::new();
@@ -3687,18 +4237,18 @@ pub(super) fn by_the_real_root(
             }
             let (mut lhs, mut rhs) = (atom.args()[0].clone(), atom.args()[1].clone());
             let mut mirrored: bool = false;
-            if rhs == r && rational(&lhs).is_some() {
+            if rhs == r && is_number(&lhs) {
                 std::mem::swap(&mut lhs, &mut rhs);
                 mirrored = true;
             }
-            if lhs != r || rational(&rhs).is_none() {
+            if lhs != r || !(rational(&rhs).is_some() || (is_number(&rhs) && is(&rhs, Predicate::real) == Some(true))) {
                 relations.insert(atom.clone(), atom.xreplace(&back));
                 continue;
             }
-            let bound: Basic = crate::core::mul::div(
+            let bound: Basic = super::expand(&crate::core::mul::div(
                 &crate::core::mul::neg(&crate::core::subs::subs(&cubic_expr, x, &rhs)?)?,
                 &big_b_expr,
-            )?;
+            )?)?;
             // r > c iff A(r) > A(c) (lead > 0) iff -B p > A(c)
             let greater: bool = matches!(op, RelOp::Gt | RelOp::Ge) != mirrored;
             let strict: bool = matches!(op, RelOp::Gt | RelOp::Lt);
@@ -3796,12 +4346,24 @@ pub(super) fn by_the_real_root(
         // t/sqrt(t**3 + t + a) over (0, 1) had no value at all)
         samples.extend(marks.iter().cloned());
     }
+    // (and the isolated points which are not rational: the bug: the case at r
+    // = -1 - sqrt(10)/2 of t/sqrt(t**3 + t + a) over (0, 2) was not confirmed
+    // by any sample, and the integral had no value at all)
+    let mut points: Vec<Basic> = samples.into_iter().map(number).collect();
+    for (_, condition) in &pairs_found {
+        if matches!(condition.head(), Head::Relational(crate::core::basic::RelOp::Eq)) && condition.args()[0] == r {
+            let point: &Basic = &condition.args()[1];
+            if is_number(point) && rational(point).is_none() && is(point, Predicate::real) == Some(true) {
+                points.push(point.clone());
+            }
+        }
+    }
     let mut confirmed: Vec<usize> = vec![0; cases.len()];
-    for sample in samples {
-        let at_p: Basic = crate::core::mul::div(
-            &crate::core::mul::neg(&crate::core::subs::subs(&cubic_expr, x, &number(sample.clone()))?)?,
+    for sample in points {
+        let at_p: Basic = super::expand(&crate::core::mul::div(
+            &crate::core::mul::neg(&crate::core::subs::subs(&cubic_expr, x, &sample)?)?,
             &big_b_expr,
-        )?;
+        )?)?;
         let values: Values = vec![(p.clone(), at_p)];
         let (lower, upper) = (xr(a, &values)?, xr(b, &values)?);
         let indexed = |e: &Basic| has_head(e, &|h| matches!(h, Head::IndexedRoot));
@@ -3814,10 +4376,13 @@ pub(super) fn by_the_real_root(
                 which.push(i);
             }
         }
-        let Some(&first) = which.first() else {
+        // (once for each case: the cells on the line of the root were checked
+        // at their samples, and what is checked here is the way back to the
+        // parameter)
+        let Some(&first) = which.first().filter(|first| confirmed[**first] == 0) else {
             continue;
         };
-        let Some(expected) = quadrature_with(&xr(f, &values)?, x, &lower, &upper, &[number(sample.clone())], true)?
+        let Some(expected) = quadrature_with(&xr(f, &values)?, x, &lower, &upper, std::slice::from_ref(&sample), true)?
         else {
             continue;
         };
@@ -3872,6 +4437,9 @@ pub(super) fn by_the_real_root(
     }
     for condition in &inner_open {
         open_cells.push(on_parameter(condition)?);
+    }
+    for condition in &inner_settled {
+        settled.push(on_parameter(condition)?);
     }
     if cases.len() == 1 {
         let (value, condition) = cases.remove(0);
