@@ -109,7 +109,7 @@ pub fn as_coeff_exponent(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
 
 // -- the checks
 
-fn numeric_truth(value: &Basic) -> Option<bool> {
+pub(crate) fn numeric_truth(value: &Basic) -> Option<bool> {
     let settings = crate::settings::settings();
     if !settings.numerical_checks {
         return None;
@@ -662,7 +662,11 @@ fn unrad(numerator: &Basic, x: &Basic, depth: usize, keep: bool) -> O {
     }
     let Some(eliminated) = eliminated else { return Ok(None) };
     if !eliminated.has(x) {
-        return Ok(if eliminated != Basic::zero() {
+        // a nonzero constant: no solution (x - sqrt(x**2 - 1) = 0); one which
+        // vanishes for some values of the parameters leaves the equation
+        // unsolved (the bug: sqrt(x**2 + a) - x = 0 had no solution, and at
+        // a = 0 every x >= 0 is one)
+        return Ok(if is(&eliminated, Predicate::zero) == Some(false) {
             Some(vec![])
         } else {
             None

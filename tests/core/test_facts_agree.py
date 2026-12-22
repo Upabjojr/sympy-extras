@@ -28,10 +28,12 @@ def _formulas() -> list[Any]:
             Implies(x > 0, element(y, Interval(0, 1))), Q.positive(x), x/a > 1, Eq(x/a, 1), Ne(x/(a**2 + 1), 2),
             x/a >= 0, x/a <= 0, x/a < 3, exp(-x) - x**2 < 0, 2 < x, Eq(x, 0), Ne(x, 0), x > y,
             element(x, Integers) & (x > 0), (x > 2) & element(y, Integers) & (z**3 > x*y), x*y < 1, Eq(x**2, 2),
-            x >= -1, x <= 3, Eq(x, Symbol('w')**2 + 1), Eq(x, 3) | (y > 0)]
+            x >= -1, x <= 3, Eq(x, Symbol('w')**2 + 1), Eq(x, 3) | (y > 0),
+            # denominators which together cancels (6219699d)
+            Eq(3 + (4*x**4 + 4*x**3 - 4*x**2 - 3*x)/(2*x**2 + x), 0), Eq(1 + (x**2 - x)/x, 0), 1 + (x**2 - x)/x >= 0]
 
 
-@pytest.mark.parametrize("index", range(33))
+@pytest.mark.parametrize("index", range(36))
 def test_normalize_and_translations(rust: Any, index: int) -> None:
     from sympy_extras.assumptions.facts import normalize, to_polynomial, to_predicates
     from sympy_extras.core import Symbol, Tuple
@@ -48,7 +50,7 @@ def test_normalize_and_translations(rust: Any, index: int) -> None:
     assert outcome(lambda: call('to_polynomial', n, Tuple(*real))) == outcome(lambda: to_polynomial(n, set(real))), n
 
 
-@pytest.mark.parametrize("index", range(33))
+@pytest.mark.parametrize("index", range(36))
 def test_facts(rust: Any, index: int) -> None:
     from sympy_extras.assumptions.facts import Facts
     from sympy_extras.core import Symbol, Tuple

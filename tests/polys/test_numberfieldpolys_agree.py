@@ -47,7 +47,9 @@ CANCEL, FACTOR, FACTOR_LIST, APART = _call('cancel', 1), _call('factor', 1), _ca
 
 NAMES = ['test_gcd_with_gaussian_coefficients', 'test_gcd_with_an_extension',
          'test_resultant_with_gaussian_coefficients', 'test_cancel_with_an_extension', 'test_factor_with_an_extension',
-         'test_apart_with_algebraic_coefficients', 'test_roots_with_algebraic_coefficients']
+         'test_apart_with_algebraic_coefficients', 'test_roots_with_algebraic_coefficients',
+         'test_extension_generated_by_a_product_of_atoms', 'test_factor_with_a_factor_invariant_along_the_diagonal',
+         'test_extension_with_a_nested_radical']
 
 
 @pytest.mark.parametrize('name', NAMES)
@@ -105,3 +107,19 @@ def test_the_zero_polynomial() -> None:
     # an index out of range before (8c6491d5)
     assert rc.roots(Integer(0), [x]) == {}
     assert rc.polytools_call('solveset_rational', [Integer(0)], [x]) is None
+
+
+def test_extension_atoms() -> None:
+    # the primitive element itself when its field is smaller than that of its atoms (6be9e2e7)
+    from sympy_extras.polys.numberfieldpolys import extension_atoms
+    omega = Rational(-1, 2) + s3*I/2
+    for extension in [[s3*I], [omega], [I*s2], [2**Rational(1, 4)*(1 + I)], [sqrt(1 + s2)], [s2, s3], [s2 + s3]]:
+        assert list(rc.polytools_call('extension_atoms', extension, []).args) == list(extension_atoms(extension))
+
+
+@pytest.mark.parametrize('degrees', [[1, 0, 2], [1, 1], [3], [2, 1, 1], [0, 4, 1]])
+def test_norm_shifts(degrees: list[int]) -> None:
+    from itertools import islice
+    from sympy_extras.polys.algebraicfactor import norm_shifts
+    found = rc.polytools_call('norm_shifts', [Integer(n) for n in [40] + degrees], [])
+    assert [tuple(int(str(c)) for c in s.args) for s in found.args] == [tuple(s) for s in islice(norm_shifts(degrees), 40)]

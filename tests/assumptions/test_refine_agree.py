@@ -36,6 +36,8 @@ def rust(arm: str, e: Basic, assumptions: list[Basic], domain: Optional[Basic]) 
 
 
 REFINE: list[tuple[Basic, list[Basic], Optional[Basic]]] = [
+    # the maximum of a number which is not real (90361fb2)
+    (max_(sqrt(x), 1) > x, [x < -1], None), (max_(log(x), 1) > x, [x < -1], None), (max_(x, 1) > x - 1, [x < -1], None),
     (abs_(x - 1) + sqrt(x**2), [x > 2], None), (sqrt(x**2 - 2*x + 1), [x > 1], None),
     (log(x**2) + sqrt(x**2*y**2), [x > 0, y > 0], None), (sign(x*y), [x > 0, y < 0], None),
     (max_(x, x**2), [x > 0, x < 1], None), (floor(n + 1), [element(n, Integers)], None),

@@ -10,7 +10,7 @@
 //! until `core/limits.py` is ported: a ratio which is not `c*x**k` there
 //! is `NotImplemented`.
 
-use super::basic::{Basic, Head};
+use super::basic::{Basic, Head, RelOp};
 use super::series::{as_leading_term, is_order};
 use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is};
@@ -658,7 +658,7 @@ pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
 /// A solution of `equation == 0` for `d` (`_solve_for`): directly when
 /// it is linear in `d`, the first one of SymPy's `solveset` for a
 /// rational equation; the other equations wait for `solveset`.
-fn solve_for(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
+pub fn solve_for(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
     let slope: Basic = crate::core::function::derivative(equation, d)?;
     if !slope.has(d) && is(&slope, Predicate::zero) == Some(false) {
         let rest: Basic = crate::core::subs::subs(equation, d, &Basic::zero())?;
@@ -691,10 +691,65 @@ fn solve_for(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
 fn solutions_over_complexes(equation: &Basic, d: &Basic) -> PolyResult<Option<Basic>> {
     let relation: Basic = crate::core::relational::eq(equation, &Basic::zero())?;
     match crate::solvers::solveset::solveset(&relation, d, &Basic::atom(Head::Complexes)) {
-        Ok(found) => Ok(Some(found)),
+        Ok(found) => Ok(Some(generic(&found, d)?)),
         Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => Ok(None),
         Err(PolyError::Value(_)) | Err(PolyError::Type(_)) => Ok(None),
         Err(e) => Err(e),
+    }
+}
+
+fn under_inequations(condition: &Basic) -> bool {
+    let inequation = |c: &Basic| matches!(c.head(), Head::Relational(RelOp::Ne));
+    if matches!(condition.head(), Head::And) {
+        condition.args().iter().all(inequation)
+    } else {
+        inequation(condition)
+    }
+}
+
+/// The solutions for generic values of the parameters: a part under
+/// inequations `Ne(c, 0)` on the parameters alone is taken without them, a
+/// part under an equation `Eq(c, 0)` on them is dropped from a union
+/// (`exp(-d) = k` is solved under `Ne(k, 0)`, `d*exp(d) = k` has the case
+/// `Eq(k, 0)`: SymPy's `solveset`, whose first solution `Order` takes, has
+/// neither). Other conditions (`-pi < im(k) <= pi` for `log(d) = k`) are kept
+/// (`_generic`).
+fn generic(solutions: &Basic, d: &Basic) -> R {
+    let on_parameters = |s: &Basic| matches!(s.head(), Head::ConditionSet) && !s.args()[1].free_symbols().contains(d);
+    match solutions.head() {
+        Head::Union => {
+            let mut kept: Vec<Basic> = Vec::new();
+            for part in solutions.args() {
+                if on_parameters(part) && matches!(part.args()[1].head(), Head::Relational(RelOp::Eq)) {
+                    continue;
+                }
+                kept.push(generic(part, d)?);
+            }
+            if kept.is_empty() {
+                return Ok(solutions.clone());
+            }
+            crate::sets::sets::union(&kept)
+        }
+        Head::ConditionSet if on_parameters(solutions) && under_inequations(&solutions.args()[1]) => {
+            generic(&solutions.args()[2], d)
+        }
+        Head::ImageSet => {
+            // an image over the integers at which inequations hold
+            // (ConditionSet(_n, Ne(log(k) + 2*I*pi*_n, 0), Integers) for
+            // exp(1/d) = k): over the integers
+            let bases: Vec<Basic> = solutions.args()[2..]
+                .iter()
+                .map(|base| {
+                    if matches!(base.head(), Head::ConditionSet) && under_inequations(&base.args()[1]) {
+                        base.args()[2].clone()
+                    } else {
+                        base.clone()
+                    }
+                })
+                .collect();
+            crate::sets::fancysets::image_set(&solutions.args()[0], &solutions.args()[1], &bases)
+        }
+        _ => Ok(solutions.clone()),
     }
 }
 

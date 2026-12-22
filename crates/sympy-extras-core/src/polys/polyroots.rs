@@ -223,8 +223,13 @@ pub(crate) fn sqrt_taken(d: &Basic) -> PolyResult<Basic> {
 /// The roots of a quadratic polynomial (`roots_quadratic`).
 pub fn roots_quadratic(f: &Poly) -> PolyResult<Vec<Basic>> {
     let coefficients: Vec<Basic> = f.all_coeffs()?;
-    let (a, b, c) = (&coefficients[0], &coefficients[1], &coefficients[2]);
-    let numerical: bool = numerical(f);
+    quadratic(&coefficients[0], &coefficients[1], &coefficients[2], numerical(f))
+}
+
+/// [`roots_quadratic`] of `a x**2 + b x + c` from its coefficients
+/// (`numerical`: their domain is `ZZ` or `QQ`), for the coefficients of
+/// SymPy's domain `EX`, which `Poly` does not take (`_quadratic`).
+fn quadratic(a: &Basic, b: &Basic, c: &Basic, numerical: bool) -> PolyResult<Vec<Basic>> {
     let simplified = |e: Basic| -> PolyResult<Basic> {
         if numerical {
             Ok(e)
@@ -934,20 +939,12 @@ pub fn roots_quartic(f: &Poly) -> PolyResult<Vec<Basic>> {
             gens,
         )?;
         let found: Vec<Basic> = roots_quadratic(&gq)?;
-        let h1: Poly = Poly::new(
-            &add(&[
-                pow(&x, &int(2))?,
-                mul(&[int(-1), found[0].clone(), x.clone()])?,
-                m.clone(),
-            ])?,
-            gens,
-        )?;
-        let h2: Poly = Poly::new(
-            &add(&[pow(&x, &int(2))?, mul(&[int(-1), found[1].clone(), x.clone()])?, m])?,
-            gens,
-        )?;
-        let mut out: Vec<Basic> = roots_quadratic(&h1)?;
-        out.extend(roots_quadratic(&h2)?);
+        // SymPy's Poly(x**2 - z1*x + m) is over EX when z1 is irrational, which Poly does not take
+        // (CoercionFailed on -5*x**4 + 5*x**3 - 2*x**2 + 5*x - 5): the formula on the coefficients, with
+        // EX's non-numerical simplification
+        let numerical: bool = found.iter().all(|z| z.is_rational_class()) && m.is_rational_class();
+        let mut out: Vec<Basic> = quadratic(&int(1), &mul(&[int(-1), found[0].clone()])?, &m, numerical)?;
+        out.extend(quadratic(&int(1), &mul(&[int(-1), found[1].clone()])?, &m, numerical)?);
         return Ok(out);
     }
     let a2: Basic = pow(a, &int(2))?;

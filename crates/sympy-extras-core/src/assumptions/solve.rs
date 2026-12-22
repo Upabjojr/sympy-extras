@@ -130,6 +130,9 @@ fn intersect_two(a: &Basic, b: &Basic) -> R {
         return Ok(plain);
     }
     for (first, second) in [(a, b), (b, a)] {
+        if let Some(kept) = numbers_under_inequations(first, second)? {
+            return intersect_two(&first.args()[2], &kept);
+        }
         if matches!(first.head(), Head::ConditionSet) {
             let base: Basic = intersect_two(&first.args()[2], second)?;
             return condition_set(&first.args()[0], &first.args()[1], &base);
@@ -144,6 +147,36 @@ fn intersect_two(a: &Basic, b: &Basic) -> R {
         }
     }
     Ok(plain)
+}
+
+/// The numbers of the finite set `numbers` at which the condition of the
+/// condition set `conditional` holds, a conjunction of inequations
+/// `Ne(x + 1, 0)` (of the poles of a rational equation) in its unknown alone,
+/// decided by their values (the roots in radicals of
+/// `2 + (-x**4 + 2*x**3 + 4*x - 5)/(x + 1) = 0` were left under the
+/// condition); `None` for other sets or where one is not decided (a part of
+/// `_intersect_two`).
+fn numbers_under_inequations(conditional: &Basic, numbers: &Basic) -> PolyResult<Option<Basic>> {
+    if !matches!(conditional.head(), Head::ConditionSet) || !matches!(numbers.head(), Head::FiniteSet) {
+        return Ok(None);
+    }
+    let (unknown, condition) = (&conditional.args()[0], &conditional.args()[1]);
+    if !unknown.is_symbol()
+        || condition.free_symbols() != BTreeSet::from([unknown.clone()])
+        || !numbers.args().iter().all(crate::core::assumptions::is_number)
+        || !conjuncts(condition).iter().all(|c| rel(c) == Some(RelOp::Ne))
+    {
+        return Ok(None);
+    }
+    let mut kept: Vec<Basic> = Vec::new();
+    for e in numbers.args() {
+        match numeric_instance(condition, unknown, e, None)? {
+            None => return Ok(None),
+            Some(true) => kept.push(e.clone()),
+            Some(false) => {}
+        }
+    }
+    Ok(Some(st::finite_set(&kept)))
 }
 
 fn membership_truth(e: &Basic, s: &Basic) -> PolyResult<Truth> {
@@ -364,7 +397,9 @@ fn solveset_(formula: &Basic, x: &Basic, domain: &Basic) -> R {
             if let Some(r) = rational_solutions(formula, x, domain)? {
                 return Ok(r);
             }
-            return crate::solvers::solveset::solveset(formula, x, domain);
+            // (the generic solutions: the cases of the parameters are made
+            // here, by vanishing_leading_coefficient and cases=True)
+            return crate::solvers::solveset::solveset_with(formula, x, domain, true);
         }
         _ => {}
     }
@@ -819,6 +854,16 @@ fn same_number(first: &Basic, second: &Basic) -> PolyResult<bool> {
         return Ok(false);
     }
     let difference: Basic = sub(first, second)?;
+    // two numbers which reliable values tell apart first: simplifying the
+    // difference of two quartic roots in radicals took 10 s each (solve of a
+    // rational equation of degree 5 over C took a minute)
+    let apart: Option<(f64, f64)> = crate::numeric::reliable_complex(&difference, 60, &[]);
+    let size: Option<(f64, f64)> = crate::numeric::reliable_complex(first, 60, &[]);
+    if let (Some(apart), Some(size)) = (apart, size) {
+        if apart.0.hypot(apart.1) > 1e-50 * size.0.hypot(size.1).max(1.0) {
+            return Ok(false);
+        }
+    }
     let simplified: Option<Basic> = crate::timeout::attempt_within(timeout(), || {
         crate::simplify::simplify::simplify(&difference, &crate::simplify::simplify::Options::default())
     })?;
@@ -830,15 +875,7 @@ fn same_number(first: &Basic, second: &Basic) -> PolyResult<bool> {
             return Ok(false);
         }
     }
-    let (Some(apart), Some(size)) = (
-        crate::numeric::reliable_complex(&difference, 60, &[]),
-        crate::numeric::reliable_complex(first, 60, &[]),
-    ) else {
-        return Ok(false);
-    };
-    let gap: f64 = apart.0.hypot(apart.1);
-    let scale: f64 = size.0.hypot(size.1).max(1.0);
-    if gap > 1e-50 * scale {
+    if apart.is_none() || size.is_none() {
         return Ok(false);
     }
     if is(first, Predicate::algebraic) != Some(true) || is(second, Predicate::algebraic) != Some(true) {
@@ -953,6 +990,19 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
             std::slice::from_ref(x),
             crate::core::expr::PolynomialKind::Polynomial,
         ) == Some(true);
+    // (a number which is a root of the numerator of a rational equation fails it only at a pole, which the
+    // evaluation with 30 digits sees: asking the facts whether -4 - (2*x**5 - 3*x**4 - 5*x**3 + x**2)/(2*x)
+    // = 0 holds at each quartic root in radicals took a minute, through their minimal polynomials)
+    let mut rational_equation: bool = conjuncts(formula).iter().any(|c| rel(c) == Some(RelOp::Eq));
+    for c in conjuncts(formula) {
+        rational_equation = rational_equation
+            && matches!(rel(&c), Some(RelOp::Eq | RelOp::Ne))
+            && crate::core::expr::polynomial_like(
+                &sub(&c.args()[0], &c.args()[1])?,
+                std::slice::from_ref(x),
+                crate::core::expr::PolynomialKind::Rational,
+            ) == Some(true);
+    }
     // (a candidate which contradicts the flags of the unknown is none, and the condition sets refuse it:
     // solve(3*x**2 - 1, x, Ne(x, b)) was a TypeError for an integer x)
     let flags_: Basic = if has_other_flags(x) { flags(x) } else { true_() };
@@ -996,7 +1046,15 @@ fn filter_finite(elements: &[Basic], x: &Basic, condition: &Basic, facts: &Facts
             };
             e = real_form;
         }
-        if !is_true(formula) && !(polynomial_equation && !e.free_symbols().is_empty()) {
+        let numeric: Truth = if rational_equation && e.free_symbols().is_empty() {
+            numeric_instance(formula, x, &e, Some(facts))?
+        } else {
+            None
+        };
+        if numeric == Some(false) {
+            continue;
+        }
+        if !is_true(formula) && !(polynomial_equation && !e.free_symbols().is_empty()) && numeric != Some(true) {
             let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
             if let Some(at_point) = instance(formula, &rule, None)? {
                 if evaluate(&at_point, facts)? == Some(false) || numeric_root(&at_point)? == Some(false) {
@@ -1212,6 +1270,63 @@ fn at_pinned_values(conditional: &[(Basic, Basic)], kept: &[Basic]) -> PolyResul
     Ok(found)
 }
 
+/// `Abs(value) > bound` for the float value of a number.
+fn larger_than(value: &crate::core::evalf::Complex, bound: &Rat) -> bool {
+    let (re, im) = crate::core::evalf::parts(value);
+    let (re, im) = (
+        crate::assumptions::ivarith::real_to_rat(&re),
+        crate::assumptions::ivarith::real_to_rat(&im),
+    );
+    &re * &re + &im * &im > bound * bound
+}
+
+/// Whether a conjunction of rational equations and inequations in `x` holds
+/// at the number `e`, a root of the numerator of the equations (exact by
+/// construction): the equations by their residuals with 30 digits, the
+/// inequations by a value which is clearly not zero, or else by the facts (if
+/// given); `None` when this cannot be told. The formula is not normalized at
+/// the number: bringing the polynomial at a quartic root in radicals together
+/// took seconds (`_numeric_instance`).
+fn numeric_instance(formula: &Basic, x: &Basic, e: &Basic, facts: Option<&Facts>) -> PolyResult<Truth> {
+    let s = crate::settings::settings();
+    if !s.numerical_checks {
+        return Ok(None);
+    }
+    let small: Rat = tiny(s.precision);
+    let clear: Rat = Rat::from_parts(Int::ONE, dashu_int::UBig::from(10u8).pow(s.precision / 2));
+    let rule: HashMap<Basic, Basic> = [(x.clone(), e.clone())].into_iter().collect();
+    for c in conjuncts(formula) {
+        let equation: bool = match rel(&c) {
+            Some(RelOp::Eq) => true,
+            Some(RelOp::Ne) => false,
+            _ => return Ok(None),
+        };
+        let difference: Basic = crate::core::function::xreplace_evaluated(&sub(&c.args()[0], &c.args()[1])?, &rule)?;
+        if !equation && difference == int(0) {
+            return Ok(Some(false));
+        }
+        let value = crate::numeric::reliable_value(&difference, s.precision, &[]);
+        if equation {
+            match value {
+                None => return Ok(None),
+                Some(value) if larger_than(&value, &small) => return Ok(Some(false)),
+                Some(_) => continue,
+            }
+        }
+        if value.is_some_and(|value| larger_than(&value, &clear)) {
+            continue;
+        }
+        let verdict: Truth = match facts {
+            Some(facts) => evaluate(&normalize(&crate::core::relational::ne(&difference, &int(0))?)?, facts)?,
+            None => None,
+        };
+        if verdict != Some(true) {
+            return Ok(verdict);
+        }
+    }
+    Ok(Some(true))
+}
+
 fn numeric_root(instance: &Basic) -> PolyResult<Truth> {
     let s = crate::settings::settings();
     if !s.numerical_checks {
@@ -1229,14 +1344,8 @@ fn numeric_root(instance: &Basic) -> PolyResult<Truth> {
         let Some(value) = crate::numeric::reliable_value(&residual, s.precision, &[]) else {
             return Ok(None);
         };
-        let (re, im) = crate::core::evalf::parts(&value);
-        let (re, im) = (
-            crate::assumptions::ivarith::real_to_rat(&re),
-            crate::assumptions::ivarith::real_to_rat(&im),
-        );
         // Abs(residual) > 10**-(2*digits/3), with Abs of the float value
-        let bound: Rat = tiny(s.precision);
-        if &re * &re + &im * &im > &bound * &bound {
+        if larger_than(&value, &tiny(s.precision)) {
             return Ok(Some(false));
         }
     }
@@ -3352,7 +3461,8 @@ pub fn solve(
                 return st::union(&parts);
             }
         }
-        let found: Basic = univariate(&formula, x, &facts, domain)?;
+        let generic: Basic = univariate(&formula, x, &facts, domain)?;
+        let found: Basic = with_pinned_cases(&formula, x, &facts, domain, generic)?;
         return respecting_flags(&found, &unknowns, &facts);
     }
     let found: Basic = multivariate(&statements, &unknowns, &facts, domain)?;
@@ -4329,6 +4439,87 @@ fn pinned_parameter(leading: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     }
     let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&constant)?, &slope)?;
     Ok(Some((parameter, value)))
+}
+
+/// The values of a parameter which the conditions of the solutions exclude,
+/// `Ne(2*a, 0)` as `(a, 0)`: the conditions `Ne(c, 0)` for an expression `c`
+/// linear in one parameter ([`pinned_parameter`]) (`_excluded_values`).
+fn excluded_values(solutions: &Basic, x: &Basic) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut found: Vec<(Basic, Basic)> = Vec::new();
+    for part in union_parts(solutions) {
+        if !matches!(part.head(), Head::ConditionSet)
+            || part.args()[0] != *x
+            || part.args()[1].free_symbols().contains(x)
+        {
+            continue;
+        }
+        for c in conjuncts(&part.args()[1]) {
+            if rel(&c) == Some(RelOp::Ne) && c.args()[1] == int(0) {
+                if let Some(pinned) = pinned_parameter(&c.args()[0])? {
+                    if !found.contains(&pinned) {
+                        found.push(pinned);
+                    }
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The real solutions of an equation with the cases of the values of a
+/// parameter which the conditions of the generic solutions exclude
+/// ([`excluded_values`]): there the equation is solved again, as
+/// [`vanishing_leading_coefficient`] does for a polynomial.
+/// `solve(a*exp(x) + b*exp(-x) - c, x, domain=Reals)` had the roots of the
+/// quadratic in `exp(x)` under `Ne(2*a, 0)` alone, and no solution at
+/// `a = 0`, where `log(b/c)` is one when `b/c > 0` (`_with_pinned_cases`).
+fn with_pinned_cases(formula: &Basic, x: &Basic, facts: &Facts, domain: Option<&Basic>, generic: Basic) -> R {
+    use crate::core::relational::eq;
+    if rel(formula) != Some(RelOp::Eq)
+        || !is_reals(&domain_set(facts, std::slice::from_ref(x), domain)?)
+        || has_other_flags(x)
+    {
+        return Ok(generic);
+    }
+    let pins: Vec<(Basic, Basic)> = excluded_values(&generic, x)?;
+    if pins.is_empty() {
+        return Ok(generic);
+    }
+    let mut pieces: Vec<Basic> = vec![generic];
+    for (parameter, value) in pins {
+        if parameter == *x {
+            continue;
+        }
+        let mut statements: Vec<Basic> = Vec::new();
+        for c in &facts.conjuncts {
+            statements.push(crate::core::subs::subs(c, &parameter, &value)?);
+        }
+        if statements.iter().any(is_false) {
+            continue;
+        }
+        statements.retain(|c| !is_true(c));
+        let lower: Basic = normalize(&crate::core::subs::subs(formula, &parameter, &value)?)?;
+        if is_false(&lower) {
+            continue;
+        }
+        let where_: Basic = eq(&parameter, &value)?;
+        let (outer, inner): (Basic, Basic) = if lower.free_symbols().contains(x) {
+            (
+                where_,
+                solve(
+                    std::slice::from_ref(&lower),
+                    Some(std::slice::from_ref(x)),
+                    &statements,
+                    domain,
+                    false,
+                )?,
+            )
+        } else {
+            (and_(&[where_, lower]), whole_region(x, &statements, domain)?)
+        };
+        pieces.push(joined(x, &tidied(&outer, facts)?, &inner, facts)?);
+    }
+    st::union(&pieces)
 }
 
 /// The real `x` at which the statements on it hold (the solutions of an

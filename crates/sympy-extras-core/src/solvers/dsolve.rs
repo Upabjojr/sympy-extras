@@ -3,7 +3,11 @@
 //! equations with constant coefficients, Euler's equations, the reduction
 //! to the lowest derivative, the algorithms for rational coefficients,
 //! variation of parameters; separable, Bernoulli, exact and homogeneous
-//! first order equations; products of factors).
+//! first order equations; products of factors). The particular solution of an
+//! equation with constant coefficients or of Euler's equation with parameters
+//! or irrational numbers (or of the third order and more) is found by
+//! undetermined coefficients: linear algebra over the field of the
+//! parameters, no quadrature.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -388,14 +392,7 @@ pub fn linear_basis(coefficients: &[Basic], x: &Basic, general: bool) -> PolyRes
     if scaled.iter().all(|c| !c.has(x)) {
         // Euler: x**n y^(n) + ... with y = x**m
         let m: Basic = dummy("m");
-        let mut indicial: Basic = Basic::zero();
-        for (i, c) in scaled.iter().enumerate() {
-            let mut falling: Basic = Basic::one();
-            for j in 0..i {
-                falling = mul(&[falling, sub(&m, &int(j as i64))?])?;
-            }
-            indicial = add(&[indicial, mul(&[c.clone(), falling])?])?;
-        }
+        let indicial: Basic = indicial_polynomial(&scaled, &m)?;
         let found: Roots = match cleared_polynomial(&indicial, &m)
             .and_then(|poly| crate::polys::polyroots::roots(&poly, std::slice::from_ref(&m), true, true, None))
         {
@@ -487,7 +484,30 @@ fn linear(coefficients: &[Basic], b: &Basic, f: &Basic, taken: &BTreeSet<Basic>)
         .map(|b| without_number(b, &x))
         .collect::<PolyResult<_>>()?;
     let mut particular: Basic = Basic::zero();
-    if *b != Basic::zero() {
+    let leading: &Basic = &coefficients[n];
+    // (with parameters or irrational numbers, whose equations at the special values of the parameters must be
+    // solved within the budget of the cases, and from the third order on: the bug was that y(4) + (k -
+    // 3)*y(3) + (3 - 3*k)*y(2) + (3*k - 1)*y(1) - k*y = sin(x) at k = -1 took variation of parameters 3
+    // seconds, the whole budget, and its triple root had no case)
+    let parametric: bool = coefficients
+        .iter()
+        .chain(std::iter::once(b))
+        .any(|c| symbols_of(c).iter().any(|s| *s != x) || !rational_numbers(c));
+    let undetermined: Option<Basic> = if *b != Basic::zero() && (parametric || n >= 3) {
+        let p: Vec<Basic> = coefficients
+            .iter()
+            .map(|c| normal(&div(c, leading)?))
+            .collect::<PolyResult<_>>()?;
+        parametric_particular(&p, &normal(&div(b, leading)?)?, &x)?
+    } else {
+        None
+    };
+    if let Some(undetermined) = undetermined {
+        // (with parameters: variation of parameters and the simplification of its quadratures took more than
+        // the budget of the cases of the special values, which were then missing: the resonance a = -4*k - 4
+        // of a*y'' + 2*y' + k*y = exp(x/2))
+        particular = reduced_particular(&undetermined, &basis, &x)?;
+    } else if *b != Basic::zero() {
         let l = crate::solvers::linear_ode::LinearOperator::new(coefficients, &x);
         let found: Option<Basic> =
             match attempt(|| crate::solvers::factorization::variation_of_parameters(&l, &basis, b)) {
@@ -571,6 +591,367 @@ fn without_number(b: &Basic, _x: &Basic) -> R {
     }
 }
 
+/// A term `c x**j exp(s x) cos(w x + phi)` (`sin` when `is_sin`, no
+/// trigonometric factor when `w` is 0) of a right-hand side (`_ForcingTerm`).
+struct ForcingTerm {
+    c: Basic,
+    j: usize,
+    s: Basic,
+    w: Basic,
+    phi: Basic,
+    is_sin: bool,
+}
+
+/// `(slope, rest)` with `argument = slope x + rest`, both free of `x`, when it
+/// is so (`_linear_in`).
+fn linear_in(argument: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let slope: Basic = diff(argument, x, 1)?;
+    if slope.has(x) {
+        return Ok(None);
+    }
+    let rest: Basic = expand(&sub(argument, &mul(&[slope.clone(), x.clone()])?)?)?;
+    Ok(if rest.has(x) { None } else { Some((slope, rest)) })
+}
+
+/// The positive integer `e`.
+fn positive_integer(e: &Basic) -> Option<usize> {
+    if !crate::core::expr::is_integer_class(e) {
+        return None;
+    }
+    usize::try_from(&crate::numbers::numer(e.as_rational()?))
+        .ok()
+        .filter(|k| *k > 0)
+}
+
+/// `term` as `c t**j g(s) cos(w t + phi)` or `... sin(w t + phi)` (see
+/// [`ForcingTerm`]), with `t = x`, `g(s) = exp(s x)` or, for an Euler
+/// equation, `t = log(x)`, `g(s) = x**s`; `None` when it is not of that form
+/// (two trigonometric factors, a power of one, a negative power of `t`)
+/// (`_forcing_term`).
+fn forcing_term(term: &Basic, x: &Basic, euler: bool) -> PolyResult<Option<ForcingTerm>> {
+    let t: Basic = if euler { dummy("t") } else { x.clone() };
+    let term: Basic = if euler {
+        replaced(term, &[(log(x)?, t.clone())])?
+    } else {
+        term.clone()
+    };
+    let mut c: Basic = Basic::one();
+    let mut j: usize = 0;
+    let mut s: Basic = Basic::zero();
+    let mut trigonometric: Option<(Basic, Basic, bool)> = None;
+    for factor in factors_of(&term) {
+        let of_base = |base: &Basic| factor.is_pow() && factor.args()[0] == *base;
+        if !factor.has(x) && !factor.has(&t) {
+            c = mul(&[c, factor])?;
+        } else if factor == t {
+            j += 1;
+        } else if let Some(k) = of_base(&t).then(|| positive_integer(&factor.args()[1])).flatten() {
+            j += k;
+        } else if euler && factor == *x {
+            s = add(&[s, Basic::one()])?;
+        } else if euler && of_base(x) && !factor.args()[1].has(x) && !factor.args()[1].has(&t) {
+            s = add(&[s, factor.args()[1].clone()])?;
+        } else if !euler && factor.is_function(Function::Exp) {
+            let Some((slope, rest)) = linear_in(&factor.args()[0], x)? else {
+                return Ok(None);
+            };
+            s = add(&[s, slope])?;
+            c = mul(&[c, exp(&rest)?])?;
+        } else if (factor.is_function(Function::Sin) || factor.is_function(Function::Cos)) && trigonometric.is_none() {
+            let argument: &Basic = &factor.args()[0];
+            let linear: Option<(Basic, Basic)> = if euler && argument.has(x) {
+                None
+            } else {
+                linear_in(argument, &t)?
+            };
+            let Some((slope, rest)) = linear.filter(|(slope, _)| *slope != Basic::zero()) else {
+                return Ok(None);
+            };
+            trigonometric = Some((slope, rest, factor.is_function(Function::Sin)));
+        } else {
+            return Ok(None);
+        }
+    }
+    let (w, phi, is_sin) = trigonometric.unwrap_or_else(|| (Basic::zero(), Basic::zero(), false));
+    Ok(Some(ForcingTerm {
+        c,
+        j,
+        s,
+        w,
+        phi,
+        is_sin,
+    }))
+}
+
+/// The derivative of a polynomial by its coefficients, from the constant
+/// term, with as many coefficients (`_polynomial_derivative`).
+fn polynomial_derivative(p: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut result: Vec<Basic> = p
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(i, a)| mul(&[int(i as i64), a.clone()]))
+        .collect::<PolyResult<_>>()?;
+    result.push(Basic::zero());
+    Ok(result)
+}
+
+/// The derivative of `exp(s x) (A cos(t) + B sin(t))`, `t = w x + phi`, as the
+/// pair of polynomials of the same form (`_shifted_derivative`).
+fn shifted_derivative(a: &[Basic], b: &[Basic], s: &Basic, w: &Basic) -> PolyResult<(Vec<Basic>, Vec<Basic>)> {
+    let part = |p: &[Basic], q: &[Basic], w: &Basic| -> PolyResult<Vec<Basic>> {
+        let dp: Vec<Basic> = polynomial_derivative(p)?;
+        p.iter()
+            .zip(&dp)
+            .zip(q)
+            .map(|((p, dp), q)| add(&[mul(&[s.clone(), p.clone()])?, dp.clone(), mul(&[w.clone(), q.clone()])?]))
+            .collect()
+    };
+    Ok((part(a, b, w)?, part(b, a, &neg(w)?)?))
+}
+
+/// A solution of `sum p_i y^(i) = c x**j exp(s x) cos(w x + phi)` (or `sin`),
+/// constant `p_i`, by undetermined coefficients: `exp(s x) x**m (A cos + B
+/// sin)` with polynomials `A`, `B` of degree `j`, `m` the multiplicity of `s +
+/// w I` as a root of the characteristic polynomial (identically in the
+/// parameters). For an Euler equation (`euler`), `p` are the coefficients of
+/// the indicial polynomial and the same in `t = log(x)`: `x**s t**m (A cos(w t
+/// + phi) + B sin(w t + phi))` (`_undetermined_term`).
+fn undetermined_term(p: &[Basic], term: &ForcingTerm, x: &Basic, euler: bool) -> PolyResult<Option<Basic>> {
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let (j, s, w) = (term.j, &term.s, &term.w);
+    let trigonometric: bool = *w != Basic::zero();
+    let root: Basic = add(&[s.clone(), mul(&[w.clone(), Basic::imaginary_unit()])?])?;
+    let mut m: usize = 0;
+    let mut derivative: Vec<Basic> = p.to_vec();
+    while m < p.len() - 1 {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (i, a) in derivative.iter().enumerate() {
+            parts.push(if i > 0 {
+                mul(&[a.clone(), pow(&root, &int(i as i64))?])?
+            } else {
+                a.clone()
+            });
+        }
+        if normal(&expand(&sum(&parts)?)?)? != Basic::zero() {
+            break;
+        }
+        derivative.remove(0);
+        for (i, a) in derivative.iter_mut().enumerate() {
+            *a = mul(&[int(i as i64 + 1), a.clone()])?;
+        }
+        m += 1;
+    }
+    let size: usize = m + j + 1;
+    let named = |name: &str| -> Vec<Basic> { (0..=j).map(|i| dummy(&format!("{}{}", name, i))).collect() };
+    let us: Vec<Basic> = named("u");
+    let vs: Vec<Basic> = if trigonometric { named("v") } else { Vec::new() };
+    let mut a: Vec<Basic> = vec![Basic::zero(); m];
+    a.extend(us.iter().cloned());
+    let mut b: Vec<Basic> = vec![Basic::zero(); m];
+    b.extend(vs.iter().cloned());
+    b.resize(size, Basic::zero());
+    let scaled =
+        |c: &Basic, p: &[Basic]| -> PolyResult<Vec<Basic>> { p.iter().map(|e| mul(&[c.clone(), e.clone()])).collect() };
+    let summed = |p: &[Basic], q: &[Basic]| -> PolyResult<Vec<Basic>> {
+        p.iter().zip(q).map(|(e, g)| add(&[e.clone(), g.clone()])).collect()
+    };
+    let mut total_a: Vec<Basic> = scaled(&p[0], &a)?;
+    let mut total_b: Vec<Basic> = scaled(&p[0], &b)?;
+    let mut current: (Vec<Basic>, Vec<Basic>) = (a.clone(), b.clone());
+    for p_i in &p[1..] {
+        current = shifted_derivative(&current.0, &current.1, s, w)?;
+        total_a = summed(&total_a, &scaled(p_i, &current.0)?)?;
+        total_b = summed(&total_b, &scaled(p_i, &current.1)?)?;
+    }
+    let mut equations: Vec<Basic> = Vec::new();
+    for d in 0..size {
+        let target = |wanted: bool| {
+            if d == j && wanted {
+                Basic::one()
+            } else {
+                Basic::zero()
+            }
+        };
+        equations.push(expand(&sub(&total_a[d], &target(!term.is_sin))?)?);
+        if trigonometric {
+            equations.push(expand(&sub(&total_b[d], &target(term.is_sin))?)?);
+        }
+    }
+    let unknowns: Vec<Basic> = us.iter().chain(&vs).cloned().collect();
+    let (generic, back) = placeholders(&equations, &unknowns)?;
+    let solution: Option<Vec<Basic>> = match crate::solvers::linsolve::solve_linear_unique(&generic, &unknowns) {
+        Ok(found) => found,
+        Err(e) if failure(&e) => None,
+        Err(e) => return Err(e),
+    };
+    let Some(solution) = solution else {
+        return Ok(None);
+    };
+    let mut values: Vec<(Basic, Basic)> = Vec::new();
+    for (u, v) in unknowns.iter().zip(&solution) {
+        let value: Basic = normal(&replaced(v, &back)?)?;
+        if value
+            .preorder()
+            .iter()
+            .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+        {
+            return Ok(None);
+        }
+        values.push((u.clone(), value));
+    }
+    let t: Basic = if euler { log(x)? } else { x.clone() };
+    let polynomial = |q: &[Basic]| -> R {
+        let mut parts: Vec<Basic> = Vec::new();
+        for (i, a) in q.iter().enumerate() {
+            let coefficient: Basic = normal(&mul(&[term.c.clone(), replaced(a, &values)?])?)?;
+            parts.push(if i > 0 {
+                mul(&[coefficient, pow(&t, &int(i as i64))?])?
+            } else {
+                coefficient
+            });
+        }
+        sum(&parts)
+    };
+    let mut shape: Basic = polynomial(&a)?;
+    if trigonometric {
+        let angle: Basic = add(&[mul(&[w.clone(), t.clone()])?, term.phi.clone()])?;
+        shape = add(&[mul(&[shape, cos(&angle)?])?, mul(&[polynomial(&b)?, sin(&angle)?])?])?;
+    }
+    let growth: Basic = if euler {
+        pow(x, s)?
+    } else {
+        exp(&mul(&[s.clone(), x.clone()])?)?
+    };
+    Ok(Some(mul(&[growth, shape])?))
+}
+
+/// Whether the numbers of `e` are rational: no `sqrt(6)`, `pi`, `I`
+/// (`_rational_numbers`).
+fn rational_numbers(e: &Basic) -> bool {
+    e.preorder().iter().all(|node| {
+        if node.is_pow() {
+            return !node.free_symbols().is_empty();
+        }
+        node.is_rational_class()
+            || !(node.args().is_empty() && is_expr(node) && crate::core::assumptions::is_number(node))
+    })
+}
+
+/// The `equations` with the numbers which are not rational (`sqrt(6)`, `I`,
+/// `pi`) and the functions of the parameters (`sqrt(a)`) replaced by symbols,
+/// the same in every equation, so that their coefficients are rational
+/// functions; and the replacements back (`_placeholders`).
+fn placeholders(equations: &[Basic], unknowns: &[Basic]) -> PolyResult<(Vec<Basic>, Vec<(Basic, Basic)>)> {
+    fn walk(node: &Basic, unknowns: &[Basic], back: &mut Vec<(Basic, Basic)>) -> R {
+        if node.is_symbol() || node.is_rational_class() {
+            return Ok(node.clone());
+        }
+        if node.is_add() || node.is_mul() {
+            let mut args: Vec<Basic> = Vec::new();
+            for a in node.args() {
+                args.push(walk(a, unknowns, back)?);
+            }
+            return if node.is_add() { sum(&args) } else { mul(&args) };
+        }
+        if node.is_pow() && crate::core::expr::is_integer_class(&node.args()[1]) {
+            return pow(&walk(&node.args()[0], unknowns, back)?, &node.args()[1]);
+        }
+        if symbols_of(node).iter().any(|s| unknowns.contains(s)) {
+            return Ok(node.clone());
+        }
+        if let Some((d, _)) = back.iter().find(|(_, known)| known == node) {
+            return Ok(d.clone());
+        }
+        let d: Basic = dummy(&format!("g{}", back.len()));
+        back.push((d.clone(), node.clone()));
+        Ok(d)
+    }
+    let mut back: Vec<(Basic, Basic)> = Vec::new();
+    let mut result: Vec<Basic> = Vec::new();
+    for e in equations {
+        result.push(walk(e, unknowns, &mut back)?);
+    }
+    Ok((result, back))
+}
+
+/// The indicial polynomial `sum c_i m (m - 1) ... (m - i + 1)` of Euler's
+/// equation.
+fn indicial_polynomial(scaled: &[Basic], m: &Basic) -> R {
+    let mut indicial: Basic = Basic::zero();
+    for (i, c) in scaled.iter().enumerate() {
+        let mut falling: Basic = Basic::one();
+        for j in 0..i {
+            falling = mul(&[falling, sub(m, &int(j as i64))?])?;
+        }
+        indicial = add(&[indicial, mul(&[c.clone(), falling])?])?;
+    }
+    Ok(indicial)
+}
+
+/// A particular solution of `sum p_i y^(i) = b` (`p_n = 1`) by undetermined
+/// coefficients, for constant coefficients and for Euler's equations (through
+/// the indicial polynomial); `None` otherwise (`_parametric_particular`).
+fn parametric_particular(p: &[Basic], b: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let n: usize = p.len() - 1;
+    if p.iter().all(|c| !c.has(x)) {
+        return undetermined_coefficients(p, b, x, false);
+    }
+    let scaled: Vec<Basic> = p
+        .iter()
+        .enumerate()
+        .map(|(i, c)| normal(&mul(&[c.clone(), pow(x, &int((n - i) as i64))?])?))
+        .collect::<PolyResult<_>>()?;
+    if scaled.iter().any(|c| c.has(x)) {
+        return Ok(None);
+    }
+    let m: Basic = dummy("m");
+    let terms: BTreeMap<i64, Basic> = match poly_coefficients(&expand(&indicial_polynomial(&scaled, &m)?)?, &m) {
+        Ok(terms) => terms,
+        Err(PolyError::Value(_)) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    if terms.keys().next_back().copied().unwrap_or(0) != n as i64 {
+        return Ok(None);
+    }
+    let coefficients: Vec<Basic> = (0..=n as i64)
+        .map(|i| terms.get(&i).cloned().unwrap_or_else(Basic::zero))
+        .collect();
+    let forcing: Basic = normal(&mul(&[b.clone(), pow(x, &int(n as i64))?])?)?;
+    undetermined_coefficients(&coefficients, &forcing, x, true)
+}
+
+/// A particular solution of `sum p_i y^(i) = b` with constant coefficients
+/// `p_i` and a right-hand side which is a sum of terms `x**j exp(s x) cos(w x
+/// + phi)`, `x**j exp(s x) sin(w x + phi)` (SymPy's
+/// `nth_linear_constant_coeff_undetermined_coefficients`, written with the
+/// exponential shift: linear algebra over the field of the parameters, no
+/// quadrature); `None` for another right-hand side or coefficients outside
+/// that field. With `euler`, `p` are the coefficients of the indicial
+/// polynomial of an Euler equation and the terms `x**s log(x)**j cos(w log(x)
+/// + phi)`, ... of `b` are those of the right-hand side `x**n b/a_n`
+/// (`_undetermined_coefficients`).
+fn undetermined_coefficients(p: &[Basic], b: &Basic, x: &Basic, euler: bool) -> PolyResult<Option<Basic>> {
+    let mut terms: Vec<ForcingTerm> = Vec::new();
+    for summand in terms_of(&expand(b)?) {
+        // (the common factors of a denominator taken out: -3/(4*k*sqrt(x) + 2*sqrt(x)) is -3/((4*k +
+        // 2)*sqrt(x)))
+        let factored: Basic = crate::core::exprtools::factor_terms(&summand, false, false, false, true)?;
+        let Some(found) = forcing_term(&factored, x, euler)? else {
+            return Ok(None);
+        };
+        terms.push(found);
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for term in &terms {
+        let Some(part) = undetermined_term(p, term, x, euler)? else {
+            return Ok(None);
+        };
+        parts.push(part);
+    }
+    Ok(Some(sum(&parts)?))
+}
+
 /// A particular solution in a short form (`_tidy`).
 fn tidy(e: &Basic) -> R {
     let options = crate::simplify::simplify::Options::default();
@@ -581,7 +962,7 @@ fn tidy(e: &Basic) -> R {
 // first order equations
 
 /// The `y` with `g(y) = value` by elementary inversions (`_invert`).
-fn invert(g: &Basic, y: &Basic, value: &Basic) -> PolyResult<Vec<Basic>> {
+pub(crate) fn invert(g: &Basic, y: &Basic, value: &Basic) -> PolyResult<Vec<Basic>> {
     if g == y {
         return Ok(vec![value.clone()]);
     }
@@ -606,7 +987,16 @@ fn invert(g: &Basic, y: &Basic, value: &Basic) -> PolyResult<Vec<Basic>> {
                 found.extend(invert(base, y, &neg(&sqrt(value)?)?)?);
                 return Ok(found);
             }
-            return invert(base, y, &pow(value, &pow(exponent, &int(-1))?)?);
+            let root: Basic = pow(value, &pow(exponent, &int(-1))?)?;
+            let even: bool =
+                crate::core::expr::is_integer_class(exponent) && is(exponent, Predicate::even) == Some(true);
+            let mut found: Vec<Basic> = invert(base, y, &root)?;
+            if even {
+                // both real branches of an even power (y**(-2) = v gave y = 1/sqrt(v) alone, the general
+                // solution of y' = y**3 without its branch y = -1/sqrt(v))
+                found.extend(invert(base, y, &neg(&root)?)?);
+            }
+            return Ok(found);
         }
         if !base.has(y) {
             return invert(exponent, y, &div(&log(value)?, &log(base)?)?);
@@ -802,6 +1192,12 @@ fn soft<T>(found: PolyResult<Option<T>>) -> PolyResult<Option<T>> {
     }
 }
 
+/// Whether `value` is a power with an exponent which is not an integer (one
+/// branch of a root) (`_one_branch`).
+fn one_branch(value: &Basic) -> bool {
+    value.is_pow() && !crate::core::expr::is_integer_class(&value.args()[1])
+}
+
 fn first_order(e: &Basic, f: &Basic, taken: &BTreeSet<Basic>) -> PolyResult<Option<Vec<Basic>>> {
     let x: Basic = variable(f)?;
     let (u, p) = (dummy("y"), dummy("p"));
@@ -826,11 +1222,26 @@ fn first_order(e: &Basic, f: &Basic, taken: &BTreeSet<Basic>) -> PolyResult<Opti
     let (n, m) = (terms[&1].clone(), terms.get(&0).cloned().unwrap_or_else(Basic::zero));
     let c: Basic = constants(taken, 1).remove(0);
     let r: Basic = normal(&neg(&div(&m, &n)?)?)?;
-    let methods: [Method; 2] = [separable, bernoulli];
-    for method in methods {
-        if let Some(found) = soft(method(&r, &x, &u, f, &c))? {
+    let methods: [(Method, bool); 2] = [(separable, false), (bernoulli, true)];
+    let mut fallback: Option<Vec<Basic>> = None;
+    for (method, last) in methods {
+        let Some(found) = soft(method(&r, &x, &u, f, &c))? else {
+            continue;
+        };
+        let complete: bool = found.iter().all(|s| s.args()[0] == *f && !one_branch(&s.args()[1]));
+        if complete || (fallback.is_none() && last) {
             return Ok(Some(found));
         }
+        // an implicit separable solution (or one branch of a root): Bernoulli's explicit one first (log(y +
+        // k)/(2*k) - log(y)/(2*k) = C1 + x for y' = -2*k*y - 2*y**2 was undefined at k = 0, and the cases of
+        // the isolated values of the parameters are made of explicit solutions only), unless it is one branch
+        // of a root (y = 1/sqrt(v) of y' = 2*k*y - y**3, whose relation has y = -1/sqrt(v) too)
+        if fallback.is_none() {
+            fallback = Some(found);
+        }
+    }
+    if fallback.is_some() {
+        return Ok(fallback);
     }
     if let Some(found) = soft(exact(&m, &n, &x, &u, f, &c))? {
         return Ok(Some(found));

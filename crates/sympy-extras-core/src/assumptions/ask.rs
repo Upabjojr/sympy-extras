@@ -154,6 +154,43 @@ fn rel_op(atom: &Basic) -> Option<RelOp> {
 
 /// The truth of an atom (`_evaluate_atom`).
 pub fn evaluate_atom(atom: &Basic, facts: &Facts) -> PolyResult<Truth> {
+    let value: Truth = decide_atom(atom, facts)?;
+    if value == Some(true) && is_inequality(atom) && !real_sides(atom, facts)? {
+        // an inequality holds only between real numbers: x <= x + 5 was True
+        // for a complex x, through its difference -5
+        return Ok(None);
+    }
+    Ok(value)
+}
+
+fn is_inequality(atom: &Basic) -> bool {
+    matches!(rel_op(atom), Some(RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le))
+}
+
+/// Whether the sides of an inequality are known to be real: its variables
+/// (outside `Abs`, `re`, `im`, ...) are, or the sides are by their
+/// structure. Real variables do not make the sides real when they hold a
+/// root, a logarithm or an inverse function, which leave the reals for real
+/// arguments: `Max(z**(1/3), 1) > z` was True under `z < -1`, where
+/// `z**(1/3)` is not real and the maximum is not defined (`_real_sides`).
+fn real_sides(atom: &Basic, facts: &Facts) -> PolyResult<bool> {
+    if super::facts::real_variables(atom)
+        .iter()
+        .all(|s| facts.real.contains(s) || is(s, Predicate::real) == Some(true))
+        && !atom.args().iter().any(leaves_the_reals)
+    {
+        return Ok(true);
+    }
+    for side in atom.args() {
+        if realness(side, facts)? != Some(true) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The value of an atom without the test of [`real_sides`] (`_decide_atom`).
+fn decide_atom(atom: &Basic, facts: &Facts) -> PolyResult<Truth> {
     if is_atom_bool(atom) {
         return Ok(Some(is_true(atom)));
     }
@@ -559,6 +596,27 @@ fn fragile(e: &Basic) -> bool {
         })
 }
 
+/// Whether `e` holds a function which may take a non-real value at real
+/// arguments: a power whose exponent is not an integer, a logarithm, an
+/// inverse trigonometric or hyperbolic function other than `atan` and
+/// `asinh`, `LambertW` (`_leaves_the_reals`).
+fn leaves_the_reals(e: &Basic) -> bool {
+    fragile(e)
+        || e.preorder().iter().any(|n| {
+            matches!(
+                n.head(),
+                Head::Function(
+                    Function::Asec
+                        | Function::Acsc
+                        | Function::Acoth
+                        | Function::Asech
+                        | Function::Acsch
+                        | Function::LambertW
+                )
+            )
+        })
+}
+
 fn function_of(e: &Basic) -> Option<Function> {
     match e.head() {
         Head::Function(f) => Some(*f),
@@ -651,6 +709,37 @@ fn realness(e: &Basic, facts: &Facts) -> PolyResult<Truth> {
             } else {
                 None
             })
+        }
+        Function::LambertW if e.args().len() == 1 || e.args()[1] == int(0) => {
+            let end: Basic = crate::core::mul::neg(&crate::core::power::pow(&Basic::e(), &int(-1))?)?;
+            decide(rl::ge(argument, &end)?, rl::lt(argument, &end)?)
+        }
+        Function::Asec | Function::Acsc => decide(
+            or_(&[rl::ge(argument, &int(1))?, rl::le(argument, &int(-1))?]),
+            and_(&[rl::gt(argument, &int(-1))?, rl::lt(argument, &int(1))?]),
+        ),
+        Function::Acoth => decide(
+            or_(&[rl::gt(argument, &int(1))?, rl::lt(argument, &int(-1))?]),
+            and_(&[rl::gt(argument, &int(-1))?, rl::lt(argument, &int(1))?]),
+        ),
+        Function::Asech => decide(
+            and_(&[rl::gt(argument, &int(0))?, rl::le(argument, &int(1))?]),
+            or_(&[rl::gt(argument, &int(1))?, rl::lt(argument, &int(0))?]),
+        ),
+        Function::Acsch => {
+            if realness(argument, facts)? == Some(true) && nonzero(argument, facts)? {
+                return Ok(Some(true));
+            }
+            Ok(None)
+        }
+        Function::Max | Function::Min => {
+            // the maximum is defined between real numbers only
+            for a in e.args() {
+                if realness(a, facts)? != Some(true) {
+                    return Ok(None);
+                }
+            }
+            Ok(Some(true))
         }
         Function::Tan => {
             let cosine: Basic = crate::functions::apply_function(Function::Cos, std::slice::from_ref(argument))?;
@@ -751,6 +840,16 @@ pub fn evaluate(formula: &Basic, facts: &Facts) -> PolyResult<Truth> {
         }
         if value.is_none() {
             value = bounded_cad_ask(formula, facts)?;
+        }
+        if value == Some(true) {
+            // the methods on the whole formula decide its inequalities
+            // through their differences, which may be real when the sides are
+            // not
+            for atom in formula.atoms(Some(&is_inequality)) {
+                if !real_sides(&atom, facts)? {
+                    return Ok(None);
+                }
+            }
         }
         return Ok(value);
     }

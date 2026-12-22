@@ -2321,6 +2321,22 @@ fn polytools_call_inner<'py>(
                 }
             }
         }
+        "extension_atoms" => one(sympy_extras_core::polys::numberfieldpolys::extension_atoms(
+            &sympy_extras_core::polys::numberfieldpolys::Extension::Numbers(args.clone()),
+        )
+        .map(|atoms| Basic::new(Head::Tuple, atoms))),
+        // the first shifts of polynomials with the degrees given: (count, degrees...)
+        "norm_shifts" => {
+            let numbers: Vec<i64> = args.iter().map(|d| d.to_string().parse().unwrap_or(0)).collect();
+            let shifts = sympy_extras_core::polys::algebraicfactor::norm_shifts(&numbers[1..]);
+            one(Ok(Basic::new(
+                Head::Tuple,
+                shifts
+                    .take(numbers[0] as usize)
+                    .map(|s| Basic::new(Head::Tuple, s.into_iter().map(Basic::int).collect()))
+                    .collect(),
+            )))
+        }
         "algebraic_atoms" => one(Ok(Basic::new(
             Head::Tuple,
             sympy_extras_core::polys::numberfieldpolys::algebraic_atoms(&args[0]),
@@ -3578,6 +3594,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     &Basic::zero(),
                 )
                 .map_err(e)?,
+                "solve_for" => od::solve_for(&a[1], &a[2]).map_err(e)?.unwrap_or_else(|| tuple(vec![])),
                 "getn" => od::getn(&a[1]).map_err(e)?.unwrap_or_else(|| tuple(vec![])),
                 "extract" => tuple(
                     od::extract_leading_order(&a[1], a[2].args(), None)
@@ -3895,7 +3912,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(|(condition, members)| tuple(vec![condition, members]))
                         .collect(),
                 ),
-                "solveset" => sympy_extras_core::solvers::solveset::solveset(&a[1], &a[2], &a[3]).map_err(e)?,
+                // (relation, x, domain[, generic])
+                "solveset" => {
+                    let generic = a.get(4).is_some_and(|g| g.to_string() == "yes");
+                    sympy_extras_core::solvers::solveset::solveset_with(&a[1], &a[2], &a[3], generic).map_err(e)?
+                }
                 // tidy(condition) -> condition; alternatives(condition) -> Tuple of conditions;
                 // truth_alone(condition) -> Tuple(solved, truth or NONE); restricted_to(set, Tuple(regions), x)
                 // -> set or NONE; real_root_form(v) -> Tuple(on_ray, form) or NONE
@@ -7002,7 +7023,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // assumptions (point, Tuple(assumptions)) -> Tuple or NONE; defined (f, Tuple(vars));
             // with (value, Tuple(params), Tuple(assumptions), alt, sympy_style, keep_unevaluated):
             // compute substitutes the point into alt. A point is a Tuple of Tuple(p, v);
-            // up_to (value, Tuple(params), alt, max_points); inner_sums (value, Tuple(params)) -> points.
+            // up_to (value, Tuple(params), alt, max_points); degenerate (value, Tuple(params), alt, part), with
+            // the zeros of part as further candidates; inner_sums (value, Tuple(params)) -> points.
             use sympy_extras_core::special_values as sv;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
@@ -7033,6 +7055,24 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         .map(pt)
                         .collect(),
                 ),
+                "degenerate" => {
+                    let compute = |p: &sv::Point, _: &[Basic]| sv::replaced(&a[3], p).map(Some);
+                    let degenerate = |_: &Basic| Ok(vec![a[4].clone()]);
+                    sv::with_special_values(
+                        &a[1],
+                        a[2].args(),
+                        &[],
+                        &compute,
+                        None,
+                        false,
+                        None,
+                        true,
+                        Some(&degenerate),
+                        false,
+                        &[],
+                    )
+                    .map_err(e)?
+                }
                 "up_to" => {
                     let alt: Basic = a[3].clone();
                     let compute = move |p: &sv::Point, _: &[Basic]| sv::replaced(&alt, p).map(Some);
@@ -7583,6 +7623,16 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             match a[0].to_string().as_str() {
                 "riccati_ode" => opt(fo::riccati_ode(&a[1], &a[2], flag(&a[3])).map_err(e)?),
                 "dsolve_first_order" => opt(fo::dsolve_first_order(&a[1], &a[2], flag(&a[3])).map_err(e)?),
+                "dsolve" => tuple(sympy_extras_core::solvers::dsolve::dsolve(&a[1], &a[2]).map_err(e)?),
+                // (Tuple(solutions), equation, f, Tuple(solutions at every point))
+                "solution_cases" => {
+                    let at_points: Vec<Basic> = a[4].args().to_vec();
+                    let solve = |_: &Basic| Ok(at_points.clone());
+                    sympy_extras_core::solvers::ode_cases::solution_cases(a[1].args(), &a[2], &a[3], &solve)
+                        .map_err(e)?
+                        .map(tuple)
+                        .unwrap_or_else(none)
+                }
                 "chini_ode" => opt(fo::chini_ode(&a[1], &a[2]).map_err(e)?),
                 "abel_ode" => opt(fo::abel_ode(&a[1], &a[2]).map_err(e)?),
                 "lagrange_ode" => fo::lagrange_ode(&a[1], &a[2])

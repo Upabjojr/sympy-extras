@@ -39,6 +39,8 @@ INTEGRANDS: list[Expr] = [
     log(x), exp(x), x * exp(x**2), log(x) / x, exp(x) / (exp(x) + 1), 1 / (x * log(x)),
     # a RootSum in the antiderivative: restore_sincos rewrites inside its Lambda
     cos(x + w) / (cos(x) / 2 + 1)**2,
+    # a case only where the exponent vanishes with the denominator (52c0c87c)
+    exp(x)*exp(-w*x), exp(2*x)*exp(w*x), exp(w*x), exp((1 - w)*x),
 ]
 
 RECORDED: list[str] = [

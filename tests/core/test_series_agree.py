@@ -222,3 +222,21 @@ def test_unsupported_orders() -> None:
             rust()
         assert 'not ported' not in str(got.value), got.value
         assert str(expected.value) in str(got.value), (expected.value, got.value)
+
+
+@pytest.mark.parametrize('direction', ['+', '-'])
+def test_exponential_of_a_logarithmic_argument(direction: str) -> None:
+    # the terms in 1/log(x) were taken for a Taylor series (29318f05)
+    for e in (exp(1/log(x)), x*exp(1/log(x)), exp(x + 1/log(x)), exp(x*log(x) + 1/log(x)), atan(x*log(x)),
+              exp(3 + 1/log(x) + x/log(x))):
+        got = outcome(lambda: call('series', e, x, Integer(0), Integer(3), Symbol(direction)))
+        assert got == outcome(lambda: e.series(x, 0, 3, dir=direction)), e
+
+
+def test_first_solution_under_a_condition_on_the_parameters() -> None:
+    # the images under Ne(k, 0) were no first solution (ffc94da9)
+    from sympy_extras.core.order import _solve_for
+    k, d = Symbol('k'), Symbol('d')
+    assert call('solve_for', k - exp(-d), d) == -log(k)
+    for e in (k - exp(-d), k - 2*exp(3*d), d*exp(d) - k, k*d - 1, d**2 - k):
+        assert outcome(lambda: call('solve_for', e, d)) == outcome(lambda: _solve_for(e, d)), e

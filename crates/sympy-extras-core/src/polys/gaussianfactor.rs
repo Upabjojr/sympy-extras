@@ -8,7 +8,8 @@
 //! `N(g) = g * conjugate(g) = A**2 + B**2` (`g = A + iB`, `A`, `B` over `Q`)
 //! is square-free: the shifts `(0, ..., 0)`, then one variable at a time
 //! (`1` in a single position, the variables of lowest degree first), then
-//! `(j, ..., j)` for `j = 1, 2, ...`, in SymPy's order. The norm is factored
+//! `(j, ..., j)` and the other shifts with `max |s_i| = j` for `j = 1, 2,
+//! ...` ([`super::algebraicfactor::norm_shifts`]). The norm is factored
 //! over `Q` (Wang's algorithm, [`super::multifactor`]); each of its
 //! irreducible factors `h` gives the irreducible factor `gcd(h, g)` of `g`
 //! over `Q(i)`, shifted back, and the multiplicities of the factors of the
@@ -204,39 +205,22 @@ fn shifted_by(f: &GaussPoly, s: &[i64]) -> GaussPoly {
 }
 
 /// `(s, g, r)`: `g = f(X - s*I)` with the square-free norm `r`, the
-/// candidate shifts in SymPy's order (`dmp_sqf_norm`,
-/// `_dmp_sqf_norm_shifts`).
+/// candidate shifts those of [`super::algebraicfactor::norm_shifts`]
+/// (`dmp_sqf_norm`).
 fn sqf_norm(f: &GaussPoly) -> PolyResult<(Vec<i64>, GaussPoly, PolyElement<RationalField>)> {
-    let n: usize = f.ring.ngens;
-    let s0: Vec<i64> = vec![0; n];
-    let r: PolyElement<RationalField> = norm(f)?;
-    if sqf_p(&r) {
-        return Ok((s0, f.clone(), r));
-    }
-    let mut by_degree: Vec<(i64, usize)> = (0..n).map(|i| (f.degree_in(i), i)).collect();
-    by_degree.sort();
-    for (di, i) in by_degree {
-        if di <= 0 {
-            continue;
-        }
-        let mut s1: Vec<i64> = s0.clone();
-        s1[i] = 1;
-        let g: GaussPoly = shifted_by(f, &s1);
-        let r: PolyElement<RationalField> = norm(&g)?;
-        if sqf_p(&r) {
-            return Ok((s1, g, r));
-        }
-    }
-    let mut j: i64 = 0;
-    loop {
-        j += 1;
-        let s: Vec<i64> = vec![j; n];
-        let g: GaussPoly = shifted_by(f, &s);
+    let degrees: Vec<i64> = (0..f.ring.ngens).map(|i| f.degree_in(i)).collect();
+    for s in super::algebraicfactor::norm_shifts(&degrees) {
+        let g: GaussPoly = if s.iter().any(|si| *si != 0) {
+            shifted_by(f, &s)
+        } else {
+            f.clone()
+        };
         let r: PolyElement<RationalField> = norm(&g)?;
         if sqf_p(&r) {
             return Ok((s, g, r));
         }
     }
+    unreachable!("the shifts have no end")
 }
 
 /// The multiplicities of the factors in `f` (`dmp_trial_division`), sorted.

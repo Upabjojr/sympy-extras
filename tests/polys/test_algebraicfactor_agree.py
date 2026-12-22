@@ -80,3 +80,19 @@ def test_ext_factor_agrees(rust: Any, seed: int) -> None:
         lc, factors = af.ext_factor_list(f)
         results.append((list(lc), [(dict(g.terms), k) for g, k in factors], dict(af.ext_gcd(f, h).terms)))
     assert results[0] == results[1], (minpoly, parts, monomial)
+
+
+@pytest.mark.parametrize('d', [5, 2])
+def test_factor_invariant_along_the_diagonal(impl: str, d: int) -> None:
+    # no diagonal or unit shift gives a square-free norm: looped for ever (6be9e2e7)
+    K = field(impl, [F(1), F(0), F(-d)])
+    R = mod(impl, "rings").PolyRing(K, ['x', 'y'])
+    x, y = R.gens
+    s = R.ground(K.alpha)
+    for f, count in [((x - y)*(x - R.one)*(x + R.ground(K.from_int(2)) + s), 3),
+                     ((x - y)*(y + R.one)*(x - s)*(x + y + s), 4)]:
+        lc, factors = mod(impl, "algebraicfactor").ext_factor_list(f)
+        product = R.ground(lc)
+        for g, k in factors:
+            product = product*g**k
+        assert product == f and len(factors) == count

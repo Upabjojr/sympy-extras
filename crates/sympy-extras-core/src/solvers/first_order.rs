@@ -420,15 +420,57 @@ pub fn riccati_ode(equation: &Basic, f: &Basic, special_values: bool) -> R2 {
     let found: Option<Basic> = riccati(equation, f)?;
     if special_values {
         if let Some(found) = &found {
-            let solve = |at: &Basic| -> PolyResult<Vec<Basic>> { Ok(riccati_ode(at, f, true)?.into_iter().collect()) };
+            let solve = |at: &Basic| -> PolyResult<Vec<Basic>> { solutions_at(at, f, riccati_ode, true) };
             if let Some(cased) =
                 crate::solvers::ode_cases::solution_cases(std::slice::from_ref(found), equation, f, &solve)?
             {
-                return Ok(Some(cased));
+                return Ok(cased.into_iter().next());
             }
         }
     }
     Ok(found)
+}
+
+type Solver = fn(&Basic, &Basic, bool) -> R2;
+
+fn explicit(solutions: &[Basic], f: &Basic) -> bool {
+    !solutions.is_empty()
+        && solutions
+            .iter()
+            .all(|s| is_eq(s) && s.args()[0] == *f && !s.args()[1].has(f))
+}
+
+/// The solutions of the equation `at` (an equation with a point of its
+/// parameters substituted) by `solver`, and when they are not explicit, or
+/// not found, by the classical methods of [`crate::solvers::dsolve::dsolve`]
+/// (separable, Bernoulli, linear, exact and homogeneous equations), then by
+/// the other first order solvers (`others`: `solver` is not
+/// [`dsolve_first_order`]): `y' = x*y**2 - 2*y + 1/(x + 1)` (the point `k =
+/// -3` of `y' = x*y**2 + (k + 1)*y - (k + 2)/(x + 1)`) or the linear `y' = x
+/// - y` (whose Prelle-Singer solution is implicit). The explicit solutions
+/// first; the implicit ones are inverted by the caller (`_solutions_at`).
+fn solutions_at(at: &Basic, f: &Basic, solver: Solver, others: bool) -> PolyResult<Vec<Basic>> {
+    let mut found: Vec<Basic> = attempt(|| solver(at, f, true))?.flatten().into_iter().collect();
+    if explicit(&found, f) {
+        return Ok(found);
+    }
+    let classical: Vec<Basic> = attempt(|| crate::solvers::dsolve::dsolve(at, f))?.unwrap_or_default();
+    if explicit(&classical, f) {
+        return Ok(classical);
+    }
+    if others {
+        let first: Vec<Basic> = attempt(|| dsolve_first_order(at, f, true))?
+            .flatten()
+            .into_iter()
+            .collect();
+        if explicit(&first, f) {
+            return Ok(first);
+        }
+        if found.is_empty() {
+            found = first;
+        }
+    }
+    Ok(if found.is_empty() { classical } else { found })
 }
 
 fn riccati(equation: &Basic, f: &Basic) -> R2 {
@@ -457,30 +499,63 @@ fn riccati(equation: &Basic, f: &Basic) -> R2 {
     let mut solutions: Option<Vec<Basic>> = attempt(|| crate::solvers::special::special_solutions(&linear, &w))?
         .flatten()
         .filter(|v| !v.is_empty());
-    if solutions.is_none() {
-        solutions = attempt(|| crate::solvers::linear_ode::dsolve_linear(&linear, &w, true, true, false))?
-            .filter(|v| !v.is_empty());
+    if solutions.as_ref().map_or(0, |v| v.len()) < 2 {
+        // one special solution only: the basis of dsolve_linear when it has two (at k = -3, y' = x*y**2 -
+        // 2*y + 1/(x + 1) has u'' - (1/x - 2)*u' + x*u/(x + 1) = 0, whose only special solution is a
+        // hyper((2,), (), x + 1) which reduction of order does not integrate, while dsolve_linear finds (x +
+        // 1)*exp(-x) and (x + 1)*(log(x + 1) + 1/(x + 1))*exp(-x))
+        let basis: Option<Vec<Basic>> =
+            attempt(|| crate::solvers::linear_ode::dsolve_linear(&linear, &w, true, true, false))?
+                .filter(|v| !v.is_empty());
+        if let Some(basis) = basis {
+            if solutions.is_none() || basis.len() >= 2 {
+                solutions = Some(basis);
+            }
+        }
     }
     let Some(solutions) = solutions else {
         return Ok(None);
     };
     let c1: Basic = symbol("C1");
-    let (numerator, denominator) = if solutions.len() >= 2 {
-        let (u1, u2) = (&solutions[0], &solutions[1]);
-        (
-            add(&[diff(u1, &x, 1)?, mul(&[c1.clone(), diff(u2, &x, 1)?])?])?,
-            mul(&[a.clone(), add(&[u1.clone(), mul(&[c1, u2.clone()])?])?])?,
-        )
-    } else {
-        // a particular solution only
-        let u1: &Basic = &solutions[0];
-        (diff(u1, &x, 1)?, mul(&[a.clone(), u1.clone()])?)
+    let u1: &Basic = &solutions[0];
+    let u2: Basic = match solutions.get(1) {
+        Some(u2) => u2.clone(),
+        // a particular solution only: the second by reduction of order, u2 = u1*Integral(W/u1**2) with the
+        // Wronskian W = a*exp(Integral(b)) (the particular y = -u1'/(a u1) alone, without a constant, was
+        // returned as the general solution: y = 0 for y' = y**2/x - x*y)
+        None => match second_solution(u1, a, b, &x)? {
+            Some(u2) => u2,
+            None => return Ok(None),
+        },
     };
+    let numerator: Basic = add(&[diff(u1, &x, 1)?, mul(&[c1.clone(), diff(&u2, &x, 1)?])?])?;
+    let denominator: Basic = mul(&[a.clone(), add(&[u1.clone(), mul(&[c1, u2])?])?])?;
     let mut value: Basic = div(&neg(&numerator)?, &denominator)?;
     if is_rational_function(&value, &x) {
         value = normal(&value)?;
     }
     Ok(Some(eq(f, &value)))
+}
+
+/// A second solution of `u'' - (a'/a + b) u' + a c u = 0` from the solution
+/// `u1` by reduction of order, `u1*Integral(W/u1**2)` with the Wronskian `W =
+/// a*exp(Integral(b))`; `None` when an integral has no closed form
+/// (`_second_solution`).
+fn second_solution(u1: &Basic, a: &Basic, b: &Basic, x: &Basic) -> R2 {
+    let closed = |e: &Basic| crate::integrals::indefinite::closed_antiderivative(e, x, false, false, None);
+    let integral: Option<Basic> = if *b == Basic::zero() {
+        Some(Basic::zero())
+    } else {
+        closed(b)?
+    };
+    let Some(integral) = integral else {
+        return Ok(None);
+    };
+    let w: Basic = normal(&div(&mul(&[a.clone(), exp(&integral)?])?, &pow(u1, &int(2))?)?)?;
+    match closed(&w)? {
+        Some(v) if v != Basic::zero() => Ok(Some(mul(&[u1.clone(), v])?)),
+        _ => Ok(None),
+    }
 }
 
 /// The Prelle–Singer procedure (`darboux.prelle_singer`).
@@ -497,13 +572,11 @@ pub fn dsolve_first_order(equation: &Basic, f: &Basic, special_values: bool) -> 
     for method in methods {
         if let Some(solution) = attempt(|| method(equation, f))?.flatten() {
             if special_values && is_eq(&solution) {
-                let solve = |at: &Basic| -> PolyResult<Vec<Basic>> {
-                    Ok(dsolve_first_order(at, f, true)?.into_iter().collect())
-                };
+                let solve = |at: &Basic| -> PolyResult<Vec<Basic>> { solutions_at(at, f, dsolve_first_order, false) };
                 if let Some(cased) =
                     crate::solvers::ode_cases::solution_cases(std::slice::from_ref(&solution), equation, f, &solve)?
                 {
-                    return Ok(Some(cased));
+                    return Ok(cased.into_iter().next());
                 }
             }
             return Ok(Some(solution));

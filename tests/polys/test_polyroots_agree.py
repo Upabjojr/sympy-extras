@@ -107,3 +107,13 @@ def test_edge_cases(rust: Any) -> None:
         check(rc, e, gens, multiple=True)
     # no list of roots of the zero polynomial (an IndexError in the Python before 8c6491d5)
     assert check(rc, Integer(0), [x]) and rc.roots(Integer(0), [x]) == {}
+
+
+def test_quartic_with_irrational_quadratic_factors(rust: Any) -> None:
+    # CoercionFailed before: quadratic factors over EX (58c662ae)
+    from sympy_extras.core import Symbol
+    x = Symbol('x')
+    rc = load("sympy_extras_rs.core")
+    e = -5*x**4 + 5*x**3 - 2*x**2 + 5*x - 5
+    assert check(rc, e, [x])
+    assert sum(rc.roots(e, [x]).values()) == 4
