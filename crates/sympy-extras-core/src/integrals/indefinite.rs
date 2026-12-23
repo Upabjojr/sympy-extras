@@ -882,5 +882,16 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
-    value
+    // (and at the zeros of functions of the parameters: sin(a) = -1)
+    crate::special_values::with_kernel_values(
+        &value?,
+        std::slice::from_ref(f),
+        &parameters,
+        assumptions,
+        &|at: &[Basic], statements: &[Basic]| Ok(Some(indefinite(&at[0], x, statements, true, false)?)),
+        &|at: &[Basic]| crate::special_values::defined_problem(&at[0], std::slice::from_ref(x)),
+        sympy_style,
+        None,
+        false,
+    )
 }

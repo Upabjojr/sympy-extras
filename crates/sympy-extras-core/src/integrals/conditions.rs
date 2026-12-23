@@ -122,6 +122,23 @@ impl ConditionalValue {
         ])
     }
 
+    /// The value under `function(value, condition)` as well, case by case
+    /// for a value which is a `Piecewise` of cases (`restricted`).
+    pub fn restricted(&self, function: &dyn Fn(&Basic, &Basic) -> R) -> PolyResult<ConditionalValue> {
+        use crate::functions::elementary::piecewise::{expr_cond_pair, piecewise_node};
+        let Some(branches) = self.cases() else {
+            return Ok(self.with_condition(&function(&self.value, &self.condition)?));
+        };
+        let mut conditions: Vec<Basic> = Vec::new();
+        let mut pairs: Vec<Basic> = Vec::new();
+        for (v, c) in branches {
+            let kept: Basic = and_(&[c.clone(), function(&v, &c)?]);
+            pairs.push(expr_cond_pair(&v, &kept));
+            conditions.push(kept);
+        }
+        Ok(ConditionalValue::new(piecewise_node(pairs), or_(&conditions)))
+    }
+
     /// `repr`.
     pub fn repr(&self) -> String {
         if is_true(&self.condition) {
@@ -130,6 +147,43 @@ impl ConditionalValue {
             format!("ConditionalValue({}, {})", self.value, self.condition)
         }
     }
+}
+
+/// The conditions that no lower parameter of a hypergeometric function of
+/// `value` is 0, -1, -2, ...: the function is not defined there, and a
+/// factor `1/gamma(nu + 1)`, zero, hides it (the bug: the integral of
+/// `x**s*exp(-a*x)*besselj(nu, b*x)` over `(0, oo)` was 0 at `nu = -2`, `s
+/// = 5/2`; sympy/sympy#31287; `lower_parameters_defined`).
+pub fn lower_parameters_defined(value: &Basic) -> PolyResult<Vec<Basic>> {
+    let mut conditions: Vec<Basic> = Vec::new();
+    let mut nodes: Vec<Basic> = value.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Hyper)));
+    nodes.sort_by_cached_key(crate::core::sorting::sort_key);
+    let symbols = value.free_symbols();
+    for node in nodes {
+        for q in crate::functions::special::hyper::hyper_bq(&node) {
+            // (a parameter of the value, not the bound variable of a Subs)
+            let free = q.free_symbols();
+            if free.is_empty() || !free.is_subset(&symbols) || is(q, Predicate::integer) == Some(false) {
+                continue;
+            }
+            let real: Basic = crate::functions::elementary::complexes::re(q)?;
+            if is(&real, Predicate::positive) == Some(true) {
+                continue;
+            }
+            // (q = nu + 1 is an integer when nu is)
+            let terms: Vec<Basic> = crate::core::expr::terms_of(q)
+                .into_iter()
+                .filter(|t| !t.is_integer_value())
+                .collect();
+            let shifted: Basic = crate::core::add::add(&terms)?;
+            let floor: Basic = crate::functions::elementary::integers::floor(&shifted)?;
+            let statement: Basic = or_(&[rl::gt(&real, &int(0))?, rl::ne(&shifted, &floor)?]);
+            if !is_true(&statement) && !conditions.contains(&statement) {
+                conditions.push(statement);
+            }
+        }
+    }
+    Ok(conditions)
 }
 
 /// The conjuncts of the assumptions which concern the `symbols`, or symbols

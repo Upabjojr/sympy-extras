@@ -1,9 +1,9 @@
 //! Port of `sympy_extras/integrals/integral.py`: the unevaluated integral
 //! of the core, `Integral(f, x)` and `Integral(f, (x, a, b))` (the head
 //! `Head::Integral`, arguments `(f, x)` or `(f, x, a, b)`): its free
-//! symbols, substitution, derivative (Leibniz's rule), facts and printing.
-//! Its `doit` needs the integrators of `indefinite`/`definite` and its
-//! value the quadrature of `integrals/_evalf` (not ported).
+//! symbols, substitution, derivative (Leibniz's rule), facts, series and
+//! printing. Its `doit` is that of the integrators of
+//! `indefinite`/`definite`.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -11,6 +11,8 @@ use std::collections::BTreeSet;
 
 use crate::core::assumptions::{facts_of, FactList, Predicate};
 use crate::core::basic::{Basic, Head};
+use crate::core::series::is_order;
+use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
 
 type R = PolyResult<Basic>;
@@ -193,4 +195,187 @@ pub fn doit(e: &Basic) -> R {
             &crate::integrals::definite::Options::default(),
         ),
     }
+}
+
+// ---------------------------------------------------------------------
+// the series
+
+fn plus(a: &Basic, b: &Basic) -> R {
+    crate::core::add::add(&[a.clone(), b.clone()])
+}
+fn minus(a: &Basic, b: &Basic) -> R {
+    crate::core::add::sub(a, b)
+}
+fn times(a: &Basic, b: &Basic) -> R {
+    crate::core::mul::mul(&[a.clone(), b.clone()])
+}
+fn subs(e: &Basic, old: &Basic, new: &Basic) -> R {
+    crate::core::subs::subs(e, old, new)
+}
+fn has_order(e: &Basic) -> bool {
+    e.preorder().iter().any(is_order)
+}
+/// `e.has(nan, oo, -oo, zoo)`.
+fn undefined(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::NaN | Head::Infinity | Head::NegativeInfinity | Head::ComplexInfinity
+        )
+    })
+}
+/// The value of an integral, its products expanded.
+fn expanded_value(function: &Basic, variable: &Basic, bounds: Option<(&Basic, &Basic)>) -> R {
+    let value: Basic = crate::core::function::doit(&integral(function, variable, bounds)?)?;
+    crate::core::function::expand_mul(&value, true)
+}
+
+/// The series of the integral `e` (`_eval_nseries`).
+pub fn nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
+    let (f, v, bounds) = parts(e);
+    integral_nseries(f, v, bounds, x, n, logx)
+}
+
+/// The leading term of the integral `e` (`_eval_as_leading_term`; SymPy
+/// leaves the integral as it is: `Integral(sin(t), (t, 0, x))` was its own
+/// leading term).
+pub fn as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
+    for n in [1, 2, 4, 8] {
+        let series: Basic = nseries(e, x, n, logx)?;
+        if crate::integrals::definite::is_unevaluated(&series) {
+            return Ok(e.clone());
+        }
+        let ordered: bool = has_order(&series);
+        let known: Basic = if ordered {
+            crate::core::order::remove_o(&series)?
+        } else {
+            series
+        };
+        if known != Basic::zero() {
+            return crate::core::series::as_leading_term(&known, std::slice::from_ref(x), logx, cdir);
+        }
+        if !ordered {
+            return Ok(known);
+        }
+    }
+    Ok(e.clone())
+}
+
+/// The series of an integral: the series of the integrand (in the variable
+/// of integration when `x` is a bound) integrated term by term, its order
+/// term multiplied by `x` (`integral_nseries`).
+///
+/// That series in the variable of integration holds near 0 alone: with `x`
+/// for a bound and `c` for the other one, `Integral(f, (t, 0, c))` is a
+/// constant of its own, the terms of `f` which are singular at 0 integrated
+/// to `c` apart (SymPy integrates the truncated series up to `c`:
+/// `Integral(exp(t), (t, x, 1))` has the constant term `5/3` for `E - 1`;
+/// sympy/sympy#31287).
+pub fn integral_nseries(
+    function: &Basic,
+    variable: &Basic,
+    bounds: Option<(&Basic, &Basic)>,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+) -> R {
+    let mut symb: &Basic = x;
+    if let Some((a, b)) = bounds {
+        let is_bound: bool = a == x || b == x;
+        let plain = |e: &Basic| e == x || *e == Basic::zero();
+        if (a.free_symbols().contains(x) || b.free_symbols().contains(x)) && !(is_bound && plain(a) && plain(b)) {
+            return series_in_a_bound(function, variable, (a, b), x, n, logx);
+        }
+        if is_bound {
+            symb = variable;
+        }
+    }
+    let (terms, orders) = integrated_series(function, symb, x, n, logx)?;
+    plus(&expanded_value(&terms, variable, bounds)?, &times(&orders, x)?)
+}
+
+/// The terms of the series of `function` in `symb` at 0 and its order
+/// terms, written in `x` (`_integrated_series`).
+fn integrated_series(
+    function: &Basic,
+    symb: &Basic,
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+) -> PolyResult<(Basic, Basic)> {
+    let series: Basic = crate::core::series::nseries(function, symb, n, logx, &Basic::zero())?;
+    let (mut terms, mut orders): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
+    for t in crate::core::expr::terms_of(&series) {
+        if has_order(&t) {
+            orders.push(subs(&t, symb, x)?);
+        } else {
+            terms.push(t);
+        }
+    }
+    Ok((crate::core::add::add(&terms)?, crate::core::add::add(&orders)?))
+}
+
+/// The series of `Integral(function, (variable, a, b))` with `x` in a bound
+/// and not both of them 0 or `x`. One bound which is `x`: the integral from
+/// `x` to `c` is that of the singular terms `s` of the series from `x` to
+/// `c`, and that of `function - s` from 0 to `c` less the one from 0 to `x`.
+/// Other bounds: the value at `x = 0` and the integral of the series of the
+/// derivative by Leibniz's rule, when both are regular there. The integral
+/// itself when it depends on `x` otherwise too, or a constant is not found
+/// (`_series_in_a_bound`).
+fn series_in_a_bound(
+    function: &Basic,
+    variable: &Basic,
+    bounds: (&Basic, &Basic),
+    x: &Basic,
+    n: i64,
+    logx: Option<&Basic>,
+) -> R {
+    use crate::core::function::doit;
+    let zero: Basic = Basic::zero();
+    let unexpanded: Basic = integral(function, variable, Some(bounds))?;
+    if function.free_symbols().contains(x) {
+        return Ok(unexpanded);
+    }
+    let (lower, upper) = bounds;
+    if (lower == x || upper == x) && !(lower.free_symbols().contains(x) && upper.free_symbols().contains(x)) {
+        let (sign, other): (i64, &Basic) = if lower == x { (-1, upper) } else { (1, lower) };
+        let (terms, orders) = integrated_series(function, variable, x, n, logx)?;
+        let mut singular_terms: Vec<Basic> = Vec::new();
+        for t in crate::core::expr::terms_of(&terms) {
+            if t.free_symbols().contains(variable) && undefined(&subs(&t, variable, &zero)?) {
+                singular_terms.push(t);
+            }
+        }
+        let singular: Basic = crate::core::add::add(&singular_terms)?;
+        let constant: Basic = doit(&integral(&minus(function, &singular)?, variable, Some((&zero, other)))?)?;
+        let near: Basic = expanded_value(&minus(&terms, &singular)?, variable, Some((&zero, x)))?;
+        // (the expansion is that for x > 0)
+        let apart: Basic = if singular == zero {
+            zero
+        } else {
+            let positive: Basic = Dummy::new("x", &[(Predicate::positive, true)]).0;
+            let value: Basic = doit(&integral(&singular, variable, Some((&positive, other)))?)?;
+            subs(&value, &positive, x)?
+        };
+        let unevaluated = crate::integrals::definite::is_unevaluated;
+        if undefined(&constant) || unevaluated(&near) || unevaluated(&apart) {
+            return Ok(unexpanded);
+        }
+        // the integral from c to x: that of s, less the constant, plus the one from 0 to x
+        let regular: Basic = minus(&minus(&near, &constant)?, &apart)?;
+        return plus(&times(&Basic::int(sign), &regular)?, &times(&orders, x)?);
+    }
+    let slope: Basic = crate::core::function::derivative(&unexpanded, x)?;
+    let (terms, orders) = integrated_series(&slope, x, x, n, logx)?;
+    let start: (Basic, Basic) = (subs(lower, x, &zero)?, subs(upper, x, &zero)?);
+    if undefined(&start.0) || undefined(&start.1) || undefined(&subs(&terms, x, &zero)?) {
+        return Ok(unexpanded);
+    }
+    let constant: Basic = doit(&integral(function, variable, Some((&start.0, &start.1)))?)?;
+    if undefined(&constant) {
+        return Ok(unexpanded);
+    }
+    let grown: Basic = expanded_value(&subs(&terms, x, variable)?, variable, Some((&zero, x)))?;
+    plus(&plus(&constant, &grown)?, &times(&orders, x)?)
 }

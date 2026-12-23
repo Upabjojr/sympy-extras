@@ -11,6 +11,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
+use crate::numbers::Int;
 
 type R = PolyResult<Basic>;
 
@@ -296,33 +297,49 @@ pub fn deltaintegrate(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         let Some(q) = ord.as_rational().filter(|q| q.is_int()) else {
             return Ok(None);
         };
-        let Ok(mut n) = i64::try_from(crate::numbers::numer(q)) else {
+        let Ok(n) = i64::try_from(crate::numbers::numer(q)) else {
             return Ok(None);
         };
-        // the largest hyperreal term left by the integrations by parts
-        let mut m: i64 = 0;
-        while n >= 0 {
-            let r: Basic = if n != 0 {
-                let derivative: Basic = crate::core::function::diff(&rest, &[(x.clone(), n as u64)])?;
-                m2(
-                    &p2(&Basic::int(-1), &Basic::int(n))?,
-                    &crate::core::subs::subs(&derivative, x, &point)?,
-                )?
-            } else {
-                crate::core::subs::subs(&rest, x, &point)?
-            };
-            if is(&r, Predicate::zero) == Some(true) {
-                n -= 1;
-                m += 1;
-            } else {
-                if m == 0 {
-                    return Ok(Some(m2(&r, &heaviside(&s2(x, &point)?)?)?));
-                }
-                return Ok(Some(m2(&r, &dirac_delta(&s2(x, &point)?, Some(&Basic::int(m - 1)))?)?));
-            }
+        let moved: Basic = s2(x, &point)?;
+        if n == 0 {
+            return Ok(Some(m2(
+                &crate::core::subs::subs(&rest, x, &point)?,
+                &heaviside(&moved)?,
+            )?));
         }
-        // every term vanished: the derivative of the delta integrates to 0
-        return Ok(Some(Basic::zero()));
+        // rest*DiracDelta(x - p, n) is the sum over j of (-1)**j*binomial(n, j)*rest^(j)(p)*DiracDelta(x - p, n - j)
+        // (SymPy keeps the term of the largest j which is not 0, without the binomial, and takes DiracDelta(c*x + d,
+        // n) for DiracDelta(x + d/c, n): x*DiracDelta(2*x - 1, 1) gave -Heaviside(x - 1/2), not that over 4)
+        let slope: Basic = crate::core::function::derivative(&deltaterm.args()[0], x)?;
+        let mut parts: Vec<Basic> = Vec::new();
+        let mut derivative: Basic = rest;
+        let mut binomial: Int = Int::ONE;
+        for j in 0..=n {
+            crate::timeout::check()?;
+            if j > 0 {
+                derivative = crate::core::function::derivative(&derivative, x)?;
+                // (-1)**j*binomial(n, j) from the one of j - 1
+                binomial = -(binomial * Int::from(n - j + 1) / Int::from(j));
+            }
+            let coefficient: Basic = m2(
+                &Basic::integer(binomial.clone()),
+                &crate::core::subs::subs(&derivative, x, &point)?,
+            )?;
+            if is(&coefficient, Predicate::zero) == Some(true) {
+                continue;
+            }
+            let kernel: Basic = if j == n {
+                heaviside(&moved)?
+            } else {
+                dirac_delta(&moved, Some(&Basic::int(n - 1 - j)))?
+            };
+            parts.push(m2(&coefficient, &kernel)?);
+        }
+        let scale: Basic = m2(
+            &p2(&slope, &Basic::int(n))?,
+            &crate::functions::elementary::complexes::abs_(&slope)?,
+        )?;
+        return Ok(Some(d2(&crate::core::add::add(&parts)?, &scale)?));
     }
     Ok(None)
 }

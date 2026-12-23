@@ -219,6 +219,21 @@ pub fn log_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
         }
         return Ok(Some(Basic::nan()));
     }
+    let is_polar = |a: &Basic| matches!(a.head(), Head::Function(Function::ExpPolar));
+    if arg.is_mul() && is_number(arg) && arg.args().iter().any(is_polar) {
+        // not in SymPy, whose log(2*exp_polar(I*pi)) is log(-2*exp_polar(I*pi)) + I*pi (the rule of the
+        // negative numbers), 2*I*pi too much: the angle of a polar number is that of its exponent
+        let rest: Vec<Basic> = arg.args().iter().filter(|a| !is_polar(a)).cloned().collect();
+        let modulus: Basic = mul(&rest)?;
+        if !is_true(&modulus, positive) {
+            return Ok(None);
+        }
+        let mut terms: Vec<Basic> = vec![log(&modulus)?];
+        for a in arg.args().iter().filter(|a| is_polar(a)) {
+            terms.push(crate::functions::elementary::polar::unpolarify(&a.args()[0], false)?);
+        }
+        return Ok(Some(add(&terms)?));
+    }
     if is_number(arg) {
         if is_true(arg, negative) {
             let negated: Basic = mul(&[Basic::negative_one(), arg.clone()])?;

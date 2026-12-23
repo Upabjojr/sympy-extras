@@ -6711,6 +6711,11 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         crate::integrals::marichev::checked_tidy(value, assumptions, condition, shared.as_ref())
     };
     let found_value: ConditionalValue = mapped(&found_value, &mut tidied)?;
+    let found_value: ConditionalValue = if options.piecewise {
+        found_value.restricted(&|value, condition| hypergeometric_condition(value, condition, assumptions))?
+    } else {
+        found_value
+    };
     let result: Basic = if options.piecewise {
         crate::integrals::conditions::without_reciprocals(&found_value.as_piecewise(&unevaluated()?)?, assumptions)?
     } else {
@@ -6792,10 +6797,44 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     if let Some(e) = failure.into_inner() {
         return Err(e);
     }
-    Ok(with_open_cases(
-        &exhausted_by_points(&value?, assumptions)?,
-        &open_cells,
-    ))
+    let at_kernel = |at: &[Basic], statements: &[Basic]| -> PolyResult<Option<Basic>> {
+        let mut inner: Options = options.clone();
+        inner.special_values = true;
+        Ok(Some(definite_integral(&at[0], x, &at[1], &at[2], statements, &inner)?))
+    };
+    // (and at the zeros of functions of the parameters: exp(x*sin(a)) over (0, 1) at sin(a) = 0)
+    let value: Basic = crate::special_values::with_kernel_values(
+        &value?,
+        &[f.clone(), a.clone(), b.clone()],
+        &parameters,
+        assumptions,
+        &at_kernel,
+        &|at: &[Basic]| {
+            crate::special_values::defined_problem(&at[0], std::slice::from_ref(x))
+                && !at[1..].iter().any(has_nan_or_zoo)
+        },
+        false,
+        None,
+        true,
+    )?;
+    Ok(with_open_cases(&exhausted_by_points(&value, assumptions)?, &open_cells))
+}
+
+/// The statements of
+/// [`lower_parameters_defined`](crate::integrals::conditions::lower_parameters_defined)
+/// for `value` which the `condition` and the assumptions leave open
+/// (`_hypergeometric_condition`).
+fn hypergeometric_condition(value: &Basic, condition: &Basic, assumptions: &[Basic]) -> R {
+    let mut conditions: Vec<Basic> = Vec::new();
+    for statement in crate::integrals::conditions::lower_parameters_defined(value)? {
+        let known: Vec<Basic> = with(assumptions, std::slice::from_ref(condition));
+        let verdict: Option<Option<bool>> =
+            crate::timeout::attempt_within(Some(2.0), || crate::assumptions::ask::ask(&statement, &known, None))?;
+        if verdict.flatten() != Some(true) {
+            conditions.push(statement);
+        }
+    }
+    Ok(crate::core::logic::and_(&conditions))
 }
 
 /// A conjunction of assumptions as the list of its terms, the form the

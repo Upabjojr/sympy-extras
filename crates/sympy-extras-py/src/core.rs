@@ -5582,6 +5582,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 // without_reciprocals(value, Tuple(assumptions))
                 "without_reciprocals" => cd::without_reciprocals(&a[1], a[2].args()).map_err(e)?,
                 "canonical" => cd::canonical(&a[1]).map_err(e)?,
+                // lower_parameters_defined(value) -> Tuple of the statements
+                "lower_parameters_defined" => Basic::new(Head::Tuple, cd::lower_parameters_defined(&a[1]).map_err(e)?),
                 "real_form" => cd::real_form(&a[1], a[2].args()).map_err(e)?,
                 "positive" => truth(Some(cd::positive(&a[1], a[2].args()).map_err(e)?)),
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
@@ -7456,6 +7458,23 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map(tuple)
                     .unwrap_or_else(none),
                 "defined" => sympy_extras_core::core::logic::boolean(sv::defined_problem(&a[1], a[2].args())),
+                // (kernels, value, Tuple(problem), Tuple(params), alt): with_kernel_values, compute gives alt
+                "kernels" => {
+                    let compute = |_: &[Basic], _: &[Basic]| Ok(Some(a[4].clone()));
+                    let defined = |_: &[Basic]| true;
+                    sv::with_kernel_values(
+                        &a[1],
+                        a[2].args(),
+                        a[3].args(),
+                        &[],
+                        &compute,
+                        &defined,
+                        false,
+                        None,
+                        true,
+                    )
+                    .map_err(e)?
+                }
                 _ => {
                     let alt: Basic = a[4].clone();
                     let compute = move |p: &sv::Point, _: &[Basic]| sv::replaced(&alt, p).map(Some);
@@ -7592,6 +7611,28 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // (f, x) -> risch_integrate(f, x)
             sympy_extras_core::integrals::risch::risch::risch_integrate(&a[0], &a[1], None, "log", None, "piecewise")
                 .map_err(e)?
+        }
+        "risch_rational" => {
+            // over QQ(x) with D = d/dx: (weak_normalizer, a, d, x) -> Tuple(q, numerator, denominator);
+            // (rde, fa, fd, ga, gd, x) -> Tuple(numerator, denominator) of the solution of Dy + f*y = g
+            use sympy_extras_core::integrals::risch::{rde, risch, tower::TowerPoly};
+            let x: &Basic = &a[a.len() - 1];
+            let mut de = risch::DifferentialExtension::new(x, x, "log", false, None).map_err(e)?;
+            let p = |c: &Basic| TowerPoly::from_expr(c, x).map_err(e);
+            let found: Vec<TowerPoly> = if a[0].to_string() == "weak_normalizer" {
+                let (q, (n, d)) = rde::weak_normalizer(&p(&a[1])?, &p(&a[2])?, &de).map_err(e)?;
+                vec![q, n, d]
+            } else {
+                let (n, d) = rde::risch_de(&p(&a[1])?, &p(&a[2])?, &p(&a[3])?, &p(&a[4])?, &mut de).map_err(e)?;
+                vec![n, d]
+            };
+            Basic::new(
+                Head::Tuple,
+                found
+                    .iter()
+                    .map(|v| v.as_expr().map_err(e))
+                    .collect::<PyResult<Vec<Basic>>>()?,
+            )
         }
         "trager" => {
             // (antiderivative|reduce|hermite|nonelementary, f, x): the antiderivative, Tuple(F, h),

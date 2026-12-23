@@ -576,7 +576,8 @@ impl Rule {
                 if u_func.is_pow() {
                     let (base, e) = as_base_exp(u_func)?;
                     if e == int(-1) {
-                        result = subs(&result, &log(u_var)?, &ng(&log(&base)?)?)?;
+                        // avoid needless -log(1/x) from substitution
+                        result = reciprocal_logarithm(&result, u_var, &base)?;
                     }
                 }
                 subs(&result, u_var, u_func)
@@ -687,10 +688,26 @@ impl Rule {
                     &d2(&m2(&a2(&a2(a, b)?, &int(2))?, &p2(x, &int(2))?)?, &int(4))?,
                     &d2(&m2(&s2(a, b)?, x)?, &int(2))?,
                 )?;
+                let a1: Basic = a2(a, &int(1))?;
+                let series: Basic = crate::functions::special::hyper::hyper(
+                    &[ng(n)?, int(1), int(1)],
+                    &[a1.clone(), int(2)],
+                    &d2(&s2(&int(1), x)?, &int(2))?,
+                )?;
+                let fourth: Basic = d2(
+                    &m2(
+                        &m2(&s2(x, &int(1))?, &apply(Function::RisingFactorial, &[a1, n.clone()])?)?,
+                        &series,
+                    )?,
+                    &f1(Function::Gamma, &a2(n, &int(1))?)?,
+                )?;
                 piecewise(&[
                     (first, ne(&nab, &int(0))?),
                     (x.clone(), eq(n, &int(0))?),
                     (third, eq(n, &int(1))?),
+                    // n + a + b = 0: P_n = (a + 1)_n/n! * 2F1(-n, 1; a + 1; (1 - x)/2), term by term
+                    // (SymPy has no branch for n >= 2)
+                    (fourth, true_()),
                 ])
             }
             Kind::Gegenbauer { n, a } => {
@@ -722,8 +739,9 @@ impl Rule {
                     )?,
                     &int(2),
                 )?;
-                let abs_n: Basic = f1(Function::Abs, n)?;
-                piecewise(&[(first, ne(&abs_n, &int(1))?), (d2(&p2(x, &int(2))?, &int(2))?, true_())])
+                // not Ne(Abs(n), 1), which fails for a complex n (n = I)
+                let generic: Basic = and2(&ne(n, &int(1))?, &ne(n, &int(-1))?);
+                piecewise(&[(first, generic), (d2(&p2(x, &int(2))?, &int(2))?, true_())])
             }
             Kind::ChebyshevU { n } => {
                 let first: Basic = d2(
@@ -795,10 +813,57 @@ impl Rule {
                     a,
                 )
             }
-            Kind::EllipticF { a, d } => d2(&apply(Function::EllipticF, &[x.clone(), d2(d, a)?])?, &sqrt(a)?),
-            Kind::EllipticE { a, d } => m2(&apply(Function::EllipticE, &[x.clone(), d2(d, a)?])?, &sqrt(a)?),
+            Kind::EllipticF { a, d } => {
+                let value: Basic = apply(Function::EllipticF, &[x.clone(), d2(d, a)?])?;
+                if is(a, Predicate::positive) == Some(true) {
+                    return d2(&value, &sqrt(a)?);
+                }
+                // sqrt(a - d*sin(x)**2) is sqrt(a)*sqrt(1 - d/a*sin(x)**2) or its opposite: their
+                // quotient, constant between the zeros of the radicand, has the sign
+                // (1/sqrt(3*sin(x)**2 - 1) had -I*elliptic_f(x, 3), of derivative -f)
+                let (reduced, radicand) = elliptic_radicals(a, d, x)?;
+                d2(&m2(&value, &reduced)?, &radicand)
+            }
+            Kind::EllipticE { a, d } => {
+                let value: Basic = apply(Function::EllipticE, &[x.clone(), d2(d, a)?])?;
+                if is(a, Predicate::positive) == Some(true) {
+                    return m2(&value, &sqrt(a)?);
+                }
+                let (reduced, radicand) = elliptic_radicals(a, d, x)?;
+                d2(&m2(&value, &radicand)?, &reduced)
+            }
         }
     }
+}
+
+/// `sqrt(1 - d/a*sin(x)**2)` and `sqrt(a - d*sin(x)**2)`.
+fn elliptic_radicals(a: &Basic, d: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
+    let square: Basic = p2(&f1(Function::Sin, x)?, &int(2))?;
+    let reduced: Basic = sqrt(&s2(&int(1), &m2(&d2(d, a)?, &square)?)?)?;
+    let radicand: Basic = sqrt(&s2(a, &m2(d, &square)?)?)?;
+    Ok((reduced, radicand))
+}
+
+/// `e` with `log(u)`, `u = 1/base`, written `-log(base)` where `log(u)` is
+/// a term with a constant coefficient: the two differ by `2*pi*I` for a
+/// negative `base`, a constant of integration there and in no other place
+/// (the bug: the antiderivative of `log(1/x)/x` was `-log(x)**2/2`, wrong
+/// for `x < 0`; `_reciprocal_logarithm`).
+fn reciprocal_logarithm(e: &Basic, u: &Basic, base: &Basic) -> R {
+    let logarithm: Basic = log(u)?;
+    let replacement: Basic = ng(&log(base)?)?;
+    if is(base, Predicate::positive) == Some(true) {
+        return subs(e, &logarithm, &replacement);
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for term in add_args(e) {
+        if d2(&term, &logarithm)?.free_symbols().contains(u) {
+            terms.push(term);
+        } else {
+            terms.push(subs(&term, &logarithm, &replacement)?);
+        }
+    }
+    add_n(&terms)
 }
 
 fn erf_eval(a: &Basic, b: &Basic, c: &Basic, x: &Basic) -> R {
@@ -1963,7 +2028,7 @@ fn inverse_trig(integral: &IntegralInfo, degenerate: bool, solver: Option<&mut I
                 c: c.clone(),
             },
         );
-        let mut step: RuleRef = add_degenerate_step(&non_square_cond, generic_step.clone(), square_step);
+        let mut step: RuleRef = add_degenerate_step(&non_square_cond, generic_step.clone(), square_step.clone());
         if is(&k, Predicate::real) == Some(true) && is(&c, Predicate::real) == Some(true) {
             let mut rules: Vec<(RuleRef, Basic)> = Vec::new();
             let zero_: Basic = int(0);
@@ -1987,11 +2052,17 @@ fn inverse_trig(integral: &IntegralInfo, degenerate: bool, solver: Option<&mut I
             }
             if !rules.is_empty() {
                 if is(&k, Predicate::positive) != Some(true) {
-                    rules.push((generic_step.clone(), true_()));
+                    match square_step {
+                        None => rules.push((generic_step, true_())),
+                        // the square k = 0, which SymPy loses here: the logarithm
+                        // is log(2*x + 2*sqrt(x**2)), log(0) for x < 0
+                        Some(square) => {
+                            rules.push((generic_step, non_square_cond));
+                            rules.push((square, true_()));
+                        }
+                    }
                 }
                 step = rule(integrand, symbol, Kind::Piecewise { subfunctions: rules });
-            } else {
-                step = generic_step;
             }
         }
         return Ok(Some(add_degenerate_step(&generic_cond, step, degenerate_step)));
@@ -3310,14 +3381,32 @@ fn heaviside_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found
             return Ok(None);
         }
         let substep: RuleRef = solver.steps(&g, symbol)?;
-        return Ok(Some(rule(
+        let generic_step: RuleRef = rule(
             integrand,
             symbol,
             Kind::Heaviside {
                 harg: a2(&m2(&m, symbol)?, &b)?,
                 ibnd: d2(&ng(&b)?, &m)?,
+                substep: substep.clone(),
+            },
+        );
+        if is(&m, Predicate::zero) == Some(false) {
+            return Ok(Some(generic_step));
+        }
+        let step_value: Basic = crate::functions::special::delta_functions::heaviside(&b, None)?;
+        let degenerate: RuleRef = rule(
+            &m2(&step_value, &g)?,
+            symbol,
+            Kind::ConstantTimes {
+                constant: step_value,
+                other: g,
                 substep,
             },
+        );
+        return Ok(Some(add_degenerate_step(
+            &ne(&m, &int(0))?,
+            generic_step,
+            Some(degenerate),
         )));
     }
     Ok(None)
@@ -3433,6 +3522,82 @@ fn is_rational_(integrand: &Basic, _symbol: &Basic) -> bool {
     let syms: Vec<Basic> = integrand.free_symbols().into_iter().collect();
     is_rational_function_in(integrand, &syms)
 }
+
+/// `(factor, parameter, value)` for the factors of the leading coefficient
+/// in `symbol` of the denominator of `integrand` which vanish at a value of
+/// a parameter in which they are linear (`_vanishing_leading_coefficients`).
+fn vanishing_leading_coefficients(integrand: &Basic, symbol: &Basic) -> PolyResult<Vec<(Basic, Basic, Basic)>> {
+    let (_, denominator) = as_numer_denom(integrand)?;
+    let mut leading: Basic = Basic::one();
+    for factor in mul_args(&denominator) {
+        let (base, _) = as_base_exp(&factor)?;
+        if let Some(c) = coefficients(&base, symbol)? {
+            if c.len() > 1 {
+                leading = m2(&leading, &c[c.len() - 1])?;
+            }
+        }
+    }
+    let mut found: Vec<(Basic, Basic, Basic)> = Vec::new();
+    for factor in mul_args(&leading) {
+        let (base, _) = as_base_exp(&factor)?;
+        if is(&base, Predicate::zero) == Some(false) {
+            continue;
+        }
+        let mut parameters: Vec<Basic> = base.free_symbols().into_iter().filter(|s| s != symbol).collect();
+        parameters.sort_by_key(crate::integrals::antiderivative::symbol_name);
+        for parameter in parameters {
+            if let Some((constant, slope)) = linear(&base, &parameter)? {
+                if crate::core::assumptions::is_number(&slope) {
+                    let entry: (Basic, Basic, Basic) = (base.clone(), parameter, d2(&ng(&constant)?, &slope)?);
+                    if !found.contains(&entry) {
+                        found.push(entry);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// The partial fractions of a rational integrand, with a case for each
+/// value of a parameter at which the leading coefficient of the denominator
+/// vanishes: the division by it is not defined there (the bug: `x**3/(b*x +
+/// 1)` had `x**3/(3*b)` beside a `Piecewise` with a case for `b = 0`;
+/// `_partial_fractions_rule`).
+fn partial_fractions_rule(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
+    let (integrand, symbol) = (&integral.integrand, &integral.symbol);
+    if !is_rational_(integrand, symbol) {
+        return Ok(None);
+    }
+    let rewritten: Basic = apart_(integrand, symbol)?;
+    if rewritten == *integrand {
+        return Ok(None);
+    }
+    let substep: RuleRef = solver.steps(&rewritten, symbol)?;
+    if substep.kind == Kind::DontKnow {
+        return Ok(None);
+    }
+    let generic: RuleRef = rule(integrand, symbol, Kind::Rewrite { rewritten, substep });
+    let mut pieces: Vec<(RuleRef, Basic)> = Vec::new();
+    for (factor, parameter, value) in vanishing_leading_coefficients(integrand, symbol)? {
+        let special: Basic = subs(integrand, &parameter, &value)?;
+        if special.has(&Basic::nan()) || special.has(&Basic::zoo()) || !special.has(symbol) {
+            continue;
+        }
+        let degenerate: RuleRef = solver.steps(&special, symbol)?;
+        if degenerate.contains_dont_know() {
+            continue;
+        }
+        pieces.push((degenerate, eq(&factor, &int(0))?));
+    }
+    if pieces.is_empty() {
+        return Ok(Some(generic));
+    }
+    pieces.push((generic, true_()));
+    Ok(Some(rule(integrand, symbol, Kind::Piecewise { subfunctions: pieces })))
+}
+
 fn cancel_(integrand: &Basic, _symbol: &Basic) -> R {
     match cancel(integrand) {
         Ok(v) => Ok(v),
@@ -3603,9 +3768,7 @@ fn general(integral: &IntegralInfo, solver: &mut IntegralSolver) -> Found {
             &[
                 &rewrites_rule,
                 &substitution_rule,
-                &|i: &IntegralInfo, s: &mut IntegralSolver| {
-                    conditioned(is_mul_or_pow, &|i, s| rewriter(is_rational_, apart_, i, s), i, s)
-                },
+                &|i: &IntegralInfo, s: &mut IntegralSolver| conditioned(is_mul_or_pow, &partial_fractions_rule, i, s),
                 &|i: &IntegralInfo, s: &mut IntegralSolver| {
                     conditioned(is_mul_or_pow, &|i, s| rewriter(always, cancel_, i, s), i, s)
                 },

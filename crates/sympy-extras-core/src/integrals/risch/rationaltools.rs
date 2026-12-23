@@ -19,10 +19,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_numer_denom, is, is_true};
 use crate::core::symbol::Dummy;
-use crate::error::{value_error, zero_division, PolyResult};
+use crate::error::{value_error, zero_division, PolyError, PolyResult};
 use crate::numbers::*;
 use crate::polys::densearith::{dup_add, dup_div, dup_exquo, dup_mul, dup_neg, dup_rem, dup_sub};
 use crate::polys::densebasic::{dup_LC, dup_degree, dup_strip};
@@ -858,9 +858,66 @@ fn logarithmic_terms<K: Domain>(
             }
         }
         let body: Basic = mul(&[t.clone(), crate::functions::elementary::exponential::log(&h_expr)?])?;
-        eps = add(&[eps, root_sum(&q_expr, Some((&t, &body)), Some(&t), true, true)?])?;
+        let sum: Basic = root_sum(&q_expr, Some((&t, &body)), Some(&t), true, true)?;
+        eps = add(&[eps, reduced_logarithms(&sum, x)?])?;
     }
     Ok((integral, Some(eps)))
+}
+
+/// `e`, a sum over the roots written out, with the coefficients of the
+/// arguments of its logarithms in lowest terms: a root put into a
+/// coefficient leaves denominators which divide out (the bug, of SymPy too:
+/// the antiderivative of `1/((x - a)*(x - 1)*(x + 2))` was `nan` at `a = 4`,
+/// a zero of `2*a**3 + 3*a**2 - 39*a - 20`; sympy/sympy#31287;
+/// `_reduced_logarithms`).
+fn reduced_logarithms(e: &Basic, x: &Basic) -> R {
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    for node in e.atoms(Some(&|n: &Basic| n.is_function(Function::Log))) {
+        let argument: &Basic = &node.args()[0];
+        if argument.free_symbols().iter().all(|s| s == x)
+            || argument.preorder().iter().any(|n| matches!(n.head(), Head::RootSum))
+        {
+            continue;
+        }
+        let coefficients: Vec<Basic> = polynomial_coefficients(argument, x)?;
+        if coefficients.len() < 2 {
+            continue;
+        }
+        let reduced: Vec<Basic> = coefficients.iter().map(lowest_terms).collect::<PolyResult<_>>()?;
+        if reduced != coefficients {
+            let value: Basic = crate::functions::elementary::exponential::log(&sympy_expr(&reduced, x, false)?)?;
+            rule.insert(node, value);
+        }
+    }
+    if rule.is_empty() {
+        return Ok(e.clone());
+    }
+    replaced(e, &rule)
+}
+
+/// `c` in lowest terms, the powers of its square roots reduced; itself when
+/// it cannot be reduced (`_lowest_terms`).
+fn lowest_terms(c: &Basic) -> R {
+    if c.free_symbols().is_empty() {
+        return Ok(c.clone());
+    }
+    if let Some(k) = parameter_field(std::slice::from_ref(c)) {
+        return k.to_expr(&k.from_expr(c)?);
+    }
+    // (twice: the first multiplies the powers of the roots out)
+    match cancel(c, &[]).and_then(|once| cancel(&once, &[])) {
+        Ok(v) => Ok(v),
+        Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {
+            Err(PolyError::NotImplemented(m))
+        }
+        Err(
+            PolyError::Polys(..)
+            | PolyError::HeuristicGCDFailed(_)
+            | PolyError::NotImplemented(_)
+            | PolyError::ZeroDivision(_),
+        ) => Ok(c.clone()),
+        Err(e) => Err(e),
+    }
 }
 
 /// Horowitz–Ostrogradsky: `A` and `B` with `f/g = A' + B`, `B` of

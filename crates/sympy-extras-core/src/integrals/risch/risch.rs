@@ -705,20 +705,20 @@ impl DifferentialExtension {
                 }
                 let _ = u;
                 if n == 1 {
-                    let product = |c: &Basic| -> R {
+                    // exp(c) times the u_**(power*p)
+                    let product = |c: &Basic, p: &Basic| -> R {
                         let mut v: Vec<Basic> = vec![exp(c)?];
                         for (u_, power) in &ans {
-                            v.push(pw(u_, power)?);
+                            v.push(pw(u_, &mul(&[power.clone(), p.clone()])?)?);
                         }
                         mul(&v)
                     };
-                    self.newf = xrep(&self.newf, &[(exp(&arg)?, product(&constant)?)])?;
+                    self.newf = xrep(&self.newf, &[(exp(&arg)?, product(&constant, &int(1))?)])?;
+                    // (exparg is p*arg; SymPy writes exp(p*exparg), and the
+                    // product without the power p)
                     let mut rule: Vec<(Basic, Basic)> = Vec::new();
                     for (exparg, p) in &others {
-                        rule.push((
-                            exp(&mul(&[p.clone(), exparg.clone()])?)?,
-                            product(&mul(&[constant.clone(), p.clone()])?)?,
-                        ));
+                        rule.push((exp(exparg)?, product(&mul(&[constant.clone(), p.clone()])?, p)?));
                     }
                     self.newf = xrep(&self.newf, &rule)?;
                     continue;
@@ -735,8 +735,8 @@ impl DifferentialExtension {
                     let mut rule: Vec<(Basic, Basic)> = Vec::new();
                     for (exparg, p) in &others {
                         rule.push((
-                            exp(&mul(&[p.clone(), exparg.clone()])?)?,
-                            mul(&[exp(&mul(&[constant.clone(), p.clone()])?)?, rad.clone()])?,
+                            exp(exparg)?,
+                            mul(&[exp(&mul(&[constant.clone(), p.clone()])?)?, pw(&rad, p)?])?,
                         ));
                     }
                     self.newf = xrep(&self.newf, &rule)?;
@@ -744,7 +744,10 @@ impl DifferentialExtension {
                     for (t, f) in self.T.iter().rev().zip(self.Tfuncs.iter().rev()) {
                         back.push((t.clone(), f.apply(&self.x)?));
                     }
-                    self.newf = xrep(&self.newf, &back)?;
+                    // (from the top of the tower down, one after the
+                    // other: exp(t0*x) stands for exp(x*log(x)); SymPy
+                    // substitutes them at once and leaves t0)
+                    self.newf = subs_seq(&self.newf, &back)?;
                     return Ok(None);
                 }
                 return Err(PolyError::NotImplemented(

@@ -476,6 +476,10 @@ pub enum Hint {
     Always,
     /// SymPy's `Not(IsNonPositiveInteger(a))`.
     NotNonpositiveInteger,
+    /// `p < 0`: the entry of `Ei` for a negative multiple.
+    Negative,
+    /// Not `p < 0`.
+    NotNegative,
 }
 
 /// A formula of the table (`TableEntry`): `formula` (a pattern in the
@@ -673,7 +677,7 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
             )?,
             &p2(&abs_(b)?, &ng(a)?)?,
         )?,
-        lt(&re(a)?, &one())?,
+        and_(&[lt(&re(a)?, &one())?, gt(&m2(p, b)?, &zero())?]),
         Hint::Always,
     )?;
     add(
@@ -712,8 +716,10 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
                 vec![d2(&a2(b, &sb)?, &int(2))?],
             ],
             &d2(&t, &p2(a, &int(2))?)?,
+            // sqrt(a**2) is a: not in SymPy, where sqrt(x + 4) - 2 was
+            // taken for the case a = -2 (sympy/sympy#30685)
             m2(&p2(a, &s2(b, &m2(&int(2), &r)?)?)?, &a1(&r, sgn, b)?)?,
-            true_(),
+            gt(a, &zero())?,
             Hint::Always,
         )?;
     }
@@ -814,14 +820,16 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
     let addi = |table: &mut HashMap<TableKey, Vec<TableEntry>>,
                 push: &mut dyn FnMut(&mut HashMap<TableKey, Vec<TableEntry>>, TableEntry),
                 formula: Basic,
-                terms: Terms| {
+                terms: Terms,
+                cond: Basic,
+                hint: Hint| {
         push(
             table,
             TableEntry {
                 formula,
                 terms,
-                cond: true_(),
-                hint: Hint::Always,
+                cond,
+                hint,
             },
         );
     };
@@ -830,31 +838,77 @@ fn create_lookup_table() -> PolyResult<HashMap<TableKey, Vec<TableEntry>>> {
         &mut push,
         m2(&log_t_n, &heaviside(&s2(&one(), &t)?)?)?,
         Terms::Log1,
+        true_(),
+        Hint::Always,
     );
     addi(
         &mut table,
         &mut push,
         m2(&log_t_n, &heaviside(&s2(&t, &one())?)?)?,
         Terms::Log2,
+        true_(),
+        Hint::Always,
     );
-    addi(&mut table, &mut push, log_t_n.clone(), Terms::Log3);
+    addi(
+        &mut table,
+        &mut push,
+        log_t_n.clone(),
+        Terms::Log3,
+        true_(),
+        Hint::Always,
+    );
     let mut terms: Vec<(Basic, Basic)> = constant(&log(a)?)?;
     terms.push((one(), g_(&[one(), one()], &[], &[one()], &[zero()], &d2(&t, a)?)?));
-    addi(&mut table, &mut push, log(&a2(&t, a)?)?, Terms::Fixed(terms));
+    addi(
+        &mut table,
+        &mut push,
+        log(&a2(&t, a)?)?,
+        Terms::Fixed(terms),
+        true_(),
+        Hint::Always,
+    );
     let mut terms: Vec<(Basic, Basic)> = constant(&log(&abs_(a)?)?)?;
     terms.push((
         pi(),
         g_(&[one(), one()], &[half()], &[one()], &[zero(), half()], &d2(&t, a)?)?,
     ));
-    addi(&mut table, &mut push, log(&abs_(&s2(&t, a)?)?)?, Terms::Fixed(terms));
+    // (p*a > 0, not in SymPy: the G-function is not log(Abs(t + 3)) for a = -3)
+    addi(
+        &mut table,
+        &mut push,
+        log(&abs_(&s2(&t, a)?)?)?,
+        Terms::Fixed(terms),
+        gt(&m2(p, a)?, &zero())?,
+        Hint::Always,
+    );
 
     // Section 8.4.11
+    // Ei(-y) = -E1(y) for y > 0; elsewhere the analytic continuation, with
+    // the constant -I*pi. SymPy has the second formula alone, which for a
+    // negative t gives the value above the cut, Ei(t) + I*pi
+    add(
+        &mut table,
+        &mut push,
+        f1(Function::Ei, &t)?,
+        [vec![], vec![one()], vec![zero(), zero()], vec![]],
+        &m2(&t, &exp_polar(&m2(&ng(&imag())?, &pi())?)?)?,
+        int(-1),
+        true_(),
+        Hint::Negative,
+    )?;
     let mut terms: Vec<(Basic, Basic)> = constant(&m2(&ng(&imag())?, &pi())?)?;
     terms.push((
         int(-1),
         g_(&[], &[one()], &[zero(), zero()], &[], &m2(&t, &polar_lift(&int(-1))?)?)?,
     ));
-    addi(&mut table, &mut push, f1(Function::Ei, &t)?, Terms::Fixed(terms));
+    addi(
+        &mut table,
+        &mut push,
+        f1(Function::Ei, &t)?,
+        Terms::Fixed(terms),
+        lt(&abs_(&arg_(p)?)?, &pi())?,
+        Hint::NotNegative,
+    );
 
     let mh: Basic = rational(-1, 2);
     let t2: Basic = p2(&t, &int(2))?;
@@ -1030,6 +1084,10 @@ fn entry_hint(entry: &TableEntry, subs: &[(Basic, Basic)]) -> PolyResult<bool> {
             // False only for an integer a <= 0
             let value: Basic = unpolarify(&subs_map(&table_symbols().a, subs)?, false)?;
             Ok(!(is_integer_node(&value) && value.as_rational().is_some_and(|q| *q <= Rat::from(Int::ZERO))))
+        }
+        Hint::Negative | Hint::NotNegative => {
+            let value: Basic = unpolarify(&subs_map(&table_symbols().p, subs)?, false)?;
+            Ok(yes(&value, Predicate::extended_negative) == (entry.hint == Hint::Negative))
         }
     }
 }
@@ -1462,11 +1520,11 @@ fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
             ]),
             false_(),
         ),
+        // (SymPy's rule 6 gives true, its rules 12, 13 and 14 the half
+        // plane re(p) > c as abs(p) > c and p**2 > 1, which hold at p = -3:
+        // divergent integrals got a value)
         // 6
-        (
-            and(vec![lt_(&abs_(&arg_(&p2_1)?)?, &pi), ne_(&abs_(&arg_(&p2_1)?)?, &pi)]),
-            true_(),
-        ),
+        (and(vec![lt_(&abs_ap, &pi), ne_(&abs_ap, &pi)]), lt(&abs_ap, &pi)?),
         // 7
         (
             or(vec![lt_(&abs_(&arg_(&p2_1)?)?, &pi), ne_(&d2(&one(), &p2_1)?, &zero())]),
@@ -1499,12 +1557,12 @@ fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
                 ne_(&d2(&one(), p)?, &one()),
                 gt_(&m2(&cos(&abs_ap)?, &abs_(p)?)?, &one()),
             ]),
-            gt(&abs_(p)?, &one())?,
+            gt(&re(p)?, &one())?,
         ),
         // 13
         (
             and(vec![ne_(p, &int(2)), gt_(&m2(&cos(&abs_ap)?, &abs_(p)?)?, &int(2))]),
-            gt(&abs_(p)?, &int(2))?,
+            gt(&re(p)?, &int(2))?,
         ),
         // 14
         (
@@ -1512,7 +1570,7 @@ fn make_condsimp_rules() -> PolyResult<Vec<(Basic, Basic)>> {
                 lt_(&abs_ap, &pi_2),
                 gt_(&m2(&cos(&abs_ap)?, &sqrt(&abs_(&p2(p, &int(2))?)?)?)?, &one()),
             ]),
-            gt(&p2(p, &int(2))?, &one())?,
+            gt(&re(p)?, &one())?,
         ),
     ])
     // rule 10 of SymPy, Or(p <= q, And(p < q, r)) -> p <= q, has a boolean
@@ -1693,7 +1751,11 @@ fn check_antecedents_1(g: &Basic, x: &Basic, helper: bool) -> R {
     let (eta, _) = get_coeff_exp(&g_argument(g), x)?;
     let (m, n, p, q) = (g_bm(g).len(), g_an(g).len(), g_ap(g).len(), g_bq(g).len());
     if p > q {
-        let tr = |c: &Basic| -> R { s2(&one(), c) };
+        // the integral of G(eta*x) is that of x**(-2)*G'(x/eta), G' the
+        // flipped function, and x**(-2) lowers its parameters by 2 (SymPy
+        // leaves the factor out: exp(-1/x)/sqrt(x) had the integral
+        // -2*sqrt(pi) over (0, oo), where it diverges)
+        let tr = |c: &Basic| -> R { s2(&int(-1), c) };
         let flipped: Basic = g_(
             &shifted(&g_bm(g), &tr)?,
             &shifted(&g_bother(g), &tr)?,
@@ -2709,7 +2771,12 @@ fn rewrite_table(f: &Basic, x: &Basic) -> PolyResult<Option<Rewriting>> {
             Ok(false) | Err(PolyError::Type(_)) => continue,
             Err(e) => return Err(e),
         }
-        let cond: Basic = unpolarify(&subs_map(&entry.cond, &sb)?, false)?;
+        let cond: Basic = match subs_map(&entry.cond, &sb).and_then(|c| unpolarify(&c, false)) {
+            Ok(c) => c,
+            // a condition b > 0 of a number which is not real
+            Err(PolyError::Type(_)) => continue,
+            Err(e) => return Err(e),
+        };
         if is_false(&eval_cond(&cond)?) {
             continue;
         }
@@ -3636,8 +3703,26 @@ fn collected(rv: ConditionalExpr) -> PolyResult<ConditionalExpr> {
 /// (`meijerint_indefinite`).
 pub fn meijerint_indefinite(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalExpr>> {
     let e: &Basic = f;
+    let (flipped, back) = positive_parameters(e, x)?;
+    if !back.is_empty() {
+        return with_parameters(meijerint_indefinite(&flipped, x)?, &back);
+    }
     let mut results: Vec<ConditionalExpr> = Vec::new();
     let mut points: Vec<Basic> = find_splitting_points(e, x)?;
+    if yes(x, Predicate::extended_real)
+        && (yes(x, Predicate::extended_positive) || yes(x, Predicate::extended_negative))
+        && points.iter().any(|p| *p != zero())
+    {
+        // the shifts below do not keep the sign of x, which hyperexpand
+        // uses (the bug: the antiderivative of sqrt(n + 1)*(n + 2), n < 0,
+        // had the derivative -sqrt(n + 1)*(n + 2) on (-1, 0))
+        let name: String = crate::integrals::antiderivative::symbol_name(x);
+        let plain: Basic = Dummy::new(&name, &[(Predicate::real, true)]).0;
+        return Ok(match meijerint_indefinite(&subs(e, x, &plain)?, &plain)? {
+            None => None,
+            Some((value, cond)) => Some((subs(&value, &plain, x)?, subs(&cond, &plain, x)?)),
+        });
+    }
     if !points.contains(&zero()) {
         points.push(zero());
     }
@@ -3910,6 +3995,51 @@ fn minus(value: Option<ConditionalExpr>) -> PolyResult<Option<ConditionalExpr>> 
     }
 }
 
+/// `f` with its negative symbols `s` other than `x` written `-t`, `t`
+/// positive, and the pairs `(t, s)`. The polar lift of a negative symbol
+/// has the argument `pi` beside that of its coefficient, and their sum may
+/// be a turn off the principal argument: the integral of `exp(-2*I*pi*k*
+/// x)/(x**2 + 1)` for `k < 0` had the value for `k > 0`, with the condition
+/// `True` (`_positive_parameters`).
+fn positive_parameters(f: &Basic, x: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
+    use crate::integrals::antiderivative::symbol_name;
+    let mut negative: Vec<Basic> = f
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s != x && yes(s, Predicate::extended_negative))
+        .collect();
+    negative.sort_by_key(symbol_name);
+    let back: Vec<(Basic, Basic)> = negative
+        .into_iter()
+        .map(|s| (new_dummy(&symbol_name(&s), true), s))
+        .collect();
+    if back.is_empty() {
+        return Ok((f.clone(), back));
+    }
+    Ok((subs_map(f, &negated(&back, true)?)?, back))
+}
+
+/// The pairs `(s, -t)` (`forward`) or `(t, -s)` of the pairs `(t, s)`.
+fn negated(back: &[(Basic, Basic)], forward: bool) -> PolyResult<Vec<(Basic, Basic)>> {
+    back.iter()
+        .map(|(t, s)| {
+            if forward {
+                Ok((s.clone(), ng(t)?))
+            } else {
+                Ok((t.clone(), ng(s)?))
+            }
+        })
+        .collect()
+}
+
+fn with_parameters(found: Option<ConditionalExpr>, back: &[(Basic, Basic)]) -> PolyResult<Option<ConditionalExpr>> {
+    let Some((value, cond)) = found else {
+        return Ok(None);
+    };
+    let rule: Vec<(Basic, Basic)> = negated(back, false)?;
+    Ok(Some((subs_map(&value, &rule)?, subs_map(&cond, &rule)?)))
+}
+
 /// The integral of `f` over `[a, b]` by rewriting it as a product of two
 /// G-functions or as one: the value and its convergence condition, `None`
 /// when no theorem applies (`meijerint_definite`).
@@ -3917,6 +4047,12 @@ pub fn meijerint_definite(f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyRes
     let (mut e, mut lower, mut upper) = (f.clone(), a.clone(), b.clone());
     if has_heads(&e, &[Function::DiracDelta, Function::SingularityFunction]) {
         return Ok(None);
+    }
+    let (flipped, back) = positive_parameters(&e, x)?;
+    if !back.is_empty() {
+        let forward: Vec<(Basic, Basic)> = negated(&back, true)?;
+        let found = meijerint_definite(&flipped, x, &subs_map(&lower, &forward)?, &subs_map(&upper, &forward)?)?;
+        return with_parameters(found, &back);
     }
     let (e_, x_, a_, b_) = (e.clone(), x.clone(), lower.clone(), upper.clone());
     // a dummy in case a bound has x
@@ -4054,8 +4190,11 @@ fn meijerint_definite_2(f: &Basic, x: &Basic) -> PolyResult<Option<ConditionalEx
         return Ok(Some((zero(), true_())));
     }
     for g in guess_expansion(&f)? {
-        if let Some(res) = meijerint_definite_3(&g, x)? {
-            return Ok(Some(res));
+        if let Some((value, cond)) = meijerint_definite_3(&g, x)? {
+            // (not in SymPy: its value for a Bessel function of a negative integer order is 0)
+            let mut conditions: Vec<Basic> = vec![cond];
+            conditions.extend(crate::integrals::conditions::lower_parameters_defined(&value)?);
+            return Ok(Some((value, and_(&conditions))));
         }
     }
     Ok(None)

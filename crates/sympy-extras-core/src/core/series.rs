@@ -648,9 +648,10 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         }
         Head::Hyper => hyper_leading_term(e, x, logx, cdir),
         Head::MeijerG => meijerg_leading_term(e, x, logx, cdir),
-        // Expr._eval_as_leading_term, which Sum, Product and Integral keep:
-        // the node itself
-        Head::Sum | Head::Product | Head::Integral => Ok(e.clone()),
+        Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::as_leading_term(e, x, logx, cdir),
+        // Expr._eval_as_leading_term, which Sum and Product keep: the node
+        // itself
+        Head::Sum | Head::Product => Ok(e.clone()),
         Head::Piecewise => piecewise_leading_term(e, x, cdir),
         _ if e.is_atom() => Ok(e.clone()),
         _ => Err(not_ported(&format!("the leading term of {}", e.class_name()))),
@@ -2368,6 +2369,7 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             }
             Ok(rv)
         }
+        Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::nseries(e, x, n, logx),
         _ if e.is_atom() => Ok(e.clone()),
         _ => Err(not_ported(&format!("the series of {}", e.class_name()))),
     }

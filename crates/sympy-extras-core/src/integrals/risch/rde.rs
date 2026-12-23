@@ -175,10 +175,10 @@ pub fn weak_normalizer(
     let g: TowerPoly = dn.gcd(&dn.diff(Some(&de.t))?)?;
     let d_sqf_part: TowerPoly = dn.quo(&g)?;
     let d1: TowerPoly = d_sqf_part.quo(&d_sqf_part.gcd(&g)?)?;
-    let (_a1, _b) = gcdex_diophantine(&d.quo(&d1)?, &d1, &a)?;
+    let (a1, _b) = gcdex_diophantine(&d.quo(&d1)?, &d1, &a)?;
     let zf: RationalFunction = RationalFunction::generator(&z);
     let r: TowerPoly = TowerPoly::from_element_strict(
-        &a.sub(&derivation(&d1, de, false)?.mul_ground(&zf))?.resultant(&d1)?,
+        &a1.sub(&derivation(&d1, de, false)?.mul_ground(&zf))?.resultant(&d1)?,
         &z,
     )?;
     if !r.has(std::slice::from_ref(&z)) {
@@ -196,9 +196,13 @@ pub fn weak_normalizer(
         }
     }
     n_int.sort();
+    // Bronstein's WeakNormalizer: q == prod(gcd(a1 - n*Dd1, d1)**n); SymPy
+    // takes a for a1 here and in the resultant (which are the same for a
+    // squarefree d alone), and multiplies each gcd once per root of r
+    // counted with multiplicity instead of n times
     let mut q: TowerPoly = TowerPoly::one(&de.t);
     for n in n_int {
-        let factor: TowerPoly = a.sub(&derivation(&d1, de, false)?.mul_ground(&rf_int(n)))?.gcd(&d1)?;
+        let factor: TowerPoly = a1.sub(&derivation(&d1, de, false)?.mul_ground(&rf_int(n)))?.gcd(&d1)?;
         q = q.mul(&factor.pow(n as usize))?;
     }
     let dq: TowerPoly = derivation(&q, de, false)?;

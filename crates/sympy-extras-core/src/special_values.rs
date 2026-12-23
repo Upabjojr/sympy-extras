@@ -15,6 +15,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
 use crate::error::{PolyError, PolyResult};
+use crate::numbers::Int;
 
 type R = PolyResult<Basic>;
 
@@ -468,6 +469,15 @@ pub(crate) fn undefined_parts(e: &Basic, parameters: &BTreeSet<Basic>) -> PolyRe
             Head::Function(Function::Gamma | Function::LowerGamma) => {
                 for shift in 0..3 {
                     push(crate::core::add::add(&[node.args()[0].clone(), Basic::int(shift)])?);
+                }
+            }
+            // (the first poles in the lower parameters, at 0, -1, -2: b**n*hyper((n/2 + 1,), (n + 1,), z)/gamma(n +
+            // 1), an integral of besselj(n, b*x), was 0 at n = -1, -2, where hyper is not defined)
+            Head::Hyper => {
+                for parameter in crate::functions::special::hyper::hyper_bq(node) {
+                    for shift in 0..3 {
+                        push(crate::core::add::add(&[parameter.clone(), Basic::int(shift)])?);
+                    }
                 }
             }
             // (the logarithmic singularities at 1 and -1: 4*x*(3/(2*x) + (3*x - 3)*atanh(sqrt(x))/(2*x**(3/2)))/3,
@@ -1357,7 +1367,50 @@ pub fn undefined_at(e: &Basic, point: &Point) -> PolyResult<bool> {
     if point.iter().any(|(_, v)| !v.is_rational_class()) && vanishing_denominator(e, point)? {
         return Ok(true);
     }
-    Ok((infinite(&at) && !infinite(e)) || lower_gamma_pole(e, point)?)
+    Ok((infinite(&at) && !infinite(e)) || lower_gamma_pole(e, point)? || hypergeometric_pole(e, point)?)
+}
+
+/// Whether a lower parameter of a hypergeometric function of `e` is a
+/// nonpositive integer `-m` at the point, where its terms are divided by
+/// zero from the one of index `m + 1` on, and no upper parameter `-j`, `j <=
+/// m`, ends the series before it: the function stays unevaluated there, and
+/// a factor which vanishes, `1/gamma(-m)`, hides it (`hypergeometric_pole`).
+pub(crate) fn hypergeometric_pole(e: &Basic, point: &Point) -> PolyResult<bool> {
+    use crate::functions::special::hyper::{hyper_ap, hyper_bq};
+    let nonpositive = |v: &Basic| -> Option<Int> {
+        v.as_rational()
+            .filter(|_| v.is_integer_value())
+            .map(crate::numbers::numer)
+            .filter(|n| *n <= Int::ZERO)
+    };
+    for node in e.preorder() {
+        if !matches!(node.head(), Head::Hyper)
+            || !hyper_bq(&node)
+                .iter()
+                .any(|q| symbols(q).iter().any(|s| point.iter().any(|(p, _)| p == s)))
+        {
+            continue;
+        }
+        let mut last: Option<Int> = None;
+        for q in hyper_bq(&node) {
+            if let Some(n) = nonpositive(&replaced(q, point)?) {
+                // the largest one, whose pole comes first
+                last = Some(match last {
+                    Some(l) if l >= n => l,
+                    _ => n,
+                });
+            }
+        }
+        let Some(last) = last else { continue };
+        let mut ends: bool = false;
+        for a in hyper_ap(&node) {
+            ends = nonpositive(&replaced(a, point)?).is_some_and(|n| n >= last) || ends;
+        }
+        if !ends {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Whether the point is a pole `lowergamma(-m, x)`, `m` a nonnegative
@@ -2150,6 +2203,198 @@ pub fn with_special_values(
         settled,
         MAX_POINTS,
     )
+}
+
+/// A problem at a value of a function of the parameters: its expressions
+/// there, and the assumptions (`KernelCompute`).
+pub type KernelCompute<'a> = &'a dyn Fn(&[Basic], &[Basic]) -> PolyResult<Option<Basic>>;
+
+/// `value`, that of the `problem` (the integrand and the bounds), with a
+/// case for each value of a *function* of the `parameters` at which it is
+/// undefined, when the values of the parameters themselves are no finite
+/// list: `sin(a) = 0` for `exp(x*sin(a))/sin(a)`, `log(a) = -a - 1` for
+/// `exp(x*(a + log(a) + 1))/(a + log(a) + 1)`. The function is a parameter
+/// of its own in the value and in the problem, whose special values are
+/// those of [`with_special_values`]; the problem is solved again there by
+/// `compute(expressions, assumptions)` (the bug: the integral of
+/// `exp(x)*exp(x*sin(a))` had no case for `sin(a) = -1`, `a = 7*pi/2`, where
+/// its value is `zoo`; sympy/sympy#31287) (`with_kernel_values`).
+pub fn with_kernel_values(
+    value: &Basic,
+    problem: &[Basic],
+    parameters: &[Basic],
+    assumptions: &[Basic],
+    compute: KernelCompute,
+    defined: &dyn Fn(&[Basic]) -> bool,
+    sympy_style: bool,
+    budget: Option<f64>,
+    keep_unevaluated: bool,
+) -> R {
+    let mut value: Basic = value.clone();
+    let mut limit: Option<f64> = budget;
+    if limit.is_none() {
+        limit = crate::settings::settings().timeout.map(|t| BUDGET_SHARE * t);
+    }
+    if let Some(enclosing) = crate::timeout::remaining_time() {
+        let share: f64 = REMAINING_SHARE * enclosing;
+        limit = Some(limit.map_or(share, |l| l.min(share)));
+    }
+    let deadline: Deadline = Deadline::new(limit);
+    for kernel in kernels_without_points(&value, parameters, &deadline)? {
+        if deadline.up() {
+            break;
+        }
+        let w: Basic = kernel_dummy(&kernel);
+        let forth: HashMap<Basic, Basic> = HashMap::from([(kernel.clone(), w.clone())]);
+        let inside: Vec<Basic> = problem
+            .iter()
+            .map(|e| crate::core::function::xreplace_evaluated(e, &forth))
+            .collect::<PolyResult<_>>()?;
+        if !inside.iter().any(|e| e.has(&w)) {
+            continue;
+        }
+        let generic: Basic = crate::core::function::xreplace_evaluated(&value, &forth)?;
+        let problem_at =
+            |point: &Point| -> PolyResult<Vec<Basic>> { inside.iter().map(|e| replaced(e, point)).collect() };
+        let at_point = |point: &Point, at: &[Basic]| -> PolyResult<Option<Basic>> { compute(&problem_at(point)?, at) };
+        // an error of the test (Python's raises through with_special_values)
+        // is kept and raised after it
+        let failure: RefCell<Option<PolyError>> = RefCell::new(None);
+        let known = |point: &Point| -> bool {
+            if failure.borrow().is_some() || !symbols_of_point(point).contains(&w) {
+                return false;
+            }
+            let check = || -> PolyResult<bool> { Ok(attainable(&kernel, &w, point)? && defined(&problem_at(point)?)) };
+            check().unwrap_or_else(|e| {
+                *failure.borrow_mut() = Some(e);
+                false
+            })
+        };
+        let present: BTreeSet<Basic> = generic.free_symbols();
+        let mut others: Vec<Basic> = vec![w.clone()];
+        others.extend(parameters.iter().filter(|p| present.contains(p)).cloned());
+        let found: R = with_special_values(
+            &generic,
+            &others,
+            assumptions,
+            &at_point,
+            Some(&known),
+            sympy_style,
+            deadline.left(None),
+            keep_unevaluated,
+            None,
+            false,
+            &[],
+        );
+        if let Some(e) = failure.into_inner() {
+            return Err(e);
+        }
+        let found: Basic = found?;
+        if found != generic {
+            let back: HashMap<Basic, Basic> = HashMap::from([(w.clone(), kernel.clone())]);
+            value = crate::core::function::xreplace_evaluated(&found, &back)?;
+        }
+    }
+    Ok(value)
+}
+
+/// The parameter which stands for a function of the parameters: real when
+/// the function is.
+pub(crate) fn kernel_dummy(kernel: &Basic) -> Basic {
+    let facts: &[(Predicate, bool)] = if is(kernel, Predicate::extended_real) == Some(true) {
+        &[(Predicate::real, true)]
+    } else {
+        &[]
+    };
+    crate::core::symbol::Dummy::new("w", facts).0
+}
+
+/// Whether the function `kernel` may take its value at the point: not
+/// `exp(a) = 0`, nor `sin(a) = 2` for a real `a` (`_attainable`).
+fn attainable(kernel: &Basic, w: &Basic, point: &Point) -> PolyResult<bool> {
+    let [(symbol, v)] = point.as_slice() else {
+        return Ok(true);
+    };
+    if symbol != w || !v.free_symbols().is_empty() {
+        return Ok(true);
+    }
+    if is_false(&crate::core::relational::eq(kernel, v)?) {
+        return Ok(false);
+    }
+    let parameters: Vec<Basic> = sorted(&symbols(kernel));
+    let [parameter] = parameters.as_slice() else {
+        return Ok(true);
+    };
+    let solutions: Option<Basic> = crate::timeout::attempt_within(Some(CANDIDATE_SECONDS), || {
+        real_solutions(&crate::core::add::sub(kernel, v)?, parameter)
+    })?;
+    Ok(!solutions.is_some_and(|s| matches!(s.head(), Head::EmptySet)))
+}
+
+/// The functions with symbols among the subexpressions of `e` (the
+/// `DefinedFunction` atoms of the Python).
+pub(crate) fn functions_with_symbols(e: &Basic) -> Vec<Basic> {
+    e.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Function(_)) && !n.free_symbols().is_empty()
+    }))
+}
+
+/// The functions which are in no other one of the list: `sin(sin(a))` and
+/// not `sin(a)`.
+pub(crate) fn outermost(functions: &[Basic]) -> Vec<Basic> {
+    functions
+        .iter()
+        .filter(|g| !functions.iter().any(|h| *g != h && h.has(g)))
+        .cloned()
+        .collect()
+}
+
+/// The functions of the parameters alone (`sin(a)`, `log(a)`) in the parts
+/// of the branches of `value` whose zeros may leave it undefined, for the
+/// parts whose zeros are no list of points (`_kernels_without_points`).
+fn kernels_without_points(value: &Basic, parameters: &[Basic], deadline: &Deadline) -> PolyResult<Vec<Basic>> {
+    let wanted: BTreeSet<Basic> = parameters.iter().cloned().collect();
+    let mut kernels: Vec<Basic> = Vec::new();
+    for (branch, _) in branches(value) {
+        if unevaluated(&branch) {
+            continue;
+        }
+        for part in undefined_parts(&branch, &wanted)? {
+            if deadline.up() {
+                return Ok(kernels);
+            }
+            if !symbols(&part).is_subset(&wanted) {
+                continue;
+            }
+            let functions: Vec<Basic> = functions_with_symbols(&part)
+                .into_iter()
+                .filter(|n| !matches!(n.head(), Head::Function(Function::Abs | Function::Max | Function::Min)))
+                .collect();
+            let mut outer: Vec<Basic> = outermost(&functions);
+            if outer.is_empty() {
+                continue;
+            }
+            // (a point where the part is not found zero gave no case: a = LambertW(exp(-1)) for a + log(a) + 1)
+            let points: Vec<Point> = zeros(&part, &wanted, deadline, &Vec::new())?;
+            let mut all_zero: bool = !points.is_empty();
+            for point in &points {
+                if crate::core::function::expand_default(&replaced(&part, point)?)? != Basic::zero() {
+                    all_zero = false;
+                    break;
+                }
+            }
+            if all_zero {
+                continue;
+            }
+            outer.sort_by_cached_key(|g| g.to_string());
+            for g in outer {
+                if !kernels.contains(&g) {
+                    kernels.push(g);
+                }
+            }
+        }
+    }
+    Ok(kernels)
 }
 
 /// The isolated values of the `parameters` at which the terms of an

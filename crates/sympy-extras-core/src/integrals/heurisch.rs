@@ -2154,9 +2154,31 @@ pub fn heurisch_cases(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     };
     let mut cases: Vec<Vec<(Basic, Basic)>> = Vec::new();
+    let mut kernels: Vec<Basic> = Vec::new();
     for d in sorted(denominators(&generic)?) {
-        if let Some(found) = timed(|| solutions_of(&d, x))? {
+        let found = timed(|| solutions_of(&d, x))?.unwrap_or_default();
+        if !found.is_empty() {
             cases.extend(found);
+        } else if !d.free_symbols().contains(x) {
+            for g in crate::special_values::functions_with_symbols(&d) {
+                if !kernels.contains(&g) {
+                    kernels.push(g);
+                }
+            }
+        }
+    }
+    if !kernels.is_empty() {
+        // a denominator sin(a) + 1, not solved for a: its functions are parameters of their own (SymPy, which solves
+        // sin(a) + 1 = 0 for a = -pi/2 alone or gives up, has no case at a = 7*pi/2; sympy/sympy#31287)
+        let mut forth: HashMap<Basic, Basic> = HashMap::new();
+        let mut back: HashMap<Basic, Basic> = HashMap::new();
+        for g in crate::special_values::outermost(&kernels) {
+            let w: Basic = crate::special_values::kernel_dummy(&g);
+            back.insert(w.clone(), g.clone());
+            forth.insert(g, w);
+        }
+        if let Some(found) = heurisch_cases(&crate::core::function::xreplace_evaluated(f, &forth)?, x)? {
+            return Ok(Some(crate::core::function::xreplace_evaluated(&found, &back)?));
         }
     }
     if cases.is_empty() {
