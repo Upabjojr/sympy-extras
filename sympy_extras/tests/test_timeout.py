@@ -1,7 +1,13 @@
 """Tests of the time limit helper."""
 from __future__ import annotations
 
-from sympy_extras._timeout import attempt
+import signal
+import time
+
+import pytest
+
+from sympy_extras._timeout import TimeLimitExceeded, _Bookkeeping, _running, _Waiting, attempt, time_limit
+from sympy_extras.settings import settings
 
 
 def test_attempt_contains_a_recursion_error() -> None:
@@ -369,3 +375,38 @@ def test_a_sleeping_computation_is_not_waiting_for_a_processor() -> None:
     first, wall = clock(), time.monotonic()
     time.sleep(0.3)
     assert clock() - first > 0.8 * (time.monotonic() - wall)
+
+
+@pytest.mark.parametrize('nested', [False, True])
+@pytest.mark.parametrize('waited', [False, True])
+def test_a_timer_firing_during_the_update_of_the_limits_is_not_lost(monkeypatch: pytest.MonkeyPatch, nested: bool,
+                                                                    waited: bool) -> None:
+    # the thread kept off the processor between the start of the timer and the end of the update (here a
+    # sleep in setitimer): the handler did nothing, the timer was not set again, and the limit was gone;
+    # test_time_limits_firing_around_precision_blocks_leak_nothing ran for ever on a loaded machine
+    waiting = [0.0]
+    set_timer = signal.setitimer
+
+    def held_up(which: int, seconds: float, interval: float = 0.0) -> tuple[float, float]:
+        before = set_timer(which, seconds, interval)
+        if _Bookkeeping.busy and 0 < seconds < 0.5:
+            time.sleep(seconds + 0.01)
+            if waited:
+                # (the time was spent waiting for a processor: the limit has not expired)
+                waiting[0] += seconds + 0.01
+        return before
+
+    monkeypatch.setattr(_Waiting, 'source', lambda: waiting[0])
+    monkeypatch.setattr(signal, 'setitimer', held_up)
+    started = time.monotonic()
+    with pytest.raises(TimeLimitExceeded):
+        with time_limit((0.6 if nested else 0.05) / settings.time_scale, native=True):
+            if nested:
+                while time.monotonic() - started < 0.3:
+                    pass
+                with time_limit(10, native=True):
+                    pass
+            while time.monotonic() - started < 5:
+                pass
+    assert _running == []
+    assert signal.getitimer(signal.ITIMER_REAL)[0] == 0

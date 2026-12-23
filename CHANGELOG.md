@@ -8,6 +8,11 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (time limits)
+
+- A time limit is no longer lost when its timer fires while the limits are
+  being updated: on a loaded machine the computation then ran for hours.
+
 ### Fixed (sets, sums and products, against the bug dump sympy/sympy#31288)
 
 - `{x, 1} - {1}` is `Complement({x}, {1})` (was `{x}`, wrong at `x = 1`).
