@@ -2343,8 +2343,37 @@ fn tiles_of(pieces: Option<&[Basic]>, period: &Basic) -> PolyResult<Option<std::
     Ok(Some(f..=l))
 }
 
+/// The solutions in `[0, T)` of a formula of the period `T`
+/// (`_base_over_period`).
 fn base_over_period(formula: &Basic, x: &Basic, period: &Basic) -> PolyResult<Option<Basic>> {
     let window: Basic = st::interval(&int(0), period, false, true)?;
+    if matches!(formula.head(), Head::And | Head::Or) {
+        let solved: Basic = solveset_(formula, x, &window)?;
+        if !has_condition_set(&solved) {
+            return Ok(Some(solved));
+        }
+        // (relation by relation over the common period)
+        let mut parts: Vec<Basic> = Vec::new();
+        for argument in formula.args() {
+            let Some(part) = base_over_period(argument, x, period)? else {
+                return Ok(None);
+            };
+            parts.push(part);
+        }
+        let met: Basic = if matches!(formula.head(), Head::And) {
+            st::intersection(&parts)?
+        } else {
+            st::union(&parts)?
+        };
+        return Ok(Some(evaluated_set(&met)?));
+    }
+    if formula.preorder().iter().any(has_poles) || has_denominator(formula, x)? {
+        // (the poles: the isolation of the zeros wants a function without them, and tan(x) > 2 was left unsolved)
+        if let Some(arc) = tangent_arc(formula, x, period)? {
+            return Ok(Some(arc));
+        }
+        return between_poles(formula, x, period);
+    }
     let facts: Facts = Facts::new(&[], Some(&reals()), std::slice::from_ref(x))?;
     let full: Basic = st::interval(&int(0), period, false, false)?;
     let isolated: Option<Basic> =
@@ -2353,12 +2382,217 @@ fn base_over_period(formula: &Basic, x: &Basic, period: &Basic) -> PolyResult<Op
         return Ok(Some(intersect(&[i, window])?));
     }
     let solved: Basic = solveset_(formula, x, &window)?;
-    if solved.preorder().iter().any(|n| matches!(n.head(), Head::ConditionSet)) {
+    if has_condition_set(&solved) {
         return Ok(None);
     }
     Ok(Some(solved))
 }
 
+fn has_condition_set(s: &Basic) -> bool {
+    s.preorder().iter().any(|n| matches!(n.head(), Head::ConditionSet))
+}
+
+/// Whether the node is a tangent, a cotangent, a secant or a cosecant.
+fn has_poles(node: &Basic) -> bool {
+    matches!(
+        node.head(),
+        Head::Function(Function::Tan | Function::Cot | Function::Sec | Function::Csc)
+    )
+}
+
+/// Whether a relation has a quotient with the unknown below
+/// (`_has_denominator`).
+fn has_denominator(formula: &Basic, x: &Basic) -> PolyResult<bool> {
+    if rel(formula).is_none() {
+        return Ok(false);
+    }
+    let difference: Basic = sub(&formula.args()[0], &formula.args()[1])?;
+    let together: Basic = crate::polys::rationaltools::together(&difference, false, true)?;
+    Ok(crate::core::expr::as_numer_denom(&together)?.1.has(x))
+}
+
+/// `(a, b)` when `e = a*v + b`, `a` not zero (`_coefficients` with the
+/// powers 0 and 1 alone).
+fn line_in(e: &Basic, v: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some(found) = crate::solvers::transcendental::coefficients(e, v)? else {
+        return Ok(None);
+    };
+    let mut line: (Option<Basic>, Basic) = (None, int(0));
+    for (power, c) in found {
+        match power {
+            0 => line.1 = c,
+            1 => line.0 = Some(c),
+            _ => return Ok(None),
+        }
+    }
+    Ok(line.0.map(|slope| (slope, line.1)))
+}
+
+/// The solutions in `[0, T)` of an inequality between a tangent or a
+/// cotangent of `m*x + b` and a number `c`, `T = pi/Abs(m)`: the arc from
+/// `atan(c)` to the pole `pi/2` for `tan(u) > c`, moved into the window.
+/// `None` for another formula (`_tangent_arc`).
+fn tangent_arc(formula: &Basic, x: &Basic, period: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::function::expand_default as expand;
+    use crate::core::mul::{div, mul, neg};
+    let Some(op) = rel(formula).filter(|op| matches!(op, RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le)) else {
+        return Ok(None);
+    };
+    let difference: Basic = sub(&formula.args()[0], &formula.args()[1])?;
+    let functions: Vec<Basic> = difference.atoms(Some(&|n: &Basic| {
+        n.has(x) && (has_poles(n) || n.is_function(Function::Sin) || n.is_function(Function::Cos))
+    }));
+    let [function] = functions.as_slice() else {
+        return Ok(None);
+    };
+    let tangent: bool = function.is_function(Function::Tan);
+    if !tangent && !function.is_function(Function::Cot) {
+        return Ok(None);
+    }
+    let t: Basic = crate::core::symbol::Dummy::new("t", &[(Predicate::real, true)]).0;
+    let rule: HashMap<Basic, Basic> = [(function.clone(), t.clone())].into_iter().collect();
+    let Some((factor, constant)) = line_in(&xreplace_evaluated(&difference, &rule)?, &t)? else {
+        return Ok(None);
+    };
+    let Some((slope, shift)) = line_in(&function.args()[0], x)? else {
+        return Ok(None);
+    };
+    let c: Basic = expand(&neg(&div(&constant, &factor)?)?)?;
+    let yes = |e: &Basic, p: Predicate| is(e, p) == Some(true);
+    let signed = |e: &Basic| yes(e, Predicate::real) && (yes(e, Predicate::positive) || yes(e, Predicate::negative));
+    let half_turn: Basic = div(&Basic::pi(), &crate::functions::elementary::complexes::abs_(&slope)?)?;
+    if !signed(&factor)
+        || !signed(&slope)
+        || !yes(&shift, Predicate::real)
+        || !yes(&c, Predicate::real)
+        || expand(&sub(period, &half_turn)?)? != int(0)
+    {
+        return Ok(None);
+    }
+    let op: RelOp = if yes(&factor, Predicate::positive) {
+        op
+    } else {
+        op.reversed()
+    };
+    let above: bool = matches!(op, RelOp::Gt | RelOp::Ge);
+    let strict: bool = matches!(op, RelOp::Gt | RelOp::Lt);
+    let angle: Basic = crate::functions::elementary::inverse::atan(&c)?;
+    let quarter: Basic = div(&Basic::pi(), &int(2))?;
+    let ends: (Basic, Basic) = match (tangent, above) {
+        (true, true) => (angle, quarter),
+        (true, false) => (neg(&quarter)?, angle),
+        (false, true) => (int(0), sub(&quarter, &angle)?),
+        (false, false) => (sub(&quarter, &angle)?, Basic::pi()),
+    };
+    // (the end which is the pole is open)
+    let mut is_open: (bool, bool) = if above == tangent {
+        (strict, true)
+    } else {
+        (true, strict)
+    };
+    let moved = |end: &Basic| -> R { expand(&div(&sub(end, &shift)?, &slope)?) };
+    let (mut low, mut high): (Basic, Basic) = (moved(&ends.0)?, moved(&ends.1)?);
+    if yes(&slope, Predicate::negative) {
+        std::mem::swap(&mut low, &mut high);
+        is_open = (is_open.1, is_open.0);
+    }
+    let periods: Basic = crate::functions::elementary::integers::floor(&div(&low, period)?)?;
+    if !(periods.is_rational_class() && periods.is_integer_value()) {
+        return Ok(None);
+    }
+    let turns: Basic = mul(&[periods, period.clone()])?;
+    low = expand(&sub(&low, &turns)?)?;
+    high = expand(&sub(&high, &turns)?)?;
+    let over: Basic = expand(&sub(&high, period)?)?;
+    if yes(&over, Predicate::negative) {
+        return Ok(Some(st::interval(&low, &high, is_open.0, is_open.1)?));
+    }
+    if over != int(0) && !yes(&over, Predicate::positive) {
+        return Ok(None);
+    }
+    let mut parts: Vec<Basic> = vec![st::interval(&low, period, is_open.0, true)?];
+    if over != int(0) {
+        parts.push(st::interval(&int(0), &over, false, is_open.1)?);
+    } else if !is_open.1 {
+        parts.push(st::finite_set(&[int(0)]));
+    }
+    Ok(Some(st::union(&parts)?))
+}
+
+/// The solutions in `[0, T)` of an inequality with tangents, cotangents,
+/// secants and cosecants or a quotient: `N/D > 0`, in sines and cosines, is
+/// `N*D > 0`, whose zeros are isolated, without the zeros of `D` and the
+/// points at which one of the functions has a pole (`_between_poles`).
+fn between_poles(formula: &Basic, x: &Basic, period: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::mul::{div, mul};
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let Some(op) = rel(formula).filter(|op| matches!(op, RelOp::Gt | RelOp::Ge | RelOp::Lt | RelOp::Le)) else {
+        return Ok(None);
+    };
+    let window: Basic = st::interval(&int(0), period, false, true)?;
+    let facts: Facts = Facts::new(&[], Some(&reals()), std::slice::from_ref(x))?;
+    let mut rule: HashMap<Basic, Basic> = HashMap::new();
+    let mut poles: Vec<Basic> = Vec::new();
+    for node in formula.atoms(Some(&has_poles)) {
+        if !node.has(x) {
+            continue;
+        }
+        let u: &Basic = &node.args()[0];
+        if u.preorder().iter().any(has_poles) {
+            return Ok(None);
+        }
+        let over_cosine: bool = node.is_function(Function::Tan) || node.is_function(Function::Sec);
+        let zero: Basic = if over_cosine { cos(u)? } else { sin(u)? };
+        let above: Basic = if node.is_function(Function::Tan) {
+            sin(u)?
+        } else if node.is_function(Function::Cot) {
+            cos(u)?
+        } else {
+            int(1)
+        };
+        rule.insert(node, div(&above, &zero)?);
+        if !poles.contains(&zero) {
+            poles.push(zero);
+        }
+    }
+    let quotient: Basic = xreplace_evaluated(&sub(&formula.args()[0], &formula.args()[1])?, &rule)?;
+    let together: Basic = crate::polys::rationaltools::together(&quotient, false, true)?;
+    let (numerator, denominator) = crate::core::expr::as_numer_denom(&together)?;
+    if denominator.has(x) && !poles.contains(&denominator) {
+        poles.push(denominator.clone());
+    }
+    let product: Basic = mul(&[numerator, denominator])?;
+    let relation: Basic = crate::core::relational::evaluate_relation(op, &product, &int(0))?;
+    let whole: Basic = st::interval(&int(0), period, false, false)?;
+    let isolated = |relation: &Basic| -> PolyResult<Option<Basic>> {
+        Ok(crate::timeout::attempt_within(timeout(), || isolated_(relation, x, &facts, &whole))?.flatten())
+    };
+    if is_false(&relation) {
+        return Ok(Some(empty()));
+    }
+    let mut solved: Option<Basic> = if is_true(&relation) {
+        Some(window.clone())
+    } else {
+        isolated(&relation)?
+    };
+    for zero in &poles {
+        let Some(before) = solved else {
+            return Ok(None);
+        };
+        let Some(at) = isolated(&crate::core::relational::eq(zero, &int(0))?)? else {
+            return Ok(None);
+        };
+        solved = Some(evaluated_set(&st::complement(&before, &at)?)?);
+    }
+    match solved {
+        None => Ok(None),
+        Some(found) => Ok(Some(intersect(&[found, window])?)),
+    }
+}
+
+/// An equation or inequality in one real unknown without parameters solved
+/// through the isolated real roots of the difference of its sides; `None`
+/// when the roots cannot be isolated (`_isolated`).
 fn isolated_(formula: &Basic, x: &Basic, facts: &Facts, dom: &Basic) -> PolyResult<Option<Basic>> {
     use crate::solvers::isolation::{compare_points, isolate_real_roots, point_between};
     if !(formula.free_symbols().len() == 1 && formula.free_symbols().contains(x)) {
@@ -2937,11 +3171,27 @@ fn by_elimination(conditions: &[Basic], symbols: &[Basic], facts: &Facts) -> Pol
     let real: HashMap<Basic, Basic> = names.iter().cloned().zip(stand_ins.iter().cloned()).collect();
     let back: HashMap<Basic, Basic> = stand_ins.iter().cloned().zip(names.iter().cloned()).collect();
     let formula: Basic = xreplace_evaluated(&numbers.relations, &real)?;
-    let found: Vec<Basic> = match cylinders(&formula, &stand_ins) {
-        Ok(Some(found)) => found,
-        Ok(None) => return Ok(None),
-        Err(e) if refused(&e) => return Ok(None),
-        Err(e) => return Err(e),
+    // the unknowns in another order when the univariate solver refuses one of the steps: exp(m) < n + exp(n)/5 is not
+    // solved for n, but for m (m < log(n + exp(n)/5) where n + exp(n)/5 > 0); it was refused (not with a relation Ne,
+    // which holds where a side is not real: Ne(log(m), n) for integers m < 1, which the univariate solver for m
+    // leaves out)
+    let mut orders: Vec<Vec<Basic>> = vec![stand_ins.clone()];
+    if stand_ins.len() == 2 && !formula.preorder().iter().any(|n| rel(n) == Some(RelOp::Ne)) {
+        orders.push(stand_ins.iter().rev().cloned().collect());
+    }
+    let mut described: Option<Vec<Basic>> = None;
+    for order in &orders {
+        described = match cylinders(&formula, order) {
+            Ok(found) => found,
+            Err(e) if refused(&e) => None,
+            Err(e) => return Err(e),
+        };
+        if described.is_some() {
+            break;
+        }
+    }
+    let Some(found) = described else {
+        return Ok(None);
     };
     if found.is_empty() {
         return Ok(Some(empty()));

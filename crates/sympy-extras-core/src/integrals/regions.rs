@@ -627,8 +627,12 @@ fn split_roots(expr: &Basic, assumptions: &[Basic]) -> R {
 
 /// Whether `value` has logarithms of radicals or more than a few dozen
 /// operations, the marks of an antiderivative taken along a complex branch
-/// (`_unwieldy`).
+/// (`_unwieldy`). A value in hypergeometric functions is as long in any
+/// form of its integrand.
 fn unwieldy(value: &Basic) -> PolyResult<bool> {
+    if value.preorder().iter().any(|n| matches!(n.head(), Head::Hyper)) {
+        return Ok(false);
+    }
     if ops(value)? > 40 {
         return Ok(true);
     }
@@ -2277,6 +2281,13 @@ pub fn integrate_by_ranges_with(
     if let Some(v) = solved_bounds(&f, &formula, &names, extra, inner)? {
         return Ok(v);
     }
+    if integrator.is_none() && diverges_exponentially(&f, &formula, &names, extra)? {
+        // no order of the variables has a value (the bug: exp(-x**2/y)
+        // over the unit disc spent the time limit twice more on the order
+        // whose inner integral is an error function with the same growth
+        // at y = 0)
+        return Ok(node);
+    }
     for order in other_orders(&names) {
         // a bound with no explicit form in the last variable may be
         // explicit in another
@@ -2419,6 +2430,44 @@ fn decomposed(
         }
     }
     Ok(Some(cases(&values, &cad, m, assumptions)?))
+}
+
+/// Whether `f` is not absolutely integrable over the region because on some
+/// cell of the decomposition it grows like `exp(c/h**k)` with `c > 0` along
+/// the last variable, at almost every point of the others (Fubini:
+/// `exp(-x**2/y)` at `y = 0` from below). Regions with parameters, of which
+/// some cases may have a value, are left out (`_diverges_exponentially`).
+pub fn diverges_exponentially(f: &Basic, formula: &Basic, names: &[Basic], assumptions: &[Basic]) -> PolyResult<bool> {
+    let exponential = |n: &Basic| n.is_function(crate::core::basic::Function::Exp);
+    if !f.preorder().iter().any(exponential) || formula.free_symbols().iter().any(|s| !names.contains(s)) {
+        return Ok(false);
+    }
+    let Some((compiled, cad)) = decomposition(formula, names)? else {
+        return Ok(false);
+    };
+    let Some((last, outer_names)) = names.split_last() else {
+        return Ok(false);
+    };
+    for cell in cad.cells() {
+        let signs = cell.signs.lock().expect("signs").clone();
+        if !compiled.call(&signs) || !all_odd(&cell.index) {
+            continue;
+        }
+        let Some(stack) = stack(cell, &cad, 1, &[], &[])? else {
+            continue;
+        };
+        let mut outer: Vec<Basic> = assumptions.to_vec();
+        for (name, (lower, upper)) in outer_names.iter().zip(&stack.bounds) {
+            outer.push(crate::core::relational::gt(name, lower)?);
+            outer.push(crate::core::relational::lt(name, upper)?);
+        }
+        let (lower, upper) = &stack.bounds[stack.bounds.len() - 1];
+        let integrator = crate::integrals::definite::Integrator::new(&outer, true, false, false, false, true);
+        if integrator.diverges_exponentially(f, last, lower, upper)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn all_odd(index: &[usize]) -> bool {

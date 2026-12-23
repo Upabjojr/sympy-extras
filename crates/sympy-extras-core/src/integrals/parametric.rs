@@ -23,8 +23,15 @@ pub trait ParametricIntegrator {
     /// Whether `value` agrees with a quadrature of the integral at values
     /// of the parameters satisfying the assumptions and the `condition`
     /// under which the value holds.
-    fn verify(&self, value: &Basic, f: &Basic, x: &Basic, a: &Basic, b: &Basic, condition: &Basic)
-        -> PolyResult<Option<bool>>;
+    fn verify(
+        &self,
+        value: &Basic,
+        f: &Basic,
+        x: &Basic,
+        a: &Basic,
+        b: &Basic,
+        condition: &Basic,
+    ) -> PolyResult<Option<bool>>;
 }
 
 fn oo() -> Basic {
@@ -136,7 +143,13 @@ pub fn parametric_integral(
         // checked where the value holds: under the assumptions alone the samples of the parameter may all
         // fall outside the condition of the derivative (the bug: log(t**2 - a) over (0, 1) with its constant
         // fixed by the limit a -> 0 from the right, for a value under a < 0)
-        let condition: Basic = crate::core::logic::and_(&[inner.condition.clone(), value.condition.clone()]);
+        let mut condition: Basic = crate::core::logic::and_(&[inner.condition.clone(), value.condition.clone()]);
+        if !real_parameter(p, assumptions)? {
+            // the primitive was taken along the real line of the parameter (its symbol real), where its cuts may
+            // lie: the value holds for real values only (the bug: -Ei(-a), the integral of exp(-a/x)/x over (0,
+            // 1), was given for Abs(arg(a)) < pi/2, wrong by I*pi off the real line, where it is expint(1, a))
+            condition = crate::core::logic::and_(&[condition, element_of_reals(p)?]);
+        }
         if crate::settings::settings().numerical_checks
             && integrator.verify(&result, f, x, a, b, &condition)? == Some(false)
         {
@@ -145,6 +158,17 @@ pub fn parametric_integral(
         return Ok(Some(ConditionalValue::new(result, condition)));
     }
     Ok(None)
+}
+
+fn element_of_reals(p: &Basic) -> PolyResult<Basic> {
+    crate::assumptions::facts::element(p, &Basic::atom(Head::Reals))
+}
+
+/// Whether the parameter is real: by its flags or by the assumptions
+/// (`_real_parameter`).
+fn real_parameter(p: &Basic, assumptions: &[Basic]) -> PolyResult<bool> {
+    Ok(is(p, Predicate::extended_real) == Some(true)
+        || crate::assumptions::ask::ask(&element_of_reals(p)?, assumptions, None)? == Some(true))
 }
 
 /// `I(anchor)` computed directly, or `0` at infinity when the integrand

@@ -393,12 +393,30 @@ type Abstraction = (Basic, HashMap<Basic, Basic>);
 /// [`crate::core::symbol::BoundedDummy`] of its interval, whose
 /// comparisons with every rational number the core decides.
 ///
+/// A dependency on several parameters, linear in one of them, is written in
+/// the same way, `a = b + 1 + q` for `a - b - 1 > 0`.
+///
 /// `None` when the sign is not decided or the dependency is not of this
 /// form (`_pinned`).
 fn pinned(expr: &Basic, facts: &Facts, x: &Basic, dependency: &Basic) -> PolyResult<Option<Abstraction>> {
+    let mut dependency: Basic = dependency.clone();
+    if let Some(against) = logarithm_bound(&dependency)? {
+        if holds(&gt(&against.argument, &zero())?, facts)? {
+            // (log(a) > 0 is a > 1)
+            dependency = if against.rising {
+                crate::core::add::sub(&against.argument, &against.bound)?
+            } else {
+                crate::core::add::sub(&against.bound, &against.argument)?
+            };
+        }
+    }
+    let dependency: &Basic = &dependency;
     let symbols: Vec<Basic> = sorted_symbols(dependency);
-    if symbols.len() != 1 || symbols[0] == *x {
+    if symbols.is_empty() || symbols.contains(x) {
         return Ok(None);
+    }
+    if symbols.len() > 1 {
+        return pinned_to_others(expr, facts, x, dependency, &symbols);
     }
     let parameter: &Basic = &symbols[0];
     let Some((slope, shift)) = linear(dependency, parameter)? else {
@@ -462,6 +480,169 @@ fn pinned(expr: &Basic, facts: &Facts, x: &Basic, dependency: &Basic) -> PolyRes
     Ok(Some((rest, back)))
 }
 
+/// The rational coefficient of a symbol in which `e` is linear, `None` when
+/// the derivative is no rational number or 0.
+fn rational_slope(e: &Basic, symbol: &Basic) -> PolyResult<Option<Rat>> {
+    let slope: Basic = crate::core::function::derivative(e, symbol)?;
+    Ok(slope.as_rational().filter(|k| **k != Rat::ZERO).cloned())
+}
+
+/// `symbol - e/slope`, expanded: the value of the symbol at the zero of `e`.
+fn solved_for(e: &Basic, symbol: &Basic, slope: &Rat) -> R {
+    let quotient: Basic = crate::core::mul::div(e, &number(slope))?;
+    crate::core::function::expand_method(&crate::core::add::sub(symbol, &quotient)?)
+}
+
+/// [`pinned`] for a dependency on several parameters (the limit of
+/// `gamma(x + a)/gamma(x + b) - x**(a - b)` asks for the sign of `a - b -
+/// 1`, and stayed unevaluated) (`_pinned_to_others`).
+fn pinned_to_others(
+    expr: &Basic,
+    facts: &Facts,
+    x: &Basic,
+    dependency: &Basic,
+    symbols: &[Basic],
+) -> PolyResult<Option<Abstraction>> {
+    let Some(sign) = decide_sign(dependency, facts)? else {
+        return Ok(None);
+    };
+    for parameter in symbols {
+        let Some(slope) = rational_slope(dependency, parameter)? else {
+            continue;
+        };
+        let at_zero: Basic = solved_for(dependency, parameter, &slope)?;
+        if at_zero.has(parameter) {
+            continue;
+        }
+        if sign == zero() {
+            return Ok(Some(abstract_(&replaced_one(expr, parameter, &at_zero)?, facts, x)?));
+        }
+        let above: bool = (sign == Basic::one()) == (slope > Rat::ZERO);
+        let q: Basic = positive_dummy();
+        let (written, value): (Basic, Basic) = if above {
+            (
+                crate::core::add::add(&[at_zero.clone(), q.clone()])?,
+                crate::core::add::sub(parameter, &at_zero)?,
+            )
+        } else {
+            (
+                crate::core::add::sub(&at_zero, &q)?,
+                crate::core::add::sub(&at_zero, parameter)?,
+            )
+        };
+        let (rest, mut back) = abstract_(&replaced_one(expr, parameter, &written)?, facts, x)?;
+        if rest.has(parameter) {
+            return Ok(None);
+        }
+        back.insert(q, value);
+        return Ok(Some((rest, back)));
+    }
+    Ok(None)
+}
+
+/// [`pinned`] for several dependencies at once, linear in the parameters:
+/// each one which the previous substitutions do not decide gives one of its
+/// symbols, `a = 1 - q` for `a < 1` and then `b = -q - r` for `a - b > 1`,
+/// with the positive dummies `q = 1 - a` and `r = a - b - 1`. (With the last
+/// one alone, `a = b + 1 + r`, the sign of `a - 1` was not known any more,
+/// and the limit of `gamma(x + a)/gamma(x) - x**a - x**b` stayed unevaluated
+/// under `a - b > 1`.) `None` when a sign is not decided or no symbol can be
+/// written so (`_pinned_together`).
+fn pinned_together(expr: &Basic, facts: &Facts, x: &Basic, dependencies: &[Basic]) -> PolyResult<Option<Abstraction>> {
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    let mut rules: Vec<(Basic, Basic)> = Vec::new();
+    let written = |e: &Basic, rules: &[(Basic, Basic)]| -> R {
+        let mut e: Basic = e.clone();
+        for (symbol, value) in rules {
+            e = replaced_one(&e, symbol, value)?;
+        }
+        Ok(e)
+    };
+    for (index, dependency) in dependencies.iter().enumerate() {
+        let Some(sign) = decide_sign(dependency, facts)? else {
+            return Ok(None);
+        };
+        let positive: bool = sign == Basic::one();
+        let vanishing: bool = sign == zero();
+        let current: Basic = crate::core::function::expand_method(&written(dependency, &rules)?)?;
+        let decided: bool = if vanishing {
+            current == zero()
+        } else if positive {
+            is(&current, Predicate::positive) == Some(true)
+        } else {
+            is(&current, Predicate::negative) == Some(true)
+        };
+        if decided {
+            continue;
+        }
+        if current.has(x) {
+            return Ok(None);
+        }
+        let q: Basic = crate::core::symbol::Dummy::new(&format!("q{}", index), &[(Predicate::positive, true)]).0;
+        // (the parameters first: a dummy is to stay positive; the sort is stable)
+        let mut symbols: Vec<Basic> = sorted_symbols(&current);
+        symbols.sort_by_key(|s| back.contains_key(s));
+        let mut found: bool = false;
+        for symbol in symbols {
+            let Some(slope) = rational_slope(&current, &symbol)? else {
+                continue;
+            };
+            let mut value: Basic = solved_for(&current, &symbol, &slope)?;
+            let above: bool = positive == (slope > Rat::ZERO);
+            if !vanishing {
+                value = if above {
+                    crate::core::add::add(&[value, q.clone()])?
+                } else {
+                    crate::core::add::sub(&value, &q)?
+                };
+            }
+            if value.has(&symbol) || back.contains_key(&symbol) && is(&value, Predicate::positive) != Some(true) {
+                continue;
+            }
+            rules.push((symbol, value));
+            if !vanishing {
+                let of_sign: Rat = if above { slope } else { -slope };
+                let quotient: Basic = crate::core::mul::div(dependency, &number(&of_sign))?;
+                back.insert(q.clone(), crate::core::function::expand_method(&quotient)?);
+            }
+            found = true;
+            break;
+        }
+        if !found {
+            return Ok(None);
+        }
+    }
+    let (rest, mut others) = abstract_(&written(expr, &rules)?, facts, x)?;
+    others.extend(back);
+    Ok(Some((rest, others)))
+}
+
+/// `expr` with a parameter written with the others where the facts (the case
+/// "the sign of `a + b - 1` is 0" of a split) have an equation between
+/// several parameters, linear in it (`_on_the_equations`).
+fn on_the_equations(expr: &Basic, x: &Basic, facts: &Facts) -> R {
+    let mut expr: Basic = expr.clone();
+    for conjunct in &facts.conjuncts {
+        if !matches!(conjunct.head(), Head::Relational(RelOp::Eq)) {
+            continue;
+        }
+        let difference: Basic =
+            crate::core::function::expand_method(&crate::core::add::sub(&conjunct.args()[0], &conjunct.args()[1])?)?;
+        let symbols: Vec<Basic> = sorted_symbols(&difference);
+        let free = expr.free_symbols();
+        if symbols.len() < 2 || symbols.contains(x) || symbols.iter().any(|s| !free.contains(s)) {
+            continue;
+        }
+        for parameter in &symbols {
+            if let Some(slope) = rational_slope(&difference, parameter)? {
+                expr = replaced_one(&expr, parameter, &solved_for(&difference, parameter, &slope)?)?;
+                break;
+            }
+        }
+    }
+    Ok(expr)
+}
+
 /// The value of the engine on the abstraction of [`pinned`] with the
 /// substitution which undoes it, and the dependency (`_pinned_value`).
 struct PinnedValue {
@@ -474,7 +655,9 @@ struct PinnedValue {
 /// (`None`) the dependency is the one whose sign cases are to be made: the
 /// given one when the facts do not decide it, or the next one the engine
 /// asked for with the first decided (the sign of `a - 1/2` after that of `a
-/// - 1`, at most twice); `None` for it when the engine fails otherwise
+/// - 1`, at most four times); `None` for it when the engine fails otherwise.
+/// When the engine asks again for a sign which an earlier substitution said,
+/// all of them are written together ([`pinned_together`])
 /// (`_pinned_value`).
 fn pinned_value(engine: Engine, expr: &Basic, x: &Basic, facts: &Facts, dependency: &Basic) -> PolyResult<PinnedValue> {
     let mut asked: Vec<Basic> = vec![dependency.clone()];
@@ -482,12 +665,19 @@ fn pinned_value(engine: Engine, expr: &Basic, x: &Basic, facts: &Facts, dependen
         value: None,
         dependency: None,
     };
-    for _ in 0..3 {
+    let mut together: bool = false;
+    for _ in 0..5 {
         let last: Basic = asked[asked.len() - 1].clone();
-        let Some((abstracted, back)) = pinned(expr, facts, x, &last)? else {
+        let found: Option<Abstraction> = if together {
+            pinned_together(expr, facts, x, &asked)?
+        } else {
+            pinned(expr, facts, x, &last)?
+        };
+        let Some((abstracted, back)) = found else {
+            let decided: bool = together && decide_sign(&last, facts)?.is_some();
             return Ok(PinnedValue {
                 value: None,
-                dependency: Some(last),
+                dependency: if decided { None } else { Some(last) },
             });
         };
         match engine(&abstracted, x) {
@@ -501,6 +691,7 @@ fn pinned_value(engine: Engine, expr: &Basic, x: &Basic, facts: &Facts, dependen
                 let following: Option<Basic> = dependency_of(&message, &back, facts)?;
                 match following {
                     Some(f) if !asked.contains(&f) => asked.push(f),
+                    Some(_) if !together => together = true,
                     _ => return Ok(failed()),
                 }
             }
@@ -655,6 +846,24 @@ fn cases(e: &Basic, facts: &Facts, assumptions: &[Basic]) -> PolyResult<Vec<Basi
             ]
         };
     }
+    if !e.is_function(Function::Log) {
+        if let Some(against) = logarithm_bound(e)? {
+            let LogarithmBound {
+                argument,
+                bound,
+                rising,
+            } = against;
+            if holds(&gt(&argument, &zero())?, facts)? {
+                // the sign of k*log(u) + m, u > 0, is the position of u with
+                // respect to exp(-m/k): at p = E the limit of loggamma(p*x) -
+                // p*x*log(x) was left under Eq(p*log(p) - p, 0)
+                candidates = vec![gt(&argument, &bound)?, eq(&argument, &bound)?, lt(&argument, &bound)?];
+                if !rising {
+                    candidates.reverse();
+                }
+            }
+        }
+    }
     for case in candidates {
         let case_: Basic = normalize(&case)?;
         match evaluate(&case_, facts)? {
@@ -671,6 +880,32 @@ fn cases(e: &Basic, facts: &Facts, assumptions: &[Basic]) -> PolyResult<Vec<Basi
         result.push(case_);
     }
     Ok(result)
+}
+
+/// `k*log(argument) + m` with rational numbers `k != 0` and `m` against 0:
+/// `bound = exp(-m/k)`, `rising` for `k > 0`.
+struct LogarithmBound {
+    argument: Basic,
+    bound: Basic,
+    rising: bool,
+}
+
+/// The [`LogarithmBound`] of `e = k*log(u) + m`; `None` for another
+/// expression (`_logarithm_bound`).
+fn logarithm_bound(e: &Basic) -> PolyResult<Option<LogarithmBound>> {
+    let logarithms: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_function(Function::Log)));
+    let [node] = logarithms.as_slice() else {
+        return Ok(None);
+    };
+    let v: Basic = crate::core::symbol::Dummy::new("v", &[]).0;
+    let Some((k, m)) = linear(&replaced_one(e, node, &v)?, &v)? else {
+        return Ok(None);
+    };
+    Ok(Some(LogarithmBound {
+        argument: node.args()[0].clone(),
+        bound: crate::functions::elementary::exponential::exp(&number(&-(&m / &k)))?,
+        rising: k > Rat::ZERO,
+    }))
 }
 
 /// The limit of `expr` as `x -> x0` from `direction` under the
@@ -712,6 +947,19 @@ fn decide_sign(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
     }
     if holds(&eq(e, &zero())?, facts)? {
         return Ok(Some(zero()));
+    }
+    if !e.is_function(Function::Log) {
+        if let Some(against) = logarithm_bound(e)? {
+            if holds(&gt(&against.argument, &zero())?, facts)? {
+                // (log(p) - 1 for 0 < p < E)
+                if holds(&gt(&against.argument, &against.bound)?, facts)? {
+                    return Ok(Some(int(if against.rising { 1 } else { -1 })));
+                }
+                if holds(&lt(&against.argument, &against.bound)?, facts)? {
+                    return Ok(Some(int(if against.rising { -1 } else { 1 })));
+                }
+            }
+        }
     }
     bounded_sign(e, facts)
 }
@@ -822,6 +1070,12 @@ fn limit_under(
     engine: Option<Engine>,
 ) -> R {
     crate::timeout::check()?;
+    let on_equations: Basic = if depth > 0 {
+        on_the_equations(expr, x, facts)?
+    } else {
+        expr.clone()
+    };
+    let expr: &Basic = &on_equations;
     let unevaluated = || crate::core::limits::limit_node(expr, x, x0, direction);
     if engine.is_none() {
         if let Some(special) = nonpositive_base(expr, x, x0, facts)? {
@@ -1511,11 +1765,13 @@ fn piecewise(pieces: &[(Basic, Basic)]) -> R {
             for pair in value.args() {
                 let (e, c) = (&pair.args()[0], &pair.args()[1]);
                 let mut parts: Vec<Basic> = vec![condition.clone(), c.clone()];
-                parts.extend(previous.iter().map(crate::core::logic::not_));
-                flat.push((e.clone(), and_(&parts)));
-                if ordered {
-                    previous.push(c.clone());
+                // (the last condition is written true when it is the rest of the others: taken alone it was the
+                // whole case, and the limit of gamma(x + a)/gamma(x) - x**a - x**b at a = 3, b = 1 was 0, not oo)
+                if ordered || is_true(c) {
+                    parts.extend(previous.iter().map(crate::core::logic::not_));
                 }
+                flat.push((e.clone(), and_(&parts)));
+                previous.push(c.clone());
             }
         } else {
             flat.push((value.clone(), condition.clone()));

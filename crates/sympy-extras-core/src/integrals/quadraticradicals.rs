@@ -22,6 +22,12 @@
 //!   polynomials `xi`, `eta` whose squares are in the pencil of `Q` and
 //!   `(x - p)**2 + q**2`: `atan(eta/sqrt(Q))` and `log|sqrt(Q) + xi|`.
 //!
+//! A multiple pair, `(b*y + c)/(D**k*sqrt(Q))`, is first reduced to a
+//! simple one by the derivatives of `(g*y + h)*sqrt(Q)/D**j`, `j < k`: with
+//! `m = q**2`, the reduction has rational coefficients in the coefficients
+//! of `Q` and `D`, and holds for a pair of real poles (`m < 0`) too, which
+//! it treats without their square roots.
+//!
 //! Every term is continuous on a piece, and its form does not change with
 //! the parameters while the signs on which it depends do not: they are read
 //! at a sample of the parameters.
@@ -29,16 +35,17 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use super::dilogarithms::{is_infinite, is_zero, normal_form, undecided, Number, RangeValues};
+use super::dilogarithms::{is_infinite, is_polynomial_in_all, is_zero, normal_form, undecided, Number, RangeValues};
 use super::expression::{ex, E};
 use super::logarithmic::{
     atan, cancel, expand, has_infinities, int, is_fn, is_rational_function, mul_args, partial_fraction_terms,
     polynomial_in, rational, rational_antiderivative, soft, subs, Sample,
 };
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{as_independent, as_numer_denom};
+use crate::core::expr::{as_independent, as_numer_denom, PolynomialKind};
 use crate::core::symbol::Dummy;
 use crate::error::PolyResult;
+use crate::functions::elementary::inverse::asin;
 use crate::numbers::{denom, numer, Int, Rat};
 use crate::polys::polytools::{factor_list, Poly};
 
@@ -51,6 +58,11 @@ const MAX_POWER: i64 = 8;
 
 fn sqrt(e: impl Into<E>) -> E {
     ex(e).pow(Basic::half())
+}
+
+/// `e.is_rational_function()` in all its symbols.
+fn is_rational_in_all(e: &Basic) -> bool {
+    is_polynomial_in_all(e, PolynomialKind::Rational)
 }
 
 fn normal(e: E) -> R {
@@ -119,13 +131,23 @@ struct Piece<'a> {
     q: Quadratic,
     /// The roots and the integrals of the first powers by the symbols which
     /// stand for them in the reduction, whose result is linear in each of
-    /// them.
-    named: RefCell<Vec<(Basic, Basic)>>,
+    /// them, each as a weight and the function it multiplies (the weights
+    /// algebraic, so that the coefficients of the symbols are rational
+    /// functions of the parameters).
+    named: RefCell<Vec<Named>>,
     /// The roots at the ends, and the integrals of the powers by their
     /// exponents: the reductions ask for them many times.
     roots: RefCell<HashMap<Basic, Basic>>,
     powers: RefCell<HashMap<i64, Basic>>,
     over_powers: RefCell<HashMap<(Basic, i64), Basic>>,
+    poles: RefCell<HashMap<Basic, Basic>>,
+}
+
+/// A symbol, and the weight and the function whose product it stands for.
+struct Named {
+    symbol: Basic,
+    weight: Basic,
+    function: Basic,
 }
 
 impl Piece<'_> {
@@ -151,35 +173,51 @@ impl Piece<'_> {
 
     /// The symbol which stands for `e`.
     fn name(&self, e: E) -> R {
-        let e: Basic = e.get()?;
-        if e.is_number_node() && e.as_rational().is_some() {
-            return Ok(e);
-        }
-        if let Some((symbol, _)) = self.named.borrow().iter().find(|(_, named)| *named == e) {
-            return Ok(symbol.clone());
+        self.weighted(&e.get()?, &Basic::one())
+    }
+
+    /// The symbol which stands for `weight*e` (`_name` with a weight).
+    fn weighted(&self, e: &Basic, weight: &Basic) -> R {
+        if e.is_number_node() && e.as_rational().is_some() && (*weight == Basic::one() || *e == Basic::zero()) {
+            return Ok(e.clone());
         }
         let mut named = self.named.borrow_mut();
+        if let Some(known) = named.iter().find(|n| n.weight == *weight && n.function == *e) {
+            return Ok(known.symbol.clone());
+        }
         let symbol: Basic = Dummy::new(&format!("e{}", named.len()), &[]).0;
-        named.push((symbol.clone(), e));
+        named.push(Named {
+            symbol: symbol.clone(),
+            weight: weight.clone(),
+            function: e.clone(),
+        });
         Ok(symbol)
     }
 
     /// `total` with one coefficient for each root and integral.
     fn collected(&self, total: &Basic) -> R {
         let mut rest: Basic = expand(total)?;
-        let mut found: Basic = Basic::zero();
+        let mut coefficients: Vec<(Basic, Basic)> = Vec::new();
         let named = self.named.borrow();
-        for (symbol, e) in named.iter() {
-            let coefficient: Basic = crate::core::expr::coeff(&rest, symbol)?;
-            let part: Basic = expand(&(ex(&coefficient) * symbol).get()?)?;
+        for n in named.iter() {
+            let coefficient: Basic = crate::core::expr::coeff(&rest, &n.symbol)?;
+            let part: Basic = expand(&(ex(&coefficient) * &n.symbol).get()?)?;
             rest = (ex(&rest) - &part).get()?;
-            found = (ex(&found) + ex(normal_form(&coefficient)) * e).get()?;
+            let weighted: E = ex(normal_form(&coefficient)) * &n.weight;
+            match coefficients.iter_mut().find(|(e, _)| *e == n.function) {
+                Some((_, c)) => *c = (ex(&*c) + weighted).get()?,
+                None => coefficients.push((n.function.clone(), (ex(0) + weighted).get()?)),
+            }
         }
         rest = expand(&rest)?;
-        if named.iter().any(|(symbol, _)| rest.has(symbol)) {
+        if named.iter().any(|n| rest.has(&n.symbol)) {
             return Err(undecided());
         }
-        (ex(&found) + normal_form(&rest)).get()
+        let mut found: E = ex(0);
+        for (e, coefficient) in &coefficients {
+            found = found + ex(coefficient) * e;
+        }
+        (found + normal_form(&rest)).get()
     }
 
     /// `sqrt(Q(y))` at an end of the piece.
@@ -265,6 +303,28 @@ impl Piece<'_> {
         Ok(value)
     }
 
+    /// `weight` times the integral of `1/((x - s)*sqrt(Q))`, for `Q(s)` zero
+    /// too.
+    fn over_pole(&self, s: &Basic, weight: &Basic) -> R {
+        let w: Basic = self.q.at(s)?;
+        if is_zero(&w)? {
+            return (ex(weight) * self.over_powers(s, 1)).get();
+        }
+        let known: Option<Basic> = self.poles.borrow().get(s).cloned();
+        let value: Basic = match known {
+            Some(value) => value,
+            None => {
+                let sign: i32 = self.values.sign(&w)?;
+                let value: Basic = (ex(self.over_distance(self.upper(), s, &w, sign))
+                    - self.over_distance(self.lower(), s, &w, sign))
+                .get()?;
+                self.poles.borrow_mut().insert(s.clone(), value.clone());
+                value
+            }
+        };
+        self.weighted(&value, weight)
+    }
+
     fn reduced_over_powers(&self, s: &Basic, k: i64) -> R {
         if k == 0 {
             return self.powers(0);
@@ -287,8 +347,7 @@ impl Piece<'_> {
             return (total / (ex(rational(2 * k - 1, 2)) * &slope)).get();
         }
         if k == 1 {
-            let sign: i32 = self.values.sign(&w)?;
-            return self.name(ex(self.over_distance(upper, s, &w, sign)) - self.over_distance(lower, s, &w, sign));
+            return self.over_pole(s, &Basic::one());
         }
         let mut total: E = between(k - 1);
         if !is_zero(&slope)? {
@@ -308,8 +367,59 @@ impl Piece<'_> {
             return (ex(self.log_abs(argument)) / sqrt(a)).get();
         }
         let discriminant: Basic = normal(ex(&self.q.b).pow(2) - ex(4) * a * &self.q.c)?;
+        if slope.preorder().iter().any(Basic::is_pow) && !is_rational_in_all(&slope) {
+            // at an end with a root, whose square root of Q is rational:
+            // with sin(u) = Q'(y)/sqrt(B**2 - 4*A*C) and cos(u) =
+            // sqrt(-4*A*Q(y)/(B**2 - 4*A*C)), u = +-(pi/2 - asin(cos(u)))
+            // (asin(sqrt(1 - x**2)) is pi/2 + asin(x) for x < 0, which is
+            // integrated at once where the other took a minute)
+            let square: Basic = normal(ex(-4) * a * self.q.at(y) / &discriminant)?;
+            if let Some(cosine) = self.rational_root(&square)? {
+                let side: i64 = -i64::from(self.values.sign(&slope)?);
+                return (ex(side) * (right_angle(1) - asin(&cosine)) / sqrt(-ex(a))).get();
+            }
+        }
         let sine: Basic = (ex(&slope) / sqrt(&discriminant)).get()?;
-        (-ex(crate::functions::elementary::inverse::asin(&sine)) / sqrt(-ex(a))).get()
+        (-ex(asin(&sine)) / sqrt(-ex(a))).get()
+    }
+
+    /// The square root of `e >= 0` when it is a rational function of the
+    /// parameters.
+    fn rational_root(&self, e: &Basic) -> OptR {
+        if e.free_symbols().is_empty() || !is_rational_in_all(e) {
+            return Ok(None);
+        }
+        let (numerator, denominator) = as_numer_denom(e)?;
+        let mut root: Basic = Basic::one();
+        for (part, side) in [(numerator, 1i64), (denominator, -1)] {
+            let mut symbols: Vec<Basic> = part.free_symbols().into_iter().collect();
+            symbols.sort_by_key(|s| s.to_string());
+            let (constant, factors) = if symbols.is_empty() {
+                (part.clone(), Vec::new())
+            } else {
+                factor_list(&part, &symbols)?
+            };
+            let mut square: Basic = sqrt(&constant).get()?;
+            if !square.is_number_node() || square.as_rational().is_none() {
+                return Ok(None);
+            }
+            for (factor, k) in &factors {
+                let Some(k) = k
+                    .as_rational()
+                    .filter(|_| k.is_integer_value())
+                    .and_then(|k| i64::try_from(numer(k)).ok())
+                    .filter(|k| k % 2 == 0)
+                else {
+                    return Ok(None);
+                };
+                square = (ex(&square) * ex(factor).pow(k / 2)).get()?;
+            }
+            root = (ex(&root) * ex(&square).pow(side)).get()?;
+        }
+        if self.values.sign(&root)? > 0 {
+            return Ok(Some(root));
+        }
+        Ok(Some((-ex(&root)).get()?))
     }
 
     /// The integral of `x**n/sqrt(Q)` over a finite piece.
@@ -431,24 +541,105 @@ impl Piece<'_> {
                     continue;
                 }
             }
-            if k > 1 {
-                return Err(undecided());
-            }
             let (real, pair) = self.values.zeros(big_d)?;
-            let b: Basic = (ex(p.nth(&[1])?) / d.nth(&[2])?).get()?;
-            let c: Basic = (ex(p.nth(&[0])?) / d.nth(&[2])?).get()?;
+            let lead: Basic = d.nth(&[2])?;
+            let p_: Basic = normal(-ex(d.nth(&[1])?) / (ex(2) * &lead))?;
+            let mut b: Basic = (ex(p.nth(&[1])?) / ex(&lead).pow(k)).get()?;
+            let mut c: Basic = (ex(p.nth(&[0])?) / ex(&lead).pow(k)).get()?;
+            if k > 1 {
+                for s in &real {
+                    self.outside(s)?;
+                }
+                let product: Basic = normal(ex(d.nth(&[0])?) / &lead)?;
+                let reduced: Reduced = self.over_repeated(&p_, &product, k, &b, &c)?;
+                total = total + &reduced.value;
+                b = reduced.b;
+                c = reduced.c;
+                if is_zero(&b)? && is_zero(&c)? {
+                    continue;
+                }
+            }
             if let Some((middle, height)) = pair {
                 total = total + self.over_pair(&middle, &height, &b, &c);
                 continue;
             }
+            // ((B*s + C)/(+-2*h) = +-(B*p + C)/(2*h) + B/2 for s = p +- h)
             let (first, second) = (&real[0], &real[1]);
-            let width: Basic = (ex(second) - first).get()?;
-            for (s, distance) in [(first, (-ex(&width)).get()?), (second, width.clone())] {
+            let inverse: Basic = (ex(1) / (ex(second) - &p_)).get()?;
+            let middle: Basic = normal(ex(&b) * &p_ + &c)?;
+            for (s, side) in [(first, -1i64), (second, 1)] {
                 self.outside(s)?;
-                total = total + (ex(&b) * s + &c) / &distance * self.over_powers(s, 1);
+                total = total
+                    + ex(&b) / 2 * self.over_pole(s, &Basic::one())
+                    + ex(side) * &middle / 2 * self.over_pole(s, &inverse);
             }
         }
         self.collected(&total.get()?)
+    }
+
+    /// The integral of `(b*x + c)/(D**k*sqrt(Q))` for `D = (x - p)**2 + m`
+    /// with `product = p**2 + m` and no common zero with `Q`, as a value and
+    /// the integral of `(B*x + C)/(D*sqrt(Q))`. `m` may have any sign but is
+    /// not zero (`_over_repeated`).
+    fn over_repeated(&self, p: &Basic, product: &Basic, k: i64, b: &Basic, c: &Basic) -> PolyResult<Reduced> {
+        if k > MAX_POWER {
+            return Err(undecided());
+        }
+        let (a, slope) = (&self.q.a, &self.q.slope(p)?);
+        let m: &Basic = &normal(ex(product) - ex(p).pow(2))?;
+        // Q = A*D + slope*y + w with y = x - p
+        let w: &Basic = &normal(ex(self.q.at(p)) - ex(a) * m)?;
+        let norm: Basic = normal(ex(w).pow(2) + ex(m) * ex(slope).pow(2))?;
+        if is_zero(&norm)? || is_zero(m)? {
+            return Err(undecided());
+        }
+        // the numerators over the powers 0, ..., k of D, as polynomials in y
+        let top: usize = k as usize;
+        let mut numerators: Vec<(Basic, Basic)> = vec![(Basic::zero(), Basic::zero()); top + 1];
+        numerators[top] = (normal(ex(b))?, normal(ex(b) * p + c)?);
+        let mut value: E = ex(0);
+        for j in (2..=k).rev() {
+            let at: usize = j as usize;
+            let (e, f) = numerators[at].clone();
+            if is_zero(&e)? && is_zero(&f)? {
+                continue;
+            }
+            let g: &Basic = &normal((ex(&f) * w / m + ex(&e) * slope) / (ex(2 * (j - 1)) * &norm))?;
+            let h: &Basic = &normal((ex(&f) * slope - ex(&e) * w) / (ex(2 * (j - 1)) * &norm))?;
+            value = value + self.over_power(self.upper(), p, m, g, h, j - 1)
+                - self.over_power(self.lower(), p, m, g, h, j - 1);
+            let below: (Basic, Basic) = numerators[at - 1].clone();
+            let first: E = ex(rational(4 * j - 7, 2)) * g * slope + ex(2 * j - 3) * h * a;
+            let last: E = ex(2 * j - 3) * g * (ex(w) - ex(a) * m) + ex(rational(4 * j - 5, 2)) * h * slope;
+            numerators[at - 1] = (normal(ex(&below.0) + first)?, normal(ex(&below.1) + last)?);
+            if j > 2 {
+                let second: Basic = numerators[at - 2].1.clone();
+                numerators[at - 2].1 = normal(ex(&second) + ex(2 * (j - 2)) * g * a)?;
+            }
+        }
+        let (b, c) = numerators[1].clone();
+        let c: Basic = normal(ex(&c) - ex(&b) * p)?;
+        Ok(Reduced {
+            value: value.get()?,
+            b,
+            c,
+        })
+    }
+
+    /// `(g*(x - p) + h)*sqrt(Q)/((x - p)**2 + m)**j` at `y`.
+    #[allow(clippy::too_many_arguments)]
+    fn over_power(&self, y: &Basic, p: &Basic, m: &Basic, g: &Basic, h: &Basic, j: i64) -> R {
+        if is_infinite(y) {
+            if j > 1 || self.is_linear()? {
+                return Ok(Basic::zero());
+            }
+            let value: E = ex(g) * sqrt(&self.q.a);
+            return if is_oo(y) { value.get() } else { (-value).get() };
+        }
+        let across: E = ex(y) - p;
+        let big_d: Basic = expanded(across.clone().pow(2) + m)?;
+        let line: Basic = normal(ex(g) * across + h)?;
+        (ex(&line) / ex(&big_d).pow(j) * self.name(ex(self.root(y)))).get()
     }
 
     /// The integral of `R1/sqrt(Q)` for `Q = A*(x - r)**2`, with `sqrt(Q) =
@@ -523,18 +714,25 @@ impl Piece<'_> {
         }
         let (lower, upper) = (self.lower(), self.upper());
         let mut total: E = ex(0);
-        let angle: Basic = ((ex(b) * &beta + ex(&c) * &alpha / q) / &r).get()?;
-        if !is_zero(&angle)? {
+        let (b_zero, c_zero) = (is_zero(b)?, is_zero(&c)?);
+        let (alpha_zero, beta_zero) = (is_zero(&alpha)?, is_zero(&beta)?);
+        // (b*beta + c*alpha/q)/R and -(b*alpha - c*beta/q)/R
+        let across: Basic = (ex(q) * &r).get()?;
+        if !((b_zero || beta_zero) && (c_zero || alpha_zero)) {
             let steep: Basic = (ex(&alpha) / q).get()?;
-            let turn: E = ex(self.eta_angle(upper, p, &steep, &beta)) - self.eta_angle(lower, p, &steep, &beta);
-            total = total + ex(&angle) * self.name(turn);
+            let angle: Basic =
+                (ex(self.eta_angle(upper, p, &steep, &beta)) - self.eta_angle(lower, p, &steep, &beta)).get()?;
+            total = total
+                + ex(b) * self.weighted(&angle, &(ex(&beta) / &r).get()?)
+                + ex(&c) * self.weighted(&angle, &(ex(&alpha) / &across).get()?);
         }
-        let modulus: Basic = ((ex(b) * &alpha - ex(&c) * &beta / q) / &r).get()?;
-        if !is_zero(&modulus)? {
+        if !((b_zero || alpha_zero) && (c_zero || beta_zero)) {
             let steep: Basic = (ex(&beta) / q).get()?;
-            let growth: E = ex(self.xi_logarithm(upper, p, &square, &alpha, &steep))
-                - self.xi_logarithm(lower, p, &square, &alpha, &steep);
-            total = total - ex(&modulus) * self.name(growth);
+            let modulus: Basic = (ex(self.xi_logarithm(upper, p, &square, &alpha, &steep))
+                - self.xi_logarithm(lower, p, &square, &alpha, &steep))
+            .get()?;
+            total = total - ex(b) * self.weighted(&modulus, &(ex(&alpha) / &r).get()?)
+                + ex(&c) * self.weighted(&modulus, &(ex(&beta) / &across).get()?);
         }
         total.get()
     }
@@ -577,6 +775,14 @@ impl Piece<'_> {
         }
         Ok(())
     }
+}
+
+/// The part of an integral over a multiple pair of poles which is found, and
+/// the numerator `b*x + c` over the simple pair which is left.
+struct Reduced {
+    value: Basic,
+    b: Basic,
+    c: Basic,
 }
 
 /// The numerator of the exponent of a power with `x` whose exponent has the
@@ -630,8 +836,8 @@ fn half_powers(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Vec<HalfPower>
 /// function times half-integer powers of polynomials whose product has a
 /// degree of at most two in `x`, in real logarithms and inverse
 /// trigonometric functions (times a power of `I` where the radicand is
-/// negative); `None` for another shape, with a pair of multiple complex
-/// poles, or when the integral diverges. The signs on which the form
+/// negative); `None` for another shape, with a pair of complex poles of a
+/// multiplicity over 8, or when the integral diverges. The signs on which the form
 /// depends are known from the assumptions of the symbols, or read at the
 /// `sample` of the parameters: the value is then that of the cell of the
 /// sample (`quadratic_radical_integral`).
@@ -724,6 +930,7 @@ fn over_pieces(
             roots: RefCell::new(HashMap::new()),
             powers: RefCell::new(HashMap::new()),
             over_powers: RefCell::new(HashMap::new()),
+            poles: RefCell::new(HashMap::new()),
         };
         total = total + phase * part.integral(&cancel(&r1.get()?)?);
     }

@@ -518,9 +518,82 @@ fn real_exponential(m: &ExprMatrix, x: &Basic) -> M {
         }
     }
     if real {
-        return result.applyfunc(&|e| simplify(&rewrite(e, "cos")?));
+        return result.applyfunc(&trigonometric_form);
     }
     Ok(result)
+}
+
+/// `e` with its exponentials written with sines and cosines, or hyperbolic
+/// sines and cosines: simplified when `I` is left (the complex
+/// exponentials of a real matrix), the shorter of the two forms otherwise
+/// (`simplify` took the hyperbolic forms back to the exponentials in
+/// seconds for each entry: the exponential of a 3x3 system with the
+/// eigenvalues 0, 32/9 and -32/9 spent twenty of its twenty-three seconds
+/// so) (`_trigonometric_form`).
+fn trigonometric_form(e: &Basic) -> R {
+    let rewritten: Basic = rewrite(e, "cos")?;
+    if rewritten.has(&Basic::imaginary_unit()) {
+        return simplify(&rewritten);
+    }
+    Ok(if size(&rewritten)? <= size(e)? {
+        rewritten
+    } else {
+        e.clone()
+    })
+}
+
+fn size(e: &Basic) -> PolyResult<i64> {
+    crate::core::function::count_ops(e)
+}
+
+/// `simplify` on the coefficient of each constant of a component of the
+/// solution, linear in them, and on the rest, apart (the simplification of
+/// the whole sum grows faster than its size: the components of a 3x3
+/// system whose eigenvalues are radicals in a parameter took seven seconds
+/// each); `simplify` on the whole when `e` is not linear in the constants
+/// (`_simplified`).
+fn simplified(e: &Basic, constants: &[Basic]) -> R {
+    let present: Vec<&Basic> = constants.iter().filter(|c| e.has(c)).collect();
+    let mut coefficients: Vec<Basic> = Vec::new();
+    for c in &present {
+        coefficients.push(crate::core::function::diff(e, &[((*c).clone(), 1)])?);
+    }
+    if present.is_empty() || coefficients.iter().any(|k| present.iter().any(|c| k.has(c))) {
+        return tidied(e);
+    }
+    let zero: std::collections::HashMap<Basic, Basic> = present.iter().map(|c| ((*c).clone(), Basic::zero())).collect();
+    let rest: Basic = crate::core::function::xreplace_evaluated(e, &zero)?;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (c, coefficient) in present.iter().zip(&coefficients) {
+        terms.push(mul(&[(*c).clone(), tidied(coefficient)?])?);
+    }
+    terms.push(tidied(&rest)?);
+    add(&terms)
+}
+
+/// The size (`count_ops`) of a part of a component of the solution from
+/// which `simplify` is not called on it (`_SIMPLIFY_SIZE`).
+const SIMPLIFY_SIZE: i64 = 150;
+
+/// `simplify` on `e`, or, from the size [`SIMPLIFY_SIZE`] on, the common
+/// factors of its terms taken out over a common denominator (the parts of
+/// a 3x3 system whose eigenvalues are radicals of a quartic in a parameter
+/// were 230 operations long, and `simplify` spent three seconds on each to
+/// shorten them less than `factor_terms` did in a twentieth of a second)
+/// (`_tidied`).
+fn tidied(e: &Basic) -> R {
+    let before: i64 = size(e)?;
+    if before < SIMPLIFY_SIZE {
+        return simplify(e);
+    }
+    let shorter: Basic = crate::core::exprtools::factor_terms(
+        &crate::polys::rationaltools::together(e, false, true)?,
+        false,
+        false,
+        false,
+        true,
+    )?;
+    Ok(if size(&shorter)? < before { shorter } else { e.clone() })
 }
 
 fn constants(count: usize, taken: &[Basic]) -> Vec<Basic> {
@@ -596,7 +669,7 @@ pub fn dsolve_dae(a: &ExprMatrix, b: &ExprMatrix, f: Option<&ExprMatrix>, x: &Ba
         );
         z1 = phi
             .matmul(&ExprMatrix::column(cs.clone()).add(&integrals)?)?
-            .applyfunc(&simplify)?;
+            .applyfunc(&|e| simplified(e, &cs))?;
     }
     // nilpotent part: z2 = sum_i (-Q N)**i Q g2**(i)
     let m: usize = n - r;
@@ -613,7 +686,7 @@ pub fn dsolve_dae(a: &ExprMatrix, b: &ExprMatrix, f: Option<&ExprMatrix>, x: &Ba
         z2 = z2.applyfunc(&simplify)?;
     }
     let z: ExprMatrix = vstack(&z1, &z2)?;
-    let y: ExprMatrix = t.matmul(&z)?.applyfunc(&simplify)?;
+    let y: ExprMatrix = t.matmul(&z)?.applyfunc(&|e| simplified(e, &cs))?;
     Ok(DaeSolution {
         solution: parameter_cases(a, b, f, x, y, &cs)?,
         constants: cs,

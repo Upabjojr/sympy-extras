@@ -16,6 +16,8 @@
 
 #![allow(clippy::mutable_key_type)]
 
+mod rational;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -143,8 +145,19 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
     }
     let derivative: Basic = crate::core::function::diff(big_f, &[(x.clone(), 1)])?;
     let difference: Basic = s2(&almost_everywhere(&derivative)?, f)?;
-    let reduced: Option<Basic> = attempt(budget(), || cancel(&difference))?;
+    let radical: bool = rational::has_radical_antiderivative(big_f, f, x);
+    let seconds: Option<f64> = if radical { Some(QUICK_SECONDS) } else { budget() };
+    let reduced: Option<Basic> = attempt(seconds, || cancel(&difference))?;
     if reduced.as_ref() == Some(&zero()) {
+        return Ok(Some(true));
+    }
+    if radical && vanishes_on_both_sides(&difference, f, x, assumptions, false)? == Some(true) {
+        // a rational function without parameters with an antiderivative in
+        // cube roots or nested radicals (Cardano's formulas, the roots of
+        // x**3 + sqrt(2)): the exact checks take their whole budgets in vain
+        // there (17 s for (x**2 + x + 1)/(x**3 + sqrt(2)), 20 s for 1/(x**5 +
+        // x + 1)), the numbers at the points below take a second; a
+        // difference seen there goes on to the exact checks, as before
         return Ok(Some(true));
     }
     // exactly, by the structure theorem
@@ -162,6 +175,10 @@ pub fn is_antiderivative(big_f: &Basic, f: &Basic, x: &Basic, assumptions: &[Bas
 
 /// The budget of the exact zero test of [`is_antiderivative`].
 const EXACT_SECONDS: f64 = 2.0;
+
+/// The budget of the cancellation in [`is_antiderivative`] for the
+/// antiderivatives in cube roots or nested radicals of rational functions.
+const QUICK_SECONDS: f64 = 1.0;
 
 /// Whether `difference` is zero in the tower of the structure theorem
 /// (`_exactly_zero`).
@@ -571,25 +588,7 @@ fn method(name: &str, f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
             {
                 return Ok(None);
             }
-            let symbol: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
-            attempt(budget(), || {
-                // with parameters, the partial fractions one by one: the logarithmic part of the whole has the roots
-                // of the resultant, rational functions of the parameters with poles at values at which the integral
-                // is an ordinary one
-                let terms: Vec<Basic> = if f.free_symbols().iter().any(|s| s != x) {
-                    crate::core::expr::terms_of(&crate::polys::partfrac::apart(f, Some(x), false)?)
-                } else {
-                    vec![f.clone()]
-                };
-                let mut parts: Vec<Basic> = Vec::new();
-                for term in &terms {
-                    let integrand = crate::integrals::risch::rationaltools::Integrand::of(term)?;
-                    parts.push(crate::integrals::risch::rationaltools::ratint(
-                        &integrand, x, &symbol, None,
-                    )?);
-                }
-                crate::core::add::add(&parts)
-            })
+            attempt(budget(), || rational::antiderivative(f, x))
         }
         "radicals" => Ok(attempt(budget(), || {
             crate::integrals::radicals::quadratic_radical_antiderivative(f, x, assumptions, true)
@@ -856,7 +855,7 @@ fn indefinite(f: &Basic, x: &Basic, assumptions: &[Basic], special_values: bool,
         sympy_style,
         None,
         false,
-        None,
+        Some(&|e: &Basic| rational::vanishing_radical_norms(e, x)),
         false,
         &[],
     );
