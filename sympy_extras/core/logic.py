@@ -620,8 +620,8 @@ def ite(condition: BooleanLike, then: BooleanLike, otherwise: BooleanLike) -> Bo
     known condition, the branch when both are equal, the condition (or its
     negation) when the branches are ``true`` and ``false``; an equation
     ``Eq(p, e)`` between a symbol ``p`` used as a truth value in a branch
-    and something else is false (``p`` is ``true`` or ``false``), as in
-    SymPy.
+    and an expression ``e`` other than a symbol is false (``p`` is ``true``
+    or ``false``).
 
     Examples
     ========
@@ -634,13 +634,16 @@ def ite(condition: BooleanLike, then: BooleanLike, otherwise: BooleanLike) -> Bo
     (x, x <= 0, z, y)
     """
     from .relational import Eq, Ne
+    from .symbol import Symbol
     c, a, b = to_boolean(condition), to_boolean(then), to_boolean(otherwise)
     if isinstance(c, (Eq, Ne)):
-        # SymPy's binary symbols: an equation of the core never has a truth
-        # value as a side, so a symbol used as a truth value in a branch
-        # equals nothing else (SymPy's `a = false`)
+        # SymPy's binary symbols: a symbol used as a truth value in a branch
+        # equals no expression (SymPy's `a = false`), except another symbol,
+        # which may stand for a truth value too: ite(Eq(a, b), b, c) was c,
+        # and is true for a = b = true, c = false (sympy/sympy#31291, B2)
         binary = a.binary_symbols | b.binary_symbols
-        if len(set(c.args) - binary) == 1:
+        other = set(c.args) - binary
+        if len(other) == 1 and not any(isinstance(side, Symbol) for side in other):
             c = true if isinstance(c, Ne) else false
     if isinstance(c, BooleanTrue):
         return a

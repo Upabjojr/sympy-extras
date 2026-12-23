@@ -45,7 +45,7 @@ from sympy_extras.functions.elementary.trigonometric import Acos, Acsc, Asec, As
 from sympy_extras.sets.sets import Contains, Reals, Set
 
 from .context import global_assumptions
-from .facts import Facts, _predicate_of_atom, _real_variables, element, normalize, to_polynomial, to_predicates
+from .facts import Facts, _predicate_of_atom, _real_variables, at_infinity, element, normalize, to_polynomial, to_predicates
 from .quantifiers import Prefix, Quantifier
 
 __all__ = ['ask', 'Assumptions', 'Truth']
@@ -176,7 +176,9 @@ def _real_sides(atom: Relational, facts: Facts) -> bool:
     they hold a root, a logarithm or an inverse function, which leave the
     reals for real arguments: ``Max(z**(1/3), 1) > z`` was True under
     ``z < -1``, where ``z**(1/3)`` is not real and the maximum is not
-    defined."""
+    defined. (A bound at infinity compares extended real numbers.)"""
+    if at_infinity(atom):
+        return True
     if (all(s in facts.real or s.is_real for s in _real_variables(atom))
             and not any(_leaves_the_reals(side) for side in (atom.lhs, atom.rhs))):
         return True
@@ -186,6 +188,9 @@ def _real_sides(atom: Relational, facts: Facts) -> bool:
 def _decide_atom(atom: Boolean, facts: Facts) -> Truth:
     if isinstance(atom, BooleanAtom):
         return isinstance(atom, BooleanTrue)
+    if at_infinity(atom):
+        predicate = _predicate_of_atom(atom)
+        return None if predicate is None else _predicate_ask(predicate, facts)
     if isinstance(atom, (Gt, Lt, Ge, Le)):
         # an inequality is false when its sides are not both real
         if _predicate_ask(Q.real(atom.lhs - atom.rhs), facts) is False:
@@ -544,7 +549,12 @@ def _realness(e: Expr, facts: Facts) -> Truth:
             return None
         if isinstance(exponent, Rational) or _realness(exponent, facts) is True:
             if _evaluate(base >= 0, facts) is True:
-                return True
+                # a negative power of 0 is zoo (sympy/sympy#31291, H8)
+                if _evaluate(exponent >= 0, facts) is True or _nonzero(base, facts):
+                    return True
+                if _evaluate(normalize(eq(base, 0)), facts) is True and _evaluate(exponent < 0, facts) is True:
+                    return False
+                return None
             if isinstance(exponent, Rational) and _evaluate(base < 0, facts) is True:
                 # the principal root of a negative number is not real
                 return False
@@ -800,6 +810,6 @@ def ask(query: BooleanLike, assumptions: Assumptions = None, domain: Optional[Se
     if query_.has(Quantifier):
         from .resolve import resolve
         query_ = resolve(query_, assumptions=assumptions, domain=domain)
-    query_ = normalize(query_)
     facts = _facts(assumptions, domain, query_.free_symbols)
+    query_ = normalize(query_, facts.unbounded)
     return _evaluate(query_, facts)

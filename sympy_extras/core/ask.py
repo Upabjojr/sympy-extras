@@ -33,14 +33,14 @@ from typing import Callable, Final, Iterable, Optional
 
 from .assume import AppliedPredicate, Predicate, global_assumptions
 from .assumptions import PREDICATES, Truth, closure, facts_of, is_consistent, minimal_generators
-from .basic import Basic, preorder_traversal
+from .basic import Basic, NonRealComparison, preorder_traversal
 from .expr import Expr
 from .logic import (ITE, And, Boolean, BooleanAtom, BooleanFalse, BooleanLike, BooleanTrue, Equivalent, Implies, Not,
     Or, Xor, and_, false, not_, or_, to_boolean)
 from .relational import Relational, eq, ge, gt, le, lt, ne
 from .symbol import Dummy, Symbol
 
-__all__ = ['AssumptionKeys', 'Q', 'ask']
+__all__ = ['AssumptionKeys', 'Q', 'ask', 'may_be_infinite']
 
 
 class AssumptionKeys:
@@ -193,7 +193,10 @@ def _relational_form(b: Boolean) -> Boolean:
         if build is not None and len(args) == 2 and all(isinstance(a, Expr) for a in args):
             left, right = args
             assert isinstance(left, Expr) and isinstance(right, Expr)
-            return build(left, right)
+            try:
+                return build(left, right)
+            except NonRealComparison:
+                return b
     return b
 
 
@@ -422,14 +425,22 @@ class _Facts:
         if name in _RELATIONS:
             a, b = args
             if isinstance(a, Expr) and isinstance(b, Expr):
-                return _truth(_RELATIONS[name](self.substituted(a), self.substituted(b)))
+                try:
+                    return _truth(_RELATIONS[name](self.substituted(a), self.substituted(b)))
+                except NonRealComparison:
+                    # Q.gt(1 + I, 0) can be written (sympy/sympy#31291, A5)
+                    return None
             return None
         arg = args[0]
         if not isinstance(arg, Expr):
             return None
         facts = facts_of(self.substituted(arg))
         if name in PREDICATES:
-            return facts.get(name)
+            value = facts.get(name)
+            if value is True and name != 'commutative' and _may_be_undefined(self.substituted(arg)):
+                # oo - oo and 0*oo are nan (sympy/sympy#31291, H10)
+                return None
+            return value
         if name in ('positive_infinite', 'negative_infinite'):
             infinite, sign = facts.get('infinite'), facts.get('extended_' + name.split('_')[0])
             if infinite is True and sign is True:
@@ -439,7 +450,48 @@ class _Facts:
         return None
 
     def _relation(self, prop: Relational) -> Truth:
-        return _truth(prop._evaluated((self.substituted(prop.lhs), self.substituted(prop.rhs))))
+        try:
+            return _truth(prop._evaluated((self.substituted(prop.lhs), self.substituted(prop.rhs))))
+        except NonRealComparison:
+            # x > 0 for an x assumed imaginary
+            return None
+
+
+def may_be_infinite(e: Expr) -> bool:
+    """Whether ``e`` may be infinite because of a symbol which is said to be
+    extended real, or infinite: a symbol about which nothing is said
+    counts as finite, as in the old assumptions."""
+    return _has_unbounded_symbol(e) and e.is_finite is not True
+
+
+def _has_unbounded_symbol(e: Expr) -> bool:
+    return any(s.is_finite is not True and (s.is_extended_real is True or s.is_infinite is True)
+               for s in e.free_symbols if isinstance(s, Symbol))
+
+
+def _may_be_undefined(e: Expr) -> bool:
+    """Whether ``e`` holds a sum, a product or a power which may be
+    ``oo - oo``, ``0*oo`` or ``1**oo``. The old assumptions of these nodes
+    (SymPy's too) take the extended reals for closed under the
+    operations."""
+    from .add import Add
+    from .mul import Mul
+    from .power import Pow
+    if not _has_unbounded_symbol(e):
+        return False
+    args = [a for a in e.args if isinstance(a, Expr)]
+    if isinstance(e, (Add, Mul)):
+        infinite = [a for a in args if may_be_infinite(a) or a.is_infinite is True]
+        if isinstance(e, Add):
+            if len(infinite) > 1 and not (all(a.is_extended_nonnegative is True for a in infinite)
+                                          or all(a.is_extended_nonpositive is True for a in infinite)):
+                return True
+        elif any(a.is_zero is not False for i in infinite for a in args if a is not i):
+            return True
+    elif isinstance(e, Pow):
+        if may_be_infinite(e.exp) and (e.base - 1).is_zero is not False:
+            return True
+    return any(_may_be_undefined(a) for a in args)
 
 
 def _truth(b: Basic) -> Truth:

@@ -310,7 +310,8 @@ def _rational(e: Expr, assumptions: Boolean) -> Truth:
                     return True
                 if is_base_zero and _ask_global(_q('positive', exp)):
                     return True
-            if _ask(_q('algebraic', base), assumptions) is False:
+            if _ask(_q('transcendental', base), assumptions):
+                # (not only not algebraic: oo**(-1) is 0)
                 return _ask(_q('zero', exp), assumptions)
             if _ask(_q('irrational', base), assumptions) and _ask_global(_q('eq', exp, Integer(-1))):
                 return False
@@ -399,7 +400,11 @@ def _real(e: Expr, assumptions: Boolean) -> Truth:
         return result
     x = _exp_argument(e)
     if x is not None:
-        return _ask(or_(_q('integer', x / I / pi), _q('real', x)), assumptions)
+        real = _ask(or_(_q('integer', x / I / pi), _q('real', x)), assumptions)
+        if real is False and not _ask(_q('complex', x), assumptions):
+            # exp(-oo) is 0 (sympy/sympy#31291, N7)
+            return None
+        return real
     if isinstance(e, Pow):
         return _real_pow(e, assumptions)
     if isinstance(e, (Cos, Sin)):
@@ -463,17 +468,47 @@ def _real_pow(e: Pow, assumptions: Boolean) -> Truth:
     return None
 
 
+def _said_unbounded(e: Expr, assumptions: Boolean) -> bool:
+    """Whether ``e`` is known to be infinite, or extended real and not
+    known to be finite (where nothing is known it counts as finite)."""
+    if _ask(_q('finite', e), assumptions):
+        return False
+    return (_ask(_q('infinite', e), assumptions) or _ask(_q('extended_real', e), assumptions)) is True
+
+
+def _indeterminate(e: Expr, args: list[Expr], assumptions: Boolean) -> bool:
+    """Whether a sum or product of extended real numbers may be ``oo - oo``
+    or ``0*oo``."""
+    infinite = [a for a in args if not _ask(_q('finite', a), assumptions)]
+    if isinstance(e, Add):
+        return len(infinite) > 1 and not any(all(_ask(_q(sign, a), assumptions) for a in infinite)
+                                             for sign in ('extended_nonnegative', 'extended_nonpositive'))
+    return any(_ask(_q('zero', a), assumptions) is not False
+               for i in infinite for a in args if a is not i)
+
+
 # PORTED FROM SYMPY: sympy/assumptions/handlers/sets.py (ExtendedRealPredicate)
 def _extended_real(e: Expr, assumptions: Boolean) -> Truth:
     if isinstance(e, (Infinity, NegativeInfinity)):
         return True
     if isinstance(e, (Add, Mul)):
-        return _closed_group(e, assumptions, 'extended_real')
+        # not a closed group as in SymPy: oo - oo and 0*oo are nan
+        # (sympy/sympy#31291, H10)
+        real = _closed_group(e, assumptions, 'extended_real')
+        args = [_e(a) for a in e.args]
+        if real is True and _indeterminate(e, args, assumptions):
+            return None
+        if real is False and isinstance(e, Mul):
+            # 0*I is 0
+            zero = _zero_factor([a for a in args if _ask(_q('extended_real', a), assumptions)], assumptions)
+            return False if zero is False else None
+        return real
     if isinstance(e, Pow):
         # not a closed group as in SymPy: (-1)**(1/2) is I
         if _ask(_q('real', e), assumptions):
             return True
-        if _ask(and_(_q('extended_positive', e.base), _q('extended_real', e.exp)), assumptions):
+        # (1**oo is nan: the exponent is real, not only extended real)
+        if _ask(and_(_q('extended_positive', e.base), _q('real', e.exp)), assumptions):
             return True
         return None
     return None
@@ -582,8 +617,8 @@ def _imaginary(e: Expr, assumptions: Boolean) -> Truth:
         inner = _exp_argument(x)
         if inner is not None and (inner == I or inner == -I):
             return True
-        if _ask(_q('imaginary', x), assumptions) is False:
-            return False
+        # SymPy answers False for an x which is not imaginary: log(-1) is
+        # I*pi, log(x) is imaginary on the unit circle (sympy/sympy#31291, H7)
         return None
     return None
 
@@ -742,7 +777,13 @@ def _nonzero(e: Expr, assumptions: Boolean) -> Truth:
             return False
         return None
     if isinstance(e, Abs):
-        return _ask(_q('nonzero', _arg(e)), assumptions)
+        # SymPy asks whether the argument is nonzero, which is real too:
+        # Q.positive(Abs(x)) was False for an x which is not real
+        # (sympy/sympy#31291, N1)
+        zero = _ask(_q('zero', _arg(e)), assumptions)
+        if zero is False:
+            return _ask(_q('real', e), assumptions)
+        return False if zero is True else None
     if _ask_global(_q('real', e)) is False:
         return False
     if e.is_number:
@@ -770,7 +811,11 @@ def _zero(e: Expr, assumptions: Boolean) -> Truth:
         # SymPy proves it with equals (here the minimal polynomial)
         return True
     if isinstance(e, Mul):
-        return fuzzy_or(_ask(_q('zero', _e(a)), assumptions) for a in e.args)
+        factors = [_e(a) for a in e.args]
+        zero = fuzzy_or(_ask(_q('zero', a), assumptions) for a in factors)
+        if zero is True and any(_said_unbounded(a, assumptions) for a in factors):
+            return None                                     # 0*oo is nan
+        return zero
     if e.is_number:
         z = _value(e)
         if z is not None and (_is_zero_part(z.real, z) is False or _is_zero_part(z.imag, z) is False):

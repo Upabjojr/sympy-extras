@@ -391,7 +391,10 @@ class Exp(DefinedFunction):
         # False, and exp(e) > 0, for it). A symbol without assumptions counts as finite here
         at_infinity = isinstance(self.args[0], NegativeInfinity)
         above = bool(arg.get('finite')) or bool(arg.get('extended_nonnegative'))
-        if at_infinity or above or not arg.get('extended_real'):
+        if arg.get('infinite') and arg.get('extended_negative'):
+            facts.update(zero=True, real=True, finite=True)
+        elif at_infinity or above or not (arg.get('extended_real') or arg.get('infinite')):
+            # (an infinite argument may be -oo: sympy/sympy#31291, N7)
             facts['zero'] = at_infinity
         if arg.get('extended_real'):
             facts['extended_real'] = True
@@ -718,11 +721,13 @@ class Log(DefinedFunction):
         elif a.get('finite') and a.get('zero') is False:
             facts['finite'] = True
         shifted = facts_of(add(arg, Integer(-1)))
-        if shifted.get('extended_positive') is not None:
+        # (an extended real argument may be -oo, and log(-oo) is oo)
+        above = bool(a.get('finite') or a.get('extended_nonnegative') or not a.get('extended_real'))
+        if shifted.get('extended_positive') is True or shifted.get('extended_positive') is False and above:
             facts['extended_positive'] = shifted['extended_positive']
         if shifted.get('zero') is not None:
             facts['zero'] = shifted['zero']
-        if shifted.get('extended_nonnegative') is not None:
+        if shifted.get('extended_nonnegative') is True or shifted.get('extended_nonnegative') is False and above:
             facts['extended_nonnegative'] = shifted['extended_nonnegative']
         # log(1) = 0 is rational; the log of another rational (algebraic)
         # number is irrational (transcendental)

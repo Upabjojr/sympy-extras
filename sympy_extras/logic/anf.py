@@ -65,10 +65,9 @@ from itertools import combinations, product
 from typing import Sequence, Union
 
 from sympy_extras.core.logic import (And, Boolean, BooleanAtom, BooleanFunction, BooleanLike, Equivalent, ITE,
-                                     Implies, Not, Or, Xor, and_, false, ite, not_, to_boolean, true)
+                                     Implies, Not, Or, Xor, and_, false, not_, to_boolean, true)
 from sympy_extras.core.relational import Relational
 from sympy_extras.core.sorting import ordered
-from sympy_extras.core.symbol import Symbol
 from sympy_extras.logic.boolalg import is_literal
 
 __all__ = ['xor_evaluated', 'and_evaluated', 'is_anf', 'to_anf', 'distribute_xor_over_and', 'anf_coeffs',
@@ -202,7 +201,8 @@ def _is_variable(expr: Boolean) -> bool:
 # PORTED FROM SYMPY: sympy/logic/boolalg.py:is_anf
 def is_anf(expr: Boolean) -> bool:
     """Whether ``expr`` is in algebraic normal form: ``true``, ``false``, a
-    variable, a conjunction of symbols or an exclusive disjunction of
+    variable (a symbol, a relation, a predicate, ...), a conjunction of
+    variables or an exclusive disjunction of
     those and ``true``, without negations.
 
     Examples
@@ -217,11 +217,11 @@ def is_anf(expr: Boolean) -> bool:
     if is_literal(expr) and not isinstance(expr, Not):
         return True
     if isinstance(expr, And):
-        return all(isinstance(a, Symbol) for a in expr.args)
+        return all(_is_variable(a) and not isinstance(a, BooleanAtom) for a in expr.args)
     if isinstance(expr, Xor):
         for a in expr.args:
             if isinstance(a, And):
-                if not all(isinstance(s, Symbol) for s in a.args):
+                if not all(_is_variable(s) and not isinstance(s, BooleanAtom) for s in a.args):
                     return False
             elif is_literal(a):
                 if isinstance(a, Not):
@@ -271,8 +271,9 @@ def _method_anf(expr: Boolean, deep: bool) -> Boolean:
     if isinstance(expr, Xor):
         return _xor_anf(expr.args, deep)
     if isinstance(expr, ITE):
-        c, a, b = _anf_arguments(expr.args, deep)
-        return ite(c, a, b)
+        # SymPy leaves the ITE, which is no normal form (sympy/sympy#31291, B11)
+        c, a, b = expr.args
+        return _xor_anf([b, and_evaluated(c, a), and_evaluated(c, b)], deep)
     return expr
 
 
@@ -293,7 +294,8 @@ def to_anf(expr: Boolean, deep: bool = True) -> Boolean:
     >>> to_anf(implies(a, b)), to_anf(equivalent(a, b))
     (a ^ True ^ (a & b), a ^ b ^ True)
     """
-    if is_anf(expr) or _is_variable(expr):
+    if _is_variable(expr) or is_anf(expr) and not expr.atoms(Relational):
+        # (relations may be equal or complementary in different forms)
         return expr
     return _method_anf(expr, deep)
 

@@ -36,6 +36,27 @@ remove public functions. Breaking changes are listed here when they happen.
   (`(b**2)**x` and `b**x` for `b = 10**20 + 39`) were not solved, or raised
   `OverflowError`.
 
+### Fixed (assumptions and logic, against the bug dump sympy/sympy#31291)
+
+- `ask`: `Q.imaginary(log(x))` with `x` not imaginary (`log(-1)`), `Q.real(x**(-1/2))`
+  with `x >= 0`, `Q.positive(Abs(x))` with `x` not real, and `Q.zero(exp(x))` at
+  `x = -oo` had wrong definite answers. Sums, products and powers of symbols said
+  to be extended real or infinite are not known to be extended real (or 0) where
+  they may be `oo - oo`, `0*oo` or `1**oo`; a negative power of an infinite base
+  is 0; a comparison of numbers which are not real, `Q.gt(1 + I, 0)`, is `None`
+  and no longer raises.
+- `X > -oo` and `X < oo` are no longer taken for true for an extended real `X`, or
+  for a symbol which the assumptions say may be infinite: `simplify((X > -oo) &
+  (X < 1))` was `X < 1`.
+- The core's `refine` uses the assumptions for `sign(x)` and `exp(I*pi*n)`.
+- `ite(Eq(a, b), b, c)` is no longer `c` when `a` is a symbol; `to_anf` rewrites
+  `ITE`; a relation or predicate of compound arguments is a literal of the
+  normal forms (`to_cnf(Implies(Q.positive(x + 1), a))` raised `ValueError`);
+  `simplify_univariate` with a pole at an endpoint no longer raises.
+- `to_dnf` of the negation of an `Xor`, of `Equivalent` and of `ITE` is the short
+  disjunction (five variables under `Not(Xor)` did not end), and so differs from
+  the form SymPy 1.14 prints.
+
 ### Fixed (sets, sums and products, against the bug dump sympy/sympy#31288)
 
 - `{x, 1} - {1}` is `Complement({x}, {1})` (was `{x}`, wrong at `x = 1`).

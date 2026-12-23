@@ -92,7 +92,7 @@ from fractions import Fraction
 from itertools import combinations, permutations, product
 from typing import Callable, Final, Optional, Sequence
 
-from sympy_extras.core.basic import Basic
+from sympy_extras.core.basic import Basic, NonRealComparison
 from sympy_extras.core.expr import Expr, as_expr
 from sympy_extras.core.logic import (And, Boolean, BooleanAtom, BooleanFunction, ITE, Or, Xor, and_, false, ite,
                                      not_, or_, to_boolean, true)
@@ -700,7 +700,13 @@ def simplify_univariate(expr: Boolean, sympy_intervals: bool = False) -> Boolean
         # (x**2 <= 0) & (x < 2) is False there)
         return expr
     if sympy_intervals:
-        return _sympy_univariate(expr, x)
+        result = _sympy_univariate(expr, x)
+        holes = [] if truth is None else [b for (_, b, _, _), (a, _, _, _) in zip(truth.intervals, truth.intervals[1:])
+                                          if a == b]
+        if not any(result.subs(x, hole) is true for hole in holes):
+            return result
+        # Piecewise._intervals drops a relation true at a single point:
+        # (x < 1) ^ (x**2 <= 0) came out x < 1, true at 0
     if truth is None:
         return expr
     found = truth.intervals
@@ -737,15 +743,30 @@ def _sympy_univariate(expr: BooleanFunction, x: Symbol) -> Boolean:
         return false
 
     def holds(at: Expr) -> bool:
-        return expr.subs(x, at) is true
+        try:
+            return expr.subs(x, at) is true
+        except NonRealComparison:
+            # a pole of a side of a relation: 1/x > 1 at 0 (sympy/sympy#31291, B9)
+            return False
+
+    def fails_below() -> bool:
+        # -oo is a value of an extended real symbol: (x > -oo) & (x < 1)
+        # is not x < 1 (sympy/sympy#31291, B4)
+        if x.is_extended_real is not True or x.is_finite is True:
+            return False
+        return not holds(-oo)
     args: list[Boolean] = []
     for a, b, _, _ in pieces:
         c: Boolean
         if isinstance(a, NegativeInfinity):
             if isinstance(b, Infinity):
                 c = true
+                if x.is_extended_real is True and x.is_finite is not True and not holds(oo):
+                    c = Lt(x, oo)
             else:
                 c = (x <= b) if holds(b) else (x < b)
+            if fails_below():
+                c = and_(Lt(-oo, x), c)
         else:
             incl_a = holds(a)
             incl_b = holds(b)
