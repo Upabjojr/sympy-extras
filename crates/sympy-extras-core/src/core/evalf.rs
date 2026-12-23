@@ -512,6 +512,11 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             | super::basic::Function::Hermite
             | super::basic::Function::HermiteProb),
         ) => {
+            if matches!(g, super::basic::Function::Gegenbauer)
+                && crate::functions::special::polynomials::gegenbauer_at_pole(&e.args()[0], &e.args()[1])
+            {
+                return None;
+            }
             // mpmath's hypergeometric definitions (a non-integer order)
             let mut values: Vec<Complex> = Vec::new();
             for a in e.args() {

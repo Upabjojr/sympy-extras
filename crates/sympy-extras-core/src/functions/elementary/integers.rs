@@ -60,6 +60,9 @@ fn numerical_integer_part(e: &Basic, direction: i32) -> Option<(Int, Int)> {
     for bits in [340usize, 680] {
         let value: Complex = numeric_value(e, bits)?;
         let (re, im_) = parts(&value);
+        if re.repr().is_infinite() || im_.repr().is_infinite() {
+            return None;
+        }
         let mut found: Vec<Int> = Vec::new();
         for (component, zero) in [re, im_].into_iter().zip(known_zero) {
             if zero {

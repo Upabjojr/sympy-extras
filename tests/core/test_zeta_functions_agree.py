@@ -47,18 +47,6 @@ def mpmath_pole_value(name: str, args: list[Any]) -> bool:
     return bool(poles) and re(s).is_positive is True
 
 
-def mpmath_fails(e: Any) -> bool:
-    """Whether the value of the node (which its facts need too) is one of
-    those mpmath has not: ``stieltjes(n, a)`` does not end for a negative
-    ``a`` and is wrong for a complex one, ``lerchphi`` is wrong for a complex
-    ``a`` (the values of the Rust core there are in
-    ``test_special_values_agree.py``)."""
-    from sympy_extras.functions.special.zeta_functions import LerchPhi, Stieltjes
-    if isinstance(e, LerchPhi):
-        return e.args[2].is_extended_real is not True
-    return isinstance(e, Stieltjes) and len(e.args) == 2 and e.args[1].is_positive is not True
-
-
 @pytest.mark.parametrize("seed", range(40))
 def test_zeta_functions(rust: Any, seed: int) -> None:
     from sympy_extras.core import Symbol
@@ -88,8 +76,6 @@ def test_zeta_functions(rust: Any, seed: int) -> None:
         if isinstance(expected, str):
             continue
         e = getattr(zf, name)(*args)
-        if not e.free_symbols and mpmath_fails(e):
-            continue
         r = rc.logic_call(name, args)
         vr = rc.numeric_value(r, 53) if not e.free_symbols else None
         partial = vr is None and mpmath_pole_value(name, args) and not e.free_symbols

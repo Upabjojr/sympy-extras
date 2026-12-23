@@ -1159,3 +1159,16 @@ pub fn hermite_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir:
     }
     taylor_in_the_argument(f, x, n, logx, cdir)
 }
+
+/// Whether `gegenbauer(n, a, x)` is infinite, at a pole of `gamma(n + 2*a)`
+/// over `gamma(n + 1)*gamma(2*a)` (`gegenbauer(-1/2, -41/4, -1/2)`, which had
+/// a value of the size `10**411`).
+pub(crate) fn gegenbauer_at_pole(n: &Basic, a: &Basic) -> bool {
+    let nonpositive = |e: PolyResult<Basic>| -> bool {
+        e.is_ok_and(|v| v.is_integer_value() && v.as_rational().is_some_and(|q| *q <= crate::numbers::Rat::ZERO))
+    };
+    let twice = || crate::core::mul::mul(&[Basic::int(2), a.clone()]);
+    nonpositive(twice().and_then(|t| crate::core::add::add(&[n.clone(), t])))
+        && !nonpositive(twice())
+        && !nonpositive(crate::core::add::add(&[n.clone(), Basic::one()]))
+}

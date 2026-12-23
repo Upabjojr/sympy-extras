@@ -790,13 +790,15 @@ class Limit(Expr):
 
         newz: Symbol
         if isinstance(z0, Infinity):
+            # (from the right in 1/z; not SymPy's, which changes the direction of the attempt above again when that
+            # failed: the limit of x*Subs(Derivative(f(x), x), x, 0) at oo was -oo*sign(...))
+            cdir = Integer(1)
             if isinstance(e, Mul):
                 e = factor_terms(e)
             assumptions = {k: v for k, v in (('positive', z.is_positive), ('negative', z.is_negative),
                                               ('real', z.is_real)) if v is not None}
             dummy = Dummy('z', **assumptions)
             newe = e.subs(z, 1 / dummy)
-            cdir = -cdir
             newz = dummy
         else:
             newz = _shifted_variable(z, z0, dir)

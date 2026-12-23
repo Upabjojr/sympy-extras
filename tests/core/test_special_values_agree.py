@@ -157,3 +157,25 @@ def test_values_where_mpmath_is_wrong(rust: Any) -> None:
             assert abs(value(LerchPhi(z, s, a)) - shifted) < mpmath.mpf(2)**(-70)*abs(shifted), (z, s, a)
         expected = -mpmath.digamma(mpmath.mpc(1, 2)/3)
         assert abs(value(Stieltjes(Integer(0), (1 + 2*I)/3)) - expected) < mpmath.mpf(2)**(-85)
+
+
+def test_values_corrected_in_the_python(rust: Any) -> None:
+    """``lerchphi`` and ``stieltjes`` of a complex or negative ``a``, the pole
+    of ``gegenbauer``: two different computations of the same values."""
+    from sympy_extras.core import I, Integer, Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import gegenbauer
+    from sympy_extras.functions.special.zeta_functions import LerchPhi, Stieltjes
+    rc = load("sympy_extras_rs.core")
+    nodes = [LerchPhi(z, s, a) for z in (Integer(-3), Rational(5, 2), Rational(-1, 2), 2*I)
+             for s in (Integer(1), Integer(-2), Rational(5, 2), 1 + I) for a in (-4*I, Rational(-3, 2) - 2*I)]
+    nodes += [Stieltjes(Integer(n), a) for n in (0, 1, 5) for a in (1 + I, Rational(-7, 2), 3 + 20*I)]
+    for e in nodes:
+        found, expected = rc.numeric_value(e, 80), numeric_value(e, 80)
+        assert found is not None and expected is not None, e
+        with mpmath.workprec(100):
+            got = mpmath.mpc(*[mpmath.mpf(v.numerator)/v.denominator for v in found])
+            assert abs(got - expected) < mpmath.mpf(2)**(-70)*abs(expected), e
+    for n, a in ((Rational(-1, 2), Rational(-41, 4)), (Rational(1, 3), Rational(-5, 3))):
+        e = gegenbauer(n, a, Rational(-1, 2))
+        assert rc.numeric_value(e, 80) is None and numeric_value(e, 80) is None

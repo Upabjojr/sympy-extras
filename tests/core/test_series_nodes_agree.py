@@ -154,17 +154,10 @@ def test_unevaluated_derivative_at_a_point(rust: Any) -> None:
             for e in (s + 1/x, s*x + 1, 1 + s/x, s + x, s - x, s*x):
                 # (as expressions: the cache of Python may give an equal one with another bound variable)
                 assert rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]) == e.as_leading_term(x), e
-            for e in (s + 1/x, s + x, s - x):
+            for e in (s + 1/x, s + x, s - x, s*x, s*x + 1, 1 + s/x, s/x, s*x**2):
                 for point in (Integer(0), oo):
                     got = rc.logic_call('series', [Symbol('limit'), e, x, point, Symbol('+')])
                     assert got == limit(e, x, point), (e, point)
-            assert rc.logic_call('series', [Symbol('limit'), s*x + 1, x, Integer(0), Symbol('+')]) == 1
-            # (the variable of the node cannot be replaced by an exponential: both refuse)
-            for e in (1 + s/x, s*x):
-                with pytest.raises(TypeError):
-                    rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+')])
-                with pytest.raises(TypeError):
-                    limit(e, x, Integer(0))
 
 
 def test_rounding_series_at_zero(rust: Any) -> None:
@@ -185,3 +178,18 @@ def test_sum_as_a_numerical_coefficient(rust: Any) -> None:
     s = sum_(i, (i, 1, 3))
     for e in (Add(x, x*s), x*s + x, x**2*s + x, x*s + pi*x, sqrt(2)*x + x*s, 7*x + x*s):
         assert rc.sstr(e) == str(e)
+
+
+def test_rounding_series_at_infinity(rust: Any) -> None:
+    from sympy_extras.core import Integer, Symbol, oo
+    from sympy_extras.functions import ceiling, elliptic_f, floor
+    rc = load("sympy_extras_rs.core")
+    for x in (Symbol('x'), Symbol('r', real=True), Symbol('X', positive=True)):
+        for g in (ceiling, floor):
+            for e in (g(x), g(x**2), 2*g(x) + 1/x):
+                assert _call('series', e, x, oo, Integer(3), Symbol('+')) == outcome(lambda: e.series(x, oo, 3)), e
+            for e in (g(x), g(x**2)):
+                got = _call('aseries', e, x, Integer(4), Integer(0), Symbol('False'))
+                assert got == outcome(lambda: e.aseries(x, n=4)), e
+    for g in (ceiling, floor):
+        assert rc.numeric_value(g(elliptic_f(2, 1)), 80) is None

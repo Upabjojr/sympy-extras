@@ -1089,6 +1089,8 @@ fn absorbs(o: &Basic, term: &Basic) -> PolyResult<bool> {
     match contains(o, term) {
         Ok(found) => Ok(found == Some(true)),
         Err(PolyError::NotImplemented(message)) if !message.starts_with("not ported") => Ok(false),
+        // (bounds with an end which is not known to be real at the point: floor(1/x) + O(x**3))
+        Err(PolyError::Value(_)) if term.preorder().iter().any(crate::core::accumbounds::is_bounds) => Ok(false),
         Err(e) => Err(e),
     }
 }

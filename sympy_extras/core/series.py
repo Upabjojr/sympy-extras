@@ -25,6 +25,7 @@ from __future__ import annotations
 
 from typing import Iterator, Optional
 
+from .basic import Basic
 from .coreerrors import PoleError, UnknownSignError
 from .expr import Expr
 from .numbers import Integer
@@ -87,6 +88,29 @@ def _variable(e: Expr, x: Optional[Symbol]) -> Optional[Symbol]:
     return x
 
 
+def _in_the_variable(s: Expr, x: Symbol, value: Expr) -> Expr:
+    """The series ``s`` with ``value`` for the positive ``x`` it was found
+    with. The ends of bounds must be real, which ``value`` need not be known
+    to be: ``AccumBounds(x, x + 1)``, the series of ``ceiling(x)`` at ``oo``,
+    is written ``x + AccumBounds(0, 1)`` then, as that of ``ceiling(1/x)`` at 0
+    is (it raised ``ValueError``)."""
+    from .accumbounds import AccumBounds
+    from .add import add
+    try:
+        return s.subs(x, value)
+    except ValueError:
+        rules: dict[Basic, Basic] = {}
+        for node in s.atoms(AccumBounds):
+            if isinstance(node, AccumBounds) and node.has(x):
+                width = (node.max - node.min).expand()
+                if width.has(x):
+                    raise
+                rules[node] = add(node.min, AccumBounds(Integer(0), width))
+        if not rules:
+            raise
+        return _as_expr(s._xreplace_evaluated(rules)).subs(x, value)
+
+
 def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optional[Expr], cdir: Expr) -> Expr:
     """The series of ``e`` at ``x = x0`` up to ``O((x - x0)**n, (x, x0))``
     (``Expr.series``).
@@ -125,10 +149,10 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
                 return stirling
         try:
             s = series(e.subs(x, cdir / x), x, Integer(0), n, '+', None, Integer(1))
-            return s.subs(x, cdir / x)
+            return _in_the_variable(s, x, cdir / x)
         except PoleError:
             s = e.subs(x, cdir * x).aseries(x, n=n)
-            return s.subs(x, cdir * x)
+            return _in_the_variable(s, x, cdir * x)
     # the origin moved to x0 and the sign changed (dir negative), and back
     if not _is_zero_number(x0) or cdir != Integer(1):
         s = series(e.subs({x: x0 + cdir * x}), x, Integer(0), n, '+', logx, Integer(1))
@@ -137,7 +161,7 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
     if x.is_positive is None and x.is_negative is None:
         xpos = Dummy('x', positive=True)
         rv = series(e.subs(x, xpos), xpos, x0, n, dir, logx, cdir)
-        return rv.subs(xpos, x)
+        return _in_the_variable(rv, xpos, x)
     try:
         s1 = e._eval_nseries(x, n, logx, cdir)
     except UnknownSignError:
@@ -363,7 +387,7 @@ def aseries(e: Expr, x: Symbol, n: int = 6, bound: int = 0, hir: bool = False) -
             return stirling
     if x.is_positive is None and x.is_negative is None:
         xpos = Dummy('x', positive=True)
-        return aseries(e.subs(x, xpos), xpos, n, bound, hir).subs(xpos, x)
+        return _in_the_variable(aseries(e.subs(x, xpos), xpos, n, bound, hir), xpos, x)
     try:
         om, exps = mrv(e, x)
     except PoleError:

@@ -74,6 +74,8 @@ def _numerical_integer_part(e: Expr, direction: int) -> Optional[tuple[int, int]
         value = numeric_value(e, bits)
         if value is None:
             return None
+        if not (mpmath.isfinite(mpmath.re(value)) and mpmath.isfinite(mpmath.im(value))):
+            return None  # (floor(elliptic_f(2, 1)), a divergent integral)
         parts: list[int] = []
         for component, zero in zip((mpmath.re(value), mpmath.im(value)), known_zero):
             if zero:

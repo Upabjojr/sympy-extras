@@ -1240,7 +1240,9 @@ fn doit_inner(node: &Basic, deep: bool) -> R {
             }
         }
         let dummy: Basic = Dummy::new("z", &assumptions).0;
-        cdir = neg(&cdir)?;
+        // (from the right in 1/z; not SymPy's, which changes the direction of the attempt above again when that
+        // failed: the limit of x*Subs(Derivative(f(x), x), x, 0) at oo was -oo*sign(...))
+        cdir = Basic::one();
         (subs(&e, &z, &div(&Basic::one(), &dummy)?)?, dummy)
     } else {
         let newz: Basic = shifted_variable(&z, &z0, &dir);
@@ -3382,7 +3384,7 @@ fn limitinf(e: &Basic, x: &Basic) -> R {
     if !e.has(x) {
         return Ok(e.clone());
     }
-    let mut e: Basic = e.clone();
+    let mut e: Basic = bound_apart(e, x)?;
     let mut x: Basic = x.clone();
     if has_any(&e, &is_order) {
         e = crate::core::order::remove_o(&crate::core::function::expand_method(&e)?)?;
@@ -3441,13 +3443,32 @@ fn limitinf(e: &Basic, x: &Basic) -> R {
     Err(value_error(format!("{} could not be evaluated", sig)))
 }
 
-/// `e` with `x` replaced by `exp(x)`, plainly rebuilt; Python's nodes which
-/// bind `x` refuse an expression in its place.
-fn moved_up(e: &Basic, x: &Basic, up: &HashMap<Basic, Basic>) -> R {
-    if has_any(e, &|n| crate::core::traversal::bound_symbols(n).contains(x)) {
-        return Err(PolyError::Type(format!("a symbol is expected, got {}", exp(x)?)));
+/// `e` with another variable in the nodes which bind `x`: no exponential is
+/// a variable of a derivative (the limit of `x*Subs(Derivative(f(x), x), x,
+/// 0)` at 0 raised `TypeError`) (`_bound_apart`).
+fn bound_apart(e: &Basic, x: &Basic) -> R {
+    use crate::core::traversal::{bound_symbols, rename_bound};
+    let mut rules: HashMap<Basic, Basic> = HashMap::new();
+    for node in e.preorder() {
+        if bound_symbols(&node).contains(x) && !node.free_symbols().contains(x) {
+            let apart: Basic = match x.head() {
+                Head::Symbol(d) | Head::Dummy(d, _) => Dummy::new(&d.name, &d.given).0,
+                _ => Dummy::new(&x.to_string(), &[]).0,
+            };
+            let renamed: Basic = rename_bound(&node, &HashMap::from([(x.clone(), apart)]))?;
+            rules.insert(node, renamed);
+        }
     }
-    Ok(e.xreplace(up))
+    Ok(if rules.is_empty() {
+        e.clone()
+    } else {
+        e.xreplace(&rules)
+    })
+}
+
+/// `e` with `x` replaced by `exp(x)`, not where `x` is bound (`_moved_up`).
+fn moved_up(e: &Basic, x: &Basic, up: &HashMap<Basic, Basic>) -> R {
+    Ok(bound_apart(e, x)?.xreplace(up))
 }
 
 fn moveup2(s: &SubsSet, x: &Basic) -> PolyResult<SubsSet> {

@@ -408,6 +408,7 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
     old = e
     if not e.has(x):
         return e  # a constant
+    e = _bound_apart(e, x)
     if e.has(Order):
         e = e.expand().removeO()
     if x.is_positive is not True or x.is_integer is True:
@@ -453,13 +454,29 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
 
 
 # PORTED FROM SYMPY: sympy/series/gruntz.py:moveup2
+def _bound_apart(e: Expr, x: Symbol) -> Expr:
+    """``e`` with another variable in the nodes which bind ``x``: no
+    exponential is a variable of a derivative (the limit of
+    ``x*Subs(Derivative(f(x), x), x, 0)`` at 0 raised ``TypeError``)."""
+    from .traversal import preorder_traversal
+    rules: dict[Basic, Basic] = {}
+    for node in preorder_traversal(e):
+        if x in node.bound_symbols and x not in node.free_symbols:
+            rules[node] = node._rename_bound({x: Dummy(x.name, **x.given_assumptions)})
+    return e.xreplace(rules) if rules else e
+
+
+def _moved_up(e: Expr, x: Symbol) -> Expr:
+    """``e`` with ``x`` replaced by ``exp(x)``, not where ``x`` is bound."""
+    return _bound_apart(e, x).xreplace({x: _exp(x)})
+
+
 def moveup2(s: SubsSet, x: Symbol) -> SubsSet:
     r = SubsSet()
-    up: dict[Basic, Basic] = {x: _exp(x)}
     for expr, var in s.items():
-        r.set(expr.xreplace(up), var)
+        r.set(_moved_up(expr, x), var)
     for var, expr in s.rewrites.items():
-        r.rewrites[var] = expr.xreplace(up)
+        r.rewrites[var] = _moved_up(expr, x)
     return r
 
 
@@ -541,7 +558,7 @@ def mrv_leadterm(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
     if x in omega:
         # move the whole omega up (exponentiate each term)
         omega = moveup2(omega, x)
-        exps = exps.xreplace({x: _exp(x)})
+        exps = _moved_up(exps, x)
     w = Dummy("w", positive=True)
     f, logw = rewrite(exps, omega, x, w)
     replaced = f.replace(lambda t: isinstance(t, Pow) and t.has(x),

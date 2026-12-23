@@ -8,6 +8,20 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (limits, rounding functions, numerical values)
+
+- The limit of `x*Subs(Derivative(f(x), x), x, 0)` at `oo` had the wrong sign,
+  and that at 0 raised `TypeError`.
+- The series of `ceiling(x)` and `floor(x)` at `oo` for an `x` which is not known
+  to be real raised `ValueError`; it is `x + AccumBounds(0, 1)`, and so for sums
+  and multiples (`2*floor(x) + 1/x`).
+- The numerical values of `lerchphi(z, s, a)` and `stieltjes(n, a)` for a complex
+  `a` were wrong, and that of `stieltjes(n, a)` for a negative `a` did not end.
+- `assoc_legendre(n, m, 1)` is 0 for `re(m) < 0` (it had an infinite value for a
+  complex `m`); an unevaluated `Legendre` of an integer order has its value
+  (`TypeError`); `gegenbauer(n, a, x)` at a pole and `floor` or `ceiling` of an
+  infinite value stay unevaluated (`ValueError`).
+
 ### Removed (`UnevaluatedExpr`)
 
 - `sympy_extras.core.UnevaluatedExpr`. The classes of the core do not evaluate:

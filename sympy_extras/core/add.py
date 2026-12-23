@@ -447,6 +447,12 @@ def _absorbs(o: Order, term: Expr) -> bool:
         return o.contains(term) is True
     except NotImplementedError:
         return False
+    except ValueError:
+        # (bounds with an end which is not known to be real at the point: floor(1/x) + O(x**3))
+        from .accumbounds import AccumBounds
+        if not term.has(AccumBounds):
+            raise
+        return False
 
 
 def _with_orders(stack: list[Expr]) -> Expr:

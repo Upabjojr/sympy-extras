@@ -50,7 +50,7 @@ import mpmath
 
 from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import DefinedFunction, expand
 from sympy_extras.core.mul import div, mul
 from sympy_extras.core.numbers import Infinity, Integer, NaN, NegativeInfinity, Rational, nan, oo, pi, zoo
@@ -207,7 +207,9 @@ class Legendre(OrthogonalPolynomial):
         return DefinedFunction.fdiff(self, argindex)
 
     def numeric(self, values: Sequence[mpmath.mpc]) -> Optional[mpmath.mpc]:
-        return value_or_zero(lambda options: mpmath.legendre(values[0], values[1], **options))
+        # (mpmath tests the order with int(), which refuses the complex 3 + 0j)
+        n, x = (mpmath.re(v) if mpmath.im(v) == 0 else v for v in values)
+        return value_or_zero(lambda options: mpmath.legendre(n, x, **options))
 
 
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:chebyshevt
@@ -716,6 +718,10 @@ class Jacobi(DefinedFunction):
         return {'commutative': True}
 
 
+def _nonpositive_integer(value: Expr) -> bool:
+    return isinstance(value, Integer) and value.p <= 0
+
+
 # PORTED FROM SYMPY: sympy/functions/special/polynomials.py:gegenbauer
 class Gegenbauer(DefinedFunction):
     """The Gegenbauer polynomial ``gegenbauer(n, a, x)``, unevaluated
@@ -804,6 +810,13 @@ class Gegenbauer(DefinedFunction):
             for k in range(1, int(n.real) + 1):
                 before, value = value, (2*x*(k + a - 1)*value - (k + 2*a - 2)*before)/k
             return value
+        order, parameter = as_expr(self.args[0]), as_expr(self.args[1])
+        twice = mul(Integer(2), parameter)
+        if _nonpositive_integer(add(order, twice)) and not _nonpositive_integer(twice) \
+                and not _nonpositive_integer(add(order, ONE)):
+            # (a pole of gamma(n + 2*a), over gamma(n + 1)*gamma(2*a): gegenbauer(-1/2, -41/4, -1/2), for which mpmath
+            # raises a ValueError after a long search)
+            return None
         return mpmath.mpc(mpmath.gegenbauer(n, a, x))
 
     def _eval_facts(self) -> dict[str, bool]:
@@ -904,6 +917,9 @@ class AssocLegendre(DefinedFunction):
         # mpmath compares the orders, which must be real where they are
         # (legenp of the complex 1 + 0j raised a TypeError)
         n, m, x = (mpmath.re(v) if mpmath.im(v) == 0 else v for v in values)
+        if x == 1 and mpmath.re(m) < 0:
+            # (the factor (1 - x)**(-m/2) vanishes; mpmath has inf for a complex m)
+            return mpmath.mpc(0)
         return value_or_zero(lambda options: mpmath.legenp(n, m, x, **options))
 
     def _eval_facts(self) -> dict[str, bool]:

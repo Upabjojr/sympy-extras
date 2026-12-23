@@ -14,6 +14,7 @@
 #![allow(clippy::mutable_key_type, clippy::too_many_arguments)]
 
 use super::basic::{Basic, Function, Head};
+use crate::core::add::add_operator;
 use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is, terms_of};
 use crate::core::order::{get_o, getn, order, order_at_zero, remove_o};
@@ -3133,7 +3134,13 @@ fn mul_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
         }
     }
     if res != *e {
-        if subs(&sub(e, &res)?, x, &Basic::zero())? == Basic::zero() && less(&Basic::zero(), &nn)? {
+        let vanishes: bool = match subs(&sub(e, &res)?, x, &Basic::zero()) {
+            Ok(value) => value == Basic::zero(),
+            // (bounds with an end which is infinite at 0, 2*ceiling(1/x): no value there)
+            Err(PolyError::Value(_)) => false,
+            Err(err) => return Err(err),
+        };
+        if vanishes && less(&Basic::zero(), &nn)? {
             let l: Basic = eval_as_leading_term(e, x, logx, cdir)?;
             if l == Basic::zero() {
                 return Ok(res);
@@ -3862,6 +3869,33 @@ fn int_exponent(t: &Basic, k: &Basic) -> PolyResult<i64> {
     Ok(p / q)
 }
 
+/// The series `s` with `value` for the positive `x` it was found with. The
+/// ends of bounds must be real, which `value` need not be known to be:
+/// `AccumBounds(x, x + 1)`, the series of `ceiling(x)` at `oo`, is written
+/// `x + AccumBounds(0, 1)` then, as that of `ceiling(1/x)` at 0 is
+/// (`_in_the_variable`).
+fn in_the_variable(s: &Basic, x: &Basic, value: &Basic) -> R {
+    use crate::core::accumbounds::{accum_bounds, is_bounds};
+    let refused: PolyError = match subs(s, x, value) {
+        Err(err @ PolyError::Value(_)) => err,
+        found => return found,
+    };
+    let mut rules: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in s.atoms(Some(&|n: &Basic| is_bounds(n) && n.has(x))) {
+        let (lo, hi) = (&node.args()[0], &node.args()[1]);
+        let width: Basic = expand(&sub(hi, lo)?)?;
+        if width.has(x) {
+            return Err(refused);
+        }
+        let apart: Basic = add(&[lo.clone(), accum_bounds(&Basic::zero(), &width)?])?;
+        rules.insert(node.clone(), apart);
+    }
+    if rules.is_empty() {
+        return Err(refused);
+    }
+    subs(&crate::core::function::xreplace_evaluated(s, &rules)?, x, value)
+}
+
 /// The asymptotic series of `e` as `x` goes to `oo`, in terms of the most
 /// rapidly varying subexpressions (Gruntz's mrv sets), the coefficients
 /// expanded recursively (`bound` levels for the exponentials of the mrv
@@ -3882,7 +3916,7 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
         };
         let xpos: Basic = positive_dummy(&name);
         let s: Basic = aseries(&subs(e, x, &xpos)?, &xpos, n, bound, hir)?;
-        return subs(&s, &xpos, x);
+        return in_the_variable(&s, &xpos, x);
     }
     let (om, exps) = match crate::core::limits::mrv(e, x) {
         Ok(found) => found,
@@ -3963,13 +3997,13 @@ pub fn aseries(e: &Basic, x: &Basic, n: i64, bound: i64, hir: bool) -> R {
             if ordered {
                 has_ord = true;
             }
-            result = add(&[result, mul(&[snew, pow(&k, &expo)?])?])?;
+            result = add_operator(&result, &mul(&[snew, pow(&k, &expo)?])?)?;
         } else {
-            result = add(&[result, t])?;
+            result = add_operator(&result, &t)?;
         }
     }
     match o {
-        Some(o) if !has_ord => subs(&add(&[result, o])?, &k, &w),
+        Some(o) if !has_ord => subs(&add_operator(&result, &o)?, &k, &w),
         _ => subs(&result, &k, &w),
     }
 }
@@ -4005,11 +4039,11 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         }
         let moved: Basic = subs(e, &x, &div(&cdir, &x)?)?;
         return match series(&moved, Some(&x), &Basic::zero(), n, "+", None, &Basic::one()) {
-            Ok(s) => subs(&s, &x, &div(&cdir, &x)?),
+            Ok(s) => in_the_variable(&s, &x, &div(&cdir, &x)?),
             Err(PolyError::Pole(_)) => {
                 let turned: Basic = subs(e, &x, &mul(&[cdir.clone(), x.clone()])?)?;
                 let s: Basic = aseries(&turned, &x, n, 0, false)?;
-                subs(&s, &x, &mul(&[cdir.clone(), x.clone()])?)
+                in_the_variable(&s, &x, &mul(&[cdir.clone(), x.clone()])?)
             }
             Err(err) => Err(err),
         };
@@ -4025,7 +4059,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     if is(&x, Predicate::positive).is_none() && is(&x, Predicate::negative).is_none() {
         let xpos: Basic = positive_dummy("x");
         let rv: Basic = series(&subs(e, &x, &xpos)?, Some(&xpos), x0, n, "+", logx, &cdir)?;
-        return subs(&rv, &xpos, &x);
+        return in_the_variable(&rv, &xpos, &x);
     }
     let mut s1: Basic = match eval_nseries(e, &x, n, logx, &cdir) {
         Ok(s) => s,
@@ -4055,9 +4089,9 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         if less(&int(n), &ngot)? {
             let ov: Basic = o.clone().expect("o");
             if n != 0 {
-                s1 = add(&[s1, subs(&ov, &x, &pow(&x, &div(&int(n), &ngot)?)?)?])?;
+                s1 = add_operator(&s1, &subs(&ov, &x, &pow(&x, &div(&int(n), &ngot)?)?)?)?;
             } else {
-                s1 = add(&[s1, order_at_zero(&Basic::one(), &x)?])?;
+                s1 = add_operator(&s1, &order_at_zero(&Basic::one(), &x)?)?;
             }
         } else if less(&ngot, &int(n))? {
             let mut done: bool = false;
@@ -4109,7 +4143,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     } else {
         o = Some(order_at_zero(&pow(&x, &int(n))?, &x)?);
         let s1done: Basic = crate::core::function::doit(&s1)?;
-        match crate::core::add::add_operator(&s1done, o.as_ref().expect("o")).and_then(|v| remove_o(&v)) {
+        match add_operator(&s1done, o.as_ref().expect("o")).and_then(|v| remove_o(&v)) {
             Ok(v) => {
                 if v == s1done {
                     o = Some(Basic::zero());
@@ -4121,8 +4155,8 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     }
     let rest: Basic = o.unwrap_or_else(Basic::zero);
     match crate::simplify::radsimp::collect(&s1, std::slice::from_ref(&x), None, Some(false)) {
-        Ok(c) => crate::core::add::add_operator(&c, &rest),
-        Err(err) if caught(&err, false, true, false, false) => crate::core::add::add_operator(&s1, &rest),
+        Ok(c) => add_operator(&c, &rest),
+        Err(err) if caught(&err, false, true, false, false) => add_operator(&s1, &rest),
         Err(err) => Err(err),
     }
 }

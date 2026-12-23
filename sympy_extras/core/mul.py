@@ -168,7 +168,12 @@ class Mul(AssocOp):
                 return res
 
         if res != self:
-            if add(self, mul(Integer(-1), res)).subs(x, Integer(0)) == Integer(0) and _less(Integer(0), nn):
+            vanishes = False
+            try:
+                vanishes = add(self, mul(Integer(-1), res)).subs(x, Integer(0)) == Integer(0)
+            except ValueError:
+                pass  # (bounds with an end which is infinite at 0, 2*ceiling(1/x): no value there)
+            if vanishes and _less(Integer(0), nn):
                 lt = self._eval_as_leading_term(x, logx, cdir)
                 if lt == Integer(0):
                     return res

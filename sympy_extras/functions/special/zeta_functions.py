@@ -44,6 +44,7 @@ from typing import Optional, Sequence
 
 import mpmath
 
+from sympy_extras.core._precision import working_precision
 from sympy_extras.core.add import add, sub
 from sympy_extras.core.assumptions import facts_of, open_interval
 from sympy_extras.core.basic import Basic
@@ -806,6 +807,74 @@ def polylog(s: ExprLike, z: ExprLike) -> Expr:
 
 
 
+def _lerchphi_value(z: mpmath.mpc, s: mpmath.mpc, a: mpmath.mpc) -> mpmath.mpc:
+    """``lerchphi(z, s, a)``: mpmath's for a real ``a``. For a complex one
+    the same formula, of Abel and Plana, with the incomplete gamma function
+    on the right sheet: ``int_0^oo z**t/(a + t)**s dt`` is ``z**(-a)*
+    (-L)**(s - 1)*uppergamma(1 - s, -a*L)`` with ``L = log(z)``, where the
+    argument of ``-a*L`` is ``arg(a) + arg(-L)``, also out of ``(-pi, pi]``
+    (mpmath 1.3.0 takes the principal one: ``lerchphi(-3, -41/4, -4*I)`` was
+    ``1938261.04 + 683399.42*I``, the value is ``489824.11 + 599987.82*I``)."""
+    if mpmath.im(a) == 0 or z == 0 or z == 1:
+        return mpmath.mpc(mpmath.lerchphi(z, s, a))
+    steps = max(0, int(mpmath.ceil(1 - mpmath.re(a))))
+    growth = steps*max(0, int(mpmath.mag(z)))
+    with working_precision(mpmath.mp.prec + 40 + growth):
+        before, weight = mpmath.mpc(0), mpmath.mpc(1)
+        for k in range(steps):
+            before += weight*mpmath.power(a + k, -s)
+            weight *= z
+        shift = a + steps
+        logarithm = mpmath.log(z)
+        turn = mpmath.arg(shift) + mpmath.arg(-logarithm)
+        sheet = -1 if turn <= -mpmath.pi else 1 if turn > mpmath.pi else 0
+        order = 1 - s
+        incomplete = mpmath.gammainc(order, -shift*logarithm)
+        if sheet and mpmath.isint(order) and mpmath.re(order) <= 0:
+            index = -int(mpmath.re(order))
+            incomplete -= 2j*mpmath.pi*sheet*(-1)**index/mpmath.factorial(index)
+        elif sheet:
+            around = mpmath.exp(2j*mpmath.pi*sheet*order)
+            incomplete = around*incomplete + (1 - around)*mpmath.gamma(order)
+        value = mpmath.power(shift, -s)/2 + incomplete*mpmath.power(-logarithm, s - 1)*mpmath.exp(-shift*logarithm)
+
+        def swing(t: mpmath.mpf) -> mpmath.mpc:
+            angle = s*mpmath.atan(t/shift) - t*logarithm
+            return mpmath.sin(angle)/(mpmath.power(shift**2 + t**2, s/2)*mpmath.expm1(2*mpmath.pi*t))
+        value += 2*mpmath.quad(swing, [0, mpmath.inf])
+        total = weight*value + before
+    return mpmath.mpc(total)
+
+
+def _stieltjes_value(n: int, a: mpmath.mpc) -> mpmath.mpc:
+    """``stieltjes(n, a)``: mpmath's for a positive ``a``. For another one
+    the terms ``log(a + k)**n/(a + k)`` before a shift with a real part of 1
+    at least, and there ``g(a)/2 - log(a)**(n + 1)/(n + 1) + I*int_0^oo (g(a +
+    I*x) - g(a - I*x))/(exp(2*pi*x) - 1) dx`` with ``g(t) = log(t)**n/t``.
+
+    mpmath's integral is twice the real part of ``-I*g(a - I*x)``, the same
+    for a positive ``a`` only: ``stieltjes(0, 1 + I)`` was not
+    ``-digamma(1 + I)``, and the quadrature did not end for a negative
+    ``a``."""
+    if mpmath.im(a) == 0 and mpmath.re(a) > 0:
+        return mpmath.mpc(mpmath.stieltjes(n, a))
+    if mpmath.im(a) == 0 and mpmath.isint(mpmath.re(a)):
+        raise ValueError("stieltjes(n, a) has a pole at the nonpositive integers a")
+    steps = max(0, int(mpmath.ceil(1 - mpmath.re(a))))
+    if steps > 100000:
+        raise ValueError("too many terms")
+    with working_precision(mpmath.mp.prec + 40 + mpmath.mag(n + 1)):
+        def g(t: mpmath.mpc) -> mpmath.mpc:
+            return mpmath.log(t)**n/t
+
+        def difference(x: mpmath.mpf) -> mpmath.mpc:
+            return 1j*(g(shift + 1j*x) - g(shift - 1j*x))/mpmath.expm1(2*mpmath.pi*x)
+        shift = a + steps
+        total = mpmath.fsum(g(a + k) for k in range(steps)) + g(shift)/2 - mpmath.log(shift)**(n + 1)/(n + 1)
+        total += mpmath.quad(difference, [0, 1 + abs(mpmath.im(shift)), mpmath.inf])
+    return mpmath.mpc(total)
+
+
 # PORTED FROM SYMPY: sympy/functions/special/zeta_functions.py:lerchphi
 class LerchPhi(DefinedFunction):
     """The Lerch transcendent ``lerchphi(z, s, a)`` (no values of its own,
@@ -894,7 +963,7 @@ class LerchPhi(DefinedFunction):
                 if s.real == 1:
                     return mpmath.mpc((mpmath.digamma((a + 1)/2) - mpmath.digamma(a/2))/2)
                 return mpmath.mpc((mpmath.zeta(s, a/2) - mpmath.zeta(s, (a + 1)/2))/mpmath.mpf(2)**int(s.real))
-            return mpmath.mpc(mpmath.lerchphi(*values))
+            return _lerchphi_value(z, s, a)
         except (ValueError, ZeroDivisionError):
             return None
 
@@ -980,7 +1049,7 @@ class Stieltjes(DefinedFunction):
             return None
         a = values[1] if len(values) > 1 else mpmath.mpc(1)
         try:
-            return mpmath.mpc(mpmath.stieltjes(int(mpmath.re(n)), a))
+            return _stieltjes_value(int(mpmath.re(n)), a)
         except (ValueError, ZeroDivisionError):
             return None
 
