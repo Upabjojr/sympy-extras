@@ -29,33 +29,33 @@ pub type Point = Vec<(Basic, Basic)>;
 /// A complex number of two binary floats, the arithmetic at an explicit
 /// precision.
 #[derive(Clone, Debug)]
-struct C {
-    re: Real,
-    im: Real,
+pub(crate) struct C {
+    pub(crate) re: Real,
+    pub(crate) im: Real,
 }
 
 fn real(v: f64, prec: usize) -> Real {
     Real::try_from(v).expect("a finite float").with_precision(prec).value()
 }
 
-fn rat_real(r: &Rat, prec: usize) -> Real {
+pub(crate) fn rat_real(r: &Rat, prec: usize) -> Real {
     crate::core::evalf::real_rat(r, prec).with_precision(prec).value()
 }
 
 impl C {
-    fn zero(prec: usize) -> C {
+    pub(crate) fn zero(prec: usize) -> C {
         C {
             re: real(0.0, prec),
             im: real(0.0, prec),
         }
     }
-    fn at(&self, prec: usize) -> C {
+    pub(crate) fn at(&self, prec: usize) -> C {
         C {
             re: self.re.clone().with_precision(prec).value(),
             im: self.im.clone().with_precision(prec).value(),
         }
     }
-    fn add(&self, o: &C) -> C {
+    pub(crate) fn add(&self, o: &C) -> C {
         C {
             re: &self.re + &o.re,
             im: &self.im + &o.im,
@@ -67,7 +67,7 @@ impl C {
             im: &self.im - &o.im,
         }
     }
-    fn mul(&self, o: &C) -> C {
+    pub(crate) fn mul(&self, o: &C) -> C {
         C {
             re: &self.re * &o.re - &self.im * &o.im,
             im: &self.re * &o.im + &self.im * &o.re,
@@ -92,7 +92,7 @@ impl C {
     fn abs(&self) -> Real {
         (&self.re * &self.re + &self.im * &self.im).sqrt()
     }
-    fn from_complex(z: &crate::core::evalf::Complex, prec: usize) -> C {
+    pub(crate) fn from_complex(z: &crate::core::evalf::Complex, prec: usize) -> C {
         let (re, im) = crate::core::evalf::parts(z);
         C { re, im }.at(prec)
     }
@@ -112,7 +112,7 @@ fn is_zero_real(r: &Real) -> bool {
 
 /// mpmath's `polyroots` without `error`: `None` for `NoConvergence`,
 /// an error for a zero leading coefficient.
-fn polyroots(coeffs: &[C], maxsteps: usize, extraprec: usize, prec: usize) -> PolyResult<Option<Vec<C>>> {
+pub(crate) fn polyroots(coeffs: &[C], maxsteps: usize, extraprec: usize, prec: usize) -> PolyResult<Option<Vec<C>>> {
     if coeffs.len() <= 1 {
         if coeffs.is_empty() || coeffs[0].is_zero() {
             return Err(PolyError::Value(
@@ -173,6 +173,7 @@ fn polyroots(coeffs: &[C], maxsteps: usize, extraprec: usize, prec: usize) -> Po
             .fold(real(0.0, wp), |m, e| if e > m { e } else { m })
     };
     for _ in 0..maxsteps {
+        crate::timeout::check()?;
         if abs_real(&max_err(&err)) < tol {
             break;
         }
@@ -230,7 +231,7 @@ fn sign_real(r: &Real) -> i32 {
 
 /// The roots as SymPy's `Poly.nroots` finds and sorts them
 /// (`_numerical_roots`).
-fn numerical_roots(numeric: &[C], prec: usize) -> PolyResult<Option<Vec<C>>> {
+pub(crate) fn numerical_roots(numeric: &[C], prec: usize) -> PolyResult<Option<Vec<C>>> {
     let degree: usize = numeric.len().saturating_sub(1);
     for extra in [10, 15] {
         let found: Vec<C> = match polyroots(numeric, 200, degree * extra, prec) {
@@ -258,6 +259,31 @@ fn numerical_roots(numeric: &[C], prec: usize) -> PolyResult<Option<Vec<C>>> {
         return Ok(Some(roots));
     }
     Ok(None)
+}
+
+/// `z` to `n` digits, its real or imaginary part dropped when it is below
+/// the precision (`_number`).
+pub(crate) fn float_number(z: &C, n: usize) -> PolyResult<Basic> {
+    let prec: u32 = crate::core::float::dps_to_prec(n as i64);
+    let part = |r: &Real| -> PolyResult<Rat> {
+        let value: Rat = crate::core::evalf::real_to_fraction(r)?;
+        let least: Rat = rat_from_parts(Int::ONE, Int::ONE << prec as usize);
+        let magnitude: Rat = if rat_is_negative(&value) {
+            -value.clone()
+        } else {
+            value.clone()
+        };
+        Ok(if magnitude < least { Rat::ZERO } else { value })
+    };
+    let (re, im) = (part(&z.re)?, part(&z.im)?);
+    if im.is_zero() {
+        return Ok(Basic::float(&re, prec));
+    }
+    let imaginary: Basic = crate::core::mul::mul(&[Basic::float(&im, prec), Basic::imaginary_unit()])?;
+    if re.is_zero() {
+        return Ok(imaginary);
+    }
+    crate::core::add::add(&[Basic::float(&re, prec), imaginary])
 }
 
 /// A root of a polynomial with rational coefficients (`_Root`).

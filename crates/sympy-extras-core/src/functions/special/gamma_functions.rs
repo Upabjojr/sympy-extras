@@ -7,14 +7,15 @@
 //! rationals of denominator up to 6 by Gauss' digamma theorem, the poles,
 //! the infinities, polygamma(-1, z)), the derivatives, the conjugates, the
 //! facts and the values (by [`super::gamma_numeric`]). `polygamma(n, z)`
-//! at the integers and at 1/2 for `n >= 1` needs `zeta` (not ported yet);
-//! lowergamma, uppergamma and multigamma are not ported.
+//! at the integers and at 1/2 for `n >= 1` by `zeta`; `lowergamma`,
+//! `uppergamma` and `multigamma`.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Facts, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{parts, Complex, Real};
 use crate::core::expr::{as_numer_denom, extract_multiplicatively, is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -83,13 +84,9 @@ fn gamma_eval(z: &Basic) -> PolyResult<Basic> {
                 let even: bool = &n % Int::from(2) == Int::ZERO;
                 (n.clone(), if even { Int::ONE } else { -Int::ONE })
             };
-            let kk: i64 = i64::try_from(&k).map_err(|_| not_ported("gamma of a huge half-integer"))?;
-            let mut odd: i64 = 3;
-            while odd < 2 * kk {
-                coefficient *= Int::from(odd);
-                odd += 2;
-            }
-            let two_n: Int = Int::from(2).pow(usize::try_from(&n).map_err(|_| not_ported("a huge power"))?);
+            let kk: u64 = u64::try_from(&k).map_err(|_| not_ported("gamma of a huge half-integer"))?;
+            coefficient *= crate::functions::combinatorial::exact::odd_product(kk)?;
+            let two_n: Int = Int::ONE << usize::try_from(&n).map_err(|_| not_ported("a huge power"))?;
             let c: Basic = if positive {
                 number(coefficient, two_n)?
             } else {
@@ -140,14 +137,6 @@ fn loggamma_eval(z: &Basic) -> PolyResult<Basic> {
 }
 
 /// The harmonic number `H_n`.
-fn harmonic(n: i64) -> Rat {
-    let mut total: Rat = Rat::ZERO;
-    for k in 1..=n {
-        total += Rat::ONE / Rat::from(Int::from(k));
-    }
-    total
-}
-
 fn rat_basic(p: i64, q: i64) -> PolyResult<Basic> {
     number(Int::from(p), Int::from(q))
 }
@@ -228,11 +217,8 @@ fn polygamma_eval(n: &Basic, z: &Basic) -> PolyResult<Basic> {
         if let Some(r) = z.as_rational() {
             let (p, q) = (numer(r), denom(r));
             if q == Int::ONE {
-                let p: i64 = i64::try_from(&p).map_err(|_| not_ported("a huge harmonic number"))?;
-                if p > 100_000 {
-                    return Err(not_ported("a huge harmonic number"));
-                }
-                let h: Rat = harmonic(p - 1);
+                let p: u64 = u64::try_from(&p).map_err(|_| not_ported("a huge harmonic number"))?;
+                let h: Rat = crate::functions::combinatorial::exact::harmonic(p - 1, 1)?;
                 return sub(&number(numer(&h), denom(&h))?, &Basic::euler_gamma());
             }
             if q <= Int::from(6) {
@@ -266,6 +252,11 @@ pub fn gamma_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(gamma_function_rules(f, args)?)
+}
+
+/// The rules of [`gamma_function`] (`eval`).
+fn gamma_function_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Gamma => gamma_eval(&args[0]),
         Function::LogGamma => loggamma_eval(&args[0]),
@@ -772,6 +763,11 @@ pub fn incomplete_gamma(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(incomplete_gamma_rules(f, args)?)
+}
+
+/// The rules of [`incomplete_gamma`] (`eval`).
+fn incomplete_gamma_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::LowerGamma => lowergamma_eval(&args[0], &args[1]),
         Function::UpperGamma => uppergamma_eval(&args[0], &args[1]),

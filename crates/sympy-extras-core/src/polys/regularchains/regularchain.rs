@@ -2,8 +2,7 @@
 //! expressions of the core, ported from
 //! `sympy_extras.polys.regularchains.regularchain`: the expression face of
 //! the chains of [`super::operations`] over the integers, and
-//! `triangularize`. Not ported: `saturated_ideal` (the ideals),
-//! `numerical_solutions` and `solutions` (mpmath).
+//! `triangularize`.
 
 #![allow(clippy::mutable_key_type)]
 
@@ -20,6 +19,38 @@ use crate::polys::rings::{MonomialOrder, PolyRing, Terms};
 
 use super::operations::{Chain, Decomposer};
 use super::recursive::{degree, initial, main_variable, normalize, ZPoly};
+
+/// The coefficients of `p` in the variable `i` (highest degree first) at
+/// the values of the smaller variables (`_coefficients`).
+fn numeric_coefficients(
+    p: &ZPoly,
+    i: usize,
+    values: &[(usize, super::solutions::C)],
+    prec: usize,
+) -> PolyResult<Vec<super::solutions::C>> {
+    use super::solutions::{rat_real, C};
+    let d: usize = usize::try_from(degree(p, i)).map_err(|_| value_error("a zero polynomial".to_string()))?;
+    let mut result: Vec<C> = vec![C::zero(prec); d + 1];
+    for (m, c) in p.terms.iter() {
+        let mut term: C = C::zero(prec);
+        term.re = rat_real(&Rat::from(c.clone()), prec);
+        for (j, e) in m.iter().enumerate() {
+            if *e == 0 || j == i {
+                continue;
+            }
+            let (_, value) = values
+                .iter()
+                .find(|(k, _)| *k == j)
+                .ok_or_else(|| value_error("a chain with a free variable".to_string()))?;
+            for _ in 0..*e {
+                term = term.mul(value);
+            }
+        }
+        let k: usize = d - m[i] as usize;
+        result[k] = result[k].add(&term);
+    }
+    Ok(result)
+}
 
 /// An equation: an expression which vanishes, or an equality (`_as_expr`).
 fn as_expr(equation: &Basic) -> PolyResult<Basic> {
@@ -363,6 +394,53 @@ impl RegularChain {
         }
         let fallback = |v: &Basic| self.univariate(v);
         super::solutions::exact_solutions(&self.polys()?, &self.main_variables(), real, Some(&fallback))
+    }
+
+    /// The points of a chain without free variables, numerically, to `n`
+    /// digits: the triangular system solved from the bottom
+    /// (`numerical_solutions`).
+    pub fn numerical_solutions(&self, n: usize) -> PolyResult<Vec<super::solutions::Point>> {
+        use super::recursive::max_norm;
+        use super::solutions::{float_number, numerical_roots, C};
+        if self.dimension() > 0 {
+            return Err(value_error(format!(
+                "the chain has the free variables {:?}: its solutions are not isolated",
+                self.free_variables()
+                    .iter()
+                    .map(|v| v.to_string())
+                    .collect::<Vec<String>>()
+            )));
+        }
+        let elements: Vec<ZPoly> = self.chain.elements();
+        // the coefficients of a chain are large, and as many digits cancel
+        let digits: usize = 2 * n + 10 + elements.iter().map(|p| max_norm(p).to_string().len()).sum::<usize>();
+        let prec: usize = crate::numeric::dps_to_prec(digits);
+        let mut solutions: Vec<Vec<(usize, C)>> = vec![Vec::new()];
+        for p in &elements {
+            let i: usize = main_variable(p);
+            let mut following: Vec<Vec<(usize, C)>> = Vec::new();
+            for solution in &solutions {
+                let numeric: Vec<C> = numeric_coefficients(p, i, solution, prec)?;
+                let roots: Vec<C> = numerical_roots(&numeric, prec)?.ok_or_else(|| {
+                    PolyError::NotImplemented("the numerical roots of a chain did not converge".to_string())
+                })?;
+                for root in roots {
+                    let mut extended: Vec<(usize, C)> = solution.clone();
+                    extended.push((i, root));
+                    following.push(extended);
+                }
+            }
+            solutions = following;
+        }
+        solutions
+            .iter()
+            .map(|solution| {
+                solution
+                    .iter()
+                    .map(|(i, value)| Ok((self.symbols[*i].clone(), float_number(value, n)?)))
+                    .collect()
+            })
+            .collect()
     }
 
     /// The product of the degrees in the main variables.

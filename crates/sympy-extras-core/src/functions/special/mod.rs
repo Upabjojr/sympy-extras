@@ -13,6 +13,7 @@ pub mod hyper_at_one;
 pub mod hyperrep;
 pub mod lerch_numeric;
 pub mod mathieu_functions;
+pub mod orthogonal_numeric;
 pub mod polynomials;
 pub mod rewrites_bessel;
 pub mod rewrites_polynomials;

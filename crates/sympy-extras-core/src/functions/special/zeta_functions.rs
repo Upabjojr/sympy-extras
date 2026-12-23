@@ -15,6 +15,7 @@ use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, parts, real_int, Complex, Real};
 use crate::core::expr::{equals, is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -53,50 +54,40 @@ fn as_int(e: &Basic) -> Option<i64> {
     }
 }
 
-fn binomial_int(n: i64, k: i64) -> Int {
-    let mut r: Int = Int::ONE;
-    for i in 0..k {
-        r = r * Int::from(n - i) / Int::from(i + 1);
-    }
-    r
-}
-
 /// The Bernoulli number with SymPy's convention `B_1 = 1/2`
 /// (`bernoulli_number`).
-pub fn bernoulli_number(n: usize) -> Rat {
-    let b: Rat = bernoulli(n);
+pub fn bernoulli_number(n: u64) -> PolyResult<Rat> {
     if n == 1 {
-        -b
-    } else {
-        b
+        return Ok(crate::numbers::rat(1, 2));
     }
+    if n > 256 {
+        if n % 2 == 1 {
+            return Ok(Rat::ZERO);
+        }
+        return crate::functions::combinatorial::exact::bernoulli(n);
+    }
+    Ok(bernoulli(n as usize))
 }
 
 /// `B_n(x) = sum(binomial(n, k)*b_k*x**(n - k))` with `b_1 = -1/2`
 /// (`bernoulli_polynomial`).
 pub fn bernoulli_polynomial(n: i64, x: &Basic) -> PolyResult<Basic> {
+    if n > 20_000 {
+        return Err(huge());
+    }
     let mut terms: Vec<Basic> = Vec::new();
+    // the largest number first: the table is computed once
+    bernoulli((n - n % 2) as usize);
+    let mut binomial: Int = Int::ONE;
     for k in 0..=n {
         let b: Rat = bernoulli(k as usize);
         if b != Rat::ZERO {
-            let c: Rat = Rat::from(binomial_int(n, k)) * b;
+            let c: Rat = Rat::from(binomial.clone()) * b;
             terms.push(mul(&[number(&c)?, pow(x, &int(n - k))?])?);
         }
+        binomial = binomial * Int::from(n - k) / Int::from(k + 1);
     }
     add(&terms)
-}
-
-/// `sum(1/k**m, k = 1..n)`.
-fn harmonic_number(n: i64, m: i64) -> Rat {
-    let mut total: Rat = Rat::ZERO;
-    for k in 1..=n {
-        let mut p: Int = Int::ONE;
-        for _ in 0..m {
-            p *= Int::from(k);
-        }
-        total += Rat::ONE / Rat::from(p);
-    }
-    total
 }
 
 fn has_zeta(e: &Basic) -> bool {
@@ -206,8 +197,10 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     let a: Basic = given.cloned().unwrap_or_else(Basic::one);
     let n: Option<i64> = as_int(s);
     if let Some(n) = n.filter(|n| *n <= 0) {
-        if n < -2000 {
-            return Err(huge());
+        if a == Basic::one() && n < 0 {
+            // B_(1 - n)(1) is the number
+            let index: u64 = u64::try_from(1 - n).map_err(|_| huge())?;
+            return div(&number(&bernoulli_number(index)?)?, &sub(s, &Basic::one())?);
         }
         return div(&bernoulli_polynomial(1 - n, &a)?, &sub(s, &Basic::one())?);
     }
@@ -219,14 +212,9 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
             return Ok(Basic::zero());
         }
         if let Some(n) = n.filter(|n| n % 2 == 0) {
-            if n > 2000 {
-                return Err(huge());
-            }
-            let mut f: Int = Int::ONE;
-            for i in 2..=n {
-                f *= Int::from(i);
-            }
-            let coefficient: Rat = -bernoulli_number(n as usize) / Rat::from(Int::from(2) * f);
+            let index: u64 = u64::try_from(n).map_err(|_| huge())?;
+            let f: Int = crate::functions::combinatorial::exact::factorial(index)?;
+            let coefficient: Rat = -bernoulli_number(index)? / Rat::from(Int::from(2) * f);
             let base: Basic = mul(&[int(2), Basic::pi(), Basic::imaginary_unit()])?;
             return mul(&[number(&coefficient)?, pow(&base, s)?]);
         }
@@ -235,10 +223,12 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     let k: Option<i64> = as_int(&a);
     if let (Some(n), Some(k)) = (n, k) {
         if k > 0 {
-            if k > 100_000 || n > 2000 {
-                return Err(huge());
-            }
-            return sub(&zeta(s, None)?, &number(&harmonic_number(k - 1, n))?);
+            let (terms, order) = (
+                u64::try_from(k - 1).map_err(|_| huge())?,
+                u64::try_from(n).map_err(|_| huge())?,
+            );
+            let sum: Rat = crate::functions::combinatorial::exact::harmonic(terms, order)?;
+            return sub(&zeta(s, None)?, &number(&sum)?);
         }
     }
     // (not for re(s) < 0, where the series has no infinite term: SymPy has nan for zeta(-1/2, -1) = zeta(-1/2) + I)
@@ -527,6 +517,11 @@ pub fn zeta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(zeta_function_rules(f, args)?)
+}
+
+/// The rules of [`zeta_function`] (`eval`).
+fn zeta_function_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Zeta => zeta_eval(args),
         Function::DirichletEta => eta_eval(args),
@@ -806,8 +801,121 @@ pub fn zeta_value(f: Function, values: &[Complex], prec: usize) -> Option<Comple
                 im.with_precision(prec).value(),
             ))
         }
+        Function::Stieltjes => {
+            let n: i64 = {
+                let (re, im) = parts(&values[0]);
+                if im != Real::ZERO || re.clone() != re.floor() || re < Real::ZERO {
+                    return None;
+                }
+                re.to_int().value().try_into().ok()?
+            };
+            let a: Complex = values.get(1).cloned().unwrap_or_else(|| c_int(1, wp));
+            stieltjes_value(n, &a, prec)
+        }
         _ => None,
     }
+}
+
+/// `stieltjes(n, a)`, the coefficient of the Laurent series of the Hurwitz
+/// zeta function at its pole, for `n >= 0`: `log(a)**n/(2*a) - log(a)**(n +
+/// 1)/(n + 1) + I*int_0^oo (g(a + I*x) - g(a - I*x))/(exp(2*pi*x) - 1) dx`
+/// with `g(t) = log(t)**n/t`, after the terms before a shift with a positive
+/// real part.
+///
+/// mpmath's integral is twice the real part of `-I*g(a - I*x)`, the same for
+/// a positive `a`; for a complex `a` its value is wrong (`stieltjes(0, a)`
+/// is `-digamma(a)`, which mpmath 1.3.0 does not give at `a = (1 + 2*I)/3`),
+/// and for a negative one its quadrature does not end.
+// PORTED FROM MPMATH: mpmath/functions/zeta.py:stieltjes
+fn stieltjes_value(n: i64, a: &Complex, prec: usize) -> Option<Complex> {
+    use crate::integrals::quadrature::{quad_to_degree, Point, Rule, Value};
+    let is_one: bool = is_value(a, 1);
+    if n == 0 && is_one {
+        return Some(complex_real(crate::core::evalf::euler_gamma(prec), prec));
+    }
+    let wp: usize = prec + 30 + (n as f64).sqrt() as usize;
+    let lift = |v: &Complex, p: usize| -> Complex {
+        let (re, im) = parts(v);
+        complex(re.with_precision(p).value(), im.with_precision(p).value())
+    };
+    let raised = |base: &Complex, k: i64| -> Complex {
+        // (0**0 = 1: log(1)**0)
+        if k == 0 {
+            c_int(1, wp)
+        } else {
+            base.powi(Int::from(k))
+        }
+    };
+    let mut a: Complex = lift(a, wp);
+    let real: bool = parts(&a).1 == Real::ZERO;
+    let mut total: Complex = c_int(0, wp);
+    let mut steps: usize = 0;
+    let positive: bool = real && parts(&a).0 > Real::ZERO;
+    let result_is_real: bool = positive;
+    while parts(&a).0 <= Real::ZERO {
+        // (a pole at a nonpositive integer; the logarithm of a negative number)
+        if a.is_zero() || steps > 100_000 {
+            return None;
+        }
+        crate::timeout::check_infallible();
+        let (re, im) = parts(&a);
+        let logarithm: Complex = if im == Real::ZERO {
+            complex((-re).ln(), Real::pi(wp))
+        } else {
+            a.ln()
+        };
+        total = &total + &(&raised(&logarithm, n) / &a);
+        a = &a + &c_int(1, wp);
+        steps += 1;
+    }
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    let two_pi: Real = Real::pi(wp) * Real::from(2);
+    let symmetric: bool = parts(&a).1 == Real::ZERO;
+    let mut magnitude: Real = real_int(&Int::ONE, wp);
+    let integral = |scale: &Real, precision: usize, degree: usize| -> Option<Complex> {
+        let mut f = |x: &Real| -> Option<Value> {
+            let zero = || -> Value { (real_int(&Int::ZERO, wp), real_int(&Int::ZERO, wp)) };
+            if x.to_f64().value() > (wp as f64 + 60.0 + 12.0 * n as f64) {
+                return Some(zero());
+            }
+            let x: Real = x.clone().with_precision(wp).value();
+            let step: Complex = &i * &complex_real(x.clone(), wp);
+            let g = |t: &Complex| -> Complex { &raised(&t.ln(), n) / t };
+            let bottom: Real = super::lerch_numeric::exp_minus_one(&(&two_pi * &x), wp) * scale;
+            if bottom == Real::ZERO {
+                return Some(zero());
+            }
+            let value: Complex = if symmetric {
+                // 2*re(I*g(a + I*x))
+                complex_real(-(parts(&g(&(&a + &step))).1 * Real::from(2)), wp)
+            } else {
+                &i * &(&g(&(&a + &step)) - &g(&(&a - &step)))
+            };
+            Some(parts(&(&value / &complex_real(bottom, wp))))
+        };
+        let points: [Point; 2] = [Point::Finite(real_int(&Int::ZERO, wp)), Point::PosInf];
+        let ((re, im), _) = quad_to_degree(&mut f, &points, precision, Rule::TanhSinh, Some(degree))?;
+        Some(complex(re, im))
+    };
+    // the integrand normalised by its approximate magnitude, for a quadrature with an absolute error
+    if n > 50 {
+        let (re, im) = parts(&integral(&magnitude, 20, 3)?);
+        let size: Real = (&re * &re + &im * &im).sqrt();
+        if size > Real::ZERO {
+            magnitude = size.with_precision(wp).value();
+        }
+    }
+    let value: Complex = &integral(&magnitude, wp - 10, 20)? * &complex_real(magnitude, wp);
+    let logarithm: Complex = if is_value(&a, 1) { c_int(0, wp) } else { a.ln() };
+    total = &total + &(&raised(&logarithm, n) / &(&a * &c_int(2, wp)));
+    total = &total - &(&raised(&logarithm, n + 1) / &c_int(n + 1, wp));
+    total = &total + &value;
+    let (re, im) = parts(&total);
+    let im: Real = if result_is_real { real_int(&Int::ZERO, prec) } else { im };
+    Some(complex(
+        re.with_precision(prec).value(),
+        im.with_precision(prec).value(),
+    ))
 }
 
 // -- the expansions at the argument 1 and at the pole
@@ -1012,7 +1120,7 @@ fn zeta_at_infinity(f: &Basic, x: &Basic, n: i64, cdir: &Basic) -> PolyResult<Op
         let power: Basic = sub(&int(1 - 2 * k), s)?;
         let term: Basic = div(
             &mul(&[
-                number(&bernoulli_number(2 * k as usize))?,
+                number(&bernoulli_number(2 * k.unsigned_abs())?)?,
                 rising.clone(),
                 pow(a, &power)?,
             ])?,

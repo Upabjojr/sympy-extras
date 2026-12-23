@@ -2,16 +2,15 @@
 //! rational with a precision in bits, rounded half to even
 //! ([`round_to_prec`]), and its decimal digits as mpmath prints them
 //! ([`to_str`], a port of `mpmath.libmp.to_str` on the exact value).
-//!
-//! The decimal exponents beyond about ±1050 (`abs(exp + bc) > 3500` in
-//! mpmath, where the power of ten is found with logarithms at a higher
-//! precision) are not ported.
 
 // PORTED FROM SYMPY: mpmath/libmp/libmpf.py:to_digits_exp, to_str, dps_to_prec, prec_to_dps,
 // repr_dps (mpmath 1.3, BSD license; through sympy_extras/core/numbers.py)
 
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::numbers::*;
+
+use super::basic::{Basic, Head};
+use super::mpf::{Mpf, Rounding};
 
 /// `math.log(10, 2)` as Python computes it.
 const LOG2_10: f64 = 3.3219280948873626;
@@ -98,12 +97,29 @@ fn dyadic_parts(value: &Rat) -> (Int, i64) {
 /// a nonzero dyadic `value` with `dps` digits (`to_digits_exp`).
 fn to_digits_exp(value: &Rat, dps: i64) -> PolyResult<(bool, String, i64)> {
     let negative: bool = rat_is_negative(value);
-    let (man, exp): (Int, i64) = dyadic_parts(value);
-    let bc: i64 = bits(&man) as i64;
+    let (mut man, mut exp): (Int, i64) = dyadic_parts(value);
     let bitprec: i64 = (dps as f64 * LOG2_10) as i64 + 10;
-    if (exp + bc).abs() > 3500 {
-        return Err(not_ported("the digits of a float with a decimal exponent beyond 1000"));
+    let mut power_of_ten: i64 = 0;
+    if (exp + bits(&man) as i64).abs() > 3500 {
+        // b = int(exp*log(2)/log(10)), with enough bits for the nearest power
+        // of ten, which is divided out
+        let expprec: usize = 64 - exp.unsigned_abs().leading_zeros() as usize + 5;
+        let ln = |n: i64| -> Mpf { Mpf::exact(int(n), 0).ln(expprec, Rounding::Down) };
+        let ratio: Mpf = Mpf::exact(int(exp), 0)
+            .mul(&ln(2))
+            .div(&ln(10), expprec, Rounding::Down);
+        power_of_ten = i64::try_from(&if ratio.exp >= 0 {
+            ratio.man.clone() << ratio.exp as usize
+        } else {
+            div_rem_trunc(&ratio.man, &(int(1) << (-ratio.exp) as usize)).0
+        })
+        .map_err(|_| crate::error::overflow("the decimal exponent of a float is out of reach".to_string()))?;
+        let ten: Mpf = Mpf::exact(int(10), 0).pow_int(&int(power_of_ten), bitprec as usize, Rounding::Down)?;
+        let reduced: Mpf = Mpf::exact(man, exp).div(&ten, bitprec as usize, Rounding::Down);
+        man = reduced.man;
+        exp = reduced.exp;
     }
+    let bc: i64 = bits(&man) as i64;
     let fixprec: i64 = (bitprec - exp - bc).max(0);
     let fixdps: i64 = (fixprec as f64 / LOG2_10 + 0.5) as i64;
     let offset: i64 = exp + fixprec;
@@ -114,7 +130,7 @@ fn to_digits_exp(value: &Rat, dps: i64) -> PolyResult<(bool, String, i64)> {
     };
     let sd: Int = (sf * Int::from(10u8).pow(fixdps as usize)) >> fixprec as usize;
     let digits: String = sd.to_string();
-    let exponent: i64 = digits.len() as i64 - fixdps - 1;
+    let exponent: i64 = power_of_ten + digits.len() as i64 - fixdps - 1;
     Ok((negative, digits, exponent))
 }
 
@@ -200,29 +216,14 @@ pub fn to_str(
     Ok(format!("{}{}e{}", sign, digits, exponent))
 }
 
-/// A function of an expression with a float: Python evaluates it with
-/// mpmath (`_should_evalf`, the float terms of a sum split out), which is
-/// not ported; an error rather than a different answer.
-pub fn refuse_floats(x: &crate::core::basic::Basic, function: &str) -> PolyResult<()> {
-    if x.preorder().iter().any(|e| e.is_float()) {
-        return Err(not_ported(&format!(
-            "{} of an expression with a float (mpmath)",
-            function
-        )));
-    }
-    Ok(())
-}
-
-/// Whether a function of `e` is evaluated numerically in Python: a float,
-/// or a pure complex number `a + b*I` with numbers `a`, `b` of which one
-/// is a float (`Function._should_evalf`, `_float_precision > 0`).
-pub fn should_evalf(e: &crate::core::basic::Basic) -> bool {
-    use crate::core::basic::{Basic, Head};
-    if e.is_float() {
-        return true;
+/// The precision of a float, or of the floats of a pure complex number
+/// `a + b*I` with numbers `a`, `b`, `None` otherwise (`_float_precision`).
+fn precision_of(e: &Basic) -> Option<u32> {
+    if let Some(prec) = e.float_precision() {
+        return Some(prec);
     }
     if !e.is_add() {
-        return false;
+        return None;
     }
     let mut real: Option<Basic> = None;
     let mut imaginary: Option<Basic> = None;
@@ -239,23 +240,69 @@ pub fn should_evalf(e: &crate::core::basic::Basic) -> bool {
         {
             imaginary = Some(term.args()[0].clone());
         } else {
-            return false;
+            return None;
         }
     }
-    match (real, imaginary) {
-        (Some(r), Some(i)) => r.is_float() || i.is_float(),
-        _ => false,
-    }
+    super::numbers::float_operand_precision(&real?, &imaginary?)
 }
 
-/// A function of floats which Python evaluates with mpmath, an error
-/// rather than the unevaluated node.
-pub fn refuse_evalf(f: &str) -> crate::error::PolyError {
-    not_ported(&format!("{} of floats (evalf)", f))
+/// The result `e` of a function of the arguments of the node: evaluated
+/// numerically at the largest precision when the node stayed and its
+/// arguments are floats, or complex numbers of floats
+/// (`DefinedFunction.apply`, SymPy's `Function._should_evalf`).
+pub fn evaluated_floats(e: Basic) -> PolyResult<Basic> {
+    if !matches!(e.head(), Head::Function(_)) || e.args().is_empty() || !super::parameters::evaluate() {
+        return Ok(e);
+    }
+    let mut largest: u32 = 0;
+    for a in e.args() {
+        let Some(prec) = precision_of(a) else { return Ok(e) };
+        largest = largest.max(prec);
+    }
+    super::evalf::evalf(&e, prec_to_dps(largest) as usize, &[])
+}
+
+/// The number of a decimal literal `[-]digits[.digits][e[+-]digits]`.
+pub fn decimal(literal: &str) -> Option<Rat> {
+    let (negative, rest): (bool, &str) = match literal.as_bytes().first()? {
+        b'-' => (true, &literal[1..]),
+        b'+' => (false, &literal[1..]),
+        _ => (false, literal),
+    };
+    let (mantissa, exponent): (&str, i64) = match rest.find(['e', 'E']) {
+        Some(at) => (&rest[..at], rest[at + 1..].parse().ok()?),
+        None => (rest, 0),
+    };
+    let (whole, fraction): (&str, &str) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let digits: String = format!("{}{}", whole, fraction);
+    if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let exponent: i64 = exponent.checked_sub(fraction.len() as i64)?;
+    if exponent.unsigned_abs() > 100_000_000 {
+        return None;
+    }
+    let power: Int = Int::from(10u8).pow(exponent.unsigned_abs() as usize);
+    let value: Int = digits.parse::<Int>().ok()?;
+    let value: Int = if negative { -value } else { value };
+    Some(if exponent >= 0 {
+        rat_from_int(&(value * power))
+    } else {
+        rat_from_parts(value, power)
+    })
+}
+
+/// The float of `dps` digits of `value` written with `dps` digits, and with
+/// its exponent (`Float(mpmath.nstr(value, dps), dps)`).
+pub fn rounded_float(value: &Rat, dps: i64) -> PolyResult<Basic> {
+    let prec: u32 = dps_to_prec(dps);
+    let shown: String = to_str(&round_to_prec(value, prec.max(53) + 40), dps, true, None, None)?;
+    let shown: Rat = decimal(&shown).ok_or_else(|| crate::error::value_error(format!("no number: {}", shown)))?;
+    Ok(Basic::float(&shown, prec))
 }
 
 /// The string form of a float: its decimal digits at its precision
-/// (`str(Float)`); beyond the ported exponents, the exact value.
+/// (`str(Float)`); the exact value when its exponent is out of reach.
 pub fn float_str(value: &Rat, prec: u32) -> String {
     to_str(value, prec_to_dps(prec), false, None, None).unwrap_or_else(|_| format!("Float({})", value))
 }

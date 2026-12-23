@@ -12,6 +12,7 @@ use crate::core::assumptions::{facts_of, FactList, Facts, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::Complex;
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::function::expand;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
@@ -42,26 +43,6 @@ fn small(n: &Int) -> Option<i64> {
     i64::try_from(n).ok()
 }
 
-fn factorial_int(n: u64) -> Int {
-    let mut result: Int = Int::ONE;
-    for i in 2..=n {
-        result *= Int::from(i);
-    }
-    result
-}
-
-fn comb(n: u64, k: u64) -> Int {
-    if k > n {
-        return Int::ZERO;
-    }
-    let k: u64 = k.min(n - k);
-    let mut result: Int = Int::ONE;
-    for i in 0..k {
-        result = result * Int::from(n - i) / Int::from(i + 1);
-    }
-    result
-}
-
 fn huge() -> crate::error::PolyError {
     not_ported("a factorial of a huge integer")
 }
@@ -78,11 +59,10 @@ fn factorial_eval(n: &Basic) -> PolyResult<Basic> {
         if v < Int::ZERO {
             return Ok(Basic::zoo());
         }
-        let v: u64 = u64::try_from(&v).map_err(|_| huge())?;
-        if v > 1_000_000 {
-            return Err(huge());
-        }
-        return Ok(Basic::integer(factorial_int(v)));
+        // (the OverflowError of math.factorial)
+        let v: i64 = small(&v)
+            .ok_or_else(|| crate::error::overflow(format!("factorial() argument should not exceed {}", i64::MAX)))?;
+        return Ok(Basic::integer(super::exact::factorial(v.unsigned_abs())?));
     }
     Ok(node(Function::Factorial, vec![n.clone()]))
 }
@@ -95,26 +75,26 @@ fn binomial_numerical(n: &Basic, k: &Basic) -> PolyResult<Option<Basic>> {
             if kk > nn {
                 return Ok(Some(Basic::zero()));
             }
-            let (nn, kk) = (
-                u64::try_from(&nn).map_err(|_| huge())?,
-                u64::try_from(&kk).map_err(|_| huge())?,
-            );
-            return Ok(Some(Basic::integer(comb(nn, kk))));
+            // (the shorter one of the two products)
+            let kk: Int = kk.clone().min(&nn - &kk);
+            let kk: u64 = u64::try_from(&kk).map_err(|_| huge())?;
+            return Ok(Some(Basic::integer(super::exact::comb(&nn, kk)?)));
         }
     }
     let kk: u64 = u64::try_from(&kk).map_err(|_| huge())?;
-    if kk > 100_000 {
+    if kk > 1_000_000 {
         return Err(huge());
     }
     let mut d: Basic = sub(n, k)?;
     let mut result: Basic = Basic::one();
     for _ in 1..=kk {
+        crate::timeout::check()?;
         d = add(&[d, Basic::one()])?;
         result = mul(&[result, d.clone()])?;
     }
     Ok(Some(mul(&[
         result,
-        pow(&Basic::integer(factorial_int(kk)), &Basic::negative_one())?,
+        pow(&Basic::integer(super::exact::factorial(kk)?), &Basic::negative_one())?,
     ])?))
 }
 
@@ -234,14 +214,18 @@ fn subfactorial_eval(n: &Basic) -> PolyResult<Basic> {
     if let Some(v) = as_int(n) {
         if v >= Int::ZERO {
             let v: u64 = u64::try_from(&v).map_err(|_| huge())?;
-            if v > 100_000 {
-                return Err(huge());
-            }
+            super::exact::check_result(
+                super::exact::log2_factorial(v as f64),
+                "a subfactorial of a huge integer",
+            )?;
             if v == 0 {
                 return Ok(Basic::one());
             }
             let (mut previous, mut current) = (Int::ONE, Int::ZERO);
             for i in 2..=v {
+                if i % 1024 == 0 {
+                    crate::timeout::check()?;
+                }
                 let next: Int = Int::from(i - 1) * (&current + &previous);
                 previous = current;
                 current = next;
@@ -291,6 +275,11 @@ pub fn combinatorial(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(combinatorial_rules(f, args)?)
+}
+
+/// The rules of [`combinatorial`] (`eval`).
+fn combinatorial_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Factorial => factorial_eval(&args[0]),
         Function::Binomial => binomial_eval(&args[0], &args[1]),
@@ -491,7 +480,7 @@ fn c_add(a: &Complex, n: i64, prec: usize) -> Complex {
 }
 
 /// The value (`numeric`), by the gamma function; `None` at its poles and
-/// for the subfactorial (`gammainc`, not ported).
+/// for the subfactorial (`gammainc`).
 pub fn combinatorial_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     match f {
         Function::Factorial => gamma(&c_add(&values[0], 1, prec), prec),

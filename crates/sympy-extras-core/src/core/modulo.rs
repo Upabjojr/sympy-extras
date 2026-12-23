@@ -290,8 +290,8 @@ pub fn proved_zero(e: &Basic) -> bool {
 // PORTED FROM SYMPY: sympy/core/mod.py:Mod.eval (number_eval, by ratio) (SymPy 1.14)
 /// `a - floor(a/b)*b` when the ratio is an integer (`0`) or a real number
 /// whose floor is decided; a ratio too close to an integer is `0` only when
-/// it is proved an integer. Python resolves the hidden zeros of the ratio
-/// first (`_numeric.reliable_form`), not ported: the ratio as it is.
+/// it is proved an integer. The hidden zeros of the ratio are resolved
+/// first ([`crate::numeric::reliable_form`]).
 fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     use super::expr::is;
     let r: Basic = super::mul::div(a, b)?;
@@ -304,7 +304,10 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
     {
         return Ok(None);
     }
-    let n: Basic = crate::functions::elementary::integers::floor(&r)?;
+    let Some(form) = crate::numeric::reliable_form(&r, 20) else {
+        return Ok(None);
+    };
+    let n: Basic = crate::functions::elementary::integers::floor(&form)?;
     if matches!(
         n.head(),
         Head::Rational {
@@ -318,15 +321,15 @@ fn by_ratio(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
         ])?));
     }
     // too close to an integer to tell numerically: an integer only if proved
-    let Some(value) = super::evalf::numeric_value(&r, 340) else {
+    let Some(value) = super::evalf::numeric_value(&form, 340) else {
         return Ok(None);
     };
-    let real: f64 = super::evalf::parts(&value).0.to_f64().value();
-    if !real.is_finite() {
+    let real: super::evalf::Real = super::evalf::parts(&value).0;
+    if !real.repr().is_finite() {
         return Ok(None);
     }
-    let nearest: Basic = Basic::integer(Int::from(real.round() as i64));
-    if proved_zero(&super::add::add(&[r, mul(&[Basic::negative_one(), nearest])?])?) {
+    let nearest: Basic = Basic::integer(real.round().to_int().value());
+    if proved_zero(&super::add::add(&[form, mul(&[Basic::negative_one(), nearest])?])?) {
         return Ok(Some(Basic::zero()));
     }
     Ok(None)

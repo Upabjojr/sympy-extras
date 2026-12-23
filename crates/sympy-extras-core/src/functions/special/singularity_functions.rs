@@ -74,7 +74,7 @@ pub fn singularity_function(x: &Basic, a: &Basic, n: &Basic) -> PolyResult<Basic
             return Ok(Basic::oo());
         }
     }
-    Ok(node(args))
+    crate::core::float::evaluated_floats(node(args))
 }
 
 /// The derivative in the argument `argindex` (from 1, `fdiff`).

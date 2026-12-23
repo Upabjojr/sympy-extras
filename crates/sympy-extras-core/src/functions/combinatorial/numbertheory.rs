@@ -13,6 +13,7 @@ use crate::core::add::{add, sub};
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_base_exp, is_false, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::logic::truth;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
@@ -20,7 +21,6 @@ use crate::core::power::pow;
 use crate::core::relational::lt;
 use crate::error::{not_ported, value_error, PolyError, PolyResult};
 use crate::ntheory::factor_::factorint;
-use crate::ntheory::generate::primerange;
 use crate::ntheory::primetest::{jacobi_symbol, powmod};
 use crate::numbers::{denom, numer, Int, Rat};
 
@@ -61,11 +61,7 @@ fn factors(n: &Int) -> BTreeMap<Int, u64> {
 }
 
 fn int_pow(base: &Int, e: u64) -> Int {
-    let mut r: Int = Int::ONE;
-    for _ in 0..e {
-        r *= base;
-    }
-    r
+    base.pow(e as usize)
 }
 
 fn gcd(a: &Int, b: &Int) -> Int {
@@ -159,9 +155,10 @@ fn divisor_sigma_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     if let Some(order) = as_int(&k) {
         let order: u64 = u64::try_from(&order).map_err(|_| not_ported("a huge divisor order"))?;
-        if order > 10_000 {
-            return Err(not_ported("a huge divisor order"));
-        }
+        super::exact::check_result(
+            2.0 * order as f64 * crate::numbers::bits(&value) as f64,
+            "a huge divisor order",
+        )?;
         let mut product: Int = Int::ONE;
         for (p, e) in &fs {
             product *= (int_pow(p, order * (e + 1)) - Int::ONE) / (int_pow(p, order) - Int::ONE);
@@ -281,16 +278,13 @@ fn primepi_eval(n: &Basic) -> PolyResult<Basic> {
     if truth(&lt(n, &int(2))?) == Some(true) {
         return Ok(Basic::zero());
     }
-    let Some(v) = n.as_rational() else {
+    let Some(v) = n.exact_value() else {
         return Ok(node(Function::PrimePi, vec![n.clone()]));
     };
     // int(): the quotient truncated toward zero
     let bound: Int = numer(v) / denom(v);
-    if bound > Int::from(10_000_000) {
-        return Err(not_ported("primepi of a huge bound"));
-    }
-    let count: usize = primerange(&Int::from(2), &(bound + Int::ONE)).count();
-    Ok(int(count as i64))
+    let bound: u64 = u64::try_from(&bound).map_err(|_| not_ported("primepi of a huge bound"))?;
+    Ok(int(super::exact::primepi(bound)? as i64))
 }
 
 fn legendre(a: &Int, p: &Int) -> i64 {
@@ -404,12 +398,14 @@ fn kronecker_eval(a: &Basic, n: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::KroneckerSymbol, vec![a.clone(), n.clone()]))
 }
 
-fn small(n: &Basic) -> PolyResult<Option<i64>> {
+/// The index as an integer, refused above the largest one of a table which
+/// fits in the memory.
+fn small(n: &Basic, largest: i64) -> PolyResult<Option<i64>> {
     match as_int(n) {
         None => Ok(None),
         Some(v) => {
             let k: i64 = i64::try_from(&v).map_err(|_| not_ported("a huge index"))?;
-            if k.abs() > 20_000 {
+            if k.saturating_abs() > largest {
                 return Err(not_ported("a huge index"));
             }
             Ok(Some(k))
@@ -422,7 +418,7 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     if matches!(n.head(), Head::Infinity) {
         return Ok(Basic::oo());
     }
-    let Some(k) = small(n)? else {
+    let Some(k) = small(n, if args.len() == 1 { 1_000_000 } else { 20_000 })? else {
         return Ok(node(Function::Tribonacci, args.to_vec()));
     };
     if k < 0 {
@@ -432,7 +428,10 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     if args.len() == 1 {
         let (mut a, mut b, mut c) = (Int::ZERO, Int::ONE, Int::ONE);
-        for _ in 0..k {
+        for i in 0..k {
+            if i % 1024 == 0 {
+                crate::timeout::check_infallible();
+            }
             let next: Int = &a + &b + &c;
             a = b;
             b = c;
@@ -457,9 +456,12 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
             new[i] += c;
         }
         polys.push(new);
+        // (the last three are enough)
+        polys.remove(0);
+        crate::timeout::check_infallible();
     }
     let mut terms: Vec<Basic> = Vec::new();
-    for (i, c) in polys[k as usize].iter().enumerate() {
+    for (i, c) in polys[(k as usize).min(2)].iter().enumerate() {
         if *c != Int::ZERO {
             terms.push(mul(&[Basic::integer(c.clone()), pow(x, &int(i as i64))?])?);
         }
@@ -468,20 +470,22 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
 }
 
 fn motzkin_number(n: i64) -> Int {
-    let mut values: Vec<Int> = vec![Int::ONE, Int::ONE];
+    let (mut previous, mut current): (Int, Int) = (Int::ONE, Int::ONE);
     for k in 2..=n {
-        let k_u: usize = k as usize;
-        let next: Int =
-            (Int::from(2 * k + 1) * &values[k_u - 1] + Int::from(3 * k - 3) * &values[k_u - 2]) / Int::from(k + 2);
-        values.push(next);
+        if k % 1024 == 0 {
+            crate::timeout::check_infallible();
+        }
+        let next: Int = (Int::from(2 * k + 1) * &current + Int::from(3 * k - 3) * &previous) / Int::from(k + 2);
+        previous = current;
+        current = next;
     }
-    values[n as usize].clone()
+    current
 }
 
 /// The Motzkin number `M_n`, `1, 1, 2, 4, 9, 21, ...` (SymPy's `motzkin(n)` is
 /// the number of `n - 1`).
 fn motzkin_eval(n: &Basic) -> PolyResult<Basic> {
-    let k: Option<i64> = small(n)?;
+    let k: Option<i64> = small(n, 1_000_000)?;
     match k {
         Some(k) if k >= 0 => Ok(Basic::integer(motzkin_number(k))),
         _ => Err(value_error(
@@ -500,7 +504,7 @@ fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     if is_true(n, Predicate::zero) {
         return Ok(Basic::one());
     }
-    let k: Option<i64> = small(n)?;
+    let k: Option<i64> = small(n, i64::MAX - 8)?;
     if k == Some(-1) {
         return mul(&[
             Basic::negative_one(),
@@ -517,8 +521,8 @@ fn andre_eval(n: &Basic) -> PolyResult<Basic> {
         }
         if k % 2 != 0 {
             let m: i64 = -k - 1;
-            let two_m: Rat = rat_pow(&Rat::from(Int::from(2)), m);
-            let four_m: Rat = rat_pow(&Rat::from(Int::from(4)), m);
+            super::exact::check_result(4.0 * m.unsigned_abs() as f64, "a huge index")?;
+            let (two_m, four_m): (Rat, Rat) = (two_power(m), two_power(2 * m));
             let ratio: Rat = (Rat::ONE - two_m) / four_m;
             let number: Basic = if denom(&ratio) == Int::ONE {
                 Basic::integer(numer(&ratio))
@@ -535,15 +539,13 @@ fn andre_eval(n: &Basic) -> PolyResult<Basic> {
     Ok(node(Function::Andre, vec![n.clone()]))
 }
 
-fn rat_pow(base: &Rat, e: i64) -> Rat {
-    let mut r: Rat = Rat::ONE;
-    for _ in 0..e.unsigned_abs() {
-        r *= base;
-    }
+/// `2**e`.
+fn two_power(e: i64) -> Rat {
+    let power: Rat = Rat::from(Int::ONE << e.unsigned_abs() as usize);
     if e < 0 {
-        Rat::ONE / r
+        Rat::ONE / power
     } else {
-        r
+        power
     }
 }
 
@@ -573,6 +575,11 @@ pub fn number_theoretic(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(number_theoretic_rules(f, args)?)
+}
+
+/// The rules of [`number_theoretic`] (`eval`).
+fn number_theoretic_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Totient | Function::ReducedTotient => totient_eval(f, &args[0]),
         Function::DivisorSigma => divisor_sigma_eval(args),

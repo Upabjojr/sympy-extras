@@ -19,6 +19,7 @@ use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, complex_sqrt, parts, real_int, real_rat, Complex, Real};
 use crate::core::expr::is_true;
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -64,6 +65,11 @@ pub fn spherical_harmonic(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(spherical_harmonic_rules(f, args)?)
+}
+
+/// The rules of [`spherical_harmonic`] (`eval`).
+fn spherical_harmonic_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     let (n, m, theta, phi) = (&args[0], &args[1], &args[2], &args[3]);
     let i: Basic = Basic::imaginary_unit();
     match f {
@@ -198,8 +204,9 @@ pub fn spherical_value(f: Function, values: &[Complex], prec: usize) -> Option<C
     if f != Function::Ynm {
         return None;
     }
-    let mut l: i64 = integer_of(&values[0])?;
-    let m: i64 = integer_of(&values[1])?;
+    let (Some(mut l), Some(m)) = (integer_of(&values[0]), integer_of(&values[1])) else {
+        return super::orthogonal_numeric::spherharm_value(&values[0], &values[1], &values[2], &values[3], prec);
+    };
     let (theta, phi) = (&values[2], &values[3]);
     if l < 0 {
         l = -(l + 1);

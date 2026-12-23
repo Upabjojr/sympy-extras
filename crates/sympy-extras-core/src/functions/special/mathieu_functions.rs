@@ -13,6 +13,7 @@ use crate::core::add::sub;
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is_true;
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -41,6 +42,11 @@ pub fn mathieu(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(mathieu_rules(f, args)?)
+}
+
+/// The rules of [`mathieu`] (`eval`).
+fn mathieu_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     let (a, q, z) = (&args[0], &args[1], &args[2]);
     if q.is_number_class() && is_true(q, Predicate::zero) {
         let root: Basic = pow(a, &Basic::half())?;

@@ -11,27 +11,22 @@ use crate::numbers::{bits, denom, numer, rat, Int, Rat};
 
 thread_local! {
     /// `B_0, B_1, B_2, ...`, computed as far as needed.
-    static BERNOULLI: RefCell<Vec<Rat>> = RefCell::new(vec![Rat::ONE]);
+    static BERNOULLI: RefCell<Vec<Rat>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The Bernoulli number `B_m` (`B_1 = -1/2`).
+/// The Bernoulli number `B_m` (`B_1 = -1/2`), from a table which is doubled
+/// when it is too short.
 pub(crate) fn bernoulli(m: usize) -> Rat {
-    BERNOULLI.with(|cell| {
-        let mut b = cell.borrow_mut();
-        while b.len() <= m {
-            let n: usize = b.len();
-            // B_n = -1/(n + 1) * sum_{j < n} C(n + 1, j) B_j
-            let mut total: Rat = Rat::ZERO;
-            let mut c: Int = Int::ONE;
-            for (j, bj) in b.iter().enumerate() {
-                total += Rat::from(c.clone()) * bj;
-                c = c * Int::from(n + 1 - j) / Int::from(j + 1);
-            }
-            let value: Rat = -total / Rat::from(Int::from(n + 1));
-            b.push(value);
-        }
-        b[m].clone()
-    })
+    if m > 1 && m % 2 == 1 {
+        return Rat::ZERO;
+    }
+    if let Some(found) = BERNOULLI.with(|cell| cell.borrow().get(m).cloned()) {
+        return found;
+    }
+    let table: Vec<Rat> = crate::functions::combinatorial::exact::bernoulli_table((2 * m).max(64));
+    let found: Rat = table[m].clone();
+    BERNOULLI.with(|cell| *cell.borrow_mut() = table);
+    found
 }
 
 fn log2_abs(r: &Rat) -> f64 {

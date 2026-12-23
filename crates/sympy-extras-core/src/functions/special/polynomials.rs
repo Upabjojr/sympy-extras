@@ -14,8 +14,8 @@
 //! `assoc_legendre`; at `x = 0` a `hyper`), `chebyshevt_root`, `chebyshevu_root` and
 //! `jacobi_normalized`.
 //!
-//! Not ported: the values of a node (a non-integer order: mpmath's
-//! hypergeometric continuations).
+//! The values of a node (a non-integer order) are in
+//! [`super::orthogonal_numeric`].
 
 // PORTED FROM SYMPY: sympy/functions/special/polynomials.py (legendre, chebyshevt,
 // chebyshevu, hermite, laguerre, assoc_laguerre, jacobi, gegenbauer, assoc_legendre,
@@ -28,6 +28,7 @@ use crate::core::add::{add, sub};
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::function::{expand_with, Hints};
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
@@ -159,7 +160,7 @@ fn integer(n: &Basic) -> PolyResult<Option<i64>> {
         Some(v) if n.is_number_node() && denom(v) == Int::ONE => {
             let order: i64 = i64::try_from(&numer(v))
                 .ok()
-                .filter(|o| o.abs() <= 5000)
+                .filter(|o| o.abs() <= 20_000)
                 .ok_or_else(|| not_ported("a huge order"))?;
             Ok(Some(order))
         }
@@ -233,6 +234,11 @@ pub fn orthogonal(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(orthogonal_rules(f, args)?)
+}
+
+/// The rules of [`orthogonal`] (`eval`).
+fn orthogonal_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     Ok(eval(f, args)?.unwrap_or_else(|| node(f, args.to_vec())))
 }
 
@@ -1041,203 +1047,6 @@ pub fn jacobi_normalized(n: &Basic, a: &Basic, b: &Basic, x: &Basic) -> PolyResu
         &mul(&[factorial(n)?, gamma(&add(&[n.clone(), a.clone(), b.clone(), one])?)?])?,
     )?;
     div(&jacobi(n, a, b, x)?, &pow(&factor, &Basic::half())?)
-}
-
-// ---------------------------------------------------------------------
-// numerical values (mpmath's hypergeometric definitions)
-
-/// The value of an orthogonal polynomial at the values of its arguments
-/// (a non-integer order: an integer one is a polynomial already), by
-/// mpmath's definitions through `hyp2f1` and `hyp1f1`: `chebyt`, `chebyu`,
-/// `legendre`, `gegenbauer`, `jacobi`, `laguerre`; `None` for the others
-/// and where the series of `hyper_value` is not ported.
-pub fn orthogonal_value(
-    f: Function,
-    values: &[crate::core::evalf::Complex],
-    prec: usize,
-) -> Option<crate::core::evalf::Complex> {
-    use crate::core::evalf::{complex_real, real_int, real_rat, Complex};
-    use crate::functions::special::gamma_numeric::gamma;
-    use crate::functions::special::hyper::hyper_value;
-    let wp: usize = prec + 20;
-    let c = |p: i64, q: i64| -> Complex { complex_real(real_rat(&crate::numbers::rat(p, q), wp), wp) };
-    let one: Complex = complex_real(real_int(&Int::ONE, wp), wp);
-    let half_one_minus = |x: &Complex| -> Complex { &(&one - x) / &c(2, 1) };
-    // binomial(m + k, k) for numbers: gamma(m + k + 1)/(gamma(k + 1)*gamma(m + 1))
-    let binomial = |top: &Complex, k: &Complex| -> Option<Complex> {
-        let a: Complex = gamma(&(top + &one), wp)?;
-        let b: Complex = gamma(&(k + &one), wp)?;
-        let d: Complex = gamma(&(&(top - k) + &one), wp)?;
-        let den: Complex = &b * &d;
-        if den.is_zero() {
-            return None;
-        }
-        Some(&a / &den)
-    };
-    let n: &Complex = &values[0];
-    let mn: Complex = -n;
-    match f {
-        Function::ChebyshevT => hyper_value(&[mn, n.clone()], &[c(1, 2)], &half_one_minus(&values[1]), prec),
-        Function::ChebyshevU => {
-            let h: Complex = hyper_value(&[mn, n + &c(2, 1)], &[c(3, 2)], &half_one_minus(&values[1]), prec)?;
-            Some(&(n + &one) * &h)
-        }
-        Function::Legendre => hyper_value(
-            &[mn, n + &one],
-            std::slice::from_ref(&one),
-            &half_one_minus(&values[1]),
-            prec,
-        ),
-        Function::Gegenbauer => {
-            let a: &Complex = &values[1];
-            let (nr, ni) = crate::core::evalf::parts(n);
-            let degree: f64 = nr.to_f64().value();
-            if ni == crate::core::evalf::Real::ZERO && degree == degree.trunc() && (0.0..=10000.0).contains(&degree) {
-                // a polynomial, by its recurrence k*C(k) = 2*x*(k + a -
-                // 1)*C(k - 1) - (k + 2*a - 2)*C(k - 2): mpmath's product of a
-                // binomial coefficient and a 2F1 is 0 for every degree where
-                // 2*a is a nonpositive integer
-                let x: &Complex = &values[2];
-                let k_of = |k: i64| c(k, 1);
-                let (mut before, mut value): (Complex, Complex) = (c(0, 1), c(1, 1));
-                for k in 1..=(degree as i64) {
-                    let kk: Complex = k_of(k);
-                    let first: Complex = &(&(&k_of(2) * x) * &(&(&kk + a) - &k_of(1))) * &value;
-                    let second: Complex = &(&(&kk + &(a + a)) - &k_of(2)) * &before;
-                    let next: Complex = &(&first - &second) / &kk;
-                    before = value;
-                    value = next;
-                }
-                return Some(value);
-            }
-            let two_a: Complex = a + a;
-            let b: Complex = binomial(&(&(n + &two_a) - &one), n)?;
-            let h: Complex = hyper_value(&[mn, n + &two_a], &[a + &c(1, 2)], &half_one_minus(&values[2]), prec)?;
-            Some(&b * &h)
-        }
-        Function::Jacobi => {
-            let (a, b, x) = (&values[1], &values[2], &values[3]);
-            let value: Option<Complex> = binomial(&(n + a), n).and_then(|k| {
-                let h: Complex = hyper_value(&[mn, &(&(n + a) + b) + &one], &[a + &one], &half_one_minus(x), prec)?;
-                Some(&k * &h)
-            });
-            // the quotients of gamma functions at their poles: no value for the polynomial jacobi(7, -7, -12, -7) =
-            // 5406720, which its sum gives, as the evaluated function does
-            value.or_else(|| jacobi_sum_value(values, prec))
-        }
-        Function::Hermite => hermite_value(n, &values[1], prec),
-        Function::HermiteProb => {
-            // hermite_prob(n, x) = 2**(-n/2)*hermite(n, x/sqrt(2))
-            let root_two: Complex = crate::core::evalf::complex_sqrt(&c(2, 1), wp);
-            let h: Complex = hermite_value(n, &(&values[1] / &root_two), prec)?;
-            let scale: Complex = (&(&mn / &c(2, 1)) * &c(2, 1).ln()).exp();
-            Some(&scale * &h)
-        }
-        Function::Laguerre => {
-            let x: &Complex = &values[1];
-            let (nr, ni) = crate::core::evalf::parts(n);
-            let zero: crate::core::evalf::Real = crate::core::evalf::Real::ZERO;
-            if ni == zero && nr < zero && nr.clone() == nr.floor() {
-                // Kummer's relation, as in the evaluation (a pole of gamma over another)
-                let order: Complex = &mn - &one;
-                let value: Complex = hyper_value(&[-&order], std::slice::from_ref(&one), &-x, prec)?;
-                return Some(&x.exp() * &value);
-            }
-            hyper_value(&[mn], std::slice::from_ref(&one), x, prec)
-        }
-        Function::AssocLaguerre if values[1].is_zero() => {
-            orthogonal_value(Function::Laguerre, &[n.clone(), values[2].clone()], prec)
-        }
-        Function::AssocLaguerre => {
-            let (a, z) = (&values[1], &values[2]);
-            let k: Complex = binomial(&(n + a), n)?;
-            let h: Complex = hyper_value(&[mn], &[a + &one], z, prec)?;
-            Some(&k * &h)
-        }
-        _ => None,
-    }
-}
-
-/// The value of a Jacobi polynomial by the sum of `binomial(n + a, n -
-/// k)*binomial(n + b, k)*((x - 1)/2)**k*((x + 1)/2)**(n - k)`, `None` for a
-/// degree which is not a nonnegative integer.
-fn jacobi_sum_value(values: &[crate::core::evalf::Complex], prec: usize) -> Option<crate::core::evalf::Complex> {
-    use crate::core::evalf::{complex_real, parts, real_int, Complex, Real};
-    let (re, im) = parts(&values[0]);
-    if im != Real::ZERO || re < Real::ZERO || re.clone() != re.floor() {
-        return None;
-    }
-    let degree: i64 = re.to_int().value().try_into().ok()?;
-    let wp: usize = prec + 2 * usize::try_from(degree).ok()? + 40;
-    let c = |k: i64| -> Complex { complex_real(real_int(&Int::from(k), wp), wp) };
-    // the binomial coefficients binomial(top, k), k = 0, ..., degree
-    let binomials = |top: &Complex| -> Vec<Complex> {
-        let mut row: Vec<Complex> = vec![c(1)];
-        for k in 1..=degree {
-            let factor: Complex = &(top - &c(k - 1)) / &c(k);
-            let next: Complex = &row[(k - 1) as usize] * &factor;
-            row.push(next);
-        }
-        row
-    };
-    let powers = |base: &Complex| -> Vec<Complex> {
-        let mut row: Vec<Complex> = vec![c(1)];
-        for k in 1..=degree {
-            let next: Complex = &row[(k - 1) as usize] * base;
-            row.push(next);
-        }
-        row
-    };
-    let first: Vec<Complex> = binomials(&(&c(degree) + &values[1]));
-    let second: Vec<Complex> = binomials(&(&c(degree) + &values[2]));
-    let below: Vec<Complex> = powers(&(&(&values[3] - &c(1)) / &c(2)));
-    let above: Vec<Complex> = powers(&(&(&values[3] + &c(1)) / &c(2)));
-    let mut total: Complex = c(0);
-    for k in 0..=(degree as usize) {
-        let rest: usize = degree as usize - k;
-        total = &total + &(&(&first[rest] * &second[k]) * &(&below[k] * &above[rest]));
-    }
-    Some(total)
-}
-
-/// The value of Hermite's function `hermite(n, z)` of any degree (mpmath's
-/// `hermite`), by its two Kummer functions (DLMF 12.7.2, 12.4.1 through
-/// `H_n(z) = 2**(n/2)*U(-n - 1/2, sqrt(2)*z)`): `2**n*sqrt(pi)*(M(-n/2, 1/2,
-/// z**2)/gamma((1 - n)/2) - 2*z*M((1 - n)/2, 3/2, z**2)/gamma(-n/2))`;
-/// one of the terms is 0 for an integer degree (a polynomial); `None` where
-/// the series is not ported.
-fn hermite_value(
-    n: &crate::core::evalf::Complex,
-    z: &crate::core::evalf::Complex,
-    prec: usize,
-) -> Option<crate::core::evalf::Complex> {
-    use crate::core::evalf::{complex_real, real_rat, Complex, Real};
-    use crate::functions::special::gamma_numeric::gamma;
-    use crate::functions::special::hyper::hyper_value;
-    let wp: usize = prec + 20;
-    let c = |p: i64, q: i64| -> Complex { complex_real(real_rat(&crate::numbers::rat(p, q), wp), wp) };
-    let square: Complex = z * z;
-    let half_n: Complex = n / &c(2, 1);
-    let first_top: Complex = -&half_n;
-    let second_top: Complex = &c(1, 2) - &half_n;
-    let first: Complex = hyper_value(std::slice::from_ref(&first_top), &[c(1, 2)], &square, prec)?;
-    let second: Complex = hyper_value(std::slice::from_ref(&second_top), &[c(3, 2)], &square, prec)?;
-    // 1/gamma, 0 at the poles of gamma (one of the two terms, for an integer degree)
-    let over_gamma = |value: &Complex, top: &Complex| -> Option<Complex> {
-        match gamma(top, wp) {
-            Some(g) if g.is_zero() => None,
-            Some(g) => Some(value / &g),
-            None => {
-                let (re, im) = crate::core::evalf::parts(top);
-                let pole: bool = im == Real::ZERO && re <= Real::ZERO && re.clone() == re.floor();
-                pole.then(|| c(0, 1))
-            }
-        }
-    };
-    let bracket: Complex = &over_gamma(&first, &second_top)? - &(&(&c(2, 1) * z) * &over_gamma(&second, &first_top)?);
-    let root_pi: Complex = crate::core::evalf::complex_sqrt(&complex_real(Real::pi(wp), wp), wp);
-    let power: Complex = (n * &c(2, 1).ln()).exp();
-    Some(&(&power * &root_pi) * &bracket)
 }
 
 /// Whether `e` is one of the errors which the expansions of this module

@@ -5,9 +5,7 @@
 //! evaluates: the bound variable written as the dummy kept for its name
 //! ([`bound_variable`]), a root with rational coefficients as a rational,
 //! in radicals when `radical_form` allows, or as the canonical node of its
-//! minimal polynomial ([`real_root`]). The numerical value of a root with
-//! irrational numerical coefficients (mpmath's `polyroots` in the Python)
-//! is not ported (`None`).
+//! minimal polynomial ([`real_root`]).
 
 #![allow(clippy::mutable_key_type)]
 
@@ -301,13 +299,66 @@ pub fn algebraic_value(a: &Arc<crate::polys::numberfields::qqbar::Algebraic>, pr
 }
 
 /// The numerical value of a node without free symbols (`_numeric_node`):
-/// that of its real algebraic number; `None` for irrational coefficients.
+/// that of its real algebraic number, or from the numerical roots for
+/// irrational coefficients.
 pub fn indexed_root_value(e: &Basic, prec: usize) -> Option<Complex> {
     if !e.free_symbols().is_empty() {
         return None;
     }
-    let a: Real = algebraic_of(e).ok()??;
-    algebraic_value(&a, prec)
+    if let Some(a) = algebraic_of(e).ok()? {
+        return algebraic_value(&a, prec);
+    }
+    let (f, t, k) = parts(e);
+    numerical_value(f, t, k, prec)
+}
+
+/// The coefficients of `f` as a polynomial in `t`, the leading one first;
+/// `None` when `f` is not a polynomial in `t` (`_coefficients`).
+fn coefficients(f: &Basic, t: &Basic) -> Option<Vec<Basic>> {
+    Poly::new(f, std::slice::from_ref(t)).ok()?.all_coeffs().ok()
+}
+
+/// The `index`-th distinct real root of a polynomial with numerical
+/// coefficients which are not all rational, from its numerical roots. A
+/// multiple root (which is what the polynomial has over a section of its
+/// discriminant) is found with half of the working digits, slowly: twice
+/// the digits asked for, and as many steps as it takes (`_numerical_value`).
+fn numerical_value(f: &Basic, t: &Basic, index: usize, prec: usize) -> Option<Complex> {
+    use crate::core::evalf::{numeric_value, Real as Float};
+    use crate::polys::regularchains::solutions::{polyroots, rat_real, C};
+    let coefficients: Vec<Basic> = coefficients(f, t)?;
+    if coefficients.len() < 2 {
+        return None;
+    }
+    let digits: usize = crate::core::float::prec_to_dps(prec as u32).max(15) as usize;
+    let working: usize = 2 * digits + 10;
+    let bits: usize = crate::numeric::dps_to_prec(working + 10);
+    let wp: usize = crate::numeric::dps_to_prec(working);
+    let values: Vec<C> = coefficients
+        .iter()
+        .map(|c| Some(C::from_complex(&numeric_value(c, bits)?, bits)))
+        .collect::<Option<_>>()?;
+    let found: Vec<C> = polyroots(&values, 5000, bits, wp).ok()??;
+    let tolerance: Float = rat_real(&rat_from_parts(Int::ONE, Int::from(10u8).pow(digits - 3)), wp);
+    let one: Float = rat_real(&Rat::ONE, wp);
+    let absolute = |r: &Float| if *r < Float::ZERO { -r.clone() } else { r.clone() };
+    let mut reals: Vec<Float> = found
+        .into_iter()
+        .filter(|z| absolute(&z.im) < &tolerance * (&one + absolute(&z.re)))
+        .map(|z| z.re)
+        .collect();
+    reals.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let mut distinct: Vec<Float> = Vec::new();
+    for value in reals {
+        let apart: bool = distinct.last().map_or(true, |last| {
+            absolute(&(&value - last)) > &tolerance * (&one + absolute(&value))
+        });
+        if apart {
+            distinct.push(value);
+        }
+    }
+    let result: Float = distinct.into_iter().nth(index)?;
+    Some(complex_real(result.with_precision(prec).value(), prec))
 }
 
 /// `str` of a node: the bound variable shown as the plain symbol of its

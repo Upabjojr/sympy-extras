@@ -24,6 +24,7 @@ use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, complex_sqrt, parts, real_int, Complex, Real};
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -148,6 +149,11 @@ pub fn elliptic(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(elliptic_rules(f, args)?)
+}
+
+/// The rules of [`elliptic`] (`eval`).
+fn elliptic_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if let Some(value) = eval(f, args)? {
         return Ok(value);
     }
@@ -670,18 +676,18 @@ fn rd(x: &Complex, y: &Complex, z: &Complex, wp: usize) -> Option<Complex> {
 }
 
 /// Carlson's `RJ(x, y, z, p)` (mpmath's `RJ_calc`): with `integration`
-/// mpmath's conditions are checked first, and `None` is returned where
-/// mpmath integrates around the singularities before the duplication (not
-/// ported: no quadrature here); without it the duplication algorithm alone
-/// (mpmath's `integration=0`, "may be wrong for some values"). `None` for
-/// an infinite value.
+/// mpmath's conditions are checked first, and where they fail the integral
+/// is taken around the singularities up to a point from which the
+/// duplication algorithm is right; without it the duplication algorithm
+/// alone (mpmath's `integration=0`, "may be wrong for some values"). `None`
+/// for an infinite value.
+// PORTED FROM MPMATH: mpmath/functions/elliptic.py:RJ_calc
 fn rj_calc(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize, integration: bool) -> Option<Complex> {
     if is_zero(p) || (is_zero(x) as u8 + is_zero(y) as u8 + is_zero(z) as u8) > 1 {
         return None;
     }
     if integration {
-        // Check conditions and fall back on integration for argument reduction if needed (mpmath's; the
-        // integration is not ported)
+        // Check conditions and fall back on integration for argument reduction if needed
         let re = |w: &Complex| parts(w).0;
         let im = |w: &Complex| parts(w).1;
         let conj = |w: &Complex| complex(parts(w).0, -parts(w).1);
@@ -701,7 +707,9 @@ fn rj_calc(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize, integr
             }
         }
         if !ok {
-            return None;
+            let (shift, start) = rj_initial_integral(x, y, z, p, wp)?;
+            let rest: Complex = rj_calc(&(x + &shift), &(y + &shift), &(z + &shift), &(p + &shift), wp, false)?;
+            return Some(&rest + &start);
         }
     }
     let quarter: Complex = &c_int(1, wp) / &c_int(4, wp);
@@ -781,6 +789,60 @@ fn rj_calc(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize, integr
     let root: Complex = complex_sqrt(&am, wp);
     let v1: Complex = &(&pow4 * &series) / &(&am * &root);
     Some(&v1 + &(&sum * &c_int(6, wp)))
+}
+
+/// The point `N` beyond the singularities of the integrand of `RJ`, off the
+/// real axis, and the integral from 0 to `N`: the path passes above them, or
+/// below when they are all in the lower half-plane.
+fn rj_initial_integral(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize) -> Option<(Complex, Complex)> {
+    let four: [&Complex; 4] = [x, y, z, p];
+    let positive = |t: &Complex| parts(t).0 > Real::ZERO;
+    let mut least: Real = parts(x).0;
+    for t in four {
+        let re: Real = parts(t).0;
+        if re < least {
+            least = re;
+        }
+    }
+    let one: Real = real_int(&Int::ONE, wp);
+    let reach: Real = (-least).ceil() + &one;
+    let margin: Real = if four.iter().all(|t| parts(t).1 >= Real::ZERO || positive(t)) {
+        one
+    } else if four.iter().all(|t| parts(t).1 < Real::ZERO || positive(t)) {
+        -one
+    } else {
+        // through the upper half-plane, but low enough that any parameter starting in the lower plane does not cross
+        // the branch cut
+        let mut margin: Real = one;
+        for t in four {
+            let im: Real = parts(t).1;
+            if im >= Real::ZERO || positive(t) {
+                continue;
+            }
+            let half: Real = -im / Real::from(2);
+            if half < margin {
+                margin = half;
+            }
+        }
+        margin
+    };
+    let end: Complex = complex(reach.with_precision(wp).value(), margin.with_precision(wp).value());
+    let work: usize = wp + 25;
+    let lifted: Vec<Complex> = four.iter().map(|t| raise(t, work)).collect();
+    let long_end: Complex = raise(&end, work);
+    let mut integrand = |u: &Real| -> Option<crate::integrals::quadrature::Value> {
+        let t: Complex = &long_end * &complex_real(u.clone().with_precision(work).value(), work);
+        let root = |v: &Complex| complex_sqrt(&(&t + v), work);
+        let below: Complex = &(&(&root(&lifted[0]) * &root(&lifted[1])) * &root(&lifted[2])) * &(&t + &lifted[3]);
+        if is_zero(&below) {
+            return None;
+        }
+        Some(parts(&(&long_end / &below)))
+    };
+    let points: [Real; 2] = [real_int(&Int::ZERO, work), real_int(&Int::ONE, work)];
+    let (re, im) = crate::integrals::quadrature::quadsubdiv(&mut integrand, &points, wp)?;
+    let value: Complex = &(&complex(re, im) * &c_int(3, wp)) / &c_int(2, wp);
+    Some((end, value))
 }
 
 /// The amplitude reduced into `|Re z| <= pi/2` (mpmath's `ellipf` and
@@ -915,8 +977,7 @@ fn without_noise(v: &Complex, noise: &Real, wp: usize) -> Complex {
 /// which tells a wrong branch from the right one; mpmath's integral at the
 /// working precision is the value only when they differ.
 ///
-/// mpmath's integral is not ported: `None` where Python takes it (`wp` is
-/// the working precision, mpmath's `ctx.prec`).
+/// `wp` is the working precision (mpmath's `ctx.prec`).
 fn carlson_rj(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize) -> Option<Complex> {
     let triple: [&Complex; 3] = [x, y, z];
     let reals: bool = triple
@@ -956,8 +1017,7 @@ fn carlson_rj(x: &Complex, y: &Complex, z: &Complex, p: &Complex, wp: usize) -> 
 /// mpmath's `ellippi(n, m)` (no amplitude) and `ellippi(n, phi, m)` with
 /// its own `elliprj`: `s*RF(c**2, 1 - m*s**2, 1) + n*s**3*RJ(c**2, 1 -
 /// m*s**2, 1, 1 - n*s**2)/3` at the amplitude reduced into `|Re phi| <=
-/// pi/2`, plus `2*d` complete integrals; `None` where it is infinite or
-/// mpmath integrates for `RJ` (not ported).
+/// pi/2`, plus `2*d` complete integrals; `None` where it is infinite.
 fn ellippi(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) -> Option<Complex> {
     let one: Complex = c_int(1, wp);
     let Some(phi) = phi else {
@@ -1017,8 +1077,7 @@ fn ellippi(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) -> Option
 /// a branch point it is the one of the real argument, not the one of the
 /// side which the noise chooses (an amplitude with `m*sin(phi)**2 = 1` left
 /// a branch point `1e-49` away from the path of mpmath's integral, which
-/// did not end). `None` for an infinite value and where mpmath's integral
-/// is taken (not ported).
+/// did not end). `None` for an infinite value.
 fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) -> Option<Complex> {
     let one: Complex = c_int(1, wp);
     // (every value here is finite: mpmath's isnormal is "not zero")
@@ -1064,8 +1123,7 @@ fn third_kind_value(n: &Complex, phi: Option<&Complex>, m: &Complex, wp: usize) 
     Some(&(&first + &second) + &period)
 }
 
-/// The value (`numeric`); `None` for an `elliptic_pi` whose `R_J` Python
-/// takes from mpmath's integral (not ported).
+/// The value (`numeric`).
 pub fn elliptic_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 40;
     let value: Complex = match (f, values.len()) {

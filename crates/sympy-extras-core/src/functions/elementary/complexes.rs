@@ -23,6 +23,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{
     as_base_exp, as_coefficient, as_numer_denom, is_comparable, is_false, is_rational_value, is_true, terms_of,
 };
+use crate::core::float::evaluated_floats;
 use crate::core::function::{expand_mul, expand_multinomial};
 use crate::core::mul::{mul, neg};
 use crate::core::parameters::evaluate;
@@ -65,11 +66,8 @@ fn apply(f: Function, x: &Basic, rule: fn(&Basic) -> PolyResult<Option<Basic>>) 
         if let Some(value) = rule(x)? {
             return Ok(value);
         }
-        if crate::core::float::should_evalf(x) {
-            return Err(crate::core::float::refuse_evalf(f.name()));
-        }
     }
-    Ok(node(f, x.clone()))
+    evaluated_floats(node(f, x.clone()))
 }
 
 /// The real part of `x`, evaluated.

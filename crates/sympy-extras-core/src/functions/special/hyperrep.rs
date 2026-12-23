@@ -23,6 +23,7 @@ use crate::core::add::{add, sub};
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is_true;
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -71,7 +72,7 @@ pub fn hyperrep(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         newargs.push(crate::core::function::unpolarify(a)?);
     }
     newargs.push(args[args.len() - 1].clone());
-    Ok(node(newargs))
+    evaluated_floats(node(newargs))
 }
 
 pub fn hyperrep_facts() -> FactList {

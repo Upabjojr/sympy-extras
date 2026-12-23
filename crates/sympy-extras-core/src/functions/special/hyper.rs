@@ -15,8 +15,7 @@
 //! for a moderate argument, `p = q + 1` for `|z| < 3/4`, a terminating
 //! series), `meijerg` by Slater's theorem (mpmath's `meijerg` and
 //! `hypercomb`: the parameters perturbed at poles); mpmath's continuations
-//! and `appellf1` values are not ported (no value). Not ported either: the series (`nseries`,
-//! `as_leading_term`), `hyperexpand`, and the `simplify` of the
+//! elsewhere. Not here: `hyperexpand`, and the `simplify` of the
 //! parameter differences (`sub` only: the differences of polynomial
 //! parameters are already canonical).
 
@@ -31,6 +30,7 @@ use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, parts, real_int, real_rat, Complex, Real};
 use crate::core::expr::is_true;
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::sorting::sort_key;
@@ -1006,28 +1006,28 @@ fn has_infinity(w: &Complex) -> bool {
     wr.repr().is_infinite() || wi.repr().is_infinite()
 }
 
-fn modulus(w: &Complex) -> f64 {
+pub(crate) fn modulus(w: &Complex) -> f64 {
     let (wr, wi) = parts(w);
     wr.to_f64().value().hypot(wi.to_f64().value())
 }
 
 /// The binary logarithm of the size of a term: not of [`modulus`], a float,
 /// which is zero below `2**(-1074)`.
-fn log2_size(w: &Complex) -> f64 {
+pub(crate) fn log2_size(w: &Complex) -> f64 {
     crate::integrals::quadrature::log2_size(&parts(w))
 }
 
-fn raise_to(z: &Complex, wp: usize) -> Complex {
+pub(crate) fn raise_to(z: &Complex, wp: usize) -> Complex {
     let (re, im) = parts(z);
     complex(re.with_precision(wp).value(), im.with_precision(wp).value())
 }
 
-fn c_int(n: i64, wp: usize) -> Complex {
+pub(crate) fn c_int(n: i64, wp: usize) -> Complex {
     crate::core::evalf::complex_real(real_int(&Int::from(n), wp), wp)
 }
 
 /// The nonpositive integer of a value, if it is one.
-fn nonpositive_integer(v: &Complex) -> Option<i64> {
+pub(crate) fn nonpositive_integer(v: &Complex) -> Option<i64> {
     let (re, im) = parts(v);
     if im == Real::ZERO && re <= Real::ZERO && re.clone() == re.floor() {
         return re.to_f64().value().round().to_string().parse::<i64>().ok();
@@ -1089,8 +1089,8 @@ fn series(
 }
 
 /// The value of `hyper(ap, bq, z)` at the values of its parameters and
-/// argument, by the defining series; `None` where it is not ported
-/// (mpmath's continuations) or undefined.
+/// argument, by the defining series or mpmath's continuations;
+/// `None` where it is undefined.
 pub fn hyper_value(ap: &[Complex], bq: &[Complex], z: &Complex, prec: usize) -> Option<Complex> {
     if bq.iter().any(|b| nonpositive_integer(b).is_some()) {
         return None; // poles (or mpmath's cancellations with a terminating ap)
@@ -1190,11 +1190,14 @@ pub fn hyper_value(ap: &[Complex], bq: &[Complex], z: &Complex, prec: usize) -> 
         }
         return hypq1fq_reciprocal(ap, bq, z, prec);
     }
+    if terms.is_none() && ap.len() == 2 && bq.is_empty() {
+        return hyp2f0(&ap[0], &ap[1], z, prec);
+    }
     if terms.is_none() {
         let fits: bool =
             // (p <= q: the series converges everywhere, and the loss of
             // precision to cancellation is measured below; mpmath's
-            // asymptotic expansions for a large argument, not ported, fall
+            // asymptotic expansions for a large argument fall
             // back to it when they do not converge)
             (ap.len() <= bq.len() && (one_f_one || size <= 1.0e4))
                 || (ap.len() == bq.len() + 1 && (size < 0.75 || (two_f_one && size <= 0.8)));
@@ -1267,12 +1270,61 @@ fn defining_series_value(
 }
 
 /// The integer of a value, if it is one.
-fn integer_value(v: &Complex) -> Option<i64> {
+pub(crate) fn integer_value(v: &Complex) -> Option<i64> {
     let (re, im) = parts(v);
     if im == Real::ZERO && re.clone() == re.floor() {
         return re.to_f64().value().round().to_string().parse::<i64>().ok();
     }
     None
+}
+
+/// `2F0(a, b;; z)`, the confluent function of the second kind: its
+/// asymptotic series when the terms get below the precision, else the two
+/// Kummer functions of `-1/z`.
+// PORTED FROM MPMATH: mpmath/functions/hypergeometric.py:_hyp2f0
+fn hyp2f0(a: &Complex, b: &Complex, z: &Complex, prec: usize) -> Option<Complex> {
+    if is_zero_value(z) {
+        return Some(c_int(1, prec));
+    }
+    let wp: usize = prec + 20;
+    let lift = |v: &Complex| raise_to(v, wp);
+    if let Some(value) = forced_series(&[lift(a), lift(b)], &[], &lift(z), wp, prec) {
+        return Some(raise_to(&value, prec));
+    }
+    let h = |p: &[Complex]| -> Vec<HyperTerm> {
+        // (a and the difference 1 + a - b are perturbed independently)
+        let (a, d) = (&p[0], &p[1]);
+        let wp: usize = parts(a).0.precision().max(prec);
+        let one: Complex = c_int(1, wp);
+        let b: Complex = &(&one + a) - d;
+        let i: Complex = complex(Real::ZERO.with_precision(wp).value(), real_int(&Int::ONE, wp));
+        let turn: Complex = &(&i * &pi_c(wp)) * &b;
+        let w: Complex = &(&turn.exp() - &(-&turn).exp()) / &(&i * &c_int(2, wp)); // sin(pi*b)
+        let rz: Complex = -&(&one / &raise_to(z, wp));
+        let two_less_b: Complex = &c_int(2, wp) - &b;
+        vec![
+            term(
+                vec![pi_c(wp), w.clone(), rz.clone()],
+                vec![one.clone(), -&one, a.clone()],
+                vec![],
+                vec![d.clone(), b.clone()],
+                vec![a.clone()],
+                vec![b.clone()],
+                rz.clone(),
+            ),
+            term(
+                vec![-&pi_c(wp), w, rz.clone()],
+                vec![one.clone(), -&one, d.clone()],
+                vec![],
+                vec![a.clone(), two_less_b.clone()],
+                vec![d.clone()],
+                vec![two_less_b],
+                rz,
+            ),
+        ]
+    };
+    let difference: Complex = &(&c_int(1, wp) + &lift(a)) - &lift(b);
+    hypercomb(&h, &[lift(a), difference], prec)
 }
 
 /// `2F1(a, b; c; z)` outside the disc `|z| <= 0.8` (mpmath's `_hyp2f1`):
@@ -1723,14 +1775,14 @@ pub fn hyper_node_value(e: &Basic, prec: usize) -> Option<Complex> {
 /// One term of a combination of hypergeometric functions,
 /// `prod w_i**c_i * prod gamma(alpha_j) / prod gamma(beta_k) * pFq(upper; lower; argument)`
 /// (the terms of mpmath's `hypercomb`).
-struct HyperTerm {
-    bases: Vec<Complex>,
-    exponents: Vec<Complex>,
-    gamma_numerator: Vec<Complex>,
-    gamma_denominator: Vec<Complex>,
-    upper: Vec<Complex>,
-    lower: Vec<Complex>,
-    argument: Complex,
+pub(crate) struct HyperTerm {
+    pub(crate) bases: Vec<Complex>,
+    pub(crate) exponents: Vec<Complex>,
+    pub(crate) gamma_numerator: Vec<Complex>,
+    pub(crate) gamma_denominator: Vec<Complex>,
+    pub(crate) upper: Vec<Complex>,
+    pub(crate) lower: Vec<Complex>,
+    pub(crate) argument: Complex,
 }
 
 /// `floor(log2|x|) + 1`, `-inf` at zero (mpmath's `mag`).
@@ -1747,14 +1799,14 @@ fn complex_magnitude(z: &Complex) -> f64 {
     magnitude(&re).max(magnitude(&im))
 }
 
-fn is_zero_value(z: &Complex) -> bool {
+pub(crate) fn is_zero_value(z: &Complex) -> bool {
     let (re, im) = parts(z);
     re == Real::ZERO && im == Real::ZERO
 }
 
 /// The nearest integer to `x` (halves away from zero) and the magnitude of
 /// the distance to it, `-inf` for an integer (mpmath's `nint_distance`).
-fn nint_distance(x: &Complex) -> (i64, f64) {
+pub(crate) fn nint_distance(x: &Complex) -> (i64, f64) {
     let (re, im) = parts(x);
     let imaginary: f64 = if im == Real::ZERO {
         f64::NEG_INFINITY
@@ -1834,7 +1886,7 @@ fn check_need_perturb(terms: &[HyperTerm], prec: usize) -> (bool, bool, usize, V
 
 /// `w**c` on the principal branch, `0**c = 0` for a positive real part;
 /// `None` for zero to a power of nonpositive real part (mpmath raises).
-fn complex_power(w: &Complex, c: &Complex, wp: usize) -> Option<Complex> {
+pub(crate) fn complex_power(w: &Complex, c: &Complex, wp: usize) -> Option<Complex> {
     if has_infinity(w) || has_infinity(c) {
         // an overflow saturated to an infinity, on which dashu panics
         return None;
@@ -1939,7 +1991,32 @@ fn term_value(term: &HyperTerm, wp: usize) -> Option<Complex> {
 /// mpmath's `hypercomb` (F. Johansson, BSD license), whose control flow
 /// this follows so that the values agree; `None` beyond its maximum
 /// precision, or where a hypergeometric term has no value here.
-fn hypercomb(function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>, params: &[Complex], prec: usize) -> Option<Complex> {
+pub(crate) fn hypercomb(
+    function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>,
+    params: &[Complex],
+    prec: usize,
+) -> Option<Complex> {
+    hypercomb_with(function, params, prec, None)
+}
+
+/// [`hypercomb`], or 0 when the terms cancel to the last digit: the value
+/// bounded between 0 and `2**-max(1000, 8*prec)` (`value_or_zero` of
+/// `sympy_extras/functions/_numeric_zeros.py`, mpmath's option `zeroprec`).
+pub(crate) fn hypercomb_or_zero(
+    function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>,
+    params: &[Complex],
+    prec: usize,
+) -> Option<Complex> {
+    hypercomb_with(function, params, prec, None)
+        .or_else(|| hypercomb_with(function, params, prec, Some((8 * prec).max(1000))))
+}
+
+fn hypercomb_with(
+    function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>,
+    params: &[Complex],
+    prec: usize,
+    zeroprec: Option<usize>,
+) -> Option<Complex> {
     let orig: usize = prec;
     let maxprec: usize = (1000.0 * (orig as f64).powf(0.25) + 4.0 * orig as f64) as usize;
     let mut wp: usize = orig;
@@ -1993,6 +2070,7 @@ fn hypercomb(function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>, params: &[Complex]
             .map(complex_magnitude)
             .fold(f64::NEG_INFINITY, f64::max);
         let cancellation: f64 = largest - complex_magnitude(&total);
+        let zero_ok: bool = zeroprec.is_some_and(|z| largest - (wp as f64) < -(z as f64));
         let precision_ok: bool = cancellation < (wp - orig) as f64;
         if (precision_ok && !perturb) || cancellation.is_nan() {
             return Some(raise_to(&total, prec));
@@ -2006,6 +2084,9 @@ fn hypercomb(function: &dyn Fn(&[Complex]) -> Vec<HyperTerm>, params: &[Complex]
                 Some(r) => {
                     if complex_magnitude(&(&total - r)) <= complex_magnitude(&total) - orig as f64 {
                         return Some(raise_to(&total, prec));
+                    }
+                    if zero_ok {
+                        return Some(c_int(0, prec));
                     }
                     hextra *= 2;
                     reference = Some(total);
@@ -2202,7 +2283,7 @@ pub fn appellf1(args: &[Basic]) -> PolyResult<Basic> {
     if *x == Basic::zero() && *y == Basic::zero() {
         return Ok(Basic::one());
     }
-    Ok(node(args.to_vec()))
+    evaluated_floats(node(args.to_vec()))
 }
 
 /// The derivative of `appellf1` in the argument `argindex` (from 1).
@@ -2353,7 +2434,7 @@ pub fn appellf1_value(v: &[Complex], prec: usize) -> Option<Complex> {
 //    argument (functions.wolfram.com), through hypercomb with the series
 //    of its terms forced
 
-fn c_rat(p: i64, q: i64, wp: usize) -> Complex {
+pub(crate) fn c_rat(p: i64, q: i64, wp: usize) -> Complex {
     complex_real(real_rat(&crate::numbers::rat(p, q), wp), wp)
 }
 
@@ -2375,15 +2456,15 @@ fn real_part(v: &Complex, wp: usize) -> Complex {
 }
 
 /// `exp(i x)`.
-fn expj(x: &Complex, wp: usize) -> Complex {
+pub(crate) fn expj(x: &Complex, wp: usize) -> Complex {
     (&complex(Real::ZERO.with_precision(wp).value(), real_int(&Int::ONE, wp)) * x).exp()
 }
 
-fn pi_c(wp: usize) -> Complex {
+pub(crate) fn pi_c(wp: usize) -> Complex {
     complex_real(Real::pi(wp), wp)
 }
 
-fn term(
+pub(crate) fn term(
     bases: Vec<Complex>,
     exponents: Vec<Complex>,
     gamma_numerator: Vec<Complex>,

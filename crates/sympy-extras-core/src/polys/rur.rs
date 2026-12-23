@@ -5,14 +5,12 @@
 //! the characteristic polynomial from the traces by Newton's identities,
 //! its squarefree part, and the coordinates as `g_v/g_1` from the Horner
 //! polynomials. The exact solutions are the roots in SymPy's order
-//! substituted in the coordinate polynomials. `coordinates` (it needs
-//! `radsimp`) and `numerical_solutions` (mpmath's root finding) are not
-//! ported.
+//! substituted in the coordinate polynomials.
 
 use crate::core::basic::Basic;
 use crate::core::symbol::Symbol;
 use crate::error::{arithmetic_error, PolyError, PolyResult};
-use crate::numbers::{Int, Rat};
+use crate::numbers::{abs, numer, Int, Rat};
 
 use super::domains::{Domain, FiniteField, RationalField, QQ};
 use super::hermite::{algebra, inertia, Algebra, Rows, System, Vector};
@@ -116,18 +114,58 @@ impl RationalUnivariateRepresentation {
         Ok(count)
     }
 
-    /// `coordinates` needs `radsimp` (not ported).
-    pub fn coordinates(&self, _root: &Basic) -> PolyResult<Vec<Basic>> {
-        Err(PolyError::NotImplemented(
-            "RationalUnivariateRepresentation.coordinates needs radsimp".to_string(),
-        ))
+    /// The coordinates of the zero at a root of `polynomial`: the rational
+    /// functions at the root, the denominators rationalised (`coordinates`).
+    pub fn coordinates(&self, root: &Basic) -> PolyResult<Vec<Basic>> {
+        use crate::core::{function::expand_default, mul::div};
+        let at_root = |p: &QPoly| -> PolyResult<Basic> { crate::core::subs::subs(&to_expr(p)?, &self.t, root) };
+        let d: Basic = at_root(&self.denominator)?;
+        self.numerators
+            .iter()
+            .map(|g| expand_default(&crate::simplify::radsimp::radsimp(&div(&at_root(g)?, &d)?, true, 4)?))
+            .collect()
     }
 
-    /// `numerical_solutions` needs mpmath's root finding (not ported).
-    pub fn numerical_solutions(&self, _digits: usize) -> PolyResult<Vec<Point>> {
-        Err(PolyError::NotImplemented(
-            "RationalUnivariateRepresentation.numerical_solutions".to_string(),
-        ))
+    /// The zeros numerically, to `digits` digits: the roots of `polynomial`
+    /// (real ones first) substituted in [`Self::polynomials`]
+    /// (`numerical_solutions`).
+    pub fn numerical_solutions(&self, digits: usize) -> PolyResult<Vec<Point>> {
+        use super::regularchains::solutions::{float_number, numerical_roots, rat_real, C};
+        if self.polynomial.degree() <= 0 {
+            return Ok(Vec::new());
+        }
+        let polys: Vec<QPoly> = self.polynomials()?;
+        // the coordinate polynomials have large coefficients: the roots are
+        // found with as many extra digits as the coefficients have
+        let height: usize = polys
+            .iter()
+            .flat_map(|g| g.rep.iter())
+            .map(|c| abs(&numer(c)).to_string().len())
+            .max()
+            .unwrap_or(1);
+        let working: usize = digits + height + self.polynomial.degree() as usize;
+        let prec: usize = crate::numeric::dps_to_prec(working);
+        let number = |c: &Rat| -> C {
+            let mut value: C = C::zero(prec);
+            value.re = rat_real(c, prec);
+            value
+        };
+        let coefficients: Vec<C> = self.polynomial.rep.iter().map(number).collect();
+        let roots: Vec<C> = numerical_roots(&coefficients, prec)?
+            .ok_or_else(|| PolyError::NotImplemented("the numerical roots did not converge".to_string()))?;
+        let mut result: Vec<Point> = Vec::new();
+        for root in &roots {
+            let mut point: Point = Vec::new();
+            for (s, g) in self.symbols.iter().zip(&polys) {
+                let mut value: C = C::zero(prec);
+                for c in &g.rep {
+                    value = value.mul(root).add(&number(c));
+                }
+                point.push((s.clone(), float_number(&value, digits)?));
+            }
+            result.push(point);
+        }
+        Ok(result)
     }
 }
 

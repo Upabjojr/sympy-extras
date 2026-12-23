@@ -17,6 +17,7 @@ use super::basic::{Basic, Head};
 use super::expr::{
     as_base_exp, as_coeff_mul, coeff, factors_of, is, is_false, is_rational_value, is_true, is_zero_number,
 };
+use super::mpf::Mpf;
 use super::mul::mul;
 use super::numbers::number_mul;
 use super::parameters::{divide_error, evaluate};
@@ -103,7 +104,7 @@ pub(crate) fn pow_node(base: Basic, exp: Basic) -> Basic {
     Basic::new(Head::Pow, vec![base, exp])
 }
 
-fn floor_rat(v: &Rat) -> Int {
+pub(super) fn floor_rat(v: &Rat) -> Int {
     div_floor(&numer(v), &denom(v))
 }
 
@@ -208,8 +209,8 @@ fn rational_pow(b: &Rat, e: &Rat) -> PolyResult<Basic> {
 }
 
 /// A power with a float base or exponent (`_float_pow`): an integer
-/// exponent which is not a float is exact; the other powers go through
-/// mpmath in Python, whose last bits are not reproduced.
+/// exponent which is not a float is exact; the other powers are mpmath's
+/// ([`super::mpf::power`]) at 10 bits more, rounded.
 fn float_pow(vb: &Rat, ve: &Rat, float_exponent: bool, prec: u32) -> PolyResult<Basic> {
     let exact_bits: Int = abs(&numer(ve)) * Int::from(bits(&numer(vb)) + bits(&denom(vb)));
     if ve.is_int() && !float_exponent && exact_bits <= Int::from(EXACT_FLOAT_POWER) {
@@ -217,7 +218,9 @@ fn float_pow(vb: &Rat, ve: &Rat, float_exponent: bool, prec: u32) -> PolyResult<
         // computed numerically below: 2.5**(10**12) exactly is 10**12
         // bits before the rounding)
         let n: Int = numer(ve);
-        let k: usize = usize::try_from(abs(&n)).map_err(|_| not_ported("a float to a huge integer power"))?;
+        // (0 and the powers of 1 have few bits whatever the exponent)
+        let k: usize = usize::try_from(abs(&n))
+            .map_err(|_| crate::error::overflow(format!("the exponent {} of a float is too large", n)))?;
         let power: Rat = rat_from_parts(numer(vb).pow(k), denom(vb).pow(k));
         return Ok(Basic::float(&if is_negative(&n) { recip(&power) } else { power }, prec));
     }
@@ -225,7 +228,7 @@ fn float_pow(vb: &Rat, ve: &Rat, float_exponent: bool, prec: u32) -> PolyResult<
     // its binary exponent, about e*log2(|b|), is above the size allowed
     let log2_base: f64 = log2_abs(vb);
     let exponent: f64 = ve.to_f64().value() * log2_base;
-    if exponent.is_finite() && exponent.abs() > (crate::error::MAX_EXACT_BITS + (1 << 20)) as f64 {
+    if exponent.abs() > (crate::error::MAX_EXACT_BITS + (1 << 20)) as f64 {
         return Err(crate::error::overflow(format!(
             "a floating point number with the binary exponent {} is an exact number of about {} bits, more than \
              the {} bits allowed",
@@ -234,7 +237,15 @@ fn float_pow(vb: &Rat, ve: &Rat, float_exponent: bool, prec: u32) -> PolyResult<
             crate::error::MAX_EXACT_BITS
         )));
     }
-    Err(not_ported("a power of floats (mpmath.power)"))
+    let work: usize = prec as usize + 10;
+    let base: Mpf = Mpf::quotient(vb, work);
+    let (real, imaginary) = super::mpf::power(&base, &Mpf::quotient(ve, work), work)?;
+    let real: Basic = Basic::float(&real.to_rat()?, prec);
+    if imaginary.is_zero() {
+        return Ok(real);
+    }
+    let imaginary: Basic = Basic::float(&imaginary.to_rat()?, prec);
+    add(&[real, mul(&[imaginary, Basic::imaginary_unit()])?])
 }
 
 /// Powers involving `oo`, `-oo` or `zoo` (`_infinite_pow`).

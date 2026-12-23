@@ -23,9 +23,14 @@
 //!
 //! `lerchphi` of an order which is not an integer is computed by the first
 //! terms and an asymptotic series ([`far_terms`]) or the expansion at 1
-//! ([`shifted_expansion`]); it has no value next to
-//! the cut far from 1 (`|log(z)| >= 5` with `4*|arg(z)| < log(|z|)`; mpmath
-//! integrates numerically there; not ported).
+//! ([`shifted_expansion`]), next to the cut far from 1 (`|log(z)| >= 5` with
+//! `4*|arg(z)| < log(|z|)`) by the integral of Abel and Plana, which is what
+//! mpmath computes everywhere ([`integrated_lerch`]).
+//!
+//! The values of mpmath 1.3.0 are wrong for a complex shift `a` where
+//! `arg(a) + arg(-log(z))` leaves `(-pi, pi]` (`lerchphi(-3, -41/4, -4*I)`
+//! is `489824.11 + 599987.82*I`, mpmath has `1938261.04 + 683399.42*I`): its
+//! incomplete gamma function is on the wrong sheet.
 
 use super::gamma_numeric::{bernoulli, gamma, hurwitz_zeta, polygamma, polylog_series};
 use crate::core::evalf::{complex, complex_real, parts, real_int, real_rat, Complex, Real};
@@ -126,6 +131,103 @@ fn c_pow(z: &Complex, w: &Complex, wp: usize) -> Complex {
 
 fn factorial(n: i64) -> Int {
     (2..=n).fold(Int::ONE, |product, k| product * Int::from(k))
+}
+
+/// `Phi(z, s, a)` with `log_z = log(z)` by the formula of Abel and Plana:
+/// the terms before a shift `A` with `re(A) >= 1`, then `1/(2*A**s) +
+/// int_0^oo z**t/(A + t)**s dt + 2*int_0^oo sin(s*atan(t/A) - t*log(z))/((A**2
+/// + t**2)**(s/2)*(exp(2*pi*t) - 1)) dt`, where the first integral is
+/// `(-log(z))**(s - 1)*z**(-A)*Gamma(1 - s, -A*log(z))`, the incomplete gamma
+/// function on the sheet of `arg(A) + arg(-log(z))`.
+// PORTED FROM MPMATH: mpmath/functions/zeta.py:lerchphi (without the sheet)
+fn integrated_lerch(z: &Complex, s: &Complex, a: &Complex, log_z: &Complex, prec: usize, wp: usize) -> Option<Sized> {
+    use crate::integrals::quadrature::{quad, Point, Value};
+    let (zero, one, two): (Complex, Complex, Complex) = (c_int(0, wp), c_int(1, wp), c_int(2, wp));
+    let minus_s: Complex = &zero - s;
+    let mut total: Complex = zero.clone();
+    let mut largest: f64 = f64::NEG_INFINITY;
+    let mut weight: Complex = one.clone();
+    let mut shifted: Complex = a.clone();
+    let count: f64 = (1.0 - to_f64(&parts(a).0)).ceil().max(0.0);
+    if count > LARGEST_INTEGER {
+        return None;
+    }
+    for _ in 0..(count as i64) {
+        let term: Complex = &weight * &c_pow(&shifted, &minus_s, wp);
+        largest = largest.max(log2_size(&term));
+        total = &total + &term;
+        weight = &weight * z;
+        shifted = &shifted + &one;
+    }
+    let a: Complex = shifted;
+    let mut pieces: Vec<Complex> = vec![&c_pow(&a, &minus_s, wp) / &two];
+    // the incomplete gamma function on its sheet
+    let minus_g: Complex = &zero - log_z;
+    let argument: Complex = &a * &minus_g;
+    let order: Complex = &one - s;
+    let turn = |v: &Complex| -> f64 { to_f64(&parts(&ln(v, 64)).1) };
+    let sheet: f64 = ((turn(&a) + turn(&minus_g) - turn(&argument)) / (2.0 * std::f64::consts::PI)).round();
+    let mut tail: Complex = super::gamma_numeric::upper_gamma(&order, &argument, wp)?;
+    if sheet != 0.0 {
+        // Gamma(c, x*exp(2*pi*I*n)) = exp(2*pi*I*n*c)*Gamma(c, x) + (1 - exp(2*pi*I*n*c))*Gamma(c)
+        let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+        let angle: Complex = &(&i * &complex_real(Real::pi(wp), wp)) * &c_int(2 * sheet as i64, wp);
+        let factor: Complex = (&angle * &order).exp();
+        tail = &(&factor * &tail) + &(&(&one - &factor) * &gamma(&order, wp)?);
+    }
+    let scale: Complex = &(&(s - &one) * &ln(&minus_g, wp)) - &(&a * log_z);
+    pieces.push(&tail * &scale.exp());
+    // the integral
+    let work: usize = wp + 25;
+    let (long_a, long_s, long_g) = (raise_to(&a, work), raise_to(s, work), raise_to(log_z, work));
+    let half_s: Complex = &long_s / &c_int(2, work);
+    let i: Complex = complex(real_int(&Int::ZERO, work), real_int(&Int::ONE, work));
+    let two_pi: Real = Real::pi(work) * Real::from(2);
+    let far: f64 = (work as f64 + 200.0) / 2.0;
+    let mut integrand = |t: &Real| -> Option<Value> {
+        let none = || -> Value { (real_int(&Int::ZERO, work), real_int(&Int::ZERO, work)) };
+        if to_f64(t) > far {
+            return Some(none()); // below exp(-(2*pi - |arg(z)|)*t)
+        }
+        let time: Complex = complex_real(t.clone().with_precision(work).value(), work);
+        let (above, below): (Complex, Complex) = (&long_a + &(&i * &time), &long_a - &(&i * &time));
+        let (up, down): (Complex, Complex) = (ln(&above, work), ln(&below, work));
+        // atan(t/a) = (log(a + I*t) - log(a - I*t))/(2*I)
+        let angle: Complex = &(&up - &down) / &(&i * &c_int(2, work));
+        let phase: Complex = &(&long_s * &angle) - &(&time * &long_g);
+        let wave: Complex = &(&(&i * &phase).exp() - &(-&(&i * &phase)).exp()) / &(&i * &c_int(2, work));
+        let power: Complex = (&half_s * &(&up + &down)).exp();
+        let bottom: Complex = &power * &complex_real(exp_minus_one(&(&two_pi * &parts(&time).0), work), work);
+        if is_zero(&bottom) {
+            return Some(none());
+        }
+        Some(parts(&(&wave / &bottom)))
+    };
+    let points: [Point; 2] = [Point::Finite(real_int(&Int::ZERO, work)), Point::PosInf];
+    let ((re, im), _) = quad(&mut integrand, &points, prec + 40 + (wp - prec.min(wp)))?;
+    pieces.push(&complex(re, im) * &two);
+    for piece in &pieces {
+        let term: Complex = &weight * piece;
+        largest = largest.max(log2_size(&term));
+        total = &total + &term;
+    }
+    Some((total, largest))
+}
+
+/// `exp(x) - 1` of a positive real number.
+pub(super) fn exp_minus_one(x: &Real, wp: usize) -> Real {
+    let size: isize = if *x == Real::ZERO {
+        return real_int(&Int::ZERO, wp);
+    } else {
+        crate::core::evalf::exponent_of(x) as isize
+    };
+    let long: usize = wp + 10 + (-size).max(0) as usize;
+    if size < -(wp as isize) {
+        return x.clone();
+    }
+    (x.clone().with_precision(long).value().exp() - real_int(&Int::ONE, long))
+        .with_precision(wp)
+        .value()
 }
 
 /// The value of `compute(wp)` with `prec` bits: the working precision is
@@ -699,7 +801,7 @@ pub fn lerchphi_value(z: &Complex, s: &Complex, a: &Complex, prec: usize) -> Opt
             return far_terms(&z, &s, &a, &log_z, prec, wp);
         }
         if modulus(&log_z) >= EXPANSION_RADIUS {
-            return None;
+            return integrated_lerch(&z, &s, &a, &log_z, prec, wp);
         }
         if order.is_none() {
             return shifted_expansion(&z, &s, &a, &log_z, prec, wp);

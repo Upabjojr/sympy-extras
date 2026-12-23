@@ -3,14 +3,15 @@
 //! [`Function::BetaInc`], [`Function::BetaIncRegularized`]: evaluation
 //! (SymPy's rules for numbers: the poles, `beta(x, 1)`, `beta(x, x + 1)`
 //! by `catalan`, a negative integer sum of non-integers), derivatives,
-//! conjugates, facts and the value of `beta` (mpmath's `gammaprod`); the
-//! incomplete betas have no value here (mpmath's `betainc` is not ported).
+//! conjugates, facts and the values (mpmath's `gammaprod`, and
+//! [`super::orthogonal_numeric::betainc_value`] for the incomplete betas).
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::Complex;
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -55,6 +56,11 @@ pub fn beta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(beta_function_rules(f, args)?)
+}
+
+/// The rules of [`beta_function`] (`eval`).
+fn beta_function_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Beta => {
             if args.len() == 1 {
@@ -226,7 +232,7 @@ fn incomplete_beta_is_real(f: Function, args: &[Basic]) -> bool {
 /// incomplete betas.
 pub fn beta_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     if f != Function::Beta {
-        return None;
+        return super::orthogonal_numeric::betainc_value(values, f == Function::BetaIncRegularized, prec);
     }
     let (x, y) = (&values[0], &values[values.len() - 1]);
     crate::functions::combinatorial::factorials::gamma_product(&[x.clone(), y.clone()], &[x + y], prec)

@@ -47,6 +47,7 @@ pub mod logic;
 pub mod matching;
 pub mod meromorphic;
 pub mod modulo;
+pub mod mpf;
 pub mod mul;
 pub mod numbers;
 pub mod operations;

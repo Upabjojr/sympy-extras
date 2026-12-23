@@ -4,14 +4,15 @@
 //! `bernoulli`, `euler`, `bell`, `genocchi` (numbers and polynomials) and
 //! `partition`: evaluation, derivatives, facts and values (`catalan` by the
 //! gamma function, `fibonacci` and `lucas` by Binet's formula, `harmonic`
-//! by digamma and zeta; mpmath's `bell` of a non-integer is not ported).
-//! The number-theoretic functions of the module are not ported yet.
+//! by digamma and zeta; Touchard's polynomials of any order). The
+//! number-theoretic functions are in [`super::numbertheory`].
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, parts, real_int, Complex, Real};
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -50,6 +51,8 @@ fn huge() -> PolyError {
     not_ported("a combinatorial number of a huge index")
 }
 
+/// The index of a polynomial or of a table of numbers, refused when its
+/// coefficients would exhaust the memory.
 fn checked(k: i64) -> PolyResult<i64> {
     if k.abs() > 20_000 {
         return Err(huge());
@@ -57,87 +60,43 @@ fn checked(k: i64) -> PolyResult<i64> {
     Ok(k)
 }
 
-fn binomial(n: i64, k: i64) -> Int {
-    let mut r: Int = Int::ONE;
-    for i in 0..k {
-        r = r * Int::from(n - i) / Int::from(i + 1);
-    }
-    r
+fn index(k: i64) -> PolyResult<u64> {
+    u64::try_from(k).map_err(|_| huge())
 }
 
-fn fibonacci_number(n: i64) -> Int {
-    let (mut a, mut b) = (Int::ZERO, Int::ONE);
-    for _ in 0..n {
-        let next: Int = &a + &b;
-        a = b;
-        b = next;
-    }
-    a
-}
-
-fn stirling2(n: i64, k: i64) -> Int {
-    let mut total: Int = Int::ZERO;
-    for i in 0..=k {
-        let mut p: Int = Int::ONE;
-        for _ in 0..n {
-            p *= Int::from(k - i);
+/// The Stirling numbers of the second kind `S(n, 0), ..., S(n, n)`, by
+/// `S(n, k) = k*S(n - 1, k) + S(n - 1, k - 1)` (`_stirling2` for every `k`).
+fn stirling_row(n: i64) -> Vec<Int> {
+    let size: usize = n as usize;
+    let mut row: Vec<Int> = vec![Int::ZERO; size + 1];
+    row[0] = Int::ONE;
+    for m in 1..=size {
+        crate::timeout::check_infallible();
+        for k in (1..=m).rev() {
+            row[k] = Int::from(k) * &row[k] + &row[k - 1];
         }
-        let term: Int = binomial(k, i) * p;
-        if i % 2 == 0 {
-            total += term;
-        } else {
-            total -= term;
-        }
+        row[0] = Int::ZERO;
     }
-    let mut f: Int = Int::ONE;
-    for i in 2..=k {
-        f *= Int::from(i);
-    }
-    total / f
+    row
 }
 
-fn partitions(n: i64) -> Int {
-    let n: usize = n as usize;
-    let mut p: Vec<Int> = vec![Int::ZERO; n + 1];
-    p[0] = Int::ONE;
-    for m in 1..=n {
-        let mut total: Int = Int::ZERO;
-        let mut k: usize = 1;
-        loop {
-            let (g1, g2) = (k * (3 * k - 1) / 2, k * (3 * k + 1) / 2);
-            if g1 > m {
-                break;
-            }
-            let positive: bool = k % 2 == 1;
-            let add_term = |t: &mut Int, v: &Int| {
-                if positive {
-                    *t += v
-                } else {
-                    *t -= v
-                }
-            };
-            add_term(&mut total, &p[m - g1]);
-            if g2 <= m {
-                add_term(&mut total, &p[m - g2]);
-            }
-            k += 1;
-        }
-        p[m] = total;
-    }
-    p[n].clone()
-}
-
-fn bernoulli_number(n: usize) -> Rat {
-    crate::functions::special::zeta_functions::bernoulli_number(n)
+/// `B_n` with `B_1 = 1/2` (`bernoulli_number`).
+fn bernoulli_number(n: i64) -> PolyResult<Rat> {
+    crate::functions::special::zeta_functions::bernoulli_number(index(n)?)
 }
 
 /// The coefficients of the Bernoulli polynomial, from the constant term
 /// (`_bernoulli_coefficients`, `b_1 = -1/2`).
 fn bernoulli_coefficients(n: i64) -> Vec<Rat> {
     let mut coefficients: Vec<Rat> = vec![Rat::ZERO; n as usize + 1];
+    // (binomial(n, k) from the one before)
+    let mut c: Int = Int::ONE;
+    // the largest number first: the table is computed once
+    crate::functions::special::gamma_numeric::bernoulli((n - n % 2) as usize);
     for k in 0..=n {
         let b: Rat = crate::functions::special::gamma_numeric::bernoulli(k as usize);
-        coefficients[(n - k) as usize] = Rat::from(binomial(n, k)) * b;
+        coefficients[(n - k) as usize] = Rat::from(c.clone()) * b;
+        c = c * Int::from(n - k) / Int::from(k + 1);
     }
     coefficients
 }
@@ -153,11 +112,7 @@ fn polynomial(coefficients: &[Rat], x: &Basic) -> PolyResult<Basic> {
 }
 
 fn two_power(j: i64) -> Rat {
-    let mut r: Int = Int::ONE;
-    for _ in 0..j {
-        r *= Int::from(2);
-    }
-    Rat::from(r)
+    Rat::from(Int::ONE << j as usize)
 }
 
 fn euler_coefficients(n: i64) -> Vec<Rat> {
@@ -178,20 +133,6 @@ fn genocchi_coefficients(n: i64) -> Vec<Rat> {
         .enumerate()
         .map(|(j, c)| Rat::from(Int::from(2)) * c * (&top / two_power(j as i64) - Rat::ONE))
         .collect()
-}
-
-/// The Euler number `E_k` (mpmath's `eulernum(k, exact=True)`), from the
-/// Euler polynomial: `E_k = 2**k*E_k(1/2)`.
-fn euler_number(k: i64) -> Rat {
-    let coefficients: Vec<Rat> = euler_coefficients(k);
-    let half: Rat = Rat::ONE / Rat::from(Int::from(2));
-    let mut value: Rat = Rat::ZERO;
-    let mut power: Rat = Rat::ONE;
-    for c in &coefficients {
-        value += c * &power;
-        power *= &half;
-    }
-    value * two_power(k)
 }
 
 fn catalan_eval(n: &Basic) -> PolyResult<Basic> {
@@ -223,18 +164,18 @@ fn fibonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let Some(k) = as_int(n) else {
         return Ok(node(Function::Fibonacci, args.to_vec()));
     };
-    let k: i64 = checked(k)?;
     if args.len() == 1 {
         if k < 0 {
             return mul(&[pow(&Basic::negative_one(), &int(k + 1))?, fibonacci(&int(-k), None)?]);
         }
-        return Ok(big(fibonacci_number(k)));
+        return Ok(big(super::exact::fibonacci(index(k)?)?));
     }
     if k < 1 {
         return Err(value_error(
             "Fibonacci polynomials are defined only for positive integer indices.".to_string(),
         ));
     }
+    let k: i64 = checked(k)?;
     let x: &Basic = &args[1];
     let mut previous: Vec<Int> = vec![Int::ONE];
     let mut current: Vec<Int> = vec![Int::ZERO, Int::ONE];
@@ -298,7 +239,7 @@ fn bernoulli_eval(args: &[Basic]) -> PolyResult<Basic> {
                 return Ok(Basic::zero());
             }
             if let Some(k) = k {
-                return number(&bernoulli_number(checked(k)? as usize));
+                return number(&bernoulli_number(k)?);
             }
             Ok(node(Function::Bernoulli, args.to_vec()))
         }
@@ -357,18 +298,10 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(if m == Basic::one() { Basic::zoo() } else { Basic::nan() });
     }
     if k >= 0 {
-        let k: i64 = checked(k)?;
         if let Some(order) = order {
-            let mut total: Rat = Rat::ZERO;
-            for j in 1..=k {
-                let mut p: Int = Int::ONE;
-                for _ in 0..order {
-                    p *= Int::from(j);
-                }
-                total += Rat::ONE / Rat::from(p);
-            }
-            return number(&total);
+            return number(&super::exact::harmonic(index(k)?, index(order)?)?);
         }
+        let k: i64 = checked(k)?;
         let mut terms: Vec<Basic> = Vec::new();
         for j in 1..=k {
             terms.push(pow(&int(j), &mul(&[Basic::negative_one(), m.clone()])?)?);
@@ -404,7 +337,7 @@ fn euler_eval(args: &[Basic]) -> PolyResult<Basic> {
                 return Ok(Basic::zero());
             }
             if let Some(k) = k {
-                return number(&euler_number(checked(k)?));
+                return Ok(big(super::exact::euler(index(k)?)?));
             }
             Ok(node(Function::Euler, args.to_vec()))
         }
@@ -435,18 +368,14 @@ fn bell_eval(args: &[Basic]) -> PolyResult<Basic> {
     let k: i64 = checked(k)?;
     match x {
         None => {
-            let mut total: Int = Int::ZERO;
-            for j in 0..=k {
-                total += stirling2(k, j);
-            }
-            Ok(big(total))
+            let row: Vec<Int> = stirling_row(k);
+            Ok(big(row.iter().fold(Int::ZERO, |total, s| total + s)))
         }
         Some(x) => {
             let mut terms: Vec<Basic> = Vec::new();
-            for j in 0..=k {
-                let s: Int = stirling2(k, j);
+            for (j, s) in stirling_row(k).into_iter().enumerate() {
                 if s != Int::ZERO {
-                    terms.push(mul(&[big(s), pow(x, &int(j))?])?);
+                    terms.push(mul(&[big(s), pow(x, &int(j as i64))?])?);
                 }
             }
             add(&terms)
@@ -470,7 +399,6 @@ fn genocchi_eval(args: &[Basic]) -> PolyResult<Basic> {
                 return Ok(Basic::zero());
             }
             if k.is_some() {
-                checked(k.unwrap_or(0))?;
                 return mul(&[int(2), sub(&Basic::one(), &pow(&int(2), n)?)?, bernoulli(n, None)?]);
             }
             Ok(node(Function::Genocchi, args.to_vec()))
@@ -495,7 +423,7 @@ fn partition_eval(n: &Basic) -> PolyResult<Basic> {
         return Ok(Basic::one());
     }
     if let Some(k) = as_int(n) {
-        return Ok(big(partitions(checked(k)?)));
+        return Ok(big(super::exact::partitions(index(k)?)?));
     }
     Ok(node(Function::Partition, vec![n.clone()]))
 }
@@ -521,6 +449,11 @@ pub fn combinatorial_number(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(combinatorial_number_rules(f, args)?)
+}
+
+/// The rules of [`combinatorial_number`] (`eval`).
+fn combinatorial_number_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     match f {
         Function::Catalan => catalan_eval(&args[0]),
         Function::Fibonacci => fibonacci_eval(args),
@@ -707,6 +640,127 @@ fn is_integral(z: &Complex) -> Option<i64> {
     re.to_int().value().try_into().ok()
 }
 
+/// The float of `B_k` (with `B_1 = 1/2`), `E_k` or `G_k`.
+fn number_at_index(f: Function, k: i64, wp: usize) -> Option<Real> {
+    let real = |r: &Rat| crate::core::evalf::real_rat(r, wp);
+    Some(match f {
+        Function::Euler => {
+            if k % 2 == 1 {
+                return Some(real_int(&Int::ZERO, wp));
+            }
+            real_int(&super::exact::euler(index(k).ok()?).ok()?, wp)
+        }
+        Function::Bernoulli => real(&bernoulli_number(k).ok()?),
+        _ => {
+            let two: Int = Int::from(2);
+            real_int(&(&two * (Int::ONE - (Int::ONE << k as usize))), wp) * real(&bernoulli_number(k).ok()?)
+        }
+    })
+}
+
+/// The value of the Bernoulli or of the Euler polynomial of degree `k`
+/// (mpmath's `bernpoly` and `eulerpoly`), by its coefficients; the working
+/// precision is raised by the bits which the terms lose.
+fn polynomial_value(f: Function, k: i64, x: &Complex, prec: usize) -> Option<Complex> {
+    let k: i64 = checked(k).ok()?;
+    let coefficients: Vec<Rat> = if f == Function::Bernoulli {
+        bernoulli_coefficients(k)
+    } else {
+        euler_coefficients(k)
+    };
+    let mut wp: usize = prec + 40;
+    for _ in 0..4 {
+        let x: Complex = finish(x, wp);
+        let mut total: Complex = c_int(0, wp);
+        let mut power: Complex = c_int(1, wp);
+        let mut largest: f64 = f64::NEG_INFINITY;
+        for c in &coefficients {
+            if *c != Rat::ZERO {
+                let term: Complex = &power * &complex_real(crate::core::evalf::real_rat(c, wp), wp);
+                largest = largest.max(crate::functions::special::hyper::log2_size(&term));
+                total = &total + &term;
+            }
+            power = &power * &x;
+        }
+        let lost: f64 = largest - crate::functions::special::hyper::log2_size(&total);
+        if !lost.is_finite() || lost + (prec + 20) as f64 <= wp as f64 {
+            return Some(total);
+        }
+        wp = prec + 50 + lost as usize;
+    }
+    None
+}
+
+/// `sin(pi*n)/(pi*n)`.
+fn sinc_pi(n: &Complex, wp: usize) -> Complex {
+    if n.is_zero() {
+        return c_int(1, wp);
+    }
+    if is_integral(n).is_some() {
+        return c_int(0, wp);
+    }
+    let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
+    let angle: Complex = &complex_real(Real::pi(wp), wp) * n;
+    let wave: Complex = (&i * &angle).exp();
+    let sine: Complex = &(&wave - &(&c_int(1, wp) / &wave)) / &(&i * &c_int(2, wp));
+    &sine / &angle
+}
+
+/// The Touchard polynomial of any order, `exp(-x)*(sinc(pi*n) + sum(k**n*
+/// x**k/k!, k >= 1))` (`x = 1` for the Bell numbers).
+// PORTED FROM MPMATH: mpmath/functions/functions.py:bell, _polyexp
+fn bell_value(n: &Complex, x: Option<&Complex>, prec: usize) -> Option<Complex> {
+    use crate::functions::special::hyper::{log2_size, modulus};
+    let one: Complex = c_int(1, prec + 40);
+    let x: &Complex = x.unwrap_or(&one);
+    match is_integral(n) {
+        Some(0) => return Some(c_int(1, prec)),
+        Some(1) => return Some(x.clone()),
+        Some(2) => return Some(x * &(x + &one)),
+        _ => {}
+    }
+    if x.is_zero() {
+        return Some(sinc_pi(n, prec + 40));
+    }
+    // (the terms decrease from about here)
+    let turning: f64 = 2.0 * modulus(x) + 2.0 * modulus(n) + 10.0;
+    if turning > 1.0e7 {
+        return None;
+    }
+    let mut wp: usize = prec + 40;
+    for _ in 0..6 {
+        let (n, x) = (finish(n, wp), finish(x, wp));
+        let mut total: Complex = sinc_pi(&n, wp);
+        let mut largest: f64 = log2_size(&total);
+        let mut term: Complex = x.clone();
+        let mut k: i64 = 1;
+        loop {
+            let value: Complex = &term * &(&n * &c_int(k, wp).ln()).exp();
+            let size: f64 = log2_size(&value);
+            largest = largest.max(size);
+            total = &total + &value;
+            if k as f64 > turning && size < largest.max(log2_size(&total)) - wp as f64 - 4.0 {
+                break;
+            }
+            if k % 256 == 0 {
+                crate::timeout::check_infallible();
+            }
+            k += 1;
+            term = &(&term * &x) / &c_int(k, wp);
+        }
+        let lost: f64 = largest - log2_size(&total);
+        if !lost.is_finite() {
+            wp *= 2;
+            continue;
+        }
+        if lost + (prec + 20) as f64 <= wp as f64 {
+            return Some(&total / &x.exp());
+        }
+        wp = prec + 50 + lost as usize;
+    }
+    None
+}
+
 /// The value (`numeric`).
 pub fn number_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     use crate::functions::special::gamma_numeric::{gamma, hurwitz_zeta, polygamma};
@@ -743,15 +797,20 @@ pub fn number_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
             }
         }
         Function::Bernoulli | Function::Euler | Function::Genocchi => {
-            // the integers are evaluated exactly; mpmath has no other values
-            return None;
+            let k: i64 = is_integral(z).filter(|k| *k >= 0)?;
+            match values.get(1) {
+                None => complex_real(number_at_index(f, k, wp)?, wp),
+                Some(_) if f == Function::Genocchi => return None,
+                Some(x) => polynomial_value(f, k, x, prec)?,
+            }
         }
+        Function::Bell => bell_value(z, values.get(1), prec)?,
         Function::Partition => {
             let k: i64 = is_integral(z)?;
             if k < 0 {
                 return Some(c_int(0, prec));
             }
-            let v: Int = partitions(k.min(20_000));
+            let v: Int = super::exact::partitions(index(k).ok()?).ok()?;
             complex_real(real_int(&v, wp), wp)
         }
         _ => return None,

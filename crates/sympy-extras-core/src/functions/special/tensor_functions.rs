@@ -75,10 +75,10 @@ pub fn tensor_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
-    match f {
-        Function::KroneckerDelta => kronecker_eval(&args[0], &args[1]),
-        _ => levicivita_eval(args),
-    }
+    crate::core::float::evaluated_floats(match f {
+        Function::KroneckerDelta => kronecker_eval(&args[0], &args[1])?,
+        _ => levicivita_eval(args)?,
+    })
 }
 
 pub fn kronecker_delta(i: &Basic, j: &Basic) -> PolyResult<Basic> {

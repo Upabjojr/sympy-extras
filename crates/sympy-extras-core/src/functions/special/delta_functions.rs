@@ -109,10 +109,10 @@ pub fn delta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         }
         return Ok(node(f, args));
     }
-    match f {
-        Function::DiracDelta => dirac_eval(args),
-        _ => heaviside_eval(args),
-    }
+    crate::core::float::evaluated_floats(match f {
+        Function::DiracDelta => dirac_eval(args)?,
+        _ => heaviside_eval(args)?,
+    })
 }
 
 /// `DiracDelta(x, k)`, evaluated (`dirac_delta`; `None` for `k = 0` given

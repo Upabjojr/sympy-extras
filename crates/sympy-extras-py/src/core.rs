@@ -931,7 +931,7 @@ fn facts<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyD
 
 #[pyfunction(name = "is_number")]
 fn is_number_py(e: &Bound<'_, PyAny>) -> PyResult<bool> {
-    Ok(is_number(&from_python(e)?))
+    Ok(is_number(&with_floats(|| from_python(e))?))
 }
 
 /// An exact rational of a binary float.
@@ -953,7 +953,7 @@ fn real_to_fraction<'py>(py: Python<'py>, x: &Real) -> PyResult<Bound<'py, PyAny
 /// floats, or `None`.
 #[pyfunction(name = "numeric_value")]
 fn numeric_value_py<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, prec: usize) -> PyResult<Option<Bound<'py, PyAny>>> {
-    let Some(z) = numeric_value(&from_python(e)?, prec) else {
+    let Some(z) = numeric_value(&with_floats(|| from_python(e))?, prec) else {
         return Ok(None);
     };
     let (re, im) = parts(&z);
@@ -1154,17 +1154,19 @@ fn pretty(e: &Bound<'_, PyAny>, settings: Option<&Bound<'_, pyo3::types::PyDict>
 
 #[pyfunction]
 fn exp<'py>(py: Python<'py>, x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    to_python(py, &exponential::exp(&from_python(x)?).map_err(crate::convert::err)?)
+    with_floats(|| to_python(py, &exponential::exp(&from_python(x)?).map_err(crate::convert::err)?))
 }
 
 #[pyfunction]
 #[pyo3(signature = (x, base=None))]
 fn log<'py>(py: Python<'py>, x: &Bound<'py, PyAny>, base: Option<&Bound<'py, PyAny>>) -> PyResult<Bound<'py, PyAny>> {
-    let value = match base {
-        None => exponential::log(&from_python(x)?),
-        Some(b) => exponential::log_base(&from_python(x)?, &from_python(b)?),
-    };
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = match base {
+            None => exponential::log(&from_python(x)?),
+            Some(b) => exponential::log_base(&from_python(x)?, &from_python(b)?),
+        };
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
 
 fn pair<'py>(py: Python<'py>, value: PyResult<(Basic, Basic)>) -> PyResult<Bound<'py, PyTuple>> {
@@ -1214,15 +1216,6 @@ fn expand_multinomial<'py>(py: Python<'py>, e: &Bound<'py, PyAny>, deep: bool) -
     })
 }
 
-macro_rules! unary {
-    ($name:ident, $path:path) => {
-        #[pyfunction]
-        fn $name<'py>(py: Python<'py>, x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-            to_python(py, &$path(&from_python(x)?).map_err(crate::convert::err)?)
-        }
-    };
-}
-
 /// A unary function whose argument may hold floats (`with_floats`).
 macro_rules! unary_float {
     ($name:ident, $path:path) => {
@@ -1238,27 +1231,29 @@ unary_float!(im, complexes::im);
 unary_float!(conjugate, complexes::conjugate);
 unary_float!(sign, complexes::sign);
 unary_float!(abs_, complexes::abs_);
-unary!(sin, trigonometric::sin);
-unary!(cos, trigonometric::cos);
-unary!(tan, trigonometric::tan);
-unary!(cot, trigonometric::cot);
-unary!(sec, trigonometric::sec);
-unary!(csc, trigonometric::csc);
-unary!(sinh, hyperbolic::sinh);
-unary!(arg, sympy_extras_core::functions::elementary::argument::arg);
+unary_float!(sin, trigonometric::sin);
+unary_float!(cos, trigonometric::cos);
+unary_float!(tan, trigonometric::tan);
+unary_float!(cot, trigonometric::cot);
+unary_float!(sec, trigonometric::sec);
+unary_float!(csc, trigonometric::csc);
+unary_float!(sinh, hyperbolic::sinh);
+unary_float!(arg, sympy_extras_core::functions::elementary::argument::arg);
 
 #[pyfunction]
 fn atan2<'py>(py: Python<'py>, y: &Bound<'py, PyAny>, x: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyAny>> {
-    let value = sympy_extras_core::functions::elementary::argument::atan2(&from_python(y)?, &from_python(x)?);
-    to_python(py, &value.map_err(crate::convert::err)?)
+    with_floats(|| {
+        let value = sympy_extras_core::functions::elementary::argument::atan2(&from_python(y)?, &from_python(x)?);
+        to_python(py, &value.map_err(crate::convert::err)?)
+    })
 }
-unary!(asin, sympy_extras_core::functions::elementary::inverse::asin);
-unary!(acos, sympy_extras_core::functions::elementary::inverse::acos);
-unary!(atan, sympy_extras_core::functions::elementary::inverse::atan);
-unary!(acot, sympy_extras_core::functions::elementary::inverse::acot);
-unary!(asec, sympy_extras_core::functions::elementary::inverse::asec);
-unary!(acsc, sympy_extras_core::functions::elementary::inverse::acsc);
-unary!(asinh, sympy_extras_core::functions::elementary::inverse::asinh);
+unary_float!(asin, sympy_extras_core::functions::elementary::inverse::asin);
+unary_float!(acos, sympy_extras_core::functions::elementary::inverse::acos);
+unary_float!(atan, sympy_extras_core::functions::elementary::inverse::atan);
+unary_float!(acot, sympy_extras_core::functions::elementary::inverse::acot);
+unary_float!(asec, sympy_extras_core::functions::elementary::inverse::asec);
+unary_float!(acsc, sympy_extras_core::functions::elementary::inverse::acsc);
+unary_float!(asinh, sympy_extras_core::functions::elementary::inverse::asinh);
 unary_float!(floor, sympy_extras_core::functions::elementary::integers::floor);
 
 /// `dirac_delta(x, k)` (`k` omitted: one argument).
@@ -1269,10 +1264,12 @@ fn dirac_delta<'py>(
     x: &Bound<'py, PyAny>,
     k: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let k: Option<Basic> = k.as_ref().map(from_python).transpose()?;
-    let value = sympy_extras_core::functions::special::delta_functions::dirac_delta(&from_python(x)?, k.as_ref())
-        .map_err(crate::convert::err)?;
-    to_python(py, &value)
+    with_floats(|| {
+        let k: Option<Basic> = k.as_ref().map(from_python).transpose()?;
+        let value = sympy_extras_core::functions::special::delta_functions::dirac_delta(&from_python(x)?, k.as_ref())
+            .map_err(crate::convert::err)?;
+        to_python(py, &value)
+    })
 }
 
 /// `heaviside(x, H0)` (`H0` omitted: 1/2).
@@ -1283,24 +1280,26 @@ fn heaviside<'py>(
     x: &Bound<'py, PyAny>,
     h0: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let h0: Option<Basic> = h0.as_ref().map(from_python).transpose()?;
-    let value = sympy_extras_core::functions::special::delta_functions::heaviside(&from_python(x)?, h0.as_ref())
-        .map_err(crate::convert::err)?;
-    to_python(py, &value)
+    with_floats(|| {
+        let h0: Option<Basic> = h0.as_ref().map(from_python).transpose()?;
+        let value = sympy_extras_core::functions::special::delta_functions::heaviside(&from_python(x)?, h0.as_ref())
+            .map_err(crate::convert::err)?;
+        to_python(py, &value)
+    })
 }
 unary_float!(ceiling, sympy_extras_core::functions::elementary::integers::ceiling);
 unary_float!(frac, sympy_extras_core::functions::elementary::integers::frac);
-unary!(acosh, sympy_extras_core::functions::elementary::inverse::acosh);
-unary!(atanh, sympy_extras_core::functions::elementary::inverse::atanh);
-unary!(acoth, sympy_extras_core::functions::elementary::inverse::acoth);
-unary!(asech, sympy_extras_core::functions::elementary::inverse::asech);
-unary!(acsch, sympy_extras_core::functions::elementary::inverse::acsch);
+unary_float!(acosh, sympy_extras_core::functions::elementary::inverse::acosh);
+unary_float!(atanh, sympy_extras_core::functions::elementary::inverse::atanh);
+unary_float!(acoth, sympy_extras_core::functions::elementary::inverse::acoth);
+unary_float!(asech, sympy_extras_core::functions::elementary::inverse::asech);
+unary_float!(acsch, sympy_extras_core::functions::elementary::inverse::acsch);
 
-unary!(cosh, hyperbolic::cosh);
-unary!(tanh, hyperbolic::tanh);
-unary!(coth, hyperbolic::coth);
-unary!(sech, hyperbolic::sech);
-unary!(csch, hyperbolic::csch);
+unary_float!(cosh, hyperbolic::cosh);
+unary_float!(tanh, hyperbolic::tanh);
+unary_float!(coth, hyperbolic::coth);
+unary_float!(sech, hyperbolic::sech);
+unary_float!(csch, hyperbolic::csch);
 
 #[pyfunction]
 fn as_real_imag<'py>(py: Python<'py>, e: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyTuple>> {
@@ -8761,6 +8760,82 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     vec![Basic::from_rational(mid), Basic::from_rational(radius)],
                 ),
             }
+        }
+        "validated_floats" => {
+            // (f, x, a, b, digits) -> Tuple(value, error) as floats, or NONE (validated_integral)
+            let digits: usize = a[4].to_string().parse().unwrap_or(15);
+            match sympy_extras_core::integrals::validated::validated_floats(&a[0], &a[1], &a[2], &a[3], digits)
+                .map_err(e)?
+            {
+                None => sympy_extras_core::core::Symbol::new("NONE", &[]).0,
+                Some((value, error)) => Basic::new(Head::Tuple, vec![value, error]),
+            }
+        }
+        "number_of" => {
+            // the conversions of a numerical expression: (int | floor, e), (round, e[, places]), (comp, z1, z2[, tol])
+            use sympy_extras_core::core::evalf as ev;
+            match a[0].to_string().as_str() {
+                "int" => Basic::integer(ev::to_int(&a[1]).map_err(e)?),
+                "floor" => Basic::integer(ev::to_floor(&a[1]).map_err(e)?),
+                "round" => ev::round_places(&a[1], a.get(2).and_then(|n| n.to_string().parse().ok())).map_err(e)?,
+                "comp" => sympy_extras_core::core::logic::boolean(ev::comp(&a[1], &a[2], a.get(3)).map_err(e)?),
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
+        }
+        "jn_zeros" => {
+            // (n, k, dps) -> Tuple of floats
+            let small = |b: &Basic| -> PyResult<i64> {
+                b.to_string()
+                    .parse()
+                    .map_err(|_| pyo3::exceptions::PyValueError::new_err("an integer is expected"))
+            };
+            let zeros =
+                sympy_extras_core::functions::special::bessel::jn_zeros(small(&a[0])?, small(&a[1])?, small(&a[2])?);
+            Basic::new(Head::Tuple, zeros.map_err(e)?)
+        }
+        "rur_values" => {
+            // (coordinates, Tuple(polys), Tuple(gens), t, root) -> Tuple; (numerical, Tuple(polys), Tuple(gens), t,
+            // digits) -> Tuple of the Tuples of the values
+            use sympy_extras_core::polys::hermite::System;
+            let r =
+                sympy_extras_core::polys::rur::rur(&System::Polys(a[1].args(), a[2].args()), a.get(3)).map_err(e)?;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            if a[0].to_string() == "coordinates" {
+                tuple(r.coordinates(&a[4]).map_err(e)?)
+            } else {
+                let digits: usize = a[4].to_string().parse().unwrap_or(15);
+                let points = r.numerical_solutions(digits).map_err(e)?;
+                tuple(
+                    points
+                        .into_iter()
+                        .map(|p| tuple(p.into_iter().map(|(_, v)| v).collect()))
+                        .collect(),
+                )
+            }
+        }
+        "chain_numerical_solutions" => {
+            // (Tuple(equations), Tuple(symbols), digits) -> for each chain the Tuple of its points, each a Tuple of
+            // Tuple(symbol, value)
+            let digits: usize = a[2].to_string().parse().unwrap_or(15);
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let chains = sympy_extras_core::polys::regularchains::regularchain::triangularize(
+                a[0].args(),
+                a[1].args(),
+                &[],
+                false,
+            )
+            .map_err(e)?;
+            let mut out: Vec<Basic> = Vec::new();
+            for c in chains {
+                let points = c.numerical_solutions(digits).map_err(e)?;
+                out.push(tuple(
+                    points
+                        .into_iter()
+                        .map(|p| tuple(p.into_iter().map(|(s, v)| tuple(vec![s, v])).collect()))
+                        .collect(),
+                ));
+            }
+            tuple(out)
         }
         "asymptotic" => {
             // (integral, f, x, a, b, t, order, uniform); (watson, phi, x, t, order); (laplace, phi, h, x, a, b, t, order);

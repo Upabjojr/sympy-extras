@@ -203,7 +203,7 @@ fn bernoulli_terms(a: &Basic, b: &Basic, t: &Basic, n: usize) -> R {
         b,
     )?;
     for k in 1..(n / 2 + 2) {
-        let number: Rat = crate::functions::special::zeta_functions::bernoulli_number(2 * k);
+        let number: Rat = crate::functions::special::zeta_functions::bernoulli_number(2 * k as u64)?;
         let coefficient: Basic = div(&Basic::from_rational(number), &int((2 * k * (2 * k - 1)) as i64))?;
         let power: Basic = int(2 * k as i64 - 1);
         series = add(&[

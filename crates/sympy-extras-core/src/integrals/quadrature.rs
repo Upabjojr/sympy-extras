@@ -442,3 +442,27 @@ pub fn quad_to_degree(
     }
     Some(((at(&total.0, prec), at(&total.1, prec)), total_err))
 }
+/// The integral over the consecutive intervals of finite `points`, each one
+/// halved until the estimated error is below the last bit (mpmath's
+/// `quadsubdiv` with its default tolerance and its `10*prec` subdivisions).
+// PORTED FROM MPMATH: mpmath/calculus/quadrature.py:quadsubdiv
+pub fn quadsubdiv(f: &mut dyn FnMut(&Real) -> Option<Value>, points: &[Real], prec: usize) -> Option<Value> {
+    let tolerance: Real = two_pow(1 - prec as isize, prec);
+    let work: usize = prec + 5;
+    let mut queue: Vec<(Real, Real)> = points.windows(2).map(|w| (w[0].clone(), w[1].clone())).collect();
+    let mut total: Value = (int(0, work), int(0, work));
+    let mut count: usize = 0;
+    while let Some((a, b)) = queue.pop() {
+        crate::timeout::check_infallible();
+        let (value, error) = quad(f, &[Point::Finite(a.clone()), Point::Finite(b.clone())], work)?;
+        if error < tolerance || count > 10 * prec {
+            total = (at(&(&total.0 + &value.0), work), at(&(&total.1 + &value.1), work));
+        } else {
+            count += 1;
+            let middle: Real = at(&(&a + &(&(&b - &a) * &two_pow(-1, work))), work);
+            queue.push((a, middle.clone()));
+            queue.push((middle, b));
+        }
+    }
+    Some((at(&total.0, prec), at(&total.1, prec)))
+}

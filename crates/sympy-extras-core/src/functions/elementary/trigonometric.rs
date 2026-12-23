@@ -17,6 +17,7 @@ use crate::core::add::add;
 use crate::core::assumptions::{facts_of, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{as_coeff_mul, as_coefficient, is, is_rational_value, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::function::expand;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
@@ -52,7 +53,7 @@ fn apply(f: Function, x: &Basic) -> PolyResult<Basic> {
             return Ok(value);
         }
     }
-    Ok(node(f, x.clone()))
+    evaluated_floats(node(f, x.clone()))
 }
 
 pub fn sin(x: &Basic) -> PolyResult<Basic> {
@@ -242,6 +243,7 @@ fn chebyshev_t(n: &Int, x: &Basic) -> PolyResult<Basic> {
     }
     let steps: usize = usize::try_from(n).map_err(|_| not_ported("a huge Chebyshev polynomial"))? - 1;
     for _ in 0..steps {
+        crate::timeout::check()?;
         let next: Basic = add(&[
             mul(&[Basic::int(2), x.clone(), current.clone()])?,
             mul(&[Basic::negative_one(), previous])?,

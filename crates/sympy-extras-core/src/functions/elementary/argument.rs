@@ -14,6 +14,7 @@ use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{parts, Complex};
 use crate::core::expr::{as_coeff_mul, is_comparable, is_false, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -40,7 +41,7 @@ pub fn arg(z: &Basic) -> PolyResult<Basic> {
             return Ok(value);
         }
     }
-    Ok(Basic::new(Head::Function(Function::Arg), vec![z.clone()]))
+    evaluated_floats(Basic::new(Head::Function(Function::Arg), vec![z.clone()]))
 }
 
 /// `atan2(y, x)`, evaluated.
@@ -50,7 +51,7 @@ pub fn atan2(y: &Basic, x: &Basic) -> PolyResult<Basic> {
             return Ok(value);
         }
     }
-    Ok(Basic::new(Head::Function(Function::Atan2), vec![y.clone(), x.clone()]))
+    evaluated_floats(Basic::new(Head::Function(Function::Atan2), vec![y.clone(), x.clone()]))
 }
 
 fn undefined_atoms(e: &Basic) -> Vec<Basic> {

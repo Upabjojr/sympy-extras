@@ -15,6 +15,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::{
     as_coeff_mul, as_coefficient, as_independent, factors_of, is_comparable, is_rational_value, is_true,
 };
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -169,12 +170,11 @@ pub fn exp_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
 /// The exponential of `x`, evaluated (`exp`, `Exp.apply`).
 pub fn exp(x: &Basic) -> PolyResult<Basic> {
     if evaluate() {
-        crate::core::float::refuse_floats(x, "exp")?;
         if let Some(value) = exp_eval(x)? {
             return Ok(value);
         }
     }
-    Ok(exp_node(x.clone()))
+    evaluated_floats(exp_node(x.clone()))
 }
 
 /// `Log.eval`: the evaluated form, `None` when the node stays.
@@ -303,12 +303,11 @@ pub fn log_eval(arg: &Basic) -> PolyResult<Option<Basic>> {
 /// The natural logarithm of `x`, evaluated (`Log.apply`).
 pub fn log(x: &Basic) -> PolyResult<Basic> {
     if evaluate() {
-        crate::core::float::refuse_floats(x, "log")?;
         if let Some(value) = log_eval(x)? {
             return Ok(value);
         }
     }
-    Ok(log_node(x.clone()))
+    evaluated_floats(log_node(x.clone()))
 }
 
 /// The largest `k` with `base**k` dividing `n` (`_multiplicity`).
@@ -630,7 +629,7 @@ pub fn lambertw(x: &Basic, k: Option<&Basic>) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(lambertw_node(args));
     }
-    Ok(lambertw_eval(&args)?.unwrap_or_else(|| lambertw_node(args)))
+    evaluated_floats(lambertw_eval(&args)?.unwrap_or_else(|| lambertw_node(args)))
 }
 
 /// `LambertW.fdiff(1)`: `W/(x (1 + W))`.

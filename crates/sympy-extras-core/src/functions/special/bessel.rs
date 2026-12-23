@@ -11,9 +11,8 @@
 //!
 //! Values: `besselj`, `besseli` by `(z/2)**nu/gamma(nu + 1)*0F1(; nu + 1;
 //! -+z**2/4)` (the series of `hyper`, so for a moderate argument);
-//! `bessely`, `besselk`, `hankel1`, `hankel2` by the reflection formulas
-//! for a non-integer order only (mpmath's limits at an integer order are
-//! not ported). The branch factor `exp_polar(2*pi*I*n)` of the argument
+//! `bessely`, `besselk`, `hankel1`, `hankel2` by the reflection formulas,
+//! with the limit in the order at an integer. The branch factor `exp_polar(2*pi*I*n)` of the argument
 //! is taken out as `exp(2*n*pi*nu*I)` for a non-integer order.
 //!
 //! Part 2: the spherical Bessel functions `jn`, `yn`, `hn1`, `hn2` (values
@@ -22,9 +21,7 @@
 //! Airy functions `airyai`, `airybi`, `airyaiprime`, `airybiprime`
 //! (values at `0` and the infinities, derivatives, conjugates, SymPy's
 //! complex parts, values by `0F1` for a moderate argument) and `marcumq`
-//! (SymPy's closed forms, derivatives, no values). Not ported: `jn_zeros`
-//! (floats: the Rust core has none), the Taylor terms and the asymptotic
-//! series.
+//! (SymPy's closed forms, derivatives, no values); [`jn_zeros`] (mpmath's `besseljzero`).
 
 // PORTED FROM SYMPY: sympy/functions/special/bessel.py (BesselBase, besselj, bessely,
 // besseli, besselk, hankel1, hankel2, _besseli, _besselk, jn, yn, hn1, hn2, airyai,
@@ -37,12 +34,13 @@ use crate::core::assumptions::{FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, numeric_value, parts, real_int, Complex, Real};
 use crate::core::expr::{is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
 use crate::core::printing::could_extract_minus_sign;
 use crate::error::PolyResult;
-use crate::numbers::Int;
+use crate::numbers::{Int, Rat};
 
 fn node(f: Function, args: Vec<Basic>) -> Basic {
     Basic::new(Head::Function(f), args)
@@ -107,6 +105,11 @@ pub fn bessel(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(bessel_rules(f, args)?)
+}
+
+/// The rules of [`bessel`] (`eval`).
+fn bessel_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     let value: Option<Basic> = match f {
         Function::BesselJ => besselj_eval(&args[0], &args[1])?,
         Function::BesselY => bessely_eval(&args[0], &args[1])?,
@@ -441,7 +444,10 @@ fn regular(nu: &Complex, z: &Complex, sign: i64, wp: usize) -> Option<Complex> {
     use crate::functions::special::hyper::hyper_value;
     let shifted: Complex = nu + &c_int(1, wp);
     if is_integer_value(&shifted) && parts(&shifted).0 <= Real::ZERO {
-        return None; // 1/gamma vanishes: mpmath's limit is not ported
+        // J(-n, z) = (-1)**n*J(n, z), I(-n, z) = I(n, z)
+        let value: Complex = regular(&-nu, z, sign, wp)?;
+        let odd: bool = crate::functions::special::hyper::integer_value(nu)? % 2 != 0;
+        return Some(if odd && sign < 0 { -&value } else { value });
     }
     let half: Complex = z / &c_int(2, wp);
     let argument: Complex = &(&half * &half) * &c_int(sign, wp);
@@ -599,7 +605,7 @@ fn bessel_asymptotic(f: Function, nu: &Complex, z: &Complex, wp: usize) -> Optio
 }
 
 /// The value of a Bessel head at the values of its order and argument;
-/// `None` where it is not ported or undefined.
+/// `None` where it is undefined.
 pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Complex> {
     let wp: usize = prec + 60;
     let raise = |v: &Complex| {
@@ -608,7 +614,13 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
     };
     let (nu, z) = (raise(&values[0]), raise(&values[1]));
     if is_zero_value(&z) {
-        return None;
+        // J(0, 0) = 1, 0 for Re(nu) > 0 and at the integers, no value otherwise
+        let whole: bool = is_integer_value(&nu);
+        return match f {
+            Function::BesselJ | Function::BesselI if is_zero_value(&nu) => Some(c_int(1, prec)),
+            Function::BesselJ | Function::BesselI if whole || parts(&nu).0 > Real::ZERO => Some(c_int(0, prec)),
+            _ => None,
+        };
     }
     let positive_real: bool = is_real(&z) && parts(&z).0 > Real::ZERO;
     let real_regular: bool = is_real(&nu) && is_real(&z) && (positive_real || is_integer_value(&nu));
@@ -658,8 +670,6 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
                 };
                 return Some(finish(&value, prec, real));
             }
-            let (s, c) = sin_cos_pi(&nu, wp)?;
-            let minus_nu: Complex = -&nu;
             let real: bool = is_real(&nu) && positive_real;
             if f == Function::BesselK {
                 // the cancellation of I_{-nu} - I_nu loses about 3|z| bits
@@ -671,14 +681,35 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
                 let value: Complex = &(&(&pi / &c_int(2, wk)) * &difference) / &s;
                 return Some(finish(&value, prec, real));
             }
-            let j: Complex = regular(&nu, &z, -1, wp)?;
-            let y: Complex = &(&(&j * &c) - &regular(&minus_nu, &z, -1, wp)?) / &s;
-            let i: Complex = complex(real_int(&Int::ZERO, wp), real_int(&Int::ONE, wp));
-            Some(match f {
-                Function::BesselY => finish(&y, prec, real),
-                Function::Hankel1 => finish(&(&j + &(&i * &y)), prec, false),
-                _ => finish(&(&j - &(&i * &y)), prec, false),
-            })
+            // Y = (J_nu*cos - J_{-nu})/sin, H = J +- I*Y: the bits which the two differences lose are
+            // measured, and the precision raised by them
+            use crate::functions::special::hyper::log2_size;
+            let mut wk: usize = wp;
+            for _ in 0..6 {
+                let (nu_k, z_k) = (raise_to(&nu, wk), raise_to(&z, wk));
+                let (s, c) = sin_cos_pi(&nu_k, wk)?;
+                let j: Complex = regular(&nu_k, &z_k, -1, wk)?;
+                let first: Complex = &j * &c;
+                let second: Complex = regular(&-&nu_k, &z_k, -1, wk)?;
+                let y: Complex = &(&first - &second) / &s;
+                let i: Complex = complex(real_int(&Int::ZERO, wk), real_int(&Int::ONE, wk));
+                let value: Complex = match f {
+                    Function::BesselY => y,
+                    Function::Hankel1 => &j + &(&i * &y),
+                    _ => &j - &(&i * &y),
+                };
+                let largest: f64 = (log2_size(&first).max(log2_size(&second)) - log2_size(&s)).max(log2_size(&j));
+                let lost: f64 = largest - log2_size(&value);
+                if is_zero_value(&value) {
+                    wk *= 2;
+                    continue;
+                }
+                if lost + (prec + 20) as f64 <= wk as f64 {
+                    return Some(finish(&value, prec, real && f == Function::BesselY));
+                }
+                wk = prec + 60 + lost as usize;
+            }
+            None
         }
         Function::SphericalJ | Function::SphericalY | Function::SphericalHankel1 | Function::SphericalHankel2 => {
             // sqrt(pi/2)/sqrt(z)*besselj(n + 1/2, z) (bessely for yn); not sqrt(pi/(2*z)), as in SymPy: on the
@@ -747,6 +778,133 @@ fn yn_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
     let singular: bool = is_true(nu, Predicate::nonnegative)
         || (is_true(nu, Predicate::real) && is(nu, Predicate::integer) == Some(false));
     Ok(singular.then(Basic::zoo))
+}
+
+// ---------------------------------------------------------------------
+// the zeros of jn
+
+// PORTED FROM MPMATH: mpmath/functions/bessel.py:mcmahon, generalized_bisection, bessel_zero (kind 1, no derivative)
+// Copyright (c) 2005-2021 Fredrik Johansson and mpmath contributors. BSD 3-clause license.
+// Changes: strict typing, the root refined by bisection and by the secants of Illinois at the precision asked.
+
+/// McMahon's estimate of the zero `j(v, m)` and of its error (DLMF 10.21(vi)).
+fn mcmahon(v: f64, m: f64) -> (f64, f64) {
+    let u: f64 = 4.0 * v * v;
+    let b: f64 = (4.0 * m + 2.0 * v - 1.0) * std::f64::consts::PI / 4.0;
+    let w: f64 = 8.0 * b;
+    let terms: [f64; 5] = [
+        b,
+        -(u - 1.0) / w,
+        -4.0 * (u - 1.0) * (7.0 * u - 31.0) / (3.0 * w.powi(3)),
+        -32.0 * (u - 1.0) * (83.0 * u * u - 982.0 * u + 3779.0) / (15.0 * w.powi(5)),
+        -64.0 * (u - 1.0) * (6949.0 * u.powi(3) - 153855.0 * u * u + 1585743.0 * u - 6277237.0) / (105.0 * w.powi(7)),
+    ];
+    let mut total: f64 = b;
+    for i in 1..terms.len() {
+        if terms[i].abs() < terms[i - 1].abs() {
+            total += terms[i];
+        }
+    }
+    (total, terms[4].abs())
+}
+
+/// The `m`-th positive zero of `besselj(v, x)`, `v >= 0` (`besseljzero`).
+fn besselj_zero(v: &Rat, m: i64, prec: usize) -> PolyResult<Real> {
+    const TOLERANCE: f64 = 0.01;
+    let wp: usize = prec + 20;
+    let failed = || crate::error::PolyError::NotImplemented(format!("the zero {} of besselj({}, x)", m, v));
+    let order = |bits: usize| crate::core::evalf::complex_real(crate::core::evalf::real_rat(v, bits), bits);
+    let f = |x: &Real, bits: usize| -> PolyResult<Real> {
+        crate::timeout::check()?;
+        let point: Complex = crate::core::evalf::complex_real(x.clone().with_precision(bits).value(), bits);
+        let value: Complex = bessel_value(Function::BesselJ, &[order(bits), point], bits).ok_or_else(failed)?;
+        Ok(parts(&value).0)
+    };
+    let at = |x: f64| -> PolyResult<Real> { Ok(Real::try_from(x).map_err(|_| failed())?.with_precision(wp).value()) };
+    let vf: f64 = v.to_f64().value();
+    let (r, error) = mcmahon(vf, m as f64);
+    let (mut a, mut b): (Real, Real) = if error < TOLERANCE {
+        (at(r - TOLERANCE)?, at(r + TOLERANCE)?)
+    } else {
+        // 2.4 lies below the first zero of every order; the zeros below the middle of two which the
+        // estimate has, all of them isolated
+        let mut n: i64 = m + 1;
+        let (low, high): (f64, f64) = loop {
+            let (r1, error) = mcmahon(vf, n as f64);
+            if error < TOLERANCE {
+                break (2.4, 0.5 * (r1 + mcmahon(vf, (n + 1) as f64).0));
+            }
+            n *= 2;
+        };
+        let mut count: i64 = n + 1;
+        loop {
+            let points: Vec<f64> = (0..count)
+                .map(|i| low + (high - low) * i as f64 / (count - 1) as f64)
+                .collect();
+            let signs: Vec<bool> = points
+                .iter()
+                .map(|x| Ok(f(&at(*x)?, 64)? < Real::ZERO))
+                .collect::<PolyResult<_>>()?;
+            let found: Vec<(f64, f64)> = (1..points.len())
+                .filter(|i| signs[*i] != signs[*i - 1])
+                .map(|i| (points[i - 1], points[i]))
+                .collect();
+            if found.len() as i64 == n {
+                let (a, b) = found[(m - 1) as usize];
+                break (at(a)?, at(b)?);
+            }
+            count *= 2;
+        }
+    };
+    let (mut fa, mut fb): (Real, Real) = (f(&a, wp)?, f(&b, wp)?);
+    if (fa < Real::ZERO) == (fb < Real::ZERO) {
+        return Err(failed());
+    }
+    // Illinois: the secant, the value of the end which stays halved
+    let two: Real = real_int(&Int::from(2), wp);
+    let width: Real = &b * (real_int(&Int::ONE, wp) >> (prec + 8) as isize);
+    for _ in 0..(20 * wp) {
+        if fa == Real::ZERO {
+            return Ok(a);
+        }
+        if fb == Real::ZERO {
+            return Ok(b);
+        }
+        let c: Real = &b - &fb * (&b - &a) / (&fb - &fa);
+        let step: Real = &c - &b;
+        let fc: Real = f(&c, wp)?;
+        if (fc < Real::ZERO) == (fb < Real::ZERO) {
+            fa /= &two;
+        } else {
+            a = b;
+            fa = fb;
+        }
+        b = c;
+        fb = fc;
+        if step < width && -step < width {
+            return Ok(b);
+        }
+    }
+    Err(failed())
+}
+
+/// The first `k` zeros of the spherical Bessel function `jn(n, x)`, floats
+/// at `dps` digits (`jn_zeros`).
+pub fn jn_zeros(n: i64, k: i64, dps: i64) -> PolyResult<Vec<Basic>> {
+    let prec: u32 = crate::core::float::dps_to_prec(dps);
+    let mut zeros: Vec<Basic> = Vec::new();
+    for index in 1..=k {
+        if n < 0 {
+            return Err(crate::error::value_error("v cannot be negative".to_string()));
+        }
+        let order: Rat = crate::numbers::rat_from_parts(Int::from(2 * n + 1), Int::from(2));
+        let zero: Real = besselj_zero(&order, index, prec as usize)?;
+        zeros.push(crate::core::float::rounded_float(
+            &crate::core::evalf::real_to_fraction(&zero)?,
+            dps,
+        )?);
+    }
+    Ok(zeros)
 }
 
 // ---------------------------------------------------------------------
@@ -835,7 +993,7 @@ pub fn airy(f: Function, z: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, vec![z.clone()]));
     }
-    Ok(airy_eval(f, z)?.unwrap_or_else(|| node(f, vec![z.clone()])))
+    evaluated_floats(airy_eval(f, z)?.unwrap_or_else(|| node(f, vec![z.clone()])))
 }
 
 /// `numerator/(3**power*gamma(gamma_argument))` (SymPy's values at 0).
@@ -1151,7 +1309,7 @@ pub fn marcumq(args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(n());
     }
-    Ok(marcumq_eval(&args[0], &args[1], &args[2])?.unwrap_or_else(n))
+    evaluated_floats(marcumq_eval(&args[0], &args[1], &args[2])?.unwrap_or_else(n))
 }
 
 fn marcumq_eval(m: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {

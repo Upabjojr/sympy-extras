@@ -39,7 +39,7 @@ use crate::core::basic::{Basic, Function, Head};
 use crate::core::expr::is;
 use crate::core::symbol::Dummy;
 use crate::error::{PolyError, PolyResult};
-use crate::numbers::{denom, numer, rat_is_negative, Int, Rat};
+use crate::numbers::{denom, numer, rat, rat_is_negative, Int, Rat};
 
 type R = PolyResult<Basic>;
 type OptIv = PolyResult<Option<Iv>>;
@@ -1758,4 +1758,34 @@ pub fn validated_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, digits: us
     let mid: Rat = (&lo + &hi) / Rat::from(2);
     let radius: Rat = round(&((&hi - &lo) / Rat::from(2)), 20, Rnd::Ceil);
     Ok(Some((mid, radius)))
+}
+
+/// The value and the error of [`validated_integral`] as floats of `digits +
+/// 3` and of 5 digits, the rounding of the value to these digits and a
+/// margin for the digits of the error itself added to it (`_pair`).
+pub fn validated_floats(
+    f: &Basic,
+    x: &Basic,
+    a: &Basic,
+    b: &Basic,
+    digits: usize,
+) -> PolyResult<Option<(Basic, Basic)>> {
+    let Some((mid, radius)) = validated_integral(f, x, a, b, digits)? else {
+        return Ok(None);
+    };
+    if a == b {
+        let prec: u32 = crate::core::float::dps_to_prec(digits as i64);
+        return Ok(Some((Basic::float(&Rat::ZERO, prec), Basic::float(&Rat::ZERO, prec))));
+    }
+    let magnitude: Rat = if rat_is_negative(&mid) {
+        -mid.clone()
+    } else {
+        mid.clone()
+    };
+    let rounding: Rat = magnitude / Rat::from(Int::from(10u8).pow(digits + 2));
+    let total: Rat = (radius + rounding) * rat(1002, 1000);
+    Ok(Some((
+        crate::core::float::rounded_float(&mid, digits as i64 + 3)?,
+        crate::core::float::rounded_float(&total, 5)?,
+    )))
 }

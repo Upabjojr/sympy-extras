@@ -11,6 +11,7 @@ use crate::core::assumptions::{facts_of, is_number, FactList, Facts, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, numeric_value, parts, Complex, Real};
 use crate::core::expr::{as_numer_denom, is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::error::PolyResult;
@@ -348,10 +349,7 @@ pub fn rounding(f: Function, arg: &Basic) -> PolyResult<Basic> {
         _ => round_eval(f, arg)?,
     };
     // a function of floats left unevaluated is evaluated numerically in Python
-    if crate::core::float::should_evalf(arg) && value.is_function(f) {
-        return Err(crate::core::float::refuse_evalf(f.name()));
-    }
-    Ok(value)
+    evaluated_floats(value)
 }
 
 /// `floor(x)`, evaluated.

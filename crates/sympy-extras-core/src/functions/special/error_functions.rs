@@ -4,13 +4,14 @@
 //! evaluation, derivatives, conjugates, real and imaginary parts, facts and
 //! values (the Taylor series of `erf` with the bits its cancellation takes,
 //! Newton's method for `erfinv`). The exponential, trigonometric and
-//! logarithmic integrals and the Fresnel integrals are not ported yet.
+//! logarithmic integrals and the Fresnel integrals follow.
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{complex, complex_real, parts, real_int, Complex, Real};
 use crate::core::expr::{extract_multiplicatively, is, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::logic::truth;
 use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
@@ -238,6 +239,11 @@ pub fn error_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(error_function_rules(f, args)?)
+}
+
+/// The rules of [`error_function`] (`eval`).
+fn error_function_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if let Some(over) = crate::functions::elementary::bounds::over_bounds(f, args)? {
         return Ok(over);
     }
@@ -1004,6 +1010,11 @@ pub fn integral_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    evaluated_floats(integral_function_rules(f, args)?)
+}
+
+/// The rules of [`integral_function`] (`eval`).
+fn integral_function_rules(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     part2_eval(f, args)
 }
 

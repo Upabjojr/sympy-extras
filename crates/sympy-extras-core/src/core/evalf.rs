@@ -31,10 +31,11 @@ use dashu_float::FBig;
 use std::cell::Cell;
 use std::collections::HashMap;
 
-use crate::error::PolyResult;
+use crate::error::{PolyError, PolyResult};
 use crate::numbers::*;
 
 use super::basic::{Basic, Function, Head};
+use super::power::floor_rat;
 
 /// A binary float.
 pub type Real = FBig<HalfEven, 2>;
@@ -481,6 +482,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             | super::basic::Function::AssocLaguerre
             | super::basic::Function::Jacobi
             | super::basic::Function::Gegenbauer
+            | super::basic::Function::AssocLegendre
             | super::basic::Function::Hermite
             | super::basic::Function::HermiteProb),
         ) => {
@@ -489,7 +491,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             for a in e.args() {
                 values.push(argument_value(a, prec + 40)?);
             }
-            crate::functions::special::polynomials::orthogonal_value(*g, &values, prec)
+            crate::functions::special::orthogonal_numeric::orthogonal_value(*g, &values, prec)
         }
         Head::Function(
             g @ (super::basic::Function::Zeta
@@ -719,20 +721,18 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 | super::basic::Function::Stieltjes => {
                     unreachable!("evaluated above with all their arguments")
                 }
-                // no value of their own in the Rust core: mpmath's hypergeometric
-                // continuations for a non-integer order are not ported
                 super::basic::Function::Legendre
                 | super::basic::Function::ChebyshevT
                 | super::basic::Function::ChebyshevU
                 | super::basic::Function::Laguerre
                 | super::basic::Function::AssocLaguerre
                 | super::basic::Function::Jacobi
-                | super::basic::Function::Gegenbauer => {
+                | super::basic::Function::Gegenbauer
+                | super::basic::Function::Hermite
+                | super::basic::Function::AssocLegendre
+                | super::basic::Function::HermiteProb => {
                     unreachable!("evaluated above with all their arguments")
                 }
-                super::basic::Function::Hermite
-                | super::basic::Function::AssocLegendre
-                | super::basic::Function::HermiteProb => return None,
                 // evaluated above with its six arguments
                 super::basic::Function::AppellF1 => return None,
                 // no numeric value in Python either (a DefinedFunction without mpmath)
@@ -1415,6 +1415,160 @@ fn value_at_floats(e: &Basic, rules: &[(Basic, Basic)], prec: usize) -> PolyResu
         Err(raised) if crate::error::is_overflow(&raised) => Ok(None),
         Err(raised) => Err(raised),
     }
+}
+
+/// The most bits below the point at which [`off_the_breaks`] looks for the
+/// side of a break on which a number lies (`_BREAK_BITS`).
+const BREAK_BITS: i64 = 4096;
+
+/// The nearest integer, a half to the even one (Python's `round`).
+fn round_half_even(x: &Rat) -> Int {
+    let floor: Int = floor_rat(x);
+    let rest: Rat = x - rat_from_int(&floor);
+    let half: Rat = rat(1, 2);
+    if rest > half || (rest == half && bit(&floor, 0)) {
+        floor + Int::ONE
+    } else {
+        floor
+    }
+}
+
+fn magnitude_of(x: &Rat) -> Rat {
+    if rat_is_negative(x) {
+        -x.clone()
+    } else {
+        x.clone()
+    }
+}
+
+/// `scale` times the real (or the imaginary) part of `e`, exact enough to
+/// tell its side of the numbers `k + offset` with an integer `k`: the
+/// precision is raised until the value differs from the nearest of them by
+/// more than its error, and a value which never does (a number equal to it)
+/// is that number. `None` for a value which is not found or not finite
+/// (`_off_the_breaks`).
+fn off_the_breaks(e: &Basic, imaginary: bool, scale: &Rat, offset: &Rat) -> Option<Rat> {
+    if let Some(exact) = e.exact_value() {
+        return Some(if imaginary { Rat::ZERO } else { exact * scale });
+    }
+    let mut prec: i64 = 64;
+    loop {
+        let value: Complex = value_to(e, prec as usize)?;
+        let (re, im) = parts(&value);
+        let found: Rat = real_to_fraction(if imaginary { &im } else { &re }).ok()? * scale;
+        real_to_fraction(if imaginary { &re } else { &im }).ok()?;
+        let exponent: i64 = if is_zero(&value) {
+            0
+        } else {
+            exponent_of(&(&re * &re + &im * &im).sqrt())
+        };
+        let size: i64 = exponent.max(0) + bits(&numer(scale)) as i64 + 2;
+        let error: Rat = if prec > size {
+            rat_from_parts(Int::ONE, Int::ONE << (prec - size) as usize)
+        } else {
+            Rat::ONE
+        };
+        let nearest: Rat = offset + rat_from_int(&round_half_even(&(&found - offset)));
+        if magnitude_of(&(&found - &nearest)) > error {
+            return Some(found);
+        }
+        if prec > size + BREAK_BITS {
+            return Some(nearest);
+        }
+        prec = 2 * prec + size;
+    }
+}
+
+/// The largest integer not above a real numerical expression (`to_floor`).
+pub fn to_floor(e: &Basic) -> PolyResult<Int> {
+    let refused = || PolyError::Type(format!("cannot convert {} to an integer", e));
+    if let Some(exact) = e.exact_value() {
+        return Ok(floor_rat(exact));
+    }
+    let value: Complex = value_to(e, 53).ok_or_else(refused)?;
+    if !is_null(&parts(&value).1) {
+        return Err(PolyError::Type(format!(
+            "cannot convert the complex number {} to an integer",
+            e
+        )));
+    }
+    let found: Rat = off_the_breaks(e, false, &Rat::ONE, &Rat::ZERO).ok_or_else(refused)?;
+    Ok(floor_rat(&found))
+}
+
+/// The integer part of a real numerical expression, towards zero (`to_int`).
+pub fn to_int(e: &Basic) -> PolyResult<Int> {
+    let below: Int = to_floor(e)?;
+    if !is_negative(&below) {
+        return Ok(below);
+    }
+    Ok(-to_floor(&super::mul::mul(&[Basic::negative_one(), e.clone()])?)?)
+}
+
+/// The value rounded to `n` decimal places (an integer when `n` is `None`),
+/// the parts of a complex number separately (`Expr.round`).
+pub fn round_places(e: &Basic, n: Option<i64>) -> PolyResult<Basic> {
+    let places: i64 = n.unwrap_or(0);
+    let power: Rat = rat_from_int(&Int::from(10u8).pow(places.unsigned_abs() as usize));
+    let scale: Rat = if places < 0 { Rat::ONE / power } else { power };
+    // (the parts on the right side of the ties: 5/2 + pi/10**20 was
+    // rounded to 2, the tie at the working precision)
+    let part = |imaginary: bool| {
+        off_the_breaks(e, imaginary, &scale, &rat(1, 2))
+            .ok_or_else(|| PolyError::Type(format!("cannot round the symbolic expression {}", e)))
+    };
+    let (real, imaginary): (Rat, Rat) = (part(false)?, part(true)?);
+    let rounded = |x: &Rat| -> Basic {
+        let value: Rat = rat_from_int(&round_half_even(x)) / &scale;
+        if places <= 0 {
+            return Basic::from_rational(value);
+        }
+        let whole: Int = floor_rat(&magnitude_of(&(x / &scale)));
+        let digits: i64 = whole.to_string().len() as i64 + places;
+        Basic::float(&value, super::float::dps_to_prec(digits))
+    };
+    let real: Basic = rounded(&real);
+    if imaginary.is_zero() {
+        return Ok(real);
+    }
+    let imaginary: Basic = super::mul::mul(&[rounded(&imaginary), Basic::imaginary_unit()])?;
+    if real == Basic::zero() {
+        return Ok(imaginary);
+    }
+    super::add::add(&[real, imaginary])
+}
+
+/// Whether the numbers `z1` and `z2` agree: within `tolerance*|z1|` when it
+/// is given, else to the precision of the less precise float among them (15
+/// digits for exact numbers) (`comp`).
+pub fn comp(z1: &Basic, z2: &Basic, tolerance: Option<&Basic>) -> PolyResult<bool> {
+    let missing = || crate::error::value_error("expecting 2 numbers".to_string());
+    let a: Complex = numeric_value(z1, 64).ok_or_else(missing)?;
+    let b: Complex = numeric_value(z2, 64).ok_or_else(missing)?;
+    let modulus = |z: &Complex| -> Real {
+        let (re, im) = parts(z);
+        (&re * &re + &im * &im).sqrt().with_precision(64).value()
+    };
+    let difference: Real = modulus(&(&a - &b));
+    if let Some(t) = tolerance {
+        let t: Complex = value_to(t, 53).ok_or_else(missing)?;
+        return Ok(difference <= parts(&t).0 * modulus(&a));
+    }
+    if is_null(&difference) {
+        return Ok(true);
+    }
+    let digits: i64 = z1
+        .preorder()
+        .into_iter()
+        .chain(z2.preorder())
+        .filter_map(|f| f.float_precision())
+        .map(super::float::prec_to_dps)
+        .min()
+        .unwrap_or(15)
+        .min(15);
+    let power: Rat = rat_from_int(&Int::from(10u8).pow((digits - 1).unsigned_abs() as usize));
+    let bound: Rat = if digits >= 1 { Rat::ONE / power } else { power };
+    Ok(difference < real_rat(&bound, 64))
 }
 
 /// `e` evaluated numerically to `n` digits, at the values `subs` of its

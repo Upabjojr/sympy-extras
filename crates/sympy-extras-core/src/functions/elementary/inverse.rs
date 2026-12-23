@@ -25,6 +25,7 @@ use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
 use crate::core::evalf::{numeric_value, parts, Complex};
 use crate::core::expr::{as_coefficient, is_comparable, is_true};
+use crate::core::float::evaluated_floats;
 use crate::core::mul::mul;
 use crate::core::parameters::evaluate;
 use crate::core::power::pow;
@@ -65,7 +66,7 @@ fn apply(f: Function, x: &Basic) -> PolyResult<Basic> {
             return Ok(value);
         }
     }
-    Ok(node(f, x.clone()))
+    evaluated_floats(node(f, x.clone()))
 }
 
 pub fn asin(x: &Basic) -> PolyResult<Basic> {
