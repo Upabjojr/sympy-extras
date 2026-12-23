@@ -230,7 +230,8 @@ def test_substitution_does_not_capture_bound_variables() -> None:
     for new in (x, y):
         assert nested.subs(z, new).subs(new, 3).doit() == nested.subs(z, 3).doit()
     assert (Limit(sin(x)/x + y, x, 0).subs(y, x)).doit() == x + 1
-    assert SeqFormula(x*y, (x, 0, oo)).subs(y, x).coeff(3) == 3*x
+    sequence = SeqFormula(x*y, (x, 0, oo)).subs(y, x)
+    assert isinstance(sequence, SeqFormula) and sequence.coeff(3) == 3*x
     for quantified in (ForAll(x, x > y), Exists(x, x > y)):
         assert quantified.subs(y, x + 1).free_symbols == {x}
     assert ConditionSet(x, x > y, Reals).subs(y, x).free_symbols == {x}
@@ -254,7 +255,7 @@ def test_leading_term_and_series_of_subs() -> None:
     assert Subs(f(y).diff(y), y, 2*x).as_leading_term(x) == Subs(f(y).diff(y), y, 0)
     assert Subs(sin(y), y, 2*x).series(x, 0, 4).removeO() == 2*x - 4*x**3/3
     second = as_expr(Subs(f(y).diff(y), y, 2*x).series(x, 0, 2).removeO())
-    assert second.coeff(x) == 2*Subs(f(y).diff(y, 2), y, 0)
+    assert as_expr(second).coeff(x) == 2*Subs(f(y).diff(y, 2), y, 0)
 
 
 def test_derivative_refuses_a_function_as_a_count() -> None:

@@ -330,7 +330,8 @@ class _Facts:
             if isinstance(subject, Expr):
                 closed = closure({**own, **given})
                 name = subject.name if isinstance(subject, Symbol) else 'x'
-                self.dummies[subject] = Dummy(name, **minimal_generators(closed))
+                # (contradictory facts of a subject which the proposition does not have say nothing)
+                self.dummies[subject] = Dummy(name, **minimal_generators(closed) if is_consistent(closed) else {})
 
     def _add(self, literal: Boolean, value: bool) -> None:
         self.literals.add(literal if value else not_(literal))

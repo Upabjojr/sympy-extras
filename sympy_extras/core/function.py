@@ -451,7 +451,7 @@ class AppliedUndef(Application):
         return self._function.sort_name
 
     def _sort_class_key(self) -> ClassKey:
-        return (4, 0, self._function.sort_name)
+        return (4, 0, self.name)
 
     def _eval_facts(self) -> dict[str, bool]:
         from .assumptions import facts_of

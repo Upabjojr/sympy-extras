@@ -55,6 +55,7 @@ from sympy_extras.core._precision import working_digits, working_precision
 
 from sympy_extras.concrete.expr_with_limits import Limits, Sum
 from sympy_extras.core.add import Add, add
+from sympy_extras.core.assumptions import is_consistent
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.mul import Mul, mul
@@ -185,7 +186,8 @@ def posify(eq: ExprLike) -> tuple[Expr, dict[Basic, Basic]]:
         if isinstance(s, Symbol) and s.is_positive is None:
             assumptions = dict(s.assumptions0)
             assumptions['positive'] = True
-            reps[s] = Dummy(s.name, **assumptions)
+            if is_consistent(assumptions):  # (no positive dummy for an infinite symbol)
+                reps[s] = Dummy(s.name, **assumptions)
     replaced = _expr(e.subs(reps))
     return replaced, {r: s for s, r in reps.items()}
 

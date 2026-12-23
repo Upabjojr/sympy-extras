@@ -1330,7 +1330,7 @@ _ASSUMPTIONS = ['extended_nonnegative', 'nonnegative', 'extended_nonpositive', '
 def _dummy_with_inherited_properties(limits: Limits) -> Optional[Dummy]:
     """A dummy with the facts of the variable and those shared by both
     bounds, ``None`` when the bounds add nothing."""
-    from sympy_extras.core.assumptions import facts_of
+    from sympy_extras.core.assumptions import facts_of, is_consistent
     x, a, b = limits
     keep: dict[str, bool] = {}
     added: dict[str, bool] = {}
@@ -1340,8 +1340,8 @@ def _dummy_with_inherited_properties(limits: Limits) -> Optional[Dummy]:
             keep[name] = True
         elif all(facts_of(e).get(name) is True for e in (a, b)):
             added[name] = True
-    if added:
-        keep.update(added)
+    keep.update(added)
+    if added and is_consistent(keep):
         return Dummy('d', **keep)
     return None
 

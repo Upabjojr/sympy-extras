@@ -8,6 +8,43 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (the bugs of sympy/sympy#31279 in the core)
+
+- A substitution captured bound variables: `Lambda(x, x*y).subs(y, x)`,
+  `Integral(x*y, x, 0, 1).subs(y, x)` and the same of `Sum`, `Product`,
+  `Limit`, `ForAll`, `ConditionSet`, `ImageSet`, `SeqFormula` had the free
+  `x` bound. The bound variable is renamed to a dummy first.
+  `Lambda((x, y), x + 2*y)(y, x)` was `3*x`. `as_dummy`, `dummy_eq`,
+  `has_xfree` and `iterfreeargs` know which parts are outside of the scope.
+- Numbers: `Float(36)//Float(0.1)` was 360; a quotient with a float is
+  rounded once; `int`, `math.floor`, `math.ceil` and `round` of a constant
+  within `10**-16` of an integer or of a tie; the side of a cut chosen by the
+  rounding error of a part which is 0 (`sqrt(-I*I**(-1 + I))`); sums whose
+  terms cancel (`Sum((-100)**n/factorial(n), (n, 0, oo)).evalf()`).
+- `lt(r, r + 1)` was true and `eq(r, r + 1)` false for an extended real `r`
+  (`r` may be `oo`), in `ask`, `refine` and `simplify` too; `Mod(I, 2)` was
+  real; `(f(oo) - oo).subs(oo, y)` was `f(y) - oo`.
+- `O(log(x)/x).getn()` was 1 and series with logarithms lost terms;
+  `lseries` of `sin(x)**2 + cos(x)**2` did not end; `equals` said that a sum
+  or an integral which is 0 is not; `atan2(x, x).is_constant()` was true;
+  the leading term of a `Subs` was in its bound variable.
+- Sums and products whose arguments differ only in the assumptions of a
+  function or in the exclusions of a `Wild` depended on the order.
+
+### Changed
+
+- `Subs` puts its points in at once (`Subs(x, (x, y), (y, z)).doit()` is
+  `y`), as its derivative and its equality have it; SymPy's is sequential,
+  and the conversion renames the variables.
+- `Symbol` and `Dummy` refuse contradictory assumptions with a `ValueError`,
+  as in SymPy; a real number which is not irrational is rational.
+- `is_polynomial`, `is_rational_function` and `is_algebraic_expr` return
+  `False` instead of `None` for a function; `AlgebraicNumber` reduces its
+  coefficients; `igcdex`, `mod_inverse`, `integer_nthroot`, `integer_log`
+  and `num_digits` raise `TypeError` for what is no integer;
+  `Derivative(e, x, f(x), x)` raises `TypeError`; `vectorize()` maps over
+  every argument.
+
 ### Fixed (known leftovers, round k7)
 
 - Linear ODEs with constant coefficients had no case at a double

@@ -116,15 +116,6 @@ class Symbol(AtomicExpr, Boolean):
     def class_key(cls) -> ClassKey:
         return (2, 0, 'Symbol')
 
-    def _sort_atom_args(self) -> ArgsKey:
-        # (SymPy's (1, (name,)) for a symbol without assumptions; the
-        # others were tied with it, and the order of a set or of the rules
-        # of subs({x: ..., x_positive: ...}) was an accident)
-        extra = tuple(a for a in self._assumptions if a != ('commutative', True))
-        if not extra:
-            return (1, (self._sort_name(),))
-        return (1, (self._sort_name(), ' '.join('%s=%s' % a for a in extra)))
-
     @property
     def binary_symbols(self) -> set[Basic]:
         return {self}

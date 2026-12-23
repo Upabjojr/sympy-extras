@@ -41,9 +41,8 @@ __all__ = ['ClassKey', 'ArgsKey', 'SortKey', 'CompareKey', 'CompareItem', 'Sorta
 #: (group, subgroup, class name): groups order numbers before atoms before
 #: compound expressions, as SymPy's ``class_key``
 ClassKey = tuple[int, int, str]
-#: (number of arguments, their keys), or (1, (name,)) for an atom, (1, (name, assumptions)) for a symbol with
-#: assumptions, (2, (name, index)) for a dummy
-ArgsKey = tuple[int, Union[tuple['SortKey', ...], tuple[str], tuple[str, str], tuple[str, int]]]
+#: (number of arguments, their keys), or (1, (name,)) for an atom, (2, (name, index)) for a dummy
+ArgsKey = tuple[int, Union[tuple['SortKey', ...], tuple[str], tuple[str, int]]]
 #: the key of an exponent: empty for a number
 ExpKey = Union[tuple[()], 'SortKey']
 #: (class key, arguments key, exponent key, coefficient), as SymPy's
@@ -125,9 +124,18 @@ def compare_key(item: Sortable) -> CompareKey:
     return item.compare_key()
 
 
+def total_key(item: Sortable) -> tuple[SortKey, CompareKey]:
+    """The canonical key completed by the ``compare`` key: only equal
+    expressions are tied (``sort_key`` does not see the assumptions of a
+    symbol, as SymPy's)."""
+    return (item.sort_key(), item.compare_key())
+
+
 def ordered(items: Iterable[_Node]) -> list[_Node]:
     """The expressions sorted as SymPy's ``ordered`` sorts them: by their
-    number of nodes, then by their canonical key.
+    number of nodes, then by their canonical key; expressions with the
+    same key (two symbols of the same name, one of them positive) by their
+    ``compare`` key, where SymPy leaves the order in which they come.
 
     Examples
     ========
@@ -137,7 +145,7 @@ def ordered(items: Iterable[_Node]) -> list[_Node]:
     >>> ordered([x + y, x*y, x**2, y, x])
     [x, y, x**2, x*y, x + y]
     """
-    return sorted(items, key=lambda e: (_nodes(e), e.sort_key()))
+    return sorted(items, key=lambda e: (_nodes(e), *total_key(e)))
 
 
 # PORTED FROM SYMPY: sympy/core/sorting.py:_node_count

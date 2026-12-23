@@ -35,7 +35,7 @@ from typing import (Callable, Final, Iterable, Iterator, Literal, Mapping, Optio
     Union, overload)
 
 from .kind import Kind, UndefinedKind
-from .sorting import ArgsKey, ClassKey, CompareItem, CompareKey, SortKey, class_rank
+from .sorting import ArgsKey, ClassKey, CompareItem, CompareKey, SortKey, class_rank, total_key
 
 __all__ = ['Basic', 'Atom', 'preorder_traversal', 'SubsValue', 'SubsMapping', 'SubsRules',
     'SubsArg', 'ReplacementRule', 'NodePrinter', 'TextSink', 'MatchDict', 'Query', 'Replacement',
@@ -869,7 +869,7 @@ class Basic:
                     pairs.append((sympify(k), sympify(v)))
                 # SymPy's order for an unordered mapping: the keys with more
                 # nodes first, then by sort key (f(x) < f(y) < x < y)
-                pairs.sort(key=lambda pair: (-_node_count(pair[0]), pair[0].sort_key()))
+                pairs.sort(key=lambda pair: (-_node_count(pair[0]), *total_key(pair[0])))
             elif isinstance(rules, Iterable) and not isinstance(rules, (Basic, int, float, Fraction)):
                 for k, v in rules:
                     pairs.append((sympify(k), sympify(v)))
