@@ -458,14 +458,15 @@ pub fn modulo_facts(args: &[Basic]) -> FactList {
     if yes(p, Predicate::integer) && yes(q, Predicate::integer) {
         facts.set(Predicate::integer, true);
     }
-    if yes(q, Predicate::real) {
+    // (the remainder of a real number: Mod(I, 2) was real)
+    if yes(p, Predicate::real) && yes(q, Predicate::real) {
         facts.set(Predicate::real, true);
-    }
-    if yes(q, Predicate::positive) {
-        facts.set(Predicate::nonnegative, true);
-    }
-    if yes(q, Predicate::negative) {
-        facts.set(Predicate::nonpositive, true);
+        if yes(q, Predicate::positive) {
+            facts.set(Predicate::nonnegative, true);
+        }
+        if yes(q, Predicate::negative) {
+            facts.set(Predicate::nonpositive, true);
+        }
     }
     if yes(p, Predicate::finite) && yes(q, Predicate::finite) {
         facts.set(Predicate::finite, true);

@@ -271,7 +271,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
         }
         Head::Pow => {
             let (base, exponent) = (&e.args()[0], &e.args()[1]);
-            let b: Complex = numeric_value(base, prec)?;
+            let mut b: Complex = numeric_value(base, prec)?;
             let x: Complex = numeric_value(exponent, prec)?;
             if is_zero(&b) {
                 if is_zero(&x) {
@@ -281,6 +281,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                     return real(real_zero(wp));
                 }
                 return None;
+            }
+            if parts(&b).0 < real_zero(wp) {
+                b = off_the_noise(base, b, prec);
             }
             let value: Complex = power(&b, exponent, &x, wp)?;
             // mpmath's exponents are unbounded, dashu's are machine words: a
@@ -545,6 +548,7 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             if !matches!(f, super::basic::Function::Exp) && beyond_reach(&v) {
                 return None;
             }
+            let v: Complex = off_the_noise(&e.args()[0], v, prec);
             let value: Complex = match f {
                 super::basic::Function::Exp => {
                     // beyond the exponents of dashu's floats (mpmath's are unbounded)
@@ -932,9 +936,62 @@ fn vanishes_at_a_node(g: super::basic::Function, e: &Basic, values: &[Complex]) 
     im == Real::ZERO && re.to_f64().value() > bound && crate::integrals::evalf::binding_active(e)
 }
 
-/// The value of an argument of a function, `None` when it is beyond reach.
+/// The value of an argument of a function, `None` when it is beyond reach;
+/// a part which is only a rounding error is zero ([`off_the_noise`]).
 fn argument_value(a: &Basic, prec: usize) -> Option<Complex> {
-    numeric_value(a, prec).filter(|v| !beyond_reach(v))
+    let value: Complex = numeric_value(a, prec).filter(|v| !beyond_reach(v))?;
+    Some(off_the_noise(a, value, prec))
+}
+
+/// The bits above the working precision's last one within which a part of a
+/// number is taken for a rounding error of the other part (`_NOISE_BITS`).
+const NOISE_BITS: i64 = 24;
+
+fn is_finite(z: &Complex) -> bool {
+    let (re, im) = parts(z);
+    re.repr().is_finite() && im.repr().is_finite()
+}
+
+/// Whether `part`, a part of `z` computed at `prec` bits, is not zero and no
+/// larger than the rounding error of `z` (`_is_noise_level`).
+fn is_noise_level(z: &Complex, part: &Real, prec: usize) -> bool {
+    if !is_finite(z) || is_null(part) {
+        return false;
+    }
+    abs_of(part) <= ldexp(&modulus_or_zero(z), NOISE_BITS - prec as i64)
+}
+
+/// `value`, computed for `e` at `prec` bits, with a part which is only a
+/// rounding error put to zero (`_off_the_noise`).
+///
+/// The cuts of the powers, of the logarithm and of the inverse functions lie
+/// on the axes, and the sign of the noise chose the side: the square root of
+/// `-I*I**(-1 + I)`, which is `-exp(-pi/2)`, was `-0.4559*I`
+/// (sympy/sympy#31279, P4, P5). A small part which is there (`-1 -
+/// I*10**-40`) is the same at twice the precision; a rounding error shrinks
+/// with it.
+fn off_the_noise(e: &Basic, value: Complex, prec: usize) -> Complex {
+    let (re, im) = parts(&value);
+    if !(is_noise_level(&value, &re, prec) || is_noise_level(&value, &im, prec)) {
+        return value;
+    }
+    let finer: usize = 2 * prec + 64;
+    let Some(again) = numeric_value(e, finer).filter(is_finite) else {
+        return value;
+    };
+    let (new_re, new_im) = parts(&again);
+    let wp: usize = prec + GUARD;
+    let kept = |old: &Real, new: Real| -> Real {
+        let noise: bool = is_noise_level(&value, old, prec)
+            && is_noise_level(&again, &new, finer)
+            && abs_of(&(&new - old)) > ldexp(&abs_of(&new), -2);
+        if noise {
+            real_zero(wp)
+        } else {
+            new.with_precision(wp).value()
+        }
+    };
+    complex(kept(&re, new_re), kept(&im, new_im))
 }
 
 /// The value as an expression of floats of `prec` bits, `OverflowError` when
@@ -953,10 +1010,15 @@ fn from_complex(z: &Complex, prec: usize) -> PolyResult<Basic> {
     super::add::add(&[real, imaginary])
 }
 
-/// The exact value of a binary float; `OverflowError` when it is too large or
-/// too small to be written exactly (`mpf_to_fraction`).
+/// The exact value of a binary float; `OverflowError` for an infinity (it
+/// was 0: `N(elliptic_f(2, 1))`, which is infinite, printed `0.0`) and when
+/// it is too large or too small to be written exactly (`mpf_to_fraction`).
 pub fn real_to_fraction(x: &Real) -> PolyResult<Rat> {
-    if !x.repr().is_finite() || is_null(x) {
+    if !x.repr().is_finite() {
+        let shown: &str = if *x < Real::ZERO { "-inf" } else { "+inf" };
+        return Err(crate::error::overflow(format!("{} has no exact value", shown)));
+    }
+    if is_null(x) {
         return Ok(Rat::ZERO);
     }
     let exponent: isize = x.repr().exponent();
@@ -1004,8 +1066,8 @@ pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
     let mut previous: Option<Complex> = None;
     for _ in 0..DOUBLINGS {
         if let Some(again) = value_of_sums(e, prec + extra + reduction as usize) {
-            if value.as_ref().is_some_and(|v| agree(v, &again, prec)) {
-                return Some(again);
+            if let Some(v) = value.as_ref().filter(|v| agree(v, &again, prec)) {
+                return Some(without_noise(v, &again, prec + extra + reduction as usize));
             }
             previous = value;
             value = Some(again);
@@ -1020,6 +1082,23 @@ pub fn value_to(e: &Basic, prec: usize) -> Option<Complex> {
         // value rather than a wrong one
         _ => None,
     }
+}
+
+/// `b`, computed at `prec` bits, with a part put to zero which is below its
+/// rounding error and which was another number in `a`, the value at a lower
+/// precision: the imaginary part of a real number written with complex powers
+/// (`(-0.2078... - 2.4e-289*I)`; `_without_noise`).
+fn without_noise(a: &Complex, b: &Complex, prec: usize) -> Complex {
+    let kept = |old: &Real, new: Real| -> Real {
+        let noise: bool = is_noise_level(b, &new, prec) && abs_of(&(&new - old)) > ldexp(&abs_of(&new), -2);
+        if noise {
+            real_zero(prec)
+        } else {
+            new
+        }
+    };
+    let ((old_re, old_im), (new_re, new_im)) = (parts(a), parts(b));
+    complex(kept(&old_re, new_re), kept(&old_im, new_im))
 }
 
 /// Whether `f` is an elementary function, whose numerical value at a few

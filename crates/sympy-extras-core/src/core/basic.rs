@@ -279,6 +279,23 @@ impl UndefinedFunction {
         }
     }
 
+    /// The name in the `compare` order of the arguments: with the
+    /// assumptions and the numbers of arguments when they were given, so
+    /// that two functions which differ are not tied (`f(x) + g(x)` was not
+    /// `g(x) + f(x)` for a `g` named `f` with `real=True`; `sort_name`).
+    pub fn sort_name(&self) -> String {
+        let mut facts: Vec<(&'static str, bool)> = self.closed.iter().map(|(p, v)| (p.name(), *v)).collect();
+        facts.sort();
+        let mut name: String = self.name.clone();
+        for (p, v) in facts {
+            name.push_str(&format!("\0{}={}", p, if v { "True" } else { "False" }));
+        }
+        if let Some(n) = &self.nargs {
+            name.push_str(&format!("\0nargs={:?}", n));
+        }
+        name
+    }
+
     /// The function applied to `args` (`f(*args)`); `Value` for a wrong
     /// number of arguments (Python's `TypeError`).
     pub fn apply(self: &Arc<Self>, args: Vec<Basic>) -> crate::error::PolyResult<Basic> {
@@ -1128,7 +1145,7 @@ impl Head {
             Head::Undefined(u) => {
                 // the compare name is the function's name, a String: leaked
                 // once per distinct name so that the key stays 'static
-                intern(&u.name)
+                intern(&u.sort_name())
             }
             Head::Predicate(p) => intern(&crate::core::assume::class_name_of(&p.name)),
             other => other.class_name(),
@@ -1245,6 +1262,28 @@ impl Head {
             Head::Function(f) => f.hash(state),
             Head::Undefined(u) => u.hash(state),
             _ => {}
+        }
+    }
+}
+
+/// An expression written with the assumptions of its symbols, for the
+/// `compare` key of a `Wild` (the place of Python's `srepr`).
+fn shown_exactly(e: &Basic) -> String {
+    let named = |class: &str, s: &super::symbol::SymbolData| -> String {
+        let given: String = s
+            .given
+            .iter()
+            .map(|(p, v)| format!(", {}={}", p.name(), if *v { "True" } else { "False" }))
+            .collect();
+        format!("{}('{}'{})", class, s.name, given)
+    };
+    match e.head() {
+        Head::Symbol(s) => named("Symbol", s),
+        Head::Dummy(s, index) => format!("{}#{}", named("Dummy", s), index),
+        _ if e.args().is_empty() => format!("{}({})", e.class_name(), e),
+        _ => {
+            let args: Vec<String> = e.args().iter().map(shown_exactly).collect();
+            format!("{}({})", e.class_name(), args.join(", "))
         }
     }
 }
@@ -1548,10 +1587,17 @@ impl Basic {
                 ]
             }
             Head::Wild(w) => {
-                // SymPy adds the exclusions and the properties
+                // SymPy adds the exclusions and the properties: two wilds which
+                // are not equal are not tied (their sum depended on the order)
                 let mut content: Vec<CompareItem> = w.symbol.compare_content();
-                content.push(CompareItem::Int(Int::ZERO));
-                content.push(CompareItem::Int(Int::ZERO));
+                let exclusions: Vec<String> = w.exclude.iter().map(shown_exactly).collect();
+                let properties: Vec<String> = w
+                    .properties
+                    .iter()
+                    .map(|p| format!("{:x}", Arc::as_ptr(p) as *const () as usize))
+                    .collect();
+                content.push(CompareItem::Str(exclusions.join("\0")));
+                content.push(CompareItem::Str(properties.join("\0")));
                 content
             }
             _ => self

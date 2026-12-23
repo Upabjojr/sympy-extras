@@ -18,7 +18,8 @@ use super::function::{rebuild_evaluated, subs_node};
 use super::mul::mul;
 use super::operations::{decided_first, is_lattice};
 use super::power::pow;
-use super::sorting::sort_key;
+use super::sorting::total_key;
+use super::traversal::without_capture;
 
 /// The tree with `old` replaced by `new`, the rebuilt nodes evaluated
 /// (`e.subs(old, new)`).
@@ -36,10 +37,11 @@ pub fn subs_pairs(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
 }
 
 /// The substitutions of a mapping, in SymPy's order: the keys with more
-/// nodes first, then by the sort key (`e.subs({old: new, ...})`).
+/// nodes first, then by the sort key, its ties by the order of `compare`
+/// (`e.subs({old: new, ...})`).
 pub fn subs_mapping(e: &Basic, pairs: &[(Basic, Basic)]) -> PolyResult<Basic> {
     let mut ordered: Vec<(Basic, Basic)> = pairs.to_vec();
-    ordered.sort_by_cached_key(|(old, _)| (std::cmp::Reverse(old.count_nodes()), sort_key(old)));
+    ordered.sort_by_cached_key(|(old, _)| (std::cmp::Reverse(old.count_nodes()), total_key(old)));
     subs_pairs(e, &ordered)
 }
 
@@ -61,6 +63,10 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
             }
         }
         return Ok(e.clone());
+    }
+    if matches!(e.head(), Head::NegativeInfinity) && matches!(old.head(), Head::Infinity) && super::expr::is_expr(new) {
+        // (-oo is minus the oo: (f(oo) - oo).subs(oo, y) was f(y) - oo, half substituted: sympy/sympy#31279, A5)
+        return super::mul::neg(new);
     }
     if e.args().is_empty() {
         return Ok(e.clone());
@@ -94,6 +100,12 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         return Ok(e.clone());
     }
     if crate::assumptions::quantifiers::is_quantifier(e) {
+        if !crate::assumptions::quantifiers::variables(e).contains(old) {
+            // (Exists(x, x > y) at y = x + 1 is Exists(_x, _x > x + 1), true)
+            if let Some(safe) = without_capture(e, old, new)? {
+                return subs_node_rec(&safe, old, new);
+            }
+        }
         return crate::assumptions::quantifiers::quantifier_subs(e, old, new, &|f: &Basic| subs_node_rec(f, old, new));
     }
     if matches!(e.head(), Head::ConditionSet) {
@@ -109,6 +121,9 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         };
         if bound.contains(old) && !matches!(new.head(), Head::Symbol(_) | Head::Dummy(_, _)) {
             return Ok(e.clone());
+        }
+        if let Some(safe) = without_capture(e, old, new)? {
+            return subs_node_rec(&safe, old, new);
         }
         // (a condition which is an inequality between numbers which are not real there, b < -sqrt(a) of a
         // cylindrical case at a = -1, holds at no value of the unknown)
@@ -126,6 +141,9 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
             condition,
             subs_node_rec(base, old, new)?,
         );
+    }
+    if let Some(safe) = without_capture(e, old, new)? {
+        return subs_node_rec(&safe, old, new);
     }
     if is_lattice(e) {
         return decided_first(e, &|a: &Basic| subs_node_rec(a, old, new));
@@ -191,6 +209,8 @@ fn subs_partial(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>
         }
         Head::Sum | Head::Product => crate::concrete::expr_with_limits::subs_partial(e, old, new),
         Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::subs_partial(e, old, new),
+        // (a value in place of the variable, which is bound, raised TypeError)
+        Head::Limit if *old == e.args()[1] && !new.is_symbol() => Ok(Some(e.clone())),
         // a bound variable is not substituted
         Head::IntegralByRanges if e.args()[2].args().contains(old) => Ok(Some(e.clone())),
         _ => Ok(None),
@@ -251,18 +271,18 @@ fn derivative_subs(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Bas
 fn subs_subs(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
     let (expr, variables, point) = (&e.args()[0], e.args()[1].args().to_vec(), e.args()[2].args().to_vec());
     let mut pt: Vec<Basic> = point.clone();
-    if old.is_symbol() {
-        if let Some(i) = variables.iter().position(|v| v == old) {
-            if new.is_symbol() && !e.args().iter().any(|a| a.has(new)) {
-                let mut rule = std::collections::HashMap::new();
-                rule.insert(old.clone(), new.clone());
-                return Ok(Some(e.xreplace(&rule)));
-            }
-            for p in pt.iter_mut().skip(i) {
-                *p = subs_node_rec(p, old, new)?;
-            }
-            return Ok(Some(subs_node(expr, variables, pt)));
+    if old.is_symbol() && variables.contains(old) {
+        if new.is_symbol() && !e.args().iter().any(|a| a.has(new)) {
+            let mut rule = std::collections::HashMap::new();
+            rule.insert(old.clone(), new.clone());
+            return Ok(Some(e.xreplace(&rule)));
         }
+        // (every point is outside of the scope of the variables: the
+        // ones before that variable were left)
+        for p in pt.iter_mut() {
+            *p = subs_node_rec(p, old, new)?;
+        }
+        return Ok(Some(subs_node(expr, variables, pt)));
     }
     let mut v: Vec<Basic> = Vec::new();
     for var in &variables {
@@ -277,29 +297,10 @@ fn subs_subs(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
         pt.push(new.clone());
         return Ok(Some(subs_node(expr, vs, pt)));
     }
-    let mut variables: Vec<Basic> = variables;
-    let mut body: Basic = expr.clone();
-    let free = new.free_symbols();
-    let captured: Vec<Basic> = variables.iter().filter(|v| free.contains(*v)).cloned().collect();
-    if !captured.is_empty() && body.has(old) {
-        // the new expression has a bound variable, which would capture it
-        // (Subs(x, y, 2).subs(x, y) is not Subs(y, y, 2); sympy/sympy#31275,
-        // V59): the bound variables are renamed first
-        let mut renaming = std::collections::HashMap::new();
-        for var in &captured {
-            let name: String = match var.head() {
-                Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
-                _ => var.to_string(),
-            };
-            renaming.insert(var.clone(), crate::core::symbol::Dummy::new(&name, &[]).0);
-        }
-        variables = variables
-            .iter()
-            .map(|v| renaming.get(v).cloned().unwrap_or_else(|| v.clone()))
-            .collect();
-        body = body.xreplace(&renaming);
-    }
-    let new_expr: Basic = subs_node_rec(&body, old, new)?;
+    // (the bound variables which the new expression contains are renamed
+    // before: Subs(x, y, 2).subs(x, y) is Subs(y, y, 2), 2, in SymPy
+    // instead of y: sympy/sympy#31275, V59)
+    let new_expr: Basic = subs_node_rec(expr, old, new)?;
     let mut points: Vec<Basic> = Vec::new();
     for p in &pt {
         points.push(subs_node_rec(p, old, new)?);

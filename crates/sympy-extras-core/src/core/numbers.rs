@@ -167,6 +167,22 @@ pub fn float_operand_precision(a: &Basic, b: &Basic) -> Option<u32> {
     }
 }
 
+/// The quotient of two finite numbers, rounded once when one of them is a
+/// float; `None` for an infinity, `nan` or a zero divisor (`number_div`).
+pub fn number_div(a: &Basic, b: &Basic) -> PolyResult<Option<Basic>> {
+    let (Some(va), Some(vb)) = (a.exact_value(), b.exact_value()) else {
+        return Ok(None);
+    };
+    if vb.is_zero() {
+        return Ok(None);
+    }
+    let quotient: Rat = va / vb;
+    Ok(Some(match float_operand_precision(a, b) {
+        Some(prec) => float_from_fraction(&quotient, prec),
+        None => Basic::from_rational(quotient),
+    }))
+}
+
 /// The float result of an operation on floats; zero is the exact `0`, as
 /// SymPy's `Float._new` makes it (`0*2.5` and `2.5 - 2.5` are `0`)
 /// (`_float_from_fraction`).

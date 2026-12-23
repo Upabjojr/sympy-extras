@@ -196,6 +196,13 @@ fn one_key() -> SortKey {
     }
 }
 
+/// The canonical key completed by the `compare` key: only equal expressions
+/// are tied (`sort_key` does not see the assumptions of a symbol, as
+/// SymPy's; `total_key`).
+pub fn total_key(e: &Basic) -> (SortKey, CompareKey) {
+    (sort_key(e), e.compare_key().clone())
+}
+
 /// The canonical key of an expression (`default_sort_key`).
 pub fn sort_key(e: &Basic) -> SortKey {
     if crate::sets::sets::is_set(e) {
@@ -335,9 +342,11 @@ fn half_nodes(e: &Basic) -> usize {
 }
 
 /// SymPy's `ordered` (`core.sorting.ordered`): by the number of nodes, then
-/// the canonical key.
+/// the canonical key; expressions with the same key (two symbols of the same
+/// name, one of them positive) by their `compare` key, where SymPy leaves
+/// the order in which they come.
 pub fn ordered(items: Vec<Basic>) -> Vec<Basic> {
     let mut items: Vec<Basic> = items;
-    items.sort_by_cached_key(|e| (nodes(e), sort_key(e)));
+    items.sort_by_cached_key(|e| (nodes(e), total_key(e)));
     items
 }

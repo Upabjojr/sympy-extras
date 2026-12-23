@@ -288,6 +288,10 @@ pub(crate) fn predicate_of_atom(atom: &Basic) -> PolyResult<Option<Basic>> {
         return set_predicate(x, domain);
     }
     if let Some(op) = rel_op(atom) {
+        if crate::core::relational::share_an_infinity(&atom.args()[0], &atom.args()[1]) {
+            // (r + 1 <= r holds at r = oo, where the difference is not 1)
+            return Ok(None);
+        }
         let d: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
         return Ok(Some(match op {
             RelOp::Gt => q1("positive", &d)?,

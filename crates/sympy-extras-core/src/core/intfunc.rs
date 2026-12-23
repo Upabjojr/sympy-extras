@@ -4,7 +4,7 @@
 
 use dashu_base::{Abs, Gcd};
 
-use crate::error::{value_error, PolyError, PolyResult};
+use crate::error::{value_error, PolyResult};
 use crate::numbers::{bits, div_floor, is_negative, isqrt, mod_floor, Int};
 
 /// The nonnegative greatest common divisor of integers (`igcd`).
@@ -62,12 +62,8 @@ pub fn igcdex(a: &Int, b: &Int) -> (Int, Int, Int) {
 /// `a` and `m` are not coprime (`mod_inverse`).
 pub fn mod_inverse(a: &Int, m: &Int) -> PolyResult<Int> {
     let (x, _, g) = igcdex(a, m);
-    if !g.is_one() {
+    if !g.is_one() || m.is_zero() {
         return Err(value_error(format!("inverse of {} (mod {}) does not exist", a, m)));
-    }
-    if m.is_zero() {
-        // (Python's x % 0)
-        return Err(PolyError::ZeroDivision("integer modulo by zero".to_string()));
     }
     Ok(mod_floor(&x, m))
 }
@@ -134,18 +130,22 @@ pub fn integer_log(y: &Int, b: &Int) -> PolyResult<(Int, bool)> {
 }
 
 /// The number of digits of `|n|` in the given base, `1` for zero
-/// (`num_digits`).
-pub fn num_digits(n: &Int, base: &Int) -> Int {
+/// (`num_digits`); `ValueError` for a base below 2 (the division did not
+/// end).
+pub fn num_digits(n: &Int, base: &Int) -> PolyResult<Int> {
+    if *base < Int::from(2) {
+        return Err(value_error("base must be at least 2".to_string()));
+    }
     let mut n: Int = n.clone().abs();
     if *base == Int::from(2) {
-        return Int::from(bits(&n).max(1));
+        return Ok(Int::from(bits(&n).max(1)));
     }
     let mut digits: u64 = 0;
     while !n.is_zero() {
         n = div_floor(&n, base);
         digits += 1;
     }
-    Int::from(digits.max(1))
+    Ok(Int::from(digits.max(1)))
 }
 
 /// The number of trailing zero bits of `n`, `0` for zero (`trailing`).

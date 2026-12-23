@@ -3389,7 +3389,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     };
                     Basic::new(Head::Tuple, vec![num(r), boolean(exact)])
                 }
-                "num_digits" => num(inf::num_digits(&ints[0], &ints[1])),
+                "num_digits" => num(inf::num_digits(&ints[0], &ints[1]).map_err(e)?),
                 _ => num(inf::trailing(&ints[0])),
             }
         }
@@ -6211,6 +6211,29 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
                 .collect();
             sympy_extras_core::core::evalf::evalf(&a[0], digits, &values).map_err(e)?
+        }
+        "expr_methods" => {
+            // extract_multiplicatively(e, c); is_constant(e, Tuple(symbols)); is_polynomial,
+            // is_rational_function, is_algebraic_expr (e, Tuple(symbols)); ordered(Tuple(items)); the empty
+            // Tuple for None
+            use sympy_extras_core::core::expr::{self as ex, PolynomialKind};
+            use sympy_extras_core::core::logic::boolean;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            if a.len() < 2 || (a.len() < 3 && a[0].to_string() != "ordered") {
+                return Err(pyo3::exceptions::PyTypeError::new_err("wrong arguments"));
+            }
+            let truth = |v: Option<bool>| v.map(boolean).unwrap_or_else(|| tuple(vec![]));
+            match a[0].to_string().as_str() {
+                "extract_multiplicatively" => ex::extract_multiplicatively(&a[1], &a[2])
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "is_constant" => truth(ex::is_constant(&a[1], a[2].args()).map_err(e)?),
+                "is_polynomial" => truth(ex::polynomial_like(&a[1], a[2].args(), PolynomialKind::Polynomial)),
+                "is_rational_function" => truth(ex::polynomial_like(&a[1], a[2].args(), PolynomialKind::Rational)),
+                "is_algebraic_expr" => truth(ex::polynomial_like(&a[1], a[2].args(), PolynomialKind::Algebraic)),
+                "ordered" => tuple(sympy_extras_core::core::sorting::ordered(a[1].args().to_vec())),
+                other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
+            }
         }
         "may_lose_bits" => {
             sympy_extras_core::core::logic::boolean(sympy_extras_core::core::evalf::may_lose_bits(&a[0]))

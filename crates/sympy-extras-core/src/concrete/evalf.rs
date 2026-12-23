@@ -32,6 +32,13 @@ use crate::numbers::{Int, Rat};
 /// or `_MOST_DIRECT`).
 const DIRECT_TERMS: i64 = 2;
 const MOST_DIRECT: i64 = 4000;
+/// The most times a hypergeometric sum is summed again with more bits because
+/// its terms cancel (one repetition is enough unless the sum is 0;
+/// `_CANCELLATIONS`).
+const CANCELLATIONS: usize = 6;
+/// The bits by which the error counted for such a sum may exceed the last one
+/// asked for ([`evalf_sum`] asks for ten more than it needs; `_GUARD`).
+const GUARD: i64 = 8;
 
 fn real(n: i64, p: usize) -> Real {
     real_int(&Int::from(n), p)
@@ -135,29 +142,53 @@ fn factorial_rate_sum(expr: &Basic, num: &Basic, den: &Basic, n: &Basic, prec: u
     if q <= p {
         return None;
     }
-    let wp: usize = prec + 20;
     let first: Basic = subs(expr, n, &Basic::zero()).ok()?;
-    let term: Real = real_value(&first, wp)?;
+    let mut work: usize = prec + 20;
+    let mut total: Option<Real> = None;
+    for _ in 0..CANCELLATIONS {
+        let (value, lost) = factorial_rate_value(&first, num, den, n, work)?;
+        total = Some(value);
+        if lost <= work as i64 - prec as i64 - 10 {
+            break;
+        }
+        // the terms cancel: summed again with the bits they lose
+        work = prec + 20 + lost as usize;
+    }
+    total
+}
+
+/// The sum of [`factorial_rate_sum`] at `prec` bits and the number of leading
+/// bits lost by the cancellation of its terms (`_factorial_rate_value`).
+fn factorial_rate_value(first: &Basic, num: &Basic, den: &Basic, n: &Basic, prec: usize) -> Option<(Real, i64)> {
+    use crate::core::evalf::exponent_of;
+    let term: Real = real_value(first, prec)?;
     if is_zero_real(&term) {
         return None;
     }
-    let mut total: Real = at(&term, wp);
+    let mut total: Real = at(&term, prec);
     let mut current: Real = total.clone();
-    let bound: Real = real(5, wp) * two_pow_neg(prec, wp);
+    let mut largest: Real = abs_real(&total);
+    let bound: Real = real(5, prec) * two_pow_neg(prec, prec);
     let mut k: i64 = 1;
-    while abs_real(&current) > bound {
+    while abs_real(&current) > &bound * abs_real(&total).max(&largest * two_pow_neg(prec, prec)) {
         crate::timeout::check().ok()?;
         let a: Basic = subs(num, n, &Basic::int(k - 1)).ok()?;
         let b: Basic = subs(den, n, &Basic::int(k - 1)).ok()?;
-        let (va, vb) = (real_value(&a, wp)?, real_value(&b, wp)?);
+        let (va, vb) = (real_value(&a, prec)?, real_value(&b, prec)?);
         if is_zero_real(&vb) {
             return None;
         }
-        current = at(&(&current * &va / &vb), wp);
-        total = at(&(&total + &current), wp);
+        current = at(&(&current * &va / &vb), prec);
+        total = at(&(&total + &current), prec);
+        largest = largest.max(abs_real(&current));
         k += 1;
     }
-    Some(at(&total, prec))
+    let lost: i64 = if is_zero_real(&total) {
+        prec as i64
+    } else {
+        (exponent_of(&largest) - exponent_of(&total)).max(0)
+    };
+    Some((total, lost))
 }
 
 fn horner(coeffs: &[Int], k: i64) -> Int {
@@ -357,22 +388,53 @@ pub fn hypsum(expr: &Basic, n: &Basic, start: i64, prec: usize) -> Option<Real> 
     let one: Rat = Rat::ONE;
     let gabs: Option<Rat> = g.as_ref().map(|v| if *v < Rat::ZERO { -v.clone() } else { v.clone() });
     if h > 0 || gabs.as_ref().is_some_and(|v| *v > one) {
-        let mut term: Int = floor_div(&(&tp << prec), &tq);
-        let mut s: Int = term.clone();
-        let mut k: i64 = 1;
+        // direct summation if geometric or faster (fixed point, as SymPy); the
+        // error of the sum is counted, and the summation repeated with the bits
+        // which the terms have lost by cancelling: the sum of (-100)**n/n! was
+        // -9.9e-44, exp(-100) is 3.7e-44
+        let magnitude = |v: &Int| -> Int {
+            if *v < Int::ZERO {
+                -v.clone()
+            } else {
+                v.clone()
+            }
+        };
         let five: Int = Int::from(5);
-        loop {
-            let magnitude: Int = if term < Int::ZERO { -term.clone() } else { term.clone() };
-            if magnitude <= five {
+        let tail: Int = match &gabs {
+            None => five.clone(),
+            Some(v) => {
+                let bound: Rat = Rat::from(five.clone()) * v / (v - &one);
+                floor_div(&crate::numbers::numer(&bound), &crate::numbers::denom(&bound)) + &five
+            }
+        };
+        let mut work: usize = prec;
+        let mut s: Int = Int::ZERO;
+        let mut summed: usize = work;
+        for _ in 0..CANCELLATIONS {
+            let mut term: Int = floor_div(&(&tp << work), &tq);
+            s = term.clone();
+            summed = work;
+            let mut error: Int = Int::ONE;
+            let mut total_error: Int = &error + &tail;
+            let mut k: i64 = 1;
+            while magnitude(&term) > five {
+                crate::timeout::check().ok()?;
+                let (a, b) = (horner(&numer, k - 1), horner(&denom, k - 1));
+                term *= &a;
+                term = floor_div(&term, &b);
+                s += &term;
+                error = floor_div(&(error * magnitude(&a)), &magnitude(&b)) + Int::from(2);
+                total_error += &error;
+                k += 1;
+            }
+            let missing: i64 =
+                crate::numbers::bits(&total_error) as i64 + prec as i64 - crate::numbers::bits(&s) as i64;
+            if missing <= GUARD {
                 break;
             }
-            crate::timeout::check().ok()?;
-            term *= horner(&numer, k - 1);
-            term = floor_div(&term, &horner(&denom, k - 1));
-            s += &term;
-            k += 1;
+            work += missing as usize;
         }
-        return Some(rint(&s, prec) * two_pow_neg(prec, prec));
+        return Some(rint(&s, prec) * two_pow_neg(summed, prec));
     }
     let g: Rat = g?;
     let alt: bool = g < Rat::ZERO;
@@ -1121,14 +1183,23 @@ pub fn evalf_sum(function: &Basic, i: &Basic, a: &Basic, b: &Basic, prec: usize)
         }
         if 0 <= hi - lo && hi - lo < (DIRECT_TERMS * prec as i64).max(MOST_DIRECT) {
             let mut total: Complex = zero(prec + 10);
+            let mut values: Vec<Complex> = Vec::new();
             for k in lo..=hi {
                 crate::timeout::check().ok()?;
                 let term: Basic = subs(function, i, &Basic::int(k)).ok()?;
                 let value: Complex = numeric_value(&term, prec + 10)?;
                 total = &total + &value;
+                values.push(value);
             }
+            // (the terms (-40)**n/n! cancel: the precision is raised by evalf)
+            crate::core::evalf::record_cancellation(&values, &total, prec);
             return Some(total);
         }
+    }
+    if is(a, Predicate::extended_real) == Some(false) || is(b, Predicate::extended_real) == Some(false) {
+        // (no summation runs to a complex bound: Sum(x, (x, 0, y)).equals(0)
+        // tried 17/16 + I/2 for y and did not return)
+        return None;
     }
     // not SymPy's: within the time limit of the settings (the derivatives of a quotient of gamma functions
     // grow at every order: Sum(gamma(i + 1/2)/(gamma(i + 1)*i**2), (i, 1, oo)).evalf() did not return)

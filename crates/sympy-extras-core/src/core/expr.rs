@@ -283,6 +283,9 @@ pub fn extract_multiplicatively(e: &Basic, other: &Basic) -> PolyResult<Option<B
         }
         return Ok(Some(add(&parts)?));
     }
+    // c*result is e: a noncommutative factor comes out on the left only
+    // ((A*B).extract_multiplicatively(B) was A, and B*A is not A*B)
+    let ordered: bool = is(other, Predicate::commutative) == Some(false);
     let (coefficient, rest) = as_coeff_mul(e);
     if other.is_number_class() {
         if matches!(coefficient.head(), Head::Infinity | Head::NegativeInfinity) {
@@ -347,6 +350,13 @@ pub fn extract_multiplicatively(e: &Basic, other: &Basic) -> PolyResult<Option<B
     if e.is_mul() {
         let factors: &[Basic] = e.args();
         for (i, f) in factors.iter().enumerate() {
+            if ordered
+                && factors[..i]
+                    .iter()
+                    .any(|g| is(g, Predicate::commutative) == Some(false))
+            {
+                return Ok(None);
+            }
             let rebuilt = |middle: Option<Basic>| -> PolyResult<Basic> {
                 let mut v: Vec<Basic> = factors[..i].to_vec();
                 v.extend(middle);
@@ -553,10 +563,11 @@ pub fn is_expr(e: &Basic) -> bool {
         || matches!(e.head(), Head::Tuple | Head::ExprCondPair))
 }
 
-/// SymPy's three-valued answer of `is_polynomial(*syms)` and its kin
-/// (`_is_polynomial_like`): `None` for a function of the symbols, `all` of
-/// the arguments of a sum or a product (`None` counting as `False`), and
-/// for a power the answer of the base combined with the exponent.
+/// Whether `e` is built from the symbols by sums, products and the powers of
+/// `kind` (`is_polynomial(*syms)` and its kin, `_is_polynomial_like`);
+/// `Some(false)` for a function of the symbols (SymPy's `None` for it became
+/// `False` when the function was multiplied by 2: sympy/sympy#31279, E10):
+/// never `None`.
 pub fn polynomial_like(e: &Basic, syms: &[Basic], kind: PolynomialKind) -> Option<bool> {
     let free = e.free_symbols();
     if !free.iter().any(|s| syms.contains(s)) {
@@ -581,14 +592,14 @@ pub fn polynomial_like(e: &Basic, syms: &[Basic], kind: PolynomialKind) -> Optio
             );
         }
         if base != Some(true) {
-            return base;
+            return Some(false);
         }
         if kind == PolynomialKind::Rational {
             return Some(rational.is_some_and(|r| r.is_int()));
         }
         return Some(rational.is_some());
     }
-    None
+    Some(false)
 }
 
 /// The facts a point of [`admissible_value`] can respect (`_POINT_FACTS`).
@@ -621,8 +632,8 @@ const POINT_FACTS: [Predicate; 25] = [
 ];
 
 /// A value of the symbol respecting its assumptions; `variant` 0, 1, 2
-/// picks other signs, sizes and quadrants; `None` when a fact is not
-/// handled (`_admissible_value`).
+/// picks other signs, sizes and quadrants, 3 and 4 a positive and a negative
+/// number; `None` when a fact is not handled (`_admissible_value`).
 fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basic>> {
     use crate::numbers::Int;
     let facts = super::assumptions::facts_of(s);
@@ -647,9 +658,9 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
     } else if positive {
         1
     } else {
-        [1, -1, -1][variant]
+        [1, -1, -1, 1, -1][variant]
     };
-    let scale: i64 = [1, 9, 1][variant];
+    let scale: i64 = [1, 9, 1, 3, 2][variant];
     let rational = |p: i64, q: i64| Basic::rational(Int::from(p), Int::from(q));
     if yes(Predicate::integer) || yes(Predicate::even) || yes(Predicate::odd) {
         if yes(Predicate::even) {
@@ -676,7 +687,7 @@ fn admissible_value(s: &Basic, i: i64, variant: usize) -> PolyResult<Option<Basi
             rational(scale * (7 + 3 * i), 11)?,
         ])?));
     }
-    let quadrant: (i64, i64) = [(1, 1), (-1, -1), (-1, 1)][variant];
+    let quadrant: (i64, i64) = [(1, 1), (-1, -1), (-1, 1), (1, 0), (-1, 0)][variant];
     Ok(Some(super::add::add(&[
         super::mul::mul(&[
             Basic::integer(Int::from(quadrant.0)),
@@ -785,6 +796,18 @@ fn has_add_or_mod(e: &Basic) -> bool {
         .any(|n| n.is_add() || matches!(n.head(), Head::Function(crate::core::basic::Function::Mod)))
 }
 
+/// Whether `e` has a node which stands for a value to compute (a `Sum`, a
+/// `Product`, an `Integral`, a `Limit`, a `Subs`, a derivative, ...):
+/// neither an atom, a sum, a product, a power nor a function of its
+/// arguments (`_has_unevaluated_operation`).
+fn has_unevaluated_operation(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| {
+        is_expr(n)
+            && !n.args().is_empty()
+            && !(n.is_add() || n.is_mul() || n.is_pow() || matches!(n.head(), Head::Function(_) | Head::Undefined(_)))
+    })
+}
+
 fn factors_decided(d: &Basic) -> PolyResult<Option<bool>> {
     let factors: Vec<Basic> = as_coeff_mul_tuple(d).1;
     if factors.len() > 1 {
@@ -815,7 +838,7 @@ fn native_polar_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
     if is(diff, Predicate::zero) == Some(true) {
         return Ok(Some(true));
     }
-    if !has_add_or_mod(diff) {
+    if !has_add_or_mod(diff) && !has_unevaluated_operation(diff) {
         return Ok(Some(false));
     }
     if let Some(v) = factors_decided(diff)? {
@@ -870,7 +893,10 @@ fn simplified_zero_test(diff: &Basic) -> PolyResult<Option<bool>> {
     if is(&d, Predicate::zero) == Some(true) {
         return Ok(Some(true));
     }
-    if !has_add_or_mod(&d) {
+    // if there is no expanding to be done after simplifying then this can't
+    // be a zero, except that a sum or an integral left as it is may be one
+    // (Sum(x, (x, -2, 2)).equals(0) was False)
+    if !has_add_or_mod(&d) && !has_unevaluated_operation(&d) {
         return Ok(Some(false));
     }
     if let Some(v) = factors_decided(&d)? {
@@ -1142,7 +1168,9 @@ fn constant_natively(e: &Basic, wrt: &[Basic]) -> PolyResult<Option<bool>> {
     }
     if complete {
         let mut values: Vec<super::evalf::Complex> = Vec::new();
-        'variants: for variant in 0..3 {
+        // (the real points too: atan2(x, x), pi/4 or -3*pi/4 there, has no
+        // value at the others and a zero derivative; it was constant)
+        'variants: for variant in 0..5 {
             let mut point = fixed.clone();
             for (i, s) in wrt.iter().enumerate() {
                 match admissible_value(s, i as i64, variant)? {

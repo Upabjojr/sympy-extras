@@ -1872,6 +1872,9 @@ pub(crate) fn dummy_with_inherited_properties(limits: &Limit) -> Option<Basic> {
         return None;
     }
     keep.extend(added);
+    if !crate::core::assumptions::is_consistent(&keep) {
+        return None;
+    }
     Some(crate::core::symbol::Dummy::new("d", &keep).0)
 }
 

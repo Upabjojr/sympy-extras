@@ -981,6 +981,15 @@ pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) ->
     let lhs: Basic = crate::simplify::simplify::simplify(&r0.args()[0], &options)?;
     let rhs: Basic = crate::simplify::simplify::simplify(&r0.args()[1], &options)?;
     let mut r: Basic = built(r0, lhs, rhs)?;
+    if is_relational(&r) && rl::share_an_infinity(&r.args()[0], &r.args()[1]) {
+        // no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo
+        r = rl::canonical(&r)?;
+        return Ok(if (measure(&r)? as f64) < ratio * measure(r0)? as f64 {
+            r
+        } else {
+            r0.clone()
+        });
+    }
     if is_relational(&r) {
         let dif: Basic = add(&[r.args()[0].clone(), minus(&r.args()[1])?])?;
         if crate::core::expr::is_comparable(&dif) {

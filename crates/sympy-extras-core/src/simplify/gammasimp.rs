@@ -693,16 +693,13 @@ fn free_applications(e: &Basic, bound: &BTreeSet<Basic>, out: &mut Vec<Basic>) {
     if is_application(e) && e.free_symbols().intersection(bound).next().is_none() && !out.contains(e) {
         out.push(e.clone());
     }
-    let own: Vec<Basic> = crate::core::traversal::bound_symbols(e);
-    if own.is_empty() {
-        for a in e.args() {
-            free_applications(a, bound, out);
-        }
-    } else {
-        let mut inner: BTreeSet<Basic> = bound.clone();
-        inner.extend(own);
-        for a in e.args() {
-            free_applications(a, &inner, out);
+    // (the bounds of an integral or of a sum are outside of the scope of its
+    // variable)
+    for (part, own) in crate::core::traversal::scopes(e) {
+        if own.is_empty() {
+            free_applications(&part, bound, out);
+        } else {
+            free_applications(&part, &(bound | &own), out);
         }
     }
 }

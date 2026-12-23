@@ -897,6 +897,9 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
         if oe.is_symbol() {
             return Ok(Some(Basic::one()));
         }
+        if matches!(oe.head(), Head::Function(crate::core::basic::Function::Log)) {
+            return Ok(Some(Basic::zero()));
+        }
         if oe.is_pow() {
             if matches!(oe.args()[0].head(), Head::Function(crate::core::basic::Function::Log)) {
                 // (a power of log(x) is of order x**0: O(1/log(x)) was of order -1, in SymPy too, and the
@@ -917,26 +920,33 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
                         let positive: Basic =
                             crate::core::subs::subs(oi, &v, &Dummy::new("x", &[(Predicate::positive, true)]).0)?;
                         if positive.is_pow() && positive.args()[0].is_symbol() {
-                            if let Some(r) = positive.args()[1].as_rational() {
-                                return Ok(Some(Basic::from_rational(rat_abs(r))));
+                            // (with its sign: O(log(x)/x) was of order 1,
+                            // and series dropped the terms up to it)
+                            if positive.args()[1].as_rational().is_some() {
+                                return Ok(Some(positive.args()[1].clone()));
                             }
                         }
                     }
                 }
+            }
+            let mut logarithms: bool = true;
+            for oi in oe.args() {
+                let base: Basic = crate::core::expr::as_base_exp(oi)?.0;
+                if !matches!(base.head(), Head::Function(crate::core::basic::Function::Log))
+                    && !crate::core::assumptions::is_number(oi)
+                {
+                    logarithms = false;
+                    break;
+                }
+            }
+            if logarithms {
+                return Ok(Some(Basic::zero()));
             }
         }
     }
     // Python's NotImplementedError, which its callers catch (no part of
     // the port is missing here)
     Err(PolyError::NotImplemented(format!("not sure of order of {}", o)))
-}
-
-fn rat_abs(r: &Rat) -> Rat {
-    if rat_is_negative(r) {
-        -r.clone()
-    } else {
-        r.clone()
-    }
 }
 
 /// A sum with order terms (`Add.flatten`, `_with_orders`): the order

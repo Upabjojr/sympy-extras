@@ -13,7 +13,9 @@
 
 use std::collections::HashMap;
 
-use crate::core::assumptions::{closure, facts_of, is_consistent, minimal_generators, Facts, Predicate};
+use crate::core::assumptions::{
+    closed_consistently, closure, facts_of, is_consistent, minimal_generators, Facts, Predicate,
+};
 use crate::core::basic::{Basic, Head};
 use crate::core::logic::{and_, boolean, not_, or_};
 use crate::core::symbol::Dummy;
@@ -215,8 +217,14 @@ impl FactsOf {
                     Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
                     _ => "x".to_string(),
                 };
-                f.dummies
-                    .insert(subject.clone(), Dummy::new(&name, &minimal_generators(&closed_list)).0);
+                // (contradictory facts of a subject which the proposition does
+                // not have say nothing)
+                let generators: Vec<(Predicate, bool)> = if closed_consistently(&closed) {
+                    minimal_generators(&closed_list)
+                } else {
+                    Vec::new()
+                };
+                f.dummies.insert(subject.clone(), Dummy::new(&name, &generators).0);
             }
         }
         Ok(f)

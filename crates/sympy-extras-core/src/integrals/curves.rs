@@ -198,32 +198,10 @@ impl Algebra {
     }
 }
 
-/// Whether the expression is a rational function in `syms`, SymPy's
-/// three-valued answer (`_is_polynomial_like` with the kind `rational`).
+/// Whether the expression is a rational function in `syms`
+/// (`_is_polynomial_like` with the kind `rational`).
 fn is_rational_function(e: &Basic, syms: &[Basic]) -> Option<bool> {
-    let free = e.free_symbols();
-    if !syms.iter().any(|s| free.contains(s)) {
-        return Some(true);
-    }
-    if matches!(e.head(), Head::Symbol(_) | Head::Dummy(..) | Head::Wild(_)) {
-        return Some(true);
-    }
-    if e.is_add() || e.is_mul() {
-        return Some(e.args().iter().all(|a| is_rational_function(a, syms) == Some(true)));
-    }
-    if e.is_pow() {
-        let exponent: &Basic = &e.args()[1];
-        let exponent_free = exponent.free_symbols();
-        if syms.iter().any(|s| exponent_free.contains(s)) {
-            return Some(false);
-        }
-        let base: Option<bool> = is_rational_function(&e.args()[0], syms);
-        if base != Some(true) {
-            return base;
-        }
-        return Some(exponent.as_rational().is_some_and(|r| r.is_int()));
-    }
-    None
+    crate::core::expr::polynomial_like(e, syms, crate::core::expr::PolynomialKind::Rational)
 }
 
 fn atoms_pow(e: &Basic) -> Vec<Basic> {

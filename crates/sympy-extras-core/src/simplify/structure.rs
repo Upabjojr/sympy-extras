@@ -1786,6 +1786,9 @@ impl Tower {
             };
             given.retain(|(p, _)| *p != Predicate::real);
             given.push((Predicate::real, true));
+            if !crate::core::assumptions::is_consistent(&given) {
+                given = vec![(Predicate::real, true)];
+            }
             let d: Basic = crate::core::symbol::Dummy::new(&name, &given).0;
             reals.insert(s.clone(), d.clone());
             back.insert(d, s.clone());

@@ -92,6 +92,15 @@ pub fn compare(lhs: &Basic, rhs: &Basic, accepted: &[i32]) -> PolyResult<Option<
                 result = -1;
             }
         }
+        let certain: bool = match result {
+            -1 => accepted == [-1, 0] || accepted == [1],
+            1 => accepted == [0, 1] || accepted == [-1],
+            _ => true,
+        };
+        if !certain && share_an_infinity(lhs, rhs) {
+            // only what holds for two equal infinities too
+            result = 2;
+        }
     }
     if result == 2 {
         return Ok(None);
@@ -124,6 +133,14 @@ fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
         return Ok(Some(false));
     }
     let difference: Basic = sub(a, b)?;
+    if share_an_infinity(a, b) {
+        // (r + 1 is r at r = oo: the difference 1 says nothing there)
+        return Ok(if is_true(&difference, Predicate::zero) {
+            Some(true)
+        } else {
+            None
+        });
+    }
     if difference.is_number_class() {
         if let Some(v) = difference.as_rational() {
             return Ok(Some(v.is_zero()));
@@ -133,6 +150,32 @@ fn decide_equal(a: &Basic, b: &Basic) -> PolyResult<Option<bool>> {
         }
     }
     Ok(super::expr::is(&difference, Predicate::zero))
+}
+
+/// Whether both sides may be the same infinity through a symbol (or an
+/// undefined function) which they share, extended real or infinite and not
+/// known to be finite: their difference is then no evidence (`r < r + 1` was
+/// true for an extended real `r`, and is false at `oo`). A symbol without
+/// assumptions stands for a finite number (`share_an_infinity`).
+pub fn share_an_infinity(a: &Basic, b: &Basic) -> bool {
+    let sources = |e: &Basic| -> Vec<Basic> {
+        e.atoms(Some(&|n: &Basic| {
+            (n.is_symbol() || matches!(n.head(), Head::Undefined(_)))
+                && !is_true(n, Predicate::finite)
+                && (is_true(n, Predicate::extended_real) || is_true(n, Predicate::infinite))
+        }))
+    };
+    let of_a: Vec<Basic> = sources(a);
+    if of_a.is_empty() || is_true(a, Predicate::finite) || is_true(b, Predicate::finite) {
+        return false;
+    }
+    let of_b: Vec<Basic> = sources(b);
+    if !of_a.iter().any(|n| of_b.contains(n)) {
+        return false;
+    }
+    // (infinities of opposite signs are far from each other)
+    !((is_true(a, Predicate::extended_nonnegative) && is_true(b, Predicate::extended_nonpositive))
+        || (is_true(a, Predicate::extended_nonpositive) && is_true(b, Predicate::extended_nonnegative)))
 }
 
 /// The evaluated equation `a == b` (`eq`).

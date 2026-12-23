@@ -583,14 +583,44 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         }
         Head::Undefined(_) => Ok(e.clone()),
         Head::Subs => {
-            let (expr, variables, point) = (&e.args()[0], e.args()[1].args(), e.args()[2].args());
-            if let Some(i) = point.iter().position(|p| p == x) {
-                return lt(expr, &variables[i], None, &Basic::zero());
+            // (the substitution first: the term was left in the bound variable,
+            // Subs(sin(y), y, x) had the leading term y)
+            let mut done: Basic = crate::core::function::doit(e)?;
+            if !matches!(done.head(), Head::Subs) {
+                return lt(&done, x, logx, cdir);
             }
-            if variables.contains(x) {
-                return Ok(e.clone());
+            if done.args()[1].args().contains(x) {
+                let name: String = match x.head() {
+                    Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+                    _ => x.to_string(),
+                };
+                let rule: std::collections::HashMap<Basic, Basic> =
+                    std::collections::HashMap::from([(x.clone(), Dummy::new(&name, &[]).0)]);
+                done = crate::core::traversal::rename_bound(&done, &rule)?;
             }
-            Err(not_ported("the leading term of a Subs"))
+            // a derivative of an undefined function at a point: regular there
+            let (expr, variables, point) = (&done.args()[0], done.args()[1].args(), done.args()[2].args());
+            let limits: Vec<Basic> = point
+                .iter()
+                .map(|p| subs(p, x, &Basic::zero()))
+                .collect::<PolyResult<_>>()?;
+            if !expr.free_symbols().contains(x) && limits.len() == 1 && yes(&limits[0], Predicate::zero) {
+                let inner: Basic = lt(expr, &variables[0], None, &Basic::zero())?;
+                let term: Basic = subs(&inner, &variables[0], &point[0])?;
+                return if matches!(term.head(), Head::Subs) {
+                    Ok(term)
+                } else {
+                    lt(&term, x, logx, cdir)
+                };
+            }
+            let term: Basic = crate::core::function::subs_node(&lt(expr, x, logx, cdir)?, variables.to_vec(), limits);
+            let undefined: bool = has_any(&term, &|n| {
+                matches!(
+                    n.head(),
+                    Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+                )
+            });
+            Ok(if undefined { e.clone() } else { term })
         }
         Head::Derivative => {
             // the derivative of the first term of the series with a
@@ -2015,12 +2045,30 @@ impl EvalLSeries {
                 self.last = Some(series.clone());
                 return Ok(Some(sub(&series, &e)?));
             }
-            if cancel(&sub(&series, &self.e)?)? == Basic::zero() {
+            if is_the_series(&series, &self.e)? {
                 self.done = true;
                 return Ok(None);
             }
         }
     }
+}
+
+/// Whether the partial sum `series` is the whole series of `e`, being equal
+/// to it, or for a root `b**(p/q)` by `series**q == b**p` (the terms found
+/// fix the branch near the point). The identities which `cancel` does not
+/// see count too: the terms of `sin(x)**2 + cos(x)**2` and of
+/// `sqrt(x**2 + 2*x + 1)` did not end (`_is_the_series`).
+fn is_the_series(series: &Basic, e: &Basic) -> PolyResult<bool> {
+    if cancel(&sub(series, e)?)? == Basic::zero() {
+        return Ok(true);
+    }
+    if e.is_pow() {
+        if let Some(r) = e.args()[1].as_rational().filter(|r| !r.is_int()) {
+            let (p, q): (Basic, Basic) = (Basic::integer(numer(r)), Basic::integer(denom(r)));
+            return crate::core::expr::equals(&pow(series, &q)?, &pow(&e.args()[0], &p)?);
+        }
+    }
+    crate::core::expr::equals(series, e)
 }
 
 /// The terms of the series one by one (`lseries`): the point moved to
@@ -2281,20 +2329,42 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             add(&terms)
         }
         Head::Subs => {
-            let (expr, variables, point) = (&e.args()[0], e.args()[1].args(), e.args()[2].args());
-            let other: Basic = match point.iter().position(|p| p == x) {
-                Some(i) => variables[i].clone(),
-                None => x.clone(),
-            };
-            let arg: Basic = nseries(expr, &other, n, logx, &Basic::zero())?;
+            // (the substitution first: a Subs is left around the derivative of
+            // an undefined function only)
+            use crate::core::function::{doit, subs_node};
+            let done: Basic = doit(e)?;
+            if !matches!(done.head(), Head::Subs) {
+                return eval_nseries(&done, x, n, logx, cdir);
+            }
+            if !done.free_symbols().contains(x) {
+                return Ok(done);
+            }
+            let (expr, variables, points) = (&done.args()[0], done.args()[1].args(), done.args()[2].args());
+            if variables.len() != 1 || (*x != variables[0] && expr.free_symbols().contains(x)) {
+                return Ok(done);
+            }
+            let (variable, point) = (&variables[0], &points[0]);
+            let polynomial: bool = crate::core::expr::polynomial_like(
+                point,
+                std::slice::from_ref(x),
+                crate::core::expr::PolynomialKind::Polynomial,
+            ) == Some(true);
+            if !polynomial || !yes(&subs(point, x, &Basic::zero())?, Predicate::zero) {
+                return Ok(done);
+            }
+            let arg: Basic = nseries(expr, variable, n, logx, &Basic::zero())?;
             let o: Option<Basic> = get_o(&arg)?;
-            let parts: Vec<Basic> = terms_of(&remove_o(&arg)?)
-                .iter()
-                .map(|a| crate::core::function::subs_node(a, variables.to_vec(), point.to_vec()))
-                .collect();
+            let mut parts: Vec<Basic> = Vec::new();
+            for a in terms_of(&remove_o(&arg)?) {
+                parts.push(doit(&subs_node(
+                    &doit(&a)?,
+                    vec![variable.clone()],
+                    vec![point.clone()],
+                ))?);
+            }
             let mut rv: Basic = add(&parts)?;
             if let Some(o) = o {
-                rv = add(&[rv, subs(&o, &other, x)?])?;
+                rv = add(&[rv, subs(&o, variable, point)?])?;
             }
             Ok(rv)
         }

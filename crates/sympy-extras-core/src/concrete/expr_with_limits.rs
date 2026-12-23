@@ -132,6 +132,46 @@ pub fn bound_symbols(e: &Basic) -> Vec<Basic> {
     limits(e).into_iter().map(|l| l.0).collect()
 }
 
+/// The parts of the node with the variables bound in each of them
+/// (`_scopes`).
+pub fn scopes(e: &Basic) -> Vec<(Basic, BTreeSet<Basic>)> {
+    let variables: Vec<Basic> = bound_symbols(e);
+    let mut found: Vec<(Basic, BTreeSet<Basic>)> = vec![(e.args()[0].clone(), variables.iter().cloned().collect())];
+    for (i, (v, a, b)) in limits(e).into_iter().enumerate() {
+        found.push((v.clone(), BTreeSet::from([v])));
+        let outer: BTreeSet<Basic> = variables[i + 1..].iter().cloned().collect();
+        found.push((a, outer.clone()));
+        found.push((b, outer));
+    }
+    found
+}
+
+/// The node with its variables, the keys of `rule`, renamed
+/// (`_rename_bound`).
+pub fn rename_bound(e: &Basic, rule: &HashMap<Basic, Basic>) -> R {
+    use crate::core::function::xreplace_evaluated;
+    // (the bounds of a limit are in the scope of the variables of the
+    // limits after it, outside of the one of its own: the canonical form of
+    // Sum(x, (x, 0, x)) had the bound 0 to _0)
+    let lims: Vec<(Basic, Basic, Basic)> = limits(e);
+    let mut args: Vec<Basic> = vec![xreplace_evaluated(&e.args()[0], rule)?];
+    for (i, (v, a, b)) in lims.iter().enumerate() {
+        let outer: HashMap<Basic, Basic> = lims[i + 1..]
+            .iter()
+            .filter_map(|(w, _, _)| rule.get(w).map(|r| (w.clone(), r.clone())))
+            .collect();
+        args.push(Basic::new(
+            Head::Tuple,
+            vec![
+                rule.get(v).unwrap_or(v).clone(),
+                xreplace_evaluated(a, &outer)?,
+                xreplace_evaluated(b, &outer)?,
+            ],
+        ));
+    }
+    evaluated(e.head().clone(), &args)
+}
+
 /// Whether every bound is finite, `None` when not known (`has_finite_limits`).
 pub fn has_finite_limits(e: &Basic) -> Option<bool> {
     let mut none: bool = false;

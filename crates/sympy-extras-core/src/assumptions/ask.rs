@@ -226,6 +226,11 @@ fn decide_atom(atom: &Basic, facts: &Facts) -> PolyResult<Truth> {
             return Ok(Some(is_true(&done)));
         }
     }
+    if rel_op(atom).is_some() && crate::core::relational::share_an_infinity(&atom.args()[0], &atom.args()[1]) {
+        // the rest is about real numbers: simplify(r < r + 1) was true for an
+        // extended real r, false at oo
+        return Ok(None);
+    }
     let mut value: Truth = cad_ask(atom, facts)?;
     if value.is_none() && matches!(rel_op(atom), Some(RelOp::Eq | RelOp::Ne)) {
         // complex variables: the real and the imaginary parts apart

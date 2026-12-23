@@ -1230,8 +1230,29 @@ pub fn subs_node(expr: &Basic, variables: Vec<Basic>, point: Vec<Basic>) -> Basi
 
 /// `expr` with the variables replaced by the points, a `Subs` kept around
 /// the variables of a derivative which are not replaced by symbols
-/// (`_substituted`).
+/// (`_substituted`). The values are put in at once, as the equality, the
+/// derivative and the free symbols of a `Subs` have them:
+/// `Subs(x, (x, y), (y, z))` is `y`, not `z`.
 pub fn substituted(expr: &Basic, variables: &[Basic], point: &[Basic]) -> PolyResult<Basic> {
+    let mut apart: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for v in variables {
+        let mixed: bool = variables
+            .iter()
+            .zip(point)
+            .any(|(w, p)| v != w && p.free_symbols().contains(v));
+        if mixed && !apart.contains_key(v) {
+            let dummy: Basic = match v.head() {
+                Head::Symbol(d) | Head::Dummy(d, _) => crate::core::symbol::Dummy::new(&d.name, &d.given).0,
+                _ => crate::core::symbol::Dummy::new(&v.to_string(), &[]).0,
+            };
+            apart.insert(v.clone(), dummy);
+        }
+    }
+    if !apart.is_empty() {
+        let moved: Basic = xreplace_evaluated(expr, &apart)?;
+        let renamed: Vec<Basic> = variables.iter().map(|v| apart.get(v).unwrap_or(v).clone()).collect();
+        return substituted(&moved, &renamed, point);
+    }
     let derivatives: Vec<Basic> = expr
         .preorder()
         .into_iter()

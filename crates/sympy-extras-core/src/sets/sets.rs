@@ -16,7 +16,7 @@ use crate::core::evalf::{numeric_value, parts};
 use crate::core::expr::{is, is_comparable, is_true};
 use crate::core::logic::{and_, boolean, false_, not_, or_, true_, truth};
 use crate::core::relational::{eq, ge, le, lt, rel};
-use crate::core::sorting::{ordered, sort_key, SortKey};
+use crate::core::sorting::{ordered, sort_key, total_key, CompareKey, SortKey};
 use crate::error::{not_ported, value_error, PolyError, PolyResult};
 use crate::functions::elementary::miscellaneous::{max_, min_};
 
@@ -191,7 +191,7 @@ fn dedupe(items: Vec<Basic>) -> Vec<Basic> {
 /// float, `oo` when it is not a comparable number, the canonical key
 /// breaking ties.
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
-struct InfimumKey(f64, SortKey);
+struct InfimumKey(f64, (SortKey, CompareKey));
 
 fn infimum_key(s: &Basic) -> InfimumKey {
     let mut value: f64 = f64::INFINITY;
@@ -208,7 +208,7 @@ fn infimum_key(s: &Basic) -> InfimumKey {
             _ => {}
         }
     }
-    InfimumKey(value, sort_key(s))
+    InfimumKey(value, total_key(s))
 }
 
 fn sorted_sets(sets: Vec<Basic>) -> Vec<Basic> {
@@ -1592,7 +1592,7 @@ pub fn print_set(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
         }
         Head::FiniteSet | Head::PointSet => {
             let mut items: Vec<Basic> = e.args().to_vec();
-            items.sort_by_cached_key(sort_key);
+            items.sort_by_cached_key(total_key);
             let shown: Vec<String> = items.iter().map(doprint).collect();
             format!("{{{}}}", shown.join(", "))
         }
@@ -1606,7 +1606,7 @@ pub fn print_set(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
             // StrPrinter._print_FiniteSet: FiniteSet(...) when an element
             // contains a finite set
             let mut items: Vec<Basic> = e.args().to_vec();
-            items.sort_by_cached_key(sort_key);
+            items.sort_by_cached_key(total_key);
             let shown: Vec<String> = items.iter().map(doprint).collect();
             let nested: bool = items.iter().any(|i| {
                 i.preorder()

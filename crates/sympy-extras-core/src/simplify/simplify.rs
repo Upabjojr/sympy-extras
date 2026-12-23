@@ -199,7 +199,10 @@ pub fn posify(eq: &Basic) -> PolyResult<(Basic, HashMap<Basic, Basic>)> {
         let mut assumptions: Vec<(Predicate, bool)> = data.assumptions.iter().map(|(p, v)| (*p, *v)).collect();
         assumptions.retain(|(p, _)| *p != Predicate::positive);
         assumptions.push((Predicate::positive, true));
-        reps.push((s.clone(), Dummy::new(&data.name, &assumptions).0));
+        // (no positive dummy for an infinite symbol)
+        if crate::core::assumptions::is_consistent(&assumptions) {
+            reps.push((s.clone(), Dummy::new(&data.name, &assumptions).0));
+        }
     }
     let replaced: Basic = crate::core::subs::subs_mapping(eq, &reps)?;
     Ok((replaced, reps.into_iter().map(|(s, r)| (r, s)).collect()))

@@ -501,6 +501,13 @@ pub fn div(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     if is_one(a) {
         return pow(b, &Basic::negative_one());
     }
+    if (a.is_float() || b.is_float()) && evaluate() && a.is_number_class() && b.is_number_class() {
+        // one rounding: the product with the rounded reciprocal had two, the
+        // last bit of 9/Float(2.118883313569249) was not Python's
+        if let Some(quotient) = super::numbers::number_div(a, b)? {
+            return Ok(quotient);
+        }
+    }
     mul(&[a.clone(), pow(b, &Basic::negative_one())?])
 }
 

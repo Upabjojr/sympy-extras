@@ -268,6 +268,11 @@ const PAIR_RULES: &[(Predicate, bool, Predicate, bool, Predicate, bool)] = &[
     (extended_nonpositive, true, finite, true, nonpositive, true),
     (extended_nonzero, true, finite, true, nonzero, true),
     (complex, true, algebraic, false, transcendental, true),
+    // (the other direction of the definitions: Symbol('x', real=True,
+    // irrational=False) was not known rational)
+    (real, true, irrational, false, rational, true),
+    (extended_real, true, noninteger, false, integer, true),
+    (complex, true, transcendental, false, algebraic, true),
 ];
 
 /// Every fact which follows from the single fact by the implications and
@@ -336,7 +341,12 @@ pub fn closure(facts: &[(Predicate, bool)]) -> Facts {
 
 /// Whether no implication is contradicted by the facts.
 pub fn is_consistent(facts: &[(Predicate, bool)]) -> bool {
-    let known: Facts = closure(facts);
+    closed_consistently(&closure(facts))
+}
+
+/// [`is_consistent`] for facts which [`closure`] completed
+/// (`closed_consistently`).
+pub fn closed_consistently(known: &Facts) -> bool {
     for &(a, va, b, vb) in RULES {
         if known.get(&a) == Some(&va) && known.get(&b) == Some(&!vb) {
             return false;
