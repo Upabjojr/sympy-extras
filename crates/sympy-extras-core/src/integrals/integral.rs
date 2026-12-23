@@ -181,9 +181,19 @@ pub fn print(e: &Basic, doprint: &dyn Fn(&Basic) -> String) -> String {
 }
 
 /// The integral by `indefinite_integral` or `definite_integral` (itself
-/// again when it is not found) (`doit`).
+/// again when it is not found), the integrals of its integrand evaluated
+/// first (`doit`).
 pub fn doit(e: &Basic) -> R {
-    let (f, x, bounds) = parts(e);
+    let (function, x, bounds) = parts(e);
+    // the integrals of the integrand first, as SymPy's deep doit:
+    // Integral(Integral(x*y, x), y).doit() stayed, the integrators do not
+    // look into a node
+    let inner: Basic = if function.preorder().iter().any(|n| matches!(n.head(), Head::Integral)) {
+        crate::core::function::doit(function)?
+    } else {
+        function.clone()
+    };
+    let f: &Basic = &inner;
     match bounds {
         None => crate::integrals::indefinite::indefinite_integral(f, x, &[], true),
         Some((a, b)) => crate::integrals::definite::definite_integral(

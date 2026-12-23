@@ -301,3 +301,11 @@ def test_hypergeometric_pole(value: int) -> None:
     for e in (hyper([2], [n + 1], x) / gamma(n + 1), hyper([-1], [n + 1], x), hyper([n, 1], [n + 1, 3], x)):
         agree(lambda: true if undefined_at(e, {n: Integer(value)}) else false, 'special_values', op('undefined'), e,
               point)
+
+
+@pytest.mark.parametrize('node', [
+    Integral(Integral(x * y, x), y), Integral(Integral(x * y, x, 0, y), y, 0, 1),
+    Integral(1 + y * Integral(cos(x * y), x), y), Integral(exp(-x) * Integral(t, t, 0, x), x, 0, oo)])
+def test_doit_of_nested_integrals(node: Integral) -> None:
+    # the integrals of the integrand first (fa68fa8b): the nested node stayed
+    assert not agree(node.doit, 'root_sum', op('doit'), node).startswith('Integral(Integral')

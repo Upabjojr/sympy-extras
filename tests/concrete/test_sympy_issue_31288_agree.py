@@ -7,6 +7,7 @@ from typing import Any, Callable, Optional
 
 import pytest
 
+from sympy_extras.concrete._evalf import euler_maclaurin
 from sympy_extras.concrete.delta import deltaproduct
 from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.concrete.gosper import gosper_sum
@@ -121,6 +122,14 @@ def test_euler_maclaurin(f: Expr) -> None:
         if got != error:
             # (the bound of the tail is a float)
             assert abs(float(got) - float(error)) <= 1e-9*abs(float(error)), (f, eps)
+
+
+def test_euler_maclaurin_with_an_undefined_correction() -> None:
+    # a correction term which is nan: (nan, nan)
+    f = 1/k
+    found = rc.logic_call('floats', [Symbol('euler_maclaurin'), f, Tuple(k, 0, 0), Integer(0), Integer(1), Float(0.1)])
+    assert str(found) == str(Tuple(*euler_maclaurin(f, k, Integer(0), Integer(0), 0, 1, Float(0.1)) or ())) \
+        == '(nan, nan)'
 
 
 def karr(name: str, f: Expr, a: Expr, b: Expr, special: bool = True) -> Any:

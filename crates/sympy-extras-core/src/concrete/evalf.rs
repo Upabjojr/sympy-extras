@@ -1486,6 +1486,9 @@ pub fn euler_maclaurin(
             break;
         }
         if !eps_zero && term != Basic::zero() {
+            if matches!(term.head(), Head::NaN) {
+                return Ok(Some((Basic::nan(), Basic::nan())));
+            }
             if let Some(value) = value3(&term) {
                 if modulus(&value) < eps_mpf {
                     break;
