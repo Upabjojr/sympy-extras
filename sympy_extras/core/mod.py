@@ -86,12 +86,13 @@ class Mod(Application):
             facts['commutative'] = True
         if p.get('integer') is True and q.get('integer') is True:
             facts['integer'] = True
-        if q.get('real') is True:
+        # (the remainder of a real number: Mod(I, 2) was real)
+        if p.get('real') is True and q.get('real') is True:
             facts['real'] = True
-        if q.get('positive') is True:
-            facts['nonnegative'] = True
-        if q.get('negative') is True:
-            facts['nonpositive'] = True
+            if q.get('positive') is True:
+                facts['nonnegative'] = True
+            if q.get('negative') is True:
+                facts['nonpositive'] = True
         if p.get('finite') is True and q.get('finite') is True:
             facts['finite'] = True
         return facts

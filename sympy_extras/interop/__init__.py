@@ -714,6 +714,11 @@ def _to_sympy(e: Basic, evaluate: bool) -> SymPyBasic:
         counts = [(to_sympy(s), to_sympy(n)) for s, n in e.variable_orders]
         return sympy.Derivative(args[0], *counts)
     if isinstance(e, Subs):
+        mixed = [v for i, v in enumerate(e.variables) if any(v in p.free_symbols for p in e.point[:i])]
+        if mixed:
+            # (SymPy puts the points in one after the other, a Subs here all at once)
+            renamed = e._rename_bound({v: Dummy(v.name, **dict(v._given)) for v in mixed})
+            return to_sympy(renamed)
         return sympy.Subs(args[0], tuple(to_sympy(v) for v in e.variables), tuple(to_sympy(p) for p in e.point))
     if isinstance(e, Order):
         limits = [(to_sympy(v), to_sympy(p)) for v, p in zip(e.variables, e.point)]

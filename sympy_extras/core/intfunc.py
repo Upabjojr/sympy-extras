@@ -13,6 +13,7 @@ References
 from __future__ import annotations
 
 from math import gcd, isqrt, lcm
+from operator import index
 
 __all__ = ['igcd', 'ilcm', 'igcdex', 'mod_inverse', 'integer_nthroot', 'integer_log', 'num_digits',
     'trailing', 'isqrt']
@@ -52,7 +53,8 @@ def ilcm(*args: int) -> int:
 
 def igcdex(a: int, b: int) -> tuple[int, int, int]:
     """``(x, y, g)`` with ``a*x + b*y == g == gcd(a, b)`` (the extended
-    Euclidean algorithm).
+    Euclidean algorithm); ``TypeError`` for an argument which is no
+    integer, as from :func:`igcd` (``igcdex(2.5, 3)`` computed with it).
 
     Examples
     ========
@@ -61,6 +63,7 @@ def igcdex(a: int, b: int) -> tuple[int, int, int]:
     >>> igcdex(10, 6), igcdex(2, 3), igcdex(0, 5)
     ((-1, 2, 2), (-1, 1, 1), (0, 1, 5))
     """
+    a, b = index(a), index(b)
     if a == 0 and b == 0:
         return (0, 1, 0)
     sign_a, sign_b = (-1 if a < 0 else 1), (-1 if b < 0 else 1)
@@ -77,7 +80,7 @@ def igcdex(a: int, b: int) -> tuple[int, int, int]:
 def mod_inverse(a: int, m: int) -> int:
     """The inverse of ``a`` modulo ``m``, in ``[1, m)`` for a positive
     ``m`` and in ``(m, -1]`` for a negative one (SymPy's convention);
-    ``ValueError`` when ``a`` and ``m`` are not coprime.
+    ``ValueError`` when ``a`` and ``m`` are not coprime or ``m`` is zero.
 
     Examples
     ========
@@ -86,8 +89,9 @@ def mod_inverse(a: int, m: int) -> int:
     >>> mod_inverse(3, 11), mod_inverse(-3, 11), mod_inverse(3, -11)
     (4, 7, -7)
     """
+    a, m = index(a), index(m)
     x, _, g = igcdex(a, m)
-    if g != 1:
+    if g != 1 or m == 0:
         raise ValueError("inverse of %d (mod %d) does not exist" % (a, m))
     return x % m
 
@@ -103,6 +107,7 @@ def integer_nthroot(y: int, n: int) -> tuple[int, bool]:
     >>> integer_nthroot(16, 2), integer_nthroot(17, 2), integer_nthroot(27, 3), integer_nthroot(0, 2)
     ((4, True), (4, False), (3, True), (0, True))
     """
+    y, n = index(y), index(n)
     if y < 0:
         raise ValueError("y must be nonnegative")
     if n < 1:
@@ -137,6 +142,7 @@ def integer_log(y: int, b: int) -> tuple[int, bool]:
     >>> integer_log(100, 10), integer_log(99, 10), integer_log(1, 2), integer_log(7, 2)
     ((2, True), (1, False), (0, True), (2, False))
     """
+    y, b = index(y), index(b)
     if y < 1:
         raise ValueError("y must be positive")
     if b < 2:
@@ -159,7 +165,9 @@ def num_digits(n: int, base: int = 10) -> int:
     >>> num_digits(1234), num_digits(255, 2), num_digits(0)
     (4, 8, 1)
     """
-    n = abs(n)
+    n, base = abs(index(n)), index(base)
+    if base < 2:
+        raise ValueError("base must be at least 2")
     if base == 2:
         return max(1, n.bit_length())
     digits = 0

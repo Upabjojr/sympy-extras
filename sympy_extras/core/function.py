@@ -49,7 +49,7 @@ from .coreerrors import PoleError
 from .expr import AtomicExpr, Expr, ExprLike, UnevaluatedExpr, as_expr, factors_of, terms_of, to_expr
 from .kind import Kind, UndefinedKind
 from .mul import Mul, mul, neg
-from .numbers import Exp1, Float, Integer, Number, NumberSymbol, Rational
+from .numbers import Exp1, Float, Integer, Number, NumberSymbol, Rational, nan, oo, zoo
 from .power import Pow, pow
 from .sorting import ClassKey, CompareItem
 from .symbol import Dummy, Symbol
@@ -336,6 +336,17 @@ class UndefinedFunction(FunctionClass):
         return self._name
 
     @property
+    def sort_name(self) -> str:
+        """The name in the orders of the arguments: with the assumptions
+        and the numbers of arguments when they were given, so that two
+        functions which differ are not tied (``f(x) + g(x)`` was not
+        ``g(x) + f(x)`` for a ``g`` named ``f`` with ``real=True``)."""
+        parts = ['%s=%s' % fact for fact in self._closed]
+        if self._nargs is not None:
+            parts.append('nargs=%s' % sorted(self._nargs))
+        return '\0'.join([self._name] + parts)
+
+    @property
     def nargs(self) -> Optional[frozenset[int]]:
         return self._nargs
 
@@ -437,7 +448,7 @@ class AppliedUndef(Application):
         return (4, 0, 'AppliedUndef')
 
     def _compare_name(self) -> str:
-        return self._function.name
+        return self._function.sort_name
 
     def _sort_class_key(self) -> ClassKey:
         return (4, 0, self.name)
@@ -944,8 +955,16 @@ class Lambda(Basic):
     def __call__(self, *values: ExprLike) -> Expr:
         if len(values) != len(self._variables):
             raise TypeError("%s takes %d arguments, %d given" % (self, len(self._variables), len(values)))
-        rules: list[tuple[Basic, Basic]] = [(v, to_expr(a)) for v, a in zip(self._variables, values)]
-        return self._expr.subs(rules)
+        return _at_once(self._expr, self._variables, tuple(to_expr(a) for a in values))
+
+    def _subs_partial(self, old: Basic, new: Basic) -> Optional[Basic]:
+        # a bound variable may be renamed; it is not replaced by a value,
+        # nor by a symbol which is in the expression (Lambda(x,
+        # x*y).subs(x, y) was Lambda(y, y**2))
+        if old in self._variables and (not isinstance(new, Symbol) or new in self._variables
+                                       or new in self._expr.free_symbols):
+            return self
+        return None
 
     def rcall(self, *args: Basic) -> Basic:
         return self(*[as_expr(a) for a in args])
@@ -955,6 +974,17 @@ class Lambda(Basic):
             return 'Lambda(%s, %s)' % (printer.doprint(self._variables[0]), printer.doprint(self._expr))
         return 'Lambda((%s), %s)' % (', '.join(printer.doprint(v) for v in self._variables),
                                      printer.doprint(self._expr))
+
+
+def _at_once(expr: Expr, variables: tuple[Symbol, ...], values: tuple[Expr, ...]) -> Expr:
+    """``expr`` with the values in place of the variables, all at once:
+    one after the other, ``Lambda((x, y), x + 2*y)(y, x)`` was ``3*x``."""
+    mixed = {v for v in variables for w, a in zip(variables, values) if v != w and v in a.free_symbols}
+    if not mixed:
+        return expr.subs(list(zip(variables, values)))
+    apart: dict[Basic, Basic] = {v: Dummy(v.name, **dict(v._given)) for v in mixed}
+    moved = as_expr(expr._xreplace_evaluated(apart))
+    return moved.subs([(apart.get(v, v), a) for v, a in zip(variables, values)])
 
 
 def _as_symbol(b: Basic) -> Symbol:
@@ -1017,7 +1047,7 @@ class Derivative(Expr):
             else:
                 if not after_symbol:
                     raise TypeError("the count %s must follow a symbol" % (v,))
-                orders[-1] = (orders[-1][0], to_expr(v))
+                orders[-1] = (orders[-1][0], _as_count(v))
             after_symbol = False
             _check_order(orders[-1][1])
         #: the variables with their orders, the truth of the node; the integer view ``_counts`` is empty when
@@ -1183,6 +1213,17 @@ def _as_order(t: Tuple) -> VariableOrder:
     return (s, n)
 
 
+def _as_count(v: Union[int, Expr]) -> Expr:
+    """The count after a variable: a number, or an expression (``n + 1``)
+    which cannot be meant as a variable of differentiation:
+    ``Derivative(e, x, f(x), x)`` was the derivative of order ``f(x) + 1``."""
+    n = to_expr(v)
+    if isinstance(n, (AppliedUndef, Derivative)):
+        raise TypeError("the derivative with respect to %s, which is not a symbol, is not supported (a symbolic "
+                        "order is given in a pair (x, n))" % (n,))
+    return n
+
+
 def _check_order(n: Expr) -> None:
     """An order of differentiation is a nonnegative integer, or an
     expression with symbols which is not known to be anything else."""
@@ -1269,26 +1310,42 @@ class Subs(Expr):
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
         """The substitution in the terms of the series of the expression (in
         the substituted variable when ``x`` is its point)."""
-        other = self.variables[self.point.index(x)] if x in self.point else x
-        arg = self.expr.nseries(other, n=n, logx=logx)
+        # (the substitution first: a Subs is left around the derivative of an undefined function only)
+        done = self.doit()
+        if not isinstance(done, Subs):
+            return done._eval_nseries(x, n, logx, cdir)
+        if x not in done.free_symbols:
+            return done
+        if len(done._variables) != 1 or x in done._expr.free_symbols - {done._variables[0]}:
+            return done
+        variable, point = done._variables[0], done._point[0]
+        if not point.is_polynomial(x) or not point.subs(x, 0).is_zero:
+            return done
+        arg = done._expr.nseries(variable, n=n, logx=logx)
         o = arg.getO()
-        rv = add(*[Subs(a, self._variables, self._point) for a in terms_of(arg.removeO())])
+        rv = add(*[Subs(a.doit(), variable, point).doit() for a in terms_of(arg.removeO())])
         if o is not None:
-            moved = o.subs(other, x)
-            assert isinstance(moved, Expr)
-            rv = rv + moved
+            rv = rv + o.subs(variable, point)
         return rv
 
     # PORTED FROM SYMPY: sympy/core/function.py:Subs._eval_as_leading_term
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
-        if x in self.point:
-            xvar = self.variables[self.point.index(x)]
-            return self.expr.as_leading_term(xvar)
-        if x in self.variables:
-            # a bound variable: it does not exist after the substitution
-            return self
-        # the variable is independent of the substitution
-        return self.expr.as_leading_term(x)
+        # (the substitution first: the term was left in the bound variable,
+        # Subs(sin(y), y, x) had the leading term y)
+        done = self.doit()
+        if not isinstance(done, Subs):
+            return done.as_leading_term(x, logx=logx, cdir=cdir)
+        if x in done._variables:
+            renamed = done._rename_bound({x: Dummy(x.name)})
+            assert isinstance(renamed, Subs)
+            done = renamed
+        # a derivative of an undefined function at a point: regular there
+        limits = [p.subs(x, 0) for p in done._point]
+        if x not in done._expr.free_symbols and len(limits) == 1 and limits[0].is_zero:
+            term = done._expr.as_leading_term(done._variables[0]).subs(done._variables[0], done._point[0])
+            return term.as_leading_term(x, logx=logx, cdir=cdir) if not isinstance(term, Subs) else term
+        term = Subs(done._expr.as_leading_term(x, logx=logx, cdir=cdir), done._variables, limits)
+        return self if term.has(nan, zoo, oo, -oo) else term
 
     @property
     def expr(self) -> Expr:
@@ -1333,32 +1390,28 @@ class Subs(Expr):
             if isinstance(new, Symbol) and not any(a.has(new) for a in self.args):
                 renamed = self.xreplace({old: new})
                 return renamed
-            i = self._variables.index(old)
-            for j in range(i, len(self._variables)):
-                moved = pt[j]._subs(old, new)
-                assert isinstance(moved, Expr)
-                pt[j] = moved
-            return Subs(self._expr, self._variables, pt)
+            # (every point is outside of the scope of the variables: the
+            # ones before that variable were left)
+            return Subs(self._expr, self._variables, [as_expr(p._subs(old, new)) for p in pt])
         v = [var._subs(old, new) for var in self._variables]
         if v != list(self._variables):
             if not isinstance(old, Symbol):
                 return None
             return Subs(self._expr, self._variables + (old,), pt + [new])
-        variables = self._variables
-        body = self._expr
-        captured = [var for var in variables if var in new.free_symbols]
-        if captured and body.has(old):
-            # the new expression has a bound variable: SymPy substitutes all
-            # the same and the variable captures it, Subs(x, y, 2).subs(x, y)
-            # becomes Subs(y, y, 2), which is 2 instead of y
-            # (sympy/sympy#31275, V59). The bound variables are renamed first
-            renaming: dict[Basic, Basic] = {var: Dummy(var.name) for var in captured}
-            variables = tuple(_as_symbol(renaming.get(var, var)) for var in variables)
-            body = as_expr(body.xreplace(renaming))
-        expr = body._subs(old, new)
-        assert isinstance(expr, Expr)
-        points = [p._subs(old, new) for p in pt]
-        return Subs(expr, variables, [p for p in points if isinstance(p, Expr)])
+        # (the bound variables which the new expression contains are renamed
+        # before: Subs(x, y, 2).subs(x, y) is Subs(y, y, 2), 2, in SymPy
+        # instead of y: sympy/sympy#31275, V59)
+        return Subs(as_expr(self._expr._subs(old, new)), self._variables, [as_expr(p._subs(old, new)) for p in pt])
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        # (the points are outside of the scope of the variables)
+        return Subs(as_expr(self._expr._xreplace_evaluated(rule)),
+                    tuple(_as_symbol(rule.get(v, v)) for v in self._variables), self._point)
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        inside = frozenset(self._variables)
+        parts: list[tuple[Basic, frozenset[Symbol]]] = [(self._expr, inside)]
+        return parts + [(v, inside) for v in self._variables] + [(p, frozenset()) for p in self._point]
 
     def _rebuild(self, args: tuple[Basic, ...]) -> Basic:
         expr, variables, point = args
@@ -1401,7 +1454,14 @@ def _canonical_body(expr: Expr, variables: tuple[Symbol, ...]) -> Expr:
 def _substituted(expr: Expr, variables: tuple[Symbol, ...], point: tuple[Expr, ...]) -> Expr:
     """``expr`` with the variables replaced by the points, keeping a
     ``Subs`` around the variables of a derivative of an undefined
-    function which are not replaced by symbols."""
+    function which are not replaced by symbols. The values are put in at
+    once, as the equality, the derivative and the free symbols of a
+    ``Subs`` have them: ``Subs(x, (x, y), (y, z))`` is ``y``, not ``z``."""
+    mixed = {v for v in variables for w, p in zip(variables, point) if v != w and v in p.free_symbols}
+    if mixed:
+        apart: dict[Basic, Basic] = {v: Dummy(v.name, **dict(v._given)) for v in mixed}
+        expr = as_expr(expr._xreplace_evaluated(apart))
+        variables = tuple(_as_symbol(apart.get(v, v)) for v in variables)
     derivatives = [d for d in expr.atoms(Derivative) if isinstance(d, Derivative)]
     blocked = [(v, p) for v, p in zip(variables, point)
                if any(v in [s for s, _ in d.variable_orders] for d in derivatives)

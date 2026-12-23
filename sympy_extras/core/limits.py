@@ -21,7 +21,7 @@ References
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Final, Optional, Union
+from typing import Final, Iterable, Mapping, Optional, Union
 
 import mpmath
 
@@ -291,6 +291,23 @@ class Limit(Expr):
         symbols = set(self._expr.free_symbols)
         symbols.discard(self._z)
         return symbols | self._z0.free_symbols
+
+    @property
+    def bound_symbols(self) -> tuple[Symbol, ...]:
+        return (self._z,)
+
+    def _rename_bound(self, rule: Mapping[Basic, Basic]) -> Basic:
+        variable = rule.get(self._z, self._z)
+        assert isinstance(variable, Symbol)
+        return Limit(as_expr(self._expr._xreplace_evaluated(rule)), variable, self._z0, self._dir)
+
+    def _scopes(self) -> Iterable[tuple[Basic, frozenset[Symbol]]]:
+        bound = frozenset((self._z,))
+        return [(self._expr, bound), (self._z, bound), (self._z0, frozenset())]
+
+    def _subs_partial(self, old: Basic, new: Basic) -> Optional[Basic]:
+        # (a value in place of the variable, which is bound, raised TypeError)
+        return self if old == self._z and not isinstance(new, Symbol) else None
 
     def _rebuild(self, args: tuple[Basic, ...]) -> Basic:
         e, z, z0, d = args

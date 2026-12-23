@@ -55,7 +55,7 @@ from sympy_extras.core.logic import (ITE, And, Boolean, BooleanAtom, BooleanLike
     Xor, and_, false, not_, or_, to_boolean, true)
 from sympy_extras.core.numbers import Infinity, NegativeInfinity
 from sympy_extras.core.power import Pow
-from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne
+from sympy_extras.core.relational import Eq, Ge, Gt, Le, Lt, Ne, Relational, eq, ge, gt, le, lt, ne, share_an_infinity
 from sympy_extras.core.symbol import Symbol
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Conjugate, Im, Re
 from sympy_extras.sets.fancysets import ComplexesClass, IntegersClass, Naturals0Class, NaturalsClass, RationalsClass
@@ -341,6 +341,9 @@ def _predicate_of_atom(atom: Boolean) -> Optional[Boolean]:
                 return pred(x)
         return None
     if isinstance(atom, Relational):
+        if share_an_infinity(atom.lhs, atom.rhs):
+            # (r + 1 <= r holds at r = oo, where the difference is not 1)
+            return None
         d = atom.lhs - atom.rhs
         if isinstance(atom, Gt):
             return Q.positive(d)

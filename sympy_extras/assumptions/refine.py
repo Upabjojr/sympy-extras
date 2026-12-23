@@ -48,7 +48,7 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer, nan, pi
 from sympy_extras.core.power import Pow
 from sympy_extras.core.refine import refine as _core_refine
-from sympy_extras.core.relational import Equality, Relational, Unequality, eq, ne
+from sympy_extras.core.relational import Equality, Relational, Unequality, eq, ne, share_an_infinity
 from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.functions.combinatorial.factorials import Factorial
 from sympy_extras.functions.elementary.complexes import Abs, Arg, Atan2, Conjugate, Im, Re, Sign, abs_
@@ -841,6 +841,10 @@ def simplify_relational(r0: Relational, ratio: float, rational: Optional[bool], 
     lhs = simplify(r0.lhs, ratio=ratio, rational=rational, inverse=inverse, doit=doit)
     rhs = simplify(r0.rhs, ratio=ratio, rational=rational, inverse=inverse, doit=doit)
     r = built(r0, lhs, rhs)
+    if isinstance(r, Relational) and share_an_infinity(r.lhs, r.rhs):
+        # no term goes to the other side: r < r + 1 is not 0 < 1 at r = oo
+        r = r.canonical
+        return r if _measure(r) < ratio*_measure(r0) else r0
     if isinstance(r, Relational):
         dif = add(r.lhs, mul(Integer(-1), r.rhs))
         if dif.is_comparable:
