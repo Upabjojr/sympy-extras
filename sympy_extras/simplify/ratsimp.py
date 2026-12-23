@@ -58,7 +58,12 @@ def _divide(f: dict[Monomial, T], g: dict[Monomial, T], K: Domain[T]) -> tuple[d
             q[m] = K.add(q.get(m, K.zero), c)
             if K.is_zero(q[m]):
                 del q[m]
+            # (the leading terms cancel, whatever their difference is found to be: zoo - zoo is nan, and the division
+            # of -x/15 + zoo*(2 - 2*x) + 2/5 by 1 did not end)
+            del p[lp]
             for mg, coefficient in g.items():
+                if mg == lg:
+                    continue
                 k = tuple(a + b for a, b in zip(m, mg))
                 value = K.sub(p.get(k, K.zero), K.mul(c, coefficient))
                 if not K.is_zero(value):

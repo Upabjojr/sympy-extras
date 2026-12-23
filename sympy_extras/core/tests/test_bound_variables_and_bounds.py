@@ -42,3 +42,12 @@ def test_rounding_of_an_infinite_value(rounding: type) -> None:
     e = elliptic_f(2, 1)
     assert str(rounding(e)) == '%s(elliptic_f(2, 1))' % rounding.__name__
     assert rounding(e).evalf() == rounding(e)
+
+
+def test_ratsimp_with_an_infinity() -> None:
+    # zoo - zoo is nan, not 0: the division of the numerator did not end
+    from sympy_extras.core import Rational, zoo
+    from sympy_extras.simplify.ratsimp import ratsimp
+    x = Symbol('x')
+    assert ratsimp(-x/15 + zoo*(2 - 2*x) + Rational(2, 5)).has(zoo)
+    assert ratsimp((x**2 + 1)/(x - 1) + 1/x) == x + 1 + (3*x - 1)/(x**2 - x)

@@ -21,6 +21,7 @@ remove public functions. Breaking changes are listed here when they happen.
   complex `m`); an unevaluated `Legendre` of an integer order has its value
   (`TypeError`); `gegenbauer(n, a, x)` at a pole and `floor` or `ceiling` of an
   infinite value stay unevaluated (`ValueError`).
+- `ratsimp` of an expression with `zoo` did not end.
 
 ### Removed (`UnevaluatedExpr`)
 

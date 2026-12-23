@@ -42,7 +42,13 @@ fn divide<K: Domain>(f: &Terms<K::Elem>, g: &Terms<K::Elem>, k: &K) -> PolyResul
             if !k.is_zero(&total) {
                 q.insert(m.clone(), total);
             }
+            // (the leading terms cancel, whatever their difference is found to be: zoo - zoo is nan, and the division
+            // of -x/15 + zoo*(2 - 2*x) + 2/5 by 1 did not end)
+            p.remove(&lp);
             for (mg, coefficient) in g {
+                if mg == lg {
+                    continue;
+                }
                 let at: Monomial = m.iter().zip(mg).map(|(a, b)| a + b).collect();
                 let before: K::Elem = p.remove(&at).unwrap_or_else(|| k.zero());
                 let value: K::Elem = k.sub(&before, &k.mul(&c, coefficient));
