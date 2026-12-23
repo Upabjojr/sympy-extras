@@ -49,6 +49,7 @@ from sympy_extras.core.mul import mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, oo
 from sympy_extras.core.relational import Eq
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.series.series_class import from_the_end, slice_indices
 
 __all__ = ['SeqBase', 'SeqFormula', 'SeqPer', 'RecursiveSeq', 'SeqAdd', 'SeqMul', 'EmptySequence', 'sequence',
            'seq_add', 'seq_mul']
@@ -260,24 +261,15 @@ class SeqBase(Basic):
             i += 1
 
     @overload
-    def __getitem__(self, index: int) -> Expr: ...
+    def __getitem__(self, index: Union[int, Integer]) -> Expr: ...
 
     @overload
     def __getitem__(self, index: slice) -> list[Expr]: ...
 
-    def __getitem__(self, index: Union[int, slice]) -> Union[Expr, list[Expr]]:
-        if isinstance(index, int):
-            return self.coeff(self._ith_point(index))
-        start = 0 if index.start is None else int(index.start)
-        if index.stop is None:
-            length = self.length
-            if not isinstance(length, Integer):
-                raise ValueError("an infinite sequence needs the end of the slice")
-            stop = int(length)
-        else:
-            stop = int(index.stop)
-        step = 1 if index.step is None else int(index.step)
-        return [self.coeff(self._ith_point(i)) for i in range(start, stop, step)]
+    def __getitem__(self, index: Union[int, Integer, slice]) -> Union[Expr, list[Expr]]:
+        if isinstance(index, slice):
+            return [self.coeff(self._ith_point(i)) for i in slice_indices(index, self.length)]
+        return self.coeff(self._ith_point(from_the_end(int(index), self.length)))
 
 
 # PORTED FROM SYMPY: sympy/series/sequences.py:EmptySequence
@@ -306,6 +298,15 @@ class EmptySequence(SeqBase):
 
     def _sympystr(self, printer: object) -> str:
         return 'EmptySequence'
+
+
+def _common_variable(a: _SeqExpr, b: _SeqExpr, parameters: set[Symbol]) -> Symbol:
+    """A variable for both sequences, which is no parameter of ``b`` (the
+    free symbols of its formula): the variable of ``a``, or a new one. SymPy
+    takes the variable of ``a``, and ``SeqFormula(n, (n, 0, oo)) +
+    SeqFormula(n*m, (m, 0, oo))`` had the terms ``0, 2, 6``."""
+    v = a.variables[0]
+    return Dummy(v.name) if v in parameters and b.variables[0] != v else v
 
 
 class _SeqExpr(SeqBase):
@@ -421,16 +422,18 @@ class SeqFormula(_SeqExpr):
 
     def _add(self, other: SeqBase) -> Optional[SeqBase]:
         if isinstance(other, SeqFormula):
-            formula = self._formula + other.formula.subs(other.variables[0], self._variable)
+            v = _common_variable(self, other, other.formula.free_symbols)
+            formula = self._formula.subs(self._variable, v) + other.formula.subs(other.variables[0], v)
             start, stop = self._intersect_interval(other)
-            return SeqFormula(formula, (self._variable, start, stop))
+            return SeqFormula(formula, (v, start, stop))
         return None
 
     def _mul(self, other: SeqBase) -> Optional[SeqBase]:
         if isinstance(other, SeqFormula):
-            formula = self._formula * other.formula.subs(other.variables[0], self._variable)
+            v = _common_variable(self, other, other.formula.free_symbols)
+            formula = self._formula.subs(self._variable, v) * other.formula.subs(other.variables[0], v)
             start, stop = self._intersect_interval(other)
-            return SeqFormula(formula, (self._variable, start, stop))
+            return SeqFormula(formula, (v, start, stop))
         return None
 
     def coeff_mul(self, c: ExprLike) -> SeqFormula:
@@ -504,14 +507,28 @@ class SeqPer(_SeqExpr):
             raise ValueError("a periodic sequence takes integer points, not %s" % (pt,))
         return self._periodical[int(idx) % self.period].subs(self._variable, pt)
 
-    def _combine(self, other: SeqPer, product: bool) -> SeqPer:
+    def _combine(self, other: SeqPer, product: bool) -> Optional[SeqPer]:
         n = lcm(self.period, other.period)
+        start, stop = self._intersect_interval(other)
+        # not SymPy's, which takes the first elements of both at the first common point: the sum of (1, 2) from 0 and
+        # (1, 2) from 1 had the terms 2, 4, 2, ... and has 3, 3, 3
+        backwards = isinstance(self._start, NegativeInfinity)
+        if backwards != isinstance(other.start, NegativeInfinity):
+            return None
+        first = self._stop - stop if backwards else start - self._start
+        second = other.stop - stop if backwards else start - other.start
+        if not (isinstance(first, Integer) and isinstance(second, Integer)):
+            return None
+        parameters: set[Symbol] = set()
+        for e in other.periodical:
+            parameters |= e.free_symbols
+        v = _common_variable(self, other, parameters)
         new: list[Expr] = []
         for i in range(n):
-            a, b = self._periodical[i % self.period], other.periodical[i % other.period]
+            a = self._periodical[(i + int(first)) % self.period].subs(self._variable, v)
+            b = other.periodical[(i + int(second)) % other.period].subs(other.variables[0], v)
             new.append(mul(a, b) if product else add(a, b))
-        start, stop = self._intersect_interval(other)
-        return SeqPer(new, (self._variable, start, stop))
+        return SeqPer(new, (v, start, stop))
 
     def _add(self, other: SeqBase) -> Optional[SeqBase]:
         return self._combine(other, False) if isinstance(other, SeqPer) else None
@@ -619,6 +636,15 @@ class RecursiveSeq(SeqBase):
         """The index."""
         return self._n
 
+    def _subs(self, old: Basic, new: Basic) -> Basic:
+        if old == self._n and not isinstance(new, Symbol):
+            return self  # (the index is bound)
+        return SeqBase._subs(self, old, new)
+
+    def coeff_mul(self, c: ExprLike) -> SeqBase:
+        # (the product with a constant sequence; no multiple of the recurrence, which need not be linear)
+        return seq_mul(self, SeqFormula(c, (Dummy('k'), self._start, oo)))
+
     @property
     def initial(self) -> Tuple:
         """The initial values."""
@@ -704,6 +730,14 @@ class _SeqExprOp(SeqBase):
     @property
     def variables(self) -> tuple[Symbol, ...]:
         return tuple(v for s in self._sequences for v in s.variables)
+
+    @property
+    def free_symbols(self) -> set[Symbol]:
+        # (the variable of one sequence may be a parameter of another)
+        return set().union(*[s.free_symbols for s in self._sequences])
+
+    def _subs(self, old: Basic, new: Basic) -> Basic:
+        return Basic._subs(self, old, new)
 
     @staticmethod
     def _checked(args: tuple[Basic, ...]) -> list[SeqBase]:

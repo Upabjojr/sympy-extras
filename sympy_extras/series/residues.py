@@ -17,9 +17,12 @@ Examples
 # PORTED FROM SYMPY: sympy/series/residues.py (SymPy 1.14)
 # Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,
 # see sympy_extras/LICENSE-SymPy.
-# Changes: typed; SymPy's as_coeff_mul(x) is spelled out.
+# Changes: typed; SymPy's as_coeff_mul(x) is spelled out; the essential
+# singularities of entire functions of 1/x are not SymPy's.
 # ---------------------------------------------------------------------
 from __future__ import annotations
+
+from typing import Optional
 
 from sympy_extras.core.add import Add
 from sympy_extras.core.expr import Expr, ExprLike, to_expr
@@ -27,7 +30,10 @@ from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Integer
 from sympy_extras.core.order import Order
 from sympy_extras.core.power import Pow
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.elementary.exponential import Exp
+from sympy_extras.functions.elementary.hyperbolic import Cosh, Sinh
+from sympy_extras.functions.elementary.trigonometric import Cos, Sin
 
 __all__ = ['residue']
 
@@ -44,6 +50,44 @@ def _coeff_mul(e: Expr, x: Symbol) -> tuple[Expr, Expr]:
     return e, Integer(1)
 
 
+def _essential_residue(e: Expr, x: Symbol) -> Optional[Expr]:
+    """The residue at 0 of a sum of products of integer powers of ``x``
+    and of functions of ``1/x`` which are entire (exponentials, sines,
+    ... of polynomials in ``1/x``), when one of these occurs: such a
+    function is analytic in ``w = 1/x`` for every ``w`` but 0, so that its
+    Laurent series in ``x`` at 0 is the one in ``w`` at 0, and the residue
+    is the coefficient of ``w``; ``None`` for another expression.
+
+    ``x**2*exp(1/x)`` had the residue 0 (in SymPy too), and has 1/6."""
+    w = Dummy('w')
+    if not e.has(Exp, Sin, Cos, Sinh, Cosh):
+        return None
+    g = e.subs(x, 1/w)
+    found = False
+    least = 0
+    for term in Add.make_args(g):
+        shift = 0
+        for factor in Mul.make_args(term):
+            if not factor.has(w):
+                continue
+            base, exponent = factor.as_base_exp() if not isinstance(factor, Exp) else (factor, Integer(1))
+            if base == w and isinstance(exponent, Integer):
+                shift += exponent.p
+                continue
+            if not isinstance(exponent, Integer) or exponent.p < 0 or not isinstance(base, (Exp, Sin, Cos, Sinh, Cosh)):
+                return None
+            inner = base.args[0]
+            if not isinstance(inner, Expr) or inner.is_polynomial(w) is not True:
+                return None
+            found = True
+        least = min(least, shift)
+    if not found:
+        return None
+    # (the orders below w are lost by the powers of w in the denominators)
+    expansion = (g*w**(-least)).expand().series(w, Integer(0), 2 - least).removeO().expand()
+    return expansion.coeff(w, 1 - least)
+
+
 # PORTED FROM SYMPY: sympy/series/residues.py:residue
 def residue(expr: ExprLike, x: Symbol, x0: ExprLike) -> Expr:
     """The residue of ``expr`` at ``x = x0``: the coefficient of
@@ -55,6 +99,9 @@ def residue(expr: ExprLike, x: Symbol, x0: ExprLike) -> Expr:
         shifted = e.subs(x, x + point)
         assert isinstance(shifted, Expr)
         e = shifted
+    essential = _essential_residue(e, x)
+    if essential is not None:
+        return essential
     s = e
     for n in (0, 1, 2, 4, 8, 16, 32):
         s = e.nseries(x, n=n)

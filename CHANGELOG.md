@@ -31,6 +31,40 @@ remove public functions. Breaking changes are listed here when they happen.
 - Products with two Kronecker deltas forgot the range of the position of one of
   them; the sum of `KroneckerDelta(a*k, j)` has cases for `a = 0`.
 
+### Fixed (series and limits, against the bug dump sympy/sympy#31282)
+
+- `limit`: terms with an exponential which the leading term had cut
+  (`(sqrt(1 + y + y*exp(-1/y)) - sqrt(1 + y))/y` at 0 was `1/2`), a variable
+  with a sign assumption going the other way (`m + sqrt(m**2 + 1)` for a
+  negative `m` was `-oo`), `Abs` and `arg` of complex arguments,
+  `rf(x**2, x)/x**(2*x)` (`oo`), real bounds for `cos(log(x))` at `x < 0`,
+  `oo` for `exp(1/x**2 + I/x)` (`zoo` now), a hang on oscillations of radical
+  arguments, `ValueError` from two-sided limits with one side unknown.
+- `Ei(-w)` and `li(1 + w)` in a sum: the one-sided limit at `w = 0` had a
+  spurious `I*pi` for a symbol without assumptions.
+- `residue` at an essential singularity: `x**2*exp(1/x)` had the residue 0;
+  `getn()` of `O(x**2*exp(1/x))` raises instead of 2.
+- `order`: `sqrt(x)*sqrt(x + 1) - x` at infinity was `O(0)`; `O(x + y)` at
+  infinity in both variables contained `x*y`; a variable may be replaced by
+  the other one; `x - 1 + O(x - 1, (x, 1))` is absorbed; the order of 0 is 0.
+- Series at infinity of multiples of `erf`, `erf(-x)`, `erf` at `-oo`.
+- `fps`: derivatives and integrals at infinity, from the left and at other
+  points; fractional powers at other points than 0; compositions, inverses
+  and products use the terms, not the formula below its first index;
+  logarithms and negative powers in `truncate`; parameters in factors with
+  `x` (`exp(b*x)*sin(x)`); no hang for `atan(x/(1 + x))` nor for fractional
+  powers at infinity. A sum with a term without a formula stays unevaluated.
+- Fourier series: `shiftx` and `scalex` move the interval too (sums of series
+  on other intervals stay unevaluated); sums in two variables; sums of a
+  finite and an infinite series in either order.
+- Sequences: a parameter with the name of the index was captured; periodic
+  sequences with different first points; multiples of `RecursiveSeq`;
+  `Integer` indices, negative indices and slices as for Python lists.
+- `abs` of `AccumBounds` with bounds of unknown sign; `singularities` and
+  `discontinuities` know `gamma`, `zeta`, `li`, `Ei`, ..., `acot` and `floor`.
+- `expand_func(lerchphi(z, s, a))` uses ordinary roots of unity: its logarithms
+  had polar numbers and no numerical value.
+
 ### Fixed (simplification, against the bug dump sympy/sympy#31283)
 
 - `simplify` of three products over the same limits lost a factor, a factor

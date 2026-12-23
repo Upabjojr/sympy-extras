@@ -505,7 +505,10 @@ def ab_abs(self: AccumBounds) -> Expr:
     from sympy_extras.functions.elementary.complexes import abs_
     if self.max.is_extended_negative is True:
         return ab_neg(self)
-    if self.min.is_extended_negative is True:
+    if self.min.is_extended_negative is True and self.max.is_extended_nonnegative is True:
         return accum_bounds(Integer(0), _max(abs_(self.min), self.max))
-    return self
+    if self.min.is_extended_nonnegative is True:
+        return self
+    # (bounds of unknown signs: SymPy gives the bounds themselves, and Abs of (x, x + 1) was (-5, -4) at x = -5)
+    return accum_bounds(_max(Integer(0), self.min, -self.max), _max(-self.min, self.max))
 

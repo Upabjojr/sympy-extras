@@ -152,7 +152,13 @@ def series(e: Expr, x: Optional[Symbol], x0: Expr, n: int, dir: str, logx: Optio
         return _with_incomparable_orders(e, s1, x, n, logx, cdir)
     if o is not None and not _is_zero_number(o):
         # make sure that the order asked for is returned
-        ngot = s1.getn()
+        try:
+            ngot = s1.getn()
+        except NotImplementedError:
+            if s1.is_Order:
+                raise
+            # O(w**6*exp(1/w**2)), of no order w**n: the expansion to the order it reached, a true statement
+            return s1
         if ngot is None:
             raise NotImplementedError('not sure of order of %s' % (o,))
         if _less(Integer(n), ngot):

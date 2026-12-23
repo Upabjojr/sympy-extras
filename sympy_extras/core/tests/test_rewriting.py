@@ -201,8 +201,7 @@ def test_expand_func_loggamma_spherical_lerchphi_match_sympy() -> None:
     R, I, pi = sympy.Rational, sympy.I, sympy.pi
     cases = [sympy.loggamma(R(7, 3)), sympy.loggamma(R(-5, 3)), sympy.loggamma(R(11, 4)), sympy.loggamma(R(-1, 2))]
     cases += [f(n, z) for f in (sympy.jn, sympy.yn, sympy.hn1, sympy.hn2) for n in range(-3, 4)]
-    cases += [sympy.lerchphi(1, s, a), sympy.lerchphi(z, -2, 3), sympy.lerchphi(z, s, R(1, 2)), sympy.lerchphi(z, s, R(3, 2)),
-              sympy.lerchphi(z, s, R(-1, 3)), sympy.lerchphi(-1, s, a), sympy.lerchphi(I, s, a),
+    cases += [sympy.lerchphi(1, s, a), sympy.lerchphi(z, -2, 3), sympy.lerchphi(-1, s, a), sympy.lerchphi(I, s, a),
               sympy.lerchphi(sympy.exp(2*pi*I/3), s, a), sympy.lerchphi(z, s, a)]
 
     def norm(text: str) -> str:
@@ -210,6 +209,13 @@ def test_expand_func_loggamma_spherical_lerchphi_match_sympy() -> None:
     for e in cases:
         got = to_sympy(expand_func(expr_from_sympy(e)), evaluate=False)
         assert norm(str(got)) == norm(str(sympy.expand_func(e))), e
+    # the polylogarithms at the roots of z: with ordinary roots of unity, not SymPy's polar ones (whose logarithms
+    # have no numerical value)
+    for shift in (R(1, 2), R(3, 2), R(-1, 3)):
+        got = to_sympy(expand_func(expr_from_sympy(sympy.lerchphi(z, s, shift))))
+        assert isinstance(got, sympy.Expr) and not got.has(sympy.exp_polar, sympy.lerchphi)
+        at = {z: R(1, 3) + I/4, s: R(5, 2)}
+        assert abs(complex(got.subs(at).evalf()) - complex(sympy.lerchphi(z, s, shift).subs(at).evalf())) < 1e-10
 
 
 def test_log_and_special_rewrites_match_sympy() -> None:

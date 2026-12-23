@@ -1518,22 +1518,6 @@ def try_polynomial(func: HyperFunction, z: Expr) -> Optional[Expr]:
     return res
 
 
-def _ordinary_logarithms(e: Expr) -> Expr:
-    """The polar roots of unity in the logarithms of sums as ordinary
-    numbers: the sheet of ``w`` has no meaning in ``log(1 - w)``, and
-    ``log(1 - exp_polar(4*I*pi/3)*z**(1/3))`` has no numerical value (in
-    SymPy neither)."""
-    from sympy_extras.core.add import Add
-    from sympy_extras.functions.elementary.exponential import ExpPolar, Log, exp
-    reps: dict[Basic, Basic] = {}
-    for node in e.atoms(Log):
-        argument = _expr(node.args[0])
-        if isinstance(argument, Add) and argument.has(ExpPolar):
-            reps[node] = Log(_expr(argument._xreplace_evaluated(
-                {p: exp(_expr(p.args[0])) for p in argument.atoms(ExpPolar)})))
-    return _expr(e.xreplace(reps)) if reps else e
-
-
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:try_lerchphi
 def try_lerchphi(func: HyperFunction) -> Optional[Formula]:
     """A formula in terms of Lerch transcendents, for the functions whose
@@ -1629,7 +1613,7 @@ def try_lerchphi(func: HyperFunction) -> Optional[Formula]:
     trans: dict[Expr, int] = {}
     for idx, bb in enumerate([ONE] + list(deriv.keys())):
         trans[bb] = idx
-    basis = [_ordinary_logarithms(expand_func(bb)) for bb, _ in sorted(trans.items(), key=lambda kv: kv[1])]
+    basis = [expand_func(bb) for bb, _ in sorted(trans.items(), key=lambda kv: kv[1])]
     size = len(basis)
     C_entries: list[Expr] = [ZERO] * size
     for bb, cs in coeffs.items():

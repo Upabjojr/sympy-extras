@@ -98,15 +98,20 @@ from sympy_extras.core.power import Pow, sqrt
 from sympy_extras.core.relational import Eq, Ne, Relational
 from sympy_extras.core.singleton import S
 from sympy_extras.core.symbol import Dummy, Symbol
+from sympy_extras.functions.combinatorial.factorials import Factorial
 from sympy_extras.functions.elementary.complexes import Abs, Im, Sign, abs_, im
 from sympy_extras.functions.elementary.exponential import Exp, Log, exp, log
 from sympy_extras.functions.elementary.hyperbolic import (Acoth, Acsch, Asech, Asinh, Atanh, Cosh, Coth, Csch, Sech,
                                                           Sinh, Tanh, cosh, sinh)
+from sympy_extras.functions.elementary.integers import Ceiling, Floor, Frac
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise
 from sympy_extras.functions.elementary.trigonometric import Acot, Atan, Cos, Cot, Csc, Sec, Sin, Tan, cos, sin
+from sympy_extras.functions.special.bessel import BesselK, BesselY
 from sympy_extras.functions.special.delta_functions import Heaviside
-from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Erf, ShiNode, SiNode, erf
-from sympy_extras.functions.special.zeta_functions import PolyLog
+from sympy_extras.functions.special.error_functions import (ChiNode, CiNode, EiNode, Erf, Expint, LiNode, OffsetLiNode,
+                                                            ShiNode, SiNode, erf)
+from sympy_extras.functions.special.gamma_functions import DiGamma, Gamma, LogGamma, PolyGamma, TriGamma
+from sympy_extras.functions.special.zeta_functions import PolyLog, Zeta
 from sympy_extras.polys.polytools import cancel
 from sympy_extras.sets import ConditionSet, EmptySet, FiniteSet, Intersection, Reals, Set, Union
 from sympy_extras.settings import settings
@@ -661,6 +666,29 @@ def real_candidates(zeros: Set, x: Symbol) -> Optional[list[Expr]]:
     return None
 
 
+def _integer_values(u: Expr, x: Symbol, facts: list[Boolean], last: Optional[int]) -> Optional[list[Expr]]:
+    """The real points where ``u`` is an integer, at most ``last`` when it
+    is given; ``None`` when the range of ``x`` under the facts gives no
+    bounds of ``u`` up to 64, or the points are not found."""
+    def least(v: Expr) -> Optional[int]:
+        """An integer ``k`` with ``v > -k``."""
+        try:
+            return next((k for k in (0, 1, 2, 4, 8, 16, 32, 64) if ask(v > -k, facts) is True), None)
+        except NonRealComparison:
+            return None
+    below = least(u)
+    above = last if last is not None else least(-u)
+    if below is None or above is None:
+        return None
+    points: list[Expr] = []
+    for value in range(1 - below, above + 1):
+        found = _real_zeros(u - value, x, facts)
+        if found is None:
+            return None
+        points.extend(p for p in found if p not in points)
+    return points
+
+
 # PORTED FROM SYMPY: sympy/calculus/singularities.py:singularities
 def singularities(f: Expr, x: Symbol, assumptions: Assumptions = None,
                   zeros: Optional[Callable[[Expr], Optional[list[Expr]]]] = None) -> Optional[list[Expr]]:
@@ -697,8 +725,21 @@ def singularities(f: Expr, x: Symbol, assumptions: Assumptions = None,
     for node in f.atoms(Atanh, Acoth):
         targets.append(as_expr(node.args[0]) - 1)
         targets.append(as_expr(node.args[0]) + 1)
+    # not SymPy's, which finds no singularity of gamma, zeta, li or Ei: the logarithmic points of the integral
+    # functions, the pole of zeta and those of the functions of the family of gamma
+    for node in f.atoms(EiNode, CiNode, ChiNode, LiNode, OffsetLiNode, Expint, BesselY, BesselK):
+        targets.append(as_expr(node.args[-1]))
+    for node in f.atoms(LiNode, OffsetLiNode, Zeta):
+        targets.append(as_expr(node.args[0]) - 1)
     facts = _facts(assumptions)
     points: list[Expr] = []
+    for node in f.atoms(Gamma, LogGamma, PolyGamma, DiGamma, TriGamma, Factorial):
+        u = as_expr(node.args[-1])
+        if u.has(x):
+            poles = _integer_values(u + 1 if isinstance(node, Factorial) else u, x, facts, 0)
+            if poles is None:
+                return None
+            points.extend(p for p in poles if p not in points)
     for u in targets:
         if not u.has(x):
             continue
@@ -716,9 +757,10 @@ def discontinuities(F: Expr, x: Symbol, a: Expr, b: Expr,
     """The points of ``(a, b)`` where the antiderivative ``F`` may be
     discontinuous: its singularities (poles, zeros of the arguments of
     logarithms) and the poles of the arguments of ``atan`` and ``acot``
-    (where ``atan`` jumps by ``pi``), together with the kinks of
-    ``Abs``, ``sign``, ``Heaviside`` and ``Piecewise``; ``None`` when
-    they cannot be located.
+    (where ``atan`` jumps by ``pi``) and the zeros of those of ``acot``,
+    together with the kinks of ``Abs``, ``sign``, ``Heaviside`` and
+    ``Piecewise`` and the jumps of ``floor``, ``ceiling`` and ``frac``;
+    ``None`` when they cannot be located.
 
     >>> from sympy_extras.core import Symbol, Integer, S
     >>> from sympy_extras.functions import log
@@ -737,6 +779,8 @@ def discontinuities(F: Expr, x: Symbol, a: Expr, b: Expr,
             _, denominator = as_expr(node.args[0]).as_numer_denom()
             if denominator.has(x):
                 arguments.append(denominator)
+            if isinstance(node, Acot):
+                arguments.append(as_expr(node.args[0]))  # (acot(x) jumps by pi at 0)
     for node in F.atoms(Log):
         if node.has(x):
             arguments.append(as_expr(node.args[0]))
@@ -752,6 +796,12 @@ def discontinuities(F: Expr, x: Symbol, a: Expr, b: Expr,
                     difference = relation.lhs - relation.rhs
                     if difference.has(x):
                         arguments.append(difference)
+    for node in F.atoms(Floor, Ceiling, Frac):
+        if node.has(x):
+            jumps = _integer_values(as_expr(node.args[0]), x, bounded, None)
+            if jumps is None:
+                return None
+            candidates.extend(jumps)
     for u in arguments:
         zeros = _real_zeros(u, x, bounded)
         if zeros is None:

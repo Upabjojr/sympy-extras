@@ -37,7 +37,7 @@ from .expr import Expr, as_expr, factors_of
 from .function import AppliedUndef, Application, Derivative
 from .intfunc import ilcm
 from .mul import Mul, mul
-from .numbers import I, Integer, Rational, oo
+from .numbers import I, Integer, Rational, oo, pi
 from .power import Pow
 from .symbol import Dummy, Symbol, Wild
 
@@ -293,13 +293,69 @@ def mrv_max1(f: SubsSet, g: SubsSet, exps: Expr, x: Symbol) -> tuple[SubsSet, Ex
     return mrv_max3(f, g.do_subs(exps), g, f.do_subs(exps), u, b, x)
 
 
+def _sign_of_constant(e: Expr, found: Expr) -> Expr:
+    """``found``, the sign of the constant ``e``, as a number where it did
+    not evaluate: ``sign(I*(log(1 - 2*I) - log(1 + 2*I)))``, that of
+    ``atan(2)`` in logarithms, by which ``limit(exp(-x*atan(2)), x, oo)``
+    raised NotImplementedError (in SymPy too). The imaginary part must be 0
+    or cancel to 400 bits."""
+    from .evalf import numeric_value
+    from .limits import hidden_zero
+    from sympy_extras.functions.elementary.complexes import Im, Re, Sign
+    if not found.has(Sign) or e.free_symbols or not e.is_number:
+        return found
+    real, imaginary = e.as_real_imag()
+    if real.has(Re, Im) or imaginary.has(Re, Im) or not (imaginary.is_zero is True or hidden_zero(imaginary)) \
+            or real.is_zero is True or hidden_zero(real):
+        return found
+    value = numeric_value(real, 120)
+    if value is None or abs(value) < 1e-25:
+        return found
+    return Integer(1 if value.real > 0 else -1)
+
+
+def _turns(exponent: Expr, x: Symbol) -> bool:
+    """Whether ``exp(exponent)`` is known not to be a positive number for
+    ``x`` large enough: the exponent has an imaginary part which depends on
+    ``x``."""
+    from sympy_extras.functions.elementary.complexes import Arg, Im, Re
+    if exponent.is_extended_real is True:
+        return False
+    p: Symbol = x if x.is_positive is True else Dummy('p', positive=True)
+    _, imaginary = as_expr(exponent.subs(x, p)).as_real_imag()
+    rules: dict[Basic, Basic] = {}
+    for node in imaginary.atoms(Arg):
+        # (the logarithm of a real function: its sign near infinity)
+        w = as_expr(node.args[0])
+        if w.has(p) and w.is_extended_real is True:
+            try:
+                side = sign(w, p)
+            except (NotImplementedError, PoleError):
+                return False
+            if not (_is_number(side, 1) or _is_number(side, -1)):
+                return False
+            rules[node] = Integer(0) if _is_number(side, 1) else pi
+    if rules:
+        imaginary = as_expr(imaginary._xreplace_evaluated(rules))
+    if imaginary.has(Re, Im) or imaginary.is_zero is True:
+        return False
+    if not imaginary.has(p):
+        # (exp(x + I) has the argument 1)
+        return imaginary.is_number and imaginary.is_zero is False
+    # (exp(exp(x) + I/x) comes to the positive axis)
+    try:
+        return limitinf(imaginary, p).is_zero is not True
+    except (NotImplementedError, PoleError):
+        return False
+
+
 # PORTED FROM SYMPY: sympy/series/gruntz.py:sign
 @cacheit
 def sign(e: Expr, x: Symbol) -> Expr:
     """The sign of ``e`` for ``x`` large enough (``1``, ``-1``, ``0``, or
     the sign of a constant)."""
-    from sympy_extras.functions.elementary.complexes import sign as _sign
-    from sympy_extras.functions.elementary.exponential import Exp, Log
+    from sympy_extras.functions.elementary.complexes import Sign, sign as _sign
+    from sympy_extras.functions.elementary.exponential import Log
     if e.is_positive is True:
         return Integer(1)
     if e.is_negative is True:
@@ -308,20 +364,29 @@ def sign(e: Expr, x: Symbol) -> Expr:
         return Integer(0)
     if not e.has(x):
         from sympy_extras.simplify.simplify import logcombine
-        return _sign(logcombine(e))
+        return _sign_of_constant(e, _sign(logcombine(e)))
     if e == x:
         return Integer(1)
     if isinstance(e, Mul):
-        a, b = e.as_two_terms()
+        constant, moving = e.as_independent(x, as_Add=False)
+        # (the factors without x in one: the sign of I*(log(1 - 2*I) - log(1 + 2*I)) is known, of the factors not)
+        a, b = e.as_two_terms() if constant == 1 or moving == 1 else (constant, moving)
         sa = sign(a, x)
         if _is_number(sa, 0):
             return Integer(0)
-        return sa * sign(b, x)
-    if isinstance(e, Exp):
+        found = sa * sign(b, x)
+        if found.has(Sign) and e.has(I) and e != e.expand():
+            # (the leading coefficients of the factors are imaginary constants, that of the product is real)
+            c0 = mrv_leadterm(e.expand(), x)[0].factor()
+            if c0 != e:
+                return sign(c0, x)
+        return found
+    if _is_exp(e):
+        if _turns(_exponent(e), x):
+            # not SymPy's, for which every exponential is positive: the limit of exp(x**2 + I*x) at oo was oo
+            raise NotImplementedError("%s has no sign" % (e,))
         return Integer(1)
     if isinstance(e, Pow):
-        if _is_exp(e):
-            return Integer(1)
         s = sign(e.base, x)
         if _is_number(s, 1):
             return Integer(1)
@@ -369,6 +434,10 @@ def limitinf(e: Expr, x: Symbol) -> Expr:
         from .limits import hidden_zero
         if hidden_zero(c0):
             raise ValueError("The coefficient %s of the leading term is 0" % (c0,))
+        if any(_is_exp(key) and _turns(_exponent(key), x) for key in mrv(e, x)[0].keys()):
+            # not SymPy's: the modulus tends to infinity and the argument turns (exp(x**2 + I*x), for which the
+            # answer was oo; (-x)**x, whose limit is zoo)
+            raise NotImplementedError("the argument of %s has no limit" % (e,))
         a = Wild("a", exclude=[I])
         if c0.match(I * a) is not None:
             return c0 * oo
@@ -635,17 +704,22 @@ def gruntz(e: Expr, z: Symbol, z0: Expr, dir: str = "+") -> Expr:
     if not isinstance(z, Symbol):
         raise NotImplementedError("Second argument must be a Symbol")
     e0: Expr
+    ahead: Symbol = z
+    if any(v is not None for v in (z.is_positive, z.is_negative, z.is_nonnegative, z.is_nonpositive)) \
+            and z.is_positive is not True:
+        # not SymPy's: the variable of limitinf goes to +oo, and kept the assumption of a negative z
+        ahead = Dummy('z', positive=True)
     if isinstance(z0, Infinity) or z0 == I * oo:
-        e0 = e
+        e0 = e.subs(z, ahead)
     elif isinstance(z0, NegativeInfinity) or z0 == -I * oo:
-        e0 = e.subs(z, -z)
+        e0 = e.subs(z, -ahead)
     elif dir == "-":
-        e0 = e.subs(z, z0 - 1 / z)
+        e0 = e.subs(z, z0 - 1 / ahead)
     elif dir == "+":
-        e0 = e.subs(z, z0 + 1 / z)
+        e0 = e.subs(z, z0 + 1 / ahead)
     else:
         raise NotImplementedError("dir must be '+' or '-'")
-    r = limitinf(e0, z)
+    r = limitinf(e0, ahead)
     back = rewrite_tractable(r, None, intractable=True)
     if not isinstance(back, Expr):
         raise TypeError("an expression is expected")

@@ -67,6 +67,7 @@ def _oscillating(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[list[Expr]]
     """The trigonometric functions in ``e`` whose argument tends to an
     infinity (``None`` when the limit of an argument is not known or is
     not a number)."""
+    from sympy_extras.core.limits import leaves_the_real_axis
     from sympy_extras.functions.elementary.trigonometric import Cos, Cot, Csc, Sec, Sin, Tan
     found: list[Expr] = []
     for kind in (Sin, Cos, Tan, Cot, Sec, Csc):
@@ -78,6 +79,9 @@ def _oscillating(e: Expr, z: Symbol, z0: Expr, dir: str) -> Optional[list[Expr]]
             if at is None or at.has(AccumBounds):
                 return None
             if isinstance(at, (Infinity, NegativeInfinity)):
+                if leaves_the_real_axis(argument, z, z0, dir):
+                    # (cos(log(x)) at 0 from the left is cos(log(-x) + I*pi), not within AccumBounds(-1, 1))
+                    return None
                 found.append(node)
             elif at.is_finite is not True:
                 return None

@@ -299,7 +299,9 @@ def _tractable_special(e: Expr, args: tuple[Basic, ...], limitvar: Optional[Symb
         # FallingFactorial._eval_rewrite_as_tractable
         x, k = args[0], args[1]
         rising = isinstance(e, RisingFactorial)
-        if limitvar is not None:
+        if limitvar is not None and not x.has(limitvar):
+            # (not SymPy's for an x with the variable, whose gamma(x) stayed as it is below, a constant for the
+            # algorithm: the limit of rf(x, x)*gamma(x)/gamma(2*x) at oo was oo, and is 1)
             k_lim = k.subs(limitvar, Infinity())
             if isinstance(k_lim, Infinity):
                 if rising:
@@ -357,6 +359,10 @@ def rewrite_tractable(e: Basic, limitvar: Optional[Symbol], intractable: bool = 
     from .bridge import bridge
     from sympy_extras.functions.elementary.exponential import Log
     from sympy_extras.functions.elementary.hyperbolic import Cosh, Coth, Csch, Sech, Sinh, Tanh
+    if limitvar is not None and not intractable and isinstance(e, Expr) and not e.has(limitvar):
+        # not SymPy's: a constant has the sign its own form shows (atan(2) as logarithms of complex numbers
+        # had none, and limit(exp(-x*atan(2)), x, oo) raised NotImplementedError)
+        return e
     args = tuple(rewrite_tractable(a, limitvar, intractable) for a in e.args)
     if not intractable and isinstance(e, Expr):
         if isinstance(e, (Sinh, Cosh, Tanh, Coth, Sech, Csch)):
