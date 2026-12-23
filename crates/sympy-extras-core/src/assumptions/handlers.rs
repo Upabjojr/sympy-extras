@@ -385,7 +385,8 @@ fn rational(e: &Basic, a: &Basic) -> R {
                     return Ok(Some(true));
                 }
             }
-            if askq("algebraic", base, a)? == Some(false) {
+            if is_yes(askq("transcendental", base, a)?) {
+                // (not only not algebraic: oo**(-1) is 0)
                 return askq("zero", exp, a);
             }
             if is_yes(askq("irrational", base, a)?)
@@ -491,7 +492,12 @@ fn real(e: &Basic, a: &Basic) -> R {
         return Ok(Some(result));
     }
     if let Some(x) = exp_argument(e) {
-        return ask_in(&or_(&[qa("integer", &over_i_pi(&x)?)?, qa("real", &x)?]), a);
+        let real: Truth = ask_in(&or_(&[qa("integer", &over_i_pi(&x)?)?, qa("real", &x)?]), a)?;
+        if real == Some(false) && !is_yes(askq("complex", &x, a)?) {
+            // exp(-oo) is 0 (sympy/sympy#31291, N7)
+            return Ok(None);
+        }
+        return Ok(real);
     }
     if e.is_pow() {
         return real_pow(e, a);
@@ -574,23 +580,88 @@ fn real_pow(e: &Basic, a: &Basic) -> R {
     Ok(None)
 }
 
+/// Whether `e` is known to be infinite, or extended real and not known to be
+/// finite (where nothing is known it counts as finite) (`_said_unbounded`).
+fn said_unbounded(e: &Basic, a: &Basic) -> PolyResult<bool> {
+    if is_yes(askq("finite", e, a)?) {
+        return Ok(false);
+    }
+    Ok(is_yes(askq("infinite", e, a)?) || is_yes(askq("extended_real", e, a)?))
+}
+
+/// Whether a sum or product of extended real numbers may be `oo - oo` or
+/// `0*oo` (`_indeterminate`).
+fn indeterminate(e: &Basic, a: &Basic) -> PolyResult<bool> {
+    let args: &[Basic] = e.args();
+    let mut infinite: Vec<usize> = Vec::new();
+    for (i, arg) in args.iter().enumerate() {
+        if !is_yes(askq("finite", arg, a)?) {
+            infinite.push(i);
+        }
+    }
+    if e.is_add() {
+        if infinite.len() <= 1 {
+            return Ok(false);
+        }
+        for sign in ["extended_nonnegative", "extended_nonpositive"] {
+            let mut all: bool = true;
+            for i in &infinite {
+                if !is_yes(askq(sign, &args[*i], a)?) {
+                    all = false;
+                    break;
+                }
+            }
+            if all {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    for i in &infinite {
+        for (k, arg) in args.iter().enumerate() {
+            if k != *i && askq("zero", arg, a)? != Some(false) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 fn extended_real(e: &Basic, a: &Basic) -> R {
     if matches!(e.head(), Head::Infinity | Head::NegativeInfinity) {
         return Ok(Some(true));
     }
     if e.is_add() || e.is_mul() {
-        return closed_group(e, a, "extended_real");
+        // not a closed group as in SymPy: oo - oo and 0*oo are nan
+        // (sympy/sympy#31291, H10)
+        let real: Truth = closed_group(e, a, "extended_real")?;
+        if real == Some(true) && indeterminate(e, a)? {
+            return Ok(None);
+        }
+        if real == Some(false) && e.is_mul() {
+            // 0*I is 0
+            let mut reals: Vec<Basic> = Vec::new();
+            for arg in e.args() {
+                if is_yes(askq("extended_real", arg, a)?) {
+                    reals.push(arg.clone());
+                }
+            }
+            return Ok(if zero_factor(&reals, a)? == Some(false) {
+                Some(false)
+            } else {
+                None
+            });
+        }
+        return Ok(real);
     }
     if e.is_pow() {
         // not a closed group as in SymPy: (-1)**(1/2) is I
         if is_yes(askq("real", e, a)?) {
             return Ok(Some(true));
         }
+        // (1**oo is nan: the exponent is real, not only extended real)
         if is_yes(ask_in(
-            &and_(&[
-                qa("extended_positive", &e.args()[0])?,
-                qa("extended_real", &e.args()[1])?,
-            ]),
+            &and_(&[qa("extended_positive", &e.args()[0])?, qa("real", &e.args()[1])?]),
             a,
         )?) {
             return Ok(Some(true));
@@ -759,9 +830,8 @@ fn imaginary(e: &Basic, a: &Basic) -> R {
                 return Ok(Some(true));
             }
         }
-        if askq("imaginary", x, a)? == Some(false) {
-            return Ok(Some(false));
-        }
+        // SymPy answers False for an x which is not imaginary: log(-1) is
+        // I*pi, log(x) is imaginary on the unit circle (sympy/sympy#31291, H7)
         return Ok(None);
     }
     Ok(None)
@@ -975,7 +1045,14 @@ fn nonzero(e: &Basic, a: &Basic) -> R {
         return Ok(None);
     }
     if func(e) == Some(Function::Abs) {
-        return askq("nonzero", &e.args()[0], a);
+        // SymPy asks whether the argument is nonzero, which is real too:
+        // Q.positive(Abs(x)) was False for an x which is not real
+        // (sympy/sympy#31291, N1)
+        return match askq("zero", &e.args()[0], a)? {
+            Some(false) => askq("real", e, a),
+            Some(true) => Ok(Some(false)),
+            None => Ok(None),
+        };
     }
     if ask_global(&qa("real", e)?)? == Some(false) {
         return Ok(Some(false));
@@ -1006,7 +1083,15 @@ fn zero(e: &Basic, a: &Basic) -> R {
         return Ok(Some(true));
     }
     if e.is_mul() {
-        return f_or_lazy(e.args().iter().map(|arg| askq("zero", arg, a)));
+        let zero: Truth = f_or_lazy(e.args().iter().map(|arg| askq("zero", arg, a)))?;
+        if zero == Some(true) {
+            for arg in e.args() {
+                if said_unbounded(arg, a)? {
+                    return Ok(None); // 0*oo is nan
+                }
+            }
+        }
+        return Ok(zero);
     }
     if is_number(e)
         && value(e).is_some_and(|z| is_zero_part(z.0, z) == Some(false) || is_zero_part(z.1, z) == Some(false))

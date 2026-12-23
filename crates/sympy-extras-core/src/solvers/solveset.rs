@@ -689,6 +689,105 @@ fn without_periodic(f: &Basic, x: &Basic) -> bool {
     })
 }
 
+/// Whether `f` has a power `b**u(x)` of a base free of `x` which is not
+/// known to be positive: `b**u = exp(u*log(b))` is periodic in a direction
+/// which is not the imaginary one, and real solutions may lie on any of its
+/// branches (`_has_periodic_power`).
+fn has_periodic_power(f: &Basic, x: &Basic) -> bool {
+    f.atoms(Some(&|n: &Basic| n.is_pow()))
+        .iter()
+        .any(|p| p.args()[1].has(x) && !p.args()[0].has(x) && !yes(&p.args()[0], Predicate::positive))
+}
+
+/// The real members of a set of complex solutions of `f = 0`: numbers and
+/// images `a + b*n` of the integers; `None` when they are not told apart.
+/// (The bug: the principal value `log(4)/(log(2) + I*pi)` alone was tried for
+/// `(-2)**x = 4`, so that the real solution `2`, of the branch `n = 1`, was
+/// lost.) (`_real_members`)
+fn real_members(solutions: &Basic, f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    match solutions.head() {
+        Head::EmptySet => return Ok(Some(empty_set())),
+        Head::Union => {
+            let mut parts: Vec<Basic> = Vec::new();
+            let mut undecided: bool = false;
+            for piece in solutions.args() {
+                match real_members(piece, f, x)? {
+                    Some(part) => parts.push(part),
+                    None => undecided = true,
+                }
+            }
+            return if undecided { Ok(None) } else { Ok(Some(union(&parts)?)) };
+        }
+        Head::FiniteSet => {
+            let tolerance: f64 = 10f64.powi(-((crate::settings::settings().precision / 2) as i32));
+            let mut members: Vec<Basic> = Vec::new();
+            for v in solutions.args() {
+                let Some(value) = numeric(v)? else { return Ok(None) };
+                if value.1.abs() > tolerance * modulus(value).max(1.0) {
+                    continue;
+                }
+                if !yes(v, Predicate::real) {
+                    return Ok(None);
+                }
+                members.push(v.clone());
+            }
+            return Ok(Some(finite_or_empty(&members)));
+        }
+        Head::ImageSet => {}
+        _ => return Ok(None),
+    }
+    let args: &[Basic] = solutions.args();
+    if args.len() != 3 || args[2] != integers() || args[0].args().len() != 1 || matches!(args[1].head(), Head::Tuple) {
+        return Ok(None);
+    }
+    let (n, image): (&Basic, &Basic) = (&args[0].args()[0], &args[1]);
+    if yes(image, Predicate::real) {
+        return Ok(Some(solutions.clone()));
+    }
+    let step: Basic = crate::core::function::derivative(image, n)?;
+    let start: Basic = crate::core::subs::subs(image, n, &Basic::zero())?;
+    if step.has(n) || image.free_symbols().iter().any(|s| s != n) {
+        return Ok(None);
+    }
+    let (Some(a), Some(b)) = (numeric(&start)?, numeric(&step)?) else {
+        return Ok(None);
+    };
+    if modulus(b) < 1e-9 {
+        return Ok(None);
+    }
+    if b.1.abs() <= 1e-12 * modulus(b) {
+        // a step which is real, or too close to it to tell
+        if a.1.abs() > 1e-9 * modulus(a).max(1.0) && yes(&step, Predicate::real) {
+            return Ok(Some(empty_set()));
+        }
+        return Ok(None);
+    }
+    let index: f64 = -a.1 / b.1;
+    if index.abs() > 1e9 {
+        return Ok(None);
+    }
+    let nearest: f64 = index.round();
+    if (index - nearest).abs() > 1e-9 * index.abs().max(1.0) {
+        return Ok(Some(empty_set()));
+    }
+    let member: Basic = crate::core::subs::subs(image, n, &int(nearest as i64))?;
+    // an integer value is recognised and checked exactly
+    let Some(value) = numeric(&member)? else {
+        return Ok(None);
+    };
+    let rounded: f64 = value.0.round();
+    if modulus((value.0 - rounded, value.1)) < 1e-9 {
+        let exact: Basic = int(rounded as i64);
+        if crate::core::function::expand_method(&crate::core::subs::subs(f, x, &exact)?)? == Basic::zero() {
+            return Ok(Some(finite_set(&[exact])));
+        }
+    }
+    if yes(&member, Predicate::real) {
+        return Ok(Some(finite_set(&[member])));
+    }
+    Ok(None)
+}
+
 fn is_case(v: &Basic) -> bool {
     matches!(v.head(), Head::Piecewise)
 }
@@ -730,6 +829,17 @@ fn candidates_real(f: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
             Some(false) => continue,
             None => return Ok(None),
             Some(true) => kept.push(v),
+        }
+    }
+    // (the inverses are the principal ones: another real root which the
+    // isolation finds shows that the candidates are not all the roots)
+    if f.free_symbols().iter().all(|s| s == x) {
+        let isolated: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+            super::isolation::isolate_real_roots(f, x, &reals(), 4)
+        })?
+        .flatten();
+        if isolated.is_some_and(|roots| roots.len() > kept.len()) {
+            return Ok(None);
         }
     }
     Ok(Some(finite_or_empty(&kept)))
@@ -833,6 +943,12 @@ fn solve_real(relation: &Basic, x: &Basic, generic: bool) -> PolyResult<Option<B
     .flatten();
     if found.is_some() {
         return Ok(found);
+    }
+    if op == RelOp::Eq && has_periodic_power(&f, x) {
+        let Some(complex_solutions) = solve_complex(&f, x, false)? else {
+            return Ok(None);
+        };
+        return real_members(&complex_solutions, &f, x);
     }
     if op == RelOp::Eq && without_periodic(&f, x) {
         return candidates_real(&f, x);

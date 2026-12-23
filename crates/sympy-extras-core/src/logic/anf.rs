@@ -15,7 +15,7 @@
 // see sympy_extras/LICENSE-SymPy.
 
 use crate::core::basic::{Basic, Head};
-use crate::core::logic::{and_, false_, ite, not_, true_};
+use crate::core::logic::{and_, false_, not_, true_};
 use crate::core::relational::{canonical, negated};
 use crate::core::sorting::ordered;
 use crate::error::{value_error, PolyResult};
@@ -149,17 +149,26 @@ pub fn and_evaluated(args: &[Basic]) -> PolyResult<Basic> {
     Ok(if kept.len() < r.args().len() { and_(&kept) } else { r })
 }
 
-/// Whether `expr` is in algebraic normal form (`is_anf`).
+/// Whether `expr` is a variable of the normal form: neither a connective nor
+/// a truth value.
+fn is_true_variable(expr: &Basic) -> bool {
+    !is_connective(expr) && !matches!(expr.head(), Head::BooleanTrue | Head::BooleanFalse)
+}
+
+/// Whether `expr` is in algebraic normal form (`is_anf`): `true`, `false`, a
+/// variable (a symbol, a relation, a predicate, ...), a conjunction of
+/// variables or an exclusive disjunction of those and `true`, without
+/// negations.
 pub fn is_anf(expr: &Basic) -> bool {
     if is_literal(expr) && !matches!(expr.head(), Head::Not) {
         return true;
     }
     match expr.head() {
-        Head::And => expr.args().iter().all(|a| a.is_symbol()),
+        Head::And => expr.args().iter().all(is_true_variable),
         Head::Xor => {
             for a in expr.args() {
                 if matches!(a.head(), Head::And) {
-                    if !a.args().iter().all(|s| s.is_symbol()) {
+                    if !a.args().iter().all(is_true_variable) {
                         return false;
                     }
                 } else if is_literal(a) {
@@ -247,8 +256,17 @@ fn method_anf(expr: &Basic, deep: bool) -> PolyResult<Basic> {
         }
         Head::Xor => xor_anf(args, deep),
         Head::Ite => {
-            let parts: Vec<Basic> = anf_arguments(args, deep)?;
-            Ok(ite(&parts[0], &parts[1], &parts[2]))
+            // SymPy leaves the ITE, which is no normal form
+            // (sympy/sympy#31291, B11)
+            let (c, a, b) = (&args[0], &args[1], &args[2]);
+            xor_anf(
+                &[
+                    b.clone(),
+                    and_evaluated(&[c.clone(), a.clone()])?,
+                    and_evaluated(&[c.clone(), b.clone()])?,
+                ],
+                deep,
+            )
         }
         _ => Ok(expr.clone()),
     }
@@ -257,7 +275,8 @@ fn method_anf(expr: &Basic, deep: bool) -> PolyResult<Basic> {
 /// The algebraic normal form of `expr`; with `deep` false, the arguments
 /// of the formula are taken as variables (`to_anf`).
 pub fn to_anf(expr: &Basic, deep: bool) -> PolyResult<Basic> {
-    if is_anf(expr) || !is_connective(expr) {
+    if !is_connective(expr) || (is_anf(expr) && !expr.preorder().iter().any(is_relational)) {
+        // (relations may be equal or complementary in different forms)
         return Ok(expr.clone());
     }
     method_anf(expr, deep)

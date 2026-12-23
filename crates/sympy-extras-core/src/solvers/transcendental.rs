@@ -229,7 +229,15 @@ fn rewrite(e: &Basic, x: &Basic) -> R {
         |a: &Basic| is_function(a, &[Function::Sinh, Function::Cosh, Function::Tanh, Function::Coth]) && a.has(x);
     let as_exp =
         |a: &Basic| crate::core::rewriting::rewrite(a, &[], "exp", &crate::core::rewriting::RewriteHints::default());
-    let mut e: Basic = replace_where(e, &hyperbolic, &as_exp)?;
+    let in_exponentials = |a: &Basic| {
+        // the function alone, not the powers in its argument (the bug: the
+        // rewritten x**2 of sinh(x**2) = 2 was exp(2*log(x)), defined for
+        // x > 0 only, and the negative solution was lost)
+        let t: Basic = dummy("t", &[]);
+        let alone: Basic = as_exp(&a.rebuild(vec![t.clone()]))?;
+        xreplace(&alone, &rule(&[(t, argument(a))]))
+    };
+    let mut e: Basic = replace_where(e, &hyperbolic, &in_exponentials)?;
     let general_power =
         |a: &Basic| a.is_pow() && a.args()[1].has(x) && !a.args()[0].has(x) && yes(&a.args()[0], Predicate::positive);
     let as_exponential = |a: &Basic| exp(&mul2(&a.args()[1], &log(&a.args()[0])?)?);
@@ -2576,6 +2584,138 @@ fn real_root(e: &Basic, x: &Basic, v: &Basic) -> PolyResult<Option<bool>> {
     Ok(None)
 }
 
+/// The functions which [`composed`] takes for the variable of a formula
+/// (`_COMPOSED`).
+const COMPOSED: [Function; 16] = [
+    Function::Sin,
+    Function::Cos,
+    Function::Tan,
+    Function::Cot,
+    Function::Sinh,
+    Function::Cosh,
+    Function::Tanh,
+    Function::Coth,
+    Function::Asin,
+    Function::Acos,
+    Function::Atan,
+    Function::Acot,
+    Function::Asinh,
+    Function::Acosh,
+    Function::Atanh,
+    Function::Acoth,
+];
+
+/// The relations `g = v` for a real value `v`, whose disjunction it is: a
+/// power with a positive integer exponent by its base, `+-v**(1/n)` where the
+/// sign of `v` is known (`_taken_at`).
+fn taken_at(g: &Basic, v: &Basic) -> PolyResult<Vec<Basic>> {
+    if let Some((base, n)) = integer_power(g) {
+        if yes(v, Predicate::zero) {
+            return Ok(vec![relation(RelOp::Eq, &base, v)?]);
+        }
+        let even: bool = (&n % Int::from(2u8)).is_zero();
+        let root: Basic = Basic::rational(Int::ONE, n)?;
+        if yes(v, Predicate::positive) {
+            let u: Basic = pow(v, &root)?;
+            let mut relations: Vec<Basic> = vec![relation(RelOp::Eq, &base, &u)?];
+            if even {
+                relations.push(relation(RelOp::Eq, &base, &neg(&u)?)?);
+            }
+            return Ok(relations);
+        }
+        if yes(v, Predicate::negative) {
+            if even {
+                return Ok(vec![]);
+            }
+            return Ok(vec![relation(RelOp::Eq, &base, &neg(&pow(&neg(v)?, &root)?)?)?]);
+        }
+    }
+    Ok(vec![relation(RelOp::Eq, g, v)?])
+}
+
+/// The base and the exponent of a power with an integer exponent above 1.
+fn integer_power(g: &Basic) -> Option<(Basic, Int)> {
+    if !g.is_pow() || !g.args()[1].is_integer_value() {
+        return None;
+    }
+    let n: Int = numer(g.args()[1].as_rational()?);
+    (n > Int::ONE).then(|| (g.args()[0].clone(), n))
+}
+
+/// A formula in which `x` occurs only in one trigonometric or hyperbolic
+/// function `g(x)` (or an inverse one), not polynomial in it (`sin(x) +
+/// log(sin(x)) = 0`): solved for the real value `t` of `g`, then `g(x) = t`
+/// (`g(x)` in an interval) for `x`. (The bug: the principal inverses alone,
+/// `asin(LambertW(1))` and `pi - asin(LambertW(1))` without their periods,
+/// were all the real solutions given.) Beside an exponential or a logarithm,
+/// `g` may be a power with an integer exponent too (`x**4*exp(x**4) = 1`: the
+/// logarithm of the power is that of its positive base only) (`_composed`).
+fn composed(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
+    if ctx.depth > 3 {
+        return Ok(None);
+    }
+    let mut kernels: Vec<Basic> = formula.atoms(Some(&|a: &Basic| is_function(a, &COMPOSED)));
+    kernels.retain(|a| a.has(x));
+    let has_exp_log: bool = !formula
+        .atoms(Some(&|a: &Basic| is_function(a, &[Function::Exp, Function::Log])))
+        .is_empty();
+    if has_exp_log {
+        kernels.extend(
+            formula
+                .atoms(Some(&|a: &Basic| integer_power(a).is_some()))
+                .into_iter()
+                .filter(|p| p.args()[0].has(x)),
+        );
+    }
+    let mut keyed: Vec<(i64, String, Basic)> = Vec::new();
+    for g in kernels {
+        keyed.push((-operations(&g)?, g.to_string(), g));
+    }
+    keyed.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    for (_, _, g) in keyed {
+        let t: Basic = dummy("t", &[(Predicate::real, true)]);
+        let outer: Basic = xreplace(formula, &rule(&[(g.clone(), t.clone())]))?;
+        if outer.has(x) {
+            continue;
+        }
+        let Some(values) = solve_real(&outer, &t, &ctx.deeper())? else {
+            return Ok(None);
+        };
+        let mut pieces: Vec<Basic> = Vec::new();
+        for piece in union_members(&values) {
+            let relations: Vec<Basic> = match piece.head() {
+                Head::EmptySet => continue,
+                Head::FiniteSet => {
+                    let mut relations: Vec<Basic> = Vec::new();
+                    for v in piece.args() {
+                        relations.extend(taken_at(&g, v)?);
+                    }
+                    relations
+                }
+                Head::Interval | Head::Reals => {
+                    let inside: Basic = crate::sets::sets::as_relational(&piece, &t)?;
+                    vec![xreplace(&inside, &rule(&[(t.clone(), g.clone())]))?]
+                }
+                _ => return Ok(None),
+            };
+            for relation_ in relations {
+                if is_false(&relation_) {
+                    continue;
+                }
+                // (asin(v) rather than the arctangent of half the angle)
+                let mut found: Option<Basic> = inverse_function(&relation_, x, &ctx.deeper())?;
+                if found.is_none() {
+                    found = solve_real(&relation_, x, &ctx.deeper())?;
+                }
+                let Some(found) = found else { return Ok(None) };
+                pieces.push(found);
+            }
+        }
+        return Ok(Some(union(&pieces)?));
+    }
+    Ok(None)
+}
+
 /// The Lambert W candidates of an equation with `x` inside and outside an
 /// exponential or a logarithm (`_lambert`).
 fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic>> {
@@ -2592,6 +2732,13 @@ fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic
         .iter()
         .any(|n| matches!(n.head(), Head::Function(Function::Exp) | Head::Function(Function::Log)));
     if !has_exp_log {
+        return Ok(None);
+    }
+    if e.atoms(Some(&|a: &Basic| is_function(a, &COMPOSED)))
+        .iter()
+        .any(|a| a.has(x))
+    {
+        // (the candidates invert these on their principal range only)
         return Ok(None);
     }
     let found: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
@@ -2617,6 +2764,17 @@ fn lambert(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option<Basic
         }
     }
     if candidates.is_empty() {
+        return Ok(None);
+    }
+    // the patterns take logarithms of powers and invert on principal
+    // branches: the candidates are all the real roots when the isolation
+    // finds no other one (the bug: (x - 1)**4*exp((x - 1)**4) = 1 had the
+    // root 1 + exp(-LambertW(1)/4) only)
+    let isolated: Option<Vec<Basic>> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
+        super::isolation::isolate_real_roots(&e, x, &crate::sets::sets::reals(), 4)
+    })?
+    .flatten();
+    if isolated.is_some_and(|roots| roots.len() > candidates.len()) {
         return Ok(None);
     }
     Ok(Some(finite_set(&candidates)))
@@ -3544,7 +3702,12 @@ fn solve_reduced(formula: &Basic, x: &Basic, ctx: &Context) -> PolyResult<Option
         }
     }
     let Some(reduction) = polynomialize(&formula, x)? else {
-        return lambert(&formula, x, ctx);
+        let found: Option<Basic> = composed(&formula, x, ctx)?;
+        return if found.is_some() {
+            Ok(found)
+        } else {
+            lambert(&formula, x, ctx)
+        };
     };
     use crate::core::relational as rl;
     let side: Basic = match reduction.family {

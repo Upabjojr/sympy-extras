@@ -233,7 +233,7 @@ pub fn binary_symbols(e: &Basic) -> Vec<Basic> {
 /// chosen by a known condition, the branch when both are equal, the
 /// condition (or its negation) when the branches are `true` and `false`;
 /// an equation `Eq(p, e)` between a symbol `p` used as a truth value in a
-/// branch and something else is false.
+/// branch and an expression `e` other than a symbol is false.
 pub fn ite(c: &Basic, a: &Basic, b: &Basic) -> Basic {
     let mut c: Basic = c.clone();
     if let Head::Relational(op @ (super::basic::RelOp::Eq | super::basic::RelOp::Ne)) = c.head() {
@@ -249,7 +249,12 @@ pub fn ite(c: &Basic, a: &Basic, b: &Basic) -> Basic {
                 sides.push(side.clone());
             }
         }
-        if sides.iter().filter(|s| !binary.contains(s)).count() == 1 {
+        // a symbol used as a truth value in a branch equals no expression,
+        // except another symbol, which may stand for a truth value too:
+        // ite(Eq(a, b), b, c) was c, and is true for a = b = true, c = false
+        // (sympy/sympy#31291, B2)
+        let other: Vec<&Basic> = sides.iter().filter(|s| !binary.contains(s)).collect();
+        if other.len() == 1 && !other[0].is_symbol() {
             c = if matches!(op, super::basic::RelOp::Ne) {
                 true_()
             } else {

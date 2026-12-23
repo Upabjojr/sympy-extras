@@ -12,7 +12,9 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 
-use crate::assumptions::facts::{element, normalize, predicate_of_atom, to_polynomial, Facts};
+use crate::assumptions::facts::{
+    at_infinity, element, normalize, normalize_unbounded, predicate_of_atom, to_polynomial, Facts,
+};
 use crate::assumptions::quantifiers::{Prefix, QuantifierKind};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
@@ -174,6 +176,10 @@ fn is_inequality(atom: &Basic) -> bool {
 /// arguments: `Max(z**(1/3), 1) > z` was True under `z < -1`, where
 /// `z**(1/3)` is not real and the maximum is not defined (`_real_sides`).
 fn real_sides(atom: &Basic, facts: &Facts) -> PolyResult<bool> {
+    if at_infinity(atom) {
+        // a bound at infinity compares extended real numbers
+        return Ok(true);
+    }
     if super::facts::real_variables(atom)
         .iter()
         .all(|s| facts.real.contains(s) || is(s, Predicate::real) == Some(true))
@@ -193,6 +199,12 @@ fn real_sides(atom: &Basic, facts: &Facts) -> PolyResult<bool> {
 fn decide_atom(atom: &Basic, facts: &Facts) -> PolyResult<Truth> {
     if is_atom_bool(atom) {
         return Ok(Some(is_true(atom)));
+    }
+    if at_infinity(atom) {
+        return match predicate_of_atom(atom)? {
+            Some(predicate) => predicate_ask(&predicate, facts),
+            None => Ok(None),
+        };
     }
     if matches!(rel_op(atom), Some(RelOp::Gt | RelOp::Lt | RelOp::Ge | RelOp::Le)) {
         let d: Basic = crate::core::add::sub(&atom.args()[0], &atom.args()[1])?;
@@ -673,7 +685,16 @@ fn realness(e: &Basic, facts: &Facts) -> PolyResult<Truth> {
         let rational: bool = exponent.is_rational_class();
         if rational || realness(exponent, facts)? == Some(true) {
             if ev(&rl::ge(base, &int(0))?)? == Some(true) {
-                return Ok(Some(true));
+                // a negative power of 0 is zoo (sympy/sympy#31291, H8)
+                if ev(&rl::ge(exponent, &int(0))?)? == Some(true) || nonzero(base, facts)? {
+                    return Ok(Some(true));
+                }
+                if ev(&normalize(&rl::eq(base, &int(0))?)?)? == Some(true)
+                    && ev(&rl::lt(exponent, &int(0))?)? == Some(true)
+                {
+                    return Ok(Some(false));
+                }
+                return Ok(None);
             }
             if rational && ev(&rl::lt(base, &int(0))?)? == Some(true) {
                 return Ok(Some(false));
@@ -922,8 +943,8 @@ pub fn ask(query: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> Poly
     if q.preorder().iter().any(crate::assumptions::quantifiers::is_quantifier) {
         q = crate::assumptions::resolve::resolve(&q, domain, assumptions, None)?;
     }
-    q = normalize(&q)?;
     let syms: Vec<Basic> = q.free_symbols().into_iter().collect();
     let facts: Facts = facts_of(assumptions, domain, &syms)?;
+    q = normalize_unbounded(&q, &facts.unbounded)?;
     evaluate(&q, &facts)
 }

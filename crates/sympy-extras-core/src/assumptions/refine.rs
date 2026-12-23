@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 
 use crate::assumptions::ask::{evaluate, evaluate_atom, facts_of, Truth};
-use crate::assumptions::facts::{element, normalize, Facts};
+use crate::assumptions::facts::{element, normalize_unbounded, Facts};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
@@ -107,7 +107,7 @@ impl Refiner {
 
     /// The three-valued truth of a statement (`holds`).
     pub fn holds(&self, statement: &Basic) -> PolyResult<Truth> {
-        let formula: Basic = normalize(statement)?;
+        let formula: Basic = normalize_unbounded(statement, &self.facts.unbounded)?;
         if let Some(v) = self.cache.borrow().get(&formula) {
             return Ok(*v);
         }
@@ -755,7 +755,7 @@ impl Refiner {
     /// The atoms of a Boolean formula decided by the facts replaced
     /// (`refine_boolean`).
     pub fn refine_boolean(&self, formula: &Basic) -> R {
-        let formula: Basic = normalize(formula)?;
+        let formula: Basic = normalize_unbounded(formula, &self.facts.unbounded)?;
         if let Some(v) = self.holds(&formula)? {
             return Ok(boolean(v));
         }

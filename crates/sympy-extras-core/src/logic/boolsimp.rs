@@ -916,7 +916,22 @@ pub fn simplify_univariate(expr: &Basic, sympy_intervals: bool) -> R {
         return Ok(expr.clone());
     }
     if sympy_intervals {
-        return sympy_univariate(expr, &x);
+        let result: Basic = sympy_univariate(expr, &x)?;
+        let mut dropped: bool = false;
+        if let Some(t) = &truth {
+            for pair in t.intervals.windows(2) {
+                let hole: &Basic = &pair[0].1;
+                if *hole == pair[1].0 && crate::core::subs::subs(&result, &x, hole)? == boolean(true) {
+                    dropped = true;
+                    break;
+                }
+            }
+        }
+        if !dropped {
+            return Ok(result);
+        }
+        // Piecewise._intervals drops a relation true at a single point:
+        // (x < 1) ^ (x**2 <= 0) came out x < 1, true at 0
     }
     let Some(truth) = truth else { return Ok(expr.clone()) };
     if truth.intervals.is_empty() {
@@ -954,17 +969,40 @@ fn sympy_univariate(expr: &Basic, x: &Basic) -> R {
     if pieces.is_empty() {
         return Ok(boolean(false));
     }
-    let holds = |at: &Basic| -> PolyResult<bool> { Ok(crate::core::subs::subs(expr, x, at)? == boolean(true)) };
+    let holds = |at: &Basic| -> PolyResult<bool> {
+        match crate::core::subs::subs(expr, x, at) {
+            Ok(v) => Ok(v == boolean(true)),
+            // a pole of a side of a relation: 1/x > 1 at 0 (sympy/sympy#31291, B9)
+            Err(raised) if crate::error::is_non_real_comparison(&raised) => Ok(false),
+            Err(raised) => Err(raised),
+        }
+    };
+    // the infinities are values of an extended real symbol: (x > -oo) & (x < 1)
+    // is not x < 1 (sympy/sympy#31291, B4)
+    let extended: bool = is(x, Predicate::extended_real) == Some(true) && is(x, Predicate::finite) != Some(true);
     let mut args: Vec<Basic> = Vec::new();
     for (a, b, _, _) in pieces {
         let b_infinite: bool = crate::core::expr::is(&b, crate::core::assumptions::Predicate::infinite) == Some(true);
         let c: Basic = if matches!(a.head(), Head::NegativeInfinity) {
-            if matches!(b.head(), Head::Infinity) {
-                boolean(true)
+            let above: Basic = if matches!(b.head(), Head::Infinity) {
+                if extended && !holds(&Basic::oo())? {
+                    Basic::new(Head::Relational(RelOp::Lt), vec![x.clone(), Basic::oo()])
+                } else {
+                    boolean(true)
+                }
             } else if holds(&b)? {
                 le(x, &b)?
             } else {
                 lt(x, &b)?
+            };
+            let minus_oo: Basic = crate::core::mul::neg(&Basic::oo())?;
+            if extended && !holds(&minus_oo)? {
+                and_(&[
+                    Basic::new(Head::Relational(RelOp::Lt), vec![minus_oo, x.clone()]),
+                    above,
+                ])
+            } else {
+                above
             }
         } else {
             let incl_a: bool = holds(&a)?;

@@ -13,6 +13,7 @@ use crate::error::{PolyError, PolyResult};
 use crate::solvers::abel::{all_coeffs, degree, replace_any};
 use crate::solvers::kovacic::replaced;
 use crate::solvers::linear_ode::{has_integral, normal};
+use crate::solvers::names::Aside;
 
 type R = PolyResult<Basic>;
 type R2 = PolyResult<Option<Basic>>;
@@ -132,6 +133,10 @@ fn explicit_rhs(big_f: &Basic, p: &Basic) -> R2 {
 /// An implicit solution of Chini's equation when its invariant is constant
 /// (`chini_ode`).
 pub fn chini_ode(equation: &Basic, f: &Basic) -> R2 {
+    let aside = Aside::new(&[equation.clone(), f.clone()], &[], 1);
+    if aside.clashing() {
+        return aside.solve(chini_ode(&aside.out(equation)?, &aside.out(f)?)?);
+    }
     let (big_f, x, u, p) = derivative_polynomial(equation, f)?;
     let Some(rhs) = explicit_rhs(&big_f, &p)? else {
         return Ok(None);
@@ -262,6 +267,10 @@ fn abel_relation_holds(
 /// in the constant-invariant cases (`abel_ode`).
 pub fn abel_ode(equation: &Basic, f: &Basic) -> R2 {
     use crate::solvers::abel::{abel_by_invariants, abel_coefficients, constant_invariant};
+    let aside = Aside::new(&[equation.clone(), f.clone()], &[], 1);
+    if aside.clashing() {
+        return aside.solve(abel_ode(&aside.out(equation)?, &aside.out(f)?)?);
+    }
     let (big_f, x, u, p) = derivative_polynomial(equation, f)?;
     let Some(in_p) = all_coeffs(&big_f, &p, true)?.filter(|c| degree(c) == 1) else {
         return Ok(None);
@@ -368,6 +377,15 @@ fn chini_for(rhs: &Basic, x: &Basic, u: &Basic, value: &Basic) -> R2 {
 /// The parametric solution `[Eq(x, X(p)), Eq(y, Y(p))]` of a
 /// d'Alembert–Lagrange equation (`lagrange_ode`).
 pub fn lagrange_ode(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basic>>> {
+    // (the parameter of the solution is named p: with a coefficient p the two
+    // were one symbol, and the solution Eq(x, C1/p**2 - 3*p**2/4) was wrong)
+    let aside = Aside::new(&[equation.clone(), f.clone()], &["p"], 1);
+    if aside.clashing() {
+        return match lagrange_ode(&aside.out(equation)?, &aside.out(f)?)? {
+            None => Ok(None),
+            Some(solved_apart) => Ok(Some(aside.back(&solved_apart)?)),
+        };
+    }
     let (big_f, x, u, p) = derivative_polynomial(equation, f)?;
     let Some(in_u) = all_coeffs(&big_f, &u, true)?.filter(|c| degree(c) == 1) else {
         return Ok(None);
@@ -417,6 +435,10 @@ pub fn lagrange_ode(equation: &Basic, f: &Basic) -> PolyResult<Option<Vec<Basic>
 /// The general solution of a Riccati equation with rational coefficients
 /// through its linear second order equation (`riccati_ode`).
 pub fn riccati_ode(equation: &Basic, f: &Basic, special_values: bool) -> R2 {
+    let aside = Aside::new(&[equation.clone(), f.clone()], &[], 1);
+    if aside.clashing() {
+        return aside.solve(riccati_ode(&aside.out(equation)?, &aside.out(f)?, special_values)?);
+    }
     let found: Option<Basic> = riccati(equation, f)?;
     if special_values {
         if let Some(found) = &found {
@@ -568,6 +590,14 @@ type Method = fn(&Basic, &Basic) -> R2;
 /// The Riccati, Chini/Abel, Prelle–Singer or Lagrange solution of a first
 /// order equation, else `None` (`dsolve_first_order`).
 pub fn dsolve_first_order(equation: &Basic, f: &Basic, special_values: bool) -> R2 {
+    let aside = Aside::new(&[equation.clone(), f.clone()], &["p"], 1);
+    if aside.clashing() {
+        return aside.solve(dsolve_first_order(
+            &aside.out(equation)?,
+            &aside.out(f)?,
+            special_values,
+        )?);
+    }
     let methods: [Method; 4] = [riccati, abel_ode, chini_ode, prelle_singer];
     for method in methods {
         if let Some(solution) = attempt(|| method(equation, f))?.flatten() {

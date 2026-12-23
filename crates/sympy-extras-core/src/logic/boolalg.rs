@@ -67,15 +67,15 @@ fn is_atom_value(e: &Basic) -> bool {
 }
 
 /// Whether `expr` is a literal: an atom (anything which is not a
-/// connective, with atomic arguments) or the negation of one.
+/// connective) or the negation of one. SymPy takes a relation or a predicate
+/// for a literal only when its sides have no arguments (`x + 1 > 0` was
+/// none, and the normal forms of `~Q.positive(x + 1)` raised,
+/// sympy/sympy#31291, B7).
 pub fn is_literal(expr: &Basic) -> bool {
     if matches!(expr.head(), Head::Not) {
         return is_literal(&expr.args()[0]);
     }
-    if expr.args().is_empty() {
-        return true;
-    }
-    !is_connective(expr) && expr.args().iter().all(|a| a.args().is_empty())
+    !is_connective(expr)
 }
 
 /// SymPy's `_is_form`: `expr` is a literal, an `inner` of literals, or an
@@ -467,6 +467,13 @@ fn relations_of(e: &Basic, found: &mut Vec<Basic>) {
     }
 }
 
+/// Whether no argument of `expr` is the negation of another (the core's
+/// `or_` keeps `a | ~a`, SymPy's `Or` is `True`) (`_without_complements`).
+fn without_complements(expr: &Basic) -> bool {
+    let args: &[Basic] = expr.args();
+    matches!(expr.head(), Head::Not) || !args.iter().any(|a| args.contains(&not_(a)))
+}
+
 /// The formula as a minimal sum of products (`Form::Dnf`) or product of
 /// sums (`Form::Cnf`), by default the one SymPy's `simplify_logic(expr,
 /// deep=False)` chooses; a formula with more than eight variables is
@@ -476,7 +483,7 @@ pub fn simplify_logic(expr: &Basic, form: Option<Form>, force: bool, dontcare: O
     use crate::core::sorting::ordered;
     if let Some(f) = form {
         let form_ok: bool = if f == Form::Cnf { is_cnf(expr) } else { is_dnf(expr) };
-        if form_ok && (!is_connective(expr) || expr.args().iter().all(is_literal)) {
+        if form_ok && (!is_connective(expr) || (expr.args().iter().all(is_literal) && without_complements(expr))) {
             return Ok(expr.clone());
         }
     }
@@ -567,14 +574,14 @@ fn is_unevaluated_not(e: &Basic) -> bool {
 }
 
 /// SymPy's `And._to_nnf` and `Or._to_nnf`.
-fn lattice_nnf(conjunction: bool, args: &[Basic], simplify: bool) -> PolyResult<Basic> {
+fn lattice_nnf(conjunction: bool, args: &[Basic], simplify: bool, disjunctive: bool) -> PolyResult<Basic> {
     let mut kept: Vec<Basic> = Vec::new();
     let mut seen: HashSet<Basic> = HashSet::new();
     for arg in args {
         let arg: Basic = if is_literal(arg) && !is_unevaluated_not(arg) {
             arg.clone()
         } else {
-            nnf(arg, simplify)?
+            nnf(arg, simplify, disjunctive)?
         };
         if simplify {
             let parts: Vec<Basic> = if is_lattice(&arg, conjunction) {
@@ -637,19 +644,54 @@ fn xor_clauses(args: &[Basic], first: usize) -> Vec<Basic> {
     clauses
 }
 
-/// The `to_nnf` method of the class of `expr`.
-fn nnf(expr: &Basic, simplify: bool) -> PolyResult<Basic> {
+/// The terms of the disjunctive form of `Xor` (`first = 1`) or of its
+/// negation (`first = 0`): one for each choice of an odd (even) number of
+/// true arguments (`_xor_terms`).
+fn xor_terms(args: &[Basic], first: usize) -> PolyResult<Vec<Basic>> {
+    let mut terms: Vec<Basic> = Vec::new();
+    let mut i: usize = first;
+    while i <= args.len() {
+        for positive in combinations(args.len(), i) {
+            crate::timeout::check()?;
+            let parts: Vec<Basic> = args
+                .iter()
+                .enumerate()
+                .map(|(k, a)| if positive.contains(&k) { a.clone() } else { not_(a) })
+                .collect();
+            terms.push(and_(&parts));
+        }
+        i += 2;
+    }
+    Ok(terms)
+}
+
+/// The pairs of consecutive arguments, the last with the first (`_cycle`).
+fn cycle(args: &[Basic]) -> Vec<(&Basic, &Basic)> {
+    (0..args.len())
+        .map(|k| (&args[k], &args[(k + 1) % args.len()]))
+        .collect()
+}
+
+/// The `to_nnf` method of the class of `expr`. With `disjunctive` the
+/// connectives other than `And`, `Or` and `Not` are written as disjunctions
+/// of conjunctions, for [`to_dnf`]: their conjunctive forms distributed are
+/// products of many clauses (`to_dnf` of the negation of an `Xor` of five
+/// variables did not end; SymPy does so for `Xor` alone, sympy/sympy#31291,
+/// B10).
+fn nnf(expr: &Basic, simplify: bool, disjunctive: bool) -> PolyResult<Basic> {
     let args: &[Basic] = expr.args();
+    let lattice = |conjunction: bool, parts: &[Basic]| lattice_nnf(conjunction, parts, simplify, disjunctive);
+    let negated = |v: &[Basic]| -> Vec<Basic> { v.iter().map(not_).collect() };
     match expr.head() {
-        Head::And => lattice_nnf(true, args, simplify),
-        Head::Or => lattice_nnf(false, args, simplify),
+        Head::And => lattice(true, args),
+        Head::Or => lattice(false, args),
         Head::Not => {
             if is_unevaluated_not(expr) {
                 let evaluated: Basic = not_(&args[0]);
                 return if is_atom_value(&evaluated) {
                     Ok(evaluated)
                 } else {
-                    nnf(&evaluated, simplify)
+                    nnf(&evaluated, simplify, disjunctive)
                 };
             }
             if is_literal(expr) {
@@ -657,16 +699,29 @@ fn nnf(expr: &Basic, simplify: bool) -> PolyResult<Basic> {
             }
             let inner: &Basic = &args[0];
             let a: &[Basic] = inner.args();
-            let negated = |v: &[Basic]| -> Vec<Basic> { v.iter().map(not_).collect() };
             match inner.head() {
-                Head::And => lattice_nnf(false, &negated(a), simplify),
-                Head::Or => lattice_nnf(true, &negated(a), simplify),
-                Head::Implies => lattice_nnf(true, &[a[0].clone(), not_(&a[1])], simplify),
-                Head::Equivalent => lattice_nnf(true, &[or_(a), or_(&negated(a))], simplify),
-                Head::Xor => lattice_nnf(true, &xor_clauses(a, 1), simplify),
+                Head::And => lattice(false, &negated(a)),
+                Head::Or => lattice(true, &negated(a)),
+                Head::Implies => lattice(true, &[a[0].clone(), not_(&a[1])]),
+                Head::Equivalent => {
+                    if disjunctive {
+                        let terms: Vec<Basic> = cycle(a).iter().map(|(p, q)| and_(&[(*p).clone(), not_(q)])).collect();
+                        return lattice(false, &terms);
+                    }
+                    lattice(true, &[or_(a), or_(&negated(a))])
+                }
+                Head::Xor => {
+                    if disjunctive {
+                        return lattice(false, &xor_terms(a, 0)?);
+                    }
+                    lattice(true, &xor_clauses(a, 1))
+                }
                 Head::Ite => {
                     let (p, q, r) = (&a[0], &a[1], &a[2]);
-                    lattice_nnf(true, &[or_(&[p.clone(), not_(r)]), or_(&[not_(p), not_(q)])], simplify)
+                    if disjunctive {
+                        return lattice(false, &[and_(&[p.clone(), not_(q)]), and_(&[not_(p), not_(r)])]);
+                    }
+                    lattice(true, &[or_(&[p.clone(), not_(r)]), or_(&[not_(p), not_(q)])])
                 }
                 _ => Err(value_error(format!(
                     "Illegal operator {} in expression",
@@ -674,20 +729,26 @@ fn nnf(expr: &Basic, simplify: bool) -> PolyResult<Basic> {
                 ))),
             }
         }
-        Head::Xor => lattice_nnf(true, &xor_clauses(args, 0), simplify),
-        Head::Implies => lattice_nnf(false, &[not_(&args[0]), args[1].clone()], simplify),
+        Head::Xor => {
+            if disjunctive {
+                return lattice(false, &xor_terms(args, 1)?);
+            }
+            lattice(true, &xor_clauses(args, 0))
+        }
+        Head::Implies => lattice(false, &[not_(&args[0]), args[1].clone()]),
         Head::Equivalent => {
-            let mut clauses: Vec<Basic> = args.windows(2).map(|w| or_(&[not_(&w[0]), w[1].clone()])).collect();
-            clauses.push(or_(&[not_(&args[args.len() - 1]), args[0].clone()]));
-            lattice_nnf(true, &clauses, simplify)
+            if disjunctive {
+                return lattice(false, &[and_(args), and_(&negated(args))]);
+            }
+            let clauses: Vec<Basic> = cycle(args).iter().map(|(p, q)| or_(&[not_(p), (*q).clone()])).collect();
+            lattice(true, &clauses)
         }
         Head::Ite => {
             let (p, q, r) = (&args[0], &args[1], &args[2]);
-            lattice_nnf(
-                true,
-                &[or_(&[not_(p), q.clone()]), or_(&[p.clone(), r.clone()])],
-                simplify,
-            )
+            if disjunctive {
+                return lattice(false, &[and_(&[p.clone(), q.clone()]), and_(&[not_(p), r.clone()])]);
+            }
+            lattice(true, &[or_(&[not_(p), q.clone()]), or_(&[p.clone(), r.clone()])])
         }
         _ => Ok(expr.clone()),
     }
@@ -719,7 +780,7 @@ pub fn to_nnf(expr: &Basic, simplify: bool) -> PolyResult<Basic> {
     if is_nnf(expr, simplify) {
         return Ok(expr.clone());
     }
-    nnf(expr, simplify)
+    nnf(expr, simplify, false)
 }
 
 /// `Implies`, `Equivalent`, `Xor` and `ITE` written with `And`, `Or` and
@@ -807,5 +868,10 @@ pub fn to_dnf(expr: &Basic, simplify: bool, force: bool) -> PolyResult<Basic> {
     if is_dnf(expr) {
         return Ok(expr.clone());
     }
-    Ok(distribute_or_over_and(&eliminate_implications(expr)?))
+    let e: Basic = if is_nnf(expr, false) {
+        expr.clone()
+    } else {
+        nnf(expr, false, true)?
+    };
+    Ok(distribute_or_over_and(&e))
 }

@@ -5637,7 +5637,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "simplify_boolean" => sympy_extras_core::logic::boolsimp::simplify_boolean_default(&a[0], 1.7).map_err(e)?,
-        "simplify_univariate" => sympy_extras_core::logic::boolsimp::simplify_univariate(&a[0], false).map_err(e)?,
+        "simplify_univariate" => {
+            // formula, [whether the intervals are SymPy's]
+            let sympy_intervals: bool = a.get(1).and_then(sympy_extras_core::core::logic::truth) == Some(true);
+            sympy_extras_core::logic::boolsimp::simplify_univariate(&a[0], sympy_intervals).map_err(e)?
+        }
         "assume_simplify" => {
             let domain: Option<&Basic> = if a[2].to_string() == "NONE" { None } else { Some(&a[2]) };
             sympy_extras_core::assumptions::refine::simplify(&a[0], a[1].args(), domain, 1.7, false, true).map_err(e)?

@@ -329,6 +329,17 @@ fn f_log(x: &E, prec: usize, rnd: Rnd) -> Option<E> {
     }
 }
 
+/// `mpf_sqrt` (`None` for a negative number).
+fn f_sqrt(x: &E, prec: usize, rnd: Rnd) -> Option<E> {
+    match x {
+        E::NInf => None,
+        E::PInf => Some(E::PInf),
+        E::F(r) if r.is_zero() => Some(E::zero()),
+        E::F(r) if rat_is_negative(r) => None,
+        E::F(r) => Some(rounded_real(&to_real(r, prec + GUARD).sqrt(), prec, rnd)),
+    }
+}
+
 fn pi_real(prec: usize) -> Real {
     Real::pi(prec)
 }
@@ -666,6 +677,37 @@ impl Iv {
             a: f_log(&self.a, prec, Rnd::Floor)?,
             b: f_log(&self.b, prec, Rnd::Ceil)?,
         })
+    }
+    /// `mpi_sqrt` (`None` where mpmath gives a complex result).
+    pub fn sqrt(&self, prec: usize) -> Option<Iv> {
+        Some(Iv {
+            a: f_sqrt(&self.a, prec, Rnd::Floor)?,
+            b: f_sqrt(&self.b, prec, Rnd::Ceil)?,
+        })
+    }
+    /// `mpi_atan2(self, x)` for a positive `x` (the right half-plane).
+    pub fn atan2_right(&self, x: &Iv, prec: usize) -> Iv {
+        // the exact quotient of two ends, an infinity over a zero
+        let quotient = |y: &E, x: &E| -> E {
+            match (y, x) {
+                (E::F(r), E::F(s)) if !s.is_zero() => E::F(r / s),
+                (E::F(r), E::F(_)) if !r.is_zero() => {
+                    if rat_is_negative(r) {
+                        E::NInf
+                    } else {
+                        E::PInf
+                    }
+                }
+                (E::F(_), _) => E::zero(),
+                _ => y.clone(),
+            }
+        };
+        let lower: E = quotient(&self.a, if self.a.sign() >= 0 { &x.b } else { &x.a });
+        let upper: E = quotient(&self.b, if self.b.sign() >= 0 { &x.a } else { &x.b });
+        Iv {
+            a: f_atan(&lower, prec, Rnd::Floor),
+            b: f_atan(&upper, prec, Rnd::Ceil),
+        }
     }
     /// `mpi_atan2(self, [1, 1])` (the right half-plane).
     pub fn atan(&self, prec: usize) -> Iv {

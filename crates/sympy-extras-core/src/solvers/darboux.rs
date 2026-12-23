@@ -2684,6 +2684,18 @@ pub fn darboux_first_integral(
 /// The implicit (or explicit) solution of `y' = P/Q` by the Prelle–Singer
 /// procedure (`prelle_singer`).
 pub fn prelle_singer(equation: &Basic, f: &Basic, degree: i64, extension: Option<&Basic>) -> PolyResult<Option<Basic>> {
+    let mut expressions: Vec<Basic> = vec![equation.clone(), f.clone()];
+    expressions.extend(extension.cloned());
+    let aside = crate::solvers::names::Aside::new(&expressions, &[], 1);
+    if aside.clashing() {
+        let extension: Option<Basic> = extension.map(|e| aside.out(e)).transpose()?;
+        return aside.solve(prelle_singer(
+            &aside.out(equation)?,
+            &aside.out(f)?,
+            degree,
+            extension.as_ref(),
+        )?);
+    }
     let Some((p, q, x, y)) = vector_field(equation, f)? else {
         return Ok(None);
     };
