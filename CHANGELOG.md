@@ -16,7 +16,8 @@ remove public functions. Breaking changes are listed here when they happen.
   `linear_solve`, `gcd`, `expand`, `indefinite_integral` and
   `is_antiderivative` state theirs.
 - `README.md` describes the project as it is: a native core and native modules
-  which do not import SymPy, on the way to a standalone fork.
+  which do not import SymPy, on the way to a standalone library. The
+  descriptions in `pyproject.toml`, `AGENTS.md` and the package docstring agree.
 
 ### Documentation (undefined points)
 

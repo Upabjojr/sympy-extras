@@ -1,8 +1,8 @@
 # sympy-extras
 
-A computer algebra system in Python, fully typed, which started as a set of
+A fully typed computer algebra system in Python. It started as a set of
 extensions to [SymPy](https://www.sympy.org) and is becoming a **standalone
-fork** of it.
+library**, which does not need SymPy.
 
 It has its own core of expressions, on which the rest is written:
 simplification, polynomials, matrices, sets, logic and assumptions, limits
@@ -46,7 +46,7 @@ in [crates/](crates/README.md).
 
 ## Policy
 
-- **A fork, with credit.** Code ported from SymPy is under SymPy's BSD
+- **Ported code is credited.** Code ported from SymPy is under SymPy's BSD
   licence ([LICENSE-SymPy](sympy_extras/LICENSE-SymPy)), and every file which
   contains some says so in a `PORTED FROM SYMPY` notice. The project does not
   patch an installed SymPy. The bugs of SymPy found on the way are recorded
