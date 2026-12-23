@@ -238,8 +238,21 @@ pub fn similarity_reduction(pde: &Basic, u: &Basic, symmetry: &Symmetry, timeout
                 "the characteristic direction has a vanishing infinitesimal".to_string(),
             ));
         }
-        let xj_values: Vec<Basic> = solve(&sub(&z, &zsym)?, &x[j], timeout)?;
-        let Some(xj) = xj_values.first().cloned() else {
+        // x_j on the characteristic z = const: the root which is x_j again when
+        // z is written in the variables (the bug: the first root,
+        // -sqrt(x**2 + 8*z)/2 for z = t**2/2 - x**2/8, is -sqrt(t**2), so that
+        // the invariant solution of u - u_t + 2*u_x = 0 with
+        // t*d/dx + x/4*d/dt + u*x/4*d/du held for t < 0 only)
+        let mut xj_found: Option<Basic> = None;
+        for candidate in solve(&sub(&z, &zsym)?, &x[j], timeout)? {
+            let back: Basic = subs(&candidate, &zsym, &z)?;
+            let difference: Option<Basic> = attempt(timeout, || simplify(&sub(&back, &x[j])?))?;
+            if difference == Some(Basic::zero()) {
+                xj_found = Some(candidate);
+                break;
+            }
+        }
+        let Some(xj) = xj_found else {
             return Err(not_implemented(format!(
                 "cannot solve the invariant {} for {}",
                 z, x[j]
@@ -343,6 +356,16 @@ pub fn similarity_reduction(pde: &Basic, u: &Basic, symmetry: &Symmetry, timeout
     })
 }
 
+/// Whether an infinity or `nan` occurs in the expression.
+fn is_undefined(e: &Basic) -> bool {
+    e.preorder().iter().any(|n| {
+        matches!(
+            n.head(),
+            Head::ComplexInfinity | Head::NaN | Head::Infinity | Head::NegativeInfinity
+        )
+    })
+}
+
 /// One independent variable substituted by its value in terms of `z`,
 /// the coefficients normalized by the leading one (`_eliminate`).
 #[allow(clippy::too_many_arguments)]
@@ -358,6 +381,13 @@ fn eliminate(
     let Some(terms) = crate::solvers::lie::polynomial_terms(reduced, fk)? else {
         return Ok(None);
     };
+    if terms.is_empty() {
+        // every F(z) solves the equation (the invariant of a symmetry along
+        // the characteristics of a first order equation): the reduced
+        // equation is 0 (the bug: an IndexError, raised out of pdsolve_lie
+        // for u_t + x*u_x = 0)
+        return Ok(Some(Basic::zero()));
+    }
     for &k in order {
         for value in solve(&sub(z, zsym)?, &x[k], timeout)? {
             let coefficients: Vec<Basic> = terms
@@ -374,7 +404,13 @@ fn eliminate(
             for c in &coefficients {
                 let e: Option<Basic> = attempt(timeout, || simplify(&div(c, &leading)?))?;
                 match e {
-                    Some(e) if !e.free_symbols().iter().any(|s| x.contains(s)) => normalized.push(e),
+                    // (an infinite quotient: the leading coefficient is zero on
+                    // that root, not written 0; the reduced equation of
+                    // u - u_t + 2*u_x = 0 by t*d/dx + x/4*d/dt + u*x/4*d/du was
+                    // F + zoo*F')
+                    Some(e) if !e.free_symbols().iter().any(|s| x.contains(s)) && !is_undefined(&e) => {
+                        normalized.push(e)
+                    }
                     _ => {
                         normalized.clear();
                         break;
@@ -424,8 +460,10 @@ pub fn check_pde_solution(pde: &Basic, u: &Basic, value: &Basic, timeout: Timeou
     Ok(attempt(timeout, || simplify(&partials.forward(&substituted)?))? == Some(Basic::zero()))
 }
 
-/// Group invariant solutions of a partial differential equation
-/// (`pdsolve_lie`).
+/// Group invariant solutions of a partial differential equation; a
+/// reduction to `0 = 0` (every function of the invariant is a solution, as
+/// along the characteristics of a first order equation) gives the solution
+/// with an arbitrary function `F` of the invariant (`pdsolve_lie`).
 pub fn pdsolve_lie(
     pde: &Basic,
     u: &Basic,
@@ -446,19 +484,28 @@ pub fn pdsolve_lie(
             Err(e) if is_genuine_not_implemented(&e) => continue,
             Err(e) => return Err(e),
         };
-        let Some(ode_solutions) = dsolve(&reduction.ode, &reduction.f, timeout)? else {
-            continue;
-        };
-        for s in ode_solutions {
-            if !is_eq(&s) || s.args()[0] != reduction.f {
+        let mut values: Vec<Basic> = Vec::new();
+        if reduction.ode == Basic::zero() {
+            // every F(z) gives a solution: the solution with the arbitrary
+            // function F
+            values.push(reduction.solution.clone());
+        } else {
+            let Some(ode_solutions) = dsolve(&reduction.ode, &reduction.f, timeout)? else {
                 continue;
-            }
-            let f_value: Basic = subs(&s.args()[1], &reduction.variable, &reduction.z)?;
-            let applied: Basic = match reduction.f.head() {
-                Head::Undefined(g) => g.clone().apply(vec![reduction.z.clone()])?,
-                _ => reduction.f.clone(),
             };
-            let value: Basic = subs(&reduction.solution, &applied, &f_value)?;
+            for s in ode_solutions {
+                if !is_eq(&s) || s.args()[0] != reduction.f {
+                    continue;
+                }
+                let f_value: Basic = subs(&s.args()[1], &reduction.variable, &reduction.z)?;
+                let applied: Basic = match reduction.f.head() {
+                    Head::Undefined(g) => g.clone().apply(vec![reduction.z.clone()])?,
+                    _ => reduction.f.clone(),
+                };
+                values.push(subs(&reduction.solution, &applied, &f_value)?);
+            }
+        }
+        for value in values {
             if seen.contains(&value) {
                 continue;
             }

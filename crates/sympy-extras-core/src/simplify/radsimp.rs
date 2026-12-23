@@ -13,6 +13,7 @@ use crate::core::mul::mul;
 use crate::core::power::pow;
 use crate::error::PolyResult;
 use crate::numbers::*;
+use std::collections::HashMap;
 
 /// `(numerator, denominator)` of a product, without simplification
 /// (`fraction` with `exact=False`).
@@ -465,9 +466,12 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
     let i_unit: Basic = Basic::imaginary_unit();
     loop {
         let mut collected: Vec<(Vec<Basic>, Vec<Basic>)> = Vec::new();
+        // the radical factors of each key, their integer powers taken out
+        let mut radicals: HashMap<Basic, Basic> = HashMap::new();
         let terms: Vec<Basic> = if d.is_add() { d.args().to_vec() } else { vec![d.clone()] };
         for m in terms {
             let (mut p2, mut other): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
+            let mut radical: Vec<Basic> = Vec::new();
             for i in factors_of(&m) {
                 if ispow2(&i, symbolic, true)? && i.is_pow() {
                     let (b, original) = (&i.args()[0], &i.args()[1]);
@@ -487,16 +491,22 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
                     p2.push(if ex == Basic::half() {
                         b.clone()
                     } else {
-                        pow(b, &mul(&[Basic::int(2), ex])?)?
+                        pow(b, &mul(&[Basic::int(2), ex.clone()])?)?
                     });
+                    radical.push(pow(b, &ex)?);
                 } else if i == i_unit {
                     p2.push(Basic::negative_one());
+                    radical.push(i);
                 } else {
                     other.push(i);
                 }
             }
             let key: Vec<Basic> = crate::core::sorting::ordered(p2);
             let value: Basic = mul(&other)?;
+            let tuple: Basic = Basic::new(Head::Tuple, key.clone());
+            if let std::collections::hash_map::Entry::Vacant(free) = radicals.entry(tuple) {
+                free.insert(mul(&radical)?);
+            }
             match collected.iter().position(|(k, _)| *k == key) {
                 Some(j) => collected[j].1.push(value),
                 None => collected.push((key, vec![value])),
@@ -512,6 +522,29 @@ fn handle(x: &Basic, symbolic: bool, max_terms: usize, generic: bool) -> PolyRes
         for t in &order {
             let (k, v) = collected.iter().find(|(k, _)| k.as_slice() == t.args()).expect("a key");
             rterms.push((mul(k)?, add(v)?));
+        }
+        let vanishes = |c: &Basic| is_integer_class(c) && is_rational_value(c, 0);
+        if rterms.iter().any(|(_, c)| vanishes(c)) {
+            // a radical whose terms cancel once their integer powers are
+            // taken out is no term, and d is written again without it (the
+            // bug: powsimp writes -sqrt(-I) as (-I)**(5/2), and
+            // 4 - 2*(-I)**(5/2) + I - 2*sqrt(-I) kept the radical sqrt(-I)
+            // with the coefficient 0, whose conjugates squared the rest
+            // without end: radsimp(1/(sqrt(-I) - 2)) never returned, as in
+            // SymPy)
+            let mut kept: Vec<(Basic, Basic)> = Vec::new();
+            let mut written: Vec<Basic> = Vec::new();
+            for (t, term) in order.iter().zip(rterms) {
+                if !vanishes(&term.1) {
+                    written.push(mul(&[radicals[t].clone(), term.1.clone()])?);
+                    kept.push(term);
+                }
+            }
+            if kept.is_empty() {
+                return Ok(x.clone());
+            }
+            d = add(&written)?;
+            rterms = kept;
         }
         let nrad: usize = rterms.len() - usize::from(is_one(&rterms[0].0));
         if nrad < 1 {

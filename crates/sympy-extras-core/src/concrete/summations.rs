@@ -1462,7 +1462,13 @@ pub fn sum_doit_with(s: &Basic, deep: bool, special_values: bool) -> R {
         return Ok(sum_doit_with(&s.xreplace(&forward), deep, special_values)?.xreplace(&undo));
     }
     for (n, (i, a, b)) in lims.iter().enumerate() {
-        let (mut a, mut b) = (a.clone(), b.clone());
+        // (the limits evaluated: an unevaluated -1 + 1, from an xreplace of
+        // n - 1 at n = 1, was no integer, and the sum stayed unevaluated)
+        let (mut a, mut b) = if deep {
+            (crate::core::function::doit(a)?, crate::core::function::doit(b)?)
+        } else {
+            (a.clone(), b.clone())
+        };
         let dif: Basic = s2(&b, &a)?;
         if dif == int(-1) {
             return Ok(int(0));

@@ -111,7 +111,7 @@ fn reconstruct_within(a: &Int, m: &Int, bound: &Int) -> Option<(Int, Int)> {
 /// `p`, for coprime `m` and `p` (`Value` otherwise).
 pub fn chinese_remainder(a: &Int, m: &Int, b: &Int, p: &Int) -> PolyResult<Int> {
     let inverse: Int = mod_inverse(m, p).ok_or_else(|| value_error(format!("{} and {} are not coprime", m, p)))?;
-    Ok(lift(a, m, b, p, &inverse))
+    Ok(lift(&mod_floor(a, m), m, b, p, &inverse))
 }
 
 fn lift(a: &Int, m: &Int, b: &Int, p: &Int, m_inverse: &Int) -> Int {

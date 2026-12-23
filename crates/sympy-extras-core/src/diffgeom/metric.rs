@@ -8,7 +8,6 @@
 #![allow(clippy::needless_range_loop, clippy::mutable_key_type)]
 
 use std::cell::OnceCell;
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::core::basic::{Basic, UndefinedFunction};
@@ -161,14 +160,18 @@ impl Metric {
         let n: usize = self.dimension;
         let diagonal: bool = (0..n).all(|i| (0..n).all(|j| i == j || *self.g.at(i, j) == zero()));
         let found: ExprMatrix = if diagonal {
-            if (0..n).any(|i| *self.g.at(i, i) == zero()) {
+            // a diagonal entry may vanish only after simplification (sin**2 + cos**2 - 1)
+            let diagonal: Vec<Basic> = (0..n)
+                .map(|i| self.simplify(self.g.at(i, i)))
+                .collect::<PolyResult<_>>()?;
+            if diagonal.iter().any(|d| *d == zero()) {
                 return Err(value_error("the metric is degenerate".to_string()));
             }
             let mut entries: Vec<Basic> = Vec::new();
             for i in 0..n {
                 for j in 0..n {
                     entries.push(if i == j {
-                        self.simplify(&d2(&int(1), self.g.at(i, i))?)?
+                        self.simplify(&d2(&int(1), &diagonal[i])?)?
                     } else {
                         zero()
                     });
@@ -517,7 +520,7 @@ impl Metric {
             .iter()
             .map(|c| Arc::new(UndefinedFunction::new(&c.to_string(), None, &[])).apply(vec![parameter.clone()]))
             .collect::<PolyResult<_>>()?;
-        let rule: HashMap<Basic, Basic> = self.coordinates.iter().cloned().zip(paths.iter().cloned()).collect();
+        let rule: Vec<(Basic, Basic)> = self.coordinates.iter().cloned().zip(paths.iter().cloned()).collect();
         let velocity: Vec<Basic> = paths.iter().map(|p| diff(p, parameter)).collect::<PolyResult<_>>()?;
         let mut equations: Vec<Basic> = Vec::new();
         for i in 0..n {
@@ -526,7 +529,7 @@ impl Metric {
                 for k in j..n {
                     if gamma[i][j][k] != zero() {
                         let weight: i64 = if j == k { 1 } else { 2 };
-                        let at: Basic = crate::core::function::xreplace_evaluated(&gamma[i][j][k], &rule)?;
+                        let at: Basic = crate::core::subs::subs_mapping(&gamma[i][j][k], &rule)?;
                         terms.push(m2(&m2(&m2(&int(weight), &at)?, &velocity[j])?, &velocity[k])?);
                     }
                 }

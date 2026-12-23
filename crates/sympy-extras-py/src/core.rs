@@ -6919,7 +6919,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let flag = |b: &Basic| *b != Basic::zero();
             let count_of = |b: &Basic| b.as_rational().and_then(|v| usize::try_from(v.numerator()).ok());
             let domain = if flag(&a[3]) { Domain::Reals } else { Domain::Complexes };
-            let step = solve_steps(&a[0], &a[1], &a[2], domain, flag(&a[4]), count_of(&a[7]));
+            let step = solve_steps(&a[0], &a[1], &a[2], domain, flag(&a[4]), count_of(&a[7]), true);
             let text: String = format_steps(&step, count_of(&a[5]), flag(&a[6]), "  ");
             let label = sympy_extras_core::core::Symbol::new(&text, &[]).0;
             let solutions: Basic = if step.contains_dont_know() {
@@ -8948,7 +8948,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             }
         }
         "rootof" | "all_roots" | "real_roots" | "root_count" | "real_roots_indexed" | "crootof_address"
-        | "complex_root_of" => {
+        | "complex_root_of" | "radical_form" => {
             use sympy_extras_core::polys::complexrootof as cr;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let flag = |b: &Basic| sympy_extras_core::core::logic::truth(b) == Some(true);
@@ -8956,6 +8956,10 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let gen = |b: &Basic| if b.is_symbol() { Some(b.clone()) } else { None };
             let int = |n: usize| Basic::integer((n as i64).into());
             match (name, a.len()) {
+                // the root in radicals, or the symbol NONE
+                ("radical_form", 1) => sympy_extras_core::polys::roots::radical_form(&a[0])
+                    .map_err(e)?
+                    .unwrap_or_else(|| sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0),
                 ("rootof", 4) => {
                     let k: i64 = a[1]
                         .as_rational()

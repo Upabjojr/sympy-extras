@@ -32,6 +32,7 @@ use crate::polys::domains::sparsefractionfield::{SparseFracElement, SparseFracti
 use crate::polys::domains::sparsepolynomialring::SparsePolynomialRing;
 use crate::polys::euclidtools::{dup_gcd, dup_invert, dup_lcm};
 use crate::polys::polytools::Poly;
+use crate::simplify::radsimp::{denom_of, numer_of};
 
 type R = PolyResult<Basic>;
 
@@ -45,6 +46,10 @@ const INDEX_NAMES: [&str; 5] = ["k", "j", "i", "l", "m"];
 /// solution of one recurrence (each characteristic root may meet each other
 /// and the ratios of the right-hand side).
 const MAX_POINTS: usize = 12;
+
+/// The indices past the initial values at which the recurrence is run at a
+/// point of its parameters, to find initial values which contradict it there.
+const QUICK_RUN: i64 = 8;
 
 /// The largest shift of the variable of a product looked for when the
 /// quotients of products in the terms of a sum are cancelled.
@@ -1068,10 +1073,13 @@ impl Operator {
     }
 
     fn hypergeometric_solutions(&self, avoid: &BTreeSet<Basic>) -> PolyResult<Vec<Solution>> {
-        Ok(hypergeometric_records(&self.field, &self.polys, &self.n, 0, avoid)?
+        // (an independent subset: two similar terms whose quotient is no
+        // polynomial in either direction fall into two classes)
+        let records: Vec<Solution> = hypergeometric_records(&self.field, &self.polys, &self.n, 0, avoid)?
             .into_iter()
             .map(|h| (h.expr, h.start))
-            .collect())
+            .collect();
+        independent(&self.field, &records, &self.polys, &self.n)
     }
 
     fn dalembertian_solutions(&self, avoid: &BTreeSet<Basic>) -> PolyResult<Vec<Solution>> {
@@ -2388,7 +2396,11 @@ fn dalembertian_records(
     let mut records: Vec<Solution> = hyper.iter().map(|h| (h.expr.clone(), h.start)).collect();
     let order: usize = polys.len() - 1;
     if order <= 1 || hyper.len() >= order {
-        return Ok(records);
+        // (the bug: three hypergeometric solutions of an equation of order
+        // two, (1 - n/3)*(n + 1)! and 5/4 of it from n = 3 on: similar terms
+        // whose quotient q(n + 1)/q(n) of ratios has a q which is no
+        // polynomial, in two similarity classes)
+        return independent(field, &records, polys, n);
     }
     // the hypergeometric solutions come first; the sums h sum z add the
     // directions the hypergeometric ones do not span (by the first solution
@@ -3033,12 +3045,33 @@ fn solution(
         let e: Basic = unmasked(branch);
         let present: Vec<Basic> = constants.iter().filter(|c| e.has(c)).cloned().collect();
         let mut parts: Vec<Basic> = casoratian(&e, n, &present, valid)?;
+        parts.extend(vanishing_factors(&e, n, &present)?);
         // the pivots of the equations of the first values: where one
         // vanishes, a value is free or the constants are not determined
         parts.extend(divisors.iter().filter(|d| on_parameters(d)).cloned());
         for point in points_of_inner_sums(&e, &parameters, None)? {
             if let [(p, v)] = point.as_slice() {
                 parts.push(sub(p, v)?);
+            }
+        }
+        // the first values: a rising factorial of a parameter whose length is
+        // a negative integer there has poles, RisingFactorial(a + 1, -1) =
+        // 1/a at n = 0, which a factor 1/factorial(-1) = 0 next to it hides
+        // from the value at generic points (the bug: the solution of
+        // (n + 1)*y(n + 2) - (2*n + a + 1)*y(n + 1) + (n + a)*y(n) = 0 with
+        // y(0) = 2, y(1) = 0, 2 - 2*RisingFactorial(a + 1, n - 1)/(n - 1)!,
+        // had no case a = 0, where it is 0 at n = 0)
+        let mut first: BTreeSet<i64> = (0..valid + coefficients.len() as i64 - 1).collect();
+        first.extend(points.into_iter().flat_map(|p| p.keys().copied()));
+        for m in first {
+            let at_m: Basic = e.xreplace(&HashMap::from([(n.clone(), int(m))]));
+            for r in at_m.atoms(Some(&|e: &Basic| e.is_function(Function::RisingFactorial))) {
+                if on_parameters(&r) {
+                    let pole: Basic = denom_of(&doit(&r)?)?;
+                    if on_parameters(&pole) {
+                        parts.push(pole);
+                    }
+                }
             }
         }
         let mut powers: Vec<Basic> = branch.atoms(Some(&|e: &Basic| e.is_pow()));
@@ -3168,6 +3201,22 @@ fn solution_at(
     }
     if at.is_empty() {
         return Ok(None);
+    }
+    if let Some(given) = points_at.as_ref().filter(|p| !p.is_empty()) {
+        if at[0] != Basic::zero() && at.len() > 1 {
+            // the initial values which contradict the recurrence at its first
+            // indices, found by running it before solving (the bug: at a = 2
+            // and a = -2, where y(0) = 1 contradicts -2**n + a*(a + n)*y(n) +
+            // (n - a + 2)*(n + a + 2)*y(n + 1) = 0, the solution took seconds
+            // to fail, the budget of the cases ran out, and a = -1, where the
+            // generic solution is 0*Sum(... k/(a + 1) ...), got no case)
+            let last: i64 = given.keys().next_back().copied().unwrap_or(0) + 2 * at.len() as i64 + QUICK_RUN;
+            match iterated(&at, &rhs_at, n, given, last) {
+                Ok(_) => {}
+                Err(PolyError::Value(_)) => return Ok(None),
+                Err(e) => return Err(e),
+            }
+        }
     }
     let found: PolyResult<Option<Basic>> = if at[0] != Basic::zero() && at.len() > 1 {
         solution(&at, &rhs_at, n, points_at.as_ref(), &problem_at)
@@ -3409,15 +3458,26 @@ fn generic_solution(
             divisors: h.divisors,
         }));
     };
-    let without_constants = |value: Basic| Generic {
-        value,
-        valid,
-        constants: Vec::new(),
-        divisors: Vec::new(),
+    // the solution fitted to the initial values, with the values of the
+    // parameters at which the constants are not determined by `at`
+    let without_constants = |value: Basic, at: &Points| -> PolyResult<Generic> {
+        let mut divisors: Vec<Basic> = vanishing_factors(&general, n, &constants)?;
+        divisors.extend(poles_at(&general, n, &constants, at)?);
+        Ok(Generic {
+            value,
+            valid,
+            constants: Vec::new(),
+            divisors,
+        })
     };
     let first: i64 = match points.keys().next() {
         Some(first) if head_end != 0 => *first,
-        _ => return Ok(Some(without_constants(fitted(&general, n, &constants, points)?))),
+        _ => {
+            return Ok(Some(without_constants(
+                fitted(&general, n, &constants, points)?,
+                points,
+            )?))
+        }
     };
     // the closed form satisfies the recurrence from `valid` on only: the
     // sequence of the initial values is run up to there, the constants
@@ -3437,11 +3497,15 @@ fn generic_solution(
         let Some(h) = head_solved(coefficients, rhs, n, &general, &constants, head_end)? else {
             return Ok(None);
         };
+        let value: Basic = fitted(&h.solution, n, &h.constants, points)?;
+        let mut divisors: Vec<Basic> = h.divisors;
+        divisors.extend(vanishing_factors(&general, n, &constants)?);
+        divisors.extend(poles_at(&h.solution, n, &h.constants, points)?);
         return Ok(Some(Generic {
-            value: fitted(&h.solution, n, &h.constants, points)?,
+            value,
             valid: head_end,
             constants: Vec::new(),
-            divisors: h.divisors,
+            divisors,
         }));
     };
     let later: Points = sequence.split_off(&valid);
@@ -3454,10 +3518,51 @@ fn generic_solution(
         }
     }
     if cases.is_empty() {
-        return Ok(Some(without_constants(closed)));
+        return Ok(Some(without_constants(closed, &later)?));
     }
     cases.push((closed, crate::core::logic::true_()));
-    Ok(Some(without_constants(piecewise(&cases))))
+    Ok(Some(without_constants(piecewise(&cases), &later)?))
+}
+
+/// The factors free of `n` of the solutions multiplying the `constants` in
+/// the general solution (linear in them): where the parameters make one
+/// vanish, that solution is zero wherever it is defined, and the general
+/// solution is no longer general. (The bug:
+/// `1/3 - C0*a*(a + 1)*(a + 2)/((n - a)*(n - a - 1)*(n - a - 2))`, the
+/// general solution of `(n - a + 1)*y(n + 1) + (a - n + 2)*y(n) = 1`
+/// normalised to `1/3 - C0` at `n = 0` so that its Casoratian there is `1`,
+/// had no case at `a = 0, -1, -2`, where it is `1/3` and `y(0)` (`y(0), y(1),
+/// y(2)` at `a = 0`) are free; `_vanishing_factors`.)
+fn vanishing_factors(general: &Basic, n: &Basic, constants: &[Basic]) -> PolyResult<Vec<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in constants {
+        let (free, _) = crate::core::expr::as_independent(&diff(general, c)?, n, false)?;
+        let top: Basic = numer_of(&free)?;
+        if top.free_symbols().iter().any(|s| !constants.contains(s)) && !parts.contains(&top) {
+            parts.push(top);
+        }
+    }
+    Ok(parts)
+}
+
+/// The denominators of the values of the general solution at the initial
+/// `points` which depend on more than its constants: where the parameters
+/// make one vanish, the constants fitted to the values are not those of the
+/// problem. (The bug: the solution of `(n - a + 1)*y(n + 1) +
+/// (a - n + 2)*y(n) = 1` with `y(0) = -3/2`, `1/3 + 11*a*(a + 1)*(a + 2)/
+/// (6*(n - a)*(n - a - 1)*(n - a - 2))`, the constant over the value
+/// `1/(a*(a + 1)*(a + 2))` of the homogeneous solution at `n = 0`, was `1/3`
+/// at `a = 0, -1, -2`, where the homogeneous solutions are others;
+/// `_poles_at`.)
+fn poles_at(general: &Basic, n: &Basic, constants: &[Basic], points: &Points) -> PolyResult<Vec<Basic>> {
+    let mut parts: Vec<Basic> = Vec::new();
+    for m in points.keys() {
+        let d: Basic = denom_of(&normal(&value(general, n, *m)?)?)?;
+        if d.free_symbols().iter().any(|s| s != n && !constants.contains(s)) && !parts.contains(&d) {
+            parts.push(d);
+        }
+    }
+    Ok(parts)
 }
 
 /// What a term of the right-hand side with a factor `0**e`, whose exponent

@@ -234,11 +234,32 @@ impl RelOp {
 
 /// An undefined function (`UndefinedFunction`): its name, numbers of
 /// arguments (any when `None`) and assumptions.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone)]
 pub struct UndefinedFunction {
     pub name: String,
     pub nargs: Option<Vec<usize>>,
+    /// the assumptions as given
     pub assumptions: Vec<(super::assumptions::Predicate, bool)>,
+    /// the assumptions with their consequences, which decide the equality
+    /// as for the symbols (and in SymPy): `Function('g', real=True)` and
+    /// `Function('g', real=True, finite=True)` are one function
+    closed: super::assumptions::Facts,
+}
+
+impl PartialEq for UndefinedFunction {
+    fn eq(&self, other: &UndefinedFunction) -> bool {
+        self.name == other.name && self.closed == other.closed && self.nargs == other.nargs
+    }
+}
+
+impl Eq for UndefinedFunction {}
+
+impl std::hash::Hash for UndefinedFunction {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.name.hash(state);
+        self.closed.hash(state);
+        self.nargs.hash(state);
+    }
 }
 
 impl UndefinedFunction {
@@ -253,6 +274,7 @@ impl UndefinedFunction {
                 n.dedup();
                 n
             }),
+            closed: super::assumptions::closure(&given),
             assumptions: given,
         }
     }

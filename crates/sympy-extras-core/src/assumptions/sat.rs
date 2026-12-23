@@ -11,7 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::assumptions::ask::facts_of;
-use crate::assumptions::facts::{consequences, is_compound, normalize, to_polynomial, to_predicates, Facts};
+use crate::assumptions::facts::{consequences, element, is_compound, normalize, to_polynomial, to_predicates, Facts};
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Head, RelOp};
 use crate::core::expr::is;
@@ -54,8 +54,15 @@ fn symbols(e: &Basic) -> BTreeSet<Basic> {
 
 fn sorted_symbols(s: &BTreeSet<Basic>) -> Vec<Basic> {
     let mut v: Vec<Basic> = s.iter().cloned().collect();
-    v.sort_by_key(|s| s.to_string());
+    v.sort_by(|a, b| symbol_name(a).cmp(symbol_name(b)));
     v
+}
+
+fn symbol_name(s: &Basic) -> &str {
+    match s.head() {
+        Head::Symbol(data) | Head::Dummy(data, _) => &data.name,
+        _ => "",
+    }
 }
 
 fn is_true(b: &Basic) -> bool {
@@ -79,6 +86,15 @@ fn abstract_(formula: &Basic) -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
         ) || mapping.contains_key(&atom)
         {
             continue;
+        }
+        if atom.free_symbols().is_empty() {
+            // an atom without variables is true or false: decided here, since the theory check takes the
+            // polynomials of its variables (satisfiable(Eq(1, 1)) and tautology(Eq(1, 2)) raised
+            // PolynomialError, tautology(Eq(sqrt(2), 0)) was None)
+            if let Some(truth) = crate::assumptions::ask::ask(&atom, &[], None)? {
+                mapping.insert(atom, boolean(truth));
+                continue;
+            }
         }
         let d: Basic = crate::core::symbol::Dummy::new(&format!("p{}", atoms.len()), &[]).0;
         atoms.push((d.clone(), atom.clone()));
@@ -509,14 +525,107 @@ fn satisfies(residual: &[Basic], witness: &[(Basic, Basic)]) -> PolyResult<bool>
     Ok(true)
 }
 
-fn prepared(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<(Basic, Facts)> {
+/// Whether the flags of `s` say something of its sign (`_signed`).
+fn signed(s: &Basic) -> bool {
+    [
+        Predicate::positive,
+        Predicate::negative,
+        Predicate::nonnegative,
+        Predicate::nonpositive,
+        Predicate::zero,
+        Predicate::nonzero,
+    ]
+    .iter()
+    .any(|flag| is(s, *flag) == Some(true))
+}
+
+/// The flags of `s` as statements on the plain symbol `p`
+/// (`_flag_statements`).
+fn flag_statements(s: &Basic, p: &Basic) -> PolyResult<Vec<Basic>> {
+    use crate::core::relational::{eq, ge, gt, le, lt, ne};
+    let flag = |q: Predicate| is(s, q) == Some(true);
+    let zero: Basic = Basic::zero();
+    let mut statements: Vec<Basic> = Vec::new();
+    if flag(Predicate::zero) {
+        statements.push(eq(p, &zero)?);
+    } else if flag(Predicate::positive) {
+        statements.push(gt(p, &zero)?);
+    } else if flag(Predicate::negative) {
+        statements.push(lt(p, &zero)?);
+    } else if flag(Predicate::nonnegative) {
+        statements.push(ge(p, &zero)?);
+    } else if flag(Predicate::nonpositive) {
+        statements.push(le(p, &zero)?);
+    } else if flag(Predicate::nonzero) {
+        statements.push(ne(p, &zero)?);
+    }
+    if flag(Predicate::integer) {
+        statements.push(element(p, &Basic::atom(Head::Integers))?);
+    } else if flag(Predicate::real) {
+        statements.push(element(p, &crate::sets::sets::reals())?);
+    }
+    Ok(statements)
+}
+
+/// The pairs `(plain symbol, symbol)` of [`on_plain_symbols`].
+type Back = Vec<(Basic, Basic)>;
+
+/// `formula` and the assumptions (the global ones too) on plain symbols in
+/// place of the symbols of `symbols` whose flags give a sign, with the
+/// flags as statements, and the map from the plain symbols back
+/// (`_on_plain_symbols`). A relation on a flagged symbol is decided at once
+/// (`a > 0` is `true` for a positive `a`), so the flags are not in the facts
+/// of the theory check: `satisfiable((a - 1)*(a + 2) < -2)` gave the model
+/// `{a: -1/2}` for a positive `a`.
+fn on_plain_symbols(
+    formula: &Basic,
+    assumptions: &[Basic],
+    symbols: &BTreeSet<Basic>,
+) -> PolyResult<(Basic, Vec<Basic>, Back)> {
+    let back: Back = sorted_symbols(symbols)
+        .into_iter()
+        .filter(signed)
+        .map(|s| (crate::core::symbol::Dummy::new(symbol_name(&s), &[]).0, s))
+        .collect();
+    if back.is_empty() {
+        return Ok((formula.clone(), assumptions.to_vec(), back));
+    }
+    let rule: HashMap<Basic, Basic> = back.iter().map(|(p, s)| (s.clone(), p.clone())).collect();
+    let mut items: Vec<Basic> = Vec::new();
+    for a in assumptions
+        .iter()
+        .chain(&crate::assumptions::context::global_assumptions())
+    {
+        items.push(xreplace_evaluated(a, &rule)?);
+    }
+    for (p, s) in &back {
+        items.extend(flag_statements(s, p)?);
+    }
+    Ok((xreplace_evaluated(formula, &rule)?, items, back))
+}
+
+/// The original symbol in place of a plain one.
+fn symbol_back(s: &Basic, back: &[(Basic, Basic)]) -> Basic {
+    back.iter()
+        .find(|(p, _)| p == s)
+        .map_or_else(|| s.clone(), |(_, original)| original.clone())
+}
+
+/// `model` with the original symbols in place of the plain ones
+/// (`_model_back`).
+fn model_back(model: Model, back: &[(Basic, Basic)]) -> Model {
+    model.into_iter().map(|(k, v)| (symbol_back(&k, back), v)).collect()
+}
+
+fn prepared(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<(Basic, Facts, Back)> {
     let mut f: Basic = formula.clone();
     if f.preorder().iter().any(crate::assumptions::quantifiers::is_quantifier) {
         f = crate::assumptions::resolve::resolve(&f, domain, assumptions, None)?;
     }
+    let (f, items, back) = on_plain_symbols(&f, assumptions, &symbols(&f))?;
     let syms: Vec<Basic> = f.free_symbols().into_iter().collect();
-    let facts: Facts = facts_of(assumptions, domain, &syms)?;
-    Ok((normalize(&f)?, facts))
+    let facts: Facts = facts_of(&items, domain, &syms)?;
+    Ok((normalize(&f)?, facts, back))
 }
 
 fn models_of(formula: &Basic, facts: &Facts, all: bool) -> PolyResult<(Vec<Model>, bool, Option<bool>)> {
@@ -565,10 +674,10 @@ fn models_of(formula: &Basic, facts: &Facts, all: bool) -> PolyResult<(Vec<Model
 /// Whether a formula can be true (`satisfiable`; Mathematica's
 /// `SatisfiableQ` with `FindInstance`).
 pub fn satisfiable(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<Sat> {
-    let (f, facts) = prepared(formula, assumptions, domain)?;
+    let (f, facts, back) = prepared(formula, assumptions, domain)?;
     let (mut models, unknown, _) = models_of(&f, &facts, false)?;
     if let Some(m) = models.pop() {
-        return Ok(Sat::Model(m));
+        return Ok(Sat::Model(model_back(m, &back)));
     }
     Ok(if unknown { Sat::Unknown } else { Sat::Unsatisfiable })
 }
@@ -576,12 +685,12 @@ pub fn satisfiable(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic
 /// Every model consistent with the theory (`satisfiable(...,
 /// all_models=True)`); `None` when undecided.
 pub fn all_models(formula: &Basic, assumptions: &[Basic], domain: Option<&Basic>) -> PolyResult<Option<Vec<Model>>> {
-    let (f, facts) = prepared(formula, assumptions, domain)?;
+    let (f, facts, back) = prepared(formula, assumptions, domain)?;
     let (models, unknown, _) = models_of(&f, &facts, true)?;
     Ok(if unknown && models.is_empty() {
         None
     } else {
-        Some(models)
+        Some(models.into_iter().map(|m| model_back(m, &back)).collect())
     })
 }
 
@@ -617,7 +726,29 @@ pub fn find_instance(
     if f.preorder().iter().any(crate::assumptions::quantifiers::is_quantifier) {
         f = crate::assumptions::resolve::resolve(&f, Some(&crate::sets::sets::reals()), assumptions, None)?;
     }
-    let facts: Facts = facts_of(assumptions, None, variables)?;
+    let mut wanted: BTreeSet<Basic> = symbols(&f);
+    wanted.extend(variables.iter().cloned());
+    let (plain, items, back) = on_plain_symbols(&f, assumptions, &wanted)?;
+    if !back.is_empty() {
+        let forward: Vec<Basic> = variables
+            .iter()
+            .map(|v| {
+                back.iter()
+                    .find(|(_, s)| s == v)
+                    .map_or_else(|| v.clone(), |(p, _)| p.clone())
+            })
+            .collect();
+        let Some(instances) = find_instance(&plain, &forward, domain, &items, count)? else {
+            return Ok(None);
+        };
+        return Ok(Some(
+            instances
+                .into_iter()
+                .map(|instance| instance.into_iter().map(|(k, v)| (symbol_back(&k, &back), v)).collect())
+                .collect(),
+        ));
+    }
+    let facts: Facts = facts_of(&items, None, variables)?;
     f = normalize(&and_(&[f, facts.formula.clone()]))?;
     let vars: BTreeSet<Basic> = variables.iter().cloned().collect();
     if domain.is_some_and(|d| matches!(d.head(), Head::Reals)) {

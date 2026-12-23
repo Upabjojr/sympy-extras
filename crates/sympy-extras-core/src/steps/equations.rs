@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Function, Head};
+use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::{as_independent, is};
 use crate::error::{value_error, PolyResult};
 
@@ -106,14 +106,24 @@ pub struct EquationProblem {
     pub rhs: Basic,
     pub variable: Basic,
     pub domain: Domain,
+    /// Expressions of the parameters taken to be nonzero (the generic
+    /// branch of a `ParameterCasesRule`).
+    pub nonzero: Vec<Basic>,
+    /// Whether a coefficient which vanishes for some values of the
+    /// parameters gets its cases.
+    pub cases: bool,
 }
 
-fn problem(lhs: Basic, rhs: Basic, x: &Basic, domain: Domain) -> EquationProblem {
+/// A subproblem of `p`: another equation in the unknown `x`, over the
+/// domain and with the parameters of `p`.
+fn problem(lhs: Basic, rhs: Basic, x: &Basic, p: &EquationProblem) -> EquationProblem {
     EquationProblem {
         lhs,
         rhs,
         variable: x.clone(),
-        domain,
+        domain: p.domain,
+        nonzero: p.nonzero.clone(),
+        cases: p.cases,
     }
 }
 
@@ -122,11 +132,15 @@ type B = Box<EquationStep>;
 /// A step of the solution of an equation (the rule dataclasses).
 #[derive(Debug, Clone, PartialEq)]
 pub enum EquationStep {
+    /// `variable = value`; over the reals with a `value` which is not real
+    /// for some real values of the parameters (`sqrt(a)`), `real` says that
+    /// it is a solution only where it is real.
     SolvedRule {
         lhs: Basic,
         rhs: Basic,
         variable: Basic,
         value: Basic,
+        real: bool,
     },
     IdentityRule {
         lhs: Basic,
@@ -158,6 +172,18 @@ pub enum EquationStep {
         rhs: Basic,
         variable: Basic,
         substep: B,
+    },
+    /// A coefficient by which a rule divides, or the leading coefficient of
+    /// a polynomial, depends on the parameters: `vanishing` solves the
+    /// equation where `coefficient` is zero, `generic` where it is not; the
+    /// solutions are those of each where its condition holds.
+    ParameterCasesRule {
+        lhs: Basic,
+        rhs: Basic,
+        variable: Basic,
+        coefficient: Basic,
+        vanishing: B,
+        generic: B,
     },
     SwapSidesRule {
         lhs: Basic,
@@ -208,6 +234,9 @@ pub enum EquationStep {
         rejected: Vec<Basic>,
         unverified: Vec<Basic>,
         denominator: Basic,
+        /// The equation is solved over the reals (an unverified candidate
+        /// must make both sides real).
+        real: bool,
     },
     SquareBothSidesRule {
         lhs: Basic,
@@ -216,6 +245,7 @@ pub enum EquationStep {
         substep: B,
         rejected: Vec<Basic>,
         unverified: Vec<Basic>,
+        real: bool,
     },
     AbsoluteValueRule {
         lhs: Basic,
@@ -226,6 +256,7 @@ pub enum EquationStep {
         rejected: Vec<Basic>,
         unverified: Vec<Basic>,
         partial: bool,
+        real: bool,
     },
     TakeLogarithmRule {
         lhs: Basic,
@@ -256,6 +287,7 @@ pub enum EquationStep {
         substep: B,
         rejected: Vec<Basic>,
         unverified: Vec<Basic>,
+        real: bool,
     },
     CombineLogarithmsRule {
         lhs: Basic,
@@ -264,6 +296,7 @@ pub enum EquationStep {
         substep: B,
         rejected: Vec<Basic>,
         unverified: Vec<Basic>,
+        real: bool,
     },
     SubstitutionRule {
         lhs: Basic,
@@ -325,35 +358,248 @@ pub enum EquationStep {
 
 use EquationStep as E;
 
-fn kept(found: Basic, rejected: &[Basic]) -> Basic {
-    if !matches!(found.head(), Head::FiniteSet) {
-        return found;
+/// A candidate solution: the value, whether it is one only where it is real
+/// (over the reals, with parameters), and the condition on the unknown under
+/// which it is one (true when there is none) (`_Candidate`).
+#[derive(Debug, Clone)]
+pub(super) struct Candidate {
+    pub value: Basic,
+    pub real: bool,
+    pub condition: Basic,
+}
+
+fn true_() -> Basic {
+    crate::core::logic::true_()
+}
+fn eq_node(a: &Basic, b: &Basic) -> Basic {
+    crate::core::relational::rel(RelOp::Eq, a, b)
+}
+fn ne_node(a: &Basic, b: &Basic) -> Basic {
+    crate::core::relational::rel(RelOp::Ne, a, b)
+}
+fn condition_set(x: &Basic, condition: &Basic, base: &Basic) -> R {
+    crate::sets::conditionset::condition_set(x, condition, base)
+}
+fn intersection(a: Basic, b: Basic) -> R {
+    crate::sets::sets::intersection(&[a, b])
+}
+fn symbol_name(s: &Basic) -> String {
+    match s.head() {
+        Head::Symbol(d) | Head::Dummy(d, _) => d.name.clone(),
+        _ => s.to_string(),
     }
-    let remaining: Vec<Basic> = found.args().iter().filter(|e| !rejected.contains(e)).cloned().collect();
-    if remaining.is_empty() {
-        empty()
+}
+fn real_symbol(s: &Basic, nonzero: bool) -> Basic {
+    let mut assumptions: Vec<(Predicate, bool)> = vec![(Predicate::real, true)];
+    if nonzero {
+        assumptions.push((Predicate::nonzero, true));
+    }
+    crate::core::symbol::Symbol::new(&symbol_name(s), &assumptions).0
+}
+
+/// `e` with its symbols real: over the reals the parameters are real (the
+/// values at which a coefficient vanishes are cases of their own, see
+/// `ParameterCasesRule`) (`_with_real_parameters`).
+fn with_real_parameters(e: &Basic) -> Basic {
+    let rule: HashMap<Basic, Basic> = e
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && is(s, Predicate::real) != Some(true))
+        .map(|s| (s.clone(), real_symbol(&s, false)))
+        .collect();
+    if rule.is_empty() {
+        e.clone()
     } else {
-        finite(&remaining)
+        e.xreplace(&rule)
     }
 }
 
-fn families(found: Basic, parameter: &Basic) -> R {
-    if !matches!(found.head(), Head::FiniteSet) {
-        if matches!(found.head(), Head::EmptySet) {
-            return Ok(found);
+/// Whether the value `e` is real for the real values of the parameters at
+/// which it is defined: `2/a` and `exp(1/a)` are, `a = 0` being no value of
+/// them (where a parameter is zero the assumptions decide nothing more: only
+/// the vanishing of the coefficients makes cases, [`vanishing_factor`])
+/// (`_real_value`).
+fn real_value(e: &Basic) -> Option<bool> {
+    if let Some(verdict) = is(&with_real_parameters(e), Predicate::real) {
+        return Some(verdict);
+    }
+    let rule: HashMap<Basic, Basic> = e
+        .free_symbols()
+        .into_iter()
+        .filter(|s| s.is_symbol() && is(s, Predicate::zero) != Some(false))
+        .map(|s| (s.clone(), real_symbol(&s, true)))
+        .collect();
+    if rule.is_empty() {
+        return None;
+    }
+    is(&e.xreplace(&rule), Predicate::real)
+}
+
+/// The values as solutions: over the reals a value which is not real for
+/// some real values of the parameters is one only where it is real (an
+/// intersection with the reals), and one which is real for none is dropped
+/// (`_in_domain`).
+fn in_domain(values: &[Basic], domain: Domain, x: &Basic) -> R {
+    let mut candidates: Vec<Candidate> = Vec::new();
+    for value in values {
+        let real: Option<bool> = if domain == Domain::Reals {
+            real_value(value)
+        } else {
+            Some(true)
+        };
+        if real != Some(false) {
+            candidates.push(Candidate {
+                value: value.clone(),
+                real: real != Some(true),
+                condition: true_(),
+            });
         }
+    }
+    assembled(&candidates, x)
+}
+
+/// The set of the candidates (see [`candidates_of`]) (`_assembled`).
+fn assembled(candidates: &[Candidate], x: &Basic) -> R {
+    let mut groups: Vec<(bool, Basic, Vec<Basic>)> = Vec::new();
+    for c in candidates {
+        match groups.iter_mut().find(|g| g.0 == c.real && g.1 == c.condition) {
+            Some(group) => {
+                if !group.2.contains(&c.value) {
+                    group.2.push(c.value.clone());
+                }
+            }
+            None => groups.push((c.real, c.condition.clone(), vec![c.value.clone()])),
+        }
+    }
+    let mut parts: Vec<Basic> = Vec::new();
+    for (real, condition, values) in groups {
+        let mut part: Basic = finite(&values);
+        if real {
+            part = intersection(part, Domain::Reals.set())?;
+        }
+        if condition != true_() {
+            part = condition_set(x, &condition, &part)?;
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        Ok(empty())
+    } else {
+        union(&parts)
+    }
+}
+
+/// The values of a finite set of solutions with their restrictions (see
+/// [`Candidate`]); `None` for a set of another kind (`_candidates_of`).
+pub(super) fn candidates_of(found: &Basic) -> Option<Vec<Candidate>> {
+    let plain = |set: &Basic, real: bool| -> Vec<Candidate> {
+        set.args()
+            .iter()
+            .map(|e| Candidate {
+                value: e.clone(),
+                real,
+                condition: true_(),
+            })
+            .collect()
+    };
+    match found.head() {
+        Head::EmptySet => Some(Vec::new()),
+        Head::FiniteSet => Some(plain(found, false)),
+        Head::Intersection if found.args().len() == 2 && found.args().contains(&Domain::Reals.set()) => {
+            let reals: Basic = Domain::Reals.set();
+            let finite: &Basic = found.args().iter().find(|part| **part != reals)?;
+            if matches!(finite.head(), Head::FiniteSet) {
+                Some(plain(finite, true))
+            } else {
+                None
+            }
+        }
+        Head::ConditionSet if found.args()[0].is_symbol() => {
+            let inner: Vec<Candidate> = candidates_of(&found.args()[2])?;
+            Some(
+                inner
+                    .into_iter()
+                    .map(|c| Candidate {
+                        condition: crate::core::logic::and_(&[c.condition, found.args()[1].clone()]),
+                        ..c
+                    })
+                    .collect(),
+            )
+        }
+        Head::Union => {
+            let mut listed: Vec<Candidate> = Vec::new();
+            for part in found.args() {
+                listed.extend(candidates_of(part)?);
+            }
+            Some(listed)
+        }
+        _ => None,
+    }
+}
+
+/// The candidates of a step which checks them: the rejected ones dropped,
+/// and those whose check was not decided (with parameters) kept only where
+/// they satisfy the equation (a `ConditionSet`) (`_kept`).
+fn kept(sides: (&Basic, &Basic), x: &Basic, found: Basic, rejected: &[Basic], unverified: &[Basic], real: bool) -> R {
+    let Some(candidates) = candidates_of(&found) else {
+        return Ok(found);
+    };
+    // sqrt(x + a) = x: x = 1/2 - sqrt(4*a + 1)/2 is a solution only for
+    // -1/4 <= a <= 0 (kept unconditionally before)
+    let mut holds: Basic = eq_node(sides.0, sides.1);
+    if real {
+        // over the reals the sides must be real too (sqrt(x - a) =
+        // sqrt(2*x - b) at x = b - a when b < 2*a)
+        let rule: HashMap<Basic, Basic> = HashMap::from([(x.clone(), real_symbol(x, false))]);
+        for side in [sides.0, sides.1] {
+            if is(&with_real_parameters(&side.xreplace(&rule)), Predicate::real) != Some(true) {
+                let member: Basic = crate::sets::sets::contains_node(side, &Domain::Reals.set());
+                holds = crate::core::logic::and_(&[holds, member]);
+            }
+        }
+    }
+    let remaining: Vec<Candidate> = candidates
+        .into_iter()
+        .filter(|c| !rejected.contains(&c.value))
+        .map(|c| {
+            if unverified.contains(&c.value) {
+                Candidate {
+                    condition: crate::core::logic::and_(&[c.condition, holds.clone()]),
+                    ..c
+                }
+            } else {
+                c
+            }
+        })
+        .collect();
+    assembled(&remaining, x)
+}
+
+/// The images of the integers by the expressions of a finite set, which
+/// depend on `parameter` (over the reals restricted to the real numbers when
+/// they are not real for every value of the parameters) (`_families`).
+fn families(found: Basic, parameter: &Basic, x: &Basic) -> R {
+    let Some(candidates) = candidates_of(&found) else {
         return Err(value_error(format!(
             "the solutions {} of a periodic case are not expressions in {}",
             found, parameter
         )));
-    }
+    };
     let integers: Basic = Basic::atom(Head::Integers);
     let variables: Basic = Basic::new(Head::Tuple, vec![parameter.clone()]);
-    let parts: Vec<Basic> = found
-        .args()
-        .iter()
-        .map(|e| crate::sets::fancysets::image_set(&variables, e, std::slice::from_ref(&integers)))
-        .collect::<PolyResult<_>>()?;
+    let mut parts: Vec<Basic> = Vec::new();
+    for c in candidates {
+        let mut family: Basic =
+            crate::sets::fancysets::image_set(&variables, &c.value, std::slice::from_ref(&integers))?;
+        if c.real {
+            family = intersection(family, Domain::Reals.set())?;
+        }
+        if c.condition != true_() {
+            let base: Basic = if c.real { Domain::Reals } else { Domain::Complexes }.set();
+            family = intersection(family, condition_set(x, &c.condition, &base)?)?;
+        }
+        parts.push(family);
+    }
     if parts.is_empty() {
         Ok(empty())
     } else {
@@ -377,6 +623,7 @@ impl EquationStep {
             | E::AddToBothSidesRule { lhs, rhs, .. }
             | E::DivideBothSidesRule { lhs, rhs, .. }
             | E::RewriteRule { lhs, rhs, .. }
+            | E::ParameterCasesRule { lhs, rhs, .. }
             | E::SwapSidesRule { lhs, rhs, .. }
             | E::ZeroProductRule { lhs, rhs, .. }
             | E::QuadraticFormulaRule { lhs, rhs, .. }
@@ -404,7 +651,24 @@ impl EquationStep {
     /// The set of the solutions (`solutions`).
     pub fn solutions(&self) -> R {
         match self {
-            E::SolvedRule { value, .. } => Ok(finite(std::slice::from_ref(value))),
+            E::SolvedRule { value, real, .. } => {
+                let found: Basic = finite(std::slice::from_ref(value));
+                if *real {
+                    intersection(found, Domain::Reals.set())
+                } else {
+                    Ok(found)
+                }
+            }
+            E::ParameterCasesRule {
+                variable,
+                coefficient,
+                vanishing,
+                generic,
+                ..
+            } => union(&[
+                condition_set(variable, &eq_node(coefficient, &int(0)), &vanishing.solutions()?)?,
+                condition_set(variable, &ne_node(coefficient, &int(0)), &generic.solutions()?)?,
+            ]),
             E::IdentityRule { domain, .. } => Ok(domain.set()),
             E::ContradictionRule { .. } => Ok(empty()),
             E::AddToBothSidesRule { substep, .. }
@@ -429,40 +693,106 @@ impl EquationStep {
                 b,
                 discriminant,
                 domain,
+                variable,
                 ..
             } => {
-                if *domain == Domain::Reals && is(discriminant, Predicate::negative) == Some(true) {
+                if *domain == Domain::Reals
+                    && is(&with_real_parameters(discriminant), Predicate::negative) == Some(true)
+                {
                     return Ok(empty());
                 }
                 let two_a: Basic = m2(&int(2), a)?;
                 if *discriminant == int(0) {
-                    return Ok(finite(&[d2(&neg(b)?, &two_a)?]));
+                    return in_domain(&[d2(&neg(b)?, &two_a)?], *domain, variable);
                 }
                 let root: Basic = sqrt(discriminant)?;
-                Ok(finite(&[
-                    d2(&s2(&neg(b)?, &root)?, &two_a)?,
-                    d2(&a2(&neg(b)?, &root)?, &two_a)?,
-                ]))
+                // over the reals a discriminant which is negative for some
+                // values of the parameters gives roots which are solutions
+                // only where they are real ({-sqrt(a), sqrt(a)} for x**2 = a
+                // at a = -1 before)
+                in_domain(
+                    &[d2(&s2(&neg(b)?, &root)?, &two_a)?, d2(&a2(&neg(b)?, &root)?, &two_a)?],
+                    *domain,
+                    variable,
+                )
             }
-            E::ClearDenominatorsRule { substep, rejected, .. }
-            | E::SquareBothSidesRule { substep, rejected, .. }
-            | E::EqualArgumentsRule { substep, rejected, .. }
-            | E::CombineLogarithmsRule { substep, rejected, .. } => Ok(kept(substep.solutions()?, rejected)),
-            E::AbsoluteValueRule { cases, rejected, .. } => {
+            E::ClearDenominatorsRule {
+                substep,
+                rejected,
+                unverified,
+                real,
+                variable,
+                ..
+            }
+            | E::SquareBothSidesRule {
+                substep,
+                rejected,
+                unverified,
+                real,
+                variable,
+                ..
+            }
+            | E::EqualArgumentsRule {
+                substep,
+                rejected,
+                unverified,
+                real,
+                variable,
+                ..
+            }
+            | E::CombineLogarithmsRule {
+                substep,
+                rejected,
+                unverified,
+                real,
+                variable,
+                ..
+            } => kept(
+                self.sides(),
+                variable,
+                substep.solutions()?,
+                rejected,
+                unverified,
+                *real,
+            ),
+            E::AbsoluteValueRule {
+                cases,
+                rejected,
+                unverified,
+                real,
+                variable,
+                ..
+            } => {
                 let found: Basic = union(&cases.iter().map(|c| c.solutions()).collect::<PolyResult<Vec<_>>>()?)?;
-                Ok(kept(found, rejected))
+                kept(self.sides(), variable, found, rejected, unverified, *real)
             }
-            E::TakeLogarithmRule { substep, parameter, .. } | E::EqualExponentsRule { substep, parameter, .. } => {
+            E::TakeLogarithmRule {
+                substep,
+                parameter,
+                variable,
+                ..
+            }
+            | E::EqualExponentsRule {
+                substep,
+                parameter,
+                variable,
+                ..
+            } => {
                 let found: Basic = substep.solutions()?;
                 match parameter {
                     None => Ok(found),
-                    Some(p) => families(found, p),
+                    Some(p) => families(found, p, variable),
                 }
             }
-            E::PeriodicRule { parameter, cases, .. } => {
+            E::PeriodicRule {
+                parameter,
+                cases,
+                variable,
+                ..
+            } => {
                 let parts: Vec<Basic> = cases
                     .iter()
-                    .map(|c| families(c.solutions()?, parameter))
+                    .map(|c| families(c.solutions()?, parameter, variable))
                     .collect::<PolyResult<_>>()?;
                 if parts.is_empty() {
                     Ok(empty())
@@ -526,6 +856,7 @@ impl Step for EquationStep {
                 v.extend(cases.iter().cloned());
                 v
             }
+            E::ParameterCasesRule { vanishing, generic, .. } => vec![(**vanishing).clone(), (**generic).clone()],
             E::AlternativeRule { alternatives, .. } => alternatives.clone(),
             _ => Vec::new(),
         }
@@ -539,6 +870,7 @@ impl Step for EquationStep {
             E::AddToBothSidesRule { .. } => "AddToBothSidesRule",
             E::DivideBothSidesRule { .. } => "DivideBothSidesRule",
             E::RewriteRule { .. } => "RewriteRule",
+            E::ParameterCasesRule { .. } => "ParameterCasesRule",
             E::SwapSidesRule { .. } => "SwapSidesRule",
             E::ZeroProductRule { .. } => "ZeroProductRule",
             E::QuadraticFormulaRule { .. } => "QuadraticFormulaRule",
@@ -660,22 +992,45 @@ fn absolute_values(e: &Basic, x: &Basic) -> bool {
         .any(|n| n.has(x))
 }
 
+/// Whether the number `e` is not zero by its value (with the numerical
+/// checks of the settings: no rounding error decides it) (`_nonzero`).
+fn nonzero(e: &Basic) -> bool {
+    if !crate::settings::settings().numerical_checks || !e.free_symbols().is_empty() {
+        return false;
+    }
+    crate::numeric::reliable_complex(e, 30, &[]).is_some_and(|(re, im)| re.hypot(im) > 1e-12)
+}
+
+/// Whether `zoo` or `nan` is in `e`.
+fn has_undefined(e: &Basic) -> bool {
+    e.preorder()
+        .iter()
+        .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
+}
+
+/// Whether `value` is a solution, when that is decided exactly
+/// (`_satisfies`).
 fn satisfies(p: &EquationProblem, value: &Basic) -> Option<bool> {
     let x: &Basic = &p.variable;
     let (left, right) = (subs(&p.lhs, x, value).ok()?, subs(&p.rhs, x, value).ok()?);
-    let bad = |e: &Basic| {
-        is(e, Predicate::finite) == Some(false)
-            || e.preorder()
-                .iter()
-                .any(|n| matches!(n.head(), Head::NaN | Head::ComplexInfinity))
-    };
+    let bad = |e: &Basic| is(e, Predicate::finite) == Some(false) || has_undefined(e);
     if bad(&left) || bad(&right) {
         return Some(false);
     }
-    if p.domain == Domain::Reals
-        && (is(&left, Predicate::real) == Some(false) || is(&right, Predicate::real) == Some(false))
-    {
-        return Some(false);
+    let mut sides_real: Option<bool> = Some(true);
+    if p.domain == Domain::Reals {
+        let (left_real, right_real) = (real_value(&left), real_value(&right));
+        if left_real == Some(false) || right_real == Some(false) {
+            // a side is not a real number there (the logarithm of a negative
+            // number): not a solution over the reals, even when the two
+            // complex values are equal
+            return Some(false);
+        }
+        if left_real.is_none() || right_real.is_none() {
+            // (sqrt(x - a) = sqrt(2*x - b) at x = b - a: equal sides, real
+            // only where b >= 2*a; accepted before)
+            sides_real = None;
+        }
     }
     let difference: Basic = match normal(&s2(&left, &right).ok()?) {
         Ok(d) => d,
@@ -683,7 +1038,7 @@ fn satisfies(p: &EquationProblem, value: &Basic) -> Option<bool> {
         Err(_) => return None,
     };
     if difference == int(0) || is(&difference, Predicate::zero) == Some(true) {
-        return Some(true);
+        return sides_real;
     }
     if is(&difference, Predicate::zero) == Some(false)
         || (crate::core::assumptions::is_number(&difference) && is(&difference, Predicate::real) == Some(false))
@@ -696,7 +1051,125 @@ fn satisfies(p: &EquationProblem, value: &Basic) -> Option<bool> {
     if !difference.free_symbols().is_empty() {
         return None;
     }
-    crate::simplify::structure::is_zero(&difference, &[]).unwrap_or(None)
+    if nonzero(&difference) {
+        // a difference whose value is far from zero is not a hidden zero
+        // (before the exact test, which can take minutes on the radicals of
+        // Cardano's formula)
+        return Some(false);
+    }
+    let verdict: Option<bool> = crate::simplify::structure::is_zero(&difference, &[]).unwrap_or(None);
+    if verdict == Some(true) && sides_real.is_none() {
+        return None;
+    }
+    verdict
+}
+
+/// A factor of the coefficient `c` which depends on the parameters and may
+/// vanish (and is not taken to be nonzero already), or `None`
+/// (`_vanishing_factor`).
+fn vanishing_factor(c: &Basic, p: &EquationProblem) -> Option<Basic> {
+    if !p.cases {
+        return None;
+    }
+    let factors: Vec<Basic> = if c.is_mul() { c.args().to_vec() } else { vec![c.clone()] };
+    for factor in factors {
+        let mut base: Basic = factor.clone();
+        if factor.is_pow() && factor.args()[1].is_integer_value() {
+            if is(&factor.args()[1], Predicate::negative) == Some(true) {
+                continue; // 1/a is never zero
+            }
+            base = factor.args()[0].clone();
+        }
+        if base.has(&p.variable) || !base.free_symbols().iter().any(|s| s.is_symbol()) {
+            continue;
+        }
+        if is(&base, Predicate::zero) == Some(false)
+            || (p.domain == Domain::Reals && is(&with_real_parameters(&base), Predicate::zero) == Some(false))
+        {
+            continue;
+        }
+        if p.nonzero.contains(&base) || p.nonzero.contains(&neg(&base).ok()?) {
+            continue;
+        }
+        return Some(base);
+    }
+    None
+}
+
+/// The equation where `factor` is zero: a parameter substituted when the
+/// factor is linear in it with a numerical coefficient, else `lhs = rhs` (the
+/// equation with the vanishing terms dropped) (`_vanishing_problem`).
+fn vanishing_problem(p: &EquationProblem, factor: &Basic, lhs: Basic, rhs: Basic) -> PolyResult<EquationProblem> {
+    let expanded: Basic = expand(factor)?;
+    let mut symbols: Vec<Basic> = factor.free_symbols().into_iter().filter(|s| s.is_symbol()).collect();
+    symbols.sort_by_key(symbol_name);
+    for s in symbols {
+        let Some(cs) = polynomial(&expanded, &s) else {
+            continue;
+        };
+        if cs.len() == 2 && cs[0].free_symbols().is_empty() && cs[0] != int(0) {
+            let value: Basic = normal(&d2(&neg(&cs[1])?, &cs[0])?)?;
+            return Ok(EquationProblem {
+                lhs: expand(&subs(&p.lhs, &s, &value)?)?,
+                rhs: expand(&subs(&p.rhs, &s, &value)?)?,
+                variable: p.variable.clone(),
+                domain: p.domain,
+                nonzero: p
+                    .nonzero
+                    .iter()
+                    .map(|e| subs(e, &s, &value))
+                    .collect::<PolyResult<_>>()?,
+                cases: p.cases,
+            });
+        }
+    }
+    Ok(problem(lhs, rhs, &p.variable, p))
+}
+
+/// The cases `factor = 0` (the equation `lhs = rhs`, or the parameter
+/// substituted) and `factor != 0` (the same equation, the factor taken to be
+/// nonzero) (`_parameter_cases`).
+fn parameter_cases(p: &EquationProblem, factor: Basic, lhs: Basic, rhs: Basic, s: &mut Solver) -> Out {
+    let vanishing = s.solve(&vanishing_problem(p, &factor, lhs, rhs).ok()?);
+    let mut assumed: EquationProblem = p.clone();
+    assumed.nonzero.push(factor.clone());
+    let generic = s.solve(&assumed);
+    Some(E::ParameterCasesRule {
+        lhs: p.lhs.clone(),
+        rhs: p.rhs.clone(),
+        variable: p.variable.clone(),
+        coefficient: factor,
+        vanishing: Box::new(vanishing),
+        generic: Box::new(generic),
+    })
+}
+
+/// The leading coefficient of the polynomial `lhs - rhs` depends on the
+/// parameters: `a*x**2 + b*x = 1` is linear where `a = 0` (`_leading_cases`).
+fn leading_cases(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
+    let x: &Basic = &p.variable;
+    let difference: Basic = expand(&s2(&p.lhs, &p.rhs).ok()?).ok()?;
+    let cs = polynomial(&difference, x)?;
+    let factor: Basic = vanishing_factor(&cs[0], p)?;
+    let leading: Basic = m2(&cs[0], &pw(x, &int(cs.len() as i64 - 1)).ok()?).ok()?;
+    let lower: Basic = expand(&s2(&difference, &leading).ok()?).ok()?;
+    parameter_cases(p, factor, lower, int(0), s)
+}
+
+/// No unknown: an identity where the difference of the sides is zero, a
+/// contradiction elsewhere (`0 = b`: every number where `b = 0`)
+/// (`_trivial_cases`).
+fn trivial_cases(p: &EquationProblem, context: &Context, s: &mut Solver) -> Out {
+    let difference: Basic = normal(&s2(&p.lhs, &p.rhs).ok()?).ok()?;
+    let factor: Option<Basic> = if difference != int(0) {
+        vanishing_factor(&difference, p)
+    } else {
+        None
+    };
+    match factor {
+        None => trivial(p, context, s),
+        Some(factor) => parameter_cases(p, factor, int(0), int(0), s),
+    }
 }
 
 fn trivial(p: &EquationProblem, _: &Context, _: &mut Solver) -> Out {
@@ -728,14 +1201,22 @@ fn contradiction(p: &EquationProblem) -> Out {
 }
 
 fn solved(p: &EquationProblem, _: &Context, _: &mut Solver) -> Out {
-    if p.domain == Domain::Reals && is(&p.rhs, Predicate::real) == Some(false) {
-        return contradiction(p);
+    let mut real: bool = false;
+    if p.domain == Domain::Reals {
+        match real_value(&p.rhs) {
+            // x = I: not a real number
+            Some(false) => return contradiction(p),
+            // x = sqrt(a): a solution where a >= 0 only
+            None => real = true,
+            Some(true) => {}
+        }
     }
     Some(E::SolvedRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
         variable: p.variable.clone(),
         value: p.rhs.clone(),
+        real,
     })
 }
 
@@ -744,7 +1225,7 @@ fn rewrite(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     if lhs == p.lhs && rhs == p.rhs {
         return None;
     }
-    let substep = s.solve(&problem(lhs, rhs, &p.variable, p.domain));
+    let substep = s.solve(&problem(lhs, rhs, &p.variable, p));
     Some(E::RewriteRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -754,7 +1235,7 @@ fn rewrite(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
 }
 
 fn swap(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
-    let substep = s.solve(&problem(p.rhs.clone(), p.lhs.clone(), &p.variable, p.domain));
+    let substep = s.solve(&problem(p.rhs.clone(), p.lhs.clone(), &p.variable, p));
     Some(E::SwapSidesRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -768,7 +1249,7 @@ fn added(p: &EquationProblem, term: &Basic) -> PolyResult<EquationProblem> {
         expand(&a2(&p.lhs, term)?)?,
         expand(&a2(&p.rhs, term)?)?,
         &p.variable,
-        p.domain,
+        p,
     ))
 }
 
@@ -811,12 +1292,7 @@ fn divide(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     if rest != *x || coefficient == int(1) || coefficient == int(0) || p.rhs.has(x) {
         return None;
     }
-    let substep = s.solve(&problem(
-        x.clone(),
-        normal(&d2(&p.rhs, &coefficient).ok()?).ok()?,
-        x,
-        p.domain,
-    ));
+    let substep = s.solve(&problem(x.clone(), normal(&d2(&p.rhs, &coefficient).ok()?).ok()?, x, p));
     Some(E::DivideBothSidesRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -833,7 +1309,7 @@ fn standard_form(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         if lhs == p.lhs {
             return None;
         }
-        let substep = s.solve(&problem(lhs, int(0), x, p.domain));
+        let substep = s.solve(&problem(lhs, int(0), x, p));
         return Some(E::RewriteRule {
             lhs: p.lhs.clone(),
             rhs: p.rhs.clone(),
@@ -841,7 +1317,7 @@ fn standard_form(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
             substep: Box::new(substep),
         });
     }
-    let substep = s.solve(&problem(lhs, int(0), x, p.domain));
+    let substep = s.solve(&problem(lhs, int(0), x, p));
     add_step(p, substep, neg(&p.rhs).ok()?)
 }
 
@@ -881,7 +1357,7 @@ fn zero_product(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     }
     let cases: Vec<EquationStep> = factors
         .iter()
-        .map(|f| s.solve(&problem(f.clone(), int(0), x, p.domain)))
+        .map(|f| s.solve(&problem(f.clone(), int(0), x, p)))
         .collect();
     Some(E::ZeroProductRule {
         lhs: p.lhs.clone(),
@@ -921,12 +1397,7 @@ fn complete_square(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     let (a, b, c) = (&cs[0], &cs[1], &cs[2]);
     let shift: Basic = normal(&d2(b, &m2(&int(2), a).ok()?).ok()?).ok()?;
     let value: Basic = normal(&s2(&pw(&shift, &int(2)).ok()?, &d2(c, a).ok()?).ok()?).ok()?;
-    let substep = s.solve(&problem(
-        pw(&a2(x, &shift).ok()?, &int(2)).ok()?,
-        value.clone(),
-        x,
-        p.domain,
-    ));
+    let substep = s.solve(&problem(pw(&a2(x, &shift).ok()?, &int(2)).ok()?, value.clone(), x, p));
     Some(E::CompleteSquareRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -972,12 +1443,18 @@ fn root(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         }
         found
     } else if n % 2 == 1 {
-        vec![if !negative {
+        let real: Basic = with_real_parameters(value);
+        vec![if is(&real, Predicate::nonnegative) == Some(true) {
             pw(value, &rat(1, n)).ok()?
-        } else {
+        } else if is(&real, Predicate::negative) == Some(true) {
             neg(&pw(&neg(value).ok()?, &rat(1, n)).ok()?).ok()?
+        } else {
+            // the real root whatever the sign: a**(1/3) is not real for a < 0
+            // (x**3 = a gave {a**(1/3)} before)
+            let modulus: Basic = crate::functions::elementary::complexes::abs_(value).ok()?;
+            m2(&apply(Function::Sign, value).ok()?, &pw(&modulus, &rat(1, n)).ok()?).ok()?
         }]
-    } else if negative {
+    } else if is(&with_real_parameters(value), Predicate::negative) == Some(true) {
         Vec::new()
     } else {
         let principal: Basic = pw(value, &rat(1, n)).ok()?;
@@ -985,7 +1462,7 @@ fn root(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     };
     let cases: Vec<EquationStep> = roots
         .iter()
-        .map(|r| s.solve(&problem(base.clone(), r.clone(), x, p.domain)))
+        .map(|r| s.solve(&problem(base.clone(), r.clone(), x, p)))
         .collect();
     Some(E::RootRule {
         lhs: lhs.clone(),
@@ -998,25 +1475,54 @@ fn root(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     })
 }
 
-fn checked(p: &EquationProblem, substep: &EquationStep) -> (Vec<Basic>, Vec<Basic>) {
+/// `(rejected, unverified)` among the solutions of the substep. `enough` is
+/// an expression whose value is not zero at a solution of the substep only if
+/// it is one of the problem (the denominators of a step which cleared them):
+/// it decides the candidates which are numbers that the exact test does not
+/// decide (`_checked`).
+fn checked(p: &EquationProblem, substep: &EquationStep, enough: Option<&Basic>) -> (Vec<Basic>, Vec<Basic>) {
     if substep.contains_dont_know() {
         return (Vec::new(), Vec::new());
     }
-    let Ok(found) = substep.solutions() else {
+    let Some(candidates) = substep.solutions().ok().and_then(|found| candidates_of(&found)) else {
         return (Vec::new(), Vec::new());
     };
-    if !matches!(found.head(), Head::FiniteSet) {
-        return (Vec::new(), Vec::new());
-    }
+    let surely = |candidate: &Basic| -> bool {
+        let Some(enough) = enough.filter(|_| candidate.free_symbols().is_empty()) else {
+            return false;
+        };
+        let at: PolyResult<Basic> = subs(enough, &p.variable, candidate).and_then(|e| normal(&e));
+        at.is_ok_and(|e| nonzero(&e)) && real_sides(p, candidate)
+    };
     let (mut rejected, mut unverified) = (Vec::new(), Vec::new());
-    for candidate in found.args() {
-        match satisfies(p, candidate) {
-            Some(false) => rejected.push(candidate.clone()),
-            None => unverified.push(candidate.clone()),
+    for candidate in candidates {
+        // (the roots IndexedRoot(...) of the cubic of a rational equation were
+        // kept unchecked, and the exact test of the roots of Cardano's formula
+        // took minutes)
+        let verdict: Option<bool> = if surely(&candidate.value) {
+            Some(true)
+        } else {
+            satisfies(p, &candidate.value)
+        };
+        match verdict {
+            Some(false) => rejected.push(candidate.value),
+            None => unverified.push(candidate.value),
             Some(true) => {}
         }
     }
     (rejected, unverified)
+}
+
+/// Whether both sides are finite numbers at `value`, real over the reals
+/// (`_real_sides`).
+fn real_sides(p: &EquationProblem, value: &Basic) -> bool {
+    [&p.lhs, &p.rhs].into_iter().all(|side| {
+        subs(side, &p.variable, value).is_ok_and(|at| {
+            is(&at, Predicate::finite) == Some(true)
+                && !has_undefined(&at)
+                && (p.domain != Domain::Reals || real_value(&at) == Some(true))
+        })
+    })
 }
 
 fn clear_denominators(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
@@ -1039,8 +1545,15 @@ fn clear_denominators(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     }
     let lhs: Basic = expand(&normal(&m2(&p.lhs, &common).ok()?).ok()?).ok()?;
     let rhs: Basic = expand(&normal(&m2(&p.rhs, &common).ok()?).ok()?).ok()?;
-    let substep = s.solve(&problem(lhs, rhs, x, p.domain));
-    let (rejected, unverified) = checked(p, &substep);
+    let substep = s.solve(&problem(lhs, rhs, x, p));
+    // where no denominator vanishes the two equations are the same
+    let enough: Basic = crate::core::mul::mul(&[
+        crate::core::expr::as_numer_denom(&p.lhs).ok()?.1,
+        crate::core::expr::as_numer_denom(&p.rhs).ok()?.1,
+        common.clone(),
+    ])
+    .ok()?;
+    let (rejected, unverified) = checked(p, &substep, Some(&enough));
     Some(E::ClearDenominatorsRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -1049,6 +1562,7 @@ fn clear_denominators(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         rejected,
         unverified,
         denominator: common,
+        real: p.domain == Domain::Reals,
     })
 }
 
@@ -1069,7 +1583,7 @@ fn isolate_by(p: &EquationProblem, s: &mut Solver, kind: fn(&Basic, &Basic) -> b
         .map(|(_, t)| t.clone())
         .collect();
     let moving: Basic = crate::core::add::add(&others).ok()?;
-    let substep = s.solve(&problem(first, expand(&s2(&p.rhs, &moving).ok()?).ok()?, x, p.domain));
+    let substep = s.solve(&problem(first, expand(&s2(&p.rhs, &moving).ok()?).ok()?, x, p));
     add_step(p, substep, neg(&moving).ok()?)
 }
 
@@ -1094,10 +1608,17 @@ fn square(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     if !(rest.is_pow() && rest.args()[1] == rat(1, 2)) || coefficient == int(0) {
         return None;
     }
+    if let Some(factor) = vanishing_factor(&coefficient, p) {
+        // c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return parameter_cases(p, factor, int(0), p.rhs.clone(), s);
+    }
     let lhs: Basic = expand(&m2(&pw(&coefficient, &int(2)).ok()?, &rest.args()[0]).ok()?).ok()?;
     let rhs: Basic = expand(&pw(&p.rhs, &int(2)).ok()?).ok()?;
-    let substep = s.solve(&problem(lhs, rhs, x, p.domain));
-    let (rejected, unverified) = checked(p, &substep);
+    let substep = s.solve(&problem(lhs, rhs, x, p));
+    // a solution of the squares is one of lhs = rhs or of lhs = -rhs: of the
+    // first where lhs + rhs is not zero
+    let enough: Basic = a2(&p.lhs, &p.rhs).ok()?;
+    let (rejected, unverified) = checked(p, &substep, Some(&enough));
     Some(E::SquareBothSidesRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -1105,6 +1626,7 @@ fn square(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         substep: Box::new(substep),
         rejected,
         unverified,
+        real: p.domain == Domain::Reals,
     })
 }
 
@@ -1116,6 +1638,10 @@ fn absolute_value(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     let (coefficient, rest) = as_independent(&p.lhs, x, false).ok()?;
     if func(&rest) != Some(Function::Abs) || coefficient == int(0) {
         return None;
+    }
+    if let Some(factor) = vanishing_factor(&coefficient, p) {
+        // c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return parameter_cases(p, factor, int(0), p.rhs.clone(), s);
     }
     let inner: Basic = rest.args()[0].clone();
     let value: Basic = normal(&d2(&p.rhs, &coefficient).ok()?).ok()?;
@@ -1129,21 +1655,20 @@ fn absolute_value(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     };
     let mut cases: Vec<EquationStep> = Vec::new();
     for target in &targets {
-        cases.push(s.solve(&problem(inner.clone(), expand(target).ok()?, x, p.domain)));
+        cases.push(s.solve(&problem(inner.clone(), expand(target).ok()?, x, p)));
     }
     let (mut rejected, mut unverified): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
     for case in &cases {
         if case.contains_dont_know() {
             continue;
         }
-        let Ok(found) = case.solutions() else { continue };
-        if !matches!(found.head(), Head::FiniteSet) {
+        let Some(candidates) = case.solutions().ok().and_then(|found| candidates_of(&found)) else {
             continue;
-        }
-        for candidate in found.args() {
-            match satisfies(p, candidate) {
-                Some(false) if !rejected.contains(candidate) => rejected.push(candidate.clone()),
-                None if !unverified.contains(candidate) => unverified.push(candidate.clone()),
+        };
+        for Candidate { value: candidate, .. } in candidates {
+            match satisfies(p, &candidate) {
+                Some(false) if !rejected.contains(&candidate) => rejected.push(candidate),
+                None if !unverified.contains(&candidate) => unverified.push(candidate),
                 _ => {}
             }
         }
@@ -1157,6 +1682,7 @@ fn absolute_value(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         rejected,
         unverified,
         partial: p.domain == Domain::Complexes && value != int(0),
+        real: p.domain == Domain::Reals,
     })
 }
 
@@ -1213,6 +1739,10 @@ fn take_logarithm(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     if coefficient == int(0) {
         return None;
     }
+    if let Some(factor) = vanishing_factor(&coefficient, p) {
+        // c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return parameter_cases(p, factor, int(0), p.rhs.clone(), s);
+    }
     let value: Basic = normal(&d2(&p.rhs, &coefficient).ok()?).ok()?;
     let log = |e: &Basic| crate::functions::elementary::exponential::log(e);
     let scale: Basic = if func(&rest) == Some(Function::Exp) {
@@ -1232,13 +1762,18 @@ fn take_logarithm(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         if value == int(0) {
             return contradiction(p);
         }
+        if let Some(zero) = vanishing_factor(&p.rhs, p) {
+            // a*exp(x) = b gave x = log(b/a) + 2*pi*I*n, log(0) at b = 0
+            // where there is no solution
+            return parameter_cases(p, zero, p.lhs.clone(), int(0), s);
+        }
         let n: Basic = fresh("n", p, true);
         let target: Basic = a2(
             &normal(&d2(&log(&value).ok()?, &scale).ok()?).ok()?,
             &two_pi_i_n_over(&n, &scale).ok()?,
         )
         .ok()?;
-        let substep = s.solve(&problem(exponent, target, x, p.domain));
+        let substep = s.solve(&problem(exponent, target, x, p));
         return Some(make(substep, Some(n)));
     }
     if is(&value, Predicate::positive) != Some(true) {
@@ -1251,7 +1786,7 @@ fn take_logarithm(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         exponent,
         normal(&d2(&log(&value).ok()?, &scale).ok()?).ok()?,
         x,
-        p.domain,
+        p,
     ));
     Some(make(substep, None))
 }
@@ -1281,11 +1816,11 @@ fn equal_exponents(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
             left.1.clone(),
             a2(&right.1, &two_pi_i_n_over(&n, &scale).ok()?).ok()?,
             x,
-            p.domain,
+            p,
         ));
         return Some(make(substep, Some(n)));
     }
-    let substep = s.solve(&problem(left.1.clone(), right.1.clone(), x, p.domain));
+    let substep = s.solve(&problem(left.1.clone(), right.1.clone(), x, p));
     Some(make(substep, None))
 }
 
@@ -1306,15 +1841,24 @@ fn exponentiate(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     if coefficient == int(0) {
         return None;
     }
+    if let Some(factor) = vanishing_factor(&coefficient, p) {
+        // c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return parameter_cases(p, factor, int(0), p.rhs.clone(), s);
+    }
     let value: Basic = normal(&d2(&p.rhs, &coefficient).ok()?).ok()?;
     if p.domain == Domain::Complexes && is(&value, Predicate::real) != Some(true) {
+        return None;
+    }
+    if p.domain == Domain::Reals && real_value(&value) != Some(true) {
+        // over the reals log(f) = log(b) has no solution where b < 0 (f = b
+        // was solved for every b before)
         return None;
     }
     let substep = s.solve(&problem(
         argument,
         crate::functions::elementary::exponential::exp(&value).ok()?,
         x,
-        p.domain,
+        p,
     ));
     Some(E::ExponentiateRule {
         lhs: p.lhs.clone(),
@@ -1327,8 +1871,8 @@ fn exponentiate(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
 fn equal_arguments(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     let x: &Basic = &p.variable;
     let (left, right) = (logarithm_argument(&p.lhs, x)?, logarithm_argument(&p.rhs, x)?);
-    let substep = s.solve(&problem(left, right, x, p.domain));
-    let (rejected, unverified) = checked(p, &substep);
+    let substep = s.solve(&problem(left, right, x, p));
+    let (rejected, unverified) = checked(p, &substep, None);
     Some(E::EqualArgumentsRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -1336,6 +1880,7 @@ fn equal_arguments(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         substep: Box::new(substep),
         rejected,
         unverified,
+        real: p.domain == Domain::Reals,
     })
 }
 
@@ -1375,9 +1920,9 @@ fn combine_logarithms(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         left.unwrap_or_else(|| p.lhs.clone()),
         right.unwrap_or_else(|| p.rhs.clone()),
         x,
-        p.domain,
+        p,
     ));
-    let (rejected, unverified) = checked(p, &substep);
+    let (rejected, unverified) = checked(p, &substep, None);
     Some(E::CombineLogarithmsRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -1385,6 +1930,7 @@ fn combine_logarithms(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         substep: Box::new(substep),
         rejected,
         unverified,
+        real: p.domain == Domain::Reals,
     })
 }
 
@@ -1481,19 +2027,21 @@ fn substitution(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         if cs.is_none_or_short() {
             continue;
         }
-        let substep = s.solve(&problem(equation.clone(), int(0), &u, p.domain));
+        let substep = s.solve(&problem(equation.clone(), int(0), &u, p));
         if substep.contains_dont_know() {
             continue;
         }
-        let Ok(found) = substep.solutions() else { continue };
-        if !matches!(found.head(), Head::FiniteSet | Head::EmptySet) {
+        let Some(values) = substep.solutions().ok().and_then(|found| candidates_of(&found)) else {
+            continue;
+        };
+        if values.iter().any(|c| c.condition != true_()) {
             continue;
         }
         let mut cases: Vec<EquationStep> = Vec::new();
-        if matches!(found.head(), Head::FiniteSet) {
-            for value in found.args() {
-                cases.push(s.solve(&problem(expression.clone(), value.clone(), x, p.domain)));
-            }
+        for c in values {
+            // (a value which is a solution only where it is real: its case
+            // has solutions only there)
+            cases.push(s.solve(&problem(expression.clone(), c.value, x, p)));
         }
         return Some(E::SubstitutionRule {
             lhs: p.lhs.clone(),
@@ -1527,6 +2075,10 @@ fn periodic(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     let f: Function = func(&rest)?;
     if !matches!(f, Function::Sin | Function::Cos | Function::Tan) || coefficient == int(0) {
         return None;
+    }
+    if let Some(factor) = vanishing_factor(&coefficient, p) {
+        // c*f = v is divided by c: where c = 0 the equation is 0 = v
+        return parameter_cases(p, factor, int(0), p.rhs.clone(), s);
     }
     let argument: Basic = rest.args()[0].clone();
     let value: Basic = normal(&d2(&p.rhs, &coefficient).ok()?).ok()?;
@@ -1569,7 +2121,7 @@ fn periodic(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     };
     let mut cases: Vec<EquationStep> = Vec::new();
     for angle in &angles {
-        cases.push(s.solve(&problem(argument.clone(), expand(angle).ok()?, x, p.domain)));
+        cases.push(s.solve(&problem(argument.clone(), expand(angle).ok()?, x, p)));
     }
     Some(E::PeriodicRule {
         lhs: p.lhs.clone(),
@@ -1589,7 +2141,8 @@ fn tangent(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     }
     let (mut a, mut left) = as_independent(&p.lhs, x, false).ok()?;
     let (mut b, mut right) = as_independent(&p.rhs, x, false).ok()?;
-    if func(&left) == Some(Function::Cos) && func(&right) == Some(Function::Sin) {
+    let swapped: bool = func(&left) == Some(Function::Cos) && func(&right) == Some(Function::Sin);
+    if swapped {
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut left, &mut right);
     }
@@ -1599,12 +2152,21 @@ fn tangent(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     {
         return None;
     }
+    if let Some(factor) = vanishing_factor(&a, p) {
+        // where a = 0 the equation is b*cos(f) = 0
+        let (lhs, rhs) = if swapped {
+            (p.lhs.clone(), int(0))
+        } else {
+            (int(0), p.rhs.clone())
+        };
+        return parameter_cases(p, factor, lhs, rhs, s);
+    }
     let argument: Basic = left.args()[0].clone();
     let substep = s.solve(&problem(
         apply(Function::Tan, &argument).ok()?,
         normal(&d2(&b, &a).ok()?).ok()?,
         x,
-        p.domain,
+        p,
     ));
     Some(E::TangentRule {
         lhs: p.lhs.clone(),
@@ -1720,7 +2282,7 @@ fn binomial(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
     }
     let n: i64 = cs.len() as i64 - 1;
     let value: Basic = normal(&d2(&neg(&cs[cs.len() - 1]).ok()?, &cs[0]).ok()?).ok()?;
-    let substep = s.solve(&problem(pw(x, &int(n)).ok()?, value, x, p.domain));
+    let substep = s.solve(&problem(pw(x, &int(n)).ok()?, value, x, p));
     Some(E::DivideBothSidesRule {
         lhs: p.lhs.clone(),
         rhs: p.rhs.clone(),
@@ -1763,20 +2325,18 @@ fn power_substitution(p: &EquationProblem, _: &Context, s: &mut Solver) -> Out {
         }
     }
     let equation: Basic = crate::core::add::add(&terms).ok()?;
-    let substep = s.solve(&problem(equation, int(0), &u, p.domain));
+    let substep = s.solve(&problem(equation, int(0), &u, p));
     if substep.contains_dont_know() {
         return None;
     }
-    let found: Basic = substep.solutions().ok()?;
-    if !matches!(found.head(), Head::FiniteSet | Head::EmptySet) {
+    let values: Vec<Candidate> = candidates_of(&substep.solutions().ok()?)?;
+    if values.iter().any(|c| c.condition != true_()) {
         return None;
     }
     let power: Basic = pw(x, &int(k)).ok()?;
     let mut cases: Vec<EquationStep> = Vec::new();
-    if matches!(found.head(), Head::FiniteSet) {
-        for value in found.args() {
-            cases.push(s.solve(&problem(power.clone(), value.clone(), x, p.domain)));
-        }
+    for c in values {
+        cases.push(s.solve(&problem(power.clone(), c.value, x, p)));
     }
     Some(E::SubstitutionRule {
         lhs: p.lhs.clone(),
@@ -1794,7 +2354,7 @@ type Rl = super::core::Rule<EquationProblem, EquationStep>;
 fn candidates(p: &EquationProblem) -> Vec<Rl> {
     let (lhs, rhs, x) = (&p.lhs, &p.rhs, &p.variable);
     if !lhs.has(x) && !rhs.has(x) {
-        return crate::rules![trivial];
+        return crate::rules![trivial_cases];
     }
     if lhs == x && !rhs.has(x) {
         return crate::rules![solved];
@@ -1832,6 +2392,10 @@ fn candidates(p: &EquationProblem) -> Vec<Rl> {
             rewrite,
         ];
     }
+    let leading: Option<Vec<Basic>> = s2(lhs, rhs).ok().and_then(|difference| polynomial(&difference, x));
+    if leading.is_some_and(|cs| cs.len() >= 2 && vanishing_factor(&cs[0], p).is_some()) {
+        return crate::rules![leading_cases];
+    }
     if lhs.is_pow() && lhs.args()[1].is_integer_value() && !rhs.has(x) {
         let big: bool = lhs.args()[1]
             .as_rational()
@@ -1848,7 +2412,7 @@ fn candidates(p: &EquationProblem) -> Vec<Rl> {
     };
     let degree: i64 = cs.len() as i64 - 1;
     if degree <= 0 {
-        return crate::rules![trivial];
+        return crate::rules![trivial_cases];
     }
     if degree == 1 {
         return crate::rules![rewrite, move_unknowns, move_constants, divide];
@@ -1872,7 +2436,10 @@ fn candidates(p: &EquationProblem) -> Vec<Rl> {
     rules
 }
 
-/// The derivation of the solutions of `lhs = rhs` in `x` (`solve_steps`).
+/// The derivation of the solutions of `lhs = rhs` in `x`; a coefficient
+/// which depends on the parameters and by which a rule divides gets the case
+/// where it vanishes (a `ParameterCasesRule`) unless `cases` is false
+/// (`solve_steps`).
 pub fn solve_steps(
     lhs: &Basic,
     rhs: &Basic,
@@ -1880,6 +2447,7 @@ pub fn solve_steps(
     domain: Domain,
     branch: bool,
     max_depth: Option<usize>,
+    cases: bool,
 ) -> EquationStep {
     let mut solver: Solver = StepSolver::new(
         candidates,
@@ -1902,12 +2470,19 @@ pub fn solve_steps(
         branch,
         max_depth,
     );
-    solver.solve(&problem(lhs.clone(), rhs.clone(), x, domain))
+    solver.solve(&EquationProblem {
+        lhs: lhs.clone(),
+        rhs: rhs.clone(),
+        variable: x.clone(),
+        domain,
+        nonzero: Vec::new(),
+        cases,
+    })
 }
 
 /// The solutions found by the rules, or `None` (`manual_solve`).
 pub fn manual_solve(lhs: &Basic, rhs: &Basic, x: &Basic, domain: Domain) -> PolyResult<Option<Basic>> {
-    let steps: EquationStep = solve_steps(lhs, rhs, x, domain, false, Some(30));
+    let steps: EquationStep = solve_steps(lhs, rhs, x, domain, false, Some(30), true);
     if steps.contains_dont_know() {
         return Ok(None);
     }

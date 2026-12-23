@@ -57,7 +57,14 @@ pub fn radical_form(root: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(None);
     };
     if let Some(direct) = trivial_roots(&poly)? {
-        return Ok(direct.get(index).cloned());
+        if direct.len() <= 2 || index >= direct.len() {
+            return Ok(direct.get(index).cloned());
+        }
+        // a binomial: its formula does not list the roots in the order of
+        // the indices (SymPy's _roots_trivial takes direct[index], another
+        // root: CRootOf(x**8 + 1, 4, radicals=True) is 0.38 - 0.92*I, the
+        // root of index 4 is 0.92 - 0.38*I)
+        return identify(root, &direct);
     }
     if poly.degree(0)? <= 4 || !small_components(&poly)? {
         return Ok(None);

@@ -246,7 +246,12 @@ pub fn product_doit(p: &Basic, deep: bool) -> R {
     }
     let mut f: Basic = p.args()[0].clone();
     for (index, (i, a, b)) in lims.iter().enumerate() {
-        let (mut a, mut b) = (a.clone(), b.clone());
+        // (the limits evaluated, as in sum_doit)
+        let (mut a, mut b) = if deep {
+            (crate::core::function::doit(a)?, crate::core::function::doit(b)?)
+        } else {
+            (a.clone(), b.clone())
+        };
         let dif: Basic = s2(&b, &a)?;
         if is(&dif, Predicate::integer) == Some(true) && is(&dif, Predicate::negative) == Some(true) {
             let (na, nb) = (a2(&b, &int(1))?, s2(&a, &int(1))?);

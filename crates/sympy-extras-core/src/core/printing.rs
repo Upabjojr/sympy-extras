@@ -67,6 +67,8 @@ pub fn could_extract_minus_sign(e: &Basic) -> bool {
 /// The precedence of the printed form.
 pub fn precedence(e: &Basic) -> i32 {
     match e.head() {
+        // (the empty sum is printed as 0)
+        Head::Add if e.args().is_empty() => PREC_ATOM,
         Head::Add => PREC_ADD,
         Head::Mul => {
             if could_extract_minus_sign(e) {
@@ -449,6 +451,9 @@ impl StrPrinter {
             ),
             Head::BooleanTrue => "True".to_string(),
             Head::BooleanFalse => "False".to_string(),
+            // the empty connectives (they printed as an empty string)
+            Head::And if e.args().is_empty() => "True".to_string(),
+            Head::Or | Head::Xor if e.args().is_empty() => "False".to_string(),
             Head::And | Head::Or | Head::Xor => {
                 let (separator, level) = match e.head() {
                     Head::And => (" & ", PREC_AND_ARGS),
@@ -518,6 +523,9 @@ impl StrPrinter {
     }
 
     fn print_add(&self, terms: &[Basic]) -> String {
+        if terms.is_empty() {
+            return "0".to_string(); // the empty sum (unevaluated Add(); it printed as an empty string)
+        }
         let ordered: Vec<Basic> = if in_compare_order(terms) {
             ordered_terms(terms)
         } else {

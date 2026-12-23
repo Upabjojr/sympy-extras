@@ -420,6 +420,17 @@ fn part_zeros(part: &Basic, parameters: &BTreeSet<Basic>, deadline: &Deadline) -
         if g_syms.is_empty() || g_syms.iter().any(|s| !parameters.contains(s)) {
             continue;
         }
+        if g.is_function(Function::Abs) {
+            // |u| vanishes where u does, whose factors are looked into (the
+            // period 2*pi/Abs(a*b) of sin(a*b*x) had no case at a = 0 nor at
+            // b = 0)
+            for point in part_zeros(&g.args()[0], parameters, deadline)? {
+                if !points.contains(&point) {
+                    points.push(point);
+                }
+            }
+            continue;
+        }
         // the base of a root is not factored by factor (the bug: the Wronskian sqrt(b**2 - 4*k**2) of the
         // general solution of y'' + b*y' + k**2*y = exp(x/2) gave no case at b = 2*k, b = -2*k)
         let found: Vec<Point> = if fractional {

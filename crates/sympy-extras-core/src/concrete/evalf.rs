@@ -1399,5 +1399,10 @@ pub fn sum_value(e: &Basic, prec: usize) -> Option<Complex> {
         return None;
     }
     let (i, a, b) = &lims[0];
-    evalf_sum(&e.args()[0], i, a, b, prec)
+    // (the limits evaluated: with the unevaluated upper limit -1 + 1, no
+    // integer, the Euler-Maclaurin summation added its 2*prec terms past it,
+    // 1/k! summed to e instead of 1)
+    let a: Basic = crate::core::function::doit(a).ok()?;
+    let b: Basic = crate::core::function::doit(b).ok()?;
+    evalf_sum(&e.args()[0], i, &a, &b, prec)
 }

@@ -339,16 +339,31 @@ fn gcd(a: &Int, b: &Int) -> Int {
 const ZZ_GCD: IntegerRing = crate::polys::domains::integerring::ZZ;
 
 /// The exponentials of the expressions of one argument as powers of one
-/// placeholder each, grouped over all the expressions (`_exponentials`).
+/// placeholder each, grouped over all the expressions; a sum in the
+/// argument is taken with its rational content out and its sign normalised
+/// (`_exponentials`).
 pub(crate) fn exponentials_of(expressions: &[Basic], back: &mut Vec<(Basic, Basic)>) -> PolyResult<Vec<Basic>> {
     let mut groups: Vec<(Basic, Vec<(Basic, Rat)>)> = Vec::new();
     for node in expressions.iter().flat_map(|e| of_function(e, &[Function::Exp])) {
         let (coefficient, rest) = crate::core::expr::as_coeff_mul(&node.args()[0]);
-        if let Some(c) = coefficient.as_rational() {
-            match groups.iter_mut().find(|(r, _)| *r == rest) {
-                Some(entry) => entry.1.push((node.clone(), c.clone())),
-                None => groups.push((rest, vec![(node.clone(), c.clone())])),
+        let Some(c) = coefficient.as_rational() else { continue };
+        let (mut r, mut rest): (Rat, Basic) = (c.clone(), rest);
+        if rest.is_add() {
+            // exp(x + 1), exp(-x - 1) and exp(2*x + 2) are powers of one kernel: the sum is
+            // taken with its rational content out and its sign normalised
+            let (content, primitive) = crate::core::expr::primitive(&rest)?;
+            if let Some(v) = content.as_rational() {
+                r = &r * v;
+                rest = primitive;
             }
+            if crate::core::printing::could_extract_minus_sign(&rest) {
+                r = -r;
+                rest = crate::core::mul::neg(&rest)?;
+            }
+        }
+        match groups.iter_mut().find(|(known, _)| *known == rest) {
+            Some(entry) => entry.1.push((node.clone(), r)),
+            None => groups.push((rest, vec![(node.clone(), r)])),
         }
     }
     let mut rule: Vec<(Basic, Basic)> = Vec::new();

@@ -4,6 +4,10 @@
 
 // PORTED FROM SYMPY: sympy/printing/conventions.py:split_super_sub (SymPy 1.14, BSD license)
 
+use crate::core::assumptions::Predicate;
+use crate::core::basic::Basic;
+use crate::core::expr::is;
+
 /// The names of the Greek letters (`sympy_extras.core.alphabets.greeks`).
 pub const GREEK_NAMES: [&str; 24] = [
     "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta", "iota", "kappa", "lambda", "mu", "nu", "xi",
@@ -93,6 +97,15 @@ pub fn translate_name(name: &str, letter: &dyn Fn(&str) -> Option<String>, modif
         }
     }
     name.to_string()
+}
+
+/// Whether a power of a function may be written with the exponent after the
+/// name of the function (`sin^2(x)`): not when the exponent is negative or
+/// printed with a leading minus sign, since `sin^{-1}(x)` is read as the
+/// inverse function `asin(x)` (`(sin(x))**(-1.0)` was printed so); the power
+/// is then printed with the application in brackets (`exponent_after_name`).
+pub fn exponent_after_name(exponent: &Basic, printed: &str) -> bool {
+    is(exponent, Predicate::extended_negative) != Some(true) && !printed.trim_start().starts_with('-')
 }
 
 #[cfg(test)]

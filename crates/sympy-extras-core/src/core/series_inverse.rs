@@ -680,7 +680,11 @@ pub fn leading_term(node: &Basic, f: F, x: &Basic, logx: Option<&Basic>, cdir: &
             if yes(&x0, Predicate::zero) {
                 return lt(&arg, x);
             }
-            if in_(&[mul(&m1, &i())?, i(), Basic::zoo()]) {
+            // the branch points; an argument which is infinite with a factor
+            // whose sign is not known (zoo/a for 1/(a*x), a real: atan(zoo/a)
+            // was the limit of atan(1/(a*x)) at 0, and is SymPy's) goes the
+            // way of zoo
+            if in_(&[mul(&m1, &i())?, i(), Basic::zoo()]) || x0.has(&Basic::zoo()) {
                 return log_lt(node, x, logx, cdir, true);
             }
             if yes(&add(&one, &pow(&x0, &int(2))?)?, Predicate::negative) {

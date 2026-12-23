@@ -3972,12 +3972,9 @@ fn integer_linear_system(
             }));
         }
     }
-    let base: Basic = if parameters.len() > 1 {
-        st::product_set(&vec![Basic::atom(Head::Integers); parameters.len()])?
-    } else {
-        Basic::atom(Head::Integers)
-    };
-    let solutions: Basic = crate::sets::fancysets::image_set(&tuple(&parameters), &tuple(&values), &[base])?;
+    // one base set per parameter (a product set for two parameters raised 'Incompatible signature')
+    let bases: Vec<Basic> = vec![Basic::atom(Head::Integers); parameters.len()];
+    let solutions: Basic = crate::sets::fancysets::image_set(&tuple(&parameters), &tuple(&values), &bases)?;
     if is_true(&condition) {
         return Ok(Some(solutions));
     }
