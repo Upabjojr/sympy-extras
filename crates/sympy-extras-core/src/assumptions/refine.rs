@@ -16,7 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use crate::assumptions::ask::{evaluate, evaluate_atom, facts_of, Truth};
 use crate::assumptions::facts::{element, normalize, Facts};
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Function, Head};
+use crate::core::basic::{Basic, Function, Head, RelOp};
 use crate::core::expr::is;
 use crate::core::function::{rebuild_evaluated, replace_where, xreplace_evaluated};
 use crate::core::logic::{boolean, is_boolean, not_};
@@ -1017,13 +1017,23 @@ pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) ->
                 .into_iter()
                 .filter(|s| is(s, Predicate::real) != Some(false))
                 .collect();
+            let others: bool = rel.free_symbols().len() > free.len();
             let dif: Basic = add(&[rel.args()[0].clone(), minus(&rel.args()[1])?])?;
             if free.len() == 1 {
                 let x: &Basic = &free[0];
                 match linear_coeffs(&dif, std::slice::from_ref(x))? {
                     Some(mb) => {
                         let (m, b) = (&mb[0], &mb[1]);
-                        if is(m, Predicate::zero) == Some(false) {
+                        let equation: bool = matches!(rel.head(), Head::Relational(RelOp::Eq | RelOp::Ne));
+                        if others
+                            && (is(m, Predicate::zero) != Some(false)
+                                || (!equation
+                                    && (is(m, Predicate::extended_real) != Some(true)
+                                        || is(m, Predicate::negative).is_none())))
+                        {
+                            // (SymPy's simplify of I*r*y > 0 is r > 0 for imaginary y of any sign; r*y**2 > 0 was
+                            // false here)
+                        } else if is(m, Predicate::zero) == Some(false) {
                             let solved: Basic = mul(&[int(-1), b.clone(), inv(m)?])?;
                             r = if is(m, Predicate::negative) == Some(true) {
                                 built(&rel, solved, x.clone())?
@@ -1034,6 +1044,8 @@ pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) ->
                             r = built(&rel, b.clone(), zero.clone())?;
                         }
                     }
+                    // (the sign of a divisor with the symbols which are not real is not known)
+                    None if others => {}
                     None => {
                         let attempt = || -> PolyResult<Basic> {
                             let p = crate::polys::polytools::Poly::new(&dif, std::slice::from_ref(x))?;
@@ -1056,7 +1068,7 @@ pub fn simplify_relational(r0: &Basic, ratio: f64, inverse: bool, doit: bool) ->
                         }
                     }
                 }
-            } else if free.len() >= 2 {
+            } else if free.len() >= 2 && !others {
                 let syms: Vec<Basic> = crate::core::sorting::ordered(free.clone())
                     .into_iter()
                     .filter(|s| s.is_symbol())

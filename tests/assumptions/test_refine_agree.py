@@ -13,7 +13,7 @@ from sympy_extras.functions import abs_, atan2, floor, log, max_, piecewise, sig
 from sympy_extras.sets import Complexes, Integers, Reals
 from sympy_extras.assumptions.facts import element
 from sympy_extras.assumptions.quantifiers import Exists, ForAll
-from sympy_extras.assumptions.refine import refine
+from sympy_extras.assumptions.refine import refine, simplify
 from sympy_extras.assumptions.resolve import resolve
 
 from ..conftest import load
@@ -87,3 +87,13 @@ def test_refine_with_the_maximum_of_a_power_which_is_not_real() -> None:
     for expr, assumption, domain in cases:
         found = outcome(lambda: refine(expr, assumption, domain))
         assert rust('assume_refine', expr, [assumption], domain) == found == str(expr)
+
+
+def test_simplify_relation_with_a_symbol_which_is_not_real() -> None:
+    # (the bug: a relation with one real symbol was solved for it whatever the sign of the coefficient with the other
+    # symbols, as SymPy does: r*i**2 > 0 for imaginary i)
+    r, i, z = Symbol('r', real=True), Symbol('i', imaginary=True), Symbol('z', real=False)
+    relations: list[Basic] = [r*i**2 > 0, r*i**2 + 1 > 0, 2*r**2*i**2 - 4*r > 0, i*r > 0, Eq(2*r*i, 4*i), Eq(r*z, 1),
+                              r + z > 1, 2*r - 4 > 0]
+    for e in relations:
+        assert outcome(lambda: rc.logic_call('assume_simplify', [e, Tuple(), Symbol('NONE')])) == outcome(lambda: simplify(e)), e
