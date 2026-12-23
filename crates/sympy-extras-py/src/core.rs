@@ -2278,6 +2278,53 @@ fn polytools_call_inner<'py>(
             .map_err(e)?;
             Ok(PyTuple::new(py, [to_python(py, &c)?, factors(py, fs)?])?.into_any())
         }
+        // the functions with the options `extension` (the last argument: a Tuple of numbers, `true` for
+        // the numbers of the coefficients, `false` for none) and `gaussian`
+        "gcd_ext"
+        | "lcm_ext"
+        | "cancel_ext"
+        | "factor_ext"
+        | "apart_ext"
+        | "factor_list_ext"
+        | "gcd_gaussian"
+        | "lcm_gaussian"
+        | "cancel_gaussian"
+        | "factor_gaussian"
+        | "apart_gaussian"
+        | "factor_list_gaussian" => {
+            let gaussian: bool = name.ends_with("_gaussian");
+            let last: &Basic = args.last().ok_or_else(|| PyTypeError::new_err("no arguments"))?;
+            let extension: pt::Extension = match last.head() {
+                Head::Tuple if !gaussian => pt::Extension::Numbers(last.args().to_vec()),
+                Head::BooleanTrue if !gaussian => pt::Extension::Automatic,
+                _ => pt::Extension::None,
+            };
+            match name.rsplit_once('_').map(|(n, _)| n) {
+                Some("gcd") => one(pt::gcd_expr_ext(&args[0], &args[1], &gens, &extension, gaussian)),
+                Some("lcm") => one(pt::lcm_expr_ext(&args[0], &args[1], &gens, &extension, gaussian)),
+                Some("cancel") => one(pt::cancel_ext(&args[0], &gens, &extension, gaussian)),
+                Some("factor") => one(pt::factor_ext(&args[0], &gens, false, true, &extension, gaussian)),
+                Some("apart") => one(sympy_extras_core::polys::partfrac::apart_ext(
+                    &args[0],
+                    gens.first(),
+                    false,
+                    &extension,
+                    gaussian,
+                )),
+                _ => {
+                    let (c, fs) = pt::factor_list_ext(&args[0], &gens, &extension, gaussian).map_err(e)?;
+                    let pairs: Vec<Basic> = fs
+                        .into_iter()
+                        .map(|(g, k)| Basic::new(Head::Tuple, vec![g, k]))
+                        .collect();
+                    one(Ok(Basic::new(Head::Tuple, vec![c, Basic::new(Head::Tuple, pairs)])))
+                }
+            }
+        }
+        "algebraic_atoms" => one(Ok(Basic::new(
+            Head::Tuple,
+            sympy_extras_core::polys::numberfieldpolys::algebraic_atoms(&args[0]),
+        ))),
         _ => Err(PyTypeError::new_err(format!("unknown polytools function {}", name))),
     }
 }
@@ -3432,6 +3479,17 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     lie::check_symmetry(a[1].args(), funcs, a[3].args()).map_err(e)?,
                 ),
                 "condition" => tuple(lie::infinitesimal_condition(a[1].args(), funcs, a[3].args()).map_err(e)?),
+                // Tuple(e, f): back(forward(e)), and expand(forward(e) - forward(f))
+                "partials" => {
+                    let partials = sympy_extras_core::solvers::undefinedpartials::UndefinedPartials::new();
+                    let first = partials.forward(&a[1].args()[0]).map_err(e)?;
+                    let second = partials.forward(&a[1].args()[1]).map_err(e)?;
+                    let difference = sympy_extras_core::core::add::sub(&first, &second).map_err(e)?;
+                    tuple(vec![
+                        partials.back(&first).map_err(e)?,
+                        sympy_extras_core::core::function::expand_default(&difference).map_err(e)?,
+                    ])
+                }
                 "system" => {
                     let (sys, unknowns, base) = lie::determining_system(a[1].args(), funcs).map_err(e)?;
                     tuple(vec![tuple(sys), tuple(unknowns), tuple(base)])
@@ -3549,6 +3607,33 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     } else {
                         sympy_extras_core::core::logic::false_()
                     }
+                }
+                // (hidden_zero, c); (contradicted, e, found, z, z0, dir) -> true | false
+                "hidden_zero" => {
+                    let found: bool = sympy_extras_core::core::limits::hidden_zero(&a[1]).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                "contradicted" => {
+                    use sympy_extras_core::series::branchcuts::contradicted;
+                    let found: bool = contradicted(&a[1], &a[2], &a[3], &a[4], &a[5].to_string()).map_err(e)?;
+                    sympy_extras_core::core::logic::boolean(found)
+                }
+                // (reflected, e, z, z0, dir); (oscillation_limit, e, z, z0, dir, true | false);
+                // (partial_fraction_sum, f, i, low, high) -> the expression or Tuple()
+                "reflected" => sympy_extras_core::series::reflection::reflected(&a[1], &a[2], &a[3], &a[4].to_string())
+                    .map_err(e)?
+                    .unwrap_or_else(|| tuple(vec![])),
+                "oscillation_limit" => {
+                    use sympy_extras_core::series::oscillation::oscillation_limit;
+                    let exact: bool = a[5] == sympy_extras_core::core::logic::true_();
+                    oscillation_limit(&a[1], &a[2], &a[3], &a[4].to_string(), exact)
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
+                }
+                "partial_fraction_sum" => {
+                    sympy_extras_core::concrete::sum_checks::partial_fraction_sum(&a[1], &a[2], &a[3], &a[4])
+                        .map_err(e)?
+                        .unwrap_or_else(|| tuple(vec![]))
                 }
                 // (lerch_expansion_at_one, s, a, w, terms) -> the expansion or Tuple()
                 "lerch_expansion_at_one" => {
@@ -6918,7 +7003,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             // condition (c) -> point or NONE; equality (value, Tuple(params)); undefined (e, point);
             // assumptions (point, Tuple(assumptions)) -> Tuple or NONE; defined (f, Tuple(vars));
             // with (value, Tuple(params), Tuple(assumptions), alt, sympy_style, keep_unevaluated):
-            // compute substitutes the point into alt. A point is a Tuple of Tuple(p, v).
+            // compute substitutes the point into alt. A point is a Tuple of Tuple(p, v);
+            // up_to (value, Tuple(params), alt, max_points); inner_sums (value, Tuple(params)) -> points.
             use sympy_extras_core::special_values as sv;
             let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
             let none = || sympy_extras_core::core::symbol::Symbol::new("NONE", &[]).0;
@@ -6942,6 +7028,33 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     .map_err(e)?
                     .map(|p| pt(&p))
                     .unwrap_or_else(none),
+                "inner_sums" => tuple(
+                    sv::points_of_inner_sums(&a[1], a[2].args(), None)
+                        .map_err(e)?
+                        .iter()
+                        .map(pt)
+                        .collect(),
+                ),
+                "up_to" => {
+                    let alt: Basic = a[3].clone();
+                    let compute = move |p: &sv::Point, _: &[Basic]| sv::replaced(&alt, p).map(Some);
+                    let count: usize = a[4].to_string().parse().unwrap_or(4);
+                    sv::with_special_values_up_to(
+                        &a[1],
+                        a[2].args(),
+                        &[],
+                        &compute,
+                        None,
+                        false,
+                        None,
+                        true,
+                        None,
+                        false,
+                        &[],
+                        count,
+                    )
+                    .map_err(e)?
+                }
                 "equality" => tuple(
                     sv::equality_points(&a[1], a[2].args())
                         .map_err(e)?

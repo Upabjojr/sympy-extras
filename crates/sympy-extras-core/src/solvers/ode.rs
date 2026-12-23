@@ -15,6 +15,7 @@ use crate::solvers::kovacic::{failure, replaced};
 use crate::solvers::lie::{JetSpace, Symmetry};
 use crate::solvers::linear_ode::{has_integral, normal};
 use crate::solvers::second_order::ode_symmetries;
+use crate::solvers::undefinedpartials::UndefinedPartials;
 
 type R = PolyResult<Basic>;
 type Timeout = Option<f64>;
@@ -684,7 +685,8 @@ fn derivatives_substituted(
 
 /// Whether `simplify` proves the residual zero (`_zero_residual`).
 fn zero_residual(residual: &Basic, func: &Basic) -> PolyResult<bool> {
-    if is_zero(&simplify(residual)?) {
+    // the partial derivatives of undefined functions are written in one form
+    if is_zero(&simplify(&UndefinedPartials::new().forward(residual)?)?) {
         return Ok(true);
     }
     let num: Basic = trigsimp(&crate::core::expr::as_numer_denom(residual)?.0)?;

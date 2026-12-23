@@ -119,3 +119,16 @@ def test_posify_and_multiplicity(rust: Any) -> None:
         got = _outcome(lambda: _call('multiplicity', p, n))
         expected = _outcome(lambda: multiplicity(p, n))
         assert got == expected, (p, n)
+
+
+def test_opposite_bases_which_are_not_real() -> None:
+    # the bug (3accf7e2): sqrt(-1 + I/p)/sqrt(1 - I/p) was -I for a positive p
+    from sympy_extras.core import I, Symbol, sqrt
+    from sympy_extras.core.logic import false
+    from sympy_extras.simplify.powsimp import powsimp
+    p, q = Symbol('p', positive=True), Symbol('q', negative=True)
+    for sign in (1, -1):
+        for z in (-1 + sign*I/p, -1 + sign*I*p, p + sign*I, q, p):
+            for e in (sqrt(z)/sqrt(-z), sqrt(z)*sqrt(-z), sqrt(-z)/sqrt(z)):
+                assert _outcome(lambda: _call('powsimp', e, false, Symbol('all'), false)) == _outcome(
+                    lambda: powsimp(e)), e

@@ -292,6 +292,25 @@ fn usable(c: &Condition) -> bool {
     matches!(c, Some(b) if !is_false(b))
 }
 
+/// Whether bounds are known to be below 1 and to be above 1; `None` for
+/// another value.
+fn sides_of_one(value: &Basic) -> PolyResult<Option<(bool, bool)>> {
+    if !crate::core::accumbounds::is_bounds(value) {
+        return Ok(None);
+    }
+    let (min, max) = (&value.args()[0], &value.args()[1]);
+    Ok(Some((
+        is(&sub(max, &int(1))?, Predicate::negative) == Some(true),
+        is(&sub(min, &int(1))?, Predicate::positive) == Some(true),
+    )))
+}
+
+/// Whether `r` is bounds with 1 among them: the ratios of `sin(n)` are in
+/// `AccumBounds(0, oo)` and decide nothing (`_undecided_bounds`).
+fn undecided_bounds(r: &Basic) -> PolyResult<bool> {
+    Ok(sides_of_one(r)?.is_some_and(|(under, over)| !under && !over))
+}
+
 /// The condition from a limit compared with 1 (`_compare_with_one`).
 fn compare_with_one(
     value: &Basic,
@@ -306,6 +325,15 @@ fn compare_with_one(
     }
     if matches!(value.head(), Head::NegativeInfinity) {
         return Ok(below);
+    }
+    if let Some((under, over)) = sides_of_one(value)? {
+        return if under {
+            Ok(below)
+        } else if over {
+            Ok(above)
+        } else {
+            boundary(ctx)
+        };
     }
     if value.free_symbols().is_empty() {
         return match crate::assumptions::analysis::certified_sign(&sub(value, &int(1))?)? {
@@ -757,6 +785,9 @@ fn ratio_test(term: &Basic, ctx: &Context) -> C {
     let Some(r) = limit(&ratio(term, ctx, false)?, ctx, false)? else {
         return root_test(term, ctx);
     };
+    if undecided_bounds(&r)? {
+        return root_test(term, ctx);
+    }
     let boundary = |c2: &Context| -> C {
         // a function of exponentials and logarithms against the scale of
         // the iterated logarithms first
@@ -834,6 +865,9 @@ fn root_test(term: &Basic, ctx: &Context) -> C {
     let Some(c) = limit(&root, ctx, true)? else {
         return power_comparison(term, ctx);
     };
+    if undecided_bounds(&c)? {
+        return power_comparison(term, ctx);
+    }
     let verdict = |value: &Basic, cx: &Context| -> C {
         compare_with_one(
             value,
@@ -895,7 +929,7 @@ fn power_comparison(term: &Basic, ctx: &Context) -> C {
     };
     let verdict = |value: &Basic, c: &Context| -> C {
         compare_with_one(
-            &neg(value)?,
+            &crate::core::mul::neg_operator(value)?,
             c,
             Some(true_()),
             divergence_of_absolute(term, c)?,

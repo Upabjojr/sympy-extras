@@ -114,11 +114,21 @@ fn lambertw(f: &Basic, x: &Basic) -> R {
     Err(not_implemented(format!("as_leading_term({}, {})", f, x)))
 }
 
-fn factorial(f: &Basic, x: &Basic) -> R {
+fn factorial(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let arg: Basic = lead0(&arg_of(f, 0), x)?;
     let arg0: Basic = subs0(&arg, x)?;
     if yes(&arg0, Predicate::zero) {
         return Ok(int(1));
+    }
+    if yes(&arg0, Predicate::integer) && yes(&arg0, Predicate::negative) {
+        // a pole, where SymPy has the node at the pole, zoo: factorial(x - 2) + 1/x had the limit oo at 0
+        let shifted: Basic = a2(&arg_of(f, 0), &int(1))?;
+        return lead(
+            &crate::functions::special::gamma_functions::gamma(&shifted)?,
+            x,
+            logx,
+            cdir,
+        );
     }
     if is(&arg0, Predicate::infinite) != Some(true) {
         return same(f, vec![arg]);
@@ -161,6 +171,22 @@ fn polygamma(f: &Basic, x: &Basic, logx: Option<&Basic>) -> R {
             return a2(&log(&c)?, &m2(&n_o, &lx)?);
         }
         return m2(&n_o, &lx);
+    }
+    let at: Basic = subs0(&arg_of(f, 1), x)?;
+    let small = |e: &Basic, sign: i64| -> bool {
+        e.as_rational()
+            .is_some_and(|r| r.is_int() && crate::numbers::rat(sign, 1) * r >= crate::numbers::Rat::ZERO)
+    };
+    if small(&n, 1) && small(&at, -1) {
+        // not SymPy's, which has the value zoo at the poles -1, -2, ... (the limit of gamma(2*x - 1)/digamma(x
+        // - 2) at 0 was 0, it is -1/2; digamma(x) had none): the leading term of the pole
+        let order: Basic = a2(&n, &int(1))?;
+        let distance: Basic = lead0(&s2(&arg_of(f, 1), &at)?, x)?;
+        return crate::core::mul::mul(&[
+            pw(&int(-1), &order)?,
+            crate::functions::combinatorial::factorials::factorial(&n)?,
+            pw(&distance, &neg(&order)?)?,
+        ]);
     }
     same(f, vec![n, z])
 }
@@ -219,6 +245,10 @@ fn erf_like(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic, kind: Func
 
 fn ei(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let x0: Basic = crate::core::limits::limit(&arg_of(f, 0), x, &int(0), "+")?;
+    // (no direction is the positive one: the limit of log(x) + expint(1, x) at 0, by Ei(-w) and Gruntz's
+    // algorithm, was -EulerGamma - I*pi)
+    let positive: Basic = int(1);
+    let cdir: &Basic = if *cdir == int(0) { &positive } else { cdir };
     let arg: Basic = lead(&arg_of(f, 0), x, None, cdir)?;
     let direction: Basic = crate::core::series::dir(&arg, x, cdir)?;
     if yes(&x0, Predicate::zero) {
@@ -396,7 +426,8 @@ fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let r: Basic = subs0(f, x)?;
     if yes(&arg0, Predicate::finite) {
         if yes(&r, Predicate::zero) {
-            let ndir: Basic = crate::core::series::dir(&arg, x, cdir)?;
+            // (frac(2 - x) + exp(-1/x) had the limit 0 at 0: no direction is the positive one)
+            let ndir: Basic = crate::core::series::dir(&arg, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
             if yes(&ndir, Predicate::negative) {
                 return Ok(int(1));
             }
@@ -409,6 +440,10 @@ fn frac(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
     ) {
         return crate::core::accumbounds::accum_bounds(&int(0), &int(1));
+    }
+    if arg0.preorder().iter().any(crate::core::accumbounds::is_bounds) {
+        // (not SymPy's, which takes the argument: the limit of frac(sin(x)) at oo was AccumBounds(-1, 1))
+        return crate::functions::elementary::integers::frac(&arg0);
     }
     lead(&arg, x, logx, cdir)
 }
@@ -467,6 +502,28 @@ fn bessel_y(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     };
     if yes(&ex, Predicate::positive) {
         let half_z: Basic = d2(&z, &int(2))?;
+        if yes(&nu, Predicate::negative) && is(&nu, Predicate::integer) == Some(false) {
+            // (not SymPy's, whose leading term is that of log(z/2)*besselj(nu, z): DLMF 10.2.3)
+            let angle: Basic = m2(&pi(), &nu)?;
+            let wave: Basic = cos(&angle)?;
+            let order: Basic = if yes(&wave, Predicate::zero) {
+                neg(&nu)?
+            } else {
+                nu.clone()
+            };
+            let factor: Basic = if order == nu { wave } else { int(-1) };
+            let bottom: Basic = m2(
+                &sin(&angle)?,
+                &crate::functions::special::gamma_functions::gamma(&a2(&order, &int(1))?)?,
+            )?;
+            return lead(&d2(&m2(&factor, &pw(&half_z, &order)?)?, &bottom)?, x, logx, &int(0));
+        }
+        if !yes(&nu, Predicate::nonnegative) {
+            return Err(not_implemented(format!(
+                "Cannot proceed without knowing the sign of {}.",
+                nu
+            )));
+        }
         let term_one: Basic = m2(
             &m2(&d2(&int(2), &pi())?, &log(&half_z)?)?,
             &crate::functions::special::bessel::besselj(&nu, &z)?,
@@ -591,7 +648,7 @@ pub fn leading_term_rule(f: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basi
     let name: &str = f.class_name();
     let found: Basic = match name {
         "LambertW" => lambertw(f, x)?,
-        "Factorial" => factorial(f, x)?,
+        "Factorial" => factorial(f, x, logx, cdir)?,
         "Binomial" => {
             let rewritten: Basic =
                 crate::core::rewriting::rewrite(f, &[], "gamma", &crate::core::rewriting::RewriteHints::default())?;

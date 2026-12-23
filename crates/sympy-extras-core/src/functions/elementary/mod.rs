@@ -1,6 +1,7 @@
 //! Port of `sympy_extras/functions/elementary`.
 
 pub mod argument;
+pub mod bounds;
 pub mod complexes;
 pub mod expand_trig;
 pub mod exponential;

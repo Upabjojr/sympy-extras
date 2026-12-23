@@ -2342,6 +2342,7 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
         }
     }
     let mut unsolved: bool = false;
+    let mut families: Basic = empty();
     let unchecked: bool = solutions.is_none();
     if solutions.is_none() {
         solutions = nonlinsolve(&equations, symbols)?;
@@ -2355,18 +2356,27 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
         solutions = by_regular_chains(&equations, symbols, real, false)?;
         if solutions.is_none() {
             if unsolved {
-                return Err(PolyError::NotImplemented("the system cannot be solved".to_string()));
+                // the points go through the conditions below
+                let Some((points, found)) = by_splitting(&equations, symbols, &dom, &condition, facts)? else {
+                    return Err(PolyError::NotImplemented("the system cannot be solved".to_string()));
+                };
+                solutions = Some(points);
+                families = found;
+            } else {
+                let mut all: Vec<Basic> = conditions.clone();
+                for e in &equations {
+                    all.push(crate::core::relational::eq(e, &int(0))?);
+                }
+                let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
+                let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
+                return condition_set(&tuple(&numbers.names), &numbers.condition, &space);
             }
-            let mut all: Vec<Basic> = conditions.clone();
-            for e in &equations {
-                all.push(crate::core::relational::eq(e, &int(0))?);
-            }
-            let numbers: Numbers = Numbers::new(symbols, &all, facts)?;
-            let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
-            return condition_set(&tuple(&numbers.names), &numbers.condition, &space);
         }
     }
     let solutions: Basic = solutions.expect("solutions");
+    if solutions == empty() && families != empty() {
+        return Ok(families);
+    }
     if !matches!(solutions.head(), Head::PointSet) {
         let numbers: Numbers = Numbers::new(symbols, &conditions, facts)?;
         return condition_set(&tuple(&numbers.names), &numbers.condition, &solutions);
@@ -2416,7 +2426,360 @@ fn multivariate(statements: &[Basic], symbols: &[Basic], facts: &Facts, domain: 
         )?;
         result = st::union(&[result, cs])?;
     }
-    Ok(result)
+    st::union(&[result, families])
+}
+
+/// A family of solutions of a system found by substitution: the values of
+/// the unknowns solved for (in terms of the other unknowns and of the
+/// `parameters`, which run through the `base_sets`), and the `condition`
+/// which is left unsolved (`_Branch`).
+struct SystemBranch {
+    values: Vec<(Basic, Basic)>,
+    parameters: Vec<Basic>,
+    base_sets: Vec<Basic>,
+    condition: Basic,
+}
+
+impl SystemBranch {
+    /// A branch which is only a condition.
+    fn unsolved(condition: Basic) -> SystemBranch {
+        SystemBranch {
+            values: Vec::new(),
+            parameters: Vec::new(),
+            base_sets: Vec::new(),
+            condition,
+        }
+    }
+
+    fn value(&self, v: &Basic) -> Option<&Basic> {
+        self.values.iter().find(|(k, _)| k == v).map(|(_, value)| value)
+    }
+
+    /// The branch of the system without `u` with `u = value` at it
+    /// (`_lifted`).
+    fn lifted(mut self, u: &Basic, value: &Basic) -> PolyResult<SystemBranch> {
+        let at: Basic = crate::core::subs::subs_mapping(value, &self.values)?;
+        self.values.push((u.clone(), at));
+        Ok(self)
+    }
+}
+
+fn equals_zero(e: &Basic) -> R {
+    crate::core::relational::eq(e, &int(0))
+}
+
+fn all_zero(expressions: &[Basic]) -> R {
+    Ok(and_(
+        &expressions
+            .iter()
+            .map(equals_zero)
+            .collect::<PolyResult<Vec<Basic>>>()?,
+    ))
+}
+
+fn has_unknown(e: &Basic, symbols: &[Basic]) -> bool {
+    e.free_symbols().iter().any(|s| symbols.contains(s))
+}
+
+/// The factors of the numerator of `e`, as it is written, which have an
+/// unknown and may vanish (an exponential does not); `None` when the
+/// numerator is zero, an empty list when it is a constant which is not
+/// (`_vanishing_factors`).
+fn vanishing_factors(e: &Basic, symbols: &[Basic]) -> PolyResult<Option<Vec<Basic>>> {
+    let together: Basic = crate::polys::rationaltools::together(e, false, true)?;
+    let numerator: Basic = crate::simplify::radsimp::fraction(&together)?.0;
+    if numerator == int(0) || crate::core::function::expand_default(&numerator)? == int(0) {
+        return Ok(None);
+    }
+    let mut found: Vec<Basic> = Vec::new();
+    for factor in mul_args(&numerator) {
+        let power: bool = factor.is_pow()
+            && is(&factor.args()[1], Predicate::positive) == Some(true)
+            && !has_unknown(&factor.args()[1], symbols);
+        let base: Basic = if power { factor.args()[0].clone() } else { factor };
+        if has_unknown(&base, symbols) && !base.is_function(Function::Exp) && !found.contains(&base) {
+            found.push(base);
+        }
+    }
+    Ok(Some(found))
+}
+
+/// The solutions of one equation in one unknown as branches: the points and
+/// the images of the integers of `solveset`, the equation itself as the
+/// condition of a branch when it is not solved (`_one_unknown`).
+fn one_unknown(equation: &Basic, v: &Basic, dom: &Basic) -> PolyResult<Vec<SystemBranch>> {
+    let relation: Basic = equals_zero(equation)?;
+    let solved: Option<Basic> =
+        crate::timeout::attempt_within(timeout(), || crate::solvers::solveset::solveset(&relation, v, dom))?;
+    let Some(solved) = solved else {
+        return Ok(vec![SystemBranch::unsolved(relation)]);
+    };
+    let mut branches: Vec<SystemBranch> = Vec::new();
+    for mut piece in union_parts(&solved) {
+        if piece == empty() {
+            continue;
+        }
+        // (a part under a condition on the other symbols, Ne(y, 0) for exp(x) = y: the condition of its
+        // branches)
+        let mut condition: Basic = true_();
+        if matches!(piece.head(), Head::ConditionSet)
+            && piece.args()[0] == *v
+            && !piece.args()[1].free_symbols().contains(v)
+        {
+            condition = piece.args()[1].clone();
+            piece = piece.args()[2].clone();
+        }
+        match piece.head() {
+            Head::FiniteSet => {
+                for value in piece.args() {
+                    branches.push(SystemBranch {
+                        values: vec![(v.clone(), value.clone())],
+                        ..SystemBranch::unsolved(condition.clone())
+                    });
+                }
+            }
+            Head::ImageSet if !matches!(piece.args()[1].head(), Head::Tuple) => branches.push(SystemBranch {
+                values: vec![(v.clone(), piece.args()[1].clone())],
+                parameters: piece.args()[0].args().to_vec(),
+                base_sets: piece.args()[2..].to_vec(),
+                condition,
+            }),
+            _ => return Ok(vec![SystemBranch::unsolved(relation)]),
+        }
+    }
+    Ok(branches)
+}
+
+/// The solutions of the system by the factors of its equations and by
+/// substitution: an equation which is a product is the union of the systems
+/// with each factor; an equation linear in an unknown, with a coefficient
+/// free of the unknowns, gives its value in the others; an equation in one
+/// unknown is solved for it. `None` when no equation is of these kinds
+/// (`_split`).
+fn split_system(
+    equations: &[Basic],
+    symbols: &[Basic],
+    dom: &Basic,
+    depth: usize,
+) -> PolyResult<Option<Vec<SystemBranch>>> {
+    use crate::core::subs::subs;
+    if depth > 2 * symbols.len() + 4 {
+        return Ok(None);
+    }
+    let mut system: Vec<Vec<Basic>> = Vec::new();
+    for e in equations {
+        let Some(factors) = vanishing_factors(e, symbols)? else {
+            continue;
+        };
+        if factors.is_empty() {
+            return Ok(Some(Vec::new()));
+        }
+        if !system.contains(&factors) {
+            system.push(factors);
+        }
+    }
+    if system.is_empty() {
+        return Ok(Some(vec![SystemBranch::unsolved(true_())]));
+    }
+    if let Some(index) = system.iter().position(|factors| factors.len() > 1) {
+        let others: Vec<Basic> = system
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != index)
+            .map(|(_, f)| crate::core::mul::mul(f))
+            .collect::<PolyResult<_>>()?;
+        let mut found: Vec<SystemBranch> = Vec::new();
+        for factor in &system[index] {
+            let mut smaller: Vec<Basic> = others.clone();
+            smaller.push(factor.clone());
+            match split_system(&smaller, symbols, dom, depth + 1)? {
+                Some(branches) => found.extend(branches),
+                None => found.push(SystemBranch::unsolved(all_zero(&smaller)?)),
+            }
+        }
+        return Ok(Some(found));
+    }
+    let single: Vec<Basic> = system.into_iter().map(|mut factors| factors.remove(0)).collect();
+    let unknowns: Vec<&Basic> = symbols.iter().filter(|v| single.iter().any(|e| e.has(v))).collect();
+    if unknowns.len() == 1 && single.len() == 1 {
+        return Ok(Some(one_unknown(&single[0], unknowns[0], dom)?));
+    }
+    let without = |i: usize, v: &Basic, value: &Basic| -> PolyResult<Vec<Basic>> {
+        single
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .map(|(_, o)| subs(o, v, value))
+            .collect()
+    };
+    let remaining = |v: &Basic| -> Vec<Basic> { symbols.iter().filter(|w| *w != v).cloned().collect() };
+    // an equation linear in an unknown, those in the fewest unknowns first
+    let mut order: Vec<usize> = (0..single.len()).collect();
+    order.sort_by_key(|i| {
+        let free: BTreeSet<Basic> = single[*i].free_symbols();
+        symbols.iter().filter(|s| free.contains(s)).count()
+    });
+    for i in order {
+        let e: &Basic = &single[i];
+        for u in symbols {
+            if !e.has(u) {
+                continue;
+            }
+            let slope: Basic = crate::core::function::diff(e, &[(u.clone(), 1)])?;
+            if slope == int(0) || has_unknown(&slope, symbols) {
+                continue;
+            }
+            let rest: Basic = subs(e, u, &int(0))?;
+            let linear: Basic = crate::core::mul::mul(&[slope.clone(), u.clone()])?;
+            if crate::core::function::expand_default(&sub(&sub(e, &linear)?, &rest)?)? != int(0) {
+                continue;
+            }
+            let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&rest)?, &slope)?;
+            let Some(branches) = split_system(&without(i, u, &value)?, &remaining(u), dom, depth + 1)? else {
+                return Ok(None);
+            };
+            return Ok(Some(
+                branches
+                    .into_iter()
+                    .map(|b| b.lifted(u, &value))
+                    .collect::<PolyResult<_>>()?,
+            ));
+        }
+    }
+    // an equation in one unknown: its solutions in the others
+    for (i, e) in single.iter().enumerate() {
+        let present: Vec<&Basic> = symbols.iter().filter(|v| e.has(v)).collect();
+        if present.len() != 1 {
+            continue;
+        }
+        let v: &Basic = present[0];
+        let first: Vec<SystemBranch> = one_unknown(e, v, dom)?;
+        if first.iter().any(|b| !is_true(&b.condition)) {
+            continue;
+        }
+        let mut found: Vec<SystemBranch> = Vec::new();
+        for branch in first {
+            let value: Basic = branch.value(v).expect("the unknown solved for").clone();
+            let Some(inner) = split_system(&without(i, v, &value)?, &remaining(v), dom, depth + 1)? else {
+                return Ok(None);
+            };
+            for mut b in inner {
+                b.values.push((v.clone(), value.clone()));
+                b.parameters.splice(0..0, branch.parameters.iter().cloned());
+                b.base_sets.splice(0..0, branch.base_sets.iter().cloned());
+                found.push(b);
+            }
+        }
+        return Ok(Some(found));
+    }
+    Ok(None)
+}
+
+/// The solutions of a system which the chains and the substitution of
+/// polynomial equations do not solve (an equation is transcendental), by
+/// [`split_system`]: the set of the points, and the union of the images of
+/// the integers (the branches of a periodic inverse or of Lambert's
+/// function) and, for what stays unsolved, of the condition sets of the
+/// remaining equations with the values of the unknowns already solved for.
+/// The points are not yet under the `condition` of the system; the other
+/// sets are. `None` when nothing is solved (`_by_splitting`).
+///
+/// The system `[4*y*(2*x + 2*exp(y) + 1)*exp(2*x), 4*x*exp(2*x) +
+/// 4*y*exp(2*x + y) + 4*exp(2*x + y) + 1]` of sympy/sympy#22413 has the
+/// points `(LambertW(-exp(2)/2, n)/2 - 1, 0)` and the solutions with `x =
+/// -exp(y) - 1/2` of an equation in `y` alone.
+fn by_splitting(
+    equations: &[Basic],
+    symbols: &[Basic],
+    dom: &Basic,
+    condition: &Basic,
+    facts: &Facts,
+) -> PolyResult<Option<(Basic, Basic)>> {
+    let complex: bool = matches!(dom.head(), Head::Complexes);
+    if !complex && !matches!(dom.head(), Head::Reals) {
+        return Ok(None);
+    }
+    let split = crate::timeout::attempt_within(timeout(), || split_system(equations, symbols, dom, 0))?.flatten();
+    let Some(branches) = split else {
+        return Ok(None);
+    };
+    if !branches.is_empty() && branches.iter().all(|b| b.values.is_empty()) {
+        return Ok(None);
+    }
+    let mut conjuncts_: Vec<Basic> = vec![condition.clone()];
+    if !complex {
+        for v in symbols {
+            conjuncts_.push(membership(v, dom)?);
+        }
+    }
+    let required: Basic = and_(&conjuncts_);
+    let space: Basic = st::product_set(&vec![dom.clone(); symbols.len()])?;
+    let unknown: Basic = tuple(symbols);
+    let holds = |statement: &Basic, point: &[Basic]| -> PolyResult<Truth> {
+        if is_true(statement) {
+            return Ok(Some(true));
+        }
+        let at: HashMap<Basic, Basic> = symbols.iter().cloned().zip(point.iter().cloned()).collect();
+        holds_at(statement, &at, facts)
+    };
+    let mut points: Vec<Basic> = Vec::new();
+    let mut pieces: Vec<Basic> = Vec::new();
+    for branch in branches {
+        let point: Vec<Basic> = symbols.iter().map(|v| branch.value(v).unwrap_or(v).clone()).collect();
+        let family =
+            || crate::sets::fancysets::image_set(&tuple(&branch.parameters), &tuple(&point), &branch.base_sets);
+        let conditional: bool = !is_true(&branch.condition);
+        if conditional && !branch.parameters.is_empty() && !has_unknown(&branch.condition, symbols) {
+            // (a family under a condition on the parameters alone, Ne(a, 0) for exp(x) = a)
+            // (the memberships of the unknowns in the complex numbers hold for every point of the family)
+            let asked: Vec<Basic> = conjuncts(&required)
+                .into_iter()
+                .filter(|c| {
+                    !(matches!(c.head(), Head::Contains)
+                        && symbols.contains(&c.args()[0])
+                        && matches!(c.args()[1].head(), Head::Complexes))
+                })
+                .collect();
+            let asked: Basic = and_(&asked);
+            let under: Basic = match holds(&asked, &point)? {
+                Some(false) => continue,
+                Some(true) => branch.condition.clone(),
+                None => and_(&[asked, branch.condition.clone()]),
+            };
+            pieces.push(condition_set(&unknown, &under, &family()?)?);
+        } else if conditional {
+            if !branch.parameters.is_empty() {
+                return Ok(None);
+            }
+            let mut parts: Vec<Basic> = vec![required.clone(), branch.condition.clone()];
+            for (v, value) in &branch.values {
+                parts.push(crate::core::relational::eq(v, value)?);
+            }
+            pieces.push(condition_set(&unknown, &and_(&parts), &space)?);
+        } else if !branch.parameters.is_empty() {
+            match holds(&required, &point)? {
+                Some(false) => {}
+                Some(true) => pieces.push(family()?),
+                None => pieces.push(condition_set(&unknown, &required, &family()?)?),
+            }
+        } else {
+            let point: Basic = tuple(&point);
+            if !points.contains(&point) {
+                points.push(point);
+            }
+        }
+    }
+    let points: Basic = if points.is_empty() {
+        empty()
+    } else {
+        st::point_set(&points)?
+    };
+    let pieces: Basic = if pieces.is_empty() {
+        empty()
+    } else {
+        st::union(&pieces)?
+    };
+    Ok(Some((points, pieces)))
 }
 
 fn nonlinsolve(equations: &[Basic], symbols: &[Basic]) -> PolyResult<Option<Basic>> {

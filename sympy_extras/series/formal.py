@@ -27,8 +27,9 @@ This module is a typed port of SymPy's ``sympy/series/formal.py``. The
 partial fractions are those of :func:`~sympy_extras.polys.partfrac.apart`;
 with ``full=True`` the denominators are split over their roots
 (:func:`~sympy_extras.polys.polyroots.roots`) and the numerators are the
-Taylor coefficients of the cofactor at each root (in place of Bronstein's
-algorithm with ``RootSum`` of SymPy's ``apart(full=True)``). The
+Taylor coefficients of the cofactor at each root (in place of the
+``RootSum`` of SymPy's ``apart(full=True)``: the terms are needed one
+by one). The
 integrals are those of
 :func:`~sympy_extras.integrals.indefinite.indefinite_integral` and
 :func:`~sympy_extras.integrals.definite.definite_integral`, the linear

@@ -780,7 +780,7 @@ fn short_sum_cases(
 /// have different reliable numerical values at a sample point of their
 /// symbols (integers for the integer symbols); `false` when no values are
 /// found (`_numerically_different`).
-fn numerically_different(u: &Basic, v: &Basic) -> bool {
+pub(crate) fn numerically_different(u: &Basic, v: &Basic) -> bool {
     if count_illegal(u) > 0 {
         return true;
     }
@@ -818,7 +818,24 @@ fn numerically_different(u: &Basic, v: &Basic) -> bool {
     false
 }
 
+/// The sum of a hypergeometric term by [`hyperexpanded_sum`], checked
+/// ([`crate::concrete::sum_checks`]): SymPy's is `nan` for `Sum(1/((k +
+/// 1/2)*(k + 2)), (k, 0, oo))` (`eval_sum_hyper`).
 pub fn eval_sum_hyper(f: &Basic, limits: &Limit) -> OptR {
+    let (i, a, b) = limits;
+    if is_hypergeometric(f, i)? == Some(false) || s2(b, a)?.is_integer_value() {
+        return Ok(None);
+    }
+    let closed: Option<Basic> = hyperexpanded_sum(f, limits)?;
+    if is_neg_oo(a) {
+        return Ok(closed);
+    }
+    crate::concrete::sum_checks::checked_closed_form(f, i, a, b, closed)
+}
+
+/// An infinite (or symbolic) sum of a hypergeometric term by hyperexpand,
+/// as a `Piecewise` on the condition of convergence (`_hyperexpanded_sum`).
+fn hyperexpanded_sum(f: &Basic, limits: &Limit) -> OptR {
     use crate::core::logic::{and_, false_};
     let (i, a, b) = limits;
     if is_hypergeometric(f, i)? == Some(false) {

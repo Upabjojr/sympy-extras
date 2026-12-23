@@ -295,6 +295,12 @@ pub trait Domain: Clone + PartialEq + Debug {
 
     // -- dense polynomial kernels
 
+    /// Whether a polynomial is divided by a constant by one inversion and
+    /// products (a field where an inverse takes much longer than a product).
+    fn divides_by_inverse(&self) -> bool {
+        false
+    }
+
     /// Whether [`Domain::dense_mul`] and [`Domain::dense_div`] are provided.
     fn has_dense_kernels(&self) -> bool {
         false

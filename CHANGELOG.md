@@ -8,6 +8,36 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (known leftovers, round k6)
+
+- `polys.partfrac.apart(f, x, full=True)` raised `NotImplementedError`: it is
+  Bronstein's full partial fraction decomposition (SymPy's
+  `apart_full_decomposition`, ported) over `QQ`, the terms of each
+  square-free factor `d**n` as `RootSum`s over the roots of `d` (linear
+  factors with their roots), the coefficients the Taylor coefficients in
+  `QQ[x]/(d)`; `doit` writes them with the roots when `roots` finds them.
+  Parameters and algebraic coefficients still raise `NotImplementedError`.
+- Definite integrals of rational functions with rational coefficients over
+  ranges with rational ends whose denominator has an irreducible factor of
+  degree three or more (`integrals.residues.finite_rational_integral`):
+  the sum over the roots of `c(r)*log((b - r)/(a - r))` (a `RootSum`), the
+  factors of degree two by their real antiderivatives, checked by a
+  quadrature. `1/(x**5 + x + 1)` and `x/(x**9 + x + 1)` over `(0, 1)`
+  stayed unevaluated after 22 s; `1/(x**9 + x + 1)` and `1/(x**3 + x + 1)`
+  took 17-27 s (Cardano's radicals for the cubic) and take 0.3 s, the
+  cubic now as a `RootSum`.
+- `_numeric.reliable_value`: an algebraic number whose imaginary part alone
+  is a rounding error is proved real when its minimal polynomial has one
+  root only in a small square about its value, symmetric about the real
+  axis, and written as its real part (as the rational number for a
+  minimal polynomial of degree one). The Cardano roots of real cubics
+  with three real roots had no reliable value under a function: the
+  infinite product of `(a*k + k**3 + 4*k**2 - k - 4)/(k**3 + 4*k**2 - 2*k
+  - 2)` over `k >= 0` evaluates at every `a` now (`0` at `a = 0`).
+- `assumptions.sat_sympy.satisfiable(False, all_models=True)` (any
+  unsatisfiable formula) is `[False]`, as SymPy's, was `[]`; the native
+  `satisfiable` is unchanged.
+
 ### Added
 
 - `matrices.parametric.parametric_cases(M, operation)`: the **cases of the

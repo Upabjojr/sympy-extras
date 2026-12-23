@@ -457,7 +457,38 @@ fn isolate_between(f: &Basic, x: &Basic, p: &Basic, q: &Basic, sp: i32, sq: i32)
             return Ok(Some(number(&lo)));
         }
     }
+    // an exact rational root inside the bracket comes back exactly (the
+    // root 0 of 4*x**2 + exp(x) - 1)
+    if let Some(exact) = rational_zero_inside(f, x, &lo, &hi)? {
+        return Ok(Some(number(&exact)));
+    }
     Ok(Some(root(f, x, &lo, &hi)?))
+}
+
+/// The largest denominator of the rational points of an isolating interval
+/// at which an exact root is looked for.
+const EXACT_DENOMINATOR: i64 = 16;
+
+/// A rational point of `(lo, hi)` with a denominator up to
+/// `EXACT_DENOMINATOR` at which `f` vanishes exactly, if any (the interval
+/// is narrow: a few points per denominator) (`_rational_zero_inside`).
+fn rational_zero_inside(f: &Basic, x: &Basic, lo: &Rat, hi: &Rat) -> PolyResult<Option<Rat>> {
+    if hi - lo > Rat::ONE {
+        return Ok(None);
+    }
+    for q in 1..=EXACT_DENOMINATOR {
+        let scale: Rat = Rat::from(q);
+        let mut p: Int = floor_of(&(lo * &scale));
+        let last: Int = ceiling_of(&(hi * &scale));
+        while p <= last {
+            let point: Rat = rat_from_parts(p.clone(), Int::from(q));
+            if denom(&point) == Int::from(q) && *lo < point && point < *hi && sign_at(f, x, &point)? == Some(0) {
+                return Ok(Some(point));
+            }
+            p += Int::ONE;
+        }
+    }
+    Ok(None)
 }
 
 #[allow(clippy::too_many_arguments)]

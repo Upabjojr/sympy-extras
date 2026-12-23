@@ -20,6 +20,7 @@ use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{value_error, PolyError, PolyResult};
 use crate::numbers::*;
 use crate::polys::domains::Domain;
+use crate::solvers::undefinedpartials::UndefinedPartials;
 
 type R = PolyResult<Basic>;
 
@@ -746,44 +747,60 @@ fn modulus_of(eq: &Basic, s: &Basic) -> PolyResult<Option<Modulus>> {
     }
 }
 
-/// Every equation solved for a highest derivative it is linear in
-/// (`_leading_derivatives`); with `moduli`, an equation which is a
-/// polynomial of degree at least two in a highest derivative, or in a root
-/// or an exponential of it, is not solved: its modulus is recorded under
-/// the index of the equation; with `branch`, an equation which is not
-/// linear is solved for one root; otherwise it raises
+/// Every equation solved for a highest derivative it is linear in, as a
+/// system (`_leading_derivatives`): the derivatives solved for are
+/// eliminated from the other equations, and occur in none of the values. An
+/// equation which is a consequence of the other ones is left out. The
+/// equations may be written with the functions of `partials`. With `moduli`,
+/// an equation which is a polynomial of degree at least two in a highest
+/// derivative, or in a root or an exponential of it, is not solved: its
+/// modulus is recorded under the index of the equation; with `branch`, an
+/// equation which is not linear is solved for one root; otherwise it raises
 /// `NotImplementedError`.
 fn leading_derivatives_of(
     jets: &JetSpace,
     eqs: &[Basic],
     mut moduli: Option<&mut Vec<(usize, Modulus)>>,
     branch: bool,
+    partials: Option<&UndefinedPartials>,
 ) -> PolyResult<Vec<(Basic, Basic)>> {
     let mut solved: Vec<(Basic, Basic)> = Vec::new();
-    for (index, eq) in eqs.iter().enumerate() {
-        let top: Vec<Basic> = top_jets(jets, eq);
-        let mut found: bool = false;
-        for s in &top {
-            if solved.iter().any(|(k, _)| k == s) {
+    let mut pending: Vec<(usize, Basic)> = eqs.iter().cloned().enumerate().collect();
+    let mut progress: bool = true;
+    while progress && !pending.is_empty() {
+        // an equation may become linear in a leading derivative once the
+        // others are solved
+        progress = false;
+        let mut waiting: Vec<(usize, Basic)> = Vec::new();
+        for (index, eq) in pending {
+            let reduced: Basic = reduced_by(&eq, &solved)?;
+            if reduced == Basic::zero() {
+                // a consequence of the other equations
+                progress = true;
                 continue;
             }
-            let coefficient: Basic = diff1(eq, s)?;
-            if diff1(&coefficient, s)? == Basic::zero() {
-                let rest: Basic = sub(eq, &mul(&[coefficient.clone(), s.clone()])?)?;
-                let value: Basic = crate::core::mul::div(&crate::core::mul::neg(&rest)?, &coefficient)?;
-                solved.push((s.clone(), expand_power_exp(&value)?));
-                found = true;
-                break;
-            }
+            let Some(s) = linear_leading(jets, &reduced)? else {
+                waiting.push((index, eq));
+                continue;
+            };
+            let value: Basic = solved_linear(&reduced, &s)?;
+            add_solution(&mut solved, &s, &value)?;
+            progress = true;
         }
-        if let (false, Some(found_moduli)) = (found, moduli.as_deref_mut()) {
+        pending = waiting;
+    }
+    for (index, eq) in &pending {
+        let reduced: Basic = reduced_by(eq, &solved)?;
+        let top: Vec<Basic> = top_jets(jets, &reduced);
+        let mut found: bool = false;
+        if let Some(found_moduli) = moduli.as_deref_mut() {
             let taken: Vec<Basic> = found_moduli.iter().map(|(_, m)| m.s.clone()).collect();
             for s in &top {
-                if solved.iter().any(|(k, _)| k == s) || taken.contains(s) {
+                if taken.contains(s) {
                     continue;
                 }
-                if let Some(m) = modulus_of(eq, s)? {
-                    found_moduli.push((index, m));
+                if let Some(m) = modulus_of(&reduced, s)? {
+                    found_moduli.push((*index, m));
                     found = true;
                     break;
                 }
@@ -791,19 +808,20 @@ fn leading_derivatives_of(
         }
         if !found && branch {
             for s in &top {
-                if solved.iter().any(|(k, _)| k == s) {
-                    continue;
-                }
-                let roots: Vec<Basic> = solve_for(eq, s)?;
+                let roots: Vec<Basic> = solve_for(&reduced, s)?;
                 if let Some(r) = roots.into_iter().next() {
-                    solved.push((s.clone(), r));
+                    add_solution(&mut solved, s, &r)?;
                     found = true;
                     break;
                 }
             }
         }
         if !found {
-            let shown: Basic = jets.from_jet(eq)?;
+            let written: Basic = match partials {
+                Some(p) => p.back(eq)?,
+                None => eq.clone(),
+            };
+            let shown: Basic = jets.from_jet(&written)?;
             return Err(PolyError::NotImplemented(if moduli.is_none() {
                 format!(
                     "{} is not linear in a leading derivative: solving it for one would keep one branch only",
@@ -820,12 +838,245 @@ fn leading_derivatives_of(
     Ok(solved)
 }
 
+/// `eq` with the solved derivatives eliminated (its numerator, zero when it
+/// vanishes); `eq` itself when none of them occurs in it (`_reduced`).
+fn reduced_by(eq: &Basic, solved: &[(Basic, Basic)]) -> R {
+    let free: BTreeSet<Basic> = eq.free_symbols();
+    if !solved.iter().any(|(s, _)| free.contains(s)) {
+        return Ok(eq.clone());
+    }
+    let rule: HashMap<Basic, Basic> = solved.iter().cloned().collect();
+    let reduced: Basic = expand(&numer(&together(&replaced(eq, &rule)?)?)?)?;
+    Ok(if vanishes(&reduced)? { Basic::zero() } else { reduced })
+}
+
+/// A highest derivative `eq` is linear in, or `None` (`_linear_leading`).
+fn linear_leading(jets: &JetSpace, eq: &Basic) -> PolyResult<Option<Basic>> {
+    for s in top_jets(jets, eq) {
+        let coefficient: Basic = diff1(eq, &s)?;
+        if diff1(&coefficient, &s)? == Basic::zero() && !vanishes(&coefficient)? {
+            return Ok(Some(s));
+        }
+    }
+    Ok(None)
+}
+
+/// The solution of `eq = 0`, linear in `s`, for `s`; it does not contain
+/// `s`: `h*(u_x + v_y) + h_t` gives `-(h*v_y + h_t)/h`, not `-(h*(u_x + v_y)
+/// - h*u_x + h_t)/h` (`_solved_linear`).
+fn solved_linear(eq: &Basic, s: &Basic) -> R {
+    let coefficient: Basic = diff1(eq, s)?;
+    let mut rest: Basic = sub(eq, &mul(&[coefficient.clone(), s.clone()])?)?;
+    if rest.free_symbols().contains(s) {
+        rest = expand(&rest)?;
+    }
+    if rest.free_symbols().contains(s) {
+        // equal to its value at any s at which it is defined
+        let mut defined: Option<Basic> = None;
+        for point in 0..4i64 {
+            let at: HashMap<Basic, Basic> = HashMap::from([(s.clone(), Basic::int(point))]);
+            let value: Basic = sub(&replaced(eq, &at)?, &mul(&[coefficient.clone(), Basic::int(point)])?)?;
+            let singular = |n: &Basic| {
+                matches!(
+                    n.head(),
+                    Head::NaN | Head::ComplexInfinity | Head::Infinity | Head::NegativeInfinity
+                )
+            };
+            if !value.preorder().iter().any(singular) {
+                defined = Some(value);
+                break;
+            }
+        }
+        rest = defined.ok_or_else(|| PolyError::NotImplemented(format!("cannot solve {} for {}", eq, s)))?;
+    }
+    expand_power_exp(&crate::core::mul::div(&crate::core::mul::neg(&rest)?, &coefficient)?)
+}
+
+/// Record `s = value` and eliminate `s` from the values of the derivatives
+/// solved for before: the values contain none of the solved derivatives, so
+/// that a single substitution eliminates all of them (`_add_solution`).
+fn add_solution(solved: &mut Vec<(Basic, Basic)>, s: &Basic, value: &Basic) -> PolyResult<()> {
+    let rule: HashMap<Basic, Basic> = HashMap::from([(s.clone(), value.clone())]);
+    for (_, old) in solved.iter_mut() {
+        if old.free_symbols().contains(s) {
+            let (n, d) = crate::simplify::radsimp::fraction(&together(&replaced(old, &rule)?)?)?;
+            *old = crate::core::mul::div(&expand(&n)?, &expand(&d)?)?;
+        }
+    }
+    match solved.iter_mut().find(|(k, _)| k == s) {
+        Some(entry) => entry.1 = value.clone(),
+        None => solved.push((s.clone(), value.clone())),
+    }
+    Ok(())
+}
+
+/// Whether `e` is zero as a rational function of its powers, its functions
+/// and its symbols: the powers of one base with exponents linear in
+/// parameters are related by `b**(m + k) = b**m*b**k`, which holds for the
+/// principal powers. `true` is a proof; `false` is not (`_vanishes`).
+fn vanishes(e: &Basic) -> PolyResult<bool> {
+    if *e == Basic::zero() {
+        return Ok(true);
+    }
+    let written: Basic = independent_powers(&expand_power_exp(e)?)?;
+    Ok(expand(&numer(&together(&written)?)?)? == Basic::zero())
+}
+
+/// `e` with the powers of a base `b` whose exponents are rational functions
+/// of symbols written in integer powers of `b` and of new symbols
+/// (`_independent_powers`).
+///
+/// Over a common denominator `D` the exponents are `N_i/D`, where
+/// `N_i = k_i D + sum_j c_ij mu_j` with rational numbers `k_i` (which cancel
+/// the leading monomial of `D`) and `c_ij` and the other monomials `mu_j`:
+/// the power is `b**k_i prod_j P_j**(c_ij L_j)` with a symbol `P_j` for
+/// `b**(mu_j/(D L_j))`, where `L_j` is the common denominator of the `c_ij`.
+/// Only integer powers of the new symbols occur, for which the rules of the
+/// exponents hold (`(b**m)**(1/2)` is not `b**(m/2)`).
+fn independent_powers(e: &Basic) -> R {
+    let mut e: Basic = e.clone();
+    loop {
+        let mut powers: Vec<Basic> = e.atoms(Some(&|n: &Basic| n.is_pow()));
+        powers.sort_by_cached_key(crate::core::sorting::sort_key);
+        let mut groups: Vec<(Basic, Vec<Basic>)> = Vec::new();
+        for power in powers {
+            if power.args()[1].is_rational_class() {
+                continue;
+            }
+            let base: &Basic = &power.args()[0];
+            match groups.iter().position(|(b, _)| b == base) {
+                Some(i) => groups[i].1.push(power),
+                None => groups.push((base.clone(), vec![power])),
+            }
+        }
+        let mut rule: HashMap<Basic, Basic> = HashMap::new();
+        for (base, powers) in &groups {
+            rule.extend(powers_of_base(base, powers)?);
+        }
+        if rule.is_empty() {
+            return Ok(e);
+        }
+        // the powers in the bases are written in the next round
+        e = replaced(&e, &rule)?;
+    }
+}
+
+/// The rule of [`independent_powers`] for the powers of one base (without
+/// those whose exponents are not rational functions with rational
+/// coefficients) (`_powers_of_base`).
+fn powers_of_base(base: &Basic, powers: &[Basic]) -> PolyResult<Vec<(Basic, Basic)>> {
+    let mut fractions: Vec<(Basic, Basic, Basic)> = Vec::new();
+    for power in powers {
+        let (n, d) = crate::simplify::radsimp::fraction(&together(&power.args()[1])?)?;
+        let (n, d) = (expand(&n)?, expand(&d)?);
+        if rational_terms(&n)?.is_some() && rational_terms(&d)?.is_some() {
+            fractions.push((power.clone(), n, d));
+        }
+    }
+    let mut denominators: Vec<Basic> = Vec::new();
+    for (_, _, d) in &fractions {
+        if !denominators.contains(d) {
+            denominators.push(d.clone());
+        }
+    }
+    let common: Basic = expand(&mul(&denominators)?)?;
+    let denominator: Vec<(Basic, Rat)> = match rational_terms(&common)? {
+        Some(terms) if !fractions.is_empty() && !terms.is_empty() => terms,
+        _ => return Ok(Vec::new()),
+    };
+    let coefficient = |terms: &[(Basic, Rat)], m: &Basic| -> Rat {
+        terms
+            .iter()
+            .find(|(k, _)| k == m)
+            .map(|(_, c)| c.clone())
+            .unwrap_or(Rat::ZERO)
+    };
+    let leading: &(Basic, Rat) = denominator
+        .iter()
+        .max_by_key(|(m, _)| crate::core::sorting::sort_key(m))
+        .expect("a nonzero denominator");
+    let mut written: Vec<(Basic, Rat, Vec<(Basic, Rat)>)> = Vec::new();
+    let mut multiples: Vec<(Basic, Int)> = Vec::new();
+    for (power, n, d) in &fractions {
+        let quotient: Basic = crate::core::mul::div(&mul(&[n.clone(), common.clone()])?, d)?;
+        let Some(numerator) = rational_terms(&expand(&crate::polys::polytools::cancel(&quotient, &[])?)?)? else {
+            return Ok(Vec::new());
+        };
+        let k: Rat = coefficient(&numerator, &leading.0) / &leading.1;
+        let mut monomials: Vec<Basic> = Vec::new();
+        for (m, _) in numerator.iter().chain(&denominator) {
+            if !monomials.contains(m) {
+                monomials.push(m.clone());
+            }
+        }
+        let mut remainder: Vec<(Basic, Rat)> = Vec::new();
+        for monomial in monomials {
+            let c: Rat = coefficient(&numerator, &monomial) - &k * coefficient(&denominator, &monomial);
+            if c.is_zero() {
+                continue;
+            }
+            match multiples.iter_mut().find(|(m, _)| *m == monomial) {
+                Some((_, l)) => *l = lcm(l, &denom(&c)),
+                None => multiples.push((monomial.clone(), denom(&c))),
+            }
+            remainder.push((monomial, c));
+        }
+        written.push((power.clone(), k, remainder));
+    }
+    let new: Vec<(Basic, Int, Basic)> = multiples
+        .into_iter()
+        .enumerate()
+        .map(|(i, (m, l))| (m, l, Dummy::new(&format!("P{}", i), &[]).0))
+        .collect();
+    let mut rule: Vec<(Basic, Basic)> = Vec::new();
+    for (power, k, remainder) in written {
+        let mut factors: Vec<Basic> = vec![pow(base, &Basic::from_rational(k))?];
+        for (m, c) in &remainder {
+            let (_, l, symbol) = new.iter().find(|(n, _, _)| n == m).expect("a monomial");
+            factors.push(pow(symbol, &Basic::from_rational(c * Rat::from(l.clone())))?);
+        }
+        rule.push((power, mul(&factors)?));
+    }
+    Ok(rule)
+}
+
+/// The expanded polynomial `e` as its monomials with their coefficients,
+/// `None` when one is not a rational number (`_rational_terms`).
+fn rational_terms(e: &Basic) -> PolyResult<Option<Vec<(Basic, Rat)>>> {
+    let mut symbols: Vec<Basic> = e.free_symbols().into_iter().collect();
+    symbols.sort_by_cached_key(crate::core::sorting::sort_key);
+    let Some(terms) = polynomial_terms(e, &symbols)? else {
+        return Ok(None);
+    };
+    let mut result: Vec<(Basic, Rat)> = Vec::new();
+    for (m, c) in terms {
+        let Some(value) = c.as_rational().filter(|_| c.is_rational_class()) else {
+            return Ok(None);
+        };
+        let mut factors: Vec<Basic> = Vec::new();
+        for (s, k) in symbols.iter().zip(&m) {
+            factors.push(pow(s, &Basic::int(i64::from(*k)))?);
+        }
+        result.push((mul(&factors)?, value.clone()));
+    }
+    Ok(Some(result))
+}
+
 /// The highest derivative of every equation solved for, one it is linear
-/// in once the denominators it occurs in are cleared
+/// in once the denominators it occurs in are cleared; the equations are
+/// solved together, so that no value contains one of the derivatives solved
+/// for, and an equation which follows from the others gives none
 /// (`leading_derivatives`).
 pub fn leading_derivatives(jets: &JetSpace, eqs: &[Basic]) -> PolyResult<Vec<(Basic, Basic)>> {
-    let cleared_eqs: Vec<Basic> = eqs.iter().map(|e| cleared(jets, e)).collect::<PolyResult<_>>()?;
-    leading_derivatives_of(jets, &cleared_eqs, None, false)
+    let partials = UndefinedPartials::new();
+    let cleared_eqs: Vec<Basic> = eqs
+        .iter()
+        .map(|e| cleared(jets, &partials.forward(e)?))
+        .collect::<PolyResult<_>>()?;
+    leading_derivatives_of(jets, &cleared_eqs, None, false, Some(&partials))?
+        .into_iter()
+        .map(|(s, value)| Ok((s, partials.back(&value)?)))
+        .collect()
 }
 
 /// The numerator of `e` with the solved leading derivatives substituted
@@ -891,16 +1142,27 @@ fn pseudo_remainder(g: &Basic, f: &BTreeMap<u32, Basic>, s: &Basic) -> PolyResul
 /// substitution; an equation which is a polynomial of degree at least two
 /// in its leading derivative, or in a root or an exponential of it, is not
 /// solved for it: the conditions are reduced modulo it, so that all its
-/// branches count.
-fn condition(jets: &JetSpace, eqs: &[Basic], symmetry: &Symmetry) -> PolyResult<(Vec<Basic>, Vec<Modulus>)> {
-    let eqs: Vec<Basic> = eqs.iter().map(|e| cleared(jets, e)).collect::<PolyResult<_>>()?;
+/// branches count. The derivatives of undefined functions, `f(x + u, x*u)`,
+/// are written with the functions of `partials` (also in the conditions
+/// returned): equal partial derivatives are equal, and the leading
+/// derivatives are eliminated from their arguments.
+fn condition(
+    jets: &JetSpace,
+    eqs: &[Basic],
+    symmetry: &Symmetry,
+    partials: &UndefinedPartials,
+) -> PolyResult<(Vec<Basic>, Vec<Modulus>)> {
+    let eqs: Vec<Basic> = eqs
+        .iter()
+        .map(|e| cleared(jets, &partials.forward(e)?))
+        .collect::<PolyResult<_>>()?;
     let mut found: Vec<(usize, Modulus)> = Vec::new();
-    let leading: Vec<(Basic, Basic)> = leading_derivatives_of(jets, &eqs, Some(&mut found), false)?;
+    let leading: Vec<(Basic, Basic)> = leading_derivatives_of(jets, &eqs, Some(&mut found), false, Some(partials))?;
     let mut moduli: Vec<(Modulus, BTreeMap<u32, Basic>)> = Vec::new();
     let unwritable = |eq: &Basic, s: &Basic| -> PolyResult<PolyError> {
         Ok(PolyError::NotImplemented(format!(
             "cannot write {} in a root or an exponential of {}",
-            jets.from_jet(eq)?,
+            jets.from_jet(&partials.back(eq)?)?,
             s
         )))
     };
@@ -925,7 +1187,7 @@ fn condition(jets: &JetSpace, eqs: &[Basic], symmetry: &Symmetry) -> PolyResult<
     }
     let mut result: Vec<Basic> = Vec::new();
     for eq in &eqs {
-        let mut c: Basic = eliminated(jets, &symmetry.apply(eq)?, &leading)?;
+        let mut c: Basic = eliminated(jets, &partials.forward(&symmetry.apply(eq)?)?, &leading)?;
         for (modulus, f) in &moduli {
             let written: Option<Basic> = modulus.forward(&c)?;
             let remainder: Option<Basic> = match &written {
@@ -939,7 +1201,7 @@ fn condition(jets: &JetSpace, eqs: &[Basic], symmetry: &Symmetry) -> PolyResult<
                 // on one branch only
                 return Err(PolyError::NotImplemented(format!(
                     "cannot write the invariance condition of {} in a root or an exponential of {}",
-                    jets.from_jet(eq)?,
+                    jets.from_jet(&partials.back(eq)?)?,
                     modulus.s
                 )));
             }
@@ -956,7 +1218,18 @@ pub fn infinitesimal_condition(equations: &[Basic], functions: &[Basic], symmetr
     let (jets, eqs) = prepare(equations, functions)?;
     let p: usize = jets.p();
     let s: Symmetry = Symmetry::new(&jets, symmetry[..p].to_vec(), symmetry[p..].to_vec())?;
-    let (mut conditions, moduli) = condition(&jets, &eqs, &s)?;
+    let partials = UndefinedPartials::new();
+    let (conditions, moduli) = condition(&jets, &eqs, &s, &partials)?;
+    let mut conditions: Vec<Basic> = conditions
+        .iter()
+        .map(|c| {
+            if vanishes(c)? {
+                Ok(Basic::zero())
+            } else {
+                partials.back(c)
+            }
+        })
+        .collect::<PolyResult<_>>()?;
     for modulus in &moduli {
         let back: HashMap<Basic, Basic> = modulus.back()?;
         if !back.is_empty() {
@@ -975,10 +1248,10 @@ pub fn check_symmetry(equations: &[Basic], functions: &[Basic], symmetry: &[Basi
     let (jets, eqs) = prepare(equations, functions)?;
     let p: usize = jets.p();
     let s: Symmetry = Symmetry::new(&jets, symmetry[..p].to_vec(), symmetry[p..].to_vec())?;
-    for c in condition(&jets, &eqs, &s)?.0 {
-        if c != Basic::zero()
-            && crate::simplify::simplify::simplify(&c, &crate::simplify::simplify::Options::default())? != Basic::zero()
-        {
+    let partials = UndefinedPartials::new();
+    let options = crate::simplify::simplify::Options::default();
+    for c in condition(&jets, &eqs, &s, &partials)?.0 {
+        if !vanishes(&c)? && crate::simplify::simplify::simplify(&partials.back(&c)?, &options)? != Basic::zero() {
             return Ok(false);
         }
     }
@@ -1163,9 +1436,12 @@ fn ansatz(jets: &JetSpace, degree: u32, basis: &[Basic]) -> PolyResult<Ansatz> {
 }
 
 fn linear_equations(jets: &Rc<JetSpace>, eqs: &[Basic], a: &Ansatz) -> PolyResult<Vec<Basic>> {
-    let (conditions, moduli) = condition(jets, eqs, &Symmetry::new(jets, a.xi.clone(), a.eta.clone())?)?;
+    let partials = UndefinedPartials::new();
+    let symmetry: Symmetry = Symmetry::new(jets, a.xi.clone(), a.eta.clone())?;
+    let (conditions, moduli) = condition(jets, eqs, &symmetry, &partials)?;
     let mut linear: Vec<Basic> = Vec::new();
     for c in conditions {
+        let c: Basic = partials.back(&c)?;
         let mut variables: BTreeSet<Basic> = jets.x.iter().chain(&jets.u).cloned().collect();
         variables.extend(moduli.iter().map(|m| m.gen.clone()));
         for (aa, j) in jets.jets_in(&c) {
@@ -1238,7 +1514,8 @@ pub fn determining_system(
     unknowns.extend((0..jets.q()).map(|a| undefined(&format!("eta{}", a), &base)));
     let xi: Vec<Basic> = unknowns[..jets.p()].to_vec();
     let eta: Vec<Basic> = unknowns[jets.p()..].to_vec();
-    let (conditions, moduli) = condition(&jets, &eqs, &Symmetry::new(&jets, xi, eta)?)?;
+    let partials = UndefinedPartials::new();
+    let (conditions, moduli) = condition(&jets, &eqs, &Symmetry::new(&jets, xi, eta)?, &partials)?;
     let mut extra: Vec<Basic> = Vec::new();
     for m in &moduli {
         if m.gen != m.s && !extra.contains(&m.gen) {
@@ -1248,7 +1525,7 @@ pub fn determining_system(
     extra.sort_by_cached_key(crate::core::sorting::sort_key);
     let mut system: Vec<Basic> = Vec::new();
     for c in conditions {
-        let c: Basic = expand(&canonical_derivatives(&c)?)?;
+        let c: Basic = expand(&canonical_derivatives(&partials.back(&c)?)?)?;
         let mut gens: Vec<Basic> = jets
             .jets_in(&c)
             .into_iter()
@@ -1530,5 +1807,5 @@ pub fn symmetries(
 /// The highest derivatives solved for, branching on the roots of a
 /// nonlinear leading term (`_leading_derivatives(jets, eqs, branch=True)`).
 pub(crate) fn leading_derivatives_branch(jets: &JetSpace, eqs: &[Basic]) -> PolyResult<Vec<(Basic, Basic)>> {
-    leading_derivatives_of(jets, eqs, None, true)
+    leading_derivatives_of(jets, eqs, None, true, None)
 }

@@ -63,3 +63,13 @@ def test_convergence(case: int) -> None:
     value = function(term, n, assumptions or None, lower)
     expected = _norm('NONE' if value is None else value)
     assert found == expected
+
+
+@pytest.mark.parametrize('text', ['sin(n)', 'cos(n)', 'sin(n)/2', 'Abs(sin(n))', '2 + sin(n)', 'sin(n)/n**2',
+                                  '1/(2 + sin(n))'])
+def test_terms_with_bounds_as_limits(text: str) -> None:
+    # (d6afec74 and d1ef31fe: the limits of the ratios and of the growth exponent are bounds)
+    term, n = _read(text), Symbol('n')
+    value = convergence.sum_convergence(term, n)
+    found = rc.logic_call('convergence', [Symbol('sum_convergence'), term, n, Tuple(), Integer(1)])
+    assert _norm(found) == _norm('NONE' if value is None else value)

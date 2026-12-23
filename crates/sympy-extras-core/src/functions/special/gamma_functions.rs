@@ -317,6 +317,13 @@ pub fn gamma_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<Basic>
     }
 }
 
+/// Whether `z` is known to be off the cut of `loggamma`, `lowergamma` and
+/// `uppergamma` and no branch point (`_off_negative_axis`).
+fn off_negative_axis(z: &Basic) -> bool {
+    is(z, Predicate::extended_nonpositive) == Some(false)
+        || (is(z, Predicate::extended_real) == Some(false) && is(z, Predicate::infinite) != Some(true))
+}
+
 /// The conjugate (`_eval_conjugate`); `None` for the default rule.
 pub fn gamma_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::elementary::complexes::conjugate;
@@ -324,7 +331,9 @@ pub fn gamma_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     match f {
         Function::Gamma => Ok(Some(gamma(&conjugate(z)?)?)),
         Function::LogGamma => {
-            if is_true(z, Predicate::zero) || matches!(z.head(), Head::NegativeInfinity) {
+            // (not SymPy's loggamma(conjugate(z)) for every z but 0 and -oo: on the cut, the negative axis,
+            // conjugate(loggamma(-1/2)) was loggamma(-1/2) = 1.27 - 3.14*I)
+            if !off_negative_axis(z) {
                 return Ok(None);
             }
             Ok(Some(loggamma(&conjugate(z)?)?))
@@ -785,7 +794,7 @@ pub fn incomplete_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>>
     match f {
         Function::MultiGamma => Ok(Some(multigamma(&conjugate(a)?, x)?)),
         _ => {
-            if is_true(x, Predicate::zero) || matches!(x.head(), Head::NegativeInfinity) {
+            if !off_negative_axis(x) {
                 return Ok(None);
             }
             Ok(Some(incomplete_gamma(f, &[conjugate(a)?, conjugate(x)?])?))

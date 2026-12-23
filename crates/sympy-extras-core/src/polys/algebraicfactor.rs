@@ -62,7 +62,7 @@ impl AlgebraicPolynomialRing {
 
     /// `a` as a dense polynomial in its first variable over the ring of the
     /// other ones.
-    fn to_univariate(&self, a: &ExtPoly, inner: &AlgebraicPolynomialRing) -> Vec<ExtPoly> {
+    pub(crate) fn to_univariate(&self, a: &ExtPoly, inner: &AlgebraicPolynomialRing) -> Vec<ExtPoly> {
         let mut by_degree: BTreeMap<usize, Terms<AlgebraicElement>> = BTreeMap::new();
         for (m, c) in &a.terms {
             by_degree

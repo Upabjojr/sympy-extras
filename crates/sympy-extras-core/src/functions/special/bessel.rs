@@ -1,7 +1,7 @@
 //! The Bessel functions, part 1, ported from
 //! `sympy_extras.functions.special.bessel`: `besselj`, `bessely`,
-//! `besseli`, `besselk`, the Hankel functions `hankel1`, `hankel2` (no
-//! values of their own, as in SymPy) and the helpers `_besseli`,
+//! `besseli`, `besselk`, the Hankel functions `hankel1`, `hankel2` (the
+//! value `zoo` at 0 for a real order) and the helpers `_besseli`,
 //! `_besselk` of the Gruntz algorithm (nodes without values). The values
 //! at `z = 0` (by the order), at the infinities (and the imaginary ones
 //! for `bessely`, `besseli`, `besselk`), a minus sign taken out of the
@@ -113,7 +113,13 @@ pub fn bessel(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::BesselI => besseli_eval(&args[0], &args[1])?,
         Function::BesselK => besselk_eval(&args[0], &args[1])?,
         Function::SphericalJ => jn_eval(&args[0], &args[1])?,
-        _ => None, // hankel1, hankel2, _besseli, _besselk, yn, hn1, hn2: no evaluation
+        Function::SphericalY => yn_eval(&args[0], &args[1])?,
+        Function::Hankel1 | Function::Hankel2 | Function::SphericalHankel1 | Function::SphericalHankel2
+            if is_true(&args[1], Predicate::zero) && is_true(&args[0], Predicate::real) =>
+        {
+            Some(Basic::zoo()) // (not SymPy's: no value)
+        }
+        _ => None, // _besseli, _besselk: no evaluation
     };
     Ok(value.unwrap_or_else(|| node(f, args.to_vec())))
 }
@@ -235,6 +241,12 @@ fn bessely_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::elementary::exponential::exp;
     let i: Basic = Basic::imaginary_unit();
     if is_true(z, Predicate::zero) {
+        if is_true(nu, Predicate::negative)
+            && is(nu, Predicate::integer) == Some(false)
+            && is_true(&mul(&[Basic::int(2), nu.clone()])?, Predicate::integer)
+        {
+            return Ok(Some(Basic::zero())); // (it is besselj(-nu, z) up to the sign; SymPy: zoo)
+        }
         if let Some(v) = at_zero_singular(nu, Basic::negative_oo())? {
             return Ok(Some(v));
         }
@@ -650,9 +662,11 @@ pub fn bessel_value(f: Function, values: &[Complex], prec: usize) -> Option<Comp
             })
         }
         Function::SphericalJ | Function::SphericalY | Function::SphericalHankel1 | Function::SphericalHankel2 => {
-            // sqrt(pi/(2*z))*besselj(n + 1/2, z) (bessely for yn)
+            // sqrt(pi/2)/sqrt(z)*besselj(n + 1/2, z) (bessely for yn); not sqrt(pi/(2*z)), as in SymPy: on the
+            // negative axis that has the other sign, and jn and yn of an integer order are single-valued
             let pi: Complex = numeric_value(&Basic::pi(), wp)?;
-            let root: Complex = crate::core::evalf::complex_sqrt(&(&pi / &(&c_int(2, wp) * &z)), wp);
+            let root: Complex = &crate::core::evalf::complex_sqrt(&(&pi / &c_int(2, wp)), wp)
+                / &crate::core::evalf::complex_sqrt(&z, wp);
             let order: Complex = &nu + &half_value(wp);
             let j = || bessel_value(Function::BesselJ, &[order.clone(), z.clone()], wp);
             let y = || bessel_value(Function::BesselY, &[order.clone(), z.clone()], wp);
@@ -685,11 +699,113 @@ fn jn_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
                 Basic::zoo()
             }));
         }
+        if let Some(r) = nu.as_rational() {
+            // not SymPy's (no value): z**nu, but for an integer nu + 1/2 < 0
+            let regular: bool = is_true(nu, Predicate::positive)
+                || (crate::numbers::denom(r) == Int::from(2) && crate::numbers::numer(r) < Int::from(-1));
+            return Ok(Some(if regular { Basic::zero() } else { Basic::zoo() }));
+        }
     }
     if is_infinity(z) {
         return Ok(Some(Basic::zero()));
     }
     Ok(None)
+}
+
+/// `yn.eval` (not SymPy's: the node `yn(1, 0)` counted as a finite number,
+/// and `x*yn(1, sqrt(x))` tended to 0 at 0, not to -1).
+fn yn_eval(nu: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    if !is_true(z, Predicate::zero) {
+        return Ok(None);
+    }
+    if is_true(nu, Predicate::integer) && is_true(nu, Predicate::negative) {
+        if *nu == Basic::negative_one() {
+            return Ok(Some(Basic::one()));
+        }
+        let above: Basic = add(&[nu.clone(), Basic::one()])?;
+        return Ok(is_true(&above, Predicate::negative).then(Basic::zero));
+    }
+    let singular: bool = is_true(nu, Predicate::nonnegative)
+        || (is_true(nu, Predicate::real) && is(nu, Predicate::integer) == Some(false));
+    Ok(singular.then(Basic::zoo))
+}
+
+// ---------------------------------------------------------------------
+// the forms where the argument vanishes
+
+/// `p*jn(n, z) + q*yn(n, z)` by sines and cosines (DLMF 10.49, the
+/// recurrence 10.51.1) (`_spherical_by_waves`).
+fn spherical_by_waves(n: i64, z: &Basic, p: &Basic, q: &Basic) -> PolyResult<Basic> {
+    use crate::core::mul::div;
+    use crate::functions::elementary::trigonometric::{cos, sin};
+    let combined = |j: Basic, y: Basic| add(&[mul(&[p.clone(), j])?, mul(&[q.clone(), y])?]);
+    let (c, s) = (div(&cos(z)?, z)?, div(&sin(z)?, z)?);
+    let mut low: Basic = combined(c.clone(), s.clone())?; // (of the order -1)
+    let mut high: Basic = combined(s, neg(&c)?)?;
+    for k in 0..n {
+        let next: Basic = sub(&div(&mul(&[Basic::int(2 * k + 1), high.clone()])?, z)?, &low)?;
+        (low, high) = (high, next);
+    }
+    let mut k: i64 = -1;
+    while k > n {
+        let next: Basic = sub(&div(&mul(&[Basic::int(2 * k + 1), low.clone()])?, z)?, &high)?;
+        (low, high) = (next, low);
+        k -= 1;
+    }
+    crate::core::function::expand_method(if n >= 0 { &high } else { &low })
+}
+
+/// `jn(n, z)/besselj(n + 1/2, z)` (`_spherical_factor`). Not SymPy's
+/// `sqrt(pi/(2*z))`, which has the other sign on the negative axis.
+fn spherical_factor(z: &Basic) -> PolyResult<Basic> {
+    use crate::core::mul::div;
+    div(
+        &pow(&div(&Basic::pi(), &Basic::int(2))?, &Basic::half())?,
+        &pow(z, &Basic::half())?,
+    )
+}
+
+/// The Hankel functions by `besselj` and `bessely`, the spherical functions
+/// by sines and cosines (an integer order) or by them, where the argument
+/// vanishes at `x = 0`; `None` elsewhere and for the other functions
+/// (`_regular_form`).
+pub fn bessel_regular_form(f: Function, e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    // the coefficients of the functions of the first and of the second kind
+    let i: Basic = Basic::imaginary_unit();
+    let (p, q): (Basic, Basic) = match f {
+        Function::SphericalJ => (Basic::one(), Basic::zero()),
+        Function::SphericalY => (Basic::zero(), Basic::one()),
+        Function::Hankel1 | Function::SphericalHankel1 => (Basic::one(), i),
+        Function::Hankel2 | Function::SphericalHankel2 => (Basic::one(), neg(&i)?),
+        _ => return Ok(None),
+    };
+    let (nu, z) = (&e.args()[0], &e.args()[1]);
+    if !z.has(x) || !is_true(&crate::core::subs::subs(z, x, &Basic::zero())?, Predicate::zero) {
+        return Ok(None);
+    }
+    let both = |order: &Basic| -> PolyResult<Basic> {
+        let mut terms: Vec<Basic> = Vec::new();
+        if p != Basic::zero() {
+            terms.push(besselj(order, z)?);
+        }
+        if q != Basic::zero() {
+            terms.push(mul(&[q.clone(), bessely(order, z)?])?);
+        }
+        add(&terms)
+    };
+    if !is_spherical(f) {
+        return Ok(Some(both(nu)?));
+    }
+    let small: Option<i64> = nu
+        .as_rational()
+        .filter(|r| r.is_int())
+        .and_then(|r| i64::try_from(&crate::numbers::numer(r)).ok())
+        .filter(|n| n.abs() <= 64);
+    if let Some(n) = small {
+        return Ok(Some(spherical_by_waves(n, z, &p, &q)?));
+    }
+    let order: Basic = add(&[nu.clone(), Basic::half()])?;
+    Ok(Some(mul(&[spherical_factor(z)?, both(&order)?])?))
 }
 
 // ---------------------------------------------------------------------

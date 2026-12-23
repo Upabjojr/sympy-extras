@@ -120,6 +120,60 @@ fn residue_modulo_four(e: &Basic) -> Option<i64> {
     i64::try_from(&residue).ok()
 }
 
+fn real_part(s: &Basic) -> PolyResult<Basic> {
+    crate::functions::elementary::complexes::re(s)
+}
+
+/// Whether the term `(a + k)**(-s)` of a series is infinite: `a` an integer
+/// `<= 0` and `re(s) > 0` (`_infinite_term`).
+fn infinite_term(s: &Basic, a: &Basic) -> PolyResult<bool> {
+    Ok(as_int(a).is_some_and(|n| n <= 0) && is_true(&real_part(s)?, Predicate::positive))
+}
+
+/// The number of the terms up to the one which is singular when `a` tends
+/// to an integer `<= 0` at `x = 0`; `None` elsewhere (`_terms_at_a_pole`).
+fn terms_at_a_pole(a: &Basic, x: &Basic) -> PolyResult<Option<i64>> {
+    if !a.has(x) {
+        return Ok(None);
+    }
+    let at: Basic = crate::core::subs::subs(a, x, &Basic::zero())?;
+    Ok(as_int(&at).filter(|n| (-64..=0).contains(n)).map(|n| 1 - n))
+}
+
+/// `sum(z**k*(a + k)**(-s), k < m) + z**m*rest` (`_shifted_sum`).
+fn shifted_sum(z: &Basic, s: &Basic, a: &Basic, m: i64, rest: &Basic) -> PolyResult<Basic> {
+    let minus_s: Basic = minus(s)?;
+    let mut terms: Vec<Basic> = Vec::new();
+    for k in 0..m {
+        terms.push(mul(&[pow(z, &int(k))?, pow(&add(&[a.clone(), int(k)])?, &minus_s)?])?);
+    }
+    terms.push(mul(&[pow(z, &int(m))?, rest.clone()])?);
+    add(&terms)
+}
+
+/// `dirichlet_eta(s, a)` and `lerchphi(z, s, a)` where `a` tends to a
+/// non-positive integer at `x = 0`: the terms up to the singular one apart;
+/// `None` elsewhere and for the other functions (`_regular_form`).
+pub fn zeta_regular_form(f: Function, e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    match (f, e.args()) {
+        (Function::DirichletEta, [s, a]) => {
+            let Some(m) = terms_at_a_pole(a, x)?.filter(|_| !s.has(x)) else {
+                return Ok(None);
+            };
+            let rest: Basic = dirichlet_eta(s, Some(&add(&[a.clone(), int(m)])?))?;
+            Ok(Some(shifted_sum(&int(-1), s, a, m, &rest)?))
+        }
+        (Function::LerchPhi, [z, s, a]) => {
+            let Some(m) = terms_at_a_pole(a, x)?.filter(|_| !s.has(x) && !z.has(x)) else {
+                return Ok(None);
+            };
+            let rest: Basic = lerchphi(z, s, &add(&[a.clone(), int(m)])?)?;
+            Ok(Some(shifted_sum(z, s, a, m, &rest)?))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// `Zeta.eval`.
 fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
     let s: &Basic = &args[0];
@@ -137,7 +191,13 @@ fn zeta_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(Basic::one());
     }
     if given.is_some_and(|g| matches!(g.head(), Head::Infinity)) {
-        return Ok(Basic::zero());
+        if is_true(&sub(&real_part(s)?, &Basic::one())?, Predicate::positive) {
+            // a**(1 - s)/(s - 1) next to oo (DLMF 25.11.43): SymPy's value is 0 for every s
+            return Ok(Basic::zero());
+        }
+        if is_true(&sub(s, &Basic::one())?, Predicate::negative) {
+            return Ok(Basic::negative_oo());
+        }
     }
     let a: Basic = given.cloned().unwrap_or_else(Basic::one);
     let n: Option<i64> = as_int(s);
@@ -207,6 +267,25 @@ fn eta_eval(args: &[Basic]) -> PolyResult<Basic> {
             Ok(node(Function::DirichletEta, args.to_vec()))
         }
         Some(a) => {
+            if matches!(a.head(), Head::Infinity)
+                && is(s, Predicate::finite) != Some(false)
+                && !matches!(s.head(), Head::NaN)
+            {
+                // a**(-s)/2 next to oo (the difference of the values of zeta was nan)
+                if is_true(&real_part(s)?, Predicate::positive) {
+                    return Ok(Basic::zero());
+                }
+                if is_true(s, Predicate::zero) {
+                    return Ok(Basic::half());
+                }
+                if is_true(s, Predicate::negative) {
+                    return Ok(a.clone());
+                }
+                return Ok(node(Function::DirichletEta, args.to_vec()));
+            }
+            if infinite_term(s, a)? {
+                return Ok(Basic::zoo());
+            }
             let half: Basic = div(&add(&[a.clone(), one.clone()])?, &int(2))?;
             if *s == one {
                 use super::gamma_functions::digamma;
@@ -425,6 +504,10 @@ pub fn zeta_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
         Function::PolyLog => polylog_eval(&args[0], &args[1]),
         Function::RiemannXi => xi_eval(&args[0]),
         Function::Stieltjes => stieltjes_eval(args),
+        // (not SymPy's: no value)
+        Function::LerchPhi if is(&args[0], Predicate::zero) == Some(false) && infinite_term(&args[1], &args[2])? => {
+            Ok(Basic::zoo())
+        }
         _ => Ok(node(f, args.to_vec())),
     }
 }
@@ -797,6 +880,14 @@ pub fn zeta_leading_term_at_pole(
                 cdir,
             )?));
         }
+        if let Some((expanded, _)) = zeta_at_infinity(f, x, 0, cdir)? {
+            return Ok(Some(crate::core::series::as_leading_term(
+                &expanded,
+                std::slice::from_ref(x),
+                logx,
+                cdir,
+            )?));
+        }
         if let Some(vanishing) = zeta_first_term_at_a_zero(f, x)? {
             return Ok(Some(crate::core::series::as_leading_term(
                 &vanishing,
@@ -814,6 +905,61 @@ pub fn zeta_leading_term_at_pole(
         logx,
         cdir,
     )?))
+}
+
+/// The terms `a**(1 - s)/(s - 1) + a**(-s)/2 + sum(B(2*k)*rf(s, 2*k -
+/// 1)*a**(1 - s - 2*k)/(2*k)!)` (DLMF 25.11.43) up to `x**n` and the next one
+/// when `a` goes to `oo` as `x` goes to 0, for a real number `s` (the
+/// function was a constant there: `zeta(1/2, x)` went to 0 at `oo`, not to
+/// `-oo`) (`Zeta._at_infinity`).
+fn zeta_at_infinity(f: &Basic, x: &Basic, n: i64, cdir: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    if f.args().len() < 2 {
+        return Ok(None);
+    }
+    let (s, a) = (&f.args()[0], &f.args()[1]);
+    if s.as_rational().is_none() || *s == Basic::one() || !a.free_symbols().contains(x) {
+        return Ok(None);
+    }
+    let (c, exponent) = match crate::core::series::leadterm(a, x, None, cdir) {
+        Ok(found) => found,
+        Err(e) if expansion_refused(&e) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let sign: Basic = int(if yes(cdir, Predicate::negative) { -1 } else { 1 });
+    let side: Basic = pow(&sign, &exponent)?;
+    if !exponent.as_rational().is_some_and(|r| *r < Rat::ZERO) || !yes(&mul(&[c, side])?, Predicate::positive) {
+        return Ok(None);
+    }
+    let mut terms: Vec<Basic> = vec![
+        div(&pow(a, &sub(&int(1), s)?)?, &sub(s, &int(1))?)?,
+        div(&pow(a, &minus(s)?)?, &int(2))?,
+    ];
+    let mut rising: Basic = s.clone();
+    let mut k: i64 = 1;
+    loop {
+        let power: Basic = sub(&int(1 - 2 * k), s)?;
+        let term: Basic = div(
+            &mul(&[
+                number(&bernoulli_number(2 * k as usize))?,
+                rising.clone(),
+                pow(a, &power)?,
+            ])?,
+            &integer_factorial(2 * k),
+        )?;
+        if yes(
+            &sub(&mul(&[exponent.clone(), power])?, &int(n))?,
+            Predicate::nonnegative,
+        ) {
+            return Ok(Some((add(&terms)?, term)));
+        }
+        terms.push(term);
+        rising = mul(&[
+            rising,
+            add(&[s.clone(), int(2 * k - 1)])?,
+            add(&[s.clone(), int(2 * k)])?,
+        ])?;
+        k += 1;
+    }
 }
 
 /// The first term of Taylor's series in `a` which is not zero,
@@ -857,6 +1003,10 @@ fn zeta_nseries_at_pole(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir
     let Some(distance) = zeta_pole_distance(f, x, cdir)? else {
         if let Some(shifted) = zeta_without_singular_terms(f, x, cdir)? {
             return Ok(Some(crate::core::series::eval_nseries(&shifted, x, n, logx, cdir)?));
+        }
+        if let Some((expanded, _)) = zeta_at_infinity(f, x, n, cdir)? {
+            let series: Basic = crate::core::series::eval_nseries(&expanded, x, n, logx, cdir)?;
+            return Ok(Some(add(&[series, order_term(x, n)?])?));
         }
         return Ok(None);
     };

@@ -700,6 +700,10 @@ fn sequence(e: &Basic, n: &Basic) -> R {
 }
 
 fn decide_sign(e: &Basic, facts: &Facts) -> PolyResult<Option<Basic>> {
+    if crate::core::expr::is(e, crate::core::assumptions::Predicate::extended_real) == Some(false) {
+        // (the direction of an infinity, oo*sign(1 - I): the comparison raised NonRealComparison)
+        return Ok(None);
+    }
     if holds(&gt(e, &zero())?, facts)? {
         return Ok(Some(Basic::one()));
     }

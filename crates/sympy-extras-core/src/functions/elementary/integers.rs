@@ -332,6 +332,9 @@ pub fn rounding(f: Function, arg: &Basic) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, arg));
     }
+    if let Some(over) = super::bounds::over_bounds(f, std::slice::from_ref(arg))? {
+        return Ok(over);
+    }
     let value: Basic = match f {
         Function::Frac => frac_eval(arg)?,
         _ => round_eval(f, arg)?,

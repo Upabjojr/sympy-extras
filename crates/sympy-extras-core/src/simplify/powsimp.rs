@@ -583,7 +583,9 @@ fn combine_exponents(e: &Basic, deep: bool, combine: Combine, recurse: Recurse, 
     for (b, ex) in c_powers.0.clone() {
         let nb: Basic = neg(&b)?;
         if (b.is_symbol() || b.is_add()) && c_powers.contains(&nb) && c_powers.contains(&b) {
-            if is(&b, Predicate::positive).is_some() || is_true(&ex, Predicate::integer) {
+            // (not SymPy's `b.is_positive in (0, 1)`: the base I + 1 is not positive, but no negative number either)
+            if is_true(&b, Predicate::positive) || is_true(&b, Predicate::negative) || is_true(&ex, Predicate::integer)
+            {
                 let moved: Basic;
                 if is_true(&ex, Predicate::integer) || is_true(&b, Predicate::negative) {
                     let popped: Basic = c_powers.pop(&b).expect("present");

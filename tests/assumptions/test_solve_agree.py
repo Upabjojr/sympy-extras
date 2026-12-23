@@ -315,3 +315,41 @@ def test_solve_over_the_reals(i: int) -> None:
 
 def test_real_solution_cases_count() -> None:
     assert len(_real_solution_cases()) == 85
+
+
+def _port(equations: list[Basic], unknowns: list[Symbol], domain: Optional[Basic] = None) -> Basic:
+    return rc.logic_call('assume_solve', [Tuple(*equations), Tuple(*unknowns), Tuple(),
+                                          domain if domain is not None else Symbol('NONE'), false])
+
+
+SPLITTING: list[tuple[list[Basic], Optional[Basic]]] = [
+    ([Eq(sin(x), 0), Eq(y, x)], None), ([Eq(sin(x), 0), Eq(y, x)], Reals), ([Eq(exp(x), 2), Eq(y, x - 1)], Reals),
+    ([Eq(x*exp(y), 0), Eq(x + y, 1), x > 0], None), ([Eq(exp(x) + y, 0), Eq(exp(x) + y, 1)], None),
+    ([Eq(y*(x - exp(y)), 0), Eq(x + y, 1)], None),
+]
+
+
+@pytest.mark.parametrize('i', range(len(SPLITTING)))
+def test_systems_by_factors_and_substitution(i: int) -> None:
+    # "the system cannot be solved" for every system with a transcendental equation (c753219b)
+    equations, domain = SPLITTING[i]
+    got = outcome(lambda: _port(equations, [x, y], domain))
+    assert got not in ('SKIP', 'NotImplementedError')
+    assert _unnumbered(got) == _unnumbered(outcome(lambda: solve(equations, [x, y], None, domain)))
+
+
+def _unnumbered(text: str) -> str:
+    """The text without the numbers of the dummies."""
+    import re
+    return re.sub(r'\b(_?n)_?\d*\b', 'n', text)
+
+
+@pytest.mark.parametrize('name', ['test_sympy_issue_31275_V276_system_with_transcendental_equations',
+                                  'test_systems_by_factors_and_substitution'])
+def test_known_systems(name: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sympy_extras.assumptions.tests import test_solve_native as known
+
+    def port(equations: list[Basic], unknowns: list[Symbol], domain: Optional[Basic] = None) -> Basic:
+        return _port(equations, unknowns, domain)
+    monkeypatch.setattr(known, 'solve', port)
+    getattr(known, name)()

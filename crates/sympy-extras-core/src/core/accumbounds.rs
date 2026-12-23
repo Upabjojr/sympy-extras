@@ -623,22 +623,30 @@ pub fn sum_with_bounds(stack: &[Basic]) -> PolyResult<Basic> {
             } else if is_bounds(&coeff) {
                 coeff = ab_add(&coeff, &o)?;
             }
-        } else if is_bounds(&o) {
+        } else if is_bounds(&o) && !coeff.is_add() {
             coeff = ab_add(&o, &coeff)?;
         } else {
             others.push(o);
         }
     }
     let rest: Basic = add(&others)?;
-    if !is_bounds(&coeff) {
-        if coeff.is_add() && coeff.args().iter().any(is_bounds) {
-            // a sum of bounds and zoo: Python's add sends the sum back here
-            // without end
-            return Err(PolyError::Recursion("maximum recursion depth exceeded".to_string()));
+    let no_rest: bool = rest == Basic::zero() && rest.as_rational().is_some();
+    if coeff.is_add() {
+        // bounds + zoo, which ab_add leaves as it is (add called this function again without end)
+        let mut terms: Vec<Basic> = coeff.args().to_vec();
+        if !no_rest {
+            if rest.is_add() {
+                terms.extend(rest.args().iter().cloned());
+            } else {
+                terms.push(rest);
+            }
         }
+        return Ok(super::add::raw_add(terms));
+    }
+    if !is_bounds(&coeff) {
         return add(&[coeff, rest]);
     }
-    if rest == Basic::zero() && rest.as_rational().is_some() {
+    if no_rest {
         return Ok(coeff);
     }
     let mut terms: Vec<Basic> = vec![coeff];

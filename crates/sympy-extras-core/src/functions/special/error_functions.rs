@@ -238,6 +238,9 @@ pub fn error_function(f: Function, args: &[Basic]) -> PolyResult<Basic> {
     if !evaluate() {
         return Ok(node(f, args.to_vec()));
     }
+    if let Some(over) = crate::functions::elementary::bounds::over_bounds(f, args)? {
+        return Ok(over);
+    }
     match f {
         Function::Erf => erf_eval(&args[0]),
         Function::Erfc => erfc_eval(&args[0]),
@@ -809,10 +812,24 @@ fn part2_eval(f: Function, args: &[Basic]) -> PolyResult<Basic> {
             if *z == int(2) {
                 return Ok(Basic::zero());
             }
+            if *z == Basic::one() {
+                return Ok(Basic::negative_oo()); // (not SymPy's: no value)
+            }
             Ok(node(f, args.to_vec()))
         }
         _ => fresnel_eval(f, &args[0]),
     }
+}
+
+/// `Li(z) = li(z) - li(2)` where `z` tends to 1 at `x = 0`; `None` elsewhere
+/// and for the other functions (`_regular_form`).
+pub fn integral_regular_form(f: Function, e: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let z: &Basic = &e.args()[0];
+    if f != Function::OffsetLogIntegral || !z.has(x) || crate::core::subs::subs(z, x, &Basic::zero())? != Basic::one() {
+        return Ok(None);
+    }
+    let li = |z: &Basic| integral_function(Function::LogIntegral, std::slice::from_ref(z));
+    Ok(Some(crate::core::add::sub(&li(z)?, &li(&int(2))?)?))
 }
 
 /// The evaluating function of part 2.
@@ -969,25 +986,69 @@ fn is_zero_value(z: &Complex) -> bool {
     re == Real::ZERO && im == Real::ZERO
 }
 
-/// mpmath's `ei(z) = EulerGamma + (log(z) - log(1/z))/2 + sum z**k/(k*k!)`.
-/// Whether the real argument is large enough for the asymptotic series
-/// of `Ei` to reach `wp` bits: its smallest term is about `exp(-|x|)`.
+/// Whether the argument is large enough for the asymptotic series of `Ei`
+/// to reach `wp` bits: its smallest term is about `exp(-|z|)`.
 fn asymptotic_ei_applies(z: &Complex, wp: usize) -> bool {
-    parts(z).1 == Real::ZERO && modulus(z) > 0.7 * wp as f64 + 40.0
+    modulus(z) > 0.7 * wp as f64 + 40.0
 }
 
-/// `Ei(x)` of a large real `x` by its asymptotic series `exp(x)/x *
-/// sum(k!/x**k)`, summed to its smallest term (that of `E1(-x)` for a
+/// The multiple of `I*pi` in `Ei(z) = -E1(-z) + I*pi*sign(im(z))`.
+fn ei_jump(z: &Complex, wp: usize) -> Complex {
+    let im: Real = parts(z).1;
+    let pi: Real = Real::pi(wp);
+    let zero: Real = real_int(&Int::ZERO, wp);
+    if im > Real::ZERO {
+        complex(zero, pi)
+    } else if im < Real::ZERO {
+        complex(zero, -pi)
+    } else {
+        c_int(0, wp)
+    }
+}
+
+/// `Si(z)` or `Ci(z)` of a large `z` off the imaginary axis, by `E1(+-I*z)
+/// = I*(+-Si(z) -+ pi/2) - Ci(z)` in the right half plane, `Si(-z) =
+/// -Si(z)` and `Ci(z) = Ci(-z) +- I*pi` in the left one (the series needs
+/// `|z|` bits: `Ci(I - 10**12)` ran out of memory).
+fn trig_asymptotic(z: &Complex, wp: usize, sine: bool) -> Option<Complex> {
+    let w: usize = wp + 20 + modulus(z).log2().max(0.0) as usize;
+    let left: bool = parts(z).0 < Real::ZERO;
+    let u: Complex = if left { raise(&(-z), w) } else { raise(z, w) };
+    let i: Complex = complex(real_int(&Int::ZERO, w), real_int(&Int::ONE, w));
+    // e1(v) = -(exp(-v)/(-v)*sum)
+    let above: Complex = -&ei_asymptotic(&(-(&i * &u)), w)?;
+    let below: Complex = -&ei_asymptotic(&(&i * &u), w)?;
+    if sine {
+        let half_pi: Complex = &complex_real(Real::pi(w), w) / &c_int(2, w);
+        let value: Complex = &half_pi + &(&(&above - &below) / &(&i * &c_int(2, w)));
+        return Some(if left { -&value } else { value });
+    }
+    let value: Complex = -&(&(&above + &below) / &c_int(2, w));
+    if !left {
+        return Some(value);
+    }
+    let pi: Real = if parts(z).1 < Real::ZERO {
+        -Real::pi(w)
+    } else {
+        Real::pi(w)
+    };
+    Some(&value + &complex(real_int(&Int::ZERO, w), pi))
+}
+
+/// `Ei(x)` of a large `x`, but for its multiple of `I*pi` ([`ei_jump`]), by its asymptotic series
+/// `exp(x)/x * sum(k!/x**k)`, summed to its smallest term (that of `E1(-x)` for a
 /// negative `x`, `Ei(-y) = -E1(y)`), as mpmath does beyond the series: the
 /// power series needs `e*|x|` terms at a precision growing with `|x|`
 /// (`Shi(10**8)` never finished).
 fn ei_asymptotic(z: &Complex, wp: usize) -> Option<Complex> {
     // mpmath's exponents are unbounded, dashu's are machine words: exp(x)
     // has no representation beyond them (no panic)
-    if modulus(z) > 1e15 {
-        return None;
+    let across: f64 = parts(z).0.to_f64().value();
+    if across.abs() > 1e15 {
+        // (exp(x) is nothing beside the multiple of I*pi)
+        return (parts(z).1 != Real::ZERO && across < 0.0).then(|| c_int(0, wp));
     }
-    let w: usize = wp + 20;
+    let w: usize = wp + 20 + modulus(z).log2().max(0.0) as usize;
     let x: Complex = raise(z, w);
     let mut term: Complex = c_int(1, w);
     let mut total: Complex = c_int(1, w);
@@ -1006,9 +1067,10 @@ fn ei_asymptotic(z: &Complex, wp: usize) -> Option<Complex> {
     Some(&(&x.exp() / &x) * &total)
 }
 
+/// mpmath's `ei(z) = EulerGamma + (log(z) - log(1/z))/2 + sum z**k/(k*k!)`.
 fn ei_value(z: &Complex, wp: usize) -> Option<Complex> {
     if !is_zero_value(z) && asymptotic_ei_applies(z, wp) {
-        return ei_asymptotic(z, wp);
+        return Some(&ei_asymptotic(z, wp)? + &ei_jump(z, wp));
     }
     if is_zero_value(z) || modulus(z) > 2000.0 {
         return None;
@@ -1030,17 +1092,31 @@ fn expint_value(n: i64, z: &Complex, wp: usize) -> Option<Complex> {
         }
         return None;
     }
-    if modulus(z) > 2000.0 {
+    // (every step of the recurrence loses log2|z| bits)
+    let lost: usize = n as usize * (2 + modulus(z).log2().max(0.0) as usize);
+    let large: bool = asymptotic_ei_applies(z, wp + lost);
+    if modulus(z) > 2000.0 && !large {
         return None;
     }
-    let wp: usize = wp + bits_for(z, 1.0) + 2 * n as usize;
+    // (E1(z) is about exp(-z), the terms of its series are as large as exp(|z|))
+    let wp: usize = if large { wp + lost } else { wp + lost + bits_for(z, 2.0) };
     let z: Complex = raise(z, wp);
     let minus_z: Complex = -&z;
     let e_minus: Complex = minus_z.exp();
     if n == 0 {
         return Some(&e_minus / &z);
     }
-    let mut value: Complex = &(&(-&euler(wp)) - &ln(&z)) - &ei_series(&minus_z, wp);
+    let mut value: Complex = if large {
+        // E1(z) = -Ei(-z), with -I*pi on the cut
+        let value: Complex = -&ei_asymptotic(&minus_z, wp)?;
+        if parts(&z).1 == Real::ZERO && parts(&z).0 < Real::ZERO {
+            &value - &complex(real_int(&Int::ZERO, wp), Real::pi(wp))
+        } else {
+            value
+        }
+    } else {
+        &(&(-&euler(wp)) - &ln(&z)) - &ei_series(&minus_z, wp)
+    };
     for k in 1..n {
         value = &(&e_minus - &(&z * &value)) / &c_int(k, wp);
     }
@@ -1057,7 +1133,15 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
         Function::Expint => {
             let (nr, ni) = parts(&values[0]);
             if ni != Real::ZERO || nr.clone() != nr.floor() || nr < Real::ZERO {
-                return None;
+                // E_s(z) = z**(s - 1)*uppergamma(1 - s, z)
+                let less: Complex = &raise(&values[0], wp) - &c_int(1, wp);
+                if is_zero_value(z) {
+                    return (parts(&less).0 > Real::ZERO)
+                        .then(|| finish(&(&c_int(1, wp) / &less), prec, ni == Real::ZERO));
+                }
+                let upper: Complex = super::gamma_numeric::upper_gamma(&(-&less), z, wp)?;
+                let power: Complex = (&less * &ln(&raise(z, wp))).exp();
+                return Some(finish(&(&power * &upper), prec, positive && ni == Real::ZERO));
             }
             let n: i64 = nr.to_int().value().try_into().ok()?;
             let v: Complex = expint_value(n.min(10_000), z, wp)?;
@@ -1067,12 +1151,12 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
             let v: Complex = ei_value(z, wp)?;
             return Some(finish(&v, prec, real));
         }
-        Function::Shi if asymptotic_ei_applies(z, wp) => {
+        Function::Shi if real && asymptotic_ei_applies(z, wp) => {
             // Shi(x) = (Ei(x) - Ei(-x))/2 for a real x
             let v: Complex = &(&ei_asymptotic(z, wp)? - &ei_asymptotic(&(-z), wp)?) / &c_int(2, wp);
             return Some(finish(&v, prec, true));
         }
-        Function::Chi if asymptotic_ei_applies(z, wp) => {
+        Function::Chi if real && asymptotic_ei_applies(z, wp) => {
             // Chi(x) = (Ei(x) + Ei(-x))/2 for x > 0, and Chi(-x) = Chi(x) + I*pi
             let size: Complex = if positive { z.clone() } else { -z };
             let mut v: Complex = &(&ei_asymptotic(&size, wp)? + &ei_asymptotic(&(-&size), wp)?) / &c_int(2, wp);
@@ -1081,6 +1165,11 @@ pub fn integral_value(f: Function, values: &[Complex], prec: usize) -> Option<Co
             }
             return Some(finish(&v, prec, positive));
         }
+        Function::Si | Function::Ci if parts(z).0 != Real::ZERO && asymptotic_ei_applies(z, wp) => {
+            let v: Complex = trig_asymptotic(z, wp, f == Function::Si)?;
+            return Some(finish(&v, prec, if f == Function::Si { real } else { positive }));
+        }
+        Function::Si | Function::Shi | Function::Ci | Function::Chi if modulus(z) > 2000.0 => return None,
         Function::Si | Function::Shi => {
             let w: usize = wp + bits_for(z, 1.0);
             trig_series(&raise(z, w), w, f == Function::Si, true)

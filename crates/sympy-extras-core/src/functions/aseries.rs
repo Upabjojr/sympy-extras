@@ -315,7 +315,9 @@ fn erf_aseries(f: &Basic, n: i64, args0: &[Basic], x: &Basic) -> R {
                 &crate::functions::elementary::exponential::exp(&m2(&int(-1), &pw(z, &int(2))?)?)?,
                 &pw(&Basic::pi(), &Basic::half())?,
             )?;
-            return crate::core::add::sub(&Basic::one(), &m2(&gauss, &crate::core::add::add(&terms)?)?);
+            // (not SymPy's, which has 1 at -oo too: (erf(1/x) + 1)/x had the limit -oo at 0 from the left)
+            let end: Basic = int(if is_oo(&args0[0]) { 1 } else { -1 });
+            return crate::core::add::sub(&end, &m2(&gauss, &crate::core::add::add(&terms)?)?);
         }
     }
     Err(default(f, args0))

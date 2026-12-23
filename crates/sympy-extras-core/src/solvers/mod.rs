@@ -34,3 +34,4 @@ pub mod special;
 pub mod stability;
 pub mod thue_equation;
 pub mod transcendental;
+pub mod undefinedpartials;

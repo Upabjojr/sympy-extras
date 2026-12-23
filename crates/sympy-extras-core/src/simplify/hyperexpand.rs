@@ -1775,6 +1775,49 @@ fn rewrite_with(e: &Basic, rewrite: Rewrite) -> R {
     }
 }
 
+/// The value at `z = 1` of a closed form with logarithms which are infinite
+/// there, by its limit (Abel's theorem); `None` without such terms, or where
+/// the limit is infinite or not found. The substitution cancels `log(1 -
+/// sqrt(z))` with `log(1 - z)`, whose difference tends to `-log(2)`, or gives
+/// `nan` (`_value_at_one`).
+fn value_at_one(e: &Basic, z: &Basic) -> PolyResult<Option<Basic>> {
+    let mut singular: bool = false;
+    for node in e.atoms(Some(&|n: &Basic| {
+        matches!(n.head(), Head::Function(Function::Log | Function::Atanh))
+    })) {
+        let there: Basic = subs(&unpolarify(&node.args()[0])?, z, &int(1))?;
+        singular = singular
+            || if node.is_function(Function::Log) {
+                yes(&there, Predicate::zero)
+            } else {
+                there == int(1) || there == int(-1)
+            };
+    }
+    if !singular {
+        return Ok(None);
+    }
+    let distance: Basic = crate::core::symbol::Dummy::new("distance", &[(Predicate::positive, true)]).0;
+    // (a polar number which is a term of a sum: log(1 - exp_polar(2*I*pi/3)*z**(1/3)), kept by unpolarify)
+    let mut rule: std::collections::HashMap<Basic, Basic> = std::collections::HashMap::new();
+    for node in e.atoms(Some(&|n: &Basic| n.is_function(Function::ExpPolar) && !n.has(z))) {
+        let ordinary: Basic = crate::functions::elementary::exponential::exp(&node.args()[0])?;
+        rule.insert(node, ordinary);
+    }
+    let near: Basic = subs(e, z, &crate::core::add::sub(&int(1), &distance)?)?;
+    let ordinary: Basic = crate::core::function::xreplace_evaluated(&near, &rule)?;
+    let value: Option<Basic> = crate::timeout::attempt_within(Some(10.0), || {
+        crate::core::limits::limit(&ordinary, &distance, &int(0), "+")
+    })?;
+    Ok(value.filter(|v| {
+        !v.has(&distance)
+            && is(v, Predicate::finite) != Some(false)
+            && !v
+                .preorder()
+                .iter()
+                .any(|n| matches!(n.head(), Head::Limit | Head::NaN) || crate::core::accumbounds::is_bounds(n))
+    }))
+}
+
 thread_local! {
     static Z0: Basic = dummy("z0");
 }
@@ -1837,6 +1880,12 @@ fn hyperexpand_hyper(
             b = ExprMatrix::new(b.rows, b.cols, entries)?;
         }
         let r: Basic = m2(&closed_form(&c, &b)?, premult)?;
+        let (p, q) = func_.sizes();
+        if p == q + 1 && unpolarify(&z)? == int(1) {
+            if let Some(at_one) = value_at_one(&rewrite_with(&r, rewrite)?, &z0)? {
+                return Ok(at_one);
+            }
+        }
         rewrite_with(&subs(&r, &z0, &z)?, rewrite)
     };
     let d = |f: &Basic| m2(&z0, &diff(f, &z0)?);

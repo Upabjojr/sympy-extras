@@ -620,6 +620,12 @@ fn flattened(special: &Basic, point: &Point) -> PolyResult<Vec<(Basic, Basic, us
             cases.push((e, condition, point.len()));
         }
     }
+    // the cases are sorted by their number of equations, and the order of
+    // the branches of the value at the point must survive it: a branch
+    // counts at least as many as those after it
+    for i in (0..cases.len().saturating_sub(1)).rev() {
+        cases[i].2 = cases[i].2.max(cases[i + 1].2);
+    }
     Ok(cases)
 }
 
@@ -713,7 +719,9 @@ pub fn defined_problem(integrand: &Basic, variables: &[Basic]) -> bool {
 /// negative power in it, `a**(-2) > 0` at `a = 0`; the point of
 /// `Ne(a, 0)`) are candidates as well: the value is left to the fallback
 /// there, and the problem at the point decides.
-pub fn with_special_values(
+///
+/// At most `max_points` points get cases.
+pub fn with_special_values_up_to(
     value: &Basic,
     parameters: &[Basic],
     assumptions: &[Basic],
@@ -725,6 +733,7 @@ pub fn with_special_values(
     degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
     condition_points: bool,
     settled: &[Basic],
+    max_points: usize,
 ) -> R {
     if parameters.is_empty() {
         return Ok(value.clone());
@@ -779,7 +788,7 @@ pub fn with_special_values(
     let mut cases: Vec<(Basic, Basic, usize)> = Vec::new();
     let mut listed: usize = 0;
     for point in &points {
-        if listed >= MAX_POINTS || deadline.up() {
+        if listed >= max_points || deadline.up() {
             break;
         }
         let at: Option<Vec<Basic>> = point_assumptions_within(point, assumptions, &deadline)?;
@@ -851,4 +860,65 @@ pub fn with_special_values(
     let mut pairs: Vec<(Basic, Basic)> = cases.into_iter().map(|(e, c, _)| (e, c)).collect();
     pairs.extend(bs);
     crate::functions::elementary::piecewise::piecewise(&pairs)
+}
+
+/// [`with_special_values_up_to`] with the default number of points
+/// (`_MAX_POINTS`).
+pub fn with_special_values(
+    value: &Basic,
+    parameters: &[Basic],
+    assumptions: &[Basic],
+    compute: Compute,
+    defined: Option<&dyn Fn(&Point) -> bool>,
+    sympy_style: bool,
+    budget: Option<f64>,
+    keep_unevaluated: bool,
+    degenerate: Option<&dyn Fn(&Basic) -> PolyResult<Vec<Basic>>>,
+    condition_points: bool,
+    settled: &[Basic],
+) -> R {
+    with_special_values_up_to(
+        value,
+        parameters,
+        assumptions,
+        compute,
+        defined,
+        sympy_style,
+        budget,
+        keep_unevaluated,
+        degenerate,
+        condition_points,
+        settled,
+        MAX_POINTS,
+    )
+}
+
+/// The isolated values of the `parameters` at which the terms of an
+/// unevaluated sum or product in `value` are undefined, whatever the index:
+/// [`special_points`] does not look into them, and a factor which vanishes
+/// at the point hides the undefined terms (`points_of_inner_sums`).
+pub fn points_of_inner_sums(value: &Basic, parameters: &[Basic], seconds: Option<f64>) -> PolyResult<Vec<Point>> {
+    let deadline: Deadline = Deadline::new(seconds);
+    let mut inner_sums: Vec<Basic> = value.atoms(Some(&|n: &Basic| matches!(n.head(), Head::Sum | Head::Product)));
+    inner_sums.sort_by_cached_key(|s| s.to_string());
+    let mut points: Vec<Point> = Vec::new();
+    for inner in inner_sums {
+        let function: &Basic = &inner.args()[0];
+        // the indices count as parameters here ({z: 1/j} for 1/(j*z - 1))
+        let bound: BTreeSet<Basic> = crate::concrete::expr_with_limits::bound_symbols(&inner)
+            .into_iter()
+            .collect();
+        let mut wanted: Vec<Basic> = parameters.iter().filter(|p| !bound.contains(p)).cloned().collect();
+        wanted.extend(sorted(&bound));
+        let wanted_set: BTreeSet<Basic> = wanted.iter().cloned().collect();
+        for point in points_of(&undefined_parts(function, &wanted_set)?, &wanted, &[], &deadline)? {
+            let with_index: bool = point
+                .iter()
+                .any(|(p, v)| bound.contains(p) || symbols(v).iter().any(|s| bound.contains(s)));
+            if !with_index && !points.contains(&point) && undefined_at(function, &point)? {
+                points.push(point);
+            }
+        }
+    }
+    Ok(points)
 }

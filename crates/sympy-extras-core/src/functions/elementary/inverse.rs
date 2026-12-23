@@ -58,6 +58,9 @@ fn node(f: Function, x: Basic) -> Basic {
 
 fn apply(f: Function, x: &Basic) -> PolyResult<Basic> {
     if evaluate() {
+        if let Some(over) = super::bounds::over_bounds(f, std::slice::from_ref(x))? {
+            return Ok(over);
+        }
         if let Some(value) = eval(f, x)? {
             return Ok(value);
         }

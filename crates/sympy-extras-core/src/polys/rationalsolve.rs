@@ -21,7 +21,7 @@ use crate::core::sorting::ordered;
 use crate::error::{PolyError, PolyResult};
 
 use super::polyroots::roots;
-use super::polytools::degree;
+use super::polytools::{degree, Poly};
 
 /// The solutions in SymPy's order and the excluded points (SymPy's
 /// `Complement(FiniteSet(*solutions), FiniteSet(*excluded))`).
@@ -203,6 +203,10 @@ fn solve_as_poly(f: &Basic, x: &Basic) -> PolyResult<Option<Solutions>> {
         return Ok(None);
     }
     let attempt = || -> PolyResult<Option<(i64, super::polyroots::RootsResult)>> {
+        if Poly::new(f, std::slice::from_ref(x))?.is_zero() {
+            // every number is a solution, not none: the set is not finite
+            return Ok(None);
+        }
         let n: i64 = degree(f, x)?;
         let others: bool = f.free_symbols().iter().any(|s| s != x);
         if others && n > 2 {

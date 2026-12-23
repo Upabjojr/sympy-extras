@@ -123,3 +123,18 @@ def test_derivative_in_the_order(rust: Any) -> None:
         got = outcome(lambda: rc.diff(r, (x, 1)))
         assert got != 'SKIP', (name, args)
         assert got == outcome(lambda: diff(e, x)), (name, args)
+
+
+def test_lower_gamma_at_a_negative_argument(rust: Any) -> None:
+    # mpmath's gammainc(63/5, 0, -1) recursed without end
+    from sympy_extras.core import Integer, Rational
+    from sympy_extras.core.evalf import numeric_value
+    from sympy_extras.functions import lowergamma
+    rc = load("sympy_extras_rs.core")
+    for s, z in [(Rational(63, 5), Integer(-1)), (Rational(1, 2), Integer(-3)), (Rational(7, 3), Rational(-1, 2)),
+                 (Integer(4), Integer(-2))]:
+        found, expected = rc.numeric_value(lowergamma(s, z), 80), numeric_value(lowergamma(s, z), 80)
+        assert found is not None and expected is not None
+        assert close(found, expected, 80), (s, z)
+    # a pole of the function: no value
+    assert rc.numeric_value(lowergamma(Integer(-2), Integer(-1)), 53) is None

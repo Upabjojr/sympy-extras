@@ -737,7 +737,61 @@ fn moving_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) -> 
             exact: true,
         }]));
     }
-    interior_pole_sum(f, k, lower, upper, n)
+    if let Some(poles) = interior_pole_sum(f, k, lower, upper, n)? {
+        return Ok(Some(poles));
+    }
+    split_poles_sum(f, k, lower, upper, n)
+}
+
+/// The partial fractions in `x` of one over the polynomial `dependent`;
+/// `None` when they are not found.
+fn inverse_apart(dependent: &Basic, x: &Basic) -> OptR {
+    crate::timeout::attempt_within(budget(), || {
+        crate::polys::partfrac::apart(&d2(&Basic::one(), dependent)?, Some(x), false)
+    })
+}
+
+/// The sum of `N(k, n)/D(k, n)` whose numerator is no rational function of
+/// `k` and whose denominator is a polynomial in `k` with several factors:
+/// by the partial fractions of `1/D`, each with the numerator `N`, so that
+/// every sum has the poles of one factor.
+/// `Sum(n*cos(k/n)/((k + n)*(k - n/2 + 1/3)), (k, 1, n))` is `n/(3*n/2 - 1/3)` times the difference of the
+/// sums with `1/(k - n/2 + 1/3)` (a pole inside the range) and with `1/(k +
+/// n)` (a Riemann sum) (`_split_poles_sum`).
+fn split_poles_sum(
+    f: &Basic,
+    k: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    n: &Basic,
+) -> PolyResult<Option<Vec<MovingSum>>> {
+    use crate::core::expr::{as_independent, PolynomialKind};
+    if !f.has(k) || is_of_kind(f, k, PolynomialKind::Rational) {
+        return Ok(None);
+    }
+    let (numerator, denominator) = exponentials_above(crate::core::expr::as_numer_denom(f)?)?;
+    let (free, dependent) = as_independent(&denominator, k, false)?;
+    if !dependent.has(k) || !is_of_kind(&dependent, k, PolynomialKind::Polynomial) {
+        return Ok(None);
+    }
+    let Some(parts) = inverse_apart(&dependent, k)?.filter(|p| p.is_add() && p.args().iter().all(|t| t.has(k))) else {
+        return Ok(None);
+    };
+    let mut found: Vec<MovingSum> = Vec::new();
+    for term in parts.args() {
+        let (outside, inside) = as_independent(term, k, false)?;
+        let Some(pieces) = moving_sum(&m2(&numerator, &inside)?, k, lower, upper, n)? else {
+            return Ok(None);
+        };
+        for piece in pieces {
+            found.push(MovingSum {
+                factor: d2(&m2(&piece.factor, &outside)?, &free)?,
+                value: piece.value,
+                exact: piece.exact,
+            });
+        }
+    }
+    Ok(Some(found))
 }
 
 /// A term `coefficient/(k - root)**order` of the partial fractions in `k`
@@ -1010,33 +1064,35 @@ fn polygamma_sum(f: &Basic, k: &Basic, lower: &Basic, upper: &Basic, n: &Basic) 
     Ok(Some(crate::core::add::add(&terms)?))
 }
 
-/// A summand `numerator/(k - root)` whose numerator is no rational function
-/// of `k`: `root = slope*n + shift` (`_SimplePole`).
+/// A summand `numerator/(k - root)**order` whose numerator is no rational
+/// function of `k`: `root = slope*n + shift` (`_SimplePole`).
 struct SimplePole {
     numerator: Basic,
     slope: Basic,
     shift: Basic,
+    order: i64,
 }
 
-/// The summand as `N(k, n)/(k - root)` when its denominator has one factor
+/// The summand as `N(k, n)/(k - root)**m` when its denominator has one factor
 /// with `k`, linear, with a root `slope*n + shift`, and it is no rational
 /// function of `k` (those have their partial fractions) (`_simple_pole`).
 fn simple_pole(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<SimplePole>> {
     if !f.has(k) || is_of_kind(f, k, crate::core::expr::PolynomialKind::Rational) {
         return Ok(None);
     }
-    let (numerator, denominator) = crate::core::expr::as_numer_denom(f)?;
+    let (numerator, denominator) = exponentials_above(crate::core::expr::as_numer_denom(f)?)?;
     let (free, dependent) = crate::core::expr::as_independent(&denominator, k, false)?;
     if !dependent.has(k) {
         return Ok(None);
     }
-    let Some(root) = linear_root(&d2(&Basic::one(), &dependent)?, k, n)?.filter(|root| root.order == 1) else {
+    let Some(root) = linear_root(&d2(&Basic::one(), &dependent)?, k, n)? else {
         return Ok(None);
     };
     Ok(Some(SimplePole {
         numerator: d2(&m2(&numerator, &root.coefficient)?, &free)?,
         slope: root.slope,
         shift: root.shift,
+        order: root.order,
     }))
 }
 
@@ -1054,8 +1110,12 @@ fn simple_pole(f: &Basic, k: &Basic, n: &Basic) -> PolyResult<Option<SimplePole>
 /// its removable singularity); the second is `N(r)` times the sum of
 /// [`polygamma_sum`], the principal value and the term of the position of
 /// the points with respect to the pole. `Sum(cos(k/n)/(k - n + 1/3), (k, 1,
-/// 2*n))` tends to `cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)`
-/// (`_interior_pole_sum`).
+/// 2*n))` tends to `cos(1)*pi/sqrt(3) - 2*sin(1)*Si(1)`.
+///
+/// With a root outside `[a, b]` the sum tends to the integral of `g(x)/(x -
+/// slope)`, `r/n` tending to `slope`. With `(k - r)**m`, `m >= 2`, and `r`
+/// inside, the first part is `O(log(n)/n)` and the sum tends to `g(slope)`
+/// times the one of `1/(k - r)**m` (`_interior_pole_sum`).
 fn interior_pole_sum(
     f: &Basic,
     k: &Basic,
@@ -1074,8 +1134,12 @@ fn interior_pole_sum(
         return Ok(None);
     }
     let slope: &Basic = &pole.slope;
-    if is(&s2(slope, &a)?, Predicate::positive) != Some(true) || is(&s2(&b, slope)?, Predicate::positive) != Some(true)
-    {
+    let positive = |u: &Basic, v: &Basic| -> PolyResult<bool> { Ok(is(&s2(u, v)?, Predicate::positive) == Some(true)) };
+    let outside: bool = positive(&a, slope)? || positive(slope, &b)?;
+    if outside && pole.order != 1 {
+        return Ok(None);
+    }
+    if !outside && !(positive(slope, &a)? && positive(&b, slope)?) {
         return Ok(None);
     }
     // the points k/n lie in [a, b], or in a neighbourhood of it
@@ -1100,6 +1164,23 @@ fn interior_pole_sum(
             return Ok(None);
         }
     }
+    if outside {
+        let whole: Option<Basic> = riemann_value(&RiemannData {
+            factor: Basic::one(),
+            g: d2(&g, &s2(&x, slope)?)?,
+            x,
+            a,
+            b,
+            proper: true,
+        })?;
+        return Ok(whole.map(|value| {
+            vec![MovingSum {
+                factor,
+                value,
+                exact: false,
+            }]
+        }));
+    }
     let root: Basic = a2(&m2(slope, n)?, &pole.shift)?;
     let (low, high) = (real_linear(lower, n)?, real_linear(upper, n)?);
     let (Some(ratio), Some(low), Some(high)) = (slope.as_rational(), low, high) else {
@@ -1113,11 +1194,18 @@ fn interior_pole_sum(
         return Ok(None);
     }
     let at_the_pole: Basic = subs(&pole.numerator, k, &root)?;
-    let simple: Basic = d2(&Basic::one(), &s2(k, &root)?)?;
+    let simple: Basic = d2(&Basic::one(), &pw(&s2(k, &root)?, &Basic::int(pole.order))?)?;
+    let is_finite = |value: &Basic| is_real_number(value) && is(value, Predicate::finite) == Some(true);
     let of_the_pole: MovingSum = if classes == 1 {
-        let Some(principal) = polygamma_sum(&simple, k, lower, upper, n)? else {
+        let Some(mut principal) = polygamma_sum(&simple, k, lower, upper, n)? else {
             return Ok(None);
         };
+        if pole.order > 1 {
+            let Some(settled) = limit_inf(&principal, n)?.filter(is_finite) else {
+                return Ok(None);
+            };
+            principal = settled;
+        }
         MovingSum {
             factor: at_the_pole,
             value: principal,
@@ -1143,9 +1231,7 @@ fn interior_pole_sum(
                 None => None,
             };
             match of_class {
-                Some(value) if is_real_number(&value) && is(&value, Predicate::finite) == Some(true) => {
-                    limits.push(value)
-                }
+                Some(value) if is_finite(&value) => limits.push(value),
                 _ => return Ok(None),
             }
         }
@@ -1158,6 +1244,14 @@ fn interior_pole_sum(
             exact: false,
         }
     };
+    if pole.order > 1 {
+        // (the rest is o(factor): the numerator at the slope, not at the root, which may be smaller)
+        return Ok(Some(vec![MovingSum {
+            factor,
+            value: m2(&subs(&g, &x, slope)?, &of_the_pole.value)?,
+            exact: false,
+        }]));
+    }
     let difference: Basic = d2(&s2(&subs(&g, &x, &a2(&x, slope)?)?, &subs(&g, &x, slope)?)?, &x)?;
     let difference: Basic = collected_by_constants(&angle_sums_expanded(&difference, &x)?, &x)?;
     let side = |from: Basic, to: Basic| {
@@ -1871,6 +1965,9 @@ fn riemann_value(data: &RiemannData) -> OptR {
     if a == b {
         return Ok(Some(Basic::zero()));
     }
+    if let Some(by_poles) = integral_by_poles(g, x, a, b)? {
+        return Ok(Some(by_poles));
+    }
     // from the other end too: the integral of sin(pi*x)/(1 - x) over (0, 1), whose removable singularity is
     // at the upper end, is not found (in 5 s), that of sin(pi*x)/x is; the end where g is defined first
     let reflected: Basic = subs(g, x, &s2(&a2(a, b)?, x)?)?;
@@ -1947,6 +2044,85 @@ fn riemann_value(data: &RiemannData) -> OptR {
     Ok(Some(value))
 }
 
+/// The integral over `[a, b]` of `N(x)/D(x)`, `N` no rational function and
+/// `D` a polynomial whose roots are real numbers outside `[a, b]`: by the
+/// partial fractions of `1/D`, each term `N(x)/(x - p)**m` in the distance
+/// from its pole, `cos(x)/(x + 1)` over `[0, 1]` as `(cos(1)*cos(u) +
+/// sin(1)*sin(u))/u` over `[1, 2]` (the integrator found it in this form
+/// only, after 100 s in the other one). `None` when the form is not this one
+/// (`_integral_by_poles`).
+fn integral_by_poles(g: &Basic, x: &Basic, a: &Basic, b: &Basic) -> OptR {
+    use crate::core::expr::PolynomialKind;
+    if g.free_symbols() != std::iter::once(x.clone()).collect() || is_of_kind(g, x, PolynomialKind::Rational) {
+        return Ok(None);
+    }
+    let (numerator, denominator) = exponentials_above(crate::core::expr::as_numer_denom(g)?)?;
+    let (free, dependent) = crate::core::expr::as_independent(&denominator, x, false)?;
+    if !dependent.has(x) || !is_of_kind(&dependent, x, PolynomialKind::Polynomial) {
+        return Ok(None);
+    }
+    let Some(parts) = inverse_apart(&dependent, x)? else {
+        return Ok(None);
+    };
+    let index: Basic = crate::core::symbol::Dummy::new("n", &[]).0;
+    let positive = |u: &Basic, v: &Basic| -> PolyResult<bool> { Ok(is(&s2(u, v)?, Predicate::positive) == Some(true)) };
+    let mut roots: Vec<(LinearRoot, bool)> = Vec::new();
+    for term in crate::core::expr::terms_of(&parts) {
+        // (of the form slope*n + shift with the slope 0)
+        let Some(root) = linear_root(&term, x, &index)? else {
+            return Ok(None);
+        };
+        let below: bool = positive(a, &root.shift)?;
+        if !below && !positive(&root.shift, b)? {
+            return Ok(None);
+        }
+        roots.push((root, below));
+    }
+    if roots
+        .iter()
+        .all(|(root, _)| is(&root.shift, Predicate::zero) == Some(true))
+    {
+        return Ok(None);
+    }
+    let mut total: Vec<Basic> = Vec::new();
+    for (root, below) in &roots {
+        let side: Basic = Basic::int(if *below { 1 } else { -1 });
+        let order: Basic = Basic::int(root.order);
+        let there: Basic = subs(&numerator, x, &a2(&root.shift, &m2(&side, x)?)?)?;
+        let moved: Basic = d2(
+            &crate::core::mul::mul(&[there, root.coefficient.clone(), pw(&side, &order)?])?,
+            &m2(&free, &pw(x, &order)?)?,
+        )?;
+        let (low, high) = if *below {
+            (s2(a, &root.shift)?, s2(b, &root.shift)?)
+        } else {
+            (s2(&root.shift, b)?, s2(&root.shift, a)?)
+        };
+        let integrand: Basic = collected_by_constants(&angle_sums_expanded(&moved, x)?, x)?;
+        let value: Option<Basic> = crate::timeout::attempt_within(budget(), || {
+            crate::integrals::definite::definite_integral(
+                &integrand,
+                x,
+                &low,
+                &high,
+                &[],
+                &crate::integrals::definite::Options::default(),
+            )
+        })?;
+        match value {
+            Some(v)
+                if !crate::integrals::definite::is_unevaluated(&v)
+                    && !v.has(x)
+                    && is(&v, Predicate::finite) == Some(true) =>
+            {
+                total.push(v)
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(crate::core::add::add(&total)?))
+}
+
 /// `e` with `sin(c + u)` and `cos(c + u)`, `c` free of `x` and `u` not,
 /// written by the addition formulas (`_angle_sums_expanded`).
 pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
@@ -1982,6 +2158,20 @@ pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
     crate::core::function::xreplace_evaluated(e, &rules)
 }
 
+/// A quotient `(numerator, denominator)` with the exponential factors of its
+/// denominator above: `(exp(-x) - 1)/x` has an integral which is found, `(1 -
+/// exp(x))/(x*exp(x))` was not integrated (`_exponentials_above`).
+fn exponentials_above(quotient: (Basic, Basic)) -> PolyResult<(Basic, Basic)> {
+    let (mut numerator, mut denominator) = quotient;
+    for factor in crate::core::expr::factors_of(&denominator) {
+        if factor.is_function(Function::Exp) {
+            numerator = d2(&numerator, &factor)?;
+            denominator = d2(&denominator, &factor)?;
+        }
+    }
+    Ok((numerator, denominator))
+}
+
 /// `e` as `sum(c*N_c)/D` with `N/D` its numerator and denominator and the
 /// terms of `N` collected by their constant factors `c` which are not
 /// rational numbers: `(cos(1)*(cos(x) - 1) + sin(1)*(sin(x) - x))/x**2`,
@@ -1989,8 +2179,8 @@ pub fn angle_sums_expanded(e: &Basic, x: &Basic) -> R {
 /// `sin(1)*sin(x)/x**2`, `-sin(1)/x` and `-cos(1)/x**2` have none)
 /// (`_collected_by_constants`).
 pub fn collected_by_constants(e: &Basic, x: &Basic) -> R {
-    let (numerator, denominator) =
-        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(e, false, true)?)?;
+    let quotient: Basic = crate::polys::rationaltools::together(e, false, true)?;
+    let (numerator, denominator) = exponentials_above(crate::simplify::radsimp::fraction(&quotient)?)?;
     let denominator: Basic = crate::core::function::expand_method(&denominator)?;
     // (the groups in the order of their first term, as Python's dict)
     let mut groups: Vec<(Basic, Basic)> = Vec::new();

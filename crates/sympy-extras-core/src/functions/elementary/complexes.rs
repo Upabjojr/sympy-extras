@@ -59,6 +59,9 @@ fn equals_int(e: &Basic, n: i64) -> bool {
 /// nothing evaluates.
 fn apply(f: Function, x: &Basic, rule: fn(&Basic) -> PolyResult<Option<Basic>>) -> PolyResult<Basic> {
     if evaluate() {
+        if let Some(over) = super::bounds::over_bounds(f, std::slice::from_ref(x))? {
+            return Ok(over);
+        }
         if let Some(value) = rule(x)? {
             return Ok(value);
         }
@@ -143,7 +146,7 @@ fn function_conjugate(e: &Basic, f: Function) -> PolyResult<Option<Basic>> {
         | Function::Erf2
         | Function::Erf2inv) => crate::functions::special::error_functions::error_conjugate(g, e),
         g @ (Function::Beta | Function::BetaInc | Function::BetaIncRegularized) => {
-            Ok(Some(crate::functions::special::beta_functions::beta_conjugate(g, e)?))
+            crate::functions::special::beta_functions::beta_conjugate(g, e)
         }
         g @ (Function::Gamma | Function::LogGamma) => crate::functions::special::gamma_functions::gamma_conjugate(g, e),
         Function::Ynm => crate::functions::special::spherical_harmonics::spherical_conjugate(e),

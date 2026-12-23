@@ -194,3 +194,31 @@ def test_float_values_are_exact_binary_numbers() -> None:
     # values which were right are unchanged
     assert reliable_value(sin(x) + x**2, 15, {x: Float(0.5)}) == reliable_value(sin(x) + x**2, 15, {x: Rational(1, 2)})
     assert reliable_value(log(x - 1), 15, {x: Float(1.0)}) is None
+
+
+def test_cardano_roots_of_a_real_cubic_are_real() -> None:
+    # the bug: the roots of x**3 + 4*x**2 - 4 by Cardano's formula (three real roots, so complex cube roots)
+    # have imaginary parts which are hidden zeros that no minimal polynomial of the part proved: gamma of two
+    # of them had no reliable value (and the gamma quotients of products with such roots none); the minimal
+    # polynomial of the root has one root only in a small square about its value, symmetric about the real
+    # axis, so the root is real. Checked against the real roots by mpmath's polyroots
+    import mpmath
+    from sympy_extras.polys.polyroots import roots
+    found = roots(x**3 + 4*x**2 - 4, x, multiple=True)
+    assert isinstance(found, list) and len(found) == 3
+    with mpmath.workdps(30):
+        exact = sorted(float(mpmath.re(r)) for r in mpmath.polyroots([1, 4, 0, -4], extraprec=100))
+        values = sorted(_value(r).real for r in found)
+        assert all(abs(u - v) < 1e-12 for u, v in zip(values, exact))
+        for r in found:
+            # gamma(-r), r = -1.19 and 0.90, was refused
+            want = complex(mpmath.gamma(-mpmath.mpf(_value(r).real)))
+            assert abs(_value(gamma(-r)) - want) < 1e-9 * abs(want)
+    # a root which is rational is written as that rational: the roots of x**3 + 4*x**2 + (a - 1)*x - 4 at
+    # a = 0 are -4, -1 and 1, written with Cardano's cube roots; 1/gamma(-1) is 0 (the root 1 gave a value
+    # near the pole of gamma)
+    a = Symbol('a')
+    generic = roots(x**3 + 4*x**2 + (a - 1)*x - 4, x, multiple=True)
+    assert isinstance(generic, list) and len(generic) == 3
+    values = sorted(_value(1/gamma(-r.subs(a, Integer(0)))).real for r in generic)
+    assert all(abs(u - v) < 1e-15 for u, v in zip(values, [0.0, 1/6, 1.0]))

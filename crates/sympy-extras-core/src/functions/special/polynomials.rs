@@ -476,6 +476,24 @@ pub fn orthogonal_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<B
     Ok(crate::core::function::subs_fdiff(e, argindex))
 }
 
+/// Whether the function of the degree `n` has conjugate values at conjugate
+/// arguments: a polynomial, or `x` off `(-oo, -1)` and `n` real (not
+/// SymPy's, which took `legendre(1/2, -3/2) = -0.25 + 1.17*I` for its own
+/// conjugate; the degree was not conjugated) (`_off_cut`).
+fn off_cut(n: &Basic, x: &Basic) -> PolyResult<bool> {
+    if is(n, Predicate::integer) == Some(true) {
+        return Ok(true);
+    }
+    if is(n, Predicate::extended_real) != Some(true) {
+        return Ok(false);
+    }
+    if is(x, Predicate::extended_real) == Some(false) {
+        return Ok(true);
+    }
+    let above: Basic = crate::core::add::add(&[x.clone(), Basic::one()])?;
+    Ok(is(&above, Predicate::extended_nonnegative) == Some(true))
+}
+
 /// The conjugate (`_eval_conjugate`): `f(n, conjugate(x))`, the
 /// parameters after `n` conjugated too (`assoc_laguerre(n,
 /// conjugate(alpha), conjugate(x))`, `jacobi(n, conjugate(a),
@@ -483,6 +501,11 @@ pub fn orthogonal_fdiff(f: Function, e: &Basic, argindex: usize) -> PolyResult<B
 pub fn orthogonal_conjugate(f: Function, e: &Basic) -> PolyResult<Option<Basic>> {
     use crate::functions::elementary::complexes::conjugate;
     let args: &[Basic] = e.args();
+    if !matches!(f, Function::AssocLaguerre | Function::AssocLegendre)
+        && !off_cut(&args[0], args.last().expect("an argument"))?
+    {
+        return Ok(None);
+    }
     let mut new: Vec<Basic> = vec![args[0].clone()];
     for a in &args[1..] {
         new.push(conjugate(a)?);

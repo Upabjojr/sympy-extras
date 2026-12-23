@@ -124,6 +124,39 @@ def test_gamma_quotients_agree(j: int) -> None:
     assert value is not None and abs(float(value[0]) - float(py.real)) < 1e-14
 
 
+def _irrational_shifts() -> list[Expr]:
+    """The Python work of 0ab71ae1: real shifts, and leading terms of
+    different coefficients which cancel."""
+    from sympy_extras.core import Rational
+    from sympy_extras.functions import gamma, sqrt
+    i = Symbol('i', integer=True, positive=True)
+    half, third, root = Rational(1, 2), Rational(1, 3), sqrt(2)
+    return [
+        gamma(i + root)*gamma(i + third)/(gamma(i + root + 2)*gamma(i + 1)),
+        root*gamma(i + half)**2/gamma(i + 1)**2 - (root - 1)/i - 1/i,
+        gamma(i + root)/(gamma(i + root - 1)*(i + 1)**3) - 1/i**2 + 3*root/i**3,
+        gamma(i + root)/gamma(i + root + Rational(5, 2)),
+        # divergent
+        gamma(i + root)/gamma(i + root + 1), root*gamma(i + half)**2/gamma(i + 1)**2 - (root - 1)/i - 2/i,
+    ]
+
+
+@pytest.mark.parametrize('j', range(6))
+@pytest.mark.parametrize('prec', [53, 120])
+def test_gamma_quotients_with_irrational_shifts(j: int, prec: int) -> None:
+    # the bug: no value as soon as a shift was not rational
+    from sympy_extras.concrete._evalf import gamma_quotient_sum
+    from sympy_extras.core import Integer
+    i = Symbol('i', integer=True, positive=True)
+    f = _irrational_shifts()[j]
+    py = gamma_quotient_sum(f, i, 1, prec)
+    rs = rc.logic_call('limit_seq', [Symbol('gamma_quotient_sum'), f, i, Integer(1), Integer(prec)])
+    assert (py is None) == (str(rs) == 'NONE') == (j >= 4)
+    if py is not None:
+        with mpmath.workprec(prec + 20):
+            assert abs(mpmath.mpf(rs.p)/rs.q - py.real) <= mpmath.mpf(2)**(4 - prec)*(1 + abs(py.real))
+
+
 def test_euler_maclaurin_within_the_time_limit() -> None:
     # the hang: the derivatives of the gamma functions grow at every order
     import time

@@ -324,8 +324,9 @@ def test_definite_integral_with_the_quadrature(case: int) -> None:
 
 
 #: 1/((t**2 - a*t + 1)*sqrt(t**2 + b)): the value on the wall a**2 + 2*b - 2 = 0 is simplified as far as the time
-#: goes, which is not the same on the two sides; the quadrature above checks it
-AS_FAR_AS_THE_TIME_GOES: frozenset[int] = frozenset({10})
+#: goes, which is not the same on the two sides, and so is the order of the cases on the walls of
+#: t*sqrt((a + t)*(t + 1))/(b + t), whose values are the same; the quadrature above checks both
+AS_FAR_AS_THE_TIME_GOES: frozenset[int] = frozenset({8, 10})
 
 
 @pytest.mark.parametrize('case', [case for case in range(len(DEFINITE)) if case not in AS_FAR_AS_THE_TIME_GOES])

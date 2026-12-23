@@ -179,3 +179,29 @@ def test_logarithmic_singularities_and_condition_points(i: int, condition_points
     rs_points = outcome(lambda: rc.logic_call('special_values', [Symbol('points'), value, Tuple(*parameters), Tuple()]))
     assert rs != 'SKIP' and rs_points != 'SKIP'
     assert (py, points) == (rs, rs_points), value
+
+
+def test_the_order_of_the_branches_at_a_point_survives_the_sort() -> None:
+    # a branch of the value at the point whose condition is no point went after the next one
+    # (Eq(a, 0) & Eq(b, 0), two equations), which then took its values
+    at_point = Piecewise((1 + x, Eq(b, 0) & (Eq(x, 0) | Eq(x, 1))), (2 + x, Eq(b, 0)), (3 + x, true))
+    found = rc.logic_call('special_values', [Symbol('with'), 1/a, Tuple(a, b), Tuple(), at_point, false, true])
+    assert str(found) == outcome(lambda: with_special_values(1/a, [a, b], None, lambda point, at: at_point))
+    for values, expected in [((0, 0, 0), 1), ((0, 0, 2), 4), ((0, 1, 0), 3)]:
+        assert found.subs(dict(zip((a, b, x), map(Integer, values)))) == expected
+
+
+def test_the_number_of_points_is_a_parameter() -> None:
+    value = 1/((a - 1)*(a - 2)*(a - 3)*(a - 4)*(a - 5))
+    for count, length in [(4, 5), (5, 6)]:
+        found = rc.logic_call('special_values', [Symbol('up_to'), value, Tuple(a), a, Integer(count)])
+        assert len(found.args) == length
+
+
+def test_points_of_inner_sums() -> None:
+    from sympy_extras.concrete.expr_with_limits import Sum
+    from sympy_extras._special_values import points_of_inner_sums
+    j, n, z = Symbol('j'), Symbol('n'), Symbol('z')
+    for value in [z**n*Sum(z**(-j)/(z - 1), (j, 1, n)), Sum(z**j/(z + j), (j, 1, n)), 1/z]:
+        found = rc.logic_call('special_values', [Symbol('inner_sums'), value, Tuple(z)])
+        assert str(found) == str(Tuple(*[point_tuple(p) for p in points_of_inner_sums(value, [z])]))

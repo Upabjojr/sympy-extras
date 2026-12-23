@@ -70,8 +70,8 @@ fn ns(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
 fn ns0(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> R {
     ns(e, x, n, logx, &int(0))
 }
-fn generic(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
-    crate::core::series::generic_function_nseries_pub(f, x, n, logx)
+fn generic(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    crate::core::series::generic_function_nseries_pub(f, x, n, logx, cdir)
 }
 fn limit0(e: &Basic, x: &Basic) -> R {
     crate::core::limits::limit(e, x, &int(0), "+")
@@ -156,9 +156,19 @@ fn leadterm_or_none(z: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> 
     }
 }
 
-fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
+fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     if f.args().len() != 1 {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
+    }
+    let at: Basic = limit0(&arg(f, 0), x)?;
+    if !yes(&at, Predicate::zero) {
+        // not SymPy's, which takes the series in powers of the argument here too: LambertW(x + 1) had the
+        // constant term 97/24, and LambertW(x - exp(-1)) + 1 the limit 1 at 0
+        let branch_point: Basic = a2(&at, &crate::functions::elementary::exponential::exp(&int(-1))?)?;
+        if yes(&branch_point, Predicate::zero) {
+            return lambertw_at_branch_point(&arg(f, 0), x, n, logx, cdir);
+        }
+        return generic(f, x, n, logx, cdir);
     }
     let a: Basic = crate::core::series::nseries(&arg(f, 0), x, n, logx, &int(0))?;
     let lt: Basic = crate::core::series::as_leading_term(&a, std::slice::from_ref(x), logx, &int(0))?;
@@ -178,6 +188,53 @@ fn lambertw(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
         s = crate::core::function::expand_multinomial(&add_all(&terms)?, true)?;
     }
     Ok(Some(a2(&s, &order_xn(x, n)?)?))
+}
+
+/// `gamma(a + 1)` at a pole (SymPy raises a `PoleError`) (`_factorial`).
+fn factorial_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let at: Basic = limit0(&arg(f, 0), x)?;
+    if yes(&at, Predicate::integer) && yes(&at, Predicate::negative) {
+        return Ok(Some(ns(&gamma(&a2(&arg(f, 0), &int(1))?)?, x, n, logx, cdir)?));
+    }
+    generic(f, x, n, logx, cdir)
+}
+
+/// The series of `LambertW(a)` where `a` tends to `-exp(-1)`:
+/// `Sum(mu_k*p**k)`, `p = sqrt(2*(E*a + 1))` (Corless, Gonnet, Hare,
+/// Jeffrey and Knuth, On the Lambert W function, 1996, eq. 4.22-4.24)
+/// (`_lambertw_at_branch_point`).
+fn lambertw_at_branch_point(a: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    use crate::numbers::{rat, Rat};
+    let inside: Basic = m2(&int(2), &a2(&m2(&Basic::atom(Head::Exp1), a)?, &int(1))?)?;
+    let inner: Basic = crate::core::function::expand_method(&inside)?;
+    let (_, order_of) = crate::core::series::leadterm(&inner, x, logx, &int(0))?;
+    let Some(order_of) = order_of.as_rational().filter(|r| **r > Rat::ZERO).cloned() else {
+        return Ok(None);
+    };
+    let mut top: usize = 1;
+    while rat(top as i64, 2) * &order_of < rat(n, 1) {
+        top += 1;
+    }
+    let p: Basic = remove_o(&ns(&pw(&inner, &Basic::half())?, x, n + 1, logx, cdir)?)?;
+    let mut mu: Vec<Rat> = vec![rat(-1, 1), rat(1, 1)];
+    let mut alpha: Vec<Rat> = vec![rat(2, 1), rat(-1, 1)];
+    for k in 2..=top {
+        let mut sum: Rat = Rat::ZERO;
+        for j in 2..k {
+            sum += &mu[j] * &mu[k + 1 - j];
+        }
+        let kk: i64 = k as i64;
+        let first: Rat = rat(kk - 1, kk + 1) * (&mu[k - 2] * rat(1, 2) + &alpha[k - 2] * rat(1, 4));
+        let next: Rat = first - &sum * rat(1, 2) - &mu[k - 1] * rat(1, kk + 1);
+        alpha.push(sum);
+        mu.push(next);
+    }
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, c) in mu.iter().enumerate().take(top + 1) {
+        terms.push(m2(&Basic::from_rational(c.clone()), &pw(&p, &int(k as i64))?)?);
+    }
+    let whole: Basic = crate::core::function::expand_multinomial(&add_all(&terms)?, true)?;
+    Ok(Some(a2(&whole, &order_xn(x, n)?)?))
 }
 
 fn abs_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
@@ -233,11 +290,8 @@ fn sign_rule(f: &Basic, x: &Basic, cdir: &Basic) -> OptR {
     if x0 != int(0) {
         return Ok(Some(crate::core::function::rebuild_evaluated(f, vec![x0])?));
     }
-    let d: Basic = if *cdir != int(0) {
-        crate::core::series::dir(&arg0, x, cdir)?
-    } else {
-        cdir.clone()
-    };
+    // (SymPy's sign is 1 without a direction, for sign(-x) too)
+    let d: Basic = crate::core::series::dir(&arg0, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
     Ok(Some(int(if re_negative(&d)? { -1 } else { 1 })))
 }
 
@@ -248,36 +302,80 @@ fn arg_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
     Ok(Some(crate::core::series::eval_as_leading_term(f, x, logx, cdir)?))
 }
 
-fn gamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
+fn gamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let a: Basic = arg(f, 0);
     let x0: Basic = limit0(&a, x)?;
     if !(is_integer_node(&x0) && int_of(&x0)? <= 0) {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     let t: Basic = s2(&a, &x0)?;
     let rf: Basic = crate::functions::combinatorial::factorials::rf(&a, &a2(&neg(&x0)?, &int(1))?)?;
     Ok(Some(ns0(&d2(&gamma(&a2(&t, &int(1))?)?, &rf)?, x, n, logx)?))
 }
 
-fn loggamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
-    if yes(&limit0(&arg(f, 0), x)?, Predicate::zero) {
-        return Ok(Some(ns0(&log(&gamma(&arg(f, 0))?)?, x, n, logx)?));
+/// The number of the pole `x0` of the gamma function, `0, 1, ...` for `0,
+/// -1, ...`, `None` for another point.
+fn pole_index(x0: &Basic) -> PolyResult<Option<i64>> {
+    Ok(if is_integer_node(x0) && int_of(x0)? <= 0 {
+        Some(-int_of(x0)?)
+    } else {
+        None
+    })
+}
+
+fn loggamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let z: Basic = arg(f, 0);
+    if let Some(m) = pole_index(&limit0(&z, x)?)? {
+        // not SymPy's, which takes log(gamma(z)) at 0 and nothing at the other poles: loggamma(z) is
+        // loggamma(z + m + 1) - log(z) - ... - log(z + m) with the principal logarithms, and log(gamma(z)) is
+        // another branch for a negative z (the limit of loggamma(-x) - loggamma(x) at 0 was I*pi, it is -I*pi)
+        let mut logarithms: Vec<Basic> = Vec::new();
+        for j in 0..=m {
+            logarithms.push(log(&a2(&z, &int(j))?)?);
+        }
+        let regular: Basic = crate::functions::special::gamma_functions::loggamma(&a2(&z, &int(m + 1))?)?;
+        return Ok(Some(ns(&s2(&regular, &add_all(&logarithms)?)?, x, n, logx, cdir)?));
     }
-    generic(f, x, n, logx)
+    generic(f, x, n, logx, cdir)
+}
+
+/// `polygamma(k, z)` at a pole `-m` as `polygamma(k, z + m + 1) -
+/// (-1)**k*k!*sum(1/(z + j)**(k + 1), (j, 0, m))` (the recurrence of the
+/// polygamma functions, DLMF 5.5.2 and its derivatives, 5.15.5)
+/// (`_polygamma`).
+fn polygamma_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
+    let (k, z) = (arg(f, 0), arg(f, 1));
+    let x0: Basic = limit0(&z, x)?;
+    if !(is_integer_node(&k) && int_of(&k)? >= 0) {
+        return Ok(None);
+    }
+    let Some(m) = pole_index(&x0)? else {
+        return Ok(None);
+    };
+    let exponent: Basic = s2(&neg(&k)?, &int(1))?;
+    let mut poles: Vec<Basic> = Vec::new();
+    for j in 0..=m {
+        poles.push(pw(&a2(&z, &int(j))?, &exponent)?);
+    }
+    let regular: Basic = crate::functions::special::gamma_functions::polygamma(&k, &a2(&z, &int(m + 1))?)?;
+    let singular: Basic = crate::core::mul::mul(&[pw(&int(-1), &k)?, factorial(&k)?, add_all(&poles)?])?;
+    Ok(Some(ns(&s2(&regular, &singular)?, x, n, logx, cdir)?))
 }
 
 fn integral(f: Function, z: &Basic) -> R {
     apply(f, std::slice::from_ref(z))
 }
 
-fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
+fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let (nu, z) = (arg(f, 0), arg(f, 1));
     if is(&limit0(&z, x)?, Predicate::infinite) == Some(true) {
         // not SymPy's: at an argument going to an infinity the expansion
         // of the class; the rewriting below ends in Chi, which has none
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
-    if !nu.has(x) {
+    if !nu.has(x) && yes(&limit0(&z, x)?, Predicate::zero) {
+        // (at the branch point only, not SymPy's: next to the cut the rewriting is another branch, the limit of
+        // expint(2, -2 + I*x) at 0 was -2.52 + 6.28*I, the function tends to -2.52 - 6.28*I)
         if nu == int(1) {
             return Ok(Some(ns0(
                 &s2(&integral(Function::Shi, &z)?, &integral(Function::Chi, &z)?)?,
@@ -307,7 +405,7 @@ fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
             return Ok(Some(ns0(&a2(&first, &second)?, x, n, logx)?));
         }
     }
-    generic(f, x, n, logx)
+    generic(f, x, n, logx, cdir)
 }
 
 fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
@@ -352,12 +450,12 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
         };
         return Ok(Some(ns0(&g, x, n, logx)?));
     }
-    generic(f, x, n, logx)
+    generic(f, x, n, logx, cdir)
 }
 
-fn trig_integral(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, trig: Function) -> OptR {
+fn trig_integral(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, trig: Function) -> OptR {
     if subs0(&arg(f, 0), x)? != int(0) {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     let mut baseseries: Basic = ns0(&apply(trig, std::slice::from_ref(x))?, x, n, logx)?;
     let at_zero: bool = apply(trig, &[int(0)])? != int(0);
@@ -393,7 +491,7 @@ fn li_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
     if yes(&z0, Predicate::zero) || crate::core::expr::is(&z0, Predicate::finite) != Some(true) {
         return Ok(Some(f.clone()));
     }
-    generic(f, x, n, logx)
+    generic(f, x, n, logx, cdir)
 }
 
 fn offset_li_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> OptR {
@@ -424,9 +522,9 @@ fn singularity_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
     Ok(Some(int(0)))
 }
 
-fn elliptic_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, first: Basic) -> OptR {
+fn elliptic_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, first: Basic) -> OptR {
     if f.args().len() != 1 {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     let m: Basic = arg(f, 0);
     let hyp: Basic = crate::functions::special::hyper::hyper(&[first, Basic::half()], &[int(1)], &m)?;
@@ -479,7 +577,7 @@ fn frac_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -
     }
     let res: Basic = ns(&s2(&a, &arg0)?, x, n, logx, cdir)?;
     if yes(&r, Predicate::zero) {
-        let ndir: Basic = crate::core::series::dir(&a, x, cdir)?;
+        let ndir: Basic = crate::core::series::dir(&a, x, &if *cdir != int(0) { cdir.clone() } else { int(1) })?;
         return Ok(Some(a2(
             &res,
             &int(if yes(&ndir, Predicate::negative) { 1 } else { 0 }),
@@ -514,7 +612,7 @@ fn polylog_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic
             return Ok(Some(a2(&add_all(&terms)?, &o)?));
         }
     }
-    generic(f, x, n, logx)
+    generic(f, x, n, logx, cdir)
 }
 
 fn bessel_head(f: &Basic, x: &Basic, n: i64) -> PolyResult<Option<(Basic, Basic, Basic, i64)>> {
@@ -575,7 +673,7 @@ fn bessel_ji(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic, m
         return Ok(Some(f.clone()));
     };
     if !yes(&ex, Predicate::positive) {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     if !is_monomial(&z, x)? {
         return Ok(Some(bessel_composed(f, &nu, &z, newn, x, n, logx, cdir, false)?));
@@ -604,8 +702,25 @@ fn bessel_y(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
     let Some((nu, z, ex, newn)) = bessel_head(f, x, n)? else {
         return Ok(Some(f.clone()));
     };
+    if yes(&ex, Predicate::positive) {
+        let whole: Option<bool> = is(&nu, Predicate::integer);
+        if whole == Some(false) {
+            // (not SymPy's, which has no expansion: DLMF 10.2.3)
+            use crate::functions::elementary::trigonometric::{cos, sin};
+            use crate::functions::special::bessel::besselj;
+            let angle: Basic = m2(&pi(), &nu)?;
+            let both: Basic = s2(&m2(&cos(&angle)?, &besselj(&nu, &z)?)?, &besselj(&neg(&nu)?, &z)?)?;
+            return Ok(Some(ns(&d2(&both, &sin(&angle)?)?, x, n, logx, cdir)?));
+        }
+        if whole.is_none() {
+            // the node bessely(nu, 0) counted as finite: x*bessely(nu, x) tended to 0 for every nu
+            return Err(PolyError::NotImplemented(
+                "bessely expansion is only implemented for a known kind of order".to_string(),
+            ));
+        }
+    }
     if !(yes(&ex, Predicate::positive) && yes(&nu, Predicate::integer)) {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     if !is_monomial(&z, x)? {
         return Ok(Some(bessel_composed(f, &nu, &z, newn, x, n, logx, cdir, true)?));
@@ -657,7 +772,7 @@ fn bessel_k(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
         return Ok(Some(f.clone()));
     };
     if !yes(&ex, Predicate::positive) {
-        return generic(f, x, n, logx);
+        return generic(f, x, n, logx, cdir);
     }
     if !is_monomial(&z, x)? {
         if yes(&nu, Predicate::integer) || yes(&nu, Predicate::noninteger) {
@@ -739,7 +854,7 @@ fn bessel_k(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) ->
 /// `None` when it has none or it falls back.
 pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     match f.class_name() {
-        "LambertW" => lambertw(f, x, n, logx),
+        "LambertW" => lambertw(f, x, n, logx, cdir),
         "Sinc" => {
             // PORTED FROM SYMPY: sympy/functions/elementary/trigonometric.py:sinc._eval_nseries
             // (SymPy rebinds x to the argument and expands in it: fixed, in x)
@@ -750,9 +865,11 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         "Abs" => abs_rule(f, x, n, logx),
         "Sign" => sign_rule(f, x, cdir),
         "Arg" => arg_rule(f, x, n, logx, cdir),
-        "Gamma" => gamma_rule(f, x, n, logx),
-        "LogGamma" => loggamma_rule(f, x, n, logx),
-        "Expint" => expint_rule(f, x, n, logx),
+        "Factorial" => factorial_rule(f, x, n, logx, cdir),
+        "PolyGamma" => polygamma_rule(f, x, n, logx, cdir),
+        "Gamma" => gamma_rule(f, x, n, logx, cdir),
+        "LogGamma" => loggamma_rule(f, x, n, logx, cdir),
+        "Expint" => expint_rule(f, x, n, logx, cdir),
         "EiNode" => ei_rule(f, x, n, logx, cdir),
         "Eis" => {
             // PORTED FROM SYMPY: sympy/functions/special/error_functions.py:_eis._eval_nseries
@@ -801,8 +918,8 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         "LiNode" => li_rule(f, x, n, logx, cdir),
         "OffsetLiNode" => offset_li_rule(f, x, n, logx),
         "SingularityFunctionNode" => singularity_rule(f, x, n, logx, cdir),
-        "EllipticK" => elliptic_rule(f, x, n, logx, Basic::half()),
-        "EllipticE" => elliptic_rule(f, x, n, logx, Basic::from_rational(crate::numbers::rat(-1, 2))),
+        "EllipticK" => elliptic_rule(f, x, n, logx, cdir, Basic::half()),
+        "EllipticE" => elliptic_rule(f, x, n, logx, cdir, Basic::from_rational(crate::numbers::rat(-1, 2))),
         "Floor" => round_rule(f, x, n, logx, cdir, false),
         "Ceiling" => round_rule(f, x, n, logx, cdir, true),
         "Frac" => frac_rule(f, x, n, logx, cdir),
@@ -811,10 +928,10 @@ pub fn series_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Ba
         "BesselI" => bessel_ji(f, x, n, logx, cdir, true),
         "BesselY" => bessel_y(f, x, n, logx, cdir),
         "BesselK" => bessel_k(f, x, n, logx, cdir),
-        "SiNode" => trig_integral(f, x, n, logx, Function::Sin),
-        "CiNode" => trig_integral(f, x, n, logx, Function::Cos),
-        "ShiNode" => trig_integral(f, x, n, logx, Function::Sinh),
-        "ChiNode" => trig_integral(f, x, n, logx, Function::Cosh),
+        "SiNode" => trig_integral(f, x, n, logx, cdir, Function::Sin),
+        "CiNode" => trig_integral(f, x, n, logx, cdir, Function::Cos),
+        "ShiNode" => trig_integral(f, x, n, logx, cdir, Function::Sinh),
+        "ChiNode" => trig_integral(f, x, n, logx, cdir, Function::Cosh),
         _ => Ok(None),
     }
 }
