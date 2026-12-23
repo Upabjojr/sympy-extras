@@ -7083,6 +7083,127 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 }
             }
         }
+        "poly_over" => {
+            // expression, Tuple(gens), the name of a domain (a symbol) -> str(Poly(..., domain=...)) (a symbol)
+            let domain: String = match a[2].head() {
+                Head::Symbol(d) => d.name.clone(),
+                _ => a[2].to_string(),
+            };
+            let f = sympy_extras_core::polys::polytools::Poly::with_domain(&a[0], a[1].args(), &domain).map_err(e)?;
+            sympy_extras_core::core::Symbol::new(&f.to_str().map_err(e)?, &[]).0
+        }
+        "rur_points" => {
+            // Tuple(polys), Tuple(gens), t, a root or digits, "coordinates" or "numerical" ->
+            // Tuple(coordinates) or the numerical solutions, a Tuple of Tuples of values
+            use sympy_extras_core::polys::hermite::System;
+            let r =
+                sympy_extras_core::polys::rur::rur(&System::Polys(a[0].args(), a[1].args()), a.get(2)).map_err(e)?;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            if a[4].to_string() == "coordinates" {
+                tuple(r.coordinates(&a[3]).map_err(e)?)
+            } else {
+                let digits: usize = a[3].to_string().parse().unwrap_or(15);
+                tuple(
+                    r.numerical_solutions(digits)
+                        .map_err(e)?
+                        .into_iter()
+                        .map(|p| tuple(p.into_iter().map(|(_, v)| v).collect()))
+                        .collect(),
+                )
+            }
+        }
+        "chain_numerical" => {
+            // Tuple(polys of a chain), Tuple(symbols), digits -> Tuple of Tuple(Tuple(variable, value))
+            let chain =
+                sympy_extras_core::polys::regularchains::regularchain::RegularChain::new(a[0].args(), a[1].args())
+                    .map_err(e)?;
+            let tuple = |v: Vec<Basic>| Basic::new(Head::Tuple, v);
+            let digits: usize = a[2].to_string().parse().unwrap_or(15);
+            tuple(
+                chain
+                    .numerical_solutions(digits)
+                    .map_err(e)?
+                    .into_iter()
+                    .map(|p| tuple(p.into_iter().map(|(s, v)| tuple(vec![s, v])).collect()))
+                    .collect(),
+            )
+        }
+        "chain_regular_gcd" => {
+            // p, q, x, Tuple(polys of a chain), Tuple(symbols) -> Tuple of Tuple(gcd, Tuple(polys))
+            use sympy_extras_core::polys::regularchains::regularchain as rgc;
+            let chain = rgc::RegularChain::new(a[3].args(), a[4].args()).map_err(e)?;
+            let mut out: Vec<Basic> = Vec::new();
+            for (g, part) in rgc::regular_gcd(&a[0], &a[1], &a[2], &chain).map_err(e)? {
+                let polys: Basic = Basic::new(Head::Tuple, part.polys().map_err(e)?);
+                out.push(Basic::new(Head::Tuple, vec![g, polys]));
+            }
+            Basic::new(Head::Tuple, out)
+        }
+        "groebner_settings" => {
+            // Tuple(polys), Tuple(gens), modular_groebner, the direct time (a symbol) -> Tuple(basis for lex)
+            use sympy_extras_core::polys::ideals as id;
+            use sympy_extras_core::settings as st;
+            let changes = st::Changes {
+                modular_groebner: Some(matches!(a[2].head(), Head::BooleanTrue)),
+                groebner_direct_time: a[3].to_string().parse().ok(),
+                ..st::Changes::default()
+            };
+            let _guard = st::configure(&changes).map_err(e)?;
+            let ring = sympy_extras_core::polys::rings::PolyRing::new(
+                sympy_extras_core::polys::domains::QQ,
+                a[1].args().iter().map(|g| g.to_string()).collect(),
+                sympy_extras_core::polys::rings::MonomialOrder::Lex,
+            )
+            .map_err(e)?;
+            let names: Vec<String> = a[1].args().iter().map(|g| g.to_string()).collect();
+            let mut polys = Vec::new();
+            for p in a[0].args() {
+                polys.push(
+                    ring.from_dict(
+                        sympy_extras_core::polys::polyutils::dict_from_expr(
+                            p,
+                            &names,
+                            &sympy_extras_core::polys::domains::QQ,
+                        )
+                        .map_err(e)?,
+                    ),
+                );
+            }
+            let basis = id::groebner(&polys, &ring).map_err(e)?;
+            Basic::new(
+                Head::Tuple,
+                basis
+                    .iter()
+                    .map(|g| sympy_extras_core::core::Symbol::new(&g.to_string(), &[]).0)
+                    .collect(),
+            )
+        }
+        "roots_predicate" => {
+            // f, x, the name of an assumption -> Tuple of Tuple(root, multiplicity)
+            use sympy_extras_core::core::assumptions::Predicate;
+            let Some(p) = Predicate::from_name(&a[2].to_string()) else {
+                return Err(pyo3::exceptions::PyValueError::new_err("not an assumption"));
+            };
+            let kept = |r: &Basic| -> Result<bool, sympy_extras_core::error::PolyError> {
+                Ok(sympy_extras_core::core::expr::is(r, p) == Some(true))
+            };
+            let found = sympy_extras_core::polys::polyroots::roots_with(
+                &a[0],
+                std::slice::from_ref(&a[1]),
+                true,
+                true,
+                None,
+                Some(&kept),
+            )
+            .map_err(e)?;
+            Basic::new(
+                Head::Tuple,
+                found
+                    .iter()
+                    .map(|(r, m)| Basic::new(Head::Tuple, vec![r.clone(), Basic::int(*m as i64)]))
+                    .collect(),
+            )
+        }
         "triangularize" | "parametric_cases" => {
             // triangularize: Tuple(equations), Tuple(symbols), Tuple(inequations), kalkbrener (0/1)
             //   -> Tuple(Tuple(Tuple(polys), Tuple(main variables), Tuple(initials)), ...)
@@ -8577,6 +8698,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                         finite_part: has("finite_part"),
                         regularize: has("regularize"),
                         special_values: !has("no_special_values"),
+                        numeric: has("numeric"),
                         summability: a[6]
                             .args()
                             .iter()
@@ -8756,10 +8878,11 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
             let digits: usize = a[4].to_string().parse().unwrap_or(15);
             match vd::validated_integral(&a[0], &a[1], &a[2], &a[3], digits).map_err(e)? {
                 None => none(),
-                Some((mid, radius)) => Basic::new(
-                    Head::Tuple,
-                    vec![Basic::from_rational(mid), Basic::from_rational(radius)],
-                ),
+                Some((mid, radius)) => {
+                    // the exact values of the two floats
+                    let exact = |v: Basic| v.exact_value().cloned().map_or(v, Basic::from_rational);
+                    Basic::new(Head::Tuple, vec![exact(mid), exact(radius)])
+                }
             }
         }
         "asymptotic" => {

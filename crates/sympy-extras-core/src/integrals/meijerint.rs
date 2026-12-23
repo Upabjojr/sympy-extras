@@ -10,8 +10,7 @@
 //! The G-functions are `MeijerG` nodes; the table entries are records
 //! whose computed terms and hints are enum cases. Python's binary
 //! operators evaluate at each step: the expressions are built with the
-//! binary helpers in the same association. The cardinal sine has no head
-//! in the Rust core: its entry is left out.
+//! binary helpers in the same association.
 
 #![allow(clippy::mutable_key_type)]
 #![allow(clippy::too_many_arguments)]

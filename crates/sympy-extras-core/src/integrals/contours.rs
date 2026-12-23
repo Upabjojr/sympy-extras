@@ -26,6 +26,7 @@ use crate::integrals::residues::{
     fresh, is_bad, part, poles, rational_function, replace, replace1, residue, tidy, Fraction, Locator, Pole,
     Polynomial,
 };
+use crate::numbers::Int;
 
 type R = PolyResult<Basic>;
 type OptCV = PolyResult<Option<ConditionalValue>>;
@@ -125,16 +126,6 @@ struct Exponential {
     fraction: Fraction,
 }
 
-fn gcd_i64(a: i64, b: i64) -> i64 {
-    let (mut a, mut b) = (a.abs(), b.abs());
-    while b != 0 {
-        let t = a % b;
-        a = b;
-        b = t;
-    }
-    a
-}
-
 /// `f` written as `x**n*exp(k*x)*R(exp(c*x))`, the hyperbolic functions
 /// rewritten first (`_exponential_form`).
 fn exponential_form(f: &Basic, x: &Basic) -> PolyResult<Option<Exponential>> {
@@ -160,7 +151,7 @@ fn exponential_form(f: &Basic, x: &Basic) -> PolyResult<Option<Exponential>> {
         .into_iter()
         .filter(|e| e.args()[0].has(x))
         .collect();
-    let mut coefficients: Vec<(i64, i64)> = Vec::new();
+    let mut coefficients: Vec<(Int, Int)> = Vec::new();
     let mut symbolic: usize = 0;
     for node in &exponentials {
         let Some((coefficient, power)) = monomial(&node.args()[0], x)? else {
@@ -170,25 +161,22 @@ fn exponential_form(f: &Basic, x: &Basic) -> PolyResult<Option<Exponential>> {
             return Ok(None);
         }
         match coefficient.as_rational() {
-            Some(r) => coefficients.push((
-                i64::try_from(&crate::numbers::numer(r)).map_err(|_| crate::error::not_ported("a large exponent"))?,
-                i64::try_from(&crate::numbers::denom(r)).map_err(|_| crate::error::not_ported("a large exponent"))?,
-            )),
+            Some(r) => coefficients.push((crate::numbers::numer(r), crate::numbers::denom(r))),
             None => symbolic += 1,
         }
     }
     if coefficients.is_empty() && symbolic == 0 {
         return Ok(None);
     }
-    let (mut numerator, mut denominator): (i64, i64) = (0, 1);
+    let (mut numerator, mut denominator): (Int, Int) = (Int::ZERO, Int::ONE);
     for (p, q) in &coefficients {
-        numerator = gcd_i64(numerator, *p);
-        denominator = denominator / gcd_i64(denominator, *q) * q;
+        numerator = crate::numbers::gcd(&numerator, p);
+        denominator = crate::numbers::lcm(&denominator, q);
     }
     let c: Basic = if coefficients.is_empty() {
         Basic::one()
     } else {
-        Basic::rational(numerator.into(), denominator.into())?
+        Basic::rational(numerator, denominator)?
     };
     let u: Basic = fresh("u", false);
     let mut replacement: HashMap<Basic, Basic> = HashMap::new();
