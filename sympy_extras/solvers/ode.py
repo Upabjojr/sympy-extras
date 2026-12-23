@@ -80,6 +80,7 @@ from sympy_extras.settings import configure, settings
 from sympy_extras.simplify.simplify import besselsimp, posify, simplify
 from sympy_extras.simplify.trigsimp import trigsimp
 
+from ._names import Aside, free_name, is_constant_name, names_in
 from ._special_values import ode_order, proved_identically_zero, solution_cases
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _leading_derivatives, _replaced
 from .linear_ode import has_integral
@@ -238,7 +239,7 @@ def _first_integral(ode_rhs: Expr, Y: AppliedUndef, x: Symbol, ysym: Symbol,
     if sol is None:
         return None
     for candidate in sol:
-        constants = [c for c in candidate.free_symbols if c.name.startswith('C')]
+        constants = [c for c in candidate.free_symbols if is_constant_name(c.name)]
         if len(constants) != 1:
             continue
         values = _solve(_expr(candidate.lhs) - _expr(candidate.rhs), constants[0], timeout)
@@ -283,7 +284,7 @@ def canonical_coordinates(symmetry: Symmetry, timeout: Optional[float] = DEFAULT
         r = ysym
         s = _integral(1/xi, x, limit)
     else:
-        Y = Function('Y')(x)
+        Y = Function(free_name('Y', names_in([xi, eta])))(x)
         r = _first_integral(_expr((eta/xi).subs(ysym, Y)), Y, x, ysym, limit)
         if r is None:
             return None
@@ -302,7 +303,7 @@ def _transversal(r: Expr, xi: Expr, eta: Expr, x: Symbol, ysym: Symbol,
                  timeout: Optional[float]) -> Optional[Expr]:
     """`s` with `X s = 1`: the integral of `dx/\\xi` along `r` constant
     (or of `dy/\\eta`)."""
-    rsym = Symbol('r')
+    rsym = Dummy('r')
     for solved, other, coefficient in ((ysym, x, xi), (x, ysym, eta)):
         for value in _solve(r - rsym, solved, timeout):
             integrand = _normal(_expr((1/coefficient).subs(solved, value)))
@@ -400,8 +401,11 @@ def reduce_order(ode: Equation, y: AppliedUndef, symmetry: Symmetry,
     s_k: list[Expr] = [s]
     for _ in range(n):
         s_k.append(_normal(jets.total_derivative(s_k[-1], 0)/D_r))
-    rsym = Symbol('r')
-    v_k = [Symbol('v_%d' % k) for k in range(n)]  # v_k stands for s^{(k+1)}
+    # (names which the equation does not use: y' = r*y + x with a
+    # parameter r mixed it with the canonical coordinate)
+    taken = names_in([_as_zero(ode), y, r, s])
+    rsym = Symbol(free_name('r', taken))
+    v_k = [Dummy('v_%d' % k) for k in range(n)]  # v_k stands for s^{(k+1)}
     # express y (or x), y_1, ..., y_{n-1} through r, v_1, ..., v_{n-1}
     substitutions: dict[Basic, Basic] = {}
     eliminated: Optional[Symbol] = None
@@ -430,7 +434,7 @@ def reduce_order(ode: Equation, y: AppliedUndef, symmetry: Symmetry,
     G = _free_of(top, remaining, limit)
     if G is None:
         return None
-    v = Function('v')(rsym)
+    v = Function(free_name('v', taken))(rsym)
     reduced: Expr
     if n == 1:
         reduced = v - G
@@ -510,7 +514,8 @@ def check_ode_solution(ode: Equation, solution: Basic, f: AppliedUndef,
     nonzero value at a sample point, or the one of an implicit solution
     at a point of the relation, with the numerical checks of
     :data:`sympy_extras.settings.settings` on), ``None`` when neither is
-    shown: SymPy's ``checkodesol`` answers ``False`` there, for correct
+    shown, or when the residual vanishes for the positive ``x`` only
+    (``y = x**2/2`` for ``y' = sqrt(x**2)``): SymPy's ``checkodesol`` answers ``False`` there, for correct
     solutions in ``hyper`` or Bessel functions whose residual
     ``simplify`` does not reduce (issue #25), and raises
     ``NotImplementedError`` for a relation which ``solve`` gives up on.
@@ -546,9 +551,68 @@ def check_ode_solution(ode: Equation, solution: Basic, f: AppliedUndef,
     >>> print(check_ode_solution(x*y.diff(x, 2) - x*y.diff(x) - a*y, Eq(y, x*hyper((a + 1,), (2,), x)), y))
     None
     """
+    found = check_ode_solution_locally(ode, solution, f, timeout, solve_for_func)
+    if found is True and attempt(lambda: _fails_for_negative(ode, solution, f), _limit(timeout), native=True) is True:
+        return None
+    return found
+
+
+def check_ode_solution_locally(ode: Equation, solution: Basic, f: AppliedUndef,
+                               timeout: Optional[float] = DEFAULT_TIMEOUT, solve_for_func: bool = True
+                               ) -> Optional[bool]:
+    """:func:`check_ode_solution` on the positive independent variables:
+    the proofs take the symbols positive (``sqrt(x**2)`` for ``x``), and
+    ``True`` is not withdrawn when the residual is nonzero at a negative
+    one. This is what the solvers ask of their candidates, whose roots and
+    logarithms choose a branch."""
     limit = _limit(timeout)
     found = attempt(lambda: _checkodesol(ode, solution, f, limit, solve_for_func), limit, native=True)
     return found if isinstance(found, bool) else None
+
+
+def _fails_for_negative(ode: Equation, solution: Basic, func: AppliedUndef) -> bool:
+    """Whether the residual of a solution proved for ``x > 0`` has a
+    reliable nonzero value at a negative ``x`` (the other symbols
+    positive). (The bug: ``y = x**2/2`` was said to solve ``y' =
+    sqrt(x**2)``, which it does for ``x >= 0`` only.)"""
+    if not settings.numerical_checks:
+        return False
+    x = func.args[0]
+    equation = _as_zero(ode)
+    if not isinstance(x, Symbol) or x.is_nonnegative is True:
+        return False
+    if not isinstance(solution, Eq):
+        value = _expr(solution)
+    elif solution.lhs == func and not solution.rhs.has(func):
+        value = _expr(solution.rhs)
+    elif solution.rhs == func and not solution.lhs.has(func):
+        value = _expr(solution.lhs)
+    else:
+        relation = _expr(solution.lhs) - _expr(solution.rhs)
+        if relation.has(Order):
+            return False
+        implicit = _derivatives_substituted(equation, _ZERO, relation, func, x, ode_order(equation, func), None)
+        return implicit is not None and _off_the_relation(implicit, relation, func, x, True) is False
+    if value.has(Order):
+        return False
+    residual = _sub_func_doit(equation, func, value)
+    if residual.has(Derivative) or any(isinstance(a, AppliedUndef) for a in preorder_traversal(residual)):
+        return False
+    terms = list(residual.args) if isinstance(residual, Add) else [residual]
+    symbols = sorted((s for s in residual.free_symbols if isinstance(s, Symbol)), key=lambda s: s.name)
+    rng = random.Random(str(residual))
+    for _ in range(_RELATION_SAMPLES):
+        point: dict[Symbol, Expr] = {s: Rational(rng.randint(3, 19), 4)*(-1 if s == x else 1) for s in symbols}
+        try:
+            r = reliable_complex(residual, 30, point)
+            sizes = [reliable_complex(t, 30, point) for t in terms]
+        except _CHECK_FAILURES:
+            continue
+        if r is None or any(z is None for z in sizes):
+            continue
+        if abs(r) > 1e-12*max([1.0] + [abs(z) for z in sizes if z is not None]):
+            return True
+    return False
 
 
 def _nonzero_residual(residual: Expr, x: Symbol) -> Optional[bool]:
@@ -832,7 +896,8 @@ def _modulo_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Symb
 _RELATION_SAMPLES = 4
 
 
-def _off_the_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Symbol) -> Optional[bool]:
+def _off_the_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Symbol,
+                      negative: bool = False) -> Optional[bool]:
     """``False`` when the residual of an implicit solution has a reliable
     nonzero value at a point of the relation, ``None`` otherwise (the
     numerical checks off, no point found, or zero at every point).
@@ -841,7 +906,8 @@ def _off_the_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Sym
     constants and the parameters) except one symbol in which the
     relation is linear, a constant by preference, whose value is taken
     from the relation, real (and positive for ``x`` and ``f``); the
-    derivative of the relation in ``f`` is real and nonzero there, so
+    derivative of the relation in ``f`` is real and nonzero there (``x``
+    is negative instead with ``negative``), so
     that the relation defines a solution through the point, whose
     derivatives are the ones substituted into the residual. The terms of
     the residual must be real at the point, so that no branch cut of a
@@ -864,10 +930,11 @@ def _off_the_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Sym
                      key=lambda s: s.name)
     rng = random.Random(str((residual, relation)))
     for _ in range(_RELATION_SAMPLES):
-        point: dict[Symbol, Expr] = {s: Rational(rng.randint(3, 19), 4) for s in symbols}
+        point: dict[Symbol, Expr] = {s: Rational(rng.randint(3, 19), 4)*(-1 if negative and s == x else 1)
+                                     for s in symbols}
         try:
             v0 = reliable_complex(value, 30, point)
-            if v0 is None or v0.imag != 0 or (v in (x, y) and not v0.real > 0):
+            if v0 is None or v0.imag != 0 or (v in (x, y) and not (-v0.real if negative and v == x else v0.real) > 0):
                 continue
             d = reliable_complex(slope, 30, point)
             r = reliable_complex(on_relation, 30, point)
@@ -890,7 +957,7 @@ def _off_the_relation(residual: Expr, relation: Expr, func: AppliedUndef, x: Sym
 
 
 def _verified(ode: Equation, candidate: Eq, y: AppliedUndef, timeout: Optional[float]) -> bool:
-    return check_ode_solution(ode, candidate, y, timeout) is True
+    return check_ode_solution_locally(ode, candidate, y, timeout) is True
 
 
 # ---------------------------------------------------------------------------
@@ -959,6 +1026,11 @@ def dsolve_lie(ode: Equation, y: AppliedUndef, degree: int = 2, basis: Sequence[
     >>> dsolve_lie(y.diff(x, 2) - y.diff(x)**2/y - y.diff(x)/x, y)
     [Eq(y(x), exp(C1*x**2/2 + C2))]
     """
+    if symmetries_ is None:
+        aside = Aside([ode, y] + list(basis))
+        if aside.clashing:
+            return aside.back(dsolve_lie(aside.out(ode), aside.out(y), degree, [aside.out(b) for b in basis], None,
+                                         check, timeout, special_values))
     limit = _limit(timeout)
     syms: list[Symmetry]
     if symmetries_ is None:
@@ -1021,6 +1093,11 @@ def solve_ode(ode: Equation, y: AppliedUndef, degree: int = 2, check: bool = Tru
     >>> solve_ode(y.diff(x) - k*y - exp(x), y)
     [Eq(y(x), Piecewise(((C1 + x)*exp(x), Eq(k, 1)), (C1*exp(k*x) - exp(x)/(k - 1), True)))]
     """
+    # (the bug: y' = C1*y + x lost its case C1 = 0, a symbol C1 being taken
+    # for a constant of the solution)
+    aside = Aside([ode, y])
+    if aside.clashing:
+        return aside.back(solve_ode(aside.out(ode), aside.out(y), degree, check, timeout, special_values))
     limit = _limit(timeout)
     found = _solve_ode(ode, y, degree, check, limit)
     if special_values:

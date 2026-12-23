@@ -1267,10 +1267,10 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
         return found_at[at]
 
     def solve_at(at: Expr) -> Optional[Expr]:
-        from .ode import check_ode_solution
+        from .ode import check_ode_solution_locally
         value = explicit_solution(solutions_at(at), f)
         if value is not None and len(generals) > 1 and \
-                check_ode_solution(at, Eq(f, value), f, _PROOF_SECONDS) is not True:
+                check_ode_solution_locally(at, Eq(f, value), f, _PROOF_SECONDS) is not True:
             # the case of each branch y = +-sqrt(...) is proved
             return None
         return value
@@ -1281,7 +1281,7 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
         # an implicit relation inverted (y' = x - y has x + log(x - y - 1)
         # = C1 from the first order solvers): the one nearest to the
         # generic solution is the case, each proved to solve the equation
-        from .ode import check_ode_solution
+        from .ode import check_ode_solution_locally
         if at in branches_found:
             return branches_found[at]
         candidates: list[Expr] = []
@@ -1289,7 +1289,7 @@ def solution_cases(solutions: Sequence[Basic], equation: Basic, f: AppliedUndef,
             for branch in _inverted(solution, f):
                 if branch not in candidates:
                     candidates.append(branch)
-        proved = [b for b in candidates if check_ode_solution(at, Eq(f, b), f, _PROOF_SECONDS) is True]
+        proved = [b for b in candidates if check_ode_solution_locally(at, Eq(f, b), f, _PROOF_SECONDS) is True]
         branches_found[at] = proved
         return proved
 
@@ -1351,7 +1351,7 @@ def implicit_solution_cases(relation: Expr, equation: Expr, f: AppliedUndef,
     >>> implicit_solution_cases(x + log(y)/(k + 1) - C1, y.diff(x) + (k + 1)*y, y, lambda e: [Eq(y, C1)])
     Piecewise((-C1 + y(x), Eq(k, -1)), (-C1 + x + log(y(x))/(k + 1), True))
     """
-    from .ode import check_ode_solution
+    from .ode import check_ode_solution_locally
     x = _variable(f)
     parameters = _sorted(_symbols(equation) - {x})
     order = ode_order(equation, f)
@@ -1388,7 +1388,7 @@ def implicit_solution_cases(relation: Expr, equation: Expr, f: AppliedUndef,
                 return None
             if set(_sorted(_symbols(local) - _symbols(at))) != set(constants):
                 return None
-            if check_ode_solution(at, solution, f) is not True:
+            if check_ode_solution_locally(at, solution, f) is not True:
                 return None
             factors.append(local)
         product: Expr = Integer(1)

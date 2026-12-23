@@ -130,6 +130,7 @@ from sympy_extras.polys.orderings import grevlex, lex
 from sympy_extras.polys.rings import Monomial, PolyElement, PolyRing
 from sympy_extras._timeout import attempt, remaining_time
 from sympy_extras.settings import settings
+from sympy_extras.solvers._names import Aside
 
 __all__ = ['DarbouxPolynomial', 'ExponentialFactor', 'DarbouxIntegral', 'vector_field',
            'darboux_polynomials', 'exponential_factors', 'darboux_integrating_factor',
@@ -2072,6 +2073,10 @@ def prelle_singer(equation: Basic, f: AppliedUndef, degree: int = 4, extension: 
     >>> prelle_singer(x**2*y.diff(x) - x*y + 1, y)
     Eq(y(x), C1*x + 1/(2*x))
     """
+    aside = Aside([equation, f] if extension is None else [equation, f, extension])
+    if aside.clashing:
+        return aside.solve(lambda: prelle_singer(aside.out(equation), aside.out(f), degree,
+                                                 None if extension is None else aside.out(extension)))
     parsed = vector_field(equation, f)
     if parsed is None:
         return None
