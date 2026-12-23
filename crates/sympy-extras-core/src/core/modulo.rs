@@ -474,17 +474,9 @@ pub fn modulo_facts(args: &[Basic]) -> FactList {
     facts
 }
 
-/// The derivative in the argument `argindex` (`Application.fdiff`):
-/// `Derivative(Mod(...), x)` for a symbol argument found in no other.
+/// The derivative in the argument `argindex` (`DefinedFunction.fdiff`):
+/// `Derivative(Mod(...), x)` for a symbol argument found in no other, else
+/// `Subs(Derivative(Mod(...), xi), xi, a)`.
 pub fn modulo_fdiff(e: &Basic, argindex: usize) -> PolyResult<Basic> {
-    let args: &[Basic] = e.args();
-    let a: &Basic = &args[argindex - 1];
-    let elsewhere: bool = args
-        .iter()
-        .enumerate()
-        .any(|(i, v)| i != argindex - 1 && v.free_symbols().contains(a));
-    if a.is_symbol() && !elsewhere {
-        return Ok(super::function::derivative_node(e, &[(a.clone(), 1)]));
-    }
-    Err(crate::error::not_ported("a derivative of Mod as a Subs"))
+    crate::functions::special::hyper::default_fdiff(e, argindex)
 }

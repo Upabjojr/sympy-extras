@@ -90,6 +90,7 @@ pub fn bernoulli_polynomial(n: i64, x: &Basic) -> PolyResult<Basic> {
 fn harmonic_number(n: i64, m: i64) -> Rat {
     let mut total: Rat = Rat::ZERO;
     for k in 1..=n {
+        crate::timeout::check_infallible();
         let mut p: Int = Int::ONE;
         for _ in 0..m {
             p *= Int::from(k);

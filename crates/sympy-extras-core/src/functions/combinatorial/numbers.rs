@@ -50,6 +50,16 @@ fn huge() -> PolyError {
     not_ported("a combinatorial number of a huge index")
 }
 
+/// The index of a number whose loop takes one step an index: the Python
+/// computes these in seconds up to a million (the time limit stops the
+/// loop), further up it fills the memory.
+fn long(k: i64) -> PolyResult<i64> {
+    if k.abs() > 1_000_000 {
+        return Err(huge());
+    }
+    Ok(k)
+}
+
 fn checked(k: i64) -> PolyResult<i64> {
     if k.abs() > 20_000 {
         return Err(huge());
@@ -65,14 +75,15 @@ fn binomial(n: i64, k: i64) -> Int {
     r
 }
 
-fn fibonacci_number(n: i64) -> Int {
+fn fibonacci_number(n: i64) -> PolyResult<Int> {
     let (mut a, mut b) = (Int::ZERO, Int::ONE);
     for _ in 0..n {
+        crate::timeout::check()?;
         let next: Int = &a + &b;
         a = b;
         b = next;
     }
-    a
+    Ok(a)
 }
 
 fn stirling2(n: i64, k: i64) -> Int {
@@ -223,18 +234,19 @@ fn fibonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let Some(k) = as_int(n) else {
         return Ok(node(Function::Fibonacci, args.to_vec()));
     };
-    let k: i64 = checked(k)?;
+    let k: i64 = if args.len() == 1 { long(k)? } else { k };
     if args.len() == 1 {
         if k < 0 {
             return mul(&[pow(&Basic::negative_one(), &int(k + 1))?, fibonacci(&int(-k), None)?]);
         }
-        return Ok(big(fibonacci_number(k)));
+        return Ok(big(fibonacci_number(k)?));
     }
     if k < 1 {
         return Err(value_error(
             "Fibonacci polynomials are defined only for positive integer indices.".to_string(),
         ));
     }
+    let k: i64 = checked(k)?;
     let x: &Basic = &args[1];
     let mut previous: Vec<Int> = vec![Int::ONE];
     let mut current: Vec<Int> = vec![Int::ZERO, Int::ONE];
@@ -357,10 +369,11 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         return Ok(if m == Basic::one() { Basic::zoo() } else { Basic::nan() });
     }
     if k >= 0 {
-        let k: i64 = checked(k)?;
+        let k: i64 = long(k)?;
         if let Some(order) = order {
             let mut total: Rat = Rat::ZERO;
             for j in 1..=k {
+                crate::timeout::check()?;
                 let mut p: Int = Int::ONE;
                 for _ in 0..order {
                     p *= Int::from(j);
@@ -371,6 +384,7 @@ fn harmonic_eval(args: &[Basic]) -> PolyResult<Basic> {
         }
         let mut terms: Vec<Basic> = Vec::new();
         for j in 1..=k {
+            crate::timeout::check()?;
             terms.push(pow(&int(j), &mul(&[Basic::negative_one(), m.clone()])?)?);
         }
         return add(&terms);

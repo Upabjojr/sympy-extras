@@ -61,7 +61,7 @@ fn is_not_ported(e: &PolyError) -> bool {
 }
 
 /// `e.as_poly(x)`: `None` when it is not a polynomial in `x`.
-fn as_poly(e: &Basic, x: &Basic) -> PolyResult<Option<crate::polys::polytools::Poly>> {
+pub(crate) fn as_poly(e: &Basic, x: &Basic) -> PolyResult<Option<crate::polys::polytools::Poly>> {
     use crate::error::PolysErrorKind;
     match crate::polys::polytools::Poly::new(e, std::slice::from_ref(x)) {
         Ok(p) => Ok(Some(p)),

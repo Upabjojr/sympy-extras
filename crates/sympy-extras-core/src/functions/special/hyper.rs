@@ -15,10 +15,9 @@
 //! for a moderate argument, `p = q + 1` for `|z| < 3/4`, a terminating
 //! series), `meijerg` by Slater's theorem (mpmath's `meijerg` and
 //! `hypercomb`: the parameters perturbed at poles); mpmath's continuations
-//! and `appellf1` values are not ported (no value). Not ported either: the series (`nseries`,
-//! `as_leading_term`), `hyperexpand`, and the `simplify` of the
-//! parameter differences (`sub` only: the differences of polynomial
-//! parameters are already canonical).
+//! and `appellf1` values are not ported (no value). The series are in
+//! `core/series.rs` (`hyper_nseries`, `hyper_leading_term`),
+//! `hyper_at_one.rs` and `hyper_confluence.rs`.
 
 // PORTED FROM SYMPY: sympy/functions/special/hyper.py (hyper, meijerg, _prep_tuple,
 // TupleParametersBase._eval_derivative, meijerg.nu, delta, get_period, appellf1)
@@ -168,10 +167,12 @@ pub(crate) fn continuous_parameters(e: &Basic, x: &Basic) -> PolyResult<bool> {
 ///
 /// `(b + m)*hyper(ap, [b] + cq, z) -> (-1)**m*prod((a)_(m+1))*z**(m+1)/(m!*(m + 1)!*prod((c)_(m+1)))*hyper(ap + m + 1, cq + m + 1 + [m + 2], z)`.
 ///
-/// With an upper parameter a
-/// nonpositive integer `-j`, `j <= m`, not depending on `x`, the function is
-/// a polynomial of degree `j` whose terms have no pole: its value. `None`
-/// when the limit is not of these kinds.
+/// (`(b)_(m+1) = (b + m)*(-1)**m*m!*(1 + O(b + m))` and `(b + m + 1)_j ->
+/// j!`). With an upper parameter which is a nonpositive integer `-j`, `j <=
+/// m`, and does not depend on `x`, the function is a polynomial of degree
+/// `j` whose terms have no pole: its value. `None` when the limit is not of
+/// these kinds (two lower parameters at nonpositive integers, a series
+/// which does not converge).
 pub(crate) fn pole_in_a_lower_parameter(
     e: &Basic,
     x: &Basic,
@@ -218,43 +219,45 @@ pub(crate) fn pole_in_a_lower_parameter(
         return Ok(None);
     }
     let m: Int = -pole;
-    let truncating: Vec<(Int, &Basic)> = ap0
+    let m_i: i64 = i64::try_from(&m).map_err(|_| value_error("a degree too large".to_string()))?;
+    // the upper parameters tending to -j, j <= m, with j
+    let ends = |a: &Basic| -> Option<i64> {
+        integer_of(a)
+            .filter(|p| *p <= Int::ZERO)
+            .and_then(|p| i64::try_from(&-p).ok())
+            .filter(|j| *j <= m_i)
+    };
+    // the term k of the series at the limits
+    let term = |k: i64| -> PolyResult<Basic> {
+        let kk: Basic = int(k);
+        let mut num: Vec<Basic> = ap0.iter().map(|a| rf(a, &kk)).collect::<PolyResult<_>>()?;
+        num.push(crate::core::power::pow(z0, &kk)?);
+        let mut den: Vec<Basic> = bq0.iter().map(|b| rf(b, &kk)).collect::<PolyResult<_>>()?;
+        den.push(factorial(&kk)?);
+        div(&mul(&num)?, &mul(&den)?)
+    };
+    let truncating: Vec<(i64, &Basic)> = ap0
         .iter()
         .zip(ap)
-        .filter_map(|(a, given)| {
-            integer_of(a)
-                .filter(|p| *p <= Int::ZERO && -p.clone() <= m)
-                .map(|p| (-p, given))
-        })
+        .filter_map(|(a, given)| ends(a).map(|j| (j, given)))
         .collect();
-    if !truncating.is_empty() {
-        if truncating.iter().any(|(_, given)| given.free_symbols().contains(x)) {
-            return Ok(None); // 0/0 in the terms
-        }
-        let degree: Int = truncating.iter().map(|(j, _)| j.clone()).min().expect("nonempty");
-        let degree: i64 = degree.to_string().parse().unwrap_or(0);
-        let mut terms: Vec<Basic> = Vec::new();
-        for k in 0..=degree {
-            let kk: Basic = int(k);
-            let mut num: Vec<Basic> = ap0.iter().map(|a| rf(a, &kk)).collect::<PolyResult<_>>()?;
-            num.push(crate::core::power::pow(z0, &kk)?);
-            let mut den: Vec<Basic> = bq0.iter().map(|b| rf(b, &kk)).collect::<PolyResult<_>>()?;
-            den.push(factorial(&kk)?);
-            terms.push(div(&mul(&num)?, &mul(&den)?)?);
-        }
+    let fixed: Option<i64> = truncating
+        .iter()
+        .filter(|(_, given)| !given.free_symbols().contains(x))
+        .map(|(j, _)| *j)
+        .min();
+    if let Some(degree) = fixed {
+        // a polynomial whose terms have no pole (the terms beyond the degree are 0 for every x)
+        let terms: Vec<Basic> = (0..=degree).map(term).collect::<PolyResult<_>>()?;
         let value: Basic = add(&terms)?;
-        return Ok(if is(&value, Predicate::zero) == Some(true) {
-            None
-        } else {
-            Some(value)
-        });
+        return Ok((is(&value, Predicate::zero) != Some(true)).then_some(value));
     }
     if ap0.len() > bq0.len() + 1
         || (ap0.len() == bq0.len() + 1 && is(&sub(&Basic::one(), &abs_(z0)?)?, Predicate::positive) != Some(true))
     {
         return Ok(None);
     }
-    let m_i: i64 = m.to_string().parse().unwrap_or(0);
+    let argument: &Basic = &e.args()[2];
     let shift: Basic = int(m_i + 1);
     let others: Vec<Basic> = bq0
         .iter()
@@ -262,14 +265,26 @@ pub(crate) fn pole_in_a_lower_parameter(
         .filter(|(i, _)| *i != index)
         .map(|(_, b)| b.clone())
         .collect();
-    let mut num: Vec<Basic> = vec![crate::core::power::pow(&int(-1), &int(m_i))?];
-    for a in &ap0 {
-        num.push(rf(a, &shift)?);
+    // the terms from z**(m + 1) on: (a)_k = (a + j)*(-1)**j*j!*(k - j - 1)!*(1 + O(a + j)) for an upper
+    // parameter a(x) which tends to -j, j <= m, so that with the factor (a + j) taken out it counts as
+    // (-1)**j*j!*(m - j)! in the coefficient and as m + 1 - j in the shifted function
+    let mut coefficient: Vec<Basic> = vec![crate::core::power::pow(&int(-1), &int(m_i))?];
+    let mut moving: Vec<Basic> = vec![crate::core::power::pow(argument, &shift)?];
+    for (a, given) in ap0.iter().zip(ap) {
+        if let Some(j) = ends(a) {
+            coefficient.push(mul(&[
+                crate::core::power::pow(&int(-1), &int(j))?,
+                factorial(&int(j))?,
+                factorial(&int(m_i - j))?,
+            ])?);
+            moving.push(add(&[given.clone(), int(j)])?);
+        } else {
+            coefficient.push(rf(a, &shift)?);
+        }
     }
-    num.push(crate::core::power::pow(z0, &shift)?);
-    let mut den: Vec<Basic> = vec![factorial(&int(m_i))?, factorial(&shift)?];
+    let mut denominator: Vec<Basic> = vec![factorial(&int(m_i))?, factorial(&shift)?];
     for c in &others {
-        den.push(rf(c, &shift)?);
+        denominator.push(rf(c, &shift)?);
     }
     let upper: Vec<Basic> = ap0
         .iter()
@@ -287,25 +302,37 @@ pub(crate) fn pole_in_a_lower_parameter(
         crate::simplify::hyperexpand::Rewrite::Default,
         None,
     )?;
-    let residue: Basic = mul(&[div(&mul(&num)?, &mul(&den)?)?, expanded])?;
+    let residue: Basic = mul(&[div(&mul(&coefficient)?, &mul(&denominator)?)?, expanded])?;
+    let vanishing: Basic = add(&[bq[index].clone(), int(m_i)])?;
+    let quotient: Basic = div(&mul(&moving)?, &vanishing)?;
+    let lead = |v: &Basic| crate::core::series::as_leading_term(v, std::slice::from_ref(x), logx, cdir);
+    if truncating.is_empty() && !argument.free_symbols().contains(x) {
+        if is(&residue, Predicate::zero) == Some(true) {
+            return Ok(None);
+        }
+        let power: Basic = crate::core::power::pow(z0, &shift)?;
+        return mul(&[residue, div(&power, &lead(&vanishing)?)?]).map(Some);
+    }
+    // the terms up to z**m at the limits (those beyond a degree -a are 0 there), and the limit of the rest
+    let head: Basic = add(&(0..=m_i).map(term).collect::<PolyResult<Vec<Basic>>>()?)?;
+    let dir: &str = crate::functions::special::hyper_confluence::direction(cdir)?;
+    let Some(at) = crate::functions::special::hyper_confluence::limit_at_zero(&quotient, x, dir)? else {
+        return Ok(None);
+    };
+    if is(&at, Predicate::finite) == Some(true) {
+        let value: Basic = add(&[head, mul(&[residue, at])?])?;
+        return Ok((is(&value, Predicate::zero) != Some(true)).then_some(value));
+    }
     if is(&residue, Predicate::zero) == Some(true) {
         return Ok(None);
     }
-    let lead: Basic = crate::core::series::as_leading_term(
-        &add(&[bq[index].clone(), int(m_i)])?,
-        std::slice::from_ref(x),
-        logx,
-        cdir,
-    )?;
-    Ok(Some(div(&residue, &lead)?))
+    mul(&[residue, lead(&quotient)?]).map(Some)
 }
 
-/// `hyper` at `x = 0` when it is continuous there in its parameters and
-/// its argument (of the value `z0`; `_value_at_parameters`): finite
-/// parameters, no lower one a nonpositive integer, and `p <= q`, or
-/// `p = q + 1` with `|z0| < 1` or `z0 = 1` and `re(sum(bq) - sum(ap)) > 0`;
-/// `None` otherwise or for the value zero (which is no leading term).
-pub(crate) fn value_at_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResult<Option<Basic>> {
+/// Whether the function is known to be continuous at `x = 0` in its
+/// parameters and its argument (of the value `z0`), see
+/// [`value_at_parameters`] (`_analytic_in_parameters`).
+pub(crate) fn analytic_in_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResult<bool> {
     use crate::core::expr::is;
     use crate::functions::elementary::complexes::{abs_, re};
     let zero: Basic = Basic::zero();
@@ -324,16 +351,16 @@ pub(crate) fn value_at_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResul
             .chain(std::iter::once(z0))
             .all(|c| is(c, Predicate::finite) == Some(true))
     {
-        return Ok(None);
+        return Ok(false);
     }
     if bq0
         .iter()
         .any(|b| !(is(b, Predicate::integer) == Some(false) || is(b, Predicate::positive) == Some(true)))
     {
-        return Ok(None);
+        return Ok(false);
     }
     if ap0.len() > bq0.len() + 1 {
-        return Ok(None);
+        return Ok(false);
     }
     if ap0.len() == bq0.len() + 1 {
         let inside: bool = is(&sub(&Basic::one(), &abs_(z0)?)?, Predicate::positive) == Some(true);
@@ -344,9 +371,26 @@ pub(crate) fn value_at_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResul
         // polynomial of x = 0)
         let fixed: bool = !e.args()[2].has(x) && is(&sub(z0, &Basic::one())?, Predicate::zero) == Some(false);
         if !(inside || gauss || fixed) {
-            return Ok(None);
+            return Ok(false);
         }
     }
+    Ok(true)
+}
+
+/// `hyper` at `x = 0` when it is continuous there in its parameters and
+/// its argument (of the value `z0`; `_value_at_parameters`): finite
+/// parameters, no lower one a nonpositive integer, and `p <= q`, or
+/// `p = q + 1` with `|z0| < 1` or `z0 = 1` and `re(sum(bq) - sum(ap)) > 0`;
+/// `None` otherwise or for the value zero (which is no leading term).
+pub(crate) fn value_at_parameters(e: &Basic, x: &Basic, z0: &Basic) -> PolyResult<Option<Basic>> {
+    use crate::core::expr::is;
+    if !analytic_in_parameters(e, x, z0)? {
+        return Ok(None);
+    }
+    let zero: Basic = Basic::zero();
+    let at_zero =
+        |v: &[Basic]| -> PolyResult<Vec<Basic>> { v.iter().map(|a| crate::core::subs::subs(a, x, &zero)).collect() };
+    let (ap0, bq0) = (at_zero(hyper_ap(e))?, at_zero(hyper_bq(e))?);
     if ap0.iter().any(|a| is(a, Predicate::zero) == Some(true)) {
         return Ok(Some(Basic::one()));
     }

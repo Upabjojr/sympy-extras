@@ -78,6 +78,13 @@ fn factorial_eval(n: &Basic) -> PolyResult<Basic> {
         if v < Int::ZERO {
             return Ok(Basic::zoo());
         }
+        if v > Int::from(i64::MAX) {
+            // (math.factorial's error)
+            return Err(crate::error::overflow(format!(
+                "factorial() argument should not exceed {}",
+                i64::MAX
+            )));
+        }
         let v: u64 = u64::try_from(&v).map_err(|_| huge())?;
         if v > 1_000_000 {
             return Err(huge());
@@ -234,7 +241,7 @@ fn subfactorial_eval(n: &Basic) -> PolyResult<Basic> {
     if let Some(v) = as_int(n) {
         if v >= Int::ZERO {
             let v: u64 = u64::try_from(&v).map_err(|_| huge())?;
-            if v > 100_000 {
+            if v > 1_000_000 {
                 return Err(huge());
             }
             if v == 0 {
@@ -242,6 +249,7 @@ fn subfactorial_eval(n: &Basic) -> PolyResult<Basic> {
             }
             let (mut previous, mut current) = (Int::ONE, Int::ZERO);
             for i in 2..=v {
+                crate::timeout::check()?;
                 let next: Int = Int::from(i - 1) * (&current + &previous);
                 previous = current;
                 current = next;

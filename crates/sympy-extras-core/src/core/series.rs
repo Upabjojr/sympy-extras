@@ -5,11 +5,9 @@
 //! `core/power.py`, `core/function.py` and of `Exp` and `Log`
 //! (`functions/elementary/exponential.py`).
 //!
-//! What is not here yet is `NotImplemented` ("not ported"): the series of
-//! the trigonometric, hyperbolic and special functions with rules of
-//! their own, the asymptotic series, `lseries`, and the limits, which
-//! [`limit_lite`] replaces by the value at the point for the expressions
-//! continuous there from the right (`NotImplemented` otherwise). The
+//! The rules of the functions are in `core/series_trig.rs`,
+//! `core/series_inverse.rs`, `functions/series_rules.rs` and
+//! `functions/aseries.rs`. The
 //! fallbacks of Python which catch `NotImplementedError` never catch a
 //! "not ported" error, so that a missing part does not change a result.
 
@@ -20,7 +18,7 @@ use crate::core::assumptions::Predicate;
 use crate::core::expr::{factors_of, is, terms_of};
 use crate::core::order::{get_o, getn, order, order_at_zero, remove_o};
 use crate::core::symbol::{Dummy, Symbol};
-use crate::error::{not_ported, pole_error, value_error, PolyError, PolyResult};
+use crate::error::{pole_error, value_error, PolyError, PolyResult};
 use crate::numbers::*;
 
 type R = PolyResult<Basic>;
@@ -133,7 +131,7 @@ fn not_implemented(message: &str) -> PolyError {
 /// Whether the error is one of the exceptions a Python `except` clause
 /// of the kinds `value`, `not_implemented`, `type_`, `pole` catches; a
 /// "not ported" error is never caught.
-fn caught(e: &PolyError, value: bool, not_implemented: bool, type_: bool, pole: bool) -> bool {
+pub(crate) fn caught(e: &PolyError, value: bool, not_implemented: bool, type_: bool, pole: bool) -> bool {
     match e {
         PolyError::Value(_) => value,
         PolyError::NotImplemented(m) => not_implemented && !m.starts_with("not ported"),
@@ -648,13 +646,11 @@ pub(crate) fn eval_as_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, c
         }
         Head::Hyper => hyper_leading_term(e, x, logx, cdir),
         Head::MeijerG => meijerg_leading_term(e, x, logx, cdir),
-        Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::as_leading_term(e, x, logx, cdir),
-        // Expr._eval_as_leading_term, which Sum and Product keep: the node
-        // itself
-        Head::Sum | Head::Product => Ok(e.clone()),
+        Head::Integral => crate::integrals::integral::as_leading_term(e, x, logx, cdir),
         Head::Piecewise => piecewise_leading_term(e, x, cdir),
-        _ if e.is_atom() => Ok(e.clone()),
-        _ => Err(not_ported(&format!("the leading term of {}", e.class_name()))),
+        // Expr._eval_as_leading_term, which the other classes keep (Sum,
+        // Product, NonElementaryIntegral, RootSum, Limit): the node itself
+        _ => Ok(e.clone()),
     }
 }
 
@@ -821,9 +817,13 @@ fn hyper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) 
         if crate::functions::special::hyper::parameters_depend(e, x)
             && !crate::functions::special::hyper::continuous_parameters(e, x)?
         {
-            return Err(PolyError::NotImplemented(
-                "hyper has no _eval_as_leading_term routine for these parameters".to_string(),
-            ));
+            let value: Option<Basic> =
+                match crate::functions::special::hyper::pole_in_a_lower_parameter(e, x, &x0, logx, cdir)? {
+                    Some(v) => Some(v),
+                    None => crate::functions::special::hyper_confluence::confluent_value(e, x, cdir)?,
+                };
+            return value
+                .ok_or_else(|| not_implemented("hyper has no _eval_as_leading_term routine for these parameters"));
         }
         return Ok(Basic::one());
     }
@@ -831,16 +831,14 @@ fn hyper_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) 
         // not SymPy's (it raises AttributeError, sympy/sympy#31017 C5): the
         // value at the limits of the parameters where the series converges
         // locally uniformly in them
-        let value: Option<Basic> = match crate::functions::special::hyper::value_at_parameters(e, x, &x0)? {
-            Some(v) => Some(v),
-            None => crate::functions::special::hyper::pole_in_a_lower_parameter(e, x, &x0, logx, cdir)?,
-        };
-        return match value {
-            Some(v) => Ok(v),
-            None => Err(PolyError::NotImplemented(
-                "hyper has no _eval_as_leading_term routine for these parameters".to_string(),
-            )),
-        };
+        let mut value: Option<Basic> = crate::functions::special::hyper::value_at_parameters(e, x, &x0)?;
+        if value.is_none() {
+            value = crate::functions::special::hyper::pole_in_a_lower_parameter(e, x, &x0, logx, cdir)?;
+        }
+        if value.is_none() {
+            value = crate::functions::special::hyper_confluence::confluent_value(e, x, cdir)?;
+        }
+        return value.ok_or_else(|| not_implemented("hyper has no _eval_as_leading_term routine for these parameters"));
     }
     let lead: Basic = as_leading_term(arg, std::slice::from_ref(x), logx, &zero)?;
     let o: Basic = order(&Basic::one(), &[(x.clone(), zero.clone())])?;
@@ -1054,9 +1052,14 @@ fn hyper_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
         };
     }
     let x0: Basic = crate::core::limits::limit(arg, x, &zero, "+")?;
-    if !crate::functions::special::hyper::parameters_depend(e, x)
-        && crate::functions::special::hyper::singular_at(e, &x0)?
-    {
+    let parameters_depend: bool = crate::functions::special::hyper::parameters_depend(e, x);
+    if parameters_depend && !crate::functions::special::hyper::analytic_in_parameters(e, x, &x0)? {
+        // not SymPy's: the expansion by the derivatives at x = 0 is that of a function analytic there,
+        // and the function at x = 0 is not its limit at a pole of a lower parameter
+        return crate::functions::special::hyper_confluence::confluent_nseries(e, x, n, logx, cdir)?
+            .ok_or_else(|| not_implemented("hyper has no series at these parameters"));
+    }
+    if !parameters_depend && crate::functions::special::hyper::singular_at(e, &x0)? {
         // not SymPy's: the expansion by the derivatives at the singular point 1 (hyper((1, 1), (3,), 1 + x)
         // was 2 + zoo*x + O(x**2)); that of the closed form, from below
         use crate::simplify::hyperexpand::{hyperexpand, Rewrite};
@@ -2375,9 +2378,31 @@ pub fn eval_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &B
             Ok(rv)
         }
         Head::Integral | Head::NonElementaryIntegral => crate::integrals::integral::nseries(e, x, n, logx),
+        Head::Piecewise => {
+            // PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py:Piecewise._eval_nseries
+            // (the series of each expression, under its condition)
+            let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+            for pair in e.args() {
+                let [expr, cond] = pair.args() else {
+                    return Err(PolyError::Type("Piecewise takes (expr, cond) pairs".to_string()));
+                };
+                pairs.push((eval_nseries(expr, x, n, logx, &Basic::zero())?, cond.clone()));
+            }
+            crate::functions::elementary::piecewise::piecewise(&pairs)
+        }
         _ if e.is_atom() => Ok(e.clone()),
-        _ => Err(not_ported(&format!("the series of {}", e.class_name()))),
+        // Expr._eval_nseries, which the other classes keep
+        _ => Err(no_nseries_method(e)),
     }
+}
+
+/// The error of `Expr._eval_nseries` for a class without a method.
+fn no_nseries_method(e: &Basic) -> PolyError {
+    PolyError::NotImplemented(format!(
+        "The _eval_nseries method should be added to {} to give terms up to O(x**n) at x=0 from the positive \
+         direction so it is available when nseries calls it.",
+        class_name(e)
+    ))
 }
 
 /// `DefinedFunction._dispatched_nseries`.
@@ -2392,14 +2417,7 @@ fn dispatched_nseries(e: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: 
         }
         if name == "Max" || name == "Min" {
             // Expr._eval_nseries: no routine in the Python either
-            return Err(PolyError::NotImplemented(format!(
-                "The _eval_nseries method should be added to {} to give terms up to O(x**n) at x=0 from the \
-                 positive direction so it is available when limits are needed",
-                name
-            )));
-        }
-        if !SERIES_RULES.contains(&name.as_str()) {
-            return Err(not_ported(&format!("the series of {}", name)));
+            return Err(no_nseries_method(e));
         }
     }
     if GENERIC_NSERIES.contains(&name.as_str()) {
@@ -2696,46 +2714,6 @@ fn logarithmic_nseries(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>) -> Po
     Ok(Some(add(&[total, order_at_zero(&power, x)?, remainder])?))
 }
 
-/// `_generic_function_nseries`: `None` for an argument going to an
-/// infinity.
-/// The classes with a ported rule (`functions/series_rules.rs`): when it
-/// falls back, the generic expansion follows as in Python.
-const SERIES_RULES: &[&str] = &[
-    "Eis",
-    "Sinc",
-    "BesselIs",
-    "BesselKs",
-    "LambertW",
-    "Abs",
-    "Sign",
-    "Arg",
-    "Gamma",
-    "LogGamma",
-    "PolyGamma",
-    "Factorial",
-    "Expint",
-    "EiNode",
-    "LiNode",
-    "OffsetLiNode",
-    "SingularityFunctionNode",
-    "EllipticK",
-    "EllipticE",
-    "Floor",
-    "Ceiling",
-    "Frac",
-    "PolyLog",
-    "BesselJ",
-    "BesselI",
-    "BesselY",
-    "BesselK",
-    "SiNode",
-    "CiNode",
-    "ShiNode",
-    "ChiNode",
-    "LowerGamma",
-    "UpperGamma",
-];
-
 pub(crate) fn generic_function_nseries_pub(
     f: &Basic,
     x: &Basic,
@@ -2760,7 +2738,8 @@ fn generic_function_nseries(
         .map(|a| crate::core::limits::limit(a, x, &Basic::zero(), side))
         .collect::<PolyResult<_>>()?;
     if args0.iter().any(|a| is(a, Predicate::finite) == Some(false)) {
-        return asymptotic_branch(f, &args, &args0, x, n, logx, side).map(Some);
+        // (None for an argument going to an infinity logarithmically: Application._eval_nseries)
+        return asymptotic_branch(f, &args, &args0, x, n, logx, side);
     }
     if let Some(found) = logarithmic_nseries(f, x, n, logx)? {
         return Ok(Some(found));
@@ -2781,37 +2760,11 @@ fn generic_function_nseries(
     Ok(Some(taylor_series(f, x, n, logx)?))
 }
 
-/// The classes whose SymPy counterpart has an `_eval_aseries` of its own
-/// (`_SYMPY_OWN_ASERIES`): those without a ported rule are not ported.
-const SYMPY_OWN_ASERIES: &[&str] = &[
-    "Acot",
-    "Atan",
-    "BesselI",
-    "BesselIs",
-    "BesselK",
-    "BesselKs",
-    "CiNode",
-    "DiGamma",
-    "EiNode",
-    "Eis",
-    "Erf",
-    "Erfc",
-    "Erfi",
-    "Erfs",
-    "Expint",
-    "FresnelC",
-    "FresnelS",
-    "LogGamma",
-    "LowerGamma",
-    "PolyGamma",
-    "SiNode",
-    "TriGamma",
-];
-
 /// SymPy's asymptotic branch of `Function._eval_nseries`: an argument
 /// going to an infinity faster than logarithmically takes the class's own
 /// `_eval_aseries` (`functions/aseries.rs`), SymPy's `PoleError` for a
-/// class without one.
+/// class without one; `None` for an argument going there logarithmically
+/// ([`logarithmic_infinity`]).
 fn asymptotic_branch(
     f: &Basic,
     args: &[Basic],
@@ -2820,7 +2773,7 @@ fn asymptotic_branch(
     n: i64,
     logx: Option<&Basic>,
     side: &str,
-) -> R {
+) -> PolyResult<Option<Basic>> {
     let mut infinite: bool = false;
     for a in args {
         let leading: Basic = as_leading_term(a, std::slice::from_ref(x), logx, &Basic::zero())?;
@@ -2835,23 +2788,54 @@ fn asymptotic_branch(
         }
     }
     if !infinite {
-        return Err(not_ported(
-            "the series of a function at an argument going to an infinity logarithmically",
-        ));
+        return Ok(None);
     }
     if let Some(found) = crate::functions::aseries::aseries_rule(f, n, args0, x, logx)? {
-        return Ok(found);
+        return Ok(Some(found));
     }
     let name: String = class_name(f);
-    if SYMPY_OWN_ASERIES.contains(&name.as_str()) {
-        return Err(not_ported(&format!("the asymptotic series of {}", name)));
-    }
     let listed: Vec<String> = args0.iter().map(|a| a.to_string()).collect();
     Err(crate::error::pole_error(&format!(
         "Asymptotic expansion of {} around [{}] is not implemented.",
         name,
         listed.join(", ")
     )))
+}
+
+/// The logarithmic case of SymPy's `Function._eval_nseries`: the argument
+/// goes to `oo` logarithmically only, and the series is a power series
+/// around the logarithmic term, `f(1 + x + log(x))` is
+/// `f(1 + logx) + x*f'(1 + logx) + O(x**2)`.
+fn logarithmic_infinity(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> R {
+    let mut q: Vec<Basic> = Vec::new();
+    let mut moving: Option<(Basic, Basic)> = None;
+    for t in f.args() {
+        let leading: Basic = as_leading_term(t, std::slice::from_ref(x), logx, &Basic::zero())?;
+        let ai: Basic = crate::core::limits::limit(&leading, x, &Basic::zero(), "+")?;
+        let zi: Basic = sub(&eval_nseries(t, x, n, logx, cdir)?, &ai)?;
+        if zi.has(x) {
+            if moving.is_some() {
+                return Err(PolyError::NotImplemented(String::new()));
+            }
+            let p: Basic = Dummy::new("", &[]).0;
+            q.push(add(&[ai, p.clone()])?);
+            moving = Some((p, zi));
+        } else {
+            q.push(ai);
+        }
+    }
+    let e1: Basic = crate::core::function::rebuild_evaluated(f, q)?;
+    let Some((v, zv)) = moving else {
+        return Ok(e1);
+    };
+    let series: Basic = eval_nseries(&e1, &v, n, logx, cdir)?;
+    let o: Option<Basic> = get_o(&series)?;
+    let known: Basic = crate::core::function::expand_method(&subs(&remove_o(&series)?, &v, &zv)?)?;
+    let o_expr: Basic = match &o {
+        Some(o) if is_order(o) => o.args()[0].clone(),
+        _ => Basic::zero(),
+    };
+    add(&[known, order_at_zero(&subs(&o_expr, &v, &zv)?, x)?])
 }
 
 /// `Application._eval_nseries` (`one_argument`: whether `nargs` is `{1}`,
@@ -2870,7 +2854,10 @@ pub(crate) fn application_nseries(
         .map(|t| limit_lite(t, x, &Basic::zero()))
         .collect::<PolyResult<_>>()?;
     if args0.iter().any(|t| is(t, Predicate::finite) == Some(false)) {
-        return asymptotic_branch(f, f.args(), &args0, x, n, logx, "+");
+        return match asymptotic_branch(f, f.args(), &args0, x, n, logx, "+")? {
+            Some(found) => Ok(found),
+            None => logarithmic_infinity(f, x, n, logx, cdir),
+        };
     }
     if let Some(found) = logarithmic_nseries(f, x, n, logx)? {
         return Ok(found);
@@ -2950,10 +2937,6 @@ pub fn taylor_term(f: &Basic, n: i64, a: &Basic, previous: Option<&Basic>) -> R 
                 pow(&factorial(&k)?, &Basic::negative_one())?,
                 pow(&mul(&[pow(&int(3), &third(1))?, a.clone()])?, &k)?,
             ])
-        }
-        // (the factorial has the terms by the derivatives)
-        Head::Function(g) if *g != Function::Factorial && OWN_NSERIES.contains(&class_name(f).as_str()) => {
-            Err(not_ported(&format!("the Taylor terms of {}", f.class_name())))
         }
         _ => {
             let d: Basic = Dummy::new("x", &[]).0;

@@ -704,11 +704,6 @@ fn ei_li(_e: &Basic, args: &[Basic], _h: &RewriteHints) -> O {
     )?))
 }
 
-/// The targets of these rules.
-pub const TARGETS: [&str; 10] = [
-    "besselj", "bessely", "besseli", "jn", "yn", "hankel1", "hankel2", "hyper", "erf", "li",
-];
-
 /// The rule of the head `f` for `target` (`rules`).
 pub fn rule_for(f: Function, target: &str) -> Option<Rule> {
     use Function as F;

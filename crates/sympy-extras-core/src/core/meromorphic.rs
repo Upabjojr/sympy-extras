@@ -44,6 +44,10 @@ fn singularities(f: Function) -> PolyResult<Singularities> {
             let i: Basic = Basic::imaginary_unit();
             Singularities::Points(vec![i.clone(), crate::core::mul::neg(&i)?])
         }
+        F::LambertW => {
+            let branch_point: Basic = crate::core::mul::neg(&crate::core::power::pow(&Basic::e(), &int(-1))?)?;
+            Singularities::Points(vec![branch_point, zoo])
+        }
         F::Re | F::Im | F::Sign | F::Abs | F::Arg | F::Conjugate => Singularities::Everywhere,
         _ => Singularities::Unknown,
     })

@@ -5,6 +5,7 @@ pub mod combinatorial;
 pub mod elementary;
 pub mod expand_func;
 pub mod leading_terms;
+pub mod rewrites_misc;
 pub mod series_rules;
 pub mod special;
 

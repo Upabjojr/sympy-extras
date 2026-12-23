@@ -21,42 +21,6 @@ use crate::numbers::rat;
 type O = PolyResult<Option<Basic>>;
 type R = PolyResult<Basic>;
 
-/// The targets of these rules.
-pub const TARGETS: [&str; 32] = [
-    "erf",
-    "erfc",
-    "erfi",
-    "fresnels",
-    "fresnelc",
-    "meijerg",
-    "hyper",
-    "uppergamma",
-    "lowergamma",
-    "expint",
-    "erfinv",
-    "erfcinv",
-    "Integral",
-    "Ei",
-    "li",
-    "Li",
-    "Si",
-    "Ci",
-    "Shi",
-    "Chi",
-    "zeta",
-    "harmonic",
-    "polygamma",
-    "lerchphi",
-    "polylog",
-    "bernoulli",
-    "dirichlet_eta",
-    "genocchi",
-    "besseli",
-    "Sum",
-    "nonrep",
-    "nonrepsmall",
-];
-
 fn q(p: i64, d: i64) -> Basic {
     Basic::from_rational(rat(p, d))
 }
@@ -232,7 +196,7 @@ fn erf_meijerg(z: &Basic) -> R {
 
 fn erf_hyper(z: &Basic) -> R {
     let h: Basic = hyper(&[half()], &[q(3, 2)], &neg(&pow(z, &int(2))?)?)?;
-    mul(&[int(2), div(z, &sqrt_pi()?)?, h])
+    mul(&[div(&mul(&[int(2), z.clone()])?, &sqrt_pi()?)?, h])
 }
 
 fn erf_uppergamma(z: &Basic) -> R {
@@ -315,7 +279,7 @@ fn erfi_meijerg(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
 fn erfi_hyper(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     let z: &Basic = &a[0];
     let h: Basic = hyper(&[half()], &[q(3, 2)], &pow(z, &int(2))?)?;
-    Ok(Some(mul(&[int(2), div(z, &sqrt_pi()?)?, h])?))
+    Ok(Some(mul(&[div(&mul(&[int(2), z.clone()])?, &sqrt_pi()?)?, h])?))
 }
 fn erfi_uppergamma(_e: &Basic, a: &[Basic], _h: &RewriteHints) -> O {
     let z: &Basic = &a[0];

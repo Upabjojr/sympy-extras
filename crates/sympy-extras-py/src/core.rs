@@ -3644,6 +3644,8 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                     tuple(vec![c, ex])
                 }
                 "nseries" => sr::nseries(&a[1], &a[2], small(&a[3])?, None, &Basic::zero()).map_err(e)?,
+                // (nseries_logx, e, x, n, logx)
+                "nseries_logx" => sr::nseries(&a[1], &a[2], small(&a[3])?, Some(&a[4]), &Basic::zero()).map_err(e)?,
                 "series" => sr::series(
                     &a[1],
                     Some(&a[2]),

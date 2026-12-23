@@ -23,10 +23,6 @@ use crate::functions::combinatorial::factorials::{binomial, factorial, rf};
 type R = PolyResult<Basic>;
 type OptR = PolyResult<Option<Basic>>;
 
-/// The targets of these rules (`Sum`, SymPy's old name `polynomial`, and
-/// the two Hermite polynomials).
-pub const TARGETS: [&str; 4] = ["Sum", "polynomial", "hermite_prob", "hermite"];
-
 fn int(n: i64) -> Basic {
     Basic::int(n)
 }

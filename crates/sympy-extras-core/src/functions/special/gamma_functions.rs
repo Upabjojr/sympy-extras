@@ -84,8 +84,12 @@ fn gamma_eval(z: &Basic) -> PolyResult<Basic> {
                 (n.clone(), if even { Int::ONE } else { -Int::ONE })
             };
             let kk: i64 = i64::try_from(&k).map_err(|_| not_ported("gamma of a huge half-integer"))?;
+            if kk > 2_000_000 {
+                return Err(not_ported("gamma of a huge half-integer"));
+            }
             let mut odd: i64 = 3;
             while odd < 2 * kk {
+                crate::timeout::check()?;
                 coefficient *= Int::from(odd);
                 odd += 2;
             }
@@ -140,12 +144,13 @@ fn loggamma_eval(z: &Basic) -> PolyResult<Basic> {
 }
 
 /// The harmonic number `H_n`.
-fn harmonic(n: i64) -> Rat {
+fn harmonic(n: i64) -> PolyResult<Rat> {
     let mut total: Rat = Rat::ZERO;
     for k in 1..=n {
+        crate::timeout::check()?;
         total += Rat::ONE / Rat::from(Int::from(k));
     }
-    total
+    Ok(total)
 }
 
 fn rat_basic(p: i64, q: i64) -> PolyResult<Basic> {
@@ -229,10 +234,10 @@ fn polygamma_eval(n: &Basic, z: &Basic) -> PolyResult<Basic> {
             let (p, q) = (numer(r), denom(r));
             if q == Int::ONE {
                 let p: i64 = i64::try_from(&p).map_err(|_| not_ported("a huge harmonic number"))?;
-                if p > 100_000 {
+                if p > 1_000_000 {
                     return Err(not_ported("a huge harmonic number"));
                 }
-                let h: Rat = harmonic(p - 1);
+                let h: Rat = harmonic(p - 1)?;
                 return sub(&number(numer(&h), denom(&h))?, &Basic::euler_gamma());
             }
             if q <= Int::from(6) {

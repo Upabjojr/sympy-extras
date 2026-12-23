@@ -159,7 +159,7 @@ fn divisor_sigma_eval(args: &[Basic]) -> PolyResult<Basic> {
     }
     if let Some(order) = as_int(&k) {
         let order: u64 = u64::try_from(&order).map_err(|_| not_ported("a huge divisor order"))?;
-        if order > 10_000 {
+        if order > 1_000_000 {
             return Err(not_ported("a huge divisor order"));
         }
         let mut product: Int = Int::ONE;
@@ -422,17 +422,24 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     if matches!(n.head(), Head::Infinity) {
         return Ok(Basic::oo());
     }
-    let Some(k) = small(n)? else {
+    let Some(value) = as_int(n) else {
         return Ok(node(Function::Tribonacci, args.to_vec()));
     };
-    if k < 0 {
+    if value < Int::ZERO {
         return Err(value_error(
             "Tribonacci polynomials are defined only for non-negative integer indices.".to_string(),
         ));
     }
+    // (one step an index for the numbers, a polynomial an index for the polynomials)
+    let bound: i64 = if args.len() == 1 { 1_000_000 } else { 20_000 };
+    let k: i64 = i64::try_from(&value)
+        .ok()
+        .filter(|k| *k <= bound)
+        .ok_or_else(|| not_ported("a huge index"))?;
     if args.len() == 1 {
         let (mut a, mut b, mut c) = (Int::ZERO, Int::ONE, Int::ONE);
         for _ in 0..k {
+            crate::timeout::check()?;
             let next: Int = &a + &b + &c;
             a = b;
             b = c;
@@ -443,6 +450,7 @@ fn tribonacci_eval(args: &[Basic]) -> PolyResult<Basic> {
     let x: &Basic = &args[1];
     let mut polys: Vec<Vec<Int>> = vec![vec![Int::ZERO], vec![Int::ONE], vec![Int::ZERO, Int::ZERO, Int::ONE]];
     for _ in 3..=k {
+        crate::timeout::check()?;
         let len: usize = polys.len();
         let (p1, p2, p3) = (&polys[len - 1], &polys[len - 2], &polys[len - 3]);
         let size: usize = (p1.len() + 2).max(p2.len() + 1).max(p3.len());

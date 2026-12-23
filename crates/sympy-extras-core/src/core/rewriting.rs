@@ -4,11 +4,12 @@
 //! functions, all when none) is replaced by its rule for the target, the
 //! node rebuilt with its rewritten arguments otherwise. The target is
 //! SymPy's name of it (what follows `_eval_rewrite_as_`: `gamma`,
-//! `factorial`, `RisingFactorial`, ...). The rules ported are those of the
-//! combinatorial functions into `gamma`, `factorial`, `binomial`,
-//! `RisingFactorial` and `FallingFactorial`, and those of the elementary
-//! functions into `exp`, `cos`, `sin` and `log`
-//! (`functions/elementary/rewrites.rs`); another target is not ported.
+//! `factorial`, `RisingFactorial`, ...). The rules of the combinatorial
+//! functions into `gamma`, `factorial`, `binomial`, `RisingFactorial` and
+//! `FallingFactorial` are here, the others in the tables of the functions
+//! (`functions/elementary/rewrites.rs`, `functions/combinatorial/rewrites.rs`,
+//! `functions/special/rewrites_*.rs`, `functions/rewrites_misc.rs`); a node
+//! without a rule for the target is rebuilt, as in Python.
 
 // PORTED FROM SYMPY: sympy/core/basic.py (Basic.rewrite, Basic._rewrite),
 // sympy/functions/combinatorial/factorials.py, sympy/functions/combinatorial/numbers.py,
@@ -23,7 +24,7 @@ use crate::core::expr::is;
 use crate::core::logic::true_;
 use crate::core::mul::{mul, neg};
 use crate::core::power::pow;
-use crate::error::{not_ported, PolyResult};
+use crate::error::PolyResult;
 use crate::functions::apply_function;
 
 /// The hints of a rewrite (SymPy's keyword arguments): `piecewise` lets
@@ -42,45 +43,6 @@ impl Default for RewriteHints {
 /// A rule: the node and its rewritten arguments to the rewritten node,
 /// `None` when it does not apply.
 pub type Rule = fn(&Basic, &[Basic], &RewriteHints) -> PolyResult<Option<Basic>>;
-
-/// The targets whose rules are ported.
-const PORTED_TARGETS: [&str; 35] = [
-    "gamma",
-    "factorial",
-    "binomial",
-    "RisingFactorial",
-    "FallingFactorial",
-    "exp",
-    "cos",
-    "sin",
-    "log",
-    "tan",
-    "cot",
-    "sec",
-    "csc",
-    "sincos",
-    "sinc",
-    "sinh",
-    "cosh",
-    "tanh",
-    "coth",
-    "csch",
-    "sech",
-    "asin",
-    "acos",
-    "atan",
-    "acot",
-    "asec",
-    "acsc",
-    "asinh",
-    "acosh",
-    "atanh",
-    "acsch",
-    "Abs",
-    "sqrt",
-    "pow",
-    "Pow",
-];
 
 fn one() -> Basic {
     Basic::one()
@@ -426,14 +388,6 @@ pub fn rewrite(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHi
         // the rewrites of the limit algorithm, whole tree (SymPy's deep=True)
         return crate::core::limits::rewrite_tractable(e, target == "intractable");
     }
-    if !PORTED_TARGETS.contains(&target)
-        && !crate::functions::special::rewrites_bessel::TARGETS.contains(&target)
-        && !crate::functions::special::rewrites_polynomials::TARGETS.contains(&target)
-        && !crate::functions::special::rewrites_special::TARGETS.contains(&target)
-        && target != "polynomial"
-    {
-        return Err(not_ported(&format!("rewrite in terms of {}", target)));
-    }
     let mut kept: Vec<Function> = Vec::new();
     if !patterns.is_empty() {
         kept = patterns.iter().copied().filter(|p| has_pattern(e, *p)).collect();
@@ -482,10 +436,18 @@ fn rewrite_rec(e: &Basic, patterns: &[Function], target: &str, hints: &RewriteHi
             Head::Function(f) => crate::functions::special::rewrites_special::rule_for(*f, target),
             Head::Hyper if target == "Sum" => Some(crate::functions::special::rewrites_special::hyper_sum as Rule),
             _ => None,
-        });
+        })
+        .or_else(|| match e.head() {
+            Head::Function(f) => crate::functions::combinatorial::rewrites::rule_for(*f, target),
+            _ => None,
+        })
+        .or_else(|| crate::functions::rewrites_misc::rule_for(e, target));
+        // Python's rules of expressions (`_rules`) are checked for an undefined form, not those of the nodes
+        // (`_node_rules`)
+        let checked: bool = !matches!(e.head(), Head::Hyper | Head::Piecewise | Head::Sum | Head::Product);
         if let Some(rule) = rule {
             if let Some(rewritten) = rule(e, &args, hints)? {
-                if !undefined_form(e, &rewritten) {
+                if !(checked && undefined_form(e, &rewritten)) {
                     return Ok(rewritten);
                 }
             }

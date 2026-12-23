@@ -1132,6 +1132,10 @@ fn expand_complex(e: &Basic, deep: bool, hints: &Hints) -> PolyResult<Basic> {
             e = rebuild_evaluated(&e, args)?;
         }
     }
+    if !crate::core::expr::is_expr(&e) || crate::core::logic::is_boolean(&e) {
+        // the parameter tuples of a hypergeometric function, the conditions of a Piecewise: their arguments only
+        return Ok(e);
+    }
     use crate::functions::elementary::complexes::{as_real_imag_with, im, re};
     let (real, imaginary) = match as_real_imag_with(&e, true, None, Some(hints))? {
         Some(parts) => parts,

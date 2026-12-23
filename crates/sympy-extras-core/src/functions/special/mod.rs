@@ -10,6 +10,7 @@ pub mod gamma_functions;
 pub mod gamma_numeric;
 pub mod hyper;
 pub mod hyper_at_one;
+pub mod hyper_confluence;
 pub mod hyperrep;
 pub mod lerch_numeric;
 pub mod mathieu_functions;
