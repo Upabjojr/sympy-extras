@@ -4,15 +4,22 @@
 //! nested nodes flattened, the identity dropped, the zero absorbing, the
 //! arguments collapsed against the numbers and the opposite nodes, common
 //! arguments factored, the arguments of known order removed), facts,
-//! values and derivatives (by `Heaviside`).
+//! values and derivatives (by `Heaviside`); the roots [`cbrt`], [`root`]
+//! and [`real_root`], the remainder [`rem`].
+
+use std::collections::HashMap;
 
 use crate::core::add::{add, sub};
 use crate::core::assumptions::{facts_of, is_number, FactList, Predicate};
 use crate::core::basic::{Basic, Function, Head};
-use crate::core::expr::{is, is_comparable};
+use crate::core::evalf::{complex as complex_of, parts, Complex, Real};
+use crate::core::expr::{is, is_comparable, is_false, is_true};
+use crate::core::mul::{div, mul};
 use crate::core::parameters::evaluate;
+use crate::core::power::pow;
 use crate::core::sorting::sort_key;
-use crate::error::{value_error, PolyResult};
+use crate::error::{value_error, zero_division, PolyResult};
+use crate::numbers::{denom, numer, Int, Rat};
 
 use Predicate::*;
 
@@ -433,4 +440,161 @@ pub fn minmax_value(f: Function, values: &[crate::core::evalf::Complex]) -> Opti
         };
     }
     best.map(|(_, i)| values[i].clone())
+}
+
+// ---------------------------------------------------------------------
+// roots
+
+// PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:cbrt
+/// The principal cube root `arg**(1/3)`.
+pub fn cbrt(arg: &Basic) -> PolyResult<Basic> {
+    pow(arg, &Basic::rational(Int::ONE, Int::from(3))?)
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:root
+/// The principal `n`-th root `arg**(1/n)`, times `(-1)**(2*k/n)` for the
+/// `k`-th root.
+pub fn root(arg: &Basic, n: &Basic, k: &Basic) -> PolyResult<Basic> {
+    let principal: Basic = pow(arg, &div(&Basic::one(), n)?)?;
+    if *k == Basic::zero() {
+        return Ok(principal);
+    }
+    let turn: Basic = div(&mul(&[Basic::int(2), k.clone()])?, n)?;
+    mul(&[principal, pow(&Basic::negative_one(), &turn)?])
+}
+
+// PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:real_root
+/// The real `n`-th root of a real `arg` when `n` is odd (the principal
+/// root otherwise), as a `Piecewise`; without `n`, every `b**(1/q)` with a
+/// negative `b` and odd `q` of `arg` is replaced by `-(-b)**(1/q)`.
+pub fn real_root(arg: &Basic, n: Option<&Basic>) -> PolyResult<Basic> {
+    use super::complexes::{abs_, im, sign};
+    use super::piecewise::piecewise;
+    use crate::core::logic::{and_, or_, true_};
+    use crate::core::relational::eq;
+    let (zero_, one): (Basic, Basic) = (Basic::zero(), Basic::one());
+    if let Some(m) = n {
+        let principal: Basic = root(arg, m, &zero_)?;
+        let real_one: Basic = mul(&[sign(arg)?, root(&abs_(arg)?, m, &zero_)?])?;
+        return piecewise(&[
+            (principal.clone(), or_(&[eq(m, &one)?, eq(m, &Basic::negative_one())?])),
+            (
+                real_one,
+                and_(&[
+                    eq(&im(arg)?, &zero_)?,
+                    eq(&crate::core::modulo::modulo(m, &Basic::int(2))?, &one)?,
+                ]),
+            ),
+            (principal, true_()),
+        ]);
+    }
+    #[allow(clippy::mutable_key_type)]
+    let mut replacements: HashMap<Basic, Basic> = HashMap::new();
+    let mut stack: Vec<Basic> = vec![arg.clone()];
+    while let Some(e) = stack.pop() {
+        stack.extend(e.args().iter().cloned());
+        if !e.is_pow() || !is_true(&e.args()[0], negative) {
+            continue;
+        }
+        let exponent: &Basic = &e.args()[1];
+        if exponent
+            .as_rational()
+            .is_some_and(|v| numer(v) == Int::ONE && denom(v) % Int::from(2) != Int::ZERO)
+        {
+            let base: Basic = mul(&[Basic::negative_one(), e.args()[0].clone()])?;
+            let value: Basic = mul(&[Basic::negative_one(), pow(&base, exponent)?])?;
+            replacements.insert(e.clone(), value);
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(arg.clone());
+    }
+    replace_evaluated(arg, &replacements)
+}
+
+/// SymPy's `xreplace`: the nodes of `rule` replaced, the changed nodes
+/// rebuilt evaluated (`_replace_evaluated`).
+#[allow(clippy::mutable_key_type)]
+fn replace_evaluated(e: &Basic, rule: &HashMap<Basic, Basic>) -> PolyResult<Basic> {
+    if let Some(v) = rule.get(e) {
+        return Ok(v.clone());
+    }
+    let args: Vec<Basic> = e
+        .args()
+        .iter()
+        .map(|a| replace_evaluated(a, rule))
+        .collect::<PolyResult<_>>()?;
+    if args == e.args() {
+        return Ok(e.clone());
+    }
+    crate::core::function::rebuild_evaluated(e, args)
+}
+
+// ---------------------------------------------------------------------
+// the remainder
+
+// PORTED FROM SYMPY: sympy/functions/elementary/miscellaneous.py:Rem
+/// `Rem.eval`.
+fn rem_eval(p: &Basic, q: &Basic) -> PolyResult<Option<Basic>> {
+    if is_true(q, zero) {
+        return Err(zero_division("Division by zero"));
+    }
+    let not_finite = |e: &Basic| matches!(e.head(), Head::NaN) || is_false(e, finite);
+    if not_finite(p) || not_finite(q) {
+        return Ok(Some(Basic::nan()));
+    }
+    if *p == Basic::zero()
+        || p == q
+        || *p == mul(&[Basic::negative_one(), q.clone()])?
+        || (is_true(p, integer) && *q == Basic::one())
+    {
+        return Ok(Some(Basic::zero()));
+    }
+    if let (Some(a), Some(b)) = (p.exact_value(), q.exact_value()) {
+        // Integer(p/q) truncates toward zero, as the division of integers does
+        let quotient: Rat = a / b;
+        let truncated: Int = numer(&quotient) / denom(&quotient);
+        return Ok(Some(sub(p, &mul(&[Basic::integer(truncated), q.clone()])?)?));
+    }
+    Ok(None)
+}
+
+/// The remainder `Rem(p, q) = p - q*trunc(p/q)`, with the sign of `p`
+/// (`Mod` has the sign of `q`), evaluated.
+pub fn rem(p: &Basic, q: &Basic) -> PolyResult<Basic> {
+    let args: [Basic; 2] = [p.clone(), q.clone()];
+    if evaluate() {
+        if let Some(over) = super::bounds::over_bounds(Function::Rem, &args)? {
+            return Ok(over);
+        }
+        if let Some(value) = rem_eval(p, q)? {
+            return Ok(value);
+        }
+        if args.iter().any(crate::core::float::should_evalf) {
+            return Err(crate::core::float::refuse_evalf(Function::Rem.name()));
+        }
+    }
+    Ok(Basic::new(Head::Function(Function::Rem), args.to_vec()))
+}
+
+/// `Rem.numeric`.
+pub fn rem_value(p: &Complex, q: &Complex) -> Option<Complex> {
+    let ((p_re, p_im), (q_re, q_im)) = (parts(p), parts(q));
+    if p_im != Real::ZERO || q_im != Real::ZERO || q_re == Real::ZERO {
+        return None;
+    }
+    let quotient: Real = &p_re / &q_re;
+    let truncated: Real = if quotient < Real::ZERO {
+        quotient.ceil()
+    } else {
+        quotient.floor()
+    };
+    Some(complex_of(&p_re - &(truncated * &q_re), p_im))
+}
+
+/// `Rem._eval_facts`.
+pub fn rem_facts() -> FactList {
+    let mut facts: FactList = FactList::new();
+    facts.set(commutative, true);
+    facts
 }

@@ -120,41 +120,43 @@ pub fn bspline_basis(d: i64, knots: &[Basic], n: i64, x: &Basic) -> PolyResult<B
     if d < 0 {
         return Err(value_error(format!("degree must be non-negative: {}", n)));
     }
-    if n < 0 {
-        return Err(not_negative_index());
-    }
-    let n_: usize = n as usize;
-    let d_: usize = d as usize;
+    // (a negative index counts from the end, as in the Python)
+    let count: i64 = knots.len() as i64;
+    let knot = |k: i64| -> PolyResult<&Basic> {
+        usize::try_from(if k < 0 { k + count } else { k })
+            .ok()
+            .and_then(|k| knots.get(k))
+            .ok_or_else(|| PolyError::Index("tuple index out of range".to_string()))
+    };
     if d == 0 {
-        if knots[n_] == knots[n_ + 1] {
-            return piecewise(&[(Basic::one(), eq(x, &knots[n_])?), (Basic::zero(), true_())]);
+        // SymPy's Interval(k_n, k_{n+1}).contains(x); a degenerate interval
+        // is the point {k_n}, whose membership is Eq(x, k_n)
+        let (lower, upper) = (knot(n)?, knot(n + 1)?);
+        if lower == upper {
+            return piecewise(&[(Basic::one(), eq(x, lower)?), (Basic::zero(), true_())]);
         }
-        let cond: Basic = and_(&[ge(x, &knots[n_])?, le(x, &knots[n_ + 1])?]);
+        let cond: Basic = and_(&[ge(x, lower)?, le(x, upper)?]);
         return piecewise(&[(Basic::one(), cond), (Basic::zero(), true_())]);
     }
-    let denominator: Basic = sub(&knots[n_ + d_ + 1], &knots[n_ + 1])?;
+    let denominator: Basic = sub(knot(n + d + 1)?, knot(n + 1)?)?;
     let (b_coefficient, b2) = if !is_zero(&denominator) {
         (
-            div(&sub(&knots[n_ + d_ + 1], x)?, &denominator)?,
+            div(&sub(knot(n + d + 1)?, x)?, &denominator)?,
             bspline_basis(d - 1, knots, n + 1, x)?,
         )
     } else {
         (Basic::zero(), Basic::zero())
     };
-    let denominator: Basic = sub(&knots[n_ + d_], &knots[n_])?;
+    let denominator: Basic = sub(knot(n + d)?, knot(n)?)?;
     let (a_coefficient, b1) = if !is_zero(&denominator) {
         (
-            div(&sub(x, &knots[n_])?, &denominator)?,
+            div(&sub(x, knot(n)?)?, &denominator)?,
             bspline_basis(d - 1, knots, n, x)?,
         )
     } else {
         (Basic::zero(), Basic::zero())
     };
     add_splines(&a_coefficient, &b1, &b_coefficient, &b2, x)
-}
-
-fn not_negative_index() -> PolyError {
-    crate::error::not_ported("a negative knot index (Python wraps around)")
 }
 
 /// The `len(knots) - d - 1` B-splines of degree `d`.

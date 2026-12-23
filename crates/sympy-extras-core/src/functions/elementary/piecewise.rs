@@ -15,7 +15,8 @@
 //! sum, product or function to the top.
 //!
 //! `piecewise_intervals` (SymPy's `Piecewise._intervals`) and
-//! `piecewise_simplify` are ported; not ported: the leading term.
+//! `piecewise_simplify` are ported; the series and the leading term are in
+//! [`crate::core::series`].
 
 // PORTED FROM SYMPY: sympy/functions/elementary/piecewise.py (Piecewise, ExprCondPair,
 // _piecewise_collapse_arguments, piecewise_fold), sympy/core/relational.py

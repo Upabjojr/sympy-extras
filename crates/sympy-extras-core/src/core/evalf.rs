@@ -506,6 +506,11 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
             }
             crate::functions::special::zeta_functions::zeta_value(*g, &values, prec)
         }
+        Head::Function(super::basic::Function::Rem) => {
+            let p: Complex = argument_value(&e.args()[0], prec + 40)?;
+            let q: Complex = argument_value(&e.args()[1], prec + 40)?;
+            crate::functions::elementary::miscellaneous::rem_value(&p, &q)
+        }
         Head::Function(
             g @ (super::basic::Function::Factorial
             | super::basic::Function::Binomial
@@ -776,6 +781,9 @@ pub fn numeric_value(e: &Basic, prec: usize) -> Option<Complex> {
                 super::basic::Function::Erfs | super::basic::Function::Eis => return None,
                 // no value of its own (Python asks SymPy)
                 super::basic::Function::Mod
+                | super::basic::Function::Rem
+                | super::basic::Function::Transpose
+                | super::basic::Function::Adjoint
                 | super::basic::Function::KroneckerDelta
                 | super::basic::Function::LeviCivita
                 | super::basic::Function::Catalan

@@ -4,8 +4,7 @@
 //! `bessel.py` and `spherical_harmonics.py`), keyed by the head and the
 //! SymPy name of the target. A rule returns `None` where SymPy leaves the
 //! node. The Bessel rules of `functions/special/_rewrites.py` are here
-//! too. Not ported: the rules of `Ynm` into `cos` and `sin` (they need
-//! `simplify`).
+//! too.
 
 use crate::core::assumptions::Predicate;
 use crate::core::basic::{Basic, Function};
@@ -703,11 +702,6 @@ fn ei_li(_e: &Basic, args: &[Basic], _h: &RewriteHints) -> O {
         &[crate::functions::elementary::exponential::exp(z)?],
     )?))
 }
-
-/// The targets of these rules.
-pub const TARGETS: [&str; 10] = [
-    "besselj", "bessely", "besseli", "jn", "yn", "hankel1", "hankel2", "hyper", "erf", "li",
-];
 
 /// The rule of the head `f` for `target` (`rules`).
 pub fn rule_for(f: Function, target: &str) -> Option<Rule> {

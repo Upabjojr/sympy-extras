@@ -1263,6 +1263,12 @@ fn function_rule(p: &LatexPrinter, f: Function, e: &Basic, ctx: &Ctx) -> R {
             r"\operatorname{{frac}}{{\left({}\right)}}",
             p.inside(&args[0], ctx)?
         ))),
+        // the mark is a script of the operand
+        F::Adjoint | F::Transpose => {
+            let base: String = p.print(&args[0], &ctx.base(None))?.output;
+            let mark: &str = if f == F::Adjoint { r"{\dagger}" } else { "{T}" };
+            Ok(PrintResult::new(format!("{}^{}", base, mark), Binding::Power))
+        }
         F::Conjugate => Ok(delimited(format!(r"\overline{{{}}}", p.inside(&args[0], ctx)?))),
         F::Re | F::Im => {
             let head: &str = match (f, p.settings.gothic_re_im) {

@@ -78,9 +78,9 @@ def _piecewise(rng: random.Random, depth: int = 0) -> Any:
 def _check(got: Any, expected: Callable[[], Any], what: Any) -> None:
     rc = load("sympy_extras_rs.core")
     g = outcome(got)
+    assert g == outcome(expected), what
     if g == 'SKIP':
         return
-    assert g == outcome(expected), what
     try:
         e = expected()
     except Exception:

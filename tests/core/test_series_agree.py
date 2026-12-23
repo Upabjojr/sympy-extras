@@ -40,8 +40,6 @@ def outcome(f: Callable[[], object]) -> str:
 
 def agree(python: Callable[[], object], rust: Callable[[], object]) -> None:
     r = outcome(rust)
-    if r == 'SKIP':
-        return
     assert r == outcome(python)
 
 

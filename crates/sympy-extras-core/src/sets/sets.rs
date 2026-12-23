@@ -1514,7 +1514,7 @@ pub fn finite_elements(s: &Basic) -> Option<Vec<Basic>> {
 }
 
 /// The finite set of `elements`, of their kind (`_finite_of`).
-fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
+pub(crate) fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
     if elements.is_empty() {
         return Ok(empty_set());
     }
@@ -1528,7 +1528,7 @@ fn finite_of(elements: &[Basic]) -> PolyResult<Basic> {
 }
 
 /// The `k`-element subsets in `itertools.combinations` order.
-fn subsets_of_size(items: &[Basic], k: usize) -> Vec<Vec<Basic>> {
+pub(crate) fn subsets_of_size(items: &[Basic], k: usize) -> Vec<Vec<Basic>> {
     fn go(items: &[Basic], k: usize, start: usize, current: &mut Vec<Basic>, out: &mut Vec<Vec<Basic>>) {
         if current.len() == k {
             out.push(current.clone());

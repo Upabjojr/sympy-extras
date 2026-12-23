@@ -65,9 +65,9 @@ def test_rounding(rust: Any, seed: int) -> None:
         arg = random_argument(rng)
         expected = outcome(lambda: getattr(integers, name)(arg))
         got = outcome(lambda: getattr(rc, name)(arg))
+        assert got == expected, (name, arg)
         if got == 'SKIP':
             continue
-        assert got == expected, (name, arg)
         if isinstance(expected, str) and expected.startswith('ERROR'):
             continue
         e = getattr(integers, name)(arg)

@@ -43,9 +43,9 @@ def test_singularity_function(rust: Any, seed: int) -> None:
     for _ in range(15):
         args = [rng.choice(points()), rng.choice(points()), rng.choice(exponents())]
         got = outcome(lambda: rc.logic_call('SingularityFunction', args))
+        assert got == outcome(lambda: SingularityFunction(*args)), args
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: SingularityFunction(*args)), args
         try:
             e = SingularityFunction(*args)
         except Exception:
@@ -53,12 +53,10 @@ def test_singularity_function(rust: Any, seed: int) -> None:
         r = rc.logic_call('SingularityFunction', args)
         assert rc.facts(r) == dict(facts_of(e)), e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         for v in (x, Symbol('r', real=True), Symbol('p', positive=True)):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

@@ -2,10 +2,8 @@
 //! `_eval_expand_func`), ported from `sympy_extras.functions._expand_func`
 //! and `sympy_extras.functions.special._expand_func_bessel`; a rule
 //! returns `None` where SymPy's rule does not apply (the node is left as it
-//! is). Not ported (an error): the rewrites of `erfc`, `erfi`, `erf2` and
-//! `expint` in terms of `erf` and `Ei`, the sums of `loggamma` and
-//! `harmonic` at rationals, `lerchphi` at a rational `a`,
-//! `hyperexpand` (`hyper` but `2F1(1)`, `meijerg`).
+//! is). `hyper` and `meijerg` go through
+//! [`crate::simplify::hyperexpand`].
 
 // PORTED FROM SYMPY: the _eval_expand_func methods of sympy/functions/special/gamma_functions.py
 // (gamma, polygamma, loggamma, digamma, trigamma), beta_functions.py (beta), zeta_functions.py (zeta,

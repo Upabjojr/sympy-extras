@@ -46,9 +46,9 @@ def test_elliptic_integrals(rust: Any, seed: int) -> None:
         name = rng.choice(list(ARITY))
         args = [rng.choice(values()) for _ in range(rng.choice(ARITY[name]))]
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(ei, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(ei, name)(*args)), (name, args)
         try:
             e = getattr(ei, name)(*args)
         except Exception:
@@ -58,12 +58,10 @@ def test_elliptic_integrals(rust: Any, seed: int) -> None:
         if not partial:
             assert rc.facts(r) == dict(facts_of(e)), e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         for v in (Symbol('z'), Symbol('m'), Symbol('r', real=True)):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         if not e.free_symbols and not partial:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

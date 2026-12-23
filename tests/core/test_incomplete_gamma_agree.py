@@ -57,9 +57,9 @@ def test_incomplete_gamma(rust: Any, seed: int) -> None:
         else:
             args = [rng.choice(orders()), rng.choice(arguments())]
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(gf, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(gf, name)(*args)), (name, args)
         try:
             e = getattr(gf, name)(*args)
         except Exception:
@@ -74,11 +74,9 @@ def test_incomplete_gamma(rust: Any, seed: int) -> None:
         if expected is not None:
             assert rc.facts(r) == expected, e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         g = outcome(lambda: rc.diff(r, (x, 1)))
-        if g != 'SKIP':
-            assert g == outcome(lambda: diff(e, x)), e
+        assert g == outcome(lambda: diff(e, x)), e
         if not e.free_symbols:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)

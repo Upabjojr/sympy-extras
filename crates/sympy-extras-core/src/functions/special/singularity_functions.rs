@@ -4,8 +4,9 @@
 //! right of it for `n >= 0`, `0` away from the offset and `oo` at it for
 //! `n = -1, ..., -4`; non-real arguments, imaginary exponents and
 //! exponents below `-4` are refused; the derivative lowers the exponent.
-//! Not ported: the rewrites into `Heaviside` and `DiracDelta` and the
-//! series.
+//! The rewrites into `Heaviside` and `DiracDelta` are in
+//! [`crate::functions::rewrites_misc`], the series in
+//! [`crate::functions::series_rules`].
 
 // PORTED FROM SYMPY: sympy/functions/special/singularity_functions.py (SymPy 1.14)
 // Copyright (c) 2006-2023 SymPy Development Team. BSD 3-clause license,

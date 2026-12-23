@@ -26,7 +26,7 @@ use crate::functions::apply_function;
 /// An expression under construction: Python's operators on `Expr`, each
 /// one evaluated binary operation, the first error kept.
 #[derive(Clone)]
-pub(super) struct X(pub(super) PolyResult<Basic>);
+pub(crate) struct X(pub(crate) PolyResult<Basic>);
 
 impl X {
     /// Whether the expression is known to be real or infinite.
@@ -35,15 +35,15 @@ impl X {
         self.0.as_ref().is_ok_and(|e| known(e) == Some(true))
     }
 
-    pub(super) fn of(b: &Basic) -> X {
+    pub(crate) fn of(b: &Basic) -> X {
         X(Ok(b.clone()))
     }
 
-    pub(super) fn int(n: i64) -> X {
+    pub(crate) fn int(n: i64) -> X {
         X(Ok(Basic::integer(n.into())))
     }
 
-    pub(super) fn binary(self, other: X, f: fn(&Basic, &Basic) -> PolyResult<Basic>) -> X {
+    pub(crate) fn binary(self, other: X, f: impl FnOnce(&Basic, &Basic) -> PolyResult<Basic>) -> X {
         match (self.0, other.0) {
             (Ok(a), Ok(b)) => X(f(&a, &b)),
             (Err(e), _) | (_, Err(e)) => X(Err(e)),
@@ -51,11 +51,11 @@ impl X {
     }
 
     /// `self**n` for an integer `n`.
-    pub(super) fn pw(self, n: i64) -> X {
+    pub(crate) fn pw(self, n: i64) -> X {
         self.binary(X::int(n), crate::core::power::pow)
     }
 
-    pub(super) fn done(self) -> PolyResult<Option<Basic>> {
+    pub(crate) fn done(self) -> PolyResult<Option<Basic>> {
         self.0.map(Some)
     }
 }
@@ -132,28 +132,28 @@ impl Div<i64> for X {
 }
 
 /// `n + x`, `n - x`, `n * x`, `n / x` with a Python int on the left.
-pub(super) fn n(v: i64) -> X {
+pub(crate) fn n(v: i64) -> X {
     X::int(v)
 }
 
-pub(super) fn call(f: Function, x: X) -> X {
+pub(crate) fn call(f: Function, x: X) -> X {
     X(x.0.and_then(|a| apply_function(f, &[a])))
 }
 
 /// The unevaluated node `f(x)` (Python's class constructor).
-pub(super) fn raw(f: Function, x: X) -> X {
+pub(crate) fn raw(f: Function, x: X) -> X {
     X(x.0.map(|a| Basic::new(Head::Function(f), vec![a])))
 }
 
-pub(super) fn sqrt(x: X) -> X {
+pub(crate) fn sqrt(x: X) -> X {
     x.binary(X::of(&Basic::half()), crate::core::power::pow)
 }
 
-pub(super) fn i() -> X {
+pub(crate) fn i() -> X {
     X::of(&Basic::imaginary_unit())
 }
 
-pub(super) fn pi() -> X {
+pub(crate) fn pi() -> X {
     X::of(&Basic::pi())
 }
 

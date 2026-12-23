@@ -70,9 +70,9 @@ def test_polynomials_part2(rust: Any, seed: int) -> None:
         name = rng.choice(NAMES)
         args = call_args(rng, name)
         got = outcome(lambda: rc.logic_call(name, args))
+        assert got == outcome(lambda: getattr(op, name)(*args)), (name, args)
         if got == 'SKIP':
             continue
-        assert got == outcome(lambda: getattr(op, name)(*args)), (name, args)
         try:
             e = getattr(op, name)(*args)
         except Exception:
@@ -82,12 +82,10 @@ def test_polynomials_part2(rust: Any, seed: int) -> None:
         if not partial:
             assert rc.facts(r) == dict(facts_of(e)), e
         g = outcome(lambda: rc.conjugate(r))
-        if g != 'SKIP':
-            assert g == outcome(lambda: conjugate(e)), e
+        assert g == outcome(lambda: conjugate(e)), e
         for v in (Symbol('x'), Symbol('n'), Symbol('a'), Symbol('r', real=True)):
             g = outcome(lambda: rc.diff(r, (v, 1)))
-            if g != 'SKIP':
-                assert g == outcome(lambda: diff(e, v)), (e, v)
+            assert g == outcome(lambda: diff(e, v)), (e, v)
         if not e.free_symbols and not partial:
             for prec in (53, 120):
                 vr = rc.numeric_value(r, prec)
@@ -111,5 +109,4 @@ def test_roots_and_normalized(rust: Any, seed: int) -> None:
         args = [rng.choice([Integer(rng.randint(0, 4)), Symbol('n')]), parameters(rng), parameters(rng),
                 rng.choice([Symbol('x'), Rational(1, 3), Integer(1)])]
         got = outcome(lambda: rc.logic_call('jacobi_normalized', args))
-        if got != 'SKIP':
-            assert got == outcome(lambda: op.jacobi_normalized(*args)), args
+        assert got == outcome(lambda: op.jacobi_normalized(*args)), args
