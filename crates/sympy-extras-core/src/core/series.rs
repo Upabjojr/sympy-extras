@@ -1650,7 +1650,7 @@ fn order_contains(o: &Basic, e: &Basic) -> PolyResult<bool> {
 fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
     let o: Basic = match get_o(e)? {
         Some(o) => o,
-        None => order(&Basic::zero(), &[])?,
+        None => Basic::zero(),
     };
     let mut old: Basic = remove_o(e)?;
     if old.preorder().iter().any(|n| matches!(n.head(), Head::Piecewise)) {
@@ -1679,12 +1679,15 @@ fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         .iter()
         .map(|t| lt(t, x, Some(logx_), cdir))
         .collect::<PolyResult<_>>()?;
-    let mut smallest: Basic = order(&Basic::zero(), &[])?;
+    let mut smallest: Basic = Basic::zero();
     let mut new_expr: Basic = Basic::zero();
     let decided: PolyResult<()> = (|| {
         for term in &leading_terms {
             let o_term: Basic = order_at_zero_or_free(term, x)?;
-            if !order_contains(&smallest, &o_term)? {
+            if yes(&o_term, Predicate::zero) {
+                continue;
+            }
+            if yes(&smallest, Predicate::zero) || !order_contains(&smallest, &o_term)? {
                 smallest = o_term;
                 new_expr = term.clone();
             } else if order_contains(&o_term, &smallest)? {
@@ -1703,7 +1706,9 @@ fn add_leading_term(e: &Basic, x: &Basic, logx: Option<&Basic>, cdir: &Basic) ->
         new_expr = subs(&new_expr, &dummy_logx, &log(x)?)?;
     }
     let mut is_zero: Option<bool> = is(&new_expr, Predicate::zero);
-    if is_zero.is_none() {
+    if is_zero.is_none() && !matches!(crate::core::expr::as_coeff_mul(&new_expr).1.head(), Head::Function(_)) {
+        // (one function is no sum which may cancel, and the simplification of sin(((x + 1)*sqrt(x) + 1)**3)
+        // did not end: limit(exp(-x) - sin((sqrt(x)*(x + 1) + 1)**3), x, oo))
         new_expr = cancel(&crate::simplify::trigsimp::trigsimp(
             &new_expr,
             crate::simplify::trigsimp::Method::Matching,
@@ -4050,14 +4055,18 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
         return with_incomparable_orders(e, s1, &x, n, logx, &cdir);
     }
     if o.as_ref().is_some_and(|v| !is_zero_number(v)) {
-        let ngot: Basic = match getn(&s1)? {
-            Some(v) => v,
-            None => {
+        // make sure that the order asked for is returned
+        let ngot: Basic = match getn(&s1) {
+            Ok(Some(v)) => v,
+            Ok(None) => {
                 return Err(not_implemented(&format!(
                     "not sure of order of {}",
                     o.as_ref().expect("o")
                 )))
             }
+            // O(w**6*exp(1/w**2)), of no order w**n: the expansion to the order it reached, a true statement
+            Err(err) if caught(&err, false, true, false, false) && !is_order(&s1) => return Ok(s1),
+            Err(err) => return Err(err),
         };
         if less(&int(n), &ngot)? {
             let ov: Basic = o.clone().expect("o");

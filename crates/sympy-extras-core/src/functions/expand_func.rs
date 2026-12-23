@@ -4,7 +4,7 @@
 //! returns `None` where SymPy's rule does not apply (the node is left as it
 //! is). Not ported (an error): the rewrites of `erfc`, `erfi`, `erf2` and
 //! `expint` in terms of `erf` and `Ei`, the sums of `loggamma` and
-//! `harmonic` at rationals, `lerchphi` at a rational `a` (`exp_polar`),
+//! `harmonic` at rationals, `lerchphi` at a rational `a`,
 //! `hyperexpand` (`hyper` but `2F1(1)`, `meijerg`).
 
 // PORTED FROM SYMPY: the _eval_expand_func methods of sympy/functions/special/gamma_functions.py
@@ -593,7 +593,6 @@ pub(crate) fn lerchphi_rule(node: &Basic) -> PolyResult<Option<Basic>> {
         return Ok(Some(subs(&res, &t, z)?));
     }
     if let Some((ap, aq)) = to_rat(a) {
-        use crate::functions::elementary::polar::{exp_polar, unpolarify};
         use crate::functions::special::zeta_functions::polylog;
         let mut shift: Basic = Basic::zero();
         let mut factor: Basic = one();
@@ -625,21 +624,22 @@ pub(crate) fn lerchphi_rule(node: &Basic) -> PolyResult<Option<Basic>> {
             shift = add(&terms)?;
         }
         let (p, q) = to_rat(&a).expect("a rational");
-        let zet: Basic = exp_polar(&div(
+        // (the root of unity as a number, not SymPy's polar one: the powers of z stand for a point of the plane,
+        // and log(1 - exp_polar(4*I*pi/3)*z**(1/3)) has no numerical value)
+        let zeta_q: Basic = crate::functions::elementary::exponential::exp(&div(
             &m2(&m2(&int(2), &Basic::pi())?, &Basic::imaginary_unit())?,
             &int(q),
         )?)?;
         let root: Basic = pow(z, &div(&one(), &int(q))?)?;
-        let up_zet: Basic = unpolarify(&zet, false)?;
         let mut terms: Vec<Basic> = Vec::new();
         for k in 0..q {
-            let mut term: Basic = polylog(s, &m2(&pow(&zet, &int(k))?, &root)?)?;
+            let mut term: Basic = polylog(s, &m2(&pow(&zeta_q, &int(k))?, &root)?)?;
             if matches!(term.head(), Head::Function(Function::PolyLog)) {
                 if let Some(expanded) = polylog_rule(&term)? {
                     term = expanded;
                 }
             }
-            terms.push(div(&term, &pow(&m2(&pow(&up_zet, &int(k))?, &root)?, &int(p))?)?);
+            terms.push(div(&term, &pow(&m2(&pow(&zeta_q, &int(k))?, &root)?, &int(p))?)?);
         }
         let scaled: Basic = m2(&m2(&factor, &pow(&int(q), &sub(s, &one())?)?)?, &add(&terms)?)?;
         return Ok(Some(a2(&shift, &scaled)?));

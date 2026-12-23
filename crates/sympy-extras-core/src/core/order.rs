@@ -232,16 +232,26 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
         let mut s: Vec<(Basic, Basic)> = Vec::new();
         let mut rs: Vec<(Basic, Basic)> = Vec::new();
         let mut dummies: Vec<Basic> = Vec::new();
+        let mut ahead: Vec<(Basic, Basic)> = Vec::new();
         let positive_infinity: bool = matches!(p0.head(), Head::Infinity) || is_infinity_times_i(&p0, false);
         let negative_infinity: bool = matches!(p0.head(), Head::NegativeInfinity) || is_infinity_times_i(&p0, true);
         for k in &variables {
             if !(positive_infinity || negative_infinity || !is_zero_number(&p0)) {
                 break;
             }
-            let d: Basic = Dummy::new("Dummy", &[]).0;
+            // (positive at the infinities, not in SymPy: the variable goes to 0 from the right; without it
+            // sqrt(x)*sqrt(x + 1) - x had the leading term x*(sqrt(x)*sqrt(1/x) - 1) at oo, which is 0, and its
+            // order was O(0))
+            let d: Basic = if positive_infinity || negative_infinity {
+                Dummy::new("Dummy", &[(Predicate::positive, true)]).0
+            } else {
+                Dummy::new("Dummy", &[]).0
+            };
             if positive_infinity {
+                let large: Basic = Dummy::new("Dummy", &[(Predicate::positive, true)]).0;
                 s.push((k.clone(), pow(&d, &Basic::negative_one())?));
-                rs.push((d.clone(), pow(k, &Basic::negative_one())?));
+                rs.push((d.clone(), pow(&large, &Basic::negative_one())?));
+                ahead.push((large, k.clone()));
             } else if negative_infinity {
                 s.push((k.clone(), crate::core::mul::neg(&pow(&d, &Basic::negative_one())?)?));
                 rs.push((d.clone(), crate::core::mul::neg(&pow(k, &Basic::negative_one())?)?));
@@ -340,11 +350,20 @@ fn order_inner(expr: &Basic, given: &[(Basic, Basic)], explicit: bool) -> R {
         if !rs.is_empty() {
             expr = crate::core::subs::subs_mapping(&expr, &rs)?;
         }
+        if !ahead.is_empty() {
+            // (log(1/x) is -log(x): the sign is dropped)
+            let larges: Vec<Basic> = ahead.iter().map(|(large, _)| large.clone()).collect();
+            let back: std::collections::HashMap<Basic, Basic> = ahead.into_iter().collect();
+            expr = crate::core::function::xreplace_evaluated(&dependent_part(&expr, &larges)?, &back)?;
+        }
     }
     if is_order(&expr) {
         expr = expr.args()[0].clone();
     }
-    if !variables.iter().any(|v| expr.has(v)) && !yes(&expr, Predicate::zero) {
+    if yes(&expr, Predicate::zero) {
+        return Ok(Basic::zero());
+    }
+    if !variables.iter().any(|v| expr.has(v)) {
         expr = Basic::one();
     }
     let vp: Vec<(Basic, Basic)> = variables.iter().cloned().zip(point.iter().cloned()).collect();
@@ -509,6 +528,45 @@ fn limit_fallback(ratio: &Basic, s: &Basic, point: &Basic) -> PolyResult<Option<
     Ok(Some(!is_zero_number(&value)))
 }
 
+/// Whether `ratio` tends to 0 when the variables go to the point together, on
+/// the diagonal and where each in turn is the square of the others, although
+/// it does not in each variable alone: `(x + y)/(x*y)` at infinity, for which
+/// `O(x + y, (x, oo), (y, oo))` contained `x*y` (SymPy too)
+/// (`_smaller_together`).
+fn smaller_together(ratio: &Basic, symbols: &[Basic], point: &Basic) -> PolyResult<bool> {
+    let t: Basic = Dummy::new("t", &[(Predicate::positive, true)]).0;
+    let ahead = |v: &Basic| -> R {
+        match point.head() {
+            Head::Infinity => Ok(v.clone()),
+            Head::NegativeInfinity => crate::core::mul::neg(v),
+            _ => add(&[point.clone(), v.clone()]),
+        }
+    };
+    let way: Basic = ahead(&t)?;
+    let fast: Basic = ahead(&pow(&t, &Basic::int(2))?)?;
+    if ratio.free_symbols().iter().any(|s| !symbols.contains(s)) {
+        return Ok(false);
+    }
+    let end: Basic = if yes(point, Predicate::infinite) {
+        Basic::oo()
+    } else {
+        Basic::zero()
+    };
+    for faster in std::iter::once(None).chain(symbols.iter().map(Some)) {
+        let rule: std::collections::HashMap<Basic, Basic> = symbols
+            .iter()
+            .map(|s| (s.clone(), if Some(s) == faster { fast.clone() } else { way.clone() }))
+            .collect();
+        match crate::core::function::xreplace_evaluated(ratio, &rule).and_then(|r| limit_is_nonzero(&r, &t, &end)) {
+            Ok(Some(false)) => {}
+            Ok(_) | Err(PolyError::Value(_) | PolyError::Pole(_)) => return Ok(false),
+            Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(false),
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(true)
+}
+
 fn power_rule(o: &Basic, other_expr: &Basic, point: &Basic) -> PolyResult<Option<bool>> {
     let (mine, limits) = parts(o);
     let symbol: &Basic = &limits[0].0;
@@ -550,7 +608,8 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
             // O(1) + O(1), O(1) + O(1, x), ...
             return Ok(Some(expr.args()[1..].iter().all(|t| o.args()[1..].contains(t))));
         }
-        if theirs.is_add() {
+        if theirs.is_add() && (yes(&point, Predicate::zero) || yes(&point, Predicate::infinite)) {
+            // (at another point the terms of x - 1 are not of its order: O(sqrt(x - 1), (x, 1)) did not contain it)
             for t in theirs.args() {
                 if contains(o, t)? != Some(true) {
                     return Ok(Some(false));
@@ -602,6 +661,9 @@ pub fn contains(o: &Basic, expr: &Basic) -> PolyResult<Option<bool>> {
                 Some(v) if Some(v) != l => return Ok(None),
                 _ => {}
             }
+        }
+        if r == Some(true) && common.len() > 1 && smaller_together(&ratio, &common, &point)? {
+            return Ok(Some(false));
         }
         return Ok(r);
     }
@@ -671,8 +733,19 @@ pub fn subs(o: &Basic, old: &Basic, new: &Basic) -> PolyResult<Option<Basic>> {
             return Ok(None);
         }
     }
-    let pairs: Vec<(Basic, Basic)> = newvars.into_iter().zip(newpt).collect();
-    Ok(Some(order(&newexpr, &pairs)?))
+    let mut merged: Vec<(Basic, Basic)> = Vec::new();
+    for (v, p) in newvars.into_iter().zip(newpt) {
+        // (a variable replaced by one of the others, or by a function of it: one entry; SymPy's constructor raises
+        // "Variables are supposed to be unique symbols" for O(x*y, x, y).subs(x, y))
+        match merged.iter().find(|(k, _)| *k == v) {
+            Some((_, q)) if *q != p => {
+                return Err(unsupported("Mixing Order at different points is not supported."));
+            }
+            Some(_) => {}
+            None => merged.push((v, p)),
+        }
+    }
+    Ok(Some(order(&newexpr, &merged)?))
 }
 
 /// A solution of `equation == 0` for `d` (`_solve_for`): directly when
@@ -885,6 +958,48 @@ pub fn get_o(e: &Basic) -> PolyResult<Option<Basic>> {
     Ok(Some(add(&orders)?))
 }
 
+/// Whether the factor `f` of an order term is a number, a power of a symbol
+/// or a power of a logarithm (plus a number) (`_power_or_log`).
+fn power_or_log(f: &Basic) -> PolyResult<bool> {
+    let is_log = |e: &Basic| e.is_function(crate::core::basic::Function::Log);
+    if crate::core::assumptions::is_number(f) {
+        return Ok(true);
+    }
+    let mut f: Basic = f.clone();
+    while f.is_pow() {
+        f = f.args()[0].clone();
+    }
+    if f.is_mul() {
+        for a in f.args() {
+            if !power_or_log(a)? {
+                return Ok(false);
+            }
+        }
+        return Ok(true);
+    }
+    if f.is_add() {
+        // (log(x) + 1)
+        if !f.preorder().iter().any(is_log) {
+            return Ok(false);
+        }
+        for a in f.args() {
+            if crate::core::assumptions::is_number(a) || is_log(a) {
+                continue;
+            }
+            if !a.is_mul() {
+                return Ok(false);
+            }
+            for b in a.args() {
+                if !crate::core::assumptions::is_number(b) && !is_log(&crate::core::expr::as_base_exp(b)?.0) {
+                    return Ok(false);
+                }
+            }
+        }
+        return Ok(true);
+    }
+    Ok(f.is_symbol() || is_log(&f))
+}
+
 /// `getn`: the order of the order term (`2` for `O(x**2)`), `None` when
 /// there is none.
 pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
@@ -908,7 +1023,18 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
             }
             return Ok(Some(oe.args()[1].clone()));
         }
-        if oe.is_mul() {
+        let mut known: bool = oe.is_mul();
+        if known {
+            for oi in oe.args() {
+                if !power_or_log(oi)? {
+                    // (not SymPy's for another factor: the order of O(x**2*exp(1/x)) was 2, and the residue of
+                    // x**2*exp(1/x) at 0 was 0)
+                    known = false;
+                    break;
+                }
+            }
+        }
+        if known {
             for oi in oe.args() {
                 if oi.is_symbol() {
                     return Ok(Some(Basic::one()));
@@ -949,8 +1075,6 @@ pub fn getn(e: &Basic) -> PolyResult<Option<Basic>> {
     Err(PolyError::NotImplemented(format!("not sure of order of {}", o)))
 }
 
-/// A sum with order terms (`Add.flatten`, `_with_orders`): the order
-/// terms contained in others dropped, then the terms contained in an
 /// Whether the order term is known to contain `term`: not when the limit
 /// which decides it depends on the sign of a symbolic exponent (`O(w**3)`
 /// and `w**a`: the term is kept) (`_absorbs`).
@@ -961,6 +1085,35 @@ fn absorbs(o: &Basic, term: &Basic) -> PolyResult<bool> {
         Err(e) => Err(e),
     }
 }
+
+/// Whether the order term at a finite point which is not 0 contains the sum
+/// of the terms, which vanishes there though its terms do not (`x - 1` in
+/// `O(x - 1, (x, 1))`: SymPy tests the terms one by one and keeps them)
+/// (`_absorbs_the_sum`).
+fn absorbs_the_sum(o: &Basic, constant: &Basic, terms: &[Basic]) -> PolyResult<bool> {
+    let (_, limits) = parts(o);
+    if terms.is_empty() || limits.len() != 1 {
+        return Ok(false);
+    }
+    let (x, point) = &limits[0];
+    if !yes(point, Predicate::finite) || is(point, Predicate::zero) != Some(false) {
+        return Ok(false);
+    }
+    let mut all: Vec<Basic> = vec![constant.clone()];
+    all.extend(terms.iter().cloned());
+    let total: Basic = add(&all)?;
+    if !total.is_add() || !total.has(x) {
+        return Ok(false);
+    }
+    let there: Basic = crate::core::function::expand_method(&crate::core::subs::subs(&total, x, point)?)?;
+    if !yes(&there, Predicate::zero) {
+        return Ok(false);
+    }
+    absorbs(o, &total)
+}
+
+/// A sum with order terms (`Add.flatten`, `_with_orders`): the order
+/// terms contained in others dropped, then the terms contained in an
 /// order term.
 pub fn sum_with_orders(stack: &[Basic]) -> R {
     let mut flat: Vec<Basic> = Vec::new();
@@ -1030,13 +1183,19 @@ pub fn sum_with_orders(stack: &[Basic]) -> R {
             terms.push(t);
         }
     }
-    terms.extend(order_factors.iter().cloned());
     for o in &order_factors {
         if absorbs(o, &coeff)? {
             coeff = Basic::zero();
             break;
         }
     }
+    for o in &order_factors {
+        if absorbs_the_sum(o, &coeff, &terms)? {
+            order_factors.sort_by(|a, b| a.compare_key().cmp(b.compare_key()));
+            return Ok(crate::core::add::raw_add(order_factors));
+        }
+    }
+    terms.extend(order_factors.iter().cloned());
     terms.sort_by(|a, b| a.compare_key().cmp(b.compare_key()));
     if !is_zero_number(&coeff) {
         terms.insert(0, coeff);

@@ -139,6 +139,24 @@ fn limit0(e: &Basic, x: &Basic) -> R {
     crate::core::limits::limit(e, x, &Basic::zero(), "+")
 }
 
+/// The finite limit of `e` at 0 from the right, or `None` (`_limit_right`).
+fn limit_right(e: &Basic, w: &Basic) -> PolyResult<Option<Basic>> {
+    let found: Basic = match crate::core::limits::limit(e, w, &Basic::zero(), "+") {
+        Ok(found) => found,
+        Err(PolyError::Value(_) | PolyError::Pole(_)) => return Ok(None),
+        Err(PolyError::NotImplemented(m)) if !m.starts_with(crate::error::NOT_PORTED_PREFIX) => return Ok(None),
+        Err(err) => return Err(err),
+    };
+    let unevaluated: bool = found.preorder().iter().any(|n| matches!(n.head(), Head::Limit));
+    if unevaluated
+        || found.has(w)
+        || (!is_true(&found, Predicate::finite) && crate::core::assumptions::is_number(&found))
+    {
+        return Ok(None);
+    }
+    Ok(Some(found))
+}
+
 /// SymPy's `integrate(e, x)`: an antiderivative, the unevaluated integral
 /// when there is none (`_integrate`).
 fn integrate(e: &Basic, x: &Basic) -> R {
@@ -888,7 +906,7 @@ pub fn rsolve_hypergeometric(
             )),
         )?;
         let mut terms: Vec<Basic> = vec![ind];
-        terms.extend(seq.slice(0, None, 1)?);
+        terms.extend(seq.slice(Some(0), None, None)?);
         ind = add(&terms)?;
         s = Basic::zero();
     }
@@ -1003,7 +1021,7 @@ fn solve_explike_de(
     let gx: Basic = applied(de)?;
     for t in crate::core::expr::terms_of(de) {
         let (coeff, _) = independent(&t, &gx, false)?;
-        if !coeff.free_symbols().is_empty() {
+        if coeff.has(x) || !free_besides(&coeff, &f.free_symbols()).is_empty() {
             return Ok(None);
         }
     }
@@ -1138,6 +1156,12 @@ fn free_except(e: &Basic, x: &Basic) -> Vec<Basic> {
     e.free_symbols().into_iter().filter(|s| s != x).collect()
 }
 
+/// The free symbols of `e` which are not `known`.
+#[allow(clippy::mutable_key_type)]
+fn free_besides(e: &Basic, known: &std::collections::BTreeSet<Basic>) -> Vec<Basic> {
+    e.free_symbols().into_iter().filter(|s| !known.contains(s)).collect()
+}
+
 /// The coefficients of the series of `f` from its differential equation
 /// `DE`: by a recurrence of two terms, or as an equation with constant
 /// coefficients (`solve_de`).
@@ -1149,13 +1173,20 @@ pub fn solve_de(
     g: &Arc<UndefinedFunction>,
     k: &Basic,
 ) -> PolyResult<Option<Formula>> {
-    let syms: Vec<Basic> = free_except(de, x);
+    // (the parameters of f are no unknowns: SymPy solves for them, and exp(b*x)*sin(x) had the formula of b = 0)
+    #[allow(clippy::mutable_key_type)]
+    let mut given = f.free_symbols();
+    given.remove(x);
+    let unknowns = |e: &Basic, variable: &Basic| -> Vec<Basic> {
+        free_besides(e, &given).into_iter().filter(|s| s != variable).collect()
+    };
+    let syms: Vec<Basic> = unknowns(de, x);
     let re: Basic = if syms.is_empty() {
         hyper_re(de, g, k)?
     } else {
         transform_de_re(de, g, k, order, &syms)?
     };
-    if free_except(&re, k).is_empty() {
+    if unknowns(&re, k).is_empty() {
         if let Some(sol) = solve_hyper_re(f, x, &re, g, k)? {
             return Ok(Some(sol));
         }
@@ -1165,7 +1196,7 @@ pub fn solve_de(
     } else {
         transform_explike_de(de, g, x, order, &syms)?
     };
-    if free_except(&de, x).is_empty() {
+    if unknowns(&de, x).is_empty() {
         return solve_explike_de(f, x, &de, g, k);
     }
     Ok(None)
@@ -1184,7 +1215,7 @@ pub fn hyper_algorithm(f: &Basic, x: &Basic, k: &Basic, order: usize) -> PolyRes
         if let Some(sol) = solve_de(f, x, &de, i, &g, k)? {
             return Ok(Some(sol));
         }
-        if free_except(&de, x).is_empty() {
+        if free_besides(&de, &f.free_symbols()).iter().all(|s| s == x) {
             des.push(de);
         }
     }
@@ -1235,6 +1266,75 @@ fn formula_from(formula: &Basic, k: &Basic, start: &Basic, stop: &Basic) -> Poly
     )
 }
 
+/// The sequence with `value` for `x`: the powers, and the coefficients too,
+/// which have a factor `x**r` for a fractional series (SymPy leaves it:
+/// `fps(sqrt(x - 1)*exp(x), x, 1)` had the terms `E*sqrt(x)*(x - 1)`)
+/// (`_moved_seq`).
+fn moved_seq(s: &SeqFormula, x: &Basic, value: &Basic) -> PolyResult<SeqFormula> {
+    if s.formula.has(x) {
+        seq_subs(s, x, value)
+    } else {
+        Ok(s.clone())
+    }
+}
+
+/// As [`moved_seq`]; the `x` of the `k`-th coefficient of a polynomial in
+/// `x` stays (`_moved_coefficients`).
+fn moved_coefficients(s: &SeqFormula, x: &Basic, value: &Basic) -> PolyResult<SeqFormula> {
+    use std::collections::HashMap;
+    #[allow(clippy::mutable_key_type)]
+    let mut hidden: HashMap<Basic, Basic> = HashMap::new();
+    #[allow(clippy::mutable_key_type)]
+    let mut back: HashMap<Basic, Basic> = HashMap::new();
+    for node in s
+        .formula
+        .atoms(Some(&|n: &Basic| n.is_function(crate::core::basic::Function::Coeff)))
+    {
+        let c: Basic = crate::core::symbol::Dummy::new("c", &[]).0;
+        back.insert(c.clone(), node.clone());
+        hidden.insert(node, c);
+    }
+    let formula: Basic = subs(&s.formula.xreplace(&hidden), x, value)?.xreplace(&back);
+    formula_from(&formula, &s.variable, &s.start, &s.stop)
+}
+
+fn is_log(e: &Basic) -> bool {
+    e.is_function(crate::core::basic::Function::Log)
+}
+
+fn has_log(e: &Basic) -> bool {
+    e.preorder().iter().any(is_log)
+}
+
+/// Whether `t` is `c*x**r*log(x)**j`, a term which a formal series has
+/// besides its powers (`_is_singular_term`).
+fn is_singular_term(t: &Basic, x: &Basic) -> PolyResult<bool> {
+    for f in crate::core::expr::factors_of(t) {
+        let (base, exponent) = crate::core::expr::as_base_exp(&f)?;
+        if exponent.has(x) {
+            return Ok(false);
+        }
+        if is_log(&base) {
+            let inner: &Basic = &base.args()[0];
+            if !inner.has(x) || (is_singular_term(inner, x)? && !has_log(inner)) {
+                continue;
+            }
+            return Ok(false);
+        }
+        if base.has(x) && base != *x {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Whether the factor `f` is free of `x`, or a power of `x` with a symbolic
+/// exponent: what goes out of the function into the powers
+/// (`_power_factor`).
+fn power_factor(f: &Basic, x: &Basic) -> bool {
+    !f.has(x) || (f.is_pow() && f.args()[0] == *x && !f.args()[1].has(x))
+}
+
 /// The coefficients `ak` moved `shift` places up: `a(k - shift)` from
 /// `start + shift` on (`_shifted`).
 fn shifted(ak: &SeqFormula, shift: i64) -> PolyResult<SeqFormula> {
@@ -1275,26 +1375,39 @@ fn power_shift(xk: &SeqFormula, common: &SeqFormula, x: &Basic) -> PolyResult<Op
     Ok(if base == *x { integer_class(&exponent) } else { None })
 }
 
-/// `e.as_independent(*syms, as_Add=False)`: the factors free of all the
-/// symbols and the others.
-fn independent_of_all(e: &Basic, syms: &[Basic]) -> PolyResult<(Basic, Basic)> {
-    let depends = |t: &Basic| syms.iter().any(|s| t.has(s));
-    if !e.is_mul() {
-        return Ok(if depends(e) {
-            (Basic::one(), e.clone())
-        } else {
-            (e.clone(), Basic::one())
-        });
-    }
-    let (mut free, mut dependent): (Vec<Basic>, Vec<Basic>) = (Vec::new(), Vec::new());
-    for f in e.args() {
-        if depends(f) {
-            dependent.push(f.clone());
-        } else {
-            free.push(f.clone());
+/// The formula of a function with a rational derivative whose denominators
+/// do not split into linear factors over the rationals: by a recurrence of
+/// two terms, that of `atan(x)`, or over the roots (the recurrences of more
+/// terms took 10 s for `1/(x**2 + x + 1)`, and no end for `atan(x/(1 + x))`)
+/// (`_split_denominators`).
+fn split_denominators(f: &Basic, x: &Basic, k: &Basic, order: usize) -> PolyResult<Option<Formula>> {
+    let mut derivative: Basic = f.clone();
+    let mut rational: bool = false;
+    for i in 0..=order {
+        if i > 0 {
+            derivative = diff(&derivative, x, 1)?;
+        }
+        if rational_in(&derivative, x) {
+            rational = true;
+            break;
         }
     }
-    Ok((mul(&free)?, mul(&dependent)?))
+    if !rational {
+        return Ok(None);
+    }
+    let g: Arc<UndefinedFunction> = undefined("g");
+    let mut equations: SimpleDe = SimpleDe::new(f, x, &g, 2)?;
+    while let Some((de, i)) = equations.next_de()? {
+        if let Some(found) = solve_de(f, x, &de, i, &g, k)? {
+            return Ok(Some(found));
+        }
+    }
+    rational_algorithm(f, x, k, order, true)
+}
+
+/// Whether `e` has `oo`, `-oo`, `zoo` or `nan`.
+fn is_singular_value(e: &Basic) -> bool {
+    has_infinity(e) || e.has(&Basic::negative_oo())
 }
 
 fn constant_term(p: &Basic, x: &Basic) -> R {
@@ -1324,7 +1437,11 @@ fn compute_fps_inner(
         let Some((ak, xk, ind)) = compute_fps_inner(&temp, x, &Basic::zero(), d, hyper, order, rational, full)? else {
             return Ok(None);
         };
-        return Ok(Some((ak, seq_subs(&xk, x, &one_over_x)?, subs(&ind, x, &one_over_x)?)));
+        return Ok(Some((
+            moved_coefficients(&ak, x, &one_over_x)?,
+            moved_seq(&xk, x, &one_over_x)?,
+            subs(&ind, x, &one_over_x)?,
+        )));
     }
     if *x0 != Basic::zero() || dir == -1 {
         let (rep, back): (Basic, Basic) = if dir == -1 {
@@ -1336,7 +1453,11 @@ fn compute_fps_inner(
         let Some((ak, xk, ind)) = compute_fps_inner(&temp, x, &Basic::zero(), 1, hyper, order, rational, full)? else {
             return Ok(None);
         };
-        return Ok(Some((ak, seq_subs(&xk, x, &back)?, subs(&ind, x, &back)?)));
+        return Ok(Some((
+            moved_coefficients(&ak, x, &back)?,
+            moved_seq(&xk, x, &back)?,
+            subs(&ind, x, &back)?,
+        )));
     }
     let polynomial: bool = crate::core::expr::polynomial_like(
         f,
@@ -1360,9 +1481,17 @@ fn compute_fps_inner(
         let mut xk_found: Option<SeqFormula> = None;
         let mut sum_ind: Basic = Basic::zero();
         for t in crate::core::expr::terms_of(f) {
+            if has_log(&t) && is_singular_term(&t, x)? {
+                sum_ind = add(&[sum_ind, t])?;
+                continue;
+            }
             let Some((res_ak, res_xk, res_ind)) =
                 compute_fps_inner(&t, x, &Basic::zero(), 1, hyper, order, rational, full)?
             else {
+                if !is_singular_term(&t, x)? {
+                    // (SymPy keeps any term it cannot expand: the series of exp(x) + tan(x) had tan(x) in it)
+                    return Ok(None);
+                }
                 sum_ind = add(&[sum_ind, t])?;
                 continue;
             };
@@ -1393,8 +1522,8 @@ fn compute_fps_inner(
                 return Ok(None);
             };
             let xk_seq: Seq = Seq::Formula(xk_found.clone().expect("found"));
-            let firsts: Vec<Basic> = seq.slice(0, Some(ei - si), 1)?;
-            let powers: Vec<Basic> = xk_seq.slice(si, Some(ei), 1)?;
+            let firsts: Vec<Basic> = seq.slice(Some(0), Some(ei - si), None)?;
+            let powers: Vec<Basic> = xk_seq.slice(Some(si), Some(ei), None)?;
             let products: Vec<Basic> = firsts
                 .iter()
                 .zip(&powers)
@@ -1411,17 +1540,25 @@ fn compute_fps_inner(
     }
     // the symbolic factor, if any, comes out of the function
     let syms: Vec<Basic> = free_except(f, x);
-    let (f, mut symb) = {
-        let (free, dependent) = independent_of_all(&expand(f)?, &syms)?;
-        // as_independent(*syms) puts the factors free of syms first: the
-        // function is that part
-        (free, dependent)
+    // (only the powers of x and what is free of x: SymPy takes exp(b*x) out too, and the "series" of
+    // exp(b*x)*sin(x) was x*exp(b*x) - x**3*exp(b*x)/6 + ...)
+    let expanded: Basic = expand(f)?;
+    let (f, mut symb): (Basic, Basic) = if syms.is_empty() {
+        (expanded, Basic::one())
+    } else {
+        let (outer, inner): (Vec<Basic>, Vec<Basic>) = crate::core::expr::factors_of(&expanded)
+            .into_iter()
+            .partition(|p| syms.iter().any(|s| p.has(s)) && power_factor(p, x));
+        (mul(&inner)?, mul(&outer)?)
     };
     // from here on x0 = 0 and dir = 1
     let k: Basic = crate::core::symbol::Dummy::new("k", &[]).0;
     let mut formula: Option<Formula> = None;
     if rational {
         formula = rational_algorithm(&f, x, &k, order, full)?;
+        if formula.is_none() && !full && hyper && !syms.iter().any(|s| f.has(s)) {
+            formula = split_denominators(&f, x, &k, order)?;
+        }
     }
     if formula.is_none() && hyper {
         formula = hyper_algorithm(&f, x, &k, order)?;
@@ -1429,6 +1566,10 @@ fn compute_fps_inner(
     let Some((coefficients, independent_terms, first_index)) = formula else {
         return Ok(None);
     };
+    if is_singular_value(&coefficients) || is_singular_value(&independent_terms) {
+        // (SymPy keeps an infinite coefficient: that of log(x) was -oo)
+        return Ok(None);
+    }
     symb = if is_true(&symb, Predicate::zero) {
         Basic::one()
     } else {
@@ -1441,9 +1582,14 @@ fn compute_fps_inner(
     if matches!(first, Seq::Empty) {
         return Ok(None);
     }
-    let ak: SeqFormula = as_formula_seq(first)?;
+    let mut ak: SeqFormula = as_formula_seq(first)?;
+    // (a factor free of x goes with the coefficients: the powers of two terms of a sum are the same then)
+    let (constant, moving) = independent(&symb, x, false)?;
+    if constant != Basic::one() {
+        ak = as_formula_seq(Seq::Formula(ak).coeff_mul(&constant)?)?;
+    }
     let xk: SeqFormula = formula_from(
-        &powsimp(&mul(&[pow(x, &k)?, symb.clone()])?)?,
+        &powsimp(&mul(&[pow(x, &k)?, moving])?)?,
         &k,
         &Basic::zero(),
         &Basic::oo(),
@@ -1592,12 +1738,8 @@ impl SeriesBase for FormalPowerSeries {
         };
         if !is_zero(&self.ind) {
             let mut ind: Basic = Basic::zero();
-            let sym: Vec<Basic> = self.free_symbols();
-            for t in crate::core::expr::terms_of(&self.ind) {
-                let mut pow_x: Basic = self.get_pow_x(&t)?;
-                if sym.iter().any(|s| pow_x.has(s)) {
-                    pow_x = coeff_add(&pow_x, &sym)?.0;
-                }
+            for t in self.terms(&self.ind)? {
+                let pow_x: Basic = self.degree(&t)?;
                 let next: Basic = add(&[pt.clone(), int(1)])?;
                 if (*pt == Basic::zero() && lt(&pow_x, &int(1))?) || (!lt(&pow_x, pt)? && lt(&pow_x, &next)?) {
                     ind = add(&[ind, t.clone()])?;
@@ -1677,40 +1819,129 @@ impl FormalPowerSeries {
         ])
     }
 
-    /// The power of `x` in a term (`_get_pow_x`).
-    fn get_pow_x(&self, term: &Basic) -> R {
-        let dependent: Basic = independent(term, &self.x, false)?.1;
-        let (xterm, pow_x) = crate::core::expr::as_base_exp(&dependent)?;
-        if !xterm.has(&self.x) {
-            return Ok(Basic::zero());
-        }
-        Ok(pow_x)
-    }
-
     /// The series truncated before `x**n`, without the order term
     /// (`polynomial`).
     pub fn polynomial(&self, n: i64) -> R {
+        let offset: Basic = self.degree(&subs(&self.xk.formula, &self.xk.variable, &Basic::zero())?)?;
+        let below = |i: i64, bound: i64| -> PolyResult<bool> { lt(&add(&[offset.clone(), int(i)])?, &int(bound)) };
         let mut terms: Vec<Basic> = Vec::new();
-        let sym: Vec<Basic> = self.free_symbols();
         let mut i: i64 = 0;
         loop {
-            let t: Basic = self.item(i)?;
-            let mut xp: Basic = self.get_pow_x(&t)?;
-            if sym.iter().any(|s| xp.has(s)) {
-                xp = coeff_add(&xp, &sym)?.0;
-            }
-            if !lt(&xp, &int(n))? {
+            crate::timeout::check()?;
+            if i > 0 && !below(i, n)? {
                 break;
             }
-            if crate::core::expr::is(&xp, Predicate::integer) == Some(true) && i == n + 1 {
-                break;
+            let term: Basic = self.eval_term(&int(i))?;
+            if below(i + 1, n + 1)? && i > 0 {
+                terms.push(term);
+                i += 1;
+                continue;
             }
-            if !is_zero(&t) {
-                terms.push(t);
+            // (the term of index 0 has the independent terms of negative degrees; term by term, SymPy takes the
+            // sum for one of degree 1, and truncate(1) of exp(x)/x**3 was O(x))
+            let parts: Vec<Basic> = self.terms(&term)?;
+            let mut kept: Vec<Basic> = Vec::new();
+            for t in &parts {
+                if lt(&self.degree(t)?, &int(n))? {
+                    kept.push(t.clone());
+                }
             }
+            terms.push(if kept.len() == parts.len() { term } else { add(&kept)? });
             i += 1;
         }
+        terms.retain(|t| !is_zero(t));
         add(&terms)
+    }
+
+    /// The variable which goes to 0 from the right at the point: `x - x0`,
+    /// `x0 - x`, `1/x` or `-1/x` (`_local_variable`).
+    fn local_variable(&self) -> R {
+        match self.x0.head() {
+            Head::Infinity => div(&int(1), &self.x),
+            Head::NegativeInfinity => div(&int(-1), &self.x),
+            _ if self.direction == int(1) => sub(&self.x, &self.x0),
+            _ => sub(&self.x0, &self.x),
+        }
+    }
+
+    /// The sign of the derivative of the local variable: 1 for `x - x0` and
+    /// `-1/x`, -1 for `x0 - x` and `1/x` (`_orientation`).
+    fn orientation(&self) -> i64 {
+        let positive: bool = if self.infinite_point() {
+            !matches!(self.x0.head(), Head::Infinity)
+        } else {
+            self.direction == int(1)
+        };
+        if positive {
+            1
+        } else {
+            -1
+        }
+    }
+
+    fn infinite_point(&self) -> bool {
+        is_true(&self.x0, Predicate::infinite)
+    }
+
+    /// `e` in the local variable, called `w` (`_in_local_variable`).
+    fn in_local_variable(&self, e: &Basic, w: &Basic) -> R {
+        let way: Basic = match self.x0.head() {
+            Head::Infinity => div(&int(1), w)?,
+            Head::NegativeInfinity => div(&int(-1), w)?,
+            _ if self.direction == int(1) => add(&[self.x0.clone(), w.clone()])?,
+            _ => sub(&self.x0, w)?,
+        };
+        subs(e, &self.x, &way)
+    }
+
+    /// The terms of `e`, each of one power of the local variable: multiplied
+    /// out where a factor is a sum (`x**n*(pi/2 - 1/x)`) (`_terms`).
+    fn terms(&self, e: &Basic) -> PolyResult<Vec<Basic>> {
+        let w: Basic = positive_dummy();
+        let mut found: Vec<Basic> = Vec::new();
+        for t in crate::core::expr::terms_of(e) {
+            let moved: Basic = self.in_local_variable(&t, &w)?;
+            if crate::core::expr::factors_of(&moved)
+                .iter()
+                .any(|f| f.is_add() && f.has(&w))
+            {
+                let way: Basic = self.local_variable()?;
+                let expanded: Basic = crate::core::function::expand_mul(&moved, true)?;
+                for p in crate::core::expr::terms_of(&expanded) {
+                    found.push(subs(&p, &w, &way)?);
+                }
+            } else {
+                found.push(t);
+            }
+        }
+        Ok(found)
+    }
+
+    /// The exponent of the local variable in the term `t`, without its
+    /// symbolic part (`x**(n + 2)` has the degree 2); a logarithm has the
+    /// degree 0 (`_degree`).
+    fn degree(&self, t: &Basic) -> R {
+        let w: Basic = positive_dummy();
+        let mut total: Vec<Basic> = Vec::new();
+        for f in crate::core::expr::factors_of(&self.in_local_variable(t, &w)?) {
+            if !f.has(&w) {
+                continue;
+            }
+            for g in crate::core::expr::factors_of(&expand_power_base(&f)?) {
+                let (base, exponent) = crate::core::expr::as_base_exp(&g)?;
+                if base == w {
+                    total.push(exponent);
+                } else if base.has(&w) && !is_log(&base) {
+                    return Err(PolyError::NotImplemented(format!("the degree of {} at {}", t, self.x0)));
+                }
+            }
+        }
+        let total: Basic = expand(&add(&total)?)?;
+        let symbols: Vec<Basic> = total.free_symbols().into_iter().collect();
+        if symbols.is_empty() {
+            return Ok(total);
+        }
+        Ok(coeff_add(&total, &symbols)?.0)
     }
 
     /// The series truncated at `O(x**n)` (`truncate`).
@@ -1720,8 +1951,18 @@ impl FormalPowerSeries {
         } else {
             self.x0.clone()
         };
-        let pt_xk: Basic = Seq::Formula(self.xk.clone()).coeff(&int(n))?;
-        let o: Basic = crate::core::order::order(&pt_xk, &[(self.x.clone(), x0)])?;
+        let at: [(Basic, Basic); 1] = [(self.x.clone(), x0)];
+        let pt_xk: Basic = subs(&self.xk.formula, &self.xk.variable, &int(n))?;
+        let mut o: Basic = crate::core::order::order(&pt_xk, &at)?;
+        for t in self.terms(&self.ind)? {
+            if has_log(&t) {
+                let degree: Basic = self.degree(&t)?;
+                if !lt(&degree, &int(n))? && lt(&degree, &int(n + 1))? {
+                    // (x*log(x) is not of the order of x)
+                    o = add(&[o, crate::core::order::order(&t, &at)?])?;
+                }
+            }
+        }
         add(&[self.polynomial(n)?, o])
     }
 
@@ -1730,68 +1971,172 @@ impl FormalPowerSeries {
         self.eval_term(&Basic::zero())
     }
 
-    /// The first nonzero term (`_eval_as_leading_term`).
-    pub fn leading_term(&self) -> R {
+    /// The leading term in `x`, of the first nonzero term
+    /// (`_eval_as_leading_term`).
+    pub fn leading_term(&self, x: &Basic, logx: Option<&Basic>, cdir: &Basic) -> R {
         let mut i: i64 = 0;
         loop {
+            crate::timeout::check()?;
             let t: Basic = self.item(i)?;
             if !is_zero(&t) {
+                if t.is_add() {
+                    return crate::core::series::as_leading_term(&t, std::slice::from_ref(x), logx, cdir);
+                }
                 return Ok(t);
             }
             i += 1;
         }
     }
 
-    fn ak_formula_pieces(&self) -> Vec<(Basic, Basic)> {
-        let formula: &Basic = &self.ak.formula;
-        if matches!(formula.head(), Head::Piecewise) {
-            return formula
-                .args()
-                .iter()
-                .filter(|p| matches!(p.head(), Head::ExprCondPair))
-                .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
-                .collect();
-        }
-        vec![(formula.clone(), crate::core::logic::true_())]
+    /// `(w, ak, xk, ind)`: the series in the local variable `w` (`_local`).
+    fn local(&self) -> PolyResult<(Basic, SeqFormula, SeqFormula, Basic)> {
+        let w: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+        let moved = |s: &SeqFormula| -> PolyResult<SeqFormula> {
+            formula_from(&self.in_local_variable(&s.formula, &w)?, &s.variable, &s.start, &s.stop)
+        };
+        let (ak, xk) = (moved(&self.ak)?, moved(&self.xk)?);
+        let ind: Basic = self.in_local_variable(&self.ind, &w)?;
+        Ok((w, ak, xk, ind))
     }
 
-    /// The derivative of the series in `x` (`_eval_derivative`).
-    pub fn derivative(&self, x: &Basic) -> PolyResult<FormalPowerSeries> {
-        let f: Basic = diff(&self.function, x, 1)?;
-        let ind: Basic = diff(&self.ind, x, 1)?;
-        let pow_xk: Basic = self.get_pow_x(&self.xk.formula)?;
-        let ak: &SeqFormula = &self.ak;
-        let k: &Basic = &ak.variable;
-        let k1: Basic = add(&[k.clone(), int(1)])?;
-        let start: Basic = sub(&ak.start, &int(1))?;
-        let formula: Basic = if ak.formula.has(x) {
-            let mut form: Vec<(Basic, Basic)> = Vec::new();
-            for (e, c) in self.ak_formula_pieces() {
-                let mut temp: Basic = Basic::zero();
-                for t in crate::core::expr::terms_of(&e) {
-                    let pow_x: Basic = self.get_pow_x(&t)?;
-                    temp = add(&[temp, mul(&[t.clone(), add(&[pow_xk.clone(), pow_x])?])?])?;
-                }
-                form.push((temp, c));
-            }
-            subs(&crate::functions::elementary::piecewise::piecewise(&form)?, k, &k1)?
-        } else {
-            subs(&mul(&[ak.formula.clone(), pow_xk])?, k, &k1)?
-        };
-        let new: Seq = crate::series::sequences::sequence(
-            &SeqSource::Formula(formula),
-            Some(&SeqLimits::Variable(k.clone(), start, ak.stop.clone())),
-        )?;
-        Ok(FormalPowerSeries {
-            function: f,
-            x: self.x.clone(),
-            x0: self.x0.clone(),
-            direction: self.direction.clone(),
-            ak: as_formula_seq(new)?,
-            xk: self.xk.clone(),
-            ind,
-        })
+    /// The series of `function` from its terms in `w` (`_from_local`).
+    fn from_local(
+        &self,
+        function: Basic,
+        w: &Basic,
+        ak: &SeqFormula,
+        xk: &SeqFormula,
+        ind: &Basic,
+    ) -> PolyResult<FormalPowerSeries> {
+        let way: Basic = self.local_variable()?;
+        Ok(self.with(
+            function,
+            moved_seq(ak, w, &way)?,
+            moved_seq(xk, w, &way)?,
+            subs(ind, w, &way)?,
+        ))
     }
+
+    /// The derivative of the series in `x`, or in a parameter
+    /// (`_eval_derivative`).
+    pub fn derivative(&self, x: &Basic) -> PolyResult<Fps> {
+        let f: Basic = diff(&self.function, x, 1)?;
+        if *x != self.x {
+            return self.parameter_derivative(f, x);
+        }
+        // in the local variable w, with the factor dw/dx: 1, -1, -w**2 (w = 1/x) or w**2 (w = -1/x). SymPy
+        // differentiates the powers of w as powers of x, and 1/(1 + x) at oo had the derivative 1 - 2/x + ...
+        let (w, ak, xk, ind) = self.local()?;
+        let k: &Basic = &ak.variable;
+        let sign: Basic = int(self.orientation());
+        let times: Basic = with_exponents(&ak, &xk, &w, false)?;
+        let new: SeqFormula = formula_from(
+            &mul(&[sign.clone(), subs(&times, k, &add(&[k.clone(), int(1)])?)?])?,
+            k,
+            &sub(&ak.start, &int(1))?,
+            &ak.stop,
+        )?;
+        let slope: Basic = mul(&[sign, diff(&ind, &w, 1)?])?;
+        let found: FormalPowerSeries = if self.infinite_point() {
+            let slope: Basic = expand(&mul(&[slope, pow(&w, &int(2))?])?)?;
+            self.from_local(f, &w, &shifted(&new, 2)?, &xk, &slope)?
+        } else {
+            self.from_local(f, &w, &new, &xk, &slope)?
+        };
+        Ok(Fps::Series(found))
+    }
+
+    /// The derivative in a parameter `s` of the coefficients (SymPy
+    /// multiplies them by the exponents of `x` whatever the variable)
+    /// (`_parameter_derivative`).
+    fn parameter_derivative(&self, f: Basic, s: &Basic) -> PolyResult<Fps> {
+        if !self.free_symbols().contains(s) {
+            return Ok(Fps::Expr(Basic::zero()));
+        }
+        if self.xk.formula.has(s) || self.x0.has(s) {
+            return Ok(Fps::Expr(f));
+        }
+        let ak: &SeqFormula = &self.ak;
+        let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+        for (e, c) in ak_formula_pieces(ak) {
+            pairs.push((diff(&e, s, 1)?, c));
+        }
+        let formula: Basic = crate::functions::elementary::piecewise::piecewise(&pairs)?;
+        Ok(Fps::Series(self.with(
+            f,
+            formula_from(&formula, &ak.variable, &ak.start, &ak.stop)?,
+            self.xk.clone(),
+            diff(&self.ind, s, 1)?,
+        )))
+    }
+}
+
+/// `Dummy('w', positive=True)`.
+fn positive_dummy() -> Basic {
+    crate::core::symbol::Dummy::new("w", &[(Predicate::positive, true)]).0
+}
+
+fn expand_power_base(e: &Basic) -> R {
+    let hints = crate::core::function::Hints {
+        mul: false,
+        multinomial: false,
+        power_base: true,
+        power_exp: false,
+        log: false,
+        force: false,
+        complex: false,
+        trig: false,
+        func: false,
+    };
+    crate::core::function::expand_with(e, true, hints)
+}
+
+/// The power of `x` in a term (`_get_pow_x`).
+fn get_pow_x(term: &Basic, x: &Basic) -> R {
+    let mut total: Vec<Basic> = Vec::new();
+    for f in crate::core::expr::factors_of(term) {
+        let (base, exponent) = crate::core::expr::as_base_exp(&f)?;
+        if base == *x {
+            total.push(exponent);
+        } else if f.has(x) {
+            return Err(PolyError::NotImplemented(format!("{} is no power of {}", f, x)));
+        }
+    }
+    add(&total)
+}
+
+/// The formula of the coefficients by cases (`_ak_formula_pieces`).
+fn ak_formula_pieces(ak: &SeqFormula) -> Vec<(Basic, Basic)> {
+    let formula: &Basic = &ak.formula;
+    if matches!(formula.head(), Head::Piecewise) {
+        return formula
+            .args()
+            .iter()
+            .filter(|p| matches!(p.head(), Head::ExprCondPair))
+            .map(|p| (p.args()[0].clone(), p.args()[1].clone()))
+            .collect();
+    }
+    vec![(formula.clone(), crate::core::logic::true_())]
+}
+
+/// The coefficients times the exponents of their powers of `w`, or divided
+/// by the exponents plus 1 (`_with_exponents`).
+fn with_exponents(ak: &SeqFormula, xk: &SeqFormula, w: &Basic, integral: bool) -> R {
+    let power: Basic = subs(&xk.formula, &xk.variable, &ak.variable)?;
+    let mut pairs: Vec<(Basic, Basic)> = Vec::new();
+    for (e, c) in ak_formula_pieces(ak) {
+        let mut total: Vec<Basic> = Vec::new();
+        for t in crate::core::expr::terms_of(&e) {
+            let exponent: Basic = add(&[get_pow_x(&t, w)?, get_pow_x(&power, w)?])?;
+            total.push(if integral {
+                div(&t, &add(&[exponent, int(1)])?)?
+            } else {
+                mul(&[t, exponent])?
+            });
+        }
+        pairs.push((add(&total)?, c));
+    }
+    crate::functions::elementary::piecewise::piecewise(&pairs)
 }
 
 /// What the operations on a series give: an expression (the function
@@ -1815,36 +2160,45 @@ impl FormalPowerSeries {
         }
     }
 
-    /// The indefinite integral of the series in `x` (`integrate(x)`).
-    pub fn integrate(&self, x: &Basic) -> PolyResult<FormalPowerSeries> {
+    /// The indefinite integral of the series in `x` (`integrate(x)`): the
+    /// antiderivative of the function when the variable is another, or no
+    /// series is found.
+    pub fn integrate(&self, x: &Basic) -> PolyResult<Fps> {
         let f: Basic = integrate(&self.function, x)?;
-        let mut ind: Basic = integrate(&self.ind, x)?;
-        // the constant of integration
-        ind = add(&[ind.clone(), limit0(&sub(&f, &ind)?, x)?])?;
-        let pow_xk: Basic = self.get_pow_x(&self.xk.formula)?;
-        let ak: &SeqFormula = &self.ak;
-        let k: &Basic = &ak.variable;
-        let k1: Basic = sub(k, &int(1))?;
-        let start: Basic = add(&[ak.start.clone(), int(1)])?;
-        let formula: Basic = if ak.formula.has(x) {
-            let mut form: Vec<(Basic, Basic)> = Vec::new();
-            for (e, c) in self.ak_formula_pieces() {
-                let mut temp: Basic = Basic::zero();
-                for t in crate::core::expr::terms_of(&e) {
-                    let pow_x: Basic = self.get_pow_x(&t)?;
-                    temp = add(&[temp, div(&t, &add(&[pow_xk.clone(), pow_x, int(1)])?)?])?;
-                }
-                form.push((temp, c));
+        if *x != self.x {
+            return Ok(Fps::Expr(f)); // (the integral in a parameter: no operation on the powers of x)
+        }
+        // in the local variable w, with the factor dx/dw: 1, -1, -1/w**2 (x = 1/w) or 1/w**2 (x = -1/w); SymPy
+        // integrates the powers of w as powers of x, with the constant of the point 0
+        let (w, mut ak, xk, mut ind) = self.local()?;
+        let k: Basic = ak.variable.clone();
+        let sign: Basic = int(self.orientation());
+        if self.infinite_point() {
+            // the terms of the degrees below 2 give the powers of x and its logarithm: apart
+            let Some(start) = integer_class(&ak.start) else {
+                return Ok(Fps::Expr(f));
+            };
+            let (coefficients, powers) = (Seq::Formula(ak.clone()), Seq::Formula(xk.clone()));
+            let mut parts: Vec<Basic> = vec![ind];
+            for j in start..2 {
+                parts.push(mul(&[coefficients.coeff(&int(j))?, powers.coeff(&int(j))?])?);
             }
-            subs(&crate::functions::elementary::piecewise::piecewise(&form)?, k, &k1)?
-        } else {
-            subs(&div(&ak.formula, &add(&[pow_xk, int(1)])?)?, k, &k1)?
+            ind = expand(&div(&add(&parts)?, &pow(&w, &int(2))?)?)?;
+            ak = shifted(&formula_from(&ak.formula, &k, &int(start.max(2)), &ak.stop)?, -2)?;
+        }
+        ind = expand(&integrate(&expand(&mul(&[sign.clone(), ind])?)?, &w)?)?;
+        let Some(constant) = limit_right(&sub(&self.in_local_variable(&f, &w)?, &ind)?, &w)? else {
+            return Ok(Fps::Expr(f));
         };
-        let new: Seq = crate::series::sequences::sequence(
-            &SeqSource::Formula(formula),
-            Some(&SeqLimits::Variable(k.clone(), start, ak.stop.clone())),
+        let divided: Basic = with_exponents(&ak, &xk, &w, true)?;
+        let new: SeqFormula = formula_from(
+            &mul(&[sign, subs(&divided, &k, &sub(&k, &int(1))?)?])?,
+            &k,
+            &add(&[ak.start.clone(), int(1)])?,
+            &ak.stop,
         )?;
-        Ok(self.with(f, as_formula_seq(new)?, self.xk.clone(), ind))
+        let ind: Basic = add(&[ind, constant])?;
+        self.from_local(f, &w, &new, &xk, &ind).map(Fps::Series)
     }
 
     /// The definite integral of the function over `(x, a, b)`
@@ -1901,8 +2255,8 @@ impl FormalPowerSeries {
                 "the series start at points which are not integers".to_string(),
             ));
         };
-        let firsts: Vec<Basic> = Seq::Formula(seq).slice(0, Some(ei - si), 1)?;
-        let powers: Vec<Basic> = Seq::Formula(self.xk.clone()).slice(si, Some(ei), 1)?;
+        let firsts: Vec<Basic> = Seq::Formula(seq).slice(Some(0), Some(ei - si), None)?;
+        let powers: Vec<Basic> = Seq::Formula(self.xk.clone()).slice(Some(si), Some(ei), None)?;
         let products: Vec<Basic> = firsts
             .iter()
             .zip(&powers)
@@ -1971,11 +2325,36 @@ impl FormalPowerSeries {
         Ok(())
     }
 
+    /// The coefficients of the powers `0, ..., n - 1` of the local variable,
+    /// with the independent terms; `ValueError` when the series has other
+    /// terms (negative and fractional powers, logarithms)
+    /// (`_coefficients`).
+    fn coefficients(&self, n: usize) -> PolyResult<Vec<Basic>> {
+        let w: Basic = crate::core::symbol::Dummy::new("w", &[]).0;
+        let mut found: Vec<Basic> = Vec::new();
+        for j in 0..n as i64 {
+            let term: Basic = self.in_local_variable(&self.eval_term(&int(j))?, &w)?;
+            let mut c: Basic = div(&term, &pow(&w, &int(j))?)?;
+            if c.has(&w) {
+                c = expand(&c)?;
+            }
+            if c.has(&w) {
+                return Err(PolyError::Value(format!(
+                    "{} is not a power series at {}",
+                    self.function, self.x0
+                )));
+            }
+            found.push(c);
+        }
+        Ok(found)
+    }
+
     /// The sequence of the incomplete Bell polynomials `B_{n,j}(b_1, b_2,
     /// ...)`, `j = 1, ..., n`, of the coefficients times the factorials
     /// (`coeff_bell`).
     pub fn coeff_bell(&self, n: usize) -> PolyResult<Seq> {
-        let values: Vec<Basic> = self.bell_coeff_seq()?.slice(0, Some(n as i64), 1)?;
+        // (from the terms: the formula of ak holds from its start on, and below it was nan)
+        let values: Vec<Basic> = times_factorials(&self.coefficients(n + 1)?)?.split_off(1);
         let mut inner: Vec<Basic> = Vec::new();
         for j in 1..=n {
             inner.push(bell_incomplete(n, j, &values[..n - j + 1])?);
@@ -1986,6 +2365,20 @@ impl FormalPowerSeries {
             Some(&SeqLimits::Variable(k, int(1), Basic::oo())),
         )
     }
+}
+
+/// `c_j*j!` for the coefficients `c_0, c_1, ...`.
+fn times_factorials(coefficients: &[Basic]) -> PolyResult<Vec<Basic>> {
+    coefficients
+        .iter()
+        .enumerate()
+        .map(|(j, c)| {
+            mul(&[
+                c.clone(),
+                crate::functions::combinatorial::factorials::factorial(&int(j as i64))?,
+            ])
+        })
+        .collect()
 }
 
 /// The products, compositions and inverses of formal power series: their
@@ -2021,27 +2414,78 @@ impl FiniteFps {
                 // the coefficient of x**j from the j-th term, which has the
                 // independent terms and is zero before the start of ak (SymPy
                 // reads ak.formula from 0: fps(cos(x))*fps(log(1 + x)) was nan)
-                let coeffs = |s: &FormalPowerSeries| -> PolyResult<Vec<Basic>> {
+                let w: Basic = positive_dummy();
+                let local = |s: &FormalPowerSeries| -> PolyResult<Vec<Basic>> {
                     let mut c: Vec<Basic> = Vec::new();
                     for j in 0..n as i64 {
-                        let xj: Basic = Seq::Formula(s.xk.clone()).coeff(&int(j))?;
-                        c.push(cancel(&div(&s.item(j)?, &xj)?)?);
+                        let term: Basic = s.in_local_variable(&s.eval_term(&int(j))?, &w)?;
+                        c.push(cancel(&div(&term, &pow(&w, &int(j))?)?)?);
                     }
                     Ok(c)
                 };
-                let (a, b) = (coeffs(f)?, coeffs(g)?);
+                // how far the degrees go below 0
+                let lowest = |s: &FormalPowerSeries| -> PolyResult<i64> {
+                    let mut below: i64 = 0;
+                    for t in s.terms(&s.ind)? {
+                        if t.has(&s.x) {
+                            let d: Basic = crate::functions::elementary::integers::ceiling(&neg(&s.degree(&t)?)?)?;
+                            below = below.max(integer_class(&d).unwrap_or(0));
+                        }
+                    }
+                    Ok(below)
+                };
+                let order: i64 = n as i64;
+                let (below_f, below_g) = (lowest(f)?, lowest(g)?);
+                if below_f != 0 || below_g != 0 {
+                    // (the terms of negative degrees of one with those from n on of the other)
+                    let product: Basic = mul(&[f.polynomial(order + below_g)?, g.polynomial(order + below_f)?])?;
+                    let mut kept: Vec<Basic> = Vec::new();
+                    for t in f.terms(&product)? {
+                        if lt(&f.degree(&t)?, &int(order))? {
+                            kept.push(t);
+                        }
+                    }
+                    return add(&kept);
+                }
+                let (a, b) = (local(f)?, local(g)?);
+                let way: Basic = f.local_variable()?;
                 let mut terms: Vec<Basic> = Vec::new();
                 for i in 0..n {
                     let parts: Vec<Basic> = (0..=i)
                         .map(|j| mul(&[a[j].clone(), b[i - j].clone()]))
                         .collect::<PolyResult<_>>()?;
-                    let xi: Basic = Seq::Formula(f.xk.clone()).coeff(&int(i as i64))?;
-                    terms.push(mul(&[add(&parts)?, xi])?);
+                    terms.push(mul(&[subs(&add(&parts)?, &w, &way)?, pow(&way, &int(i as i64))?])?);
                 }
                 add(&terms)
             }
-            FiniteFps::Compose(f, g) => self.bell_terms(n, &f.bell_coeff_seq()?, g),
-            FiniteFps::Inverse(f) => self.bell_terms(n, &self.aux_seq()?, f),
+            FiniteFps::Compose(f, g) => {
+                let outer: Vec<Basic> = f.coefficients(n)?;
+                // (at another point than 0 and from the left the local variable of f is +-(g - x0))
+                let turned: bool = f.direction == int(-1) && is_true(&f.x0, Predicate::finite);
+                let side: Basic = int(if turned { -1 } else { 1 });
+                let inner: Vec<Basic> = g
+                    .coefficients(n)?
+                    .iter()
+                    .map(|c| mul(&[side.clone(), c.clone()]))
+                    .collect::<PolyResult<_>>()?;
+                let first: Basic = outer.first().cloned().unwrap_or_else(Basic::zero);
+                self.bell_terms(first, &times_factorials(&outer)?, &inner)
+            }
+            FiniteFps::Inverse(f) => {
+                let found: Vec<Basic> = f.coefficients(n)?;
+                let Some(first) = found.first() else {
+                    return Ok(Basic::zero());
+                };
+                let mut aux: Vec<Basic> = Vec::new();
+                for j in 0..n as i64 {
+                    aux.push(mul(&[
+                        int(if j % 2 == 0 { 1 } else { -1 }),
+                        crate::functions::combinatorial::factorials::factorial(&int(j))?,
+                        pow(first, &int(-(j + 1)))?,
+                    ])?);
+                }
+                self.bell_terms(div(&int(1), first)?, &aux, &found)
+            }
         }
     }
 
@@ -2054,7 +2498,7 @@ impl FiniteFps {
     }
 
     /// `sign_seq * fact_seq * inv**(-(k + 1))` (`aux_seq`).
-    fn aux_seq(&self) -> PolyResult<Seq> {
+    pub fn aux_seq(&self) -> PolyResult<Seq> {
         let ffps: &FormalPowerSeries = self.ffps();
         let k: &Basic = &ffps.xk.variable;
         let inv: Basic = ffps.zero_coeff()?;
@@ -2069,15 +2513,22 @@ impl FiniteFps {
             .times(&Seq::Formula(inv_seq))
     }
 
-    fn bell_terms(&self, n: usize, aux: &Seq, inner: &FormalPowerSeries) -> R {
-        let ffps: &FormalPowerSeries = self.ffps();
-        let mut terms: Vec<Basic> = vec![ffps.zero_coeff()?];
-        let fact: Seq = Seq::Formula(ffps.fact_seq()?);
-        for i in 1..n {
-            let seq: Seq = aux.times(&inner.coeff_bell(i)?)?;
-            let first: Basic = add(&seq.slice(0, Some(i as i64), 1)?)?;
-            let xi: Basic = Seq::Formula(ffps.xk.clone()).coeff(&int(i as i64))?;
-            terms.push(mul(&[div(&first, &fact.get(i as i64 - 1)?)?, xi])?);
+    /// `first + sum_i w**i/i! sum_j aux[j] B_{i,j}(1! inner[1], 2! inner[2],
+    /// ...)` (`_bell_terms`).
+    fn bell_terms(&self, first: Basic, aux: &[Basic], inner: &[Basic]) -> R {
+        let w: Basic = self.ffps().local_variable()?;
+        let mut terms: Vec<Basic> = vec![first];
+        let values: Vec<Basic> = times_factorials(inner)?.into_iter().skip(1).collect();
+        for i in 1..aux.len() {
+            crate::timeout::check()?;
+            let mut memo: std::collections::HashMap<(usize, usize), Basic> = std::collections::HashMap::new();
+            let mut parts: Vec<Basic> = Vec::new();
+            for j in 1..=i {
+                let bell: Basic = bell_incomplete_poly(i, j, &values[..i - j + 1], &mut memo)?;
+                parts.push(mul(&[aux[j].clone(), bell])?);
+            }
+            let factorial: Basic = crate::functions::combinatorial::factorials::factorial(&int(i as i64))?;
+            terms.push(mul(&[div(&add(&parts)?, &factorial)?, pow(&w, &int(i as i64))?])?);
         }
         add(&terms)
     }
@@ -2090,15 +2541,12 @@ impl FormalPowerSeries {
         Ok(FiniteFps::Product(self.clone(), other.clone()))
     }
 
-    /// The composition `f(g(x))` with the series of `g`, which has no
-    /// constant term (`compose`).
+    /// The composition `f(g(x))` with the series of `g`, whose constant term
+    /// is the point of `f` (`compose`).
     pub fn compose(&self, other: &FormalPowerSeries) -> PolyResult<FiniteFps> {
         self.check_compatible(other)?;
-        let mut constant: Basic = other.eval_term(&Basic::zero())?;
-        if constant.has(&other.x) {
-            constant = independent(&constant, &other.x, false)?.0;
-        }
-        if !is_zero(&constant) {
+        if other.coefficients(1)?.first() != Some(&self.x0) {
+            // (the coefficients are those at x0, which g has to tend to)
             return Err(PolyError::Value(
                 "The formal power series of the inner function should not have any constant coefficient term."
                     .to_string(),

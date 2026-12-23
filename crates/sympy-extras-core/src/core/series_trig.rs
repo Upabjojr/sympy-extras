@@ -479,15 +479,15 @@ fn trig_leading_term(
     let arg: &Basic = &e.args()[0];
     let mut x0: Basic = subs0(arg, x, cdir)?;
     let bounded: bool = x0.preorder().iter().any(|n| matches!(n.head(), Head::AccumBounds));
-    if matches!(x0.head(), Head::ComplexInfinity) || bounded {
+    let d: &str = if yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
+        "-"
+    } else {
+        "+"
+    };
+    if matches!(x0.head(), Head::ComplexInfinity | Head::NaN) || bounded {
         // not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
         // tends to pi/2 from the right; the limit of cos(atan(x)/2) at oo was AccumBounds(sqrt(2)/2, 1)
         // (SymPy 1.14 answers the same) and is sqrt(2)/2
-        let d: &str = if yes(&crate::functions::elementary::complexes::re(cdir)?, Predicate::negative) {
-            "-"
-        } else {
-            "+"
-        };
         x0 = crate::core::limits::limit(arg, x, &Basic::zero(), d)?;
     }
     let k: &Basic = &multiple(&x0)?;
@@ -501,6 +501,14 @@ fn trig_leading_term(
         return at_multiple(k, &l);
     }
     if matches!(x0.head(), Head::Infinity | Head::NegativeInfinity) {
+        if crate::core::limits::leaves_the_real_axis(arg, x, &Basic::zero(), d)? {
+            // not SymPy's: the limit of log(x) at 0 from the left is -oo, its imaginary part pi lost, and
+            // cos(log(x)) takes the values cos(log(-x) + I*pi), not those of AccumBounds(-1, 1)
+            let Some(bound) = crate::core::limits::wave_bound(e, x, &Basic::zero(), d)? else {
+                return Err(crate::error::pole_error(&format!("Cannot expand {} around 0", e)));
+            };
+            return crate::core::accumbounds::accum_bounds(&crate::core::mul::neg(&bound)?, &bound);
+        }
         let (lo, hi) = if matches!(f, Function::Sin | Function::Cos) {
             (Basic::negative_one(), Basic::one())
         } else {

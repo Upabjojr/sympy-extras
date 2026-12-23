@@ -434,8 +434,9 @@ fn explicit_parts(e: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 }
 
 /// The modulus of the product `term`, and whether it has a factor `exp(w)`
-/// with `w` not real; `None` when it is not found (`_modulus`).
-fn modulus(term: &Basic) -> PolyResult<Option<(Basic, bool)>> {
+/// with `w` not real, or such a power; `None` when it is not found
+/// (`_modulus`).
+fn modulus(term: &Basic, t: &Basic) -> PolyResult<Option<(Basic, bool)>> {
     let mut factors: Vec<Basic> = Vec::new();
     let mut turns: bool = false;
     for factor in factors_of(term) {
@@ -455,6 +456,8 @@ fn modulus(term: &Basic) -> PolyResult<Option<(Basic, bool)>> {
             let Some((real, imaginary)) = explicit_parts(&base)? else {
                 return Ok(None);
             };
+            // (a power of a negative base with a moving exponent, (-t)**(-1/t), turns as exp(-I*pi/t) does)
+            turns = turns || exponent.has(t);
             let square: Basic = add(&[pow(&real, &int(2))?, pow(&imaginary, &int(2))?])?;
             factors.push(pow(&square, &div(&exponent, &int(2))?)?);
         }
@@ -471,7 +474,11 @@ pub fn modulus_limit(e: &Basic, z: &Basic, z0: &Basic, dir: &str) -> OptR {
     let turning: bool = moved
         .atoms(Some(&|n: &Basic| n.is_function(Function::Exp)))
         .iter()
-        .any(|node| node.has(&t) && !yes(&node.args()[0], Predicate::extended_real));
+        .any(|node| node.has(&t) && !yes(&node.args()[0], Predicate::extended_real))
+        || moved
+            .atoms(Some(&|n: &Basic| n.is_pow()))
+            .iter()
+            .any(|node| node.args()[1].has(&t) && !yes(node, Predicate::extended_real));
     if !turning {
         return Ok(None);
     }
@@ -494,7 +501,7 @@ fn modulus_limit_of(terms: &[Basic], t: &Basic, point: &Basic) -> OptR {
             total.push(term.clone());
             continue;
         }
-        let Some((size, turns)) = modulus(term)? else {
+        let Some((size, turns)) = modulus(term, t)? else {
             return Ok(None);
         };
         moduli.push((term, size, turns));

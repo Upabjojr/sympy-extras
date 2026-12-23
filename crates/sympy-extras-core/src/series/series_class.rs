@@ -14,6 +14,78 @@ fn less(a: &Basic, b: &Basic) -> PolyResult<bool> {
     Ok(is_true(&crate::core::add::sub(b, a)?, Predicate::extended_positive))
 }
 
+/// The index of a term, a negative one counted from the end of a finite
+/// sequence; `IndexError` outside it, and for a negative index of an infinite
+/// sequence (`from_the_end`).
+pub fn from_the_end(index: i64, length: &Basic) -> PolyResult<i64> {
+    if index >= 0 {
+        return Ok(index);
+    }
+    match integer_length(length) {
+        Some(size) if index + size >= 0 => Ok(index + size),
+        _ => Err(PolyError::Index(format!("Index {} out of bounds", index))),
+    }
+}
+
+/// The length as a number, `None` when it is no integer.
+fn integer_length(length: &Basic) -> Option<i64> {
+    match (length.head(), length.as_rational()) {
+        (
+            Head::Rational {
+                integer_class: true, ..
+            },
+            Some(v),
+        ) => i64::try_from(v.numerator()).ok(),
+        _ => None,
+    }
+}
+
+/// The indices of the slice `start:stop:step` of a sequence of `length`
+/// terms, the negative bounds counted from its end, as those of a Python
+/// list (SymPy gives `[]` for `[1:-1]` and `[::-1]`); a bound past the end is
+/// kept, and raises `IndexError` with the term (`slice_indices`).
+pub fn slice_indices(
+    start: Option<i64>,
+    stop: Option<i64>,
+    step: Option<i64>,
+    length: &Basic,
+) -> PolyResult<impl Iterator<Item = i64>> {
+    let size: Option<i64> = integer_length(length);
+    let step: i64 = step.unwrap_or(1);
+    let bound = |given: Option<i64>, default: Option<i64>| -> PolyResult<i64> {
+        let Some(value) = given else {
+            return default.ok_or_else(|| value_error("an infinite sequence needs the end of the slice".to_string()));
+        };
+        if value >= 0 {
+            return Ok(value);
+        }
+        let Some(size) = size else {
+            return Err(value_error(format!(
+                "a negative index needs the length of the sequence, not {}",
+                length
+            )));
+        };
+        Ok((value + size).max(if step > 0 { 0 } else { -1 }))
+    };
+    let (first, end): (i64, i64) = if step > 0 {
+        (bound(start, Some(0))?, bound(stop, size)?)
+    } else {
+        (bound(start, size.map(|n| n - 1))?, bound(stop, Some(-1))?)
+    };
+    if step == 0 {
+        return Err(value_error("range() arg 3 must not be zero".to_string()));
+    }
+    Ok(
+        std::iter::successors(Some(first), move |i| i.checked_add(step)).take_while(move |i| {
+            if step > 0 {
+                *i < end
+            } else {
+                *i > end
+            }
+        }),
+    )
+}
+
 /// A series (`SeriesBase`).
 pub trait SeriesBase {
     /// The first point of the series (included).
@@ -77,32 +149,23 @@ pub trait SeriesBase {
         Err(value_error(format!("the length of the series {} is not known", length)))
     }
 
-    /// The `index`-th term (`__getitem__` with an integer).
+    /// The `index`-th term, a negative index counted from the end of a
+    /// finite series (`__getitem__` with an integer).
     fn item(&self, index: i64) -> PolyResult<Basic> {
+        let index: i64 = if index < 0 {
+            from_the_end(index, &self.length()?)?
+        } else {
+            index
+        };
         self.term(&self.ith_point(index)?)
     }
 
     /// The terms of a slice `start:stop:step` (`__getitem__` with a slice;
-    /// the stop may be left out for a finite series).
+    /// the stop may be left out for a finite series), see [`slice_indices`].
     fn slice(&self, start: Option<i64>, stop: Option<i64>, step: Option<i64>) -> PolyResult<Vec<Basic>> {
-        let start: i64 = start.unwrap_or(0);
-        let stop: i64 = match stop {
-            Some(s) => s,
-            None => self
-                .length_bound()?
-                .ok_or_else(|| value_error("an infinite series needs the end of the slice".to_string()))?,
-        };
-        let step: i64 = step.unwrap_or(1);
-        if step == 0 {
-            return Err(value_error("slice step cannot be zero".to_string()));
-        }
-        let mut terms: Vec<Basic> = Vec::new();
-        let mut i: i64 = start;
-        while (step > 0 && i < stop) || (step < 0 && i > stop) {
-            terms.push(self.item(i)?);
-            i += step;
-        }
-        Ok(terms)
+        slice_indices(start, stop, step, &self.length()?)?
+            .map(|i| self.term(&self.ith_point(i)?))
+            .collect()
     }
 
     /// The first `count` terms, at most the length (`__iter__`).
@@ -164,6 +227,13 @@ mod tests {
             ["4", "1", "0", "1", "4", "9"]
         );
         assert_eq!(shown(&s.slice(Some(1), Some(5), Some(2)).unwrap()), ["1", "1"]);
+        assert_eq!(
+            shown(&s.slice(None, None, Some(-1)).unwrap()),
+            ["9", "4", "1", "0", "1", "4"]
+        );
+        assert_eq!(shown(&s.slice(Some(1), Some(-1), None).unwrap()), ["1", "0", "1", "4"]);
+        assert_eq!(s.item(-1).unwrap().to_string(), "9");
+        assert!(matches!(s.item(-7), Err(PolyError::Index(_))));
         assert_eq!(s.item(5).unwrap().to_string(), "9");
         assert!(matches!(s.item(6), Err(PolyError::Index(_))));
         assert!(matches!(s.term(&Basic::int(-3)), Err(PolyError::Index(_))));

@@ -420,11 +420,12 @@ fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
         // (at the branch point only, not SymPy's: next to the cut the rewriting is another branch, the limit of
         // expint(2, -2 + I*x) at 0 was -2.52 + 6.28*I, the function tends to -2.52 - 6.28*I)
         if nu == int(1) {
-            return Ok(Some(ns0(
+            return Ok(Some(ns(
                 &s2(&integral(Function::Shi, &z)?, &integral(Function::Chi, &z)?)?,
                 x,
                 n,
                 logx,
+                cdir,
             )?));
         }
         if is_integer_node(&nu) && int_of(&nu)? > 1 {
@@ -445,7 +446,7 @@ fn expint_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic)
                 &d2(&crate::functions::elementary::exponential::exp(&w)?, &factorial(&nu1)?)?,
                 &add_all(&sum)?,
             )?;
-            return Ok(Some(ns0(&a2(&first, &second)?, x, n, logx)?));
+            return Ok(Some(ns(&a2(&first, &second)?, x, n, logx, cdir)?));
         }
         if !is_integer_node(&nu) {
             return expint_symbolic_order(&nu, &z, x, n, logx, cdir).map(Some);
@@ -491,6 +492,24 @@ fn expint_symbolic_order(nu: &Basic, z: &Basic, x: &Basic, n: i64, logx: Option<
     a2(&singular, &ns(&add_all(&regular)?, x, n, logx, cdir)?)
 }
 
+/// Whether `z`, which tends to 0 with `x`, is known to be negative for `x`
+/// near 0 on the side `cdir`: `-x` from the right, with an `x` without
+/// assumptions (the limit of `log(x) - Ei(-x) + (1 - exp(-x))/x` at 0 had
+/// `-I*pi`) (`_negative_on_the_side`).
+fn negative_on_the_side(z: &Basic, x: &Basic, cdir: &Basic) -> PolyResult<bool> {
+    if !yes(cdir, Predicate::extended_real) || is(cdir, Predicate::zero) != Some(false) {
+        return Ok(false);
+    }
+    let near: Basic = crate::core::symbol::Dummy::new("h", &[(Predicate::positive, true)]).0;
+    let moved: Basic = crate::core::subs::subs(z, x, &m2(cdir, &near)?)?;
+    if !yes(&moved, Predicate::extended_real) {
+        return Ok(false);
+    }
+    let leading: Basic = crate::core::series::as_leading_term(&moved, std::slice::from_ref(&near), None, &int(0))?;
+    let c: Basic = crate::solvers::solvers::as_coeff_exponent(&leading, &near)?.0;
+    Ok(yes(&c, Predicate::negative))
+}
+
 fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> OptR {
     let z: Basic = arg(f, 0);
     if yes(&limit0(&z, x)?, Predicate::zero) {
@@ -503,7 +522,9 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
         // (not SymPy's: a real argument with a negative leading coefficient is negative near 0 too, where Ei is
         // real; Ei(sin(x)) from the left, -sin(x) on the positive dummy, had I*pi + EulerGamma + log(-x) + ...)
         let negative: bool = !polar
-            && (yes(&z, Predicate::negative) || (yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative)));
+            && (yes(&z, Predicate::negative)
+                || (yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative))
+                || negative_on_the_side(&z, x, cdir)?);
         if !negative
             && !polar
             && yes(&c, Predicate::extended_real)
@@ -526,7 +547,7 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
                 neg(&log(&c)?)?,
                 log(&crate::functions::elementary::complexes::abs_(&c)?)?,
             ])?;
-            return Ok(Some(ns0(&g, x, n, logx)?));
+            return Ok(Some(ns(&g, x, n, logx, cdir)?));
         }
         let base: Basic = a2(&integral(Function::Shi, &z)?, &integral(Function::Chi, &z)?)?;
         let g: Basic = if negative {
@@ -534,7 +555,7 @@ fn ei_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
         } else {
             base
         };
-        return Ok(Some(ns0(&g, x, n, logx)?));
+        return Ok(Some(ns(&g, x, n, logx, cdir)?));
     }
     generic(f, x, n, logx, cdir)
 }
@@ -552,11 +573,12 @@ fn trig_integral(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basi
     if at_zero {
         baseseries = a2(&a2(&baseseries, &euler_gamma())?, &log(x)?)?;
     }
-    Ok(Some(ns0(
+    Ok(Some(ns(
         &crate::core::subs::subs(&baseseries, x, &arg(f, 0))?,
         x,
         n,
         logx,
+        cdir,
     )?))
 }
 
@@ -588,7 +610,9 @@ fn li_rule(f: &Basic, x: &Basic, n: i64, logx: Option<&Basic>, cdir: &Basic) -> 
         let leading: Basic = crate::core::series::as_leading_term(&log_z, std::slice::from_ref(x), None, cdir)?;
         let marked: Basic = crate::core::subs::subs(&leading, &log(x)?, &neg(&minus_log)?)?;
         let c: Basic = crate::solvers::solvers::as_coeff_exponent(&marked, x)?.0;
-        if yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative) {
+        if (yes(&z, Predicate::extended_real) && yes(&c, Predicate::negative))
+            || negative_on_the_side(&s2(&z, &int(1))?, x, cdir)?
+        {
             loglog = log(&neg(&log_z)?)?;
         }
         let whole: Basic = a2(&a2(&euler_gamma(), &loglog)?, &add_all(&s)?)?;
