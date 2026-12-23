@@ -261,7 +261,15 @@ def _rewrite(e: Expr, x: Symbol) -> Expr:
     def argument(a: Basic) -> Expr:
         return as_expr(a.args[0])
 
-    e = as_expr(e.replace(hyperbolic, lambda a: a.rewrite(Exp)))
+    def in_exponentials(a: Basic) -> Expr:
+        # the function alone, not the powers in its argument (the bug: the
+        # rewritten x**2 of sinh(x**2) = 2 was exp(2*log(x)), defined for
+        # x > 0 only, and the negative solution was lost)
+        t = Dummy('t')
+        alone = as_expr(a.func(t)).rewrite(Exp)
+        return as_expr(alone._xreplace_evaluated({t: argument(a)}))
+
+    e = as_expr(e.replace(hyperbolic, in_exponentials))
     e = as_expr(e.replace(general_power, as_exponential))
     e = as_expr(e.replace(lambda a: isinstance(a, Tan) and a.has(x),
                           lambda a: sin(argument(a))/cos(argument(a))))
@@ -1643,6 +1651,78 @@ def _solve_real(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     return _solve_transcendental(formula, x, ctx.deeper())
 
 
+#: the functions which :func:`_composed` takes for the variable of a formula
+_COMPOSED = (Sin, Cos, Tan, Cot, Sinh, Cosh, Tanh, Coth, Asin, Acos, Atan, Acot, Asinh, Acosh, Atanh, Acoth)
+
+
+def _taken_at(g: Expr, v: Expr) -> list[Boolean]:
+    """The relations ``g = v`` for a real value ``v``, whose disjunction it
+    is: a power with a positive integer exponent by its base, ``+-v**(1/n)``
+    where the sign of ``v`` is known."""
+    if isinstance(g, Pow) and isinstance(g.exp, Integer) and g.exp.p > 1:
+        if v.is_zero is True:
+            return [_relation('==', g.base, v)]
+        root = Rational(1, g.exp.p)
+        if v.is_positive is True:
+            u = pow(v, root)
+            values = [u, -u] if g.exp.p % 2 == 0 else [u]
+            return [_relation('==', g.base, w) for w in values]
+        if v.is_negative is True:
+            return [] if g.exp.p % 2 == 0 else [_relation('==', g.base, -pow(-v, root))]
+    return [_relation('==', g, v)]
+
+
+def _composed(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
+    """A formula in which ``x`` occurs only in one trigonometric or
+    hyperbolic function ``g(x)`` (or an inverse one), not polynomial in it
+    (``sin(x) + log(sin(x)) = 0``): solved for the real value ``t`` of
+    ``g``, then ``g(x) = t`` (``g(x)`` in an interval) for ``x``. (The bug:
+    the principal inverses alone, ``asin(LambertW(1))`` and ``pi -
+    asin(LambertW(1))`` without their periods, were all the real
+    solutions given.) Beside an exponential or a logarithm, ``g`` may be a
+    power with an integer exponent too (``x**4*exp(x**4) = 1``: the
+    logarithm of the power is that of its positive base only)."""
+    if ctx.depth > 3:
+        return None
+    kernels = [as_expr(a) for a in formula.atoms(*_COMPOSED) if a.has(x)]
+    if formula.has(Exp, Log):
+        kernels.extend(p for p in formula.atoms(Pow) if isinstance(p, Pow) and p.base.has(x)
+                       and isinstance(p.exp, Integer) and p.exp.p > 1)
+    for g in sorted(kernels, key=lambda a: (-_operations(a), str(a))):
+        t = Dummy('t', real=True)
+        outer = _xreplace(formula, {g: t})
+        if outer.has(x):
+            continue
+        values = _solve_real(outer, t, ctx.deeper())
+        if values is None:
+            return None
+        pieces: list[Set] = []
+        for piece in (values.args if isinstance(values, SetUnion) else (values,)):
+            relations: list[Boolean]
+            if isinstance(piece, EmptySetClass):
+                continue
+            if isinstance(piece, FiniteSet):
+                relations = []
+                for v in piece.args:
+                    relations.extend(_taken_at(g, as_expr(v)))
+            elif isinstance(piece, Interval):
+                relations = [_xreplace(piece.as_relational(t), {t: g})]
+            else:
+                return None
+            for relation in relations:
+                if isinstance(relation, BooleanFalse):
+                    continue
+                # (asin(v) rather than the arctangent of half the angle)
+                found = _inverse_function(relation, x, ctx.deeper())
+                if found is None:
+                    found = _solve_real(relation, x, ctx.deeper())
+                if found is None:
+                    return None
+                pieces.append(found)
+        return union(*pieces)
+    return None
+
+
 def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     """Equations ``x`` appears in both inside and outside an exponential
     or logarithm (``x*exp(x) = 1``, ``x + log(x) = 2``): the Lambert W
@@ -1654,6 +1734,9 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
     if e.free_symbols - {x}:
         return None
     if not (e.has(Exp) or e.has(Log)):
+        return None
+    if any(a.has(x) for a in e.atoms(*_COMPOSED)):
+        # (the candidates invert these on their principal range only)
         return None
     from .solvers import solve_equation
     found = attempt(lambda: solve_equation(e, x, lead_cases=False), settings.timeout, native=True)
@@ -1669,6 +1752,14 @@ def _lambert(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
             if _real_root(e, x, candidate) is not False and candidate not in candidates:
                 candidates.append(candidate)
     if not candidates:
+        return None
+    # the patterns take logarithms of powers and invert on principal
+    # branches: the candidates are all the real roots when the isolation
+    # finds no other one (the bug: (x - 1)**4*exp((x - 1)**4) = 1 had the
+    # root 1 + exp(-LambertW(1)/4) only)
+    from .isolation import isolate_real_roots
+    isolated = attempt(lambda: isolate_real_roots(e, x), settings.timeout, native=True)
+    if isolated is not None and len(isolated) > len(candidates):
         return None
     return finite_set(*candidates)
 
@@ -2280,7 +2371,8 @@ def _solve_reduced(formula: Boolean, x: Symbol, ctx: _Context) -> Optional[Set]:
         return in_radicals(solution_set(rational, x))
     reduction = polynomialize(formula, x)
     if reduction is None:
-        return _lambert(formula, x, ctx)
+        composed = _composed(formula, x, ctx)
+        return composed if composed is not None else _lambert(formula, x, ctx)
     side: Boolean = true
     if reduction.family == 'exp':
         side = reduction.variable > 0

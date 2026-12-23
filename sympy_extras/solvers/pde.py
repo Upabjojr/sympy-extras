@@ -32,12 +32,13 @@ from sympy_extras.core.expr import Expr
 from sympy_extras.core.function import AppliedUndef, Derivative, Function, count_ops, diff, expand
 from sympy_extras.core.numbers import ComplexInfinity, Infinity, Integer, NaN, NegativeInfinity
 from sympy_extras.core.relational import Eq
-from sympy_extras.core.symbol import Symbol
+from sympy_extras.core.symbol import Dummy, Symbol
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import factor_list
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 
+from ._names import Aside, free_name, is_constant_name, names_in
 from .lie import Equation, JetSpace, Symmetry, symmetries, _as_zero, _polynomial_terms, _replaced
 from .undefinedpartials import UndefinedPartials
 
@@ -151,7 +152,7 @@ def _solve(e: Expr, v: Symbol, timeout: Optional[float]) -> list[Expr]:
 
 def _constants(e: Basic) -> list[Symbol]:
     """The integration constants ``C1, C2, ...`` of a solution."""
-    return sorted((c for c in e.free_symbols if c.name.startswith('C')), key=lambda c: c.name)
+    return sorted((c for c in e.free_symbols if is_constant_name(c.name)), key=lambda c: c.name)
 
 
 # ---------------------------------------------------------------------------
@@ -172,7 +173,7 @@ def _invariant_of_flow(xi: Sequence[Expr], x: Sequence[Symbol],
     # prefer a constant xi as the parametrizing direction
     i = min(nonzero, key=lambda k: (not xi[k].is_number, str(xi[k])))
     j = 1 - i
-    X = Function('X')(x[i])
+    X = Function(free_name('X', names_in(list(xi) + list(x))))(x[i])
     sols = _dsolve(Eq(diff(X, x[i]), (xi[j]/xi[i]).subs(x[j], X)), X, timeout)
     if sols is None:
         return None
@@ -231,15 +232,18 @@ def similarity_reduction(pde: Equation, u: AppliedUndef, symmetry: Symmetry,
         raise NotImplementedError("no invariant of %s was found" % (symmetry,))
     i, z = found
     j = 1 - i
-    zsym = Symbol('z')
-    F = Function('F')
+    # (names which the equation does not use: with a variable z the invariant
+    # and the variable were one symbol)
+    taken = names_in([_as_zero(pde), u, z, *xi, eta])
+    zsym = Symbol(free_name('z', taken))
+    F = Function(free_name('F', taken))
     Fz = F(zsym)
     # the invariant involving u: integrate du/dx_i = eta/xi^i along the characteristics
     Fzx = F(z)
     if eta == 0:
         phi: Expr = Fzx
     else:
-        U = Function('U')(x[i])
+        U = Function(free_name('U', taken))(x[i])
         if xi[i] == 0:
             raise NotImplementedError("the characteristic direction has a vanishing infinitesimal")
         # x_j on the characteristic z = const
@@ -277,7 +281,7 @@ def similarity_reduction(pde: Equation, u: AppliedUndef, symmetry: Symmetry,
     # substitute u = phi(x, F(z(x))) into the equation, with F_k the derivatives of F
     equation = jets.to_jet(_as_zero(pde))
     order = jets.order(equation)
-    Fk = [Symbol('F_%d' % k) for k in range(order + 1)]
+    Fk = [Dummy('F_%d' % k) for k in range(order + 1)]
     ansatz = phi.subs(Fzx, Fk[0])
     dz = [diff(z, v) for v in x]
 
@@ -423,6 +427,10 @@ def pdsolve_lie(pde: Equation, u: AppliedUndef, symmetries_: Optional[Sequence[S
     >>> pdsolve_lie(u.diff(t) + x*u.diff(x), u)
     [Eq(u(x, t), C1), Eq(u(x, t), F(x*exp(-t)))]
     """
+    if symmetries_ is None:
+        aside = Aside([pde, u])
+        if aside.clashing:
+            return aside.back(pdsolve_lie(aside.out(pde), aside.out(u), None, degree, check, timeout))
     timeout = _limit(timeout)
     syms = list(symmetries_) if symmetries_ is not None else pde_symmetries(pde, u, degree=degree)
     solutions: list[Eq] = []

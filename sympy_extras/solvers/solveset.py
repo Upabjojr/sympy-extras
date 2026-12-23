@@ -547,6 +547,80 @@ def _without_periodic(f: Expr, x: Symbol) -> bool:
     return True
 
 
+def _has_periodic_power(f: Expr, x: Symbol) -> bool:
+    """Whether ``f`` has a power ``b**u(x)`` of a base free of ``x`` which
+    is not known to be positive: ``b**u = exp(u*log(b))`` is periodic in a
+    direction which is not the imaginary one, and real solutions may lie on
+    any of its branches."""
+    return any(isinstance(p, Pow) and p.exp.has(x) and not p.base.has(x) and p.base.is_positive is not True
+               for p in f.atoms(Pow))
+
+
+def _real_members(solutions: Set, f: Expr, x: Symbol) -> Optional[Set]:
+    """The real members of a set of complex solutions of ``f = 0``: numbers
+    and images ``a + b*n`` of the integers; ``None`` when they are not told
+    apart. (The bug: the principal value ``log(4)/(log(2) + I*pi)`` alone
+    was tried for ``(-2)**x = 4``, so that the real solution ``2``, of the
+    branch ``n = 1``, was lost.)"""
+    from sympy_extras.sets.fancysets import ImageSet
+    from sympy_extras.sets.sets import FiniteSet
+    from sympy_extras.sets.sets import Union as SetUnion
+    if solutions == EmptySet:
+        return EmptySet
+    if isinstance(solutions, SetUnion):
+        parts = [_real_members(piece, f, x) for piece in solutions.sets]
+        found = [part for part in parts if part is not None]
+        return union(*found) if len(found) == len(parts) else None
+    if isinstance(solutions, FiniteSet):
+        members: list[Expr] = []
+        for v in solutions.args:
+            value = _numeric(_expr(v))
+            if value is None:
+                return None
+            if abs(value.imag) > 10.0**(-(settings.precision//2))*max(1.0, abs(value)):
+                continue
+            if _expr(v).is_real is not True:
+                return None
+            members.append(_expr(v))
+        return finite_set(*members)
+    if not isinstance(solutions, ImageSet) or solutions.base_sets != (Integers,) or len(solutions.variables) != 1 \
+            or not isinstance(solutions.image, Expr):
+        return None
+    [n] = solutions.variables
+    image = solutions.image
+    if image.is_real is True:
+        return solutions
+    step = _expr(diff(image, n))
+    start = _expr(image.subs(n, _ZERO))
+    if step.has(n) or image.free_symbols - {n}:
+        return None
+    a, b = _numeric(start), _numeric(step)
+    if a is None or b is None or abs(b) < 1e-9:
+        return None
+    if abs(b.imag) <= 1e-12*abs(b):
+        # a step which is real, or too close to it to tell
+        if abs(a.imag) > 1e-9*max(1.0, abs(a)) and step.is_real is True:
+            return EmptySet
+        return None
+    index = -a.imag/b.imag
+    if abs(index) > 1e9:
+        return None
+    nearest = round(index)
+    if abs(index - nearest) > 1e-9*max(1.0, abs(index)):
+        return EmptySet
+    member = _expr(image.subs(n, Integer(nearest)))
+    # an integer value is recognised and checked exactly
+    value = _numeric(member)
+    if value is None:
+        return None
+    exact = Integer(round(value.real))
+    if abs(value - exact.p) < 1e-9 and _expr(f.subs(x, exact)).expand() == _ZERO:
+        return finite_set(exact)
+    if member.is_real is True:
+        return finite_set(member)
+    return None
+
+
 def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
     """The real solutions of ``f = 0`` from the candidates of
     :func:`~sympy_extras.solvers.solvers.solve_equation`: the real ones
@@ -584,6 +658,13 @@ def _candidates_real(f: Expr, x: Symbol) -> Optional[Set]:
         if real_valued is None:
             return None
         kept.append(v)
+    # (the inverses are the principal ones: another real root which the
+    # isolation finds shows that the candidates are not all the roots)
+    from .isolation import isolate_real_roots
+    isolated = attempt(lambda: isolate_real_roots(f, x), settings.timeout, native=True) \
+        if not f.free_symbols - {x} else None
+    if isolated is not None and len(isolated) > len(kept):
+        return None
     return finite_set(*kept) if kept else EmptySet
 
 
@@ -656,6 +737,9 @@ def _solve_real(relation: Relational, x: Symbol, generic: bool = False) -> Optio
     found = attempt(lambda: solve_transcendental(relation, x, _formula_solver), settings.timeout, native=True)
     if found is not None:
         return found
+    if op == '==' and _has_periodic_power(f, x):
+        complex_solutions = _solve_complex(f, x)
+        return None if complex_solutions is None else _real_members(complex_solutions, f, x)
     if op == '==' and _without_periodic(f, x):
         return _candidates_real(f, x)
     if op == '==':

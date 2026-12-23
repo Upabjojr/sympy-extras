@@ -80,6 +80,7 @@ from sympy_extras.simplify.simplify import simplify
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
+from ._names import Aside
 from ._special_values import solution_cases
 from .kovacic import _coefficients
 from .linear_ode import has_integral
@@ -200,6 +201,9 @@ def chini_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     >>> chini_ode(y.diff(x) - x**2*y**3 + x**2, y)      # doctest: +ELLIPSIS
     Eq(...)
     """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: chini_ode(aside.out(equation), aside.out(f)))
     F, x, u, p = _derivative_polynomial(equation, f)
     rhs = _explicit_rhs(F, p)
     if rhs is None:
@@ -281,6 +285,9 @@ def abel_ode(equation: Basic, f: AppliedUndef) -> Optional[Basic]:
     Eq(...)
     """
     from .abel import abel_by_invariants, constant_invariant, abel_coefficients
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: abel_ode(aside.out(equation), aside.out(f)))
     F, x, u, p = _derivative_polynomial(equation, f)
     in_p = _all_coeffs(F, p)
     if in_p is None or _degree(in_p) != 1:
@@ -372,6 +379,12 @@ def lagrange_ode(equation: Basic, f: AppliedUndef) -> Optional[list[Basic]]:
     >>> lagrange_ode(Eq(y, 2*x*y.diff(x) + y.diff(x)**2), y)
     [Eq(x, C1/p**2 - 2*p/3), Eq(y(x), (6*C1 - p**3)/(3*p))]
     """
+    # (the parameter of the solution is named p: with a coefficient p the two
+    # were one symbol, and the solution Eq(x, C1/p**2 - 3*p**2/4) was wrong)
+    aside = Aside([equation, f], ('p',))
+    if aside.clashing:
+        solved_apart = lagrange_ode(aside.out(equation), aside.out(f))
+        return None if solved_apart is None else aside.back(solved_apart)
     F, x, u, p = _derivative_polynomial(equation, f)
     in_u = _all_coeffs(F, u)
     if in_u is None or _degree(in_u) != 1:
@@ -427,6 +440,9 @@ def riccati_ode(equation: Basic, f: AppliedUndef, special_values: bool = True) -
     >>> riccati_ode(y.diff(x) + y**2 - 2/x**2, y)
     Eq(y(x), (2*C1*x**3 - 1)/(C1*x**4 + x))
     """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: riccati_ode(aside.out(equation), aside.out(f), special_values))
     found = _riccati(equation, f)
     if special_values and found is not None:
         cased = solution_cases([found], equation, f, lambda at: _solutions_at(at, f, riccati_ode))
@@ -565,6 +581,9 @@ def dsolve_first_order(equation: Basic, f: AppliedUndef, special_values: bool = 
     >>> dsolve_first_order(Eq(y, 2*x*y.diff(x) + y.diff(x)**2), y)
     (Eq(x, C1/p**2 - 2*p/3), Eq(y(x), (6*C1 - p**3)/(3*p)))
     """
+    aside = Aside([equation, f], ('p',))
+    if aside.clashing:
+        return aside.solve(lambda: dsolve_first_order(aside.out(equation), aside.out(f), special_values))
     methods: tuple[Solver, ...] = (_riccati, abel_ode, chini_ode, _prelle_singer)
     for method in methods:
         solution = attempt(lambda: method(equation, f), settings.timeout, native=True)

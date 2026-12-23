@@ -111,6 +111,7 @@ from sympy_extras.simplify.simplify import simplify
 from sympy_extras._timeout import attempt
 from sympy_extras.settings import settings
 
+from ._names import Aside, is_constant_name
 from .first_order import _all_coeffs, _degree, _normal, _replaced
 from .linear_ode import UPoly
 
@@ -835,7 +836,7 @@ def air_solution(coefficients: CoefficientsLike, x: Symbol, f: AppliedUndef, Q: 
     z_value = P/(f - Q) - g0/g1
     relation = _replaced(_replaced(solved.lhs - solved.rhs, {X: x}), {z: z_value})
     C1 = Symbol('C1')
-    constants = sorted((s for s in relation.free_symbols if s.name.startswith('C')), key=lambda s: s.name)
+    constants = sorted((s for s in relation.free_symbols if is_constant_name(s.name)), key=lambda s: s.name)
     if len(constants) == 1 and constants[0] != C1:
         relation = _replaced(relation, {constants[0]: C1})
     if not _defines_solution(relation, (f3, f2, f1, f0), x, f, C1):
@@ -897,6 +898,9 @@ def abel_by_invariants(equation: Basic, f: AppliedUndef,
     >>> abel_by_invariants(y.diff(x) + y**3 + 2*(x - 1)*y**2, y)     # doctest: +ELLIPSIS
     Eq(..., C1)
     """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        return aside.solve(lambda: abel_by_invariants(aside.out(equation), aside.out(f), representatives))
     coefficients, x = abel_coefficients(equation, f)
     direct = attempt(lambda: air_solution(coefficients, x, f), settings.timeout, native=True)
     if direct is not None:

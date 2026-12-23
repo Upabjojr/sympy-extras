@@ -301,7 +301,21 @@ def _sign_at(f: Expr, x: Symbol, point: Fraction) -> Optional[Sign]:
         s = interval_sign(enclosure)
         if s is not None:
             return s
-    return certified_sign(as_expr(f.subs(x, value)))
+    at = as_expr(f.subs(x, value))
+    s = certified_sign(at)
+    if s is not None or enclosure is not None or not settings.numerical_checks:
+        return s
+    # a function without interval arithmetic next to its root, narrower than
+    # the digits of certified_sign tell from zero (the evalf of a root of
+    # LambertW(x) + x**2 - 2 raised ValueError): digits for the denominator
+    bits = point.denominator.bit_length()
+    for digits in (bits//2 + 30, bits + 60):
+        approximation = at.evalf(digits)
+        if not isinstance(approximation, Float) or not approximation.is_finite:
+            return None
+        if abs(approximation.as_fraction()) > Fraction(1, 10**(digits - 15)):
+            return 1 if approximation.as_fraction() > 0 else -1
+    return None
 
 
 def _bisect_once(f: Expr, x: Symbol, lo: Fraction, hi: Fraction) -> tuple[Fraction, Fraction]:
