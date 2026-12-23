@@ -292,6 +292,10 @@ class Piecewise(Expr):
     def _eval_facts(self) -> dict[str, bool]:
         sub_facts = [facts_of(p.expr) for p in self._args]
         facts: dict[str, bool] = {}
+        if not _covers_everything([p.cond for p in self._args]):
+            # nan where no condition holds (not SymPy's: Piecewise((0, x < -3)).is_zero was True, and
+            # simplify replaced it by 0)
+            return {'commutative': True}
         for name in _AGREEING:
             values = [s.get(name) for s in sub_facts]
             if all(v is True for v in values):
@@ -319,6 +323,11 @@ class Piecewise(Expr):
         (SymPy's ``_eval_derivative``, ``_eval_conjugate``, ...), evaluated."""
         return piecewise(*[(f(p.expr), p.cond) for p in self._args])
 
+
+
+def _covers_everything(conditions: list[Boolean]) -> bool:
+    """Whether one of the conditions is known to hold everywhere."""
+    return any(isinstance(c, BooleanTrue) for c in conditions) or isinstance(or_(*conditions), BooleanTrue)
 
 
 def piecewise(*pairs: PairLike) -> Expr:

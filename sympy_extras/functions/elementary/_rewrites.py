@@ -914,10 +914,11 @@ def _inverse_hyperbolic_rules() -> dict[RuleKey, Rule]:
         return sqrt(-x**2) / x * (p2 - sqrt(-x2p1**2) / x2p1 * h.atanh(sqrt(x2p1)))
 
     def asinh_atanh(x: Expr) -> Expr:
-        if x.is_imaginary:
-            # not on the cuts abs(x) > 1, where SymPy's form is the value on their other side
-            return h.Asinh(x)
-        return h.atanh(x / sqrt(1 + x**2))
+        if x.is_extended_real is True:
+            return h.atanh(x / sqrt(1 + x**2))
+        # tanh(w/2) = sinh(w)/(1 + cosh(w)), which stays off the cut of atanh (not SymPy's form for real x:
+        # on the cut of asinh, at 2*I, it has the conjugate value)
+        return 2 * h.atanh(x / (1 + sqrt(1 + x**2)))
 
     return {
         (h.Asinh, h.Atanh): _of(asinh_atanh),

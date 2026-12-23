@@ -287,8 +287,8 @@ class Tanh(DefinedFunction):
         return tanh_taylor_term(n, x)
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
-        return Application._eval_nseries(self, x, n, logx, cdir)
+        from sympy_extras.functions.elementary import _series
+        return _series.hyperbolic_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series
@@ -378,8 +378,8 @@ class Coth(DefinedFunction):
         return coth_taylor_term(n, x)
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
-        return Application._eval_nseries(self, x, n, logx, cdir)
+        from sympy_extras.functions.elementary import _series
+        return _series.hyperbolic_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series
@@ -472,8 +472,8 @@ class Sech(DefinedFunction):
         return sech_taylor_term(n, x)
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
-        return Application._eval_nseries(self, x, n, logx, cdir)
+        from sympy_extras.functions.elementary import _series
+        return _series.hyperbolic_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series
@@ -519,8 +519,8 @@ class Csch(DefinedFunction):
         return csch_taylor_term(n, x)
 
     def _eval_nseries(self, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Expr:
-        from sympy_extras.core.function import Application
-        return Application._eval_nseries(self, x, n, logx, cdir)
+        from sympy_extras.functions.elementary import _series
+        return _series.hyperbolic_nseries(self, x, n, logx, cdir)
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         from sympy_extras.functions.elementary import _series

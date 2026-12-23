@@ -1509,7 +1509,8 @@ class Sinc(DefinedFunction):
             if coefficient.is_integer:
                 if arg.is_zero is False:
                     return Integer(0)
-            elif mul(Integer(2), coefficient).is_integer:
+            elif coefficient.is_integer is False and mul(Integer(2), coefficient).is_integer:
+                # (SymPy does not check the first: sinc(n*pi/2), n an integer, was I/pi for n = 2)
                 return mul(pow(Integer(-1), sub(coefficient, Rational(1, 2))), pow(arg, Integer(-1)))
         return None
 
