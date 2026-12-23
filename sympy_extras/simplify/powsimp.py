@@ -88,19 +88,22 @@ def _int_remove(n: int, p: int) -> int:
 # PORTED FROM SYMPY: sympy/ntheory/factor_.py:multiplicity
 def multiplicity(p: Rational, n: Rational) -> int:
     """The greatest ``m`` with ``p**m`` dividing ``n`` (rationals: the
-    multiplicities of numerators and denominators combined)."""
-    if p.q == 1 and n.q == 1:
-        if n.p == 0:
-            raise ValueError('no such integer exists: multiplicity of 0 is not defined')
-        return _int_remove(abs(n.p), abs(p.p)) if abs(p.p) > 1 else 0
-    if p.q == 1:
-        if n.p == 1:
-            return -_int_remove(n.q, p.p)
-        return _int_remove(abs(n.p), p.p) - _int_remove(n.q, p.p)
-    if p.p == 1:
-        return _int_remove(n.q, p.q)
-    like = min(_int_remove(abs(n.p), p.p), _int_remove(n.q, p.q))
-    cross = min(_int_remove(abs(n.p), p.q), _int_remove(n.q, p.p))
+    multiplicities of numerators and denominators combined), so that
+    ``multiplicity(1/p, n) = multiplicity(p, 1/n)``; 0 for ``p`` in ``-1,
+    0, 1``, ``ValueError`` for ``n = 0``. SymPy forgets the numerator of
+    ``n`` for ``p = 1/q`` (``multiplicity(1/7, 7)`` is 0 there,
+    sympy/sympy#31296 F6)."""
+    if n.p == 0:
+        raise ValueError('no such integer exists: multiplicity of 0 is not defined')
+    numerator, denominator = abs(p.p), p.q
+    if denominator == 1 and numerator <= 1:
+        return 0
+    if denominator == 1:
+        return _int_remove(abs(n.p), numerator) - _int_remove(n.q, numerator)
+    if numerator == 1:
+        return _int_remove(n.q, denominator) - _int_remove(abs(n.p), denominator)
+    like = min(_int_remove(abs(n.p), numerator), _int_remove(n.q, denominator))
+    cross = min(_int_remove(abs(n.p), denominator), _int_remove(n.q, numerator))
     return like - cross
 
 

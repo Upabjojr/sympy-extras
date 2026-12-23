@@ -1431,11 +1431,45 @@ def _zeta_factor(w: Expr, q: Expr, z: Expr) -> Optional[Expr]:
     return None
 
 
+def _as_sum(e: Basic) -> Sum:
+    assert isinstance(e, Sum)
+    return e
+
+
+def _rounded_parts(s: Sum) -> dict[Basic, Basic]:
+    """An integer dummy for each largest ``floor`` or ``ceiling`` in the
+    limits of ``s`` (of an expression free of the indices). The methods
+    treat an integer parameter ``n`` and check their closed forms at its
+    values; the limit ``floor(z)`` was a coefficient outside the domains
+    of the polynomials, and the sum of ``(z - k)*binomial(3, k)`` up to it
+    raised ``CoercionFailed`` (sympy/sympy#31294 C10)."""
+    from sympy_extras.functions.elementary.integers import Ceiling, Floor
+    indices = {limit[0] for limit in s.limits}
+    parts: dict[Basic, Basic] = {}
+
+    def collect(e: Basic) -> None:
+        if isinstance(e, (Floor, Ceiling)) and e.free_symbols and not e.free_symbols & indices:
+            if e not in parts:
+                parts[e] = Dummy('n', integer=True, nonnegative=True) if e.is_nonnegative is True \
+                    else Dummy('n', integer=True)
+            return
+        for arg in e.args:
+            collect(arg)
+    for _, a, b in s.limits:
+        collect(a)
+        collect(b)
+    return parts
+
+
 # PORTED FROM SYMPY: sympy/concrete/summations.py:Sum.doit
 def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     """The sum evaluated: each limit summed by :func:`eval_sum`, the sum
     kept where no method works."""
     from sympy_extras.functions.elementary.piecewise import Piecewise
+    rounded = _rounded_parts(s)
+    if rounded:
+        value = sum_doit(_as_sum(s.xreplace(rounded)), deep, special_values)
+        return _e(value.xreplace({n: part for part, n in rounded.items()}))
     f = s.function.doit() if deep else s.function
     reps: dict[Basic, Basic] = {}
     for xab in s.limits:
@@ -1445,9 +1479,7 @@ def sum_doit(s: Sum, deep: bool = True, special_values: bool = True) -> Expr:
     if reps:
         undo = {v: k for k, v in reps.items()}
         # (the bound variables only, as in product_doit: Sum(k, (k, 1, 3), (j, 1, Abs(k))) was 6*k)
-        replaced = s._rename_bound(reps)
-        assert isinstance(replaced, Sum)
-        return _e(sum_doit(replaced, deep, special_values).xreplace(undo))
+        return _e(sum_doit(_as_sum(s._rename_bound(reps)), deep, special_values).xreplace(undo))
     for n, limit in enumerate(s.limits):
         i, a, b = limit
         given = f

@@ -63,7 +63,10 @@ def jacobi_symbol(a: int, n: int) -> int:
 def is_strong_probable_prime(n: int, base: int) -> bool:
     """Whether the odd ``n > 2`` is a strong probable prime to ``base``:
     with ``n - 1 = 2**s d``, ``d`` odd, ``base**d = 1`` or
-    ``base**(2**r d) = -1`` modulo ``n`` for some ``r < s``."""
+    ``base**(2**r d) = -1`` modulo ``n`` for some ``r < s``;
+    ``ValueError`` for another ``n`` (``n = 1`` did not end)."""
+    if n < 3 or n % 2 == 0:
+        raise ValueError('the strong probable prime test needs an odd number above 2, got %d' % n)
     d = n - 1
     s = 0
     while d % 2 == 0:
@@ -82,7 +85,10 @@ def is_strong_probable_prime(n: int, base: int) -> bool:
 def is_strong_lucas_probable_prime(n: int) -> bool:
     """The strong Lucas test with Selfridge's parameters, for odd ``n``
     which is not a perfect square: with ``n + 1 = 2**s d``, ``d`` odd,
-    ``U_d = 0`` or ``V_(2**r d) = 0`` modulo ``n`` for some ``r < s``."""
+    ``U_d = 0`` or ``V_(2**r d) = 0`` modulo ``n`` for some ``r < s``;
+    ``ValueError`` for an even ``n`` or ``n < 3`` (``n = 1`` did not end)."""
+    if n < 3 or n % 2 == 0:
+        raise ValueError('the strong Lucas test needs an odd number above 2, got %d' % n)
     D = 5
     while True:
         j = jacobi_symbol(D, n)

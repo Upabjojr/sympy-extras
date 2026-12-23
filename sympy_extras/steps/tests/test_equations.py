@@ -605,3 +605,14 @@ def test_numbers_checked_by_their_values() -> None:
         assert isinstance(root, Expr) and abs(complex(sympy.N(sympy_expr(to_sympy(lhs.subs(x, root))), 30)) - 3) < 1e-20
     # a candidate at which a side is infinite is no solution, whatever the denominators are
     assert manual_solve_in(-1/(2*(x**2 - 1)), zoo*(3*x - 1), x) is EmptySet
+
+
+def test_common_base_of_large_integers() -> None:
+    # the root of a float missed the square of 10**20 + 39 (no solution was found) and overflowed for 10**400
+    from sympy_extras.steps.equations import _primitive_root
+    b = 10**20 + 39
+    tree = solve_steps(Integer(b*b)**x - 3*Integer(b)**x + 2, 0, x)
+    assert tree.solutions() == finite_set(0, log(2)/log(b))
+    assert _primitive_root(b*b) == (b, 2)
+    assert _primitive_root(10**400) == (10, 400)
+    assert all(r**k == n for n in range(2, 300) for r, k in [_primitive_root(n)])
