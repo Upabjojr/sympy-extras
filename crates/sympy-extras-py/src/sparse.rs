@@ -191,6 +191,39 @@ impl PySparseRing {
         with_any!(&self.inner, (r, get, put) => Ok(put(r.canonical_unit(&get(a)?))))
     }
 
+    /// `a.derivations()` in characteristic `p`.
+    fn derivations(&self, a: &PyPolyElement) -> PyResult<Vec<PyPolyElement>> {
+        with_any!(&self.inner, (r, get, put) => {
+            Ok(r.derivations(&get(a)?).map_err(err)?.into_iter().map(put).collect())
+        })
+    }
+
+    fn pth_root(&self, a: &PyPolyElement) -> PyResult<PyPolyElement> {
+        with_any!(&self.inner, (r, get, put) => Ok(put(r.pth_root(&get(a)?).map_err(err)?)))
+    }
+
+    /// `sqfreetools.dup_sqf_list(f, self)`: the content and the pairs of
+    /// the coefficients of a factor and its multiplicity.
+    #[allow(clippy::type_complexity)]
+    fn dup_sqf_list(
+        &self,
+        f: Vec<PyRef<'_, PyPolyElement>>,
+    ) -> PyResult<(PyPolyElement, Vec<(Vec<PyPolyElement>, usize)>)> {
+        with_any!(&self.inner, (r, get, put) => {
+            let mut coefficients = Vec::new();
+            for c in &f {
+                coefficients.push(get(c)?);
+            }
+            let (content, factors) =
+                sympy_extras_core::polys::sqfreetools::try_dup_sqf_list(&coefficients, r).map_err(err)?;
+            let factors = factors
+                .into_iter()
+                .map(|(g, i)| (g.into_iter().map(put).collect(), i))
+                .collect();
+            Ok((put(content), factors))
+        })
+    }
+
     fn mul(&self, a: &PyPolyElement, b: &PyPolyElement) -> PyResult<PyPolyElement> {
         with_any!(&self.inner, (r, get, put) => Ok(put(r.mul(&get(a)?, &get(b)?))))
     }

@@ -430,11 +430,11 @@ impl PyPolyRing {
         let order: MonomialOrder = order_from(order)?;
         Ok(PyPolyRing {
             inner: match &self.inner {
-                RingKind::ZZ(r) => RingKind::ZZ(r.with_order(order)),
-                RingKind::QQ(r) => RingKind::QQ(r.with_order(order)),
-                RingKind::GF(r) => RingKind::GF(r.with_order(order)),
-                RingKind::GaussianQQ(r) => RingKind::GaussianQQ(r.with_order(order)),
-                RingKind::Algebraic(r) => RingKind::Algebraic(r.with_order(order)),
+                RingKind::ZZ(r) => RingKind::ZZ(r.with_order(order).map_err(err)?),
+                RingKind::QQ(r) => RingKind::QQ(r.with_order(order).map_err(err)?),
+                RingKind::GF(r) => RingKind::GF(r.with_order(order).map_err(err)?),
+                RingKind::GaussianQQ(r) => RingKind::GaussianQQ(r.with_order(order).map_err(err)?),
+                RingKind::Algebraic(r) => RingKind::Algebraic(r.with_order(order).map_err(err)?),
             },
         })
     }

@@ -244,11 +244,8 @@ fn dup_zz_van_hoeij<'py>(py: Python<'py>, f: &Bound<'py, PyAny>) -> PyResult<Bou
 }
 
 #[pyfunction]
-fn dup_zz_cyclotomic_poly<'py>(py: Python<'py>, n: usize) -> PyResult<Bound<'py, PyAny>> {
-    if n == 0 {
-        return Err(pyo3::exceptions::PyValueError::new_err("n must be positive"));
-    }
-    out_poly(&IntegerRing, py, &ft::dup_zz_cyclotomic_poly(n))
+fn dup_zz_cyclotomic_poly<'py>(py: Python<'py>, n: i64) -> PyResult<Bound<'py, PyAny>> {
+    out_poly(&IntegerRing, py, &ft::dup_zz_cyclotomic_poly(n).map_err(err)?)
 }
 
 #[pyfunction]

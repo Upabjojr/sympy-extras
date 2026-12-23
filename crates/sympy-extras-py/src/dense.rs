@@ -234,11 +234,11 @@ pub fn dup_qq_gcd<'py>(py: Python<'py>, f: &Bound<'py, PyAny>, g: &Bound<'py, Py
 
 binding!(dup_sqf_norm_content, (f: poly), |py, k| elem_poly(k, py, sq::dup_sqf_norm_content(&f, k)));
 binding!(dup_sqf_list, (f: poly), |py, k| {
-    let (content, factors) = sq::dup_sqf_list(&f, k);
+    let (content, factors) = sq::try_dup_sqf_list(&f, k).map_err(err)?;
     tuple(py, vec![out_elem(k, py, &content)?, out_factors(k, py, &factors)?])
 });
-binding!(dup_sqf_part, (f: poly), |py, k| out_poly(k, py, &sq::dup_sqf_part(&f, k)));
-binding!(dup_sqf_p, (f: poly), |py, k| Ok(sq::dup_sqf_p(&f, k).into_pyobject(py)?.to_owned().into_any()));
+binding!(dup_sqf_part, (f: poly), |py, k| out_poly(k, py, &sq::try_dup_sqf_part(&f, k).map_err(err)?));
+binding!(dup_sqf_p, (f: poly), |py, k| Ok(sq::try_dup_sqf_p(&f, k).map_err(err)?.into_pyobject(py)?.to_owned().into_any()));
 
 /// `KARATSUBA_THRESHOLD` and the functions of each module.
 pub fn register_densebasic(m: &Bound<'_, PyModule>) -> PyResult<()> {

@@ -186,6 +186,27 @@ pub fn indexed_root(f: &Basic, t: &Basic, k: usize) -> PolyResult<Basic> {
     node(&expression, &bound, k)
 }
 
+/// `subs` (`IndexedRoot._subs`): the variable is bound, a substitution of
+/// it leaves the root alone; it is renamed where `new` contains it.
+pub fn subs(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
+    if e == old {
+        return Ok(new.clone());
+    }
+    let (f, t, k) = parts(e);
+    if old == t {
+        return Ok(e.clone());
+    }
+    if let Some(d) = super::super::rootoftools::captured(e.args(), t, old, new) {
+        let renamed: Basic = crate::core::function::xreplace_evaluated(f, &HashMap::from([(t.clone(), d.clone())]))?;
+        return subs(&node(&renamed, &d, k)?, old, new);
+    }
+    let replaced: Basic = crate::core::subs::subs(f, old, new)?;
+    if replaced.ptr_eq(f) {
+        return Ok(e.clone());
+    }
+    indexed_root(&replaced, t, k)
+}
+
 fn numerical_root(expression: &Basic, t: &Basic, index: usize) -> PolyResult<Option<Basic>> {
     let Some(poly) = rational_poly(expression, t) else {
         return Ok(None);

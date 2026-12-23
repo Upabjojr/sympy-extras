@@ -268,7 +268,7 @@ pub fn groebner_walk<K: Domain>(
     let n: usize = ring.ngens;
     let mut g: Vec<PolyElement<K>> = basis.iter().map(|p| convert(p, ring)).collect();
     if g.is_empty() || g.iter().all(|p| p.is_zero()) {
-        let r: Arc<PolyRing<K>> = ring.with_order(target.clone());
+        let r: Arc<PolyRing<K>> = ring.with_order(target.clone())?;
         return Ok(g.iter().map(|p| convert(p, &r)).collect());
     }
     let mut weights: Weights = weight_of(&ring.order, n, &g)?;
@@ -276,7 +276,7 @@ pub fn groebner_walk<K: Domain>(
     let mut current: Arc<PolyRing<K>> = Arc::clone(ring);
     loop {
         let new_order: MonomialOrder = MonomialOrder::weight(integral(&weights), target.clone())?;
-        let new_ring: Arc<PolyRing<K>> = ring.with_order(new_order);
+        let new_ring: Arc<PolyRing<K>> = ring.with_order(new_order)?;
         let initial: Vec<PolyElement<K>> = g
             .iter()
             .map(|p| convert(&initial_form(p, &weights), &new_ring))
@@ -314,7 +314,7 @@ pub fn groebner_walk<K: Domain>(
         }
         weights = next_weight(&g, &weights, &tau);
     }
-    let r: Arc<PolyRing<K>> = ring.with_order(target.clone());
+    let r: Arc<PolyRing<K>> = ring.with_order(target.clone())?;
     let converted: Vec<PolyElement<K>> = g.iter().map(|p| convert(p, &r)).collect();
     Ok(reduced_basis(&converted, &r))
 }
@@ -346,7 +346,7 @@ mod tests {
                 strings(&walked),
                 vec!["x**2 - y*z", "x*y**2 - y*z**2", "x*z - y**2", "y**4 - y*z**3"]
             );
-            let t = r.with_order(MonomialOrder::Lex);
+            let t = r.with_order(MonomialOrder::Lex).unwrap();
             let direct = f4(&ideal.iter().map(|p| convert(p, &t)).collect::<Vec<_>>(), &t).unwrap();
             assert_eq!(walked, direct);
             let back = groebner_walk(&walked, &t, &MonomialOrder::Grevlex, false, lift).unwrap();

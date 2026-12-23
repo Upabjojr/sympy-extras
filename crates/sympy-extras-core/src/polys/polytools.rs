@@ -259,9 +259,45 @@ fn contains_generator(factor: &Basic, g: &Basic) -> bool {
     factor.has(g)
 }
 
+/// `(b, r)` with `e = b**r`, `r` the rational exponent (`_rational_power`).
+fn rational_power(e: &Basic) -> (Basic, Rat) {
+    if e.is_pow() {
+        if let Some(r) = e.args()[1].as_rational() {
+            return (e.args()[0].clone(), r.clone());
+        }
+    }
+    (e.clone(), Rat::ONE)
+}
+
+/// The generators `b**r`, `r` a positive rational number: `(b, index, r)`
+/// (`_power_generators`). The other powers of `b` are powers of the
+/// generator (`x**4` of `x**2`) or no polynomials in it, never
+/// coefficients.
+fn power_generators(gens: &[Basic]) -> Vec<(Basic, usize, Rat)> {
+    let mut found: Vec<(Basic, usize, Rat)> = Vec::new();
+    for (i, g) in gens.iter().enumerate() {
+        let (base, r) = rational_power(g);
+        if g.is_pow() && r > Rat::ZERO && !crate::core::assumptions::is_number(&base) && !gens.contains(&base) {
+            found.push((base, i, r));
+        }
+    }
+    // sqrt(x) and x**(1/3) together are not independent: left alone
+    let shared: Vec<bool> = found
+        .iter()
+        .map(|(base, i, _)| found.iter().any(|(b, j, _)| i != j && b == base))
+        .collect();
+    found
+        .into_iter()
+        .zip(shared)
+        .filter(|(_, is_shared)| !is_shared)
+        .map(|(generator, _)| generator)
+        .collect()
+}
+
 /// The terms of `e` (expanded) in the generators `gens`
-/// (`_parallel_dict_from_expr_if_gens`).
+/// (`_parallel_dict_from_expr_if_gens`, a generator `x**2` added).
 pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decomposed> {
+    let powers: Vec<(Basic, usize, Rat)> = power_generators(gens);
     let mut result: Decomposed = Decomposed::new();
     for term in terms_of(&expand_default(e)?) {
         let mut coefficient: Vec<Basic> = Vec::new();
@@ -278,6 +314,22 @@ pub(crate) fn decompose_with_gens(e: &Basic, gens: &[Basic]) -> PolyResult<Decom
             }
             if let Some(i) = gens.iter().position(|g| *g == base) {
                 monomial[i] = exponent_of(exponent)?;
+                continue;
+            }
+            let (root, power) = rational_power(&factor);
+            if let Some((_, position, unit)) = powers.iter().find(|(b, _, _)| *b == root) {
+                let quotient: Rat = &power / unit;
+                if !quotient.is_int() || rat_is_negative(&quotient) {
+                    return Err(polynomial_error(format!(
+                        "{} is not a power of the generator {}",
+                        factor, gens[*position]
+                    )));
+                }
+                let quotient: u32 =
+                    u32::try_from(&numer(&quotient)).map_err(|_| polynomial_error("a huge exponent".to_string()))?;
+                monomial[*position] = monomial[*position]
+                    .checked_add(quotient)
+                    .ok_or_else(|| polynomial_error("a huge exponent".to_string()))?;
             } else if !gens.iter().any(|g| contains_generator(&factor, g)) {
                 coefficient.push(factor);
             } else {
@@ -1466,7 +1518,8 @@ impl Poly {
         let h = f
             .mul(&g)
             .exquo(&a.same_ring(f.clone(), None).gcd(&a.same_ring(g.clone(), None))?.rep)?;
-        if a.gens.len() == 1 && rat_is_negative(&h.LC()) {
+        if rat_is_negative(&h.LC()) {
+            // SymPy normalises the sign for one generator only
             c = -c;
         }
         Ok(a.same_ring(h.mul_ground(&c), None))
@@ -1674,7 +1727,11 @@ impl Poly {
             return a.fraction(&quotient.mul(&b.den()), &a.den().mul(&content), Some(&a.domain));
         }
         match a.rep.exquo(&b.rep) {
-            Ok(q) => Ok(a.same_ring(q, None)),
+            // x/2 is a polynomial over QQ (SymPy's exquo(auto=True))
+            Ok(q) => {
+                let integral: bool = a.domain.integral && q.terms.values().all(|c| c.is_int());
+                Ok(a.same_ring(q, Some(integral)))
+            }
             Err(_) => Err(polys_error(
                 PolysErrorKind::ExactQuotientFailed,
                 format!("{} does not divide {}", b.to_str()?, a.to_str()?),
@@ -3186,7 +3243,13 @@ pub fn cancel(f: &Basic, gens: &[Basic]) -> PolyResult<Basic> {
     let (p, q) = crate::core::expr::as_numer_denom(&factored)?;
     let (p, q) = (expand_default(&p)?, expand_default(&q)?);
     if !gens.is_empty() {
-        return cancel_with_gens(&p, &q, &factored, gens);
+        match cancel_with_gens(&p, &q, &factored, gens) {
+            // x**3 + x is no polynomial in the generator x**2: in lowest
+            // terms in x
+            Err(PolyError::Polys(PolysErrorKind::PolynomialError | PolysErrorKind::NotWellOriented, _))
+                if !power_generators(gens).is_empty() => {}
+            result => return result,
+        }
     }
     let (joint, reps) = match joint_rings(&[p.clone(), q.clone()], true) {
         Ok(r) => r,

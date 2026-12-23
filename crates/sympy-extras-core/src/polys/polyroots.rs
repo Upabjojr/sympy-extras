@@ -382,7 +382,14 @@ pub fn roots_cyclotomic(f: &Poly) -> PolyResult<Vec<Basic>> {
     for c in f.all_coeffs()? {
         coefficients.push(numer(&rational(&c)?));
     }
-    let Some(n) = (lower..=upper).find(|&n| dup_zz_cyclotomic_poly(n as usize) == coefficients) else {
+    let mut index: Option<i64> = None;
+    for n in lower..=upper {
+        if dup_zz_cyclotomic_poly(n)? == coefficients {
+            index = Some(n);
+            break;
+        }
+    }
+    let Some(n) = index else {
         return Err(arithmetic_error(
             "failed to find index of a cyclotomic polynomial".to_string(),
         ));

@@ -17,7 +17,7 @@ use crate::error::{zero_division, PolyResult};
 use crate::numbers::*;
 
 use super::super::rings::PolyElement;
-use super::domain::{ConvertFrom, Domain};
+use super::domain::{word_characteristic, ConvertFrom, Domain};
 use super::integerring::IntegerRing;
 use super::sparsepolynomialring::{SparseGround, SparsePolynomialRing};
 
@@ -259,6 +259,22 @@ impl<K: SparseGround> Domain for SparseFractionField<K> {
         }
     }
 
+    fn derivations(&self, a: &SparseFracElement<K>) -> PolyResult<Vec<SparseFracElement<K>>> {
+        let square: PolyElement<K> = a.denom.pow(2);
+        self.ring
+            .derivations(&a.numer)?
+            .iter()
+            .zip(&self.ring.derivations(&a.denom)?)
+            .map(|(dn, dd)| self.new_element(&dn.mul(&a.denom).sub(&a.numer.mul(dd)), &square))
+            .collect()
+    }
+
+    fn pth_root(&self, a: &SparseFracElement<K>) -> PolyResult<SparseFracElement<K>> {
+        // n/d = n d**(p - 1)/d**p
+        let p: u64 = word_characteristic(self)?;
+        self.new_element(&self.ring.pth_root(&a.numer.mul(&a.denom.pow(p - 1)))?, &a.denom)
+    }
+
     fn size(&self, a: &SparseFracElement<K>) -> u64 {
         self.ring.size(&a.numer) + self.ring.size(&a.denom)
     }
@@ -286,15 +302,13 @@ impl<K: SparseGround> Domain for SparseFractionField<K> {
 }
 
 impl<K: SparseGround> ConvertFrom<SparseFractionField<K>> for SparseFractionField<K> {
-    /// The same element in an equal field (Python converts between
-    /// different fields through the expressions of the core).
+    /// The same element in an equal field; from a different one through
+    /// the expressions of the core, when its characteristic is `0` or that
+    /// of this one.
     fn convert(&self, a: &SparseFracElement<K>, k0: &SparseFractionField<K>) -> PolyResult<SparseFracElement<K>> {
         if k0 != self {
-            return Err(crate::error::value_error(format!(
-                "the conversion from {} to {} goes through the core",
-                k0.name(),
-                self.name()
-            )));
+            self.check_characteristic(k0)?;
+            return self.from_expr(&k0.to_expr(a)?);
         }
         self.new_element(
             &self.ring.ring.from_dict(a.numer.terms.clone()),
@@ -318,7 +332,7 @@ impl<K: SparseGround> ConvertFrom<IntegerRing> for SparseFractionField<K> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::polys::domains::{RationalField, QQ};
+    use crate::polys::domains::{FiniteField, RationalField, QQ};
 
     #[test]
     fn doctests() {
@@ -345,5 +359,13 @@ mod tests {
         assert_eq!(f.to_str(&n), "(-1)/(x)");
         assert_eq!(f.to_str(&f.pow_signed(&n, -2).unwrap()), "x**2");
         assert!(f.invert(&f.zero()).is_err());
+        // no conversion between two characteristics
+        let modular = |p: u64| -> SparseFractionField<FiniteField> {
+            SparseFractionField::new(SparsePolynomialRing::new(
+                FiniteField::new(p).unwrap(),
+                vec!["y".to_string()],
+            ))
+        };
+        assert!(modular(5).convert(&modular(3).from_int(2), &modular(3)).is_err());
     }
 }

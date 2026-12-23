@@ -322,8 +322,10 @@ impl Domain for GaussianIntegerRing {
     }
 
     fn lcm(&self, a: &GaussianInteger, b: &GaussianInteger) -> GaussianInteger {
-        // Python's quo, a ZeroDivisionError for a = b = 0
-        self.quo(&self.mul(a, b), &self.gcd(a, b)).expect("lcm(0, 0)")
+        if a.is_zero() || b.is_zero() {
+            return self.zero();
+        }
+        self.quo(&self.mul(a, b), &self.gcd(a, b)).expect("a nonzero gcd")
     }
 
     #[allow(clippy::type_complexity)]

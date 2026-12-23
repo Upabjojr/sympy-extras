@@ -46,11 +46,12 @@ use super::super::euclidtools::{dup_gcd, dup_subresultants};
 use super::super::heuristicgcd::{deflate, heugcd, inflate};
 use super::super::rings::{Monomial, MonomialOrder, PolyElement, PolyRing, Terms};
 use super::algebraicfield::AlgebraicField;
-use super::domain::Domain;
+use super::domain::{word_characteristic, ConvertFrom, Domain};
 use super::finitefield::FiniteField;
 use super::gaussiandomains::{GaussianIntegerRing, GaussianRational, GaussianRationalField, QQ_I};
 use super::integerring::{IntegerRing, ZZ};
 use super::rationalfield::{RationalField, QQ};
+use super::sparsefractionfield::{SparseFracElement, SparseFractionField};
 
 /// Which gcd the ring computes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -381,13 +382,25 @@ impl<K: SparseGround> SparsePolynomialRing<K> {
         self.canonical_denominator(p, q)
     }
 
-    /// `(-p, -q)` when the leading coefficient of `q` is negative (SymPy
-    /// multiplies by the canonical unit of `q`).
+    /// `p` and `q` times the canonical unit of `q`, as SymPy multiplies
+    /// them: `-1` for a negative leading coefficient.
     pub fn canonical_denominator(&self, p: PolyElement<K>, q: PolyElement<K>) -> (PolyElement<K>, PolyElement<K>) {
-        if !q.is_zero() && self.ground.is_negative(&q.LC()) {
-            return (p.neg(), q.neg());
+        let unit: PolyElement<K> = self.canonical_unit(&q);
+        if self.is_one(&unit) {
+            (p, q)
+        } else {
+            (p.mul(&unit), q.mul(&unit))
         }
-        (p, q)
+    }
+
+    /// `a` times its canonical unit (`_canonical`).
+    fn canonical(&self, a: &PolyElement<K>) -> PolyElement<K> {
+        let unit: PolyElement<K> = self.canonical_unit(a);
+        if self.is_one(&unit) {
+            a.clone()
+        } else {
+            a.mul(&unit)
+        }
     }
 
     pub fn is_nonnegative(&self, a: &PolyElement<K>) -> bool {
@@ -622,8 +635,8 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
         Err(value_error(format!("{} is not a unit of {}", a, self.name())))
     }
 
-    /// SymPy's `PolyElement.gcd`: `b` or `-b` (nonnegative leading
-    /// coefficient) when `a = 0`; the monomial gcd times the ground gcd of
+    /// SymPy's `PolyElement.gcd`: `b` times its canonical unit (nonnegative
+    /// leading coefficient) when `a = 0`; the monomial gcd times the ground gcd of
     /// the coefficients when one of them is a term; the canonical gcd
     /// otherwise.
     fn gcd(&self, a: &PolyElement<K>, b: &PolyElement<K>) -> PolyElement<K> {
@@ -636,10 +649,10 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
             return self.zero();
         }
         if a.is_zero() {
-            return if self.is_nonnegative(b) { b.clone() } else { b.neg() };
+            return self.canonical(b);
         }
         if b.is_zero() {
-            return if self.is_nonnegative(a) { a.clone() } else { a.neg() };
+            return self.canonical(a);
         }
         if a.terms.len() == 1 {
             return self.gcd_monomial(a, b);
@@ -651,7 +664,9 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
     }
 
     /// SymPy's `PolyElement.lcm`: `f g / gcd(f, g)` of the primitive parts
-    /// times the lcm of the contents (monic over `QQ` with SymPy's gcd).
+    /// times the lcm of the contents, with the canonical unit (a positive
+    /// leading coefficient over `ZZ`, SymPy's has the sign of the product;
+    /// monic over `QQ` with SymPy's gcd).
     fn lcm(&self, a: &PolyElement<K>, b: &PolyElement<K>) -> PolyElement<K> {
         if self.flavor == GcdFlavor::Sympy {
             if let Some(result) = K::sympy_lcm(self, a, b) {
@@ -664,10 +679,12 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
         let (ca, pa) = self.primitive(a);
         let (cb, pb) = self.primitive(b);
         let c: K::Elem = self.ground_lcm(&ca, &cb);
-        pa.mul(&pb)
-            .exquo(&self.gcd(&pa, &pb))
-            .expect("the gcd divides the product")
-            .mul_ground(&c)
+        self.canonical(
+            &pa.mul(&pb)
+                .exquo(&self.gcd(&pa, &pb))
+                .expect("the gcd divides the product")
+                .mul_ground(&c),
+        )
     }
 
     fn gcdex(
@@ -678,12 +695,53 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
         panic!("gcdex is not implemented for {}", self.name())
     }
 
-    /// `-1` when the leading coefficient is negative, `1` otherwise.
+    /// `-1` when the leading coefficient is negative, `1` otherwise; over a
+    /// domain without an order the canonical unit of the leading coefficient
+    /// (its inverse over `GF(p)`).
     fn canonical_unit(&self, a: &PolyElement<K>) -> PolyElement<K> {
-        if !a.is_zero() && self.ground.is_negative(&a.LC()) {
-            return self.one().neg();
+        if a.is_zero() {
+            return self.one();
         }
-        self.one()
+        if self.ground.is_ordered() {
+            return if self.ground.is_negative(&a.LC()) {
+                self.one().neg()
+            } else {
+                self.one()
+            };
+        }
+        self.ring.ground(self.ground.canonical_unit(&a.LC()))
+    }
+
+    fn derivations(&self, a: &PolyElement<K>) -> PolyResult<Vec<PolyElement<K>>> {
+        let k: &K = &self.ground;
+        let mut columns: Vec<(&Monomial, Vec<K::Elem>)> = Vec::new();
+        for (m, c) in &a.terms {
+            columns.push((m, k.derivations(c)?));
+        }
+        let count: usize = k.derivations(&k.zero())?.len();
+        let mut result: Vec<PolyElement<K>> = (0..self.names.len()).map(|i| a.diff(i)).collect();
+        for j in 0..count {
+            result.push(
+                self.ring.from_dict(
+                    columns
+                        .iter()
+                        .map(|(m, column)| ((*m).clone(), column[j].clone()))
+                        .collect(),
+                ),
+            );
+        }
+        Ok(result)
+    }
+
+    fn pth_root(&self, a: &PolyElement<K>) -> PolyResult<PolyElement<K>> {
+        let p: u64 = word_characteristic(self)?;
+        let mut terms: Terms<K::Elem> = Terms::new();
+        for (m, c) in &a.terms {
+            // (the quotient is at most the exponent)
+            let root: Monomial = m.iter().map(|e| (u64::from(*e) / p) as u32).collect();
+            terms.insert(root, self.ground.pth_root(c)?);
+        }
+        Ok(self.ring.from_dict(terms))
     }
 
     fn size(&self, a: &PolyElement<K>) -> u64 {
@@ -705,6 +763,38 @@ impl<K: SparseGround> Domain for SparsePolynomialRing<K> {
 
     fn to_str(&self, a: &PolyElement<K>) -> String {
         a.to_string()
+    }
+}
+
+/// The coefficients converted, for a ring in the same variables (`Value`
+/// when the variables differ or a coefficient has no image).
+impl<K0: SparseGround, K1: SparseGround + ConvertFrom<K0>> ConvertFrom<SparsePolynomialRing<K0>>
+    for SparsePolynomialRing<K1>
+{
+    fn convert(&self, a: &PolyElement<K0>, k0: &SparsePolynomialRing<K0>) -> PolyResult<PolyElement<K1>> {
+        if k0.names != self.names {
+            return Err(value_error(format!(
+                "no conversion from {} to {}",
+                k0.name(),
+                self.name()
+            )));
+        }
+        let mut terms: Terms<K1::Elem> = Terms::new();
+        for (m, c) in &a.terms {
+            terms.insert(m.clone(), self.ground.convert(c, &k0.ground)?);
+        }
+        Ok(self.ring.from_dict(terms))
+    }
+}
+
+/// A fraction in the same variables, divided in this ring: `x/2` of `ZZ(x)`
+/// is an element of `QQ[x]` (`Value` when the denominator does not divide
+/// the numerator).
+impl<K0: SparseGround, K1: SparseGround + ConvertFrom<K0>> ConvertFrom<SparseFractionField<K0>>
+    for SparsePolynomialRing<K1>
+{
+    fn convert(&self, a: &SparseFracElement<K0>, k0: &SparseFractionField<K0>) -> PolyResult<PolyElement<K1>> {
+        self.exquo(&self.convert(&a.numer, &k0.ring)?, &self.convert(&a.denom, &k0.ring)?)
     }
 }
 
@@ -1028,9 +1118,8 @@ impl<K: SparseGround> Domain for IteratedPolynomialRing<K> {
         };
         let mut c: PolyElement<K> = k.lcm(&fc, &gc);
         let h: PolyElement<K> = f.mul(&g).exquo(&self.gcd(&f, &g)).expect("the gcd divides the product");
-        if self.n_gens == 1 {
-            c = c.mul(&k.canonical_unit(&self.ground_LC(&h)));
-        }
+        // SymPy normalises the sign for one variable only
+        c = c.mul(&k.canonical_unit(&self.ground_LC(&h).mul(&c)));
         h.mul(&self.embed_params(&c))
     }
 
@@ -1044,6 +1133,14 @@ impl<K: SparseGround> Domain for IteratedPolynomialRing<K> {
 
     fn canonical_unit(&self, a: &PolyElement<K>) -> PolyElement<K> {
         self.base.canonical_unit(a)
+    }
+
+    fn derivations(&self, a: &PolyElement<K>) -> PolyResult<Vec<PolyElement<K>>> {
+        self.base.derivations(a)
+    }
+
+    fn pth_root(&self, a: &PolyElement<K>) -> PolyResult<PolyElement<K>> {
+        self.base.pth_root(a)
     }
 
     fn size(&self, a: &PolyElement<K>) -> u64 {
@@ -1108,5 +1205,34 @@ mod tests {
         let e2 = qq_poly(it.ring(), &[(&[1, 0], 1, 3)]);
         assert_eq!(it.gcd(&e1, &e2).to_string(), "1/6");
         assert_eq!(it.name(), "QQ[y][x]");
+    }
+
+    #[test]
+    fn canonical_units_and_conversions() {
+        // lcm(-x - y, x) had the sign of the product
+        let expected: &str = "x**2 + x*y";
+        for r in [
+            SparsePolynomialRing::sympy(ZZ, names(&["x", "y"])),
+            SparsePolynomialRing::new(ZZ, names(&["x", "y"])),
+        ] {
+            let a = zz_poly(&r.ring, &[(&[1, 0], -1), (&[0, 1], -1)]);
+            let x = zz_poly(&r.ring, &[(&[1, 0], 1)]);
+            assert_eq!(r.lcm(&a, &x).to_string(), expected);
+        }
+        // the gcd over GF(p), which has no signs
+        let r = SparsePolynomialRing::new(FiniteField::new(5).unwrap(), names(&["x", "y"]));
+        let g = r.ring.gens();
+        let (x, y) = (&g[0], &g[1]);
+        let common = x.mul_ground(&2).add(y);
+        let gcd = r.gcd(&common.mul(x), &common.mul(&x.add(y)));
+        assert!(common.exquo(&gcd).unwrap().is_ground());
+        assert_eq!(r.gcd(&r.zero(), &common).LC(), 1);
+        // x/2 of ZZ(x, y) in QQ[x, y]
+        let z = SparsePolynomialRing::sympy(ZZ, names(&["x", "y"]));
+        let f = SparseFractionField::new(z.clone());
+        let half = f.exquo(&f.gens()[0], &f.from_int(2)).unwrap();
+        let q = SparsePolynomialRing::sympy(QQ, names(&["x", "y"]));
+        assert_eq!(q.convert(&half, &f).unwrap().to_string(), "1/2*x");
+        assert!(z.convert(&half, &f).is_err());
     }
 }

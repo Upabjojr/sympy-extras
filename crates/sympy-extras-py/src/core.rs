@@ -2233,6 +2233,12 @@ fn polytools_call_inner<'py>(
         "resultant" => one(pt::resultant_expr(&args[0], &args[1], &gens)),
         "discriminant" => one(pt::discriminant_expr(&args[0], &gens)),
         "LC" => one(pt::LC(&args[0], &gens)),
+        // the exact quotient of two polynomials in the generators, as its
+        // representation (a symbol)
+        "exquo" => one((|| {
+            let quotient = pt::Poly::new(&args[0], &gens)?.exquo(&pt::Poly::new(&args[1], &gens)?)?;
+            Ok(sympy_extras_core::core::Symbol::new(&quotient.to_str()?, &[]).0)
+        })()),
         "degree" => {
             let d = if gens.is_empty() {
                 pt::degree_index(&args[0], 0)
@@ -5989,7 +5995,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
         }
         "ex_domain" => {
             // op, rationalized flag, arguments: add, sub, mul, neg, exquo, invert, pow(a, n), lcm,
-            // gcdex -> Tuple, is_zero, is_negative, normal, canonical_unit
+            // gcdex -> Tuple, is_zero, is_negative, normal, from_expr, canonical_unit
             use sympy_extras_core::polys::domains::{Domain, ExpressionDomain};
             let k = ExpressionDomain {
                 rationalized: matches!(a[1].head(), Head::BooleanTrue),
@@ -6017,6 +6023,7 @@ fn logic_call_inner<'py>(py: Python<'py>, name: &str, args: Vec<Bound<'py, PyAny
                 "is_zero" => b(k.is_zero(&a[2])),
                 "is_negative" => b(k.is_negative(&a[2])),
                 "normal" => k.normal(&a[2]).map_err(e)?,
+                "from_expr" => k.from_expr(&a[2]).map_err(e)?,
                 "canonical_unit" => k.canonical_unit(&a[2]),
                 other => return Err(pyo3::exceptions::PyValueError::new_err(format!("unknown op {}", other))),
             }

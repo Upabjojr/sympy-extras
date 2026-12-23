@@ -179,6 +179,49 @@ pub trait Domain: Clone + PartialEq + Debug {
         self.one()
     }
 
+    // -- characteristic p
+
+    /// `ValueError` when `k0` has a positive characteristic which is not
+    /// that of this domain: there is no homomorphism from `k0`
+    /// (`_check_characteristic`).
+    fn check_characteristic<K0: Domain>(&self, k0: &K0) -> PolyResult<()> {
+        let p: Int = k0.characteristic();
+        if !p.is_zero() && p != self.characteristic() {
+            return Err(crate::error::value_error(format!(
+                "no conversion from {} to {}",
+                k0.name(),
+                self.name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// Whether the domain is a prime field `GF(p)` (Python's
+    /// `isinstance(K, FiniteField)`).
+    fn is_prime_field(&self) -> bool {
+        false
+    }
+
+    /// In characteristic `p`: the values at `a` of derivations of the
+    /// domain which vanish together exactly on the `p`-th powers of its
+    /// field of fractions (none for a finite field, the partial derivatives
+    /// for polynomials and rational functions over one).
+    fn derivations(&self, _a: &Self::Elem) -> PolyResult<Vec<Self::Elem>> {
+        Err(crate::error::PolyError::NotImplemented(format!(
+            "the p-th powers of {}",
+            self.name()
+        )))
+    }
+
+    /// In characteristic `p`: the element whose `p`-th power is `a`, on
+    /// which the [`Domain::derivations`] vanish.
+    fn pth_root(&self, _a: &Self::Elem) -> PolyResult<Self::Elem> {
+        Err(crate::error::PolyError::NotImplemented(format!(
+            "p-th roots in {}",
+            self.name()
+        )))
+    }
+
     /// A measure of the size of an element (the number of bits of the
     /// numbers it is made of; `1` for domains without a better one).
     fn size(&self, _a: &Self::Elem) -> u64 {
@@ -361,6 +404,13 @@ pub trait Domain: Clone + PartialEq + Debug {
     fn elements(&self) -> Box<dyn Iterator<Item = Self::Elem> + '_> {
         panic!("{} is not finite", self.name())
     }
+}
+
+/// The characteristic `p` of a domain as a machine word, for the exponents
+/// of the powers which it takes part in.
+pub(crate) fn word_characteristic<K: Domain>(k: &K) -> PolyResult<u64> {
+    u64::try_from(&k.characteristic())
+        .map_err(|_| crate::error::value_error(format!("the characteristic of {} is too large", k.name())))
 }
 
 /// `row -= factor * pivot` entrywise, the zero entries removed.

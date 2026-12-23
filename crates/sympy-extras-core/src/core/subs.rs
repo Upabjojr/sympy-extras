@@ -84,16 +84,8 @@ fn subs_node_rec(e: &Basic, old: &Basic, new: &Basic) -> PolyResult<Basic> {
         return Ok(if e == old { new.clone() } else { e.clone() });
     }
     if matches!(e.head(), Head::IndexedRoot) {
-        // the variable is bound: a substitution of it leaves the root alone
-        let (f, t, k) = crate::polys::cad::indexedroot::parts(e);
-        if old == t {
-            return Ok(e.clone());
-        }
-        let replaced: Basic = subs_node_rec(f, old, new)?;
-        if replaced.ptr_eq(f) {
-            return Ok(e.clone());
-        }
-        return crate::polys::cad::indexedroot::indexed_root(&replaced, t, k);
+        // the variable is bound: not substituted, and renamed where new has it
+        return crate::polys::cad::indexedroot::subs(e, old, new);
     }
     if matches!(e.head(), Head::ComplexRootOf(_)) {
         // a number: no substitution of its bound variable changes it

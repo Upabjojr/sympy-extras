@@ -3,7 +3,8 @@
 //! expressions of the core, whose results are put in the normal form
 //! `cancel(e)` expanded over products only, and `EXR`, which also
 //! rationalizes the denominators with square roots of numbers by
-//! `radsimp`. The gcd of two elements is `1`, as in SymPy.
+//! `radsimp`. An expression becomes an element as it is given (`0` when its
+//! normal form is zero). The gcd of two elements is `1`, as in SymPy.
 //!
 //! The arithmetic of the [`Domain`] trait cannot fail; where the core
 //! arithmetic or the normal form fails (a case not ported), the result is
@@ -111,7 +112,19 @@ impl Domain for ExpressionDomain {
         Ok(a.clone())
     }
 
+    /// `e` itself, or `0` when its normal form is zero: the expression
+    /// `(a + 1)**2 - a**2 - 2*a - 1` would be taken for a nonzero element
+    /// (a pivot, a leading coefficient) otherwise. An expression whose
+    /// normal form is not ported is kept as it is given.
     fn from_expr(&self, e: &Basic) -> PolyResult<Basic> {
+        if !e.args().is_empty() {
+            match self.normal(e) {
+                Ok(value) if self.is_zero(&value) => return Ok(Basic::zero()),
+                Ok(_) => {}
+                Err(PolyError::NotImplemented(m)) if m.starts_with(crate::error::NOT_PORTED_PREFIX) => {}
+                Err(error) => return Err(error),
+            }
+        }
         Ok(e.clone())
     }
 
