@@ -51,6 +51,7 @@ from typing import Callable, Optional, Sequence
 
 import mpmath
 
+from sympy_extras._numeric import proved_zero
 from sympy_extras.core._precision import working_digits, working_precision
 
 from sympy_extras.concrete.expr_with_limits import Limits, Sum
@@ -95,8 +96,10 @@ def logcombine(expr: ExprLike, force: bool = False) -> Expr:
             a.is_extended_real is True or (force and a.is_extended_real is not False))
 
     def goodlog(l: Expr) -> bool:
+        # (SymPy's test is ``is_nonpositive is not False``, which takes the arguments known
+        # to be negative: log(p) + log(q) became log(p*q) for negative p and q)
         a = _arg(l)
-        return a.is_positive is True or (force and a.is_nonpositive is not False)
+        return a.is_positive is True or (force and a.is_nonpositive is None)
 
     def f(node: Basic) -> Basic:
         if not isinstance(node, (Add, Mul)):
@@ -306,7 +309,10 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
     """A simple exact expression whose value is ``expr`` (a number): a
     rational, or a combination of radicals and the given ``constants``
     found by ``mpmath.identify``; the floats of a symbolic expression made
-    rational.
+    rational. The value of the result differs from that of ``expr`` by at
+    most ``tolerance``, relative to it (by default by the last of the 15
+    digits of a float, ``tolerance=0`` too, and by nothing visible at 25
+    digits when ``expr`` has no float).
 
     >>> from sympy_extras.core import Float, Integer
     >>> from sympy_extras.functions import sqrt
@@ -318,6 +324,10 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
     """
     import mpmath
     from sympy_extras.core.numbers import Float, I, Infinity, NegativeInfinity, oo
+    if tolerance is not None and tolerance < 0:
+        raise ValueError('the tolerance must be nonnegative, got %s' % (tolerance,))
+    if tolerance == 0:
+        tolerance = None
     e = to_expr(expr)
     if isinstance(e, Integer):
         return e
@@ -333,6 +343,9 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         tol = 10.0 ** -min(dps)
     else:
         tol = tolerance
+    # the relative error allowed: a float of n digits has an error of up to a unit of its last
+    # digit, 10**(1 - n) relative to a number which begins with 1
+    allowed = tol if tolerance is not None else 10*tol if _float_atoms(e) else 1e-25
     prec = 30
     bprec = int(prec * 3.33)
     names: dict[str, Expr] = {'pi': _pi(), 'E': _e()}
@@ -343,11 +356,25 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
         constants_dict[str(c)] = _to_mpf(c, bprec)
     value = e.evalf(prec)
     re, im = value.as_real_imag()
-    re, im = _chop(re, prec), _chop(im, prec)
+    if not (isinstance(re, Number) and isinstance(im, Number)):
+        return e
+    size = max(abs(_to_mpf(re, bprec)), abs(_to_mpf(im, bprec)))
+    if size < mpmath.mpf(10)**-prec and not isinstance(e, Float) and (
+            size == 0 or proved_zero(e) or _is_noise(e, size, prec)):
+        # a zero written in another way, whose value is a rounding error (every number below
+        # 10**(-30) was 0, exp(-100) among them: SymPy's evalf(chop=True))
+        return Integer(0)
+    re, im = _chop(re, prec, size), _chop(im, prec, size)
     if not (isinstance(re, Number) and isinstance(im, Number)):
         return e
 
+    def close(found: Expr, xv: 'mpmath.mpf') -> bool:
+        with working_digits(prec):
+            return bool(abs(_to_mpf(found, bprec) - xv) <= allowed*abs(xv))
+
     def nsimplify_real(x: Expr) -> Expr:
+        # (what mpmath finds is checked: its relations are quadratic, and (t - 1)**2 = 0 holds to
+        # 1e-20 at t = 1 + 1e-10, so that 1.0000000001 was 1 for every tolerance, as in SymPy)
         xv = _to_mpf(x, bprec)
         if not (tolerance or full):
             with working_digits(15):
@@ -356,19 +383,19 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
             # 10**15, is no fraction: Rational(-1, 0) raised ZeroDivisionError
             # on nsimplify(exp(300)), where SymPy keeps the number)
             if rat is not None and int(rat[0]) != 0:
-                return Rational(-int(rat[1]), int(rat[0])) if int(rat[0]) != 1 and int(rat[0]) != -1 \
+                fraction = Rational(-int(rat[1]), int(rat[0])) if int(rat[0]) != 1 and int(rat[0]) != -1 \
                     else Integer(-int(rat[1]) * int(rat[0]))
+                if close(fraction, xv):
+                    return fraction
         with working_digits(prec):
             newexpr = mpmath.identify(xv, constants=constants_dict, tol=tol, full=full)
             if not newexpr:
                 raise ValueError('not identified')
-            text = newexpr[0] if isinstance(newexpr, list) else newexpr
-            result = _FormulaParser(str(text), names).parse()
-            if not _is_zero_number(x) and _is_zero_number(result):
-                raise ValueError('a nonzero number became 0')
-            if result.is_finite is False and xv not in (mpmath.inf, mpmath.ninf):
-                raise ValueError('infinite')
-            return result
+            for text in (newexpr if isinstance(newexpr, list) else [newexpr]):
+                result = _FormulaParser(str(text), names).parse()
+                if result.is_finite is not False and close(result, xv):
+                    return result
+            raise ValueError('not within the tolerance')
 
     try:
         if not _is_zero_number(re):
@@ -385,6 +412,17 @@ def nsimplify(expr: ExprLike, constants: tuple[ExprLike, ...] = (), tolerance: O
     return _real_to_rational(e, rational_conversion=rational_conversion)
 
 
+def _is_noise(e: Expr, size: 'mpmath.mpf', prec: int) -> bool:
+    """Whether ``size``, the absolute value of ``e`` at ``prec`` digits, is
+    a rounding error: it is another one with more digits."""
+    re, im = e.evalf(3*prec).as_real_imag()
+    if not (isinstance(re, Number) and isinstance(im, Number)):
+        return True
+    bprec = int(prec * 3.33)
+    again = max(abs(_to_mpf(re, bprec)), abs(_to_mpf(im, bprec)))
+    return bool(abs(again - size) > size/1000)
+
+
 def _pi() -> Expr:
     from sympy_extras.core.numbers import pi
     return pi
@@ -399,11 +437,11 @@ def _is_zero_number(e: Expr) -> bool:
     return isinstance(e, Number) and e == 0
 
 
-def _chop(x: Expr, prec: int) -> Expr:
-    """SymPy's ``evalf(chop=True)`` on a part: a float below ``10**-prec``
-    relative to 1 is 0."""
+def _chop(x: Expr, prec: int, size: 'mpmath.mpf') -> Expr:
+    """A part of a number of absolute value about ``size``: 0 when it is
+    below ``10**-prec`` relative to ``size``."""
     from sympy_extras.core.numbers import Float
-    if isinstance(x, Float) and abs(x.as_fraction()) < Rational(1, 10**prec).as_fraction():
+    if isinstance(x, Float) and abs(_to_mpf(x, int(prec * 3.33))) < size * mpmath.mpf(10)**-prec:
         return Integer(0)
     return x
 
@@ -972,7 +1010,7 @@ def nc_simplify(expr: ExprLike, deep: bool = True) -> Expr:
         if i == len(args) - 1 or rep == [0]:
             # no repeated subterm in the arguments, maybe with the powers
             arg_i = args[i]
-            if isinstance(arg_i, Pow) and not isinstance(arg_i.base, Symbol):
+            if isinstance(arg_i, Pow) and isinstance(arg_i.base, Mul):
                 subterm = base_args(arg_i.base)
                 l = len(subterm)
                 if args[i-l:i] == subterm:
@@ -1003,7 +1041,9 @@ def nc_simplify(expr: ExprLike, deep: bool = True) -> Expr:
                 end += l
             else:
                 at = args[end]
-                if isinstance(at, Pow) and base_args(at.base) == subterm:
+                # (a power of a product only: the arguments of a + b are those of a*b, and
+                # a*b*a*b*(a + b)**2 became (a*b)**4, as in SymPy)
+                if isinstance(at, Pow) and isinstance(at.base, Mul) and base_args(at.base) == subterm:
                     # a*b*a*b*(a*b)**2*a*b
                     p = p + at.exp
                     end += 1
@@ -1310,6 +1350,10 @@ def sum_add(this: Expr, other: Expr, method: int, options: _SimplifyOptions) -> 
         sumv = next(f for f in factors if isinstance(f, Sum))
         assert isinstance(sumv, Sum)
         constant = mul(*[f for f in factors if f != sumv])
+        if constant.free_symbols & {limit[0] for limit in sumv.limits}:
+            # a factor with a free symbol named as the index would be captured by the sum:
+            # x*Sum(x, (x, 1, m)) became Sum(x**2, (x, 1, m)) (SymPy's bug)
+            return val
         return sum_(constant * sumv.function, *sumv.limits)
 
     rself = refactor(this) if isinstance(this, Mul) else this
@@ -1374,7 +1418,9 @@ def product_simplify(s: Expr, options: _SimplifyOptions) -> Expr:
                     if not used[j] and i != j:
                         tmp_prod = product_mul(p_term1, p_term2, method, options)
                         if isinstance(tmp_prod, Product):
-                            p_t[i] = tmp_prod
+                            # (the bug, SymPy's: the third product was joined with the first one
+                            # instead of the joined one, and the second factor was lost)
+                            p_t[i] = p_term1 = tmp_prod
                             used[j] = True
     result = mul(*o_t)
     for i, p_term in enumerate(p_t):

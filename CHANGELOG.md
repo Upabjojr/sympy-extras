@@ -8,6 +8,37 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (simplification, against the bug dump sympy/sympy#31283)
+
+- `simplify` of three products over the same limits lost a factor, a factor
+  named as the index of a sum was captured by the sum, and `nc_simplify`
+  counted `(a + b)**2` as a repetition of `a*b`.
+- `nsimplify` keeps to its tolerance: `1.0000000001` was `1`, and every number
+  below `10**(-30)`, `exp(-100)` among them, was `0`. Without a float in the
+  expression the result agrees to 25 digits. `tolerance=0` with symbols raised
+  `ZeroDivisionError`; a negative tolerance raises `ValueError`.
+- `logcombine(force=True)` leaves the logarithms of negative numbers alone.
+- `exptrigsimp` (and `simplify`) split fractional powers of `c*(1 + exp(x))`
+  without looking at signs: `(exp(x) - 1)**(1/3)*exp(x)` changed its value.
+- `TR2i(half=True)` lost an exponent, `TR11` with a base returned the formula
+  of the cofunction, `TR16` did nothing on odd negative powers, and
+  `pow=True` of `TR5`, `TR6`, ... means a power of 2.
+- `sqrtdenest`: `1/sqrt(b)` was counted as `sqrt(b)`; `TypeError` and
+  `IndexError` on nested radicals of complex numbers and on fourth roots.
+- `radsimp`: the conjugate is built from the radicals of the denominator
+  (`sqrt(x)*sqrt(y)`, not `sqrt(x*y)`): no hang on
+  `1/(1 + sqrt(1 + I)*sqrt(1 - I))`, right values with `generic=True`.
+- `combsimp` of rising and falling factorials has cases for the integer points
+  where the quotient of gamma functions is `0/0` (`combsimp(rf(m, m))` was
+  `1/2` at `m = 0`), and leaves the expression when they are infinitely many.
+- `hyperexpand`: Meijer G-functions at 0 (`1` for every power `z**b`) and at
+  negative numbers (the complex conjugate), `2F2(1, 1; 2, 2; z)` on the
+  negative axis, divergent `2F1` at 1 (`zoo` now), logarithms with polar
+  numbers which had no numerical value.
+- `hypersimp` took the last piece of a `Piecewise` for the whole term, which
+  made `gosper_sum` and the value of infinite sums wrong.
+- `dotprodsimp` cancelled the commutators of noncommutative functions.
+
 ### Fixed (polynomials, against the bug dump sympy/sympy#31289)
 
 - Square-free decomposition (`dup_sqf_list`, `DensePoly.sqf_list`): the unit

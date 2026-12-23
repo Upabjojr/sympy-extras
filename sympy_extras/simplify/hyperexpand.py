@@ -1518,6 +1518,22 @@ def try_polynomial(func: HyperFunction, z: Expr) -> Optional[Expr]:
     return res
 
 
+def _ordinary_logarithms(e: Expr) -> Expr:
+    """The polar roots of unity in the logarithms of sums as ordinary
+    numbers: the sheet of ``w`` has no meaning in ``log(1 - w)``, and
+    ``log(1 - exp_polar(4*I*pi/3)*z**(1/3))`` has no numerical value (in
+    SymPy neither)."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.functions.elementary.exponential import ExpPolar, Log, exp
+    reps: dict[Basic, Basic] = {}
+    for node in e.atoms(Log):
+        argument = _expr(node.args[0])
+        if isinstance(argument, Add) and argument.has(ExpPolar):
+            reps[node] = Log(_expr(argument._xreplace_evaluated(
+                {p: exp(_expr(p.args[0])) for p in argument.atoms(ExpPolar)})))
+    return _expr(e.xreplace(reps)) if reps else e
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:try_lerchphi
 def try_lerchphi(func: HyperFunction) -> Optional[Formula]:
     """A formula in terms of Lerch transcendents, for the functions whose
@@ -1613,7 +1629,7 @@ def try_lerchphi(func: HyperFunction) -> Optional[Formula]:
     trans: dict[Expr, int] = {}
     for idx, bb in enumerate([ONE] + list(deriv.keys())):
         trans[bb] = idx
-    basis = [expand_func(bb) for bb, _ in sorted(trans.items(), key=lambda kv: kv[1])]
+    basis = [_ordinary_logarithms(expand_func(bb)) for bb, _ in sorted(trans.items(), key=lambda kv: kv[1])]
     size = len(basis)
     C_entries: list[Expr] = [ZERO] * size
     for bb, cs in coeffs.items():
@@ -1780,8 +1796,9 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     from sympy_extras.functions.elementary.exponential import ExpPolar, log
     from .powsimp import powdenest
     from .simplify import simplify
-    if z.is_zero is True:
+    if z.is_zero is True and premult == 1 and not ops0:
         return ONE
+    given_z = z
     z = polarify(z, subs=False)[0]
     if rewrite == 'default':
         rewrite = 'nonrepsmall'
@@ -1806,6 +1823,10 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
             from sympy_extras.functions.special.error_functions import Ei
             entire = Ei(z0) - log(z0)
             B = ExprMatrix(B.rows, B.cols, [Ei(z0) - log(abs_(z)) if b == entire else b for b in B])
+        elif entire_basis is not None:
+            from sympy_extras.functions.special.error_functions import Ei
+            entire = Ei(z0) - log(z0)
+            B = ExprMatrix(B.rows, B.cols, [entire_basis[0] if b == entire else b for b in B])
         r = _closed_form(C, B) * premult
         if unpolarify(z) == 1 and (len(func.ap) == len(func.bq) + 1):
             at_one = _value_at_one(_rewrite(r, rewrite), z0)
@@ -1813,6 +1834,24 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
                 return at_one
         res = _expr(r.subs(z0, z))
         return _rewrite(res, rewrite)
+
+    # the basis function Ei(z) - log(z) on the principal branches: a dummy and its value. On the
+    # negative real axis Ei is real and log(z) is not, (log(z) - log(1/z))/2 is, and is log(z) elsewhere
+    # (hyperexpand(hyper((1, 1), (2, 2), z)) was off by I*pi/z at z = -7/10, and by 2*I*pi/z when
+    # expanded there, as in SymPy)
+    entire_basis: Optional[tuple[Expr, Expr]] = None
+    if not given_z.has(ExpPolar, PolarLift) and given_z.is_nonnegative is not True and (
+            given_z.is_number or given_z.is_extended_real is not True):
+        from sympy_extras.functions.special.error_functions import Ei as Ei_
+        logarithm = log(abs_(given_z)) if given_z.is_negative is True else log(given_z) if given_z.is_number \
+            else (log(given_z) - log(1/given_z))/2
+        entire_basis = Dummy('entire'), Ei_(given_z) - logarithm
+
+    def finished(r: Expr) -> Expr:
+        r = powdenest(r, polar=True)
+        if entire_basis is not None:
+            r = _expr(r.subs(*entire_basis))
+        return _replace_hyper_special(r)
 
     def d(f: Expr) -> Expr:
         return z0 * f.diff(z0)
@@ -1851,7 +1890,7 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     size, hidden = log(abs_(z)), Dummy('log')
     if z.is_extended_real is True and z.is_nonnegative is not True and r.has(size):
         return _replace_hyper_special(_expr(powdenest(_expr(r.subs(size, hidden)), polar=True).subs(hidden, size)))
-    return _replace_hyper_special(powdenest(r, polar=True))
+    return finished(r)
 
 
 # ---------------------------------------------------------------------
@@ -2056,7 +2095,14 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
                 res = res + C * hyp
         return res, cond
 
-    slater1, cond1 = do_slater(func.an, func.bm, func.ap, func.bq, z, z0, ops)
+    # a negative z has the argument pi, and 1/z the argument -pi: as plain numbers, multiplied by the polar
+    # number -1, they had another one, and the value was the complex conjugate (as in SymPy:
+    # hyperexpand(meijerg((), (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z))
+    direct, inverse = z0, 1 / z0
+    if z0.is_number and z0.is_negative is True:
+        from sympy_extras.functions.elementary.exponential import exp_polar
+        direct, inverse = exp_polar(I*pi) * (-z0), exp_polar(-I*pi) / (-z0)
+    slater1, cond1 = do_slater(func.an, func.bm, func.ap, func.bq, z, direct, ops)
 
     def tr(params: Sequence[Expr]) -> list[Expr]:
         return [1 - x for x in params]
@@ -2064,9 +2110,9 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     # SymPy changes the operators in place: D -> -D, z -> 1/t
     ops2: list[Operator] = [Operator(_op_of(_xreplace(_expr(_from_coeffs(op.coeffs, _x).subs(z, 1 / t)), {_x: -_x})))
                             for op in ops]
-    slater2, cond2 = do_slater(tr(func.bm), tr(func.an), tr(func.bq), tr(func.ap), t, 1 / z0, ops2)
-    slater1 = powdenest(_expr(slater1.subs(z, z0)), polar=True)
-    slater2 = powdenest(_expr(slater2.subs(t, 1 / z0)), polar=True)
+    slater2, cond2 = do_slater(tr(func.bm), tr(func.an), tr(func.bq), tr(func.ap), t, inverse, ops2)
+    slater1 = powdenest(_expr(slater1.subs(z, direct)), polar=True)
+    slater2 = powdenest(_expr(slater2.subs(t, inverse)), polar=True)
     cond2 = _subs_condition(cond2, t, 1 / z)
     # m = func(z): its delta and nu (SymPy's meijerg.delta and meijerg.nu)
     full_ap, full_bq = list(func.an) + list(func.ap), list(func.bm) + list(func.bq)
@@ -2155,6 +2201,49 @@ def _same_values(u: Expr, v: Expr) -> bool:
     return True
 
 
+def _diverges_at_one(func: HyperFunction, z: Expr) -> bool:
+    """Whether the series of ``func``, with one upper parameter more than
+    lower ones, is known to diverge at ``z = 1``: it has infinitely many
+    terms and the excess of the lower parameters over the upper ones has
+    no positive real part. Gauss's formula, the analytic continuation in
+    the parameters, is not its value (SymPy: ``4/7`` for ``hyper((1/2,
+    1), (1/3,), 1)``, whose terms are positive)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.functions.elementary.complexes import re, unpolarify
+    if len(func.ap) != len(func.bq) + 1 or unpolarify(z) != 1:
+        return False
+    if not all(p.is_number for p in list(func.ap) + list(func.bq)):
+        return False
+    if any(p.is_integer is True and p.is_positive is not True for p in list(func.ap) + list(func.bq)):
+        return False
+    return re(add(*func.bq) - add(*func.ap)).is_nonpositive is True
+
+
+def _meijerg_at_zero(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr]
+                     ) -> Optional[Expr]:
+    """The value of a Meijer G-function with numerical parameters at 0, the
+    limit from the right of its expansion there; ``None`` where that is
+    infinite or not found. (The hypergeometric series of Slater's
+    theorem are 1 at 0, but their factors ``z**b`` are not: SymPy's
+    expansion of ``meijerg((), (), (1,), (), 0)``, which is ``z*exp(-z)``
+    at 0, is 1.)"""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG
+    z = Dummy('z', positive=True)
+    if not all(p.is_number for p in [*an, *aother, *bm, *bother]):
+        return None
+    e = _meijergexpand(GFunction(an, aother, bm, bother), z, place=ZERO)
+    if e.has(Hyper, MeijerG):
+        return None
+    value = attempt(lambda: limit(e, z, ZERO, '+'), 10, native=True)
+    if value is None or value.has(Limit, NaN, AccumBounds, z) or value.is_finite is not True:
+        return None
+    return value
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
@@ -2188,6 +2277,8 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
     def do_replace(*args: Basic) -> Basic:
         ap, bq, z = args
         func = HyperFunction(tup(ap), tup(bq))
+        if _diverges_at_one(func, _expr(z)):
+            return zoo
         expanded = _hyperexpand(func, _expr(z), rewrite=rewrite)
         if _branched(_expr(z), expanded):
             # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
@@ -2205,6 +2296,9 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         ap, bq, z = args
         assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
         an, aother, bm, bother = tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1])
+        if _expr(z).is_zero is True:
+            at_zero = _meijerg_at_zero(an, aother, bm, bother)
+            return meijerg(an, aother, bm, bother, _expr(z)) if at_zero is None else at_zero
         r = _meijergexpand(GFunction(an, aother, bm, bother), _expr(z), allow_hyper, rewrite=rewrite, place=place)
         if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo)):
             return r

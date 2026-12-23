@@ -228,18 +228,24 @@ def exptrigsimp(expr: ExprLike) -> Expr:
                 if x is None or sign is None or (isinstance(x, Integer) and x.p == 0):
                     continue
                 m = rvd[k]
+                # (a*b)**m is a**m*b**m for an integer m or a positive a: SymPy does not look, and
+                # (exp(x) - 1)**(1/3) became (-1)**(1/3)*(1 - exp(x))**(1/3), another root for x > 0
+                integer = m.is_integer is True
+                other = 1 - mul(sign, pow(E, x))
                 newd[k] = newd.get(k, zero) - m
-                if ee == mul(Integer(-1), x, m, Rational(1, 2)):
+                if (integer or x.is_extended_real is True) and ee == mul(Integer(-1), x, m, Rational(1, 2)):
                     newd[E] = newd.get(E, zero) - ee
                     ee = zero
                     key = mul(Integer(2), c, cosh(mul(x, Rational(1, 2)))) if sign == Integer(1) else \
                         mul(Integer(-2), c, sinh(mul(x, Rational(1, 2))))
                     newd[key] = newd.get(key, zero) + m
-                elif newd.get(1 - mul(sign, pow(E, x)), zero) == -m:
-                    del newd[1 - mul(sign, pow(E, x))]
+                elif (integer or other.is_positive is True) and newd.get(other, zero) == -m:
+                    del newd[other]
                     key = mul(Integer(-1), c, pow(tanh(mul(x, Rational(1, 2))), Integer(-1))) if sign == Integer(1) \
                         else mul(Integer(-1), c, tanh(mul(x, Rational(1, 2))))
                     newd[key] = newd.get(key, zero) + m
+                elif not (integer or c.is_positive is True):
+                    newd[k] = newd[k] + m
                 else:
                     key = 1 + mul(sign, pow(E, x))
                     newd[key] = newd.get(key, zero) + m

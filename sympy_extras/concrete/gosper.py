@@ -301,6 +301,8 @@ def consecutive_ratio(f: ExprLike, k: Symbol) -> Optional[Expr]:
     from sympy_extras.functions.special.gamma_functions import Gamma
     from sympy_extras.simplify.powsimp import powsimp
     e = to_expr(f)
+    if e.has(Piecewise):
+        return _piecewise_ratio(e, k)
     shifted = e.subs(k, k + 1)
     assert isinstance(shifted, Expr)
     g = shifted / e
@@ -308,6 +310,7 @@ def consecutive_ratio(f: ExprLike, k: Symbol) -> Optional[Expr]:
     assert isinstance(rewritten, Expr)
     g = rewritten
     if g.has(Piecewise):
+        # (the cases of rewritten factorials: the last one is the generic one)
         g = piecewise_fold(g)
         assert isinstance(g, Piecewise)
         g = g.args[-1].expr
@@ -316,6 +319,28 @@ def consecutive_ratio(f: ExprLike, k: Symbol) -> Optional[Expr]:
     if g.is_rational_function(k):
         return g
     return None
+
+
+def _piecewise_ratio(e: Expr, k: Symbol) -> Optional[Expr]:
+    """The consecutive ratio of a term with cases: the ratio of the pieces
+    when it is the same in all of them and no condition depends on ``k``,
+    ``None`` otherwise. SymPy takes the last piece: the ratio of
+    ``Piecewise((2**k, k < 5), (3**k, True))`` was 3, and the sum from 0
+    to ``n`` by Gosper's algorithm ``23/2`` at ``n = 3``, where it is 15."""
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise_fold
+    from sympy_extras.simplify.simplify import simplify
+    folded = piecewise_fold(e)
+    if not isinstance(folded, Piecewise):
+        return None if folded.has(Piecewise) else consecutive_ratio(folded, k)
+    first: Optional[Expr] = None
+    for pair in folded.args:
+        if pair.cond.has(k) or pair.expr.has(Piecewise):
+            return None
+        ratio = consecutive_ratio(pair.expr, k)
+        if ratio is None or (first is not None and simplify(ratio - first) != 0):
+            return None
+        first = ratio if first is None else first
+    return first
 
 
 def _solve_linear(equations: list[Expr], unknowns: list[Dummy]) -> Optional[dict[Symbol, Expr]]:
