@@ -158,6 +158,35 @@ fn frequency(argument: &Basic, x: &Basic) -> OptR {
     Ok(if a.has(x) { None } else { Some(a) })
 }
 
+/// `c` when the argument of every function of `x` in `f` (the
+/// trigonometric, hyperbolic and inverse functions, the exponentials) is
+/// `a*(x + c)` with `a` and the same `c != 0` free of `x`: `tan(2*x + 2)` is
+/// `tan(2*y)` in `y = x + 1`, a form of the families (`_common_shift`).
+fn common_shift(f: &Basic, x: &Basic) -> OptR {
+    let mut all: Vec<Function> = TRIGONOMETRIC.iter().chain(HYPERBOLIC).chain(INVERSE).copied().collect();
+    all.push(F::Exp);
+    let mut shifts: Vec<Basic> = Vec::new();
+    for node in atoms_with(f, &all) {
+        if !node.has(x) {
+            continue;
+        }
+        let argument: Basic = expand(&node.args()[0])?;
+        let a: Basic = crate::core::expr::coeff(&argument, x)?;
+        let b: Basic = expand(&s2(&argument, &m2(&a, x)?)?)?;
+        if a == int(0) || a.has(x) || b.has(x) {
+            return Ok(None);
+        }
+        let shift: Basic = cancel(&d2(&b, &a)?)?;
+        if !shifts.contains(&shift) {
+            shifts.push(shift);
+        }
+    }
+    if shifts.len() != 1 {
+        return Ok(None);
+    }
+    Ok(shifts.pop().filter(|shift| *shift != int(0)))
+}
+
 fn sincos_powers(f: Function, k: i64) -> Vec<(&'static str, i64)> {
     let table: &[(&'static str, i64)] = match f {
         F::Sin => &[("sin", 1)],
@@ -819,6 +848,9 @@ fn rational_in_sincos(f: &Basic, x: &Basic) -> OptR {
         if h.has(x) || !rational_in(&h) {
             return Ok(None);
         }
+        if let Some(by_bioche) = bioche(&h, &s, &c, &a, x)? {
+            return Ok(Some(by_bioche));
+        }
         // cancel(h.xreplace(to_t) * 2 / (a * (1 + t**2)))
         let r: Basic = cancel(&d2(&m2(&h.xreplace(&to_t), &int(2))?, &m2(&a, &one_t2)?)?)?;
         (r, f1(F::Tan, &d2(&ax, &int(2))?)?)
@@ -843,7 +875,79 @@ fn rational_in_sincos(f: &Basic, x: &Basic) -> OptR {
     let Some(found) = ratint(&rational, &t)? else {
         return Ok(None);
     };
-    Ok(Some(subs(&found, &t, &back)?))
+    Ok(Some(unwound(&subs(&found, &t, &back)?)?))
+}
+
+/// An antiderivative of `h(sin(a x), cos(a x))` by Bioche's rules, `h`
+/// rational in `s`, `c`: `u = cos(a x)` when `h` is odd in `s`, `u = sin(a
+/// x)` when it is odd in `c`, `u = tan(a x)` when it is even in `(s, c)`
+/// together; `None` when no rule applies or the rational integral is not
+/// found (Bioche, 1902; Gradshteyn-Ryzhik 2.50). The degree of the rational
+/// function in `u` is half that in `tan(a x/2)`, and the first two
+/// substitutions are continuous (`_bioche`).
+fn bioche(h: &Basic, s: &Basic, c: &Basic, a: &Basic, x: &Basic) -> OptR {
+    let u: Basic = dummy("u");
+    let u2: Basic = pi_(&u, 2)?;
+    let ax: Basic = m2(a, x)?;
+    let vanishes = |e: &Basic| -> PolyResult<bool> {
+        Ok(crate::timeout::attempt_within(budget(), || cancel(e))?.is_some_and(|z| z == int(0)))
+    };
+    // (the integrand in u, u in x)
+    let mut rules: Vec<(Basic, Basic)> = Vec::new();
+    if vanishes(&a2(&evaluated(h, &[(s, neg(s)?)])?, h)?)? {
+        let k: Basic = cancel(&d2(h, s)?)?;
+        let root: Basic = sqrt(&s2(&int(1), &u2)?)?;
+        let integrand: Basic = d2(&neg(&evaluated(&k, &[(s, root), (c, u.clone())])?)?, a)?;
+        rules.push((integrand, f1(F::Cos, &ax)?));
+    }
+    if vanishes(&a2(&evaluated(h, &[(c, neg(c)?)])?, h)?)? {
+        let k: Basic = cancel(&d2(h, c)?)?;
+        let root: Basic = sqrt(&s2(&int(1), &u2)?)?;
+        let integrand: Basic = d2(&evaluated(&k, &[(s, u.clone()), (c, root)])?, a)?;
+        rules.push((integrand, f1(F::Sin, &ax)?));
+    }
+    if vanishes(&s2(&evaluated(h, &[(s, neg(s)?), (c, neg(c)?)])?, h)?)? {
+        let one_u2: Basic = a2(&int(1), &u2)?;
+        let root: Basic = sqrt(&one_u2)?;
+        let in_u: Basic = evaluated(h, &[(s, d2(&u, &root)?), (c, d2(&int(1), &root)?)])?;
+        rules.push((d2(&in_u, &m2(a, &one_u2)?)?, f1(F::Tan, &ax)?));
+    }
+    for (integrand, back) in rules {
+        let rational = crate::timeout::attempt_within(budget(), || cancel(&integrand))?;
+        let Some(rational) = rational.filter(|r| {
+            crate::core::expr::polynomial_like(r, std::slice::from_ref(&u), crate::core::expr::PolynomialKind::Rational)
+                == Some(true)
+        }) else {
+            continue;
+        };
+        if let Some(found) = ratint(&rational, &u)? {
+            return Ok(Some(unwound(&subs(&found, &u, &back)?)?));
+        }
+    }
+    Ok(None)
+}
+
+/// `F` with `atan(tan(v))` written `v`, which has the same derivative and
+/// does not jump (`_unwound`).
+fn unwound(big_f: &Basic) -> R {
+    let mut replacement: HashMap<Basic, Basic> = HashMap::new();
+    for node in atoms_with(big_f, &[F::Atan]) {
+        let inner: Basic = node.args()[0].clone();
+        if func(&inner) == Some(F::Tan) {
+            replacement.insert(node, inner.args()[0].clone());
+        }
+    }
+    if replacement.is_empty() {
+        return Ok(big_f.clone());
+    }
+    crate::core::function::xreplace_evaluated(big_f, &replacement)
+}
+
+/// `e` with the subtrees of `rule` replaced, the rebuilt nodes evaluated
+/// (`_evaluated`).
+fn evaluated(e: &Basic, rule: &[(&Basic, Basic)]) -> R {
+    let map: HashMap<Basic, Basic> = rule.iter().map(|(k, v)| ((*k).clone(), v.clone())).collect();
+    crate::core::function::xreplace_evaluated(e, &map)
 }
 
 fn inverse_times_power(term: &Term) -> OptR {
@@ -885,7 +989,12 @@ fn inverse_times_power(term: &Term) -> OptR {
         let Some(rest) = algebraic_or_rational(&remainder, x)? else {
             return Ok(None);
         };
-        return Ok(Some(m2(&term.coefficient, &s2(&m2(&primitive, &g)?, &rest)?)?));
+        let found: Basic = m2(&term.coefficient, &s2(&m2(&primitive, &g)?, &rest)?)?;
+        return Ok(Some(if function == F::Acosh {
+            acosh_radicals(&found, &argument)?
+        } else {
+            found
+        }));
     }
     if power == 2 && term.polynomial == int(1) {
         let g2: Basic = pi_(&g, 2)?;
@@ -896,12 +1005,45 @@ fn inverse_times_power(term: &Term) -> OptR {
             F::Asin => s2(&a2(&xg2, &radical(s2(&int(1), &arg2)?)?)?, &two_x)?,
             F::Acos => s2(&s2(&xg2, &radical(s2(&int(1), &arg2)?)?)?, &two_x)?,
             F::Asinh => a2(&s2(&xg2, &radical(a2(&int(1), &arg2)?)?)?, &two_x)?,
-            F::Acosh => a2(&s2(&xg2, &radical(s2(&arg2, &int(1))?)?)?, &two_x)?,
+            F::Acosh => {
+                // 2*sqrt(argument - 1)*sqrt(argument + 1)*g/c
+                let below: Basic = sqrt(&s2(&argument, &int(1))?)?;
+                let above: Basic = sqrt(&a2(&argument, &int(1))?)?;
+                let product: Basic = m2(&m2(&m2(&int(2), &below)?, &above)?, &g)?;
+                a2(&s2(&xg2, &d2(&product, &c)?)?, &two_x)?
+            }
             _ => return Ok(None),
         };
         return Ok(Some(m2(&term.coefficient, &square)?));
     }
     Ok(None)
+}
+
+/// `F` with the powers `(argument**2 - 1)**(k/2)` written `(sqrt(argument -
+/// 1)*sqrt(argument + 1))**k`: the derivative of `acosh(z)` is `1/(sqrt(z -
+/// 1)*sqrt(z + 1))`, which is `1/sqrt(z**2 - 1)` for `z > 1` only, and the
+/// radical table integrates the remainder of the integration by parts in the
+/// latter; both radicals have the same square and the same derivative in
+/// terms of themselves, so the rewritten `F` is an antiderivative everywhere
+/// (`_acosh_radicals`).
+fn acosh_radicals(big_f: &Basic, argument: &Basic) -> R {
+    let square: Basic = expand(&s2(&pi_(argument, 2)?, &int(1))?)?;
+    let split: Basic = m2(&sqrt(&s2(argument, &int(1))?)?, &sqrt(&a2(argument, &int(1))?)?)?;
+    let mut replacement: Vec<(Basic, Basic)> = Vec::new();
+    for node in big_f.atoms(Some(&|n: &Basic| n.is_pow())) {
+        let exponent: &Basic = &node.args()[1];
+        let half: bool = exponent
+            .as_rational()
+            .is_some_and(|q| crate::numbers::denom(q) == Int::from(2u8));
+        if half && expand(&node.args()[0])? == square {
+            let value: Basic = pw(&split, &m2(&int(2), exponent)?)?;
+            replacement.push((node.clone(), value));
+        }
+    }
+    if replacement.is_empty() {
+        return Ok(big_f.clone());
+    }
+    crate::core::subs::subs_mapping(big_f, &replacement)
 }
 
 fn algebraic_or_rational(f: &Basic, x: &Basic) -> OptR {
@@ -910,7 +1052,7 @@ fn algebraic_or_rational(f: &Basic, x: &Basic) -> OptR {
     {
         return ratint(f, x);
     }
-    crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)
+    crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true, true)
 }
 
 fn facts_of(f: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {
@@ -1021,7 +1163,19 @@ pub fn trigonometric_antiderivative(f: &Basic, x: &Basic) -> OptR {
     if atoms_with(f, &all).is_empty() {
         return Ok(None);
     }
-    let Some(found) = antiderivative(f, x, 0)? else {
+    let mut found: Option<Basic> = antiderivative(f, x, 0)?;
+    if found.is_none() {
+        if let Some(shift) = common_shift(f, x)? {
+            // every argument a*x + b with the same b/a: x = y - b/a
+            let y: Basic = dummy("y");
+            let in_y: Basic = expand(&subs(f, x, &s2(&y, &shift)?)?)?;
+            found = match antiderivative(&in_y, &y, 0)? {
+                None => None,
+                Some(shifted) => Some(subs(&shifted, &y, &a2(x, &shift)?)?),
+            };
+        }
+    }
+    let Some(found) = found else {
         return Ok(None);
     };
     let found: Basic = simpler(&found)?;

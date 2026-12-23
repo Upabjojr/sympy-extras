@@ -66,6 +66,21 @@ CASES: list[tuple[str, str]] = [
     ('sinh(x)*cosh(x)**3', 'x'),
     ('sec(x)', 'x'),
     ('1/(sin(x)**4*cos(x)**4)', 'x'),
+    # Bioche's rules
+    ('1/(1 + c*sin(x)**2)', 'x'),
+    ('1/(c + sin(x)**2)', 'x'),
+    ('sin(x)/(1 + cos(x)**2)', 'x'),
+    ('cos(x)**2/(1 + sin(x)**2)', 'x'),
+    # arguments with a common shift
+    ('tan(2*x + 2)', 'x'),
+    ('tan(2*x + 2)**3', 'x'),
+    ('exp(x + 1)*sin(x + 1)', 'x'),
+    ('1/(3 + cos(2*x + 2))', 'x'),
+    # acosh off the half line
+    ('x*acosh(x)', 'x'),
+    ('acosh(2 - 2*x)', 'x'),
+    ('acosh(x)**2', 'x'),
+    ('x**3*acosh(x)', 'x'),
 ]
 
 

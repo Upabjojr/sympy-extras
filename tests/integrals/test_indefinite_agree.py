@@ -234,6 +234,18 @@ CASES: list[tuple[str, ...]] = [
     ('integral', '(z**(I/2))**I', 'z', 'True'),
     ('integral', 'sin(_t0)', '_t0', 'True'),
     ('integral', '_t0**(2*_j + 1)', '_t0', 'True'),
+    # the leading coefficients of a RootSum, the double root of a cubic, algebraic points
+    ('integral', '1/(x**3 + a)', 'x', 'True'),
+    ('integral', '1/(x**4 + a)', 'x', 'True'),
+    ('integral', 'x/(x**3 + a)', 'x', 'True'),
+    ('integral', '1/(a*x**3 + x + 1)', 'x', 'True'),
+    ('integral', '1/(x**3 + a*x + 1)', 'x', 'True'),
+    ('integral', 'exp((s**3 - 3*s + 1)*x)', 'x', 'True'),
+    # a branch of a Piecewise with no numerical value is not tested
+    ('verified', 'sqrt(Abs(x + 1))', 'x'),
+    ('verified', 'sqrt(Abs(3*x + 2))', 'x'),
+    # bases which vanish on an interval at a value of the parameter
+    ('integral', '2/((x + 1)*sqrt(a*x**2 + 1))', 'x', 'True'),
 ]
 
 

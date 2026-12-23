@@ -318,11 +318,14 @@ impl Table {
                     return Ok(Some(d2(&neg(&log(&d2(&inner, &x)?)?)?, &sqrt(&c)?)?));
                 }
                 if self.negative(&c)? && self.positive(&disc)? {
-                    // asin((2 * c + b * x) / (sqrt(x**2) * sqrt(disc))) / sqrt(-c)
+                    // atan((2 * c + b * x) / (2 * sqrt(-c) * sqrt(Q))) / sqrt(-c): GR's
+                    // asin((2*c + b*x)/(Abs(x)*sqrt(b**2 - 4*a*c))) has the same derivative for a
+                    // real x, but Abs, or sqrt(x**2), is not analytic
                     let top: Basic = a2(&m2(&int(2), &c)?, &m2(&b, &x)?)?;
-                    let bottom: Basic = m2(&sqrt(&pw(&x, &int(2))?)?, &sqrt(&disc)?)?;
-                    let asin: Basic = crate::functions::elementary::inverse::asin(&d2(&top, &bottom)?)?;
-                    return Ok(Some(d2(&asin, &sqrt(&neg(&c)?)?)?));
+                    let bottom: Basic = m2(&m2(&int(2), &sqrt(&neg(&c)?)?)?, &sqrt(&q)?)?;
+                    let atan: Basic =
+                        crate::functions::apply_function(crate::core::basic::Function::Atan, &[d2(&top, &bottom)?])?;
+                    return Ok(Some(d2(&atan, &sqrt(&neg(&c)?)?)?));
                 }
                 return Ok(None);
             }
@@ -472,14 +475,21 @@ fn with_assumptions(facts: Vec<Basic>, assumptions: &[Basic]) -> Vec<Basic> {
 }
 
 /// A real antiderivative of a sum of terms `c x^n Q^{m/2}`, by the
-/// reduction formulas, else by Euler's substitutions when `euler`
-/// (`quadratic_radical_antiderivative`); `None` when it is not found.
-pub fn quadratic_radical_antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], euler: bool) -> OptR {
+/// reduction formulas, else by Euler's substitutions when `euler`, to which
+/// `jump_free` is passed on (`quadratic_radical_antiderivative`); `None` when
+/// it is not found.
+pub fn quadratic_radical_antiderivative(
+    f: &Basic,
+    x: &Basic,
+    assumptions: &[Basic],
+    euler: bool,
+    jump_free: bool,
+) -> OptR {
     let found: Option<Basic> = table_antiderivative(f, x, assumptions)?;
     if found.is_some() || !euler {
         return Ok(found);
     }
-    euler_substitution_antiderivative(f, x, assumptions)
+    euler_substitution_antiderivative(f, x, assumptions, jump_free)
 }
 
 fn table_antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
@@ -623,8 +633,12 @@ fn radicand(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
 }
 
 /// An antiderivative of a rational function of `x` and `sqrt(Q)` by an
-/// Euler substitution (`euler_substitution_antiderivative`).
-pub fn euler_substitution_antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic]) -> OptR {
+/// Euler substitution (`euler_substitution_antiderivative`). With
+/// `jump_free`, between two real roots of the radicand (where the integrand
+/// is imaginary) a substitution whose antiderivative does not jump there is
+/// preferred; the definite integrals, which place the jumps of their
+/// antiderivatives themselves, turn it off.
+pub fn euler_substitution_antiderivative(f: &Basic, x: &Basic, assumptions: &[Basic], jump_free: bool) -> OptR {
     use crate::core::symbol::{Dummy, Symbol};
     let Some((q, g)) = radicand(f, x)? else { return Ok(None) };
     let r: Basic = Symbol::new("R", &[]).0;
@@ -683,6 +697,15 @@ pub fn euler_substitution_antiderivative(f: &Basic, x: &Basic, assumptions: &[Ba
     }
     let facts: Vec<Basic> = with_assumptions(vec![crate::core::relational::gt(&q, &int(0))?], assumptions);
     let symbol_t: Basic = Symbol::new("t", &[]).0;
+    // between two real roots the radicand is negative and the integrand not
+    // real: an antiderivative whose logarithms cross their cut there is kept
+    // only when no other substitution gives a continuous one
+    let gap: Option<(f64, f64)> = if jump_free {
+        complex_gap(&q, x, &a, assumptions)?
+    } else {
+        None
+    };
+    let mut jumping: Option<Basic> = None;
     for (x_t, root_t, back) in candidates {
         let substituted: Basic = crate::core::subs::subs_pairs(&g, &[(x.clone(), x_t.clone()), (r.clone(), root_t)])?;
         let h: Basic =
@@ -708,10 +731,91 @@ pub fn euler_substitution_antiderivative(f: &Basic, x: &Basic, assumptions: &[Ba
         let result: Basic = crate::core::subs::subs(&primitive, &t, &back)?;
         let derivative: Basic = crate::core::function::derivative(&result, x)?;
         if crate::integrals::conditions::numerically_equal(&derivative, f, &facts, 3)? {
+            if let Some(gap) = gap {
+                if jumps(&result, f, x, gap)? {
+                    if jumping.is_none() {
+                        jumping = Some(result);
+                    }
+                    continue;
+                }
+            }
             return Ok(Some(result));
         }
     }
-    Ok(None)
+    Ok(jumping)
+}
+
+/// The points of the grid on which an antiderivative is checked for jumps.
+const GRID: usize = 64;
+
+/// The interval between the two real roots of a radicand `Q` with numerical
+/// coefficients and a positive leading coefficient `a`, where `sqrt(Q)` is
+/// imaginary; `None` otherwise, and when the assumptions put `x` outside it
+/// (`_complex_gap`).
+fn complex_gap(q: &Basic, x: &Basic, a: &Basic, assumptions: &[Basic]) -> PolyResult<Option<(f64, f64)>> {
+    if q.free_symbols().iter().any(|s| s != x) || is(a, Predicate::positive) != Some(true) {
+        return Ok(None);
+    }
+    let mut ends: Vec<(f64, Basic)> = Vec::new();
+    for root in roots_of(q, x)? {
+        if is(&root, Predicate::extended_real) != Some(true) {
+            return Ok(None);
+        }
+        let Some(value) = crate::core::evalf::numeric_value(&root, 53) else {
+            return Ok(None);
+        };
+        ends.push((crate::core::evalf::parts(&value).0.to_f64().value(), root));
+    }
+    if ends.len() != 2 || ends[0].0 == ends[1].0 {
+        return Ok(None);
+    }
+    ends.sort_by(|p, q| p.0.total_cmp(&q.0));
+    let ((low, r1), (high, r2)) = (&ends[0], &ends[1]);
+    if !assumptions.is_empty()
+        && (ask(&crate::core::relational::ge(x, r2)?, assumptions, None)? == Some(true)
+            || ask(&crate::core::relational::le(x, r1)?, assumptions, None)? == Some(true))
+    {
+        return Ok(None);
+    }
+    Ok(Some((*low, *high)))
+}
+
+/// Whether `F` jumps between neighbours of a grid of the open interval
+/// `gap`: by more than ten times the step times the larger modulus of the
+/// integrand `f` at the two points (a logarithm crossing its cut jumps by a
+/// multiple of `2*pi*I` times its coefficient). Points which cannot be
+/// evaluated count as no jump (`_jumps`).
+fn jumps(big_f: &Basic, f: &Basic, x: &Basic, gap: (f64, f64)) -> PolyResult<bool> {
+    let (low, high) = gap;
+    let step: f64 = (high - low) / (GRID as f64 + 1.0);
+    let value = |e: &Basic, point: &Basic| -> Option<(f64, f64)> {
+        let rule: HashMap<Basic, Basic> = [(x.clone(), point.clone())].into_iter().collect();
+        let found = crate::core::evalf::numeric_value(&e.xreplace(&rule), 53)?;
+        let (re, im) = crate::core::evalf::parts(&found);
+        Some((re.to_f64().value(), im.to_f64().value()))
+    };
+    let size = |v: (f64, f64)| -> f64 { v.0.hypot(v.1) };
+    let mut previous: Option<((f64, f64), (f64, f64))> = None;
+    for k in 1..=GRID {
+        crate::timeout::check()?;
+        let Ok(point) = Rat::try_from(low + k as f64 * step) else {
+            previous = None;
+            continue;
+        };
+        let point: Basic = Basic::from_rational(point);
+        let (Some(big), Some(small_)) = (value(big_f, &point), value(f, &point)) else {
+            previous = None;
+            continue;
+        };
+        if let Some((big_before, before)) = previous {
+            let jump: f64 = size((big.0 - big_before.0, big.1 - big_before.1));
+            if jump > 10.0 * step * size(small_).max(size(before)) {
+                return Ok(true);
+            }
+        }
+        previous = Some((big, small_));
+    }
+    Ok(false)
 }
 
 fn roots_of(q: &Basic, x: &Basic) -> PolyResult<Vec<Basic>> {

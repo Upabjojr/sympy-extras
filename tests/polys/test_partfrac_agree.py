@@ -49,3 +49,25 @@ def test_edge_cases(rust: Any) -> None:
     for e, given in cases:
         compare(rc, "apart", lambda: apart(e, given[0] if given else None), [e], given)
     compare(rc, "apart_full", lambda: apart(1/(x**2 - 1), full=True), [1/(x**2 - 1)], [])
+
+
+FULL: list[str] = [
+    '1/(x**3 + x + 1)', '(x**2 + 3)/((x**3 + x + 1)**2*(x - 2))', '1/(x**5 + x + 1)',
+    '(x**4 + 1)/(x**2*(x**3 - 2)**3)', 'x**7/(x**3 + x + 1)**2', '3/(2*x**2 + 1)', '1/((x - 1)*(x + 2))',
+    '1/(x**2 - 1)**2', '1/(x**2 + a)', '1/((x - a)**2*(x**3 + x + a))', '(x**4 + a)/(x**3 + b*x + 1)',
+    '1/((x**2 + a)**2*(x - 1))', '1/(a*x**3 + x + 1)', '1/(x**3 + I*x + 1)', '1/(x**3 + sqrt(2)*x + 1)',
+    'x**5/((x - I)**2*(x**2 + 2))', '1/(x**4 + 3*a*x + b)**2', '1/(x**2 + pi)', '1/(x**2 + a*I)', 'x + 1',
+]
+
+
+@pytest.mark.parametrize("text", FULL)
+def test_full(rust: Any, text: str) -> None:
+    # Bronstein's full partial fractions, over QQ, QQ(a, b) and number fields
+    from sympy_extras.core import Symbol
+    from sympy_extras.core.expr import Expr
+    from sympy_extras.core.parsing import parse
+    from sympy_extras.polys.partfrac import apart
+    rc = load("sympy_extras_rs.core")
+    e = parse(text)
+    assert isinstance(e, Expr)
+    assert compare(rc, "apart_full", lambda: apart(e, Symbol('x'), full=True), [e], [Symbol('x')])

@@ -57,6 +57,11 @@ CASES: list[tuple[str, ...]] = [
     ('shape', 'log(x)*cos(x)', 'x'),
     ('real_logs', 'log(x - 1)', 'x'),
     ('real_logs', 'log(x + I)', 'x'),
+    # a coefficient depending on x: the logarithm stays
+    ('real_logs', 'x*log(x) - x', 'x'),
+    ('real_logs', 'log(x - 1)/2 + x', 'x'),
+    ('integral', 'log(x)', 'x', '0', 'b'),
+    ('integral', 'log(x)', 'x', '-2', '0'),
     ('antiderivative', 'exp(-a*x)', 'x'),
     ('integral', '1/(cos(x) + 2)', 'x', '0', '2*pi'),
     ('shape', 'sin(b*x)**2', 'x'),

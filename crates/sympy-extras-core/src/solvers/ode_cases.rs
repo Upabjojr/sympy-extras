@@ -798,6 +798,177 @@ fn nearest_branch(general: &Basic, point: &Point, branches: &[Basic], x: &Basic)
     Ok(Some(best.map_or(first, |(_, branch)| branch).clone()))
 }
 
+/// The errors after which a characteristic polynomial is given up.
+fn algebra_failure(error: &PolyError) -> bool {
+    matches!(
+        error,
+        PolyError::Polys(..)
+            | PolyError::NotImplemented(_)
+            | PolyError::Value(_)
+            | PolyError::Type(_)
+            | PolyError::Arithmetic(_)
+            | PolyError::ZeroDivision(_)
+    )
+}
+
+/// The discriminant of the characteristic polynomial of a linear `equation =
+/// 0` of order two or more with coefficients free of the variable
+/// (polynomial in the parameters), `None` for another equation: its zeros
+/// are the points where two characteristic roots coincide, those where the
+/// Wronskian of the fundamental system `exp(r*x)` vanishes, found without
+/// that determinant (of the Cardano roots of `y''' + (a - 1)*y' + y = 0` it
+/// took longer than the budget of the candidates, and the double root at `a
+/// = 1 - 3*2**(1/3)/2` had no case) (`characteristic_discriminant`).
+pub fn characteristic_discriminant(equation: &Basic, f: &Basic) -> PolyResult<Option<Basic>> {
+    let x: Basic = variable(f)?;
+    let Some((coefficients, _)) = crate::solvers::dsolve::linear_coefficients(equation, f)? else {
+        return Ok(None);
+    };
+    if coefficients.len() < 3 || coefficients.iter().any(|c| symbols_of(c).contains(&x)) {
+        return Ok(None);
+    }
+    let m: Basic = crate::core::symbol::Dummy::new("m", &[]).0;
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, c) in coefficients.iter().enumerate() {
+        terms.push(mul(&[c.clone(), crate::core::power::pow(&m, &int(i as i64))?])?);
+    }
+    let (numerator, _) =
+        crate::simplify::radsimp::fraction(&crate::polys::rationaltools::together(&add(&terms)?, false, true)?)?;
+    let expand = crate::core::function::expand_default;
+    let discriminant = || -> R {
+        expand(&crate::polys::polytools::discriminant_expr(
+            &expand(&numerator)?,
+            std::slice::from_ref(&m),
+        )?)
+    };
+    match discriminant() {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if algebra_failure(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The fundamental system `x**j*exp(r*x)` of a homogeneous linear `equation
+/// = 0` with coefficients free of the variable at a `point` of its
+/// parameters which fixes them all, one of its values an algebraic number
+/// written with a `CRootOf` or cosines
+/// ([`crate::special_values::algebraic_value`]): the characteristic
+/// polynomial is factored over the number field of that value (`QQ(alpha)`),
+/// each factor of degree one or two giving its roots (a conjugate pair as
+/// `exp(u*x)*cos(w*x)`, `exp(u*x)*sin(w*x)`), a factor of multiplicity `k`
+/// the powers `x**j` below `k`. `None` when the point is of another form or
+/// a factor is of a higher degree (`constant_coefficient_basis_at`).
+pub fn constant_coefficient_basis_at(equation: &Basic, f: &Basic, point: &Point) -> PolyResult<Option<Vec<Basic>>> {
+    use crate::core::power::pow;
+    use crate::functions::elementary::exponential::exp;
+    use crate::numbers::Rat;
+    use crate::polys::densearith::{dup_mul, dup_pow};
+    use crate::polys::densetools::dup_monic;
+    use crate::polys::domains::{AlgebraicField, Domain};
+    type Element = Vec<Rat>;
+    let x: Basic = variable(f)?;
+    let algebraic: Vec<&(Basic, Basic)> = point
+        .iter()
+        .filter(|(_, v)| crate::special_values::algebraic_value(v))
+        .collect();
+    let [(p, v)] = algebraic.as_slice() else {
+        return Ok(None);
+    };
+    let plain: Vec<(Basic, Basic)> = point.iter().filter(|(s, _)| s != p).cloned().collect();
+    let Some((coefficients, inhomogeneity)) =
+        crate::solvers::dsolve::linear_coefficients(&replaced(equation, &plain)?, f)?
+    else {
+        return Ok(None);
+    };
+    if inhomogeneity != Basic::zero() || coefficients.iter().any(|c| symbols_of(c).iter().any(|s| s != p)) {
+        return Ok(None);
+    }
+    let Some(minimal) = crate::special_values::minimal_coefficients(v)? else {
+        return Ok(None);
+    };
+    let Some(degree) = minimal.iter().map(|(k, _)| *k).max() else {
+        return Ok(None);
+    };
+    let mut dense: Vec<Rat> = Vec::new();
+    for k in (0..=degree).rev() {
+        match minimal.iter().find(|(d, _)| *d == k) {
+            None => dense.push(Rat::ZERO),
+            Some((_, c)) => match c.as_rational() {
+                Some(q) => dense.push(q.clone()),
+                None => return Ok(None),
+            },
+        }
+    }
+    let monic: Vec<Rat> = dup_monic(&dense, &crate::polys::domains::QQ)?;
+    let factored = || -> PolyResult<Option<(AlgebraicField, Vec<(Vec<Element>, usize)>)>> {
+        let k: AlgebraicField = AlgebraicField::new(monic, p.clone())?;
+        let mut polynomial: Vec<Element> = Vec::new();
+        for c in coefficients.iter().rev() {
+            polynomial.push(k.from_expr(&crate::core::function::expand_default(c)?)?);
+        }
+        let (_, factors) = k.factor_dense(&polynomial)?;
+        // (the factorisation checked exactly: the product of the factors is the monic polynomial)
+        let mut product: Vec<Element> = vec![k.one()];
+        for (g, n) in &factors {
+            product = dup_mul(&product, &dup_pow(g, *n, &k), &k);
+        }
+        if product != dup_monic(&polynomial, &k)? {
+            return Ok(None);
+        }
+        Ok(Some((k, factors)))
+    };
+    let (k, factors) = match factored() {
+        Ok(Some(found)) => found,
+        Ok(None) => return Ok(None),
+        Err(error) if algebra_failure(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let at: Point = vec![(p.clone(), v.clone())];
+    let element = |e: &Element| -> R { crate::special_values::replaced(&k.to_expr(e)?, &at) };
+    let mut basis: Vec<Basic> = Vec::new();
+    for (g, n) in &factors {
+        let functions: Vec<Basic> = if g.len() == 2 {
+            vec![exp(&mul(&[neg(&element(&g[1])?)?, x.clone()])?)?]
+        } else if g.len() == 3 {
+            let half: Basic = mul(&[rat(-1, 2), element(&g[1])?])?;
+            let d: Basic = element(&k.sub(&k.mul(&g[1], &g[1]), &k.mul(&k.from_int(4), &g[2])))?;
+            let Some((re, im)) =
+                crate::numeric::reliable_value(&d, CHECK_DIGITS, &[]).map(|z| crate::core::evalf::parts(&z))
+            else {
+                return Ok(None);
+            };
+            let zero = crate::core::evalf::Real::ZERO;
+            if im != zero || re == zero {
+                return Ok(None);
+            }
+            let root = |e: &Basic| -> R { mul(&[Basic::half(), pow(e, &Basic::half())?]) };
+            if re < zero {
+                use crate::functions::elementary::trigonometric::{cos, sin};
+                let w: Basic = root(&neg(&d)?)?;
+                let (envelope, phase): (Basic, Basic) = (exp(&mul(&[half, x.clone()])?)?, mul(&[w, x.clone()])?);
+                vec![mul(&[envelope.clone(), cos(&phase)?])?, mul(&[envelope, sin(&phase)?])?]
+            } else {
+                let w: Basic = root(&d)?;
+                vec![
+                    exp(&mul(&[sub(&half, &w)?, x.clone()])?)?,
+                    exp(&mul(&[add(&[half, w])?, x.clone()])?)?,
+                ]
+            }
+        } else {
+            return Ok(None);
+        };
+        for j in 0..*n {
+            for u in &functions {
+                basis.push(mul(&[pow(&x, &int(j as i64))?, u.clone()])?);
+            }
+        }
+    }
+    if basis.len() != coefficients.len() - 1 {
+        return Ok(None);
+    }
+    Ok(Some(basis))
+}
+
 /// `general`, the general solution of `equation = 0` for `f`, with a case
 /// for each isolated value of the parameters at which it is undefined or
 /// not general; when `solve_at` finds no single solution at a point,
@@ -821,14 +992,30 @@ pub fn general_solution_cases(
     let equation_symbols: BTreeSet<Basic> = symbols_of(equation);
     let constants: Vec<Basic> = sorted(symbols_of(general).difference(&equation_symbols).cloned().collect());
     let order: usize = ode_order(equation, f);
+    let characteristic: Option<Basic> =
+        characteristic_discriminant(equation, f)?.filter(|c| symbols_of(c).iter().any(|s| parameters.contains(s)));
     let defined = |point: &Point| -> bool {
-        match replaced(equation, point) {
+        match crate::special_values::replaced(equation, point) {
             Ok(at) => defined_equation(&at, &x) && ode_order(&at, f) == order,
             Err(_) => false,
         }
     };
     let compute = |point: &Point, _assumptions: &[Basic]| -> PolyResult<Option<Basic>> {
-        let at: Basic = replaced(equation, point)?;
+        let at: Basic = crate::special_values::replaced(equation, point)?;
+        if characteristic.is_some() && point.iter().any(|(_, v)| crate::special_values::algebraic_value(v)) {
+            // (the roots at a point written with a CRootOf, over its number field: the solvers would get the
+            // CRootOf in the coefficients; the system is exact, and the numerical check of its residual took
+            // longer than the budget)
+            let Some(basis) = constant_coefficient_basis_at(equation, f, point)?.filter(|b| b.len() == constants.len())
+            else {
+                return Ok(None);
+            };
+            let mut terms: Vec<Basic> = Vec::new();
+            for (c, g) in constants.iter().zip(&basis) {
+                terms.push(mul(&[c.clone(), g.clone()])?);
+            }
+            return add(&terms).map(Some);
+        }
         let mut value: Option<Basic> = solve_at(&at)?;
         if let (None, Some(branches_at)) = (&value, branches_at) {
             value = nearest_branch(general, point, &branches_at(&at)?, &x)?;
@@ -854,10 +1041,13 @@ pub fn general_solution_cases(
         if present != constants.len() || constants.is_empty() {
             return Ok(Vec::new());
         }
+        if let Some(characteristic) = &characteristic {
+            return Ok(vec![characteristic.clone()]);
+        }
         let (numerator, _) = crate::simplify::radsimp::fraction(&cancel(&solution_jacobian(branch, &constants, &x)?)?)?;
         Ok(vec![numerator])
     };
-    crate::special_values::with_special_values(
+    crate::special_values::with_special_values_and_algebraic_points(
         general,
         &parameters,
         &[],
@@ -869,6 +1059,8 @@ pub fn general_solution_cases(
         Some(&degenerate),
         false,
         &[],
+        crate::special_values::MAX_POINTS,
+        characteristic.is_some(),
     )
 }
 

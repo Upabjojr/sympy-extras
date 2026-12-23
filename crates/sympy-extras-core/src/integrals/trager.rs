@@ -21,9 +21,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::core::assumptions::Predicate;
-use crate::core::basic::{Basic, Head};
+use crate::core::basic::{Basic, Function, Head};
 use crate::core::symbol::{Dummy, Symbol};
 use crate::error::{PolyError, PolyResult};
+use crate::integrals::expression::ex;
 use crate::numbers::{Int, Rat};
 use crate::polys::densebasic::dup_strip;
 use crate::polys::domains::{AlgebraicField, Domain, PolynomialRing};
@@ -1159,7 +1160,7 @@ pub(crate) fn denested(value: &Basic) -> R {
 
 /// The algebraic numbers among the values: `I`, the radicals of numbers,
 /// the numbers which are not rational (`_algebraic_atoms`), sorted.
-fn algebraic_atoms(values: &[Basic]) -> Vec<Basic> {
+pub(crate) fn algebraic_atoms(values: &[Basic]) -> Vec<Basic> {
     let mut numbers: Vec<Basic> = Vec::new();
     let i: Basic = Basic::imaginary_unit();
     for value in values {
@@ -1522,19 +1523,169 @@ impl Pair {
     }
 }
 
+/// `coefficient*log((u + v*w)/denominator)`, a logarithm of the logarithmic
+/// part: `(u + v*w)*(u - v*w)` is a constant times `denominator**2`
+/// (`_LogarithmTerm`).
+#[derive(Debug, Clone)]
+pub struct LogarithmTerm {
+    pub coefficient: Basic,
+    pub u: Basic,
+    pub v: Basic,
+    pub w: Basic,
+    pub denominator: Basic,
+}
+
+impl LogarithmTerm {
+    pub fn expr(&self) -> R {
+        let argument: Basic = ((ex(&self.u) + ex(&self.v) * &self.w) / &self.denominator).get()?;
+        mul(&[self.coefficient.clone(), log(&argument)?])
+    }
+
+    /// The term with the coefficient, the sign of `v` and the denominator
+    /// given.
+    fn with(&self, coefficient: &Basic, v: Basic, denominator: Basic) -> LogarithmTerm {
+        LogarithmTerm {
+            coefficient: coefficient.clone(),
+            u: self.u.clone(),
+            v,
+            w: self.w.clone(),
+            denominator,
+        }
+    }
+}
+
+fn is_log(e: &Basic) -> bool {
+    e.is_function(Function::Log)
+}
+
+fn log(e: &Basic) -> R {
+    crate::functions::elementary::exponential::log(e)
+}
+
+/// `(c, a)` with `term == c*log(a)` and `c` free of `x` (`_logarithm_of`).
+fn logarithm_of(term: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    if is_log(term) {
+        return Ok(Some((Basic::one(), term.args()[0].clone())));
+    }
+    if !term.is_mul() || term.args().iter().filter(|f| is_log(f)).count() != 1 {
+        return Ok(None);
+    }
+    let mut argument: Option<Basic> = None;
+    let mut others: Vec<Basic> = Vec::new();
+    for factor in term.args() {
+        if is_log(factor) {
+            argument = Some(factor.args()[0].clone());
+        } else {
+            others.push(factor.clone());
+        }
+    }
+    let coefficient: Basic = mul(&others)?;
+    if coefficient.has(x) {
+        return Ok(None);
+    }
+    Ok(argument.map(|a| (coefficient, a)))
+}
+
+/// `p/q` when `q` divides the polynomial `p` in `x`
+/// (`_polynomial_quotient`).
+fn polynomial_quotient(p: &Basic, q: &Basic, x: &Basic) -> PolyResult<Option<Basic>> {
+    let quotient: Basic = cancel(&div(p, q)?)?;
+    let (numerator, denominator) = fraction(&quotient)?;
+    if denominator.has(x) || !is_polynomial(&numerator, std::slice::from_ref(x)) {
+        return Ok(None);
+    }
+    Ok(Some(quotient))
+}
+
+/// `term` and the logarithm `candidate` of the rational part joined into
+/// logarithms without the denominator of `term`, or `None` (`_joined`).
+///
+/// `c*log(N/d)` changes its imaginary part by `c*I*pi` where `d` changes
+/// sign and `N = u + v*w` does not, and `c*log(d*r)` of the rational part
+/// where `d*r` does: the two jumps need not cancel although the integrand is
+/// continuous there. `c*log(N/d) + c*log(d*r)` is `c*log(N) + c*log(r)` and
+/// `c*log(N/d) - c*log(d*r)` is `-c*log(N') - c*log(r)` up to constants, with
+/// `N' = u - v*w` and `N*N'/d**2` constant; `c*log(N/d) + c*log(p)` with `p`
+/// dividing `d` is `c*log(N/(d/p))`.
+fn joined(term: &LogarithmTerm, candidate: &Basic, x: &Basic) -> PolyResult<Option<(LogarithmTerm, Basic)>> {
+    let Some((c, argument)) = logarithm_of(candidate, x)? else {
+        return Ok(None);
+    };
+    if !argument.has(x) || !is_polynomial(&argument, std::slice::from_ref(x)) {
+        return Ok(None);
+    }
+    let left = |rest: &Basic| -> R {
+        if rest.has(x) {
+            mul(&[c.clone(), log(rest)?])
+        } else {
+            Ok(Basic::zero())
+        }
+    };
+    let ratio: Basic = cancel(&div(&c, &term.coefficient)?)?;
+    if ratio == Basic::one() {
+        if let Some(rest) = polynomial_quotient(&argument, &term.denominator, x)? {
+            return Ok(Some((term.with(&c, term.v.clone(), Basic::one()), left(&rest)?)));
+        }
+        if let Some(remaining) = polynomial_quotient(&term.denominator, &argument, x)? {
+            return Ok(Some((term.with(&c, term.v.clone(), remaining), Basic::zero())));
+        }
+        return Ok(None);
+    }
+    if ratio == int(-1) {
+        let Some(rest) = polynomial_quotient(&argument, &term.denominator, x)? else {
+            return Ok(None);
+        };
+        let difference: Basic = expand(&(ex(&term.u).pow(2) - ex(&term.v).pow(2) * ex(&term.w).pow(2)).get()?)?;
+        let norm: Basic = cancel(&(ex(difference) / ex(&term.denominator).pow(2)).get()?)?;
+        if norm.has(x) || norm == Basic::zero() {
+            return Ok(None);
+        }
+        return Ok(Some((term.with(&c, neg(&term.v)?, Basic::one()), left(&rest)?)));
+    }
+    Ok(None)
+}
+
+/// The integral `rational` of the rational part and the logarithms `logs`
+/// of the algebraic part, a logarithm with a denominator joined with the
+/// logarithm of the rational part which compensates it ([`joined`]), so that
+/// the sum jumps only where the integrand does; the logarithms of the
+/// rational part left over are in the expression (`_joined_logarithms`).
+fn joined_logarithms(rational: &Basic, logs: &[LogarithmTerm], x: &Basic) -> PolyResult<(Basic, Vec<LogarithmTerm>)> {
+    let mut terms: Vec<Basic> = crate::core::expr::terms_of(rational);
+    let mut found_terms: Vec<LogarithmTerm> = Vec::new();
+    let mut changed: bool = false;
+    for term in logs {
+        let mut found: Option<LogarithmTerm> = None;
+        if term.denominator.has(x) {
+            for candidate in terms.iter_mut() {
+                if let Some((logarithm, rest)) = joined(term, candidate, x)? {
+                    *candidate = rest;
+                    changed = true;
+                    found = Some(logarithm);
+                    break;
+                }
+            }
+        }
+        found_terms.push(found.unwrap_or_else(|| term.clone()));
+    }
+    let rational: Basic = if changed { add(&terms)? } else { rational.clone() };
+    Ok((rational, found_terms))
+}
+
 /// What the integration of `A + B sqrt(P)` found (`_Result`): the
 /// rational part, the terms `S w/T` of the Hermite reduction, the
 /// logarithms, the remainder not integrated, and whether it is proved not
 /// elementary (`None` when undecided).
 #[derive(Debug, Clone)]
 pub struct IntegrationResult {
+    pub x: Basic,
     pub p: Basic,
     pub d: Basic,
     pub q: Basic,
     pub rational_part: Basic,
     pub rational_logs: Basic,
     pub terms: Vec<(Basic, Basic)>,
-    pub logs: Vec<Basic>,
+    pub logs: Vec<LogarithmTerm>,
     pub remainder: Pair,
     pub nonelementary: Option<bool>,
     pub generators: Vec<Basic>,
@@ -1546,8 +1697,13 @@ impl IntegrationResult {
     }
 
     pub fn exact_part(&self) -> R {
+        self.exact_with(&self.rational_part)
+    }
+
+    /// `rational + sum(S*w/T)`.
+    fn exact_with(&self, rational: &Basic) -> R {
         let w: Basic = self.w()?;
-        let mut parts: Vec<Basic> = vec![self.rational_part.clone()];
+        let mut parts: Vec<Basic> = vec![rational.clone()];
         for (s, t) in &self.terms {
             parts.push(div(&mul(&[s.clone(), w.clone()])?, t)?);
         }
@@ -1555,8 +1711,11 @@ impl IntegrationResult {
     }
 
     pub fn elementary(&self) -> R {
-        let mut parts: Vec<Basic> = vec![self.exact_part()?, self.rational_logs.clone()];
-        parts.extend(self.logs.iter().cloned());
+        let (rational, logs) = joined_logarithms(&self.rational_part, &self.logs, &self.x)?;
+        let mut parts: Vec<Basic> = vec![self.exact_with(&rational)?, self.rational_logs.clone()];
+        for term in &logs {
+            parts.push(term.expr()?);
+        }
         add(&parts)
     }
 
@@ -1646,6 +1805,7 @@ fn integrate_over<D: Domain>(
         };
         let remainder: Pair = Pair::new(a0, Basic::zero(), &radical.q_expr, x);
         return Ok(IntegrationResult {
+            x: x.clone(),
             p: radical.p_expr.clone(),
             d: radical.d_expr.clone(),
             q: radical.q_expr.clone(),
@@ -1676,11 +1836,12 @@ fn integrate_over<D: Domain>(
     );
     let half: isize = q.degree() / 2;
     let done = |terms: Vec<(Basic, Basic)>,
-                logs: Vec<Basic>,
+                logs: Vec<LogarithmTerm>,
                 remainder: Pair,
                 verdict: Option<bool>,
                 generators: Vec<Basic>| {
         IntegrationResult {
+            x: x.clone(),
             p: radical.p_expr.clone(),
             d: radical.d_expr.clone(),
             q: q_expr.clone(),
@@ -1706,7 +1867,7 @@ fn integrate_over<D: Domain>(
 
 /// The logarithms, the remainder, the verdict and the generators of the
 /// residues when undecided (`_Logs`).
-pub type Logs = (Vec<Basic>, Pair, Option<bool>, Vec<Basic>);
+pub type Logs = (Vec<LogarithmTerm>, Pair, Option<bool>, Vec<Basic>);
 
 /// The logarithmic part (`_logarithmic_part`): the residues and the field
 /// they generate, then [`logarithms_in`].
@@ -1834,7 +1995,7 @@ fn logarithms_in<U: Domain, D: Domain>(
         return Ok((Vec::new(), remainder, None, Vec::new()));
     };
     let genus_one: bool = matches!(q.degree(), 3 | 4);
-    let mut logs: Vec<Basic> = Vec::new();
+    let mut logs: Vec<LogarithmTerm> = Vec::new();
     let mut undecided_: bool = false;
     let q_expr: Basic = f.poly_expr(q0)?;
     for cls in &found_classes {
@@ -1872,13 +2033,13 @@ fn logarithms_in<U: Domain, D: Domain>(
         }
         let (u_expr, v_expr, d_expr) = (l.poly_expr(&u)?, l.poly_expr(&v)?, l.poly_expr(&denominator)?);
         let scale: Basic = div(&rho, &int(n))?;
-        logs.push(mul(&[
-            scale.clone(),
-            crate::functions::elementary::exponential::log(&div(
-                &add(&[u_expr.clone(), mul(&[v_expr.clone(), w.clone()])?])?,
-                &d_expr,
-            )?)?,
-        ])?);
+        logs.push(LogarithmTerm {
+            coefficient: scale.clone(),
+            u: u_expr.clone(),
+            v: v_expr.clone(),
+            w: w.clone(),
+            denominator: d_expr.clone(),
+        });
         let pair: Pair = Pair::new(div(&u_expr, &d_expr)?, div(&v_expr, &d_expr)?, &q_expr, x);
         remainder = remainder.sub(&pair.logarithmic_derivative()?.scaled(&scale)?)?;
     }
@@ -2320,12 +2481,19 @@ fn index_n(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
     let Some((p_, n, components)) = root_components(f, x)? else {
         return Ok(None);
     };
-    let mut big_f: Basic = if components[0] != Basic::zero() {
+    if let Some(linear) = linear_radicand(&components, &p_, n, x)? {
+        if verified(&linear, f, x, &p_)? {
+            return Ok(Some((linear, Basic::zero())));
+        }
+    }
+    let rational: Basic = if components[0] != Basic::zero() {
         ratint_expr(&components[0], x)?
     } else {
         Basic::zero()
     };
+    let mut big_f: Basic = Basic::zero();
     let mut h: Basic = Basic::zero();
+    let mut square_root_logs: Vec<LogarithmTerm> = Vec::new();
     for k in 1..n {
         let a: &Basic = &components[k as usize];
         if *a == Basic::zero() {
@@ -2336,15 +2504,59 @@ fn index_n(f: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
         match rational_risch_de(&coefficient, &cancel(a)?, x)? {
             None => match component_with_logarithms(a, &p_, n, k, x)? {
                 None => h = add(&[h, mul(&[a.clone(), root_k])?])?,
-                Some(found) => big_f = add(&[big_f, found])?,
+                Some((found, logs)) => {
+                    big_f = add(&[big_f, found])?;
+                    square_root_logs.extend(logs);
+                }
             },
             Some(y) => big_f = add(&[big_f, mul(&[cancel(&y)?, root_k])?])?,
         }
     }
+    // the logarithms of a square root component joined with those of the
+    // rational component which compensate their jumps (see `joined`)
+    let (rational, joined_terms) = joined_logarithms(&rational, &square_root_logs, x)?;
+    let others: Vec<Basic> = big_f.atoms(Some(&is_log));
+    let mut parts: Vec<Basic> = vec![rational, big_f];
+    for term in &joined_terms {
+        parts.push(square_logarithm(term, &p_, n, x, &others)?);
+    }
+    let big_f: Basic = add(&parts)?;
     if !verified(&big_f, &sub(f, &h)?, x, &p_)? {
         return Ok(None);
     }
     Ok(Some((big_f, h)))
+}
+
+/// The antiderivative of `sum(components[k]*P**(k/n))` for a radicand `P =
+/// a*x + b` of degree one, by the rational substitution `x = (t**n - b)/a`,
+/// `t = P**(1/n)`: one rational integral, whose logarithms are those of its
+/// own poles; `None` when `P` is not linear or the rational integral is not
+/// found. The components integrated one by one have poles which cancel in
+/// their sum, and their logarithms jump there (`_linear_radicand`).
+fn linear_radicand(components: &[Basic], p: &Basic, n: i64, x: &Basic) -> PolyResult<Option<Basic>> {
+    let coefficients: Vec<(i64, Basic)> = powers_of(p, x)?;
+    if power_degree(&coefficients) != 1 || coefficients.iter().any(|(_, c)| !c.free_symbols().is_empty()) {
+        return Ok(None);
+    }
+    let (a, b) = (power_get(&coefficients, 1), power_get(&coefficients, 0));
+    let t: Basic = fresh("t", false, false);
+    let in_t: Vec<(Basic, Basic)> = vec![(x.clone(), ((ex(&t).pow(n) - b) / &a).get()?)];
+    let mut terms: Vec<Basic> = Vec::new();
+    for (k, component) in components.iter().enumerate() {
+        if *component != Basic::zero() {
+            terms.push(mul(&[replaced(component, &in_t)?, pw(&t, &int(k as i64))?])?);
+        }
+    }
+    let rational: Basic = cancel(&(ex(add(&terms)?) * n * ex(&t).pow(n - 1) / a).get()?)?;
+    if !is_rational_function(&rational, std::slice::from_ref(&t)) {
+        return Ok(None);
+    }
+    let found = crate::timeout::attempt_within(Some(FIELD_SECONDS * 5.0), || ratint_expr(&rational, &t))?;
+    let Some(found) = found.filter(|found| !found.has(&Basic::imaginary_unit())) else {
+        return Ok(None);
+    };
+    let root: Basic = pw(p, &Basic::from_rational(crate::numbers::rat(1, n)))?;
+    Ok(Some(replaced(&found, &[(t, root)])?))
 }
 
 pub const INDEX_N_FIELD_DEGREE: usize = 12;
@@ -2353,9 +2565,139 @@ const FIELD_SECONDS: f64 = 2.0;
 type QPoly = DensePoly<Rationals>;
 type KPoly = DensePoly<AlgebraicField>;
 
-/// The component `A y**k` with its logarithms, verified
-/// (`_component_with_logarithms`).
-fn component_with_logarithms(a: &Basic, base: &Basic, n: i64, k: i64, x: &Basic) -> PolyResult<Option<Basic>> {
+/// The rational square root of the rational `r`, or `None`
+/// (`_rational_square_root`).
+fn rational_square_root(r: &Basic) -> Option<Basic> {
+    let q: &Rat = r.as_rational()?;
+    if *q < Rat::ZERO {
+        return None;
+    }
+    let root = |v: Int| -> Option<Int> {
+        let found: Int = crate::numbers::isqrt(&v);
+        (&found * &found == v).then_some(found)
+    };
+    let (p, q) = (root(crate::numbers::numer(q))?, root(crate::numbers::denom(q))?);
+    Some(Basic::from_rational(Rat::from(p) / Rat::from(q)))
+}
+
+/// `(k, s)` with `A == k*s**2`, `k` a rational and `s` a polynomial in `x`
+/// with rational coefficients, or `None` (`_constant_times_square`).
+fn constant_times_square(a: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let (coefficient, factors) = crate::polys::polytools::factor_list(a, std::slice::from_ref(x))?;
+    if coefficient.as_rational().is_none() {
+        return Ok(None);
+    }
+    let mut root: Basic = Basic::one();
+    for (factor, multiplicity) in factors {
+        let m: Option<i64> = multiplicity
+            .as_rational()
+            .filter(|q| q.is_int())
+            .and_then(|q| i64::try_from(crate::numbers::numer(q)).ok());
+        let Some(m) = m.filter(|m| m % 2 == 0) else {
+            return Ok(None);
+        };
+        root = mul(&[root, pw(&factor, &int(m / 2))?])?;
+    }
+    Ok(Some((coefficient, expand(&root)?)))
+}
+
+/// `(s, t)`, polynomials in `x`, with `u + v*w == k*(s + t*w)**2` for a
+/// rational `k` and `w**2 == Q`, or `None`: `u = k*(s**2 + t**2*Q)`, `v =
+/// 2*k*s*t`, so that the norm `u**2 - v**2*Q` is the square of `m = k*(s**2 -
+/// t**2*Q)`, `(u + m)/2 = k*s**2` and `(u - m)/2 = k*t**2*Q`
+/// (`_square_root_of`).
+fn square_root_of(u: &Basic, v: &Basic, q: &Basic, x: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+    let search = || -> PolyResult<Option<(Basic, Basic)>> {
+        let xs: &[Basic] = std::slice::from_ref(x);
+        let zero: Basic = Basic::zero();
+        if *v == zero || ![u, v, q].iter().all(|e| is_polynomial(e, xs)) {
+            return Ok(None);
+        }
+        let norm: Basic = expand(&(ex(u).pow(2) - ex(v).pow(2) * q).get()?)?;
+        let Some((constant, root)) = constant_times_square(&norm, x)? else {
+            return Ok(None);
+        };
+        let Some(scale) = rational_square_root(&constant) else {
+            return Ok(None);
+        };
+        let m: Basic = mul(&[scale, root])?;
+        for sign in [1, -1] {
+            let a: Basic = expand(&((ex(u) + ex(sign) * &m) / 2).get()?)?;
+            let b: Basic = cancel(&((ex(u) - ex(sign) * &m) / (ex(2) * q)).get()?)?;
+            if a == zero || b == zero || !is_polynomial(&b, xs) {
+                continue;
+            }
+            let (Some((k, s)), Some((second, factor))) = (constant_times_square(&a, x)?, constant_times_square(&b, x)?)
+            else {
+                continue;
+            };
+            let Some(ratio) = rational_square_root(&cancel(&div(&second, &k)?)?) else {
+                continue;
+            };
+            let t: Basic = mul(&[ratio, factor])?;
+            if expand(&(ex(&k) * (ex(&s).pow(2) + ex(&t).pow(2) * q) - u).get()?)? != zero {
+                continue;
+            }
+            if expand(&(ex(2) * &k * &s * &t - v).get()?)? == zero {
+                return Ok(Some((s, t)));
+            }
+            if expand(&(ex(2) * &k * &s * &t + v).get()?)? == zero {
+                return Ok(Some((s, neg(&t)?)));
+            }
+        }
+        Ok(None)
+    };
+    Ok(caught(search())?.flatten())
+}
+
+/// The logarithm `term` of the square root component of the root `y =
+/// P**(1/n)` (`n` even, `w = sqrt(P) = y**(n/2)`): when `u + v*w` is a
+/// constant times the square of `s + t*w`, twice the logarithm of `s +
+/// t*y**(n/2)` split into the logarithms of its factors over the curve
+/// ([`log_of_factors`]), those of the other components, so that the jumps
+/// cancel term by term. The split is kept only when each of its logarithms
+/// is one of `others`, those of the other components: a factor of its own
+/// would bring jumps of its own (`_square_logarithm`).
+fn square_logarithm(term: &LogarithmTerm, p: &Basic, n: i64, x: &Basic, others: &[Basic]) -> R {
+    let p: Basic = expand(p)?;
+    if n % 2 != 0
+        || !is_pow(&term.w)
+        || expand(&term.w.args()[0])? != p
+        || term.w.args()[1] != Basic::half()
+        || term.denominator.has(x)
+    {
+        return term.expr();
+    }
+    let Some((s, t)) = square_root_of(&term.u, &term.v, &p, x)? else {
+        return term.expr();
+    };
+    let big_x: Basic = fresh("x", true, false);
+    let big_y: Basic = fresh("y", true, false);
+    let to_x: Vec<(Basic, Basic)> = vec![(x.clone(), big_x.clone())];
+    let p_x: Basic = replaced(&p, &to_x)?;
+    let m: Basic = expand(&(ex(replaced(&s, &to_x)?) + ex(replaced(&t, &to_x)?) * ex(&big_y).pow(n / 2)).get()?)?;
+    let root: Basic = pw(&p, &Basic::from_rational(crate::numbers::rat(1, n)))?;
+    let logs: Basic = replaced(
+        &log_of_factors(&m, &big_x, &big_y, n as usize, &p_x)?,
+        &[(big_x.clone(), x.clone()), (big_y.clone(), root)],
+    )?;
+    if !logs.atoms(Some(&is_log)).iter().all(|node| others.contains(node)) {
+        return term.expr();
+    }
+    mul(&[int(2), term.coefficient.clone(), logs])
+}
+
+/// The component `A y**k` with its logarithms, verified: one of the index
+/// `n/gcd(k, n)`; the logarithms of a component on the curve `w**2 == P` are
+/// returned apart, to be joined with those of the rational component
+/// ([`joined_logarithms`]) (`_component_with_logarithms`).
+fn component_with_logarithms(
+    a: &Basic,
+    base: &Basic,
+    n: i64,
+    k: i64,
+    x: &Basic,
+) -> PolyResult<Option<(Basic, Vec<LogarithmTerm>)>> {
     let g: i64 = gcd_i64(k, n);
     let (n, k) = if g > 1 { (n / g, k / g) } else { (n, k) };
     if n == 2 {
@@ -2365,7 +2707,8 @@ fn component_with_logarithms(a: &Basic, base: &Basic, n: i64, k: i64, x: &Basic)
         if !result.remainder.is_zero() {
             return Ok(None);
         }
-        return Ok(Some(result.elementary()?));
+        let exact: Basic = add(&[result.exact_part()?, result.rational_logs.clone()])?;
+        return Ok(Some((exact, result.logs)));
     }
     if symbols(base).iter().chain(symbols(a).iter()).any(|s| s != x) {
         return Ok(None);
@@ -2397,7 +2740,7 @@ fn component_with_logarithms(a: &Basic, base: &Basic, n: i64, k: i64, x: &Basic)
     if !verified(&found, &mul(&[a.clone(), yk])?, x, base)? {
         return Ok(None);
     }
-    Ok(Some(found))
+    Ok(Some((found, Vec::new())))
 }
 
 fn qq(q: Rat) -> Rat {
@@ -3449,7 +3792,6 @@ fn norm(u: &[KPoly], p: &KPoly, n: usize) -> PolyResult<KPoly> {
 /// (`_real_logarithms`).
 fn real_logarithms(logs: &[LogTermN], l: &Field<AlgebraicField>, p: &QPoly, n: usize, x: &Basic) -> R {
     use crate::functions::elementary::complexes::as_real_imag;
-    use crate::functions::elementary::exponential::log;
     let big_x: Basic = fresh("x", true, false);
     let big_y: Basic = fresh("y", true, false);
     let p_expr: Basic = rationals().poly_expr(p)?;
@@ -3518,11 +3860,7 @@ fn real_logarithms(logs: &[LogTermN], l: &Field<AlgebraicField>, p: &QPoly, n: u
         if b_i != Basic::zero() {
             for (numerator, denominator_, sign) in [(&u_i, &u_r, -term.power), (&d_i, &d_r, 1)] {
                 if *numerator != Basic::zero() && *denominator_ != Basic::zero() {
-                    let factor = |e: &Basic| crate::polys::polytools::factor(e, &[], false, true);
-                    let at: Basic = crate::functions::apply_function(
-                        crate::core::basic::Function::Atan,
-                        &[div(&factor(numerator)?, &factor(denominator_)?)?],
-                    )?;
+                    let at: Basic = continuous_arctangent(numerator, denominator_, &big_x, &big_y, n, &p_x)?;
                     contribution.push(mul(&[int(sign), b_i.clone(), at])?);
                 }
             }
@@ -3538,10 +3876,69 @@ fn real_logarithms(logs: &[LogTermN], l: &Field<AlgebraicField>, p: &QPoly, n: u
     replaced(&add(&total)?, &back)
 }
 
+/// `atan(numerator/denominator)`, an argument of `denominator + I*numerator`
+/// up to a piecewise constant, in `X` and `Y = P_X**(1/n)`: or
+/// `-atan(denominator/numerator)`, which differs from it by a constant where
+/// neither vanishes, when `denominator` vanishes where `P_X > 0` and
+/// `numerator` does not, so that the arctangent does not jump inside the real
+/// domain (`_continuous_arctangent`).
+fn continuous_arctangent(
+    numerator: &Basic,
+    denominator: &Basic,
+    big_x: &Basic,
+    big_y: &Basic,
+    n: usize,
+    p_x: &Basic,
+) -> R {
+    let factor = |e: &Basic| crate::polys::polytools::factor(e, &[], false, true);
+    let atan = |a: &Basic, b: &Basic| -> R {
+        crate::functions::apply_function(Function::Atan, &[div(&factor(a)?, &factor(b)?)?])
+    };
+    let first: Basic = atan(numerator, denominator)?;
+    if vanishes_inside(denominator, big_x, big_y, n, p_x)? != Some(true)
+        || vanishes_inside(numerator, big_x, big_y, n, p_x)? != Some(false)
+    {
+        return Ok(first);
+    }
+    neg(&atan(denominator, numerator)?)
+}
+
+/// Whether `e`, in `X` and `Y = P_X**(1/n)`, vanishes at a real `X` where
+/// `P_X > 0`; `None` when the solver does not say within its time
+/// (`_vanishes_inside`).
+fn vanishes_inside(e: &Basic, big_x: &Basic, big_y: &Basic, n: usize, p_x: &Basic) -> PolyResult<Option<bool>> {
+    let root: Basic = pw(p_x, &Basic::from_rational(crate::numbers::rat(1, n as i64)))?;
+    let on_curve: Basic = replaced(e, &[(big_y.clone(), root)])?;
+    let found = crate::timeout::attempt_within(Some(FIELD_SECONDS), || {
+        crate::solvers::solveset::solveset(
+            &crate::core::relational::eq(&on_curve, &Basic::zero())?,
+            big_x,
+            &Basic::atom(Head::Reals),
+        )
+    })?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if crate::sets::sets::is_empty(&found)? == Some(true) {
+        return Ok(Some(false));
+    }
+    if !matches!(found.head(), Head::FiniteSet) {
+        return Ok(None);
+    }
+    for root in found.args() {
+        let value: Basic = replaced(p_x, &[(big_x.clone(), root.clone())])?;
+        match crate::core::expr::is(&value, Predicate::positive) {
+            None => return Ok(None),
+            Some(true) => return Ok(Some(true)),
+            Some(false) => {}
+        }
+    }
+    Ok(Some(false))
+}
+
 /// `log(p)` as the sum of the logarithms of its factors, `p` reduced on
 /// `Y**n = P(X)` (`_log_of_factors`).
 fn log_of_factors(p: &Basic, big_x: &Basic, big_y: &Basic, n: usize, p_x: &Basic) -> R {
-    use crate::functions::elementary::exponential::log;
     let attempt = || -> PolyResult<(Basic, Vec<(Basic, Basic)>)> {
         let mut coefficients: Vec<(i64, Basic)> = powers_of(p, big_y)?;
         coefficients.sort_by_key(|c| std::cmp::Reverse(c.0));

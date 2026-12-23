@@ -86,7 +86,11 @@ def test_systems(rust: Any) -> None:
     cases = [([x + y - 2, x - y], [x, y]), ([x*y - 1, x - y], [x, y]), ([x + y - a], [x, y]), ([x**2 + 1, x - 1], [x]),
              ([-a2**3, -3*a1*a2**2, -3*a0*a2**2 - 3*a1**2*a2, -6*a0*a1*a2 - a1**3, -3*a0**2*a2 - 3*a0*a1**2,
                -3*a0**2*a1 + 2*a2 - 1, -a0**3 + a1], [a0, a1, a2]),
-             ([x*z - y, x - y*z], [x, y, z]), ([x**2 + y**2 - 5, x*y - 2], [x, y]), ([x**2 - a*y, y - 1], [x, y])]
+             ([x*z - y, x - y*z], [x, y, z]), ([x**2 + y**2 - 5, x*y - 2], [x, y]), ([x**2 - a*y, y - 1], [x, y]),
+             # bases in shape position: the shape lemma, a cubic and a linear factor, a denominator
+             ([3*x**2 + 4*x*y - 3*x - 5*y**2 + 2, 4*x**2 - 5*x*y + 4*x + 5*y**2 + 5*y + 2], [x, y]),
+             ([3*x - 2*y + z - 1, x**2 + y*z - 2*y + 3, y**2 - x*z + z - 2], [x, y, z]),
+             ([x - y**2, (y**3 - 2)*(y - 1)], [x, y]), ([(x - y**2)/(x - 1), (y**3 - 2)*(y - 1)], [x, y])]
     for equations, unknowns in cases:
         r = _call('system', Tuple(*equations), Tuple(*unknowns))
         got = 'None' if str(r) == 'NONE' else [[(str(k), str(v)) for k, v in (p.args for p in s.args)] for s in r.args]

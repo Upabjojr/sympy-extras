@@ -4,9 +4,16 @@
 //! Coefficients which are algebraic numbers (`I`, `sqrt(2)`), and the option
 //! `extension` of [`apart_ext`], take the decomposition over the number
 //! field they generate (`numberfieldpolys::ext_apart`).
+//!
+//! With `full` the denominator is not factored: Bronstein's full partial
+//! fraction decomposition ([`full_decomposition`], M. Bronstein, B. Salvy,
+//! ISSAC '93) writes the terms of each square-free factor of the denominator
+//! as sums over its roots (`RootSum`), over `QQ`, the rational functions of
+//! the parameters or a number field.
 
-// PORTED FROM SYMPY: sympy/polys/partfrac.py (apart, apart_undetermined_coeffs)
-// (SymPy 1.14), through sympy_extras; BSD 3-clause license, see
+// PORTED FROM SYMPY: sympy/polys/partfrac.py (apart, apart_undetermined_coeffs,
+// apart_full_decomposition, apart_list_full_decomposition,
+// assemble_partfrac_list) (SymPy 1.14), through sympy_extras; BSD 3-clause license, see
 // sympy_extras/LICENSE-SymPy.
 
 use crate::core::add::add;
@@ -14,6 +21,14 @@ use crate::core::basic::Basic;
 use crate::core::mul::mul;
 use crate::core::power::pow;
 use crate::error::{not_ported, polys_error, value_error, PolyError, PolyResult, PolysErrorKind};
+use crate::numbers::Rat;
+
+use super::densearith::{dup_add, dup_div, dup_mul, dup_pow, dup_quo, dup_rem, dup_sub};
+use super::densebasic::{dup_degree, dup_strip};
+use super::densetools::{dup_diff, dup_monic};
+use super::domains::{Domain, QQ};
+use super::euclidtools::{dup_gcd, dup_invert};
+use super::sqfreetools::dup_sqf_list;
 
 use super::polytools::{cancel, common_gens, extension_option, factor, Extension, Poly};
 
@@ -119,6 +134,281 @@ fn undetermined_coefficients(p: &Poly, q: &Poly) -> PolyResult<Basic> {
     Ok(result)
 }
 
+/// The coefficients of a univariate polynomial over `QQ`, highest degree
+/// first; `None` for others (`_dense_qq`).
+fn dense_qq(p: &Poly) -> PolyResult<Option<Vec<Rat>>> {
+    let mut found: Vec<Rat> = Vec::new();
+    for c in p.all_coeffs()? {
+        match c.as_rational() {
+            Some(q) => found.push(q.clone()),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(dup_strip(&found, &QQ)))
+}
+
+/// The expression of an element of the field of the coefficients.
+pub type ToExpr<'a, E> = &'a dyn Fn(&E) -> PolyResult<Basic>;
+/// The expression of the term of a coefficient, a root and a multiplicity.
+pub type Summand<'a> = &'a dyn Fn(&Basic, &Basic, usize) -> PolyResult<Basic>;
+
+/// The polynomial with the coefficients `f` at `x` (`_expr_of`).
+pub(crate) fn expr_of<K: Domain>(f: &[K::Elem], x: &Basic, k: &K, to_expr: ToExpr<K::Elem>) -> PolyResult<Basic> {
+    let mut terms: Vec<Basic> = Vec::new();
+    for (i, c) in f.iter().enumerate() {
+        if !k.is_zero(c) {
+            let power: Basic = pow(x, &Basic::int((f.len() - 1 - i) as i64))?;
+            terms.push(mul(&[to_expr(c)?, power])?);
+        }
+    }
+    add(&terms)
+}
+
+/// The `n`-th Taylor coefficient `f**(n)(x)/n!` modulo `d` (`_taylor`).
+fn taylor<K: Domain>(f: &[K::Elem], n: usize, d: &[K::Elem], k: &K) -> PolyResult<Vec<K::Elem>> {
+    let mut derivative: Vec<K::Elem> = dup_diff(f, n, k);
+    for i in 2..=n {
+        let scale: K::Elem = k.from_int(i as i64);
+        derivative = derivative.iter().map(|c| k.quo(c, &scale)).collect::<PolyResult<_>>()?;
+    }
+    dup_rem(&derivative, d, k)
+}
+
+/// Bronstein's full partial fraction decomposition of `P/Q` (`deg P < deg
+/// Q`, over the field `K`, whose elements `to_expr` writes as expressions);
+/// with `summand`, the sum over the roots `a` of `summand(c, a, k)` for each
+/// term `c/(x - a)**k` instead of the terms: for each square-free factor
+/// `d**n` of `Q` and `j = 0, ..., n - 1` the sum over the roots `a` of `d` of
+/// `c_j(a)/(x - a)**(n - j)`, `c_j` the `j`-th Taylor coefficient of
+/// `P/(R*u**n)` at `a` (`Q = R*d**n`, `u = d/(x - a)`, whose Taylor
+/// coefficients are those of `d` shifted by one), computed in `K[x]/(d)`:
+/// `d` is square-free and coprime to `R`, so that `R*u**n` is invertible at
+/// every root. The terms whose coefficient vanishes at a root drop out
+/// (`full_decomposition`).
+pub fn full_decomposition<K: Domain>(
+    p: &[K::Elem],
+    q: &[K::Elem],
+    x: &Basic,
+    k: &K,
+    to_expr: ToExpr<K::Elem>,
+    summand: Option<Summand>,
+) -> PolyResult<Basic> {
+    // PORTED FROM SYMPY: sympy/polys/partfrac.py:apart_list_full_decomposition, assemble_partfrac_list
+    let (_, factors) = dup_sqf_list(&dup_monic(q, k)?, k);
+    let mut result: Basic = Basic::zero();
+    for (d, n) in &factors {
+        let n: usize = *n;
+        if dup_degree(d) < 1 {
+            continue;
+        }
+        crate::timeout::check()?;
+        let rest: Vec<K::Elem> = dup_quo(q, &dup_pow(d, n, k), k)?;
+        // the series of u = d/(x - a) and of the denominator R*u**n at a, to order n, modulo d
+        let u: Vec<Vec<K::Elem>> = (0..n).map(|i| taylor(d, i + 1, d, k)).collect::<PolyResult<_>>()?;
+        let mut power: Vec<Vec<K::Elem>> = vec![Vec::new(); n];
+        power[0] = vec![k.one()];
+        for _ in 0..n {
+            power = series_product(&power, &u, d, k)?;
+        }
+        let rest_series: Vec<Vec<K::Elem>> = (0..n).map(|i| taylor(&rest, i, d, k)).collect::<PolyResult<_>>()?;
+        let s: Vec<Vec<K::Elem>> = series_product(&rest_series, &power, d, k)?;
+        let inverse: Vec<K::Elem> = dup_invert(&s[0], d, k)?;
+        let mut coefficients: Vec<Vec<K::Elem>> = Vec::new();
+        for j in 0..n {
+            let mut c: Vec<K::Elem> = taylor(p, j, d, k)?;
+            for i in 1..=j {
+                c = dup_sub(&c, &dup_mul(&s[i], &coefficients[j - i], k), k);
+            }
+            coefficients.push(dup_rem(&dup_mul(&c, &inverse, k), d, k)?);
+        }
+        for (j, c) in coefficients.iter().enumerate() {
+            if c.is_empty() {
+                continue;
+            }
+            let roots: Vec<K::Elem> = dup_monic(&dup_quo(d, &dup_gcd(c, d, k), k)?, k)?;
+            if dup_degree(&roots) < 1 {
+                continue;
+            }
+            let b: Vec<K::Elem> = dup_rem(c, &roots, k)?;
+            let a: Basic = crate::core::symbol::Dummy::new("a", &[]).0;
+            let coefficient: Basic = expr_of(&b, &a, k, to_expr)?;
+            let body: Basic = match summand {
+                Some(term) => term(&coefficient, &a, n - j)?,
+                None => {
+                    let difference: Basic = add(&[x.clone(), mul(&[Basic::negative_one(), a.clone()])?])?;
+                    mul(&[coefficient, pow(&difference, &Basic::int(-((n - j) as i64)))?])?
+                }
+            };
+            let sum: Basic = super::rootoftools::root_sum(
+                &expr_of(&roots, &a, k, to_expr)?,
+                Some((&a, &body)),
+                Some(&a),
+                false,
+                false,
+            )?;
+            result = add(&[result, sum])?;
+        }
+    }
+    Ok(result)
+}
+
+/// The product of two truncated series with coefficients in `K[x]/(d)`, to
+/// the length of `f` (`_series_product`).
+fn series_product<K: Domain>(
+    f: &[Vec<K::Elem>],
+    g: &[Vec<K::Elem>],
+    d: &[K::Elem],
+    k: &K,
+) -> PolyResult<Vec<Vec<K::Elem>>> {
+    let mut found: Vec<Vec<K::Elem>> = Vec::new();
+    for m in 0..f.len() {
+        let mut total: Vec<K::Elem> = Vec::new();
+        for i in 0..=m {
+            if m - i < g.len() {
+                total = dup_add(&total, &dup_mul(&f[i], &g[m - i], k), k);
+            }
+        }
+        found.push(dup_rem(&total, d, k)?);
+    }
+    Ok(found)
+}
+
+/// The full decomposition of `P/Q` over the field `K` (`QQ(a, b, ...)` or a
+/// number field), its elements written back by `to_expr` (generic in the
+/// parameters, as SymPy): the fraction reduced, its polynomial part split off
+/// (`_full_over`).
+fn full_over<K: Domain>(k: &K, p: &[K::Elem], q: &[K::Elem], x: &Basic, to_expr: ToExpr<K::Elem>) -> PolyResult<Basic> {
+    if q.is_empty() {
+        return Err(PolyError::ZeroDivision("division by zero".to_string()));
+    }
+    let h: Vec<K::Elem> = dup_gcd(p, q, k);
+    let (p, q) = (dup_quo(p, &h, k)?, dup_quo(q, &h, k)?);
+    let (polynomial, p) = dup_div(&p, &q, k)?;
+    let p: Vec<K::Elem> = p.iter().map(|c| k.quo(c, &q[0])).collect::<PolyResult<_>>()?;
+    let q: Vec<K::Elem> = dup_monic(&q, k)?;
+    let whole: Basic = expr_of(&polynomial, x, k, to_expr)?;
+    if p.is_empty() {
+        return Ok(whole);
+    }
+    let proper: Basic = if dup_degree(&q) <= 1 {
+        mul(&[
+            expr_of(&p, x, k, to_expr)?,
+            pow(&expr_of(&q, x, k, to_expr)?, &Basic::negative_one())?,
+        ])?
+    } else {
+        full_decomposition(&p, &q, x, k, to_expr, None)?
+    };
+    add(&[whole, proper])
+}
+
+/// The full decomposition of `numer/denom` whose coefficients have
+/// parameters or algebraic numbers: over `QQ(a, b, ...)` or the number field
+/// of the algebraic numbers. `NotImplemented` when a coefficient is in
+/// neither (`pi`, `exp(a)`, `I*a`) (`_full_apart`).
+fn full_apart(numer: &Basic, denom: &Basic, x: &Basic) -> PolyResult<Basic> {
+    use crate::integrals::trager;
+    let mut coefficients: Vec<Basic> = Vec::new();
+    for e in [numer, denom] {
+        match trager::powers_of(e, x) {
+            Ok(found) => coefficients.extend(found.into_iter().map(|(_, c)| c)),
+            Err(PolyError::Value(_)) => {
+                return Err(PolyError::NotImplemented(format!("{} is not a polynomial in {}", e, x)))
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let mut parameters: Vec<Basic> = Vec::new();
+    for c in &coefficients {
+        for s in trager::symbols(c) {
+            if !parameters.contains(&s) {
+                parameters.push(s);
+            }
+        }
+    }
+    parameters.sort_by_key(|s| s.to_string());
+    if !coefficients.iter().all(|c| {
+        !trager::algebraic_atoms(std::slice::from_ref(c)).is_empty() || trager::is_rational_function(c, &parameters)
+    }) {
+        return Err(PolyError::NotImplemented(format!(
+            "the coefficients of {} are not rational functions of the parameters",
+            denom
+        )));
+    }
+    let numbers: Vec<Basic> = trager::algebraic_atoms(&coefficients);
+    let decomposition = || -> PolyResult<Basic> {
+        if numbers.is_empty() {
+            let field = trager::parametric(&parameters);
+            let (p, q) = (field.from_expr(numer, x)?, field.from_expr(denom, x)?);
+            return full_over(&field.domain, &p.rep, &q.rep, x, &|c| field.expr(c));
+        }
+        if !parameters.is_empty() {
+            return Err(PolyError::NotImplemented(
+                "the full partial fraction decomposition with algebraic coefficients and parameters together is not \
+                 ported yet"
+                    .to_string(),
+            ));
+        }
+        let field = trager::algebraic(&trager::NumberField::new(&numbers, trager::MAX_FIELD_DEGREE)?);
+        let (p, q) = (field.from_expr(numer, x)?, field.from_expr(denom, x)?);
+        full_over(&field.domain, &p.rep, &q.rep, x, &|c| field.expr(c))
+    };
+    decomposition().map_err(|error| match error {
+        PolyError::Arithmetic(_) | PolyError::ZeroDivision(_) | PolyError::Value(_) | PolyError::Polys(..) => {
+            PolyError::NotImplemented(format!(
+                "the full partial fraction decomposition over the coefficients of {}: {}",
+                denom, error
+            ))
+        }
+        other => other,
+    })
+}
+
+/// [`apart`] with `full`: the full decomposition over `QQ`, or
+/// [`full_apart`].
+fn apart_full(e: &Basic, x: Option<&Basic>) -> PolyResult<Basic> {
+    let not_implemented = |m: String| PolyError::NotImplemented(m);
+    let (numer, denom) = crate::core::expr::as_numer_denom(e)?;
+    let variable: Basic = match x {
+        Some(x) => x.clone(),
+        None => {
+            // (the generators, for the errors of their search)
+            common_gens(&numer, &denom)?;
+            let mut symbols: Vec<Basic> = crate::integrals::trager::symbols(e);
+            if symbols.len() != 1 {
+                return Err(not_implemented(
+                    "the full partial fraction decomposition in several variables".to_string(),
+                ));
+            }
+            symbols.remove(0)
+        }
+    };
+    if !variable.is_symbol() {
+        return Err(not_implemented(format!(
+            "the full partial fraction decomposition in {}",
+            variable
+        )));
+    }
+    let gens: &[Basic] = std::slice::from_ref(&variable);
+    let cancelled_polys =
+        || -> PolyResult<(Basic, Poly, Poly)> { Poly::new(&numer, gens)?.cancel(&Poly::new(&denom, gens)?) };
+    let (common, p, q) = match cancelled_polys() {
+        Ok(found) => found,
+        Err(PolyError::Polys(..)) => return full_apart(&numer, &denom, &variable),
+        Err(error) => return Err(error),
+    };
+    let (polynomial, p) = p.div(&q)?;
+    let (Some(dense_p), Some(dense_q)) = (dense_qq(&p)?, dense_qq(&q)?) else {
+        return full_apart(&numer, &denom, &variable);
+    };
+    let proper: Basic = if dup_degree(&dense_q) <= 1 {
+        mul(&[p.as_expr()?, pow(&q.as_expr()?, &Basic::negative_one())?])?
+    } else {
+        let to_expr = |c: &Rat| -> PolyResult<Basic> { Ok(Basic::from_rational(c.clone())) };
+        full_decomposition(&dense_p, &dense_q, &variable, &QQ, &to_expr, None)?
+    };
+    mul(&[common, add(&[polynomial.as_expr()?, proper])?])
+}
+
 /// The decomposition over the number field of `atoms` and of the algebraic
 /// coefficients; `None` when there is no algebraic number, a coefficient is
 /// not one, or `x` is not given and `e` has several symbols (`_ext_apart`).
@@ -155,17 +445,18 @@ pub fn apart_ext(e: &Basic, x: Option<&Basic>, full: bool, extension: &Extension
 }
 
 /// The partial fraction decomposition of `e` in `x` (the only generator
-/// when `x` is `None`); `full` (`RootSum`), non-commutative and
-/// multivariate decompositions are `NotImplemented`.
+/// when `x` is `None`), with `full` Bronstein's full decomposition (sums over
+/// the roots of the square-free factors of the denominator); non-commutative
+/// and multivariate decompositions are `NotImplemented`.
 pub fn apart(e: &Basic, x: Option<&Basic>, full: bool) -> PolyResult<Basic> {
     if e.args().is_empty() {
         return Ok(e.clone());
     }
-    if full {
-        return Err(not_ported("the full partial fraction decomposition (RootSum)"));
-    }
     if crate::core::expr::is_false(e, crate::core::assumptions::Predicate::commutative) {
         return Err(not_ported("apart of noncommutative expressions"));
+    }
+    if full {
+        return apart_full(e, x);
     }
     let (numer, denom) = crate::core::expr::as_numer_denom(e)?;
     let gens: Vec<Basic> = match x {

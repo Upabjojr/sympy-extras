@@ -135,6 +135,13 @@ CASES: list[tuple[str, str]] = [
     ('exp(-(-_t1181 - mu)**2)', '_t1181'),
     ('exp(-_t1181**2 - 2*_t1181*mu - mu**2)', '_t1181'),
     ('exp(-_t1181**2)*exp(-mu**2)*exp(-2*_t1181*mu)', '_t1181'),
+    # the whole strip of a sum, and sums whose terms converge nowhere together
+    ('x**(s - 1)*(exp(-x) - exp(-2*x))', 'x'),
+    ('x**(s - 1)*(cos(x) - cos(2*x))', 'x'),
+    ('x**(s - 1)*(log(1 + x) - x)', 'x'),
+    ('x**(s - 1)*(exp(-x) - 1 + x)', 'x'),
+    ('x**(s - 1)*(besselj(0, x) - 1)', 'x'),
+    ('x**(s - 1)*(x/(1 + x)**2 - exp(-x))', 'x'),
 ]
 
 
@@ -150,3 +157,17 @@ def test_mellin_integrate(i: int) -> None:
     got = outcome(lambda: rc.logic_call('marichev', [Symbol('integrate'), f, x, Tuple(), Symbol('NONE'), false]))
     if got != 'SKIP':
         assert got == outcome(python), text
+
+
+def test_the_derivative_in_the_beta_parameter_keeps_its_condition() -> None:
+    # (the bug: (1 - t)**(c - 1)*log(1 - t) over (0, 1) was -1/c**2 for every c)
+    from sympy_extras.assumptions.facts import element
+    from sympy_extras.functions import log
+    from sympy_extras.sets import Reals
+    c, t = Symbol('c'), Symbol('t', positive=True)
+    f = (1 - t)**(c - 1)*log(1 - t)
+    for assumption in (element(c, Reals), c < 0):
+        got = outcome(lambda: rc.logic_call(
+            'marichev', [Symbol('integrate'), f, t, Tuple(assumption), Symbol('lower'), false]))
+        expected = mellin_integrate(f, t, [assumption], 'lower')
+        assert got == ('None' if expected is None else outcome(lambda: Tuple(expected.value, expected.condition)))

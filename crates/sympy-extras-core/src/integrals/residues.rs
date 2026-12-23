@@ -782,7 +782,7 @@ fn irreducible_roots(g: &crate::polys::polytools::Poly, x: &Basic) -> PolyResult
 
 /// The degree of the norm of a polynomial with algebraic coefficients
 /// beyond which its roots are not looked for (`_MAX_NORM_DEGREE`).
-const MAX_NORM_DEGREE: i64 = 24;
+const MAX_NORM_DEGREE: i64 = 32;
 
 /// The roots of `q` whose coefficients are polynomials with rational
 /// coefficients in `I` and in roots `b**(p/k)` of positive rational
@@ -3892,7 +3892,8 @@ fn simpler_number(root: &Basic) -> R {
 // 6. Rational functions with complex coefficients over a finite range
 
 /// The degree of the polynomials of the `CRootOf` poles beyond which
-/// [`finite_rational_integral`] gives up (`_MAX_ROOT_DEGREE`).
+/// [`finite_rational_integral`] does not tidy the coefficients
+/// (`_MAX_ROOT_DEGREE`).
 const MAX_ROOT_DEGREE: usize = 8;
 
 /// The quotient and the remainder of `p` by `q` (long division, the
@@ -3973,7 +3974,9 @@ fn principal_part(fraction: &Fraction, p: &Pole) -> PolyResult<Vec<Basic>> {
 /// when a real pole lies on the closed range (the integral diverges there
 /// or is a principal value), when the poles cannot all be found, or when
 /// the integrand is not of this form; the coefficients real, the other
-/// methods have the real forms.
+/// methods have the real forms, but for rational coefficients and ends with
+/// a factor of degree three or more in the denominator, whose sum over its
+/// roots is a `RootSum` ([`root_sum_rational_integral`]).
 ///
 /// Real parameters may be among the coefficients (`I` among them too): the
 /// formula holds at every value of the parameters at which no pole is on
@@ -4014,8 +4017,15 @@ pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assu
         }
         return parametric_rational_integral(f, &fraction, x, a, b, &parameters, assumptions);
     }
+    if coefficients().all(|c| c.as_rational().is_some()) {
+        return root_sum_rational_integral(f, x, a, b, assumptions);
+    }
     if coefficients().any(|c| !is_number(c)) || coefficients().all(|c| is(c, Predicate::extended_real) == Some(true)) {
         return Ok(None);
+    }
+    let gaussian: Option<ConditionalValue> = gaussian_root_sum_integral(&fraction, x, a, b, assumptions)?;
+    if gaussian.is_some() {
+        return Ok(gaussian);
     }
     let Some(mut found) = poles(&fraction.denominator)? else {
         return Ok(None);
@@ -4031,16 +4041,340 @@ pub fn finite_rational_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assu
         Head::ComplexRootOf(data) => data.coefficients.len() > MAX_ROOT_DEGREE + 1,
         _ => false,
     };
-    if found.iter().any(|p| p.point.preorder().iter().any(of_high_degree)) {
-        return Ok(None);
-    }
+    // (radsimp of the coefficients at the CRootOf of a high degree spent ten seconds rationalising nothing: those
+    // are left as they are)
+    let large: bool = found.iter().any(|p| p.point.preorder().iter().any(of_high_degree));
     let Some((low, high)) = span(a, b) else {
         return Ok(None);
     };
     if !poles_off_the_path(&found, low, high) {
         return Ok(None);
     }
-    Ok(partial_fractions_value(&fraction, &found, a, b, true)?.map(|v| ConditionalValue::new(v, true_())))
+    Ok(partial_fractions_value(&fraction, &found, a, b, !large)?.map(|v| ConditionalValue::new(v, true_())))
+}
+
+/// [`caught`] with the divisions by zero.
+fn caught_division<T>(r: PolyResult<T>) -> PolyResult<Option<T>> {
+    match r {
+        Err(PolyError::ZeroDivision(_)) => Ok(None),
+        other => caught(other),
+    }
+}
+
+/// The dense coefficients of a polynomial over the rationals, `None` for
+/// others.
+fn rational_dense(p: &Basic, x: &Basic) -> PolyResult<Option<Vec<Rat>>> {
+    let poly = crate::polys::polytools::Poly::new(p, std::slice::from_ref(x))?;
+    let found: Option<Vec<Rat>> = poly.all_coeffs()?.iter().map(|c| c.as_rational().cloned()).collect();
+    Ok(found.map(|f| crate::polys::densebasic::dup_strip(&f, &crate::polys::domains::QQ)))
+}
+
+/// The expression at `v` of a dense polynomial over the rationals.
+fn rational_expr(f: &[Rat], v: &Basic) -> R {
+    let to_expr = |c: &Rat| -> R { Ok(Basic::from_rational(c.clone())) };
+    crate::polys::partfrac::expr_of(f, v, &crate::polys::domains::QQ, &to_expr)
+}
+
+/// (`risch.rationaltools.ratint`)
+fn ratint(f: &Basic, x: &Basic) -> R {
+    use crate::integrals::risch::rationaltools::{ratint, Integrand};
+    let symbol: Basic = crate::core::symbol::Symbol::new("t", &[]).0;
+    ratint(&Integrand::of(f)?, x, &symbol, None)
+}
+
+/// [`finite_rational_integral`] for rational coefficients and rational ends
+/// when the denominator has an irreducible factor of degree three or more:
+/// Hermite's reduction for the rational part, and the logarithmic part `A/D`
+/// split over the irreducible factors `d` of `D`: those of degree two by
+/// their real antiderivative, the others as the sum over the roots `r` of `d`
+/// of `c(r)*log((b - r)/(a - r))` with `c = A_d/d'` reduced modulo `d` (a
+/// `RootSum` for degree three or more), the principal logarithm being
+/// continuous along the range as in [`finite_rational_integral`]. `None` when
+/// a pole lies on the closed range, when no factor has degree three or more,
+/// or when the value is not confirmed by a quadrature
+/// (`_root_sum_rational_integral`).
+fn root_sum_rational_integral(e: &Basic, x: &Basic, lower: &Basic, upper: &Basic, assumptions: &[Basic]) -> OptCV {
+    use crate::polys::densearith::{dup_mul, dup_quo, dup_rem};
+    use crate::polys::densetools::{dup_diff, dup_eval};
+    use crate::polys::domains::QQ;
+    use crate::polys::polytools::Poly;
+    let (Some(a), Some(b)) = (lower.as_rational(), upper.as_rational()) else {
+        return Ok(None);
+    };
+    if a == b {
+        return Ok(None);
+    }
+    let (lo, hi): (&Rat, &Rat) = if a < b { (a, b) } else { (b, a) };
+    let xs: &[Basic] = std::slice::from_ref(x);
+    let between = |f: &Basic| -> R { sub(&replace1(f, x, upper)?, &replace1(f, x, lower)?) };
+    let compute = || -> R2 {
+        let (numerator, denominator) = numer_denom(&cancel(e)?)?;
+        let (Some(p), Some(q)) = (rational_dense(&numerator, x)?, rational_dense(&denominator, x)?) else {
+            return Ok(None);
+        };
+        if q.len() < 4
+            || dup_eval(&q, lo, &QQ) == Rat::ZERO
+            || crate::polys::rootisolation::dup_count_real_roots(&q, Some(lo), Some(hi)) > 0
+        {
+            return Ok(None);
+        }
+        let (_, factors) = Poly::new(&denominator, xs)?.factor_list()?;
+        let mut largest: i64 = 0;
+        for (f, _) in &factors {
+            largest = largest.max(f.degree(0)?);
+        }
+        if largest < 3 {
+            return Ok(None);
+        }
+        let polynomial: Vec<Rat> = dup_quo(&p, &q, &QQ)?;
+        let remainder: Vec<Rat> = dup_rem(&p, &q, &QQ)?;
+        let (rational, logarithmic) = crate::integrals::risch::rationaltools::ratint_ratpart(
+            &rational_expr(&remainder, x)?,
+            &rational_expr(&q, x)?,
+            x,
+        )?;
+        let (a_expr, d_expr) = numer_denom(&cancel(&logarithmic)?)?;
+        let (Some(big_a), Some(big_d)) = (rational_dense(&a_expr, x)?, rational_dense(&d_expr, x)?) else {
+            return Ok(None);
+        };
+        let primitive: Basic = if polynomial.is_empty() {
+            Basic::zero()
+        } else {
+            ratint(&rational_expr(&polynomial, x)?, x)?
+        };
+        let mut terms: Vec<Basic> = vec![between(&primitive)?, between(&rational)?];
+        if !big_a.is_empty() {
+            let t: Basic = fresh("t", false);
+            for (factor, _) in &Poly::new(&d_expr, xs)?.factor_list()?.1 {
+                crate::timeout::check()?;
+                let Some(d) = rational_dense(&factor.as_expr()?, x)? else {
+                    return Ok(None);
+                };
+                let cofactor: Vec<Rat> = dup_quo(&big_d, &d, &QQ)?;
+                let slope: Vec<Rat> = dup_diff(&d, 1, &QQ);
+                // the numerator of A/D at the factor d, A/(D/d) modulo d, over d' (the residue at a root)
+                let inverted: Vec<Rat> =
+                    crate::polys::euclidtools::dup_invert(&dup_mul(&cofactor, &slope, &QQ), &d, &QQ)?;
+                let c: Vec<Rat> = dup_rem(&dup_mul(&big_a, &inverted, &QQ), &d, &QQ)?;
+                if c.is_empty() {
+                    continue;
+                }
+                if d.len() == 3 {
+                    let numerator: Vec<Rat> = dup_rem(&dup_mul(&c, &slope, &QQ), &d, &QQ)?;
+                    let part: Basic = mul(&[rational_expr(&numerator, x)?, inverse(&rational_expr(&d, x)?)?])?;
+                    terms.push(between(&ratint(&part, x)?)?);
+                    continue;
+                }
+                let quotient: Basic = mul(&[sub(upper, &t)?, inverse(&sub(lower, &t)?)?])?;
+                let body: Basic = mul(&[
+                    rational_expr(&c, &t)?,
+                    crate::functions::elementary::exponential::log(&quotient)?,
+                ])?;
+                terms.push(crate::polys::rootoftools::root_sum(
+                    &rational_expr(&d, &t)?,
+                    Some((&t, &body)),
+                    Some(&t),
+                    true,
+                    false,
+                )?);
+            }
+        }
+        add(&terms).map(Some)
+    };
+    let Some(value) = caught_division(compute())?.flatten() else {
+        return Ok(None);
+    };
+    if is_bad(&value) || !confirmed(&value, e, x, lower, upper, assumptions)? {
+        return Ok(None);
+    }
+    Ok(Some(ConditionalValue::new(value, true_())))
+}
+
+/// [`finite_rational_integral`] for coefficients in `QQ(I)`, not all real,
+/// and rational ends when the denominator has an irreducible factor of degree
+/// three or more over `QQ(I)`: the full partial fraction decomposition over
+/// `QQ(I)` ([`crate::polys::partfrac::full_decomposition`]), each term
+/// `c(r)/(x - r)**k` integrated over the range and summed over the roots `r`
+/// of its factor (a `RootSum`), `c(r)*log((b - r)/(a - r))` for `k = 1`, the
+/// principal logarithm being continuous along the range. The poles are not
+/// isolated. `None` when a pole lies on the closed range (the real roots of
+/// the gcd of the real and the imaginary parts of the denominator), when no
+/// factor has degree three or more, or when the value is not confirmed by a
+/// quadrature (`_gaussian_root_sum_integral`).
+fn gaussian_root_sum_integral(
+    fraction: &Fraction,
+    x: &Basic,
+    lower: &Basic,
+    upper: &Basic,
+    assumptions: &[Basic],
+) -> OptCV {
+    use crate::polys::densearith::{dup_div, dup_quo};
+    use crate::polys::densebasic::{dup_degree, dup_strip};
+    use crate::polys::densetools::{dup_diff, dup_eval, dup_monic};
+    use crate::polys::domains::{AlgebraicField, Domain, QQ};
+    use crate::polys::euclidtools::dup_gcd;
+    use crate::polys::partfrac::{expr_of, full_decomposition};
+    type Element = Vec<Rat>;
+    let (Some(a), Some(b)) = (lower.as_rational(), upper.as_rational()) else {
+        return Ok(None);
+    };
+    if a == b {
+        return Ok(None);
+    }
+    let (lo, hi): (&Rat, &Rat) = if a < b { (a, b) } else { (b, a) };
+    let k: AlgebraicField = AlgebraicField::new(vec![Rat::ONE, Rat::ZERO, Rat::ONE], i_unit())?;
+    let to_expr = |c: &Element| -> R { k.to_expr(c) };
+    let compute = || -> PolyResult<Option<(Basic, Option<(f64, f64)>)>> {
+        let elements = |p: &Polynomial| -> PolyResult<Vec<Element>> {
+            let found: Vec<Element> = p
+                .coefficients
+                .iter()
+                .map(|c| k.from_expr(c))
+                .collect::<PolyResult<_>>()?;
+            Ok(dup_strip(&found, &k))
+        };
+        let p: Vec<Element> = elements(&fraction.numerator)?;
+        let q: Vec<Element> = elements(&fraction.denominator)?;
+        if dup_degree(&q) < 3 {
+            return Ok(None);
+        }
+        // a pole on the closed range: a common real root of the real and the imaginary parts of Q
+        let (real, imaginary): (Vec<Rat>, Vec<Rat>) = q.iter().map(|c| gaussian_parts(c)).unzip();
+        let common: Vec<Rat> = dup_gcd(&dup_strip(&real, &QQ), &dup_strip(&imaginary, &QQ), &QQ);
+        if dup_degree(&common) >= 1
+            && (dup_eval(&common, lo, &QQ) == Rat::ZERO
+                || dup_eval(&common, hi, &QQ) == Rat::ZERO
+                || crate::polys::rootisolation::dup_count_real_roots(&common, Some(lo), Some(hi)) > 0)
+        {
+            return Ok(None);
+        }
+        let (_, factors) = k.factor_dense(&q)?;
+        if factors.iter().all(|(g, _)| dup_degree(g) < 3) {
+            return Ok(None);
+        }
+        let expected: Option<(f64, f64)> = gaussian_quadrature(&p, &q, a, b);
+        let h: Vec<Element> = dup_gcd(&p, &q, &k);
+        let (p, q) = (dup_quo(&p, &h, &k)?, dup_quo(&q, &h, &k)?);
+        let (polynomial, p) = dup_div(&p, &q, &k)?;
+        let p: Vec<Element> = p.iter().map(|c| k.quo(c, &q[0])).collect::<PolyResult<_>>()?;
+        let q: Vec<Element> = dup_monic(&q, &k)?;
+        let mut terms: Vec<Basic> = Vec::new();
+        for (i, c) in polynomial.iter().enumerate() {
+            let n: Basic = int((polynomial.len() - i) as i64);
+            terms.push(mul(&[
+                k.to_expr(c)?,
+                inverse(&n)?,
+                sub(&pow(upper, &n)?, &pow(lower, &n)?)?,
+            ])?);
+        }
+        let integrated = |c: &Basic, r: &Basic, multiplicity: usize| -> R {
+            let (to_upper, to_lower): (Basic, Basic) = (sub(upper, r)?, sub(lower, r)?);
+            if multiplicity == 1 {
+                let argument: Basic = mul(&[to_upper, inverse(&to_lower)?])?;
+                return mul(&[c.clone(), crate::functions::elementary::exponential::log(&argument)?]);
+            }
+            let power: Basic = int(1 - multiplicity as i64);
+            mul(&[
+                c.clone(),
+                inverse(&power)?,
+                sub(&pow(&to_upper, &power)?, &pow(&to_lower, &power)?)?,
+            ])
+        };
+        if !p.is_empty() {
+            if factors.iter().all(|(_, m)| *m == 1) {
+                // (simple poles: the residue P(r)/Q'(r), not reduced modulo Q, whose coefficients have hundreds of
+                // digits for 1/(x**16 + x + I))
+                let r: Basic = fresh("r", false);
+                let derivative: Vec<Element> = dup_diff(&q, 1, &k);
+                let residue: Basic = mul(&[
+                    expr_of(&p, &r, &k, &to_expr)?,
+                    inverse(&expr_of(&derivative, &r, &k, &to_expr)?)?,
+                ])?;
+                terms.push(crate::polys::rootoftools::root_sum(
+                    &expr_of(&q, &r, &k, &to_expr)?,
+                    Some((&r, &integrated(&residue, &r, 1)?)),
+                    Some(&r),
+                    true,
+                    false,
+                )?);
+            } else {
+                terms.push(full_decomposition(&p, &q, x, &k, &to_expr, Some(&integrated))?);
+            }
+        }
+        Ok(Some((add(&terms)?, expected)))
+    };
+    let Some((value, expected)) = caught_division(compute())?.flatten() else {
+        return Ok(None);
+    };
+    if is_bad(&value) {
+        return Ok(None);
+    }
+    match expected {
+        Some((re, im)) => {
+            let Some(ours) = crate::numeric::reliable_complex(&value, 20, &[]) else {
+                return Ok(None);
+            };
+            if (ours.0 - re).hypot(ours.1 - im) > 1e-9 * (1.0 + re.hypot(im)) {
+                return Ok(None);
+            }
+        }
+        None => {
+            if !confirmed(&value, &fraction.as_expr()?, x, lower, upper, assumptions)? {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(ConditionalValue::new(value, true_())))
+}
+
+/// The real and the imaginary parts of an element of `QQ(I)`.
+fn gaussian_parts(c: &[Rat]) -> (Rat, Rat) {
+    let real: Rat = c.last().cloned().unwrap_or(Rat::ZERO);
+    let imaginary: Rat = if c.len() == 2 { c[0].clone() } else { Rat::ZERO };
+    (real, imaginary)
+}
+
+/// The integral of `P/Q`, `P` and `Q` over `QQ(I)`, over a finite range by the
+/// tanh-sinh and Gauss-Legendre rules at 20 digits, the integrand evaluated by
+/// Horner's scheme; `None` when the two rules differ by more than `10**-12`
+/// (`_gaussian_quadrature`).
+fn gaussian_quadrature(p: &[Vec<Rat>], q: &[Vec<Rat>], lower: &Rat, upper: &Rat) -> Option<(f64, f64)> {
+    use crate::core::evalf::{complex, parts, real_rat, Complex, Real};
+    use crate::integrals::quadrature::{quad_rule, Point, Rule, Value};
+    let prec: usize = crate::numeric::dps_to_prec(20);
+    let wp: usize = prec + 20;
+    let values = |f: &[Vec<Rat>]| -> Vec<Complex> {
+        f.iter()
+            .map(|c| {
+                let (re, im) = gaussian_parts(c);
+                complex(real_rat(&re, wp), real_rat(&im, wp))
+            })
+            .collect()
+    };
+    let (numerator, denominator) = (values(p), values(q));
+    let horner = |f: &[Complex], t: &Complex| -> Complex {
+        let zero: Real = real_rat(&Rat::ZERO, wp);
+        f.iter().fold(complex(zero.clone(), zero), |total, c| &(&total * t) + c)
+    };
+    let mut g = |t: &Real| -> Option<Value> {
+        let t: Complex = complex(t.clone(), real_rat(&Rat::ZERO, wp));
+        let bottom: Complex = horner(&denominator, &t);
+        let (re, im) = parts(&bottom);
+        if re == Real::ZERO && im == Real::ZERO {
+            return None;
+        }
+        Some(parts(&(&horner(&numerator, &t) / &bottom)))
+    };
+    let points: [Point; 2] = [Point::Finite(real_rat(lower, wp)), Point::Finite(real_rat(upper, wp))];
+    let (first, _) = quad_rule(&mut g, &points, prec, Rule::TanhSinh)?;
+    let (second, _) = quad_rule(&mut g, &points, prec, Rule::GaussLegendre)?;
+    let float = |v: &Real| -> f64 { v.to_f64().value() };
+    let (re, im) = (float(&first.0), float(&first.1));
+    let difference: f64 = float(&(&first.0 - &second.0)).hypot(float(&(&first.1 - &second.1)));
+    if difference > 1e-12 * (1.0 + re.hypot(im)) {
+        return None;
+    }
+    Some((re, im))
 }
 
 /// `(A, B)` with `q = A + I*B` and `A`, `B` polynomials in `x` with real

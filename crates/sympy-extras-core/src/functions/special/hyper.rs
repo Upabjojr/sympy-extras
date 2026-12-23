@@ -2023,6 +2023,21 @@ pub fn meijerg_value(
     z: &Complex,
     prec: usize,
 ) -> Option<Complex> {
+    meijerg_power_value(an, aother, bm, bother, z, 1, prec)
+}
+
+/// `G(an, aother; bm, bother | z**power)`, the powers taken on the Riemann
+/// surface of the logarithm from the principal argument of `z` (mpmath's
+/// `meijerg` with `r = 1/power`).
+fn meijerg_power_value(
+    an: &[Complex],
+    aother: &[Complex],
+    bm: &[Complex],
+    bother: &[Complex],
+    z: &Complex,
+    power: i64,
+    prec: usize,
+) -> Option<Complex> {
     let (n, m) = (an.len(), bm.len());
     let p: usize = n + aother.len();
     let q: usize = m + bother.len();
@@ -2042,6 +2057,14 @@ pub fn meijerg_value(
         let (a, b) = (&args[..p], &args[p..]);
         let one: Complex = c_int(1, wp);
         let zz: Complex = raise_to(&z, wp);
+        let whole_power: Complex = (1..power).fold(zz.clone(), |v, _| &v * &zz);
+        let exponent = |e: &Complex| -> Complex {
+            if power == 1 {
+                e.clone()
+            } else {
+                e * &c_int(power, wp)
+            }
+        };
         let mut terms: Vec<HyperTerm> = Vec::new();
         if first_series {
             let sign: Complex = c_int(
@@ -2059,12 +2082,12 @@ pub fn meijerg_value(
                 gd.extend((m..q).map(|j| &(&one - &b[j]) + &b[k]));
                 terms.push(HyperTerm {
                     bases: vec![zz.clone()],
-                    exponents: vec![b[k].clone()],
+                    exponents: vec![exponent(&b[k])],
                     gamma_numerator: gn,
                     gamma_denominator: gd,
                     upper: (0..p).map(|j| &(&one - &a[j]) + &b[k]).collect(),
                     lower: (0..q).filter(|&j| j != k).map(|j| &(&one - &b[j]) + &b[k]).collect(),
-                    argument: &sign * &zz,
+                    argument: &sign * &whole_power,
                 });
             }
         } else {
@@ -2083,12 +2106,12 @@ pub fn meijerg_value(
                 gd.extend((n..p).map(|j| &(&one - &a[k]) + &a[j]));
                 terms.push(HyperTerm {
                     bases: vec![zz.clone()],
-                    exponents: vec![&a[k] - &one],
+                    exponents: vec![exponent(&(&a[k] - &one))],
                     gamma_numerator: gn,
                     gamma_denominator: gd,
                     upper: (0..q).map(|j| &(&one - &a[k]) + &b[j]).collect(),
                     lower: (0..p).filter(|&j| j != k).map(|j| &(&one + &a[j]) - &a[k]).collect(),
-                    argument: &sign / &zz,
+                    argument: &sign / &whole_power,
                 });
             }
         }
@@ -2109,7 +2132,11 @@ pub fn meijerg_value(
 }
 
 /// The value of a `MeijerG` node, as the Python's `_numeric_node`: its
-/// parameters and argument at the precision, then [`meijerg_value`].
+/// parameters and argument at the precision, then [`meijerg_value`]; at a
+/// polar argument `w*exp_polar(2*pi*I*k)` the value on the sheet of the
+/// Riemann surface of the logarithm it is written on (the G-function is not
+/// single-valued): with an argument `theta` beyond `(-pi, pi]`, that of
+/// `G(z'**n)` with `z' = |z|**(1/n)*exp(I*theta/n)`.
 pub fn meijerg_node_value(e: &Basic, prec: usize) -> Option<Complex> {
     use crate::core::evalf::numeric_value;
     let lists: Vec<Vec<Complex>> = meijerg_lists(e)
@@ -2120,7 +2147,30 @@ pub fn meijerg_node_value(e: &Basic, prec: usize) -> Option<Complex> {
                 .collect::<Option<Vec<Complex>>>()
         })
         .collect::<Option<_>>()?;
-    let z: Complex = numeric_value(&e.args()[2], prec)?;
+    let sheet: Option<(Complex, i64)> = crate::functions::elementary::polar::polar_sheet(&e.args()[2], prec);
+    let z: Complex = match sheet {
+        Some((w, k)) if k != 0 => {
+            let wp: usize = prec + 20;
+            let (size, principal) = parts(&raise_to(&w, wp).ln());
+            let pi: Real = Real::pi(wp);
+            let theta: Real = principal + &pi * real_int(&Int::from(2 * k), wp);
+            let turns: f64 = (&theta / &pi).to_f64().value().abs();
+            let n: i64 = turns.ceil() as i64 + 1;
+            let count: Real = real_int(&Int::from(n), wp);
+            let root: Complex = complex(size / &count, theta / &count).exp();
+            return meijerg_power_value(
+                &lists[0],
+                &lists[1],
+                &lists[2],
+                &lists[3],
+                &raise_to(&root, prec),
+                n,
+                prec,
+            );
+        }
+        Some((w, _)) => w,
+        None => numeric_value(&e.args()[2], prec)?,
+    };
     meijerg_value(&lists[0], &lists[1], &lists[2], &lists[3], &z, prec)
 }
 

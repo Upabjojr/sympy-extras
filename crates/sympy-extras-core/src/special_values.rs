@@ -27,7 +27,7 @@ type Windows = Vec<(Basic, (f64, f64))>;
 /// The computation of the value at a point under the assumptions there.
 pub type Compute<'a> = &'a dyn Fn(&Point, &[Basic]) -> PolyResult<Option<Basic>>;
 
-const MAX_POINTS: usize = 4;
+pub(crate) const MAX_POINTS: usize = 4;
 const CANDIDATE_SECONDS: f64 = 2.0;
 const BUDGET_SHARE: f64 = 0.1;
 const REMAINING_SHARE: f64 = 0.5;
@@ -126,7 +126,7 @@ pub fn algebraic_value(v: &Basic) -> bool {
 }
 
 /// The coefficients of a polynomial in one symbol, by degree.
-type Coefficients = Vec<(i64, Basic)>;
+pub(crate) type Coefficients = Vec<(i64, Basic)>;
 
 thread_local! {
     /// The minimal polynomials of the algebraic values, by value.
@@ -135,7 +135,7 @@ thread_local! {
 
 /// The coefficients of the minimal polynomial of `v`, by increasing degree;
 /// `None` when `v` is not found algebraic (`_minimal_coefficients`).
-fn minimal_coefficients(v: &Basic) -> PolyResult<Option<Coefficients>> {
+pub(crate) fn minimal_coefficients(v: &Basic) -> PolyResult<Option<Coefficients>> {
     if let Some(known) = MINIMAL_POLYNOMIALS.with(|m| m.borrow().get(v).cloned()) {
         return Ok(known);
     }

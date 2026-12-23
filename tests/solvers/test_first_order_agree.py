@@ -153,3 +153,16 @@ def test_first_order(case: int) -> None:
     found = _outcome(lambda: rc.logic_call('first_order', args))
     expected = _outcome(lambda: _python(name, texts))
     assert found == expected
+
+
+@pytest.mark.parametrize('shift', [True, False])
+def test_double_characteristic_root_at_an_irrational_point(shift: bool) -> None:
+    # (the bug: y''' + (a - 1)*y' + y = 0 had no case at the double root a = 1 - 3*2**(1/3)/2, and y''' + a*y'' +
+    # y' + y = 0 none at the CRootOf of 4*a**3 - a**2 - 18*a + 31)
+    from sympy_extras.core import Function
+    s, k = Symbol('x'), Symbol('a')
+    f = Function('y')(s)
+    equation = f.diff(s, 3) + (k - 1)*f.diff(s) + f if shift else f.diff(s, 3) + k*f.diff(s, 2) + f.diff(s) + f
+    expected = ode.solve_ode(equation, f)
+    found = rc.logic_call('first_order', [Symbol('solve_ode'), equation, f, Symbol('2'), Symbol('yes'), Symbol('yes')])
+    assert str(found) == str(Tuple(*expected))

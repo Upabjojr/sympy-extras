@@ -2559,8 +2559,15 @@ pub(super) fn parameter_cases(
     let real: Basic = crate::assumptions::facts::element(&q, &crate::sets::sets::reals())?;
     let statements: Vec<Basic> =
         crate::integrals::conditions::with_symbol_facts(assumptions, std::slice::from_ref(&p), &plain)?
-            .into_iter()
-            .filter(|statement| *statement != real)
+            .iter()
+            .flat_map(crate::integrals::conditions::conjuncts)
+            .filter(|part| {
+                // (the statements of other symbols say nothing of the line: with element(b, Reals) among the
+                // assumptions, no cell was admissible, and the cases of Abs(x - a) over (0, 1) were left to
+                // the methods on the whole line)
+                let free = part.free_symbols();
+                *part != real && (free.contains(&q) || free.is_empty())
+            })
             .collect();
     let g: Basic = xr(f, &[(p.clone(), q.clone())])?;
     let Some(line) = soft(parameter_line(&g, x, a, b, &q, &statements))?.flatten() else {

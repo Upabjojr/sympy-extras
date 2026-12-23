@@ -385,10 +385,19 @@ pub fn quadrature_with(
     if cabs64(csub64(v1, v2)) > 1e-8 * scale || e1 > 1e-6 * scale {
         return oscillatory_quadrature(f, x, &lo, &hi);
     }
+    // the error of the first rule measured against the smallest of the three numbers: a rule which does not
+    // converge gives a huge number, which made its own error small (the bug: the tanh-sinh rule gave -9.3e20 with
+    // the error 1 for x**(-1/8)*sin(x) over (0, oo), the Gauss-Legendre rule -4.5e5, and the value
+    // gamma(7/8)*sin(7*pi/16) = 1.07 of the Mellin method was refuted by the first)
+    let least_scale: f64 = if finite64(v3) {
+        1.0 + cabs64(v1).min(cabs64(v2)).min(cabs64(v3))
+    } else {
+        scale
+    };
     if !integrable
         && cabs64(csub64(v1, v3)) > 1e-6 * scale
         && cabs64(csub64(v2, v3)) > 1e-6 * scale
-        && e1 > 1e-12 * scale
+        && e1 > 1e-12 * least_scale
     {
         return oscillatory_quadrature(f, x, &lo, &hi);
     }
@@ -543,6 +552,16 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
         crate::timeout::check().ok()?;
         value_at(f, x, u, p)
     };
+    // the integrand must decay for the integral to converge: quadosc sums the periods of cos(x) - cos(2*x) to 0
+    // (the bug: its integral over (0, oo), which oscillates without converging, came out 0 from the regularised
+    // Mellin method, which this check confirmed)
+    let near = envelope(&mut g, &(lo + rreal(100)), &period);
+    let far = envelope(&mut g, &(lo + rreal(1_000_000)), &period);
+    crate::timeout::check()?;
+    match (near, far) {
+        (Some(near), Some(far)) if far < near * 0.9 => {}
+        _ => return Ok(None),
+    }
     let Some(first) = crate::integrals::extrapolation::quadosc(&mut g, lo, &period, PREC) else {
         crate::timeout::check()?;
         return Ok(None);
@@ -556,9 +575,71 @@ fn oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Point, hi: &Point) -> PolyR
     if cabs64(csub64(first, second)).partial_cmp(&(1e-8 * (1.0 + cabs64(first)))) != Some(std::cmp::Ordering::Less)
         && cabs64(csub64(first, second)) != 1e-8 * (1.0 + cabs64(first))
     {
-        return Ok(None);
+        return split_oscillatory_quadrature(f, x, lo, &period);
     }
     Ok(Some(first))
+}
+
+/// The largest modulus of `g` at 64 points of the period from `start`;
+/// `None` when `g` has no value at one of them (`_envelope`).
+fn envelope(g: &mut dyn FnMut(&Real, usize) -> Option<Value>, start: &Real, period: &Real) -> Option<f64> {
+    let mut largest: f64 = 0.0;
+    for k in 0..64 {
+        let at: Real = at_prec(&(start + period * rreal(k) / rreal(64)));
+        largest = largest.max(cabs64(c64(&g(&at, PREC)?)));
+    }
+    largest.is_finite().then_some(largest)
+}
+
+/// `Integral(f, (x, lo, oo))` as the quadrature of a head `(lo, c)`
+/// ([`quadrature`], which resolves a singularity at `lo` or gives nothing)
+/// plus `quadosc` of the tail from `c` with the period of `f`, trusted when
+/// two choices of `c` agree: the sums over twice the period do not converge
+/// for a slow decay (the bug: `x**(-1/8)*sin(x)` over `(0, oo)` gave 1.0687
+/// and 0.8224 with the two periods, and nothing was checked)
+/// (`_split_oscillatory_quadrature`).
+fn split_oscillatory_quadrature(f: &Basic, x: &Basic, lo: &Real, period: &Real) -> PolyResult<Option<(f64, f64)>> {
+    let low: f64 = to_f64(lo);
+    if !low.is_finite() || low.abs() > 1e15 || *lo != rreal(low as i64) {
+        return Ok(None);
+    }
+    let start: i64 = low as i64;
+    let mut g = |u: &Real, p: usize| -> Option<Value> {
+        crate::timeout::check().ok()?;
+        value_at(f, x, u, p)
+    };
+    // the extrapolation of quadosc is trusted for an integrand whose periods nearly cancel: a part which does not
+    // oscillate gives sums of one sign, which it gets wrong in the fifth digit, the same for every start ((1 -
+    // cos(9*x/8))/x**2 over (0, oo) came out 1.767082 rather than 9*pi/16 = 1.767146)
+    let far: Real = rreal(start + 100);
+    let points: [Point; 2] = [Point::Finite(far.clone()), Point::Finite(at_prec(&(&far + period)))];
+    let one_period = quad_rule(&mut |u: &Real| g(u, PREC), &points, PREC, Rule::TanhSinh);
+    let height = envelope(&mut g, &far, period);
+    crate::timeout::check()?;
+    let (Some((one_period, _)), Some(height)) = (one_period, height) else {
+        return Ok(None);
+    };
+    let one_period: f64 = cabs64(c64(&one_period));
+    let size: f64 = to_f64(period) * height;
+    if !(one_period.is_finite() && size.is_finite()) || one_period > size / 10.0 {
+        return Ok(None);
+    }
+    let mut values: Vec<(f64, f64)> = Vec::new();
+    for c in [start + 1, start + 2] {
+        let Some(head) = quadrature(f, x, &Basic::int(start), &Basic::int(c), &[])? else {
+            return Ok(None);
+        };
+        let Some(tail) = crate::integrals::extrapolation::quadosc(&mut g, &rreal(c), period, PREC) else {
+            crate::timeout::check()?;
+            return Ok(None);
+        };
+        let tail: (f64, f64) = c64(&tail);
+        values.push((head.0 + tail.0, head.1 + tail.1));
+    }
+    if !values.iter().all(|v| finite64(*v)) || cabs64(csub64(values[0], values[1])) > 1e-8 * (1.0 + cabs64(values[0])) {
+        return Ok(None);
+    }
+    Ok(Some(values[0]))
 }
 
 fn gcd(a: &Int, b: &Int) -> Int {
@@ -588,7 +669,13 @@ pub fn quadrature_converges(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumpti
             return Ok(false);
         };
         let (g, lower, upper) = (xr(f, &values)?, xr(a, &values)?, xr(b, &values)?);
-        if grows_like_a_pole(&g, x, &lower, true)? || grows_like_a_pole(&g, x, &upper, false)? {
+        if grows_like_a_pole(&g, x, &lower, true)?
+            || grows_like_a_pole(&g, x, &upper, false)?
+            || decays_too_slowly(&g, x, &lower)?
+            || decays_too_slowly(&g, x, &upper)?
+        {
+            // a logarithmic divergence is slow: the quadrature of -sin(x)**2*cot(x - 1) over (0, 1) gives a
+            // moderate number, and so does that of atan(x)/x over (0, oo)
             continue;
         }
         if let Some(found) = quadrature(&g, x, &lower, &upper, &[])? {
@@ -638,6 +725,30 @@ fn grows_like_a_pole_with(g: &Basic, x: &Basic, point: &Basic, right: bool, comp
         }
         let size: f64 = to_f64(&re).hypot(to_f64(&im));
         sizes.push(size * 10f64.powi(-(k as i32)));
+    }
+    Ok(sizes[0] > 0.0 && sizes[1] >= 0.9 * sizes[0] && sizes[2] >= 0.9 * sizes[1])
+}
+
+/// Whether `|g(X)| * |X|` does not shrink as `X` tends to the infinite
+/// `end` (`g` free of parameters), as it does for an integrable tail
+/// `X**(-p)` with `p > 1`: the integrand is then not integrable there,
+/// whatever a quadrature says (`atan(x)/x`). Complex values decide nothing
+/// (`_decays_too_slowly`).
+fn decays_too_slowly(g: &Basic, x: &Basic, end: &Basic) -> PolyResult<bool> {
+    if *end != oo() && *end != neg_oo() {
+        return Ok(false);
+    }
+    let step: i64 = if *end == oo() { 1 } else { -1 };
+    let mut sizes: Vec<f64> = Vec::new();
+    for k in [3u32, 5, 7] {
+        let Some(value) = numeric_value(&subs(g, x, &Basic::int(step * 10i64.pow(k)))?, PREC) else {
+            return Ok(false);
+        };
+        let (re, im) = parts(&value);
+        if im != Real::ZERO || re.repr().is_infinite() {
+            return Ok(false);
+        }
+        sizes.push(to_f64(&re).abs() * 10f64.powi(k as i32));
     }
     Ok(sizes[0] > 0.0 && sizes[1] >= 0.9 * sizes[0] && sizes[2] >= 0.9 * sizes[1])
 }
@@ -989,6 +1100,31 @@ pub fn verify_numerically(
             verify_numerically(&special, &g, x, &xr(a, &point)?, &xr(b, &point)?, &at_point, 1, &points)?;
         if there == Some(false) {
             return Ok(Some(false));
+        }
+    }
+    // ends with parameters: a sample in each order of the ends (the bug: the antiderivative of 1/sqrt((x - a)*(b -
+    // x)) between the ends, I*(log(I*sqrt(a - b)) - log(-I*sqrt(a - b))), is -pi for every a and b, right for a > b
+    // alone; the two samples of real a and b were a = b and a > b, and it was the value for a < b too, where the
+    // integral is pi)
+    if verdict != Some(false)
+        && (!a.free_symbols().is_empty() || !b.free_symbols().is_empty())
+        && !infinite(a)
+        && !infinite(b)
+        && real_bounds(a, b)
+        && !matches!(value.head(), Head::Piecewise)
+    {
+        for order in [crate::core::relational::lt(a, b)?, crate::core::relational::gt(a, b)?] {
+            if !matches!(order.head(), Head::Relational(_)) {
+                continue;
+            }
+            let Some(values) = sample(&parameters, &with(assumptions, std::slice::from_ref(&order)), &mut rng)? else {
+                continue;
+            };
+            if let Some(expected) = at(&values)? {
+                if agrees(value, expected, &values) == Some(false) {
+                    return Ok(Some(false));
+                }
+            }
         }
     }
     Ok(verdict)
@@ -3450,13 +3586,21 @@ impl Integrator {
         };
         let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 4.0);
         let mut results: Vec<(Basic, Basic)> = Vec::new();
+        // the condition of the method with each value found (a candidate of another case holds under it alone)
+        let mut conditions_of: HashMap<Basic, Basic> = HashMap::new();
         for (condition, inside, reversed) in &cases {
             let mut ordered: Vec<(i64, Basic)> = Vec::new();
             for (_, value) in &results {
                 ordered.push((ops(value)?, value.clone()));
             }
             ordered.sort_by_key(|item| item.0);
-            let candidates: Vec<Basic> = ordered.into_iter().map(|(_, v)| v).collect();
+            let candidates: Vec<(Basic, Basic)> = ordered
+                .into_iter()
+                .map(|(_, v)| {
+                    let holds: Basic = conditions_of.get(&v).cloned().unwrap_or_else(true_b);
+                    (v, holds)
+                })
+                .collect();
             let assumptions: Vec<Basic> = with(&self.assumptions, std::slice::from_ref(condition));
             let found: Option<ConditionalValue> = crate::timeout::attempt_within(budget, || {
                 self.case_value(
@@ -3509,6 +3653,9 @@ impl Integrator {
             {
                 continue;
             }
+            conditions_of
+                .entry(found.value.clone())
+                .or_insert_with(|| found.condition.clone());
             results.push((case, found.value));
         }
         let mut joined: Vec<(Basic, Basic)> = Vec::new();
@@ -3612,7 +3759,9 @@ impl Integrator {
         Ok(Some(crate::core::logic::and_(&kept)))
     }
 
-    /// The integral in one case, under its assumptions (`_case_value`).
+    /// The integral in one case, under its assumptions; the values of the
+    /// earlier cases (`candidates`), each with the condition under which it
+    /// was found, are tried under it (`_case_value`).
     #[allow(clippy::too_many_arguments)]
     fn case_value(
         &self,
@@ -3625,7 +3774,7 @@ impl Integrator {
         assumptions: &[Basic],
         depth: usize,
         known: Option<&Basic>,
-        candidates: &[Basic],
+        candidates: &[(Basic, Basic)],
     ) -> OptCV {
         use crate::integrals::antiderivative::{one_sided_limit, real_logarithms};
         let mut f: Basic = f.clone();
@@ -3662,11 +3811,19 @@ impl Integrator {
                 }
             }
         }
-        for candidate in candidates {
+        for (candidate, holds) in candidates {
+            // (under the condition of the method which found it: the value of x**a/(x + b) over (0, 1) for a > -1
+            // and b > 0 was taken for b < -1 with no condition on a, the samples a <= -1, where the integral
+            // diverges, checking nothing, and it was a finite value of the divergent integral at a = -3/2, b = -2)
+            let under: Vec<Basic> = if is_true_b(holds) {
+                assumptions.to_vec()
+            } else {
+                with(assumptions, std::slice::from_ref(holds))
+            };
             if crate::settings::settings().numerical_checks
-                && verify_numerically(candidate, &f, x, a, b, assumptions, 3, inside)? == Some(true)
+                && verify_numerically(candidate, &f, x, a, b, &under, 3, inside)? == Some(true)
             {
-                return Ok(Some(ConditionalValue::new(candidate.clone(), true_b())));
+                return Ok(Some(ConditionalValue::new(candidate.clone(), holds.clone())));
             }
         }
         if inside.is_empty() && has_kinks(&f) {
@@ -3892,8 +4049,11 @@ impl Integrator {
             let limited: Option<Basic> = crate::timeout::attempt_within(crate::settings::settings().timeout, || {
                 crate::core::limits::limit(&transform, &s, &Basic::one(), "+")
             })?;
+            // (an unevaluated limit is no value: the integral of sin(a*x)*sin(b*x)/x over (0, oo) was the Limit of
+            // a Piecewise in the transform's variable at 1, whose evaluation for |a| > |b| had -I*pi/2 besides
+            // log((a + b)/(a - b))/2)
             match limited {
-                Some(l) if !has_infinity(&l) => value = l,
+                Some(l) if !has_infinity(&l) && !has_head(&l, &|h| matches!(h, Head::Limit)) && !l.has(&s) => value = l,
                 _ => return Ok(None),
             }
         }
@@ -4061,7 +4221,7 @@ impl Integrator {
         if let Some(between) = self.radical_between_ends(f, x, a, b)? {
             return Ok(Some(between));
         }
-        if crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true)?.is_none() {
+        if crate::integrals::radicals::quadratic_radical_antiderivative(f, x, &[], true, true)?.is_none() {
             return Ok(None);
         }
         self.under_budget(|| self.antiderivative_method(f, x, a, b, depth, false, None), 4.0)
@@ -4677,7 +4837,15 @@ impl Integrator {
         }
         let mut verdicts: Vec<Basic> = Vec::new();
         for (end, side) in [(a, "+"), (b, "-")] {
-            if infinite(end) || !is_number(end) || finite_at(f, x, end)? {
+            if infinite(end) {
+                // the tail by its leading term in 1/x (the bug: atan(a*x)/x over (0, oo), the integral of
+                // atan(a*x)/(x*(1 + b**2*x**2)) at b = 0, spent 15 s of methods and came back unevaluated)
+                if let Some(verdict) = self.divergence_at_infinity(f, x, end)? {
+                    verdicts.push(verdict);
+                }
+                continue;
+            }
+            if !is_number(end) || finite_at(f, x, end)? {
                 continue;
             }
             if let Some(verdict) = self.divergence_at(f, x, end, side)? {
@@ -4838,13 +5006,47 @@ impl Integrator {
     /// leading term there, `None` for an integrable end or an undecided sign
     /// (`_divergence_at`).
     fn divergence_at(&self, f: &Basic, x: &Basic, end: &Basic, side: &str) -> PolyResult<Option<Basic>> {
-        use crate::core::relational as rl;
         let h: Basic = fresh("h", &[(Predicate::positive, true)]);
         let point: Basic = if side == "+" { a2(end, &h)? } else { s2(end, &h)? };
-        let g: Basic = subs(f, x, &point)?;
+        self.leading_divergence(&subs(f, x, &point)?, &h)
+    }
+
+    /// The signed infinity the integral of `f` diverges to at the infinite
+    /// `end`: that of `f(1/h)/h**2` (`f(-1/h)/h**2` at `-oo`) at `h = 0` from
+    /// above, read off its leading term; `None` for an integrable tail or an
+    /// undecided one (an oscillating one has no leading term)
+    /// (`_divergence_at_infinity`).
+    fn divergence_at_infinity(&self, f: &Basic, x: &Basic, end: &Basic) -> PolyResult<Option<Basic>> {
+        use crate::core::relational as rl;
+        let h: Basic = fresh("h", &[(Predicate::positive, true)]);
+        let point: Basic = d2(&int(if *end == oo() { 1 } else { -1 }), &h)?;
+        let g: Basic = d2(&subs(f, x, &point)?, &p2(&h, &int(2))?)?;
+        if !g.has(&h) {
+            return Ok(None);
+        }
+        // the parameters of known sign as symbols with that sign, which the series uses (atan(a/h)/h for a > 0
+        // leads with pi/(2*h); under the statement a > 0 the coefficient is I*log(-I*a)/2 - I*log(I*a)/2)
+        let mut signed: Vec<(Basic, Basic)> = Vec::new();
+        let mut symbols: BTreeSet<Basic> = g.free_symbols();
+        symbols.remove(&h);
+        for p in sorted_symbols(symbols) {
+            let name: String = crate::integrals::antiderivative::symbol_name(&p);
+            if self.holds(rl::gt(&p, &Basic::zero()))? == Some(true) {
+                signed.push((p, fresh(&name, &[(Predicate::positive, true)])));
+            } else if self.holds(rl::lt(&p, &Basic::zero()))? == Some(true) {
+                signed.push((p, fresh(&name, &[(Predicate::negative, true)])));
+            }
+        }
+        self.leading_divergence(&xr(&g, &signed)?, &h)
+    }
+
+    /// The signed infinity of the integral of `g` at `h = 0` from above by
+    /// the leading term `c*h**p` of `g`, `p <= -1` (`_leading_divergence`).
+    fn leading_divergence(&self, g: &Basic, h: &Basic) -> PolyResult<Option<Basic>> {
+        use crate::core::relational as rl;
         let budget: Option<f64> = crate::settings::settings().timeout.map(|t| t / 8.0);
         let found =
-            crate::timeout::attempt_within(budget, || crate::core::series::leadterm(&g, &h, None, &Basic::zero()));
+            crate::timeout::attempt_within(budget, || crate::core::series::leadterm(g, h, None, &Basic::zero()));
         let (coefficient, exponent) = match found {
             Ok(Some(found)) => found,
             Ok(None) => return Ok(None),
@@ -4860,7 +5062,7 @@ impl Integrator {
             ) => return Ok(None),
             Err(e) => return Err(e),
         };
-        if coefficient.has(&h)
+        if coefficient.has(h)
             || !is_number(&exponent)
             || is(&exponent, Predicate::extended_real) != Some(true)
             || !is_true_b(&rl::le(&exponent, &int(-1))?)
@@ -5608,6 +5810,40 @@ impl Integrator {
 
     // -- the entry point
 
+    /// `(c, g)` with `f(x) = c*g(q*x)*q` for a parameter `p` of known sign
+    /// and `q = |p|` or `1/|p|`, `g` free of `p`, over `(0, oo)` and the real
+    /// line, which the map `x -> x/q` keeps: the integral is `c` times that
+    /// of `g`; `None` when no parameter scales `f` that way (`_scaled`).
+    fn scaled(&self, f: &Basic, x: &Basic, a: &Basic, b: &Basic) -> PolyResult<Option<(Basic, Basic)>> {
+        use crate::core::relational as rl;
+        if *b != oo() || (*a != Basic::zero() && *a != neg_oo()) {
+            return Ok(None);
+        }
+        let mut symbols: BTreeSet<Basic> = f.free_symbols();
+        symbols.remove(x);
+        for p in sorted_symbols(symbols) {
+            let scales: [Basic; 2] = if self.holds(rl::gt(&p, &Basic::zero()))? == Some(true) {
+                [p.clone(), d2(&int(1), &p)?]
+            } else if self.holds(rl::lt(&p, &Basic::zero()))? == Some(true) {
+                [ng(&p)?, d2(&int(-1), &p)?]
+            } else {
+                continue;
+            };
+            for q in &scales {
+                let moved: Basic = d2(&subs(f, x, &d2(x, q)?)?, q)?;
+                let (constant, rest) = crate::core::expr::as_independent(
+                    &crate::core::exprtools::factor_terms(&moved, false, false, false, true)?,
+                    x,
+                    false,
+                )?;
+                if rest.has(x) && !rest.free_symbols().contains(&p) && rest != *f {
+                    return Ok(Some((constant, rest)));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// `Integral(f, (x, a, b))` (`integrate`): without `fallback` the last
     /// method is not tried, inside a `mapped` range the slow methods are
     /// skipped.
@@ -5678,6 +5914,16 @@ impl Integrator {
             return Ok(match self.integrate(&rest, x, a, b, depth, fallback, mapped)? {
                 None => None,
                 Some(r) => Some(r.scaled(&constant)?),
+            });
+        }
+        if let Some((scale, g)) = self.scaled(&f, x, a, b)? {
+            // a positive parameter which only scales the variable taken out: the integral without it is faster
+            // for every method (the bug: atan(b*x)/(x*(1 + b**2*x**2)) over (0, oo), the case a = b of
+            // atan(a*x)/(x*(1 + b**2*x**2)), took 7 s, beyond the budget of the isolated values, where
+            // atan(x)/(x*(1 + x**2)) is in the table)
+            return Ok(match self.integrate(&g, x, a, b, depth, fallback, mapped)? {
+                None => None,
+                Some(r) => Some(r.scaled(&scale)?),
             });
         }
         if is_parametric_complex_rational(&f, x, a, b)? {
@@ -6389,6 +6635,8 @@ fn has_nan(e: &Basic) -> bool {
 /// (`definite_integral`).
 pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions: &[Basic], options: &Options) -> R {
     let unevaluated = || crate::integrals::integral::integral(f, x, Some((a, b)));
+    let listed: Vec<Basic> = listed_assumptions(assumptions);
+    let assumptions: &[Basic] = &listed;
     let started: f64 = crate::timeout::clock();
     let mut open_cells: Vec<Basic> = Vec::new();
     let mut settled: Vec<Basic> = Vec::new();
@@ -6464,11 +6712,28 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
     let parameters: Vec<Basic> = parameters_of(f, x, a, b);
     let failure: RefCell<Option<crate::error::PolyError>> = RefCell::new(None);
     let at_point = |point: &crate::special_values::Point, at: &[Basic]| -> PolyResult<Option<Basic>> {
-        let (g, lower, upper) = (xr(f, point)?, xr(a, point)?, xr(b, point)?);
+        use crate::special_values::replaced;
+        let (g, lower, upper) = (replaced(f, point)?, replaced(a, point)?, replaced(b, point)?);
         let mut inner: Options = options.clone();
         inner.special_values = true;
-        let value: Basic = definite_integral(&g, x, &lower, &upper, at, &inner)?;
+        // half of what is left of the budget of the cases for the integral at the point, the limit of the value
+        // checked by quadrature when it takes longer, and the other points their share (the bug: the integral of
+        // atan(a*x)/(x*(1 + b**2*x**2)) at a = b took the whole budget, unevaluated in the end, and b = 0, where
+        // it is oo, was not reached)
+        let share: Option<f64> = crate::timeout::remaining_time().map(|left| left / 2.0);
+        let computed: Option<Basic> =
+            crate::timeout::attempt_within(share, || definite_integral(&g, x, &lower, &upper, at, &inner))?;
+        let Some(value) = computed else {
+            return checked_limit(&result, point, &g, x, &lower, &upper, at);
+        };
         if !is_unevaluated(&value) {
+            return Ok(Some(value));
+        }
+        if matches!(value.head(), Head::Piecewise) && pairs(&value).iter().any(|(e, _)| gives_a_value(e)) {
+            // a value with cases at the point, the integral left unevaluated in the others: the value, without
+            // the limit of the generic one (the bug: the limit of the value of sin(x)*x**(a - 1)*exp(-b*x) over
+            // (0, oo) at a = 0, whose integral there is atan(1/b) for b > 0, took the budget of the case, which
+            // was left out)
             return Ok(Some(value));
         }
         Ok(Some(
@@ -6480,11 +6745,12 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             return false;
         }
         let check = || -> PolyResult<bool> {
-            if !crate::special_values::defined_problem(&xr(f, point)?, std::slice::from_ref(x)) {
+            use crate::special_values::replaced;
+            if !crate::special_values::defined_problem(&replaced(f, point)?, std::slice::from_ref(x)) {
                 return Ok(false);
             }
             for e in [a, b] {
-                if has_nan_or_zoo(&xr(e, point)?) {
+                if has_nan_or_zoo(&replaced(e, point)?) {
                     return Ok(false);
                 }
             }
@@ -6498,7 +6764,7 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
             }
         }
     };
-    let value: R = crate::special_values::with_special_values(
+    let value: R = crate::special_values::with_special_values_and_algebraic_points(
         &result,
         &parameters,
         assumptions,
@@ -6510,6 +6776,8 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         None,
         true,
         &settled,
+        crate::special_values::MAX_POINTS,
+        true,
     );
     if let Some(e) = failure.into_inner() {
         return Err(e);
@@ -6518,6 +6786,18 @@ pub fn definite_integral(f: &Basic, x: &Basic, a: &Basic, b: &Basic, assumptions
         &exhausted_by_points(&value?, assumptions)?,
         &open_cells,
     ))
+}
+
+/// A conjunction of assumptions as the list of its terms, the form the
+/// methods read (the bug: `1/((x + a)*(x + b))` over `(0, 1)` under
+/// `element(a, Reals) & element(b, Reals)` had no case `a = b` and other
+/// values than under the list of the two statements)
+/// (`_listed_assumptions`).
+fn listed_assumptions(assumptions: &[Basic]) -> Vec<Basic> {
+    match assumptions {
+        [only] if matches!(only.head(), Head::And) => only.args().to_vec(),
+        _ => assumptions.to_vec(),
+    }
 }
 
 /// The cases of `value` with those of the cells in which the integral
@@ -6913,6 +7193,8 @@ fn conditional_integral_with_cells(
     open_cells: &mut Vec<Basic>,
     settled: &mut Vec<Basic>,
 ) -> OptCV {
+    let listed: Vec<Basic> = listed_assumptions(assumptions);
+    let assumptions: &[Basic] = &listed;
     let (f, a, b) = with_equalities(f, a, b, x, assumptions)?;
     let special: bool = principal_value || finite_part || regularize;
     if !special {

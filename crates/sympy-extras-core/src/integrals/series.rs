@@ -955,7 +955,8 @@ fn hypergeometric_sum(term: &Basic, j: &Basic, start: i64) -> R2 {
 }
 
 /// The full partial fraction decomposition of a proper rational function
-/// of `j` as `(c, r, m)` for the terms `c/(j - r)**m`
+/// of `j` as `(c, r, m)` for the terms `c/(j - r)**m`, the roots in closed
+/// form, where `apart` with `full` sums over them
 /// (`_linear_partial_fractions`).
 fn linear_partial_fractions(term: &Basic, j: &Basic) -> PolyResult<Option<Vec<(Basic, Basic, i64)>>> {
     let (numerator, denominator) = crate::core::expr::as_numer_denom(&cancel(term)?)?;

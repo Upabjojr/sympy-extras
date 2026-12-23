@@ -89,7 +89,9 @@ def test_sample_values(seed: str) -> None:
     def rust(syms: list[Basic], assumptions: list[Basic]) -> object:
         r = rc.logic_call('conditions', [Symbol('sample_values'), Tuple(*syms), Tuple(*assumptions), Symbol(seed)])
         return None if str(r) == 'NONE' else {s: v for s, v in r.args}
-    for syms, assumptions in [([x], []), ([x, y], [x > 0, y < x]), ([n, x], [x > n]), ([x], [x > -sqrt(2)/2, x < 0])]:
+    for syms, assumptions in [([x], []), ([x, y], [x > 0, y < x]), ([n, x], [x > n]), ([x], [x > -sqrt(2)/2, x < 0]),
+                              # a statement of another symbol, and symbols which a statement relates to the wanted ones
+                              ([x], [element(y, Reals), x >= 1]), ([x], [x >= 1, y < x, y > 0, n > 3])]:
         got = outcome(lambda: rust(syms, assumptions))
         if got != 'SKIP':
             assert got == outcome(lambda: sample_values(syms, assumptions, random.Random(seed))), (syms, assumptions)
