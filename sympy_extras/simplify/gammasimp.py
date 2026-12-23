@@ -627,8 +627,116 @@ def combsimp(expr: ExprLike, generic: bool = False) -> Expr:
         return given
     checked = [b for b in risky if b not in conflicts]
     checked.extend(b for b in _negative_upper_binomials(found) if b not in risky)
+    if not generic:
+        factorial_cases = _rising_factorial_cases(given, found)
+        if factorial_cases is None:
+            if isinstance(given, Add):
+                return add(*[combsimp(term) for term in given.args if isinstance(term, Expr)])
+            return given
+        if factorial_cases:
+            if checked:
+                # (cases of two kinds: not combined)
+                return given
+            return _joined_cases(factorial_cases, _checked_at_denominator_roots(given, found, found))
     result = _checked_at_integer_points(given, found, checked, lambda term: combsimp(term, generic), not generic)
     return result if generic else _checked_at_denominator_roots(given, found, result)
+
+
+def _joined_cases(cases: list[tuple[Expr, Boolean]], rest: Expr) -> Expr:
+    """``rest`` after the cases ``Eq(symbol, value)`` of one symbol: its own
+    cases follow them, without those which only hold where the symbol is
+    0, when it is nonnegative and 0 is one of the cases (``Eq(k, -m)``
+    for nonnegative ``k`` and ``m``, after ``Eq(m, 0)``)."""
+    from sympy_extras.core.relational import Equality
+    from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
+    if not isinstance(rest, Piecewise):
+        return piecewise(*cases, (rest, True))
+    positive: dict[Basic, Basic] = {}
+    for _, cond in cases:
+        if isinstance(cond, Equality) and isinstance(cond.lhs, Symbol) and cond.rhs == 0 \
+                and cond.lhs.is_nonnegative is True:
+            positive[cond.lhs] = Dummy('positive', integer=True, positive=True)
+    kept = [(pair.expr, pair.cond) for pair in rest.args if pair.cond.subs(positive) != false]
+    return piecewise(*cases, *kept)
+
+
+def _equal_at_integers(given: Expr, found: Expr) -> bool:
+    """Whether ``found`` has the value of ``given`` at every point with
+    small integers for its symbols (one or two, integers) where ``given``
+    is finite. The arguments of the factorials are linear in the symbols:
+    the points taken reach every combination of their signs when their
+    coefficients and constants are small."""
+    from itertools import product
+    symbols = [s for s in ordered(list(given.free_symbols)) if isinstance(s, Symbol)]
+    if not 1 <= len(symbols) <= 2 or any(s.is_integer is not True for s in symbols):
+        return False
+    sizes = [abs(c.p) for c in given.atoms(Integer) if isinstance(c, Integer)]
+    reach = 3 + max(sizes, default=0)
+    if reach > 7:
+        return False
+    ranges: list[list[int]] = []
+    for s in symbols:
+        low, high = _symbol_bounds(s)
+        ranges.append([v for v in range(-reach, reach + 1) if (low is None or v >= low) and (high is None or v <= high)])
+    for values in product(*ranges):
+        point: dict[Basic, Basic] = {s: Integer(v) for s, v in zip(symbols, values)}
+        there = _expr(given.subs(point))
+        if there.has(zoo, nan, oo):
+            continue
+        if there != _expr(found.subs(point)):
+            return False
+    return True
+
+
+def _rising_factorial_cases(given: Expr, found: Expr) -> Optional[list[tuple[Expr, Boolean]]]:
+    """The cases of ``found`` at the integer points where a rising or
+    falling factorial of ``given`` is no quotient of gamma functions:
+    ``rf(x, k)`` is ``gamma(x + k)/gamma(x)`` for ``x > 0`` and ``ff(x,
+    k)`` is ``gamma(x + 1)/gamma(x - k + 1)`` for ``x >= 0``, and both
+    gamma functions may have a pole at another integer ``x``, where the
+    simplified quotient may be another number (SymPy's ``combsimp(rf(m, m))``
+    is ``factorial(2*m)/(2*factorial(m))``, 1/2 at ``m = 0`` instead of
+    1, and its ``combsimp(ff(m - 1, m))`` is 0, 1 there). ``None`` when
+    these points are infinitely many, or not found, unless both sides
+    agree at the integers around 0 (``ff(n, k)/factorial(n)``, 0 for ``n
+    < 0``). The factorials of
+    arguments not known to be integers are not looked at."""
+    from sympy_extras.core.relational import eq
+    from sympy_extras.functions.combinatorial.factorials import FallingFactorial, RisingFactorial
+    points: list[tuple[Symbol, int]] = []
+    for node in given.atoms(RisingFactorial, FallingFactorial):
+        base = _expr(node.args[0])
+        if base.is_integer is not True:
+            continue
+        # regular where argument >= 1
+        argument = base if isinstance(node, RisingFactorial) else add(base, ONE)
+        if argument.is_positive is True:
+            continue
+        symbol = next(iter(argument.free_symbols), None)
+        line = _linear(argument, symbol) if isinstance(symbol, Symbol) else None
+        if len(argument.free_symbols) != 1 or line is None or not isinstance(symbol, Symbol) \
+                or symbol.is_integer is not True or line[0] == 0:
+            return [] if _equal_at_integers(given, found) else None
+        slope, constant = line
+        low, high = _symbol_bounds(symbol)
+        # slope*symbol + constant <= 0
+        last = -constant/slope
+        if slope > 0:
+            high = last.__floor__() if high is None else min(high, last.__floor__())
+        else:
+            low = last.__ceil__() if low is None else max(low, last.__ceil__())
+        if low is None or high is None or high - low >= 10:
+            return [] if _equal_at_integers(given, found) else None
+        points.extend((symbol, value) for value in range(low, high + 1) if (symbol, value) not in points)
+    if len({symbol for symbol, _ in points}) > 1:
+        return None
+    cases: list[tuple[Expr, Boolean]] = []
+    for symbol, value in sorted(points, key=lambda point: point[1]):
+        there = _expr(given.subs(symbol, Integer(value)))
+        if there == _expr(found.subs(symbol, Integer(value))) or there.has(zoo, nan, oo):
+            continue
+        cases.append((there, eq(symbol, Integer(value))))
+    return cases
 
 
 def _checked_at_integer_points(given: Expr, found: Expr, checked: list[Expr], again: Callable[[Expr], Expr],

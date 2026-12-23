@@ -277,7 +277,7 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
         # expint(2, -2 + I*x) at 0 was -2.52 + 6.28*I, the function tends to -2.52 - 6.28*I)
         if nu == 1:
             # expint._eval_rewrite_as_Si
-            return _ns(Shi(z) - Chi(z), x, n, logx)
+            return _ns(Shi(z) - Chi(z), x, n, logx, cdir)
         if isinstance(nu, Integer) and nu > 1:
             # expint._eval_rewrite_as_Ei, DLMF 8.19.7
             k_nu = int(nu)
@@ -285,7 +285,7 @@ def _expint(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Opt
             e1 = -Ei(z * exp_polar(-I * pi)) - I * pi
             g = (w**(nu - 1) / factorial(nu - 1) * e1
                  + exp(w) / factorial(nu - 1) * add(*[factorial(Integer(k_nu - k - 2)) * w**k for k in range(k_nu - 1)]))
-            return _ns(g, x, n, logx)
+            return _ns(g, x, n, logx, cdir)
         if not isinstance(nu, Integer):
             return _expint_symbolic_order(nu, z, x, n, logx, cdir)
     return _generic(f, x, n, logx, cdir)
@@ -319,6 +319,21 @@ def _expint_symbolic_order(nu: Expr, z: Expr, x: Symbol, n: int, logx: Optional[
     return singular + _ns(regular, x, n, logx, cdir)
 
 
+def _negative_on_the_side(z: Expr, x: Symbol, cdir: Expr) -> bool:
+    """Whether ``z``, which tends to 0 with ``x``, is known to be negative
+    for ``x`` near 0 on the side ``cdir``: ``-x`` from the right, with an
+    ``x`` without assumptions (the limit of ``log(x) - Ei(-x) + (1 -
+    exp(-x))/x`` at 0 had ``-I*pi``)."""
+    from sympy_extras.core.symbol import Dummy
+    if cdir.is_extended_real is not True or cdir.is_zero is not False:
+        return False
+    near = Dummy('h', positive=True)
+    moved = _e(z.subs(x, cdir*near))
+    if moved.is_extended_real is not True:
+        return False
+    return moved.as_leading_term(near).as_coeff_exponent(near)[0].is_negative is True
+
+
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:Ei._eval_nseries
 def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optional[Expr]:
     from sympy_extras.functions.special.error_functions import Chi, Shi
@@ -335,7 +350,8 @@ def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         # (not SymPy's: a real argument with a negative leading coefficient is negative near 0 too, where
         # Ei is real; Ei(sin(x)) from the left, -sin(x) on the positive dummy, had I*pi + EulerGamma +
         # log(-x) + ...)
-        negative = (z.is_negative is True or (z.is_extended_real is True and c.is_negative is True)) and not polar
+        negative = (z.is_negative is True or (z.is_extended_real is True and c.is_negative is True)
+                    or _negative_on_the_side(z, x, cdir)) and not polar
         if (not negative and not polar and c.is_extended_real is True and c.is_nonnegative is not True
                 and c.is_negative is not True):
             # not SymPy's: a real coefficient whose sign is not known (a*x
@@ -349,9 +365,9 @@ def _ei(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
             # the same)
             from sympy_extras.functions.elementary.complexes import abs_
             from sympy_extras.functions.elementary.exponential import log
-            return _ns(Shi(z) + Chi(z) - log(c) + log(abs_(c)), x, n, logx)
+            return _ns(Shi(z) + Chi(z) - log(c) + log(abs_(c)), x, n, logx, cdir)
         g = Shi(z) + Chi(z) - I * pi if negative else Shi(z) + Chi(z)
-        return _ns(g, x, n, logx)
+        return _ns(g, x, n, logx, cdir)
     return _generic(f, x, n, logx, cdir)
 
 
@@ -373,7 +389,7 @@ def _trig_integral(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr,
     baseseries = _e(baseseries.replace(Pow, integrate_power, simultaneous=False))
     if at_zero:
         baseseries += EulerGamma + log(x)
-    return _ns(_e(baseseries.subs(x, _arg(f))), x, n, logx)
+    return _ns(_e(baseseries.subs(x, _arg(f))), x, n, logx, cdir)
 
 
 # PORTED FROM SYMPY: sympy/functions/special/error_functions.py:li._eval_nseries
@@ -408,7 +424,7 @@ def _li(f: Expr, x: Symbol, n: int, logx: Optional[Expr], cdir: Expr) -> Optiona
         # (log(x) < 0 near 0 in the coefficient: li(1 + x*log(x)))
         minus_log = Dummy('L', positive=True)
         c = log(z).as_leading_term(x, cdir=cdir).subs(log(x), -minus_log).as_coeff_exponent(x)[0]
-        if z.is_extended_real is True and c.is_negative is True:
+        if z.is_extended_real is True and c.is_negative is True or _negative_on_the_side(z - 1, x, cdir):
             loglog = log(-log(z))
         return _ns(EulerGamma + loglog + add(*s), x, n, logx, cdir) + order(log(z)**terms, x)
     if z0.is_zero is True or z0.is_finite is not True:

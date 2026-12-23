@@ -177,6 +177,16 @@ def _raise_if_expired() -> None:
         raise TimeLimitExceeded(expired)
 
 
+def _rearm() -> None:
+    """Set the timer again when it fired while :class:`_Bookkeeping` was
+    busy: the handler did nothing then, and nothing else sets the timer of
+    the limits still running (the bug: on a loaded machine, a thread kept
+    waiting for a processor between the start of the timer and the end of
+    the update lost its limit, and ran for hours)."""
+    if _running and signal.getitimer(signal.ITIMER_REAL)[0] <= 0:
+        signal.setitimer(signal.ITIMER_REAL, max(_running[-1].end - clock(), 1e-4))
+
+
 def _in_machinery(frame: Optional[FrameType]) -> bool:
     """Whether the handler interrupted the machinery of the limits (this
     module, the context managers of :mod:`contextlib`, the wrappers of
@@ -234,7 +244,7 @@ def checkpoint() -> None:
 
 def _expire(signum: int, frame: Optional[FrameType]) -> None:
     if _Bookkeeping.busy:
-        # the deadlines are checked when the update is done
+        # the deadlines are checked, and the timer set, when the update is done
         return
     if _in_machinery(frame):
         # again in a moment, out of it
@@ -317,6 +327,7 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
         expired = _outermost_expired(clock())
         if expired is not None and expired is not deadline:
             raise TimeLimitExceeded(expired)
+        _rearm()
         yield deadline
     finally:
         _Bookkeeping.busy = True
@@ -338,6 +349,7 @@ def time_limit(seconds: Optional[float], native: bool = False) -> Iterator[Optio
         # an enclosing limit which expired meanwhile: to its owner now,
         # not from a timer firing at a random point of the code after
         _raise_if_expired()
+        _rearm()
 
 
 def remaining_time() -> Optional[float]:

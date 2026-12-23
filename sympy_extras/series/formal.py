@@ -77,6 +77,7 @@ References
 from __future__ import annotations
 
 from collections.abc import Iterator
+from itertools import count
 from math import lcm
 from typing import Final, Optional, Sequence, Union, overload
 
@@ -84,13 +85,15 @@ from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Tuple
 from sympy_extras.core.expr import Expr, ExprLike, IntegrationSpec, as_expr, factors_of, terms_of, to_expr
-from sympy_extras.core.function import AppliedUndef, Derivative, DefinedFunction, UndefinedFunction, expand
+from sympy_extras.core.function import AppliedUndef, Derivative, DefinedFunction, UndefinedFunction, expand, expand_mul, expand_power_base
 from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Number, Rational, nan, oo, zoo
+from sympy_extras.core.power import Pow
 from sympy_extras.core.relational import eq
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.functions.combinatorial.factorials import factorial, rf
+from sympy_extras.functions.elementary.exponential import Log
 from sympy_extras.functions.elementary.integers import ceiling, floor, frac
 from sympy_extras.functions.elementary.miscellaneous import max_, min_
 from sympy_extras.functions.elementary.piecewise import ExprCondPair, Piecewise, piecewise
@@ -158,6 +161,17 @@ def _derivative(gx: Expr, x: Symbol, i: int) -> Expr:
 def _limit0(e: Expr, x: Symbol) -> Expr:
     from sympy_extras.core.limits import limit
     return limit(e, x, 0)
+
+
+def _limit_right(e: Expr, w: Symbol) -> Optional[Expr]:
+    """The finite limit of ``e`` at 0 from the right, or ``None``."""
+    from sympy_extras.core.coreerrors import PoleError
+    from sympy_extras.core.limits import Limit, limit
+    try:
+        found = limit(e, w, 0, '+')
+    except (NotImplementedError, ValueError, PoleError):
+        return None
+    return None if found.has(Limit, w) or found.is_finite is not True and found.is_number else found
 
 
 def _integrate(e: Expr, x: Symbol) -> Expr:
@@ -758,7 +772,7 @@ def _solve_explike_DE(f: Expr, x: Symbol, DE: Expr, g: UndefinedFunction, k: Sym
     gx = _applied(DE)
     for t in terms_of(DE):
         coeff, d = t.as_independent(gx, as_Add=False)
-        if coeff.free_symbols:
+        if coeff.free_symbols - f.free_symbols or coeff.has(x):
             return None
     RE = exp_re(DE, g, k)
     init: dict[AppliedUndef, Union[Expr, int]] = {}
@@ -882,18 +896,20 @@ def solve_de(f: Expr, x: Symbol, DE: Expr, order: int, g: UndefinedFunction, k: 
     (Piecewise((1/factorial(k), Eq(Mod(k, 1), 0)), (0, True)), 1, 1)
     """
     sol: Optional[Formula] = None
-    syms = DE.free_symbols - {x}
+    # (the parameters of f are no unknowns: SymPy solves for them, and exp(b*x)*sin(x) had the formula of b = 0)
+    given = f.free_symbols - {x}
+    syms = DE.free_symbols - {x} - given
     if syms:
         RE = _transform_DE_RE(DE, g, k, order, syms)
     else:
         RE = hyper_re(DE, g, k)
-    if not RE.free_symbols - {k}:
+    if not RE.free_symbols - {k} - given:
         sol = _solve_hyper_RE(f, x, RE, g, k)
     if sol is not None:
         return sol
     if syms:
         DE = _transform_explike_DE(DE, g, x, order, syms)
-    if not DE.free_symbols - {x}:
+    if not DE.free_symbols - {x} - given:
         sol = _solve_explike_DE(f, x, DE, g, k)
     return sol
 
@@ -921,7 +937,7 @@ def hyper_algorithm(f: Expr, x: Symbol, k: Symbol, order: int = 4) -> Optional[F
         sol = solve_de(f, x, DE, i, g, k)
         if sol is not None:
             return sol
-        if not DE.free_symbols - {x}:
+        if not DE.free_symbols - {x} - f.free_symbols:
             des.append(DE)
     # nothing works: plain rsolve
     for DE in des:
@@ -939,6 +955,47 @@ def _as_formula_seq(s: Basic) -> SeqFormula:
     if not isinstance(s, SeqFormula):
         raise TypeError("a sequence of a formula is expected, got %s" % (s,))
     return s
+
+
+def _moved_seq(s: SeqFormula, x: Symbol, value: Expr) -> SeqFormula:
+    """The sequence with ``value`` for ``x``: the powers, and the
+    coefficients too, which have a factor ``x**r`` for a fractional series
+    (SymPy leaves it: ``fps(sqrt(x - 1)*exp(x), x, 1)`` had the terms
+    ``E*sqrt(x)*(x - 1)``)."""
+    return _as_formula_seq(s.subs(x, value)) if s.formula.has(x) else s
+
+
+def _moved_coefficients(s: SeqFormula, x: Symbol, value: Expr) -> SeqFormula:
+    """As :func:`_moved_seq`; the ``x`` of the ``k``-th coefficient of a
+    polynomial in ``x`` stays."""
+    hidden: dict[Basic, Basic] = {node: Dummy('c') for node in s.formula.atoms(Coeff)}
+    formula = as_expr(s.formula.xreplace(hidden)).subs(x, value).xreplace({v: node for node, v in hidden.items()})
+    return SeqFormula(as_expr(formula), Tuple(s.variables[0], s.start, s.stop))
+
+
+def _is_singular_term(t: Expr, x: Symbol) -> bool:
+    """Whether ``t`` is ``c*x**r*log(x)**j``, a term which a formal series
+    has besides its powers."""
+    for f in factors_of(t):
+        base, exponent = f.as_base_exp()
+        if exponent.has(x):
+            return False
+        if isinstance(base, Log):
+            inner = as_expr(base.args[0])
+            if not inner.has(x) or _is_singular_term(inner, x) and not inner.has(Log):
+                continue
+            return False
+        if base.has(x) and base != x:
+            return False
+    return True
+
+
+def _power_factor(f: Expr, x: Symbol) -> bool:
+    """Whether the factor ``f`` is free of ``x``, or a power of ``x`` with
+    a symbolic exponent: what goes out of the function into the powers."""
+    if not f.has(x):
+        return True
+    return isinstance(f, Pow) and f.base == x and not f.exp.has(x)
 
 
 def _shifted(ak: SeqFormula, shift: int) -> SeqFormula:
@@ -965,6 +1022,28 @@ def _power_shift(xk: SeqFormula, common: SeqFormula, x: Symbol) -> Optional[int]
     return _as_int(exponent) if base == x else None
 
 
+def _split_denominators(f: Expr, x: Symbol, k: Symbol, order: int) -> Optional[Formula]:
+    """The formula of a function with a rational derivative whose
+    denominators do not split into linear factors over the rationals: by a
+    recurrence of two terms, that of ``atan(x)``, or over the roots (the
+    recurrences of more terms took 10 s for ``1/(x**2 + x + 1)``, and no
+    end for ``atan(x/(1 + x))``)."""
+    from sympy_extras.core.function import Function
+    derivative = f
+    for i in range(order + 1):
+        derivative = derivative.diff(x) if i else f
+        if derivative.is_rational_function(x):
+            break
+    else:
+        return None
+    g = Function('g')
+    for DE, i in simpleDE(f, x, g, 2):
+        found = solve_de(f, x, DE, i, g, k)
+        if found is not None:
+            return found
+    return rational_algorithm(f, x, k, order, True)
+
+
 # PORTED FROM SYMPY: sympy/series/formal.py:_compute_fps
 def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: int, rational: bool,
                  full: bool) -> Optional[SeriesTerms]:
@@ -975,7 +1054,7 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
         result = _compute_fps(temp, x, _ZERO, d, hyper, order, rational, full)
         if result is None:
             return None
-        return (result[0], _as_formula_seq(result[1].subs(x, 1 / x)), result[2].subs(x, 1 / x))
+        return (_moved_coefficients(result[0], x, 1 / x), _moved_seq(result[1], x, 1 / x), result[2].subs(x, 1 / x))
     if x0 != 0 or dir == -1:
         if dir == -1:
             rep = -x + x0
@@ -989,7 +1068,8 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
         result = _compute_fps(temp, x, _ZERO, _ONE, hyper, order, rational, full)
         if result is None:
             return None
-        return (result[0], _as_formula_seq(result[1].subs(x, rep2 + rep2b)), result[2].subs(x, rep2 + rep2b))
+        back = rep2 + rep2b
+        return (_moved_coefficients(result[0], x, back), _moved_seq(result[1], x, back), result[2].subs(x, back))
 
     if f.is_polynomial(x):
         k = Dummy('k')
@@ -1006,6 +1086,9 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
         xk_found: Optional[SeqFormula] = None
         sum_ind: Expr = _ZERO
         for t in terms_of(f):
+            if t.has(Log) and _is_singular_term(t, x):
+                sum_ind = sum_ind + t
+                continue
             res = _compute_fps(t, x, _ZERO, _ONE, hyper, order, rational, full)
             if res is not None:
                 if not found:
@@ -1037,24 +1120,38 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
                 save = add(*[a * b for a, b in zip(seq[0:ei - si], xk_found[si:ei])])
                 ak_seq = ak_seq + new_ak
                 sum_ind = sum_ind + res[2] + save
-            else:
+            elif _is_singular_term(t, x):
                 sum_ind = sum_ind + t
+            else:
+                # (SymPy keeps any term it cannot expand: the series of exp(x) + tan(x) had tan(x) in it)
+                return None
         if found and xk_found is not None:
             return _as_formula_seq(ak_seq), xk_found, sum_ind
         return None
 
     # the symbolic factor, if any, comes out of the function
     syms = f.free_symbols - {x}
-    f, symb = expand(f).as_independent(*syms, as_Add=False)
+    # (only the powers of x and what is free of x: SymPy takes exp(b*x) out too, and the "series" of
+    # exp(b*x)*sin(x) was x*exp(b*x) - x**3*exp(b*x)/6 + ...)
+    expanded = expand(f)
+    if syms:
+        parts = factors_of(expanded)
+        outer = [p for p in parts if p.has(*syms) and _power_factor(p, x)]
+        f, symb = mul(*[p for p in parts if p not in outer]), mul(*outer)
+    else:
+        f, symb = expanded, _ONE
 
     formula: Optional[Formula] = None
     # from here on x0 = 0 and dir = 1
     k = Dummy('k')
     if rational:
         formula = rational_algorithm(f, x, k, order, full)
+        if formula is None and not full and hyper and not f.has(*syms):
+            formula = _split_denominators(f, x, k, order)
     if formula is None and hyper:
         formula = hyper_algorithm(f, x, k, order)
-    if formula is None:
+    if formula is None or formula[0].has(oo, -oo, zoo, nan) or formula[1].has(oo, -oo, zoo, nan):
+        # (SymPy keeps an infinite coefficient: that of log(x) was -oo)
         return None
 
     from sympy_extras.simplify.powsimp import powsimp
@@ -1066,7 +1163,11 @@ def _compute_fps(f: Expr, x: Symbol, x0: Expr, dir: Expr, hyper: bool, order: in
     if isinstance(first, EmptySequence):
         return None
     ak = _as_formula_seq(first)
-    xk_formula = powsimp(x**k * symb)
+    # (a factor free of x goes with the coefficients: the powers of two terms of a sum are the same then)
+    constant, moving = symb.as_independent(x, as_Add=False)
+    if constant != 1:
+        ak = ak.coeff_mul(constant)
+    xk_formula = powsimp(x**k * moving)
     xk = SeqFormula(xk_formula, (k, 0, oo))
     ind = powsimp(formula[1] * symb)
     return ak, xk, ind
@@ -1164,7 +1265,6 @@ def _bell_incomplete_poly(n: int, k: int, values: Sequence[Expr], memo: dict[tup
     for m in range(1, n - k + 2):
         s = s + a * _bell_incomplete_poly(n - m, k - 1, values, memo) * values[m - 1]
         a = a * Rational(n - m, m)
-    from sympy_extras.core.function import expand_mul
     result = expand_mul(s)
     memo[(n, k)] = result
     return result
@@ -1303,12 +1403,17 @@ class FormalPowerSeries(SeriesBase):
         k = self._ak.variables[0]
         return self._ind + Sum(self._ak.formula * self._xk.formula, (k, self._ak.start, self._ak.stop))
 
-    def _get_pow_x(self, term: Expr) -> Expr:
+    @staticmethod
+    def _get_pow_x(term: Expr, x: Symbol) -> Expr:
         """The power of ``x`` in a term."""
-        xterm, pow_x = term.as_independent(self._x, as_Add=False)[1].as_base_exp()
-        if not xterm.has(self._x):
-            return _ZERO
-        return pow_x
+        total: Expr = _ZERO
+        for f in factors_of(term):
+            base, exponent = f.as_base_exp()
+            if base == x:
+                total = total + exponent
+            elif f.has(x):
+                raise NotImplementedError("%s is no power of %s" % (f, x))
+        return total
 
     def polynomial(self, n: int = 6) -> Expr:
         """The series truncated before ``x**n``, without the order term.
@@ -1320,19 +1425,81 @@ class FormalPowerSeries(SeriesBase):
         >>> fps(cos(x)).polynomial(5)
         x**4/24 - x**2/2 + 1
         """
+        offset = self._degree(self._xk.formula.subs(self._xk.variables[0], 0))
         terms: list[Expr] = []
-        sym = self.free_symbols
-        for i, t in enumerate(self):
-            xp = self._get_pow_x(t)
-            if xp.has(*sym):
-                xp = _coeff_add(xp, list(sym))[0]
-            if not _lt(xp, n):
+        for i in count():
+            if i > 0 and not _lt(offset + i, n):
                 break
-            if xp.is_integer is True and i == n + 1:
-                break
-            if not _is_zero(t):
-                terms.append(t)
-        return add(*terms)
+            term = self._eval_term(Integer(i))
+            if _lt(offset + i + 1, n + 1) and i > 0:
+                terms.append(term)
+                continue
+            # (the term of index 0 has the independent terms of negative degrees; term by term, SymPy takes the
+            # sum for one of degree 1, and truncate(1) of exp(x)/x**3 was O(x))
+            parts = self._terms(term)
+            kept = [t for t in parts if _lt(self._degree(t), n)]
+            terms.append(term if len(kept) == len(parts) else add(*kept))
+        return add(*[t for t in terms if not _is_zero(t)])
+
+    def _local_variable(self) -> Expr:
+        """The variable which goes to 0 from the right at the point:
+        ``x - x0``, ``x0 - x``, ``1/x`` or ``-1/x``."""
+        if isinstance(self._x0, Infinity):
+            return 1 / self._x
+        if isinstance(self._x0, NegativeInfinity):
+            return -1 / self._x
+        return self._x - self._x0 if self._dir == 1 else self._x0 - self._x
+
+    def _orientation(self) -> int:
+        """The sign of the derivative of the local variable: 1 for
+        ``x - x0`` and ``-1/x``, -1 for ``x0 - x`` and ``1/x``."""
+        if self._x0.is_infinite is True:
+            return -1 if isinstance(self._x0, Infinity) else 1
+        return 1 if self._dir == 1 else -1
+
+    def _in_local_variable(self, e: Expr, w: Symbol) -> Expr:
+        """``e`` in the local variable, called ``w``."""
+        way: Expr
+        if isinstance(self._x0, Infinity):
+            way = 1 / w
+        elif isinstance(self._x0, NegativeInfinity):
+            way = -1 / w
+        else:
+            way = self._x0 + w if self._dir == 1 else self._x0 - w
+        return as_expr(e.subs(self._x, way))
+
+    def _terms(self, e: Expr) -> list[Expr]:
+        """The terms of ``e``, each of one power of the local variable:
+        multiplied out where a factor is a sum (``x**n*(pi/2 - 1/x)``)."""
+        w = Dummy('w', positive=True)
+        found: list[Expr] = []
+        for t in terms_of(e):
+            moved = self._in_local_variable(t, w)
+            if any(isinstance(f, Add) and f.has(w) for f in factors_of(moved)):
+                way = self._local_variable()
+                found.extend(as_expr(p.subs(w, way)) for p in terms_of(expand_mul(moved)))
+            else:
+                found.append(t)
+        return found
+
+    def _degree(self, t: Expr) -> Expr:
+        """The exponent of the local variable in the term ``t``, without
+        its symbolic part (``x**(n + 2)`` has the degree 2); a logarithm
+        has the degree 0."""
+        w = Dummy('w', positive=True)
+        total: Expr = _ZERO
+        for f in factors_of(self._in_local_variable(t, w)):
+            if not f.has(w):
+                continue
+            for g in factors_of(expand_power_base(f)):
+                base, exponent = g.as_base_exp()
+                if base == w:
+                    total = total + exponent
+                elif base.has(w) and not isinstance(base, Log):
+                    raise NotImplementedError("the degree of %s at %s" % (t, self._x0))
+        total = expand(total)
+        symbols = list(total.free_symbols)
+        return _coeff_add(total, symbols)[0] if symbols else total
 
     @overload
     def truncate(self, n: None) -> Iterator[Expr]: ...
@@ -1355,10 +1522,16 @@ class FormalPowerSeries(SeriesBase):
             return iter(self)
         from sympy_extras.core.order import order
         x0 = self._x0
-        pt_xk = self._xk.coeff(n)
+        pt_xk = self._xk.formula.subs(self._xk.variables[0], n)
         if isinstance(x0, NegativeInfinity):
             x0 = oo
-        return self.polynomial(n) + order(pt_xk, (self._x, x0))
+        o = order(pt_xk, (self._x, x0))
+        for t in self._terms(self._ind):
+            if t.has(Log):
+                degree = self._degree(t)
+                if not _lt(degree, n) and _lt(degree, n + 1):
+                    o = o + order(t, (self._x, x0))  # (x*log(x) is not of the order of x)
+        return self.polynomial(n) + o
 
     def zero_coeff(self) -> Expr:
         return self._eval_term(_ZERO)
@@ -1374,11 +1547,8 @@ class FormalPowerSeries(SeriesBase):
             term = pt_ak * pt_xk
         if not _is_zero(self._ind):
             ind: Expr = _ZERO
-            sym = self.free_symbols
-            for t in terms_of(self._ind):
-                pow_x = self._get_pow_x(t)
-                if pow_x.has(*sym):
-                    pow_x = _coeff_add(pow_x, list(sym))[0]
+            for t in self._terms(self._ind):
+                pow_x = self._degree(t)
                 if pt == 0 and _lt(pow_x, 1):
                     ind = ind + t
                 elif not _lt(pow_x, pt) and _lt(pow_x, pt + 1):
@@ -1396,14 +1566,15 @@ class FormalPowerSeries(SeriesBase):
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         for t in self:
             if not _is_zero(t):
-                return t
+                return t.as_leading_term(x, logx=logx, cdir=cdir) if isinstance(t, Add) else t
         return _ZERO
 
     def _eval_derivative_node(self, s: Symbol) -> Optional[Expr]:
         return self._eval_derivative(s)
 
-    def _ak_formula_pieces(self) -> list[tuple[Expr, Boolean]]:
-        formula = self._ak.formula
+    @staticmethod
+    def _ak_formula_pieces(ak: SeqFormula) -> list[tuple[Expr, Boolean]]:
+        formula = ak.formula
         if isinstance(formula, Piecewise):
             pieces: list[tuple[Expr, Boolean]] = []
             for pair in formula.args:
@@ -1412,25 +1583,63 @@ class FormalPowerSeries(SeriesBase):
             return pieces
         return [(formula, true)]
 
+    def _local(self) -> tuple[Symbol, SeqFormula, SeqFormula, Expr]:
+        """``(w, ak, xk, ind)``: the series in the local variable ``w``."""
+        w = Dummy('w')
+
+        def moved(s: SeqFormula) -> SeqFormula:
+            return SeqFormula(self._in_local_variable(s.formula, w), Tuple(s.variables[0], s.start, s.stop))
+
+        return w, moved(self._ak), moved(self._xk), self._in_local_variable(self._ind, w)
+
+    def _from_local(self, function: Expr, w: Symbol, ak: SeqBase, xk: SeqFormula, ind: Expr) -> Expr:
+        """The series of ``function`` from its terms in ``w``."""
+        way = self._local_variable()
+        return FormalPowerSeries(function, self._x, self._x0, self._dir,
+                                 (_moved_seq(_as_formula_seq(ak), w, way), _moved_seq(xk, w, way), ind.subs(w, way)))
+
+    def _with_exponents(self, ak: SeqFormula, xk: SeqFormula, w: Symbol, integral: bool) -> Expr:
+        """The coefficients times the exponents of their powers of ``w``,
+        or divided by the exponents plus 1."""
+        k = ak.variables[0]
+        power = xk.formula.subs(xk.variables[0], k)
+        pairs: list[tuple[Expr, Boolean]] = []
+        for e, c in self._ak_formula_pieces(ak):
+            total: Expr = _ZERO
+            for t in terms_of(e):
+                exponent = self._get_pow_x(t, w) + self._get_pow_x(power, w)
+                total = total + (t / (exponent + 1) if integral else t * exponent)
+            pairs.append((total, c))
+        return piecewise(*pairs)
+
     def _eval_derivative(self, x: Symbol) -> Expr:
         f = self._function.diff(x)
-        ind = self._ind.diff(x)
-        pow_xk = self._get_pow_x(self._xk.formula)
-        ak = self._ak
+        if x != self._x:
+            return self._parameter_derivative(f, x)
+        # in the local variable w, with the factor dw/dx: 1, -1, -w**2 (w = 1/x) or w**2 (w = -1/x). SymPy
+        # differentiates the powers of w as powers of x, and 1/(1 + x) at oo had the derivative 1 - 2/x + ...
+        w, ak, xk, ind = self._local()
         k = ak.variables[0]
-        new: SeqBase
-        if ak.formula.has(x):
-            form: list[tuple[Expr, Boolean]] = []
-            for e, c in self._ak_formula_pieces():
-                temp: Expr = _ZERO
-                for t in terms_of(e):
-                    pow_x = self._get_pow_x(t)
-                    temp = temp + t * (pow_xk + pow_x)
-                form.append((temp, c))
-            new = sequence(piecewise(*form).subs(k, k + 1), (k, ak.start - 1, ak.stop))
-        else:
-            new = sequence((ak.formula * pow_xk).subs(k, k + 1), (k, ak.start - 1, ak.stop))
-        return FormalPowerSeries(f, self._x, self._x0, self._dir, (_as_formula_seq(new), self._xk, ind))
+        infinite = self._x0.is_infinite is True
+        sign = self._orientation()
+        new = SeqFormula(sign*self._with_exponents(ak, xk, w, False).subs(k, k + 1), (k, ak.start - 1, ak.stop))
+        slope = sign*ind.diff(w)
+        if infinite:
+            return self._from_local(f, w, _shifted(new, 2), xk, expand(slope * w**2))
+        return self._from_local(f, w, new, xk, slope)
+
+    def _parameter_derivative(self, f: Expr, s: Symbol) -> Expr:
+        """The derivative in a parameter ``s`` of the coefficients (SymPy
+        multiplies them by the exponents of ``x`` whatever the variable)."""
+        if s not in self.free_symbols:
+            return _ZERO
+        if self._xk.formula.has(s) or self._x0.has(s):
+            return f
+        ak = self._ak
+        formula = piecewise(*[(e.diff(s), c) for e, c in self._ak_formula_pieces(ak)])
+        return FormalPowerSeries(f, self._x, self._x0, self._dir,
+                                 (SeqFormula(formula, (ak.variables[0], ak.start, ak.stop)), self._xk,
+                                  self._ind.diff(s)))
 
     def integrate(self, *args: IntegrationSpec) -> Expr:
         """The integral of the series: in ``x`` (the default) a series, over
@@ -1452,26 +1661,29 @@ class FormalPowerSeries(SeriesBase):
         if isinstance(spec, tuple):
             from sympy_extras.integrals.definite import definite_integral
             return definite_integral(self._function, (spec[0], to_expr(spec[1]), to_expr(spec[2])))
-        x = spec
-        f = _integrate(self._function, x)
-        ind = _integrate(self._ind, x)
-        ind = ind + _limit0(f - ind, x)  # the constant of integration
-        pow_xk = self._get_pow_x(self._xk.formula)
-        ak = self._ak
+        f = _integrate(self._function, spec)
+        if spec != self._x:
+            return f  # (the integral in a parameter: no operation on the powers of x)
+        # in the local variable w, with the factor dx/dw: 1, -1, -1/w**2 (x = 1/w) or 1/w**2 (x = -1/w); SymPy
+        # integrates the powers of w as powers of x, with the constant of the point 0
+        w, ak, xk, ind = self._local()
         k = ak.variables[0]
-        new: SeqBase
-        if ak.formula.has(x):
-            form: list[tuple[Expr, Boolean]] = []
-            for e, c in self._ak_formula_pieces():
-                temp: Expr = _ZERO
-                for t in terms_of(e):
-                    pow_x = self._get_pow_x(t)
-                    temp = temp + t / (pow_xk + pow_x + 1)
-                form.append((temp, c))
-            new = sequence(piecewise(*form).subs(k, k - 1), (k, ak.start + 1, ak.stop))
-        else:
-            new = sequence((ak.formula / (pow_xk + 1)).subs(k, k - 1), (k, ak.start + 1, ak.stop))
-        return FormalPowerSeries(f, self._x, self._x0, self._dir, (_as_formula_seq(new), self._xk, ind))
+        infinite = self._x0.is_infinite is True
+        sign = self._orientation()
+        if infinite:
+            # the terms of the degrees below 2 give the powers of x and its logarithm: apart
+            start = _as_int(ak.start)
+            if start is None:
+                return f
+            first = add(*[ak.coeff(j)*xk.coeff(j) for j in range(start, 2)])
+            ind = expand((ind + first) / w**2)
+            ak = _shifted(SeqFormula(ak.formula, (k, max(start, 2), ak.stop)), -2)
+        ind = expand(_integrate(expand(sign*ind), w))
+        constant = _limit_right(self._in_local_variable(f, w) - ind, w)
+        if constant is None:
+            return f
+        new = SeqFormula(sign*self._with_exponents(ak, xk, w, True).subs(k, k - 1), (k, ak.start + 1, ak.stop))
+        return self._from_local(f, w, new, xk, ind + constant)
 
     def product(self, other: Expr, x: Optional[Symbol] = None, n: int = 6) -> FormalPowerSeriesProduct:
         """The product with another series (terms by discrete convolution).
@@ -1485,11 +1697,28 @@ class FormalPowerSeries(SeriesBase):
         """
         return FormalPowerSeriesProduct(self, _check_compatible(self, other))
 
+    def _coefficients(self, n: int) -> list[Expr]:
+        """The coefficients of the powers ``0, ..., n - 1`` of the local
+        variable, with the independent terms; ``ValueError`` when the
+        series has other terms (negative and fractional powers,
+        logarithms)."""
+        w = Dummy('w')
+        found: list[Expr] = []
+        for j in range(n):
+            c = self._in_local_variable(self._eval_term(Integer(j)), w) / w**j
+            if c.has(w):
+                c = expand(c)
+            if c.has(w):
+                raise ValueError("%s is not a power series at %s" % (self._function, self._x0))
+            found.append(c)
+        return found
+
     def coeff_bell(self, n: int) -> SeqBase:
         """The sequence of the incomplete Bell polynomials
         ``B_{n,j}(b_1, b_2, ...)``, ``j = 1, ..., n``, of the coefficients
         times the factorials."""
-        values = self.bell_coeff_seq[:n]
+        # (from the terms: the formula of ak holds from its start on, and below it was nan)
+        values = [c * factorial(j) for j, c in enumerate(self._coefficients(n + 1))][1:]
         inner = [bell_incomplete(n, j, values[:n - j + 1]) for j in range(1, n + 1)]
         k = Dummy('k')
         return sequence(tuple(inner), (k, 1, oo))
@@ -1506,10 +1735,9 @@ class FormalPowerSeries(SeriesBase):
         1 + x + x**2/2 - x**4/8 - x**5/15 + O(x**6)
         """
         g = _check_compatible(self, other)
-        constant = g._eval_term(_ZERO)
-        if constant.has(g.x):
-            constant = constant.as_independent(g.x, as_Add=False)[0]
-        if not _is_zero(constant):
+        constant = g._coefficients(1)[0]
+        if constant != self._x0:
+            # (the coefficients are those at x0, which g has to tend to)
             raise ValueError("The formal power series of the inner function should not have any "
                              "constant coefficient term.")
         return FormalPowerSeriesCompose(self, g)
@@ -1673,13 +1901,15 @@ class FiniteFormalPowerSeries(SeriesBase):
             return self
         return SeriesBase._subs(self, old, new)
 
-    def _bell_terms(self, n: int, aux: SeqBase, inner: FormalPowerSeries) -> Expr:
-        ffps = self._ffps
-        terms: list[Expr] = [ffps.zero_coeff()]
-        fact = ffps.fact_seq
-        for i in range(1, n):
-            seq = aux * inner.coeff_bell(i)
-            terms.append(add(*seq[:i]) / fact[i - 1] * ffps.xk.coeff(i))
+    def _bell_terms(self, first: Expr, aux: Sequence[Expr], inner: Sequence[Expr]) -> Expr:
+        """``first + sum_i w**i/i! sum_j aux[j] B_{i,j}(1! inner[1], 2! inner[2], ...)``."""
+        w = self._ffps._local_variable()
+        terms: list[Expr] = [first]
+        values = [c * factorial(j) for j, c in enumerate(inner)][1:]
+        for i in range(1, len(aux)):
+            memo: dict[tuple[int, int], Expr] = {}
+            total = add(*[aux[j] * _bell_incomplete_poly(i, j, values[:i - j + 1], memo) for j in range(1, i + 1)])
+            terms.append(total / factorial(i) * w**i)
         return add(*terms)
 
 
@@ -1731,12 +1961,26 @@ class FormalPowerSeriesProduct(FiniteFormalPowerSeries):
         # terms and is zero before the start of ak: SymPy reads ak.formula from
         # 0 (coeff1, coeff2), and fps(cos(x)).product(fps(log(1 + x))) was nan
         from sympy_extras.polys.polytools import cancel
-        a = [cancel(self._ffps[j] / self._ffps.xk.coeff(j)) for j in range(n)]
-        b = [cancel(self._gfps[j] / self._gfps.xk.coeff(j)) for j in range(n)]
+        w = Dummy('w', positive=True)
+
+        def local(s: FormalPowerSeries, m: int) -> list[Expr]:
+            return [cancel(s._in_local_variable(s._eval_term(Integer(j)), w) / w**j) for j in range(m)]
+
+        def lowest(s: FormalPowerSeries) -> int:
+            """How far the degrees go below 0."""
+            degrees = [ceiling(-s._degree(t)) for t in s._terms(s.ind) if t.has(s.x)]
+            return max([0] + [int(d) for d in degrees if isinstance(d, Integer)])
+
+        below_f, below_g = lowest(self._ffps), lowest(self._gfps)
+        if below_f or below_g:
+            # (the terms of negative degrees of one with those from n on of the other)
+            product = self._ffps.polynomial(n + below_g) * self._gfps.polynomial(n + below_f)
+            return add(*[t for t in self._ffps._terms(product) if _lt(self._ffps._degree(t), n)])
+        a, b = local(self._ffps, n), local(self._gfps, n)
         terms: list[Expr] = []
         for i in range(n):
             c = add(*[a[j] * b[i - j] for j in range(i + 1)])
-            terms.append(c * self._ffps.xk.coeff(i))
+            terms.append(c.subs(w, self._ffps._local_variable()) * self._ffps._local_variable()**i)
         return add(*terms)
 
 
@@ -1773,7 +2017,12 @@ class FormalPowerSeriesCompose(FiniteFormalPowerSeries):
 
     def _eval_terms(self, n: int) -> Expr:
         """The first ``n`` terms of the composed series."""
-        return self._bell_terms(n, self._ffps.bell_coeff_seq, self._gfps)
+        ffps = self._ffps
+        outer = ffps._coefficients(n)
+        # (at another point than 0 and from the left the local variable of f is +-(g - x0))
+        side = -1 if ffps.direction == -1 and ffps.x0.is_finite is True else 1
+        inner = [side * c for c in self._gfps._coefficients(n)]
+        return self._bell_terms(outer[0] if n > 0 else _ZERO, [c * factorial(j) for j, c in enumerate(outer)], inner)
 
 
 # PORTED FROM SYMPY: sympy/series/formal.py:FormalPowerSeriesInverse
@@ -1820,7 +2069,12 @@ class FormalPowerSeriesInverse(FiniteFormalPowerSeries):
 
     def _eval_terms(self, n: int) -> Expr:
         """The first ``n`` terms of the inverse."""
-        return self._bell_terms(n, self.aux_seq, self._ffps)
+        found = self._ffps._coefficients(n)
+        if not found:
+            return _ZERO
+        first = found[0]
+        aux = [(-1)**j * factorial(j) * first**(-(j + 1)) for j in range(n)]
+        return self._bell_terms(1 / first, aux, found)
 
 
 # PORTED FROM SYMPY: sympy/series/formal.py:fps

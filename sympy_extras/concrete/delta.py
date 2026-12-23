@@ -262,7 +262,9 @@ def deltaproduct(f: Expr, limit: Limits) -> Expr:
         # the sum over the position of the delta
         result = deltaproduct(newexpr, limit) + deltasummation(
             deltaproduct(newexpr, (i, a, k - 1)) * _e(delta.subs(i, k)) * deltaproduct(newexpr, (i, k + 1, b)),
-            (k, a, b), no_piecewise=_has_simple_delta(newexpr, i))
+            (k, a, b))
+        # (the position of the delta is a term only when it lies in the range: SymPy leaves the condition out when
+        # the other terms have a delta too, sympy/sympy#31288 G1)
         return _remove_multiple_delta(result)
     found, _ = _extract_delta(f, i)
     if found is None:
@@ -281,10 +283,12 @@ def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False) -> Expr:
     from sympy_extras.functions.elementary.piecewise import piecewise, piecewise_fold
     from sympy_extras.core.logic import and_
     from sympy_extras.core.numbers import Infinity, NegativeInfinity
+    from sympy_extras.core.relational import eq
     from sympy_extras.sets import interval
     from sympy_extras.sets.fancysets import Integers
     from sympy_extras.sets.sets import contains
     from .expr_with_limits import sum_
+    from .gosper import _UPoly
     from .summations import summation
     x, a, b = limit
     if _decided_true((b - a) < 0):
@@ -317,4 +321,12 @@ def deltasummation(f: Expr, limit: Limits, no_piecewise: bool = False) -> Expr:
     in_range = interval(a, b).as_relational(value)
     if on_lattice is None:
         in_range = and_(in_range, contains(value - anchor, Integers))
-    return piecewise((_e(expr.subs(x, value)), in_range), (ZERO, true))
+    cases = [(_e(expr.subs(x, value)), in_range)]
+    # a coefficient of the index which may be zero: the delta is the same for every term there
+    difference = _UPoly.of(_e(delta.args[0]) - _e(delta.args[1]), x)
+    slope, rest = difference.lc(), difference.nth(0)
+    if slope.is_zero is None:
+        at_zero: dict[Basic, Basic] = {slope: ZERO} if isinstance(slope, Symbol) else {}
+        whole = summation(_e(expr._xreplace_evaluated(at_zero)), limit)
+        cases = [(whole, and_(eq(slope, ZERO), eq(rest, ZERO))), (ZERO, eq(slope, ZERO))] + cases
+    return piecewise(*cases, (ZERO, true))

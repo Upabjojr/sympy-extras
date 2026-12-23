@@ -66,6 +66,7 @@ from sympy_extras.core.add import add
 from sympy_extras.core.basic import Basic
 from sympy_extras.core.containers import Dict, Tuple
 from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
+from sympy_extras.core.logic import Boolean, true
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity, Number, oo, pi
 from sympy_extras.core.symbol import Dummy, Symbol, Wild
 from sympy_extras.functions.elementary.complexes import abs_
@@ -254,6 +255,32 @@ class _FourierBase(SeriesBase):
     def start(self) -> Expr:
         return _ZERO
 
+    def _scaled_limits(self, s: Expr) -> Tuple:
+        """The interval of ``f(s x)``."""
+        x, a, b = _limits_of(self._limits)
+        if s.is_zero is True:
+            raise ValueError("the factor of %s is 0" % (x,))
+        return Tuple(x, b / s, a / s) if s.is_negative is True else Tuple(x, a / s, b / s)
+
+    def _addend(self, other: _FourierBase) -> Optional[_FourierBase]:
+        """``other`` in the variable of this series, when both have the
+        same interval; ``None`` when they have the same period on other
+        intervals, or ``other`` has the variable as a parameter."""
+        if self.period != other.period:
+            if (self.L - other.L).expand() == 0:
+                return None
+            raise ValueError("Both the series should have same periods")
+        x, y = self.x, other.x
+        if x == y:
+            return other
+        if x in other.free_symbols:
+            return None
+        return other._renamed(x)
+
+    def _renamed(self, x: Symbol) -> _FourierBase:
+        """The series in the variable ``x``."""
+        raise NotImplementedError
+
     def _check_free(self, s: ExprLike) -> Expr:
         e = to_expr(s)
         if self.x in e.free_symbols:
@@ -309,7 +336,10 @@ class _FourierBase(SeriesBase):
         >>> fourier_series(x, (x, -pi, pi)).sigma_approximation(4)
         2*sin(x)*sinc(pi/4) - 2*sin(2*x)/pi + 2*sin(3*x)*sinc(3*pi/4)/3
         """
-        return add(*[sinc(pi * i / n) * t for i, t in enumerate(self[:n]) if not _is_zero(t)])
+        # (a finite series has no term past its length: they are 0)
+        length = self.length
+        count = min(n, int(length)) if isinstance(length, Integer) else n
+        return add(*[sinc(pi * i / n) * t for i, t in enumerate(self[:count]) if not _is_zero(t)])
 
     def _eval_as_leading_term(self, x: Symbol, logx: Optional[Expr], cdir: Expr) -> Expr:
         for t in self:
@@ -397,7 +427,11 @@ class FourierSeries(_FourierBase):
     def shiftx(self, s: ExprLike) -> Expr:
         """The series of ``f(x + s)``, ``s`` free of ``x``."""
         e, x = self._check_free(s), self.x
-        return self._make(self._function.subs(x, x + e), self._a0, self._an.subs(x, x + e), self._bn.subs(x, x + e))
+        # (on the interval moved with the function: SymPy keeps the interval, for which the series of f(x + s) is
+        # another, and s.shiftx(1) - s.shift(1) was 0 for the series of x)
+        _, a, b = _limits_of(self._limits)
+        return FourierSeries(self._function.subs(x, x + e), Tuple(x, a - e, b - e),
+                             (self._a0, _as_seq(self._an.subs(x, x + e)), _as_seq(self._bn.subs(x, x + e))))
 
     # PORTED FROM SYMPY: sympy/series/fourier.py:FourierSeries.scale
     def scale(self, s: ExprLike) -> Expr:
@@ -409,7 +443,8 @@ class FourierSeries(_FourierBase):
     def scalex(self, s: ExprLike) -> Expr:
         """The series of ``f(s x)``, ``s`` free of ``x``."""
         e, x = self._check_free(s), self.x
-        return self._make(self._function.subs(x, x * e), self._a0, self._an.subs(x, x * e), self._bn.subs(x, x * e))
+        return FourierSeries(self._function.subs(x, x * e), self._scaled_limits(e),
+                             (self._a0, _as_seq(self._an.subs(x, x * e)), _as_seq(self._bn.subs(x, x * e))))
 
     def _eval_term(self, pt: Expr) -> Expr:
         if pt == 0:
@@ -419,15 +454,24 @@ class FourierSeries(_FourierBase):
     # PORTED FROM SYMPY: sympy/series/fourier.py:FourierSeries.__add__
     def __add__(self, other: ExprLike) -> Expr:
         o = to_expr(other)
-        if isinstance(o, FourierSeries):
-            if self.period != o.period:
-                raise ValueError("Both the series should have same periods")
-            x, y = self.x, o.x
-            function = self._function + o.function.subs(y, x)
-            if x not in function.free_symbols:
+        if isinstance(o, _FourierBase):
+            added = self._addend(o)
+            if isinstance(added, FiniteFourierSeries):
+                added = added.as_infinite()
+            if not isinstance(added, FourierSeries):
+                return add(self, o)
+            function = self._function + added.function
+            if self.x not in function.free_symbols:
                 return function
-            return self._make(function, self._a0 + o.a0, self._an + o.an, self._bn + o.bn)
+            return self._make(function, self._a0 + added.a0, self._an + added.an, self._bn + added.bn)
         return add(self, o)
+
+    def _renamed(self, x: Symbol) -> FourierSeries:
+        # (the terms too: SymPy renames the variable in the function only)
+        y = self.x
+        _, a, b = _limits_of(self._limits)
+        return FourierSeries(self._function.subs(y, x), Tuple(x, a, b),
+                             (self._a0, _as_seq(self._an.subs(y, x)), _as_seq(self._bn.subs(y, x))))
 
 
 def _as_dict(d: Basic) -> dict[Expr, Expr]:
@@ -518,26 +562,48 @@ class FiniteFourierSeries(_FourierBase):
     def scalex(self, s: ExprLike) -> Expr:
         """The series of ``f(s x)``, ``s`` free of ``x``."""
         e, x = self._check_free(s), self.x
-        return self._converted(self._function.subs(x, x * e), self.truncate(oo).subs(x, x * e))
+        limits = self._limits if isinstance(e, Integer) and e.p != 0 else self._scaled_limits(e)
+        return finite_fourier_series(self._function.subs(x, x * e), limits, self.truncate(oo).subs(x, x * e))
+
+    def as_infinite(self) -> FourierSeries:
+        """The same series with sequences of terms, ``0`` past the last."""
+        from sympy_extras.core.relational import eq
+        from sympy_extras.functions.elementary.piecewise import piecewise
+        n = _index()
+
+        def terms(keys: dict[Expr, Expr]) -> SeqFormula:
+            if not keys:
+                return SeqFormula(_ZERO, (n, 1, oo))
+            pairs: list[tuple[Expr, Boolean]] = [(self._eval_part(k, keys), eq(n, k)) for k in keys]
+            return SeqFormula(piecewise(*pairs, (_ZERO, true)), (n, 1, oo))
+
+        return FourierSeries(self._function, self._limits, (self._a0, terms(self._an), terms(self._bn)))
+
+    def _eval_part(self, k: Expr, keys: dict[Expr, Expr]) -> Expr:
+        wave = cos if keys is self._an else sin
+        return keys.get(k, _ZERO) * wave(k * (pi / self.L) * self.x)
+
+    def _renamed(self, x: Symbol) -> FiniteFourierSeries:
+        y = self.x
+        _, a, b = _limits_of(self._limits)
+        return FiniteFourierSeries(self._function.subs(y, x), Tuple(x, a, b), (self._a0, self._an, self._bn))
 
     def _eval_term(self, pt: Expr) -> Expr:
         if pt == 0:
             return self._a0
-        x, L = self.x, self.L
-        return (self._an.get(pt, _ZERO) * cos(pt * (pi / L) * x)
-                + self._bn.get(pt, _ZERO) * sin(pt * (pi / L) * x))
+        return self._eval_part(pt, self._an) + self._eval_part(pt, self._bn)
 
     # PORTED FROM SYMPY: sympy/series/fourier.py:FiniteFourierSeries.__add__
     def __add__(self, other: ExprLike) -> Expr:
         o = to_expr(other)
         if isinstance(o, FourierSeries):
-            return o.__add__(fourier_series(self._function, self._limits, finite=False))
+            return self.as_infinite().__add__(o)
         if isinstance(o, FiniteFourierSeries):
-            if self.period != o.period:
-                raise ValueError("Both the series should have same periods")
-            x, y = self.x, o.x
-            function = self._function + o.function.subs(y, x)
-            if x not in function.free_symbols:
+            added = self._addend(o)
+            if added is None:
+                return add(self, o)
+            function = self._function + added.function
+            if self.x not in function.free_symbols:
                 return function
             return fourier_series(function, self._limits)
         return add(self, o)

@@ -191,7 +191,7 @@ def trig_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
     arg = node.args[0]
     from sympy_extras.core.accumbounds import AccumBounds
     x0 = _value_at_zero(arg, x, cdir)
-    if isinstance(x0, ComplexInfinity) or x0.has(AccumBounds):
+    if isinstance(x0, (ComplexInfinity, NaN)) or x0.has(AccumBounds):
         # not SymPy's for the bounds: atan(1/x) is AccumBounds(-pi/2, pi/2) at x = 0 by substitution, and
         # tends to pi/2 from the right; the limit of cos(atan(x)/2) at oo was AccumBounds(sqrt(2)/2, 1)
         # (SymPy 1.14 answers the same) and is sqrt(2)/2
@@ -201,6 +201,14 @@ def trig_leading_term(node: Application, x: Symbol, logx: Optional[Expr], cdir: 
         lt = add(arg, mul(Integer(-1), shift(k))).as_leading_term(x, cdir=cdir)
         return at_multiple(k, lt)
     if isinstance(x0, (Infinity, NegativeInfinity)):
+        from sympy_extras.core.limits import leaves_the_real_axis, wave_bound
+        if leaves_the_real_axis(arg, x, Integer(0), _limit_dir(cdir)):
+            # not SymPy's: the limit of log(x) at 0 from the left is -oo, its imaginary part pi lost, and
+            # cos(log(x)) takes the values cos(log(-x) + I*pi), not those of AccumBounds(-1, 1)
+            bound = wave_bound(node, x, Integer(0), _limit_dir(cdir))
+            if bound is None:
+                raise PoleError("Cannot expand %s around 0" % (node,))
+            return AccumBounds(-bound, bound)
         return _accum_bounds(node, x, logx, cdir)
     return node._rebuilt([x0]) if x0.is_finite is True else node
 

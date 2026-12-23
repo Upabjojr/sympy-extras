@@ -108,6 +108,13 @@ def is_sqrt(e: Expr) -> bool:
     return isinstance(e, Pow) and isinstance(e.exp, Rational) and e.exp.q == 2 and abs(e.exp.p) == 1
 
 
+def is_surd_sum(e: Expr) -> bool:
+    """Whether ``e`` is a sum of rational multiples of square roots of
+    positive rational numbers (and of rational numbers)."""
+    squares = [pow(_expr(t), Integer(2)) for t in (e.args if isinstance(e, Add) else (e,))]
+    return all(isinstance(q, Rational) and q.p > 0 for q in squares)
+
+
 # PORTED FROM SYMPY: sympy/simplify/sqrtdenest.py:sqrt_depth
 def sqrt_depth(p: Expr) -> int:
     """The depth of nesting of square roots (``I`` counts as one)."""
@@ -264,6 +271,9 @@ def _sqrtdenest_rec(e: Expr) -> Expr:
         c2_1 = _mexpand(add(pow(a1, Integer(2)), _neg(pow(b1, Integer(2)))))
         c_1 = _sqrtdenest_rec(_sqrt(c2_1))
         d_1 = _sqrtdenest_rec(_sqrt(add(a1, c_1)))
+        if isinstance(d_1, Add) and not is_surd_sum(d_1):
+            # fourth roots, which rad_rationalize does not remove (IndexError in SymPy)
+            raise SqrtdenestStopIteration
         num, den = rad_rationalize(b1, d_1)
         c = _mexpand(add(mul(d_1, _inv(_sqrt(Integer(2)))), mul(num, _inv(mul(den, _sqrt(Integer(2)))))))
     else:
@@ -276,6 +286,8 @@ def _sqrtdenest_rec(e: Expr) -> Expr:
             raise SqrtdenestStopIteration
     d = sqrtdenest(_sqrt(ac))
     if sqrt_depth(d) > 1:
+        raise SqrtdenestStopIteration
+    if isinstance(d, Add) and not is_surd_sum(d):
         raise SqrtdenestStopIteration
     num, den = rad_rationalize(b, d)
     r = add(mul(d, _inv(_sqrt(Integer(2)))), mul(num, _inv(mul(den, _sqrt(Integer(2))))))
@@ -384,6 +396,10 @@ def sqrt_biquadratic_denest(e: Expr, a: Expr, b: Expr, r: Expr, d2: Expr) -> Opt
     from .radsimp import rad_rationalize, radsimp
     if not isinstance(e, Pow):
         return None
+    if not all(t.is_extended_real is True for t in (a, b, r, d2)):
+        # the comparisons below are of real numbers (TypeError in SymPy for
+        # sqrt(2*sqrt(1 - sqrt(2)) + sqrt(3 + sqrt(2)) + 1))
+        return None
     if _le(r, Integer(0)) or _lt(d2, Integer(0)) or _is_zero(b) or sqrt_depth(e.base) < 2:
         return None
     for x in (a, b, r):
@@ -402,6 +418,8 @@ def sqrt_biquadratic_denest(e: Expr, a: Expr, b: Expr, r: Expr, d2: Expr) -> Opt
         Bn, Bd = rad_rationalize(b, _mexpand(mul(Integer(2), A)))
         B = mul(Bn, _inv(Bd))
         z = add(A, mul(B, _sqrt(r)))
+        if z.is_extended_real is not True:
+            return None
         if _lt(z, Integer(0)):
             z = _neg(z)
         return _mexpand(z)
@@ -494,6 +512,10 @@ def _sqrt_ratcomb(cs: list[Expr], args: list[Expr]) -> Expr:
             for j in range(i + 1, n):
                 ai, aj = a[i], a[j]
                 if not (isinstance(ai, Pow) and isinstance(aj, Pow)):
+                    continue
+                if ai.exp != Rational(1, 2) or aj.exp != Rational(1, 2):
+                    # (is_sqrt takes 1/sqrt(b) too, which SymPy counts as sqrt(b):
+                    # sqrt(1 + sqrt(3)) + 1/sqrt(3 + 3*sqrt(3)) was (1 + sqrt(3))**(3/2))
                     continue
                 if ai.base.is_nonnegative is not True and aj.base.is_nonnegative is not True:
                     # sqrt(a)*sqrt(b) is -sqrt(a*b) for two negative numbers (SymPy's

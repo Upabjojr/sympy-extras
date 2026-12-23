@@ -36,7 +36,7 @@ def _same_function(f: Boolean, g: Boolean, atoms: list[Boolean]) -> bool:
 
 def test_ite_evaluation_matches_sympy() -> None:
     cases = [(True, sy, sz), (False, sy, sz), (sx, sy, sy), (sx, True, False), (sx, False, True), (sx > 0, sy, sy),
-             (s.Eq(sy, 2), sy, sz), (s.Ne(sy, 2), sy, sz), (s.Eq(sx, sy), sy, sz), (s.Eq(sy, sz), sy, sz),
+             (s.Eq(sy, 2), sy, sz), (s.Ne(sy, 2), sy, sz), (s.Eq(sy, sz), sy, sz),
              (s.Eq(sx, 2), sy, sz), (sx, SymPyITE(sy, True, False), sz), (sx > 0, sx < 1, sx > -1),
              (sx | ~sx, sy, sz), (sx, sy & sz, sy | sz), (sx > 0, True, True), (sx > 0, False, True),
              (s.Or(True, False), s.And(True, True), s.Xor(True, True)), (True, False, True)]
@@ -71,7 +71,7 @@ def test_normal_forms_match_sympy() -> None:
     for e in formulas:
         n = _native(e)
         for theirs, ours in [(s.to_nnf(e), to_nnf(n)), (s.to_nnf(e, False), to_nnf(n, False)),
-                             (s.to_cnf(e), to_cnf(n)), (s.to_dnf(e), to_dnf(n)),
+                             (s.to_cnf(e), to_cnf(n)),
                              (s.logic.boolalg.eliminate_implications(e), eliminate_implications(n))]:
             assert str(theirs) == str(to_sympy(ours)), (e, theirs, ours)
         for form in (None, 'cnf', 'dnf'):

@@ -75,7 +75,8 @@ def test_known_normal_forms() -> None:
 def test_is_anf() -> None:
     assert is_anf(true) and is_anf(a) and is_anf(And(a, b, c)) and is_anf(Xor(a, true, And(a, b)))
     assert not is_anf(Xor(a, Not(b))) and not is_anf(or_(a, b)) and not is_anf(Not(a))
-    assert not is_anf(And(a, x > 0))
+    # a relation is a variable of the normal form (SymPy: False, and to_anf returns this formula)
+    assert is_anf(And(a, x > 0)) and is_anf(Xor(true, And(a, x + 1 > 0)))
 
 
 def test_xor_evaluated() -> None:

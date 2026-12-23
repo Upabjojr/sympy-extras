@@ -87,7 +87,10 @@ _MAX_VARIABLES = 8
 # PORTED FROM SYMPY: sympy/logic/boolalg.py:is_literal
 def is_literal(expr: Boolean) -> bool:
     """Whether ``expr`` is a literal: an atom (anything which is not a
-    connective) or the negation of one.
+    connective) or the negation of one. SymPy takes a relation or a
+    predicate for a literal only when its sides have no arguments
+    (``x + 1 > 0`` was none, and the normal forms of ``~Q.positive(x + 1)``
+    raised, sympy/sympy#31291, B7).
 
     >>> from sympy_extras.core import symbols
     >>> from sympy_extras.logic.boolalg import is_literal
@@ -97,9 +100,7 @@ def is_literal(expr: Boolean) -> bool:
     """
     if isinstance(expr, Not):
         return is_literal(expr.arg)
-    if not expr.args:
-        return True
-    return not isinstance(expr, BooleanFunction) and all(not a.args for a in expr.args)
+    return not isinstance(expr, BooleanFunction)
 
 
 def _is_form(expr: Boolean, outer: type[BooleanFunction], inner: type[BooleanFunction]) -> bool:
@@ -363,6 +364,13 @@ def _get_truthtable(variables: list[Boolean], expr: Boolean, const: list[int]) -
     return [] if res == [[]] else res
 
 
+def _without_complements(expr: Boolean) -> bool:
+    """Whether no argument of ``expr`` is the negation of another (the
+    core's ``or_`` keeps ``a | ~a``, SymPy's ``Or`` is ``True``)."""
+    args = {a for a in expr.args if isinstance(a, Boolean)}
+    return isinstance(expr, Not) or not any(not_(a) in args for a in args)
+
+
 # PORTED FROM SYMPY: sympy/logic/boolalg.py:simplify_logic
 def simplify_logic(expr: Boolean, form: Optional[str] = None, force: bool = False,
                    dontcare: Optional[Boolean] = None) -> Boolean:
@@ -390,7 +398,8 @@ def simplify_logic(expr: Boolean, form: Optional[str] = None, force: bool = Fals
         raise ValueError("form can be cnf or dnf only")
     if form:
         form_ok = is_cnf(expr) if form == 'cnf' else is_dnf(expr)
-        if form_ok and (not isinstance(expr, BooleanFunction) or all(is_literal(a) for a in expr.args)):
+        if form_ok and (not isinstance(expr, BooleanFunction)
+                        or all(is_literal(a) for a in expr.args) and _without_complements(expr)):
             return expr
     if not isinstance(expr, BooleanFunction):
         return expr
@@ -443,7 +452,7 @@ def simplify_logic(expr: Boolean, form: Optional[str] = None, force: bool = Fals
 # the normal forms
 
 # PORTED FROM SYMPY: sympy/logic/boolalg.py:BooleanFunction._to_nnf
-def _lattice_nnf(conjunction: bool, args: Sequence[Boolean], simplify: bool) -> Boolean:
+def _lattice_nnf(conjunction: bool, args: Sequence[Boolean], simplify: bool, disjunctive: bool = False) -> Boolean:
     """SymPy's ``And._to_nnf`` and ``Or._to_nnf``: the arguments in
     negation normal form; with ``simplify``, flattened, and the zero of the
     connective when an argument and its negation occur."""
@@ -452,7 +461,7 @@ def _lattice_nnf(conjunction: bool, args: Sequence[Boolean], simplify: bool) -> 
     seen: set[Boolean] = set()
     for arg in args:
         if not is_literal(arg) or isinstance(arg, Not) and isinstance(arg.arg, (Not, BooleanAtom)):
-            arg = _nnf(arg, simplify)
+            arg = _nnf(arg, simplify, disjunctive)
         if simplify:
             parts: tuple[Boolean, ...] = arg.args if isinstance(arg, cls) else (arg,)
             for a in parts:
@@ -481,50 +490,81 @@ def _xor_clauses(args: Sequence[Boolean], first: int) -> list[Boolean]:
     return clauses
 
 
+def _xor_terms(args: Sequence[Boolean], first: int) -> list[Boolean]:
+    """The terms of the disjunctive form of ``Xor`` (``first = 1``) or of
+    its negation (``first = 0``): one for each choice of an odd (even)
+    number of true arguments."""
+    terms: list[Boolean] = []
+    for i in range(first, len(args) + 1, 2):
+        for positive in combinations(range(len(args)), i):
+            terms.append(and_(*[a if k in positive else not_(a) for k, a in enumerate(args)]))
+    return terms
+
+
+def _cycle(args: Sequence[Boolean]) -> list[tuple[Boolean, Boolean]]:
+    """The pairs of consecutive arguments, the last with the first."""
+    return [(p, args[(k + 1) % len(args)]) for k, p in enumerate(args)]
+
+
 # PORTED FROM SYMPY: sympy/logic/boolalg.py:And.to_nnf, Or.to_nnf, Not.to_nnf, Xor.to_nnf,
 # Implies.to_nnf, Equivalent.to_nnf, ITE.to_nnf
-def _nnf(expr: Boolean, simplify: bool) -> Boolean:
-    """The ``to_nnf`` method of the class of ``expr``."""
+def _nnf(expr: Boolean, simplify: bool, disjunctive: bool = False) -> Boolean:
+    """The ``to_nnf`` method of the class of ``expr``. With ``disjunctive``
+    the connectives other than ``And``, ``Or`` and ``Not`` are written as
+    disjunctions of conjunctions, for :func:`to_dnf`: their conjunctive
+    forms distributed are products of many clauses (``to_dnf`` of the
+    negation of an ``Xor`` of five variables did not end; SymPy does so
+    for ``Xor`` alone, sympy/sympy#31291, B10)."""
     if isinstance(expr, And):
-        return _lattice_nnf(True, expr.args, simplify)
+        return _lattice_nnf(True, expr.args, simplify, disjunctive)
     if isinstance(expr, Or):
-        return _lattice_nnf(False, expr.args, simplify)
+        return _lattice_nnf(False, expr.args, simplify, disjunctive)
     if isinstance(expr, Not):
         inner = expr.arg
         if isinstance(inner, (Not, BooleanAtom)):
             # an unevaluated ~~a or ~True (SymPy's Not evaluates them)
             evaluated = not_(inner)
-            return evaluated if isinstance(evaluated, BooleanAtom) else _nnf(evaluated, simplify)
+            return evaluated if isinstance(evaluated, BooleanAtom) else _nnf(evaluated, simplify, disjunctive)
         if is_literal(expr):
             return expr
         args: tuple[Boolean, ...] = inner.args if isinstance(inner, BooleanFunction) else ()
         if isinstance(inner, And):
-            return _lattice_nnf(False, [not_(a) for a in args], simplify)
+            return _lattice_nnf(False, [not_(a) for a in args], simplify, disjunctive)
         if isinstance(inner, Or):
-            return _lattice_nnf(True, [not_(a) for a in args], simplify)
+            return _lattice_nnf(True, [not_(a) for a in args], simplify, disjunctive)
         if isinstance(inner, Implies):
-            return _lattice_nnf(True, [args[0], not_(args[1])], simplify)
+            return _lattice_nnf(True, [args[0], not_(args[1])], simplify, disjunctive)
         if isinstance(inner, Equivalent):
-            return _lattice_nnf(True, [or_(*args), or_(*[not_(a) for a in args])], simplify)
+            if disjunctive:
+                return _lattice_nnf(False, [and_(p, not_(q)) for p, q in _cycle(args)], simplify, disjunctive)
+            return _lattice_nnf(True, [or_(*args), or_(*[not_(a) for a in args])], simplify, disjunctive)
         if isinstance(inner, Xor):
-            return _lattice_nnf(True, _xor_clauses(args, 1), simplify)
+            if disjunctive:
+                return _lattice_nnf(False, _xor_terms(args, 0), simplify, disjunctive)
+            return _lattice_nnf(True, _xor_clauses(args, 1), simplify, disjunctive)
         if isinstance(inner, ITE):
             a, b, c = args
-            return _lattice_nnf(True, [or_(a, not_(c)), or_(not_(a), not_(b))], simplify)
+            if disjunctive:
+                return _lattice_nnf(False, [and_(a, not_(b)), and_(not_(a), not_(c))], simplify, disjunctive)
+            return _lattice_nnf(True, [or_(a, not_(c)), or_(not_(a), not_(b))], simplify, disjunctive)
         raise ValueError('Illegal operator %s in expression' % (type(inner).__name__,))
     if isinstance(expr, Xor):
-        return _lattice_nnf(True, _xor_clauses(expr.args, 0), simplify)
+        if disjunctive:
+            return _lattice_nnf(False, _xor_terms(expr.args, 1), simplify, disjunctive)
+        return _lattice_nnf(True, _xor_clauses(expr.args, 0), simplify, disjunctive)
     if isinstance(expr, Implies):
         p, q = expr.args
-        return _lattice_nnf(False, [not_(p), q], simplify)
+        return _lattice_nnf(False, [not_(p), q], simplify, disjunctive)
     if isinstance(expr, Equivalent):
         eargs = expr.args
-        clauses = [or_(not_(p), q) for p, q in zip(eargs, eargs[1:])]
-        clauses.append(or_(not_(eargs[-1]), eargs[0]))
-        return _lattice_nnf(True, clauses, simplify)
+        if disjunctive:
+            return _lattice_nnf(False, [and_(*eargs), and_(*[not_(a) for a in eargs])], simplify, disjunctive)
+        return _lattice_nnf(True, [or_(not_(p), q) for p, q in _cycle(eargs)], simplify, disjunctive)
     if isinstance(expr, ITE):
         a, b, c = expr.args
-        return _lattice_nnf(True, [or_(not_(a), b), or_(a, c)], simplify)
+        if disjunctive:
+            return _lattice_nnf(False, [and_(a, b), and_(not_(a), c)], simplify, disjunctive)
+        return _lattice_nnf(True, [or_(not_(a), b), or_(a, c)], simplify, disjunctive)
     return expr
 
 
@@ -698,7 +738,7 @@ def to_dnf(expr: BooleanLike, simplify: bool = False, force: bool = False) -> Bo
     >>> to_dnf(b & (a | c)), to_dnf((a & b) | (a & ~b) | (b & c) | (~b & c), True)
     ((a & b) | (b & c), a | c)
     >>> to_dnf(ITE(a, b, c))
-    (a & b) | (b & c) | (a & ~a) | (c & ~a)
+    (a & b) | (c & ~a)
     """
     e = to_boolean(expr)
     if not isinstance(e, BooleanFunction):
@@ -708,4 +748,4 @@ def to_dnf(expr: BooleanLike, simplify: bool = False, force: bool = False) -> Bo
         return simplify_logic(e, 'dnf', force=force)
     if is_dnf(e):
         return e
-    return distribute_or_over_and(eliminate_implications(e))
+    return distribute_or_over_and(e if is_nnf(e, False) else _nnf(e, False, True))

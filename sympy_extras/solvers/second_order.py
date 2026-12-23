@@ -110,6 +110,7 @@ from sympy_extras.polys.rationaltools import together
 from sympy_extras.settings import settings
 from sympy_extras.simplify.simplify import simplify
 
+from ._names import Aside, is_constant_name, names_in
 from ._special_values import as_zero, solution_cases
 from .kovacic import _coefficients
 from .lie import Symmetry, _polynomial_terms, _replaced
@@ -186,7 +187,15 @@ class FirstIntegral:
         if not isinstance(x_, Symbol):
             raise ValueError("the function must depend on a symbol")
         R = _replaced(_replaced(self.integral, {self.p: Derivative(f, x_)}), {self.y: f, self.x: x_})
-        return Eq(R, Symbol('C1'))
+        return Eq(R, _first_constant(names_in([R])))
+
+
+def _first_constant(taken: set[str]) -> Symbol:
+    """The first of ``C1, C2, ...`` whose name is not taken."""
+    k = 1
+    while 'C%d' % k in taken:
+        k += 1
+    return Symbol('C%d' % k)
 
 
 class Linearization:
@@ -284,7 +293,7 @@ def _particular(solution: Basic) -> Optional[Expr]:
     if not isinstance(solution, Eq):
         return None
     rhs = _expr(solution.rhs)
-    constants = sorted((s for s in rhs.free_symbols if s.name.startswith('C')), key=lambda s: s.name)
+    constants = sorted((s for s in rhs.free_symbols if is_constant_name(s.name)), key=lambda s: s.name)
     if not constants:
         return rhs
     for chosen in constants:
@@ -837,6 +846,10 @@ def dsolve_second_order(equation: Basic, f: AppliedUndef, degree: int = 3,
     >>> dsolve_second_order(y.diff(x, 2) - y.diff(x)**2, y)
     [Eq(y(x), log(-1/(C1*x + C2)))]
     """
+    aside = Aside([equation, f])
+    if aside.clashing:
+        solved_apart = dsolve_second_order(aside.out(equation), aside.out(f), degree, special_values)
+        return None if solved_apart is None else aside.back(solved_apart)
     found = _dsolve_second_order(equation, f, degree)
     if special_values and found:
         cased = solution_cases(found, equation, f, lambda at: dsolve_second_order(at, f, degree) or [])

@@ -347,7 +347,7 @@ def _lerchphi(node: Expr, hints: ExpandHints) -> Optional[Expr]:
     from sympy_extras.core.function import diff
     from sympy_extras.core.numbers import I
     from sympy_extras.core.symbol import Dummy
-    from sympy_extras.functions import digamma, exp, exp_polar, floor, polylog, unpolarify, zeta
+    from sympy_extras.functions import digamma, exp, floor, polylog, zeta
     from sympy_extras.functions.combinatorial.factorials import binomial
     from sympy_extras.functions.elementary.exponential import Exp
     from sympy_extras.functions.special.zeta_functions import PolyLog
@@ -383,17 +383,18 @@ def _lerchphi(node: Expr, hints: ExpandHints) -> Optional[Expr]:
             shift = add(*[pow(z, n - 1 - k) / pow(a - k - 1, s) for k in range(int(n))])
         assert isinstance(a, Rational)
         p, q = a.p, a.q
-        zet = exp_polar(2 * pi * I / q)
         root = pow(z, Rational(1, q))
-        up_zet = unpolarify(zet)
+        zeta_q = exp(2 * pi * I / q)
         terms: list[Expr] = []
         for k in range(q):
-            term = polylog(s, pow(zet, Integer(k)) * root)
+            # (the root of unity as a number, not SymPy's polar one: the powers of z stand for a point of the plane,
+            # and log(1 - exp_polar(4*I*pi/3)*z**(1/3)) has no numerical value)
+            term = polylog(s, pow(zeta_q, Integer(k)) * root)
             if isinstance(term, PolyLog):
                 expanded = _polylog(term, hints)
                 if expanded is not None:
                     term = expanded
-            terms.append(term / pow(pow(up_zet, Integer(k)) * root, Integer(p)))
+            terms.append(term / pow(pow(zeta_q, Integer(k)) * root, Integer(p)))
         return shift + factor * pow(Integer(q), s - 1) * add(*terms)
     if (isinstance(z, Exp) and isinstance(z.args[0] / (pi * I), Rational)) or z in (MINUS_ONE, I, -I):
         if z == MINUS_ONE:

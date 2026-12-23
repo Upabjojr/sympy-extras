@@ -119,4 +119,8 @@ def test_asymptotic_series_of_digamma_trigamma_lowergamma_are_native() -> None:
             series = ours.series(x, oo, order)
         finally:
             register_bridge(previous)
-        assert str(to_sympy(series)) == str(theirs.series(X, sympy.oo, order)), ours
+        # (the terms of lowergamma multiplied out otherwise)
+        got, expected = to_sympy(series), theirs.series(X, sympy.oo, order)
+        assert isinstance(got, sympy.Expr)
+        assert str(got.getO()) == str(expected.getO()), ours
+        assert sympy.simplify(got.removeO() - expected.removeO()) == 0, ours

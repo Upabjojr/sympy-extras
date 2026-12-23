@@ -95,11 +95,11 @@ def test_bessel_series_of_monomials() -> None:
 def test_asymptotic_series_of_the_modified_bessel_functions() -> None:
     # V89, V90: DLMF 10.40.1 and 10.40.2 for nu = 0 are 1 +- 1/(8*x) + 9/(128*x**2) +- 75/(1024*x**3)
     assert str(besseli(Integer(0), x).series(x, oo, n=4)) == (
-        'sqrt(2)*(sqrt(1/x) + (1/x)**(3/2)/8 + 9*(1/x)**(5/2)/128 + 75*(1/x)**(7/2)/1024 + O((1/x)**(9/2), (x, oo)))'
+        'sqrt(2)*(sqrt(1/x) + (1/x)**(3/2)/8 + 9*(1/x)**(5/2)/128 + 75*(1/x)**(7/2)/1024 + O(x**(-9/2), (x, oo)))'
         '*exp(x)/(2*sqrt(pi))')
     assert str(besselk(Integer(0), x).series(x, oo, n=4)) == (
         'sqrt(2)*sqrt(pi)*(sqrt(1/x) - (1/x)**(3/2)/8 + 9*(1/x)**(5/2)/128 - 75*(1/x)**(7/2)/1024 '
-        '+ O((1/x)**(9/2), (x, oo)))*exp(-x)/2')
+        '+ O(x**(-9/2), (x, oo)))*exp(-x)/2')
     mpmath.mp.dps = 30
     try:
         orders: list[Rational] = [Integer(0), Integer(1), Rational(1, 3), Integer(2)]

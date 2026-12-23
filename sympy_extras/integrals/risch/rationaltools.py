@@ -75,13 +75,13 @@ from typing import Final, Optional, Sequence, TypeVar, Union
 
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic
-from sympy_extras.core.expr import Expr, ExprLike, to_expr
+from sympy_extras.core.expr import Expr, ExprLike, as_expr, to_expr
 from sympy_extras.core.function import Lambda
 from sympy_extras.core.mul import Mul, mul
 from sympy_extras.core.numbers import I, ImaginaryUnit, Integer, Rational
 from sympy_extras.core.power import Pow, pow
 from sympy_extras.core.symbol import Dummy, Symbol
-from sympy_extras.functions.elementary.exponential import log
+from sympy_extras.functions.elementary.exponential import Log, log
 from sympy_extras.functions.elementary.trigonometric import atan
 from sympy_extras.polys.densearith import dup_div, dup_exquo, dup_mul, dup_neg, dup_rem, dup_sub
 from sympy_extras.polys.densebasic import dup_degree, dup_LC, dup_strip
@@ -96,7 +96,7 @@ from sympy_extras.polys.domains.sparsepolynomialring import RationalPolynomialRi
 from sympy_extras.polys.euclidtools import dup_gcd, dup_gcdex, dup_inner_subresultants, dup_invert
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polytools import cancel
-from sympy_extras.polys.rootoftools import expr_of_coefficients, polynomial_coefficients, root_sum
+from sympy_extras.polys.rootoftools import RootSum, expr_of_coefficients, polynomial_coefficients, root_sum
 from sympy_extras.polys.sqfreetools import dup_sqf_list
 
 __all__ = ['ratint', 'ratint_ratpart', 'ratint_logpart', 'log_to_atan', 'log_to_real', 'polynomial_part']
@@ -629,8 +629,44 @@ def _logarithmic_terms(P: list[T], Q: list[T], K: Domain[T], f: Union[Expr, tupl
             if R is not None:
                 eps = add(eps, R)
                 continue
-        eps = add(eps, root_sum(q_expr, Lambda(t, mul(t, log(h_expr))), t, quadratic=True))
+        eps = add(eps, _reduced_logarithms(root_sum(q_expr, Lambda(t, mul(t, log(h_expr))), t, quadratic=True), x))
     return integral, eps
+
+
+def _reduced_logarithms(e: Expr, x: Symbol) -> Expr:
+    """``e``, a sum over the roots written out, with the coefficients of
+    the arguments of its logarithms in lowest terms: a root put into a
+    coefficient leaves denominators which divide out (the bug, of SymPy
+    too: the antiderivative of ``1/((x - a)*(x - 1)*(x + 2))`` was ``nan``
+    at ``a = 4``, a zero of ``2*a**3 + 3*a**2 - 39*a - 20``;
+    sympy/sympy#31287)."""
+    rule: dict[Basic, Basic] = {}
+    for node in e.atoms(Log):
+        argument = as_expr(node.args[0])
+        if not argument.free_symbols - {x} or argument.has(RootSum):
+            continue
+        coefficients = polynomial_coefficients(argument, x)
+        if len(coefficients) < 2:
+            continue
+        reduced = [_lowest_terms(c) for c in coefficients]
+        if reduced != coefficients:
+            rule[node] = log(_sympy_expr(reduced, x))
+    return _replaced(e, rule) if rule else e
+
+
+def _lowest_terms(c: Expr) -> Expr:
+    """``c`` in lowest terms, the powers of its square roots reduced;
+    itself when it cannot be reduced."""
+    if not c.free_symbols:
+        return c
+    F = _parameter_field([c])
+    if F is not None:
+        return F.to_expr(F.from_expr(c))
+    try:
+        # (twice: the first multiplies the powers of the roots out)
+        return cancel(cancel(c))
+    except (BasePolynomialError, NotImplementedError, ZeroDivisionError):
+        return c
 
 
 def ratint_ratpart(f: ExprLike, g: ExprLike, x: Symbol) -> tuple[Expr, Expr]:

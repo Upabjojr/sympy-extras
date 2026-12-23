@@ -162,6 +162,7 @@ from sympy_extras.settings import settings
 from sympy_extras.simplify.gammasimp import gammasimp
 from sympy_extras.simplify.radsimp import denom, numer
 from sympy_extras.concrete.expr_with_limits import Product, Sum
+from sympy_extras.solvers._names import Aside
 
 __all__ = ['rsolve_polynomial', 'rsolve_hypergeometric', 'rsolve_dalembertian', 'rsolve_linear',
            'gosper_form', 'is_recurrence_solution']
@@ -1884,8 +1885,16 @@ def _parse(equation: Union[Expr, Eq], y: AppliedUndef) -> tuple[list[Expr], Expr
     coefficients, rhs = _linear_parts(together(shifted).as_numer_denom()[0], y, n, order)
     if any(c.is_rational_function(n) is not True for c in coefficients):
         # the denominator of the right-hand side is no polynomial in n
-        # (factorials): the equation is not multiplied by it
+        # (factorials): the equation is multiplied by the common denominator
+        # of the coefficients only, both sides of it (the bug: the operator
+        # cleared the denominators of the coefficients alone, so that
+        # y(n + 1) = y(n)/(n + 1) + 2**(-n) was solved as (n + 1)*y(n + 1)
+        # = y(n) + 2**(-n))
         coefficients, rhs = _linear_parts(shifted, y, n, order)
+        common = denom(together(add(*[c*Dummy('y%d' % i) for i, c in enumerate(coefficients)])))
+        if common.has(n):
+            coefficients = [cancel(c*common) for c in coefficients]
+            rhs = expand(rhs*common)
     return coefficients, rhs, n
 
 
@@ -2000,6 +2009,20 @@ def rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
     >>> [d.subs(n, i).doit() for i in range(7)]
     [1, 0, 1, 2, 9, 44, 265]
     """
+    # (the bug: y(n + 1) = C0*y(n) gave C0*C0**n, and with y(0) = 5 the
+    # parameter was solved for, 5*5**n)
+    values = None if init is None else {k: to_expr(v) for k, v in init.items()}
+    aside = Aside([equation, y] + list((values or {}).values()), start=0)
+    if not aside.clashing:
+        return _rsolve_linear(equation, y, init)
+    return aside.solve(lambda: _rsolve_linear(
+        aside.out(equation), aside.out(y), None if values is None else {k: aside.out(v) for k, v in values.items()}))
+
+
+def _rsolve_linear(equation: Union[Expr, Eq], y: AppliedUndef,
+                   init: Optional[dict[AppliedUndef, Union[Expr, int]]]) -> Optional[Expr]:
+    """:func:`rsolve_linear` for an equation without symbols named as the
+    constants of the solution."""
     coefficients, rhs, n = _parse(equation, y)
     points: Optional[dict[int, Expr]] = None
     if init is not None:

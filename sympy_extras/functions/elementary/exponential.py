@@ -391,7 +391,10 @@ class Exp(DefinedFunction):
         # False, and exp(e) > 0, for it). A symbol without assumptions counts as finite here
         at_infinity = isinstance(self.args[0], NegativeInfinity)
         above = bool(arg.get('finite')) or bool(arg.get('extended_nonnegative'))
-        if at_infinity or above or not arg.get('extended_real'):
+        if arg.get('infinite') and arg.get('extended_negative'):
+            facts.update(zero=True, real=True, finite=True)
+        elif at_infinity or above or not (arg.get('extended_real') or arg.get('infinite')):
+            # (an infinite argument may be -oo: sympy/sympy#31291, N7)
             facts['zero'] = at_infinity
         if arg.get('extended_real'):
             facts['extended_real'] = True
@@ -468,6 +471,15 @@ class Log(DefinedFunction):
             if arg.min.is_zero is True:
                 return accum_bounds(-oo, cls.apply(arg.max))
             return nan
+        if isinstance(arg, Mul) and arg.is_number and any(isinstance(a, ExpPolar) for a in arg.args):
+            # not in SymPy, whose log(2*exp_polar(I*pi)) is log(-2*exp_polar(I*pi)) + I*pi (the rule of the
+            # negative numbers), 2*I*pi too much: the angle of a polar number is that of its exponent
+            from sympy_extras.functions.elementary.complexes import unpolarify
+            modulus = mul(*[a for a in arg.args if not isinstance(a, ExpPolar)])
+            if modulus.is_positive:
+                return add(cls.apply(modulus), *[unpolarify(_expr_of(a.args[0])) for a in arg.args
+                                                 if isinstance(a, ExpPolar)])
+            return None
         if arg.is_number:
             if arg.is_negative:
                 return add(mul(pi, I), cls.apply(mul(Integer(-1), arg)))
@@ -709,11 +721,13 @@ class Log(DefinedFunction):
         elif a.get('finite') and a.get('zero') is False:
             facts['finite'] = True
         shifted = facts_of(add(arg, Integer(-1)))
-        if shifted.get('extended_positive') is not None:
+        # (an extended real argument may be -oo, and log(-oo) is oo)
+        above = bool(a.get('finite') or a.get('extended_nonnegative') or not a.get('extended_real'))
+        if shifted.get('extended_positive') is True or shifted.get('extended_positive') is False and above:
             facts['extended_positive'] = shifted['extended_positive']
         if shifted.get('zero') is not None:
             facts['zero'] = shifted['zero']
-        if shifted.get('extended_nonnegative') is not None:
+        if shifted.get('extended_nonnegative') is True or shifted.get('extended_nonnegative') is False and above:
             facts['extended_nonnegative'] = shifted['extended_nonnegative']
         # log(1) = 0 is rational; the log of another rational (algebraic)
         # number is irrational (transcendental)

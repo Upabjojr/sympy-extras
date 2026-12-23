@@ -66,6 +66,8 @@ from sympy_extras.settings import settings
 from sympy_extras.simplify.radsimp import fraction
 from sympy_extras.simplify.simplify import simplify
 
+from ._names import free_name, names_in
+
 __all__ = ['complete_integral', 'check_complete_integral']
 
 
@@ -361,9 +363,20 @@ def complete_integral(equation: Basic, f: AppliedUndef, constants: tuple[Symbol,
     Eq(u(x, y), a*x + b - y*sqrt(1 - a**2))
     >>> complete_integral(p**2 - q, u)
     Eq(u(x, y), a**2*y + a*x + b)
+
+    A constant whose name occurs in the equation gets another one:
+
+    >>> complete_integral(p*q - symbols('a'), u)
+    Eq(u(x, y), a*y/a1 + a1*x + b)
     """
     e = _as_symbols(equation, f)
-    a, b = constants
+    # (a symbol of the equation is no constant of the solution: a*u_x + u_y
+    # = 0 has a parameter a)
+    taken = names_in([equation, f])
+    first = constants[0] if constants[0].name not in taken else Symbol(free_name(constants[0].name, taken))
+    taken.add(first.name)
+    second = constants[1] if constants[1].name not in taken else Symbol(free_name(constants[1].name, taken))
+    a, b = first, second
     solution = _first_integral(e, a, b)
     if solution is None:
         return None

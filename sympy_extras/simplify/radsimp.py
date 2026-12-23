@@ -489,7 +489,11 @@ def split_surds(expr: Expr) -> tuple[Expr, Expr, Expr]:
     from sympy_extras.functions import sqrt
     args = sorted((_as_expr(a) for a in expr.args), key=lambda t: t.sort_key())
     coeff_muls = [x.as_coeff_Mul() for x in args]
-    surds = sorted((pow(x[1], Integer(2)) for x in coeff_muls if isinstance(x[1], Pow)), key=lambda t: t.sort_key())
+    surds = sorted((x[1].base for x in coeff_muls if isinstance(x[1], Pow) and x[1].exp == Rational(1, 2)),
+                   key=lambda t: t.sort_key())
+    if not surds:
+        # (an IndexError in SymPy)
+        return Integer(1), Integer(0), expr
     g, b1, b2 = _split_gcd(*surds)
     g2 = g
     if not b2 and len(b1) >= 2:
@@ -513,11 +517,22 @@ def split_surds(expr: Expr) -> tuple[Expr, Expr, Expr]:
 
 # PORTED FROM SYMPY: sympy/simplify/radsimp.py:rad_rationalize
 def rad_rationalize(num: Expr, den: Expr) -> tuple[Expr, Expr]:
-    """``num/den`` with the square roots of the denominator removed."""
+    """``num/den`` with the square roots of the denominator removed, when
+    it is a sum of square roots of rational numbers (the negative ones
+    included); as they are otherwise."""
+    from sympy_extras.core.numbers import I
     from sympy_extras.functions import sqrt
-    from .sqrtdenest import _mexpand
+    from .sqrtdenest import _mexpand, is_surd_sum
     if not isinstance(den, Add):
         return num, den
+    if not is_surd_sum(den):
+        imaginary = [_as_expr(t) for t in den.args if _as_expr(t).has(I)]
+        i_part = _mexpand(mul(Integer(-1), I, add(*imaginary)))
+        real = add(*[_as_expr(t) for t in den.args if not _as_expr(t).has(I)])
+        if not imaginary or not is_surd_sum(i_part) or not (is_surd_sum(real) or real == Integer(0)):
+            return num, den
+        num = _mexpand(mul(add(real, mul(Integer(-1), I, i_part)), num))
+        return rad_rationalize(num, _mexpand(add(pow(real, Integer(2)), pow(i_part, Integer(2)))))
     g, a, b = split_surds(den)
     a = mul(a, sqrt(g))
     num = _mexpand(mul(add(a, mul(Integer(-1), b)), num))
@@ -545,13 +560,15 @@ def _ispow2(d: Expr, symbolic: bool, log2: bool = False) -> bool:
     return False
 
 
-def _radsimp_numerator(rterms: list[tuple[Expr, Expr]]) -> Expr:
+def _radsimp_numerator(rterms: list[tuple[Expr, Expr]], roots: list[Expr]) -> Expr:
     """The conjugate factor of SymPy's ``_num`` for two, three or four
-    radical terms ``(A, a)`` meaning ``sqrt(A)*a``."""
-    from sympy_extras.functions import sqrt
+    radical terms ``(A, a)`` meaning ``r*a``, ``r`` the square root of
+    ``A`` in ``roots``: the radicals as they are in the denominator
+    (SymPy takes ``sqrt(A)``, which is ``-sqrt(x)*sqrt(y)`` for ``A =
+    x*y`` and negative ``x`` and ``y``)."""
 
     def s(i: int) -> Expr:
-        return sqrt(rterms[i][0])
+        return roots[i]
 
     def c(i: int) -> Expr:
         return rterms[i][1]
@@ -560,7 +577,7 @@ def _radsimp_numerator(rterms: list[tuple[Expr, Expr]]) -> Expr:
         return rterms[i][0]
 
     if len(rterms) == 1:
-        return sqrt(rterms[0][0])
+        return roots[0]
     if len(rterms) == 2:
         return add(mul(s(0), c(0)), mul(Integer(-1), s(1), c(1)))
     if len(rterms) == 3:
@@ -645,7 +662,7 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generi
     from sympy_extras.core.exprtools import gcd_terms
     from sympy_extras.core.function import expand_mul
     from sympy_extras.core.numbers import ComplexInfinity, NaN
-    from .powsimp import powdenest, powsimp
+    from .powsimp import powdenest
     from .signsimp import signsimp
     from .sqrtdenest import _mexpand, sqrtdenest
     e = to_expr(expr)
@@ -729,7 +746,7 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generi
                 if not kept:
                     return x
                 d = add(*[mul(radicals[k], t[1]) for k, t in kept])
-                rterms = [t for _, t in kept]
+                keys, rterms = [k for k, _ in kept], [t for _, t in kept]
             nrad = len(rterms) - (1 if isinstance(rterms[0][0], Integer) and rterms[0][0].p == 1 else 0)
             if nrad < 1:
                 break
@@ -743,7 +760,9 @@ def radsimp(expr: ExprLike, symbolic: bool = True, max_terms: int = 4, *, generi
                 else:
                     keep = False
                 break
-            num = powsimp(_radsimp_numerator(rterms))
+            # (not powsimp of it, which SymPy takes: sqrt(2)*sqrt(2 + I) became sqrt(4 + 2*I), another radical
+            # than those of d)
+            num = _radsimp_numerator(rterms, [radicals[k] for k in keys])
             new_d = powdenest(_mexpand(mul(d, num)))
             if not generic and len(rterms) > 1 and num.free_symbols and not _conjugate_nonzero(num) \
                     and new_d.is_zero is not False:

@@ -139,7 +139,7 @@ from sympy_extras.concrete.expr_with_limits import Product, Sum
 from sympy_extras.core.add import Add, add
 from sympy_extras.core.basic import Basic, preorder_traversal
 from sympy_extras.core.expr import Expr
-from sympy_extras.core.function import count_ops, expand
+from sympy_extras.core.function import DefinedFunction, count_ops, expand
 from sympy_extras.core.logic import And, Boolean, BooleanFalse, BooleanTrue, Or, and_, or_, to_boolean, true
 from sympy_extras.core.mul import Mul
 from sympy_extras.core.numbers import Integer, NegativeInfinity, Rational, nan, oo, zoo
@@ -155,16 +155,17 @@ from sympy_extras.functions.elementary.piecewise import Piecewise, piecewise
 from sympy_extras.functions.special.delta_functions import DiracDelta
 from sympy_extras.functions.special.error_functions import ChiNode, CiNode, EiNode, Expint, LiNode
 from sympy_extras.functions.special.gamma_functions import Gamma, LowerGamma
+from sympy_extras.functions.special.hyper import Hyper
 from sympy_extras.functions.special.zeta_functions import Zeta
 from sympy_extras.integrals.integral import Integral
 from sympy_extras.polys.polyerrors import BasePolynomialError
 from sympy_extras.polys.polyroots import formula_degeneracies_in, roots
 from sympy_extras.polys.polytools import cancel, factor
 from sympy_extras.sets.fancysets import ImageSet, Integers
-from sympy_extras.sets.sets import FiniteSet, Reals, Set, Union
+from sympy_extras.sets.sets import EmptySetClass, FiniteSet, Reals, Set, Union
 from sympy_extras.settings import settings
 
-__all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'point_condition', 'condition_point',
+__all__ = ['Point', 'Compute', 'special_points', 'with_special_values', 'with_kernel_values', 'point_condition', 'condition_point',
            'point_assumptions', 'undefined_at', 'equality_points', 'defined_problem']
 
 #: the values of some parameters, ``{a: b, b: 0}``
@@ -570,6 +571,12 @@ def _undefined_parts(e: Expr, parameters: set[Symbol]) -> list[Expr]:
             # 1/RisingFactorial(a, k) from 0 to n, had no case at a = 1)
             for shift in range(3):
                 add(_expr(node.args[0]) + shift)
+        elif isinstance(node, Hyper):
+            # (the first poles in the lower parameters, at 0, -1, -2: b**n*hyper((n/2 + 1,), (n + 1,), z)/gamma(n + 1),
+            # an integral of besselj(n, b*x), was 0 at n = -1, -2, where hyper is not defined)
+            for parameter in node.bq:
+                for shift in range(3):
+                    add(parameter + shift)
         elif isinstance(node, (Atanh, Acoth)):
             # (the logarithmic singularities at 1 and -1: 4*x*(3/(2*x) + (3*x - 3)*atanh(sqrt(x))/(2*x**(3/2)))/3, the
             # sum of x**k/(k**2 - 1/4) from 1 for |x| <= 1, had no case at x = 1, where it is nan)
@@ -1170,7 +1177,7 @@ def undefined_at(e: Expr, point: Point) -> bool:
     # (-1/2 + sqrt(21)/2)**2 + sqrt(21)/2 - 11/2, zero but not until expanded, had no case)
     if any(_symbols(v) or not isinstance(v, Rational) for v in point.values()) and _vanishing_denominator(e, point):
         return True
-    return (_infinite(at) and not _infinite(e)) or lower_gamma_pole(e, point)
+    return (_infinite(at) and not _infinite(e)) or lower_gamma_pole(e, point) or hypergeometric_pole(e, point)
 
 
 def lower_gamma_pole(e: Expr, point: Point) -> bool:
@@ -1186,6 +1193,35 @@ def lower_gamma_pole(e: Expr, point: Point) -> bool:
             order = _replaced(_expr(node.args[0]), point)
             if isinstance(order, Integer) and order.p <= 0 and _replaced(_expr(node.args[1]), point).is_zero is not True:
                 return True
+    return False
+
+
+def hypergeometric_pole(e: Expr, point: Point) -> bool:
+    """Whether a lower parameter of a hypergeometric function of ``e`` is a
+    nonpositive integer ``-m`` at the point, where its terms are divided by
+    zero from the one of index ``m + 1`` on, and no upper parameter
+    ``-j``, ``j <= m``, ends the series before it: the function stays
+    unevaluated there, and a factor which vanishes, ``1/gamma(-m)``, hides
+    it.
+
+    >>> from sympy_extras.core import symbols, Integer
+    >>> from sympy_extras.functions import gamma, hyper
+    >>> from sympy_extras._special_values import hypergeometric_pole
+    >>> n, z = symbols('n z')
+    >>> e = hyper([2], [n + 1], z)/gamma(n + 1)
+    >>> e.subs(n, -2), hypergeometric_pole(e, {n: Integer(-2)}), hypergeometric_pole(e, {n: Integer(2)})
+    (0, True, False)
+    """
+    for node in preorder_traversal(e):
+        if not isinstance(node, Hyper) or not any(_symbols(q) & set(point) for q in node.bq):
+            continue
+        lower = [q for q in (_replaced(q, point) for q in node.bq) if isinstance(q, Integer) and q.p <= 0]
+        if not lower:
+            continue
+        first = min(-q.p for q in lower)
+        upper = [_replaced(a, point) for a in node.ap]
+        if not any(isinstance(a, Integer) and -first <= a.p <= 0 for a in upper):
+            return True
     return False
 
 
@@ -1760,3 +1796,110 @@ def with_special_values(value: Expr, parameters: Sequence[Symbol], assumptions: 
         else:
             joined.append((e, condition))
     return piecewise(*joined, *_pruned_branches(branches, cases))
+
+
+#: a problem at a value of a function of the parameters: its expressions there, and the assumptions
+KernelCompute = Callable[[Sequence[Expr], Assumptions], Optional[Expr]]
+
+
+def with_kernel_values(value: Expr, problem: Sequence[Expr], parameters: Sequence[Symbol], assumptions: Assumptions,
+                       compute: KernelCompute, defined: Callable[[Sequence[Expr]], bool], sympy_style: bool = False,
+                       budget: Optional[float] = None, keep_unevaluated: bool = True) -> Expr:
+    """``value``, that of the ``problem`` (the integrand and the bounds),
+    with a case for each value of a *function* of the ``parameters`` at
+    which it is undefined, when the values of the parameters themselves
+    are no finite list: ``sin(a) = 0`` for ``exp(x*sin(a))/sin(a)``,
+    ``log(a) = -a - 1`` for ``exp(x*(a + log(a) + 1))/(a + log(a) + 1)``.
+    The function is a parameter of its own in the value and in the
+    problem, whose special values are those of :func:`with_special_values`;
+    the problem is solved again there by ``compute(expressions,
+    assumptions)`` (the bug: the integral of ``exp(x)*exp(x*sin(a))`` had
+    no case for ``sin(a) = -1``, ``a = 7*pi/2``, where its value is
+    ``zoo``; sympy/sympy#31287).
+
+    >>> from sympy_extras.core import symbols
+    >>> from sympy_extras.functions import exp, sin
+    >>> from sympy_extras._special_values import with_kernel_values
+    >>> a, x = symbols('a x')
+    >>> with_kernel_values(exp(x*sin(a))/sin(a), [exp(x*sin(a))], [a], None, lambda at, assumptions: x,
+    ...                    lambda at: True)
+    Piecewise((x, Eq(sin(a), 0)), (exp(x*sin(a))/sin(a), True))
+    """
+    limit = budget
+    if limit is None and settings.timeout is not None:
+        limit = _BUDGET_SHARE * settings.timeout
+    enclosing = remaining_time()
+    if enclosing is not None:
+        limit = _REMAINING_SHARE * enclosing if limit is None else min(limit, _REMAINING_SHARE * enclosing)
+    deadline = _Deadline(limit)
+    for kernel in _kernels_without_points(value, parameters, assumptions, deadline):
+        if deadline.up():
+            break
+        w = Dummy('w', real=True) if kernel.is_extended_real is True else Dummy('w')
+        forth: dict[Basic, Basic] = {kernel: w}
+        inside = [_expr(e._xreplace_evaluated(forth)) for e in problem]
+        if not any(e.has(w) for e in inside):
+            continue
+        generic = _expr(value._xreplace_evaluated(forth))
+        back: dict[Basic, Basic] = {w: kernel}
+
+        def at_point(point: Point, at: Assumptions) -> Optional[Expr]:
+            return compute([_replaced(e, point) for e in inside], at)
+
+        def known(point: Point) -> bool:
+            if w not in _symbols_of_point(point) or not _attainable(kernel, w, point):
+                return False
+            return defined([_replaced(e, point) for e in inside])
+
+        others = [p for p in parameters if p in generic.free_symbols]
+        found = with_special_values(generic, [w] + others, assumptions, at_point, known, sympy_style=sympy_style,
+                                    budget=deadline.left(), keep_unevaluated=keep_unevaluated)
+        if found != generic:
+            value = _expr(found._xreplace_evaluated(back))
+    return value
+
+
+def _attainable(kernel: Expr, w: Symbol, point: Point) -> bool:
+    """Whether the function ``kernel`` may take its value at the point: not
+    ``exp(a) = 0``, nor ``sin(a) = 2`` for a real ``a``."""
+    if set(point) != {w}:
+        return True
+    v = point[w]
+    if v.free_symbols:
+        return True
+    parameters = _sorted(_symbols(kernel))
+    if isinstance(eq(kernel, v), BooleanFalse):
+        return False
+    if len(parameters) != 1:
+        return True
+    solutions = attempt(lambda: _real_solutions(kernel - v, parameters[0]), _CANDIDATE_SECONDS, native=True)
+    return not isinstance(solutions, EmptySetClass)
+
+
+def _kernels_without_points(value: Expr, parameters: Sequence[Symbol], assumptions: Assumptions,
+                            deadline: _Deadline) -> list[Expr]:
+    """The functions of the parameters alone (``sin(a)``, ``log(a)``) in
+    the parts of the branches of ``value`` whose zeros may leave it
+    undefined, for the parts whose zeros are no list of points."""
+    wanted = set(parameters)
+    kernels: list[Expr] = []
+    for branch, _ in _branches(value):
+        if _unevaluated(branch):
+            continue
+        for part in _undefined_parts(branch, wanted):
+            if deadline.up():
+                return kernels
+            if not _symbols(part) <= wanted:
+                continue
+            functions = [node for node in part.atoms(DefinedFunction) if isinstance(node, Expr)
+                         and _symbols(node) and not isinstance(node, (Abs, Max, Min))]
+            # (the outermost ones: sin(sin(a)) and not sin(a))
+            outer = [g for g in functions if not any(g is not h and h.has(g) for h in functions)]
+            if not outer:
+                continue
+            # (a point where the part is not found zero gave no case: a = LambertW(exp(-1)) for a + log(a) + 1)
+            points = _zeros(part, wanted, deadline)
+            if points and all(expand(_replaced(part, point)) == 0 for point in points):
+                continue
+            kernels.extend(g for g in sorted(outer, key=str) if g not in kernels)
+    return kernels

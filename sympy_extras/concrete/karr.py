@@ -70,7 +70,7 @@ from sympy_extras.settings import settings
 from ._sum_checks import (sum_of_zero_powers, with_cases_at_joint_points, with_cases_at_zero_powers, with_pole_cases, with_range_condition,
                           zero_powers)
 from .expr_with_limits import Product, Sum
-from .gosper import hypersimp
+from .gosper import difference_at_bounds, hypersimp
 from .pisigma import PiSigmaElement, PiSigmaTower, parametric_pisigma_field, rational_pisigma_field
 from .summations import summation as _native_summation
 
@@ -525,9 +525,10 @@ def karr_sum(f: ExprLike, k: SumSpec, extensions: Sequence[Expr] = (), auto: boo
     if g is None:
         return None
     # g(b + 1) is sigma(g) at b, which keeps the generators unshifted
-    upper = field.to_expr(field.sigma(g)).subs(index, b)
-    lower = field.to_expr(g).subs(index, a)
-    closed = factor_terms(cancel(upper.doit() - lower.doit()))
+    difference = difference_at_bounds(field.to_expr(field.sigma(g)), field.to_expr(g), (index, a, b))
+    if difference is None:
+        return None
+    closed = factor_terms(cancel(difference.doit()))
     repaired = _repaired_at_poles(closed, field.to_expr(g), f_, index, a, b)
     if not special_values:
         return repaired

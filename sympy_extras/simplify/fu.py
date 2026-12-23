@@ -147,12 +147,13 @@ def TR2i(rv: ExprLike, half: bool = False) -> Expr:
                     for ai in factors_of(_expr(a))) for a in k.args)))
 
     def factorize(d: dict[Expr, Expr], ddone: list[tuple[Expr, Expr]]) -> None:
+        # (the powers kept: SymPy drops the exponent, and (2*cos(x) + 2)**2 counted as 2*(cos(x) + 1))
         newk: list[tuple[Expr, Expr]] = []
         for k in d:
             if isinstance(k, Add) and len(k.args) > 1:
                 knew = factor(k) if half else factor_terms(k)
                 if knew != k:
-                    newk.append((k, knew))
+                    newk.append((k, pow(knew, d[k])))
         if newk:
             for k, _ in newk:
                 del d[k]
@@ -247,7 +248,7 @@ def TR3(rv: ExprLike) -> Expr:
 
 
 def _TR56(rv: Expr, f: type, g: Callable[[Expr], Expr], h: Callable[[Expr], Expr], max_: int, pow_: bool) -> Expr:
-    from sympy_extras.ntheory.factor_ import perfect_power
+    # pow_: only the even exponents which are powers of 2
     rebuild: dict[type, Callable[[Expr], Expr]] = {Sin: sin, Cos: cos, Tan: tan, Cot: cot}
 
     def _f(e: Expr) -> Expr:
@@ -275,7 +276,8 @@ def _TR56(rv: Expr, f: type, g: Callable[[Expr], Expr], h: Callable[[Expr], Expr
         elif not pow_:
             k = ex.p // 2
         else:
-            if perfect_power(ex.p) is None:
+            # (SymPy asks for a perfect power: 36 passed)
+            if ex.p & (ex.p - 1):
                 return e
             k = ex.p // 2
         return pow(h(pow(g(arg), Integer(2))), Integer(k))
@@ -790,7 +792,7 @@ def TR10i(rv: ExprLike) -> Expr:
                     byrad.setdefault(Integer(1), []).append(a)
             args: list[Expr] = []
             for a in list(byrad):
-                for b in (mul(_ROOT3(), a), _invROOT3()):
+                for b in (mul(_ROOT3(), a),):
                     if b in byrad:
                         for i in range(len(byrad[a])):
                             item = byrad[a][i]
@@ -831,7 +833,8 @@ def TR11(rv: ExprLike, base: Optional[Expr] = None) -> Expr:
             if isinstance(t, Mul):
                 number, t = t.as_coeff_Mul()
                 co = number
-            if not isinstance(t, (Cos, Sin)):
+            if type(t) is not type(e):
+                # sin(pi/2 + 2*x) is cos(2*x): no double angle formula for sin(2*x) (SymPy gives cos(2*x) there)
                 return e
             if _arg(e) == _arg(t):
                 c, s_ = cos(base), sin(base)
@@ -1229,7 +1232,7 @@ def TR15(rv: ExprLike, max: int = 4, pow: bool = False) -> Expr:
             return e
         ex = e.exp
         if isinstance(ex, Integer) and ex.p % 2 == 1:
-            return mul(TR15(power(e.base, Integer(ex.p + 1))), _inv(e.base))
+            return mul(TR15(power(e.base, Integer(ex.p + 1)), max, pow), _inv(e.base))
         ia = _inv(e)
         a = _TR56(ia, Sin, cot, lambda x: add(Integer(1), x), max, pow)
         return a if a != ia else e
@@ -1246,7 +1249,8 @@ def TR16(rv: ExprLike, max: int = 4, pow: bool = False) -> Expr:
             return e
         ex = e.exp
         if isinstance(ex, Integer) and ex.p % 2 == 1:
-            return mul(TR15(power(e.base, Integer(ex.p + 1))), _inv(e.base))
+            # (TR15 in SymPy, which does nothing on a power of cos)
+            return mul(TR16(power(e.base, Integer(ex.p + 1)), max, pow), _inv(e.base))
         ia = _inv(e)
         a = _TR56(ia, Cos, tan, lambda x: add(Integer(1), x), max, pow)
         return a if a != ia else e

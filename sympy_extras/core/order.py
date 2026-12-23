@@ -276,15 +276,19 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
         s: dict[Basic, Basic] = {}
         rs: dict[Basic, Basic] = {}
         dummies: list[Symbol] = []
+        ahead: dict[Basic, Basic] = {}
         if isinstance(p0, Infinity) or _is_infinity_times_i(p0, Infinity):
             for k in variables:
-                d = Dummy()
+                # (positive, not in SymPy: the variable goes to 0 from the right; without it sqrt(x)*sqrt(x + 1) - x
+                # had the leading term x*(sqrt(x)*sqrt(1/x) - 1) at oo, which is 0, and its order was O(0))
+                d, large = Dummy(positive=True), Dummy(positive=True)
                 s[k] = pow(d, Integer(-1))
-                rs[d] = pow(k, Integer(-1))
+                rs[d] = pow(large, Integer(-1))
+                ahead[large] = k
                 dummies.append(d)
         elif isinstance(p0, NegativeInfinity) or _is_infinity_times_i(p0, NegativeInfinity):
             for k in variables:
-                d = Dummy()
+                d = Dummy(positive=True)
                 s[k] = mul(Integer(-1), pow(d, Integer(-1)))
                 rs[d] = mul(Integer(-1), pow(k, Integer(-1)))
                 dummies.append(d)
@@ -355,9 +359,14 @@ def _order(expr: Expr, given: tuple[tuple[Symbol, Expr], ...], explicit: bool) -
                     expr = _combine_exponents(expr, args[0])
         if rs:
             expr = expr.subs(rs)
+        if ahead:
+            # (log(1/x) is -log(x): the sign is dropped)
+            expr = as_expr(expr.as_independent(*ahead, as_Add=False)[1]._xreplace_evaluated(ahead))
     if isinstance(expr, Order):
         expr = expr.expr
-    if not expr.has(*variables) and expr.is_zero is not True:
+    if expr.is_zero is True:
+        return Integer(0)
+    if not expr.has(*variables):
         expr = Integer(1)
     vp = dict(zip(variables, point))
     variables.sort(key=default_sort_key)
@@ -439,6 +448,45 @@ def _limit_is_nonzero(ratio: Expr, s: Symbol, point: Expr) -> Optional[bool]:
     return not (isinstance(value, Integer) and value.p == 0)
 
 
+def _smaller_together(ratio: Expr, symbols: tuple[Symbol, ...], point: Expr) -> bool:
+    """Whether ``ratio`` tends to 0 when the variables go to the point
+    together, on the diagonal and where each in turn is the square of the
+    others, although it does not in each variable alone: ``(x + y)/(x*y)``
+    at infinity, for which ``O(x + y, (x, oo), (y, oo))`` contained ``x*y``
+    (SymPy too)."""
+    from .numbers import Infinity, NegativeInfinity
+    from .power import pow
+    from .symbol import Dummy
+    t = Dummy('t', positive=True)
+    way: Expr = t if isinstance(point, Infinity) else mul_neg(t) if isinstance(point, NegativeInfinity) else add_all(point, t)
+    if ratio.free_symbols - set(symbols):
+        return False
+    for faster in (None, *symbols):
+        square = pow(t, Integer(2))
+        fast: Expr = square if isinstance(point, Infinity) else mul_neg(square) \
+            if isinstance(point, NegativeInfinity) else add_all(point, square)
+        rule: dict[Basic, Basic] = {s: fast if s == faster else way for s in symbols}
+        try:
+            zero = _limit_is_nonzero(as_expr(ratio._xreplace_evaluated(rule)), t,
+                                     Infinity() if point.is_infinite is True else Integer(0))
+        except (NotImplementedError, ValueError, PoleError):
+            return False
+        if zero is not False:
+            return False
+    return True
+
+
+def mul_neg(a: Expr) -> Expr:
+    """``-a``."""
+    from .mul import mul
+    return mul(Integer(-1), a)
+
+
+def add_all(*terms: Expr) -> Expr:
+    from .add import add
+    return add(*terms)
+
+
 def _power_rule(self: Order, other_expr: Expr, point: Expr) -> Optional[bool]:
     """The comparison of the exponents of ``x**a`` and ``x**b`` in the
     single variable of the order term."""
@@ -479,7 +527,8 @@ def _contains(self: Order, expr: Expr) -> Optional[bool]:
         if expr.expr == self.expr:
             # O(1) + O(1), O(1) + O(1, x), ...
             return all(t in self.args[1:] for t in expr.args[1:])
-        if isinstance(expr.expr, Add):
+        if isinstance(expr.expr, Add) and (point.is_zero is True or point.is_infinite is True):
+            # (at another point the terms of x - 1 are not of its order: O(sqrt(x - 1), (x, 1)) did not contain it)
             return all(self.contains(t) for t in expr.expr.args if isinstance(t, Expr))
         if isinstance(self.expr, Add) and point.is_zero is True:
             return any(_order_contains_or_none(_order(t, self._limits, True), expr)
@@ -505,6 +554,8 @@ def _contains(self: Order, expr: Expr) -> Optional[bool]:
                 r = l
             elif r != l:
                 return None
+        if r is True and len(common_symbols) > 1 and _smaller_together(ratio, common_symbols, point):
+            return False
         return r
     if isinstance(self.expr, Pow) and len(self.variables) == 1:
         rv = _power_rule(self, expr, point)
@@ -547,7 +598,13 @@ def _subs_variable(self: Order, old: Symbol, new: Expr) -> Optional[Expr]:
             del newvars[i], newpt[i]
         else:
             return None
-    return order(newexpr, *[Tuple(v, p) for v, p in zip(newvars, newpt)])
+    merged: dict[Symbol, Expr] = {}
+    for v, p in zip(newvars, newpt):
+        # (a variable replaced by one of the others, or by a function of it: one entry; SymPy's constructor raises
+        # "Variables are supposed to be unique symbols" for O(x*y, x, y).subs(x, y))
+        if merged.setdefault(v, p) != p:
+            raise NotImplementedError("Mixing Order at different points is not supported.")
+    return order(newexpr, *[Tuple(v, p) for v, p in merged.items()])
 
 
 def add_neg(a: Expr, b: Expr) -> Expr:

@@ -2237,7 +2237,8 @@ def _handle_log_quotient(x: Expr, deep: bool, force: bool) -> Expr:
         nl, dl = as_expr(ns[0]), as_expr(ds[0])
         na, da = nl.args[0], dl.args[0]
         if isinstance(na, Integer) and isinstance(da, Integer):
-            m = multiplicity(da, na)
+            # (not SymPy's, for a base above 1 only: log(-8)/log(-2), unevaluated, was 3)
+            m = multiplicity(da, na) if da.p > 1 else 0
             if m:
                 r = add(Integer(m), mul(log(Integer(na.p // da.p ** m)), pow(dl, Integer(-1))))
                 x = as_expr(x.subs(nl, mul(dl, r)))
@@ -2277,7 +2278,7 @@ def _expand_log_node(node: Expr, force: bool, factor: bool) -> Expr:
             value, k = power
             coeff = Integer(k)
             logarg = log(Integer(value))
-        if factor:
+        if factor and value > 0:  # (a node log(-2) was expanded to an empty sum, 0)
             primes = factorint(value) if value > 1 else {}
             if value not in primes:
                 logarg = add(*[mul(Integer(k), log(Integer(p))) for p, k in primes.items()])

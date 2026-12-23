@@ -1656,7 +1656,9 @@ class Expr(Basic):
                     # Taylor terms of atan(1/log(x)) stopped at the first, 0)
                     return Integer(0)
                 return oe.exp
-            if isinstance(oe, Mul):  # x**n*log(x)**n or x**n/log(x)**n
+            if isinstance(oe, Mul) and all(_power_or_log(oi) for oi in oe.args):  # x**n*log(x)**n or x**n/log(x)**n
+                # (not SymPy's for another factor: the order of O(x**2*exp(1/x)) was 2, and the residue of
+                # x**2*exp(1/x) at 0 was 0)
                 for oi in oe.args:
                     if isinstance(oi, _Symbol):
                         return Integer(1)
@@ -2227,6 +2229,27 @@ def _as_leading_term(e: Expr, symbols: tuple[Symbol, ...], logx: Optional[Expr],
         return e
     obj = e._eval_as_leading_term(x, logx, cdir)
     return powsimp(obj, deep=True, combine='exp')
+
+
+def _power_or_log(f: Basic) -> bool:
+    """Whether the factor ``f`` of an order term is a number, a power of a
+    symbol or a power of a logarithm (plus a number)."""
+    from .add import Add
+    from .mul import Mul
+    from .power import Pow
+    from .symbol import Symbol as _Symbol
+    from sympy_extras.functions.elementary.exponential import Log
+    if isinstance(f, Expr) and f.is_number:
+        return True
+    while isinstance(f, Pow):
+        f = f.base
+    if isinstance(f, Mul):
+        return all(_power_or_log(a) for a in f.args)
+    if isinstance(f, Add):  # (log(x) + 1)
+        return f.has(Log) and all(a.is_number or isinstance(a, Log) or
+                                  isinstance(a, Mul) and all(b.is_number or isinstance(b.as_base_exp()[0], Log)
+                                                             for b in a.args) for a in f.args)
+    return isinstance(f, (_Symbol, Log))
 
 
 def _is_polynomial_like(e: Expr, syms: set[Symbol], kind: str) -> bool:

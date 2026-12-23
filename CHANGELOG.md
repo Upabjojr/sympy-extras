@@ -8,6 +8,192 @@ remove public functions. Breaking changes are listed here when they happen.
 
 ## Unreleased
 
+### Fixed (time limits)
+
+- A time limit is no longer lost when its timer fires while the limits are
+  being updated: on a loaded machine the computation then ran for hours.
+
+### Fixed (limits of an integer variable)
+
+- The terms with `1/gamma(a)`, `a` an integer which tends to `-oo`, are 0: the
+  limit of `1/gamma(3 - k)` at infinity stayed unevaluated.
+
+### Fixed (against the bug dumps sympy/sympy#31294 and sympy/sympy#31296)
+
+- `karr_sum`, `gosper_sum` and `summation` to infinity take the limits of the
+  antidifference instead of substituting `oo`: the sum of `k*beta(k, 3/2)`
+  (the infinite mean of a Yule-Simon distribution) is `oo` (was
+  `2 - oo*beta(oo, 3/2)`), `karr_sum` of `k**2/2**k` is 6 and of
+  `harmonic(k)/(k*(k + 1))` is `pi**2/6` (were `nan`). `karr_sum` returns `None`
+  where the limit is not known (`w**k`: was `(w**oo - w)/(w - 1)`).
+- Sums up to `floor(z)` or `ceiling(z)` are evaluated as sums up to an integer
+  parameter: `(-1)**k*binomial(2, k)*(z - k)**2` (the distribution function of a
+  sum of uniform variables) raised `CoercionFailed`; it stays unevaluated.
+- `hyperexpand` with parameters such as `sqrt(2)`, `pi` or `floor(z)` raised
+  `CoercionFailed`.
+- `multiplicity(1/7, 7)` is -1 (was 0); it did not end for `p = 1` and a fraction,
+  for `p = -1/7`, nor for `n = 0`, which is a `ValueError`.
+- `is_strong_probable_prime` and `is_strong_lucas_probable_prime` raise
+  `ValueError` for even numbers and numbers below 3 (they did not end for 1).
+- `expand_log` of the unevaluated `log(-8)/log(-2)` was 3, and of `log(-2)` with
+  `factor=True` 0.
+- Step-by-step equations in powers of large integers with a common root
+  (`(b**2)**x` and `b**x` for `b = 10**20 + 39`) were not solved, or raised
+  `OverflowError`.
+
+### Fixed (assumptions and logic, against the bug dump sympy/sympy#31291)
+
+- `ask`: `Q.imaginary(log(x))` with `x` not imaginary (`log(-1)`), `Q.real(x**(-1/2))`
+  with `x >= 0`, `Q.positive(Abs(x))` with `x` not real, and `Q.zero(exp(x))` at
+  `x = -oo` had wrong definite answers. Sums, products and powers of symbols said
+  to be extended real or infinite are not known to be extended real (or 0) where
+  they may be `oo - oo`, `0*oo` or `1**oo`; a negative power of an infinite base
+  is 0; a comparison of numbers which are not real, `Q.gt(1 + I, 0)`, is `None`
+  and no longer raises.
+- `X > -oo` and `X < oo` are no longer taken for true for an extended real `X`, or
+  for a symbol which the assumptions say may be infinite: `simplify((X > -oo) &
+  (X < 1))` was `X < 1`.
+- The core's `refine` uses the assumptions for `sign(x)` and `exp(I*pi*n)`.
+- `ite(Eq(a, b), b, c)` is no longer `c` when `a` is a symbol; `to_anf` rewrites
+  `ITE`; a relation or predicate of compound arguments is a literal of the
+  normal forms (`to_cnf(Implies(Q.positive(x + 1), a))` raised `ValueError`);
+  `simplify_univariate` with a pole at an endpoint no longer raises.
+- `to_dnf` of the negation of an `Xor`, of `Equivalent` and of `ITE` is the short
+  disjunction (five variables under `Not(Xor)` did not end), and so differs from
+  the form SymPy 1.14 prints.
+
+### Fixed (sets, sums and products, against the bug dump sympy/sympy#31288)
+
+- `{x, 1} - {1}` is `Complement({x}, {1})` (was `{x}`, wrong at `x = 1`).
+- The ends of intervals are compared by value: the union of `[0, 1/2)` and
+  `(0.5, 1]` was `[0, 1]`, `interval(0.5, 1/2)` is a finite set.
+- `is_subset` and `is_finite_set` of an interval which may be empty
+  (`Interval(0, x)`) are `None`, not `False`; the relation of `(0, x) | (x, 2)`
+  holds for every `x`; `is_proper_subset` of two equal sets written differently
+  is `False`.
+- Sums of polynomials from `-oo` have the sign of the leading term (`k**3` was
+  `oo`); `zeta(z, -oo)` is no longer a value; `(-k - I)**(-3/2)` had the wrong
+  sign, and the zeta function is not used where the branch is not known.
+- `Sum.euler_maclaurin` with `eps` stops only when all the terms left are small
+  together, their bound being the error (`Sum(1/k**2)` was 0.28 off).
+- The product of `base**x` is the power of the product of the bases only for an
+  integer `x` or bases known not to be negative (`sqrt(k - 5)` from 1 had the
+  wrong sign); it stays unevaluated otherwise.
+- Sums and products with reversed limits which are not evaluated came back
+  negated and inverted; a free symbol named as a bound one took its
+  assumptions; `RecursionError` on products of unevaluated products.
+- Products with two Kronecker deltas forgot the range of the position of one of
+  them; the sum of `KroneckerDelta(a*k, j)` has cases for `a = 0`.
+
+### Fixed (series and limits, against the bug dump sympy/sympy#31282)
+
+- `limit`: terms with an exponential which the leading term had cut
+  (`(sqrt(1 + y + y*exp(-1/y)) - sqrt(1 + y))/y` at 0 was `1/2`), a variable
+  with a sign assumption going the other way (`m + sqrt(m**2 + 1)` for a
+  negative `m` was `-oo`), `Abs` and `arg` of complex arguments,
+  `rf(x**2, x)/x**(2*x)` (`oo`), real bounds for `cos(log(x))` at `x < 0`,
+  `oo` for `exp(1/x**2 + I/x)` (`zoo` now), a hang on oscillations of radical
+  arguments, `ValueError` from two-sided limits with one side unknown.
+- `Ei(-w)` and `li(1 + w)` in a sum: the one-sided limit at `w = 0` had a
+  spurious `I*pi` for a symbol without assumptions.
+- `residue` at an essential singularity: `x**2*exp(1/x)` had the residue 0;
+  `getn()` of `O(x**2*exp(1/x))` raises instead of 2.
+- `order`: `sqrt(x)*sqrt(x + 1) - x` at infinity was `O(0)`; `O(x + y)` at
+  infinity in both variables contained `x*y`; a variable may be replaced by
+  the other one; `x - 1 + O(x - 1, (x, 1))` is absorbed; the order of 0 is 0.
+- Series at infinity of multiples of `erf`, `erf(-x)`, `erf` at `-oo`.
+- `fps`: derivatives and integrals at infinity, from the left and at other
+  points; fractional powers at other points than 0; compositions, inverses
+  and products use the terms, not the formula below its first index;
+  logarithms and negative powers in `truncate`; parameters in factors with
+  `x` (`exp(b*x)*sin(x)`); no hang for `atan(x/(1 + x))` nor for fractional
+  powers at infinity. A sum with a term without a formula stays unevaluated.
+- Fourier series: `shiftx` and `scalex` move the interval too (sums of series
+  on other intervals stay unevaluated); sums in two variables; sums of a
+  finite and an infinite series in either order.
+- Sequences: a parameter with the name of the index was captured; periodic
+  sequences with different first points; multiples of `RecursiveSeq`;
+  `Integer` indices, negative indices and slices as for Python lists.
+- `abs` of `AccumBounds` with bounds of unknown sign; `singularities` and
+  `discontinuities` know `gamma`, `zeta`, `li`, `Ei`, ..., `acot` and `floor`.
+- `expand_func(lerchphi(z, s, a))` uses ordinary roots of unity: its logarithms
+  had polar numbers and no numerical value.
+
+### Fixed (integration, against the bug dump sympy/sympy#31287)
+
+- `manualintegrate`: elliptic integrals of `sqrt(d*sin(x)**2 - c)`, `1/sqrt(a*x**2
+  + b)` at `b = 0`, `log(1/x)/x`, `chebyshevt(n, x)` at `n = -1`, `jacobi(n, a,
+  -n - a, x)`, and the cases where a leading coefficient vanishes.
+- `meijerint_*`: `Ei` of a negative multiple, negative parameters, conditions
+  that held too widely (`cosh(x)*exp(-s*x)` at `s = -2`), one value for a
+  divergent integral, antiderivatives left of a negative splitting point.
+- The integral of `x**s*exp(-a*x)*besselj(nu, b*x)` over `(0, oo)` was 0 at
+  negative integer `nu`; the value now has the condition that excludes them.
+- `Integral(f, (t, x, 1)).series(x)` had a wrong constant term, and
+  `as_leading_term` returned the integral itself.
+- Integrals of derivatives of `DiracDelta(c*x + d)` count the slope and keep all
+  the terms of lower order.
+- Parameters inside functions get their cases: `exp(x)*exp(x*sin(a))` at
+  `sin(a) = -1`, for antiderivatives and definite integrals.
+- `risch_integrate` left a tower symbol in some answers; the weak normalizer
+  missed residues of denominators with repeated factors; `ratint` writes the
+  arguments of its logarithms in lowest terms (no `nan` at spurious poles).
+- `log(2*exp_polar(I*pi))` is `log(2) + I*pi`.
+
+### Fixed (simplification, against the bug dump sympy/sympy#31283)
+
+- `simplify` of three products over the same limits lost a factor, a factor
+  named as the index of a sum was captured by the sum, and `nc_simplify`
+  counted `(a + b)**2` as a repetition of `a*b`.
+- `nsimplify` keeps to its tolerance: `1.0000000001` was `1`, and every number
+  below `10**(-30)`, `exp(-100)` among them, was `0`. Without a float in the
+  expression the result agrees to 25 digits. `tolerance=0` with symbols raised
+  `ZeroDivisionError`; a negative tolerance raises `ValueError`.
+- `logcombine(force=True)` leaves the logarithms of negative numbers alone.
+- `exptrigsimp` (and `simplify`) split fractional powers of `c*(1 + exp(x))`
+  without looking at signs: `(exp(x) - 1)**(1/3)*exp(x)` changed its value.
+- `TR2i(half=True)` lost an exponent, `TR11` with a base returned the formula
+  of the cofunction, `TR16` did nothing on odd negative powers, and
+  `pow=True` of `TR5`, `TR6`, ... means a power of 2.
+- `sqrtdenest`: `1/sqrt(b)` was counted as `sqrt(b)`; `TypeError` and
+  `IndexError` on nested radicals of complex numbers and on fourth roots.
+- `radsimp`: the conjugate is built from the radicals of the denominator
+  (`sqrt(x)*sqrt(y)`, not `sqrt(x*y)`): no hang on
+  `1/(1 + sqrt(1 + I)*sqrt(1 - I))`, right values with `generic=True`.
+- `combsimp` of rising and falling factorials has cases for the integer points
+  where the quotient of gamma functions is `0/0` (`combsimp(rf(m, m))` was
+  `1/2` at `m = 0`), and leaves the expression when they are infinitely many.
+- `hyperexpand`: Meijer G-functions at 0 (`1` for every power `z**b`) and at
+  negative numbers (the complex conjugate), `2F2(1, 1; 2, 2; z)` on the
+  negative axis, divergent `2F1` at 1 (`zoo` now), logarithms with polar
+  numbers which had no numerical value.
+- `hypersimp` took the last piece of a `Piecewise` for the whole term, which
+  made `gosper_sum` and the value of infinite sums wrong.
+- `dotprodsimp` cancelled the commutators of noncommutative functions.
+
+### Fixed (the solvers, against the bug dump sympy/sympy#31286)
+
+- `solve` over the reals: `(-2)**x = 1/4` and the other powers of a negative
+  base had no solution, `(-1)**x = 1` only `x = 0`.
+- `solve` over the reals returned some of the roots as all of them: an
+  equation in `sin(x)` with a logarithm (`sin(x) + log(sin(x)) = 0`) lost the
+  periods, `sinh(x**2) = 2`, `(x - 1)**4*exp((x - 1)**4) = 1` and similar
+  equations the roots of the other sign.
+- The value of an isolated root (`TranscendentalRoot.evalf`) raised
+  `ValueError` for equations with `asin`, `asinh`, `LambertW`, ...; the
+  interval arithmetic covers the inverse circular and hyperbolic functions,
+  `cot` and `coth`.
+- `rsolve_linear` solved another equation when a coefficient had a
+  denominator and the right-hand side is not rational (`y(n + 1) = y(n)/(n +
+  1) + 2**(-n)`).
+- A parameter named as a constant of the solution (`C0`, `C1`, `p` in
+  `lagrange_ode`, `a` in `complete_integral`, `z` in `pdsolve_lie`) was
+  confused with it, in the recurrences and in the first and second order,
+  Abel, Prelle-Singer, Lie and partial differential equations; the special
+  cases of such a parameter were missing from `solve_ode`.
+- `check_ode_solution` returned `True` for solutions which hold for positive
+  `x` only (`y = x**2/2` for `y' = sqrt(x**2)`): `None` now.
+
 ### Fixed (polynomials, against the bug dump sympy/sympy#31289)
 
 - Square-free decomposition (`dup_sqf_list`, `DensePoly.sqf_list`): the unit

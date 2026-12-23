@@ -1780,8 +1780,9 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     from sympy_extras.functions.elementary.exponential import ExpPolar, log
     from .powsimp import powdenest
     from .simplify import simplify
-    if z.is_zero is True:
+    if z.is_zero is True and premult == 1 and not ops0:
         return ONE
+    given_z = z
     z = polarify(z, subs=False)[0]
     if rewrite == 'default':
         rewrite = 'nonrepsmall'
@@ -1806,6 +1807,10 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
             from sympy_extras.functions.special.error_functions import Ei
             entire = Ei(z0) - log(z0)
             B = ExprMatrix(B.rows, B.cols, [Ei(z0) - log(abs_(z)) if b == entire else b for b in B])
+        elif entire_basis is not None:
+            from sympy_extras.functions.special.error_functions import Ei
+            entire = Ei(z0) - log(z0)
+            B = ExprMatrix(B.rows, B.cols, [entire_basis[0] if b == entire else b for b in B])
         r = _closed_form(C, B) * premult
         if unpolarify(z) == 1 and (len(func.ap) == len(func.bq) + 1):
             at_one = _value_at_one(_rewrite(r, rewrite), z0)
@@ -1813,6 +1818,24 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
                 return at_one
         res = _expr(r.subs(z0, z))
         return _rewrite(res, rewrite)
+
+    # the basis function Ei(z) - log(z) on the principal branches: a dummy and its value. On the
+    # negative real axis Ei is real and log(z) is not, (log(z) - log(1/z))/2 is, and is log(z) elsewhere
+    # (hyperexpand(hyper((1, 1), (2, 2), z)) was off by I*pi/z at z = -7/10, and by 2*I*pi/z when
+    # expanded there, as in SymPy)
+    entire_basis: Optional[tuple[Expr, Expr]] = None
+    if not given_z.has(ExpPolar, PolarLift) and given_z.is_nonnegative is not True and (
+            given_z.is_number or given_z.is_extended_real is not True):
+        from sympy_extras.functions.special.error_functions import Ei as Ei_
+        logarithm = log(abs_(given_z)) if given_z.is_negative is True else log(given_z) if given_z.is_number \
+            else (log(given_z) - log(1/given_z))/2
+        entire_basis = Dummy('entire'), Ei_(given_z) - logarithm
+
+    def finished(r: Expr) -> Expr:
+        r = powdenest(r, polar=True)
+        if entire_basis is not None:
+            r = _expr(r.subs(*entire_basis))
+        return _replace_hyper_special(r)
 
     def d(f: Expr) -> Expr:
         return z0 * f.diff(z0)
@@ -1851,7 +1874,7 @@ def _hyperexpand(func: HyperFunction, z: Expr, ops0: Sequence[Operator] = (), z0
     size, hidden = log(abs_(z)), Dummy('log')
     if z.is_extended_real is True and z.is_nonnegative is not True and r.has(size):
         return _replace_hyper_special(_expr(powdenest(_expr(r.subs(size, hidden)), polar=True).subs(hidden, size)))
-    return _replace_hyper_special(powdenest(r, polar=True))
+    return finished(r)
 
 
 # ---------------------------------------------------------------------
@@ -2056,7 +2079,14 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
                 res = res + C * hyp
         return res, cond
 
-    slater1, cond1 = do_slater(func.an, func.bm, func.ap, func.bq, z, z0, ops)
+    # a negative z has the argument pi, and 1/z the argument -pi: as plain numbers, multiplied by the polar
+    # number -1, they had another one, and the value was the complex conjugate (as in SymPy:
+    # hyperexpand(meijerg((), (), (1/3,), (), -7/10)), which is z**(1/3)*exp(-z))
+    direct, inverse = z0, 1 / z0
+    if z0.is_number and z0.is_negative is True:
+        from sympy_extras.functions.elementary.exponential import exp_polar
+        direct, inverse = exp_polar(I*pi) * (-z0), exp_polar(-I*pi) / (-z0)
+    slater1, cond1 = do_slater(func.an, func.bm, func.ap, func.bq, z, direct, ops)
 
     def tr(params: Sequence[Expr]) -> list[Expr]:
         return [1 - x for x in params]
@@ -2064,9 +2094,9 @@ def _meijergexpand(func: GFunction, z0: Expr, allow_hyper: bool = False, rewrite
     # SymPy changes the operators in place: D -> -D, z -> 1/t
     ops2: list[Operator] = [Operator(_op_of(_xreplace(_expr(_from_coeffs(op.coeffs, _x).subs(z, 1 / t)), {_x: -_x})))
                             for op in ops]
-    slater2, cond2 = do_slater(tr(func.bm), tr(func.an), tr(func.bq), tr(func.ap), t, 1 / z0, ops2)
-    slater1 = powdenest(_expr(slater1.subs(z, z0)), polar=True)
-    slater2 = powdenest(_expr(slater2.subs(t, 1 / z0)), polar=True)
+    slater2, cond2 = do_slater(tr(func.bm), tr(func.an), tr(func.bq), tr(func.ap), t, inverse, ops2)
+    slater1 = powdenest(_expr(slater1.subs(z, direct)), polar=True)
+    slater2 = powdenest(_expr(slater2.subs(t, inverse)), polar=True)
     cond2 = _subs_condition(cond2, t, 1 / z)
     # m = func(z): its delta and nu (SymPy's meijerg.delta and meijerg.nu)
     full_ap, full_bq = list(func.an) + list(func.ap), list(func.bm) + list(func.bq)
@@ -2155,6 +2185,99 @@ def _same_values(u: Expr, v: Expr) -> bool:
     return True
 
 
+def _diverges_at_one(func: HyperFunction, z: Expr) -> bool:
+    """Whether the series of ``func``, with one upper parameter more than
+    lower ones, is known to diverge at ``z = 1``: it has infinitely many
+    terms and the excess of the lower parameters over the upper ones has
+    no positive real part. Gauss's formula, the analytic continuation in
+    the parameters, is not its value (SymPy: ``4/7`` for ``hyper((1/2,
+    1), (1/3,), 1)``, whose terms are positive)."""
+    from sympy_extras.core.add import add
+    from sympy_extras.functions.elementary.complexes import re, unpolarify
+    if len(func.ap) != len(func.bq) + 1 or unpolarify(z) != 1:
+        return False
+    if not all(p.is_number for p in list(func.ap) + list(func.bq)):
+        return False
+    if any(p.is_integer is True and p.is_positive is not True for p in list(func.ap) + list(func.bq)):
+        return False
+    return re(add(*func.bq) - add(*func.ap)).is_nonpositive is True
+
+
+def _meijerg_at_zero(an: Sequence[Expr], aother: Sequence[Expr], bm: Sequence[Expr], bother: Sequence[Expr]
+                     ) -> Optional[Expr]:
+    """The value of a Meijer G-function with numerical parameters at 0, the
+    limit from the right of its expansion there; ``None`` where that is
+    infinite or not found. (The hypergeometric series of Slater's
+    theorem are 1 at 0, but their factors ``z**b`` are not: SymPy's
+    expansion of ``meijerg((), (), (1,), (), 0)``, which is ``z*exp(-z)``
+    at 0, is 1.)"""
+    from sympy_extras._timeout import attempt
+    from sympy_extras.core.accumbounds import AccumBounds
+    from sympy_extras.core.limits import Limit, limit
+    from sympy_extras.core.numbers import NaN
+    from sympy_extras.functions.special.hyper import Hyper, MeijerG
+    z = Dummy('z', positive=True)
+    if not all(p.is_number for p in [*an, *aother, *bm, *bother]):
+        return None
+    e = _meijergexpand(GFunction(an, aother, bm, bother), z, place=ZERO)
+    if e.has(Hyper, MeijerG):
+        return None
+    value = attempt(lambda: limit(e, z, ZERO, '+'), 10, native=True)
+    if value is None or value.has(Limit, NaN, AccumBounds, z) or value.is_finite is not True:
+        return None
+    return value
+
+
+_PARAMETER_FACTS = ('integer', 'rational', 'real', 'finite', 'nonnegative', 'positive', 'nonpositive', 'negative', 'zero')
+
+
+def _opaque_parts(e: Expr, found: dict[Basic, Basic]) -> None:
+    """Add to ``found`` a dummy (with the facts of the expression) for each
+    largest part of the parameter ``e`` which is not built from rational
+    numbers and symbols by sums, products and integer powers."""
+    from sympy_extras.core.add import Add
+    from sympy_extras.core.assumptions import facts_of, is_consistent
+    from sympy_extras.core.mul import Mul
+    from sympy_extras.core.power import Pow
+    if e in found or isinstance(e, (Rational, Symbol)):
+        return
+    if isinstance(e, (Add, Mul)) or (isinstance(e, Pow) and isinstance(e.args[1], Integer)):
+        for arg in e.args:
+            _opaque_parts(_expr(arg), found)
+        return
+    known = facts_of(e)
+    facts = {name: known[name] is True for name in _PARAMETER_FACTS if known.get(name) is not None}
+    found[e] = Dummy('p', **facts) if is_consistent(facts) else Dummy('p')
+
+
+def _with_opaque_parameters(expand_node: Callable[[Basic, Basic, Expr], Expr], ap: Basic, bq: Basic, z: Expr) -> Expr:
+    """``expand_node(ap, bq, z)``; where the polynomials in the parameters
+    have coefficients outside the domains of :class:`Poly` (``floor(n)``,
+    ``sqrt(2)``, ``I``: ``CoercionFailed``, sympy/sympy#31294 C10), the
+    expansion for symbols in their place, which are put back."""
+    from sympy_extras.core.basic import preorder_traversal
+    from sympy_extras.core.containers import Tuple
+    from sympy_extras.core.numbers import nan
+    from sympy_extras.polys.polyerrors import CoercionFailed
+    try:
+        return expand_node(ap, bq, z)
+    except CoercionFailed:
+        opaque: dict[Basic, Basic] = {}
+        for group in (ap, bq):
+            for node in preorder_traversal(group):
+                if isinstance(node, Tuple):
+                    for parameter in node.args:
+                        if isinstance(parameter, Expr):
+                            _opaque_parts(parameter, opaque)
+        if not opaque:
+            raise
+        generic = expand_node(ap.xreplace(opaque), bq.xreplace(opaque), z)
+        value = _expr(generic.xreplace({dummy: part for part, dummy in opaque.items()}))
+        if value.has(nan):
+            raise
+        return value
+
+
 # PORTED FROM SYMPY: sympy/simplify/hyperexpand.py:hyperexpand
 def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'default',
                 place: Optional[Expr] = None) -> Expr:
@@ -2185,29 +2308,40 @@ def hyperexpand(f: ExprLike, allow_hyper: bool = False, rewrite: Rewrite = 'defa
         assert isinstance(b, Tuple)
         return [_expr(x) for x in b.args]
 
-    def do_replace(*args: Basic) -> Basic:
-        ap, bq, z = args
+    def expand_hyper(ap: Basic, bq: Basic, z: Expr) -> Expr:
         func = HyperFunction(tup(ap), tup(bq))
-        expanded = _hyperexpand(func, _expr(z), rewrite=rewrite)
-        if _branched(_expr(z), expanded):
+        if _diverges_at_one(func, z):
+            return zoo
+        expanded = _hyperexpand(func, z, rewrite=rewrite)
+        if _branched(z, expanded):
             # (not SymPy's, which polarifies the symbols of the argument: z = x**2 is polar_lift(x)**2, on the sheet
             # 2*arg(x), and the expansion z**(1 - a)*exp(z)*lowergamma(a - 1, z) of hyper((1,), (a,), z) became
             # x**(2 - 2*a)*exp(x**2)*lowergamma(a - 1, x**2), whose power is on another sheet than the
             # incomplete gamma function: of the wrong sign at x = -1, a = 1/2. The argument is expanded as a
             # whole, on the principal sheet, unless the two expansions agree at sample points)
             w = Dummy('z')
-            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, _expr(z)))
+            whole = _expr(_hyperexpand(func, w, rewrite=rewrite).subs(w, z))
             if not _same_values(expanded, whole):
                 return whole
         return expanded
 
-    def do_meijer(*args: Basic) -> Basic:
-        ap, bq, z = args
+    def expand_meijer(ap: Basic, bq: Basic, z: Expr) -> Expr:
         assert isinstance(ap, Tuple) and isinstance(bq, Tuple)
         an, aother, bm, bother = tup(ap.args[0]), tup(ap.args[1]), tup(bq.args[0]), tup(bq.args[1])
-        r = _meijergexpand(GFunction(an, aother, bm, bother), _expr(z), allow_hyper, rewrite=rewrite, place=place)
+        if z.is_zero is True:
+            at_zero = _meijerg_at_zero(an, aother, bm, bother)
+            return meijerg(an, aother, bm, bother, z) if at_zero is None else at_zero
+        r = _meijergexpand(GFunction(an, aother, bm, bother), z, allow_hyper, rewrite=rewrite, place=place)
         if not (r.has(nan) or r.has(zoo) or r.has(oo) or r.has(-oo)):
             return r
-        return meijerg(an, aother, bm, bother, _expr(z))   # SymPy's None: the node stays
+        return meijerg(an, aother, bm, bother, z)   # SymPy's None: the node stays
+
+    def do_replace(*args: Basic) -> Basic:
+        ap, bq, z = args
+        return _with_opaque_parameters(expand_hyper, ap, bq, _expr(z))
+
+    def do_meijer(*args: Basic) -> Basic:
+        ap, bq, z = args
+        return _with_opaque_parameters(expand_meijer, ap, bq, _expr(z))
 
     return _expr(_expr(e.replace(Hyper, do_replace)).replace(MeijerG, do_meijer))

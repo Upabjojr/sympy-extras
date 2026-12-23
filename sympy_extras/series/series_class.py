@@ -13,9 +13,9 @@ This module is a typed port of SymPy's ``sympy/series/series_class.py``.
 # ---------------------------------------------------------------------
 from __future__ import annotations
 
-from typing import Iterator, Union, overload
+from typing import Iterator, Optional, Union, overload
 
-from sympy_extras.core.expr import Expr
+from sympy_extras.core.expr import Expr, ExprLike, to_expr
 from sympy_extras.core.numbers import Infinity, Integer, NegativeInfinity
 from sympy_extras.core.symbol import Symbol
 
@@ -27,6 +27,42 @@ Point = Union[int, Expr]
 
 def _less(a: Expr, b: Expr) -> bool:
     return (b - a).is_extended_positive is True
+
+
+def from_the_end(index: int, length: Expr) -> int:
+    """The index of a term, a negative one counted from the end of a finite
+    sequence; ``IndexError`` outside it, and for a negative index of an
+    infinite sequence."""
+    if index >= 0:
+        return index
+    if isinstance(length, Integer) and index + int(length) >= 0:
+        return index + int(length)
+    raise IndexError("Index %s out of bounds" % (index,))
+
+
+def slice_indices(index: slice, length: Expr) -> range:
+    """The indices of the slice of a sequence of ``length`` terms, the
+    negative bounds counted from its end, as those of a Python list (SymPy
+    gives ``[]`` for ``[1:-1]`` and ``[::-1]``); a bound past the end is
+    kept, and raises ``IndexError`` with the term."""
+    size = int(length) if isinstance(length, Integer) else None
+    step = 1 if index.step is None else int(index.step)
+
+    def bound(given: Optional[ExprLike], default: Optional[int]) -> int:
+        if given is None:
+            if default is None:
+                raise ValueError("an infinite sequence needs the end of the slice")
+            return default
+        value = int(to_expr(given))
+        if value >= 0:
+            return value
+        if size is None:
+            raise ValueError("a negative index needs the length of the sequence, not %s" % (length,))
+        return max(value + size, 0 if step > 0 else -1)
+
+    if step > 0:
+        return range(bound(index.start, 0), bound(index.stop, size), step)
+    return range(bound(index.start, None if size is None else size - 1), bound(index.stop, -1), step)
 
 
 class SeriesBase(Expr):
@@ -99,21 +135,12 @@ class SeriesBase(Expr):
             i += 1
 
     @overload
-    def __getitem__(self, index: int) -> Expr: ...
+    def __getitem__(self, index: Union[int, Integer]) -> Expr: ...
 
     @overload
     def __getitem__(self, index: slice) -> list[Expr]: ...
 
-    def __getitem__(self, index: Union[int, slice]) -> Union[Expr, list[Expr]]:
-        if isinstance(index, int):
-            return self.term(self._ith_point(index))
-        start = 0 if index.start is None else int(index.start)
-        if index.stop is None:
-            bound = self._length_bound()
-            if bound is None:
-                raise ValueError("an infinite series needs the end of the slice")
-            stop = bound
-        else:
-            stop = int(index.stop)
-        step = 1 if index.step is None else int(index.step)
-        return [self.term(self._ith_point(i)) for i in range(start, stop, step)]
+    def __getitem__(self, index: Union[int, Integer, slice]) -> Union[Expr, list[Expr]]:
+        if isinstance(index, slice):
+            return [self.term(self._ith_point(i)) for i in slice_indices(index, self.length)]
+        return self.term(self._ith_point(from_the_end(int(index), self.length)))
