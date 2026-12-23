@@ -3441,14 +3441,23 @@ fn limitinf(e: &Basic, x: &Basic) -> R {
     Err(value_error(format!("{} could not be evaluated", sig)))
 }
 
+/// `e` with `x` replaced by `exp(x)`, plainly rebuilt; Python's nodes which
+/// bind `x` refuse an expression in its place.
+fn moved_up(e: &Basic, x: &Basic, up: &HashMap<Basic, Basic>) -> R {
+    if has_any(e, &|n| crate::core::traversal::bound_symbols(n).contains(x)) {
+        return Err(PolyError::Type(format!("a symbol is expected, got {}", exp(x)?)));
+    }
+    Ok(e.xreplace(up))
+}
+
 fn moveup2(s: &SubsSet, x: &Basic) -> PolyResult<SubsSet> {
     let up: HashMap<Basic, Basic> = [(x.clone(), exp(x)?)].into_iter().collect();
     let mut r = SubsSet::default();
     for (expr, var) in &s.items {
-        r.set(expr.xreplace(&up), var.clone());
+        r.set(moved_up(expr, x, &up)?, var.clone());
     }
     for (var, expr) in &s.rewrites {
-        r.set_rewrite(var.clone(), expr.xreplace(&up));
+        r.set_rewrite(var.clone(), moved_up(expr, x, &up)?);
     }
     Ok(r)
 }
@@ -3718,7 +3727,7 @@ fn mrv_leadterm(e: &Basic, x: &Basic) -> PolyResult<(Basic, Basic)> {
     if omega.contains(x) {
         omega = moveup2(&omega, x)?;
         let up: HashMap<Basic, Basic> = [(x.clone(), exp(x)?)].into_iter().collect();
-        exps = exps.xreplace(&up);
+        exps = moved_up(&exps, x, &up)?;
     }
     let w: Basic = Dummy::new("w", &[(Predicate::positive, true)]).0;
     let (f0, logw) = rewrite(&exps, &omega, x, &w)?;

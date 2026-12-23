@@ -165,6 +165,18 @@ pub fn sub(a: &Basic, b: &Basic) -> PolyResult<Basic> {
     add(&[a.clone(), mul(&[Basic::negative_one(), b.clone()])?])
 }
 
+/// The operator `a + b` (`Expr.__add__`): the interval arithmetic of an
+/// `AccumBounds` operand (its `_op_priority` is the higher), else `add`.
+pub fn add_operator(a: &Basic, b: &Basic) -> PolyResult<Basic> {
+    if evaluate() && super::accumbounds::is_bounds(a) {
+        return super::accumbounds::ab_add(a, b);
+    }
+    if evaluate() && super::accumbounds::is_bounds(b) {
+        return super::accumbounds::ab_add(b, a);
+    }
+    add(&[a.clone(), b.clone()])
+}
+
 /// The operator `a - b` (`Expr.__sub__`): the interval arithmetic of an
 /// `AccumBounds` operand (its `_op_priority` is the higher), else `sub`.
 pub fn sub_operator(a: &Basic, b: &Basic) -> PolyResult<Basic> {

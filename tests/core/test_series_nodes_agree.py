@@ -77,7 +77,8 @@ def test_lambertw_in_its_branch(rust: Any) -> None:
             assert outcome(lambda: rc.sstr(rc.diff(e, s))) == outcome(lambda: e.diff(s)), (e, s)
         for point in (Integer(0), Rational(1, 3), Integer(1), -1/E, oo):
             got = outcome(lambda: rc.logic_call('is_meromorphic', [e, x, point]))
-            assert got.replace('()', 'None') == outcome(lambda: e.is_meromorphic(x, point)), (e, point)
+            # (the binding gives 0 for None)
+            assert ('None' if got == '0' else got) == outcome(lambda: e.is_meromorphic(x, point)), (e, point)
         assert _call('leading', e, Tuple(x)) == outcome(lambda: e.as_leading_term(x)), e
         assert _call('nseries', e, x, Integer(3)) == outcome(lambda: e.nseries(x, n=3)), e
         assert _call('limit', e, x, Integer(0), Symbol('+')) == outcome(lambda: limit(e, x, Integer(0))), e
@@ -138,3 +139,49 @@ def test_the_variable_of_an_order_term_is_printed(rust: Any) -> None:
     for e in (order(Integer(1), x), order(x), order(x**b, x), order(x**2*y, x), order(x*y), order(1/x, (x, oo)),
               order(Integer(1), x, y), (x**b*exp(x)).series(x, 0, 3), sin(x).series(x, 0, 0)):
         assert rc.sstr(e) == str(e), str(e)
+
+
+def test_unevaluated_derivative_at_a_point(rust: Any) -> None:
+    # (the variable bound by the Subs was a dependence: the limit of x + Subs(Derivative(f(x), x), x, 0) at oo was -oo)
+    from sympy_extras.core import Derivative, Function, Integer, Subs, Symbol, Tuple, oo
+    from sympy_extras.core.limits import limit
+    from sympy_extras.functions import subfactorial
+    rc = load("sympy_extras_rs.core")
+    f = Function('f')
+    for x in (Symbol('x'), Symbol('X', positive=True)):
+        for value in (f(x), subfactorial(x)):
+            s = Subs(Derivative(value, x), x, 0)
+            for e in (s + 1/x, s*x + 1, 1 + s/x, s + x, s - x, s*x):
+                # (as expressions: the cache of Python may give an equal one with another bound variable)
+                assert rc.logic_call('series', [Symbol('leading'), e, Tuple(x)]) == e.as_leading_term(x), e
+            for e in (s + 1/x, s + x, s - x):
+                for point in (Integer(0), oo):
+                    got = rc.logic_call('series', [Symbol('limit'), e, x, point, Symbol('+')])
+                    assert got == limit(e, x, point), (e, point)
+            assert rc.logic_call('series', [Symbol('limit'), s*x + 1, x, Integer(0), Symbol('+')]) == 1
+            # (the variable of the node cannot be replaced by an exponential: both refuse)
+            for e in (1 + s/x, s*x):
+                with pytest.raises(TypeError):
+                    rc.logic_call('series', [Symbol('limit'), e, x, Integer(0), Symbol('+')])
+                with pytest.raises(TypeError):
+                    limit(e, x, Integer(0))
+
+
+def test_rounding_series_at_zero(rust: Any) -> None:
+    # (the order term was added to the bounds as a term, not by their arithmetic)
+    from sympy_extras.core import Integer, Symbol
+    from sympy_extras.functions import ceiling, floor
+    k = Symbol('k', positive=True)
+    for e in (floor(1/k), ceiling(1/k), floor(k + 1/k), floor(k), floor(1/k**2)):
+        assert _call('series', e, k, Integer(0), Integer(4), Symbol('+')) == outcome(lambda: e.series(k, 0, 4)), e
+
+
+def test_sum_as_a_numerical_coefficient(rust: Any) -> None:
+    # (the factor Sum(i, (i, 1, 3)) counts with its value 6 when the terms are ordered)
+    from sympy_extras.concrete.expr_with_limits import sum_
+    from sympy_extras.core import Add, Symbol, pi, sqrt
+    rc = load("sympy_extras_rs.core")
+    x, i = Symbol('x'), Symbol('i', integer=True)
+    s = sum_(i, (i, 1, 3))
+    for e in (Add(x, x*s), x*s + x, x**2*s + x, x*s + pi*x, sqrt(2)*x + x*s, 7*x + x*s):
+        assert rc.sstr(e) == str(e)

@@ -185,12 +185,21 @@ fn factor_value(f: &Basic) -> Option<(f64, f64)> {
     }
 }
 
+/// `f.is_number` of the class: a sum or a product without free symbols is a
+/// number (`ExprWithLimits.is_number`), though not inside another node.
+fn counts_as_number(f: &Basic) -> bool {
+    if matches!(f.head(), Head::Sum | Head::Product) {
+        return f.free_symbols().is_empty();
+    }
+    is_number(f)
+}
+
 /// Whether the factor counts in the numerical coefficient of its term
 /// (`_is_numeric`): SymPy's `as_terms` takes the factors without free
 /// symbols which have a numerical value; one which has none is a
 /// generator (`oo*I`, `zoo**EulerGamma`).
 fn is_numeric(f: &Basic) -> bool {
-    is_number(f) && factor_value(f).is_some()
+    counts_as_number(f) && factor_value(f).is_some()
 }
 
 fn monomial_key(term: &Basic, gens: &[Basic]) -> Vec<Rat> {
@@ -311,7 +320,7 @@ fn coefficient_rank(term: &Basic) -> CoefficientRank {
     // as_terms: a factor without a value is a generator
     let (mut real, mut imag): (f64, f64) = (1.0, 0.0);
     for f in factors_of(term) {
-        if is_number(&f) {
+        if counts_as_number(&f) {
             if let Some((a, b)) = factor_value(&f) {
                 (real, imag) = (real * a - imag * b, real * b + imag * a);
             }

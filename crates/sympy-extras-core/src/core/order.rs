@@ -132,9 +132,13 @@ fn is_infinity_times_i(p: &Basic, negative: bool) -> bool {
 }
 
 /// `as_independent(*symbols, as_Add=False)[1]`: the factors depending on
-/// one of the symbols.
+/// one of the symbols, by the free symbols (`k` bound in `Subs(..., k, 0)` is
+/// not a dependence: `O(k*Subs(Derivative(f(k), k), k, 0))` is `O(k)`).
 fn dependent_part(e: &Basic, symbols: &[Basic]) -> R {
-    let depends = |f: &Basic| symbols.iter().any(|s| f.has(s));
+    let depends = |f: &Basic| {
+        let free = f.free_symbols();
+        symbols.iter().any(|s| free.contains(s))
+    };
     if e.is_mul() {
         let dep: Vec<Basic> = e.args().iter().filter(|f| depends(f)).cloned().collect();
         return mul(&dep);

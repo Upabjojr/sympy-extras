@@ -4109,7 +4109,7 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     } else {
         o = Some(order_at_zero(&pow(&x, &int(n))?, &x)?);
         let s1done: Basic = crate::core::function::doit(&s1)?;
-        match add(&[s1done.clone(), o.clone().expect("o")]).and_then(|v| remove_o(&v)) {
+        match crate::core::add::add_operator(&s1done, o.as_ref().expect("o")).and_then(|v| remove_o(&v)) {
             Ok(v) => {
                 if v == s1done {
                     o = Some(Basic::zero());
@@ -4121,8 +4121,8 @@ pub fn series(e: &Basic, x: Option<&Basic>, x0: &Basic, n: i64, dir: &str, logx:
     }
     let rest: Basic = o.unwrap_or_else(Basic::zero);
     match crate::simplify::radsimp::collect(&s1, std::slice::from_ref(&x), None, Some(false)) {
-        Ok(c) => add(&[c, rest]),
-        Err(err) if caught(&err, false, true, false, false) => add(&[s1, rest]),
+        Ok(c) => crate::core::add::add_operator(&c, &rest),
+        Err(err) if caught(&err, false, true, false, false) => crate::core::add::add_operator(&s1, &rest),
         Err(err) => Err(err),
     }
 }
